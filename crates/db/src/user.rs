@@ -849,24 +849,29 @@ impl UserSession {
         }
     }
 
-    /// What the server said about the statement that just ran on this
-    /// session, read right after it (a query tab's run, per statement):
-    /// PostgreSQL's notices (already in `sink`); MySQL's SHOW WARNINGS when
-    /// the statement reported any; Oracle's DBMS_OUTPUT once enabled. The
-    /// reads are logged as Internal activity; a failed one adds nothing.
-    async fn statement_notices(&self, stmt: &str, sink: &mut stream::Sink<'_>) -> Vec<crate::Notice> {
-        let mut notices = sink.take_notices();
-        if !self.actor.usable() {
-            return notices;
+    /// What the server said about the user statement that just ran on this
+    /// session (`sent`: it reached the server), read in `exec` before the
+    /// statement is logged, so its Activity row carries them: PostgreSQL's
+    /// notices (already in `sink`); MySQL's SHOW WARNINGS rows when the
+    /// statement reported any (read in `send`, right after it); and when
+    /// `sink` reads output (a query tab's run) Oracle's DBMS_OUTPUT once
+    /// enabled. Each is kept as the server said it. The DBMS_OUTPUT read is
+    /// returned as `(elapsed, status)` for the caller to log as Internal
+    /// activity right after the statement's own row; a failed read adds no
+    /// notices.
+    async fn statement_notices(
+        &self,
+        stmt: &str,
+        sink: &stream::Sink<'_>,
+        sent: bool,
+    ) -> (Vec<crate::Notice>, Option<(Duration, Result<String, String>)>) {
+        let mut notices = sink.notices().to_vec();
+        if !sent {
+            return (notices, None);
         }
-        // A plain query (top-level SELECT / WITH … SELECT) skips the
-        // DBMS_OUTPUT read: one round trip less per query. A line a function
-        // in it wrote comes with the next statement's output instead.
-        if self.engine() == Engine::Oracle && reads_no_output(stmt) {
-            return notices;
-        }
+        let mut output_read = None;
         match self.engine() {
-            // Read right after the statement (see `exec`), not now: Jnana's
+            // Read right after the statement (see `send`), not now: Jnana's
             // own follow-up queries may have replaced the server's list.
             Engine::MySql if sink.warnings() > 0 => {
                 for (level, code, message) in self.warning_rows() {
@@ -878,7 +883,15 @@ impl UserSession {
                     notices.push(crate::Notice { severity, message: format!("{message} (Code {code})"), detail: None, hint: None });
                 }
             }
-            Engine::Oracle if self.output_enabled.load(Ordering::Relaxed) => {
+            // A plain query (top-level SELECT / WITH … SELECT) skips the
+            // DBMS_OUTPUT read: one round trip less per query. A line a
+            // function in it wrote comes with the next statement's output.
+            Engine::Oracle
+                if sink.reads_output()
+                    && self.output_enabled.load(Ordering::Relaxed)
+                    && !reads_no_output(stmt)
+                    && self.actor.usable() =>
+            {
                 let backend = self.backend();
                 if let crate::SessionBackend::Oracle(o) = &*backend {
                     let started = Instant::now();
@@ -887,7 +900,7 @@ impl UserSession {
                         Ok(lines) => Ok(format!("{} lines", lines.len())),
                         Err(e) => Err(format!("{e:#}")),
                     };
-                    self.tracer.record(Origin::Internal, "-- read DBMS_OUTPUT", started, status);
+                    output_read = Some((started.elapsed(), status));
                     if let Ok(lines) = r {
                         notices.extend(lines.into_iter().map(|message| crate::Notice { severity: "OUTPUT", message, detail: None, hint: None }));
                     }
@@ -895,7 +908,7 @@ impl UserSession {
             }
             _ => {}
         }
-        notices
+        (notices, output_read)
     }
 
     /// Runs a query on the session directly on the backend (all its rows),
@@ -1447,9 +1460,24 @@ impl UserSession {
                 crate::current_run_agent().or_else(|| self.agent_tag.as_ref().and_then(|t| t.active_note())),
             );
         }
-        match input.bound {
-            Some(bound) => self.tracer.record_bound(origin, bound, started, status),
-            None => self.tracer.record(origin, stmt, started, status),
+        // The user's statement row carries what the server said about it
+        // (also when it failed); a query tab's run reads them back from
+        // the sink for its summary.
+        let output_read = if origin == Origin::User && purpose == session::Purpose::Statement {
+            let (notices, output_read) = self.statement_notices(stmt, sink, sent).await;
+            sink.set_notices(notices.clone());
+            self.tracer.record_with_notices(origin, stmt, input.bound, elapsed, status, notices);
+            output_read
+        } else {
+            match input.bound {
+                Some(bound) => self.tracer.record_bound(origin, bound, started, status),
+                None => self.tracer.record(origin, stmt, started, status),
+            }
+            None
+        };
+        // Logged after the statement whose output it read.
+        if let Some((took, status)) = output_read {
+            self.tracer.record_with_notices(Origin::Internal, "-- read DBMS_OUTPUT", None, took, status, Vec::new());
         }
         if schema_may_have_changed {
             // Logged after the statement that caused it.
@@ -1761,13 +1789,14 @@ impl UserSession {
                     if tx.send(StreamEvent::Started { stmt: i, sql: stmt.clone() }).await.is_err() {
                         break;
                     }
-                    let mut sink = stream::Sink::stream(row_limit, &tx, i);
+                    let mut sink = stream::Sink::stream(row_limit, &tx, i).reading_output();
                     let r = RUN_STATEMENT
                         .scope(i, self.exec(Stmt::from(&stmt), &mut sink, Origin::User, source, session::Purpose::Statement))
                         .await;
                     let failed = matches!(r.outcome, StreamOutcome::Error(_) | StreamOutcome::Unknown(_));
-                    // Read now, before the next statement can raise its own.
-                    let notices = if r.sent { self.statement_notices(&stmt, &mut sink).await } else { sink.take_notices() };
+                    // Read by `exec` right after the statement, before the
+                    // next one can raise its own; its Activity row has them.
+                    let notices = sink.take_notices();
                     let summary = StreamSummary {
                         notices,
                         kind: self.engine().dialect().statement_kind(&stmt),

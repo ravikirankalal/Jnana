@@ -1341,6 +1341,7 @@ mod tests {
             engine: Some(jnana_db::Engine::Postgres),
             agent: None,
             name: None,
+            notices: Vec::new(),
         }
     }
 

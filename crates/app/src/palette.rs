@@ -138,6 +138,11 @@ fn front_terminal(workspace: &WeakEntity<Workspace>, cx: &App) -> Option<command
     Some(commands::FrontTerminal { name: terminal.title().to_string(), connection: connection.unwrap_or_default() })
 }
 
+/// The tab in front is a table tab (its query tab, not a terminal or a page).
+fn front_table_tab(workspace: &WeakEntity<Workspace>, cx: &App) -> bool {
+    workspace.upgrade().and_then(|ws| ws.read(cx).front_query()).is_some_and(|tab| tab.read(cx).is_table_tab())
+}
+
 /// The last scan found DBeaver but couldn't read it: the palette offers
 /// Import from DBeaver… (the one place that asks).
 fn dbeaver_unread(cx: &App) -> bool {
@@ -151,7 +156,10 @@ fn open_now(workspace: WeakEntity<Workspace>, scope: Scope, open: OpenTabs, for_
     let dark = cx.theme().is_dark();
     let terminal = front_terminal(&workspace, cx);
     let agent_activity = workspace.upgrade().is_some_and(|ws| ws.read(cx).agent_activity_available(cx));
-    let commands = commands::all(front_name.as_deref(), dock, dark, terminal.as_ref(), dbeaver_unread(cx), agent_activity);
+    // Phase 22: Open as query only while a table tab is in front.
+    let table_tab = front_table_tab(&workspace, cx);
+    let commands =
+        commands::all(front_name.as_deref(), dock, dark, terminal.as_ref(), dbeaver_unread(cx), agent_activity, table_tab);
     let view = cx.new(|cx| {
         let mut view = PaletteView::new(workspace, open, commands, scope, window, cx);
         view.set_for_terminal(for_terminal);

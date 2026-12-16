@@ -553,6 +553,38 @@ pub struct ActivityEntry {
     /// The query's name (phase 12), from the run's [`gate::RunRequest::names`];
     /// `None` for Jnana's own statements and unnamed ones.
     pub name: Option<String>,
+    /// What the server said about this statement, in order, exactly as it
+    /// said it (each [`Notice`]'s severity, message, detail and hint as the
+    /// driver read them): PostgreSQL's notices, MariaDB/MySQL's SHOW
+    /// WARNINGS rows, and for a query tab's run Oracle's DBMS_OUTPUT lines
+    /// (severity `OUTPUT`). Filled for the user's statements, also when one
+    /// failed; empty for Jnana's own and when the server said nothing.
+    pub notices: Vec<Notice>,
+}
+
+/// An empty Internal entry, so tests and callers can name only the fields
+/// they set (`..Default::default()`) and keep compiling as fields are added.
+impl Default for ActivityEntry {
+    fn default() -> Self {
+        Self {
+            at: chrono::Local::now(),
+            connection: String::new(),
+            connection_id: None,
+            seq: 0,
+            origin: Origin::Internal,
+            sql: String::new(),
+            elapsed: Duration::ZERO,
+            status: Ok(String::new()),
+            session: None,
+            lane: None,
+            pid: None,
+            binds: None,
+            engine: None,
+            agent: None,
+            name: None,
+            notices: Vec::new(),
+        }
+    }
 }
 
 /// Who sent a statement for an agent, and why (Activity's agent lines).
@@ -755,6 +787,25 @@ impl ActivityEntry {
         if let Some(name) = &self.name {
             o.insert("name".into(), json!(name));
         }
+        if !self.notices.is_empty() {
+            let notices: Vec<Value> = self
+                .notices
+                .iter()
+                .map(|n| {
+                    let mut m = Map::new();
+                    m.insert("severity".into(), json!(n.severity));
+                    m.insert("message".into(), json!(n.message));
+                    if let Some(d) = &n.detail {
+                        m.insert("detail".into(), json!(d));
+                    }
+                    if let Some(h) = &n.hint {
+                        m.insert("hint".into(), json!(h));
+                    }
+                    Value::Object(m)
+                })
+                .collect();
+            o.insert("notices".into(), Value::Array(notices));
+        }
         if let Some(a) = &self.agent {
             o.insert("agent".into(), json!(&*a.name));
             if let Some(n) = &a.agent_name {
@@ -955,12 +1006,29 @@ impl Tracer {
 
 impl Tracer {
     pub fn record(&self, origin: Origin, sql: &str, started: Instant, status: Result<String, String>) {
-        self.push(origin, sql.trim().to_string(), None, started, status);
+        self.push(origin, sql.trim().to_string(), None, started.elapsed(), status, Vec::new());
     }
 
     /// Logs a bound statement: its SQL with placeholders, and its values.
     pub fn record_bound(&self, origin: Origin, stmt: &bind::BoundStatement, started: Instant, status: Result<String, String>) {
-        self.push(origin, stmt.sql.trim().to_string(), Some(Arc::new(stmt.clone())), started, status);
+        self.push(origin, stmt.sql.trim().to_string(), Some(Arc::new(stmt.clone())), started.elapsed(), status, Vec::new());
+    }
+
+    /// Logs a statement (bound or not) that took `elapsed`, with what the
+    /// server said about it (`notices`, kept as they are).
+    pub(crate) fn record_with_notices(
+        &self,
+        origin: Origin,
+        sql: &str,
+        bound: Option<&bind::BoundStatement>,
+        elapsed: Duration,
+        status: Result<String, String>,
+        notices: Vec<Notice>,
+    ) {
+        match bound {
+            Some(b) => self.push(origin, b.sql.trim().to_string(), Some(Arc::new(b.clone())), elapsed, status, notices),
+            None => self.push(origin, sql.trim().to_string(), None, elapsed, status, notices),
+        }
     }
 
     fn push(
@@ -968,15 +1036,16 @@ impl Tracer {
         origin: Origin,
         sql: String,
         binds: Option<Arc<bind::BoundStatement>>,
-        started: Instant,
+        elapsed: Duration,
         status: Result<String, String>,
+        notices: Vec<Notice>,
     ) {
         // Mirror to the `log` facade, so a terminal run shows what failed
         // without opening the Activity panel (see the app's `logging` module).
         let first_line = sql.trim().lines().next().unwrap_or_default();
         match &status {
             Err(e) => log::warn!(target: "jnana::db", "[{}] {first_line} -> {e}", self.connection),
-            Ok(s) => log::debug!(target: "jnana::db", "[{}] {first_line} -> {s} in {:?}", self.connection, started.elapsed()),
+            Ok(s) => log::debug!(target: "jnana::db", "[{}] {first_line} -> {s} in {elapsed:?}", self.connection),
         }
         let seq = self.log.push(ActivityEntry {
             at: chrono::Local::now(),
@@ -985,7 +1054,7 @@ impl Tracer {
             seq: 0,
             origin,
             sql,
-            elapsed: started.elapsed(),
+            elapsed,
             status,
             session: self.session,
             lane: self.lane,
@@ -996,6 +1065,7 @@ impl Tracer {
             agent: current_run_agent().or_else(|| self.agent.as_ref().and_then(|a| a.active_note())),
             // Only the user's statements carry the run's names.
             name: if origin == Origin::User { current_run_name().map(|n| n.name) } else { None },
+            notices,
         });
         if let Some(on_append) = &self.on_append {
             on_append(seq);
@@ -2521,6 +2591,7 @@ mod tests {
             engine: None,
             agent: None,
             name: None,
+            notices: Vec::new(),
         }
     }
 
@@ -2560,6 +2631,44 @@ mod tests {
         let j = ActivityEntry { agent: Some(tag.note()), ..entry("select 1") }.export_json();
         assert!(j.get("code_run").is_none());
         assert_eq!(j["agent_name"], "RaviBot");
+    }
+
+    #[test]
+    fn a_statements_row_carries_what_the_server_said_verbatim_and_in_order() {
+        let log = ActivityLog::default();
+        let tracer = Tracer::new(log.clone(), "shop".into(), None);
+        let said = vec![
+            Notice {
+                severity: "WARNING",
+                message: "  there is no transaction in progress ".into(),
+                detail: Some("Line 1\nLine 2".into()),
+                hint: Some("COMMIT only ends one".into()),
+            },
+            Notice { severity: "NOTICE", message: "table \"t\" does not exist, skipping".into(), detail: None, hint: None },
+            Notice { severity: "Warning", message: "Data truncated for column 'x' at row 1 (Code 1265)".into(), detail: None, hint: None },
+            Notice { severity: "OUTPUT", message: "".into(), detail: None, hint: None },
+        ];
+        tracer.record_with_notices(Origin::User, "commit", None, Duration::from_millis(3), Ok("0 affected".into()), said.clone());
+        // A failed statement keeps what the server said before the error.
+        tracer.record_with_notices(Origin::User, "select boom()", None, Duration::ZERO, Err("ERROR: boom".into()), said[1..2].to_vec());
+        tracer.record(Origin::Internal, "-- read DBMS_OUTPUT", Instant::now(), Ok("0 lines".into()));
+        let rows = log.since(0);
+        assert_eq!(rows[0].notices, said, "every notice, its level and text as sent, in order");
+        assert_eq!(rows[0].elapsed, Duration::from_millis(3));
+        assert_eq!(rows[1].notices, said[1..2]);
+        assert!(rows[1].status.is_err());
+        assert!(rows[2].notices.is_empty(), "Jnana's own rows carry none");
+        assert!(ActivityEntry::default().notices.is_empty());
+        // The export writes them too; a row without any has no key.
+        let j = rows[0].export_json();
+        assert_eq!(j["notices"][0]["severity"], "WARNING");
+        assert_eq!(j["notices"][0]["message"], "  there is no transaction in progress ");
+        assert_eq!(j["notices"][0]["detail"], "Line 1\nLine 2");
+        assert_eq!(j["notices"][0]["hint"], "COMMIT only ends one");
+        assert!(j["notices"][1].get("detail").is_none());
+        assert_eq!(j["notices"][3]["message"], "");
+        assert_eq!(j["notices"].as_array().map(Vec::len), Some(4));
+        assert!(rows[2].export_json().get("notices").is_none());
     }
 
     #[test]
