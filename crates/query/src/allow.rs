@@ -1,63 +1,24 @@
-//! Always allow in a query tab (phase 14, canvas Agent allow): what the
-//! user's standing yeses cover, and the lines that say a run used one.
+//! Always allow in a query tab (canvas Agent allow, board AC): what an
+//! agent's standing yes covers, and the lines about an agent's commits.
 //!
-//! The user decides in Preferences › Agents (and with Always allow on a
-//! strip); the settings are db-owner's. This module only reads them, for
-//! the tab's run: its writer (`None` the user, `Some(agent)`) and its
-//! connection. The user's own (Yours) never covers Production; an agent's
-//! is the same on every connection, Production included. The guard
-//! (closing or reconnecting with a transaction open) is never covered:
-//! the user started that question.
+//! Only agents have Always allow: the user grants it per agent, Jnana-wide,
+//! in Preferences › Agents (or with Always allow on a write card); the
+//! settings are db-owner's. An agent's writes get no safety questions (the
+//! write card is its one ask). Jnana never offers the user Allow or Always
+//! allow: the user's own safety questions stay "Run anyway", and the
+//! user's commits follow the Autocommit tick (Production always confirms).
 
 use gpui_kit::App;
-use jnana_db::{ConnectionProfile, Environment, Reason};
+use jnana_db::AllowKind;
 
-/// Whether `writer` (`None` the user) may be always allowed on `profile`
-/// at all: the user's own never on Production; an agent's everywhere.
-pub(crate) fn allowable(profile: &ConnectionProfile, writer: Option<&str>) -> bool {
-    writer.is_some() || profile.environment != Some(Environment::Production)
-}
-
-/// Whether the commits of `writer` (`None` the user) are always allowed on
-/// `profile`: its transaction is committed without asking.
-pub(crate) fn commits_allowed(profile: &ConnectionProfile, writer: Option<&str>, cx: &App) -> bool {
-    allowable(profile, writer) && settings::commits_allowed(profile, writer, cx)
-}
-
-/// Whether Jnana's question with `reasons` (no WHERE, DROP, one that
-/// commits by itself) is covered for `writer` on `profile`: every reason
-/// must be.
-pub(crate) fn question_covered(profile: &ConnectionProfile, writer: Option<&str>, reasons: &[Reason], cx: &App) -> bool {
-    allowable(profile, writer) && !reasons.is_empty() && reasons.iter().all(|r| settings::question_covered(profile, writer, r, cx))
-}
-
-/// What `writer` is always allowed on `profile`, for the strip's chip:
-/// "writes" for an agent (its commits included), "commits" for the user;
-/// `None` when nothing is.
-pub(crate) fn allowed_kinds(profile: &ConnectionProfile, writer: Option<&str>, cx: &App) -> Option<String> {
-    if !allowable(profile, writer) {
-        return None;
-    }
-    let kinds = settings::allowed_kinds(profile, writer, cx);
-    (!kinds.is_empty()).then(|| kinds.join(", "))
+/// What `agent` is always allowed, for the strip's chip: "writes" (its
+/// commits included); `None` when nothing is.
+pub(crate) fn allowed_kinds(agent: &str, cx: &App) -> Option<String> {
+    jnana_ui::AppPrefs::global(cx).prefs().agents.allowed(agent, AllowKind::Writes).map(|_| "writes".to_string())
 }
 
 fn now() -> String {
     chrono::Local::now().format("%H:%M").to_string()
-}
-
-/// Whose Always allow: "Always allow for Claude Code", "your Always allow".
-fn whose(writer: Option<&str>) -> String {
-    match writer {
-        Some(agent) => format!("Always allow for {agent}"),
-        None => "your Always allow".to_string(),
-    }
-}
-
-/// Messages after a commit Jnana made under an Always allow:
-/// "Committed automatically · Always allow for Claude Code · 17:06".
-pub(crate) fn committed_line(writer: Option<&str>) -> String {
-    format!("Committed automatically · {} · {}", whose(writer), now())
 }
 
 /// Messages after an agent's own COMMIT ran on a connection that confirms
@@ -84,67 +45,12 @@ pub(crate) fn held_commit_line(agent: &str, sql: &str, connection: &str, rest: u
     )
 }
 
-/// Messages when a question was covered and not asked: "Ran without
-/// asking · Always allow for Claude Code · 17:06", with the question.
-pub(crate) fn covered_line(writer: Option<&str>, reasons: &[Reason]) -> (String, Option<String>) {
-    let question = crate::tab::confirmation_question(reasons).map(|(title, _, _)| format!("Not asked: {title}"));
-    (format!("Ran without asking · {} · {}", whose(writer), now()), question)
-}
-
-/// The settings: Preferences › Agents ([`jnana_db::AgentPrefs`]), which
-/// also never allows the user's own on Production.
-mod settings {
-    use super::*;
-    use jnana_db::{AllowKind, YourAllow};
-
-    fn prefs(cx: &App) -> &jnana_db::AgentPrefs {
-        &jnana_ui::AppPrefs::global(cx).prefs().agents
-    }
-
-    /// Whether Jnana commits `writer`'s open transaction by itself. Only
-    /// the user's own Always allow my commits does: an agent commits its
-    /// own (its COMMIT never asks), and Jnana never ends an agent's
-    /// transaction for it.
-    pub(super) fn commits_allowed(profile: &ConnectionProfile, writer: Option<&str>, cx: &App) -> bool {
-        match writer {
-            Some(_) => false,
-            None => prefs(cx).you_allowed(profile, YourAllow::Commits).is_some(),
-        }
-    }
-
-    pub(super) fn question_covered(profile: &ConnectionProfile, writer: Option<&str>, reason: &Reason, cx: &App) -> bool {
-        match writer {
-            Some(agent) => prefs(cx).question_covered(agent, profile, reason),
-            None => prefs(cx).you_covered(profile, reason),
-        }
-    }
-
-    pub(super) fn allowed_kinds(profile: &ConnectionProfile, writer: Option<&str>, cx: &App) -> Vec<&'static str> {
-        match writer {
-            Some(agent) => match prefs(cx).allowed(agent, profile, AllowKind::Writes) {
-                Some(_) => vec!["writes"],
-                None => Vec::new(),
-            },
-            None => match prefs(cx).you_allowed(profile, YourAllow::Commits) {
-                Some(_) => vec!["commits"],
-                None => Vec::new(),
-            },
-        }
-    }
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
 
     #[test]
-    fn lines_name_whose_always_allow() {
-        assert!(committed_line(Some("Claude Code")).starts_with("Committed automatically · Always allow for Claude Code · "));
-        assert!(committed_line(None).starts_with("Committed automatically · your Always allow · "));
-        let unbounded = Reason::UnboundedWrite { verb: "DELETE".into(), table: Some("orders".into()) };
-        let (title, body) = covered_line(Some("Claude Code"), &[unbounded]);
-        assert!(title.starts_with("Ran without asking · Always allow for Claude Code · "), "{title}");
-        assert_eq!(body.as_deref(), Some("Not asked: Run DELETE on every row of orders?"));
+    fn an_agents_commit_is_named() {
         assert!(agent_committed_line("Claude Code").starts_with("Committed by Claude Code · "));
     }
 

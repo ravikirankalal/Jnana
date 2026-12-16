@@ -221,7 +221,7 @@ impl<T: TxnView> OpenTxn<T> {
             return format!("An error ended this transaction’s work in {connection}. Roll back to go on.");
         }
         let why = if self.info.opened_by_jnana() {
-            " Jnana began it under Confirm commits, for a statement it couldn’t tell was a read."
+            " Jnana began it because Autocommit is off here, for a statement it couldn’t tell was a read."
         } else {
             ""
         };

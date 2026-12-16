@@ -159,12 +159,6 @@ pub enum QueryTabEvent {
     ConfirmOpened,
     /// The user answered it (or an earlier answer covered it).
     ConfirmAnswered(ConfirmAnswer),
-    /// Always allow my commits on the commit strip (phase 14): from now on
-    /// the user's own commits on `connection` go without asking. The tab
-    /// commits this transaction itself; the app keeps the choice. `agent`
-    /// is always `None` now: an agent's commits follow its Always allow
-    /// writes, set in Preferences › Agents.
-    AlwaysAllowCommits { connection: Uuid, agent: Option<String> },
     /// The agent strip's allowance chip: open the switches per kind for
     /// `agent` on `connection`.
     OpenAllowances { connection: Uuid, agent: Option<String> },
@@ -259,9 +253,6 @@ pub enum ConfirmAnswer {
     /// An answer given before ([`QueryTab::run_statement_confirmed`])
     /// covered it; the tab didn't ask.
     AnsweredBefore,
-    /// The writer's Always allow covers this question (phase 14): the tab
-    /// didn't ask, and Messages says so.
-    AlwaysAllowed,
 }
 
 /// What a run of `kind` sends from the editor's `text`: the range it marks
@@ -522,13 +513,6 @@ pub struct QueryTab {
     /// agent's name (its strip's). Its writes, its questions and its
     /// commits are answered by that one's Always allow.
     run_by: Option<String>,
-    /// The last run wrote on a connection that confirms commits: once its
-    /// writes are tied to the transaction, Jnana checks whether the
-    /// writer's Always allow commits it.
-    auto_commit_due: bool,
-    /// The transaction Jnana committed under an Always allow, and whose
-    /// (`None` yours): its Committed line says so.
-    auto_committing: Option<(TxnId, Option<String>)>,
     /// The agent's own COMMIT in the current (or last) run that waits for
     /// the user's Commit (others' writes are in its transaction).
     held_commit: Option<HeldCommit>,
@@ -837,8 +821,6 @@ impl QueryTab {
             granted: None,
             confirm_lease: None,
             run_by: None,
-            auto_commit_due: false,
-            auto_committing: None,
             held_commit: None,
             commit_allowed_for: None,
             commit_waiter: None,
