@@ -464,9 +464,12 @@ impl Workspace {
                 let file = e.file.as_ref().and_then(|f| f.upgrade());
                 // The record keeps the program (the key); the panel says the
                 // registered name (QA).
-                let actor = match e.actor.as_deref() {
-                    Some(program) => crate::agents::shown_name(Some(connection), program, cx),
-                    None => agent.to_string(),
+                // Run 10: the name the row kept when it was written first,
+                // so a later session of the same program never renames it.
+                let actor = match (e.agent_name.as_deref(), e.actor.as_deref()) {
+                    (Some(name), _) => name.to_string(),
+                    (None, Some(program)) => crate::agents::shown_name(Some(connection), program, cx),
+                    (None, None) => agent.to_string(),
                 };
                 // "Terminal 2", not "Claude Code · Terminal 2": the mark says who.
                 let place = match (&file, &tab) {

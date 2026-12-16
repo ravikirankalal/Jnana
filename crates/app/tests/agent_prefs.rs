@@ -74,7 +74,12 @@ fn the_writes_switch_turns_the_grant_on_and_off_everywhere(cx: &mut TestAppConte
         assert_eq!(prefs.agent_allow.iter().filter(|a| a.agent == "Qa21Bot").count(), 1);
     });
     ui.look(cx, |w, _| assert!(w.find("agents-writes-since-0").bounds().size.width > gpui_kit::px(0.)));
+    // Run 8: with the switch on, the row says since when, beside it.
+    let at = chrono::DateTime::parse_from_rfc3339(since.as_deref().unwrap()).unwrap().with_timezone(&chrono::Local);
+    let words = format!("Since {}", at.format("%H:%M"));
+    ui.look(cx, |w, _| assert_eq!(w.find("agents-writes-since-0").label(), Some(words.as_str()), "the row shows since when"));
     ui.click(cx, "agents-writes-0");
+    ui.look(cx, |w, _| assert_eq!(w.find("agents-writes-since-0").label(), Some("Asks"), "off: it asks again"));
     let after = cx.update(|cx| AppPrefs::global(cx).prefs().agents.allowed("Qa21Bot", AllowKind::Writes).map(str::to_string));
     assert!(after.is_none(), "off takes the grant back everywhere");
 }

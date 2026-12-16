@@ -75,6 +75,10 @@ pub struct Entry {
     /// card's wait, or ask_to_run's wait_ms (5 minutes by default). The
     /// detail says this real time.
     pub waited: Option<std::time::Duration>,
+    /// Run 10: the name the user knew its agent by when it was written
+    /// (its session's registered name, else its program's). Kept, so a
+    /// later session of the same program never renames old rows.
+    pub agent_name: Option<String>,
 }
 
 /// The tag of a presence line: an agent connected, stopped or left.
@@ -114,6 +118,9 @@ struct Connection {
     waiting_since: Option<DateTime<Local>>,
     /// The user released the connection: when, and from which agent.
     released: Option<(DateTime<Local>, String)>,
+    /// Run 10: when its agent left (its session ended), until it comes
+    /// back; the header says "Left", never "Active".
+    left: Option<DateTime<Local>>,
     /// Entries that carry what the agent was told (a reconnect, board f4),
     /// by entry index.
     told: HashMap<usize, Told>,
@@ -147,6 +154,8 @@ pub struct StatusFacts {
     pub working: Option<(DateTime<Local>, String)>,
     pub waiting_since: Option<DateTime<Local>>,
     pub released: Option<(DateTime<Local>, String)>,
+    /// When its agent left (its session ended), unless it came back.
+    pub left: Option<DateTime<Local>>,
 }
 
 /// Activity of agents, per connection.
@@ -224,11 +233,37 @@ impl AgentSteps {
             c.step_times.retain(|t| now.signed_duration_since(*t) <= chrono::Duration::minutes(crate::agent_status::RAIL_MINUTES));
             c.step_times.push(now);
             c.released = None;
+            c.left = None;
         }
+        let program = entry.actor.clone().filter(|_| entry.agent_name.is_none());
         c.entries.push(entry);
         c.times.push(now);
+        let ix = c.entries.len() - 1;
+        // Run 10: the agent's name as the user knows it now, kept on the
+        // row. Deferred: the caller may be updating the agents' hub.
+        if let Some(program) = program {
+            cx.defer(move |cx| {
+                let name = crate::agents::shown_name(Some(connection), &program, cx);
+                // Before it registered, its program's name: not kept, the
+                // name it registers next shows instead.
+                if name == program {
+                    return;
+                }
+                if let Some(steps) = AgentSteps::try_global(cx) {
+                    steps.update(cx, |s, cx| s.name_row(connection, ix, name, cx));
+                }
+            });
+        }
         cx.notify();
-        c.entries.len() - 1
+        ix
+    }
+
+    /// Entry `ix` keeps `name` as its agent's name (once).
+    pub fn name_row(&mut self, connection: Uuid, ix: usize, name: String, cx: &mut Context<Self>) {
+        if let Some(e) = self.conn(connection).entries.get_mut(ix).filter(|e| e.agent_name.is_none()) {
+            e.agent_name = Some(name);
+            cx.notify();
+        }
     }
 
     /// Adds an entry with what the agent was told; returns its index.
@@ -282,6 +317,7 @@ impl AgentSteps {
             return;
         }
         c.present = true;
+        c.left = None;
         let agent = c.agent.clone();
         self.push(connection, Entry::presence(RunBy::Agent, Some(&agent), format!("{agent} connected"), ""), cx);
     }
@@ -301,7 +337,10 @@ impl AgentSteps {
     pub fn left(&mut self, agent: &str, cx: &mut Context<Self>) {
         let here: Vec<Uuid> = self.by_connection.iter().filter(|(_, c)| c.present && c.agent == agent).map(|(id, _)| *id).collect();
         for connection in here {
-            self.conn(connection).present = false;
+            let c = self.conn(connection);
+            c.present = false;
+            c.left = Some(Local::now());
+            c.working = None;
             self.push(connection, Entry::presence(RunBy::Agent, Some(agent), format!("{agent} left (its session ended)"), ""), cx);
         }
     }
@@ -451,6 +490,7 @@ impl AgentSteps {
             working: c.working.clone(),
             waiting_since: c.waiting_since,
             released: c.released.clone(),
+            left: c.left,
         }
     }
 
@@ -540,6 +580,22 @@ fn answered_end(outcome: &str) -> Option<crate::agents::code::run::StepEnd> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// Run 10: a row keeps the agent's name it was written with; a later
+    /// name (another session of the same program) never renames it.
+    #[gpui_kit::test]
+    fn a_row_keeps_its_agents_name(cx: &mut gpui_kit::TestAppContext) {
+        let shop = Uuid::new_v4();
+        let steps = cx.update(AgentSteps::global);
+        let ix = steps.update(cx, |s, cx| {
+            let ix = s.push(shop, Entry { actor: Some("Claude Code".into()), title: "Opened Terminal 1".into(), ..Entry::default() }, cx);
+            s.name_row(shop, ix, "Qa30Bot".into(), cx);
+            s.name_row(shop, ix, "Qa31Bot".into(), cx);
+            ix
+        });
+        cx.run_until_parked();
+        steps.read_with(cx, |s, _| assert_eq!(s.entries(shop)[ix].agent_name.as_deref(), Some("Qa30Bot")));
+    }
 
     /// Run 6 (LN7): Shop waits for the user's Commit and Orcl for an OK.
     /// The status bar names the front connection's wait first, whichever

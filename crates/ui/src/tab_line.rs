@@ -192,6 +192,7 @@ pub fn tab_overflow_menu(
         menu
     })
     .anchor(Anchor::TopRight)
+    .on_open_change(crate::menu_open_tracker("the tab list"))
 }
 
 /// How far the line reaches past the suffix on each side; the tab's clip

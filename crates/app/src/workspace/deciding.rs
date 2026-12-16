@@ -61,6 +61,11 @@ impl Workspace {
         if let Some(name) = shell {
             return Some(Deciding::close(format!("{name} is open"), name));
         }
+        // Any kit dropdown menu (the tab menu, the agent's ⋯, Explain…),
+        // as each reports itself through jnana_ui::menu_open_tracker.
+        if let Some(name) = jnana_ui::open_menu(cx) {
+            return Some(Deciding::close(format!("{name} is open"), &name));
+        }
         // Preferences, the palette, the connection dialog, a merge, any
         // confirmation, the first connect's Allow: a kit dialog or sheet.
         // Only a dialog on screen holds (never a stale flag).

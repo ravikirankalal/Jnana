@@ -114,7 +114,8 @@ impl RenderOnce for AllowChip {
                         open(window, cx);
                     }
                 }))
-            });
+            })
+            .on_open_change(crate::menu_open_tracker("the Always allow menu"));
         let revoke = self.on_revoke.map(|f| {
             Button::new(AllowChip::revoke_id(&self.id)).outline().small().label("Revoke").on_click(move |e, window, cx| f(e, window, cx))
         });

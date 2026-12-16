@@ -11,6 +11,7 @@
 //! the same prompt dim and compact, the statement in SQL colours, and the
 //! transaction's rail in the gutter.
 
+use std::collections::HashMap;
 use std::ops::Range;
 use std::rc::Rc;
 use std::sync::Arc;
@@ -605,7 +606,7 @@ impl TerminalTab {
         // C2 (the user's call): a write the session autocommitted ends with
         // a faded comment-only line where a joined COMMIT would be: no
         // COMMIT was sent, so only the comment shows. Not in its SQL.
-        let autocommitted = block.autocommit_note(txn, block.writes(self.engine)).map(|note| {
+        let autocommitted = block.autocommit_note(txn, self.block_writes(block)).map(|note| {
             h_flex()
                 .id(("terminal-autocommit-note", block.id as usize))
                 .test_support()
@@ -654,7 +655,11 @@ impl TerminalTab {
         let result_h = theme.mono_font_size * RESULT_LEADING;
         // Rows the agent highlighted (phase 9), as indices into `lines`:
         // an ochre wash with ink, semibold text (6).
-        let marked: std::collections::HashSet<usize> = {
+        // Run 9: the rows are found only when some are highlighted (they
+        // were scanned over every line, every frame).
+        let marked: std::collections::HashSet<usize> = if block.highlight.is_empty() {
+            Default::default()
+        } else {
             let rows = block.data_rows();
             block.highlight.iter().filter_map(|r| rows.get(*r).copied()).collect()
         };
@@ -1697,6 +1702,38 @@ impl TerminalTab {
         )
     }
 
+    /// Run 9: the blocks to draw as spacers this frame, with the height
+    /// each had last frame: those wholly more than a viewport above or
+    /// below what shows. Never the last block (it runs and grows), the
+    /// selected one, one with its menu, the find bar's or a card's, nor
+    /// any while the find bar is open (it scrolls to matches).
+    pub(super) fn offscreen_spacers(&self) -> HashMap<u64, Pixels> {
+        let mut out = HashMap::new();
+        if self.draw_all_blocks || self.search.is_some() || self.blocks.len() < 2 {
+            return out;
+        }
+        let view = self.scroll.bounds();
+        if view.size.height <= gpui_kit::px(0.) {
+            return out;
+        }
+        let (top, bottom) = (view.top() - view.size.height, view.bottom() + view.size.height);
+        let last = self.blocks.last().map(|b| b.id);
+        let selected = self.selected.and_then(|i| self.blocks.get(i)).map(|b| b.id);
+        let menu = self.copy_menu.as_ref().and_then(|_| self.selected).and_then(|i| self.blocks.get(i)).map(|b| b.id);
+        let pending = self.pending_confirm().map(|(id, ..)| id);
+        let running = self.running.as_ref().map(|r| r.block);
+        for (id, item) in &self.block_items {
+            if [last, selected, menu, pending, running].contains(&Some(*id)) {
+                continue;
+            }
+            let Some(b) = self.scroll.bounds_for_item(*item) else { continue };
+            if b.size.height > gpui_kit::px(0.) && (b.bottom() < top || b.top() > bottom) {
+                out.insert(*id, b.size.height);
+            }
+        }
+        out
+    }
+
     /// The block's transaction state and write bar (phase 19): `ix` is its
     /// index in `self.blocks`; the transaction after it is the next block's
     /// at its prompt, or the terminal's now for the last one.
@@ -1722,7 +1759,7 @@ impl TerminalTab {
                 }
             }
         }
-        block::txn_state(block, block.writes(self.engine), after)
+        block::txn_state(block, self.block_writes(block), after)
     }
 
     /// Every block's piece of the transaction line (TL1–TL14) and the open
@@ -2262,9 +2299,13 @@ impl TerminalTab {
         });
         // The app's note for the agent (board f2/f3: "reconnected this
         // terminal at 16:45 and is working in it."), after its name.
-        let (lead_text, rest) = match self.strip_note() {
-            Some(note) => (name.clone(), format!(" {note}")),
-            None => (copy.lead.clone(), copy.rest.clone()),
+        // Run 9: while the app holds it, what it waits for, in the app's
+        // words ("Qa26Bot is waiting for you to close Preferences").
+        let hold = self.collab.hold_words.clone().filter(|_| connected);
+        let (lead_text, rest) = match (hold, self.strip_note()) {
+            (Some(words), _) => (if words.ends_with('.') { words } else { format!("{words}.") }, String::new()),
+            (None, Some(note)) => (name.clone(), format!(" {note}")),
+            (None, None) => (copy.lead.clone(), copy.rest.clone()),
         };
         let lead = lead_text.len();
         let text = format!("{lead_text}{rest}");
@@ -2295,7 +2336,16 @@ impl TerminalTab {
                 .children(self.own_agent_autocommit(cx).filter(|_| connected).map(|on| {
                     div().id("terminal-strip-autocommit").flex_none().whitespace_nowrap().text_color(theme.muted_foreground).child(autocommit_word(on)).test_support()
                 }))
-                .child(div().flex_1().min_w_0().truncate().child(StyledText::new(text).with_highlights(highlights)))
+                .child(
+                    div()
+                        .id("terminal-strip-words")
+                        .test_support()
+                        .aria_label(text.clone())
+                        .flex_1()
+                        .min_w_0()
+                        .truncate()
+                        .child(StyledText::new(text).with_highlights(highlights)),
+                )
                 // The agent's state ("Working · step 21", "Code run c4
                 // completed", "stopped by you"), pushed by the app; while a
                 // run lives here, its own state in words.
@@ -2432,7 +2482,18 @@ impl Render for TerminalTab {
         let kinds = self.shows_run_kinds();
         let txn_lines = self.txn_lines(cx);
         transcript.extend(self.render_answers(None, line_h, cx));
+        // Run 9: a block well out of view (a viewport or more away, by its
+        // bounds last frame) is drawn as a spacer of the height it had, so
+        // a long transcript costs a frame what the blocks in view cost.
+        let spacers = self.offscreen_spacers();
+        let mut items: Vec<(u64, usize)> = Vec::with_capacity(self.blocks.len());
         for (ix, b) in self.blocks.iter().enumerate() {
+            items.push((b.id, transcript.len()));
+            if let Some(h) = spacers.get(&b.id) {
+                transcript.push(div().id(("terminal-block-spacer", b.id)).test_support().w_full().h(*h).flex_none().into_any_element());
+                transcript.extend(self.render_answers(Some(b.id), line_h, cx));
+                continue;
+            }
             let here = if gate_block == Some(b.id) { gate.take() } else { None };
             if b.agent_note {
                 // The agent's note (a saved-code step): its margin, and
@@ -2445,6 +2506,7 @@ impl Render for TerminalTab {
             transcript.push(with_note(self.render_block(ix, b, here, kinds, seg, cx), self.render_rolled_back(Some(b.id), line_h, cx)));
             transcript.extend(self.render_answers(Some(b.id), line_h, cx));
         }
+        self.block_items = items;
         if let Some(gate) = gate {
             // Its block was cleared (⌘L): the gate stays, above the prompt.
             transcript.push(h_flex().gap_3().px_4().pb_3().when(!self.narrow(), |d| d.child(margin_column(&theme))).child(div().flex_1().min_w_0().child(gate)).into_any_element());
@@ -3169,6 +3231,143 @@ mod ui_tests {
         // Close still writes at once (236 ms).
         let words = took.iter().map(|(w, d)| format!("{w} {} ms", d.as_millis())).collect::<Vec<_>>().join(" · ");
         assert!(took[1].1 < std::time::Duration::from_millis(50) && took[2].1 < std::time::Duration::from_millis(150), "the UI thread's part stays small: {words}");
+    }
+
+    /// Adds a finished block of `rows` cart_lines rows to `t`.
+    fn push_result(t: &mut TerminalTab, rows: usize, cx: &mut gpui_kit::Context<TerminalTab>) {
+        let id = t.next_block;
+        t.next_block += 1;
+        let mut b = Block::new(id, "shop=#".into(), "select * from lab.cart_lines;".into());
+        b.mark = Mark::Running;
+        t.blocks.push(b);
+        let result = cart_lines(rows);
+        let (lines, mark, _) = t.take_result(id, &result, false, false, cx);
+        t.push_lines(id, lines, mark, cx);
+        if let Some(b) = t.blocks.iter_mut().find(|b| b.id == id) {
+            b.mark = Mark::Ok;
+            b.finished = Some(chrono::Local::now());
+        }
+    }
+
+    /// Average time of `n` frames, each a fresh render of the whole tab.
+    fn frames(cx: &mut TestAppContext, window: gpui_kit::AnyWindowHandle, n: u32) -> std::time::Duration {
+        cx.update_window(window, |_, window, cx| {
+            let at = std::time::Instant::now();
+            for _ in 0..n {
+                window.refresh();
+                window.render_frame(cx);
+            }
+            at.elapsed() / n
+        })
+        .expect("the test window is open")
+    }
+
+    /// Run 9: an agent's 7,000-row select pegged the app at 100% CPU (every
+    /// frame laid out every block, scanned every line, parsed every
+    /// statement). A frame of a transcript with big results costs what the
+    /// blocks in view cost: a 7,000- or 50,000-row block about as much as a
+    /// 50-row one, and blocks out of view almost nothing. Idle, nothing
+    /// asks for frames.
+    #[gpui_kit::test]
+    fn big_results_draw_in_a_frame_s_budget(cx: &mut TestAppContext) {
+        let mut took: Vec<(String, std::time::Duration)> = Vec::new();
+        let (window, tab) = open_tab(cx);
+        // One block: 50 rows, then 7,000, then 50,000.
+        for rows in [50usize, 7000, 50_000] {
+            tab.update(cx, |t, cx| {
+                t.blocks.clear();
+                push_result(t, rows, cx);
+            });
+            frames(cx, window, 2);
+            took.push((format!("1 block of {rows}"), frames(cx, window, 10)));
+        }
+        // A long transcript: 12 blocks of 7,000 rows and one of 50,000.
+        tab.update(cx, |t, cx| {
+            t.blocks.clear();
+            for _ in 0..12 {
+                push_result(t, 7000, cx);
+            }
+            push_result(t, 50_000, cx);
+        });
+        tab.update(cx, |t, _| t.draw_all_blocks = true);
+        frames(cx, window, 2);
+        took.push(("13 blocks, all drawn (before)".into(), frames(cx, window, 5)));
+        tab.update(cx, |t, _| t.draw_all_blocks = false);
+        frames(cx, window, 2);
+        let spacers = tab.read_with(cx, |t, _| t.offscreen_spacers().len());
+        took.push((format!("13 blocks, {spacers} as spacers (after)"), frames(cx, window, 10)));
+        // Idle: no clock, no animation asks for frames.
+        cx.run_until_parked();
+        tab.read_with(cx, |t, _| {
+            assert!(!t.ticking, "idle: the clock stopped");
+            assert!(t.arrival_look().is_none_or(|(_, look)| !look.moving), "idle: nothing moving");
+        });
+        // Scrolled to the top, the first block is drawn again, the last
+        // (now far below) is a spacer.
+        let (first, last) = tab.read_with(cx, |t, _| (t.blocks[0].id, t.blocks[11].id));
+        tab.update(cx, |t, _| t.scroll.set_offset(gpui_kit::point(gpui_kit::px(0.), gpui_kit::px(0.))));
+        frames(cx, window, 3);
+        cx.update_window(window, |_, window, cx| {
+            window.render_frame(cx);
+            let spacer = |id: u64| window.try_find(ElementId::NamedInteger("terminal-block-spacer".into(), id)).is_some();
+            assert!(!spacer(first), "in view: drawn");
+            assert!(spacer(last), "far out of view: a spacer");
+        })
+        .expect("the test window is open");
+        // Measured 16 Dec (debug build, headless): one block of 50 / 7,000
+        // / 50,000 rows 2.3 / 4.8 / 4.2 ms a frame; 13 big blocks all drawn
+        // 52.3 ms, with the 11 out of view as spacers 8.4 ms. Debug bounds
+        // (release is several times faster): 40 ms a frame.
+        let words = took.iter().map(|(w, d)| format!("{w}: {:.1} ms", d.as_secs_f64() * 1000.)).collect::<Vec<_>>().join(" · ");
+        let ms = |i: usize| took[i].1;
+        let budget = std::time::Duration::from_millis(40);
+        let small = ms(0);
+        for i in [1, 2] {
+            assert!(ms(i) < budget && ms(i) < (small * 3).max(small + std::time::Duration::from_millis(10)), "a big block costs a frame about what a small one does: {words}");
+        }
+        assert!(spacers >= 10, "the blocks out of view are spacers: {words}");
+        assert!(ms(4) < budget && ms(4) < ms(3), "a long transcript fits a frame: {words}");
+    }
+
+    /// Run 9: while the app holds the agent, the strip says what it waits
+    /// for in the app's words; the held time joins its run's time.
+    #[gpui_kit::test]
+    fn a_held_agent_says_so_and_its_run_counts_the_hold(cx: &mut TestAppContext) {
+        let (window, tab) = open_tab(cx);
+        let words = ElementId::from("terminal-strip-words");
+        tab.update(cx, |t, cx| {
+            t.set_agent(jnana_db::AgentSession { name: "Claude Code".into(), read_only: false, ask_writes: false }, cx);
+            t.set_agent_connected(true, cx);
+            t.set_agent_hold_words(Some("Qa26Bot is waiting for you to close Preferences".into()), cx);
+        });
+        cx.update_window(window, |_, window, cx| {
+            window.render_frame(cx);
+            assert_eq!(window.find(words.clone()).label(), Some("Qa26Bot is waiting for you to close Preferences."));
+        })
+        .expect("the test window is open");
+        tab.update(cx, |t, cx| t.set_agent_hold_words(None, cx));
+        cx.update_window(window, |_, window, cx| {
+            window.render_frame(cx);
+            assert!(window.find(words.clone()).label().is_some_and(|l| l.contains("is working in this tab")), "back to working");
+        })
+        .expect("the test window is open");
+        tab.update(cx, |t, cx| {
+            t.set_agent_held(Some((std::time::Duration::from_millis(7_300), "to close Preferences".into())));
+            // What run_as_agent does with it for a real run.
+            t.collab.held_launch = t.collab.held_next.take();
+            let mut b = agent_block(1, None);
+            b.run_by = RunBy::Agent;
+            b.mark = Mark::Running;
+            t.blocks.push(b);
+            t.next_block = 2;
+            t.start_running(1, gpui_kit::Task::ready(()), cx);
+            let running = t.running.take().expect("running");
+            t.stamp_times(&running);
+            let b = t.blocks.last().expect("the block");
+            assert_eq!(b.held, Some(std::time::Duration::from_millis(7_300)));
+            assert!(b.elapsed >= std::time::Duration::from_millis(7_300), "the hold is part of the wait: {:?}", b.elapsed);
+            assert_eq!(b.took.as_deref(), Some("7.3 s waiting for you to close Preferences"), "no server time here: the hold alone");
+        });
     }
 
     /// Run 8: an asked statement you changed before Run says so.

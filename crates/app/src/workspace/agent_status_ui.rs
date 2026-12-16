@@ -551,7 +551,12 @@ impl Workspace {
         let hold = crate::agents::hold_of(connection, cx);
         let frees = hold.as_ref().and_then(|h| h.left).map(|(_, frees)| crate::agent_status::clock(local(frees)));
         let released = AgentSteps::try_global(cx).and_then(|s| s.read(cx).facts(connection).released.map(|(at, _)| crate::agent_status::clock(at)));
-        let word = status_word(st.tone, frees, released);
+        // Run 9: waiting, the header says what for, as the status bar does
+        // ("Waiting for you to close Preferences").
+        let word = match (&st.tone, &st.chip) {
+            (Some(AgentTone::Waiting), Some(chip)) => chip.text.to_string(),
+            _ => status_word(st.tone, frees, released),
+        };
         let known = agent != "Agent" && !agent.is_empty();
         let mark: AnyElement = if known && st.tone.is_some() {
             jnana_ui::agent_details("agent-status-agent", agent, cx).trigger(jnana_ui::AgentTrigger::Mark).into_any_element()
@@ -588,7 +593,8 @@ impl Workspace {
             menu.item(PopupMenuItem::new("Close finished agent terminals").disabled(finished == 0).on_click(move |_, window, cx| {
                 _ = me.update(cx, |this, cx| this.close_finished_agent_terminals(connection, window, cx));
             }))
-        });
+        })
+        .on_open_change(jnana_ui::menu_open_tracker("the agent's More menu"));
         let confirm = view.hold.as_ref().map(|hold| self.release_confirm_popover(connection, &name, hold, cx));
         let more = div().relative().flex_none().child(more).children(confirm.map(|c| div().absolute().right_0().bottom_0().child(c)));
         let title = h_flex()

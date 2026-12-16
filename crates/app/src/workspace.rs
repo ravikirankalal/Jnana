@@ -1970,6 +1970,7 @@ impl Workspace {
                     },
                 ))
             })
+            .on_open_change(jnana_ui::menu_open_tracker("the Explain menu"))
             .into_any_element()
     }
 
@@ -2194,7 +2195,8 @@ impl Workspace {
                                         .tooltip("Tab menu")
                                         .dropdown_menu(move |menu, window, cx| {
                                             query_tab_menu(menu, &menu_workspace, &menu_tab, window, cx)
-                                        }),
+                                        })
+                                        .on_open_change(jnana_ui::menu_open_tracker("the tab menu")),
                                 )
                             })
                             // A scratch tab closes only with its connection.
@@ -2330,6 +2332,7 @@ impl Workspace {
                     _ = table.update(cx, |ws, cx| ws.run_command(ShellCommand::NewTableTab, window, cx));
                 }))
             })
+            .on_open_change(jnana_ui::menu_open_tracker("the New tab menu"))
     }
 
     /// Each query tab's label: whole titles while they fit the row; else the
@@ -2386,21 +2389,19 @@ impl Workspace {
         let key = tab.read(cx).session_key_or_primary(cx).unwrap_or(SessionKey::first(id));
         let current = connections.current_schema(key);
         let choices = SchemaMenu::choices(id, current.as_ref(), cx);
+        // Run 8: a table or view tab shows the table's own location
+        // ("Shop / shop / lab / cart_lines"), never its session's schema
+        // (that session may be shared until the tab runs; it isn't switched).
+        let target = tab.read(cx).table_target().map(|t| (t.schema().clone(), t.name().clone()));
+        let shown_schema = target.as_ref().map(|(s, _)| s.clone()).or_else(|| current.clone());
         let mut parts: Vec<SharedString> = vec![profile.display_name().into()];
-        let database_is_schema = current.as_ref().is_some_and(|s| s.eq_ignore_ascii_case(&profile.database));
+        let database_is_schema = shown_schema.as_ref().is_some_and(|s| s.eq_ignore_ascii_case(&profile.database));
         if !profile.database.is_empty() && profile.database != profile.display_name() && !database_is_schema {
             parts.push(profile.database.clone().into());
         }
         let theme = cx.theme().clone();
-        let show_schema = connected && (current.is_some() || !choices.is_empty());
-        // A table tab's table, schema-qualified when the session is elsewhere.
-        let table: Option<SharedString> = tab.read(cx).table_target().map(|t| {
-            if show_schema && current.as_ref() == Some(t.schema()) {
-                t.name().clone()
-            } else {
-                format!("{}.{}", t.schema(), t.name()).into()
-            }
-        });
+        let show_schema = target.is_none() && connected && (current.is_some() || !choices.is_empty());
+        let table: Option<SharedString> = target.as_ref().map(|(_, name)| name.clone());
         let last = parts.len() - 1;
         let named = tab.read(cx).location_name().is_some();
         let mut path = h_flex().flex_1().min_w_0().gap_1().items_center();
@@ -2440,10 +2441,15 @@ impl Workspace {
                         let menu = SchemaMenu::build(menu, key, current.clone(), &choices, &hover, pick);
                         // "Make this the default" (phase 11f): sets Opens in.
                         jnana_query::default_schema::menu_item(menu, key.connection, current.clone(), cx)
-                    }),
+                    })
+                    .on_open_change(jnana_ui::menu_open_tracker("the schema menu")),
             );
         }
         if let Some(table) = table {
+            if let Some((schema, _)) = &target {
+                // Not a button: a table tab's schema is its table's own.
+                path = path.child("/").child(div().id("path-schema").test_support().aria_label(schema.clone()).truncate().child(schema.clone()));
+            }
             path = path
                 .child("/")
                 .child(div().id("path-table").test_support().min_w_0().truncate().text_color(theme.foreground).child(table));
@@ -3004,9 +3010,12 @@ impl Workspace {
                     })
                     // As in the approved mockup: plain gaps, no dividers.
                     .when_some(known(&info.current_database), |bar, db| bar.left(segment(db).text_color(muted)))
+                    // Run 8: a table or view tab shows its table's schema
+                    // (as its path does), not its session's.
                     .when_some(
-                        connections
-                            .current_schema(key)
+                        self.active_tab()
+                            .and_then(|t| t.read(cx).table_target().map(|t| t.schema().clone()))
+                            .or_else(|| connections.current_schema(key))
                             .filter(|s| s.as_ref() != info.current_database && !s.trim().is_empty()),
                         |bar, schema| bar.left(segment(schema).text_color(muted)),
                     )

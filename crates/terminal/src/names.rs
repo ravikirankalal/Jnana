@@ -118,6 +118,12 @@ fn name_one(input: &str, start: Option<usize>, sql: &str, engine: Engine, who: &
             }
         }
         Above::OtherComment => None,
+        // Run 9: an asked statement you edited (its name line gone with
+        // the edit) is still the one the agent asked for: its name, never
+        // one Jnana makes up from the SQL ("Value").
+        Above::Nothing if i == 0 && who.ask.is_some_and(|(asked, _)| !clean(asked).is_empty()) => {
+            who.ask.map(|(asked, agent)| BlockName::new(clean(asked), NameBy::Agent(agent.to_string())))
+        }
         Above::Nothing if who.names_on => api::generate(sql, engine).map(|s| BlockName::new(s, NameBy::Jnana)),
         Above::Nothing => None,
     }
@@ -326,6 +332,25 @@ pub(crate) mod api {
         let q = h.query(jnana_db::history::QueryKey::of(connection, engine, sql)).ok()??;
         let (name, by) = (q.name?, q.named_by.as_ref().map(name_by)?);
         (by != NameBy::Jnana).then(|| BlockName::new(name, by))
+    }
+}
+
+#[cfg(test)]
+mod ask_name_tests {
+    use super::*;
+
+    /// Run 9: the Run box's statement keeps the agent's name, run as asked
+    /// or edited (even with its name line gone); a name you typed wins.
+    #[test]
+    fn an_edited_ask_keeps_the_agent_s_name() {
+        let who = Who { names_on: true, ask: Some(("Mark 1042 shipped", "Qa26Bot")), ..Who::default() };
+        let agent = Some(BlockName::new("Mark 1042 shipped", NameBy::Agent("Qa26Bot".into())));
+        let as_asked = "-- jnana: Mark 1042 shipped\nupdate orders set value = 1 where id = 1042;";
+        assert_eq!(plan(as_asked, &[Some("update orders set value = 1 where id = 1042")], Engine::Postgres, &who, true).names, vec![agent.clone()]);
+        let edited = "update orders set value = 2 where id = 1042;";
+        assert_eq!(plan(edited, &[Some("update orders set value = 2 where id = 1042")], Engine::Postgres, &who, true).names, vec![agent], "not \"Value\"");
+        let renamed = "-- jnana: My fix\nupdate orders set value = 2 where id = 1042;";
+        assert_eq!(plan(renamed, &[Some("update orders set value = 2 where id = 1042")], Engine::Postgres, &who, true).names, vec![Some(BlockName::new("My fix", NameBy::User))]);
     }
 }
 

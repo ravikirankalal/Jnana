@@ -137,6 +137,10 @@ pub struct Hub {
     /// last answer, by session token: (merged-away id, kept id). The next
     /// answer to that session says so, whatever handle it used.
     merged_since: std::collections::HashMap<String, Vec<(uuid::Uuid, uuid::Uuid)>>,
+    /// Run 10: the registered name of a session that ended, by its program
+    /// and each connection it held (and `None`): its rows keep that name
+    /// after it left, never the program's ("Claude Code connected").
+    left_names: std::collections::HashMap<(String, Option<uuid::Uuid>), String>,
 }
 
 struct GlobalHub(Entity<Hub>);
@@ -693,6 +697,19 @@ impl Hub {
         cx.notify();
     }
 
+    /// Run 9: the agent closed its MCP connection (its bridge said
+    /// goodbye): its session ends now, not after the grace. Its name is
+    /// free again and its connections are no longer held; its terminals
+    /// stay the user's. The tokens that ended.
+    fn end(&mut self, id: ClientId, cx: &mut Context<Self>) -> Vec<String> {
+        let token = self.session_token(id);
+        self.remove(id, cx);
+        if let Some(s) = token.as_deref().and_then(|t| self.sessions.get_mut(t)) {
+            s.end_now(chrono::Utc::now());
+        }
+        self.expire(cx)
+    }
+
     /// Sessions past the grace go: their terminals stay the user's, and
     /// no longer offer Release (14i).
     /// The tokens that expired.
@@ -702,6 +719,12 @@ impl Hub {
             return Vec::new();
         }
         for s in &gone {
+            if let Some(name) = &s.identity.name {
+                for (c, _) in &s.holds {
+                    self.left_names.insert((s.name.clone(), Some(*c)), name.clone());
+                }
+                self.left_names.insert((s.name.clone(), None), name.clone());
+            }
             self.requests.drop_session(&s.token);
             record::forget_session(&s.token, cx);
             if let Some(live) = self.live.remove(&s.token) {
@@ -742,8 +765,14 @@ enum Job {
     /// reply is its id and session, or why not.
     Hello { name: String, path: String, session: Option<String>, peer: HelloPeer, stream: UnixStream, reply: HelloReply },
     Call { client: ClientId, id: Value, tool: String, args: Value, reply: std::sync::mpsc::Sender<Value> },
-    Bye { client: ClientId },
+    /// The client's socket closed. `ended`: its bridge said goodbye first
+    /// (the agent closed its MCP connection), so its session ends at once
+    /// (Run 9): its name and connections free now, not after the grace.
+    Bye { client: ClientId, ended: bool },
 }
+
+/// The bridge's last line when the agent closes its MCP connection.
+pub(crate) const GOODBYE: &str = "goodbye";
 
 /// 17g: what a hello says of the agent beyond its program: the name it
 /// registered when `register` was its first call (the bridge sends it with
@@ -831,7 +860,7 @@ fn serve(stream: UnixStream, tx: mpsc::UnboundedSender<Job>, stop: Arc<AtomicBoo
         Ok(Ok(welcome)) => {
             let client = welcome.client;
             if !write(&mut writer, &welcome_line(&welcome)) {
-                let _ = tx.unbounded_send(Job::Bye { client });
+                let _ = tx.unbounded_send(Job::Bye { client, ended: false });
                 return;
             }
             client
@@ -843,6 +872,7 @@ fn serve(stream: UnixStream, tx: mpsc::UnboundedSender<Job>, stop: Arc<AtomicBoo
         Err(_) => return,
     };
 
+    let mut ended = false;
     for line in lines {
         let Ok(line) = line else { break };
         if stop.load(Ordering::SeqCst) {
@@ -853,6 +883,10 @@ fn serve(stream: UnixStream, tx: mpsc::UnboundedSender<Job>, stop: Arc<AtomicBoo
         }
         let answer = match serde_json::from_str::<Value>(&line) {
             Err(e) => reply_line(&Value::Null, Err(err(Code::Internal, format!("not JSON: {e}")))),
+            Ok(v) if v.get(GOODBYE) == Some(&json!(true)) => {
+                ended = true;
+                break;
+            }
             Ok(v) => {
                 let id = v.get("id").cloned().unwrap_or(Value::Null);
                 match v.get("tool").and_then(Value::as_str) {
@@ -874,7 +908,7 @@ fn serve(stream: UnixStream, tx: mpsc::UnboundedSender<Job>, stop: Arc<AtomicBoo
             break;
         }
     }
-    let _ = tx.unbounded_send(Job::Bye { client });
+    let _ = tx.unbounded_send(Job::Bye { client, ended });
 }
 
 /// Binds the socket, private to the user; `None` (logged) when it can't.
@@ -1110,10 +1144,14 @@ pub fn start(window: AnyWindowHandle, startup: Entity<Startup>, cx: &mut App) {
                     })
                     .detach();
                 }
-                Job::Bye { client } => {
+                Job::Bye { client, ended } => {
+                    let target = target.clone();
                     _ = cx.update(|cx| {
                         if let Some(hub) = Hub::try_global(cx) {
-                            hub.update(cx, |h, cx| h.remove(client, cx));
+                            let gone = hub.update(cx, |h, cx| if ended { h.end(client, cx) } else { h.remove(client, cx); Vec::new() });
+                            if !gone.is_empty() {
+                                resume::let_go(&gone, &target, cx);
+                            }
                         }
                     });
                 }
@@ -1249,7 +1287,9 @@ pub fn shown_name(connection: Option<uuid::Uuid>, program: &str, cx: &App) -> St
         .find(|s| holds(s) && s.held_by.is_some())
         .or_else(|| (attached.len() == 1).then(|| attached[0]))
         .or_else(|| named.iter().find(|s| holds(s)));
-    pick.map(|s| s.label().to_string()).unwrap_or_else(|| program.to_string())
+    // Run 10: a session that ended keeps its name on what it did there.
+    let left = || h.left_names.get(&(program.to_string(), connection)).or_else(|| h.left_names.get(&(program.to_string(), None))).cloned();
+    pick.map(|s| s.label().to_string()).or_else(left).unwrap_or_else(|| program.to_string())
 }
 
 /// B2 (Run 7): the one name the user knows client `client` by in what Jnana

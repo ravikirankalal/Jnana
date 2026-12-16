@@ -6,7 +6,7 @@
 use std::collections::HashMap;
 use std::time::{Duration, Instant};
 
-use gpui_kit::{App, Context, Window};
+use gpui_kit::{App, Context, SharedString, Window};
 use jnana_db::{HistoryEntry, Runner};
 
 use super::TerminalTab;
@@ -97,6 +97,14 @@ pub struct BlockFacts {
 /// The agent's side of a terminal.
 #[derive(Default)]
 pub(crate) struct Collab {
+    /// Run 9: how long the app held the agent's call before it ran, and
+    /// why ("to close Preferences"), for its next real run here.
+    pub held_next: Option<(std::time::Duration, gpui_kit::SharedString)>,
+    /// That hold, taken by `run_as_agent`, for the run it starts.
+    pub held_launch: Option<(std::time::Duration, gpui_kit::SharedString)>,
+    /// Run 9: while the app holds the agent, what it waits for ("Qa26Bot
+    /// is waiting for you to close Preferences"): the strip says it.
+    pub hold_words: Option<String>,
     /// The agent's next input, on its own line above the user's prompt.
     pub line: Option<AgentLine>,
     /// A statement the agent put in the user's prompt to run.
@@ -528,6 +536,11 @@ impl TerminalTab {
         if !who.is_empty() && !mark.dry_run {
             self.pin_agent_autocommit(&who, cx);
         }
+        // Run 9: the app's hold before this call belongs to its real run
+        // (a dry run doesn't take it; it waits for the run after).
+        if !mark.dry_run {
+            self.collab.held_launch = self.collab.held_next.take();
+        }
         // WC: the write card's tick, as it showed when the user allowed this
         // statement, decides whether it commits at once; else the agent's mode.
         let ticked = if mark.dry_run { None } else { self.collab.tick_for_next_run.take() };
@@ -604,6 +617,26 @@ impl TerminalTab {
         self.follow(cx);
         cx.notify();
         Ok(())
+    }
+
+    /// Run 9: the app held the agent's call `held.0` before it reached
+    /// this terminal, waiting for the user (`held.1`: "to close
+    /// Preferences"). The next real run `run_as_agent` starts takes it:
+    /// its time includes the hold, and its tooltip says so. `None` clears.
+    pub fn set_agent_held(&mut self, held: Option<(std::time::Duration, SharedString)>) {
+        self.collab.held_next = held;
+    }
+
+    /// Run 9: while the app holds the agent (a dialog of the user's is
+    /// open), the strip says what it waits for, as the app words it
+    /// ("Qa26Bot is waiting for you to close Preferences"); `None` when
+    /// it goes on.
+    pub fn set_agent_hold_words(&mut self, words: Option<String>, cx: &mut Context<Self>) {
+        let words = words.map(|w| w.trim().to_string()).filter(|w| !w.is_empty());
+        if self.collab.hold_words != words {
+            self.collab.hold_words = words;
+            cx.notify();
+        }
     }
 
     /// The pending ask.

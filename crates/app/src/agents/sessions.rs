@@ -64,6 +64,13 @@ impl SessionRec {
         self.held_by.is_none() && self.detached_at.is_some_and(|at| now.signed_duration_since(at).to_std().is_ok_and(|d| d >= GRACE))
     }
 
+    /// Its agent closed the connection for good (Run 9): past the grace
+    /// now, so it expires at once.
+    pub fn end_now(&mut self, now: DateTime<Utc>) {
+        self.held_by = None;
+        self.detached_at = Some(now - chrono::Duration::from_std(GRACE).expect("grace"));
+    }
+
     fn same_client(&self, name: &str, path: &str) -> bool {
         self.name == name && self.path == path
     }

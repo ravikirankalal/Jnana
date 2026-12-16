@@ -185,11 +185,13 @@ impl Workspace {
                     let fill: menu_search::Fill = Rc::new(move |menu, search, query, _, cx| tab_list_menu(menu, search, query, &ws, cx));
                     menu_search::searchable(menu, placeholder.clone(), fill, window, cx)
                 })
+                .on_open_change(jnana_ui::menu_open_tracker("the tab list"))
         };
         let more = jnana_ui::bar_icon_button("tab-more", AppIcon::More)
             .accessibility_label("More")
             .tooltip("More")
-            .dropdown_menu_with_anchor(Anchor::TopRight, move |menu, _, cx| pane_menu(menu, &ws, cx));
+            .dropdown_menu_with_anchor(Anchor::TopRight, move |menu, _, cx| pane_menu(menu, &ws, cx))
+            .on_open_change(jnana_ui::menu_open_tracker("the tab bar's More menu"));
         Some(
             h_flex()
                 .id("bar-end")

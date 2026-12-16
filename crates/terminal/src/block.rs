@@ -366,6 +366,10 @@ pub struct Block {
     /// 24.1 s fetching 7,000 rows"); `None` when there is nothing to add.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub took: Option<String>,
+    /// Run 9: how long the app held the agent's call before it ran here
+    /// (the user had a dialog open); part of `elapsed`.
+    #[serde(default, skip_serializing_if = "Option::is_none", with = "opt_millis")]
+    pub held: Option<Duration>,
     /// Run 8: a statement an agent asked you to run that you changed
     /// before Run: "edited and run by you".
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
@@ -1551,6 +1555,7 @@ impl Block {
             elapsed: Duration::ZERO,
             server: None,
             took: None,
+            held: None,
             edited: false,
             finished: None,
             shown: PAGE_LINES,
@@ -1907,12 +1912,15 @@ mod opt_millis {
 /// opening a session), the time from each send to its answer arriving
 /// (the server's, then fetching and decoding the rows), and the rest
 /// (taking the rows in and showing them).
-#[derive(Debug, Clone, Copy, Default, PartialEq)]
+#[derive(Debug, Clone, Default, PartialEq)]
 pub struct RunTiming {
     pub server: Option<Duration>,
     pub before_send: Duration,
     pub answered: Duration,
     pub rows: usize,
+    /// Run 9: the app held the agent's call this long before it came
+    /// here, and why ("to close Preferences"); part of the wait.
+    pub held: Option<(Duration, String)>,
 }
 
 /// A part of the wait worth naming: at least 0.5 s, or a quarter of it.
@@ -1939,11 +1947,21 @@ impl RunTiming {
     /// 1.2 s showing them". `None` when the server's time is the wait (or
     /// nothing reached the server and nothing else is worth saying).
     pub fn words(&self, waited: Duration) -> Option<String> {
-        let server = self.server?;
-        let gap = waited.saturating_sub(server);
+        // Run 9: a hold before the call comes first: "7.3 s waiting for
+        // you to close Preferences".
+        let held = self.held.as_ref().filter(|(d, _)| worth_naming(*d, waited)).map(|(d, why)| {
+            let why = why.trim();
+            let why = why.strip_prefix("waiting ").unwrap_or(why);
+            let why = if why.starts_with("for ") { why.to_string() } else { format!("for you {why}") };
+            format!("{} waiting {why}", crate::prompt::duration(*d))
+        });
+        let ran = waited.saturating_sub(self.held.as_ref().map(|(d, _)| *d).unwrap_or_default());
+        let Some(server) = self.server else { return held };
+        let gap = ran.saturating_sub(server);
         if !worth_naming(gap, waited) {
-            return None;
+            return held.map(|h| format!("{h} · {} on the server", crate::prompt::duration(server)));
         }
+        let waited = ran;
         let rows = match self.rows {
             0 => String::new(),
             1 => " 1 row".to_string(),
@@ -1951,7 +1969,8 @@ impl RunTiming {
         };
         let fetching = self.answered.saturating_sub(server);
         let showing = waited.saturating_sub(self.before_send).saturating_sub(self.answered);
-        let mut parts = vec![format!("{} on the server", crate::prompt::duration(server))];
+        let mut parts: Vec<String> = held.into_iter().collect();
+        parts.push(format!("{} on the server", crate::prompt::duration(server)));
         if worth_naming(self.before_send, waited) {
             parts.push(format!("{} before it was sent", crate::prompt::duration(self.before_send)));
         }
@@ -1978,19 +1997,32 @@ mod timing_tests {
     /// the rest went, by name and size.
     #[test]
     fn a_long_wait_says_where_it_went() {
-        let t = RunTiming { server: Some(ms(40)), before_send: ms(10), answered: ms(24_140), rows: 7000 };
+        let t = RunTiming { server: Some(ms(40)), before_send: ms(10), answered: ms(24_140), rows: 7000, held: None };
         assert_eq!(t.words(ms(24_300)).as_deref(), Some("40 ms on the server · 24.1 s fetching 7,000 rows"));
-        let t = RunTiming { server: Some(ms(40)), before_send: ms(5), answered: ms(60), rows: 7000 };
+        let t = RunTiming { server: Some(ms(40)), before_send: ms(5), answered: ms(60), rows: 7000, held: None };
         assert_eq!(t.words(ms(3_065)).as_deref(), Some("40 ms on the server · 3.0 s showing the rows"));
-        let t = RunTiming { server: Some(ms(40)), before_send: ms(2_000), answered: ms(45), rows: 1 };
+        let t = RunTiming { server: Some(ms(40)), before_send: ms(2_000), answered: ms(45), rows: 1, held: None };
         assert_eq!(t.words(ms(2_050)).as_deref(), Some("40 ms on the server · 2.0 s before it was sent"));
+    }
+
+    /// Run 9: a call the app held while you had Preferences open: the
+    /// hold comes first, and is part of the wait.
+    #[test]
+    fn a_held_call_says_what_it_waited_for() {
+        let held = Some((ms(7_300), "to close Preferences".to_string()));
+        let t = RunTiming { server: Some(ms(6)), before_send: ms(1), answered: ms(8), rows: 3, held: held.clone() };
+        assert_eq!(t.words(ms(7_312)).as_deref(), Some("7.3 s waiting for you to close Preferences · 6 ms on the server"));
+        let t = RunTiming { server: Some(ms(6)), before_send: ms(1), answered: ms(2_008), rows: 7000, held };
+        assert_eq!(t.words(ms(9_312)).as_deref(), Some("7.3 s waiting for you to close Preferences · 6 ms on the server · 2.0 s fetching 7,000 rows"));
+        let t = RunTiming { held: Some((ms(7_300), "waiting for you to close Preferences".into())), ..RunTiming::default() };
+        assert_eq!(t.words(ms(7_300)).as_deref(), Some("7.3 s waiting for you to close Preferences"), "no server time (a client command): the hold alone");
     }
 
     /// When the server's time is the wait, or nothing reached the server,
     /// there is nothing to add.
     #[test]
     fn a_wait_that_is_the_server_s_time_adds_nothing() {
-        let t = RunTiming { server: Some(ms(40)), before_send: ms(1), answered: ms(42), rows: 3 };
+        let t = RunTiming { server: Some(ms(40)), before_send: ms(1), answered: ms(42), rows: 3, held: None };
         assert_eq!(t.words(ms(48)), None);
         assert_eq!(RunTiming::default().words(ms(5_000)), None, "a client command: its time is the wait");
         assert_eq!(grouped(7000), "7,000");

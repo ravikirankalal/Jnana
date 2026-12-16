@@ -1705,7 +1705,8 @@ fn more_button(view: &WeakEntity<ScriptsView>, id: &SharedString, target: Target
         .dropdown_menu_with_anchor(Anchor::TopRight, move |menu, window, _| {
             target_menu(&menu_view, target.clone(), menu, window)
         })
-        .on_open_change(move |open, _, cx| {
+        .on_open_change(move |open, window, cx| {
+            jnana_ui::menu_open_tracker("the Scripts menu")(open, window, cx);
             let id = open_id.clone();
             let open = *open;
             _ = open_view.update(cx, |this, cx| {

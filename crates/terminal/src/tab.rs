@@ -214,6 +214,9 @@ struct Running {
     answered: Duration,
     /// Rows its statements returned, for the time tooltip.
     rows: usize,
+    /// Run 9: how long the app held the agent's call before it came here,
+    /// and why ("to close Preferences"): part of what the user waited.
+    held: Option<(Duration, SharedString)>,
     _task: Task<()>,
     /// macOS: no App Nap while a statement runs, so the result is shown
     /// the moment it arrives, also with Jnana in the background.
@@ -453,6 +456,16 @@ pub struct TerminalTab {
     save_due: Option<Task<()>>,
     /// This terminal's file writes, in order, off the UI thread.
     writer: store::Writer,
+    /// Run 9: which transcript item each block was drawn as last frame
+    /// (block id, item index), to find its bounds in the scroll handle: a
+    /// block well out of view is drawn as a spacer of its last height.
+    block_items: Vec<(u64, usize)>,
+    /// Draws every block in full (no spacers): the headless timing test's
+    /// "before".
+    pub(crate) draw_all_blocks: bool,
+    /// Run 9: whether each block's statements write, by (block id,
+    /// statement count): parsed once, not every frame.
+    writes_cache: std::cell::RefCell<HashMap<(u64, usize), bool>>,
 }
 
 impl EventEmitter<TerminalEvent> for TerminalTab {}
@@ -600,6 +613,9 @@ impl TerminalTab {
             _subscriptions: subscriptions,
             save_due: None,
             writer: store::Writer::default(),
+            block_items: Vec::new(),
+            draw_all_blocks: false,
+            writes_cache: Default::default(),
         };
         // A new terminal starts at the top (nothing to scroll); a restored
         // one opens at its foot, the prompt in view.
@@ -1347,6 +1363,22 @@ impl TerminalTab {
         cx.notify();
     }
 
+    /// Whether block `b` writes (its statements parsed once; Run 9: the
+    /// transaction line asked every block every frame).
+    pub(crate) fn block_writes(&self, b: &Block) -> bool {
+        let key = (b.id, b.statements.len());
+        if let Some(w) = self.writes_cache.borrow().get(&key) {
+            return *w;
+        }
+        let w = b.writes(self.engine);
+        let mut cache = self.writes_cache.borrow_mut();
+        if cache.len() > 4096 {
+            cache.clear();
+        }
+        cache.insert(key, w);
+        w
+    }
+
     /// Run 8: an agent's Autocommit mode, once in effect here, is its own:
     /// the connection's default is copied for it the first time it counts
     /// (the agent attaches, its write is asked about or runs), so the
@@ -2036,6 +2068,8 @@ impl TerminalTab {
             sent: None,
             answered: Duration::ZERO,
             rows: 0,
+            // An agent's run takes the hold its call had (Run 9).
+            held: self.collab.held_launch.take().filter(|_| self.blocks.iter().any(|b| b.id == block && b.run_by == block::RunBy::Agent)),
             _task: task,
             _awake: awake,
         });
@@ -2062,7 +2096,15 @@ impl TerminalTab {
         self.ticking = true;
         cx.spawn(async move |this, cx| {
             loop {
-                let every = this.read_with(cx, |t, _| if t.running.is_some() { RUN_TICK } else { TXN_TICK }).unwrap_or(TXN_TICK);
+                // Run 9: tenths only in a run's first second; then the
+                // clock repaints once a second (it was ten times a second
+                // for as long as a run took).
+                let every = this
+                    .read_with(cx, |t, _| match &t.running {
+                        Some(r) if r.started.elapsed() < Duration::from_secs(1) => RUN_TICK,
+                        _ => TXN_TICK,
+                    })
+                    .unwrap_or(TXN_TICK);
                 cx.background_executor().timer(every).await;
                 let go_on = this
                     .update(cx, |t, cx| {
@@ -2416,16 +2458,19 @@ impl TerminalTab {
     /// the server's own time stays as data (`Block::server`) and, with
     /// where the rest went, in the time's tooltip.
     fn stamp_times(&mut self, running: &Running) {
-        let waited = running.started.elapsed();
+        let held = running.held.as_ref().map(|(d, _)| *d);
+        let waited = running.started.elapsed() + held.unwrap_or_default();
         let timing = block::RunTiming {
             server: running.server,
             before_send: running.sent.map(|s| s.saturating_duration_since(running.started)).unwrap_or_default(),
             answered: running.answered,
             rows: running.rows,
+            held: running.held.as_ref().map(|(d, why)| (*d, why.to_string())),
         };
         if let Some(b) = self.block_mut(running.block) {
             b.elapsed = waited;
             b.server = running.server;
+            b.held = held;
             b.took = timing.words(waited);
         }
     }
