@@ -966,7 +966,7 @@ impl UserSession {
     ) -> Result<(), ConnectError> {
         // Jnana's own rows say what each step was for (reconnect, settings
         // restored, server checked), not "read the catalog".
-        crate::RECONNECTING.scope((), self.replace_session_now(progress, announce)).await
+        crate::opening(crate::Opening::Again, self.replace_session_now(progress, announce)).await
     }
 
     async fn replace_session_now(

@@ -335,27 +335,55 @@ tokio::task_local! {
     pub(crate) static RUN_AGENT: Option<AgentNote>;
     /// The tab the current run was started from ([`gate::RunRequest::tab`]).
     pub(crate) static RUN_TAB: Option<u64>;
-    /// Set while a user session reconnects ([`UserSession::replace_session`]).
-    pub(crate) static RECONNECTING: ();
+    /// Set while a server session of a connection opens: its first open, or
+    /// a reopen of a lost one (a user session, the UI or cancel connection).
+    pub(crate) static OPENING: Opening;
     /// What Jnana's own statements logged now are for ([`ActivityEntry::own`]).
     pub(crate) static OWN_KIND: OwnKind;
 }
 
-/// Whether the statements logged now are part of a user session's
-/// reconnect.
-pub(crate) fn reconnecting() -> bool {
-    RECONNECTING.try_with(|_| ()).is_ok()
+/// Which open of a server session is under way ([`OPENING`]).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum Opening {
+    First,
+    Again,
 }
 
-/// Runs `work` with Jnana's own rows it logs marked `kind`, during a
-/// reconnect only (elsewhere unmarked: a first connect is not a reconnect).
+/// Runs `work` as the `opening` of a server session: the steps inside it
+/// marked with [`as_own`] say what they were for.
+pub(crate) async fn opening<T>(opening: Opening, work: impl std::future::Future<Output = T>) -> T {
+    OPENING.scope(opening, work).await
+}
+
+/// The kind a step of the open under way is logged as: `kind` names the
+/// reconnect's step; a first open's is its connect counterpart. `None`
+/// outside an open.
+fn own_kind_now(kind: OwnKind) -> Option<OwnKind> {
+    match OPENING.try_with(|o| *o).ok()? {
+        Opening::Again => Some(kind),
+        Opening::First => Some(match kind {
+            OwnKind::Reconnect | OwnKind::Connect => OwnKind::Connect,
+            OwnKind::RestoreSettings | OwnKind::SetUp => OwnKind::SetUp,
+            OwnKind::ServerCheck | OwnKind::ConnectCheck => OwnKind::ConnectCheck,
+        }),
+    }
+}
+
+/// Runs `work` with Jnana's own rows it logs marked as the open's step
+/// `kind` (see [`own_kind_now`]); unmarked outside an open.
 pub(crate) async fn as_own<T>(kind: OwnKind, work: impl std::future::Future<Output = T>) -> T {
-    if reconnecting() { OWN_KIND.scope(kind, work).await } else { work.await }
+    match own_kind_now(kind) {
+        Some(k) => OWN_KIND.scope(k, work).await,
+        None => work.await,
+    }
 }
 
 /// [`as_own`] for a synchronous step (logging one row).
 pub(crate) fn as_own_now<T>(kind: OwnKind, f: impl FnOnce() -> T) -> T {
-    if reconnecting() { OWN_KIND.sync_scope(kind, f) } else { f() }
+    match own_kind_now(kind) {
+        Some(k) => OWN_KIND.sync_scope(k, f),
+        None => f(),
+    }
 }
 
 /// The agent the current run was started for ([`gate::RunRequest::agent`]),
@@ -602,17 +630,26 @@ pub struct ActivityEntry {
 }
 
 /// What one of Jnana's own statements was for (Activity says so instead of
-/// "Jnana read the catalog").
+/// "Jnana read the catalog"): the steps of opening a server session, the
+/// first time or again after it was lost, on every lane (a user session,
+/// the UI connection, the cancel connection).
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 pub enum OwnKind {
-    /// Opening the new server session of a lost one (the `-- reconnect` row).
+    /// Opening a server session the first time (the `-- connect` row).
+    Connect,
+    /// Setting up a new session (the profile's setup and safety statements
+    /// and their checks, `sql_mode`, Oracle's DBMS_OUTPUT).
+    SetUp,
+    /// Reading a new session's server details (version, user, session id,
+    /// type names, current database or schema).
+    ConnectCheck,
+    /// Opening the new server session of a lost one (the `-- reconnect`
+    /// row, a lane's `-- connect` row when it reopens).
     Reconnect,
-    /// Restoring the session's settings on the new session (the profile's
-    /// setup and safety statements and their checks, `sql_mode`, Oracle's
-    /// DBMS_OUTPUT).
+    /// [`OwnKind::SetUp`] on the session that replaced a lost one: its
+    /// settings restored.
     RestoreSettings,
-    /// Reading the new session's server details (version, user, session
-    /// id, type names, current database or schema).
+    /// [`OwnKind::ConnectCheck`] after a reconnect.
     ServerCheck,
 }
 
@@ -620,6 +657,9 @@ impl OwnKind {
     /// The kind as the Activity export writes it.
     pub fn key(self) -> &'static str {
         match self {
+            Self::Connect => "connect",
+            Self::SetUp => "set_up",
+            Self::ConnectCheck => "connect_check",
             Self::Reconnect => "reconnect",
             Self::RestoreSettings => "restore_settings",
             Self::ServerCheck => "server_check",
@@ -1764,7 +1804,8 @@ impl Connection {
         let limit = profile.session_limit();
         let s1_tracer = tracer.for_session(SessionId::FIRST, Arc::new(|_| {}));
         let label = format!("-- connect {} {} (query connection 1 of {limit})", profile.engine.label(), profile.target());
-        let (backend, info) = connect::open_session(&dial, &s1_tracer, &label, &progress).await.inspect_err(&failed)?;
+        let (backend, info) =
+            opening(Opening::First, connect::open_session(&dial, &s1_tracer, &label, &progress)).await.inspect_err(&failed)?;
         let ui_pid: PidCell = Arc::default();
         let ui_tracer = tracer.on_lane(Lane::Ui, ui_pid.clone());
         let ui_label = format!("-- connect {} {} (UI connection)", profile.engine.label(), profile.target());
@@ -1799,10 +1840,11 @@ impl Connection {
         shared.registry.write().push(Arc::downgrade(&s1));
         shared.pool.lock().core.add_idle(SessionId::FIRST, shared.clock.now());
         // Best effort: a server that refuses the read leaves it unknown.
-        let _ = s1.refresh_current_schema().await;
+        let _ = opening(Opening::First, as_own(OwnKind::ServerCheck, s1.refresh_current_schema())).await;
         // Oracle: DBMS_OUTPUT on, so a block's PUT_LINE shows in the tab.
-        s1.enable_tab_output().await;
-        let cancel = detect_cancel(&shared, &s1).await;
+        opening(Opening::First, as_own(OwnKind::RestoreSettings, s1.enable_tab_output())).await;
+        // The cancel connection opens here too (its `-- connect` row).
+        let cancel = opening(Opening::First, detect_cancel(&shared, &s1)).await;
         *shared.capabilities.write() = Capabilities { engine: profile.engine.capabilities(), cancel, session_limit: limit };
         session::start_upkeep(&s1);
         let conn = Arc::new(Self {
@@ -2004,10 +2046,12 @@ impl Connection {
             self.session_limit()
         );
         let s_tracer = self.tracer.for_session(id, Arc::new(|_| {}));
-        let (backend, info) = connect::open_session(&dial, &s_tracer, &label, &|_, _| {}).await.map_err(OpenSessionError::Connect)?;
+        let (backend, info) =
+            opening(Opening::First, connect::open_session(&dial, &s_tracer, &label, &|_, _| {})).await.map_err(OpenSessionError::Connect)?;
         let user = UserSession::new(id, self.shared.clone(), backend, info.clone(), Some(dial.reach));
         // Bounded: this open holds the open lock, which terminals wait on.
-        if tokio::time::timeout(Duration::from_secs(20), user.refresh_current_schema()).await.is_err() {
+        let schema_read = opening(Opening::First, as_own(OwnKind::ServerCheck, user.refresh_current_schema()));
+        if tokio::time::timeout(Duration::from_secs(20), schema_read).await.is_err() {
             log::warn!("open session {id}: the current schema read took longer than 20 s");
             user.close(CLOSE_DRAIN, "-- disconnect: the new session did not answer").await;
             return Err(OpenSessionError::Connect(ConnectError::new(
@@ -2019,7 +2063,8 @@ impl Connection {
             )));
         }
         // Oracle: DBMS_OUTPUT on (bounded like the schema read).
-        if tokio::time::timeout(Duration::from_secs(20), user.enable_tab_output()).await.is_err() {
+        let output_on = opening(Opening::First, as_own(OwnKind::RestoreSettings, user.enable_tab_output()));
+        if tokio::time::timeout(Duration::from_secs(20), output_on).await.is_err() {
             log::warn!("open session {id}: turning on DBMS_OUTPUT took longer than 20 s");
             user.close(CLOSE_DRAIN, "-- disconnect: the new session did not answer").await;
             return Err(OpenSessionError::Connect(ConnectError::new(
@@ -2800,13 +2845,35 @@ mod tests {
                 tracer.record(Origin::Internal, "SELECT table_name FROM information_schema.tables", Instant::now(), Ok("3 rows".into()));
             }
         };
-        futures::executor::block_on(RECONNECTING.scope((), steps(&tracer)));
-        // The same steps of a first connect are not a reconnect.
+        futures::executor::block_on(opening(Opening::Again, steps(&tracer)));
+        // The same steps of a first connect say so.
+        futures::executor::block_on(opening(Opening::First, steps(&tracer)));
+        // Outside an open nothing is marked.
         futures::executor::block_on(steps(&tracer));
         let own: Vec<Option<OwnKind>> = log.since(0).iter().map(|e| e.own).collect();
         use OwnKind::*;
-        assert_eq!(own, [Some(ServerCheck), Some(Reconnect), Some(RestoreSettings), Some(ServerCheck), None, None, None, None, None, None]);
+        assert_eq!(
+            own,
+            [
+                Some(ServerCheck),
+                Some(Reconnect),
+                Some(RestoreSettings),
+                Some(ServerCheck),
+                None,
+                Some(ConnectCheck),
+                Some(Connect),
+                Some(SetUp),
+                Some(ConnectCheck),
+                None,
+                None,
+                None,
+                None,
+                None,
+                None,
+            ]
+        );
         assert_eq!(log.since(0)[1].export_json()["purpose"], "reconnect");
+        assert_eq!(log.since(0)[6].export_json()["purpose"], "connect");
         assert!(log.since(0)[4].export_json().get("purpose").is_none());
     }
 

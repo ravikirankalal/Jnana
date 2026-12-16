@@ -473,6 +473,9 @@ struct Shared {
     on_state: Option<OnState>,
     /// The open metadata session; only the worker replaces it.
     backend: Mutex<Option<Arc<MetaBackend>>>,
+    /// A session was opened before: the next open is a reopen (Activity
+    /// says "reconnected", not "connected").
+    opened_before: std::sync::atomic::AtomicBool,
 }
 
 impl Shared {
@@ -595,6 +598,7 @@ impl MetaScheduler {
             label,
             on_state,
             backend: Mutex::new(None),
+            opened_before: std::sync::atomic::AtomicBool::new(false),
         });
         let worker = Arc::downgrade(&shared);
         crate::runtime().spawn(run_worker(worker));
@@ -661,14 +665,25 @@ async fn open_backend(shared: &Shared) -> Result<Arc<MetaBackend>, String> {
         return Ok(b);
     }
     let started = Instant::now();
-    let opened = (shared.opener)().await.map_err(|e| format!("{e:#}"));
-    shared.tracer.record(
-        Origin::Internal,
-        &shared.label,
-        started,
-        opened.as_ref().map(|_| "opened".to_string()).map_err(Clone::clone),
-    );
+    let again = shared.opened_before.load(std::sync::atomic::Ordering::Relaxed);
+    let how = if again { crate::Opening::Again } else { crate::Opening::First };
+    // Its rows say what they were for: the session id read is a server
+    // check, the `-- connect` row the (re)connect.
+    let opened = crate::opening(how, async {
+        let opened = crate::as_own(crate::OwnKind::ServerCheck, (shared.opener)()).await.map_err(|e| format!("{e:#}"));
+        crate::as_own_now(crate::OwnKind::Reconnect, || {
+            shared.tracer.record(
+                Origin::Internal,
+                &shared.label,
+                started,
+                opened.as_ref().map(|_| "opened".to_string()).map_err(Clone::clone),
+            )
+        });
+        opened
+    })
+    .await;
     let b = Arc::new(opened?);
+    shared.opened_before.store(true, std::sync::atomic::Ordering::Relaxed);
     // Published only while the scheduler is open; one that opened during
     // shutdown is retired at once.
     let late = {
