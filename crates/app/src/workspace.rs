@@ -3610,6 +3610,11 @@ impl Render for Workspace {
                     // Esc closes the Connections popover first; the tab in
                     // front gets the keyboard back.
                     this.focus_front(window, cx);
+                } else if !this.active_tab().is_some_and(|t| t.focus_handle(cx).contains_focused(window, cx)) {
+                    // Run 8: Esc cancels only in the tab that runs, with the
+                    // keyboard there. An Esc that closes a menu or reaches
+                    // here from the sidebar or Activity cancels nothing.
+                    cx.propagate();
                 } else if let Some(tab) = this.active_tab().filter(|t| t.read(cx).waiting_for().is_some()).cloned() {
                     tab.update(cx, |t, cx| t.end_wait(cx));
                 } else if this.active_tab().is_some_and(|t| t.read(cx).is_running()) {

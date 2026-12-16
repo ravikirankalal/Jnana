@@ -2207,6 +2207,7 @@ fn stop_answer(stopped: bool, block: Option<&Value>) -> Value {
         out["block"] = b["block"].clone();
         out["status"] = b["status"].clone();
         out["elapsed_ms"] = b["elapsed_ms"].clone();
+        out["server_ms"] = b["server_ms"].clone();
         if !b["error"].is_null() {
             out["error"] = b["error"].clone();
         }
@@ -2613,7 +2614,11 @@ pub(super) fn block_json(b: &Block) -> Value {
         "highlight": b.highlight,
         "note": b.note,
         "statements": b.statements,
+        // Run 8: elapsed_ms is the user's wait (Enter or send to the last
+        // line); server_ms the server's own time; took says where the rest went.
         "elapsed_ms": b.elapsed.as_millis() as u64,
+        "server_ms": b.server.map(|d| d.as_millis() as u64),
+        "took": b.took,
         "rows_changed": b.rows_changed(),
     });
     // A dry run was rolled back: nothing changed. What it would change is
@@ -2770,7 +2775,7 @@ pub fn tool_list() -> Vec<Value> {
         }),
         json!({
             "name": "stop",
-            "description": "Cancels what your terminal is running. Answers stopped, and for the run: its block, status and elapsed_ms (a cancelled block's error has cancelled_by).",
+            "description": "Cancels what your terminal is running. Answers stopped, and for the run: its block, status, elapsed_ms (how long the run took, from send to its last line) and server_ms (the server's own time, when it said) (a cancelled block's error has cancelled_by).",
             "inputSchema": { "type": "object", "properties": { "terminal": terminal } },
         }),
         json!({

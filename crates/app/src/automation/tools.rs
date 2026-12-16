@@ -225,6 +225,8 @@ fn block_json(b: &Block) -> Value {
         "lines": b.lines.iter().map(|l| json!({ "kind": l.kind, "text": l.text, "link": l.link })).collect::<Vec<_>>(),
         "statements": b.statements,
         "elapsed_ms": b.elapsed.as_millis() as u64,
+        "server_ms": b.server.map(|d| d.as_millis() as u64),
+        "took": b.took,
         "finished": b.finished.map(|f| f.to_rfc3339()),
         "from_settings": b.from_settings,
         "hidden": hidden,
