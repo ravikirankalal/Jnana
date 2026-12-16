@@ -1,0 +1,24 @@
+{
+  "v": 3,
+  "createdOnFiles": {"v": 1, "at": "2026-12-09T10:20:00Z"},
+  "title": "Jnana: engine icons in brand colour",
+  "launch": {"view": "canvas"},
+  "pages": [],
+  "boards": {
+    "Main.dc.html": {"x": 0, "y": 0, "w": 1280, "h": 900, "title": "Light: today, A brand mark, B brand tile, in the title bar tabs, Connections list, sidebar header and status bar"},
+    "Dark.dc.html": {"x": 1360, "y": 0, "w": 1280, "h": 900, "title": "Dark: the same three"},
+    "Sizes.dc.html": {"x": 0, "y": 1020, "w": 1280, "h": 560, "title": "Each mark at 12, 14, 16 and 18 px, plain and on a selected row, light and dark"},
+    "Screens.dc.html": {"x": 0, "y": 1700, "w": 1280, "h": 900, "title": "Component: the strips"},
+    "Mark.dc.html": {"x": 1360, "y": 1700, "w": 40, "h": 40, "title": "Component: one mark"}
+  },
+  "order": ["Main.dc.html", "Dark.dc.html", "Sizes.dc.html", "Screens.dc.html", "Mark.dc.html"],
+  "noteOrder": ["t1", "where", "plan", "bold", "open"],
+  "notes": {
+    "t1": {"kind": "title1", "x": 0, "y": -300, "w": 240, "maxW": 2640, "text": "Engine icons in their brand colour"},
+    "where": {"x": 2720, "y": 0, "w": 560, "fill": "gray", "text": "Where the mark is drawn today (jnana_ui::engine_mark, the shipped marks in crates/ui/assets/icons/engines: Simple Icons CC0 for PostgreSQL, MariaDB and Oracle, Devicon MIT for MySQL). They are already filled shapes, in one colour: foreground when open or selected, else muted. icons.rs says \"No brand colours\" (phase 11f).\n\n1. Connection tabs in the title bar, 14 px (workspace.rs).\n2. Sidebar header, before the connection's name, 12 px.\n3. Status bar, before the server version, 12 px.\n4. ⌘K connection rows, small (palette/view/conns.rs).\n5. Connections page rows, small, and the row's drag preview (explorer/connections.rs).\n6. Start view rows, 18 px (connections/start_view.rs).\n7. New connection dialog, the engine slot, 20 px or two at 14 px (dialog/start.rs).\n\nNot the engine mark: the terminal prompt's \"pg 16\" / \"ora 23ai\" pill and the status bar's Connections pool use the generic database icon; the Agent page shows the bot. They would stay as they are."},
+    "plan": {"x": 2720, "y": 820, "w": 560, "fill": "gray", "text": "Plan\n\nColour: Jnana's tokens for everything but the mark. Brand fills, tuned per theme to stay 3:1 or better as icons on chrome, bg and a selected row:\nlight: PostgreSQL #336791, MySQL #00758F, MariaDB #A9634A (its #C0765A darkened), Oracle #C74634\ndark: #7FA6D6, #4DB3CC, #D58C6E, #E06452\nTiles (B) use the brand colours as they are, with a white mark at 70% of the tile.\n\nType and layout unchanged. The marks stay the shipped ones; only their fill changes.\n\nChecked: contrast (estimated) light 3.9 to 5.2, dark 4.8 to 7.1; white on tile 3.4 (MariaDB) to 6.4. B's tiles on dark chrome are under 3:1 at the edge, but the white mark carries it."},
+    "bold": {"x": 2720, "y": 1640, "w": 560, "fill": "blue", "text": "Recommendation: A, the mark in its brand colour\n\nIt is the smallest change: same shapes, same sizes, a colour that tells PostgreSQL from Oracle at a glance in a row of tabs. At 12 px B's mark shrinks to about 8 px inside the tile and turns into a coloured square, so you read the colour, not the animal.\n\nThe cost is the environment colours. Oracle red sits next to the Production word and the Production tab line, and MariaDB's brown is close to Staging's ochre. The words stay the signal for environment; the mark only says which database. If that reads as too much red, the fallback is A everywhere except Oracle, drawn in the text colour."},
+    "open": {"x": 2720, "y": 2460, "w": 560, "fill": "orange", "text": "To confirm\n\n1. Oracle red beside Production red (see the ledger tab and row). Keep it, or draw Oracle in the text colour?\n2. MariaDB brown is close to Staging ochre in light. Fine, since one is a shape and one a word?\n3. Trademarks: the marks are the real logos (Simple Icons and Devicon redraws, credited in engines/NOTICE.md). In their own colours they look even more like the official logos. Naming the database with its logo is usually fine, but Oracle's guidelines (which cover the MySQL dolphin too) restrict logo use, and the PostgreSQL and MariaDB policies ask for no implied endorsement. Worth a check before shipping colour; the safer path is Jnana's own simplified marks.\n4. MySQL's dolphin in one blue only; its orange is left out so the mark stays one colour."}
+  },
+  "designSystems": []
+}

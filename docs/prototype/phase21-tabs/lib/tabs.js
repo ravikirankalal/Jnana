@@ -608,8 +608,11 @@
 
   /* ---------- LN: line 2 says who waits, and for what (QA Run 5, 15 Dec: "Waiting for you · Qa21Bot" in four situations) ---------- */
   CONNS.shop = { name: 'Shop', short: 'Shop', host: 'localhost:5432', env: null, tabs: 3 };
-  MAKE.line2 = function (t) {
-    var B = 'font: 500 12px/18px ' + t.sans + ';', M = 'font: 400 12px/18px ' + t.sans + ';';
+  MAKE.line2 = function (t, opt) {
+    /* opt.noToday (phase 21b only, the user 16 Dec: no before mocks): hide the “Today (QA Run 5)” cells and shorten those cards.
+       Phase 21 passes nothing, so its board is unchanged. */
+    var NO_TODAY = !!(opt && opt.noToday), TODAY_H = 100;
+    var B ='font: 500 12px/18px ' + t.sans + ';', M = 'font: 400 12px/18px ' + t.sans + ';';
     var och = function (x) { return S(x, c(t.ochre, B + 'white-space: nowrap;')); };
     var bot = function (name) { var a = [ico('bot', 14, t.primary, { s: 'margin-right: 4px; flex: none;' })]; if (name) a.push(S(name, c(t.primary, 'font: 600 12px/18px ' + t.sans + '; flex: none; margin-right: 4px;'))); return a; };
     var pz = function () { var p = X.pause(t); return p; };
@@ -641,7 +644,7 @@
     var pillW = function (x) { return [pz(), S(x, c(t.ochre, 'font: 500 12px/24px ' + t.sans + '; white-space: nowrap;'))]; };
     var card = function (o) {
       var items = [{ s: 'padding: 12px 20px 0;', ms: 'display: none;', m: [], bs: '', rows: [row([S(o.when, c(t.fg, 'font: 400 13px/20px ' + t.sans + ';'))], [], 'white-space: normal;')] }];
-      if (o.today) { items.push({ s: 'padding: 4px 20px 0;', ms: 'display: none;', m: [], bs: '', rows: [lab('Today (QA Run 5): the same words as every other row on this board')] }); items.push(Object.assign(box(head('today', false), 272), { s: 'padding: 0 20px;' })); }
+      if (o.today && !NO_TODAY) { items.push({ s: 'padding: 4px 20px 0;', ms: 'display: none;', m: [], bs: '', rows: [lab('Today (QA Run 5): the same words as every other row on this board')] }); items.push(Object.assign(box(head('today', false), 272), { s: 'padding: 0 20px;' })); }
       items.push({ s: 'padding: 4px 20px 0;', ms: 'display: none;', m: [], bs: '', rows: [lab('Line 2, normal width')] });
       items.push(Object.assign(box(head(o.form, false, o.others), 272), { s: 'padding: 0 20px;' }));
       items.push({ s: 'padding: 4px 20px 0;', ms: 'display: none;', m: [], bs: '', rows: [lab('Line 2, narrow panel (under 220 px)')] });
@@ -649,7 +652,7 @@
       items.push({ s: 'padding: 4px 20px 0;', ms: 'display: none;', m: [], bs: '', rows: [lab('Status bar, its right end')] });
       items.push({ s: 'padding: 0 20px;', ms: 'display: none;', m: [], bs: 'width: 560px; border: 1px solid ' + t.border + '; border-radius: 4px; overflow: hidden;', rows: [status(o.pill)] });
       items.push(para(t, o.click, { pad: '12px 20px 14px', col: t.fg }));
-      return X.sheet(t, { w: W2, h: o.h || 520, noTab: true, cap: o.cap, items: items });
+      return X.sheet(t, { w: W2, h: (o.h || 520) - (o.today && NO_TODAY ? TODAY_H : 0), noTab: true, cap: o.cap, items: items });
     };
     var plan = X.sheet(t, { w: W1, h: 330, noTab: true, cap: 'The rule: the pause mark means someone waits for you to decide; the ring means a transaction is open. Line 2 names who and what.', items: [
       heading(t, 'Plan (frontend-design process)', { pad: '14px 20px 4px' }),
@@ -1057,5 +1060,5 @@
   };
   /* The builders, for canvases that extend this one (phase 21b: panel headers). */
   window.P21 = { ico: ico, ib: ib, tab: tab, oneBar: oneBar, headerRows: headerRows, appWin: appWin, PG: PG, TIME: TIME, khue: khue, CONNS: CONNS, WASH: WASH, heading: heading, para: para, table: table, menu: menu, gap: gap, ring: ring, bars: bars, spin: spin, W1: W1, W2: W2 };
-  window.BOARDS = { make: function (name, t) { var fn = MAKE[name]; if (!fn) throw new Error('No board ' + name); var b = fn(t); b.h = H[name]; return numbered(name, b); }, names: Object.keys(CODE), H: H };
+  window.BOARDS = { make: function (name, t, opt) { var fn = MAKE[name]; if (!fn) throw new Error('No board ' + name); var b = fn(t, opt); b.h = H[name]; return numbered(name, b); }, names: Object.keys(CODE), H: H };
 })();

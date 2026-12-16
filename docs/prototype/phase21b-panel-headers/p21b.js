@@ -186,7 +186,7 @@
          hold text hides until Esc or clearing; with text it stays), and the line's end says how many
          steps match, muted, where the button was. */
       var fN = o.wait ? 4 : 3;
-      var evAll = [o.narrow ? 'Turn on agent mode' : 'Waiting for you to turn on agent mode', 'Qa3Bot connected', o.narrow ? 'QA: panel headers' : 'QA: panel headers with an agent'];
+      var evAll = [o.narrow ? 'Allow Qa3Bot' : 'Waiting for you to allow Qa3Bot', 'Qa3Bot connected', o.narrow ? 'QA: panel headers' : 'QA: panel headers with an agent'];
       var fM = o.q ? evAll.filter(function (x) { return x.toLowerCase().indexOf(o.q.toLowerCase()) >= 0; }).length : 0;
       var fBtn = P.ib(t, 'list-filter', { size: 14, box: 20, col: t.fg });
       var holdL = o.q != null ? [k.field(o.narrow ? 'Filter steps' : 'Filter steps, SQL, status', { val: o.q, focus: !o.blur, xs: true })] : [S(o.narrow ? 'since 16:02' : 'since 16:02 · 1 terminal', c(t.mutedFg, m12 + 'line-height: 20px; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; min-width: 0;'))];
@@ -212,7 +212,7 @@
       if (!A) rows.push(row(segs, [], 'display: flex; align-items: center; gap: 2px;', 'display: none;', 'align-items: center; padding: 6px 8px 8px 8px; border-top: 1px solid ' + t.border + '; border-bottom: 1px solid ' + t.border + ';'));
       /* The list's filter lives on the hold line (above); the list follows under one hairline. */
       var ev = function (icon, x, at, dim, first) { return row([icon, k.txt(x, dim ? t.mutedFg : t.fg, 'font: ' + (dim ? 400 : 600) + ' 13px/20px ' + t.sans + ';')], [k.fix(at, t.mutedFg)], 'display: flex; align-items: center; gap: 6px; overflow: hidden; min-width: 0;', 'display: flex;', 'align-items: center; padding: 8px 10px 8px 12px; border-bottom: 1px solid ' + t.border + ';' + (first ? 'border-top: 1px solid ' + t.border + ';' : '')); };
-      var evs = [[k.icon('bot', 14, t.primary), o.narrow ? 'Turn on agent mode' : 'Waiting for you to turn on agent mode', '16:02:42'],
+      var evs = [[k.icon('bot', 14, t.primary), o.narrow ? 'Allow Qa3Bot' : 'Waiting for you to allow Qa3Bot', '16:02:42'],
         [k.icon('bot', 14, t.primary), 'Qa3Bot connected', '16:02:54', true],
         [X.codeMark(t, 14), o.narrow ? 'QA: panel headers' : 'QA: panel headers with an agent', '16:02:42']];
       if (A && o.q) evs = evs.filter(function (e) { return e[1].toLowerCase().indexOf(o.q.toLowerCase()) >= 0; });
@@ -588,10 +588,10 @@
   }
 
   /* A board's plan sheet: the ask, the plan (frontend-design process), checked against the brief and defaults. */
-  function planSheet(t, h, ask, plan, check) {
+  function planSheet(t, h, ask, plan, check, cap) {
     var it = [P.heading(t, 'The ask (the user, 16 Dec)'), P.para(t, ask, { col: t.fg }), P.heading(t, 'Plan (frontend-design process)', { rule: true }), P.para(t, plan, { col: t.fg })];
     if (check) it.push(P.heading(t, 'Checked against the brief and against generic defaults', { rule: true }), P.para(t, check, { col: t.fg }));
-    return X.sheet(t, { w: W1, h: h, noTab: true, cap: DEC, items: it });
+    return X.sheet(t, { w: W1, h: h, noTab: true, cap: cap || DEC, items: it });
   }
   var stc = function (t, x) { var col = x === 'new' ? t.primary : x === 'same' ? t.mutedFg : x === 'removed' ? t.red : t.ochre; return [S(x, c(col, 'font: 600 13px/20px ' + t.sans + ';'))]; };
 
@@ -616,11 +616,10 @@
     };
     var plan = planSheet(t, 280, '“The terminal tabs are sticking to the right. Make them behave like regular tabs.” Only the scratch tab stays pinned first.',
       '• Colour, type, tab anatomy: the approved one bar (phase 21) exactly; nothing new is drawn. The kinds keep their hues (terminal violet, query magenta, table olive), the agent its bare bot.\n• Layout: one list per connection after the pinned scratch tab, in the order the tabs opened. A new tab of any kind goes after the last; select, ⌘⇧[ ⌘⇧], ⌘W, drag, the tab list and ⌘⇧T read that one list.\n• The one bold idea: order means one thing, when you opened it, so a terminal sits where you opened it. Restraint: no new control, shortcut or mark.',
-      '• Every behaviour in the request is drawn (TB2–TB7) and listed (TB8); entry points (TB9).\n• Defaults avoided: no kind grouping, no pinned terminals, no “terminals” section; the agent’s tabs follow the same rule as yours.');
-    var before = strip('Today: the bar sorts by kind, so terminals stick to the right', 'Opened in this order: Query 1, Terminal 1, orders, Query 2, Qa21Bot · Terminal 2. Today the bar draws query, file and table tabs first, then every terminal, then Result history; so Terminal 1 sits right of Query 2, and a query tab opened now would land left of both terminals.',
-      [['Today', bar(['s', 'q1', 'or', 'q2', 't1', 't2'], 't1')]]);
-    var after = strip('New: one list in opening order; only scratch is pinned', 'The same five tabs, where they opened. Scratch stays first, can’t be dragged or closed (⌘W on it says “The scratch tab stays open.”).',
-      [['After', bar(['s', 'q1', 't1', 'or', 'q2', 't2'], 't1')]]);
+      '• Every behaviour in the request is drawn (TB2–TB6) and listed (TB7); entry points (TB8). Only the decided design is drawn (the user, 16 Dec: no before mocks).\n• Defaults avoided: no kind grouping, no pinned terminals, no “terminals” section; the agent’s tabs follow the same rule as yours.');
+    /* The user, 16 Dec: “get rid of the before mocks”: today's kind-sorted strip is gone; only the decided design is drawn. */
+    var after = strip('One list in opening order; only scratch is pinned', 'Opened in this order: Query 1, Terminal 1, orders, Query 2, Qa21Bot · Terminal 2; the bar shows them where they opened. Scratch stays first, can’t be dragged or closed (⌘W on it says “The scratch tab stays open.”).',
+      [['Opening order', bar(['s', 'q1', 't1', 'or', 'q2', 't2'], 't1')]]);
     var add = strip('A new tab goes after the last, whatever its kind', '+ or ⌘T (a Query tab), + ▾ Terminal (⌃`), ⌘⌥T (Table or view), ⌘O (a file), Result history, and an agent’s open_terminal, open_file or open_table: all go after Qa21Bot · Terminal 2.',
       [['⌘T: Query 3 opens at the end, in front', bar(['s', 'q1', 't1', 'or', 'q2', 't2', 'q3'], 'q3', { plusOn: true })]]);
     var drag = strip('Any tab drags, terminals included', 'Terminal 1 lifted and dropped between orders and Query 2; the gap opens where it will land. Nothing drops before scratch.',
@@ -645,9 +644,9 @@
       ['+ ▾ Terminal · ⌃` · header ▾ New terminal here', 'Terminal, at the end (no longer right of every other kind)', stc(t, 'changed')],
       ['⌘⌥T · Database panel (↵, double-click)', 'Table tab, at the end; an open one comes forward where it is', stc(t, 'changed')],
       ['Agent open_terminal · open_file · open_table', 'Its tab, at the end', stc(t, 'changed')],
-      ['Tab list ≡ · ⌘⇧[ ⌘⇧] · ⌘W · ⌘⇧T · drag', 'As TB8; no new shortcut, no clash', stc(t, 'changed')]
+      ['Tab list ≡ · ⌘⇧[ ⌘⇧] · ⌘W · ⌘⇧T · drag', 'As TB7; no new shortcut, no clash', stc(t, 'changed')]
     ]) });
-    return { kicker: 'Phase 21 · tabs · ' + DEC, title: 'TB · Tabs in the order you open them', sub: 'The user, 16 Dec: terminal tabs stick to the right; make them behave like regular tabs. One list per connection in opening order; only the scratch tab is pinned first and never closes. The tab anatomy is phase 21’s, unchanged.', frames: [plan, before, after, add, drag, close, list, rules, ep] };
+    return { kicker: 'Phase 21 · tabs · ' + DEC, title: 'TB · Tabs in the order you open them', sub: 'The user, 16 Dec: terminal tabs stick to the right; make them behave like regular tabs. One list per connection in opening order; only the scratch tab is pinned first and never closes. The tab anatomy is phase 21’s, unchanged.', frames: [plan, after, add, drag, close, list, rules, ep] };
   };
 
   /* ---------- AC: no access levels ---------- */
@@ -790,20 +789,23 @@
     var foot = { s: 'position: absolute; left: 190px; right: 0; bottom: 0; height: 52px; box-sizing: border-box; padding: 0 20px; border-top: 1px solid ' + t.border + '; display: flex; align-items: center;', rows: [R([nt('Editing Shop.')], [X.btn(t, 'Cancel', 'outline'), X.btn(t, 'Save', 'primary')], 'flex: 1;')] };
     var dlg = X.sheet(t, { w: W1, h: 620, noTab: true, cap: 'The connection dialog, Safety and agents: no Agents field', note: 'Gone from the end of the page: the Agents field (“As its environment (Ask before writes)” ▾, its per-connection choices, “Was:” and the Production note). What limits agents here is the Read-only switch, the same switch that limits you. The rest of the page is unchanged.',
       items: [], ov: [nav(['Connection', 'Safety and agents', 'SSH tunnel', 'TLS', 'PostgreSQL session', 'Connections'], 'Safety and agents'), page, foot] });
-    var rule = X.sheet(t, { w: W1, h: 316, noTab: true, cap: 'The rule: the same on every connection, Production included', items: P.table(t, [['Environment', 210], ['An agent’s reads', 200], ['An agent’s writes', 270], ['Always allow (an agent’s)', 260], ['Your own Always allow', 270], ['Read-only switch on', 254]], [
-      ['Production', 'Run at once', 'Each asks with the write card', 'Works the same', 'Never applies: your commits ask', 'Reads only, agents and you'],
-      ['Staging', 'Run at once', 'Each asks with the write card', 'Works the same', 'Applies', 'Reads only, agents and you'],
-      ['Development', 'Run at once', 'Each asks with the write card', 'Works the same', 'Applies', 'Reads only, agents and you'],
-      ['Local', 'Run at once', 'Each asks with the write card', 'Works the same', 'Applies', 'Reads only, agents and you'],
-      ['No environment set', 'Run at once', 'Each asks with the write card', 'Works the same', 'Applies', 'Reads only, agents and you']
-    ]).concat([P.para(t, 'Until today: Production gave agents no access, Staging and Development asked before writes, Local let them read and write, and each connection could override its environment in the dialog. All of that goes (“keep it uniform”, the user, 16 Dec): no levels, no override, no special treatment of Production writes. The environment still colours the header and the bar, and Production still confirms your own commits.', { pad: '12px 20px', col: t.fg })]) });
-    var ep = X.sheet(t, { w: W1, h: 380, noTab: true, cap: 'What goes, and the entry points', items: P.table(t, [['Where', 420], ['Today', 520], ['After', 400], ['Status', 124]], [
+    var rule = X.sheet(t, { w: W1, h: 356, noTab: true, cap: 'The rule: the same on every connection, Production included', items: P.table(t, [['Environment', 210], ['An agent’s reads', 200], ['An agent’s writes', 270], ['Always allow writes (an agent’s)', 260], ['Your own commits', 270], ['Read-only switch on', 254]], [
+      ['Production', 'Run at once', 'Each asks with the write card', 'Run without asking (the grant covers every connection)', 'Always confirm (no Autocommit tick)', 'Reads only, agents and you'],
+      ['Staging', 'Run at once', 'Each asks with the write card', 'Run without asking', 'The Autocommit tick', 'Reads only, agents and you'],
+      ['Development', 'Run at once', 'Each asks with the write card', 'Run without asking', 'The Autocommit tick', 'Reads only, agents and you'],
+      ['Local', 'Run at once', 'Each asks with the write card', 'Run without asking', 'The Autocommit tick', 'Reads only, agents and you'],
+      ['No environment set', 'Run at once', 'Each asks with the write card', 'Run without asking', 'The Autocommit tick', 'Reads only, agents and you']
+    ]).concat([P.para(t, 'Until today: Production gave agents no access, Staging and Development asked before writes, Local let them read and write, and each connection could override its environment in the dialog. All of that goes (“keep it uniform”, the user, 16 Dec): no levels, no override, no special treatment of Production writes. Agent permissions are Jnana’s, not a connection’s (the user, 16 Dec): an agent’s Always allow writes is one switch in Preferences › Agents and covers its writes on every connection. The only per-connection limit is the connection’s Read-only switch, which applies to everyone. An agent’s statements get no safety questions from Jnana (the user, 16 Dec): the write card or Always allow writes decides. The environment still colours the header and the bar. Jnana never asks you Allow or Always allow; your own commits follow the Autocommit tick in the terminal and editor (the user, 16 Dec: the dialog’s Confirm commits switch goes). Production has no Autocommit checkbox, so it always confirms.', { pad: '12px 20px', col: t.fg })]) });
+    var ep = X.sheet(t, { w: W1, h: 584, noTab: true, cap: 'What goes, and the entry points', items: P.table(t, [['Where', 420], ['Today', 520], ['After', 400], ['Status', 124]], [
       ['Preferences › Agents (⌘, › Agents)', 'Access by environment, five rows with a level each', 'No section', stc(t, 'removed')],
-      ['Connection dialog › Safety and agents (⌘N, header ▾ Edit Shop…)', 'Agents field ▾ (as its environment, or a level)', 'No field; Read-only switch, as today', stc(t, 'removed')],
-      ['Connection dialog › Safety and agents › Agents', 'Nothing', 'This connection’s agents and their Always allow (the Preferences row, filtered)', stc(t, 'new')],
-      ['Preferences › Agents › Agents table', 'Allowed clients and Always allow, two sections', 'One table; Add to Claude Code its foot row; Let agents connect top right', stc(t, 'changed')],
+      ['Connection dialog › Safety and agents (⌘N, header ▾ Edit Shop…)', 'Agents field ▾ (as its environment, or a level)', 'No agent settings at all; the page is “Safety”: Read-only (as today), then Sessions and results', stc(t, 'removed')],
+      ['Connection dialog › Safety › Confirm commits', 'A switch (locked on for Production)', 'Gone: your commits follow the Autocommit tick; Production has no Autocommit checkbox, so it always confirms', stc(t, 'removed')],
+      ['Preferences › Agents › Agents table', 'Allowed clients and Always allow (per connection), two sections', 'One table, one row per agent; one Always allow writes switch per agent, Jnana-wide; Add to Claude Code its foot row; Let agents connect top right', stc(t, 'changed')],
+      ['Jnana’s questions on an agent’s statement (› on its row; the question before a statement runs)', 'Safety questions per agent: commit-by-themselves, every-row UPDATE or DELETE, DROP', 'Gone: no safety questions on an agent’s statements; the write card or Always allow writes decides', stc(t, 'removed')],
+      ['Revoke an agent’s Always allow', 'Revoke per connection', 'Turn the agent’s switch off (everywhere at once)', stc(t, 'changed')],
       ['An agent’s terminal strip', '“Ask before writes” (the level’s word)', 'No word; “Read-only” on a read-only connection', stc(t, 'changed')],
-      ['Preferences › Agents › Always allow note', '“Production never appears here”', 'An agent’s grants apply everywhere; yours never on Production', stc(t, 'changed')],
+      ['Preferences › Agents › Always allow note', '“Production never appears here”', 'An agent’s grants apply everywhere; there is no Always allow of yours (Jnana never asks you)', stc(t, 'changed')],
+      ['Preferences › Agents › Yours (your own Always allow)', 'My commits, Statements that commit by themselves, Every-row UPDATE or DELETE, DROP, per connection', 'Gone: Jnana never asks you Allow or Always allow; your commits follow the Autocommit tick', stc(t, 'removed')],
       ['Agent told it can’t write (no access)', 'Refused on Production and on read-only connections', 'Refused only on read-only connections, with that reason', stc(t, 'changed')],
       ['Shortcuts', 'None', 'None added; no clash', stc(t, 'same')]
     ]) });
@@ -860,22 +862,20 @@
     /* After: controls first; one column; four short sections. */
     var cmd = 'claude mcp add jnana -- /Applications/Jnana.app/Contents/MacOS/jnana --mcp';
     var AAT = '18px 22px 128px 180px 34px 1fr';
-    /* The merged Agents table (one row per allowed client): agent and program, status, Agent mode, its Always allow writes
-       (“Writes on N connections”, which opens per-connection rows: › Jnana's questions, connection, switch, Since, Revoke), Remove.
-       The connection dialog uses the same row, filtered to its connection. */
-    var AGT = '18px 22px 1fr 104px 100px 142px', SUB = '40px 18px 1fr 34px 108px';
-    var who = function (open, name, path) { return [S(open ? '⌄' : '›', c(t.mutedFg, p.F13)), X.glyph('bot', t.primary, 14), p.two(name, path, true)]; };
-    var subRow = function (conn, env, since) { return p.trow(SUB, [S('', ''), S('›', c(t.mutedFg, p.F13)), p.two(conn, env), p.sw(true, true), p.hint('Since ' + since)], [p.btn('Revoke', 'xs')], 'min-height: 36px; padding: 4px 14px; background: ' + J.alpha(t.muted, 0.45) + ';'); };
+    /* The merged Agents table (one row per allowed client): agent and program, status, and its Always allow writes: one
+       switch per agent, Jnana-wide (the user, 16 Dec: agent permissions are not tied to connections), with Since; turning it
+       off takes the grant back. Remove. No › row (no safety questions on an agent's statements) and no Agent mode column
+       (the user, 16 Dec: there is no agent mode; allowing the agent once is the permission). */
+    var AGT = '22px 1fr 120px 34px 108px';
+    var who = function (open, name, path) { return [X.glyph('bot', t.primary, 14), p.two(name, path, true)]; };
     var agentsTable = function () {
       return [
-        p.th(AGT, [p.span(p.hd('Agent'), 3), p.hd('Status'), p.hd('Agent mode', true), p.hd('Always allow', true)]),
-        p.trow(AGT, who(true, 'Qa21Bot', '/usr/local/bin/claude').concat([p.hint('Connected now'), p.sw(false, true), p.hint('Writes on 2 connections')]), [p.btn('Remove', 'xs')]),
-        subRow('Shop', 'Development', '16 Dec'), subRow('Orders', 'Local', '14 Dec'),
-        p.trow(AGT, who(false, 'Claude Code', '/opt/claude').concat([p.hint('Last 14 Dec'), p.sw(true, true), p.hint('Writes on 1 connection')]), [p.btn('Remove', 'xs')]),
-        p.trow(AGT, who(false, 'Cursor', '/Applications/Cursor.app').concat([p.hint('Allowed today'), p.sw(false, true), p.hint('None')]), [p.btn('Remove', 'xs')])
+        p.th(AGT, [p.span(p.hd('Agent'), 2), p.hd('Status'), p.span(p.hd('Always allow writes', true), 2)]),
+        p.trow(AGT, who(false, 'Qa21Bot', '/usr/local/bin/claude').concat([p.hint('Connected now'), p.sw(true, true), p.hint('Since 16 Dec')]), [p.btn('Remove', 'xs')]),
+        p.trow(AGT, who(false, 'Claude Code', '/opt/claude').concat([p.hint('Last 14 Dec'), p.sw(true, true), p.hint('Since 14 Dec')]), [p.btn('Remove', 'xs')]),
+        p.trow(AGT, who(false, 'Cursor', '/Applications/Cursor.app').concat([p.hint('Allowed today'), p.sw(false, true), p.hint('Asks')]), [p.btn('Remove', 'xs')])
       ];
     };
-    var CAT2 = '18px 22px 1fr 104px 34px 108px';
     var afterRows = function () {
       var lim = function (name, v, u, d, off) { return p.set(name, 'Default ' + d, [p.num(v, 96), p.unit(u), p.btn('Reset', 'ghost', off ? '' : 'color: ' + J.alpha(t.mutedFg, 0.55) + ';')]); };
       return [
@@ -886,10 +886,8 @@
          merged”: one Agents table, first; Add to Claude Code is its foot row. */
       ].concat([p.head('Agents', 'Allowed clients, and what each may run without asking')]).concat(p.group(agentsTable().concat([
         row([p.lab('Add to Claude Code'), S(cmd, c(t.mutedFg, 'font: 400 11px/16px ' + t.mono + '; white-space: nowrap; overflow: hidden; text-overflow: ellipsis;'))], [p.btn('Copy command')], 'display: flex; flex-direction: column; justify-content: center; white-space: normal;', 'display: flex; align-items: center; gap: 8px;', 'align-items: center; min-height: 44px; box-sizing: border-box; padding: 7px 14px; background: ' + t.chrome + ';')
-      ]))).concat([p.head('Your Always allow')]).concat(p.group([
-        p.th('1fr', [p.hd('Yours', true)]),
-        p.trow('1fr', [p.hint('None yet. Always allow on your Commit bar or Jnana’s questions adds one.')], [])
-      ])).concat([p.head('While agents work')]).concat(p.group([
+      /* The user, 16 Dec: no Yours table; Jnana never asks you Allow or Always allow. */
+      ]))).concat([p.head('While agents work')]).concat(p.group([
         p.set('Notify me when an agent waits', 'Only while Jnana is in the background', [p.sw(true)]),
         p.set('Bring Jnana to the front', 'Never while a dialog is open', [p.dd('When an agent needs you', 210)]),
         p.set('Terminals per agent per connection', '1 to 5', [p.num('2', 96)])
@@ -898,26 +896,26 @@
         p.set('Saved code', '4 pieces kept for reuse', [p.btn('Clear…')])
       ])).concat([p.R([], [], 'height: 20px;')]);
     };
-    var AFTER_TOTAL = 1120;
-    var aOpen = p.dialog({ total: AFTER_TOTAL, scroll: 0, ov: [at(208, 712, 20, afterRows())], side: 'After · controls first',
-      tips: [{ label: 'Tooltip of the ⓘ beside “Agents” (hovered):', lines: ['What agents can do', '✓  See connection names, schemas and tables', '✓  Run statements in their own terminal tabs: reads run, each write asks', '✓  Read results and Result history', '✕  Never see passwords or change connections or preferences'] },
-        { label: 'Tooltip of Always allow ⓘ:', lines: ['Writes: INSERT, UPDATE, MERGE, DELETE, TRUNCATE, CREATE, ALTER, DROP, code blocks, and committing them'] }],
-      cap: 'After: Preferences › Agents at open (940×712)',
-      notes: ['One column, one spine: labels left, controls right. Each row: label, at most one muted hint, control.', 'Let agents connect sits in the header’s top-right corner, as today. Sections: Agents (first, not last), Your Always allow, While agents work, Code runs. Add to Claude Code is the Agents table’s foot row.', 'Agents merges Allowed clients and the agents’ Always allow (the user, 16 Dec): one row per client with program, status, Agent mode, “Writes on N connections”, Remove. ⌄ opens a row per connection: › Jnana’s questions, switch, Since, Revoke.', 'Remove’s tooltip: “Disconnects it and drops its Always allow on 2 connections. It asks again next time.”'] });
-    var aEnd = p.dialog({ total: AFTER_TOTAL, scroll: 460, ov: [at(208, 712, 20 - 460, afterRows())], side: 'After · scrolled to the end',
-      tips: [{ label: 'Tooltip of Agent mode ⓘ:', lines: ['Turns agent mode on for this client on every connection except Production, after restarts too.'] },
-        { label: 'Tooltip of Yours ⓘ:', lines: ['Your commits and Jnana’s questions. Never on Production.'] }],
-      cap: 'After: scrolled to the end',
-      notes: ['Your Always allow stays its own small table (it isn’t an agent), shown empty.', 'While agents work: Notify me, Bring Jnana to the front, Terminals per agent per connection.', 'Code runs: one row per limit (number, unit, Reset, enabled only off the default); the hint names the default. Saved code is a row with Clear…, which asks inline.', 'Nothing functional removed; only words moved.'] });
+    var AFTER_TOTAL = 960;
+    var aOpen = p.dialog({ total: AFTER_TOTAL, scroll: 0, ov: [at(208, 712, 20, afterRows())], side: 'Approved · controls first',
+      tips: [{ label: 'Tooltip of the ⓘ beside “Agents” (hovered):', lines: ['What agents can do', '✓  See connection names, schemas and tables', '✓  Work in any tab, yours included: reads run, each write asks', '✓  Read results and Result history', '✕  Never see passwords or change connections or preferences'] },
+        { label: 'Tooltip of Always allow writes ⓘ:', lines: ['INSERT, UPDATE, MERGE, DELETE, TRUNCATE, CREATE, ALTER, DROP, code blocks, and committing them, on every connection. A read-only connection still refuses them.'] }],
+      cap: 'Preferences › Agents at open (940×712)',
+      notes: ['One column, one spine: labels left, controls right. Each row: label, at most one muted hint, control.', 'Let agents connect sits in the header’s top-right corner, as today. Sections: Agents (first, not last), While agents work, Code runs. No Yours table: Jnana never asks you Allow or Always allow. Add to Claude Code is the Agents table’s foot row.', 'Agents merges Allowed clients and the agents’ Always allow: one row per client with program, status, and one Always allow writes switch with Since. No Agent mode column: there is no agent mode (the user, 16 Dec); allowing the agent once is the permission. The grant is per agent, Jnana-wide, on every connection (the user, 16 Dec: agent permissions are not tied to connections). Turning the switch off takes it back. No › row: Jnana asks no safety questions on an agent’s statements (the user, 16 Dec).', 'Remove’s tooltip: “Disconnects it and drops its Always allow. It asks again next time.”'] });
+    var aEnd = p.dialog({ total: AFTER_TOTAL, scroll: 300, ov: [at(208, 712, 20 - 300, afterRows())], side: 'Approved · scrolled to the end',
+      tips: [{ label: 'Remove (hovered):', lines: ['Disconnects it and drops its Always allow. It asks again next time.'] }],
+      cap: 'Preferences › Agents scrolled to the end',
+      notes: ['Your own commits follow the Autocommit tick in the terminal and editor (Production has none, so it always confirms); there is no Always allow of yours anywhere.', 'While agents work: Notify me, Bring Jnana to the front, Terminals per agent per connection.', 'Code runs: one row per limit (number, unit, Reset, enabled only off the default); the hint names the default. Saved code is a row with Clear…, which asks inline.', 'Nothing functional removed; only words moved.'] });
 
     /* ---- The connection dialog, Safety and agents, at its real size (880×540: header 56, nav 220, body 424, footer 60) ---- */
     var inp = function (v, w, ph) { return S(v || ph, c(v ? t.fg : t.mutedFg, 'display: inline-flex; flex: none; align-items: center; height: 28px; box-sizing: border-box; padding: 0 10px; width: ' + w + 'px; border: 1px solid ' + B + '; border-radius: 6px; background: ' + t.bg + '; font: 400 12px/1 ' + t.mono + ';')); };
     var seg = function (opts, on) { return opts.map(function (x, i) { return S(x, c(i === on ? t.fg : t.mutedFg, 'display: inline-flex; flex: none; align-items: center; height: 22px; padding: 0 12px; font: 500 12px/1 ' + t.sans + '; margin: 0 -8px 0 0;' + (i === on ? 'background: ' + t.bg + '; border-radius: 5px; box-shadow: 0 0 0 1px ' + B + ';' : ''))); }); };
     var segBox = function (opts, on) { var x = seg(opts, on); x[0] = Object.assign({}, x[0]); return [S('', 'display: none;')].concat(x); };
     var cdialog = function (o) {
-      var navs = [['Connection', 'postgres@localhost:5432/shop'], ['Safety and agents', o.sum || 'Confirm commits · Automatic reconnect'], ['SSH tunnel', 'Off'], ['TLS', 'Preferred'], ['PostgreSQL session', 'Default'], ['Connections', 'Up to 4 for queries']];
+      var PT = o.pt || 'Safety and agents';
+      var navs = [['Connection', 'postgres@localhost:5432/shop'], [PT, o.sum || 'Confirm commits · Automatic reconnect'], ['SSH tunnel', 'Off'], ['TLS', 'Preferred'], ['PostgreSQL session', 'Default'], ['Connections', 'Up to 4 for queries']];
       var nav = { s: 'position: absolute; left: 0; top: 56px; width: 220px; height: 424px; box-sizing: border-box; padding: 10px; background: ' + t.chrome + '; border-right: 1px solid ' + B + '; display: flex; flex-direction: column; gap: 2px;',
-        rows: navs.map(function (n) { return row([S(n[0], c(t.fg, p.F13)), S(n[1], c(t.mutedFg, p.F12 + 'white-space: nowrap; overflow: hidden; text-overflow: ellipsis;'))], [], 'display: flex; flex-direction: column; white-space: normal; min-width: 0;', '', 'padding: 6px 10px; border-radius: 6px;' + (n[0] === 'Safety and agents' ? 'background: ' + t.sel + ';' : '')); }) };
+        rows: navs.map(function (n) { return row([S(n[0], c(t.fg, p.F13)), S(n[1], c(t.mutedFg, p.F12 + 'white-space: nowrap; overflow: hidden; text-overflow: ellipsis;'))], [], 'display: flex; flex-direction: column; white-space: normal; min-width: 0;', '', 'padding: 6px 10px; border-radius: 6px;' + (n[0] === PT ? 'background: ' + t.sel + ';' : '')); }) };
       var head = { s: 'position: absolute; left: 0; top: 0; width: 880px; height: 56px; box-sizing: border-box; padding: 0 16px 0 20px; background: ' + t.bg + '; border-bottom: 1px solid ' + B + '; display: flex; align-items: center;', rows: [p.R([p.sec('Edit Shop'), p.hint('PostgreSQL · Development')], [S('×', c(t.mutedFg, 'font: 400 18px/1 ' + t.sans + ';'))], 'flex: 1;', 'align-items: baseline; gap: 10px;')] };
       var foot = { s: 'position: absolute; left: 0; top: 480px; width: 880px; height: 60px; box-sizing: border-box; padding: 0 20px; background: ' + t.bg + '; border-top: 1px solid ' + B + '; display: flex; align-items: center;', rows: [p.R([p.hint('Editing Shop.')], [p.btn('Cancel', 'outline'), p.btn('Save', 'primary')], 'flex: 1;')] };
       var th = Math.round(424 * 424 / o.total), ty = Math.round((o.scroll || 0) / o.total * 424);
@@ -939,60 +937,34 @@
         p.R([S('Row limit', c(t.fg, p.F13 + 'flex: none; width: 304px;')), S('Statement timeout (optional)', c(t.fg, p.F13))], [], 'margin-top: 14px;'),
         p.R([inp('10000', 295), S('', 'flex: none; width: 1px;'), inp('', 295, '')], [], 'margin-top: 6px;'),
         oldTog('Keep results', 'History keeps small read results of this connection on this machine. Run records are kept either way; turning it off keeps no new rows.', true)] });
-    /* After: the Preferences system. Writes, Always allow (the same table, this connection's rows), Sessions and results. */
-    var CAT = '18px 22px 1fr 34px 150px';
-    var connAllow = function (empty) {
-      return [p.head('Agents', 'What each may run without asking on this connection')].concat(p.group(empty ? [
-        p.th(CAT2, [p.span(p.hd('Agent'), 3), p.hd('Status'), p.span(p.hd('Always allow', true), 2)]),
-        p.trow('1fr', [p.hint('None yet. A write card’s Always allow adds one.')], [])
-      ] : [
-        p.th(CAT2, [p.span(p.hd('Agent'), 3), p.hd('Status'), p.span(p.hd('Always allow', true), 2)]),
-        p.trow(CAT2, who(false, 'Qa21Bot', '/usr/local/bin/claude').concat([p.hint('Connected now'), p.sw(true, true), p.hint('Since 16 Dec')]), [p.btn('Revoke', 'xs')])
-      ]));
-    };
+    /* After: the Preferences system; no agent settings at all (the user, 16 Dec: agent permissions are managed by Jnana,
+       not tied to the connection's configuration). The page keeps only the connection's own settings. */
     var cAfterRows = function () {
-      return [p.R([p.title('Safety and agents')]), p.R([p.hint('Writes, sessions and results on this connection')], [], 'margin-top: 2px;'), p.head('Writes')].concat(p.group([
+      /* The user, 16 Dec: Confirm commits is not needed (commits follow the Autocommit tick), so Read-only alone would be a
+         one-row Writes group: it folds into one group with the session settings, under the page title. */
+      return [p.R([p.title('Safety')]), p.R([p.hint('Read-only, sessions and results on this connection')], [], 'margin-top: 2px; margin-bottom: 16px;')].concat(p.group([
         p.set('Read-only', 'Reads only, for you and agents', [p.sw(false)]),
-        p.set('Confirm commits', 'Writes wait for Commit or Roll back', [p.sw(true)])
-      ])).concat(connAllow(false)).concat([p.head('Sessions and results')]).concat(p.group([
         row([p.lab('Reconnect after a lost session'), (function () { var h = p.hint('Production starts on Manual', 'display: inline-flex; align-items: center;'); h.inner = p.info(); return h; })()], seg(['Automatic', 'Manual'], 0), 'display: flex; flex-direction: column; justify-content: center; white-space: normal;', 'display: flex; align-items: center; gap: 8px; padding: 2px 10px 2px 2px; background: ' + t.muted + '; border-radius: 7px;', 'align-items: center; min-height: 44px; box-sizing: border-box; padding: 7px 14px;'),
         p.set('Row limit', null, [inp('10000', 140)]),
         p.set('Statement timeout', 'Optional', [inp('', 140, 'None')]),
         p.set('Keep results', 'Small read results, on this machine', [p.sw(true)])
       ])).concat([p.R([], [], 'height: 24px;')]);
     };
-    var cOpen = cdialog({ total: 640, scroll: 0, rows: cAfterRows(), side: 'After · the same system as Preferences › Agents',
-      cap: 'After: connection dialog › Safety and agents at open (880×540)',
-      notes: ['Same row component, hairline groups, one-line hints and ⓘ as Preferences › Agents.', 'Three short sections: Writes, Agents, Sessions and results. Agents is second here too, right after the switches that govern writes.', 'Agents is the Preferences Agents row, filtered to this connection: › Jnana’s questions, agent and program, status, its Always allow writes switch with Since, Revoke. Same header, Always allow ⓘ and empty state; Agent mode and Remove stay in Preferences (they are not per connection).', 'Read-only: when the server already enforces it, its “enforced” line and Oracle’s grant advice show under the row, as today.', 'On Edit, a changed row’s hint becomes “Was: …” in primary, as today.'] });
-    var cEnd = cdialog({ total: 640, scroll: 216, rows: cAfterRows(), side: 'After · scrolled to the end',
-      cap: 'After: the same page scrolled to the end',
-      notes: ['Reconnect: the segmented control on the right; its three-sentence explanation moves to the ⓘ: “Manual: after a lost session nothing runs until you choose Reconnect, and you see what was lost first. Automatic: the next statement reconnects.” On Production the hint reads “Production default” in red.', 'Row limit and Statement timeout: label-left fields of one width (140) on the right spine.', 'Keep results’ ⓘ: “Run records are kept either way; off keeps no new rows.”', 'Nothing removed: six controls before, six after.'] });
-    /* Family: the shared Always allow, at real width on each page, side by side. */
-    var famL = [p.R([p.hint('Preferences › Agents (content 712)')])].concat([p.head('Agents', 'Allowed clients, and what each may run without asking')]).concat(p.group(agentsTable()))
-      .concat([p.head('While agents work')]).concat(p.group([p.set('Notify me when an agent waits', 'Only while Jnana is in the background', [p.sw(true)])]));
-    var famR = [p.R([p.hint('Connection dialog › Safety and agents, Shop (content 608)')])].concat(connAllow(false)).concat([p.head('Writes')]).concat(p.group([p.set('Read-only', 'Reads only, for you and agents', [p.sw(false)])]))
-      .concat([p.R([p.hint('Orders’ dialog would list Claude Code; a connection with no grants shows the empty state:')], [], 'margin-top: 18px;')]).concat(connAllow(true).slice(1));
-    var fam = X.sheet(t, { w: W1, h: 470, noTab: true, cap: 'One family: the same Agents row, section head and setting row on both pages (Qa21Bot’s grant on Shop shows in both)', items: [], ov: [at(24, 712, 6, famL), at(772, 608, 6, famR)] });
-    var shared = X.sheet(t, { w: W1, h: 640, noTab: true, cap: 'Shared elements, and where each appears', items: P.table(t, [['Element', 270], ['Preferences › Agents', 400], ['Connection dialog › Safety and agents', 420], ['Component', 374]], [
-      ['Section head', 'Title + one-line lead (Agents, Your Always allow, While agents work, Code runs)', 'Same (Writes, Agents, Sessions and results)', 'SectionHead: 13 px semibold title, 12 px muted lead'],
-      ['Setting row', 'Every setting', 'Every setting', 'SettingRow: label, one-line hint, control on the right spine; rows in a hairline group'],
-      ['Agents table', 'First section; one row per allowed client: program, status, Agent mode, “Writes on N connections”, Remove; ⌄ opens per-connection rows', 'Second section; the same row for each agent with a grant here, filtered to this connection', 'AgentsTable / AgentRow (Allowed clients and Always allow merged, the user 16 Dec)'],
-      ['Always allow writes, Since, Revoke, › questions', 'Per-connection sub-row under the agent', 'In the agent’s row (one connection)', 'Switch small + muted Since; Revoke in the 72 px lane'],
-      ['Always allow ⓘ', 'Writes keyword list tooltip', 'Same tooltip', 'Tooltip'],
-      ['Empty state', '“None yet. A client appears when you allow it.”', '“None yet. A write card’s Always allow adds one.”', 'One muted row in the group'],
-      ['Agent mode, Remove', 'In the agent’s row (Remove also drops its grants: tooltip says how many)', 'Not shown: not per connection', 'Switch; outline xs button'],
-      ['Your Always allow', 'Its own small table (it isn’t an agent)', 'Not shown', 'Same group component'],
-      ['Read-only, Confirm commits, Reconnect, Row limit, Statement timeout, Keep results', 'Not shown', 'Writes; Sessions and results', 'SettingRow'],
-      ['Let agents connect, Add to Claude Code, notify, front, terminals, code runs', 'Header top-right (Let agents connect); Agents foot row (Add to Claude Code); While agents work; Code runs', 'Not shown (the dialog has no equivalent switch)', 'SettingRow'],
-      ['ⓘ for description', 'What agents can do; Always allow; Yours; Agent mode', 'Always allow; Reconnect; Keep results', 'Tooltip']
-    ]) });
-    var copy = X.sheet(t, { w: W1, h: 900, noTab: true, cap: 'The copy: old text → new text (for the builder)', items: P.table(t, [['Where', 300], ['Old', 620], ['New', 544]], [
+    var cOpen = cdialog({ total: 400, scroll: 0, pt: 'Safety', sum: 'Read-only off · Automatic reconnect', rows: cAfterRows(), side: 'Approved · connection settings only',
+      cap: 'Connection dialog › Safety (880×540): no agent settings, no Confirm commits; the whole page fits',
+      notes: ['No Agents section and no Always allow table: agent permissions are managed by Jnana in Preferences › Agents, not tied to a connection’s configuration (the user, 16 Dec).', 'No Confirm commits: your commits follow the Autocommit tick in the terminal and editor; Production has no Autocommit checkbox, so it always confirms (the user, 16 Dec).', 'What is left is one hairline group under the page title, in the Preferences row system: Read-only, Reconnect, Row limit, Statement timeout, Keep results. A one-row Writes section would be noise. The page is titled “Safety” (was “Safety and agents”); Read-only still limits everyone, agents included: the one per-connection limit.', 'Reconnect’s ⓘ holds its three sentences; on Production the hint reads “Production default” in red. Keep results’ ⓘ: “Run records are kept either way; off keeps no new rows.” Read-only’s “enforced” line, Oracle grant advice and “Was: …” on Edit show under their rows, as today.'] });
+    /* AC8: where agent permissions live (replaces the side-by-side tables and the shared-elements table). */
+    var fam = X.sheet(t, { w: W1, h: 160, noTab: true, cap: 'Agent permissions live only in Preferences › Agents', items: [
+      P.para(t, '“Agent permissions are managed at Jnana level by Jnana; they should not be bound or tightly coupled to the connection configuration at all.” (the user, 16 Dec)', { pad: '14px 20px 4px', col: t.fg }),
+      P.para(t, '• Preferences › Agents holds every agent setting: each agent’s one Always allow writes switch (Jnana-wide, every connection), Remove.\n• The connection dialog holds no agent setting. Its one setting that touches agents is Read-only, which limits everyone on that connection.\n• Both pages use the same parts: section head with a one-line lead, setting rows in hairline groups, one-line hints, ⓘ for description.', { col: t.fg })] });
+    var copy = X.sheet(t, { w: W1, h: 960, noTab: true, cap: 'The copy: old text → new text (for the builder)', items: P.table(t, [['Where', 300], ['Old', 620], ['New', 544]], [
       ['Prefs › Agents lead', 'Let AI agents such as Claude Code use Jnana over MCP. An agent works in its own terminal tab, …', 'AI agents such as Claude Code, over MCP (+ ⓘ “What agents can do”)'],
-      ['Prefs › Always allow + Allowed clients', 'Always allow / What runs without asking, per connection. … ; Allowed clients (separate)', 'Agents / Allowed clients, and what each may run without asking (one table); Your Always allow (own table)'],
+      ['Prefs › Always allow + Allowed clients', 'Always allow / What runs without asking, per connection. … ; Allowed clients (separate)', 'Agents / Allowed clients, and what each may run without asking (one table)'],
       ['Prefs › Agents table note', 'One agent on one connection. A write allowed carries its commit: …', '(gone; the table says it)'],
-      ['Writes column header', 'Writes · INSERT, UPDATE, MERGE, DELETE, TRUNCATE, CREATE, ALTER, DROP, and committing them', 'Always allow ⓘ (tooltip: Writes: the list, code blocks, and committing them); cell “Writes on 2 connections”'],
-      ['Yours note / empty', 'Set with Always allow on your own Commit bar … / Nothing yet: your commits and Jnana’s questions ask every time.', 'Yours ⓘ (“Your commits and Jnana’s questions. Never on Production.”) / None yet. Always allow on your Commit bar or Jnana’s questions adds one.'],
-      ['Agents empty state', 'Nothing yet. An agent’s write card offers Always allow.', 'None yet. A write card’s Always allow adds one.'],
+      ['Writes column header', 'Writes · INSERT, UPDATE, MERGE, DELETE, TRUNCATE, CREATE, ALTER, DROP, and committing them', 'Always allow writes ⓘ (tooltip: the list, code blocks, and committing them, on every connection); cell: switch + “Since 16 Dec”, or “Asks” when off'],
+      ['Yours note / empty', 'Set with Always allow on your own Commit bar … / Nothing yet: your commits and Jnana’s questions ask every time.', '(gone with the Yours table: Jnana never asks you Allow or Always allow)'],
+      ['Jnana’s questions (› on an agent row)', 'Per-agent safety questions on its statements (Statements that commit by themselves, Every-row UPDATE or DELETE, DROP …)', '(gone: an agent’s statements get no safety questions; the write card or Always allow writes decides)'],
+      ['Agents empty state', 'Nothing yet. An agent’s write card offers Always allow.', '(gone: the agent’s row shows “Asks” with the switch off; a write card’s Always allow turns it on)'],
       ['Bring Jnana to the front', 'When an agent asks you to run something. Never while you have a dialog open.', 'Never while a dialog is open'],
       ['Notify me …', 'Notify me when an agent waits for me / Only while Jnana is in the background. On by default.', 'Notify me when an agent waits / Only while Jnana is in the background'],
       ['Terminals per agent per connection', '(no hint)', '1 to 5'],
@@ -1000,18 +972,18 @@
       ['Limit hint / Reset', 'Default 30 s. / Reset to default', 'Default 30 s / Reset'],
       ['Saved code', 'Agents saved 4 pieces of code for reuse · Clear', 'Saved code / 4 pieces kept for reuse / Clear…'],
       ['Connect Claude Code', 'Connect Claude Code / Run this once in a shell. Other MCP clients start the same command over stdio. / Copy', 'Add to Claude Code / (the command, one line) / Copy command'],
-      ['Allowed clients', 'None yet. A client shows here once you allow it … / A client you remove has to ask again …', 'None yet. A client appears when you allow it. / Remove’s tooltip: “Disconnects it and drops its Always allow on N connections. It asks again next time.”'],
-      ['Agent mode without asking', 'Turns agent mode on for it on every connection except Production, after restarts too. What it may run …', 'Agent mode ⓘ (“Turns agent mode on for this client on every connection except Production, after restarts too.”)'],
+      ['Allowed clients', 'None yet. A client shows here once you allow it … / A client you remove has to ask again …', 'None yet. A client appears when you allow it. / Remove’s tooltip: “Disconnects it and drops its Always allow. It asks again next time.”'],
+      ['Agent mode without asking', 'Turns agent mode on for it on every connection except Production, after restarts too. What it may run …', '(gone: there is no agent mode; allowing the agent once is the permission, and each later connect shows “{agent} connected”. See AN)'],
       ['What an agent can do', 'Three bullets and a closing sentence', '(the title’s ⓘ)'],
-      ['Dialog intro', 'Commits, lost sessions, big results, and what agents may do.', 'Writes, sessions and results on this connection'],
-      ['Read-only / Confirm commits', 'Only statements that read run here. Writes are blocked. / Writes run in a transaction and wait for Commit or Roll back.', 'Reads only, for you and agents / Writes wait for Commit or Roll back'],
+      ['Dialog page title / intro', 'Safety and agents / Commits, lost sessions, big results, and what agents may do.', 'Safety / Read-only, sessions and results on this connection'],
+      ['Read-only / Confirm commits', 'Only statements that read run here. Writes are blocked. / Writes run in a transaction and wait for Commit or Roll back.', 'Reads only, for you and agents / (gone: your commits follow the Autocommit tick; Production has no Autocommit checkbox, so it always confirms)'],
       ['Reconnect', 'Manual: after a lost session nothing runs until … Production connections start on Manual.', 'Production starts on Manual (+ ⓘ with the rest)'],
       ['Statement timeout / Keep results', 'Statement timeout (optional) / History keeps small read results of this connection on this machine. …', 'Statement timeout, hint Optional / Small read results, on this machine (+ ⓘ)']
     ]) });
-    var plan = planSheet(t, 300, 'Remove the access-by-environment section (“keep it uniform”); then, on AC: “Long text sections in the agents preferences are looking bad, overall composition is bad” and “looks more like documentation than controls”.',
-      '• Colour and type: Jnana’s tokens only; 15 px page title, 13 px section titles and labels, 12 px muted hints. No new colour: primary only on switches that are on.\n• Layout: the real dialog (940×712). One column, one spine: labels on the left edge, controls on the right edge; Let agents connect in the header’s top-right corner (as today); four short sections (Agents: Allowed clients and Always allow merged, first, not last; Your Always allow; While agents work; Code runs), each a hairline group of rows; tables are the same group with a header row. The connection dialog uses the same rows and the same Agents row, filtered to its connection.\n• The one bold idea: controls first. Every row is a label, at most one short hint, and its control; description (what agents can do, keyword lists, the Production rule) moves into ⓘ tooltips. Restraint: no cards, no accents, no new controls.',
-      '• Preferences before (AC2, AC3) and after (AC4, AC5); the connection dialog before (AC6) and after (AC7, AC8) in the same system; the shared Always allow side by side (AC9); shared elements (AC10); copy old → new (AC11). Every control kept; only words moved or cut.\n• Defaults avoided: no two-column settings page, no paragraphs under titles, no box inside a box, no 90-character column header.');
-    return { kicker: 'Phase 21 · agents · ' + DEC, title: 'AC · No access levels', sub: 'On every connection, Production included, an agent’s reads run at once and each write asks with the card; Always allow works the same everywhere; only a connection’s own Read-only switch limits agents (and you) to reads; your own Always allow still never applies on Production.', frames: [plan, bOpen, bEnd, aOpen, aEnd, cBefore, cOpen, cEnd, fam, shared, copy, rule, ep] };
+    var plan = planSheet(t, 336, 'Remove the access-by-environment section (“keep it uniform”); then, on AC: “Long text sections in the agents preferences are looking bad, overall composition is bad” and “looks more like documentation than controls”.',
+      '• Colour and type: Jnana’s tokens only; 15 px page title, 13 px section titles and labels, 12 px muted hints. No new colour: primary only on switches that are on.\n• Layout: the real dialog (940×712). One column, one spine: labels on the left edge, controls on the right edge; Let agents connect in the header’s top-right corner (as today); three short sections (Agents: Allowed clients and Always allow merged, first, not last; While agents work; Code runs; no Yours table: Jnana never asks you Allow or Always allow, your commits follow the Autocommit tick), each a hairline group of rows; tables are the same group with a header row. Always allow writes is one switch per agent, Jnana-wide. The connection dialog holds no agent settings (the user, 16 Dec: agent permissions are managed by Jnana, not tied to connections); its page, now “Safety”, uses the same rows.\n• The one bold idea: controls first. Every row is a label, at most one short hint, and its control; description (what agents can do, keyword lists, the Production rule) moves into ⓘ tooltips. Restraint: no cards, no accents, no new controls.',
+      '• Preferences › Agents at open and at the end (AC2, AC3); the connection dialog’s Safety page, its own settings only, no Confirm commits (AC4); where agent permissions live (AC5); copy old → new (AC6); the rule (AC7); entry points (AC8). Agent controls kept; per-connection grants become one per agent. Only the approved design is drawn (the user, 16 Dec: no before mocks).\n• Defaults avoided: no two-column settings page, no paragraphs under titles, no box inside a box, no 90-character column header.', 'Approved 16 Dec, building.');
+    return { kicker: 'Phase 21 · agents · Approved 16 Dec, building.', title: 'AC · No access levels', sub: 'On every connection, Production included, an agent’s reads run at once and each write asks with the card; an agent’s Always allow writes is one switch per agent in Preferences and covers its writes on every connection; the connection dialog has no agent settings; only a connection’s own Read-only switch limits agents (and you) to reads. Jnana never asks you Allow or Always allow: your own commits follow the Autocommit tick in the terminal and editor (the dialog has no Confirm commits switch); Production has no Autocommit checkbox, so it always confirms.', frames: [plan, aOpen, aEnd, cOpen, fam, copy, rule, ep] };
   };
 
   /* ---------- WC: one write card ---------- */
@@ -1023,20 +995,20 @@
     var f3 = z.term({ h: 160, cap: 'A CREATE TABLE: the same card (was the violet Schema change card)', items: [blk('Temp table', 'Run 5 C5 · C5 schema card', 'create table jnana_tt_tmp (id int);')] });
     /* The user, 16 Dec (on WC): “Separate type is not needed for code block. This should also be covered under write.” */
     var f4 = z.term({ h: 160, cap: 'A DO block: the same write card, with Always allow (was the cyan Code block card)', note: 'A code block is a write like any other: the ochre card, Deny · Always allow · Allow, and Always allow writes covers it.', items: [blk('Do block', 'Run 5 C6 · C6 code block', 'do $$ begin perform 1; end $$;')] });
-    var f5 = z.term({ h: 310, cap: 'After a choice: the line under the block', note: 'Allow: “You chose Allow · time”, as today. Always allow: the grant is named by what it covers, writes, on this connection.', items: [
+    var f5 = z.term({ h: 310, cap: 'After a choice: the line under the block', note: 'Allow: “You chose Allow · time”, as today. Always allow: the grant is named by what it covers: the agent’s writes, on every connection (Jnana-wide, not per connection).', items: [
       z.block({ by: 'agent', at: '18:40:46', ms: '3 ms', st: ['auto'], title: 'Bump row 1', reason: 'Run 5 C2b', sql: 'update jnana_tt set amount = amount + 1 where id = 1;', edge: 'ochre', first: true, after: [z.faded('-- committed by Autocommit · 18:40:46'), z.box('UPDATE 1'), z.chose('You chose Allow · 18:40')] }),
-      z.block({ by: 'agent', at: '18:41:10', ms: '2 ms', st: ['auto'], title: 'Delete nothing', reason: 'Run 5 C4', sql: 'delete from jnana_tt where id = 99;', edge: 'ochre', after: [z.faded('-- committed by Autocommit · 18:41:10'), z.box('DELETE 0'), z.chose('Always allow Qa21Bot’s writes · from now on its writes on Shop run without asking · 18:41')] })] });
+      z.block({ by: 'agent', at: '18:41:10', ms: '2 ms', st: ['auto'], title: 'Delete nothing', reason: 'Run 5 C4', sql: 'delete from jnana_tt where id = 99;', edge: 'ochre', after: [z.faded('-- committed by Autocommit · 18:41:10'), z.box('DELETE 0'), z.chose('Always allow Qa21Bot’s writes · from now on its writes run without asking, on every connection · 18:41')] })] });
     var R = function (l, r, s) { return row(l, r || [], 'display: flex; align-items: center; gap: 8px; white-space: normal;', 'display: flex; align-items: center; gap: 8px;', 'align-items: center;' + (s || '')); };
     var sw = function (on) { var x = S('', 'position: relative; display: inline-block; flex: none; width: 30px; height: 18px; border-radius: 9px; background: ' + (on ? t.primary : t.muted) + ';' + (on ? '' : 'box-shadow: inset 0 0 0 1px ' + t.border + ';')); x.inner = S('', 'position: absolute; top: 2px; left: ' + (on ? 14 : 2) + 'px; width: 14px; height: 14px; border-radius: 50%; background: ' + (on ? t.onPrimary : t.mutedFg) + ';'); return x; };
     var w = function (x, n, col, f) { return S(x, c(col || t.fg, (f || z.s13) + 'flex: none; width: ' + n + 'px; white-space: normal;')); };
     var hdc = function (x, n) { return w(x, n, t.mutedFg, 'font: 500 12px/16px ' + t.sans + ';'); };
     /* The user, 16 Dec (on WC): “the commit toggle for asking is not required in agent preferences.” One Writes toggle per
        agent; Always allow writes also covers the agent's COMMIT. */
-    var prefs = X.sheet(t, { w: W1, h: 214, noTab: true, cap: 'Preferences › Agents › Always allow: one Writes toggle per agent and connection; it also covers the agent’s COMMIT (no Commits column)', items: [{ s: 'padding: 16px 20px;', ms: 'display: none;', m: [], bs: 'display: flex; flex-direction: column; gap: 6px;', rows: [
-      R([S('Agents', c(t.fg, 'font: 600 13px/20px ' + t.sans + ';')), S('One agent on one connection. Always allow writes also covers the agent’s COMMIT: its writes and its commits run without asking.', c(t.mutedFg, z.s13))]),
+    var prefs = X.sheet(t, { w: W1, h: 214, noTab: true, cap: 'Preferences › Agents: one Always allow writes switch per agent, on every connection; it also covers the agent’s COMMIT (no Commits column; the full page is AC4)', items: [{ s: 'padding: 16px 20px;', ms: 'display: none;', m: [], bs: 'display: flex; flex-direction: column; gap: 6px;', rows: [
+      R([S('Agents', c(t.fg, 'font: 600 13px/20px ' + t.sans + ';')), S('Always allow writes is per agent, Jnana-wide; it also covers the agent’s COMMIT.', c(t.mutedFg, z.s13))]),
       R([P.ico('triangle-alert', 14, t.ochre), S('Jnana updated: Always allow now covers all writes and the agent’s COMMIT, so the earlier Edits, Deletes, Schema and Commits grants were dropped. Grant writes again from a write card’s Always allow, or here.', c(t.fg, z.s13))], [], 'padding: 8px 12px; border: 1px solid ' + J.alpha(t.ochre, 0.5) + '; border-radius: 8px; background: ' + J.alpha(t.ochre, t.dark ? 0.08 : 0.06) + ';'),
-      R([hdc('', 14), hdc('Agent, connection', 196), hdc('Writes · UPDATE, INSERT, MERGE, DELETE, TRUNCATE, CREATE, ALTER, DROP, …, and its COMMIT', 480)], [], 'margin-top: 6px; padding: 8px 12px; background: ' + t.chrome + '; border: 1px solid ' + t.border + '; border-radius: 8px 8px 0 0;'),
-      R([w('›', 14, t.mutedFg), S('Qa21Bot', c(t.primary, z.s13 + 'flex: none; width: 70px;')), S('Shop · Development', c(t.mutedFg, z.mm + 'flex: none; width: 118px; white-space: nowrap;')), sw(true), w('Since 16 Dec', 434, t.primary, z.mm), S('', 'flex: 1;'), X.btn(t, 'Revoke', 'xs')], [], 'padding: 8px 12px; border: 1px solid ' + t.border + '; border-top: none; border-radius: 0 0 8px 8px;')
+      R([hdc('', 14), hdc('Agent', 196), hdc('Always allow writes · on every connection', 480)], [], 'margin-top: 6px; padding: 8px 12px; background: ' + t.chrome + '; border: 1px solid ' + t.border + '; border-radius: 8px 8px 0 0;'),
+      R([w('', 14, t.mutedFg), S('Qa21Bot', c(t.primary, z.s13 + 'flex: none; width: 196px;')), sw(true), w('Since 16 Dec', 434, t.primary, z.mm), S('', 'flex: 1;')], [], 'padding: 8px 12px; border: 1px solid ' + t.border + '; border-top: none; border-radius: 0 0 8px 8px;')
     ] }] });
     /* WC9: the agent's own open transaction (Run 5 C8/C9): no Commit bar at all; nobody waits, the agent ends it with its COMMIT.
        Line 2 is LN6's form, the status bar LN6's words. */
@@ -1055,24 +1027,24 @@
     ], { bd: J.alpha(t.ochre, 0.55), w: 900 });
     var held = z.term({ h: 220, cap: 'The Commit bar on your transaction, while the agent waits on it: no “Always allow … commits”', note: 'The bar is yours (LN4, LK): Roll back with its timer, and Commit. It offers no commit grant to anyone; the agent’s held write runs once you end your transaction.', items: [
       z.block({ by: 'you', at: '13:45:02', ms: '2 ms', st: ['unc'], title: 'Update amount on jnana tt 1', sql: 'update jnana_tt set amount = amount + 5 where id = 1;', edge: 'ochre', first: true, after: [z.box('UPDATE 1')], rows: cbar })] });
-    var words = X.sheet(t, { w: W1, h: 400, noTab: true, cap: 'The words, and the entry points', items: P.table(t, [['', 260], ['Today', 560], ['After', 520], ['Status', 124]], [
+    var words = X.sheet(t, { w: W1, h: 450, noTab: true, cap: 'The words, and the entry points', items: P.table(t, [['', 260], ['Today', 560], ['After', 520], ['Status', 124]], [
       ['Card for an UPDATE, INSERT, MERGE', 'Edit (ochre) · “Qa21Bot wants to edit rows in Shop”', 'Write (ochre) · “Qa21Bot wants to write in Shop”', stc(t, 'changed')],
       ['Card for a DELETE, TRUNCATE', 'Delete (red) · “… wants to delete rows in Shop”', 'The same write card', stc(t, 'changed')],
       ['Card for CREATE, ALTER, DROP', 'Schema change (violet)', 'The same write card', stc(t, 'changed')],
       ['Always allow (card)', 'Grants the card’s kind', 'Grants writes; tooltip “Always allow writes”', stc(t, 'changed')],
       ['Card for a code block (DO, PL/SQL, CALL)', 'Code block (cyan) · Deny · Allow, “Code blocks ask every time”', 'The same write card, with Always allow; covered by Always allow writes', stc(t, 'changed')],
-      ['Preferences › Agents › Always allow', 'Edits · Deletes · Schema columns (and a Commits grant)', 'One Writes toggle, covering the agent’s COMMIT; a one-time note after the update', stc(t, 'changed')],
+      ['Preferences › Agents › Always allow', 'Edits · Deletes · Schema columns (and a Commits grant)', 'One Always allow writes switch per agent, on every connection, covering its COMMIT; a one-time note after the update', stc(t, 'changed')],
       ['“Always allow Qa21Bot’s commits” (Commit bar)', 'Offered beside Roll back and Commit', 'Gone: the agent’s own transaction has no bar; your bar while it waits has Roll back · timer · Commit', stc(t, 'removed')],
-      ['Revoke (Preferences row)', 'Takes back every kind', 'Takes back writes (and with them its COMMIT)', stc(t, 'same')],
+      ['Revoke (Preferences row)', 'Takes back every kind, per connection', 'Gone as a button: turning the agent’s switch off takes back its writes (and its COMMIT) everywhere', stc(t, 'changed')],
       ['Shortcuts', 'None on the card', 'None added; no clash', stc(t, 'same')]
     ]) });
-    var rule = X.sheet(t, { w: W1, h: 184, noTab: true, cap: 'The rule (the user, 16 Dec): an agent never asks for commit', items: [
+    var rule = X.sheet(t, { w: W1, h: 208, noTab: true, cap: 'The rule (the user, 16 Dec): an agent never asks for commit', items: [
       P.para(t, '“Agent never asks for commit, it only asks for write permission, which automatically gives it commit permission.”', { pad: '14px 20px 4px', col: t.fg }),
-      P.para(t, '• Every write, code blocks (DO, PL/SQL, CALL) included, gets the one write card and is covered by Always allow writes. No separate Code block card.\n• An allowed write, by Allow (once) or Always allow writes, includes permission to commit it: the agent’s COMMIT, or its Autocommit, runs without asking.\n• No card ever asks about an agent’s COMMIT, a DDL’s implicit commit included. The only question is the write card.\n• Preferences has one Writes toggle per agent (WC8). The agent’s own open transaction has no Commit bar (WC9); the bar shows only on your transaction while the agent waits on it, with no commit grant (WC10).', { col: t.fg })] });
+      P.para(t, '• Every write, code blocks (DO, PL/SQL, CALL) included, gets the one write card and is covered by Always allow writes. No separate Code block card.\n• An allowed write, by Allow (once) or Always allow writes, includes permission to commit it: the agent’s COMMIT, or its Autocommit, runs without asking.\n• No card ever asks about an agent’s COMMIT, a DDL’s implicit commit included. The only question is the write card.\n• Preferences has one Always allow writes switch per agent, Jnana-wide: it covers the agent’s writes on every connection; the only per-connection limit is the connection’s Read-only switch, for everyone (WC8). The agent’s own open transaction has no Commit bar (WC9); the bar shows only on your transaction while the agent waits on it, with no commit grant (WC10).', { col: t.fg })] });
     var plan = planSheet(t, 280, 'Merge the insert/update/schema/delete prompt cards into one write-access card.',
       '• Colour: ochre only (the write colour: the Write tag, Allow, the card’s edge); Deny’s red outline as today. Red, violet and the Code block’s cyan leave the cards: red means errors and Deny, violet is the terminal tab’s hue.\n• Type and layout: today’s card exactly (QA r6-19): tag and title, hairline, foot and three buttons.\n• The one bold idea: one card, one grant, one word, “writes”, from the card to Preferences. Restraint: no per-kind wording, no new button.',
       '• The rule: an agent never asks for commit (WC2). UPDATE, DELETE, CREATE TABLE and a DO block (WC3–WC6) show the same card; the choices (WC7); Preferences (WC8); the agent’s own transaction, no bar (WC9); your Commit bar while it waits (WC10); words and entry points (WC11).\n• Defaults avoided: no danger colour for DELETE or DDL (uniform, the user’s call); the statement itself shows what it does.');
-    return { kicker: 'Phase 21 · agents · ' + DEC, title: 'WC · One write card', sub: 'The Edit (ochre), Delete (red) and Schema change (violet) cards become one ochre write card. One Always allow grant for writes per agent and connection, which also covers the agent’s COMMIT (the user, 16 Dec: no Commits toggle); the Commit bar no longer offers “Always allow Qa21Bot’s commits”. Code blocks get the same write card (no cyan Code block card).', frames: [plan, rule, f1, f2, f3, f4, f5, prefs, own, held, words] };
+    return { kicker: 'Phase 21 · agents · ' + DEC, title: 'WC · One write card', sub: 'The Edit (ochre), Delete (red) and Schema change (violet) cards become one ochre write card. One Always allow grant for writes per agent, on every connection, which also covers the agent’s COMMIT (the user, 16 Dec: no Commits toggle); the Commit bar no longer offers “Always allow Qa21Bot’s commits”. Code blocks get the same write card (no cyan Code block card).', frames: [plan, rule, f1, f2, f3, f4, f5, prefs, own, held, words] };
   };
 
   /* ---------- AL: the Autocommit end line ---------- */
@@ -1117,11 +1089,9 @@
     var pillToday = [X.glyph('bot', t.primary, 13), S('Qa21Bot · active on Shop', c(t.fg, 'font: 500 12px/24px ' + t.sans + '; margin-right: 10px;')), S('Disconnect', c(t.fg, 'font: 500 12px/24px ' + t.sans + '; margin-right: 18px;')), S('Limit 10,000 rows', c(t.mutedFg, 'font: 400 12px/24px ' + t.sans + ';'))];
     var pillNew = [X.glyph('bot', t.primary, 13), X.pause(t), S('Qa21Bot is waiting for your Commit or Roll back on Shop', c(t.ochre, 'font: 500 12px/24px ' + t.sans + '; margin-right: 10px;')), S('Disconnect', c(t.fg, 'font: 500 12px/24px ' + t.sans + '; margin-right: 18px;')), S('Limit 10,000 rows', c(t.mutedFg, 'font: 400 12px/24px ' + t.sans + ';'))];
     var older2 = function () { var b = z.block({ by: 'agent', at: '18:51:02', ms: '2 ms', st: ['auto'], title: 'Read row 1', reason: 'QA9 lock wait', sql: 'select amount from jnana_tt where id = 1;', first: true, after: [z.box(' amount\n      6\n(1 row)')] }); return b; };
-    var a = agentBlock(true); a.s = a.s.replace('padding', 'border-top: 1px solid ' + t.border + '; padding');
-    var today = z.win({ h: 460, front: 2, agentState: 'run', l2: z.l2('txn'), sb: pillToday, cap: 'Today: the agent’s UPDATE blocks on your row lock and only says “Still running”', note: 'Line 2 says “Transaction open” (yours); nothing says the agent is stuck behind it, or what would free it.',
-      items: [older, a, z.prompt({ auto: true, ms: '2 ms' })] });
+    /* The user, 16 Dec: “get rid of the before mocks”: today's “Still running” window is gone. */
     var b = agentBlock(false); b.s = b.s.replace('padding', 'border-top: 1px solid ' + t.border + '; padding');
-    var neu = z.win({ h: 470, front: 2, agentState: 'wait', l2: z.l2('commit'), sb: pillNew, cap: 'New: the agent’s block waits for you, and says for what', note: 'The margin shows Waiting for you with the pause mark; the clock keeps running beside it (41.2 s), and ⌃C or Esc still cancel the statement. Line 2 is LN4’s “Qa21Bot waits for your Commit”; the status bar says “waiting for your Commit or Roll back on Shop”. Show Terminal 1, line 2 and the status bar all bring your Terminal 1 forward, at its Commit bar.',
+    var neu = z.win({ h: 470, front: 2, agentState: 'wait', l2: z.l2('commit'), sb: pillNew, cap: 'The agent’s block waits for you, and says for what', note: 'The margin shows Waiting for you with the pause mark; the clock keeps running beside it (41.2 s), and ⌃C or Esc still cancel the statement. Line 2 is LN4’s “Qa21Bot waits for your Commit”; the status bar says “waiting for your Commit or Roll back on Shop”. Show Terminal 1, line 2 and the status bar all bring your Terminal 1 forward, at its Commit bar.',
       items: [older2(), b, z.prompt({ auto: true, ms: '2 ms' })] });
     var bar = z.boxRows([
       [P.ico('triangle-alert', 14, t.ochre, { s: 'margin-right: 8px;' }), S('Open transaction · 1 write · 1 row · uncommitted in Shop', c(t.fg, 'font: 500 13px/20px ' + t.sans + '; flex: 1; min-width: 0;')), X.btn(t, 'Roll back · 4:36', 'outline', 'border-color: ' + J.alpha(t.red, 0.6) + '; color: ' + t.red + ';'), X.btn(t, 'Commit', 'warning')],
@@ -1131,7 +1101,7 @@
     var mine = z.block({ by: 'you', at: '18:51:30', ms: '2 ms', st: ['unc'], title: 'Update amount on jnana tt 1', sql: 'update jnana_tt set amount = amount + 5 where id = 1;', edge: 'ochre', first: true, after: [z.box('UPDATE 1')], rows: bar });
     var mineB = z.block({ by: 'you', at: '18:51:28', ms: '1 ms', title: 'Begin transaction', sql: 'begin;', edge: 'ochre', first: true, after: [z.box('BEGIN')] });
     mine.s = mine.s.replace('padding', 'border-top: 1px solid ' + t.border + '; padding');
-    var yours = z.win({ h: 500, front: 1, agentState: 'wait', l2: z.l2('commit'), sb: pillNew, txnWord: 'In transaction · 1 write · open 1 min 21 s', cap: 'New: your transaction’s Commit bar names who waits on it, and for which step', note: 'The Commit bar stays yours (Roll back with its timer, Commit); its third line names the agent and its step, Bump row 1, and why: its UPDATE needs your row. Show takes you to the agent’s waiting block. No Always allow here: it is your transaction.',
+    var yours = z.win({ h: 500, front: 1, agentState: 'wait', l2: z.l2('commit'), sb: pillNew, txnWord: 'In transaction · 1 write · open 1 min 21 s', cap: 'Your transaction’s Commit bar names who waits on it, and for which step', note: 'The Commit bar stays yours (Roll back with its timer, Commit); its third line names the agent and its step, Bump row 1, and why: its UPDATE needs your row. Show takes you to the agent’s waiting block. No Always allow here: it is your transaction.',
       items: [mineB, mine, z.prompt({ auto: false, ms: '2 ms', txn: true })] });
     var ext = z.term({ w: W1, h: 120, cap: 'A lock held by someone outside Jnana: it stays “Still running”, no claim', note: 'When the blocker is not one of Jnana’s own sessions (another client, a job), Jnana can’t say who or what would free it, so it says nothing more than today: the clock runs, ⌃C or Esc cancel.', items: [agentBlock(true)] });
     var how = X.sheet(t, { w: W1, h: 290, noTab: true, cap: 'How Jnana knows, and the entry points', items: P.table(t, [['', 300], ['How', 760], ['Status', 404]], [
@@ -1142,8 +1112,140 @@
       ['Shortcuts', '⌃C or Esc cancel the agent’s statement, as today; none added', 'No clash']
     ]) });
     var plan = planSheet(t, 200, 'An agent’s write that blocks on your open transaction should say it waits for you, and for what, instead of “Still running”.',
-      '• Colour and type: the waiting language already approved (two still ochre bars, “Waiting for you”, LN4’s line 2, the Commit bar); nothing new.\n• Layout: today’s window (QA r6-31/r6-32): the agent’s block, line 2, the status bar, your Commit bar.\n• The one bold idea: a lock wait is a wait for you, so it uses the same mark and words as every other wait for you, and both ends point at each other. Restraint: no claim when the blocker isn’t yours.');
-    return { kicker: 'Phase 21 · agents · ' + DEC, title: 'LK · A write waiting on your lock', sub: 'Your transaction is open in your terminal or query tab; the agent’s UPDATE on the same row blocks on the row lock. Its block, line 2, the status bar and your Commit bar now say the agent waits for your Commit or Roll back. A lock held outside Jnana stays “Still running”.', frames: [plan, today, neu, yours, ext, how] };
+      '• Colour and type: the waiting language already approved (two still ochre bars, “Waiting for you”, LN4’s line 2, the Commit bar); nothing new.\n• Layout: the terminal window as built (QA r6-31/r6-32): the agent’s block, line 2, the status bar, your Commit bar. Only the decided design is drawn (the user, 16 Dec: no before mocks).\n• The one bold idea: a lock wait is a wait for you, so it uses the same mark and words as every other wait for you, and both ends point at each other. Restraint: no claim when the blocker isn’t yours.');
+    return { kicker: 'Phase 21 · agents · ' + DEC, title: 'LK · A write waiting on your lock', sub: 'Your transaction is open in your terminal or query tab; the agent’s UPDATE on the same row blocks on the row lock. Its block, line 2, the status bar and your Commit bar now say the agent waits for your Commit or Roll back. A lock held outside Jnana stays “Still running”.', frames: [plan, neu, yours, ext, how] };
+  };
+
+  /* ---------- AN: no agent mode (for approval, 16 Dec) ---------- */
+  /* The user, 16 Dec: “There should be nothing called agent mode at tab level at all … Agent asks for the permission when it is
+     connecting for the first time. And then it has full permission to connect to any tab, including the terminal tab. And every
+     time agent connects, we show a toast.” Also: “get rid of the commit prompt in AN7”. Today (code): agent_mode.rs holds a
+     per-connection AgentMode; agents/turn_on.rs asks “Turn on agent mode for {conn}?”; agents/mod.rs asks “Allow {agent} to use
+     Jnana?” the first time; tab/view.rs render_ask shows “For you to run” with Don't run and Run ↵; collab_tools.rs waits
+     wait_ms (default 300000), then answers “waiting”. */
+  MAKE.agentmode = function (t) {
+    var z = TK(t), mm = z.mm, s13 = z.s13, F = X.fonts(t), p = PF(t);
+    var AL = J.alpha(t.primary, 0.5);
+    var shadow = 'box-shadow: 0 10px 28px ' + J.alpha('#000000', t.dark ? 0.5 : 0.16) + ';';
+    var dot = S('', 'display: inline-block; flex: none; width: 7px; height: 7px; border-radius: 50%; background: ' + t.green + '; margin-right: 6px;');
+    var sbConn = [X.glyph('bot', t.primary, 13), S('Qa21Bot connected', c(t.fg, 'font: 500 12px/24px ' + t.sans + '; margin-right: 10px;')), S('Disconnect', c(t.fg, 'font: 500 12px/24px ' + t.sans + ';'))];
+    /* The kit toast (gpui-kit Notification, bottom right, as the Merged… toast): one line, “{agent} connected”. No connection:
+       an agent connects to Jnana, not to a tab or a connection (the coordinator, 16 Dec). No buttons. */
+    var toast = function (bottom) {
+      var title = [X.glyph('bot', t.primary, 16), S('Qa21Bot connected', c(t.fg, 'font: 500 13px/20px ' + t.sans + '; margin-left: 8px; white-space: pre;'))];
+      return { s: 'position: absolute; right: 18px; bottom: ' + (bottom || 40) + 'px; box-sizing: border-box; padding: 10px 12px 10px 14px; background: ' + t.popover + '; border: 1px solid ' + t.border + '; border-radius: 10px;' + shadow + 'display: flex; flex-direction: column;',
+        rows: [row(title, [S('×', c(t.mutedFg, 'font: 400 15px/20px ' + t.sans + '; margin-left: 18px;'))], 'display: flex; align-items: center;', '', 'align-items: center;')] };
+    };
+    /* AN2: the first connect: the allow-client dialog (agents/mod.rs), the only permission ask. Kept as built; one sentence
+       loses its “in agent mode”. */
+    var para = function (x, col, font, mb) { return row([S(x, c(col, (font || s13) + 'white-space: normal;'))], [], 'display: block; flex: 1; min-width: 0;', 'display: none;', 'margin-bottom: ' + (mb == null ? 12 : mb) + 'px;'); };
+    var dlgRows = [
+      para('Allow Qa21Bot to use Jnana?', t.fg, 'font: 600 15px/22px ' + t.sans + ';', 14),
+      para('A program on this computer is asking to connect. Check that you started it: the name is what the program says it is, the path is where it really runs from.', t.mutedFg),
+      row([S('Qa21Bot', c(t.fg, 'font: 500 13px/20px ' + t.sans + '; display: block;')), S('Claude Code', c(t.mutedFg, 'font: 400 12px/18px ' + t.sans + '; display: block;')), S('/usr/local/bin/claude', c(t.mutedFg, 'font: 400 12px/18px ' + t.mono + '; display: block;')), S('~/work/shop', c(t.mutedFg, 'font: 400 12px/18px ' + t.sans + '; display: block;'))], [],
+        'display: block; flex: 1; padding: 8px 12px; border-radius: 8px; background: ' + t.chrome + ';', 'display: none;', 'margin-bottom: 12px;'),
+      row([S('If you allow it, it can work in any tab on every connection, yours included: reads run; each write asks you first, unless you always allow its writes. A read-only connection refuses its writes.', c(t.fg, 'font: 500 13px/20px ' + t.sans + '; white-space: normal;')), S('  changed', c(t.ochre, 'font: 600 11px/20px ' + t.sans + ';'))], [], 'display: block; flex: 1; min-width: 0;', 'display: none;', 'margin-bottom: 12px;'),
+      para('It never sees your passwords. Each statement shows its name and its reason where it runs, so you can follow along. You can change this later in Preferences › Agents.', t.mutedFg, null, 18),
+      row([], [X.btn(t, 'Don’t allow', 'outline'), X.btn(t, 'Allow Qa21Bot', 'primary')], 'flex: 1;', 'display: flex; gap: 8px;', 'align-items: center;')
+    ];
+    var first = X.sheet(t, { w: W1, h: 420, noTab: true, cap: 'The first connect: “Allow Qa21Bot to use Jnana?”, the only permission ask (as built; one sentence reworded)',
+      note: 'Shown once per program (name and path). Allow lists it in Preferences › Agents and it connects; Don’t allow refuses it. Nothing else asks the agent’s way in: no per-connection or per-tab question, Production included. The reworded sentence drops “on every connection in agent mode” and “It works in terminal tabs named after it”.',
+      items: [{ s: 'padding: 24px; display: flex; justify-content: center; background: ' + J.alpha('#000000', t.dark ? 0.35 : 0.12) + ';', ms: 'display: none;', m: [], bs: 'width: 560px; box-sizing: border-box; padding: 20px 22px; background: ' + t.popover + '; border: 1px solid ' + t.border + '; border-radius: 12px;' + shadow, rows: dlgRows }] });
+    /* AN3: every connect after that: the toast, wherever you are. */
+    var older = z.block({ by: 'you', at: '18:40:02', ms: '3 ms', st: ['auto'], title: 'Orders today', sql: 'select count(*) from orders where placed_on = current_date;', first: true, after: [z.box(' count\n   42\n(1 row)')] });
+    var on = z.win({ h: 470, front: 1, agentState: 'idle', l2: [dot, S('Connected', c(t.mutedFg, 'font: 500 12px/18px ' + t.sans + ';'))], auto: true, sb: sbConn,
+      cap: 'Every connect after that: one line, “Qa21Bot connected”, no question',
+      note: 'The toast stays 8 s (hover holds it); a click opens the Agent panel at Qa21Bot’s steps. No connection in it: the agent connects to Jnana, not to a tab. The status bar names it, with Disconnect. Activity keeps “Qa21Bot connected”. Production is no exception.',
+      items: [older, z.prompt({ auto: true, ms: '3 ms' })] });
+    on.ov.push(toast(40));
+    /* AN4: Jnana behind: the macOS notification (UNUserNotificationCenter, as the wait notifications: no buttons, no sound). */
+    var mac = X.sheet(t, { w: W1, h: 100, noTab: true, cap: 'Jnana in the background: a macOS notification instead of the toast (no buttons, no sound)',
+      note: 'Posted only while Jnana is behind, through the same system notifications as the wait notices (wait_notify.rs), under Preferences › Agents › “Notify me when an agent waits”. A click brings Jnana forward at the Agent panel; the toast is not shown again.',
+      items: [{ s: 'padding: 18px 24px;', ms: 'display: none;', m: [], bs: 'width: 420px; box-sizing: border-box; padding: 12px 14px; border-radius: 14px; background: ' + (t.dark ? '#2B2E35' : '#F4F4F1') + '; border: 1px solid ' + t.border + ';' + shadow, rows: [
+        row([S('J', c(t.onPrimary, 'display: inline-flex; flex: none; align-items: center; justify-content: center; width: 32px; height: 32px; border-radius: 8px; background: ' + t.primary + '; font: 700 15px/1 ' + t.sans + '; margin-right: 12px;')),
+          S('Qa21Bot connected', c(t.fg, 'font: 600 13px/18px ' + t.sans + ';'))], [S('now', c(t.mutedFg, mm))], 'display: flex; align-items: center;', '', 'align-items: center;')] }] });
+    /* AN5: the agent in your Terminal 1: a read runs; a write gets the write card. */
+    var sqlA = 'update orders set status = \'shipped\' where id = 1042;';
+    var och = function (x) { return S(x, c(t.ochre, 'font: 500 12px/18px ' + t.sans + '; white-space: nowrap;')); };
+    var aRead = z.block({ by: 'agent', at: '18:44:10', ms: '2 ms', st: ['auto'], title: 'Packed, not shipped', reason: '“Looking for orders the courier missed”', sql: 'select id, status from orders where status = \'packed\' and placed_on < current_date - 2;', after: [z.box(' id   | status\n 1042 | packed\n(1 row)')] });
+    var aWrite = z.block({ by: 'agent', st: ['wait'], title: 'Mark 1042 shipped', reason: '“The courier confirmed 1042 left the warehouse”', sql: sqlA, edge: 'ochre', rows: z.writeCard({ w: 900 }) });
+    var inYours = z.win({ h: 640, front: 1, agentState: 'idle', t1State: 'wait', auto: true, sb: sbConn,
+      l2: [X.pause(t), P.ico('bot', 14, t.primary, { s: 'margin: 0 4px;' }), S('Qa21Bot', c(t.primary, 'font: 600 12px/18px ' + t.sans + '; margin-right: 4px;')), och('wants to write in Shop')],
+      cap: 'After that, any tab: Qa21Bot works in your Terminal 1. Its read runs; its write waits on the write card',
+      note: 'Each block of the agent’s carries its name in the margin (bot and Qa21Bot, underlined: a click opens its step in the Agent panel) and its reason beside the title, so your own blocks and its blocks read apart. The same rules as in its own terminals: reads run; each write gets the write card unless Qa21Bot has Always allow writes (then it runs, still named); Read-only refuses its writes. Your prompt stays yours: you can type while it works.',
+      items: [older, aRead, aWrite, z.prompt({ auto: true, ms: '3 ms' })] });
+    /* AN6: stop and take back: the block's cancel; Remove; Let agents connect. */
+    var running = z.block({ by: 'agent', at: '18:46:30', ms: '12 s', run: true, title: 'Orders by status', reason: '“Counting what’s left to ship”', sql: 'select status, count(*) from orders group by status;', first: true,
+      after: [[S('Still running · ⌃C or Esc cancels', c(t.mutedFg, s13))]] });
+    var PT = '22px 1fr 120px 34px 108px';
+    var prefs = { s: 'padding: 16px 16px 14px; border-top: 1px solid ' + t.border + ';', ms: 'display: none;', m: [], bs: 'flex: none; width: 900px;', rows: [
+      p.R([p.title('Agents')], [p.lab('Let agents connect'), p.sw(true)], 'margin-bottom: 10px;'),
+      p.th(PT, [p.span(p.hd('Agent'), 2), p.hd('Status'), p.span(p.hd('Always allow writes', true), 2)]),
+      p.trow(PT, [X.glyph('bot', t.primary, 14), p.two('Qa21Bot', '/usr/local/bin/claude', true), p.hint('Connected now'), p.sw(false, true), p.hint('Asks')], [p.btn('Remove', 'xs', 'background: ' + (t.dark ? '#262A32' : '#E2E2DB') + ';')]),
+      row([], [S('Disconnects it and drops its Always allow. It asks again next time.', c(t.fg, mm + 'padding: 4px 8px; background: ' + t.popover + '; border: 1px solid ' + t.border + '; border-radius: 6px;' + shadow))], 'flex: 1;', 'display: flex;', 'margin-top: 4px;')] };
+    var stop = X.sheet(t, { w: W1, h: 300, noTab: true, cap: 'Stop and take back: ⌃C or Esc on its block; Remove; Let agents connect',
+      note: '⌃C or Esc cancels the agent’s running statement in whichever tab it runs, yours included; the agent hears “cancelled by the user”. The status bar’s Disconnect ends its session. Preferences › Agents › Remove disconnects it and forgets it: the next connect asks “Allow Qa21Bot to use Jnana?” again. Let agents connect off (the page’s top right) disconnects every agent and refuses new ones.',
+      items: [running, prefs] });
+
+    /* ask_to_run: one button, Run, in the foot of the prompt section that holds the statement (terminal). */
+    var margin = [z.who('agent'), z.st('wait')];
+    var faded = function (x) { return S(x, c(t.lineNo, F.q)); };
+    /* The user, 16 Dec: “Run prompt should appear below the query, not above it” and “in the same section as the pending query,
+       not in a separate section”. The prompt section holds the statement, then a hairline, then the request as its foot row:
+       who asks and the reason on the left, Run ↵ on the right. No card. */
+    var reasonA = '“The courier confirmed 1042 left the warehouse. Please make this change yourself.”';
+    var foot = function (m, left, right) {
+      return z.line(m, left.concat([S('', 'flex: 1;')], right), 'gap: 0; align-items: center;', 'margin-top: 10px; padding-top: 9px; border-top: 1px solid ' + t.border + '; align-items: center;');
+    };
+    var askLeft = function (past) { return [S(past ? 'Qa21Bot requested you to run this' : 'Qa21Bot is requesting you to run this', c(t.fg, 'font: 600 13px/20px ' + t.sans + '; margin-right: 10px; white-space: nowrap;')), S(reasonA, c(t.mutedFg, s13 + 'min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; margin-right: 12px;'))]; };
+    var filledPrompt = function () {
+      var rows = [z.line([S('pg 16', '')], [S('❯ ', c(t.fg, F.q + 'font-weight: 600;')), faded('-- jnana: Mark 1042 shipped')]),
+        z.line([S('postgres@postgres', '')], [S('  ', c(t.lineNo, F.q))].concat(X.sqlSpans(sqlA, t.syn, F.q))),
+        foot(margin[1], askLeft(false), [X.btn(t, 'Step 4', 'xs', 'margin-right: 8px;'), X.btn(t, 'Run ↵', 'primary')])];
+      return { s: 'padding: 10px 16px 12px; border-top: 1px solid ' + t.border + '; box-shadow: inset 2px 0 0 ' + t.primary + ';', ms: 'display: none;', m: [], bs: 'flex: 1; min-width: 0;', rows: rows };
+    };
+    var askTerm = z.win({ h: 440, front: 1, agentState: 'wait', l2: [X.pause(t), P.ico('bot', 14, t.primary, { s: 'margin: 0 4px;' }), S('Qa21Bot', c(t.primary, 'font: 600 12px/18px ' + t.sans + '; margin-right: 4px;')), S('asks you to run a statement', c(t.ochre, 'font: 500 12px/18px ' + t.sans + ';'))], auto: true,
+      sb: [X.glyph('bot', t.primary, 13), X.pause(t), S('Qa21Bot is waiting for you to run a statement on Shop', c(t.ochre, 'font: 500 12px/24px ' + t.sans + ';'))],
+      cap: 'When the agent wants you to run it (ask_to_run): the statement in your prompt; under a hairline in the same section, “Qa21Bot is requesting you to run this”, its reason, Run',
+      note: 'For the times the agent wants the statement to be yours (otherwise it runs its own reads and writes, AN5). One section, no card: the statement waits in your prompt with its -- jnana: name line, and the request is the section’s foot. No Don’t run: leaving it is the no. ↵ or Run ↵ runs it (edited or not), as you; ↑ brings back what you had typed. The margin shows Waiting for you; line 2 and the status bar say what waits. Step 4 opens the step in the Agent panel.',
+      items: [older, filledPrompt()] });
+    /* The coordinator, 16 Dec: ask_to_run targets terminal tabs only; a query tab never gets one (deferred to the query-tab work). */
+    var askQuery = X.sheet(t, { w: W1, h: 96, noTab: true, cap: 'Query tabs: deferred',
+      items: [P.para(t, 'ask_to_run targets terminal tabs only: a query tab never gets the request, and nothing here changes query tabs. Whether a query tab should take one, and how its run is tagged there, is left to the query-tab work.', { pad: '16px 20px', col: t.fg })] });
+    /* After Run: the attribution comment (the Autocommit end line's style). */
+    /* The user's run, the user's rules (the user, 16 Dec: “Agent permissions should not apply to this kind of queries,
+       because user is the one running it”), and no commit prompt (the user, 16 Dec: “get rid of the commit prompt in AN7”). */
+    var yours = z.term({ h: 170, cap: 'After Run: your block, tagged “written by Qa21Bot · run by you”; Autocommit (the default) commits it; no write card, no Commit bar',
+      note: 'The UPDATE runs as you and Autocommit commits it: the block ends with Jnana’s two faded lines, “written by … · run by you”, then “committed by Autocommit”, neither part of the statement (Copy leaves them out; History and Activity keep the attribution). The agent hears status ran. The agent’s permissions (write card, Always allow writes) play no part; Read-only would refuse it, as any statement of yours. With Autocommit unticked it is an ordinary write of yours in your own transaction (not drawn).',
+      items: [z.block({ by: 'you', at: '18:47:09', ms: '4 ms', st: ['auto'], title: 'Mark 1042 shipped', sql: sqlA, first: true, after: [z.faded('-- written by Qa21Bot · run by you · 18:47:09'), z.faded('-- committed by Autocommit · 18:47:09'), z.box('UPDATE 1')] })] });
+    /* No answer: the wait ends. */
+    var noAns = z.term({ h: 140, cap: 'Nobody ran it: when the agent’s wait ends (wait_ms, 5 min by default) the section’s foot reads “Not run · no answer”',
+      note: 'The same one section, closed: the statement struck through, then under the hairline who asked, the reason, and “Not run · no answer” where Run was. The statement leaves your prompt (↑ brings it back). The agent is told: not run, no answer (status “not_run”, why “no_answer”), never “waiting” forever. Activity’s step 4 says the same. Today the call answers “waiting” and leaves the statement in the prompt.',
+      items: [z.block({ by: 'agent', at: '18:47:00', ms: '5 min', title: 'Mark 1042 shipped', sql: sqlA, strike: true, first: true,
+        rows: [foot([], askLeft(true), [S('×', c(t.mutedFg, 'display: inline-block; flex: none; width: 16px; font-weight: 600;')), S('Not run · no answer · 18:52:00', c(t.mutedFg, s13 + 'white-space: nowrap;'))])] })] });
+    var ep = X.sheet(t, { w: W1, h: 860, noTab: true, cap: 'Entry points, and every place agent mode lives today (all removed)', items: P.table(t, [['Entry point (code today)', 470], ['Opens / does', 720], ['Status', 274]], [
+      ['A new program connects (agents/mod.rs: “Allow {agent} to use Jnana?”)', 'The only permission ask, as built; one sentence reworded (“in any tab on every connection, yours included”)', stc(t, 'same')],
+      ['An allowed agent connects again', 'Toast “{agent} connected” (Jnana in front) or macOS notification (behind); Activity line; no question', stc(t, 'new')],
+      ['A click on the toast or the macOS notification', 'The Agent panel at the agent’s steps', stc(t, 'new')],
+      ['Agent works in your terminal or query tab (tools.rs run_in_terminal, read_terminal; collab_tools.rs list_tabs)', 'Allowed in any tab, yours included: its blocks named, reads run, writes get the write card unless Always allow writes, Read-only refuses', stc(t, 'changed')],
+      ['Turn-on dialog “Turn on agent mode for {conn}?” with Not now / Turn on agent mode and its Always allow box (agents/turn_on.rs, Asks, turn_on_if_always)', 'Gone; the agent never hears needs_user agent_mode', stc(t, 'removed')],
+      ['Terminal › Agent mode (TerminalEvent::SetAgentMode, workspace set_agent_mode, end_agent_mode; “You turned agent mode on/off” in Activity)', 'Gone; Disconnect, Remove and Let agents connect stop agents', stc(t, 'removed')],
+      ['Preferences › Agents › Agent mode column and its ⓘ (always_allow.rs MODE_INFO)', 'Gone (AC2, AC3)', stc(t, 'removed')],
+      ['The per-connection AgentMode state (agent_mode.rs) and its checks: list_tabs agent_mode, “agent mode is off there” (collab_tools.rs), “open on a connection in agent mode” (file_tools.rs), the palette’s Show agent activity, the Agent panel’s “Agent mode is on for {conn}” (agent_status.rs)', 'Gone: every tab is visible to an allowed agent; Show agent activity is offered while an agent is connected', stc(t, 'removed')],
+      ['macOS “{agent} asks to turn on agent mode” (wait_notify.rs)', 'Gone', stc(t, 'removed')],
+      ['Agent-facing words (tool descriptions and answers in tools.rs, turn_on.rs, code/mod.rs)', 'No “agent mode” anywhere; open_terminal opens on any connection', stc(t, 'changed')],
+      ['The agent’s block › ⌃C or Esc · status bar › Disconnect', 'Cancels its statement · ends its session, in any tab', stc(t, 'same')],
+      ['Preferences › Agents › Remove · Let agents connect off', 'Disconnects and forgets it (it asks again next time) · disconnects every agent', stc(t, 'same')],
+      ['ask_to_run: the prompt section’s foot (terminal tabs only) › Run ↵ · ↵ at the prompt', 'Runs the statement as you, tagged “written by {agent} · run by you”; Autocommit commits it; your rules, no write card', stc(t, 'changed')],
+      ['ask_to_run › Don’t run (and its separate card)', 'Gone: not answering is the no', stc(t, 'removed')],
+      ['ask_to_run in a query tab', 'None: terminal tabs only; deferred to the query-tab work', stc(t, 'same')],
+      ['ask_to_run wait ends', '“Not run · no answer”; the agent hears not_run, no_answer', stc(t, 'changed')],
+      ['Shortcuts', '↵ at the terminal prompt, as today; none added, no clash', stc(t, 'same')]
+    ]) });
+    var plan = planSheet(t, 400, '“There should be nothing called agent mode at tab level at all … Agent asks for the permission when it is connecting for the first time. And then it has full permission to connect to any tab, including the terminal tab. And every time agent connects, we show a toast.” And: “get rid of the commit prompt in AN7”.',
+      '• Colour and type: tokens only. The toast is the kit Notification (popover surface, bottom right) as the Merged… toast; the agent’s lapis for its name; ochre only for what waits for you (its write card); the attribution lines in the faded comment colour of the Autocommit line.\n• Layout: today’s window, terminal and dialogs. One permission ask, the first connect (AN2, as built). Then one line per connect, “{agent} connected” (AN3, AN4). The agent works in any tab, your Terminal 1 included, under one set of rules (AN5); you stop it from its block, the status bar, or Preferences (AN6). ask_to_run is for when the agent wants you to run something (AN7–AN10).\n• The one bold idea: there is no mode. Allowing the agent once is the permission; what it does after that shows where it happens, with its name on every block. Restraint: no switch, no per-tab or per-connection question, no badge, no commit prompt after Run.\n• The rule: an agent statement follows the agent’s rules (reads run, the write card unless Always allow writes, Read-only refuses); a statement you ran from ask_to_run is yours (Autocommit, your Read-only), tagged “written by {agent} · run by you”.',
+      '• Drawn: first connect (AN2); later connects in front (AN3) and behind (AN4); the agent in your Terminal 1 with a read and a write card (AN5); stop and take back (AN6); ask_to_run (AN7); after Run, Autocommit (AN8); no answer (AN9); query tabs deferred (AN10); entry points, every agent-mode place listed removed (AN11).\n• Defaults avoided: no settings toggle to explain, no second ask, no silent connect (always told), no Production exception.', 'For approval · 16 Dec');
+    return { kicker: 'Phase 21 · agents · For approval, 16 Dec', title: 'AN · No agent mode', sub: 'The agent asks once, the first time it connects (“Allow Qa21Bot to use Jnana?”). After that each connect is one line, “Qa21Bot connected” (a toast, or a macOS notification when Jnana is behind), and it can work in any tab, yours included: reads run, each write gets the write card unless Always allow writes, Read-only refuses. ⌃C or Esc, Disconnect, Remove and Let agents connect stop it. ask_to_run keeps one button, Run; after Run, Autocommit commits, with no commit prompt.', frames: [plan, first, on, mac, inYours, stop, askTerm, yours, noAns, askQuery, ep] };
   };
 
   /* ---------- AF: also fixed ---------- */
@@ -1163,11 +1265,11 @@
     return { kicker: 'Phase 21 · ' + DEC, title: 'AF · Also fixed', sub: 'Small fixes from QA Run 6 that ride along with the boards above. None changes a design; noted so the canvas matches the app.', frames: [type, tabT, list] };
   };
 
-  var CODE = { plan: 'PL', database: 'DB', scripts: 'SC', agent: 'AG', connections: 'CN', moves: 'MV', entry: 'EP', tabs: 'TB', access: 'AC', card: 'WC', autoline: 'AL', lock: 'LK', also: 'AF' };
-  var H = { plan: 1400, database: 2560, scripts: 1880, agent: 3700, connections: 2040, moves: 1800, entry: 1680, tabs: 2900, access: 8500, card: 3810, autoline: 2680, lock: 2760, also: 780 };
+  var CODE = { plan: 'PL', database: 'DB', scripts: 'SC', agent: 'AG', connections: 'CN', moves: 'MV', entry: 'EP', tabs: 'TB', access: 'AC', card: 'WC', autoline: 'AL', lock: 'LK', also: 'AF', agentmode: 'AN' };
+  var H = { plan: 1400, database: 2560, scripts: 1880, agent: 3700, connections: 2040, moves: 1800, entry: 1680, tabs: 2690, access: 5120, card: 3870, autoline: 2680, lock: 2200, also: 780, agentmode: 5350 };
   window.BOARDS21B = { make: function (name, t) {
     /* LN (line 2 states, QA Run 5) is a phase 21 board (lib/tabs.js MAKE.line2), shown here at the coordinator's request. */
-    if (name === 'line2') return window.BOARDS.make('line2', t);
+    if (name === 'line2') { var l2 = window.BOARDS.make('line2', t, { noToday: true }); l2.h = 2880; return l2; }
     var fn = MAKE[name]; if (!fn) throw new Error('No board ' + name);
     var b = fn(t); b.h = H[name];
     (b.frames || []).forEach(function (f, i) { f.cap = CODE[name] + (i + 1) + (f.cap ? '  ·  ' + f.cap : ''); if (f.capS) f.capS = f.capS.replace('display: none;', ''); });
