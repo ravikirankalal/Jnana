@@ -1,0 +1,356 @@
+//! ColumnHeader: a result grid's column header in a table tab (phase 22,
+//! DS22 part 2): the name and the type right-aligned, and the header marks
+//! in a fixed 2 × 2 block at the left edge: pin and sort on the name line,
+//! filter and ⌄ (the column menu) on the type line, 16 px cells at (9, 8),
+//! (27, 8), (9, 25) and (27, 25).
+//!
+//! At rest only active marks show, in the accent, and the name turns accent
+//! too; with the header hovered or focused (`revealed`) the inactive ones
+//! show muted, the one under the pointer in the foreground. Marks never
+//! move: a cell that has nothing to offer (a computed column's pin or
+//! filter) stays empty. Each mark is a focus stop (Tab steps pin → sort →
+//! filter → ⌄); Enter or Space acts on it.
+//!
+//! The table delegate draws it as its `render_th` with no padding of its
+//! own; the kit's sort arrow is off for these columns.
+
+use std::cell::Cell;
+use std::rc::Rc;
+use std::sync::Arc;
+
+use gpui_kit::component::{ActiveTheme as _, Icon, Sizable as _, Theme, v_flex};
+use gpui_kit::{
+    AnyElement, App, Bounds, ElementId, FocusHandle, FontWeight, Hsla, InteractiveElement as _, IntoElement, ParentElement as _, Pixels,
+    RenderOnce, SharedString, StatefulInteractiveElement as _, Styled as _, Window, canvas, div, prelude::FluentBuilder as _, rems,
+};
+
+use super::words;
+use crate::AppIcon;
+
+/// How a column is sorted, as its sort mark shows it.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Default)]
+pub enum SortMark {
+    #[default]
+    Off,
+    Asc,
+    Desc,
+}
+
+type Act = Rc<dyn Fn(&mut Window, &mut App)>;
+type AtBounds = Rc<dyn Fn(Bounds<Pixels>, &mut Window, &mut App)>;
+
+#[derive(IntoElement)]
+pub struct ColumnHeader {
+    id: SharedString,
+    name: SharedString,
+    type_name: SharedString,
+    pin: Option<(bool, Act)>,
+    sort: Option<(SortMark, Act)>,
+    filter: Option<(Option<SharedString>, Act)>,
+    menu: Option<AtBounds>,
+    grouped: bool,
+    revealed: bool,
+    focus: Option<FocusHandle>,
+}
+
+impl ColumnHeader {
+    /// `id` is the column's own (its name), so a header keeps its state
+    /// when columns move.
+    pub fn new(id: impl Into<SharedString>, name: impl Into<SharedString>, type_name: impl Into<SharedString>) -> Self {
+        Self {
+            id: id.into(),
+            name: name.into(),
+            type_name: type_name.into(),
+            pin: None,
+            sort: None,
+            filter: None,
+            menu: None,
+            grouped: false,
+            revealed: false,
+            focus: None,
+        }
+    }
+
+    /// The pin mark: whether the column is pinned; a click toggles it.
+    /// Left out (a computed column), its cell stays empty.
+    pub fn pin(mut self, pinned: bool, on_click: impl Fn(&mut Window, &mut App) + 'static) -> Self {
+        self.pin = Some((pinned, Rc::new(on_click)));
+        self
+    }
+
+    /// The sort mark: a click cycles ascending → descending → off.
+    pub fn sort(mut self, sort: SortMark, on_click: impl Fn(&mut Window, &mut App) + 'static) -> Self {
+        self.sort = Some((sort, Rc::new(on_click)));
+        self
+    }
+
+    /// The filter mark: the column's condition while filtered ("qty >= 2");
+    /// a click opens its filter.
+    pub fn filter(mut self, condition: Option<SharedString>, on_click: impl Fn(&mut Window, &mut App) + 'static) -> Self {
+        self.filter = Some((condition, Rc::new(on_click)));
+        self
+    }
+
+    /// ⌄, the column menu: the handler gets the mark's bounds to open the
+    /// menu at.
+    pub fn menu(mut self, on_open: impl Fn(Bounds<Pixels>, &mut Window, &mut App) + 'static) -> Self {
+        self.menu = Some(Rc::new(on_open));
+        self
+    }
+
+    /// The rows are grouped by this column: its name is in the accent.
+    pub fn grouped(mut self, grouped: bool) -> Self {
+        self.grouped = grouped;
+        self
+    }
+
+    /// The header is hovered or focused: every mark it offers shows.
+    pub fn revealed(mut self, revealed: bool) -> Self {
+        self.revealed = revealed;
+        self
+    }
+
+    /// The header's own focus (the grid sends ↑ from the first row here).
+    pub fn focus(mut self, focus: &FocusHandle) -> Self {
+        self.focus = Some(focus.clone());
+        self
+    }
+
+    /// Whether any mark is active (the name turns accent).
+    fn active(&self) -> bool {
+        self.grouped
+            || self.pin.as_ref().is_some_and(|(on, _)| *on)
+            || self.sort.as_ref().is_some_and(|(s, _)| *s != SortMark::Off)
+            || self.filter.as_ref().is_some_and(|(c, _)| c.is_some())
+    }
+}
+
+/// The tooltip (and accessible name) of each mark, by state (DS22 part 2).
+pub fn mark_words(column: &str) -> MarkWords<'_> {
+    MarkWords(column)
+}
+
+pub struct MarkWords<'a>(&'a str);
+
+impl MarkWords<'_> {
+    pub fn pin(&self, pinned: bool) -> SharedString {
+        if pinned { "Unpin column".into() } else { "Pin column".into() }
+    }
+
+    pub fn sort(&self, sort: SortMark) -> SharedString {
+        match sort {
+            SortMark::Off => "Sort ascending".into(),
+            SortMark::Asc => "Sorted ascending · click for descending".into(),
+            SortMark::Desc => "Sorted descending · click to clear".into(),
+        }
+    }
+
+    pub fn filter(&self, condition: Option<&str>) -> SharedString {
+        match condition {
+            None => format!("Filter {}", self.0).into(),
+            Some(c) => format!("Edit filter on {} · {c}", self.0).into(),
+        }
+    }
+}
+
+/// One mark: a 16 px cell at `(left, top)` rems from the header's corner.
+struct Mark {
+    key: &'static str,
+    left: f32,
+    top: f32,
+    icon: AppIcon,
+    active: bool,
+    words: SharedString,
+    act: Act,
+}
+
+fn cell(id: &SharedString, mark: Mark, shown: bool, window: &mut Window, cx: &mut App, theme: &Theme) -> AnyElement {
+    let key = ElementId::NamedChild(Arc::new(ElementId::Name(id.clone())), mark.key.into());
+    let focus = window.use_keyed_state(ElementId::NamedChild(Arc::new(key.clone()), "focus".into()), cx, |_, cx| cx.focus_handle()).read(cx).clone();
+    let focused = focus.is_focused(window);
+    // Shown when active, when the header is revealed, or while focused.
+    let active = mark.active;
+    let shown = shown || active || focused;
+    let rest: Hsla = if active { theme.primary } else { theme.muted_foreground };
+    let hover = if active { rest } else { theme.foreground };
+    let (act, keyed) = (mark.act.clone(), mark.act);
+    let name = mark.words.replace(" · ", ", ");
+    div()
+        .id(key)
+        .absolute()
+        .left(rems(mark.left))
+        .top(rems(mark.top))
+        .size(rems(1.))
+        .flex()
+        .items_center()
+        .justify_center()
+        .rounded(rems(0.25))
+        .track_focus(&focus)
+        .tab_stop(true)
+        .aria_label(SharedString::from(name))
+        .when(!shown, |d| d.invisible())
+        .text_color(rest)
+        .cursor_pointer()
+        .hover(move |s| s.text_color(hover))
+        .when(focused, |d| d.border_2().border_color(theme.primary))
+        .child(Icon::new(mark.icon).with_size(rems(0.875).to_pixels(window.rem_size())))
+        .tooltip({
+            let words = mark.words.clone();
+            move |window, cx| gpui_kit::component::tooltip::Tooltip::new(words.clone()).build(window, cx)
+        })
+        .on_click(move |_, window, cx| {
+            cx.stop_propagation();
+            act(window, cx)
+        })
+        .on_key_down(move |event, window, cx| {
+            if matches!(event.keystroke.key.as_str(), "enter" | "space") {
+                cx.stop_propagation();
+                keyed(window, cx);
+            }
+        })
+        .into_any_element()
+}
+
+impl RenderOnce for ColumnHeader {
+    fn render(self, window: &mut Window, cx: &mut App) -> impl IntoElement {
+        let theme = cx.theme().clone();
+        let active = self.active();
+        let header_focused = self.focus.as_ref().is_some_and(|f| f.contains_focused(window, cx));
+        let shown = self.revealed || header_focused;
+        let words_for = mark_words(&self.name);
+        let mut marks: Vec<Mark> = Vec::new();
+        if let Some((pinned, act)) = self.pin.clone() {
+            marks.push(Mark { key: "pin", left: 0.5625, top: 0.5, icon: AppIcon::Pin, active: pinned, words: words_for.pin(pinned), act });
+        }
+        if let Some((sort, act)) = self.sort.clone() {
+            let icon = match sort {
+                SortMark::Off => AppIcon::SortIdle,
+                SortMark::Asc => AppIcon::SortUp,
+                SortMark::Desc => AppIcon::SortDown,
+            };
+            marks.push(Mark { key: "sort", left: 1.6875, top: 0.5, icon, active: sort != SortMark::Off, words: words_for.sort(sort), act });
+        }
+        if let Some((condition, act)) = self.filter.clone() {
+            let words = words_for.filter(condition.as_deref());
+            marks.push(Mark { key: "filter", left: 0.5625, top: 1.5625, icon: AppIcon::ColumnFilter, active: condition.is_some(), words, act });
+        }
+        // ⌄ reports where it is drawn, so the menu opens under it.
+        let menu_at: Rc<Cell<Bounds<Pixels>>> = window
+            .use_keyed_state(ElementId::NamedChild(Arc::new(ElementId::Name(self.id.clone())), "menu-at".into()), cx, |_, _| Rc::new(Cell::new(Bounds::default())))
+            .read(cx)
+            .clone();
+        if let Some(open) = self.menu.clone() {
+            let at = menu_at.clone();
+            let act: Act = Rc::new(move |window, cx| open(at.get(), window, cx));
+            marks.push(Mark { key: "menu", left: 1.6875, top: 1.5625, icon: AppIcon::Expanded, active: false, words: "Column menu".into(), act });
+        }
+        // What shows on each line decides how far the words keep clear:
+        // the name 33 / 15 / 0 px, the type 39 / 21 / 0 (DS22).
+        let visible = |key: &str| marks.iter().any(|m| m.key == key && (shown || m.active));
+        let name_pad = if visible("sort") { 2.0625 } else if visible("pin") { 0.9375 } else { 0. };
+        let type_pad = if visible("menu") { 2.4375 } else if visible("filter") { 1.3125 } else { 0. };
+        let has_menu = self.menu.is_some();
+        let cells: Vec<AnyElement> = marks.into_iter().map(|m| cell(&self.id, m, shown, window, cx, &theme)).collect();
+        let name_color = if active { theme.primary } else { theme.foreground };
+        v_flex()
+            .id(SharedString::from(format!("{}-header", self.id)))
+            .relative()
+            .size_full()
+            .pt(rems(0.4375))
+            .px(rems(0.625))
+            .when_some(self.focus.as_ref(), |d, f| d.track_focus(f))
+            .child(
+                words(self.name.clone())
+                    .id(SharedString::from(format!("{}-name", self.id)))
+                    .w_full()
+                    .pl(rems(name_pad))
+                    .text_right()
+                    .truncate()
+                    .text_size(rems(0.8125))
+                    .line_height(rems(1.125))
+                    .font_weight(FontWeight::SEMIBOLD)
+                    .text_color(name_color),
+            )
+            .child(
+                words(self.type_name.clone())
+                    .id(SharedString::from(format!("{}-type", self.id)))
+                    .w_full()
+                    .pl(rems(type_pad))
+                    .text_right()
+                    .truncate()
+                    .font_family(theme.mono_font_family.clone())
+                    .text_size(rems(0.71875))
+                    .line_height(rems(1.))
+                    .text_color(theme.muted_foreground),
+            )
+            .children(cells)
+            .when(has_menu, |d| {
+                // An empty box over ⌄'s cell that only measures it.
+                let at = menu_at.clone();
+                d.child(
+                    div()
+                        .absolute()
+                        .left(rems(1.6875))
+                        .top(rems(1.5625))
+                        .size(rems(1.))
+                        .child(canvas(move |bounds, _, _| at.set(bounds), |_, _, _, _| {}).size_full()),
+                )
+            })
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use gpui_kit::test::TestQueryExt as _;
+    use gpui_kit::{TestAppContext, px};
+
+    use super::*;
+    use crate::system::harness;
+
+    fn header(revealed: bool, sort: SortMark, filter: Option<&'static str>) -> ColumnHeader {
+        ColumnHeader::new("qty", "qty", "smallint")
+            .pin(false, |_, _| {})
+            .sort(sort, |_, _| {})
+            .filter(filter.map(SharedString::from), |_, _| {})
+            .menu(|_, _, _| {})
+            .revealed(revealed)
+    }
+
+    #[test]
+    fn each_mark_says_what_a_click_does() {
+        let w = mark_words("qty");
+        assert_eq!(w.pin(false), "Pin column");
+        assert_eq!(w.pin(true), "Unpin column");
+        assert_eq!(w.sort(SortMark::Off), "Sort ascending");
+        assert_eq!(w.sort(SortMark::Asc), "Sorted ascending · click for descending");
+        assert_eq!(w.sort(SortMark::Desc), "Sorted descending · click to clear");
+        assert_eq!(w.filter(None), "Filter qty");
+        assert_eq!(w.filter(Some("qty >= 2")), "Edit filter on qty · qty >= 2");
+    }
+
+    /// At rest only active marks are drawn and the name keeps clear of
+    /// them; revealed, every mark shows in its fixed cell; nothing moves.
+    #[gpui_kit::test]
+    fn marks_show_when_active_or_revealed_and_never_move(cx: &mut TestAppContext) {
+        let window = harness::mount(cx, |_, _| {
+            gpui_kit::component::h_flex()
+                .child(div().w(px(120.)).h(px(52.)).child(ColumnHeader::new("plain", "item_id", "integer").pin(false, |_, _| {}).sort(SortMark::Off, |_, _| {})))
+                .child(div().w(px(120.)).h(px(52.)).child(header(false, SortMark::Asc, Some("qty >= 2"))))
+                .into_any_element()
+        });
+        harness::look(cx, window, |window, _| {
+            // The sorted, filtered header: its marks are named by state.
+            let sort = window.find_by_label("Sorted ascending, click for descending").bounds();
+            let filter = window.find_by_label("Edit filter on qty, qty >= 2").bounds();
+            let menu = window.find_by_label("Column menu").bounds();
+            // The plain header's idle sort mark sits in the same cell of
+            // its own header: marks never move.
+            let idle = window.find_by_label("Sort ascending").bounds();
+            assert_eq!(sort.origin.x - idle.origin.x, px(120.));
+            assert_eq!(sort.origin.y, idle.origin.y);
+            // Filter below pin, ⌄ below sort.
+            assert!(filter.origin.y > sort.origin.y && filter.origin.x < sort.origin.x);
+            assert_eq!(menu.origin.x, sort.origin.x);
+        });
+    }
+}

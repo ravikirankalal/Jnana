@@ -204,13 +204,10 @@ pub enum AppIcon {
     /// A column header's filter mark: Lucide funnel (the query bar's own
     /// Filter stays list-filter).
     ColumnFilter,
-    /// Open as query (a table tab's query in a query tab): Lucide
-    /// external-link.
-    OpenAsQuery,
 }
 
 impl AppIcon {
-    pub const ALL: [AppIcon; 95] = [
+    pub const ALL: [AppIcon; 94] = [
         Self::Brand,
         Self::Connections,
         Self::Release,
@@ -305,7 +302,6 @@ impl AppIcon {
         Self::SortUp,
         Self::SortDown,
         Self::ColumnFilter,
-        Self::OpenAsQuery,
     ];
 
     /// The icon of a table, view or materialized view.
@@ -476,7 +472,6 @@ impl IconNamed for AppIcon {
             Self::SortUp => Lucide::ArrowUp,
             Self::SortDown => Lucide::ArrowDown,
             Self::ColumnFilter => Lucide::Funnel,
-            Self::OpenAsQuery => Lucide::ExternalLink,
         };
         lucide.path()
     }

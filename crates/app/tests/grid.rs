@@ -208,7 +208,8 @@ fn the_cell_menu_filters_by_the_clicked_value(cx: &mut TestAppContext) {
 #[gpui_kit::test]
 fn your_own_query_ends_edit_mode_and_asks_first_with_changes(cx: &mut TestAppContext) {
     let ui = boot(cx);
-    let tab = ui.open_table(cx, "public", "orders");
+    // A query tab: since phase 22 a table tab has no statement of your own.
+    let tab = ui.front(cx);
     let editing = |cx: &mut TestAppContext| tab.read_with(cx, |t, cx| t.results_controls().read(cx).is_editing());
     let start_editing = |cx: &mut TestAppContext| {
         ui.replay(cx, &tab, 1, orders(0));

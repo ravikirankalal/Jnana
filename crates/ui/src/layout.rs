@@ -49,6 +49,9 @@ pub struct PaneLayout {
     editor_height: Option<f32>,
     /// The width of an output panel docked at the right.
     output_width: Option<f32>,
+    /// The height of a table tab's docked Activity over its grid, shared
+    /// by every table tab.
+    docked_height: Option<f32>,
 }
 
 impl Default for PaneLayout {
@@ -61,6 +64,7 @@ impl Default for PaneLayout {
             output_dock: OutputDock::Bottom,
             editor_height: None,
             output_width: None,
+            docked_height: None,
         }
     }
 }
@@ -187,6 +191,18 @@ impl PaneLayout {
             self.output_width = Some(w);
         }
     }
+
+    /// The height of a table tab's docked panel (its Activity), the same in
+    /// every table tab.
+    pub fn docked_height(&self) -> Option<Pixels> {
+        size(self.docked_height)
+    }
+
+    pub fn set_docked_height(&mut self, height: Pixels) {
+        if let Some(h) = keep(height) {
+            self.docked_height = Some(h);
+        }
+    }
 }
 
 /// Writes through a temporary file and a rename, so a crash never leaves a
@@ -221,9 +237,11 @@ mod tests {
         layout.set_inspector_visible(true);
         layout.set_output_dock(OutputDock::Right);
         layout.set_output_width(px(520.));
+        layout.set_docked_height(px(184.));
         let back = PaneLayout::from_json(&layout.to_json()).unwrap();
         assert_eq!(back, layout);
         assert_eq!(back.sidebar_width(), Some(px(301.)));
+        assert_eq!(back.docked_height(), Some(px(184.)));
         assert!(layout.to_json().contains("\"right\""));
 
         let partial = PaneLayout::from_json(r#"{ "output_dock": "right", "future_field": 1 }"#).unwrap();

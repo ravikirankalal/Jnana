@@ -719,15 +719,12 @@ fn secondary_0_runs_the_table_query_from_anywhere_in_a_table_tab(cx: &mut TestAp
     let ui = boot(cx);
     let tab = ui.open_table(cx, "public", "orders");
     let table_query = table_query(cx, &tab);
-    ui.type_text(cx, "SELECT 1");
     ui.press(cx, "secondary-0");
-    assert_eq!(ui.run_requests(cx, &tab), vec![table_query.clone(); 2], "⌘0 runs the table query, not the editor's");
+    assert_eq!(ui.run_requests(cx, &tab), vec![table_query.clone(); 2], "⌘0 runs the table query");
 
-    // ⌘↵ runs the editor's statement; ⌘0 the table query again.
+    // Phase 22: a table tab has no editor, so ⌘↵ runs the table query too.
     ui.press(cx, "secondary-enter");
-    assert_ne!(ui.run_requests(cx, &tab).last(), Some(&table_query));
-    ui.press(cx, "secondary-0");
-    assert_eq!(ui.run_requests(cx, &tab).last(), Some(&table_query));
+    assert_eq!(ui.run_requests(cx, &tab), vec![table_query.clone(); 3], "⌘↵ runs the table query in a table tab");
 
     // In a regular tab ⌘0 does nothing.
     ui.press(cx, "secondary-t");
@@ -736,19 +733,17 @@ fn secondary_0_runs_the_table_query_from_anywhere_in_a_table_tab(cx: &mut TestAp
     assert!(ui.run_requests(cx, &query).is_empty());
 }
 
+/// Phase 22: a table tab has no editor, so its path row has no Run file or
+/// Explain; the query tab bar keeps the inspector toggle.
 #[gpui_kit::test]
-fn run_file_and_explain_live_in_the_path_bar(cx: &mut TestAppContext) {
+fn a_table_tab_s_path_row_has_no_editor_commands(cx: &mut TestAppContext) {
     let ui = boot(cx);
     ui.open_table(cx, "public", "orders");
     ui.look(cx, |w, _| {
         let path = w.find("path-table").bounds();
-        let (run, explain) = (w.find("run-file").bounds(), w.find("explain").bounds());
-        for (name, b) in [("run file", run), ("explain", explain)] {
-            assert!((b.center().y - path.center().y).abs() < gpui_kit::px(4.), "{name} sits in the path bar row");
-        }
-        assert!(explain.left() < run.left(), "Explain, then Run file last");
+        assert!(!shown(w, "run-file"), "no Run file: nothing to run but the table query");
+        assert!(!shown(w, "explain"), "no Explain");
         assert!(!shown(w, "cancel-run"), "no separate Cancel while nothing runs");
-        assert!(!shown(w, "run"), "statements run from the gutter, not a Run button");
         let details = w.find("toggle-details").bounds();
         assert!(details.bottom() <= path.top(), "the query tab bar keeps the inspector toggle");
     });
@@ -771,8 +766,12 @@ fn the_inspector_sits_under_the_query_tab_bar_beside_the_path_bar(cx: &mut TestA
 #[gpui_kit::test]
 fn inspector_copies_and_inserts_column_names(cx: &mut TestAppContext) {
     let ui = boot(cx);
-    let tab = ui.open_table(cx, "public", "orders");
+    let table = ui.open_table(cx, "public", "orders");
     ui.settle_connection(cx);
+    // Insert goes into an editor: a query tab's, with the last table tab's
+    // table in the inspector (a table tab has none, below).
+    ui.press(cx, "secondary-t");
+    let tab = ui.front(cx);
     ui.press(cx, "secondary-i");
     let inspector = ui.workspace.read_with(cx, |ws, _| ws.inspector().clone());
     let id = profile().id;
@@ -811,6 +810,16 @@ fn inspector_copies_and_inserts_column_names(cx: &mut TestAppContext) {
     ui.type_text(cx, ", ");
     ui.act(cx, |w, cx| w.double_click(ElementId::Name("inspector-col-customer_id".into()), cx));
     assert_eq!(tab.read_with(cx, |t, cx| t.sql(cx)), r#""Placed At", customer_id"#);
+
+    // Phase 22 (TT15): in a table tab there is no editor, so no Insert and
+    // a double-click does nothing.
+    ui.click(cx, "navigate-back");
+    assert_eq!(ui.front(cx), table);
+    ui.act(cx, |w, cx| w.hover(ElementId::Name("inspector-col-status".into()), cx));
+    ui.look(cx, |w, _| assert!(!shown(w, "inspector-insert-status"), "no Insert in a table tab"));
+    ui.act(cx, |w, cx| w.double_click(ElementId::Name("inspector-col-customer_id".into()), cx));
+    assert_eq!(table.read_with(cx, |t, cx| t.sql(cx)), "", "nothing reaches a table tab");
+    assert_eq!(tab.read_with(cx, |t, cx| t.sql(cx)), r#""Placed At", customer_id"#, "nor the query tab behind it");
 }
 
 #[gpui_kit::test]

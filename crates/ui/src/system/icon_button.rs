@@ -13,10 +13,11 @@ use std::rc::Rc;
 use std::time::{Duration, Instant};
 
 use gpui_kit::component::button::{Button, ButtonVariants as _};
+use gpui_kit::component::menu::{DropdownMenu as _, PopupMenu};
 use gpui_kit::component::{ActiveTheme as _, Disableable as _, Icon, Selectable as _, Sizable as _};
 use gpui_kit::{
-    Action, AnyElement, App, ClickEvent, ElementId, IntoElement, ParentElement as _, RenderOnce, SharedString, Styled as _, Task, Window, div,
-    prelude::FluentBuilder as _, rems,
+    Action, Anchor, AnyElement, App, ClickEvent, Context, ElementId, IntoElement, ParentElement as _, RenderOnce, SharedString, Styled as _, Task,
+    Window, div, prelude::FluentBuilder as _, rems,
 };
 
 use super::{CountBadge, OnClick, RevealLabel, Tone};
@@ -28,7 +29,12 @@ enum Role {
     Inline,
     Header,
     Bar,
+    /// The narrow ▾ beside a bar button (Copy's "Copy as…").
+    MenuPart,
 }
+
+/// What a bar button's menu holds, built when it opens.
+type MenuItems = Rc<dyn Fn(PopupMenu, &mut Window, &mut Context<PopupMenu>) -> PopupMenu>;
 
 /// How long the pointer rests on a bar button before its label slides out
 /// (DS22 decision 2), so sweeping along a bar doesn't ripple.
@@ -66,6 +72,7 @@ pub struct IconButton {
     disabled: Option<SharedString>,
     count: Option<usize>,
     tip: Option<SharedString>,
+    menu: Option<(Anchor, MenuItems)>,
 }
 
 impl IconButton {
@@ -88,7 +95,36 @@ impl IconButton {
             disabled: None,
             count: None,
             tip: None,
+            menu: None,
         }
+    }
+
+    /// The narrow ▾ that sits hard against a bar button and opens its other
+    /// forms (Copy's "Copy as…"): 16 × 24, a 12 px chevron, drawn 4 px
+    /// into the bar's gap. Place it as the next item after its button.
+    pub fn menu_part(
+        id: impl Into<SharedString>,
+        label: impl Into<SharedString>,
+        items: impl Fn(PopupMenu, &mut Window, &mut Context<PopupMenu>) -> PopupMenu + 'static,
+    ) -> Self {
+        Self { role: Role::MenuPart, ..Self::new(id, AppIcon::Expanded, label) }.dropdown_menu_with_anchor(Anchor::TopLeft, items)
+    }
+
+    /// A bar button that opens a menu (Export…), under its left edge; it
+    /// reads as expanded while the menu is open.
+    pub fn dropdown_menu(self, items: impl Fn(PopupMenu, &mut Window, &mut Context<PopupMenu>) -> PopupMenu + 'static) -> Self {
+        self.dropdown_menu_with_anchor(Anchor::TopLeft, items)
+    }
+
+    /// As [`Self::dropdown_menu`], at the given corner (the kit Button's
+    /// signature).
+    pub fn dropdown_menu_with_anchor(
+        mut self,
+        anchor: impl Into<Anchor>,
+        items: impl Fn(PopupMenu, &mut Window, &mut Context<PopupMenu>) -> PopupMenu + 'static,
+    ) -> Self {
+        self.menu = Some((anchor.into(), Rc::new(items)));
+        self
     }
 
     /// A command in one of a table tab's bars (path row, query bar, paging
@@ -198,7 +234,7 @@ impl IconButton {
                 .clone()
         });
         let enabled = self.disabled.is_none();
-        let out = enabled && (hover.read(cx).out || focus.is_focused(window));
+        let out = enabled && self.role == Role::Bar && (hover.read(cx).out || focus.is_focused(window));
         if out {
             LAST_OUT.with(|last| last.set(Some(Instant::now())));
         }
@@ -212,13 +248,21 @@ impl IconButton {
             let base = tip.replace(" · ", ", ");
             if self.dot { format!("{base}, not yet run").into() } else { base.into() }
         };
-        let reveal = RevealLabel::new(ElementId::Name(id.clone()), self.icon, self.label.clone()).out(out).strong(self.primary);
-        let button = Button::new(id.clone())
-            .small()
-            .p_0()
-            .h(rems(1.5))
-            .min_w(rems(1.5))
-            .child(reveal)
+        let part = self.role == Role::MenuPart;
+        let button = Button::new(id.clone()).small().p_0().h(rems(1.5));
+        let button = if part {
+            // The narrow ▾: no label slides out of it.
+            let muted = cx.theme().muted_foreground;
+            button
+                .w(rems(1.))
+                .min_w(rems(1.))
+                .ml(rems(-0.25))
+                .child(Icon::new(self.icon).text_color(muted).with_size(rems(0.75).to_pixels(window.rem_size())))
+        } else {
+            let reveal = RevealLabel::new(ElementId::Name(id.clone()), self.icon, self.label.clone()).out(out).strong(self.primary);
+            button.min_w(rems(1.5)).child(reveal)
+        };
+        let button = button
             .accessibility_label(name)
             .track_focus(&focus)
             .selected(self.pressed)
@@ -263,6 +307,10 @@ impl IconButton {
             Some(f) => button.on_click(move |e, w, cx| f(e, w, cx)),
             None => button,
         };
+        let button = match self.menu {
+            Some((anchor, items)) => button.dropdown_menu_with_anchor(anchor, move |menu, window, cx| items(menu, window, cx)).into_any_element(),
+            None => button.into_any_element(),
+        };
         let theme = cx.theme();
         div()
             .relative()
@@ -289,7 +337,7 @@ impl IconButton {
 
 impl RenderOnce for IconButton {
     fn render(self, window: &mut Window, cx: &mut App) -> impl IntoElement {
-        if self.role == Role::Bar {
+        if matches!(self.role, Role::Bar | Role::MenuPart) {
             return self.render_bar(window, cx);
         }
         let button = Button::new(self.id)
@@ -299,7 +347,7 @@ impl RenderOnce for IconButton {
             .selected(self.pressed);
         let button = match self.role {
             Role::Header => button.outline().small(),
-            Role::Inline | Role::Bar => button.ghost().xsmall(),
+            Role::Inline | Role::Bar | Role::MenuPart => button.ghost().xsmall(),
         };
         button
             .when_some(self.focus, |b, focus| b.track_focus(&focus))
@@ -379,6 +427,31 @@ mod tests {
         });
         harness::act(cx, window, |window, cx| window.click("raw", cx));
         assert_eq!(clicks.get(), 1);
+    }
+
+    /// Copy and its ▾: the ▾ is the narrow 16 × 24 part drawn 4 px into
+    /// the bar's gap, named for what it opens; a click opens its menu.
+    #[gpui_kit::test]
+    fn the_menu_part_is_narrow_and_opens_its_menu(cx: &mut TestAppContext) {
+        let window = harness::mount(cx, |_, _| {
+            gpui_kit::component::h_flex()
+                .gap(rems(0.5))
+                .child(IconButton::in_bar("copy", AppIcon::Copy, "Copy"))
+                .child(IconButton::menu_part("copy-as", "Copy as…", |menu, _, _| menu.label("As CSV")))
+                .child(IconButton::in_bar("export", AppIcon::Export, "Export…").dropdown_menu(|menu, _, _| menu.label("CSV file")))
+                .into_any_element()
+        });
+        harness::look(cx, window, |window, _| {
+            let (copy, part) = (window.find("copy").bounds(), window.find("copy-as").bounds());
+            assert_eq!((part.size.width, part.size.height), (gpui_kit::px(16.), gpui_kit::px(24.)));
+            assert_eq!(part.origin.x - (copy.origin.x + copy.size.width), gpui_kit::px(4.), "4 px closer than the 8 px gap");
+            assert_eq!(window.find("copy-as").label(), Some("Copy as…"));
+        });
+        harness::act(cx, window, |window, cx| window.click("copy-as", cx));
+        harness::look(cx, window, |window, _| {
+            use gpui_kit::test::TestQueryExt as _;
+            assert!(window.try_find_by_label("As CSV").is_some() || harness::labels(window).iter().any(|l| l == "As CSV"), "the menu is open");
+        });
     }
 
     /// The role decides the size: inline fits a 20 px line, a header

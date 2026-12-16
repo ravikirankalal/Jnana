@@ -405,7 +405,8 @@ impl Workspace {
             Intent::GoToTab(TabTarget::LastTableTab) => self.go_to_last_table_tab(window, cx),
             Intent::GoToTab(TabTarget::Tab(id)) => self.show_tab(*id, window, cx),
             Intent::InsertText(text) => {
-                if let Some(tab) = self.active_tab().cloned() {
+                // Never into a table tab: it has no editor to take it.
+                if let Some(tab) = self.active_tab().cloned().filter(|tab| !tab.read(cx).is_table_tab()) {
                     tab.update(cx, |tab, cx| tab.insert_at_cursor(text, window, cx));
                 }
             }
@@ -984,6 +985,10 @@ impl Workspace {
     /// front: a table tab's own table, else (a regular tab) the table of the
     /// last table tab used on the connection, which the inspector names.
     fn sync_table_context(&mut self, cx: &mut Context<Self>) {
+        // A table tab has no editor: Table details offers no Insert, and a
+        // double-click on a column does nothing (TT15).
+        let can_insert = !self.active_tab().is_some_and(|tab| tab.read(cx).is_table_tab());
+        self.inspector.update(cx, |inspector, cx| inspector.set_can_insert(can_insert, cx));
         let Some(connection) = self.conns.active_id() else {
             self.explorer.update(cx, |explorer, cx| explorer.reveal_table(None, cx));
             self.sync_scripts(cx);
