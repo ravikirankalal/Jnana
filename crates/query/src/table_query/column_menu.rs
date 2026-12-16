@@ -65,7 +65,7 @@ fn short_error(full: &str) -> String {
     } else if lower.contains("permission") || lower.contains("denied") || lower.contains("privilege") {
         "Not allowed".into()
     } else if lower.contains("overflow") || lower.contains("out of range") {
-        "Out of range".into()
+        "Overflow".into()
     } else {
         "Failed".into()
     }
@@ -429,9 +429,9 @@ mod tests {
     fn a_failure_says_two_words_at_most() {
         assert_eq!(short_error("ERROR: canceling statement due to statement timeout"), "Timed out");
         assert_eq!(short_error("ERROR: permission denied for table orders"), "Not allowed");
-        assert_eq!(short_error("ERROR: numeric field overflow"), "Out of range");
+        assert_eq!(short_error("ERROR: numeric field overflow"), "Overflow");
         assert_eq!(short_error("ERROR: syntax error at or near"), "Failed");
-        for s in ["Timed out", "Not allowed", "Out of range", "Failed", "Cancelled"] {
+        for s in ["Timed out", "Not allowed", "Overflow", "Failed", "Cancelled"] {
             assert!(s.split_whitespace().count() <= 2);
         }
     }
