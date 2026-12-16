@@ -23,7 +23,9 @@ gpui_kit::assets::icon_assets!(
      MessageSquareText,
      // The bar end's tab list (phase 21): not embedded by the kit, so it
      // drew nothing ("could not find asset at path icons/list.svg").
-     List]
+     List,
+     // Phase 22 (DS22): Aggregation's Σ, the header marks' sort and filter.
+     Sigma, ArrowUpDown, Funnel]
 );
 
 /// Drawn for Jnana on Lucide's 24-unit grid (2-unit round stroke, no fill,

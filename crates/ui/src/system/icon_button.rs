@@ -6,14 +6,20 @@
 //! | --- | --- | --- |
 //! | [`IconButton::new`] | inside an entry or a line of text (the answer `{ }`) | ghost, xsmall (20 px) |
 //! | [`IconButton::in_header`] | a page or header command on its own (Release) | outline, small (26 px) |
+//! | [`IconButton::in_bar`] | a table tab's bars (phase 22, DS22 part 1) | ghost or primary, 24 px; the label slides out on hover or focus |
 
+use std::cell::Cell;
 use std::rc::Rc;
+use std::time::{Duration, Instant};
 
 use gpui_kit::component::button::{Button, ButtonVariants as _};
-use gpui_kit::component::{Icon, Selectable as _, Sizable as _};
-use gpui_kit::{App, ClickEvent, IntoElement, RenderOnce, SharedString, Styled as _, Window, prelude::FluentBuilder as _};
+use gpui_kit::component::{ActiveTheme as _, Disableable as _, Icon, Selectable as _, Sizable as _};
+use gpui_kit::{
+    Action, AnyElement, App, ClickEvent, ElementId, IntoElement, ParentElement as _, RenderOnce, SharedString, Styled as _, Task, Window, div,
+    prelude::FluentBuilder as _, rems,
+};
 
-use super::{OnClick, Tone};
+use super::{CountBadge, OnClick, RevealLabel, Tone};
 use crate::AppIcon;
 
 /// Where the button sits; each fixes its variant and size.
@@ -21,6 +27,26 @@ use crate::AppIcon;
 enum Role {
     Inline,
     Header,
+    Bar,
+}
+
+/// How long the pointer rests on a bar button before its label slides out
+/// (DS22 decision 2), so sweeping along a bar doesn't ripple.
+pub const REVEAL_INTENT: Duration = Duration::from_millis(120);
+
+thread_local! {
+    /// When a bar button's label was last out: a neighbour reached within
+    /// the intent comes out at once.
+    static LAST_OUT: Cell<Option<Instant>> = const { Cell::new(None) };
+}
+
+/// A bar button's hover state: the pointer is on it, its label is out, and
+/// the pending intent.
+#[derive(Default)]
+struct Hover {
+    on: bool,
+    out: bool,
+    intent: Option<Task<()>>,
 }
 
 #[derive(IntoElement)]
@@ -34,13 +60,81 @@ pub struct IconButton {
     expanded: Option<bool>,
     on_click: Option<OnClick>,
     focus: Option<gpui_kit::FocusHandle>,
+    primary: bool,
+    dot: bool,
+    shortcut: Option<(Box<dyn Action>, Option<&'static str>)>,
+    disabled: Option<SharedString>,
+    count: Option<usize>,
+    tip: Option<SharedString>,
 }
 
 impl IconButton {
     /// A command inside an entry or a line of text. `label` names what it
     /// does ("Exact answer"): the tooltip and what a screen reader says.
     pub fn new(id: impl Into<SharedString>, icon: AppIcon, label: impl Into<SharedString>) -> Self {
-        Self { id: id.into(), icon, label: label.into(), role: Role::Inline, tone: Tone::Normal, pressed: false, expanded: None, on_click: None, focus: None }
+        Self {
+            id: id.into(),
+            icon,
+            label: label.into(),
+            role: Role::Inline,
+            tone: Tone::Normal,
+            pressed: false,
+            expanded: None,
+            on_click: None,
+            focus: None,
+            primary: false,
+            dot: false,
+            shortcut: None,
+            disabled: None,
+            count: None,
+            tip: None,
+        }
+    }
+
+    /// A command in one of a table tab's bars (path row, query bar, paging
+    /// line): a 24 px ghost square with a 14 px icon; its label ("Raw")
+    /// slides out after the pointer rests on it, or with keyboard focus.
+    pub fn in_bar(id: impl Into<SharedString>, icon: AppIcon, label: impl Into<SharedString>) -> Self {
+        Self { role: Role::Bar, ..Self::new(id, icon, label) }
+    }
+
+    /// The bar's primary action (Run): the accent fill.
+    pub fn primary(mut self) -> Self {
+        self.primary = true;
+        self
+    }
+
+    /// The "not yet run" dot on the corner: the bar differs from what the
+    /// grid shows. Its accessible name says so.
+    pub fn dot(mut self, dot: bool) -> Self {
+        self.dot = dot;
+        self
+    }
+
+    /// The command's key, shown in the tooltip from its binding.
+    pub fn shortcut(mut self, action: Box<dyn Action>, context: Option<&'static str>) -> Self {
+        self.shortcut = Some((action, context));
+        self
+    }
+
+    /// Not available, and why ("a view can't be edited"): faint, no label
+    /// on hover; the tooltip says "Edit · a view can't be edited".
+    pub fn disabled_because(mut self, why: impl Into<SharedString>) -> Self {
+        self.disabled = Some(why.into());
+        self
+    }
+
+    /// A count on its corner ([`CountBadge`]): none at 0, "99+" from 100.
+    pub fn count(mut self, count: usize) -> Self {
+        self.count = Some(count);
+        self
+    }
+
+    /// The tooltip, when it says more than the label ("Activity for this
+    /// tab · 3 rows"); also what a screen reader says.
+    pub fn tooltip(mut self, tip: impl Into<SharedString>) -> Self {
+        self.tip = Some(tip.into());
+        self
     }
 
     /// A composite that shows the button only on hover or focus (EventRow)
@@ -91,29 +185,134 @@ impl gpui_kit::component::Selectable for IconButton {
     }
 }
 
+impl IconButton {
+    /// The bar role: the button with its sliding label, the dot and the
+    /// count laid over its corner.
+    fn render_bar(self, window: &mut Window, cx: &mut App) -> AnyElement {
+        let id = self.id.clone();
+        let hover = window.use_keyed_state(ElementId::NamedChild(std::sync::Arc::new(id.clone().into()), "hover".into()), cx, |_, _| Hover::default());
+        let focus = self.focus.clone().unwrap_or_else(|| {
+            window
+                .use_keyed_state(ElementId::NamedChild(std::sync::Arc::new(id.clone().into()), "focus".into()), cx, |_, cx| cx.focus_handle())
+                .read(cx)
+                .clone()
+        });
+        let enabled = self.disabled.is_none();
+        let out = enabled && (hover.read(cx).out || focus.is_focused(window));
+        if out {
+            LAST_OUT.with(|last| last.set(Some(Instant::now())));
+        }
+        // Words: "Run, not yet run"; "Edit · a view can't be edited".
+        let tip: SharedString = match (&self.disabled, &self.tip) {
+            (Some(why), _) => format!("{} · {why}", self.label).into(),
+            (None, Some(tip)) => tip.clone(),
+            (None, None) => self.label.clone(),
+        };
+        let name: SharedString = {
+            let base = tip.replace(" · ", ", ");
+            if self.dot { format!("{base}, not yet run").into() } else { base.into() }
+        };
+        let reveal = RevealLabel::new(ElementId::Name(id.clone()), self.icon, self.label.clone()).out(out).strong(self.primary);
+        let button = Button::new(id.clone())
+            .small()
+            .p_0()
+            .h(rems(1.5))
+            .min_w(rems(1.5))
+            .child(reveal)
+            .accessibility_label(name)
+            .track_focus(&focus)
+            .selected(self.pressed)
+            .disabled(!enabled)
+            .when(self.count.is_some(), |b| b.toggled(self.pressed))
+            .when_some(self.expanded, |b, open| b.aria_expanded(open));
+        let button = if self.primary { button.primary() } else { button.ghost() };
+        let button = match self.shortcut {
+            Some((action, context)) if enabled => button.tooltip_with_action(tip, action.as_ref(), context),
+            _ => button.tooltip(tip),
+        };
+        let hovered = hover.clone();
+        let button = button.on_hover(move |on, window, cx| {
+            let on = *on;
+            hovered.update(cx, |h, _| {
+                h.on = on;
+                if !on {
+                    h.out = false;
+                    h.intent = None;
+                }
+            });
+            if on {
+                // A neighbour's label was just out: this one comes at once.
+                let recent = LAST_OUT.with(|last| last.get()).is_some_and(|at| at.elapsed() < REVEAL_INTENT);
+                if recent {
+                    hovered.update(cx, |h, _| h.out = true);
+                } else {
+                    let state = hovered.clone();
+                    let wait = window.spawn(cx, async move |cx| {
+                        cx.background_executor().timer(REVEAL_INTENT).await;
+                        _ = cx.update(|window, cx| {
+                            state.update(cx, |h, _| h.out = h.on);
+                            window.refresh();
+                        });
+                    });
+                    hovered.update(cx, |h, _| h.intent = Some(wait));
+                }
+            }
+            window.refresh();
+        });
+        let button = match self.on_click {
+            Some(f) => button.on_click(move |e, w, cx| f(e, w, cx)),
+            None => button,
+        };
+        let theme = cx.theme();
+        div()
+            .relative()
+            .flex_none()
+            .child(button)
+            .when(self.dot, |wrap| {
+                // 7 px ochre, ringed in the bar's colour, 2 px past the corner.
+                wrap.child(
+                    div()
+                        .absolute()
+                        .top(rems(-0.125))
+                        .right(rems(-0.125))
+                        .size(rems(0.4375))
+                        .rounded_full()
+                        .bg(theme.warning)
+                        .border_1()
+                        .border_color(theme.background),
+                )
+            })
+            .when_some(self.count.filter(|n| *n > 0), |wrap, n| wrap.child(CountBadge::new(n)))
+            .into_any_element()
+    }
+}
+
 impl RenderOnce for IconButton {
-    fn render(self, _: &mut Window, cx: &mut App) -> impl IntoElement {
+    fn render(self, window: &mut Window, cx: &mut App) -> impl IntoElement {
+        if self.role == Role::Bar {
+            return self.render_bar(window, cx);
+        }
         let button = Button::new(self.id)
             .icon(Icon::new(self.icon).text_color(self.tone.fg(cx)))
             .tooltip(self.label.clone())
             .accessibility_label(self.label)
             .selected(self.pressed);
         let button = match self.role {
-            Role::Inline => button.ghost().xsmall(),
             Role::Header => button.outline().small(),
+            Role::Inline | Role::Bar => button.ghost().xsmall(),
         };
         button
             .when_some(self.focus, |b, focus| b.track_focus(&focus))
-            .when_some(self.expanded, |b, open| b.aria_expanded(open)).when_some(self.on_click, |b, f| b.on_click(move |e, w, cx| f(e, w, cx)))
+            .when_some(self.expanded, |b, open| b.aria_expanded(open))
+            .when_some(self.on_click, |b, f| b.on_click(move |e, w, cx| f(e, w, cx)))
+            .into_any_element()
     }
 }
 
 #[cfg(test)]
 mod tests {
-    use std::cell::Cell;
-
+    use gpui_kit::TestAppContext;
     use gpui_kit::test::TestWindowExt as _;
-    use gpui_kit::{ParentElement as _, TestAppContext};
 
     use super::*;
     use crate::system::harness;
@@ -152,6 +351,34 @@ mod tests {
             // hears it as expanded (the kit's selected style isn't announced).
             assert_eq!((open.expanded(), shut.expanded()), (Some(true), Some(false)));
         });
+    }
+
+    /// DS22 part 1: a bar button is a 24 px square at rest; its name is the
+    /// label, with what the dot means or why it is off; a click reaches it.
+    #[gpui_kit::test]
+    fn a_bar_button_is_a_square_that_names_itself(cx: &mut TestAppContext) {
+        let clicks = Rc::new(Cell::new(0));
+        let seen = clicks.clone();
+        let window = harness::mount(cx, move |_, _| {
+            let seen = seen.clone();
+            gpui_kit::div()
+                .child(IconButton::in_bar("raw", AppIcon::RawText, "Raw").on_click(move |_, _, _| seen.set(seen.get() + 1)))
+                .child(IconButton::in_bar("run", AppIcon::Run, "Run table query").primary().dot(true))
+                .child(IconButton::in_bar("edit", AppIcon::Write, "Edit").disabled_because("a view can't be edited"))
+                .child(IconButton::in_bar("activity", AppIcon::Activity, "Activity").tooltip("Activity for this tab · 3 rows").count(3).pressed(true))
+                .into_any_element()
+        });
+        harness::look(cx, window, |window, _| {
+            let raw = window.find("raw");
+            assert_eq!(raw.bounds().size.width, raw.bounds().size.height, "a square at rest");
+            assert_eq!(raw.bounds().size.height, gpui_kit::px(24.));
+            assert_eq!(raw.label(), Some("Raw"));
+            assert_eq!(window.find("run").label(), Some("Run table query, not yet run"));
+            assert_eq!(window.find("edit").label(), Some("Edit, a view can't be edited"));
+            assert_eq!(window.find("activity").label(), Some("Activity for this tab, 3 rows"));
+        });
+        harness::act(cx, window, |window, cx| window.click("raw", cx));
+        assert_eq!(clicks.get(), 1);
     }
 
     /// The role decides the size: inline fits a 20 px line, a header

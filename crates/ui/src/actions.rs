@@ -79,8 +79,17 @@ actions!(
         ShowAgentActivity,
         /// Refresh the sidebar's active view (⌘R, F5).
         RefreshSidebar,
-        /// Find in the result grid (⌘F while the grid has focus).
+        /// Find in the result grid (⌘F while the grid has focus; anywhere
+        /// in a table tab, phase 22).
         FindInResults,
+        /// Phase 22: a table tab's previous (next) recent view (⌥⌘[ / ⌥⌘],
+        /// Alt+[ / Alt+] elsewhere). The table tab handles them.
+        PreviousView,
+        NextView,
+        /// Phase 22: open the front table tab's table query in a new query
+        /// tab, not run (the path row, the palette, the tab menus). No key.
+        /// The workspace handles it; a no-op unless a table tab is in front.
+        OpenAsQuery,
         /// Phase 21b: open the left panel's filter and focus it (⌘F with
         /// focus in Connections, Database, Scripts or the Agent panel; in
         /// the open field, selects its text). The panel answers.
@@ -150,6 +159,13 @@ pub struct RunStatementN(pub usize);
 pub const QUERY_CONTEXT: &str = "QueryTab";
 /// Key context of a result grid.
 pub const RESULTS_CONTEXT: &str = "QueryResults";
+/// Key context of a table tab (phase 22): a child of the query tab's root,
+/// so its bindings win there (⌘↵ re-runs the table query, ⌘F finds in
+/// results from anywhere in the tab).
+pub const TABLE_CONTEXT: &str = "TableTab";
+/// [`PreviousView`] / [`NextView`]: ⌥⌘[ / ⌥⌘] on macOS, Alt+[ / Alt+]
+/// elsewhere (⌃⌘[ / ⌃⌘] are the connections, ⌘[ / ⌘] Back and Forward).
+pub const VIEW_KEYS: &str = if cfg!(target_os = "macos") { "alt-cmd" } else { "alt" };
 /// The SQL editor inside a query tab. Bindings here outrank the editor's own
 /// (``cmd-shift-f`` is the editor's Replace on macOS; Format SQL wins).
 const EDITOR_IN_QUERY: &str = "QueryTab > Input";
@@ -195,6 +211,13 @@ pub(crate) fn bind_keys(cx: &mut App) {
         key_binding("escape", Box::new(CancelRun), Some("Workspace"), cx),
         // ⌘0 is the table query of a table tab (a no-op in regular tabs).
         key_binding("secondary-0", Box::new(RunTableQuery), Some(QUERY_CONTEXT), cx),
+        // Phase 22 (decision 13): a table tab has no editor, so ⌘↵ re-runs
+        // its table query like ⌘0, and ⌘F finds in results from anywhere in
+        // it. Recent views step with ⌥⌘[ / ⌥⌘].
+        key_binding("secondary-enter", Box::new(RunTableQuery), Some(TABLE_CONTEXT), cx),
+        key_binding("secondary-f", Box::new(FindInResults), Some(TABLE_CONTEXT), cx),
+        key_binding(&format!("{VIEW_KEYS}-["), Box::new(PreviousView), Some(TABLE_CONTEXT), cx),
+        key_binding(&format!("{VIEW_KEYS}-]"), Box::new(NextView), Some(TABLE_CONTEXT), cx),
         // ⌘E is the Statements dialog and ⌘⇧E the Scripts view (phase 2), so
         // Explain moved to ⌥⌘E and Explain analyze to ⌥⌘⇧E.
         key_binding("secondary-e", Box::new(OpenStatements), Some(QUERY_CONTEXT), cx),
@@ -340,6 +363,8 @@ pub fn shortcut_reference() -> Vec<(&'static str, Box<dyn Action>, Option<&'stat
         ("Toggle activity", Box::new(ToggleActivity), None),
         ("Copy cell", Box::new(CopyCell), Some(RESULTS_CONTEXT)),
         ("Find in results", Box::new(FindInResults), Some(RESULTS_CONTEXT)),
+        ("Previous view (table tabs)", Box::new(PreviousView), Some(TABLE_CONTEXT)),
+        ("Next view (table tabs)", Box::new(NextView), Some(TABLE_CONTEXT)),
         ("Edit rows (table tabs)", Box::new(ToggleEditMode), Some(QUERY_CONTEXT)),
         ("Copy results (selected rows, else all)", Box::new(CopyResults), Some(QUERY_CONTEXT)),
         ("Show raw results", Box::new(ToggleRawResults), Some(QUERY_CONTEXT)),
