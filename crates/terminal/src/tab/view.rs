@@ -2299,9 +2299,13 @@ impl TerminalTab {
         });
         // The app's note for the agent (board f2/f3: "reconnected this
         // terminal at 16:45 and is working in it."), after its name.
-        let (lead_text, rest) = match self.strip_note() {
-            Some(note) => (name.clone(), format!(" {note}")),
-            None => (copy.lead.clone(), copy.rest.clone()),
+        // Run 9: while the app holds it, what it waits for, in the app's
+        // words ("Qa26Bot is waiting for you to close Preferences").
+        let hold = self.collab.hold_words.clone().filter(|_| connected);
+        let (lead_text, rest) = match (hold, self.strip_note()) {
+            (Some(words), _) => (if words.ends_with('.') { words } else { format!("{words}.") }, String::new()),
+            (None, Some(note)) => (name.clone(), format!(" {note}")),
+            (None, None) => (copy.lead.clone(), copy.rest.clone()),
         };
         let lead = lead_text.len();
         let text = format!("{lead_text}{rest}");
@@ -2332,7 +2336,16 @@ impl TerminalTab {
                 .children(self.own_agent_autocommit(cx).filter(|_| connected).map(|on| {
                     div().id("terminal-strip-autocommit").flex_none().whitespace_nowrap().text_color(theme.muted_foreground).child(autocommit_word(on)).test_support()
                 }))
-                .child(div().flex_1().min_w_0().truncate().child(StyledText::new(text).with_highlights(highlights)))
+                .child(
+                    div()
+                        .id("terminal-strip-words")
+                        .test_support()
+                        .aria_label(text.clone())
+                        .flex_1()
+                        .min_w_0()
+                        .truncate()
+                        .child(StyledText::new(text).with_highlights(highlights)),
+                )
                 // The agent's state ("Working · step 21", "Code run c4
                 // completed", "stopped by you"), pushed by the app; while a
                 // run lives here, its own state in words.
@@ -3314,6 +3327,47 @@ mod ui_tests {
         }
         assert!(spacers >= 10, "the blocks out of view are spacers: {words}");
         assert!(ms(4) < budget && ms(4) < ms(3), "a long transcript fits a frame: {words}");
+    }
+
+    /// Run 9: while the app holds the agent, the strip says what it waits
+    /// for in the app's words; the held time joins its run's time.
+    #[gpui_kit::test]
+    fn a_held_agent_says_so_and_its_run_counts_the_hold(cx: &mut TestAppContext) {
+        let (window, tab) = open_tab(cx);
+        let words = ElementId::from("terminal-strip-words");
+        tab.update(cx, |t, cx| {
+            t.set_agent(jnana_db::AgentSession { name: "Claude Code".into(), read_only: false, ask_writes: false }, cx);
+            t.set_agent_connected(true, cx);
+            t.set_agent_hold_words(Some("Qa26Bot is waiting for you to close Preferences".into()), cx);
+        });
+        cx.update_window(window, |_, window, cx| {
+            window.render_frame(cx);
+            assert_eq!(window.find(words.clone()).label(), Some("Qa26Bot is waiting for you to close Preferences."));
+        })
+        .expect("the test window is open");
+        tab.update(cx, |t, cx| t.set_agent_hold_words(None, cx));
+        cx.update_window(window, |_, window, cx| {
+            window.render_frame(cx);
+            assert!(window.find(words.clone()).label().is_some_and(|l| l.contains("is working in this tab")), "back to working");
+        })
+        .expect("the test window is open");
+        tab.update(cx, |t, cx| {
+            t.set_agent_held(Some((std::time::Duration::from_millis(7_300), "to close Preferences".into())));
+            // What run_as_agent does with it for a real run.
+            t.collab.held_launch = t.collab.held_next.take();
+            let mut b = agent_block(1, None);
+            b.run_by = RunBy::Agent;
+            b.mark = Mark::Running;
+            t.blocks.push(b);
+            t.next_block = 2;
+            t.start_running(1, gpui_kit::Task::ready(()), cx);
+            let running = t.running.take().expect("running");
+            t.stamp_times(&running);
+            let b = t.blocks.last().expect("the block");
+            assert_eq!(b.held, Some(std::time::Duration::from_millis(7_300)));
+            assert!(b.elapsed >= std::time::Duration::from_millis(7_300), "the hold is part of the wait: {:?}", b.elapsed);
+            assert_eq!(b.took.as_deref(), Some("7.3 s waiting for you to close Preferences"), "no server time here: the hold alone");
+        });
     }
 
     /// Run 8: an asked statement you changed before Run says so.

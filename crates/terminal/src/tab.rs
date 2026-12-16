@@ -214,6 +214,9 @@ struct Running {
     answered: Duration,
     /// Rows its statements returned, for the time tooltip.
     rows: usize,
+    /// Run 9: how long the app held the agent's call before it came here,
+    /// and why ("to close Preferences"): part of what the user waited.
+    held: Option<(Duration, SharedString)>,
     _task: Task<()>,
     /// macOS: no App Nap while a statement runs, so the result is shown
     /// the moment it arrives, also with Jnana in the background.
@@ -2065,6 +2068,8 @@ impl TerminalTab {
             sent: None,
             answered: Duration::ZERO,
             rows: 0,
+            // An agent's run takes the hold its call had (Run 9).
+            held: self.collab.held_launch.take().filter(|_| self.blocks.iter().any(|b| b.id == block && b.run_by == block::RunBy::Agent)),
             _task: task,
             _awake: awake,
         });
@@ -2453,16 +2458,19 @@ impl TerminalTab {
     /// the server's own time stays as data (`Block::server`) and, with
     /// where the rest went, in the time's tooltip.
     fn stamp_times(&mut self, running: &Running) {
-        let waited = running.started.elapsed();
+        let held = running.held.as_ref().map(|(d, _)| *d);
+        let waited = running.started.elapsed() + held.unwrap_or_default();
         let timing = block::RunTiming {
             server: running.server,
             before_send: running.sent.map(|s| s.saturating_duration_since(running.started)).unwrap_or_default(),
             answered: running.answered,
             rows: running.rows,
+            held: running.held.as_ref().map(|(d, why)| (*d, why.to_string())),
         };
         if let Some(b) = self.block_mut(running.block) {
             b.elapsed = waited;
             b.server = running.server;
+            b.held = held;
             b.took = timing.words(waited);
         }
     }
