@@ -1721,6 +1721,22 @@ mod confirmation_stop {
         click(&mut vcx, "cancel");
     }
 
+    /// Board AN (no Agent mode): an agent works in a query tab under the
+    /// same rules as anywhere; its write's one ask is the app's write card,
+    /// before the run reaches the tab. The tab adds no gate of its own: the
+    /// agent's INSERT runs as sent, with no question and no hold.
+    #[gpui_kit::test]
+    fn an_agents_write_in_a_query_tab_has_no_tab_gate(cx: &mut TestAppContext) {
+        let (tab, mut vcx, sent) = simulated_tab_with(cx, COMMIT_TEXT, false);
+        as_agent(&tab, &mut vcx);
+        tab.update_in(&mut vcx, |t, window, cx| t.run_statement_number(2, window, cx));
+        vcx.run_until_parked();
+        assert!(tab.read_with(&vcx, |t, _| t.confirming().is_none()), "no question in the tab");
+        assert_eq!(sent.borrow().len(), 1, "{:?}", sent.borrow());
+        assert!(sent.borrow()[0].0.contains("INSERT"));
+        assert!(tab.read_with(&vcx, |t, _| t.held_commit().is_none()));
+    }
+
     /// The user's rule: SQL an agent put in the tab (its strip is up) that
     /// the user runs is the user's run. No agent permission applies: it
     /// asks the user's safety question (Run anyway), is sent as the user's,
