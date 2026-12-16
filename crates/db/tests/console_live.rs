@@ -574,6 +574,41 @@ fn live_console_mysql_without_process() {
     jnana_db::runtime().block_on(mysql_without_process());
 }
 
+/// A Postgres enum (and any type the database defines) is named by its
+/// schema and name, never "?": read with the session's type list, and for
+/// a type created after connecting, looked up after that result's rows.
+/// Needs the lab data (dev/seed_lab_postgres.sql).
+async fn postgres_user_type_names() {
+    let (conn, t, _c) = open(Engine::Postgres).await;
+    let columns = |r: &StatementResult| match &r.outcome {
+        Outcome::Rows(rs) => rs.columns.iter().map(|c| (c.type_name.clone(), c.kind)).collect::<Vec<_>>(),
+        other => panic!("{}: {other:?}", r.sql),
+    };
+    use jnana_db::ValueKind::{Other, Text};
+    let r = sql(&t, "select category, array[category] as cats from lab.catalog_items limit 3").await;
+    assert_eq!(columns(&r), [("lab.item_category".to_string(), Text), ("lab.item_category[]".to_string(), Other)]);
+    let r = sql(&t, "select category from lab.catalog_items where false").await;
+    assert_eq!(columns(&r), [("lab.item_category".to_string(), Text)], "zero rows");
+    // Created after the session read its list: named in this very result.
+    sql(&t, "create type pg_temp.jnana_live_mood as enum ('calm', 'busy')").await;
+    let r = sql(&t, "select 'calm'::pg_temp.jnana_live_mood as mood").await;
+    let (name, kind) = columns(&r).remove(0);
+    assert!(name.starts_with("pg_temp_") && name.ends_with(".jnana_live_mood") && kind == Text, "{name} {kind:?}");
+    // A table's row type, looked up the same way.
+    let r = sql(&t, "select s from lab.suppliers s limit 1").await;
+    assert_eq!(columns(&r), [("lab.suppliers".to_string(), Other)]);
+    closes_on_drop(&conn, t).await;
+    conn.close().await;
+}
+
+#[test]
+fn live_console_postgres_user_type_names() {
+    if !enabled() {
+        return;
+    }
+    jnana_db::runtime().block_on(postgres_user_type_names());
+}
+
 /// Phase 14 acceptance: several statements on one line each go to Oracle
 /// alone (they went as one statement and failed with ORA-03405).
 async fn oracle_one_line_statements() {
