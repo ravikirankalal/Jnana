@@ -4,6 +4,9 @@
 use std::sync::Arc;
 use std::time::Duration;
 
+/// Timing of big results on the lab data (dev/seed_lab_*.sql).
+mod fetch_timing;
+
 use jnana_db::console::{self, Console, ConsoleDefaults, EndTxn, FileOp, Meta, OnError, PromptState, Step, TerminalSession};
 use jnana_db::{ActivityLog, Borrower, Connection, ConnectionProfile, Engine, Gated, Outcome, RunRequest, StatementResult};
 
