@@ -335,6 +335,27 @@ tokio::task_local! {
     pub(crate) static RUN_AGENT: Option<AgentNote>;
     /// The tab the current run was started from ([`gate::RunRequest::tab`]).
     pub(crate) static RUN_TAB: Option<u64>;
+    /// Set while a user session reconnects ([`UserSession::replace_session`]).
+    pub(crate) static RECONNECTING: ();
+    /// What Jnana's own statements logged now are for ([`ActivityEntry::own`]).
+    pub(crate) static OWN_KIND: OwnKind;
+}
+
+/// Whether the statements logged now are part of a user session's
+/// reconnect.
+pub(crate) fn reconnecting() -> bool {
+    RECONNECTING.try_with(|_| ()).is_ok()
+}
+
+/// Runs `work` with Jnana's own rows it logs marked `kind`, during a
+/// reconnect only (elsewhere unmarked: a first connect is not a reconnect).
+pub(crate) async fn as_own<T>(kind: OwnKind, work: impl std::future::Future<Output = T>) -> T {
+    if reconnecting() { OWN_KIND.scope(kind, work).await } else { work.await }
+}
+
+/// [`as_own`] for a synchronous step (logging one row).
+pub(crate) fn as_own_now<T>(kind: OwnKind, f: impl FnOnce() -> T) -> T {
+    if reconnecting() { OWN_KIND.sync_scope(kind, f) } else { f() }
 }
 
 /// The agent the current run was started for ([`gate::RunRequest::agent`]),
@@ -574,6 +595,36 @@ pub struct ActivityEntry {
     /// (guards, DBMS_OUTPUT reads, a grid edit's BEGIN and COMMIT). `None`
     /// outside a tagged run.
     pub tab: Option<u64>,
+    /// What one of Jnana's own statements was for, when Jnana knows it
+    /// (a reconnect's rows); `None` for the user's statements and where
+    /// Activity reads it from the SQL (catalog reads, cancels, set-up).
+    pub own: Option<OwnKind>,
+}
+
+/// What one of Jnana's own statements was for (Activity says so instead of
+/// "Jnana read the catalog").
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+pub enum OwnKind {
+    /// Opening the new server session of a lost one (the `-- reconnect` row).
+    Reconnect,
+    /// Restoring the session's settings on the new session (the profile's
+    /// setup and safety statements and their checks, `sql_mode`, Oracle's
+    /// DBMS_OUTPUT).
+    RestoreSettings,
+    /// Reading the new session's server details (version, user, session
+    /// id, type names, current database or schema).
+    ServerCheck,
+}
+
+impl OwnKind {
+    /// The kind as the Activity export writes it.
+    pub fn key(self) -> &'static str {
+        match self {
+            Self::Reconnect => "reconnect",
+            Self::RestoreSettings => "restore_settings",
+            Self::ServerCheck => "server_check",
+        }
+    }
 }
 
 /// An empty Internal entry, so tests and callers can name only the fields
@@ -598,6 +649,7 @@ impl Default for ActivityEntry {
             name: None,
             notices: Vec::new(),
             tab: None,
+            own: None,
         }
     }
 }
@@ -804,6 +856,9 @@ impl ActivityEntry {
         }
         if let Some(tab) = self.tab {
             o.insert("tab".into(), json!(tab));
+        }
+        if let Some(own) = self.own {
+            o.insert("purpose".into(), json!(own.key()));
         }
         if !self.notices.is_empty() {
             let notices: Vec<Value> = self
@@ -1085,6 +1140,7 @@ impl Tracer {
             name: if origin == Origin::User { current_run_name().map(|n| n.name) } else { None },
             notices,
             tab: current_run_tab(),
+            own: if origin == Origin::Internal { OWN_KIND.try_with(|k| *k).ok() } else { None },
         });
         if let Some(on_append) = &self.on_append {
             on_append(seq);
@@ -2445,11 +2501,12 @@ pub(crate) async fn open_backend_at(
     label: &str,
 ) -> Result<(SessionBackend, ServerInfo)> {
     let started = Instant::now();
-    let opened = engine::open_session(profile, ep, tracer).await;
-    match &opened {
+    // A reconnect's probe reads the new session's details.
+    let opened = as_own(OwnKind::ServerCheck, engine::open_session(profile, ep, tracer)).await;
+    as_own_now(OwnKind::Reconnect, || match &opened {
         Ok((_, info)) => tracer.record(Origin::Internal, label, started, Ok(format!("connected · {}", info.version))),
         Err(e) => tracer.record(Origin::Internal, label, started, Err(format!("{e:#}"))),
-    }
+    });
     opened
 }
 
@@ -2612,6 +2669,7 @@ mod tests {
             name: None,
             notices: Vec::new(),
             tab: None,
+            own: None,
         }
     }
 
@@ -2714,6 +2772,42 @@ mod tests {
         assert_eq!(rows[1].agent, None);
         assert_eq!(rows[2].agent.as_ref(), Some(&own));
         assert_eq!(rows[3].agent.as_ref().map(|a| &*a.name), Some("Cursor"));
+    }
+
+    #[test]
+    fn a_reconnects_own_rows_say_what_they_were_for() {
+        let log = ActivityLog::default();
+        let tracer = Tracer::new(log.clone(), "shop".into(), None);
+        let steps = |tracer: &Tracer| {
+            let tracer = tracer.clone();
+            async move {
+                as_own(OwnKind::ServerCheck, async {
+                    tracer.record(Origin::Internal, "SELECT VERSION(), CONNECTION_ID()", Instant::now(), Ok("1 row".into()));
+                })
+                .await;
+                as_own_now(OwnKind::Reconnect, || {
+                    tracer.record(Origin::Internal, "-- reconnect MariaDB shop s1", Instant::now(), Ok("connected".into()))
+                });
+                as_own(OwnKind::RestoreSettings, async {
+                    tracer.record(Origin::Internal, "SELECT @@session.sql_mode", Instant::now(), Ok("1 row".into()));
+                })
+                .await;
+                as_own(OwnKind::ServerCheck, async {
+                    tracer.record(Origin::Internal, "SELECT DATABASE()", Instant::now(), Ok("1 row".into()));
+                })
+                .await;
+                // Not one of the reconnect's steps: unmarked.
+                tracer.record(Origin::Internal, "SELECT table_name FROM information_schema.tables", Instant::now(), Ok("3 rows".into()));
+            }
+        };
+        futures::executor::block_on(RECONNECTING.scope((), steps(&tracer)));
+        // The same steps of a first connect are not a reconnect.
+        futures::executor::block_on(steps(&tracer));
+        let own: Vec<Option<OwnKind>> = log.since(0).iter().map(|e| e.own).collect();
+        use OwnKind::*;
+        assert_eq!(own, [Some(ServerCheck), Some(Reconnect), Some(RestoreSettings), Some(ServerCheck), None, None, None, None, None, None]);
+        assert_eq!(log.since(0)[1].export_json()["purpose"], "reconnect");
+        assert!(log.since(0)[4].export_json().get("purpose").is_none());
     }
 
     #[test]

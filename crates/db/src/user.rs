@@ -964,6 +964,17 @@ impl UserSession {
         progress: impl Fn(Stage, StageState) + Send + Sync,
         announce: bool,
     ) -> Result<(), ConnectError> {
+        // Jnana's own rows say what each step was for (reconnect, settings
+        // restored, server checked), not "read the catalog".
+        crate::RECONNECTING.scope((), self.replace_session_now(progress, announce)).await
+    }
+
+    async fn replace_session_now(
+        &self,
+        progress: impl Fn(Stage, StageState) + Send + Sync,
+        announce: bool,
+    ) -> Result<(), ConnectError> {
+        use crate::OwnKind;
         let _one_at_a_time = self.shared.reconnecting.lock().await;
         self.actor.apply(session::Input::ReconnectStarted);
         let label = format!("-- reconnect {} {} {}", self.engine().label(), self.profile().target(), self.id);
@@ -989,11 +1000,11 @@ impl UserSession {
         // in, as when the terminal opened: no statement runs on it with
         // DBMS_OUTPUT off, so no output is lost after a reconnect.
         if self.id.is_terminal() && self.engine() == Engine::Oracle {
-            crate::console::terminal_setup_on(self, &backend).await;
+            crate::as_own(OwnKind::RestoreSettings, crate::console::terminal_setup_on(self, &backend)).await;
         }
         // A query tab's Oracle session gets it back too (unless the user
         // turned it off), before any statement runs on it.
-        let output_on = self.enable_tab_output_on(&backend).await;
+        let output_on = crate::as_own(OwnKind::RestoreSettings, self.enable_tab_output_on(&backend)).await;
         let address = backend.target();
         let mut old = None;
         // The swap and the new epoch go together (see `Session::apply_with`).
@@ -1015,7 +1026,7 @@ impl UserSession {
         self.confirm_applied.store(p.engine == Engine::MySql && p.engine.capabilities().confirm_commits_turns_autocommit_off && p.confirms_commits(), Ordering::Relaxed);
         self.output_enabled.store(output_on, Ordering::Relaxed);
         self.server_read_only.store(false, Ordering::Relaxed);
-        let _ = self.refresh_current_schema().await;
+        let _ = crate::as_own(OwnKind::ServerCheck, self.refresh_current_schema()).await;
         let _ = tokio::time::timeout(Duration::from_secs(2), old.close()).await;
         Ok(())
     }

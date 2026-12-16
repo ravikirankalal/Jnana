@@ -704,7 +704,7 @@ pub(crate) async fn open_session(
 
     progress(open_stage.clone(), StageState::Running);
     let t = Instant::now();
-    if let Err(setup) = super::run_setup(&backend, p, &info, tracer).await {
+    if let Err(setup) = super::as_own(super::OwnKind::RestoreSettings, super::run_setup(&backend, p, &info, tracer)).await {
         let e = ConnectError::new(
             open_stage.clone(),
             ConnectErrorKind::Other,
