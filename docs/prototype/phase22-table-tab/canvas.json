@@ -4,11 +4,13 @@
   "title": "Jnana phase 22: table tab",
   "launch": { "view": "canvas" },
   "pages": [],
-  "order": ["Main.dc.html", "TT.dc.html"],
+  "order": ["Main.dc.html", "TT.dc.html", "DSMain.dc.html", "DS22.dc.html"],
   "notes": {},
   "designSystems": [],
   "boards": {
-    "Main.dc.html": { "x": 0, "y": 0, "w": 3280, "h": 10620, "title": "TT · Table tab without the query editor: before, after (table, view, column menu, views, grouped, narrow, failed load), Run as the primary action, header marks, what moves, where Messages went, icon buttons, entry points (dark | light)" },
-    "TT.dc.html": { "x": 3400, "y": 0, "w": 1600, "h": 10620, "title": "TT board renderer (imported twice by Main; shown alone in dark)" }
+    "Main.dc.html": { "x": 0, "y": 0, "w": 3280, "h": 11300, "title": "TT · Table tab without the query editor: before, after (table, view, column menu with Aggregation, views, grouped, narrow, failed load), Run as the primary action, header marks, what moves, where Messages went, icon buttons, entry points (dark | light)" },
+    "TT.dc.html": { "x": 3400, "y": 0, "w": 1600, "h": 11300, "title": "TT board renderer (imported twice by Main; shown alone in dark)" },
+    "DSMain.dc.html": { "x": 0, "y": 11500, "w": 3280, "h": 7600, "title": "DS22 · New design-system parts: hover-label icon button, header marks grid, corner toggle with count, views menu row, docked panel, menu row with a value slot (dark | light)" },
+    "DS22.dc.html": { "x": 3400, "y": 11500, "w": 1600, "h": 7600, "title": "DS22 board renderer (imported twice by DSMain; shown alone in dark)" }
   }
 }

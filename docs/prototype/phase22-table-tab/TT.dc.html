@@ -332,13 +332,16 @@ SQLSTATE 42501</div>
         <sc-if value="{{w.hasMenu}}" hint-placeholder-val="{{false}}">
           <div style="position: absolute; left: {{w.mx}}px; top: {{w.my}}px; width: {{w.mw}}px; z-index: 3; padding: 4px; box-sizing: border-box; border-radius: 8px; background: var(--pop); border: 1px solid var(--border); box-shadow: 0 10px 28px var(--shadow); display: flex; flex-direction: column">
             <sc-for list="{{w.menu}}" as="mi" hint-placeholder-count="6">
-              <div style="display: flex; flex-direction: column; border-radius: 5px; {{mi.st}}">
+              <div style="position: relative; display: flex; flex-direction: column; border-radius: 5px; {{mi.st}}">
                 <div style="display: flex; align-items: center; gap: 8px; min-height: 28px; padding: 0 8px">
                   <span style="width: 14px; flex: none; color: var(--pri); font-weight: 600">{{mi.chk}}</span>
                   <span class="{{mi.lcls}}" style="flex: 1; min-width: 0; white-space: nowrap; overflow: hidden; text-overflow: ellipsis">{{mi.t}}</span>
-                  <sc-if value="{{mi.isNew}}" hint-placeholder-val="{{false}}"><span class="st st-new">New</span></sc-if>
                   <span style="color: var(--mfg); white-space: nowrap; font-size: 12px">{{mi.r}}</span>
+                  <sc-if value="{{mi.agg}}" hint-placeholder-val="{{false}}"><span class="mono agv" style="color: {{mi.vc}}; {{mi.vf}} text-align: right; white-space: nowrap; font-variant-numeric: tabular-nums">{{mi.v}}</span><span class="bt" aria-label="{{mi.bl}}" title="{{mi.bl}}" style="margin-right: -5px; color: {{mi.bc}}"><svg class="ic bi" viewBox="{{mi.bvb}}" aria-hidden="true" style="width: 14px; height: 14px"><path d="{{mi.bp}}"></path></svg></span></sc-if>
                 </div>
+                <sc-if value="{{mi.hasTip}}" hint-placeholder-val="{{false}}">
+                  <div style="position: absolute; right: -4px; top: 30px; z-index: 4; padding: 5px 9px; border-radius: 6px; background: var(--pop); border: 1px solid var(--border); box-shadow: 0 6px 18px var(--shadow); font-size: 12px; line-height: 17px; white-space: nowrap; color: var(--fg)">{{mi.tip}}</div>
+                </sc-if>
                 <sc-if value="{{mi.hasSql}}" hint-placeholder-val="{{false}}">
                   <div class="mono" style="margin: 0 8px 8px 30px; padding: 6px 10px; border-radius: 5px; background: var(--bg); border: 1px solid var(--border); font-size: 12px; line-height: 18px; white-space: pre-wrap; max-height: 54px; overflow: hidden; {{mi.fade}}"><sc-for list="{{mi.sql}}" as="k" hint-placeholder-count="6"><span style="{{k.st}}">{{k.t}}</span></sc-for></div>
                 </sc-if>
@@ -411,6 +414,32 @@ SQLSTATE 42501</div>
         </div>
       </sc-if>
 
+      <sc-if value="{{w.isAggs}}" hint-placeholder-val="{{false}}">
+        <div style="display: flex; gap: 16px; align-items: flex-start; padding: 18px 20px 26px; border: 1px solid var(--border); border-radius: 10px; background: var(--bg)">
+          <sc-for list="{{w.aggs}}" as="g" hint-placeholder-count="5">
+            <div style="display: flex; flex-direction: column; gap: 10px; width: {{g.w}}px; flex: none">
+              <div style="font-weight: 600">{{g.t}}</div>
+              <div class="aggmenu" style="width: {{g.w}}px; padding: 4px; box-sizing: border-box; border-radius: 8px; background: var(--pop); border: 1px solid var(--border); box-shadow: 0 10px 28px var(--shadow); display: flex; flex-direction: column">
+                <sc-for list="{{g.menu}}" as="mi" hint-placeholder-count="5">
+                  <div style="position: relative; display: flex; flex-direction: column; border-radius: 5px; {{mi.st}}">
+                    <div style="display: flex; align-items: center; gap: 8px; min-height: 28px; padding: 0 8px">
+                      <span style="width: 14px; flex: none; color: var(--pri); font-weight: 600">{{mi.chk}}</span>
+                      <span class="{{mi.lcls}}" style="flex: 1; min-width: 0; white-space: nowrap; overflow: hidden; text-overflow: ellipsis">{{mi.t}}</span>
+                      <span style="color: var(--mfg); white-space: nowrap; font-size: 12px">{{mi.r}}</span>
+                      <sc-if value="{{mi.agg}}" hint-placeholder-val="{{false}}"><span class="mono agv" style="color: {{mi.vc}}; {{mi.vf}} text-align: right; white-space: nowrap; font-variant-numeric: tabular-nums">{{mi.v}}</span><span class="bt" aria-label="{{mi.bl}}" title="{{mi.bl}}" style="margin-right: -5px; color: {{mi.bc}}"><svg class="ic bi" viewBox="{{mi.bvb}}" aria-hidden="true" style="width: 14px; height: 14px"><path d="{{mi.bp}}"></path></svg></span></sc-if>
+                    </div>
+                    <sc-if value="{{mi.hasTip}}" hint-placeholder-val="{{false}}">
+                      <div style="position: absolute; right: -4px; top: 30px; z-index: 4; padding: 5px 9px; border-radius: 6px; background: var(--pop); border: 1px solid var(--border); box-shadow: 0 6px 18px var(--shadow); font-size: 12px; line-height: 17px; white-space: nowrap; color: var(--fg)">{{mi.tip}}</div>
+                    </sc-if>
+                  </div>
+                </sc-for>
+              </div>
+              <div style="color: var(--mfg); font-size: 12px; line-height: 17px">{{g.cap}}</div>
+            </div>
+          </sc-for>
+        </div>
+      </sc-if>
+
       <div style="color: var(--mfg); max-width: 1400px">{{w.note}}</div>
     </div>
   </sc-for>
@@ -437,7 +466,7 @@ SQLSTATE 42501</div>
   </div>
 </div>
 </x-dc>
-<script type="text/x-dc" data-dc-script data-props='{"theme":{"editor":"enum","options":["dark","light"],"default":"dark"},"$preview":{"width":1600,"height":10620}}'>
+<script type="text/x-dc" data-dc-script data-props='{"theme":{"editor":"enum","options":["dark","light"],"default":"dark"},"$preview":{"width":1600,"height":11300}}'>
 class Component extends DCLogic {
   renderVals() {
     var theme = this.props.theme === 'light' ? 'light' : 'dark';
@@ -609,17 +638,52 @@ class Component extends DCLogic {
 
     var small = function (o) { return Object.assign({}, base, { before: false, after: true, wpx: 960, side: false, export: false, tabs: tabsFor('cart_lines', true), path: pathFor('cart_lines'), pills: true, sql: false, showName: false, segP: segOn, segS: segOff, types: true, hh: 52,
       stL: [{ t: 'lab', cls: '' }], stR: [{ t: 'Limit 10,000 rows', cls: '' }], bE: icoB(), bR: icoB(), bC: icoB(), bX: icoB(), isMotion: false }, o); };
-    var g5 = grid(CART, lines(12), null, { pinned: ['id'], hidden: ['options', 'sort_order'], menu: 'qty', hover: ['qty'] });
+    var g5 = grid(CART, lines(18, function (r) { return r.qty >= 2; }), null, { pinned: ['id'], hidden: ['options', 'sort_order'], menu: 'qty', hover: ['qty'], filt: ['qty'] });
     var sep = { t: '', chk: '', r: '', lcls: '', isNew: false, hasSql: false, sql: [], fade: '', st: 'min-height: 1px; height: 1px; padding: 0; margin: 4px 0; background: var(--border);' };
-    var mi = function (t, r, o) { o = o || {}; return { t: t, r: r || '', chk: o.chk || '', isNew: !!o.isNew, lcls: o.mono ? 'mono' : '', st: o.st || '', hasSql: !!o.sql, sql: o.sql || [], fade: o.fade ? '-webkit-mask-image: linear-gradient(to bottom, #000 60%, transparent); mask-image: linear-gradient(to bottom, #000 60%, transparent);' : '' }; };
+    var mi = function (t, r, o) { o = o || {}; return { t: t, r: r || '', chk: o.chk || '', isNew: !!o.isNew, lcls: o.mono ? 'mono' : '', st: o.st || '', hasSql: !!o.sql, sql: o.sql || [], fade: o.fade ? '-webkit-mask-image: linear-gradient(to bottom, #000 60%, transparent); mask-image: linear-gradient(to bottom, #000 60%, transparent);' : '',
+      agg: !!o.agg, v: o.v || '', vc: o.vc || 'var(--fg)', vf: o.vf || '', bp: o.bp || '', bc: o.bc || 'var(--fg)', bl: o.bl || '', bvb: VB.sq18, hasTip: !!o.tip, tip: o.tip || '' }; };
+    /* Column menu › Aggregation (the user, 16 Dec): Count, Sum, Average of one column, computed when asked (Σ), kept per table and view, refreshed with ↻. */
+    var SIGMA = 'M18 7V5a1 1 0 0 0-1-1H6.5a.5.5 0 0 0-.4.8l4.5 6a2 2 0 0 1 0 2.4l-4.5 6a.5.5 0 0 0 .4.8H17a1 1 0 0 0 1-1v-2';
+    var SPIN = 'M21 12a9 9 0 1 1-6.219-8.56';
+    var REFRESH = 'M21 12a9 9 0 1 1-9-9c2.52 0 4.93 1 6.74 2.74L21 8 M21 3v5h-5';
+    var AGG_NAME = { Count: 'count', Sum: 'sum', Average: 'average' };
+    var ag = function (label, col, state, o) {
+      o = o || {}; var n = AGG_NAME[label] + ' of ' + col;
+      var s = {
+        idle: { bp: SIGMA, bc: 'var(--fg)', bl: 'Compute ' + n },
+        spin: { bp: SPIN, bc: 'var(--mfg)', bl: 'Computing ' + n + ' · click to cancel' },
+        val: { bp: REFRESH, bc: 'var(--mfg)', bl: 'Refresh ' + n },
+        err: { bp: REFRESH, bc: 'var(--fg)', bl: 'Retry ' + n, v: 'Timed out', vc: 'var(--red)' },
+        off: { bp: SIGMA, bc: 'var(--faint)', bl: 'Only for numbers', st: 'color: var(--faint);' }
+      }[state];
+      return mi(label, '', { agg: true, v: o.v || s.v || '', vc: s.vc || 'var(--fg)', vf: state === 'err' ? 'font-family: Inter, system-ui, sans-serif;' : '', bp: s.bp, bc: s.bc, bl: s.bl, st: (s.st || '') + (o.st || ''), tip: o.tip });
+    };
+    var aggHead = function () { return mi('Aggregation', '', { st:'color: var(--mfg); font-size: 12px;' }); };
+    var aggFoot = function (t) { return mi(t, '', { st: 'color: var(--mfg); font-size: 11.5px;' }); };
     /* The SQL a view runs, in the app's SQL colours (keywords accent, strings green, numbers ochre). */
     var sq = function (parts) { return parts.map(function (x) { return { t: x[0], st: { k: kw, i: id, s: str, n: num }[x[1]] }; }); };
     var sqlNow = sq([['SELECT', 'k'], [' * ', 'i'], ['FROM', 'k'], [' lab.cart_lines\n', 'i'], ['WHERE', 'k'], [' qty >= ', 'i'], ['2', 'n'], ['\n', 'i'], ['ORDER BY', 'k'], [' cart_id ', 'i'], ['ASC', 'k'], ['\n', 'i'], ['LIMIT', 'k'], [' ', 'i'], ['100', 'n']]);
     var sqlHover = sq([['SELECT', 'k'], [' * ', 'i'], ['FROM', 'k'], [' lab.cart_lines\n', 'i'], ['ORDER BY', 'k'], [' added_at ', 'i'], ['DESC', 'k'], ['\n', 'i'], ['LIMIT', 'k'], [' ', 'i'], ['100', 'n']]);
-    var colMenu = small({ cap: 'TT5 · After: the column menu, every way to shape the data from a header', hpx: 560, chips: [chip('hidden', '2 hidden')], cols: g5.cols, rows: g5.rows,
-      hasMenu: true, mx: 512, my: 174, mw: 270, menu: [mi('Sort ascending'), mi('Sort descending'), mi('Filter…'), mi('Group by qty', '', { isNew: true }), sep, mi('Hide column'), mi('Show hidden columns (2)'), mi('Pin column', '⌘⇧P'),
-        mi('Move left', '', { isNew: true }), mi('Move right', '', { isNew: true }), sep, mi('Copy name')],
-      note: 'The kit table’s header menu (⌄ on hover), as built, plus Group by and Move left / Move right. qty is hovered, so its pin, sort and filter icons show muted beside the ⌄; the menu repeats them for keyboard users. Dragging a header moves it too (the kit table’s movable columns, switched off today). id is pinned (its pin mark), options and sort_order are hidden (the “2 hidden” chip).' });
+    var FOOT_F = 'All rows matching the filters', FOOT_A = 'All rows';
+    var colMenu = small({ cap: 'TT5 · After: the column menu, every way to shape the data from a header', hpx: 760, chips: [chip('filter', 'qty >= 2'), chip('hidden', '2 hidden')], clear: true, cols: g5.cols, rows: g5.rows,
+      hasMenu: true, mx: 512, my: 174, mw: 290, menu: [mi('Sort ascending'), mi('Sort descending'), mi('Edit filter…'), mi('Group by qty'), sep,
+        aggHead(), ag('Count', 'qty', 'val', { v: '4,214' }), ag('Sum', 'qty', 'spin'), ag('Average', 'qty', 'idle'), aggFoot(FOOT_F + ' · as of 14:21'), sep,
+        mi('Hide column'), mi('Show hidden columns (2)'), mi('Pin column', '⌘⇧P'),
+        mi('Move left'), mi('Move right'), sep, mi('Copy name')],
+      note: 'The kit table’s header menu (⌄ on hover), as built. New in this menu: Group by, the Aggregation section (the user, 16 Dec; its states in TT5b), Move left and Move right. The filter qty >= 2 is on, so the section works on the rows matching it and its footer says so (“All rows matching the filters · as of 14:21”; with no filter, “All rows · as of 14:21”). Count of qty is computed (4,214, with ↻ to refresh), Sum is computing (spinner in the button’s place), Average not yet (Σ). Every trailing item in a row (a value with its button, a shortcut) ends on one right edge. qty is hovered, so its pin and sort icons show muted beside the ⌄ and its funnel is in the accent; the menu repeats them for keyboard users. Dragging a header moves it too (the kit table’s movable columns, switched off today). id is pinned (its pin mark), options and sort_order are hidden (the “2 hidden” chip).' });
+    var aggStates = { isWin: false, isMoves: false, isMotion: false, isAggs: true, wpx: 1504, cap: 'TT5b · Column menu › Aggregation: nothing computed, one computing, all three computed, a failure, a text column', aggs: [
+        { t: 'Nothing computed', w: 278, menu: [aggHead(), ag('Count', 'qty', 'idle'), ag('Sum', 'qty', 'idle', { st: 'background: var(--muted);', tip: 'Compute sum of qty' }), ag('Average', 'qty', 'idle'), aggFoot(FOOT_F)],
+          cap: 'Σ at each row’s end. The pointer is on Sum: muted row, tooltip. The whole row is the target; ↵ on a selected row does the same. Filter qty >= 2 on, as in TT5.' },
+        { t: 'One computing', w: 278, menu: [aggHead(), ag('Count', 'qty', 'val', { v: '4,214' }), ag('Sum', 'qty', 'spin', { tip: 'Computing sum of qty · click to cancel' }), ag('Average', 'qty', 'idle'), aggFoot(FOOT_F + ' · as of 14:21')],
+          cap: 'A spinner in the button’s place; clicking it cancels. It keeps running if the menu closes, and the value is there next time.' },
+        { t: 'All three computed (menu reopened)', w: 278, menu: [aggHead(), ag('Count', 'qty', 'val', { v: '4,214' }), ag('Sum', 'qty', 'val', { v: '12,903' }), ag('Average', 'qty', 'val', { v: '3.062', st: 'background: var(--muted);', tip: 'Average of qty · 4,214 values · as of 14:21' }), aggFoot(FOOT_F + ' · as of 14:21')],
+          cap: 'Values in mono, right-aligned on one edge with the buttons; ↻ refreshes one. The time is in the footer and each row’s tooltip.' },
+        { t: 'A failure', w: 278, menu: [aggHead(), ag('Count', 'qty', 'val', { v: '4,214' }), ag('Sum', 'qty', 'err', { tip: 'Sum of qty failed: statement timeout (30 s) · Retry' }), ag('Average', 'qty', 'idle'), aggFoot(FOOT_F + ' · as of 14:21')],
+          cap: 'A short error in red where the value goes, ↻ retries; the full error is in the tooltip and in Activity.' },
+        { t: 'A text column (note), no filter', w: 278, menu: [aggHead(), ag('Count', 'note', 'idle'), ag('Sum', 'note', 'off'), ag('Average', 'note', 'off', { tip: 'Only for numbers' }), aggFoot(FOOT_A)],
+          cap: 'Count works for every type and counts non-null values (its tooltip: “Compute count of note: non-null values”). Sum and Average are disabled: “Only for numbers”.' }
+      ],
+      note: 'New (the user, 16 Dec). Each button runs one query over the whole table with the bar’s current filters, never just the loaded rows, and the section’s footer says which rows (“All rows matching the filters · as of 14:21” with a filter on, “All rows · as of 14:21” without):SELECT count(qty) | sum(qty) | avg(qty) FROM lab.cart_lines [WHERE …]. It runs on the tab’s connection like the table query, and shows in this tab’s Activity as yours, with the SQL sent (the badge counts it). The menu stays open while it runs. Values are kept per connection, table and view (the same filters): reopening the menu, switching back to that view or restarting shows them with ↻ and the time they were computed. A changed filter is a different view, so its values are blank until computed; sort, pins, hidden and moved columns don’t change a view’s values. Values are formatted as the grid formats that column; Average to the column’s scale plus 3 places. Keys: ↑ ↓ select a row, ↵ computes or refreshes it, Esc closes; a computing row says so to a screen reader (“Computing sum of qty”).' };
     var g7 = grid(CART, lines(16, function (r) { return r.qty >= 2; }), 'cart_id', { pinned: ['id', 'note'], hidden: ['options', 'sort_order'], filt: ['qty'] });
     var hv = 'background: var(--muted);';
     var viewsOpen = small({ cap: 'TT7 · After: Views ▾ open. The last 10 views of lab.cart_lines, most recent first', hpx: 640, viewsSt: 'color: var(--fg); background: var(--muted); padding: 0 8px;', viewsL: 'Views',
@@ -657,6 +721,7 @@ class Component extends DCLogic {
       { a: 'Filter · as built', b: '+ Filter (Where, All of / Any of), the column menu’s Filter…, a chip per filter; × removes. Runs the table query (WHERE).' },
       { a: 'Sort · as built', b: 'Click a header (↑, ↓, none), the column menu, the sort chip. Runs the table query (ORDER BY).' },
       { a: 'Group · new', b: 'Column menu › Group by; a “group col” chip; one row per value with its count (TT9). Runs the table query (GROUP BY).' },
+      { a: 'Aggregate · new', b: 'Column menu › Aggregation: Count (any type, non-null values), Sum and Average (numbers only) of one column over the whole table with the current filters. Each runs one query when you press Σ, listed in this tab’s Activity as yours; the value stays with the table and view, with ↻ to refresh and the time it was computed. A changed filter starts blank (TT5, TT5b).' },
       { a: 'Pin · as built', b: 'Column menu › Pin column ⌘⇧P: first, held at the left edge, remembered per table. No run.' },
       { a: 'Hide · built, chip new', b: 'Column menu › Hide column, Show hidden columns (n). New: the “n hidden” chip, and hidden columns kept with the view. No run.' },
       { a: 'Reorder · new', b: 'Drag a header (the kit table’s movable columns) or Move left / Move right. No run.' },
@@ -694,7 +759,7 @@ class Component extends DCLogic {
       { a: 'Pick: C', b: 'It is as narrow as A on hover (34 px) but its two rows sit on the name and type lines, so icons line up with text instead of touching the cell edges; every cell, ⌄ included, has a fixed place; each target stays 16 × 16. Filter is under pin and ⌄ under sort so the two marks you set most (sort, filter) sit on a diagonal and never crowd one line. Applied in TT3 and the column menu frame (TT5).' }
     ] };
     var re = function (w, n) { w.cap = w.cap.replace(/^TT\d+/, 'TT' + n); return w; };
-    wins = [wins[0], wins[1], cmp, wins[2], colMenu, shaping, viewsOpen, viewsSheet, grouped, re(wins[4], 10), re(wins[3], 11), re(wins[6], 12), re(wins[5], 13), motion];
+    wins = [wins[0], wins[1], cmp, wins[2], colMenu, shaping, aggStates, viewsOpen, viewsSheet, grouped, re(wins[4], 10), re(wins[3], 11), re(wins[6], 12), re(wins[5], 13), motion];
     var strip = [
       { t: 'At rest', st: 'padding: 0 5px;', ls: 'max-width: 0; opacity: 0;' },
       { t: 'Hover, 50 ms', st: 'padding: 0 6px; background: var(--muted);', ls: 'max-width: 10px; opacity: .4; margin-left: 3px;' },
@@ -722,6 +787,7 @@ class Component extends DCLogic {
       ep('⌥⌘[ / ⌥⌘] previous / next view (Alt+[ / Alt+] off macOS)', '—', 'Steps through the views without opening the list; table tabs only. ⌘[ ⌘], ⌘⇧[ ], ⌃⌘[ ] keep their meaning', 'new'),
       ep('Column menu › Filter…, Sort, Pin column ⌘⇧P, Hide column; header click', 'As built', 'Same; each change becomes the current view', 'same'),
       ep('Column menu › Group by {column}; the group chip', '—', 'One row per value with its count; double-click a group for its rows (TT9)', 'new'),
+      ep('Column menu › Aggregation › Count, Sum, Average (Σ, or ↵ on the row; ↻ once computed)', '—', 'Runs count, sum or avg of the column over the whole table with the current filters (one query, in this tab’s Activity); the value stays in the menu for that view. Sum and Average for numbers only (TT5, TT5b)', 'new'),
       ep('Drag a header; column menu › Move left / Move right', '—', 'Reorders columns (the kit table’s movable columns)', 'new'),
       ep('“n hidden” chip in the bar', 'Show hidden columns (n), in the column menu only', 'Also a chip; × shows them again', 'new'),
       ep('Header marks: filter funnel, group mark (beside pin and sort arrow)', 'Pin mark and sort arrow only', 'Hover: the condition; click: that filter’s editor (or the group chip’s menu)', 'new'),

@@ -1,0 +1,697 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<title>DS22 · New design-system parts</title>
+<script src="./support.js"></script>
+</head>
+<body>
+<x-dc>
+<helmet>
+<link href="https://fonts.googleapis.com/css2?family=Inter:wght@400;500;600;700&amp;family=JetBrains+Mono:wght@400;500;600&amp;display=swap" rel="stylesheet">
+<style>
+body{margin:0}
+.jn-dark{--bg:#17191E;--chrome:#1B1E24;--muted:#262A32;--border:#2C3039;--faint:#3A3F4A;--fg:#E4E2DC;--mfg:#9AA0AB;--pop:#1E2128;--pri:#7D9BF0;--onpri:#10131A;--green:#6CC3A9;--ochre:#E0AE5C;--red:#F07C72;--sel:rgba(125,155,240,.16);--hover:#22262D;--kquery:#E89AD8;--shadow:rgba(0,0,0,.45)}
+.jn-light{--bg:#F7F7F4;--chrome:#EFEFEA;--muted:#E5E5DF;--border:#DADAD2;--faint:#DADAD2;--fg:#1E222B;--mfg:#5B616C;--pop:#FBFBF9;--pri:#2D56C8;--onpri:#FFFFFF;--green:#2E8070;--ochre:#8F5A0D;--red:#B3362F;--sel:rgba(45,86,200,.12);--hover:#E7E7E1;--kquery:#962C84;--shadow:rgba(0,0,0,.12)}
+.ic{width:16px;height:16px;fill:none;stroke:currentColor;stroke-width:2;stroke-linecap:round;stroke-linejoin:round;flex:none}
+.bi{stroke-width:1.25px}.bi *{vector-effect:non-scaling-stroke}
+.fill{fill:currentColor}
+.bt{display:inline-flex;align-items:center;justify-content:center;gap:6px;height:24px;min-width:24px;box-sizing:border-box;padding:0;border-radius:6px;flex:none;white-space:nowrap;position:relative;font:500 13px/18px Inter,system-ui,sans-serif;color:var(--fg)}
+.bt .ic{width:14px;height:14px}
+.pri{background:var(--pri);color:var(--onpri);font-weight:600}
+.lbl{display:inline-block;overflow:hidden;white-space:nowrap}
+.dot{position:absolute;top:-2px;right:-2px;width:7px;height:7px;box-sizing:border-box;border-radius:50%;background:var(--ochre);border:1.5px solid var(--bg)}
+.badge{position:absolute;top:-3px;right:-5px;min-width:14px;height:14px;box-sizing:border-box;padding:0 3px;border-radius:7px;background:var(--pri);color:var(--onpri);font:600 10px/14px Inter,system-ui,sans-serif;text-align:center;font-variant-numeric:tabular-nums}
+.slot{position:absolute;display:inline-flex;align-items:center;justify-content:center;width:16px;height:16px;border-radius:4px}
+.slot .ic{width:14px;height:14px}
+.th{position:relative;box-sizing:border-box;height:52px;padding:7px 10px 0;background:var(--chrome);border-right:1px solid var(--border);border-bottom:1px solid var(--border)}
+.th .nm{font:600 13px/18px Inter,system-ui,sans-serif;text-align:right;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
+.th .ty{font:400 11.5px/16px 'JetBrains Mono',ui-monospace,monospace;color:var(--mfg);text-align:right;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
+.mono{font-family:'JetBrains Mono',ui-monospace,monospace;font-size:12.5px;font-variant-ligatures:none}
+.z2{zoom:2}.z3{zoom:3}
+.sec{border:1px solid var(--border);border-radius:10px;background:var(--chrome);padding:22px 24px 24px;display:flex;flex-direction:column;gap:18px}
+.eyebrow{font:600 11px/16px Inter,system-ui,sans-serif;letter-spacing:.08em;text-transform:uppercase;color:var(--mfg)}
+.stage{position:relative;flex:none;box-sizing:border-box;border:1px solid var(--border);border-radius:8px;background-color:var(--bg);background-image:linear-gradient(var(--hover) 1px,transparent 1px),linear-gradient(90deg,var(--hover) 1px,transparent 1px);background-size:12px 12px;overflow:hidden}
+.stage>.eyebrow{position:absolute;left:14px;top:10px}
+.tiles{display:grid;gap:16px 16px;align-content:start}
+.tile{display:flex;flex-direction:column;gap:8px;min-width:0}
+.spec{position:relative;display:flex;align-items:center;justify-content:center;box-sizing:border-box;border-radius:8px;background:var(--bg);border:1px solid var(--border);overflow:hidden}
+.cap{font-size:12px;line-height:17px;color:var(--mfg)}
+.cap b{color:var(--fg);font-weight:600}
+.dh{position:absolute;height:7px;box-sizing:border-box;border-left:1px solid var(--kquery);border-right:1px solid var(--kquery)}
+.dh::after{content:'';position:absolute;left:0;right:0;top:3px;border-top:1px solid var(--kquery)}
+.dh>b,.dv>b{position:absolute;font:500 10.5px/12px 'JetBrains Mono',ui-monospace,monospace;color:var(--kquery);white-space:nowrap}
+.dh>b{left:50%;transform:translateX(-50%);top:-15px}
+.dh.lo>b{top:10px}
+.dv{position:absolute;width:7px;box-sizing:border-box;border-top:1px solid var(--kquery);border-bottom:1px solid var(--kquery)}
+.dv::after{content:'';position:absolute;top:0;bottom:0;left:3px;border-left:1px solid var(--kquery)}
+.dv>b{top:50%;transform:translateY(-50%);right:12px}
+.dv.r>b{left:12px;right:auto}
+.ann{position:absolute;font:500 11px/15px 'JetBrains Mono',ui-monospace,monospace;color:var(--kquery);white-space:nowrap}
+.hit{position:absolute;box-sizing:border-box;outline:1px dashed var(--kquery);outline-offset:-1px}
+.tip{display:inline-flex;align-items:center;gap:8px;padding:4px 8px;border-radius:6px;background:var(--pop);border:1px solid var(--border);box-shadow:0 6px 18px var(--shadow);font:400 12.5px/18px Inter,system-ui,sans-serif;color:var(--fg);white-space:nowrap}
+.kbd{display:inline-flex;align-items:center;height:16px;padding:0 4px;box-sizing:border-box;border:1px solid var(--border);border-radius:3px;font:500 11px/14px Inter,system-ui,sans-serif;color:var(--mfg)}
+.specs{display:grid;grid-template-columns:repeat(4,minmax(0,1fr));gap:0;border:1px solid var(--border);border-radius:8px;background:var(--bg)}
+.specs>div{padding:14px 16px;display:flex;flex-direction:column;gap:6px;border-right:1px solid var(--border)}
+.specs>div:last-child{border-right:0}
+.specs .h{font-weight:600;color:var(--fg)}
+.specs ul{margin:0;padding:0 0 0 16px;color:var(--fg)}
+.specs li{margin:0 0 4px}
+.specs code,.tbl code{font:500 12px/18px 'JetBrains Mono',ui-monospace,monospace;color:var(--fg)}
+.gap{color:var(--ochre);font-weight:600}
+.tbl{display:grid;border:1px solid var(--border);border-radius:8px;overflow:hidden;background:var(--bg)}
+.tbl>div{padding:9px 12px;border-bottom:1px solid var(--border);border-right:1px solid var(--border)}
+.tbl>.hd{font:600 11px/16px Inter,system-ui,sans-serif;letter-spacing:.06em;text-transform:uppercase;color:var(--mfg);background:var(--chrome)}
+.st{display:inline-block;padding:0 7px;border-radius:4px;font:500 11.5px/20px Inter,system-ui,sans-serif;white-space:nowrap}
+.st-new{color:var(--pri);background:var(--sel)}.st-changed{color:var(--ochre);background:rgba(224,174,92,.14)}.st-same{color:var(--mfg);background:var(--muted)}
+.menu{box-sizing:border-box;padding:4px;border-radius:8px;background:var(--pop);border:1px solid var(--border);box-shadow:0 10px 28px var(--shadow);display:flex;flex-direction:column}
+.mr{display:flex;flex-direction:column;border-radius:5px}
+.ml{display:flex;align-items:center;gap:8px;height:28px;padding:0 8px;box-sizing:border-box}
+.ml .ck{width:14px;flex:none;color:var(--pri);font-weight:600}
+.ml .t{flex:1;min-width:0;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
+.ml .r{color:var(--mfg);white-space:nowrap;font-size:12px}
+.sql{margin:0 8px 8px 30px;padding:6px 10px;border-radius:5px;background:var(--bg);border:1px solid var(--border);font:400 12px/18px 'JetBrains Mono',ui-monospace,monospace;font-variant-ligatures:none;white-space:nowrap;height:54px;overflow:hidden;-webkit-mask-image:linear-gradient(to bottom,#000 60%,transparent);mask-image:linear-gradient(to bottom,#000 60%,transparent)}
+.sql .k{color:var(--pri)}.sql .n{color:var(--ochre)}.sql .s{color:var(--green)}
+.msep{height:1px;margin:4px 0;background:var(--border)}
+.panel{display:flex;flex-direction:column;background:var(--bg);border-top:1px solid var(--border);box-shadow:0 -6px 18px var(--shadow)}
+.grip{height:6px;flex:none;display:flex;justify-content:center;align-items:center}
+.grip>span{width:32px;height:2px;border-radius:1px;background:var(--faint)}
+.ph{height:28px;flex:none;display:flex;align-items:center;gap:8px;padding:0 10px 0 14px}
+.arow{display:flex;align-items:center;gap:12px;height:30px;box-sizing:border-box;padding:0 14px;border-top:1px solid var(--border);white-space:nowrap}
+.arow .tm{color:var(--mfg);width:64px;flex:none}
+.arow .who{width:64px;flex:none;color:var(--mfg)}
+.arow .q{flex:1;min-width:0;overflow:hidden;text-overflow:ellipsis}
+.pl{height:32px;flex:none;display:flex;align-items:center;gap:8px;padding:0 10px 0 14px;box-sizing:border-box;border-top:1px solid var(--border);background:var(--bg);color:var(--mfg)}
+.gr{display:flex;height:30px;box-sizing:border-box;border-bottom:1px solid var(--border)}
+.gr>span{box-sizing:border-box;padding:0 10px;line-height:29px;border-right:1px solid var(--border);text-align:right;font:400 12.5px/29px 'JetBrains Mono',ui-monospace,monospace}
+</style>
+</helmet>
+<div class="jn-{{theme}}" style="width: 1600px; box-sizing: border-box; padding: 48px; background: var(--bg); color: var(--fg); font: 400 13px/20px Inter, system-ui, sans-serif; display: flex; flex-direction: column; gap: 40px">
+
+  <div style="display: flex; flex-direction: column; gap: 8px; max-width: 1240px">
+    <div class="eyebrow" style="font-size: 12px">Phase 22 · design system · for approval</div>
+    <h1 style="margin: 0; font: 600 26px/34px Inter, system-ui, sans-serif">DS22 · New design-system parts</h1>
+    <div style="font-size: 14px; line-height: 22px; color: var(--mfg)">Board TT (approved) uses six pieces Jnana doesn’t have yet. Each becomes a shared crates/ui component before the table tab is built, so the tab only puts them together. For each: its anatomy with sizes and tokens, every state, keyboard and focus, the kit component under it, the crates/ui parts it reuses, and what the kit can’t do, with the plan.</div>
+  </div>
+
+  <div style="display: grid; grid-template-columns: minmax(0, 1fr) minmax(0, 1fr); border: 1px solid var(--border); border-radius: 10px; background: var(--chrome)">
+    <div style="padding: 18px 22px; border-right: 1px solid var(--border); display: flex; flex-direction: column; gap: 6px">
+      <div style="font-weight: 600">Plan (frontend-design process)</div>
+      <div style="white-space: pre-line">• Colour and type: Jnana’s tokens only, as on TT. Inter for the UI, JetBrains Mono for numbers, SQL and sizes. Nothing new is coloured in the parts themselves.
+• Layout: one plate per part: anatomy, states, then a four-column spec line (keyboard and focus · kit base · crates/ui reuse · kit gap and plan).
+• The one bold idea: specimen plates. Each part is drawn magnified (3× or 2×) on a 4 px grid with redlines, so a size can be read off the board, not guessed. Restraint elsewhere: plain text, no new cards.
+• Checked against the brief (the six parts, every state, keyboard, kit base, reuse, gaps) and against defaults (no decorative colour, no invented controls; everything here is already on TT).</div>
+    </div>
+    <div style="padding: 18px 22px; display: flex; flex-direction: column; gap: 10px">
+      <div style="font-weight: 600">How to read the plates</div>
+      <div style="display: flex; align-items: center; gap: 10px"><span style="position: relative; width: 60px; height: 14px; flex: none"><span class="dh" style="left: 0; width: 60px; top: 4px"></span></span><span>Redlines and their numbers are sizes in real pixels (logical px at 1×), whatever the magnification. Pink is for review only; the app draws none of it.</span></div>
+      <div style="display: flex; align-items: center; gap: 10px"><span style="position: relative; width: 60px; height: 14px; flex: none"><span class="hit" style="left: 0; top: 0; width: 60px; height: 14px"></span></span><span>A dashed pink box is a pointer target.</span></div>
+      <div style="display: flex; align-items: center; gap: 10px"><span style="width: 60px; flex: none; color: var(--mfg); font: 500 11px/16px 'JetBrains Mono', monospace">3× · 2×</span><span>Anatomy plates are 3× (parts 1–3) or 1× (parts 4–5); state tiles are 2× (parts 1–3) or 1×.</span></div>
+      <div style="display: flex; align-items: center; gap: 10px"><span class="gap" style="width: 60px; flex: none">Kit gap</span><span>What the kit can’t do as is, with the plan for it.</span></div>
+    </div>
+  </div>
+
+  <div style="display: flex; flex-direction: column; gap: 12px">
+    <div style="font: 600 15px/22px Inter, system-ui, sans-serif">The six parts at a glance</div>
+    <div class="tbl" style="grid-template-columns: 210px 270px 120px 270px minmax(0, 1fr)">
+      <div class="hd">Part</div><div class="hd">crates/ui</div><div class="hd">New or extends</div><div class="hd">Kit base</div><div class="hd">Where TT uses it</div>
+      <div style="font-weight: 600">1 · Hover-label icon button</div><div><code>IconButton::in_bar</code> + <code>RevealLabel</code><br><span style="color: var(--mfg)">system/icon_button.rs</span></div><div><span class="st st-changed">extends</span></div><div>Button (ghost, primary), small; tooltip_with_action</div><div>Path row (Edit, Raw, Copy, Open as query), query bar (Views, Add filter, Run), error block (Retry, Copy error), the Activity panel’s ×</div>
+      <div style="font-weight: 600">2 · Header marks grid</div><div><code>HeaderMarks</code><br><span style="color: var(--mfg)">system/header_marks.rs</span></div><div><span class="st st-new">new</span></div><div>Table delegate render_th; Button xsmall per mark; PopupMenu for ⌄</div><div>Every column header in the grid (TT2–TT11)</div>
+      <div style="font-weight: 600">3 · Corner toggle with count</div><div><code>IconButton::in_bar(..)</code><br><code>.selected().count(n)</code> + <code>CountBadge</code><br><span style="color: var(--mfg)">system/count_badge.rs</span></div><div><span class="st st-changed">extends</span> <span class="st st-new">new</span></div><div>Button .selected(); Badge’s rules</div><div>Activity at the paging line’s right end (TT2, TT11)</div>
+      <div style="font-weight: 600">4 · Views menu row</div><div><code>ViewRow</code><br><span style="color: var(--mfg)">view_row.rs</span></div><div><span class="st st-new">new</span></div><div>Popover + List (not PopupMenu)</div><div>Views ▾ at the query bar’s start (TT7, TT8)</div>
+      <div style="font-weight: 600">5 · Docked panel</div><div><code>DockedPanel</code><br><span style="color: var(--mfg)">system/docked_panel.rs</span></div><div><span class="st st-new">new</span></div><div>v_resizable + resize_handle</div><div>This tab’s Activity over the grid (TT11)</div>
+      <div style="font-weight: 600">6 · Menu row with a value slot</div><div><code>ValueRow</code><br><span style="color: var(--mfg)">system/value_row.rs</span></div><div><span class="st st-new">new</span></div><div>ListItem in Popover + List; Spinner</div><div>Column menu › Aggregation: Count, Sum, Average (TT5, TT5b)</div>
+    </div>
+  </div>
+
+  <!-- ============================== 1 ============================== -->
+  <div class="sec">
+    <div style="display: flex; align-items: baseline; gap: 12px; flex-wrap: wrap">
+      <div style="font: 600 17px/24px Inter, system-ui, sans-serif">1 · Hover-label icon button</div>
+      <code class="mono" style="color: var(--mfg)">IconButton::in_bar(id, icon, label)</code>
+      <span class="st st-changed">extends IconButton</span>
+      <span style="color: var(--mfg)">An icon at rest; its label slides out on hover or keyboard focus. Every bar action on TT.</span>
+    </div>
+    <div style="display: flex; gap: 24px; align-items: flex-start">
+      <div class="stage" style="width: 560px; height: 420px">
+        <div class="eyebrow">Anatomy · 3×</div>
+        <!-- A: rest -->
+        <div style="position: absolute; left: 64px; top: 74px; width: 72px; height: 72px">
+          <div class="z3"><span class="bt"><svg class="ic bi" viewBox="{{V.braces}}" aria-hidden="true"><path d="{{I.braces}}"></path></svg></span></div>
+          <i class="hit" style="left: 0; top: 0; width: 72px; height: 72px"></i>
+          <span class="dh" style="left: 0; width: 72px; top: -22px"><b>24</b></span>
+          <span class="dv" style="left: -22px; top: 0; height: 72px"><b>24</b></span>
+          <span class="dh lo" style="left: 0; width: 15px; top: 80px"><b>5</b></span>
+          <span class="dh lo" style="left: 15px; width: 42px; top: 80px"><b>14</b></span>
+          <div class="cap" style="position: absolute; left: -24px; top: 112px; width: 160px"><b>At rest</b> icon only, centred in the 24 px hit box</div>
+        </div>
+        <!-- B: revealed ghost -->
+        <div style="position: absolute; left: 236px; top: 74px">
+          <div class="z3"><span class="bt" style="padding: 0 8px; background: var(--muted)"><svg class="ic bi" viewBox="{{V.braces}}" aria-hidden="true"><path d="{{I.braces}}"></path></svg><span class="lbl">Raw</span></span></div>
+          <span class="dh" style="left: 0; right: 0; top: -22px"><b>8 + 14 + 6 + label + 8</b></span>
+          <span class="dh lo" style="left: 0; width: 24px; top: 80px"><b>8</b></span>
+          <span class="dh lo" style="left: 24px; width: 42px; top: 80px"><b>14</b></span>
+          <span class="dh lo" style="left: 66px; width: 18px; top: 80px"><b>6</b></span>
+          <span class="dh lo" style="left: 84px; right: 24px; top: 80px"><b>label</b></span>
+          <span class="dh lo" style="right: 0; width: 24px; top: 80px"><b>8</b></span>
+          <div class="cap" style="position: absolute; left: 0; top: 112px; width: 260px"><b>Hover or focus</b> the label (13 px Inter 500, foreground) slides out; ghost fill <code class="mono" style="font-size: 11px">muted</code>, radius 6</div>
+        </div>
+        <!-- C: run revealed + dot -->
+        <div style="position: absolute; left: 64px; top: 262px">
+          <div class="z3"><span class="bt pri" style="padding: 0 8px"><svg class="ic bi fill" viewBox="{{V.play}}" aria-hidden="true"><path d="{{I.play}}"></path></svg><span class="lbl">Run</span><span class="dot"></span></span></div>
+          <span class="dv r" style="left: 100%; margin-left: 10px; top: -6px; height: 21px"><b>7 · ring 1.5</b></span>
+        </div>
+        <!-- D: run rest + dot -->
+        <div style="position: absolute; left: 380px; top: 262px; width: 72px; height: 72px">
+          <div class="z3"><span class="bt pri"><svg class="ic bi fill" viewBox="{{V.play}}" aria-hidden="true"><path d="{{I.play}}"></path></svg><span class="dot"></span></span></div>
+          <span class="dh lo" style="left: 0; width: 72px; top: 80px"><b>24 square</b></span>
+        </div>
+        <div class="cap" style="position: absolute; left: 40px; top: 360px; width: 480px"><b>Primary (Run)</b> accent fill, on-accent ▶ and label (600). <b>Not yet run</b>: a 7 px <code class="mono" style="font-size: 11px">ochre</code> dot, 1.5 px ring in the bar’s colour, 2 px past the top-right corner; it shows while the bar differs from what the grid shows.</div>
+      </div>
+
+      <div style="flex: 1; min-width: 0; display: flex; flex-direction: column; gap: 18px">
+        <div class="eyebrow">States · 2×</div>
+        <div class="tiles" style="grid-template-columns: repeat(4, minmax(0, 1fr))">
+          <div class="tile"><div class="spec" style="height: 84px"><div class="z2"><span class="bt"><svg class="ic bi" viewBox="{{V.braces}}" aria-hidden="true"><path d="{{I.braces}}"></path></svg></span></div></div><div class="cap"><b>Ghost · rest</b> icon in foreground, no fill</div></div>
+          <div class="tile"><div class="spec" style="height: 84px"><div class="z2"><span class="bt" style="padding: 0 8px; background: var(--muted)"><svg class="ic bi" viewBox="{{V.braces}}" aria-hidden="true"><path d="{{I.braces}}"></path></svg><span class="lbl">Raw</span></span></div></div><div class="cap"><b>Hover</b> muted fill, label out</div></div>
+          <div class="tile"><div class="spec" style="height: 84px"><div class="z2"><span class="bt" style="padding: 0 8px; box-shadow: 0 0 0 2px var(--pri)"><svg class="ic bi" viewBox="{{V.braces}}" aria-hidden="true"><path d="{{I.braces}}"></path></svg><span class="lbl">Raw</span></span></div></div><div class="cap"><b>Keyboard focus</b> the kit’s 2 px accent ring, label out, no fill</div></div>
+          <div class="tile"><div class="spec" style="height: 84px"><div class="z2"><span class="bt" style="padding: 0 8px; background: var(--faint)"><svg class="ic bi" viewBox="{{V.braces}}" aria-hidden="true"><path d="{{I.braces}}"></path></svg><span class="lbl">Raw</span></span></div></div><div class="cap"><b>Pressed</b> the kit’s active fill while the button is held</div></div>
+          <div class="tile"><div class="spec" style="height: 84px"><div class="z2"><span class="bt" style="color: var(--faint)"><svg class="ic bi" viewBox="{{V.pencil}}" aria-hidden="true"><path d="{{I.pencil}}"></path></svg></span></div></div><div class="cap"><b>Disabled</b> faint icon; no fill, no label on hover; the tooltip says why</div></div>
+          <div class="tile"><div class="spec" style="height: 84px"><div class="z2"><span class="bt pri"><svg class="ic bi fill" viewBox="{{V.play}}" aria-hidden="true"><path d="{{I.play}}"></path></svg></span></div></div><div class="cap"><b>Primary · rest</b> a filled 24 px square</div></div>
+          <div class="tile"><div class="spec" style="height: 84px"><div class="z2"><span class="bt pri" style="padding: 0 8px"><svg class="ic bi fill" viewBox="{{V.play}}" aria-hidden="true"><path d="{{I.play}}"></path></svg><span class="lbl">Run</span></span></div></div><div class="cap"><b>Primary · hover</b> the kit’s primary hover, label out</div></div>
+          <div class="tile"><div class="spec" style="height: 84px"><div class="z2"><span class="bt pri" style="padding: 0 8px; box-shadow: 0 0 0 2px var(--bg), 0 0 0 4px var(--pri)"><svg class="ic bi fill" viewBox="{{V.play}}" aria-hidden="true"><path d="{{I.play}}"></path></svg><span class="lbl">Run</span><span class="dot"></span></span></div></div><div class="cap"><b>Primary · focus, not yet run</b> ring offset 2 px from the fill; the dot stays</div></div>
+        </div>
+
+        <div class="eyebrow">Motion · the label in and out · 2×</div>
+        <div class="tiles" style="grid-template-columns: repeat(6, minmax(0, 1fr))">
+          <div class="tile"><div class="spec" style="height: 72px; justify-content: flex-start; padding-left: 12px"><div class="z2"><span class="bt" style="padding: 0 5px"><svg class="ic bi" viewBox="{{V.braces}}" aria-hidden="true"><path d="{{I.braces}}"></path></svg><span class="lbl" style="max-width: 0; opacity: 0; margin-left: -6px">Raw</span></span></div></div><div class="cap"><b>0 ms</b> pointer arrives</div></div>
+          <div class="tile"><div class="spec" style="height: 72px; justify-content: flex-start; padding-left: 12px"><div class="z2"><span class="bt" style="padding: 0 6px; background: var(--muted); gap: 3px"><svg class="ic bi" viewBox="{{V.braces}}" aria-hidden="true"><path d="{{I.braces}}"></path></svg><span class="lbl" style="max-width: 10px; opacity: .4">Raw</span></span></div></div><div class="cap"><b>50 ms</b> fill in, label starts</div></div>
+          <div class="tile"><div class="spec" style="height: 72px; justify-content: flex-start; padding-left: 12px"><div class="z2"><span class="bt" style="padding: 0 7px; background: var(--muted); gap: 5px"><svg class="ic bi" viewBox="{{V.braces}}" aria-hidden="true"><path d="{{I.braces}}"></path></svg><span class="lbl" style="max-width: 22px; opacity: .8">Raw</span></span></div></div><div class="cap"><b>100 ms</b> ease-out</div></div>
+          <div class="tile"><div class="spec" style="height: 72px; justify-content: flex-start; padding-left: 12px"><div class="z2"><span class="bt" style="padding: 0 8px; background: var(--muted)"><svg class="ic bi" viewBox="{{V.braces}}" aria-hidden="true"><path d="{{I.braces}}"></path></svg><span class="lbl">Raw</span></span></div></div><div class="cap"><b>150 ms</b> out; tooltip follows at the kit’s delay</div></div>
+          <div class="tile"><div class="spec" style="height: 72px; justify-content: flex-start; padding-left: 12px"><div class="z2"><span class="bt" style="padding: 0 8px; background: var(--muted)"><svg class="ic bi" viewBox="{{V.braces}}" aria-hidden="true"><path d="{{I.braces}}"></path></svg><span class="lbl">Raw</span></span></div></div><div class="cap"><b>Reduced motion</b> 0 ms: the label is simply there, no slide</div></div>
+          <div class="tile"><div class="spec" style="height: 72px; justify-content: flex-start; padding-left: 12px"><div class="z2"><span class="bt" style="padding: 0 6px; gap: 3px"><svg class="ic bi" viewBox="{{V.braces}}" aria-hidden="true"><path d="{{I.braces}}"></path></svg><span class="lbl" style="max-width: 10px; opacity: .4">Raw</span></span></div></div><div class="cap"><b>Leaving</b> back in 100 ms, ease-in</div></div>
+        </div>
+
+        <div class="eyebrow">Tooltips · 1.5×</div>
+        <div class="tiles" style="grid-template-columns: repeat(3, minmax(0, 1fr))">
+          <div class="tile"><div class="spec" style="height: 76px"><div style="zoom: 1.5"><span class="tip">Run table query <span class="kbd">⌘↵</span></span></div></div><div class="cap"><b>Name · shortcut</b> keys from the binding (kit Kbd), never typed in</div></div>
+          <div class="tile"><div class="spec" style="height: 76px"><div style="zoom: 1.5"><span class="tip">Recent views <span class="kbd">⌥⌘[</span><span class="kbd">⌥⌘]</span></span></div></div><div class="cap"><b>Two keys</b> when the action has a pair</div></div>
+          <div class="tile"><div class="spec" style="height: 76px"><div style="zoom: 1.5"><span class="tip">Edit · a view can’t be edited</span></div></div><div class="cap"><b>Disabled</b> name · why, on hover and on focus</div></div>
+        </div>
+      </div>
+    </div>
+
+    <div style="display: flex; gap: 24px; align-items: flex-start">
+      <div class="stage" style="width: 560px; height: 300px">
+        <div class="eyebrow">The 24 px rule · 2×</div>
+        <div style="position: absolute; left: 24px; top: 44px">
+          <div class="z2" style="width: 215px">
+            <div style="height: 40px; display: flex; align-items: center; gap: 4px; padding: 0 8px; box-sizing: border-box; background: var(--chrome); border-bottom: 1px solid var(--border); color: var(--fg)">
+              <span style="color: var(--mfg); margin-right: 4px; font-size: 12.5px">3.1 ms</span>
+              <span class="bt"><svg class="ic bi" viewBox="{{V.pencil}}" aria-hidden="true"><path d="{{I.pencil}}"></path></svg></span>
+              <span class="bt"><svg class="ic bi" viewBox="{{V.braces}}" aria-hidden="true"><path d="{{I.braces}}"></path></svg></span>
+              <span class="bt"><svg class="ic bi" viewBox="{{V.copy}}" aria-hidden="true"><path d="{{I.copy}}"></path></svg></span><span class="bt" style="min-width: 16px; width: 16px; margin-left: -4px; color: var(--mfg)"><svg class="ic bi" viewBox="{{V.chev}}" aria-hidden="true" style="width: 12px; height: 12px"><path d="{{I.chev}}"></path></svg></span>
+              <span style="width: 1px; height: 16px; background: var(--border); margin: 0 4px"></span>
+              <span class="bt"><svg class="ic bi" viewBox="{{V.ext}}" aria-hidden="true"><path d="{{I.ext}}"></path></svg></span>
+            </div>
+          </div>
+          <span class="dv r" style="left: 470px; top: 0; height: 80px"><b>40 row</b></span>
+          <span class="dv r" style="left: 440px; top: 15px; height: 48px"><b></b></span>
+          <span class="ann" style="left: 300px; top: 92px">24 · centred</span>
+        </div>
+        <div style="position: absolute; left: 24px; top: 170px">
+          <div class="z2" style="width: 215px">
+            <div class="pl" style="padding: 0 8px">
+              <span style="font-size: 12.5px">100 rows</span><span style="flex: 1"></span>
+              <span class="bt"><svg class="ic bi" viewBox="{{V.ink20}}" aria-hidden="true"><path d="{{I.activity}}"></path></svg><span class="badge">3</span></span>
+            </div>
+          </div>
+          <span class="dv r" style="left: 470px; top: 0; height: 64px"><b>32 row</b></span>
+          <span class="dv r" style="left: 440px; top: 9px; height: 48px"><b></b></span>
+          <span class="ann" style="left: 300px; top: 72px">24 · centred</span>
+        </div>
+      </div>
+      <div style="flex: 1; min-width: 0; display: flex; flex-direction: column; gap: 8px; padding-top: 4px">
+        <div style="font-weight: 600">One height for every control in a bar</div>
+        <div style="color: var(--fg)">Every control in the path row, the query bar and the paging line is 24 px tall and centred in its row, whatever it holds: icon buttons, Run, chips, Limit 100, Pills | SQL, the Activity toggle. Text-only items (the time, “100 rows”, paging links) are 18 px lines centred the same way. The ▾ that belongs to Copy is the one narrow control: 16 × 24, its 12 px chevron, 4 px closer to Copy.</div>
+        <div style="color: var(--mfg)">Icons: one 14 px box per bar icon, ink normalised to about 17 of 24 units, a 1.25 px stroke on screen at any size (as approved on TT). Chips use 12 px. The rule lives in <code class="mono" style="font-size: 12px">IconButton::in_bar</code> (it sets <code class="mono" style="font-size: 12px">.small()</code>, 24 px, and the 14 px icon), so no call site sizes a bar button.</div>
+      </div>
+    </div>
+
+    <div class="specs">
+      <div><div class="h">Keyboard and focus</div><ul>
+        <li>Tab reaches it in bar order; focus shows the kit’s 2 px accent ring and brings the label out, the same as hover.</li>
+        <li>Enter or Space runs it. Its shortcut (in the tooltip) works from anywhere in the tab.</li>
+        <li>The tooltip shows after the kit’s delay, on hover or held focus: name · keys; when disabled, name · why.</li>
+        <li>Accessible name = the label, present at rest too; Run adds “, not yet run” while the dot shows.</li>
+      </ul></div>
+      <div><div class="h">Builds on (kit)</div><ul>
+        <li><code>Button</code> ghost or primary, <code>.small()</code> (24 px hit box), <code>.p_0()</code>, an <code>Icon</code> at 14 px.</li>
+        <li><code>tooltip_with_action</code>: the keys come from the binding (Kbd), so a rebind updates the tooltip.</li>
+        <li><code>with_animation</code> + <code>ease_out_quint</code>; <code>cx.reduce_motion()</code>.</li>
+        <li>Disabled and pressed looks are the kit’s own.</li>
+      </ul></div>
+      <div><div class="h">Reuses (crates/ui)</div><ul>
+        <li><code>system::IconButton</code>: its role table gains a third role, Bar (beside Inline 20 px and Header 26 px). The label is already required there; Bar shows it on hover.</li>
+        <li><code>AppIcon</code> for every glyph; <code>Tone</code> for the primary look.</li>
+        <li><code>bar_icon_button</code>’s 24 px box (title bar) stays as is; the table bars use the Bar role.</li>
+      </ul></div>
+      <div><div class="h"><span class="gap">Kit gap</span> and plan</div><ul>
+        <li>The kit Button doesn’t animate its label’s width. Plan: <code>RevealLabel</code> in crates/ui, a child of the button: it measures the label once (text system), then animates its width 0 → measured and its opacity (150 ms out, 100 ms back) with <code>with_animation</code>, keyed by hover-or-focus. Reduced motion: no animation.</li>
+        <li>The kit’s dot Badge is 6 px red with no ring, so the not-yet-run dot is drawn by IconButton (7 px, ochre, ring in the bar’s colour).</li>
+        <li><b>To decide:</b> a 120 ms hover intent before a label slides out, so sweeping the pointer along a bar doesn’t ripple; once one is out, a neighbour comes out at once.</li>
+      </ul></div>
+    </div>
+  </div>
+
+  <!-- ============================== 2 ============================== -->
+  <div class="sec">
+    <div style="display: flex; align-items: baseline; gap: 12px; flex-wrap: wrap">
+      <div style="font: 600 17px/24px Inter, system-ui, sans-serif">2 · Header marks grid</div>
+      <code class="mono" style="color: var(--mfg)">HeaderMarks::new(column).pin(..).sort(..).filter(..)</code>
+      <span class="st st-new">new</span>
+      <span style="color: var(--mfg)">Pin, sort, filter and ⌄ in fixed cells at a column header’s left edge.</span>
+    </div>
+    <div style="display: flex; gap: 24px; align-items: flex-start">
+      <div class="stage" style="width: 560px; height: 510px">
+        <div class="eyebrow">Anatomy · 3× · qty, hovered, filter on</div>
+        <div style="position: absolute; left: 84px; top: 104px; width: 360px; height: 156px">
+          <div class="z3"><div class="th" style="width: 120px">
+            <span class="slot" style="left: 9px; top: 8px; color: var(--mfg)"><svg class="ic bi" viewBox="{{V.ink20}}" aria-hidden="true"><path d="{{I.pin}}"></path></svg></span>
+            <span class="slot" style="left: 27px; top: 8px; color: var(--mfg)"><svg class="ic bi" viewBox="{{V.sq18}}" aria-hidden="true"><path d="{{I.sortIdle}}"></path></svg></span>
+            <span class="slot" style="left: 9px; top: 25px; color: var(--pri)"><svg class="ic bi" viewBox="{{V.funnel}}" aria-hidden="true"><path d="{{I.funnel}}"></path></svg></span>
+            <span class="slot" style="left: 27px; top: 25px; color: var(--mfg)"><svg class="ic bi" viewBox="{{V.chev}}" aria-hidden="true"><path d="{{I.chev}}"></path></svg></span>
+            <div class="nm" style="padding-left: 33px; color: var(--pri)">qty</div>
+            <div class="ty" style="padding-left: 39px">smallint</div>
+          </div></div>
+          <span class="dh" style="left: 0; width: 27px; top: -22px"><b>9</b></span>
+          <span class="dh" style="left: 27px; width: 48px; top: -22px"><b>16</b></span>
+          <span class="dh" style="left: 75px; width: 6px; top: -22px"><b>2</b></span>
+          <span class="dh" style="left: 81px; width: 48px; top: -22px"><b>16</b></span>
+          <span class="dh" style="left: 0; width: 360px; top: -46px"><b>column width (here 120)</b></span>
+          <span class="dv" style="left: -22px; top: 0; height: 24px"><b>8</b></span>
+          <span class="dv" style="left: -22px; top: 24px; height: 48px"><b>16</b></span>
+          <span class="dv" style="left: -22px; top: 75px; height: 48px"><b>16</b></span>
+          <span class="ann" style="left: -40px; top: 66px">1</span>
+          <span class="dv r" style="left: 372px; top: 0; height: 156px"><b>52</b></span>
+          <span class="dh lo" style="left: 129px; width: 201px; top: 164px"><b>name: keeps 33 clear</b></span>
+          <span class="dh lo" style="left: 0; width: 30px; top: 164px"><b>10</b></span>
+        </div>
+        <div style="position: absolute; left: 24px; top: 306px; right: 24px; display: flex; flex-direction: column; gap: 5px">
+          <div><b>Marks</b> 14 px icons in 16 px cells, 1.25 px stroke, bare: no ring, no fill. Cells at (9, 8), (27, 8), (9, 25), (27, 25) from the header’s corner: pin and sort on the name line, filter and ⌄ on the type line.</div>
+          <div><b>Name</b> 13 px Inter 600, right-aligned; keeps 33 px clear of the left edge when a right-column mark shows, 15 px for the left column only, 0 for none. <b>Type</b> 11.5 px mono, <code class="mono" style="font-size: 11px">mfg</code>, right-aligned; 39 / 21 / 0 px clear.</div>
+          <div><b>Colour</b> an active mark is <code class="mono" style="font-size: 11px">pri</code>, and so is the name of a column with any active mark; a hover-only mark is <code class="mono" style="font-size: 11px">mfg</code>, <code class="mono" style="font-size: 11px">fg</code> under the pointer. Nothing moves when a mark appears or goes.</div>
+        </div>
+      </div>
+
+      <div style="flex: 1; min-width: 0; display: flex; flex-direction: column; gap: 18px">
+        <div class="eyebrow">States · 2×</div>
+        <div class="tiles" style="grid-template-columns: repeat(3, minmax(0, 1fr))">
+          <div class="tile"><div class="spec" style="height: 128px"><div class="z2"><div class="th" style="width: 120px"><div class="nm">item_id</div><div class="ty">integer</div></div></div></div><div class="cap"><b>At rest, none active</b> no marks drawn</div></div>
+          <div class="tile"><div class="spec" style="height: 128px"><div class="z2"><div class="th" style="width: 120px">
+            <span class="slot" style="left: 27px; top: 8px; color: var(--pri)"><svg class="ic bi" viewBox="{{V.arrow}}" aria-hidden="true"><path d="{{I.up}}"></path></svg></span>
+            <span class="slot" style="left: 9px; top: 25px; color: var(--pri)"><svg class="ic bi" viewBox="{{V.funnel}}" aria-hidden="true"><path d="{{I.funnel}}"></path></svg></span>
+            <div class="nm" style="padding-left: 33px; color: var(--pri)">qty</div><div class="ty" style="padding-left: 21px">smallint</div></div></div></div><div class="cap"><b>At rest, sorted ↑ and filtered</b> only active marks, in accent; the name too</div></div>
+          <div class="tile"><div class="spec" style="height: 128px"><div class="z2"><div class="th" style="width: 120px">
+            <span class="slot" style="left: 9px; top: 8px; color: var(--mfg)"><svg class="ic bi" viewBox="{{V.ink20}}" aria-hidden="true"><path d="{{I.pin}}"></path></svg></span>
+            <span class="slot" style="left: 27px; top: 8px; color: var(--mfg)"><svg class="ic bi" viewBox="{{V.sq18}}" aria-hidden="true"><path d="{{I.sortIdle}}"></path></svg></span>
+            <span class="slot" style="left: 9px; top: 25px; color: var(--mfg)"><svg class="ic bi" viewBox="{{V.funnel}}" aria-hidden="true"><path d="{{I.funnel}}"></path></svg></span>
+            <span class="slot" style="left: 27px; top: 25px; color: var(--mfg)"><svg class="ic bi" viewBox="{{V.chev}}" aria-hidden="true"><path d="{{I.chev}}"></path></svg></span>
+            <div class="nm" style="padding-left: 33px">item_id</div><div class="ty" style="padding-left: 39px">integer</div></div></div></div><div class="cap"><b>Header hovered, none active</b> all four, muted</div></div>
+          <div class="tile"><div class="spec" style="height: 150px; align-items: flex-start; padding-top: 10px"><div class="z2" style="position: relative"><div class="th" style="width: 120px">
+            <span class="slot" style="left: 9px; top: 8px; color: var(--mfg)"><svg class="ic bi" viewBox="{{V.ink20}}" aria-hidden="true"><path d="{{I.pin}}"></path></svg></span>
+            <span class="slot" style="left: 27px; top: 8px; color: var(--fg)"><svg class="ic bi" viewBox="{{V.sq18}}" aria-hidden="true"><path d="{{I.sortIdle}}"></path></svg></span>
+            <span class="slot" style="left: 9px; top: 25px; color: var(--mfg)"><svg class="ic bi" viewBox="{{V.funnel}}" aria-hidden="true"><path d="{{I.funnel}}"></path></svg></span>
+            <span class="slot" style="left: 27px; top: 25px; color: var(--mfg)"><svg class="ic bi" viewBox="{{V.chev}}" aria-hidden="true"><path d="{{I.chev}}"></path></svg></span>
+            <div class="nm" style="padding-left: 33px">item_id</div><div class="ty" style="padding-left: 39px">integer</div></div>
+            <span class="tip" style="position: absolute; left: 14px; top: 30px; font-size: 11px; line-height: 14px; padding: 2px 6px">Sort ascending</span></div></div><div class="cap"><b>Pointer on a mark</b> it turns foreground; pointer cursor; tooltip</div></div>
+          <div class="tile"><div class="spec" style="height: 150px"><div class="z2"><div class="th" style="width: 120px">
+            <span class="slot" style="left: 9px; top: 8px; color: var(--mfg)"><svg class="ic bi" viewBox="{{V.ink20}}" aria-hidden="true"><path d="{{I.pin}}"></path></svg></span>
+            <span class="slot" style="left: 27px; top: 8px; color: var(--mfg)"><svg class="ic bi" viewBox="{{V.sq18}}" aria-hidden="true"><path d="{{I.sortIdle}}"></path></svg></span>
+            <span class="slot" style="left: 9px; top: 25px; color: var(--pri); box-shadow: 0 0 0 2px var(--pri)"><svg class="ic bi" viewBox="{{V.funnel}}" aria-hidden="true"><path d="{{I.funnel}}"></path></svg></span>
+            <span class="slot" style="left: 27px; top: 25px; color: var(--mfg)"><svg class="ic bi" viewBox="{{V.chev}}" aria-hidden="true"><path d="{{I.chev}}"></path></svg></span>
+            <div class="nm" style="padding-left: 33px; color: var(--pri)">qty</div><div class="ty" style="padding-left: 39px">smallint</div></div></div></div><div class="cap"><b>Keyboard focus on a mark</b> 2 px accent ring on its 16 px cell, the only ring a mark gets; all four show</div></div>
+          <div class="tile"><div class="spec" style="height: 150px"><div class="z2" style="position: relative"><div class="th" style="width: 120px">
+            <span class="slot" style="left: 9px; top: 8px; color: var(--mfg)"><svg class="ic bi" viewBox="{{V.ink20}}" aria-hidden="true"><path d="{{I.pin}}"></path></svg></span>
+            <span class="slot" style="left: 27px; top: 8px; color: var(--mfg)"><svg class="ic bi" viewBox="{{V.sq18}}" aria-hidden="true"><path d="{{I.sortIdle}}"></path></svg></span>
+            <span class="slot" style="left: 9px; top: 25px; color: var(--mfg)"><svg class="ic bi" viewBox="{{V.funnel}}" aria-hidden="true"><path d="{{I.funnel}}"></path></svg></span>
+            <span class="slot" style="left: 27px; top: 25px; color: var(--mfg)"><svg class="ic bi" viewBox="{{V.chev}}" aria-hidden="true"><path d="{{I.chev}}"></path></svg></span>
+            <div class="nm" style="padding-left: 33px">item_id</div><div class="ty" style="padding-left: 39px">integer</div></div>
+            <i class="hit" style="left: 8px; top: 7px; width: 18px; height: 17px; outline-width: .5px"></i><i class="hit" style="left: 26px; top: 7px; width: 18px; height: 17px; outline-width: .5px"></i><i class="hit" style="left: 8px; top: 24px; width: 18px; height: 17px; outline-width: .5px"></i><i class="hit" style="left: 26px; top: 24px; width: 18px; height: 17px; outline-width: .5px"></i></div></div><div class="cap"><b>Pointer targets</b> 18 × 17 each, tiling a 36 × 34 block: no dead gap between marks, and the rest of the header still sorts nothing (it selects the column)</div></div>
+          <div class="tile"><div class="spec" style="height: 128px"><div class="z2"><div class="th" style="width: 120px">
+            <span class="slot" style="left: 9px; top: 8px; color: var(--pri)"><svg class="ic bi" viewBox="{{V.ink20}}" aria-hidden="true"><path d="{{I.pin}}"></path></svg></span>
+            <span class="slot" style="left: 27px; top: 8px; color: var(--pri)"><svg class="ic bi" viewBox="{{V.arrow}}" aria-hidden="true"><path d="{{I.down}}"></path></svg></span>
+            <div class="nm" style="padding-left: 33px; color: var(--pri)">id</div><div class="ty" style="padding-left: 0">bigint</div></div></div></div><div class="cap"><b>Pinned and sorted ↓</b> pin and arrow in accent</div></div>
+          <div class="tile"><div class="spec" style="height: 128px"><div class="z2"><div class="th" style="width: 72px">
+            <span class="slot" style="left: 27px; top: 8px; color: var(--pri)"><svg class="ic bi" viewBox="{{V.arrow}}" aria-hidden="true"><path d="{{I.down}}"></path></svg></span>
+            <div class="nm" style="padding-left: 33px; color: var(--pri)">unit_price</div><div class="ty" style="padding-left: 0">numeric(10,2)</div></div></div></div><div class="cap"><b>Narrow (72 px)</b> the name is cut with “…” first; a mark is never dropped</div></div>
+          <div class="tile"><div class="spec" style="height: 128px"><div class="z2"><div class="th" style="width: 120px">
+            <span class="slot" style="left: 27px; top: 8px; color: var(--mfg)"><svg class="ic bi" viewBox="{{V.sq18}}" aria-hidden="true"><path d="{{I.sortIdle}}"></path></svg></span>
+            <span class="slot" style="left: 27px; top: 25px; color: var(--mfg)"><svg class="ic bi" viewBox="{{V.chev}}" aria-hidden="true"><path d="{{I.chev}}"></path></svg></span>
+            <div class="nm" style="padding-left: 33px">total</div><div class="ty" style="padding-left: 39px">numeric</div></div></div></div><div class="cap"><b>Hovered, computed column</b> (a view) no pin or filter cell to offer: those cells stay empty, nothing shifts</div></div>
+        </div>
+        <div class="tbl" style="grid-template-columns: 110px minmax(0, 1fr) minmax(0, 1fr)">
+          <div class="hd">Mark</div><div class="hd">Tooltip when off</div><div class="hd">Tooltip when on</div>
+          <div>Pin</div><div>Pin column</div><div>Unpin column</div>
+          <div>Sort</div><div>Sort ascending</div><div>Sorted ascending · click for descending<br>Sorted descending · click to clear</div>
+          <div>Filter</div><div>Filter qty</div><div>Edit filter on qty <span style="color: var(--mfg)">(hover shows the condition, “qty &gt;= 2”)</span></div>
+          <div>⌄</div><div>Column menu</div><div>—</div>
+        </div>
+      </div>
+    </div>
+    <div class="specs">
+      <div><div class="h">Keyboard and focus</div><ul>
+        <li>With the grid focused, ↑ from the first row moves focus to that column’s header; ← → move between headers; ↓ goes back to the cell.</li>
+        <li>A focused header shows all four marks, as on hover. Tab and ⇧Tab step pin → sort → filter → ⌄ inside it.</li>
+        <li>Enter or Space acts on the focused mark; ⌥↓ opens the column menu from anywhere in the header (same as ⌄). Esc returns to the cell below.</li>
+        <li>Accessible names are the tooltips (“Sorted ascending, click for descending”).</li>
+      </ul></div>
+      <div><div class="h">Builds on (kit)</div><ul>
+        <li>The table delegate’s <code>render_th</code> draws the header, so the kit table stays the grid.</li>
+        <li>Each mark is a kit <code>Button</code>, ghost, xsmall, <code>.p_0()</code>, sized 16, with a 14 px <code>Icon</code> and <code>.tooltip()</code>.</li>
+        <li>⌄ opens the kit <code>PopupMenu</code> (column menu, TT5).</li>
+      </ul></div>
+      <div><div class="h">Reuses (crates/ui)</div><ul>
+        <li><code>AppIcon</code>: pin, arrow-up-down, arrow-up, arrow-down, funnel, chevron-down (same viewBox normalisation as TT).</li>
+        <li>Pins persist in <code>column-pins.json</code> as today; the funnel opens the query bar’s existing filter editor; sort and filter write the same table query the chips show.</li>
+        <li>The “active = accent” rule the chips already use.</li>
+      </ul></div>
+      <div><div class="h"><span class="gap">Kit gap</span> and plan</div><ul>
+        <li>The kit’s sortable column draws its own sort arrow at the header’s right. Plan: columns are built not sortable in the kit; sorting goes through HeaderMarks and the table query.</li>
+        <li>Kit table headers take no keyboard focus. Plan: HeaderMarks owns a FocusHandle per header; the grid’s key context sends ↑ at row 0 into it.</li>
+        <li>Marks never move: the 2 × 2 block is reserved at every width; below 72 px the name truncates first, and only active marks show.</li>
+      </ul></div>
+    </div>
+  </div>
+
+  <!-- ============================== 3 ============================== -->
+  <div class="sec">
+    <div style="display: flex; align-items: baseline; gap: 12px; flex-wrap: wrap">
+      <div style="font: 600 17px/24px Inter, system-ui, sans-serif">3 · Corner toggle with count badge</div>
+      <code class="mono" style="color: var(--mfg)">IconButton::in_bar(..).selected(open).count(n)</code>
+      <span class="st st-changed">extends IconButton</span><span class="st st-new">new CountBadge</span>
+      <span style="color: var(--mfg)">Activity at the paging line’s right end: shows and hides this tab’s Activity; the badge counts its rows.</span>
+    </div>
+    <div style="display: flex; gap: 24px; align-items: flex-start">
+      <div class="stage" style="width: 560px; height: 360px">
+        <div class="eyebrow">Anatomy · 3×</div>
+        <div style="position: absolute; left: 90px; top: 96px; width: 72px; height: 72px">
+          <div class="z3"><span class="bt"><svg class="ic bi" viewBox="{{V.ink20}}" aria-hidden="true"><path d="{{I.activity}}"></path></svg><span class="badge">3</span></span></div>
+          <span class="dv" style="left: -22px; top: 0; height: 72px"><b>24</b></span>
+          <span class="dv r" style="left: 100px; top: -9px; height: 42px"><b>14</b></span>
+          <span class="dh" style="left: 45px; width: 42px; top: -34px"><b>min 14</b></span>
+          <span class="dv" style="left: 44px; top: -9px; height: 9px"><b>−3</b></span>
+          <span class="dh lo" style="left: 72px; width: 15px; top: 80px"><b>−5</b></span>
+          <div class="cap" style="position: absolute; left: -40px; top: 112px; width: 200px"><b>Off, 3 rows</b> the badge sits on the top-right corner, 3 px above, 5 px past it</div>
+        </div>
+        <div style="position: absolute; left: 330px; top: 96px; width: 72px; height: 72px">
+          <div class="z3"><span class="bt" style="color: var(--pri); background: var(--sel)"><svg class="ic bi" viewBox="{{V.ink20}}" aria-hidden="true"><path d="{{I.activity}}"></path></svg><span class="badge" style="right: -9px">99+</span></span></div>
+          <span class="dh" style="left: 33px; width: 66px; top: -34px"><b>3 + figures + 3</b></span>
+          <div class="cap" style="position: absolute; left: -30px; top: 112px; width: 200px"><b>On, 120 rows</b> “99+”; a wider badge grows outward, 9 px past the corner</div>
+        </div>
+        <div class="cap" style="position: absolute; left: 24px; top: 278px; width: 510px"><b>Badge</b> 14 px tall, radius 7, <code class="mono" style="font-size: 11px">pri</code> fill, <code class="mono" style="font-size: 11px">onpri</code> figures, 10 px Inter 600, tabular. <b>On</b> the button takes the kit’s selected look: <code class="mono" style="font-size: 11px">pri</code> icon on the <code class="mono" style="font-size: 11px">sel</code> tint. The count is this tab’s Activity rows (yours and agents’), the number the query tab’s Activity label already uses.</div>
+      </div>
+      <div style="flex: 1; min-width: 0; display: flex; flex-direction: column; gap: 18px">
+        <div class="eyebrow">States · 2×</div>
+        <div class="tiles" style="grid-template-columns: repeat(4, minmax(0, 1fr))">
+          <div class="tile"><div class="spec" style="height: 96px"><div class="z2"><span class="bt"><svg class="ic bi" viewBox="{{V.ink20}}" aria-hidden="true"><path d="{{I.activity}}"></path></svg></span></div></div><div class="cap"><b>Off, none</b> no rows yet: no badge (never “0”)</div></div>
+          <div class="tile"><div class="spec" style="height: 96px"><div class="z2"><span class="bt"><svg class="ic bi" viewBox="{{V.ink20}}" aria-hidden="true"><path d="{{I.activity}}"></path></svg><span class="badge">1</span></span></div></div><div class="cap"><b>Off, 1</b></div></div>
+          <div class="tile"><div class="spec" style="height: 96px"><div class="z2"><span class="bt"><svg class="ic bi" viewBox="{{V.ink20}}" aria-hidden="true"><path d="{{I.activity}}"></path></svg><span class="badge" style="right: -7px">99</span></span></div></div><div class="cap"><b>Off, 9 → 99</b> one figure 14 × 14; two figures 7 px past the corner</div></div>
+          <div class="tile"><div class="spec" style="height: 96px"><div class="z2"><span class="bt"><svg class="ic bi" viewBox="{{V.ink20}}" aria-hidden="true"><path d="{{I.activity}}"></path></svg><span class="badge" style="right: -9px">99+</span></span></div></div><div class="cap"><b>Off, 100 or more</b> “99+” (the kit Badge’s rule)</div></div>
+          <div class="tile"><div class="spec" style="height: 96px; justify-content: flex-end; padding-right: 24px"><div class="z2"><span class="bt" style="padding: 0 8px; background: var(--muted)"><svg class="ic bi" viewBox="{{V.ink20}}" aria-hidden="true"><path d="{{I.activity}}"></path></svg><span class="lbl">Activity</span><span class="badge">3</span></span></div></div><div class="cap"><b>Hover</b> label out toward the line (the right edge stays put); the badge rides the corner</div></div>
+          <div class="tile"><div class="spec" style="height: 96px"><div class="z2"><span class="bt" style="color: var(--pri); background: var(--sel)"><svg class="ic bi" viewBox="{{V.ink20}}" aria-hidden="true"><path d="{{I.activity}}"></path></svg><span class="badge">3</span></span></div></div><div class="cap"><b>On</b> the panel is open: accent icon on the selected tint</div></div>
+          <div class="tile"><div class="spec" style="height: 96px; justify-content: flex-end; padding-right: 24px"><div class="z2"><span class="bt" style="padding: 0 8px; color: var(--pri); background: var(--sel)"><svg class="ic bi" viewBox="{{V.ink20}}" aria-hidden="true"><path d="{{I.activity}}"></path></svg><span class="lbl">Activity</span><span class="badge">3</span></span></div></div><div class="cap"><b>On, hover</b> label out; still selected</div></div>
+          <div class="tile"><div class="spec" style="height: 96px"><div class="z2"><span class="bt" style="box-shadow: 0 0 0 2px var(--pri)"><svg class="ic bi" viewBox="{{V.ink20}}" aria-hidden="true"><path d="{{I.activity}}"></path></svg><span class="badge" style="box-shadow: 0 0 0 1.5px var(--bg)">3</span></span></div></div><div class="cap"><b>Keyboard focus</b> ring round the 24 px box; the badge keeps a 1.5 px gap in the bar’s colour so the ring reads</div></div>
+        </div>
+        <div style="display: flex; gap: 10px; align-items: center">
+          <span class="tip">Activity for this tab · 3 rows</span><span class="cap">Tooltip: says what it shows and the count in words. No shortcut: ⌘J stays the app’s Activity, and ⌘⇧J is taken (Hide panel in query tabs).</span>
+        </div>
+      </div>
+    </div>
+    <div class="specs">
+      <div><div class="h">Keyboard and focus</div><ul>
+        <li>Tab reaches it at the end of the paging line. Space or Enter shows or hides the panel.</li>
+        <li>Opened from the keyboard, focus moves into the panel; closing (Esc inside it, or the toggle) brings focus back to the toggle. Opened by a click, focus stays where it was.</li>
+        <li>Accessible: a toggle button, pressed when open; name “Activity for this tab, 3 rows”.</li>
+      </ul></div>
+      <div><div class="h">Builds on (kit)</div><ul>
+        <li><code>Button</code> ghost small with <code>.selected(open)</code>: the kit’s selected look is the “on” state, no Jnana colour.</li>
+        <li>The kit <code>Badge</code>’s rules: hidden at 0, max 99 → “99+”, top −3.</li>
+      </ul></div>
+      <div><div class="h">Reuses (crates/ui)</div><ul>
+        <li><code>IconButton::in_bar</code> (part 1): the same box, icon, RevealLabel and tooltip; adds <code>.selected()</code> and <code>.count()</code>.</li>
+        <li><code>ActivityPane.count</code> (panes.rs) for the number.</li>
+        <li>The new <code>CountBadge</code> is shared: any later count on a bar control uses it.</li>
+      </ul></div>
+      <div><div class="h"><span class="gap">Kit gap</span> and plan</div><ul>
+        <li>The kit Badge draws white figures whatever the fill, and its sizes are 16 px or 10 px. White on the dark accent is about 2.7 : 1, too low. Plan: <code>CountBadge</code> in crates/ui on the kit Badge’s rules with our tokens: <code>pri</code> fill, <code>onpri</code> figures (6.9 : 1 dark), 14 px, as approved on TT.</li>
+        <li>A label that grows toward the line: the button’s right edge is anchored by the line’s flex end, so RevealLabel needs nothing extra.</li>
+      </ul></div>
+    </div>
+  </div>
+
+  <!-- ============================== 4 ============================== -->
+  <div class="sec">
+    <div style="display: flex; align-items: baseline; gap: 12px; flex-wrap: wrap">
+      <div style="font: 600 17px/24px Inter, system-ui, sans-serif">4 · Views menu row</div>
+      <code class="mono" style="color: var(--mfg)">ViewRow::new(id, summary, sql).time(..).current(..).selected(..)</code>
+      <span class="st st-new">new</span>
+      <span style="color: var(--mfg)">One past view of the table in the bar’s own words; the current and the selected row open to their SQL.</span>
+    </div>
+    <div style="display: flex; gap: 24px; align-items: flex-start">
+      <div class="stage" style="width: 700px; height: 520px">
+        <div class="eyebrow">Anatomy · 1×</div>
+        <div style="position: absolute; left: 70px; top: 84px; width: 560px">
+          <div class="menu" style="width: 560px">
+            <div class="mr"><div class="ml" style="height: 24px; color: var(--mfg); font-size: 12px"><span class="ck"></span><span class="t">Recent views of lab.cart_lines</span></div></div>
+            <div class="mr" style="background: var(--sel)">
+              <div class="ml"><span class="ck">✓</span><span class="t">qty &gt;= 2 · sort cart_id ↑ · 2 hidden · id, note pinned</span><span class="r">now</span></div>
+              <div class="sql"><span class="k">SELECT</span> * <span class="k">FROM</span> lab.cart_lines<br><span class="k">WHERE</span> qty &gt;= <span class="n">2</span><br><span class="k">ORDER BY</span> cart_id <span class="k">ASC</span><br><span class="k">LIMIT</span> <span class="n">100</span></div>
+            </div>
+            <div class="mr"><div class="ml"><span class="ck"></span><span class="t">gift_wrap = true · 1 hidden</span><span class="r">12 min ago</span></div></div>
+            <div class="msep"></div>
+            <div class="mr"><div class="ml"><span class="ck"></span><span class="t">Previous view</span><span class="r">⌥⌘[</span></div></div>
+            <div class="mr" style="color: var(--faint)"><div class="ml"><span class="ck"></span><span class="t">Next view</span><span class="r" style="color: var(--faint)">⌥⌘]</span></div></div>
+          </div>
+          <span class="dh" style="left: 0; width: 560px; top: -40px"><b>560 (min 420, max 640)</b></span>
+          <span class="dh" style="left: 4px; width: 30px; top: -16px"><b>8 · 14 · 8</b></span>
+          <span class="dv" style="left: -22px; top: 5px; height: 24px"><b>24</b></span>
+          <span class="dv" style="left: -22px; top: 29px; height: 28px"><b>28</b></span>
+          <span class="dv" style="left: -22px; top: 133px; height: 28px"><b>28</b></span>
+          <span class="dh" style="left: 4px; width: 30px; top: 92px"><b>30</b></span>
+          <span class="dv r" style="left: 568px; top: 64px; height: 54px"><b>54</b></span>
+          <span class="dv r" style="left: 568px; top: 118px; height: 15px"><b>8</b></span>
+        </div>
+        <div class="cap" style="position: absolute; left: 24px; top: 400px; width: 650px; display: flex; flex-direction: column; gap: 4px">
+          <div><b>Row</b> 28 px, 8 px in; ✓ column 14 px (<code class="mono" style="font-size: 11px">pri</code>, 600), 8 px gap; summary 13 px Inter, cut with “…”; time 12 px <code class="mono" style="font-size: 11px">mfg</code>. Header line 24 px, 12 px <code class="mono" style="font-size: 11px">mfg</code>.</div>
+          <div><b>SQL</b> 30 px in from the row, 8 px from its right and bottom; 6 / 10 padding, radius 5, <code class="mono" style="font-size: 11px">bg</code> on a hairline; 12 / 18 mono in the editor’s SQL colours; at most 3 lines (54 px), the last fading out.</div>
+          <div><b>Menu</b> 4 px in, radius 8, <code class="mono" style="font-size: 11px">pop</code> on a hairline, the kit popover shadow. Current row: <code class="mono" style="font-size: 11px">sel</code> tint. Selected row: <code class="mono" style="font-size: 11px">muted</code>.</div>
+        </div>
+      </div>
+      <div style="flex: 1; min-width: 0; display: flex; flex-direction: column; gap: 18px">
+        <div class="eyebrow">States · 1×</div>
+        <div class="tiles" style="grid-template-columns: repeat(2, minmax(0, 1fr))">
+          <div class="tile"><div class="spec" style="height: 64px; padding: 0 12px"><div class="menu" style="width: 100%; box-shadow: none"><div class="mr"><div class="ml"><span class="ck"></span><span class="t">note is not null · sort cart_id ↑</span><span class="r">1 h ago</span></div></div></div></div><div class="cap"><b>At rest</b> one line</div></div>
+          <div class="tile"><div class="spec" style="height: 64px; padding: 0 12px"><div class="menu" style="width: 100%; box-shadow: none"><div class="mr"><div class="ml"><span class="ck"></span><span class="t">unit_price &gt; 400 · sort unit_price ↓ · columns moved · 3 hidden · id, note pinned</span><span class="r">yesterday</span></div></div></div></div><div class="cap"><b>Long summary</b> cut with “…”; the time always shows</div></div>
+          <div class="tile"><div class="spec" style="height: 136px; padding: 0 12px"><div class="menu" style="width: 100%; box-shadow: none"><div class="mr" style="background: var(--muted)"><div class="ml"><span class="ck"></span><span class="t">All rows · sort added_at ↓</span><span class="r">4 min ago</span></div><div class="sql"><span class="k">SELECT</span> * <span class="k">FROM</span> lab.cart_lines<br><span class="k">ORDER BY</span> added_at <span class="k">DESC</span><br><span class="k">LIMIT</span> <span class="n">100</span></div></div></div></div><div class="cap"><b>Hovered or selected (↑ ↓)</b> muted fill; opens to its SQL. Pointer and keys move one selection.</div></div>
+          <div class="tile"><div class="spec" style="height: 136px; padding: 0 12px"><div class="menu" style="width: 100%; box-shadow: none"><div class="mr" style="background: var(--sel)"><div class="ml"><span class="ck">✓</span><span class="t">qty &gt;= 2 · sort cart_id ↑ · 2 hidden</span><span class="r">now</span></div><div class="sql"><span class="k">SELECT</span> * <span class="k">FROM</span> lab.cart_lines<br><span class="k">WHERE</span> qty &gt;= <span class="n">2</span><br><span class="k">ORDER BY</span> cart_id <span class="k">ASC</span><br><span class="k">LIMIT</span> <span class="n">100</span></div></div></div></div><div class="cap"><b>Current ✓</b> the view on screen: tint, ✓, always open. Selected too: stays tinted (selected look under it).</div></div>
+          <div class="tile"><div class="spec" style="height: 116px; padding: 0 12px"><div class="menu" style="width: 100%; box-shadow: none"><div class="msep" style="margin-top: 0"></div><div class="mr" style="background: var(--muted)"><div class="ml"><span class="ck"></span><span class="t">Previous view</span><span class="r">⌥⌘[</span></div></div><div class="mr" style="color: var(--faint)"><div class="ml"><span class="ck"></span><span class="t">Next view</span><span class="r" style="color: var(--faint)">⌥⌘]</span></div></div></div></div><div class="cap"><b>Footer</b> Previous / Next with their keys (from the binding); one is disabled at either end</div></div>
+          <div class="tile"><div class="spec" style="height: 116px; padding: 0 12px"><div class="menu" style="width: 100%; box-shadow: none"><div class="mr"><div class="ml" style="height: 24px; color: var(--mfg); font-size: 12px"><span class="ck"></span><span class="t">Recent views of lab.cart_lines</span></div></div><div class="mr" style="background: var(--sel)"><div class="ml"><span class="ck">✓</span><span class="t">All rows</span><span class="r">now</span></div></div><div class="mr"><div class="ml" style="color: var(--mfg)"><span class="ck"></span><span class="t">No other views yet. A filter, sort or column change adds one.</span></div></div></div></div><div class="cap"><b>Only the current view</b> a quiet line says how the list fills</div></div>
+        </div>
+      </div>
+    </div>
+    <div class="specs">
+      <div><div class="h">Keyboard and focus</div><ul>
+        <li>Views: Enter, Space or ↓ opens the menu with the current view selected. ↑ ↓ move the selection (it opens to its SQL); Home / End; Enter shows that view (sets the bar and the columns, loads, and it moves to the top); Esc closes and returns focus to Views.</li>
+        <li>⌥⌘[ and ⌥⌘] step through views without the menu; no clash (⌘[ ⌘] are back and forward).</li>
+        <li>Opening a row never jumps the list: the selected row grows downward and the list scrolls only to keep it in view.</li>
+      </ul></div>
+      <div><div class="h">Builds on (kit)</div><ul>
+        <li>A kit <code>Popover</code> anchored to Views, holding a kit <code>List</code>: its delegate gets the selected index and handles ↑ ↓, Enter and Esc.</li>
+        <li><code>ListItem</code> for the row’s hover and selected looks.</li>
+        <li><code>Kbd</code> for the footer keys.</li>
+      </ul></div>
+      <div><div class="h">Reuses (crates/ui)</div><ul>
+        <li><code>QueryRow</code>’s expanded SQL block (its <code>expand</code> extension) and its right-hand time.</li>
+        <li><code>sql_hl::highlights</code>, <code>collapse</code> and <code>slice</code> for the colours and the 3-line cut.</li>
+        <li><code>Shortcut::plain</code> for ⌥⌘[ and ⌥⌘].</li>
+      </ul></div>
+      <div><div class="h"><span class="gap">Kit gap</span> and plan</div><ul>
+        <li>The kit PopupMenu’s custom items aren’t told when they are hovered or selected, so a row can’t open to its SQL. Plan: Popover + List, as above.</li>
+        <li>GPUI has no mask for the fade. Plan: the third line is drawn under a gradient overlay from transparent to the block’s <code>bg</code> (<code>linear_gradient</code> fill), the same look.</li>
+      </ul></div>
+    </div>
+  </div>
+
+  <!-- ============================== 5 ============================== -->
+  <div class="sec">
+    <div style="display: flex; align-items: baseline; gap: 12px; flex-wrap: wrap">
+      <div style="font: 600 17px/24px Inter, system-ui, sans-serif">5 · Docked panel</div>
+      <code class="mono" style="color: var(--mfg)">DockedPanel::new(id, title).context(..).child(activity_pane)</code>
+      <span class="st st-new">new</span>
+      <span style="color: var(--mfg)">This tab’s Activity, docked at the grid’s bottom edge above the paging line; resizable; Esc or the toggle closes it.</span>
+    </div>
+    <div style="display: flex; gap: 24px; align-items: flex-start">
+      <div class="stage" style="width: 700px; height: 470px">
+        <div class="eyebrow">Anatomy · 1×</div>
+        <div style="position: absolute; left: 50px; top: 48px; width: 560px; border: 1px solid var(--border); border-radius: 6px; overflow: hidden; background: var(--bg)">
+          <div class="gr"><span style="width: 48px; color: var(--mfg)">5</span><span style="width: 90px">5</span><span style="width: 124px">2</span><span style="width: 150px">212</span><span style="flex: 1">3</span></div>
+          <div class="gr"><span style="width: 48px; color: var(--mfg)">6</span><span style="width: 90px">6</span><span style="width: 124px">3</span><span style="width: 150px">118</span><span style="flex: 1">2</span></div>
+          <div class="panel" style="height: 172px">
+            <div class="grip"><span></span></div>
+            <div class="ph"><span style="font-weight: 600">Activity</span><span style="color: var(--mfg)">this tab · lab.cart_lines</span><span style="flex: 1"></span><span style="color: var(--mfg); font-size: 12px">Esc closes</span><span class="bt" style="color: var(--mfg)"><svg class="ic bi" viewBox="{{V.chev}}" aria-hidden="true"><path d="{{I.x}}"></path></svg></span></div>
+            <div class="arow"><span class="tm mono">16:42:07</span><span class="who">you</span><span class="q mono">SELECT * FROM lab.cart_lines WHERE qty &gt;= 2 ORDER BY cart_id LIMIT 100</span><span style="color: var(--green)">100 rows · 3.1 ms</span></div>
+            <div class="arow"><span class="tm mono">16:40:51</span><span class="who">ScoutBot</span><span class="q mono">SELECT count(*) FROM lab.cart_lines</span><span style="color: var(--green)">1 row</span></div>
+            <div class="arow"><span class="tm mono">16:39:12</span><span class="who">you</span><span class="q mono">SELECT * FROM lab.cart_lines LIMIT 100</span><span style="color: var(--green)">100 rows</span></div>
+          </div>
+          <div class="pl"><span>100 rows</span><span>·</span><span style="color: var(--pri); font-weight: 500">Load 100 more</span><span style="flex: 1"></span><span class="bt" style="color: var(--pri); background: var(--sel)"><svg class="ic bi" viewBox="{{V.ink20}}" aria-hidden="true"><path d="{{I.activity}}"></path></svg><span class="badge">3</span></span></div>
+        </div>
+        <div style="position: absolute; left: 50px; top: 48px; width: 560px; height: 1px">
+          <span class="dv" style="left: -22px; top: 60px; height: 172px"><b>172</b></span>
+          <span class="dv r" style="left: 568px; top: 60px; height: 6px"><b>6 grip</b></span>
+          <span class="dv r" style="left: 568px; top: 66px; height: 28px"><b>28 head</b></span>
+          <span class="dv r" style="left: 568px; top: 94px; height: 30px"><b>30 row</b></span>
+          <span class="dv r" style="left: 568px; top: 233px; height: 32px"><b>32 paging</b></span>
+        </div>
+        <div class="cap" style="position: absolute; left: 24px; top: 340px; width: 650px; display: flex; flex-direction: column; gap: 4px">
+          <div><b>Edge</b> a hairline on top and the kit’s upward shadow, so it reads as a layer over the grid. <b>Grip</b> a 6 px row with a 32 × 2 bar in <code class="mono" style="font-size: 11px">faint</code>; the whole row is the drag target (ns-resize).</div>
+          <div><b>Header</b> 28 px: title 13 px 600, then its context in <code class="mono" style="font-size: 11px">mfg</code>; at the end “Esc closes” (12 px <code class="mono" style="font-size: 11px">mfg</code>) and × (part 1, ghost, <code class="mono" style="font-size: 11px">mfg</code>). <b>Body</b> the Activity pane as built: 30 px rows, who ran it (you or the agent’s name), the SQL sent, the result.</div>
+          <div><b>Height</b> 172 by default; at least 94 (header and two rows); at most what leaves the grid its header and three rows. Remembered across tabs and restarts.</div>
+        </div>
+      </div>
+      <div style="flex: 1; min-width: 0; display: flex; flex-direction: column; gap: 18px">
+        <div class="eyebrow">States · 1×</div>
+        <div class="tiles" style="grid-template-columns: repeat(2, minmax(0, 1fr))">
+          <div class="tile"><div class="spec" style="height: 136px; align-items: flex-end; padding: 0 12px"><div style="width: 100%; border: 1px solid var(--border); border-bottom: 0; border-radius: 6px 6px 0 0; overflow: hidden"><div class="gr"><span style="width: 40px; color: var(--mfg)">5</span><span style="flex: 1">212</span></div><div class="gr"><span style="width: 40px; color: var(--mfg)">6</span><span style="flex: 1">118</span></div><div class="pl"><span>100 rows</span><span style="flex: 1"></span><span class="bt"><svg class="ic bi" viewBox="{{V.ink20}}" aria-hidden="true"><path d="{{I.activity}}"></path></svg><span class="badge">3</span></span></div></div></div><div class="cap"><b>Closed</b> the grid runs to the paging line; the toggle is off</div></div>
+          <div class="tile"><div class="spec" style="height: 136px; align-items: flex-end; padding: 0 12px"><div style="width: 100%; border: 1px solid var(--border); border-bottom: 0; border-radius: 6px 6px 0 0; overflow: hidden"><div class="panel"><div class="grip"><span style="background: var(--pri)"></span></div><div class="ph"><span style="font-weight: 600">Activity</span><span style="flex: 1"></span><span class="bt" style="color: var(--mfg)"><svg class="ic bi" viewBox="{{V.chev}}" aria-hidden="true"><path d="{{I.x}}"></path></svg></span></div><div class="arow"><span class="tm mono">16:42:07</span><span class="q mono">SELECT * FROM lab.cart_lines …</span></div></div><div class="pl"><span>100 rows</span><span style="flex: 1"></span><span class="bt" style="color: var(--pri); background: var(--sel)"><svg class="ic bi" viewBox="{{V.ink20}}" aria-hidden="true"><path d="{{I.activity}}"></path></svg><span class="badge">3</span></span></div></div></div><div class="cap"><b>Grip hovered</b> the bar turns accent; ns-resize cursor</div></div>
+          <div class="tile"><div class="spec" style="height: 136px; align-items: flex-end; padding: 0 12px"><div style="width: 100%; border: 1px solid var(--border); border-bottom: 0; border-radius: 6px 6px 0 0; overflow: hidden"><div class="panel" style="border-top-color: var(--pri)"><div class="grip"><span style="background: var(--pri)"></span></div><div class="ph"><span style="font-weight: 600">Activity</span><span style="flex: 1"></span><span class="mono" style="color: var(--mfg); font-size: 11.5px">184 px</span></div><div class="arow"><span class="tm mono">16:42:07</span><span class="q mono">SELECT * FROM lab.cart_lines …</span></div></div><div class="pl"><span>100 rows</span><span style="flex: 1"></span></div></div></div><div class="cap"><b>Dragging</b> the top hairline and the bar in accent; the height shows in the header while dragging</div></div>
+          <div class="tile"><div class="spec" style="height: 136px; align-items: flex-end; padding: 0 12px"><div style="width: 100%; border: 1px solid var(--border); border-bottom: 0; border-radius: 6px 6px 0 0; overflow: hidden"><div class="panel"><div class="grip" style="padding-top: 3px"><span style="background: var(--pri); box-shadow: 0 0 0 2px var(--bg), 0 0 0 4px var(--pri)"></span></div><div class="ph"><span style="font-weight: 600">Activity</span><span style="flex: 1"></span><span style="color: var(--mfg); font-size: 12px">↑ ↓ resize</span></div><div class="arow"><span class="tm mono">16:42:07</span><span class="q mono">SELECT * FROM lab.cart_lines …</span></div></div><div class="pl"><span>100 rows</span></div></div></div><div class="cap"><b>Grip focused (keyboard)</b> ring on the bar; ↑ ↓ resize by 8 px, ⇧ by 32; the hint replaces “Esc closes”</div></div>
+          <div class="tile"><div class="spec" style="height: 136px; align-items: flex-end; padding: 0 12px"><div style="width: 100%; border: 1px solid var(--border); border-bottom: 0; border-radius: 6px 6px 0 0; overflow: hidden"><div class="panel"><div class="grip"><span></span></div><div class="ph"><span style="font-weight: 600">Activity</span><span style="color: var(--mfg)">this tab</span><span style="flex: 1"></span></div><div class="arow" style="background: var(--sel)"><span class="tm mono">16:42:07</span><span class="q mono">SELECT * FROM lab.cart_lines …</span></div><div class="arow"><span class="tm mono">16:40:51</span><span class="q mono">SELECT count(*) …</span></div></div></div></div><div class="cap"><b>Focus in the rows</b> the Activity pane’s own selection; Esc closes from here</div></div>
+          <div class="tile"><div class="spec" style="height: 136px; align-items: flex-end; padding: 0 12px"><div style="width: 100%; border: 1px solid var(--border); border-bottom: 0; border-radius: 6px 6px 0 0; overflow: hidden"><div class="panel"><div class="grip"><span></span></div><div class="ph"><span style="font-weight: 600">Activity</span><span style="color: var(--mfg)">this tab</span><span style="flex: 1"></span></div><div class="arow" style="color: var(--mfg)">Nothing has run in this tab yet.</div></div><div class="pl"><span>100 rows</span><span style="flex: 1"></span><span class="bt" style="color: var(--pri); background: var(--sel)"><svg class="ic bi" viewBox="{{V.ink20}}" aria-hidden="true"><path d="{{I.activity}}"></path></svg></span></div></div></div><div class="cap"><b>Empty</b> one quiet line; the toggle has no badge</div></div>
+        </div>
+      </div>
+    </div>
+    <div class="specs">
+      <div><div class="h">Keyboard and focus</div><ul>
+        <li>Esc closes it only when focus is inside it, and focus returns to the toggle. In the grid, Esc keeps its app meaning (cancel the running query) and never closes the panel.</li>
+        <li>The grip takes focus (Tab after the header’s ×): ↑ ↓ resize by 8 px, ⇧↑ ⇧↓ by 32, Home / End to the largest and smallest.</li>
+        <li>Inside, the Activity pane’s own keys (↑ ↓ through rows).</li>
+      </ul></div>
+      <div><div class="h">Builds on (kit)</div><ul>
+        <li><code>v_resizable</code> with two <code>resizable_panel</code>s (grid, panel) and the kit <code>resize_handle</code> under the grip row.</li>
+        <li>× is a kit Button (through IconButton::in_bar).</li>
+      </ul></div>
+      <div><div class="h">Reuses (crates/ui)</div><ul>
+        <li><code>ActivityPane</code> (panes.rs): the view a query tab already embeds; nothing new inside the panel.</li>
+        <li><code>PaneLayout</code> (layout.rs) gains <code>docked_height</code>, saved in layout.json like the other pane sizes.</li>
+        <li><code>IconButton::in_bar</code> for ×; <code>PanelBar</code>’s name-then-context order at 28 px (a compact size, no filter).</li>
+      </ul></div>
+      <div><div class="h"><span class="gap">Kit gap</span> and plan</div><ul>
+        <li>The kit’s resizable splits space; it doesn’t lay a panel over another. <b>To decide:</b> build it as the split, so the grid ends at the panel’s top edge instead of running under it. It looks the same as TT11, and no row or scrollbar hides behind the panel.</li>
+        <li>The kit handle is a hairline with no grip and no keys. Plan: the 6 px grip row is ours, over the kit handle, with its own FocusHandle for ↑ ↓.</li>
+        <li>No open or close animation: it appears, as other panels do.</li>
+      </ul></div>
+    </div>
+  </div>
+
+  <!-- ============================== 6 ============================== -->
+  <div class="sec">
+    <div style="display: flex; align-items: baseline; gap: 12px; flex-wrap: wrap">
+      <div style="font: 600 17px/24px Inter, system-ui, sans-serif">6 · Menu row with a value slot</div>
+      <code class="mono" style="color: var(--mfg)">ValueRow::new(id, label).state(Idle | Running | Value(v, at) | Failed(e) | Off(why))</code>
+      <span class="st st-new">new</span>
+      <span style="color: var(--mfg)">A menu row that computes something in place and keeps it: the column menu’s Aggregation (Count, Sum, Average; TT5, TT5b).</span>
+    </div>
+    <div style="display: flex; gap: 24px; align-items: flex-start">
+      <div class="stage" style="width: 700px; height: 330px">
+        <div class="eyebrow">Anatomy · 2× · Sum, computed</div>
+        <div style="position: absolute; left: 70px; top: 80px; width: 540px">
+          <div class="z2" style="width: 270px"><div class="menu" style="width: 270px; box-shadow: none; padding: 0; border: 0; background: transparent"><div class="mr"><div class="ml"><span class="ck"></span><span class="t">Sum</span><span class="mono" style="font-variant-numeric: tabular-nums">17,486</span><span class="bt" style="margin-right: -5px; color: var(--mfg)"><svg class="ic bi" viewBox="{{V.sq18}}" aria-hidden="true"><path d="{{I.refresh}}"></path></svg></span></div></div></div></div>
+          <span class="dv" style="left: -22px; top: 0; height: 56px"><b>28</b></span>
+          <span class="dh" style="left: 0; width: 16px; top: -22px"><b>8</b></span>
+          <span class="dh" style="left: 16px; width: 28px; top: -22px"><b>14</b></span>
+          <span class="dh" style="left: 44px; width: 16px; top: -22px"><b>8</b></span>
+          <span class="dh lo" style="left: 486px; width: 48px; top: 64px"><b>24</b></span>
+          <span class="dh lo" style="left: 470px; width: 16px; top: 92px"><b>8</b></span>
+          <span class="ann" style="left: 330px; top: 64px">value: right edge</span>
+        </div>
+        <div class="cap" style="position: absolute; left: 24px; top: 210px; width: 650px; display: flex; flex-direction: column; gap: 4px">
+          <div><b>Row</b> the menu row’s 28 px and 8 px insets; label at the left in 13 px Inter. <b>Slot</b> at the right end: a 24 px icon button (part 1’s Bar role, icon only, 14 px icon), pulled out 5 px so its icon ends on the row’s 8 px inset: one right edge for every trailing item in the menu (values with their button, shortcuts). No “New” or other review marks inside a menu.</div>
+          <div><b>Value</b> 12.5 px mono, tabular, <code class="mono" style="font-size: 11px">fg</code>, right-aligned 8 px before the slot, so values in a section share one right edge. A failure takes the value’s place in <code class="mono" style="font-size: 11px">red</code>, 12.5 px Inter, two words at most.</div>
+          <div><b>Footer</b> one 11.5 px <code class="mono" style="font-size: 11px">mfg</code> line under the section: scope and the time (“All rows matching the filters · as of 14:21” with a filter on, “All rows · as of 14:21” without).</div>
+        </div>
+      </div>
+      <div style="flex: 1; min-width: 0; display: flex; flex-direction: column; gap: 18px">
+        <div class="eyebrow">States · 1×</div>
+        <div class="tiles" style="grid-template-columns: repeat(3, minmax(0, 1fr))">
+          <div class="tile"><div class="spec" style="height: 52px; padding: 0 10px"><div class="menu" style="width: 100%; box-shadow: none"><div class="mr"><div class="ml"><span class="ck"></span><span class="t">Sum</span><span class="bt" style="margin-right: -5px"><svg class="ic bi" viewBox="{{V.sq18}}" aria-hidden="true"><path d="{{I.sigma}}"></path></svg></span></div></div></div></div><div class="cap"><b>Idle</b> Σ in foreground; “Compute sum of qty”</div></div>
+          <div class="tile"><div class="spec" style="height: 52px; padding: 0 10px"><div class="menu" style="width: 100%; box-shadow: none"><div class="mr" style="background: var(--muted)"><div class="ml"><span class="ck"></span><span class="t">Sum</span><span class="bt" style="margin-right: -5px"><svg class="ic bi" viewBox="{{V.sq18}}" aria-hidden="true"><path d="{{I.sigma}}"></path></svg></span></div></div></div></div><div class="cap"><b>Hovered or selected</b> the menu’s muted row; the whole row is the target</div></div>
+          <div class="tile"><div class="spec" style="height: 52px; padding: 0 10px"><div class="menu" style="width: 100%; box-shadow: none"><div class="mr"><div class="ml"><span class="ck"></span><span class="t">Sum</span><span class="bt" style="margin-right: -5px; color: var(--mfg)"><svg class="ic bi" viewBox="{{V.sq18}}" aria-hidden="true"><path d="{{I.spin}}"></path></svg></span></div></div></div></div><div class="cap"><b>Running</b> the kit spinner in the slot; click cancels</div></div>
+          <div class="tile"><div class="spec" style="height: 52px; padding: 0 10px"><div class="menu" style="width: 100%; box-shadow: none"><div class="mr"><div class="ml"><span class="ck"></span><span class="t">Sum</span><span class="mono" style="font-variant-numeric: tabular-nums">17,486</span><span class="bt" style="margin-right: -5px; color: var(--mfg)"><svg class="ic bi" viewBox="{{V.sq18}}" aria-hidden="true"><path d="{{I.refresh}}"></path></svg></span></div></div></div></div><div class="cap"><b>Value</b> mono, right-aligned; ↻ muted, “Refresh sum of qty”</div></div>
+          <div class="tile"><div class="spec" style="height: 52px; padding: 0 10px"><div class="menu" style="width: 100%; box-shadow: none"><div class="mr"><div class="ml"><span class="ck"></span><span class="t">Sum</span><span style="color: var(--red); font-size: 12.5px">Timed out</span><span class="bt" style="margin-right: -5px"><svg class="ic bi" viewBox="{{V.sq18}}" aria-hidden="true"><path d="{{I.refresh}}"></path></svg></span></div></div></div></div><div class="cap"><b>Failed</b> short error, ↻ retries; full error in the tooltip</div></div>
+          <div class="tile"><div class="spec" style="height: 52px; padding: 0 10px"><div class="menu" style="width: 100%; box-shadow: none"><div class="mr" style="color: var(--faint)"><div class="ml"><span class="ck"></span><span class="t">Sum</span><span class="bt" style="margin-right: -5px; color: var(--faint)"><svg class="ic bi" viewBox="{{V.sq18}}" aria-hidden="true"><path d="{{I.sigma}}"></path></svg></span></div></div></div></div><div class="cap"><b>Off</b> faint; the tooltip gives why (“Only for numbers”)</div></div>
+        </div>
+      </div>
+    </div>
+    <div class="specs">
+      <div><div class="h">Keyboard and focus</div><ul>
+        <li>↑ ↓ select the row like any menu row; ↵ computes, cancels (while running) or refreshes, and the menu stays open.</li>
+        <li>The slot isn’t a separate Tab stop: the row is the control, so one ↵ does what the button does.</li>
+        <li>Accessible name: label and state (“Sum of qty, 17,486, as of 14:21”; “Computing sum of qty”).</li>
+      </ul></div>
+      <div><div class="h">Builds on (kit)</div><ul>
+        <li><code>ListItem</code> in the menu’s <code>List</code> (as part 4), a kit <code>Button</code> in the slot, the kit <code>Spinner</code> for Running, <code>.tooltip()</code>.</li>
+      </ul></div>
+      <div><div class="h">Reuses (crates/ui)</div><ul>
+        <li><code>IconButton::in_bar</code> (part 1) for Σ and ↻; <code>AppIcon</code> gains sigma and refresh-cw.</li>
+        <li>The views menu’s Popover + List (part 4): the column menu moves onto the same base.</li>
+        <li><code>status::clock</code> for “as of 14:21”.</li>
+      </ul></div>
+      <div><div class="h"><span class="gap">Kit gap</span> and plan</div><ul>
+        <li>The kit PopupMenu closes after any item is confirmed, so a row can’t compute and stay open. Plan: the column menu is built like the Views menu (Popover + List); its plain rows close it on ↵, value rows don’t.</li>
+        <li>Values and their times are app state (per connection, table and view), kept by the table tab, not by the row.</li>
+      </ul></div>
+    </div>
+  </div>
+
+  <div style="border: 1px solid var(--border); border-radius: 10px; background: var(--chrome); padding: 18px 22px; display: flex; flex-direction: column; gap: 8px">
+    <div style="font-weight: 600">To decide (differences from TT, all small)</div>
+    <div style="white-space: pre-line">1. Docked panel as a split (the grid ends above it) rather than laid over the grid, because that is what the kit’s resizable does; it looks the same.
+2. A 120 ms hover intent before a label slides out; once one label is out, a neighbour comes out at once.
+3. Run’s label padding: 8 px each side, like every bar button (TT drew 7 and 9).
+4. Esc closes the docked panel only from inside it; in the grid it still cancels a running query.
+5. Header marks get a keyboard path: ↑ from the first row into the header, Tab through the marks.
+6. The column menu moves from the kit PopupMenu to Popover + List (like Views), so Aggregation rows can stay open while they compute.</div>
+    <div style="color: var(--mfg)">Everything else is as approved on TT. After approval each part is built in crates/ui first, with a headless test of its states, then TT is put together from them.</div>
+  </div>
+</div>
+</x-dc>
+<script type="text/x-dc" data-dc-script data-props='{"theme":{"editor":"enum","options":["dark","light"],"default":"dark"},"$preview":{"width":1600,"height":7600}}'>
+class Component extends DCLogic {
+  renderVals() {
+    var theme = this.props.theme === 'light' ? 'light' : 'dark';
+    var I = {
+      play: 'M8 4 20 12 8 20z',
+      braces: 'M8 3H7a2 2 0 0 0-2 2v5a2 2 0 0 1-2 2 2 2 0 0 1 2 2v5c0 1.1.9 2 2 2h1 M16 21h1a2 2 0 0 0 2-2v-5c0-1.1.9-2 2-2a2 2 0 0 1-2-2V5a2 2 0 0 0-2-2h-1',
+      pencil: 'M12 20h9 M16.4 3.6a2.1 2.1 0 1 1 3 3L7 19l-4 1 1-4Z',
+      copy: 'M10 8h10a2 2 0 0 1 2 2v10a2 2 0 0 1-2 2H10a2 2 0 0 1-2-2V10a2 2 0 0 1 2-2z M4 16a2 2 0 0 1-2-2V4a2 2 0 0 1 2-2h10a2 2 0 0 1 2 2',
+      ext: 'M15 3h6v6 M10 14 21 3 M18 13v6a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2V8a2 2 0 0 1 2-2h6',
+      pin: 'M12 17v5 M9 10.76a2 2 0 0 1-1.11 1.79l-1.78.9A2 2 0 0 0 5 15.24V16a1 1 0 0 0 1 1h12a1 1 0 0 0 1-1v-.76a2 2 0 0 0-1.11-1.79l-1.78-.9A2 2 0 0 1 15 10.76V7a1 1 0 0 1 1-1 2 2 0 0 0 0-4H8a2 2 0 0 0 0 4 1 1 0 0 1 1 1z',
+      sortIdle: 'M21 16l-4 4-4-4 M17 20V4 M3 8l4-4 4 4 M7 4v16',
+      up: 'M12 19V5 M5 12l7-7 7 7',
+      down: 'M12 5v14 M19 12l-7 7-7-7',
+      funnel: 'M10 20a1 1 0 0 0 .553.895l2 1A1 1 0 0 0 14 21v-7a2 2 0 0 1 .517-1.341L21.74 4.67A1 1 0 0 0 21 3H3a1 1 0 0 0-.742 1.67l7.225 7.989A2 2 0 0 1 10 14z',
+      chev: 'M6 9l6 6 6-6',
+      activity: 'M22 12h-2.48a2 2 0 0 0-1.93 1.46l-2.35 8.36a.25.25 0 0 1-.48 0L9.24 2.18a.25.25 0 0 0-.48 0l-2.35 8.36A2 2 0 0 1 4.49 12H2',
+      x: 'M18 6 6 18 M6 6l12 12',
+      sigma: 'M18 7V5a1 1 0 0 0-1-1H6.5a.5.5 0 0 0-.4.8l4.5 6a2 2 0 0 1 0 2.4l-4.5 6a.5.5 0 0 0 .4.8H17a1 1 0 0 0 1-1v-2',
+      spin: 'M21 12a9 9 0 1 1-6.219-8.56',
+      refresh: 'M21 12a9 9 0 1 1-9-9c2.52 0 4.93 1 6.74 2.74L21 8 M21 3v5h-5'
+    };
+    var V = { play: '2.71 0.71 22.59 22.59', braces: '-0.71 -0.71 25.41 25.41', pencil: '-0.71 -1.21 25.41 25.41', copy: '-0.71 -0.71 25.41 25.41', ext: '-0.71 -0.71 25.41 25.41', sq18: '-0.71 -0.71 25.41 25.41', ink20: '-2.12 -2.12 28.24 28.24', funnel: '-2.12 -1.62 28.24 28.24', arrow: '2.12 2.12 19.76 19.76', chev: '3 3 18 18' };
+    return { theme: theme, I: I, V: V };
+  }
+}
+</script>
+</body>
+</html>
