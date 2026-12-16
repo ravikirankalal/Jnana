@@ -90,6 +90,7 @@ pub struct QueryRow {
     engine: Option<Engine>,
     place: Option<SharedString>,
     meta: Vec<SharedString>,
+    meta_tooltip: Option<SharedString>,
     time: Option<SharedString>,
     mark: Option<QueryMark>,
     runs: Vec<RunTick>,
@@ -117,6 +118,7 @@ impl QueryRow {
             engine: None,
             place: None,
             meta: Vec::new(),
+            meta_tooltip: None,
             time: None,
             mark: None,
             runs: Vec::new(),
@@ -158,6 +160,13 @@ impl QueryRow {
     /// Facts before the time: "24 rows", "812 updated".
     pub fn meta(mut self, meta: Vec<SharedString>) -> Self {
         self.meta = meta;
+        self
+    }
+
+    /// The facts in full on hover (an outcome's whole first paragraph, the
+    /// reconnect line), where the cell shows at most two lines.
+    pub fn meta_tooltip(mut self, full: Option<SharedString>) -> Self {
+        self.meta_tooltip = full;
         self
     }
 
@@ -371,13 +380,23 @@ impl RenderOnce for QueryRow {
                 .child(div().w(rems(PLACE_W)).truncate().text_sm().text_color(muted).children(self.place.clone()))
                 .child(div().w(rems(RUNS_W)).overflow_hidden().pt(rems(0.1333)).children(strip))
                 .child(
+                    // Outcomes wrap to two lines (the row is two lines
+                    // tall); the whole text on hover when given.
                     div()
+                        .id(ElementId::NamedChild(std::sync::Arc::new(self.id.clone()), "meta".into()))
                         .w(rems(META_W))
-                        .truncate()
+                        .whitespace_normal()
+                        // Past two lines it keeps the start and ends in "…"
+                        // (never clipped on the left by the right alignment).
+                        .line_clamp(2)
+                        .text_ellipsis()
                         .text_right()
                         .text_sm()
                         .text_color(fact_color)
-                        .when(!self.meta.is_empty(), |d| d.child(SharedString::from(join(&self.meta)))),
+                        .when(!self.meta.is_empty(), |d| d.child(SharedString::from(join(&self.meta))))
+                        .when_some(self.meta_tooltip.clone(), |d, full| {
+                            d.tooltip(move |window, cx| gpui_kit::component::tooltip::Tooltip::new(full.clone()).build(window, cx))
+                        }),
                 )
                 .child(div().w(rems(TIME_W)).text_right().text_xs().text_color(muted).children(self.time.clone()))
         } else {

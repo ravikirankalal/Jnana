@@ -20,6 +20,24 @@ pub enum Tone {
     Muted,
 }
 
+/// What kind of trouble a message reports, for a table tab, which shows it
+/// in place of its grid instead of in Messages (phase 22, TT12/TT13).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Problem {
+    /// The server rejected or aborted the statement (its error verbatim).
+    Failed,
+    /// No connection to run it on: none chosen, not connected, couldn't open one.
+    Connect,
+    /// The session dropped (before or while it ran).
+    Lost,
+    /// The gate refused it before it was sent.
+    Refused,
+    /// The user's cancel reached the server.
+    CancelRequested,
+    /// The cancel itself failed.
+    CancelFailed,
+}
+
 /// A titled block under a message: what happened to a statement in flight.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Detail {
@@ -47,6 +65,8 @@ pub struct Message {
     pub copy_sql: bool,
     /// A muted line at the end: "Nothing in this run was sent."
     pub note: Option<String>,
+    /// The trouble it reports, if any (a table tab shows it over the grid).
+    pub problem: Option<Problem>,
 }
 
 impl Message {
@@ -67,7 +87,14 @@ impl Message {
             sql: None,
             copy_sql: false,
             note: None,
+            problem: None,
         }
+    }
+
+    /// The same message, marked as reporting `problem`.
+    pub fn with_problem(mut self, problem: Problem) -> Self {
+        self.problem = Some(problem);
+        self
     }
 }
 
@@ -92,6 +119,7 @@ pub fn for_refusal(r: &Refusal) -> Message {
     }
     m.note = Some(note.into());
     m.session_lost = matches!(r.reason, RefuseReason::SessionLost);
+    m.problem = Some(if m.session_lost { Problem::Lost } else { Problem::Refused });
     m
 }
 
@@ -135,6 +163,7 @@ pub fn for_unknown(stmt: &str, in_flight: Option<&InFlight>, lost_writes: Option
     };
     m.sql = Some(stmt.trim().to_string());
     m.copy_sql = true;
+    m.problem = Some(Problem::Lost);
     m
 }
 
@@ -239,7 +268,9 @@ pub fn for_summary(r: &StreamSummary, row_limit: usize) -> Message {
             Message::new(Tone::Success, format!("{verb} returned {} in {took}", rows(*count as u64)), body)
         }
         StreamOutcome::Affected(n) => Message::new(Tone::Success, affected_title(&verb, *n, r.elapsed), None),
-        StreamOutcome::Error(e) => Message::new(Tone::Error, format!("{verb} failed after {took}"), Some(e.clone())),
+        StreamOutcome::Error(e) => {
+            Message::new(Tone::Error, format!("{verb} failed after {took}"), Some(e.clone())).with_problem(Problem::Failed)
+        }
         StreamOutcome::Unknown(_) => for_unknown(&r.sql, None, None, false),
     }
 }

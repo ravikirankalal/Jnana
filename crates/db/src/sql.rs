@@ -10,8 +10,8 @@ mod table_query;
 
 pub use edits::{EditColumn, EditPlan, EditStep, RowChange, edit_order, edit_plan};
 pub use table_query::{
-    DEFAULT_TABLE_LIMIT, Filter, FilterKind, FilterOp, LIMIT_CHOICES, TableQuery, TableRef, check_value, condition,
-    is_number, literal, table_count_query, table_query, table_query_page, where_clause,
+    Aggregate, DEFAULT_TABLE_LIMIT, Filter, FilterKind, FilterOp, LIMIT_CHOICES, TableQuery, TableRef, aggregate_query,
+    check_value, condition, is_number, literal, table_count_query, table_query, table_query_page, where_clause,
 };
 pub(crate) use table_query::{is_hex, oracle_temporal, parse_bool};
 

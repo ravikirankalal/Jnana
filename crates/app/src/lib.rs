@@ -66,7 +66,18 @@ pub fn init(cx: &mut App) {
     // Query tabs embed the Activity pane through the shell (they don't
     // depend on the Activity crate).
     jnana_ui::panes::register_activity(activity_pane, cx);
+    // Phase 22: a table tab's docked Activity, its own entries only.
+    jnana_ui::panes::register_activity_for(scoped_activity_pane, cx);
     cx.on_action(|_: &Quit, cx| cx.quit());
+}
+
+/// A new Activity pane keeping only the entries `scope` accepts; its count
+/// is theirs (the log's total would count every tab).
+fn scoped_activity_pane(scope: jnana_ui::panes::ActivityScope, window: &mut gpui_kit::Window, cx: &mut App) -> jnana_ui::panes::ActivityPane {
+    use gpui_kit::AppContext as _;
+    let view = cx.new(|cx| jnana_activity::ActivityView::scoped(scope, window, cx));
+    let counted = view.clone();
+    jnana_ui::panes::ActivityPane { view: view.into(), count: std::rc::Rc::new(move |cx| counted.read(cx).count(cx)) }
 }
 
 /// A new Activity pane for a query tab.

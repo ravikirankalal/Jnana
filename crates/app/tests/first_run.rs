@@ -15,7 +15,7 @@ fn without_saved_connections_the_start_view_offers_a_new_one(cx: &mut TestAppCon
     ui.settle_connection(cx);
     ui.look(cx, |window, _| assert!(shown(window, "sidebar-rail"), "a saved connection: the workspace"));
     let id = profile().id;
-    ui.click(cx, gpui_kit::ElementId::Name(format!("close-connection-{id}").into()));
+    ui.disconnect(cx, id);
     cx.update(|cx| jnana_connections::ProfileStore::global(cx).update(cx, |s, cx| s.delete(id, cx)));
     cx.run_until_parked();
     ui.look(cx, |window, _| {

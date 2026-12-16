@@ -41,6 +41,31 @@ use runs::{ActivityRuns, RunGroup};
 /// Entries a view keeps (the ring's capacity).
 const KEPT: usize = 5_000;
 
+/// Notice lines a row shows until it is selected.
+const NOTICES_FOLDED: usize = 3;
+
+/// What the server said while a statement ran, one line each, verbatim:
+/// "NOTICE: …" (PostgreSQL), "Warning (Code 1365): …" (MariaDB, already
+/// labelled), DBMS_OUTPUT lines as they are (Oracle); DETAIL and HINT on
+/// their own lines.
+pub fn notice_lines(e: &ActivityEntry) -> Vec<String> {
+    let mut out = Vec::new();
+    for n in &e.notices {
+        if n.severity == "OUTPUT" {
+            out.push(n.message.clone());
+            continue;
+        }
+        if n.message.starts_with(n.severity) {
+            out.push(n.message.clone());
+        } else {
+            out.push(format!("{}: {}", n.severity, n.message));
+        }
+        out.extend(n.detail.iter().map(|d| format!("DETAIL: {d}")));
+        out.extend(n.hint.iter().map(|h| format!("HINT: {h}")));
+    }
+    out
+}
+
 /// Open (the row's Open): the shell goes to the query where it lives, its
 /// tab or its file at the line; a query with neither opens in a new tab.
 /// With `run`, it runs there too (Run it).
@@ -83,17 +108,35 @@ pub struct ActivityView {
     menu: Option<(Entity<PopupMenu>, Point<Pixels>, Subscription)>,
     /// Code runs whose every step shows (their "Show N more" was clicked).
     unfolded: std::collections::HashSet<jnana_db::CodeRunId>,
+    /// A tab's own Activity (phase 22, the docked panel): only what this
+    /// accepts is kept. `None`: everything.
+    scope: Option<ActivityScope>,
     _subscriptions: Vec<Subscription>,
 }
 
+/// Which entries a scoped view keeps (a table tab's sessions).
+pub type ActivityScope = std::rc::Rc<dyn Fn(&ActivityEntry) -> bool>;
+
 impl ActivityView {
+    /// A view of what `scope` accepts only: a tab's own Activity.
+    pub fn scoped(scope: ActivityScope, window: &mut Window, cx: &mut Context<Self>) -> Self {
+        let mut this = Self::new(window, cx);
+        this.scope = Some(scope);
+        this.all.retain(|e| this.scope.as_ref().is_none_or(|s| s(e)));
+        this.refilter(cx);
+        this
+    }
+
     pub fn new(window: &mut Window, cx: &mut Context<Self>) -> Self {
         let filter = cx.new(|cx| InputState::new(window, cx).placeholder("Filter by name, table or SQL"));
         let log = StatementLog::global(cx);
         let subscriptions = vec![
             cx.subscribe(&log, |this, _, event, cx| match event {
                 LogEvent::Appended { .. } => {
-                    if this.painted {
+                    // A scoped view (a table tab's) reads at once even while
+                    // not drawn: its count is the tab's Activity badge, and a
+                    // run that happened must be counted (QA 8).
+                    if this.painted || this.scope.is_some() {
                         this.read_new(cx);
                     } else {
                         this.behind = true;
@@ -127,6 +170,7 @@ impl ActivityView {
             reads: 0,
             menu: None,
             unfolded: Default::default(),
+            scope: None,
             _subscriptions: subscriptions,
         };
         this.read_new(cx);
@@ -167,7 +211,9 @@ impl ActivityView {
             let n = page.entries.len();
             self.cursor = page.entries.last().map_or(page.last_seq.max(self.cursor), |e| e.seq);
             for e in page.entries {
-                self.all.push_front(e);
+                if self.scope.as_ref().is_none_or(|s| s(&e)) {
+                    self.all.push_front(e);
+                }
             }
             if n < KEPT {
                 break;
@@ -273,7 +319,7 @@ impl ActivityView {
             Row::Query(g) => {
                 let tag = g.agent().map(|a| SharedString::from(format!("by {a}")));
                 QueryRow::new(("activity-query", ix), latest.sql.clone())
-                    .name(g.heading().map(|n| SharedString::from(n.to_string())))
+                    .name(g.heading().map(SharedString::from))
                     .tag(tag)
                     .engine(latest.engine)
                     .place(groups::tables_label(&latest.sql).map(SharedString::from))
@@ -281,13 +327,15 @@ impl ActivityView {
                     .runs(g.ticks())
                     .runs_label(g.runs_label().map(SharedString::from))
                     .meta(vec![SharedString::from(groups::result_label(&latest))])
+                    // The cell wraps to two lines; the whole outcome on hover (QA TT25).
+                    .meta_tooltip(Some(SharedString::from(groups::result_full(&latest))))
                     .time(Some(SharedString::from(latest.at.format("%H:%M").to_string())))
                     .failed(groups::failed(&latest))
                     .selected(selected)
                     .columns(true)
             }
             Row::JnanaReads(entries) => QueryRow::new(("activity-query", ix), latest.sql.clone())
-                .name(Some(groups::Own::of(&latest.sql).heading().into()))
+                .name(Some(groups::Own::heading_for(&latest).into()))
                 .engine(latest.engine)
                 .place(Some(SharedString::from(latest.connection.clone())))
                 .runs(groups::ticks(entries))
@@ -319,6 +367,27 @@ impl ActivityView {
             ),
             _ => None,
         };
+        // What the server said while it ran, under its row (phase 22: a
+        // table tab has no Messages, so notices are read here). Folded to
+        // the first few until the row is selected.
+        let lines = notice_lines(&latest);
+        let folded = lines.len().saturating_sub(NOTICES_FOLDED);
+        let notices = (!lines.is_empty()).then(|| {
+            let shown = if selected { lines.len() } else { lines.len().min(NOTICES_FOLDED) };
+            v_flex()
+                .id(("activity-notices", ix))
+                .pl(rems(2.4))
+                .pr_3()
+                .pb_1p5()
+                .gap_0p5()
+                .text_xs()
+                .font_family(theme.mono_font_family.clone())
+                .text_color(theme.muted_foreground)
+                .children(lines.into_iter().take(shown).map(|line| div().whitespace_normal().child(SharedString::from(line))))
+                .when(!selected && folded > 0, |this| {
+                    this.child(div().child(SharedString::from(format!("{folded} more · select the row to see them"))))
+                })
+        });
         v_flex()
             .id(("activity-row", ix))
             .w_full()
@@ -346,6 +415,7 @@ impl ActivityView {
                             })),
                     ),
             )
+            .children(notices)
             .children(details)
             .into_any_element()
     }
@@ -655,8 +725,29 @@ mod ui_tests;
 mod tests {
     use std::sync::Arc;
 
-    use super::{pid_cell, row_text};
+    use super::{notice_lines, pid_cell, row_text};
     use jnana_db::{ActivityEntry, Bind, BoundStatement, Engine, Lane, Origin};
+
+    #[test]
+    fn notices_read_verbatim_under_the_run() {
+        let notice = |severity: &'static str, message: &str, detail: Option<&str>| jnana_db::Notice {
+            severity,
+            message: message.into(),
+            detail: detail.map(str::to_string),
+            hint: None,
+        };
+        let mut e = entry(Origin::User, Ok("3 rows".into()));
+        assert!(notice_lines(&e).is_empty());
+        e.notices = vec![
+            notice("NOTICE", "table is large", Some("7,000 rows")),
+            notice("Warning", "Warning (Code 1365): Division by 0", None),
+            notice("OUTPUT", "hello", None),
+        ];
+        assert_eq!(
+            notice_lines(&e),
+            vec!["NOTICE: table is large", "DETAIL: 7,000 rows", "Warning (Code 1365): Division by 0", "hello"]
+        );
+    }
 
     fn entry(origin: Origin, status: Result<String, String>) -> ActivityEntry {
         ActivityEntry {
@@ -675,6 +766,7 @@ mod tests {
             engine: Some(Engine::Postgres),
             agent: None,
             name: None,
+            ..Default::default()
         }
     }
 

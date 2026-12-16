@@ -29,6 +29,8 @@ pub struct TableState {
     pub limit: Option<usize>,
     /// The bar shows the SQL instead of pills.
     pub sql_view: bool,
+    /// The column the rows are grouped by (phase 22).
+    pub group: Option<String>,
 }
 
 impl Default for TableState {
@@ -39,12 +41,25 @@ impl Default for TableState {
 
 impl TableState {
     pub fn from_query(query: &TableQuery, sql_view: bool) -> Self {
-        Self { filters: query.filters.clone(), any: query.any, sorts: query.sorts.clone(), limit: query.limit, sql_view }
+        Self {
+            filters: query.filters.clone(),
+            any: query.any,
+            sorts: query.sorts.clone(),
+            limit: query.limit,
+            sql_view,
+            group: query.group.clone(),
+        }
     }
 
     /// The table query it restores.
     pub fn to_query(&self) -> TableQuery {
-        TableQuery { filters: self.filters.clone(), any: self.any, sorts: self.sorts.clone(), limit: self.limit }
+        TableQuery {
+            filters: self.filters.clone(),
+            any: self.any,
+            sorts: self.sorts.clone(),
+            limit: self.limit,
+            group: self.group.clone(),
+        }
     }
 
     /// Whether it is what a new table tab starts with (nothing worth keeping).
@@ -59,6 +74,9 @@ impl TableState {
             format!("any={}", u8::from(self.any)),
             format!("view={}", if self.sql_view { "sql" } else { "pills" }),
         ];
+        if let Some(group) = &self.group {
+            fields.push(format!("group={}", escape(group)));
+        }
         for (column, desc) in &self.sorts {
             fields.push(format!("sort={}|{}", escape(column), if *desc { "desc" } else { "asc" }));
         }
@@ -94,6 +112,10 @@ impl TableState {
                     }
                 },
                 "any" => state.any = matches!(value.trim(), "1" | "true"),
+                "group" => {
+                    let parts = split_parts(value);
+                    state.group = parts.into_iter().next().filter(|c| !c.is_empty());
+                }
                 "view" => state.sql_view = value.trim() == "sql",
                 "sort" => {
                     let parts = split_parts(value);
@@ -225,6 +247,7 @@ mod tests {
             sorts: vec![("total".into(), true), ("id".into(), false)],
             limit: Some(500),
             sql_view: true,
+            group: Some("status|x".into()),
         }
     }
 

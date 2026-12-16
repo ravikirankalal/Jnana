@@ -230,6 +230,10 @@ pub struct TableQuery {
     pub sorts: Vec<(String, bool)>,
     /// `None` fetches every row (up to the app's row limit).
     pub limit: Option<usize>,
+    /// Group by this column: the query returns each value of it once with
+    /// how many rows have it (`SELECT col, COUNT(*) AS count … GROUP BY col
+    /// ORDER BY col`), ignoring the sorts. `None`: the rows themselves.
+    pub group: Option<String>,
 }
 
 /// Rows a table query fetches until the user picks another limit.
@@ -240,21 +244,23 @@ pub const LIMIT_CHOICES: [Option<usize>; 5] = [Some(100), Some(500), Some(1_000)
 
 impl Default for TableQuery {
     fn default() -> Self {
-        Self { filters: Vec::new(), any: false, sorts: Vec::new(), limit: Some(DEFAULT_TABLE_LIMIT) }
+        Self { filters: Vec::new(), any: false, sorts: Vec::new(), limit: Some(DEFAULT_TABLE_LIMIT), group: None }
     }
 }
 
 impl TableQuery {
-    /// Whether filters or sorts narrow or order the table (the limit aside).
+    /// Whether filters, sorts or a grouping narrow, order or reshape the
+    /// table (the limit aside).
     pub fn is_refined(&self) -> bool {
-        !self.filters.is_empty() || !self.sorts.is_empty()
+        !self.filters.is_empty() || !self.sorts.is_empty() || self.group.is_some()
     }
 
-    /// Drops the filters and sorts; the limit stays.
+    /// Drops the filters, sorts and grouping; the limit stays.
     pub fn clear(&mut self) {
         self.filters.clear();
         self.sorts.clear();
         self.any = false;
+        self.group = None;
     }
 
     /// Makes `column` the only sort, or removes it with `desc: None`.
@@ -286,9 +292,47 @@ pub fn table_query_page(engine: Engine, target: &TableRef, q: &TableQuery, offse
 }
 
 /// Counts the rows a table query matches, ignoring its limit (asked before
-/// "Load all" fetches them).
+/// "Load all" fetches them); a grouped query counts its groups.
 pub fn table_count_query(engine: Engine, target: &TableRef, q: &TableQuery) -> String {
-    let mut sql = format!("SELECT COUNT(*) FROM {}", target.qualified(engine));
+    let d = engine.dialect();
+    let mut from = format!("FROM {}", target.qualified(engine));
+    if let Some(w) = where_clause(engine, q) {
+        from.push_str(" WHERE ");
+        from.push_str(&w);
+    }
+    match &q.group {
+        Some(col) => format!("SELECT COUNT(*) FROM (SELECT 1 {from} GROUP BY {}) g;", d.quote_ident(col)),
+        None => format!("SELECT COUNT(*) {from};"),
+    }
+}
+
+/// What [`aggregate_query`] computes over a column.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+pub enum Aggregate {
+    /// The column's non-null values.
+    Count,
+    Sum,
+    Average,
+}
+
+impl Aggregate {
+    /// The SQL function.
+    pub fn function(self) -> &'static str {
+        match self {
+            Self::Count => "COUNT",
+            Self::Sum => "SUM",
+            Self::Average => "AVG",
+        }
+    }
+}
+
+/// `agg` of `column` over the rows the query's filters match, ending in `;`:
+/// `SELECT SUM(total) FROM public.orders WHERE status = 'paid';`. The
+/// query's sorts, grouping and limit do not apply; Count counts the
+/// column's non-null values.
+pub fn aggregate_query(engine: Engine, target: &TableRef, q: &TableQuery, agg: Aggregate, column: &str) -> String {
+    let d = engine.dialect();
+    let mut sql = format!("SELECT {}({}) FROM {}", agg.function(), d.quote_ident(column), target.qualified(engine));
     if let Some(w) = where_clause(engine, q) {
         sql.push_str(" WHERE ");
         sql.push_str(&w);
@@ -299,10 +343,22 @@ pub fn table_count_query(engine: Engine, target: &TableRef, q: &TableQuery) -> S
 
 pub(crate) fn select_part<D: Dialect + ?Sized>(d: &D, target: &TableRef, q: &TableQuery) -> String {
     let engine = d.engine();
-    let mut sql = format!("SELECT * FROM {}", target.qualified(engine));
+    let mut sql = match &q.group {
+        Some(col) => {
+            let col = d.quote_ident(col);
+            format!("SELECT {col}, COUNT(*) AS {} FROM {}", d.quote_ident("count"), target.qualified(engine))
+        }
+        None => format!("SELECT * FROM {}", target.qualified(engine)),
+    };
     if let Some(w) = where_clause(engine, q) {
         sql.push_str(" WHERE ");
         sql.push_str(&w);
+    }
+    // Grouped: one row per value, in the value's order; the sorts wait.
+    if let Some(col) = &q.group {
+        let col = d.quote_ident(col);
+        sql.push_str(&format!(" GROUP BY {col} ORDER BY {col}"));
+        return sql;
     }
     if !q.sorts.is_empty() {
         let keys: Vec<String> =
@@ -484,7 +540,65 @@ mod tests {
             any: false,
             sorts: vec![("total".into(), true)],
             limit: Some(100),
+            group: None,
         }
+    }
+
+    #[test]
+    fn grouped_counts_each_value_and_ignores_the_sorts() {
+        let mut q = sorted_query();
+        q.group = Some("status".into());
+        assert!(q.is_refined());
+        let shop = TableRef::new("shop", "orders");
+        assert_eq!(
+            table_query(Engine::MySql, &shop, &q),
+            "SELECT `status`, COUNT(*) AS `count` FROM `shop`.`orders` WHERE `status` = 'paid' AND `total` > 100 \
+             GROUP BY `status` ORDER BY `status` LIMIT 100;"
+        );
+        let count = quote_ident("count", Engine::Postgres);
+        assert_eq!(
+            table_query(Engine::Postgres, &orders(), &q),
+            format!(
+                "SELECT status, COUNT(*) AS {count} FROM public.orders WHERE status = 'paid' AND total > 100 \
+                 GROUP BY status ORDER BY status LIMIT 100;"
+            )
+        );
+        assert!(table_query_page(Engine::Postgres, &orders(), &q, 100, 100).ends_with("GROUP BY status ORDER BY status LIMIT 100 OFFSET 100;"));
+        let mut oq = q.clone();
+        oq.filters.clear();
+        oq.group = Some("STATUS".into());
+        assert!(
+            table_query(Engine::Oracle, &TableRef::new("JNANA", "ORDERS"), &oq)
+                .ends_with("FROM JNANA.ORDERS GROUP BY STATUS ORDER BY STATUS FETCH FIRST 100 ROWS ONLY;")
+        );
+        // The count before "Load all" counts the groups.
+        assert_eq!(
+            table_count_query(Engine::MySql, &shop, &q),
+            "SELECT COUNT(*) FROM (SELECT 1 FROM `shop`.`orders` WHERE `status` = 'paid' AND `total` > 100 GROUP BY `status`) g;"
+        );
+        q.clear();
+        assert_eq!(q.group, None);
+        assert!(!q.is_refined());
+        assert_eq!(table_query(Engine::Postgres, &orders(), &q), "SELECT * FROM public.orders LIMIT 100;");
+    }
+
+    #[test]
+    fn aggregates_use_the_filters_only() {
+        let mut q = sorted_query();
+        q.group = Some("status".into());
+        let shop = TableRef::new("shop", "orders");
+        assert_eq!(
+            aggregate_query(Engine::MySql, &shop, &q, Aggregate::Sum, "total"),
+            "SELECT SUM(`total`) FROM `shop`.`orders` WHERE `status` = 'paid' AND `total` > 100;"
+        );
+        assert_eq!(
+            aggregate_query(Engine::Postgres, &orders(), &TableQuery::default(), Aggregate::Average, "total"),
+            "SELECT AVG(total) FROM public.orders;"
+        );
+        assert_eq!(
+            aggregate_query(Engine::Oracle, &TableRef::new("JNANA", "ORDERS"), &TableQuery::default(), Aggregate::Count, "NOTE"),
+            "SELECT COUNT(NOTE) FROM JNANA.ORDERS;"
+        );
     }
 
     #[test]

@@ -36,7 +36,7 @@ fn found(name: &str, port: u16) -> Candidate {
 fn without_an_open_tab_the_start_view_shows_and_found_connections_land_in_it(cx: &mut TestAppContext) {
     let ui = boot(cx);
     let saved = profile().id;
-    ui.click(cx, ElementId::Name(format!("close-connection-{saved}").into()));
+    ui.disconnect(cx, saved);
     ui.look(cx, |w, _| {
         assert!(shown(w, "start-view"), "no tab open: the start view");
         assert!(shown(w, row(saved)), "the saved connection is listed");
@@ -101,22 +101,19 @@ fn without_an_open_tab_the_start_view_shows_and_found_connections_land_in_it(cx:
 }
 
 #[gpui_kit::test]
-fn a_running_scan_shows_in_the_status_bar_and_on_the_plus(cx: &mut TestAppContext) {
+fn a_running_scan_shows_in_the_status_bar(cx: &mut TestAppContext) {
+    // Phase 21 removed the connection strip and its + (and the + 's dot
+    // while scanning); the status bar tells the scan.
+    // Known gap from phase 21 (mockup question): no scanning mark on the switcher's "+".
     let ui = boot(cx);
-    ui.look(cx, |w, _| {
-        assert!(!shown(w, "status-scan"));
-        assert!(!shown(w, "open-connection-dot"));
-    });
+    ui.look(cx, |w, _| assert!(!shown(w, "status-scan")));
     cx.update(|cx| {
         Discovery::global(cx).update(cx, |d, cx| {
             d.hold_sign_ins(true);
             d.begin_simulated(cx);
         })
     });
-    ui.look(cx, |w, _| {
-        assert!(shown(w, "status-scan"), "the scan's progress in the status bar");
-        assert!(shown(w, "open-connection-dot"), "a dot on + while scanning");
-    });
+    ui.look(cx, |w, _| assert!(shown(w, "status-scan"), "the scan's progress in the status bar"));
     cx.update(|cx| Discovery::global(cx).update(cx, |d, cx| d.stop(cx)));
     ui.look(cx, |w, _| assert!(!shown(w, "status-scan")));
 }
@@ -132,7 +129,7 @@ fn new_connection_opens_the_palette_at_connections(cx: &mut TestAppContext) {
 fn find_dbeaver_shows_only_when_the_scan_could_not_read_it(cx: &mut TestAppContext) {
     let ui = boot(cx);
     let saved = profile().id;
-    ui.click(cx, ElementId::Name(format!("close-connection-{saved}").into()));
+    ui.disconnect(cx, saved);
     ui.look(cx, |w, _| assert!(!shown(w, "start-find-dbeaver"), "DBeaver read (or never looked at): no door"));
     cx.update(|cx| {
         Discovery::global(cx).update(cx, |d, cx| {
@@ -162,7 +159,7 @@ fn where_jnana_looks_lists_every_place_with_its_two_switches(cx: &mut TestAppCon
 fn the_start_view_lists_connections_by_group_and_folds_them(cx: &mut TestAppContext) {
     let ui = boot(cx);
     let saved = profile().id;
-    ui.click(cx, ElementId::Name(format!("close-connection-{saved}").into()));
+    ui.disconnect(cx, saved);
     let mut other = ConnectionProfile::new(Engine::Postgres);
     other.name = "billing".into();
     other.host = "127.0.0.1".into();

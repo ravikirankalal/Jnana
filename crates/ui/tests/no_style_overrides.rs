@@ -55,6 +55,22 @@ const COMPONENTS: &[(&str, &[&str])] = &[
     ),
     // Phase 18/20: a state's one mark.
     ("StateMark::new", &["tight", "quiet", "with_word"]),
+    // Phase 22 (DS22): the table tab's bars, headers and docked panel.
+    (
+        "IconButton::in_bar",
+        &["primary", "dot", "shortcut", "disabled_because", "count", "tooltip", "pressed", "expanded", "on_click", "selected", "dropdown_menu", "dropdown_menu_with_anchor", "hue"],
+    ),
+    ("IconButton::menu_part", &["disabled_because", "tooltip"]),
+    ("CountBadge::new", &[]),
+    ("RevealLabel::new", &["out", "strong", "hue"]),
+    ("ColumnHeader::new", &["pin", "sort", "filter", "menu", "grouped", "revealed", "menu_open", "focus"]),
+    ("DockedPanel::new", &["context", "focus", "on_close", "child"]),
+    ("docked_split", &["panel"]),
+    ("ViewRow::new", &["time", "current", "selected", "on_click"]),
+    ("ViewsHeading::new", &["only_current"]),
+    ("ViewsFooter::new", &["previous", "next"]),
+    ("ValueRow::new", &["state", "selected", "on_activate"]),
+    ("ValueFooter::new", &["at"]),
     // The kit's Separator, as Jnana draws it: nothing to chain.
     ("divider", &[]),
 ];

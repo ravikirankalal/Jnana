@@ -333,6 +333,57 @@ tokio::task_local! {
     pub(crate) static RUN_STATEMENT: usize;
     /// The agent the current run is for ([`gate::RunRequest::agent`]).
     pub(crate) static RUN_AGENT: Option<AgentNote>;
+    /// The tab the current run was started from ([`gate::RunRequest::tab`]).
+    pub(crate) static RUN_TAB: Option<u64>;
+    /// Set while a server session of a connection opens: its first open, or
+    /// a reopen of a lost one (a user session, the UI or cancel connection).
+    pub(crate) static OPENING: Opening;
+    /// What Jnana's own statements logged now are for ([`ActivityEntry::own`]).
+    pub(crate) static OWN_KIND: OwnKind;
+}
+
+/// Which open of a server session is under way ([`OPENING`]).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum Opening {
+    First,
+    Again,
+}
+
+/// Runs `work` as the `opening` of a server session: the steps inside it
+/// marked with [`as_own`] say what they were for.
+pub(crate) async fn opening<T>(opening: Opening, work: impl std::future::Future<Output = T>) -> T {
+    OPENING.scope(opening, work).await
+}
+
+/// The kind a step of the open under way is logged as: `kind` names the
+/// reconnect's step; a first open's is its connect counterpart. `None`
+/// outside an open.
+fn own_kind_now(kind: OwnKind) -> Option<OwnKind> {
+    match OPENING.try_with(|o| *o).ok()? {
+        Opening::Again => Some(kind),
+        Opening::First => Some(match kind {
+            OwnKind::Reconnect | OwnKind::Connect => OwnKind::Connect,
+            OwnKind::RestoreSettings | OwnKind::SetUp => OwnKind::SetUp,
+            OwnKind::ServerCheck | OwnKind::ConnectCheck => OwnKind::ConnectCheck,
+        }),
+    }
+}
+
+/// Runs `work` with Jnana's own rows it logs marked as the open's step
+/// `kind` (see [`own_kind_now`]); unmarked outside an open.
+pub(crate) async fn as_own<T>(kind: OwnKind, work: impl std::future::Future<Output = T>) -> T {
+    match own_kind_now(kind) {
+        Some(k) => OWN_KIND.scope(k, work).await,
+        None => work.await,
+    }
+}
+
+/// [`as_own`] for a synchronous step (logging one row).
+pub(crate) fn as_own_now<T>(kind: OwnKind, f: impl FnOnce() -> T) -> T {
+    match own_kind_now(kind) {
+        Some(k) => OWN_KIND.sync_scope(k, f),
+        None => f(),
+    }
 }
 
 /// The agent the current run was started for ([`gate::RunRequest::agent`]),
@@ -341,9 +392,16 @@ pub(crate) fn current_run_agent() -> Option<AgentNote> {
     RUN_AGENT.try_with(Clone::clone).ok().flatten()
 }
 
-/// Runs `work` as the run of `agent` (see [`current_run_agent`]).
-pub(crate) async fn as_run_of<T>(agent: Option<AgentNote>, work: impl std::future::Future<Output = T>) -> T {
-    RUN_AGENT.scope(agent, work).await
+/// The tab the current run was started from ([`gate::RunRequest::tab`]):
+/// every row the run logs carries it.
+pub(crate) fn current_run_tab() -> Option<u64> {
+    RUN_TAB.try_with(|t| *t).ok().flatten()
+}
+
+/// Runs `work` as the run of `agent` started from `tab` (see
+/// [`current_run_agent`], [`current_run_tab`]).
+pub(crate) async fn as_run_of<T>(agent: Option<AgentNote>, tab: Option<u64>, work: impl std::future::Future<Output = T>) -> T {
+    RUN_AGENT.scope(agent, RUN_TAB.scope(tab, work)).await
 }
 
 /// The name the current run gave the statement now running, if any.
@@ -553,6 +611,87 @@ pub struct ActivityEntry {
     /// The query's name (phase 12), from the run's [`gate::RunRequest::names`];
     /// `None` for Jnana's own statements and unnamed ones.
     pub name: Option<String>,
+    /// What the server said about this statement, in order, exactly as it
+    /// said it (each [`Notice`]'s severity, message, detail and hint as the
+    /// driver read them): PostgreSQL's notices, MariaDB/MySQL's SHOW
+    /// WARNINGS rows, and for a query tab's run Oracle's DBMS_OUTPUT lines
+    /// (severity `OUTPUT`). Filled for the user's statements, also when one
+    /// failed; empty for Jnana's own and when the server said nothing.
+    pub notices: Vec<Notice>,
+    /// The tab whose run logged it ([`gate::RunRequest::tab`], an opaque
+    /// tag the UI chooses): every row of that run, Jnana's own included
+    /// (guards, DBMS_OUTPUT reads, a grid edit's BEGIN and COMMIT). `None`
+    /// outside a tagged run.
+    pub tab: Option<u64>,
+    /// What one of Jnana's own statements was for, when Jnana knows it
+    /// (a reconnect's rows); `None` for the user's statements and where
+    /// Activity reads it from the SQL (catalog reads, cancels, set-up).
+    pub own: Option<OwnKind>,
+}
+
+/// What one of Jnana's own statements was for (Activity says so instead of
+/// "Jnana read the catalog"): the steps of opening a server session, the
+/// first time or again after it was lost, on every lane (a user session,
+/// the UI connection, the cancel connection).
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+pub enum OwnKind {
+    /// Opening a server session the first time (the `-- connect` row).
+    Connect,
+    /// Setting up a new session (the profile's setup and safety statements
+    /// and their checks, `sql_mode`, Oracle's DBMS_OUTPUT).
+    SetUp,
+    /// Reading a new session's server details (version, user, session id,
+    /// type names, current database or schema).
+    ConnectCheck,
+    /// Opening the new server session of a lost one (the `-- reconnect`
+    /// row, a lane's `-- connect` row when it reopens).
+    Reconnect,
+    /// [`OwnKind::SetUp`] on the session that replaced a lost one: its
+    /// settings restored.
+    RestoreSettings,
+    /// [`OwnKind::ConnectCheck`] after a reconnect.
+    ServerCheck,
+}
+
+impl OwnKind {
+    /// The kind as the Activity export writes it.
+    pub fn key(self) -> &'static str {
+        match self {
+            Self::Connect => "connect",
+            Self::SetUp => "set_up",
+            Self::ConnectCheck => "connect_check",
+            Self::Reconnect => "reconnect",
+            Self::RestoreSettings => "restore_settings",
+            Self::ServerCheck => "server_check",
+        }
+    }
+}
+
+/// An empty Internal entry, so tests and callers can name only the fields
+/// they set (`..Default::default()`) and keep compiling as fields are added.
+impl Default for ActivityEntry {
+    fn default() -> Self {
+        Self {
+            at: chrono::Local::now(),
+            connection: String::new(),
+            connection_id: None,
+            seq: 0,
+            origin: Origin::Internal,
+            sql: String::new(),
+            elapsed: Duration::ZERO,
+            status: Ok(String::new()),
+            session: None,
+            lane: None,
+            pid: None,
+            binds: None,
+            engine: None,
+            agent: None,
+            name: None,
+            notices: Vec::new(),
+            tab: None,
+            own: None,
+        }
+    }
 }
 
 /// Who sent a statement for an agent, and why (Activity's agent lines).
@@ -755,6 +894,31 @@ impl ActivityEntry {
         if let Some(name) = &self.name {
             o.insert("name".into(), json!(name));
         }
+        if let Some(tab) = self.tab {
+            o.insert("tab".into(), json!(tab));
+        }
+        if let Some(own) = self.own {
+            o.insert("purpose".into(), json!(own.key()));
+        }
+        if !self.notices.is_empty() {
+            let notices: Vec<Value> = self
+                .notices
+                .iter()
+                .map(|n| {
+                    let mut m = Map::new();
+                    m.insert("severity".into(), json!(n.severity));
+                    m.insert("message".into(), json!(n.message));
+                    if let Some(d) = &n.detail {
+                        m.insert("detail".into(), json!(d));
+                    }
+                    if let Some(h) = &n.hint {
+                        m.insert("hint".into(), json!(h));
+                    }
+                    Value::Object(m)
+                })
+                .collect();
+            o.insert("notices".into(), Value::Array(notices));
+        }
         if let Some(a) = &self.agent {
             o.insert("agent".into(), json!(&*a.name));
             if let Some(n) = &a.agent_name {
@@ -955,12 +1119,29 @@ impl Tracer {
 
 impl Tracer {
     pub fn record(&self, origin: Origin, sql: &str, started: Instant, status: Result<String, String>) {
-        self.push(origin, sql.trim().to_string(), None, started, status);
+        self.push(origin, sql.trim().to_string(), None, started.elapsed(), status, Vec::new());
     }
 
     /// Logs a bound statement: its SQL with placeholders, and its values.
     pub fn record_bound(&self, origin: Origin, stmt: &bind::BoundStatement, started: Instant, status: Result<String, String>) {
-        self.push(origin, stmt.sql.trim().to_string(), Some(Arc::new(stmt.clone())), started, status);
+        self.push(origin, stmt.sql.trim().to_string(), Some(Arc::new(stmt.clone())), started.elapsed(), status, Vec::new());
+    }
+
+    /// Logs a statement (bound or not) that took `elapsed`, with what the
+    /// server said about it (`notices`, kept as they are).
+    pub(crate) fn record_with_notices(
+        &self,
+        origin: Origin,
+        sql: &str,
+        bound: Option<&bind::BoundStatement>,
+        elapsed: Duration,
+        status: Result<String, String>,
+        notices: Vec<Notice>,
+    ) {
+        match bound {
+            Some(b) => self.push(origin, b.sql.trim().to_string(), Some(Arc::new(b.clone())), elapsed, status, notices),
+            None => self.push(origin, sql.trim().to_string(), None, elapsed, status, notices),
+        }
     }
 
     fn push(
@@ -968,15 +1149,16 @@ impl Tracer {
         origin: Origin,
         sql: String,
         binds: Option<Arc<bind::BoundStatement>>,
-        started: Instant,
+        elapsed: Duration,
         status: Result<String, String>,
+        notices: Vec<Notice>,
     ) {
         // Mirror to the `log` facade, so a terminal run shows what failed
         // without opening the Activity panel (see the app's `logging` module).
         let first_line = sql.trim().lines().next().unwrap_or_default();
         match &status {
             Err(e) => log::warn!(target: "jnana::db", "[{}] {first_line} -> {e}", self.connection),
-            Ok(s) => log::debug!(target: "jnana::db", "[{}] {first_line} -> {s} in {:?}", self.connection, started.elapsed()),
+            Ok(s) => log::debug!(target: "jnana::db", "[{}] {first_line} -> {s} in {elapsed:?}", self.connection),
         }
         let seq = self.log.push(ActivityEntry {
             at: chrono::Local::now(),
@@ -985,7 +1167,7 @@ impl Tracer {
             seq: 0,
             origin,
             sql,
-            elapsed: started.elapsed(),
+            elapsed,
             status,
             session: self.session,
             lane: self.lane,
@@ -996,6 +1178,9 @@ impl Tracer {
             agent: current_run_agent().or_else(|| self.agent.as_ref().and_then(|a| a.active_note())),
             // Only the user's statements carry the run's names.
             name: if origin == Origin::User { current_run_name().map(|n| n.name) } else { None },
+            notices,
+            tab: current_run_tab(),
+            own: if origin == Origin::Internal { OWN_KIND.try_with(|k| *k).ok() } else { None },
         });
         if let Some(on_append) = &self.on_append {
             on_append(seq);
@@ -1619,7 +1804,8 @@ impl Connection {
         let limit = profile.session_limit();
         let s1_tracer = tracer.for_session(SessionId::FIRST, Arc::new(|_| {}));
         let label = format!("-- connect {} {} (query connection 1 of {limit})", profile.engine.label(), profile.target());
-        let (backend, info) = connect::open_session(&dial, &s1_tracer, &label, &progress).await.inspect_err(&failed)?;
+        let (backend, info) =
+            opening(Opening::First, connect::open_session(&dial, &s1_tracer, &label, &progress)).await.inspect_err(&failed)?;
         let ui_pid: PidCell = Arc::default();
         let ui_tracer = tracer.on_lane(Lane::Ui, ui_pid.clone());
         let ui_label = format!("-- connect {} {} (UI connection)", profile.engine.label(), profile.target());
@@ -1654,10 +1840,11 @@ impl Connection {
         shared.registry.write().push(Arc::downgrade(&s1));
         shared.pool.lock().core.add_idle(SessionId::FIRST, shared.clock.now());
         // Best effort: a server that refuses the read leaves it unknown.
-        let _ = s1.refresh_current_schema().await;
+        let _ = opening(Opening::First, as_own(OwnKind::ServerCheck, s1.refresh_current_schema())).await;
         // Oracle: DBMS_OUTPUT on, so a block's PUT_LINE shows in the tab.
-        s1.enable_tab_output().await;
-        let cancel = detect_cancel(&shared, &s1).await;
+        opening(Opening::First, as_own(OwnKind::RestoreSettings, s1.enable_tab_output())).await;
+        // The cancel connection opens here too (its `-- connect` row).
+        let cancel = opening(Opening::First, detect_cancel(&shared, &s1)).await;
         *shared.capabilities.write() = Capabilities { engine: profile.engine.capabilities(), cancel, session_limit: limit };
         session::start_upkeep(&s1);
         let conn = Arc::new(Self {
@@ -1859,10 +2046,12 @@ impl Connection {
             self.session_limit()
         );
         let s_tracer = self.tracer.for_session(id, Arc::new(|_| {}));
-        let (backend, info) = connect::open_session(&dial, &s_tracer, &label, &|_, _| {}).await.map_err(OpenSessionError::Connect)?;
+        let (backend, info) =
+            opening(Opening::First, connect::open_session(&dial, &s_tracer, &label, &|_, _| {})).await.map_err(OpenSessionError::Connect)?;
         let user = UserSession::new(id, self.shared.clone(), backend, info.clone(), Some(dial.reach));
         // Bounded: this open holds the open lock, which terminals wait on.
-        if tokio::time::timeout(Duration::from_secs(20), user.refresh_current_schema()).await.is_err() {
+        let schema_read = opening(Opening::First, as_own(OwnKind::ServerCheck, user.refresh_current_schema()));
+        if tokio::time::timeout(Duration::from_secs(20), schema_read).await.is_err() {
             log::warn!("open session {id}: the current schema read took longer than 20 s");
             user.close(CLOSE_DRAIN, "-- disconnect: the new session did not answer").await;
             return Err(OpenSessionError::Connect(ConnectError::new(
@@ -1874,7 +2063,8 @@ impl Connection {
             )));
         }
         // Oracle: DBMS_OUTPUT on (bounded like the schema read).
-        if tokio::time::timeout(Duration::from_secs(20), user.enable_tab_output()).await.is_err() {
+        let output_on = opening(Opening::First, as_own(OwnKind::RestoreSettings, user.enable_tab_output()));
+        if tokio::time::timeout(Duration::from_secs(20), output_on).await.is_err() {
             log::warn!("open session {id}: turning on DBMS_OUTPUT took longer than 20 s");
             user.close(CLOSE_DRAIN, "-- disconnect: the new session did not answer").await;
             return Err(OpenSessionError::Connect(ConnectError::new(
@@ -2325,7 +2515,8 @@ async fn detect_cancel(shared: &Arc<Shared>, s1: &Arc<UserSession>) -> control::
             let alter = if usable && control::ORACLE_BREAK_VERIFIED {
                 None
             } else {
-                s1.session_row("SELECT COUNT(*) FROM session_privs WHERE privilege = 'ALTER SYSTEM'")
+                // A server check (may Jnana cancel this way?), not a catalog read.
+                as_own(OwnKind::ServerCheck, s1.session_row("SELECT COUNT(*) FROM session_privs WHERE privilege = 'ALTER SYSTEM'"))
                     .await
                     .ok()
                     .and_then(|r| r.first().cloned().flatten())
@@ -2356,11 +2547,12 @@ pub(crate) async fn open_backend_at(
     label: &str,
 ) -> Result<(SessionBackend, ServerInfo)> {
     let started = Instant::now();
-    let opened = engine::open_session(profile, ep, tracer).await;
-    match &opened {
+    // A reconnect's probe reads the new session's details.
+    let opened = as_own(OwnKind::ServerCheck, engine::open_session(profile, ep, tracer)).await;
+    as_own_now(OwnKind::Reconnect, || match &opened {
         Ok((_, info)) => tracer.record(Origin::Internal, label, started, Ok(format!("connected · {}", info.version))),
         Err(e) => tracer.record(Origin::Internal, label, started, Err(format!("{e:#}"))),
-    }
+    });
     opened
 }
 
@@ -2521,6 +2713,9 @@ mod tests {
             engine: None,
             agent: None,
             name: None,
+            notices: Vec::new(),
+            tab: None,
+            own: None,
         }
     }
 
@@ -2563,21 +2758,59 @@ mod tests {
     }
 
     #[test]
+    fn a_statements_row_carries_what_the_server_said_verbatim_and_in_order() {
+        let log = ActivityLog::default();
+        let tracer = Tracer::new(log.clone(), "shop".into(), None);
+        let said = vec![
+            Notice {
+                severity: "WARNING",
+                message: "  there is no transaction in progress ".into(),
+                detail: Some("Line 1\nLine 2".into()),
+                hint: Some("COMMIT only ends one".into()),
+            },
+            Notice { severity: "NOTICE", message: "table \"t\" does not exist, skipping".into(), detail: None, hint: None },
+            Notice { severity: "Warning", message: "Data truncated for column 'x' at row 1 (Code 1265)".into(), detail: None, hint: None },
+            Notice { severity: "OUTPUT", message: "".into(), detail: None, hint: None },
+        ];
+        tracer.record_with_notices(Origin::User, "commit", None, Duration::from_millis(3), Ok("0 affected".into()), said.clone());
+        // A failed statement keeps what the server said before the error.
+        tracer.record_with_notices(Origin::User, "select boom()", None, Duration::ZERO, Err("ERROR: boom".into()), said[1..2].to_vec());
+        tracer.record(Origin::Internal, "-- read DBMS_OUTPUT", Instant::now(), Ok("0 lines".into()));
+        let rows = log.since(0);
+        assert_eq!(rows[0].notices, said, "every notice, its level and text as sent, in order");
+        assert_eq!(rows[0].elapsed, Duration::from_millis(3));
+        assert_eq!(rows[1].notices, said[1..2]);
+        assert!(rows[1].status.is_err());
+        assert!(rows[2].notices.is_empty(), "Jnana's own rows carry none");
+        assert!(ActivityEntry::default().notices.is_empty());
+        // The export writes them too; a row without any has no key.
+        let j = rows[0].export_json();
+        assert_eq!(j["notices"][0]["severity"], "WARNING");
+        assert_eq!(j["notices"][0]["message"], "  there is no transaction in progress ");
+        assert_eq!(j["notices"][0]["detail"], "Line 1\nLine 2");
+        assert_eq!(j["notices"][0]["hint"], "COMMIT only ends one");
+        assert!(j["notices"][1].get("detail").is_none());
+        assert_eq!(j["notices"][3]["message"], "");
+        assert_eq!(j["notices"].as_array().map(Vec::len), Some(4));
+        assert!(rows[2].export_json().get("notices").is_none());
+    }
+
+    #[test]
     fn a_runs_own_agent_stamps_its_rows_in_place_of_the_sessions_tag() {
         let log = ActivityLog::default();
         let mut tracer = Tracer::new(log.clone(), "shop".into(), None);
         let own = AgentNote { name: "Claude Code".into(), agent_name: Some("RaviBot".into()), ..Default::default() };
         // A tab's session: no tag. Its run for an agent carries the agent.
-        futures::executor::block_on(as_run_of(Some(own.clone()), async {
+        futures::executor::block_on(as_run_of(Some(own.clone()), None, async {
             tracer.record(Origin::User, "select 1", Instant::now(), Ok("1 row".into()));
         }));
         tracer.record(Origin::User, "select 2", Instant::now(), Ok("1 row".into()));
         // A session with its own tag: the run's agent wins inside the run.
         tracer.agent = Some(Arc::new(AgentTag::new("Cursor".into())));
-        futures::executor::block_on(as_run_of(Some(own.clone()), async {
+        futures::executor::block_on(as_run_of(Some(own.clone()), None, async {
             tracer.record(Origin::User, "select 3", Instant::now(), Ok("1 row".into()));
         }));
-        futures::executor::block_on(as_run_of(None, async {
+        futures::executor::block_on(as_run_of(None, None, async {
             tracer.record(Origin::User, "select 4", Instant::now(), Ok("1 row".into()));
         }));
         let rows = log.since(0);
@@ -2585,6 +2818,84 @@ mod tests {
         assert_eq!(rows[1].agent, None);
         assert_eq!(rows[2].agent.as_ref(), Some(&own));
         assert_eq!(rows[3].agent.as_ref().map(|a| &*a.name), Some("Cursor"));
+    }
+
+    #[test]
+    fn a_reconnects_own_rows_say_what_they_were_for() {
+        let log = ActivityLog::default();
+        let tracer = Tracer::new(log.clone(), "shop".into(), None);
+        let steps = |tracer: &Tracer| {
+            let tracer = tracer.clone();
+            async move {
+                as_own(OwnKind::ServerCheck, async {
+                    tracer.record(Origin::Internal, "SELECT VERSION(), CONNECTION_ID()", Instant::now(), Ok("1 row".into()));
+                })
+                .await;
+                as_own_now(OwnKind::Reconnect, || {
+                    tracer.record(Origin::Internal, "-- reconnect MariaDB shop s1", Instant::now(), Ok("connected".into()))
+                });
+                as_own(OwnKind::RestoreSettings, async {
+                    tracer.record(Origin::Internal, "SELECT @@session.sql_mode", Instant::now(), Ok("1 row".into()));
+                })
+                .await;
+                as_own(OwnKind::ServerCheck, async {
+                    tracer.record(Origin::Internal, "SELECT DATABASE()", Instant::now(), Ok("1 row".into()));
+                })
+                .await;
+                // Not one of the reconnect's steps: unmarked.
+                tracer.record(Origin::Internal, "SELECT table_name FROM information_schema.tables", Instant::now(), Ok("3 rows".into()));
+            }
+        };
+        futures::executor::block_on(opening(Opening::Again, steps(&tracer)));
+        // The same steps of a first connect say so.
+        futures::executor::block_on(opening(Opening::First, steps(&tracer)));
+        // Outside an open nothing is marked.
+        futures::executor::block_on(steps(&tracer));
+        let own: Vec<Option<OwnKind>> = log.since(0).iter().map(|e| e.own).collect();
+        use OwnKind::*;
+        assert_eq!(
+            own,
+            [
+                Some(ServerCheck),
+                Some(Reconnect),
+                Some(RestoreSettings),
+                Some(ServerCheck),
+                None,
+                Some(ConnectCheck),
+                Some(Connect),
+                Some(SetUp),
+                Some(ConnectCheck),
+                None,
+                None,
+                None,
+                None,
+                None,
+                None,
+            ]
+        );
+        assert_eq!(log.since(0)[1].export_json()["purpose"], "reconnect");
+        assert_eq!(log.since(0)[6].export_json()["purpose"], "connect");
+        assert!(log.since(0)[4].export_json().get("purpose").is_none());
+    }
+
+    #[test]
+    fn every_row_of_a_tabs_run_carries_the_tab() {
+        let log = ActivityLog::default();
+        let tracer = Tracer::new(log.clone(), "shop".into(), None);
+        futures::executor::block_on(as_run_of(None, Some(42), async {
+            tracer.record(Origin::User, "update t set a = 1", Instant::now(), Ok("1 affected".into()));
+            // Jnana's own statements of the run (a guard, a COMMIT) too.
+            tracer.record(Origin::Internal, "COMMIT", Instant::now(), Ok("committed".into()));
+        }));
+        tracer.record(Origin::User, "select 1", Instant::now(), Ok("1 row".into()));
+        futures::executor::block_on(as_run_of(None, Some(7), async {
+            tracer.record(Origin::User, "select 2", Instant::now(), Ok("1 row".into()));
+        }));
+        let rows = log.since(0);
+        let tabs: Vec<Option<u64>> = rows.iter().map(|e| e.tab).collect();
+        assert_eq!(tabs, [Some(42), Some(42), None, Some(7)]);
+        assert_eq!(rows[0].export_json()["tab"], 42);
+        assert!(rows[2].export_json().get("tab").is_none());
     }
 
     #[test]

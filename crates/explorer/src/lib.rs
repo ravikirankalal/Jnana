@@ -1407,10 +1407,9 @@ fn render_row(
     let tip: Option<SharedString> = match &node {
         Some(Node::Absent { missing: true, .. }) => Some(format!("{label} · Not found in this connection").into()),
         Some(Node::Absent { kind, .. }) => Some(format!("{label} · {}", kind.label()).into()),
-        Some(Node::Object { kind: ObjectKind::Table, meta, .. }) if !meta.is_empty() => {
-            Some(format!("{label} · table · {meta} rows").into())
+        Some(Node::Object { kind, meta, .. }) => {
+            Some(model::object_tip(&label, *kind, meta, model::is_often_node(&item.id)).into())
         }
-        Some(Node::Object { kind, .. }) => Some(format!("{label} · {}", kind.label()).into()),
         _ => None,
     };
     let group = SharedString::from(format!("explorer-row-{}", item.id));

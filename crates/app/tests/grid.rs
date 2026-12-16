@@ -13,6 +13,14 @@ fn header(c: usize) -> ElementId {
     ElementId::from(("sort-header", c))
 }
 
+/// A table tab's sort mark on `column` (phase 22: the header's marks sort,
+/// not a click on the header itself). It shows while the header is hovered.
+fn sort_mark(ui: &Ui, cx: &mut TestAppContext, c: usize, column: &str) {
+    ui.act(cx, |w, cx| w.hover(header(c), cx));
+    let mark = ElementId::NamedChild(std::sync::Arc::new(ElementId::Name(format!("th-{column}").into())), "sort".into());
+    ui.click(cx, mark);
+}
+
 fn row(ix: usize) -> ElementId {
     ElementId::from(("row", ix))
 }
@@ -58,9 +66,9 @@ fn a_table_tab_has_the_table_query_bar_and_a_header_sort_reruns_it(cx: &mut Test
         ui.replay(cx, &tab, 1, orders(0));
         last
     };
-    ui.click(cx, header(2));
+    sort_mark(&ui, cx, 2, "total");
     assert_eq!(rerun(cx).as_deref(), Some("SELECT * FROM public.orders ORDER BY total LIMIT 100;"));
-    ui.click(cx, header(2));
+    sort_mark(&ui, cx, 2, "total");
     assert_eq!(rerun(cx).as_deref(), Some("SELECT * FROM public.orders ORDER BY total DESC LIMIT 100;"));
     ui.look(cx, |w, _| {
         assert!(shown(w, "sort-chip"), "the sort is a pill");
@@ -206,42 +214,80 @@ fn the_cell_menu_filters_by_the_clicked_value(cx: &mut TestAppContext) {
 }
 
 #[gpui_kit::test]
-fn your_own_query_ends_edit_mode_and_asks_first_with_changes(cx: &mut TestAppContext) {
+fn running_the_table_query_in_edit_mode_asks_first_with_changes(cx: &mut TestAppContext) {
+    // Phase 22: a table tab has no statement of your own (⌘↵ runs its table
+    // query) and a query tab has no edit mode, so "your own query ends edit
+    // mode" is gone. What it guarded stays: new rows never drop unsaved
+    // edits silently.
     let ui = boot(cx);
     let tab = ui.open_table(cx, "public", "orders");
-    let editing = |cx: &mut TestAppContext| tab.read_with(cx, |t, cx| t.results_controls().read(cx).is_editing());
-    let start_editing = |cx: &mut TestAppContext| {
-        ui.replay(cx, &tab, 1, orders(0));
-        let controls = tab.read_with(cx, |t, _| t.results_controls().clone());
-        ui.act(cx, move |window, cx| controls.update(cx, |c, cx| c.edit_for_test(vec!["id".into()], window, cx)));
-        cx.run_until_parked();
-    };
-    ui.type_text(cx, "SELECT status, count(*) FROM orders GROUP BY status");
-
-    // No pending changes: running your statement just leaves edit mode.
-    start_editing(cx);
-    assert!(editing(cx));
-    ui.look(cx, |w, _| assert!(shown(w, "edit-strip")));
-    let runs = ui.run_requests(cx, &tab).len();
-    ui.press(cx, "secondary-enter");
-    cx.run_until_parked();
-    assert!(!editing(cx), "edit mode ends");
-    assert_eq!(ui.run_requests(cx, &tab).len(), runs + 1, "and the statement runs");
-    ui.look(cx, |w, _| assert!(!shown(w, "edit-strip")));
-
-    // Pending changes: the Done prompt first; Discard leaves and runs it.
-    ui.settle_connection(cx);
-    start_editing(cx);
     let controls = tab.read_with(cx, |t, _| t.results_controls().clone());
-    ui.act(cx, move |_, cx| controls.update(cx, |c, cx| c.delete_first_row_for_test(cx)));
+    let pending = |cx: &mut TestAppContext| controls.read_with(cx, |c, cx| c.has_pending_changes(cx));
+    let editing = |cx: &mut TestAppContext| controls.read_with(cx, |c, _| c.is_editing());
+    ui.settle_connection(cx);
+    ui.replay(cx, &tab, 1, orders(0));
+    let edit = controls.clone();
+    ui.act(cx, move |window, cx| edit.update(cx, |c, cx| c.edit_for_test(vec!["id".into()], window, cx)));
+    assert!(editing(cx));
+
+    // No pending changes: ⌘↵ runs the table query at once.
     let runs = ui.run_requests(cx, &tab).len();
     ui.press(cx, "secondary-enter");
     cx.run_until_parked();
-    assert!(editing(cx), "nothing changes until you choose");
-    assert_eq!(ui.run_requests(cx, &tab).len(), runs, "and nothing runs yet");
-    ui.look(cx, |w, _| assert!(shown(w, "done-review"), "Review / Discard / Cancel"));
-    ui.click(cx, "done-discard");
+    assert_eq!(ui.run_requests(cx, &tab).len(), runs + 1, "the table query runs");
+
+    // Pending changes: it asks first; Keep editing keeps them, Discard drops
+    // them and runs.
+    ui.settle_connection(cx);
+    ui.replay(cx, &tab, 1, orders(0));
+    let edit = controls.clone();
+    ui.act(cx, move |window, cx| edit.update(cx, |c, cx| if !c.is_editing() { c.edit_for_test(vec!["id".into()], window, cx) }));
+    let delete = controls.clone();
+    ui.act(cx, move |_, cx| delete.update(cx, |c, cx| c.delete_first_row_for_test(cx)));
+    assert!(pending(cx));
+    let runs = ui.run_requests(cx, &tab).len();
+    ui.press(cx, "secondary-enter");
     cx.run_until_parked();
-    assert!(!editing(cx));
-    assert_eq!(ui.run_requests(cx, &tab).len(), runs + 1, "the statement runs once the changes are discarded");
+    assert_eq!(ui.run_requests(cx, &tab).len(), runs, "nothing runs until you choose");
+    ui.look(cx, |w, _| assert!(shown(w, "requery-keep") && shown(w, "requery-discard"), "Keep editing / Discard"));
+    ui.click(cx, "requery-keep");
+    assert!(pending(cx), "Keep editing keeps the changes");
+    assert_eq!(ui.run_requests(cx, &tab).len(), runs, "and runs nothing");
+    ui.press(cx, "secondary-enter");
+    cx.run_until_parked();
+    ui.click(cx, "requery-discard");
+    cx.run_until_parked();
+    assert!(!pending(cx), "Discard drops them");
+    assert_eq!(ui.run_requests(cx, &tab).len(), runs + 1, "and the table query runs once");
+}
+
+/// Nothing runs behind an open question: with the Discard prompt over a
+/// table tab, ⌘↵ and ⌘F run nothing, log nothing and open nothing behind it.
+#[gpui_kit::test]
+fn keys_do_nothing_behind_a_prompt_over_a_table_tab(cx: &mut TestAppContext) {
+    let ui = boot(cx);
+    let tab = ui.open_table(cx, "public", "orders");
+    let controls = tab.read_with(cx, |t, _| t.results_controls().clone());
+    ui.settle_connection(cx);
+    ui.replay(cx, &tab, 1, orders(0));
+    let edit = controls.clone();
+    ui.act(cx, move |window, cx| edit.update(cx, |c, cx| c.edit_for_test(vec!["id".into()], window, cx)));
+    let delete = controls.clone();
+    ui.act(cx, move |_, cx| delete.update(cx, |c, cx| c.delete_first_row_for_test(cx)));
+    ui.press(cx, "secondary-enter");
+    cx.run_until_parked();
+    ui.look(cx, |w, _| assert!(shown(w, "requery-keep"), "the Discard prompt is open"));
+
+    let runs = ui.run_requests(cx, &tab).len();
+    let logged = cx.update(|cx| jnana_activity::ActivityView::logged_count(cx));
+    ui.press(cx, "secondary-enter");
+    ui.press(cx, "secondary-f");
+    cx.run_until_parked();
+    assert_eq!(ui.run_requests(cx, &tab).len(), runs, "⌘↵ runs nothing behind the prompt");
+    assert_eq!(cx.update(|cx| jnana_activity::ActivityView::logged_count(cx)), logged, "no new Activity entry");
+    ui.look(cx, |w, _| {
+        assert!(!shown(w, "find-in-results"), "⌘F opens no find bar behind it");
+        assert!(shown(w, "requery-keep"), "the prompt is still open");
+    });
+    ui.click(cx, "requery-keep");
 }

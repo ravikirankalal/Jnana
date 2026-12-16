@@ -261,10 +261,39 @@ pub(crate) fn object_count(shown: usize, total: usize, filtering: bool) -> Strin
     }
 }
 
+/// An object row's tooltip: its full name, its kind and what the row's
+/// trailing `meta` abbreviates. Under Often used, `meta` is its runs in the
+/// last 90 days; elsewhere a table's is its row estimate ("≈ 1", "0").
+/// The noun is singular for exactly one.
+pub(crate) fn object_tip(label: &str, kind: ObjectKind, meta: &str, often: bool) -> String {
+    let one = meta.trim_start_matches('≈').trim() == "1";
+    match (often, kind) {
+        (true, kind) if !meta.is_empty() => {
+            format!("{label} · {} · {meta} {}, 90 days", kind.label(), if one { "run" } else { "runs" })
+        }
+        (false, ObjectKind::Table) if !meta.is_empty() => {
+            format!("{label} · table · {meta} {}", if one { "row" } else { "rows" })
+        }
+        (_, kind) => format!("{label} · {}", kind.label()),
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
     use jnana_db::ObjectKind;
+
+    #[test]
+    fn object_tips_say_one_row_and_one_run() {
+        assert_eq!(object_tip("customers", ObjectKind::Table, "≈ 1", false), "customers · table · ≈ 1 row");
+        assert_eq!(object_tip("customers", ObjectKind::Table, "≈ 12k", false), "customers · table · ≈ 12k rows");
+        assert_eq!(object_tip("customers", ObjectKind::Table, "0", false), "customers · table · 0 rows");
+        assert_eq!(object_tip("customers", ObjectKind::Table, "", false), "customers · table");
+        // Under Often used the count is runs, not rows.
+        assert_eq!(object_tip("customers", ObjectKind::Table, "1", true), "customers · table · 1 run, 90 days");
+        assert_eq!(object_tip("orders", ObjectKind::View, "1,204", true), "orders · view · 1,204 runs, 90 days");
+        assert_eq!(object_tip("orders", ObjectKind::View, "view", false), "orders · view");
+    }
 
     fn obj(schema: &str, name: &str) -> DbObject {
         DbObject { schema: schema.into(), name: name.into(), kind: ObjectKind::Table, row_estimate: None, size_bytes: None }

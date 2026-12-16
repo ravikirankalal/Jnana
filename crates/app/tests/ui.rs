@@ -287,9 +287,15 @@ fn tab_menu_duplicates_and_closes_other_tabs(cx: &mut TestAppContext) {
 #[gpui_kit::test]
 fn a_run_finishing_out_of_sight_marks_its_tab_until_seen(cx: &mut TestAppContext) {
     let ui = boot(cx);
+    // Phase 21: the tab in front at launch is the scratch tab, drawn as its
+    // icon alone with the spinner as its one state mark (board PL), so the
+    // tab behind is a query tab.
+    // Known gap from phase 21 (mockup question): no unseen-run mark on the scratch tab.
+    ui.click(cx, "new-tab");
     let behind = ui.front(cx);
     ui.click(cx, "new-tab");
     let front = ui.front(cx);
+    assert_ne!(behind, front);
     ui.look(cx, |w, _| assert!(!shown(w, dot_id(&behind))));
 
     ui.replay_customers(cx, &behind);
@@ -370,7 +376,7 @@ fn a_fresh_tab_lists_what_to_do_next(cx: &mut TestAppContext) {
 fn without_an_open_connection_the_start_view_lists_the_saved_ones(cx: &mut TestAppContext) {
     let ui = boot(cx);
     let id = profile().id;
-    ui.click(cx, ElementId::Name(format!("close-connection-{id}").into()));
+    ui.disconnect(cx, id);
     assert!(ui.workspace.read_with(cx, |ws, _| ws.front_query()).is_none());
     let row = ElementId::Name(format!("start-row-{id}").into());
     ui.look(cx, |w, _| {
@@ -719,15 +725,12 @@ fn secondary_0_runs_the_table_query_from_anywhere_in_a_table_tab(cx: &mut TestAp
     let ui = boot(cx);
     let tab = ui.open_table(cx, "public", "orders");
     let table_query = table_query(cx, &tab);
-    ui.type_text(cx, "SELECT 1");
     ui.press(cx, "secondary-0");
-    assert_eq!(ui.run_requests(cx, &tab), vec![table_query.clone(); 2], "⌘0 runs the table query, not the editor's");
+    assert_eq!(ui.run_requests(cx, &tab), vec![table_query.clone(); 2], "⌘0 runs the table query");
 
-    // ⌘↵ runs the editor's statement; ⌘0 the table query again.
+    // Phase 22: a table tab has no editor, so ⌘↵ runs the table query too.
     ui.press(cx, "secondary-enter");
-    assert_ne!(ui.run_requests(cx, &tab).last(), Some(&table_query));
-    ui.press(cx, "secondary-0");
-    assert_eq!(ui.run_requests(cx, &tab).last(), Some(&table_query));
+    assert_eq!(ui.run_requests(cx, &tab), vec![table_query.clone(); 3], "⌘↵ runs the table query in a table tab");
 
     // In a regular tab ⌘0 does nothing.
     ui.press(cx, "secondary-t");
@@ -736,19 +739,49 @@ fn secondary_0_runs_the_table_query_from_anywhere_in_a_table_tab(cx: &mut TestAp
     assert!(ui.run_requests(cx, &query).is_empty());
 }
 
+/// Phase 22 (TT3): Open as query, at the path row's end, opens the table
+/// query in a new query tab on the same connection, not run; the table tab
+/// stays as it was.
 #[gpui_kit::test]
-fn run_file_and_explain_live_in_the_path_bar(cx: &mut TestAppContext) {
+fn open_as_query_opens_the_table_query_in_a_query_tab_not_run(cx: &mut TestAppContext) {
+    let ui = boot(cx);
+    let table = ui.open_table(cx, "public", "orders");
+    let sql = table_query(cx, &table);
+    ui.look(cx, |w, _| assert_eq!(w.find("open-as-query").label(), Some("Open as query, the table query in a new query tab, not run")));
+    ui.click(cx, "open-as-query");
+    let query = ui.front(cx);
+    assert_ne!(query, table);
+    query.read_with(cx, |t, cx| {
+        assert!(!t.is_table_tab());
+        assert_eq!(t.sql(cx), sql, "the table query, as the table tab runs it");
+    });
+    assert!(ui.run_requests(cx, &query).is_empty(), "not run");
+    assert_eq!(ui.run_requests(cx, &table).len(), 1, "the table tab ran only when it opened");
+}
+
+/// Copy SQL in a table tab copies its table query, the SQL a run sends,
+/// never the empty text of an editor it doesn't have.
+#[gpui_kit::test]
+fn copy_sql_in_a_table_tab_copies_its_table_query(cx: &mut TestAppContext) {
+    let ui = boot(cx);
+    let table = ui.open_table(cx, "public", "orders");
+    let sql = table_query(cx, &table);
+    let ws = ui.workspace.clone();
+    ui.act(cx, move |window, cx| ws.update(cx, |ws, cx| ws.run_command(jnana::ShellCommand::CopySql, window, cx)));
+    assert_eq!(ui.clipboard(cx).as_deref(), Some(sql.as_str()));
+}
+
+/// Phase 22: a table tab has no editor, so its path row has no Run file or
+/// Explain; the query tab bar keeps the inspector toggle.
+#[gpui_kit::test]
+fn a_table_tab_s_path_row_has_no_editor_commands(cx: &mut TestAppContext) {
     let ui = boot(cx);
     ui.open_table(cx, "public", "orders");
     ui.look(cx, |w, _| {
         let path = w.find("path-table").bounds();
-        let (run, explain) = (w.find("run-file").bounds(), w.find("explain").bounds());
-        for (name, b) in [("run file", run), ("explain", explain)] {
-            assert!((b.center().y - path.center().y).abs() < gpui_kit::px(4.), "{name} sits in the path bar row");
-        }
-        assert!(explain.left() < run.left(), "Explain, then Run file last");
+        assert!(!shown(w, "run-file"), "no Run file: nothing to run but the table query");
+        assert!(!shown(w, "explain"), "no Explain");
         assert!(!shown(w, "cancel-run"), "no separate Cancel while nothing runs");
-        assert!(!shown(w, "run"), "statements run from the gutter, not a Run button");
         let details = w.find("toggle-details").bounds();
         assert!(details.bottom() <= path.top(), "the query tab bar keeps the inspector toggle");
     });
@@ -771,8 +804,12 @@ fn the_inspector_sits_under_the_query_tab_bar_beside_the_path_bar(cx: &mut TestA
 #[gpui_kit::test]
 fn inspector_copies_and_inserts_column_names(cx: &mut TestAppContext) {
     let ui = boot(cx);
-    let tab = ui.open_table(cx, "public", "orders");
+    let table = ui.open_table(cx, "public", "orders");
     ui.settle_connection(cx);
+    // Insert goes into an editor: a query tab's, with the last table tab's
+    // table in the inspector (a table tab has none, below).
+    ui.press(cx, "secondary-t");
+    let tab = ui.front(cx);
     ui.press(cx, "secondary-i");
     let inspector = ui.workspace.read_with(cx, |ws, _| ws.inspector().clone());
     let id = profile().id;
@@ -809,8 +846,28 @@ fn inspector_copies_and_inserts_column_names(cx: &mut TestAppContext) {
 
     // Double-clicking a column inserts it too.
     ui.type_text(cx, ", ");
+    let customer_id = ElementId::Name("inspector-col-customer_id".into());
+    ui.look(cx, |w, _| assert!(shown(w, customer_id.clone()), "customer_id listed in the query tab"));
     ui.act(cx, |w, cx| w.double_click(ElementId::Name("inspector-col-customer_id".into()), cx));
     assert_eq!(tab.read_with(cx, |t, cx| t.sql(cx)), r#""Placed At", customer_id"#);
+
+    // Phase 22 (TT15): in a table tab there is no editor, so no Insert and
+    // a double-click does nothing.
+    ui.click(cx, "navigate-back");
+    assert_eq!(ui.front(cx), table);
+    // The table tab in front points the inspector at its table again, which
+    // reloads it; with no database, let that load end, then give its
+    // details once more.
+    ui.settle_connection(cx);
+    cx.run_until_parked();
+    let inspector = ui.workspace.read_with(cx, |ws, _| ws.inspector().clone());
+    ui.act(cx, move |_, cx| inspector.update(cx, |i, cx| i.show_loaded(id, orders_details(), cx)));
+    ui.act(cx, |w, cx| w.hover(ElementId::Name("inspector-col-status".into()), cx));
+    ui.look(cx, |w, _| assert!(!shown(w, "inspector-insert-status"), "no Insert in a table tab"));
+    ui.look(cx, |w, _| assert!(shown(w, customer_id.clone()), "customer_id listed in the table tab"));
+    ui.act(cx, |w, cx| w.double_click(ElementId::Name("inspector-col-customer_id".into()), cx));
+    assert_eq!(table.read_with(cx, |t, cx| t.sql(cx)), "", "nothing reaches a table tab");
+    assert_eq!(tab.read_with(cx, |t, cx| t.sql(cx)), r#""Placed At", customer_id"#, "nor the query tab behind it");
 }
 
 #[gpui_kit::test]
@@ -881,9 +938,11 @@ fn bracket_shortcuts_step_through_connection_tabs_and_wrap(cx: &mut TestAppConte
     ui.act(cx, move |window, cx| ws.update(cx, |ws, cx| ws.handle_intent(&jnana_ui::intent::Intent::OpenConnection(second), window, cx)));
     let front = |cx: &mut TestAppContext| ui.workspace.read_with(cx, |ws, _| ws.front_connection());
     assert_eq!(front(cx), Some(second));
-    ui.press(cx, "secondary-]");
+    // ⌃⌘] and ⌃⌘[ (Ctrl+Alt off macOS); ⌘] ⌘[ are Back and Forward now.
+    let keys = jnana_ui::actions::CONNECTION_KEYS;
+    ui.press(cx, &format!("{keys}-]"));
     assert_eq!(front(cx), Some(first), "wraps from the last to the first");
-    ui.press(cx, "secondary-[");
+    ui.press(cx, &format!("{keys}-["));
     assert_eq!(front(cx), Some(second), "wraps from the first to the last");
     // Leave the shared settings as they were for the other tests.
     ui.act(cx, |_, cx| {
@@ -962,7 +1021,8 @@ fn the_rail_switches_views_and_the_active_one_hides_the_sidebar(cx: &mut TestApp
     ui.look(cx, |w, _| {
         assert_eq!(w.find("explorer-name").label(), Some("Database"));
         let rail = w.find("sidebar-rail").bounds();
-        assert_eq!(rail.size.width, gpui_kit::px(40.), "the rail is 40px wide");
+        // Phase 21: 36px rail buttons in a 44px rail.
+        assert_eq!(rail.size.width, gpui_kit::px(44.), "the rail is 44px wide");
     });
 
     ui.click(cx, "rail-scripts");
@@ -1128,7 +1188,7 @@ fn preferences_scripts_sets_where_new_scripts_are_saved(cx: &mut TestAppContext)
 fn scripts_view_without_a_connection_says_how_to_get_one(cx: &mut TestAppContext) {
     let ui = boot(cx);
     let id = profile().id;
-    ui.click(cx, ElementId::Name(format!("close-connection-{id}").into()));
+    ui.disconnect(cx, id);
     ui.press(cx, "secondary-shift-e");
     ui.look(cx, |w, _| assert!(has_visible_label(w, "Open a connection to see its scripts")));
 }

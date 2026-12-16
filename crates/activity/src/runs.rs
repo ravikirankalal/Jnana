@@ -368,6 +368,7 @@ mod tests {
                 ..Default::default()
             }),
             name: None,
+            ..Default::default()
         }
     }
 

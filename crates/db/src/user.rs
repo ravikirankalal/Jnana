@@ -432,10 +432,10 @@ impl UserSession {
         let script = script.to_string();
         let file = req.run_source();
         let names = Arc::new(req.names.clone());
-        let agent = req.agent.clone();
+        let (agent, tab) = (req.agent.clone(), req.tab);
         self.start_owned(move |s| async move {
             let run = RUN_SOURCE.scope(file, RUN_NAMES.scope(names, s.stream_as(gate::Source::Typed, &script, row_limit, req, tx)));
-            crate::as_run_of(agent, run).await
+            crate::as_run_of(agent, tab, run).await
         })
     }
 
@@ -449,9 +449,9 @@ impl UserSession {
         tx: tokio::sync::mpsc::Sender<StreamEvent>,
     ) -> (RunHandle, RunDone<Gated<()>>) {
         let script = script.to_string();
-        let agent = req.agent.clone();
+        let (agent, tab) = (req.agent.clone(), req.tab);
         self.start_owned(move |s| async move {
-            crate::as_run_of(agent, UNRECORDED.scope((), s.stream_as(gate::Source::Generated, &script, row_limit, req, tx))).await
+            crate::as_run_of(agent, tab, UNRECORDED.scope((), s.stream_as(gate::Source::Generated, &script, row_limit, req, tx))).await
         })
     }
 
@@ -460,10 +460,10 @@ impl UserSession {
         let script = script.to_string();
         let file = req.run_source();
         let names = Arc::new(req.names.clone());
-        let agent = req.agent.clone();
+        let (agent, tab) = (req.agent.clone(), req.tab);
         self.start_owned(move |s| async move {
             let run = RUN_SOURCE.scope(file, RUN_NAMES.scope(names, s.script_as(gate::Source::Typed, &script, row_limit, req)));
-            crate::as_run_of(agent, run).await
+            crate::as_run_of(agent, tab, run).await
         })
     }
 
@@ -489,10 +489,10 @@ impl UserSession {
         let typed = typed.map(str::to_string);
         let file = req.run_source();
         let names = Arc::new(req.names.clone());
-        let agent = req.agent.clone();
+        let (agent, tab) = (req.agent.clone(), req.tab);
         self.start_owned(move |s| async move {
             let run = RUN_SOURCE.scope(file, RUN_NAMES.scope(names, s.console_as(&stmt, typed.as_deref(), row_limit, req)));
-            crate::as_run_of(agent, run).await
+            crate::as_run_of(agent, tab, run).await
         })
     }
 
@@ -675,9 +675,9 @@ impl UserSession {
         req: RunRequest,
     ) -> (RunHandle, RunDone<Gated<Vec<StatementResult>>>) {
         let script = script.to_string();
-        let agent = req.agent.clone();
+        let (agent, tab) = (req.agent.clone(), req.tab);
         self.start_owned(move |s| async move {
-            crate::as_run_of(agent, UNRECORDED.scope((), s.script_as(gate::Source::Generated, &script, row_limit, req))).await
+            crate::as_run_of(agent, tab, UNRECORDED.scope((), s.script_as(gate::Source::Generated, &script, row_limit, req))).await
         })
     }
 
@@ -693,18 +693,18 @@ impl UserSession {
         let src = src.to_string();
         let file = req.run_source();
         let names = Arc::new(req.names.clone());
-        let agent = req.agent.clone();
+        let (agent, tab) = (req.agent.clone(), req.tab);
         self.start_owned(move |s| async move {
             let run = RUN_SOURCE.scope(file, RUN_NAMES.scope(names, s.statement_at(&src, cursor, row_limit, req)));
-            crate::as_run_of(agent, run).await
+            crate::as_run_of(agent, tab, run).await
         })
     }
 
     /// The server's plan for one statement (see [`UserSession::explain`]).
     pub fn start_explain(self: &Arc<Self>, sql_text: &str, analyze: bool, req: RunRequest) -> (RunHandle, RunDone<Result<Gated<Plan>>>) {
         let sql_text = sql_text.to_string();
-        let agent = req.agent.clone();
-        self.start_owned(move |s| async move { crate::as_run_of(agent, s.explain(&sql_text, analyze, req)).await })
+        let (agent, tab) = (req.agent.clone(), req.tab);
+        self.start_owned(move |s| async move { crate::as_run_of(agent, tab, s.explain(&sql_text, analyze, req)).await })
     }
 
     /// Whether the current owned run (if any) may send its next statement.
@@ -849,24 +849,29 @@ impl UserSession {
         }
     }
 
-    /// What the server said about the statement that just ran on this
-    /// session, read right after it (a query tab's run, per statement):
-    /// PostgreSQL's notices (already in `sink`); MySQL's SHOW WARNINGS when
-    /// the statement reported any; Oracle's DBMS_OUTPUT once enabled. The
-    /// reads are logged as Internal activity; a failed one adds nothing.
-    async fn statement_notices(&self, stmt: &str, sink: &mut stream::Sink<'_>) -> Vec<crate::Notice> {
-        let mut notices = sink.take_notices();
-        if !self.actor.usable() {
-            return notices;
+    /// What the server said about the user statement that just ran on this
+    /// session (`sent`: it reached the server), read in `exec` before the
+    /// statement is logged, so its Activity row carries them: PostgreSQL's
+    /// notices (already in `sink`); MySQL's SHOW WARNINGS rows when the
+    /// statement reported any (read in `send`, right after it); and when
+    /// `sink` reads output (a query tab's run) Oracle's DBMS_OUTPUT once
+    /// enabled. Each is kept as the server said it. The DBMS_OUTPUT read is
+    /// returned as `(elapsed, status)` for the caller to log as Internal
+    /// activity right after the statement's own row; a failed read adds no
+    /// notices.
+    async fn statement_notices(
+        &self,
+        stmt: &str,
+        sink: &stream::Sink<'_>,
+        sent: bool,
+    ) -> (Vec<crate::Notice>, Option<(Duration, Result<String, String>)>) {
+        let mut notices = sink.notices().to_vec();
+        if !sent {
+            return (notices, None);
         }
-        // A plain query (top-level SELECT / WITH … SELECT) skips the
-        // DBMS_OUTPUT read: one round trip less per query. A line a function
-        // in it wrote comes with the next statement's output instead.
-        if self.engine() == Engine::Oracle && reads_no_output(stmt) {
-            return notices;
-        }
+        let mut output_read = None;
         match self.engine() {
-            // Read right after the statement (see `exec`), not now: Jnana's
+            // Read right after the statement (see `send`), not now: Jnana's
             // own follow-up queries may have replaced the server's list.
             Engine::MySql if sink.warnings() > 0 => {
                 for (level, code, message) in self.warning_rows() {
@@ -878,7 +883,15 @@ impl UserSession {
                     notices.push(crate::Notice { severity, message: format!("{message} (Code {code})"), detail: None, hint: None });
                 }
             }
-            Engine::Oracle if self.output_enabled.load(Ordering::Relaxed) => {
+            // A plain query (top-level SELECT / WITH … SELECT) skips the
+            // DBMS_OUTPUT read: one round trip less per query. A line a
+            // function in it wrote comes with the next statement's output.
+            Engine::Oracle
+                if sink.reads_output()
+                    && self.output_enabled.load(Ordering::Relaxed)
+                    && !reads_no_output(stmt)
+                    && self.actor.usable() =>
+            {
                 let backend = self.backend();
                 if let crate::SessionBackend::Oracle(o) = &*backend {
                     let started = Instant::now();
@@ -887,7 +900,7 @@ impl UserSession {
                         Ok(lines) => Ok(format!("{} lines", lines.len())),
                         Err(e) => Err(format!("{e:#}")),
                     };
-                    self.tracer.record(Origin::Internal, "-- read DBMS_OUTPUT", started, status);
+                    output_read = Some((started.elapsed(), status));
                     if let Ok(lines) = r {
                         notices.extend(lines.into_iter().map(|message| crate::Notice { severity: "OUTPUT", message, detail: None, hint: None }));
                     }
@@ -895,7 +908,7 @@ impl UserSession {
             }
             _ => {}
         }
-        notices
+        (notices, output_read)
     }
 
     /// Runs a query on the session directly on the backend (all its rows),
@@ -951,6 +964,17 @@ impl UserSession {
         progress: impl Fn(Stage, StageState) + Send + Sync,
         announce: bool,
     ) -> Result<(), ConnectError> {
+        // Jnana's own rows say what each step was for (reconnect, settings
+        // restored, server checked), not "read the catalog".
+        crate::opening(crate::Opening::Again, self.replace_session_now(progress, announce)).await
+    }
+
+    async fn replace_session_now(
+        &self,
+        progress: impl Fn(Stage, StageState) + Send + Sync,
+        announce: bool,
+    ) -> Result<(), ConnectError> {
+        use crate::OwnKind;
         let _one_at_a_time = self.shared.reconnecting.lock().await;
         self.actor.apply(session::Input::ReconnectStarted);
         let label = format!("-- reconnect {} {} {}", self.engine().label(), self.profile().target(), self.id);
@@ -976,11 +1000,11 @@ impl UserSession {
         // in, as when the terminal opened: no statement runs on it with
         // DBMS_OUTPUT off, so no output is lost after a reconnect.
         if self.id.is_terminal() && self.engine() == Engine::Oracle {
-            crate::console::terminal_setup_on(self, &backend).await;
+            crate::as_own(OwnKind::RestoreSettings, crate::console::terminal_setup_on(self, &backend)).await;
         }
         // A query tab's Oracle session gets it back too (unless the user
         // turned it off), before any statement runs on it.
-        let output_on = self.enable_tab_output_on(&backend).await;
+        let output_on = crate::as_own(OwnKind::RestoreSettings, self.enable_tab_output_on(&backend)).await;
         let address = backend.target();
         let mut old = None;
         // The swap and the new epoch go together (see `Session::apply_with`).
@@ -1002,7 +1026,7 @@ impl UserSession {
         self.confirm_applied.store(p.engine == Engine::MySql && p.engine.capabilities().confirm_commits_turns_autocommit_off && p.confirms_commits(), Ordering::Relaxed);
         self.output_enabled.store(output_on, Ordering::Relaxed);
         self.server_read_only.store(false, Ordering::Relaxed);
-        let _ = self.refresh_current_schema().await;
+        let _ = crate::as_own(OwnKind::ServerCheck, self.refresh_current_schema()).await;
         let _ = tokio::time::timeout(Duration::from_secs(2), old.close()).await;
         Ok(())
     }
@@ -1447,9 +1471,24 @@ impl UserSession {
                 crate::current_run_agent().or_else(|| self.agent_tag.as_ref().and_then(|t| t.active_note())),
             );
         }
-        match input.bound {
-            Some(bound) => self.tracer.record_bound(origin, bound, started, status),
-            None => self.tracer.record(origin, stmt, started, status),
+        // The user's statement row carries what the server said about it
+        // (also when it failed); a query tab's run reads them back from
+        // the sink for its summary.
+        let output_read = if origin == Origin::User && purpose == session::Purpose::Statement {
+            let (notices, output_read) = self.statement_notices(stmt, sink, sent).await;
+            sink.set_notices(notices.clone());
+            self.tracer.record_with_notices(origin, stmt, input.bound, elapsed, status, notices);
+            output_read
+        } else {
+            match input.bound {
+                Some(bound) => self.tracer.record_bound(origin, bound, started, status),
+                None => self.tracer.record(origin, stmt, started, status),
+            }
+            None
+        };
+        // Logged after the statement whose output it read.
+        if let Some((took, status)) = output_read {
+            self.tracer.record_with_notices(Origin::Internal, "-- read DBMS_OUTPUT", None, took, status, Vec::new());
         }
         if schema_may_have_changed {
             // Logged after the statement that caused it.
@@ -1761,13 +1800,14 @@ impl UserSession {
                     if tx.send(StreamEvent::Started { stmt: i, sql: stmt.clone() }).await.is_err() {
                         break;
                     }
-                    let mut sink = stream::Sink::stream(row_limit, &tx, i);
+                    let mut sink = stream::Sink::stream(row_limit, &tx, i).reading_output();
                     let r = RUN_STATEMENT
                         .scope(i, self.exec(Stmt::from(&stmt), &mut sink, Origin::User, source, session::Purpose::Statement))
                         .await;
                     let failed = matches!(r.outcome, StreamOutcome::Error(_) | StreamOutcome::Unknown(_));
-                    // Read now, before the next statement can raise its own.
-                    let notices = if r.sent { self.statement_notices(&stmt, &mut sink).await } else { sink.take_notices() };
+                    // Read by `exec` right after the statement, before the
+                    // next one can raise its own; its Activity row has them.
+                    let notices = sink.take_notices();
                     let summary = StreamSummary {
                         notices,
                         kind: self.engine().dialect().statement_kind(&stmt),
@@ -1891,10 +1931,16 @@ impl UserSession {
         }
         let mut results = Vec::with_capacity(snap.not_restored.len());
         for stmt in snap.not_restored {
-            let req = RunRequest { expect_epoch: req.expect_epoch.or(Some(epoch)), ..RunRequest::default() };
+            let req = RunRequest { expect_epoch: req.expect_epoch.or(Some(epoch)), tab: req.tab, ..RunRequest::default() };
+            let tab = req.tab;
             match self.gated_run(gate::Source::Generated, std::slice::from_ref(&stmt), req).await {
                 Ok(approved) => results.push(
-                    APPROVED.scope(approved, UNRECORDED.scope((), self.run_one(&stmt, 0, Origin::User, gate::Source::Generated))).await,
+                    crate::RUN_TAB
+                        .scope(
+                            tab,
+                            APPROVED.scope(approved, UNRECORDED.scope((), self.run_one(&stmt, 0, Origin::User, gate::Source::Generated))),
+                        )
+                        .await,
                 ),
                 Err(GateStop::Refused(r)) if matches!(r.reason, RefuseReason::SessionReplaced { .. } | RefuseReason::SessionLost) => {
                     return Gated::Refused(r);
@@ -1995,9 +2041,16 @@ impl UserSession {
     /// MySQL update 0 or 1); any failure rolls everything back. Waits for a
     /// run of the session to finish.
     pub async fn apply_edits(&self, plan: &sql::EditPlan) -> Result<AppliedEdits> {
+        self.apply_edits_for(plan, None).await
+    }
+
+    /// [`UserSession::apply_edits`] from the tab tagged `tab` (see
+    /// [`RunRequest::tab`]): every row it logs (the BEGIN, each step, the
+    /// COMMIT or ROLLBACK) carries the tag.
+    pub async fn apply_edits_for(&self, plan: &sql::EditPlan, tab: Option<u64>) -> Result<AppliedEdits> {
         let _lock = self.run_lock.lock().await;
         // In Activity, not in History: the user reviewed edits, not SQL.
-        UNRECORDED.scope((), self.apply_edits_in_transaction(plan)).await
+        crate::RUN_TAB.scope(tab, UNRECORDED.scope((), self.apply_edits_in_transaction(plan))).await
     }
 
     /// The literal style of this session, for previews (MySQL: from

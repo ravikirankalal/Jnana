@@ -153,10 +153,17 @@ fn intents_navigate_from_one_place(cx: &mut TestAppContext) {
     let ws = ui.workspace.clone();
     ui.act(cx, move |window, cx| ws.update(cx, |ws, cx| ws.handle_intent(&Intent::GoToTab(TabTarget::LastTableTab), window, cx)));
     assert_eq!(ui.front(cx).entity_id(), table.entity_id(), "Go to tab");
-    // Insert column name reaches the front editor.
+    // Insert column name never reaches a table tab (phase 22: no editor)...
     let ws = ui.workspace.clone();
     ui.act(cx, move |window, cx| ws.update(cx, |ws, cx| ws.handle_intent(&Intent::InsertText("status".into()), window, cx)));
-    assert!(table.read_with(cx, |t, cx| t.sql(cx)).contains("status"));
+    assert!(!table.read_with(cx, |t, cx| t.sql(cx)).contains("status"));
+    // ...and reaches the front query tab's editor.
+    ui.click(cx, "navigate-back");
+    let query = ui.front(cx);
+    assert_ne!(query.entity_id(), table.entity_id());
+    let ws = ui.workspace.clone();
+    ui.act(cx, move |window, cx| ws.update(cx, |ws, cx| ws.handle_intent(&Intent::InsertText("status".into()), window, cx)));
+    assert!(query.read_with(cx, |t, cx| t.sql(cx)).contains("status"));
     // Hide details closes the inspector.
     let ws = ui.workspace.clone();
     ui.act(cx, move |window, cx| ws.update(cx, |ws, cx| ws.handle_intent(&Intent::HideDetails, window, cx)));

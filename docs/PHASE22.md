@@ -2,7 +2,7 @@
 
 Phase 22 builds what the user approved on the canvas "Jnana phase 22: table tab" (slug `c5d8f054-1fde-4074-8731-516a76e61ace`, https://claude.ai/artifact/RS12a8JGZUW4pxk2U6NTuf) on 16 Dec 2026: board TT (version 1797434057-81fb), then the Aggregation change to TT5/TT5b and board DS22 (version 1797435429-e5fa). The local mirror is `docs/prototype/phase22-table-tab/` (`TT.dc.html`, `DS22.dc.html`, `Main.dc.html`, `DSMain.dc.html`). The canvas is the blueprint: draw any change there first.
 
-Status: **design approved, nothing built.** Branch `fix/run8-leftovers` also carries the Run 8–10 fixes (see "Also on this branch").
+Status: **built on branch `phase22/table-tab`, QA screenshots taken** (see "Status" at the end). Branch `fix/run8-leftovers` also carries the Run 8–10 fixes (see "Also on this branch").
 
 ## Why
 A table tab exists to look at a table's data. Its SQL editor duplicated the query bar, which already shows the query as pills and as SQL. Viewing and editing schema is out of scope here (Table details ⌘I stays; a schema tab comes later); the most a table tab says about schema is each column's type.
@@ -52,3 +52,16 @@ Each owner confirms the plan against the code before starting; split into ticket
 Agents wait while the user decides (dialogs, palette, dropdown menus, the connection menu; not right-click menus), each held call ends at its own wait with `needs_user` / `user_deciding`, names what is open everywhere, and lists the statement in `not_run`; held time shows in the block and the answer (`held_ms`, `held_for`); a session that says goodbye frees its name and connections at once; the terminal draws only blocks near the view and saves transcripts in the background (the 7,000-row freeze); Postgres user-defined types are named; an agent's Autocommit mode is pinned; table tabs show the table's own schema. QA Runs 8–10 are in `docs/qa/MASTER-QUERIES.md`.
 
 Known gaps: right-click context menus don't hold agents (the kit has no open/close callback); a held call with no connection open at all shows only in the status bar and terminal strips; the terminal clock repaints the whole tab once a second.
+
+## Status
+**Built** (decisions 1–13 and DS22 parts 1–6): the table tab has no editor, output bar or Messages; the path row ends with run time, Edit, Raw, Copy, Export and Open as query; a failed, refused, cancelled or lost load shows in place of the grid with Retry and Copy error; server notices go to Activity; the paging line's Activity toggle docks this tab's own Activity (rows carry `RunRequest.tab` / `ActivityEntry.tab`, `apply_edits_for` included); Group by and the column menu's Count, Sum and Average; moving columns and the "n hidden" chip; recent views (10 per table, `table-views.json`) with ⌥⌘[ ⌥⌘]; ⌘↵ and ⌘F in table tabs. QA screenshots (2x, Postgres and MariaDB, dark and light) are in the branch.
+
+**Known gaps**
+- The Views list is not the kit List component (a hand-built list of `ViewRow`s in a Popover).
+- A column header does not stay highlighted while its menu is open.
+- The docked panel has no shadow (the kit has no upward shadow token); it has a hairline top edge.
+- Phase 21 gaps found in QA, for the user to decide by mockup: no unseen-run mark on the scratch tab, and no scanning mark on the connection switcher's "+".
+
+**Tested**: the workspace test suite passes; the live suite passes 42 of 42 on Postgres, MariaDB and Oracle FREEPDB1; QA covered Postgres and MariaDB in dark and light and smoke-tested Oracle in both (screenshots in `docs/screenshots/qa-phase22/`).
+
+**Not tested live**: the refused and held states and the ⌘↵/⌘F guard behind an agent's prompt (they need an approval to produce; headless tests cover them). Skipped live checks that need grants or seeds the local test user lacks: the MariaDB and Oracle `lab` fetch timing, `live_console_mysql_without_process`, Oracle kill and cancel.

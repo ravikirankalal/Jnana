@@ -197,6 +197,10 @@ pub struct Inspector {
     /// The table tab the details come from, named while a regular query tab
     /// is in front ("From tab orders, the last table tab you used").
     from_tab: Option<SharedString>,
+    /// The tab in front has an editor to insert a column name into (a
+    /// regular query tab). Phase 22: a table tab has none, so double-click
+    /// does nothing there and Insert at cursor is not offered.
+    can_insert: bool,
     /// "Copied 7 names", shown in place of Copy all names for a moment.
     copied_names: Option<(usize, Task<()>)>,
     /// Per connection, the schema snapshot the inspector last saw (`None`:
@@ -243,6 +247,7 @@ impl Inspector {
             ddl_in_editor: None,
             stale: false,
             from_tab: None,
+            can_insert: true,
             copied_names: None,
             schemas_seen: HashMap::new(),
             slot: MetaSlot::new(),
@@ -320,6 +325,23 @@ impl Inspector {
         }
     }
 
+    /// Whether the tab in front has an editor to insert into. The shell sets
+    /// it whenever the front tab changes: `false` for a table tab (phase 22:
+    /// no editor), `true` for a regular query tab. While `false`,
+    /// double-clicking a column does nothing and the row's Insert button and
+    /// its menu's Insert at cursor are not shown; Copy name stays.
+    pub fn set_can_insert(&mut self, can_insert: bool, cx: &mut Context<Self>) {
+        if self.can_insert != can_insert {
+            self.can_insert = can_insert;
+            cx.notify();
+        }
+    }
+
+    /// See [`Inspector::set_can_insert`].
+    pub fn can_insert(&self) -> bool {
+        self.can_insert
+    }
+
     /// The table tab named in the "From tab …" bar, if shown.
     pub fn from_tab(&self) -> Option<&SharedString> {
         self.from_tab.as_ref()
@@ -357,7 +379,11 @@ impl Inspector {
     }
 
     /// Insert at cursor: the column name, quoted when the engine needs it.
+    /// Nothing while the tab in front has no editor (a table tab).
     fn insert_name(&mut self, name: &str, cx: &mut Context<Self>) {
+        if !self.can_insert {
+            return;
+        }
         let engine = self.object.as_ref().and_then(|o| self.connections.read(cx).profile(o.0).map(|p| p.engine));
         let text = match engine {
             Some(engine) => jnana_db::sql::quote_ident(name, engine),
@@ -763,6 +789,7 @@ impl Inspector {
         let muted = theme.muted_foreground;
         let mono = theme.mono_font_family.clone();
         let entity = cx.entity().downgrade();
+        let can_insert = self.can_insert;
         v_flex()
             .py(rems(0.375))
             .children(d.columns.iter().map(|c| {
@@ -787,9 +814,10 @@ impl Inspector {
                     .gap_2()
                     .text_sm()
                     .hover(|style| style.bg(theme.list_hover))
-                    // Double-clicking a column puts its name in the editor.
+                    // Double-clicking a column puts its name in the editor;
+                    // nothing in a table tab, which has none (phase 22).
                     .on_click(move |event, _, cx| {
-                        if event.click_count() == 2 {
+                        if can_insert && event.click_count() == 2 {
                             _ = click_entity.update(cx, |this, cx| this.insert_name(&click_name, cx));
                         }
                     })
@@ -846,17 +874,19 @@ impl Inspector {
                                         cx.write_to_clipboard(ClipboardItem::new_string(copy_name.clone()));
                                     }),
                             )
-                            .child(
-                                Button::new(ElementId::Name(format!("inspector-insert-{}", c.name).into()))
-                                    .ghost()
-                                    .xsmall()
-                                    .icon(AppIcon::Insert)
-                                    .accessibility_label(format!("Insert {} at the cursor", c.name))
-                                    .tooltip("Insert at cursor\nor double-click the name")
-                                    .on_click(move |_, _, cx| {
-                                        _ = insert_entity.update(cx, |this, cx| this.insert_name(&insert_name, cx));
-                                    }),
-                            ),
+                            .when(can_insert, |row| {
+                                row.child(
+                                    Button::new(ElementId::Name(format!("inspector-insert-{}", c.name).into()))
+                                        .ghost()
+                                        .xsmall()
+                                        .icon(AppIcon::Insert)
+                                        .accessibility_label(format!("Insert {} at the cursor", c.name))
+                                        .tooltip("Insert at cursor\nor double-click the name")
+                                        .on_click(move |_, _, cx| {
+                                            _ = insert_entity.update(cx, |this, cx| this.insert_name(&insert_name, cx));
+                                        }),
+                                )
+                            }),
                     )
                     .when_some(c.default.clone(), |this, default| {
                         let tip: SharedString = format!("{} · default {default}", c.name).into();
@@ -865,10 +895,13 @@ impl Inspector {
                     .context_menu(move |menu, _, _| {
                         let insert = menu_entity.clone();
                         let (copy_name, insert_name) = (name.clone(), name.clone());
-                        menu.item(PopupMenuItem::new("Copy name").on_click(move |_, _, cx| {
+                        let menu = menu.item(PopupMenuItem::new("Copy name").on_click(move |_, _, cx| {
                             cx.write_to_clipboard(ClipboardItem::new_string(copy_name.clone()));
-                        }))
-                        .item(PopupMenuItem::new("Insert at cursor").on_click(move |_, _, cx| {
+                        }));
+                        if !can_insert {
+                            return menu;
+                        }
+                        menu.item(PopupMenuItem::new("Insert at cursor").on_click(move |_, _, cx| {
                             _ = insert.update(cx, |this, cx| this.insert_name(&insert_name, cx));
                         }))
                     })

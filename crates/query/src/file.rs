@@ -126,9 +126,17 @@ pub(crate) fn is_unsaved(state: &SaveState) -> bool {
 /// How an opened file becomes a tab.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub(crate) enum Opened {
-    /// The header names a table of this connection that exists: a table
-    /// tab on it, the editor holding the text below the header.
-    Table { header: ScriptHeader, schema: String, table: String, body: String },
+    /// The header names a table of this connection that exists. Since phase
+    /// 22 it opens as a file tab holding the text below the header (a table
+    /// tab has no editor); the table is kept for tests and later use.
+    Table {
+        header: ScriptHeader,
+        #[cfg_attr(not(test), allow(dead_code))]
+        schema: String,
+        #[cfg_attr(not(test), allow(dead_code))]
+        table: String,
+        body: String,
+    },
     /// A regular tab with the whole text. `missing` names the table of a
     /// header for this connection that does not exist.
     Query { text: String, missing: Option<String> },

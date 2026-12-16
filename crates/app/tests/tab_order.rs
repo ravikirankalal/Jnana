@@ -141,7 +141,10 @@ fn reopening_a_connection_keeps_the_mixed_order(cx: &mut TestAppContext) {
     let before = kinds(&ui, cx);
     assert_eq!(before, vec!["SELECT 'first';".to_string(), "terminal".into(), "SELECT 'second';".into()]);
     ui.act(cx, |window, cx| ui.workspace.update(cx, |ws, cx| ws.request_close_connection(id, window, cx)));
-    cx.run_until_parked();
+    // Phase 21: closing asks once; without the answer nothing closed and
+    // this test passed without reopening anything.
+    ui.confirm_disconnect(cx);
+    assert!(!ui.workspace.read_with(cx, |ws, _| ws.open_connections().contains(&id)), "closed");
     ui.act(cx, |window, cx| ui.workspace.update(cx, |ws, cx| ws.open_connection(id, window, cx)));
     cx.run_until_parked();
     assert_eq!(kinds(&ui, cx), before, "the same tabs come back in the same mixed order");

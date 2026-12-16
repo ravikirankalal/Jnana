@@ -99,7 +99,7 @@ Documented tab-strip sizes (phase 6, decision 17; one bar since phase 21):
 One family: Lucide, the set GPUI Kit's components already draw. Code names the
 concept, not the glyph (`jnana_ui::AppIcon`), so a concept looks the same on
 every surface and no glyph means two things. The table lists every `AppIcon`
-(65 in `crates/ui/src/icons.rs`); a new concept gets a row here and a variant
+(94 in `crates/ui/src/icons.rs`); a new concept gets a row here and a variant
 there, together.
 
 | Concept | Icon | Where |
@@ -158,6 +158,10 @@ there, together.
 | Disclosure open · closed | `chevron-down` · `chevron-right` | Result history rows |
 | Results not kept (Keep results off) | `eye-off` | Result history |
 | A statement that writes | `pencil` | Result history |
+| Compute a value (Aggregation's Σ) | `sigma` | a table tab's column menu (Count, Sum, Average) |
+| Sort mark: not sorted · ascending · descending | `arrow-up-down` · `arrow-up` · `arrow-down` | a table tab's column headers (marks grid) |
+| A column's filter mark | `funnel` | a table tab's column headers; the query bar's own Filter stays `list-filter` |
+| Open as query | the Query kind icon (`file-code`, query hue) | a table tab's path row, tab menu and palette |
 
 Rules:
 
@@ -443,6 +447,12 @@ mistake a SQL client allows, so the bar spends its colour only there.
 - Empty states are command lists with shortcuts; no connection lists saved connections.
 - Sidebar: Favorites, Recent, schemas; row "⋯" menu; Group and sort (by schema/type, by name/size).
 - Pane layout is remembered in `layout.json` beside the preferences.
+
+## Table tab parts (phase 22, board DS22)
+
+- Bar buttons (`IconButton::in_bar`) are 24 px squares, icon only. The label slides out (`RevealLabel`) on hover or focus: 120 ms hover intent, 150 ms ease-out, 100 ms back; with reduced motion it shows without sliding. Name and shortcut sit in the tooltip; a disabled button gives its reason there.
+- The docked Activity panel (`DockedPanel`) has a hairline top edge and no upward shadow. The kit has no shadow token that points up, so this is a known gap against the board.
+- The panel's resize grip is 6 px tall but drags in its top 4 px. It is also a focus stop: ↑ and ↓ resize by 8 px (⇧ by 32), Home and End go to the largest and smallest.
 
 ## Results: raw view and copy (approved canvas "Jnana results: raw view and copy")
 

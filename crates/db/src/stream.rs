@@ -86,8 +86,13 @@ pub(crate) struct Sink<'a> {
     /// MySQL: what a statement returned after its first result set (a
     /// CALL's further SELECTs, its final OK, an error part-way).
     more: Vec<More>,
-    /// PostgreSQL: the notices the statement raised, in order.
+    /// PostgreSQL: the notices the statement raised, in order. After a
+    /// user statement ran: everything the server said about it (see
+    /// `UserSession::exec`).
     notices: Vec<Notice>,
+    /// A query tab's run: the statement's server output (Oracle's
+    /// DBMS_OUTPUT) is read right after it, before it is logged.
+    reads_output: bool,
 }
 
 /// Something the server said about a statement: a PostgreSQL notice
@@ -186,7 +191,24 @@ impl<'a> Sink<'a> {
             note: None,
             more: Vec::new(),
             notices: Vec::new(),
+            reads_output: false,
         }
+    }
+
+    /// The same sink, reading the statement's server output (Oracle's
+    /// DBMS_OUTPUT) right after it runs (a query tab's run).
+    pub fn reading_output(mut self) -> Self {
+        self.reads_output = true;
+        self
+    }
+
+    pub fn reads_output(&self) -> bool {
+        self.reads_output
+    }
+
+    /// Replaces the notices (everything the server said, once read).
+    pub fn set_notices(&mut self, notices: Vec<Notice>) {
+        self.notices = notices;
     }
 
     /// The most rows a result may hold (later result sets are cut there too).

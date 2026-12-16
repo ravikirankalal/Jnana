@@ -323,14 +323,14 @@ impl ControlLane {
         match opened {
             Ok(mut c) => {
                 *self.pid.write() = tokio::time::timeout(LANE_IO, c.session_id()).await.ok().flatten();
-                tracer.record(Origin::Internal, &label, started, Ok("opened".into()));
+                crate::as_own_now(crate::OwnKind::Reconnect, || tracer.record(Origin::Internal, &label, started, Ok("opened".into())));
                 if let Some(old) = self.conn.lock().await.replace(c) {
                     old.close().await;
                 }
                 Ok(())
             }
             Err(e) => {
-                tracer.record(Origin::Internal, &label, started, Err(e.clone()));
+                crate::as_own_now(crate::OwnKind::Reconnect, || tracer.record(Origin::Internal, &label, started, Err(e.clone())));
                 Err(e)
             }
         }
@@ -353,7 +353,7 @@ impl ControlLane {
         match self.path() {
             CancelPath::Break => return Err(CancelError::Failed("the break is sent by the session".into())),
             CancelPath::Unavailable(CancelUnavailable::LaneFailed { .. }) => {
-                match self.open(to, tracer).await {
+                match crate::opening(crate::Opening::Again, self.open(to, tracer)).await {
                     Ok(()) => {
                         self.set_path(CancelPath::ControlSession);
                         reopened = true;
@@ -380,7 +380,7 @@ impl ControlLane {
         };
         // A lane found dead (by its ping or a cancel) was emptied: reopen.
         if !reopened && self.conn.lock().await.is_none() {
-            match self.open(to, tracer).await {
+            match crate::opening(crate::Opening::Again, self.open(to, tracer)).await {
                 Ok(()) => reopened = true,
                 Err(message) => {
                     let u = CancelUnavailable::LaneFailed { message };

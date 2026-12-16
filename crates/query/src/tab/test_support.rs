@@ -78,6 +78,9 @@ impl QueryTab {
     /// Plays a finished run of a table tab's table query (⌘0), as
     /// [`Self::replay_run`] does, so its results are the table's own.
     pub fn replay_table_run(&mut self, engine: Engine, events: Vec<StreamEvent>, window: &mut Window, cx: &mut Context<Self>) {
+        // This is the run the tab's first load waited for (a test has no
+        // connection to connect): it starts, as a real one takes `pending`.
+        self.pending = None;
         self.begin_outputs(1);
         self.run_kind = Some(super::RunKind::Table);
         let row_limit = jnana_ui::AppPrefs::global(cx).row_limit();

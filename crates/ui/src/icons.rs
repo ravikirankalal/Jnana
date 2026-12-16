@@ -193,10 +193,21 @@ pub enum AppIcon {
     Left,
     /// A transaction rolled back: Lucide undo.
     RolledBack,
+    /// Phase 22 (DS22): compute a value (Aggregation's Σ): Lucide sigma.
+    Compute,
+    /// A column header's sort mark, not sorted: Lucide arrow-up-down.
+    SortIdle,
+    /// Sorted ascending: Lucide arrow-up.
+    SortUp,
+    /// Sorted descending: Lucide arrow-down.
+    SortDown,
+    /// A column header's filter mark: Lucide funnel (the query bar's own
+    /// Filter stays list-filter).
+    ColumnFilter,
 }
 
 impl AppIcon {
-    pub const ALL: [AppIcon; 89] = [
+    pub const ALL: [AppIcon; 94] = [
         Self::Brand,
         Self::Connections,
         Self::Release,
@@ -286,6 +297,11 @@ impl AppIcon {
         Self::DryRun,
         Self::Left,
         Self::RolledBack,
+        Self::Compute,
+        Self::SortIdle,
+        Self::SortUp,
+        Self::SortDown,
+        Self::ColumnFilter,
     ];
 
     /// The icon of a table, view or materialized view.
@@ -451,6 +467,11 @@ impl IconNamed for AppIcon {
             Self::DryRun => Lucide::FlaskConical,
             Self::Left => Lucide::LogOut,
             Self::RolledBack => Lucide::Undo,
+            Self::Compute => Lucide::Sigma,
+            Self::SortIdle => Lucide::ArrowUpDown,
+            Self::SortUp => Lucide::ArrowUp,
+            Self::SortDown => Lucide::ArrowDown,
+            Self::ColumnFilter => Lucide::Funnel,
         };
         lucide.path()
     }

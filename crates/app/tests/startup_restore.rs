@@ -1,6 +1,6 @@
-//! Headless test of the session file at startup (phase 11f): relaunch
-//! always shows the start view; what `session.txt` lists does not reopen,
-//! and nothing connects. The other test binaries set
+//! Headless test of the session file at startup (phase 21, replacing
+//! 11f's start view): the saved connections `session.txt` lists come back
+//! with the current one in front, and nothing connects. The other test binaries set
 //! `JNANA_NO_SESSION` (their windows share one settings folder); this one
 //! has a single test, so it can use the file.
 //!
@@ -27,7 +27,7 @@ fn production() -> ConnectionProfile {
 }
 
 #[gpui_kit::test]
-fn relaunch_shows_the_start_view_whatever_the_session_file_lists(cx: &mut TestAppContext) {
+fn relaunch_brings_back_the_listed_connections_and_connects_nothing(cx: &mut TestAppContext) {
     let dir = config_dir().to_path_buf();
     let shop = profile().clone();
     let prod = production();
@@ -58,11 +58,16 @@ fn relaunch_shows_the_start_view_whatever_the_session_file_lists(cx: &mut TestAp
 
     let ui = boot_bare(cx, true);
 
-    // Nothing reopens and nothing connects: the start view.
+    // Phase 21 (contract: restore after restart): the saved connections the
+    // file lists come back, in order, with the current one in front; one
+    // Jnana doesn't know is skipped. Production in front waits for a click,
+    // and the other waits, held: nothing connects.
     let open = ui.workspace.read_with(cx, |ws, _| ws.open_connections());
-    assert!(open.is_empty(), "no connection reopens at launch: {open:?}");
+    assert_eq!(open, vec![shop.id, prod.id], "the listed saved connections reopen, the unknown one doesn't");
+    assert_eq!(ui.workspace.read_with(cx, |ws, _| ws.front_connection()), Some(prod.id), "the current one in front");
     for id in [shop.id, prod.id] {
         assert_eq!(ui.workspace.read_with(cx, |ws, cx| ws.connection_state(id, cx)), ConnState::Idle, "nothing connects at launch");
     }
-    ui.look(cx, |w, _| assert!(shown(w, "start-view"), "relaunch shows the start view"));
+    assert!(ui.workspace.read_with(cx, |ws, cx| ws.shows_restore_card(cx)), "Production in front asks before connecting");
+    ui.look(cx, |w, _| assert!(!shown(w, "start-view"), "the restored connections, not the start view"));
 }

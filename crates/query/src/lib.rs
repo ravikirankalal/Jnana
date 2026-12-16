@@ -25,9 +25,11 @@ pub mod suggest;
 #[cfg(test)]
 mod suggest_eval;
 mod tab;
+mod table_load;
 mod table_query;
 mod table_state;
 pub mod txn;
+pub mod views;
 
 pub use export::ExportFormat;
 pub use formats::{FormatOptions, ResultRows, TextFormat};
@@ -36,11 +38,12 @@ pub use plan::{PlanGrid, PlanNode};
 pub use file::SaveOutcome;
 pub use jnana_scripts::SaveState;
 pub use statements::StatementKind;
-pub use messages::{Detail, Message, Tone};
+pub use messages::{Detail, Message, Problem, Tone};
+pub use table_load::{LoadProblem, LoadProblemKind};
 pub use edit::{EditSession, ReviewEvent, ReviewOutcome, ReviewPanel, ReviewResult, ReviewView};
 pub use table_query::{AgentFilter, EditAvailability, PendingChange, PendingKind, TableRows, filter_op, not_null_error};
 pub use table_state::TableState;
-pub use tab::{AgentTableOpened, CodeRunStep, DeleteAnswer, DeleteRefusal};
+pub use tab::{AgentTableOpened, CodeRunStep, DeleteAnswer, DeleteRefusal, TABLE_TAB_HAS_NO_EDITOR};
 pub use tab::{confirmation_buttons, confirmation_question, CONFIRM_CANCEL, AgentNameOutcome, ConfirmAnswer, ConfirmInfo, GutterBadge, HeldCommit, LineEdit, LostStrip, NotRestored, OutputKind, OutputReceipt, QueryTab, QueryTabEvent, Replay, ShowStatementHistory, TableTarget};
 /// Fixtures for headless UI tests: a run without a database. See
 /// [`QueryTab::replay_run`].

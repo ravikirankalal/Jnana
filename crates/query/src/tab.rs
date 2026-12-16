@@ -74,6 +74,8 @@ mod ghost;
 mod names_ui;
 pub use names_ui::AgentNameOutcome;
 mod statements_dialog;
+mod docked;
+mod table_tab;
 mod waiting;
 #[cfg(test)]
 mod ui_tests;
@@ -95,6 +97,16 @@ const EMPTY_EDITOR_HINT: &str = if cfg!(target_os = "macos") {
 } else {
     "Write a query. Ctrl+Enter runs the statement at the cursor."
 };
+
+/// What an agent is told when it tries to edit a table tab's SQL (phase 22:
+/// a table tab has no editor; its one query is the bar's).
+pub const TABLE_TAB_HAS_NO_EDITOR: &str =
+    "A table tab has no SQL editor: its query is the table query bar's. Open a query tab to write SQL.";
+
+/// The key context of a table tab (phase 22): its bindings (⌘↵ runs the
+/// table query, ⌘F finds in results, ⌥⌘[ ⌥⌘] step through views) win over
+/// the query tab's.
+const TABLE_TAB_CONTEXT: &str = jnana_ui::actions::TABLE_CONTEXT;
 
 /// How long the Copy button says what it copied.
 const COPIED_FOR: Duration = Duration::from_secs(2);
@@ -530,6 +542,13 @@ pub struct QueryTab {
     confirm_lease: Option<Lease>,
     /// The query connection the tab's last run (or Explain) went to.
     last_session: Option<SessionKey>,
+    /// A table tab's own Activity, docked under the grid while open.
+    docked: Option<jnana_ui::panes::ActivityPane>,
+    /// The log, so the tab draws again when its Activity count changes.
+    _docked_log: Option<Subscription>,
+    docked_seen: usize,
+    docked_open: bool,
+    docked_focus: FocusHandle,
     /// The running Explain's handle (dropping it cancels the Explain).
     explain_run: Option<RunHandle>,
     connection: Option<Uuid>,
@@ -826,6 +845,11 @@ impl QueryTab {
             commit_waiter: None,
             txn_writers: Vec::new(),
             last_session: None,
+            docked: None,
+            _docked_log: None,
+            docked_seen: 0,
+            docked_open: false,
+            docked_focus: cx.focus_handle(),
             explain_run: None,
             last_script: None,
             last_run_names: Vec::new(),
@@ -890,12 +914,11 @@ impl QueryTab {
     }
 
     /// A table tab on `connection`, tied to `target` for its whole life. Its
-    /// table query runs at once (the grid's table query bar shows it). When
-    /// the table already has a script, the editor opens it.
+    /// table query runs at once (the grid's table query bar shows it). It has
+    /// no editor (phase 22): the table's script, if any, stays in Scripts.
     pub fn new_table(connection: Uuid, target: TableTarget, window: &mut Window, cx: &mut Context<Self>) -> Self {
         let mut this = Self::new(Some(connection), String::new(), false, window, cx);
         this.make_table_tab(connection, target, cx);
-        this.adopt_table_script(window, cx);
         this.title = this.compute_title(cx);
         this.queue_table_run(window, cx);
         this
@@ -983,6 +1006,18 @@ impl QueryTab {
         if self.table.is_none() || self.run_when_shown {
             return;
         }
+        // Nothing runs behind an open question (⌘↵ and ⌘0 reach here in a
+        // table tab): a gate's yes or no, a stopped run's Continue, an
+        // agent's delete card, a run waiting for a connection or a reconnect.
+        if self.running.is_some()
+            || self.confirming.is_some()
+            || self.confirm_stop.is_some()
+            || self.delete_ask.is_some()
+            || self.waiting.is_some()
+            || self.awaiting_reconnect.is_some()
+        {
+            return;
+        }
         // The new rows replace the grid: unsaved edits are never dropped
         // silently (⌘0, Show table, the statements list, an agent).
         if self.results_ui.read(cx).has_pending_changes(cx) {
@@ -1035,7 +1070,11 @@ impl QueryTab {
 
     /// Puts `text` into the editor at its cursor (replacing a selection) and
     /// gives the editor the keyboard back.
+    /// Nothing in a table tab, which has no editor (phase 22).
     pub fn insert_at_cursor(&mut self, text: &str, window: &mut Window, cx: &mut Context<Self>) {
+        if self.is_table_tab() {
+            return;
+        }
         let text = text.to_string();
         self.editor.update(cx, |editor, cx| {
             editor.replace(text, window, cx);
@@ -1206,6 +1245,9 @@ impl QueryTab {
     /// Lays out the selection, else the whole editor, with `sqlformat`. The
     /// change is one undo step.
     pub fn format_sql(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        if self.is_table_tab() {
+            return;
+        }
         let editor = self.editor.read(cx);
         let text = editor.value().to_string();
         let selection = editor.selected_range();
@@ -1239,8 +1281,13 @@ impl QueryTab {
         cx.notify();
     }
 
-    /// Opens the editor's find bar (⌘F in the editor does the same).
+    /// Opens the editor's find bar (⌘F in the editor does the same); in a
+    /// table tab, find in results.
     pub fn open_find(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        if self.is_table_tab() {
+            self.results_ui.update(cx, |c, cx| c.open_find(window, cx));
+            return;
+        }
         self.editor.focus_handle(cx).focus(window, cx);
         self.editor.update(cx, |editor, cx| editor.open_search(false, cx));
         cx.notify();
@@ -1325,6 +1372,10 @@ impl QueryTab {
     /// `analyze` the server runs it; a statement that may write asks first
     /// (the server also refuses writes outside a transaction).
     pub fn explain(&mut self, analyze: bool, window: &mut Window, cx: &mut Context<Self>) {
+        // Not in a table tab: Open as query, then Explain (phase 22).
+        if self.is_table_tab() {
+            return;
+        }
         let req = self.run_request(cx);
         self.explain_with(analyze, req, window, cx);
     }
@@ -1685,7 +1736,12 @@ impl QueryTab {
 
     /// Runs the selection when there is one, else the statement at the
     /// cursor (⌘↵).
+    /// In a table tab, ⌘↵ runs the table query, like ⌘0 (phase 22, TT15).
     pub fn run_statement(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        if self.is_table_tab() {
+            self.run_table_query(window, cx);
+            return;
+        }
         self.start(RunKind::Statement, window, cx);
     }
 
@@ -1698,8 +1754,11 @@ impl QueryTab {
         }
     }
 
-    /// Runs the whole file (⌘⇧↵).
+    /// Runs the whole file (⌘⇧↵); nothing in a table tab, which has none.
     pub fn run_script(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        if self.is_table_tab() {
+            return;
+        }
         self.start(RunKind::Script, window, cx);
     }
 
@@ -1835,12 +1894,17 @@ impl QueryTab {
             let result = request.await;
             _ = this.update(cx, |this, cx| {
                 match result {
-                    Ok(()) => this.messages.push(Message::new(Tone::Info, "Cancel requested", None)),
+                    Ok(()) => this
+                        .messages
+                        .push(Message::new(Tone::Info, "Cancel requested", None).with_problem(messages::Problem::CancelRequested)),
                     Err(e) => {
                         if let Some(r) = this.running.as_mut() {
                             r.cancelling = false;
                         }
-                        this.messages.push(Message::new(Tone::Error, "Couldn’t cancel the statement", Some(format!("{e:#}"))));
+                        this.messages.push(
+                            Message::new(Tone::Error, "Couldn’t cancel the statement", Some(format!("{e:#}")))
+                                .with_problem(messages::Problem::CancelFailed),
+                        );
                     }
                 }
                 cx.notify();
@@ -1911,7 +1975,7 @@ impl QueryTab {
     }
 
     fn show_problem(&mut self, title: &str, body: Option<String>, cx: &mut Context<Self>) {
-        self.messages = vec![Message::new(Tone::Error, title, body)];
+        self.messages = vec![Message::new(Tone::Error, title, body).with_problem(messages::Problem::Connect)];
         self.output_kind = OutputKind::Messages;
         cx.notify();
     }
@@ -2402,6 +2466,12 @@ impl QueryTab {
                 let Some(output) = self.outputs.get_mut(stmt) else { return };
                 let rs = ResultSet { columns, cells: Vec::new(), truncated: false };
                 let mut grid = ResultsGrid::new(rs, window, cx);
+                // A table tab's headers carry the marks (Q22-3).
+                let is_table = self.table.is_some();
+                if is_table {
+                    grid.set_header_marks(Some(crate::grid::HeaderMarks::default()));
+                    grid.fit_to_sample(window, cx);
+                }
                 let key = pins::pin_key(connection, &output.sql, output.engine, grid.column_names());
                 grid.restore_pins(key, cx);
                 output.body = OutputBody::Rows(cx.new(|cx| {
@@ -2409,7 +2479,8 @@ impl QueryTab {
                         .cell_selectable(true)
                         .row_selectable(true)
                         .row_header(false)
-                        .col_movable(false)
+                        // A table tab's headers drag to move (Q22-4).
+                        .col_movable(is_table)
                         // A header click sorts; it does not select the column.
                         .col_selectable(false)
                         .sortable(true)
@@ -2444,6 +2515,11 @@ impl QueryTab {
                     _ => messages::for_summary(&summary, row_limit),
                 };
                 message.session_lost = summary.error_kind == Some(ErrorKind::SessionLost);
+                if message.session_lost {
+                    message.problem = Some(messages::Problem::Lost);
+                } else if summary.error_kind == Some(ErrorKind::Refused) {
+                    message.problem = Some(messages::Problem::Refused);
+                }
                 // Run again resends the whole run: only when none of it reached the server.
                 message.offers_run_again = self.run_sent == 0 && !summary.sent;
                 if summary.sent {
@@ -3254,7 +3330,7 @@ impl QueryTab {
                 row = row
                     // A hairline between the receipt and the commands (1 px by design).
                     .child(div().mx_1().w(px(1.)).h(rems(1.0667)).bg(theme.border))
-                    .children(self.results_ui.update(cx, |c, cx| c.render_edit_toggle(cx)))
+                    .children(self.results_ui.update(cx, |c, cx| c.render_edit_toggle(true, cx)))
                     .child(
                         Button::new("raw-results")
                             .ghost()
@@ -3268,24 +3344,7 @@ impl QueryTab {
                     )
                     .child(self.render_copy_button(n, selected, cx))
                     .children(self.render_history_button(cx));
-                let entity = cx.entity().downgrade();
-                row = row.when(!self.is_narrow(cx), |row| row.child(
-                    Button::new("export")
-                        .small()
-                        .ghost()
-                        .icon(AppIcon::Export)
-                        .label("Export…")
-                        .disabled(self.exporting)
-                        .dropdown_menu_with_anchor(Anchor::TopRight, move |mut menu, _, _| {
-                            for format in ExportFormat::ALL {
-                                let entity = entity.clone();
-                                menu = menu.item(PopupMenuItem::new(format.menu_label()).on_click(move |_, window, cx| {
-                                    _ = entity.update(cx, |this, cx| this.export(format, window, cx));
-                                }));
-                            }
-                            menu
-                        }),
-                ));
+                row = row.when(!self.is_narrow(cx), |row| row.child(self.render_export_button(cx)));
             }
             OutputBody::Affected(n) => {
                 row = row.child(text(format!("{} {}", fmt::count(*n), if *n == 1 { "row affected" } else { "rows affected" }))).child(duration);
@@ -3300,6 +3359,27 @@ impl QueryTab {
             OutputBody::Pending => return None,
         }
         Some(row)
+    }
+
+    /// "Export…" and its formats.
+    fn render_export_button(&self, cx: &mut Context<Self>) -> gpui_kit::AnyElement {
+        let entity = cx.entity().downgrade();
+        Button::new("export")
+            .small()
+            .ghost()
+            .icon(AppIcon::Export)
+            .label("Export…")
+            .disabled(self.exporting)
+            .dropdown_menu_with_anchor(Anchor::TopRight, move |mut menu, _, _| {
+                for format in ExportFormat::ALL {
+                    let entity = entity.clone();
+                    menu = menu.item(PopupMenuItem::new(format.menu_label()).on_click(move |_, window, cx| {
+                        _ = entity.update(cx, |this, cx| this.export(format, window, cx));
+                    }));
+                }
+                menu
+            })
+            .into_any_element()
     }
 
     /// "History 48" on the receipt: the run history of the shown result's
@@ -3338,11 +3418,65 @@ impl QueryTab {
                 }))
                 .into_any_element();
         }
+        Button::new("copy-results")
+            .ghost()
+            .small()
+            .icon(AppIcon::Copy)
+            .label("Copy")
+            .dropdown_caret(true)
+            .tooltip_with_action("Copy results", &CopyResults, Some(QUERY_CONTEXT))
+            .dropdown_menu_with_anchor(Anchor::TopRight, self.copy_menu(total, selected, cx))
+            .into_any_element()
+    }
+
+    /// Copy in a table tab's path row (DS22 part 1): the bar button copies
+    /// as last chosen; its ▾ ("Copy as…") holds the menu. After a copy it
+    /// says what it copied, as in a query tab.
+    pub(crate) fn render_bar_copy(&self, total: usize, selected: usize, cx: &mut Context<Self>) -> Vec<gpui_kit::AnyElement> {
+        if self.copied.is_some() {
+            return vec![self.render_copy_button(total, selected, cx)];
+        }
+        vec![
+            jnana_ui::system::IconButton::in_bar("copy-results", AppIcon::Copy, "Copy")
+                .shortcut(Box::new(CopyResults), Some(QUERY_CONTEXT))
+                .on_click(cx.listener(|this, _, window, cx| this.copy_results(None, CopyScope::Remembered, window, cx)))
+                .into_any_element(),
+            jnana_ui::system::IconButton::menu_part("copy-as", "Copy as…", self.copy_menu(total, selected, cx)).into_any_element(),
+        ]
+    }
+
+    /// Export… in a table tab's path row: a bar button opening the formats.
+    pub(crate) fn render_bar_export(&self, cx: &mut Context<Self>) -> gpui_kit::AnyElement {
+        let entity = cx.entity().downgrade();
+        let button = jnana_ui::system::IconButton::in_bar("export", AppIcon::Export, "Export…");
+        let button = if self.exporting { button.disabled_because("exporting") } else { button };
+        button
+            .dropdown_menu_with_anchor(Anchor::TopRight, move |mut menu, _, _| {
+                for format in ExportFormat::ALL {
+                    let entity = entity.clone();
+                    menu = menu.item(PopupMenuItem::new(format.menu_label()).on_click(move |_, window, cx| {
+                        _ = entity.update(cx, |this, cx| this.export(format, window, cx));
+                    }));
+                }
+                menu
+            })
+            .into_any_element()
+    }
+
+    /// The Copy menu: which rows, the format (choosing one copies), column
+    /// names and NULLs.
+    fn copy_menu(
+        &self,
+        total: usize,
+        selected: usize,
+        cx: &mut Context<Self>,
+    ) -> impl Fn(gpui_kit::component::menu::PopupMenu, &mut Window, &mut Context<gpui_kit::component::menu::PopupMenu>) -> gpui_kit::component::menu::PopupMenu
+    + 'static {
         let entity = cx.entity().downgrade();
         let current = self.copy_format;
         let use_selected = self.copy_selected && selected > 0;
         let (header, null_empty) = (self.copy_header, self.copy_null_as_empty);
-        let muted = theme.muted_foreground;
+        let muted = cx.theme().muted_foreground;
         let hinted = move |label: SharedString, hint: Option<SharedString>| {
             PopupMenuItem::element(move |_, _| {
                 h_flex()
@@ -3352,14 +3486,7 @@ impl QueryTab {
                     .children(hint.clone().map(|hint| div().text_xs().text_color(muted).child(hint)))
             })
         };
-        Button::new("copy-results")
-            .ghost()
-            .small()
-            .icon(AppIcon::Copy)
-            .label("Copy")
-            .dropdown_caret(true)
-            .tooltip_with_action("Copy results", &CopyResults, Some(QUERY_CONTEXT))
-            .dropdown_menu_with_anchor(Anchor::TopRight, move |menu, window, _| {
+        move |menu, window, _| {
                 let on = |f: fn(&mut QueryTab, &mut Window, &mut Context<QueryTab>)| {
                     let entity = entity.clone();
                     move |_: &gpui_kit::ClickEvent, window: &mut Window, cx: &mut App| {
@@ -3408,8 +3535,7 @@ impl QueryTab {
                         this.copy_null_as_empty = !this.copy_null_as_empty;
                         cx.notify();
                     })))
-            })
-            .into_any_element()
+        }
     }
 
     /// The Raw view: the Format menu, the size, Wrap lines and Copy all over
@@ -3516,7 +3642,14 @@ impl QueryTab {
                 let at = self.right_click_at.clone();
                 let has_pins = table.read(cx).delegate().has_pins();
                 // 30 px, one line of names; two lines when types show under them.
-                let header = if AppPrefs::global(cx).is_show_column_types() { rems(2.5) } else { rems(2.) };
+                // A table tab's headers: the marks' two lines, types always (DS22).
+                let header = if table.read(cx).delegate().header_marks().is_some() {
+                    rems(3.25)
+                } else if AppPrefs::global(cx).is_show_column_types() {
+                    rems(2.5)
+                } else {
+                    rems(2.)
+                };
                 div()
                     .id("results-grid")
                     .test_support()
@@ -4043,14 +4176,19 @@ fn outcome_state(icon: AppIcon, color: Hsla, content: impl IntoElement, cx: &App
 }
 
 impl Focusable for QueryTab {
-    /// The editor, or the tab itself while the output hides the editor.
+    /// The editor, or the tab itself while the output hides the editor and
+    /// in a table tab, which has none.
     fn focus_handle(&self, cx: &App) -> FocusHandle {
-        if self.panel == PanelSize::Maximized { self.focus_handle.clone() } else { self.editor.focus_handle(cx) }
+        if self.panel == PanelSize::Maximized || self.is_table_tab() { self.focus_handle.clone() } else { self.editor.focus_handle(cx) }
     }
 }
 
 impl Render for QueryTab {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        // A table tab is its result section (phase 22): no editor at all.
+        if self.is_table_tab() {
+            return self.render_table_tab(window, cx).into_any_element();
+        }
         // Maximizing the output removes the editor; focus must not go with it,
         // or every shortcut stops until the next click. And back again.
         let editor_focus = self.editor.focus_handle(cx);
@@ -4080,7 +4218,7 @@ impl Render for QueryTab {
                 Some(raw) => raw,
                 None => {
                     let body = self.render_results(cx).into_any_element();
-                    let (above, below) = self.results_ui.update(cx, |c, cx| (c.render_above(cx), c.render_below(cx)));
+                    let (above, below) = self.results_ui.update(cx, |c, cx| (c.render_above(cx), c.render_below(None, cx)));
                     v_flex().size_full().child(above).child(div().flex_1().min_h_0().child(body)).child(below).into_any_element()
                 }
             },
@@ -4293,6 +4431,7 @@ impl Render for QueryTab {
             .children(self.context_menu.as_ref().map(|m| {
                 deferred(anchored().position(m.position).child(m.menu.clone())).with_priority(1)
             }))
+            .into_any_element()
     }
 }
 

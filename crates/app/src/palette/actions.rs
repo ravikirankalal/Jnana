@@ -548,15 +548,27 @@ fn open_in_file(
     start.map(|s| (tab, s))
 }
 
+/// Whether "Query in current tab" puts its SQL into the tab in front: a
+/// query tab on `connection`. A table tab has no editor (phase 22, TT15),
+/// and another connection's tab must not run it, so either gets a new
+/// query tab instead; never nothing.
+fn front_takes_sql(front_connection: Option<Uuid>, front_is_table_tab: bool, connection: Uuid) -> bool {
+    front_connection == Some(connection) && !front_is_table_tab
+}
+
 /// Runs `sql` in the query tab in front when it is on `connection`: added
 /// after its text, selected and run, so what was there stays. A front tab
-/// on another connection (or none) gets a new tab on `connection` instead,
-/// so a statement never runs on a database it wasn't meant for. Either
-/// way History records the run as the palette's.
+/// on another connection, a table tab (no editor) or none gets a new tab
+/// on `connection` instead, so a statement never runs on a database it
+/// wasn't meant for and the pick is never silently dropped. Either way
+/// History records the run as the palette's.
 fn run_in_current_tab(ws: &WeakEntity<Workspace>, connection: Uuid, sql: String, window: &mut Window, cx: &mut App) {
     let appended = ws
         .update(cx, |ws, cx| {
-            let front = ws.front_query().filter(|tab| tab.read(cx).connection(cx) == Some(connection));
+            let front = ws.front_query().filter(|tab| {
+                let tab = tab.read(cx);
+                front_takes_sql(tab.connection(cx), tab.is_table_tab(), connection)
+            });
             let Some(tab) = front else {
                 ws.open_sql_on(connection, sql.clone(), false, window, cx);
                 return false;
@@ -600,6 +612,18 @@ mod tests {
 
     fn labels(item: &Item) -> Vec<String> {
         actions_for(item).iter().map(|e| e.label.to_string()).collect()
+    }
+
+    #[test]
+    fn query_in_current_tab_opens_a_new_tab_over_a_table_tab() {
+        let (shop, other) = (Uuid::from_u128(1), Uuid::from_u128(2));
+        assert!(front_takes_sql(Some(shop), false, shop), "a query tab on the connection takes it");
+        assert!(!front_takes_sql(Some(shop), true, shop), "a table tab has no editor: a new query tab instead (TT15)");
+        assert!(!front_takes_sql(Some(other), false, shop), "never runs on another connection");
+        assert!(!front_takes_sql(None, false, shop), "no tab in front: a new tab");
+        // The row keeps its label as drawn (TT entry points).
+        let table = item(Kind::Table, "orders");
+        assert!(labels(&table).contains(&"Query in current tab".to_string()));
     }
 
     #[test]

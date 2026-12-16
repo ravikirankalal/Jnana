@@ -6,7 +6,7 @@ use gpui_kit::component::input::Search;
 use gpui_kit::{Action, SharedString};
 use jnana_ui::actions::{
     CloseTab, CopyResults, DockOutput, ExplainAnalyze, ExplainStatement, FindInResults, FormatSql, MaximizeOutput,
-    NavigateBack, NavigateForward, NewConnection, NewTab, NextConnectionTab, NextQueryTab, OpenPreferences,
+    NavigateBack, NavigateForward, NewConnection, NewTab, NextConnectionTab, NextQueryTab, OpenAsQuery, OpenPreferences,
     OpenScriptFile, OpenStatements, PrevConnectionTab, PrevQueryTab, RefreshSidebar, RenameTab, RunScript,
     RunStatement, RunTableQuery, SaveAll, SaveScript, SaveScriptAs, ShowAgentActivity, ShowConnectionsView, ShowDatabaseView, ShowHistory,
     ShowScriptsView,
@@ -104,6 +104,7 @@ fn pane(id: &'static str, label: impl Into<SharedString>, icon: AppIcon, route: 
 /// fallback when the scan's own import could not happen).
 /// `agent_activity`: an agent is connected to the connection in front, so Show agent
 /// activity is offered (never a command that would do nothing).
+/// `table_tab`: the tab in front is a table tab, so Open as query is offered.
 pub fn all(
     connection: Option<&str>,
     dock: OutputDock,
@@ -111,12 +112,38 @@ pub fn all(
     terminal: Option<&FrontTerminal>,
     dbeaver_unread: bool,
     agent_activity: bool,
+    table_tab: bool,
 ) -> Vec<PaletteCommand> {
     let mut out = commands(connection, dark);
+    out.extend(table_tab_commands(table_tab));
     out.extend(import_commands(dbeaver_unread));
     out.extend(terminal_commands(terminal));
     out.extend(pane_commands(dock, agent_activity));
     out
+}
+
+/// The table tab's commands (phase 22), only while a table tab is in front,
+/// so neither is ever a command that does nothing:
+/// - Run table: re-runs the table's read-only query (the tab's Run, ⌘↵ and
+///   ⌘0). Its id is kept from "Run table query", so remembered picks still
+///   match.
+/// - Open as query: a new query tab on the same connection with the table
+///   query in its editor, not run. It sends the workspace's own
+///   `OpenAsQuery` (the path row's and the tab menu's), which has no key.
+pub fn table_tab_commands(table_tab: bool) -> Vec<PaletteCommand> {
+    if !table_tab {
+        return Vec::new();
+    }
+    vec![
+        PaletteCommand {
+            keywords: "query refresh reload rerun",
+            ..command("run-table-query", "Run table", AppIcon::Run, Route::Tab, Some(Box::new(RunTableQuery)))
+        },
+        PaletteCommand {
+            keywords: "editor sql duplicate table",
+            ..command("open-as-query", "Open as query", AppIcon::Query, Route::Dispatch, Some(Box::new(OpenAsQuery)))
+        },
+    ]
 }
 
 /// Import from DBeaver…, only while the last scan could not read DBeaver.
@@ -182,8 +209,6 @@ pub fn commands(connection: Option<&str>, dark: bool) -> Vec<PaletteCommand> {
         // Both produce a plan; the label says which one also runs the statement.
         command("explain", "Explain", AppIcon::Explain, Route::Tab, Some(Box::new(ExplainStatement))),
         command("explain-analyze", "Explain analyze…", AppIcon::Explain, Route::Tab, Some(Box::new(ExplainAnalyze))),
-        // A table tab's read-only table query; nothing in a regular tab.
-        command("run-table-query", "Run table query", AppIcon::Run, Route::Tab, Some(Box::new(RunTableQuery))),
         command("format-sql", "Format SQL", AppIcon::Format, Route::Shell(C::FormatSql), Some(Box::new(FormatSql))),
         // The shown result: copy in the format last chosen, or view it as text.
         command("copy-results", "Copy results", AppIcon::Copy, Route::Tab, Some(Box::new(CopyResults))),
@@ -316,6 +341,7 @@ mod tests {
         let terminal = FrontTerminal { name: "Terminal 1".into(), connection: "nfs-prod".into() };
         // Every command, with every terminal settings target in the tree.
         let mut all: Vec<PaletteCommand> = commands(Some("nfs-prod"), true);
+        all.extend(table_tab_commands(true));
         all.extend(import_commands(true));
         all.extend(terminal_commands(Some(&terminal)));
         all.extend(pane_commands(OutputDock::Bottom, true));
@@ -363,9 +389,30 @@ mod tests {
         assert_eq!(cmds.len(), 1);
         assert_eq!(cmds[0].label, "Import from DBeaver…");
         assert!(matches!(cmds[0].route, Route::ImportDbeaver));
-        let labels = |unread| all(None, OutputDock::Bottom, false, None, unread, false).iter().map(|c| c.label.to_string()).collect::<Vec<_>>();
+        let labels = |unread| all(None, OutputDock::Bottom, false, None, unread, false, false).iter().map(|c| c.label.to_string()).collect::<Vec<_>>();
         assert!(labels(true).contains(&"Import from DBeaver…".to_string()));
         assert!(!labels(false).contains(&"Import from DBeaver…".to_string()));
+    }
+
+    #[test]
+    fn open_as_query_only_with_a_table_tab_in_front() {
+        assert!(table_tab_commands(false).is_empty(), "never a command that does nothing");
+        let cmds = table_tab_commands(true);
+        assert_eq!(cmds.len(), 2);
+        let run = &cmds[0];
+        assert_eq!((run.id, run.label.as_ref()), ("run-table-query", "Run table"), "the tab's Run, by its Phase 22 name");
+        assert!(matches!(run.route, Route::Tab));
+        assert!(run.action.as_ref().is_some_and(|a| a.partial_eq(&RunTableQuery)));
+        assert!(!commands(None, false).iter().any(|c| c.id == "run-table-query"), "not offered without a table tab");
+        let entry = &cmds[1];
+        assert_eq!((entry.id, entry.label.as_ref()), ("open-as-query", "Open as query"));
+        assert!(matches!(entry.route, Route::Dispatch), "the workspace's own action, not a second one");
+        let action = entry.action.as_ref().expect("sends OpenAsQuery");
+        assert!(action.partial_eq(&OpenAsQuery));
+        assert!(entry.context.is_none() && !entry.pane);
+        let ids = |table_tab| all(None, OutputDock::Bottom, false, None, false, false, table_tab).iter().map(|c| c.id).collect::<Vec<_>>();
+        assert!(ids(true).contains(&"open-as-query"));
+        assert!(!ids(false).contains(&"open-as-query"));
     }
 
     #[test]
