@@ -432,10 +432,10 @@ impl UserSession {
         let script = script.to_string();
         let file = req.run_source();
         let names = Arc::new(req.names.clone());
-        let agent = req.agent.clone();
+        let (agent, tab) = (req.agent.clone(), req.tab);
         self.start_owned(move |s| async move {
             let run = RUN_SOURCE.scope(file, RUN_NAMES.scope(names, s.stream_as(gate::Source::Typed, &script, row_limit, req, tx)));
-            crate::as_run_of(agent, run).await
+            crate::as_run_of(agent, tab, run).await
         })
     }
 
@@ -449,9 +449,9 @@ impl UserSession {
         tx: tokio::sync::mpsc::Sender<StreamEvent>,
     ) -> (RunHandle, RunDone<Gated<()>>) {
         let script = script.to_string();
-        let agent = req.agent.clone();
+        let (agent, tab) = (req.agent.clone(), req.tab);
         self.start_owned(move |s| async move {
-            crate::as_run_of(agent, UNRECORDED.scope((), s.stream_as(gate::Source::Generated, &script, row_limit, req, tx))).await
+            crate::as_run_of(agent, tab, UNRECORDED.scope((), s.stream_as(gate::Source::Generated, &script, row_limit, req, tx))).await
         })
     }
 
@@ -460,10 +460,10 @@ impl UserSession {
         let script = script.to_string();
         let file = req.run_source();
         let names = Arc::new(req.names.clone());
-        let agent = req.agent.clone();
+        let (agent, tab) = (req.agent.clone(), req.tab);
         self.start_owned(move |s| async move {
             let run = RUN_SOURCE.scope(file, RUN_NAMES.scope(names, s.script_as(gate::Source::Typed, &script, row_limit, req)));
-            crate::as_run_of(agent, run).await
+            crate::as_run_of(agent, tab, run).await
         })
     }
 
@@ -489,10 +489,10 @@ impl UserSession {
         let typed = typed.map(str::to_string);
         let file = req.run_source();
         let names = Arc::new(req.names.clone());
-        let agent = req.agent.clone();
+        let (agent, tab) = (req.agent.clone(), req.tab);
         self.start_owned(move |s| async move {
             let run = RUN_SOURCE.scope(file, RUN_NAMES.scope(names, s.console_as(&stmt, typed.as_deref(), row_limit, req)));
-            crate::as_run_of(agent, run).await
+            crate::as_run_of(agent, tab, run).await
         })
     }
 
@@ -675,9 +675,9 @@ impl UserSession {
         req: RunRequest,
     ) -> (RunHandle, RunDone<Gated<Vec<StatementResult>>>) {
         let script = script.to_string();
-        let agent = req.agent.clone();
+        let (agent, tab) = (req.agent.clone(), req.tab);
         self.start_owned(move |s| async move {
-            crate::as_run_of(agent, UNRECORDED.scope((), s.script_as(gate::Source::Generated, &script, row_limit, req))).await
+            crate::as_run_of(agent, tab, UNRECORDED.scope((), s.script_as(gate::Source::Generated, &script, row_limit, req))).await
         })
     }
 
@@ -693,18 +693,18 @@ impl UserSession {
         let src = src.to_string();
         let file = req.run_source();
         let names = Arc::new(req.names.clone());
-        let agent = req.agent.clone();
+        let (agent, tab) = (req.agent.clone(), req.tab);
         self.start_owned(move |s| async move {
             let run = RUN_SOURCE.scope(file, RUN_NAMES.scope(names, s.statement_at(&src, cursor, row_limit, req)));
-            crate::as_run_of(agent, run).await
+            crate::as_run_of(agent, tab, run).await
         })
     }
 
     /// The server's plan for one statement (see [`UserSession::explain`]).
     pub fn start_explain(self: &Arc<Self>, sql_text: &str, analyze: bool, req: RunRequest) -> (RunHandle, RunDone<Result<Gated<Plan>>>) {
         let sql_text = sql_text.to_string();
-        let agent = req.agent.clone();
-        self.start_owned(move |s| async move { crate::as_run_of(agent, s.explain(&sql_text, analyze, req)).await })
+        let (agent, tab) = (req.agent.clone(), req.tab);
+        self.start_owned(move |s| async move { crate::as_run_of(agent, tab, s.explain(&sql_text, analyze, req)).await })
     }
 
     /// Whether the current owned run (if any) may send its next statement.
@@ -1920,10 +1920,16 @@ impl UserSession {
         }
         let mut results = Vec::with_capacity(snap.not_restored.len());
         for stmt in snap.not_restored {
-            let req = RunRequest { expect_epoch: req.expect_epoch.or(Some(epoch)), ..RunRequest::default() };
+            let req = RunRequest { expect_epoch: req.expect_epoch.or(Some(epoch)), tab: req.tab, ..RunRequest::default() };
+            let tab = req.tab;
             match self.gated_run(gate::Source::Generated, std::slice::from_ref(&stmt), req).await {
                 Ok(approved) => results.push(
-                    APPROVED.scope(approved, UNRECORDED.scope((), self.run_one(&stmt, 0, Origin::User, gate::Source::Generated))).await,
+                    crate::RUN_TAB
+                        .scope(
+                            tab,
+                            APPROVED.scope(approved, UNRECORDED.scope((), self.run_one(&stmt, 0, Origin::User, gate::Source::Generated))),
+                        )
+                        .await,
                 ),
                 Err(GateStop::Refused(r)) if matches!(r.reason, RefuseReason::SessionReplaced { .. } | RefuseReason::SessionLost) => {
                     return Gated::Refused(r);
@@ -2024,9 +2030,16 @@ impl UserSession {
     /// MySQL update 0 or 1); any failure rolls everything back. Waits for a
     /// run of the session to finish.
     pub async fn apply_edits(&self, plan: &sql::EditPlan) -> Result<AppliedEdits> {
+        self.apply_edits_for(plan, None).await
+    }
+
+    /// [`UserSession::apply_edits`] from the tab tagged `tab` (see
+    /// [`RunRequest::tab`]): every row it logs (the BEGIN, each step, the
+    /// COMMIT or ROLLBACK) carries the tag.
+    pub async fn apply_edits_for(&self, plan: &sql::EditPlan, tab: Option<u64>) -> Result<AppliedEdits> {
         let _lock = self.run_lock.lock().await;
         // In Activity, not in History: the user reviewed edits, not SQL.
-        UNRECORDED.scope((), self.apply_edits_in_transaction(plan)).await
+        crate::RUN_TAB.scope(tab, UNRECORDED.scope((), self.apply_edits_in_transaction(plan))).await
     }
 
     /// The literal style of this session, for previews (MySQL: from

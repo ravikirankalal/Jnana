@@ -303,6 +303,10 @@ pub struct RunRequest {
     /// agent tag (name, reason, registered name, code run and step).
     /// `None`: the session's tag, if any, as before.
     pub agent: Option<crate::AgentNote>,
+    /// The tab the run is started from: an opaque tag the UI chooses,
+    /// stamped on every Activity row the run logs
+    /// ([`crate::ActivityEntry::tab`]). `None`: untagged.
+    pub tab: Option<u64>,
 }
 
 /// A statement's name for History (phase 12).

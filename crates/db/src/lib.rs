@@ -333,6 +333,8 @@ tokio::task_local! {
     pub(crate) static RUN_STATEMENT: usize;
     /// The agent the current run is for ([`gate::RunRequest::agent`]).
     pub(crate) static RUN_AGENT: Option<AgentNote>;
+    /// The tab the current run was started from ([`gate::RunRequest::tab`]).
+    pub(crate) static RUN_TAB: Option<u64>;
 }
 
 /// The agent the current run was started for ([`gate::RunRequest::agent`]),
@@ -341,9 +343,16 @@ pub(crate) fn current_run_agent() -> Option<AgentNote> {
     RUN_AGENT.try_with(Clone::clone).ok().flatten()
 }
 
-/// Runs `work` as the run of `agent` (see [`current_run_agent`]).
-pub(crate) async fn as_run_of<T>(agent: Option<AgentNote>, work: impl std::future::Future<Output = T>) -> T {
-    RUN_AGENT.scope(agent, work).await
+/// The tab the current run was started from ([`gate::RunRequest::tab`]):
+/// every row the run logs carries it.
+pub(crate) fn current_run_tab() -> Option<u64> {
+    RUN_TAB.try_with(|t| *t).ok().flatten()
+}
+
+/// Runs `work` as the run of `agent` started from `tab` (see
+/// [`current_run_agent`], [`current_run_tab`]).
+pub(crate) async fn as_run_of<T>(agent: Option<AgentNote>, tab: Option<u64>, work: impl std::future::Future<Output = T>) -> T {
+    RUN_AGENT.scope(agent, RUN_TAB.scope(tab, work)).await
 }
 
 /// The name the current run gave the statement now running, if any.
@@ -560,6 +569,11 @@ pub struct ActivityEntry {
     /// (severity `OUTPUT`). Filled for the user's statements, also when one
     /// failed; empty for Jnana's own and when the server said nothing.
     pub notices: Vec<Notice>,
+    /// The tab whose run logged it ([`gate::RunRequest::tab`], an opaque
+    /// tag the UI chooses): every row of that run, Jnana's own included
+    /// (guards, DBMS_OUTPUT reads, a grid edit's BEGIN and COMMIT). `None`
+    /// outside a tagged run.
+    pub tab: Option<u64>,
 }
 
 /// An empty Internal entry, so tests and callers can name only the fields
@@ -583,6 +597,7 @@ impl Default for ActivityEntry {
             agent: None,
             name: None,
             notices: Vec::new(),
+            tab: None,
         }
     }
 }
@@ -786,6 +801,9 @@ impl ActivityEntry {
         }
         if let Some(name) = &self.name {
             o.insert("name".into(), json!(name));
+        }
+        if let Some(tab) = self.tab {
+            o.insert("tab".into(), json!(tab));
         }
         if !self.notices.is_empty() {
             let notices: Vec<Value> = self
@@ -1066,6 +1084,7 @@ impl Tracer {
             // Only the user's statements carry the run's names.
             name: if origin == Origin::User { current_run_name().map(|n| n.name) } else { None },
             notices,
+            tab: current_run_tab(),
         });
         if let Some(on_append) = &self.on_append {
             on_append(seq);
@@ -2592,6 +2611,7 @@ mod tests {
             agent: None,
             name: None,
             notices: Vec::new(),
+            tab: None,
         }
     }
 
@@ -2677,16 +2697,16 @@ mod tests {
         let mut tracer = Tracer::new(log.clone(), "shop".into(), None);
         let own = AgentNote { name: "Claude Code".into(), agent_name: Some("RaviBot".into()), ..Default::default() };
         // A tab's session: no tag. Its run for an agent carries the agent.
-        futures::executor::block_on(as_run_of(Some(own.clone()), async {
+        futures::executor::block_on(as_run_of(Some(own.clone()), None, async {
             tracer.record(Origin::User, "select 1", Instant::now(), Ok("1 row".into()));
         }));
         tracer.record(Origin::User, "select 2", Instant::now(), Ok("1 row".into()));
         // A session with its own tag: the run's agent wins inside the run.
         tracer.agent = Some(Arc::new(AgentTag::new("Cursor".into())));
-        futures::executor::block_on(as_run_of(Some(own.clone()), async {
+        futures::executor::block_on(as_run_of(Some(own.clone()), None, async {
             tracer.record(Origin::User, "select 3", Instant::now(), Ok("1 row".into()));
         }));
-        futures::executor::block_on(as_run_of(None, async {
+        futures::executor::block_on(as_run_of(None, None, async {
             tracer.record(Origin::User, "select 4", Instant::now(), Ok("1 row".into()));
         }));
         let rows = log.since(0);
@@ -2694,6 +2714,26 @@ mod tests {
         assert_eq!(rows[1].agent, None);
         assert_eq!(rows[2].agent.as_ref(), Some(&own));
         assert_eq!(rows[3].agent.as_ref().map(|a| &*a.name), Some("Cursor"));
+    }
+
+    #[test]
+    fn every_row_of_a_tabs_run_carries_the_tab() {
+        let log = ActivityLog::default();
+        let tracer = Tracer::new(log.clone(), "shop".into(), None);
+        futures::executor::block_on(as_run_of(None, Some(42), async {
+            tracer.record(Origin::User, "update t set a = 1", Instant::now(), Ok("1 affected".into()));
+            // Jnana's own statements of the run (a guard, a COMMIT) too.
+            tracer.record(Origin::Internal, "COMMIT", Instant::now(), Ok("committed".into()));
+        }));
+        tracer.record(Origin::User, "select 1", Instant::now(), Ok("1 row".into()));
+        futures::executor::block_on(as_run_of(None, Some(7), async {
+            tracer.record(Origin::User, "select 2", Instant::now(), Ok("1 row".into()));
+        }));
+        let rows = log.since(0);
+        let tabs: Vec<Option<u64>> = rows.iter().map(|e| e.tab).collect();
+        assert_eq!(tabs, [Some(42), Some(42), None, Some(7)]);
+        assert_eq!(rows[0].export_json()["tab"], 42);
+        assert!(rows[2].export_json().get("tab").is_none());
     }
 
     #[test]
