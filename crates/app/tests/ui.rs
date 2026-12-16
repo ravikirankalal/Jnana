@@ -753,6 +753,18 @@ fn open_as_query_opens_the_table_query_in_a_query_tab_not_run(cx: &mut TestAppCo
     assert_eq!(ui.run_requests(cx, &table).len(), 1, "the table tab ran only when it opened");
 }
 
+/// Copy SQL in a table tab copies its table query, the SQL a run sends,
+/// never the empty text of an editor it doesn't have.
+#[gpui_kit::test]
+fn copy_sql_in_a_table_tab_copies_its_table_query(cx: &mut TestAppContext) {
+    let ui = boot(cx);
+    let table = ui.open_table(cx, "public", "orders");
+    let sql = table_query(cx, &table);
+    let ws = ui.workspace.clone();
+    ui.act(cx, move |window, cx| ws.update(cx, |ws, cx| ws.run_command(jnana::ShellCommand::CopySql, window, cx)));
+    assert_eq!(ui.clipboard(cx).as_deref(), Some(sql.as_str()));
+}
+
 /// Phase 22: a table tab has no editor, so its path row has no Run file or
 /// Explain; the query tab bar keeps the inspector toggle.
 #[gpui_kit::test]

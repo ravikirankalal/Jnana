@@ -1412,7 +1412,13 @@ impl Workspace {
             ShellCommand::OpenAsQuery => self.open_as_query(window, cx),
             ShellCommand::CopySql => {
                 if let Some(tab) = self.active_tab() {
-                    cx.write_to_clipboard(ClipboardItem::new_string(tab.read(cx).sql(cx)));
+                    // A table tab has no editor: its SQL is the table query,
+                    // exactly as a run sends it (never an empty string).
+                    let sql = {
+                        let tab = tab.read(cx);
+                        tab.table_query_sql().map(|sql| sql.to_string()).unwrap_or_else(|| tab.sql(cx))
+                    };
+                    cx.write_to_clipboard(ClipboardItem::new_string(sql));
                 }
             }
             ShellCommand::CloseOtherTabs => {
