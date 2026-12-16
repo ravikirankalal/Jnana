@@ -703,6 +703,8 @@ impl TerminalTab {
             None => RunBy::You,
         };
         block.run_by = by;
+        // Run 8: an asked statement you changed before Run.
+        block.edited = by == RunBy::Assisted && matches!(self.collab.last_ask, Some(AskOutcome::Ran { block: b, edited: true, .. }) if b == block.id);
         if by == RunBy::Agent {
             self.place_pending_answer(block.id);
             // WC5: what the card decided, in the margin of the run it let

@@ -141,6 +141,8 @@ const MAX_DEPTH: u8 = 16;
 const OPEN_POLL: Duration = Duration::from_millis(50);
 /// How often the running time repaints.
 const RUN_TICK: Duration = Duration::from_millis(100);
+/// Run 8: saves within this coalesce into one background write.
+const SAVE_AFTER: Duration = Duration::from_millis(500);
 /// How often the open transaction's age repaints.
 const TXN_TICK: Duration = Duration::from_secs(1);
 /// How long the result's copy button says "Copied as TSV" (phase 19).
@@ -446,6 +448,11 @@ pub struct TerminalTab {
     #[cfg(feature = "test-support")]
     simulated_txn_open: bool,
     _subscriptions: Vec<Subscription>,
+    /// Run 8: a save waiting out its debounce (`SAVE_AFTER`); saves within
+    /// it coalesce into one write.
+    save_due: Option<Task<()>>,
+    /// This terminal's file writes, in order, off the UI thread.
+    writer: store::Writer,
 }
 
 impl EventEmitter<TerminalEvent> for TerminalTab {}
@@ -498,6 +505,11 @@ impl TerminalTab {
         let next_block = saved.blocks.iter().flat_map(|b| std::iter::once(b.id).chain(b.folded.iter().copied())).max().unwrap_or(0) + 1;
         let cwd = saved.cwd.clone().or_else(|| std::env::var_os("HOME").map(PathBuf::from)).unwrap_or_else(|| PathBuf::from("."));
         let subscriptions = vec![
+            // Run 8: a save still waiting (debounced) is written before quit.
+            cx.on_app_quit(|this, cx| {
+                this.write_saved(true, cx);
+                async {}
+            }),
             cx.subscribe(&registry, move |this, _, e: &RegistryEvent, cx| this.on_registry(e, cx)),
             // Typing keeps the prompt line (the transcript's last item) in view.
             cx.subscribe_in(&editor, window, |this, _, e: &InputEvent, _, cx| {
@@ -586,6 +598,8 @@ impl TerminalTab {
             agent_chip: None,
             auto_commit: None,
             _subscriptions: subscriptions,
+            save_due: None,
+            writer: store::Writer::default(),
         };
         // A new terminal starts at the top (nothing to scroll); a restored
         // one opens at its foot, the prompt in view.
@@ -952,7 +966,8 @@ impl TerminalTab {
         self.link = Link::Closed;
         self.held = true;
         if keep {
-            self.save(cx);
+            // Closing (the window, the app): written before it goes.
+            self.write_saved(true, cx);
         } else {
             self.forget(cx);
         }
@@ -2461,14 +2476,43 @@ impl TerminalTab {
         cx.notify();
     }
 
-    fn save(&self, cx: &App) {
-        // An agent's terminal comes back with its connection too (14l).
-        store::save(self.id, &self.blocks, &self.recall, Some(&self.cwd), Some(self.console.snapshot()), store::Display { colour_results: self.colour_results }, cx);
+    /// Saves the terminal (Run 8: debounced and off the UI thread). Saves
+    /// within `SAVE_AFTER` of the first become one write, taken when it
+    /// is due; close and quit write at once ([`Self::write_saved`]).
+    fn save(&mut self, cx: &mut Context<Self>) {
+        if self.save_due.is_some() {
+            return;
+        }
+        self.save_due = Some(cx.spawn(async move |this, cx| {
+            cx.background_executor().timer(SAVE_AFTER).await;
+            _ = this.update(cx, |t, cx| t.write_saved(false, cx));
+        }));
     }
 
-    /// Forgets the saved blocks (the tab was closed, not the app).
-    pub fn forget(&self, cx: &App) {
-        store::forget(self.id, cx);
+    /// Writes the saved terminal now: copied here, then written in the
+    /// background (`wait` false), or before returning (close, quit). A
+    /// pending debounced save is folded in.
+    pub fn write_saved(&mut self, wait: bool, cx: &mut Context<Self>) {
+        self.save_due = None;
+        // An agent's terminal comes back with its connection too (14l).
+        let ticket = self.writer.ticket();
+        let (path, saved) = store::snapshot(self.id, &self.blocks, &self.recall, Some(&self.cwd), Some(self.console.snapshot()), store::Display { colour_results: self.colour_results }, cx);
+        let writer = self.writer.clone();
+        if wait {
+            writer.write(ticket, &path, &saved);
+        } else {
+            cx.background_spawn(async move {
+                writer.write(ticket, &path, &saved);
+            })
+            .detach();
+        }
+    }
+
+    /// Forgets the saved blocks (the tab was closed, not the app): a save
+    /// still due, or being written, never brings the file back.
+    pub fn forget(&mut self, cx: &mut Context<Self>) {
+        self.save_due = None;
+        self.writer.forget(&store::file(self.id, cx));
     }
 
     pub fn last_run(&self) -> Option<(Mark, Duration, chrono::DateTime<chrono::Local>)> {

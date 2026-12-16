@@ -366,6 +366,10 @@ pub struct Block {
     /// 24.1 s fetching 7,000 rows"); `None` when there is nothing to add.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub took: Option<String>,
+    /// Run 8: a statement an agent asked you to run that you changed
+    /// before Run: "edited and run by you".
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub edited: bool,
     /// When it finished ("14:30:21").
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub finished: Option<chrono::DateTime<chrono::Local>>,
@@ -1547,6 +1551,7 @@ impl Block {
             elapsed: Duration::ZERO,
             server: None,
             took: None,
+            edited: false,
             finished: None,
             shown: PAGE_LINES,
             from_settings: false,
@@ -1580,9 +1585,11 @@ impl Block {
             return None;
         }
         let name = self.agent.as_ref()?.shown_name().to_string();
+        // Run 8: changed in the prompt before Run: it says so.
+        let ran = if self.edited { "edited and run by you" } else { "run by you" };
         Some(match self.finished {
-            Some(at) => format!("-- written by {name} · run by you · {}", at.format("%H:%M:%S")),
-            None => format!("-- written by {name} · run by you"),
+            Some(at) => format!("-- written by {name} · {ran} · {}", at.format("%H:%M:%S")),
+            None => format!("-- written by {name} · {ran}"),
         })
     }
 

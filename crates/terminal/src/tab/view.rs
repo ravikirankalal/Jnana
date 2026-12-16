@@ -3099,6 +3099,115 @@ mod ui_tests {
         .expect("the test window is open");
     }
 
+    /// Run 8: saving a terminal with a 7,000-row block. Before: the whole
+    /// file was written on the UI thread at every block end. Now a block
+    /// end only schedules a save; saves within 500 ms make one write,
+    /// copied on the UI thread and written in the background; close and
+    /// quit write at once; a forgotten file never comes back.
+    #[gpui_kit::test]
+    fn saving_is_debounced_and_off_the_ui_thread(cx: &mut TestAppContext) {
+        use std::time::Instant;
+        let (window, tab) = open_tab(cx);
+        let result = cart_lines(7000);
+        let mut took: Vec<(&str, std::time::Duration)> = Vec::new();
+        let file = cx.update(|cx| crate::store::file(tab.read(cx).id, cx));
+        cx.update_window(window, |_, _, cx| {
+            tab.update(cx, |t, cx| {
+                let mut b = Block::new(1, "shop=#".into(), "select * from lab.cart_lines;".into());
+                b.mark = Mark::Running;
+                t.blocks.push(b);
+                t.next_block = 2;
+                let (lines, mark, _) = t.take_result(1, &result, false, false, cx);
+                t.push_lines(1, lines, mark, cx);
+                if let Some(b) = t.blocks.last_mut() {
+                    b.mark = Mark::Ok;
+                }
+                // Before: the old synchronous save, as every block end did.
+                let at = Instant::now();
+                crate::store::save(t.id, &t.blocks, &t.recall, Some(&t.cwd), Some(t.console.snapshot()), crate::store::Display { colour_results: t.colour_results }, cx);
+                took.push(("sync save (before)", at.elapsed()));
+                let _ = std::fs::remove_file(&file);
+                // After: a block end's save only schedules one.
+                let at = Instant::now();
+                t.save(cx);
+                t.save(cx);
+                took.push(("save x2 (after, UI thread)", at.elapsed()));
+                assert!(t.save_due.is_some(), "one save waits out the debounce");
+                let at = Instant::now();
+                t.write_saved(false, cx);
+                took.push(("due write: copy on the UI thread", at.elapsed()));
+            });
+        })
+        .expect("the test window is open");
+        cx.run_until_parked();
+        assert!(file.exists(), "written in the background");
+        // Coalescing: two saves, one write when the debounce ends.
+        let _ = std::fs::remove_file(&file);
+        tab.update(cx, |t, cx| {
+            t.save(cx);
+            t.save(cx);
+        });
+        assert!(!file.exists(), "nothing yet");
+        cx.executor().advance_clock(super::super::SAVE_AFTER);
+        cx.run_until_parked();
+        assert!(file.exists(), "written once the debounce ends");
+        // Close keeps it at once; forgetting wins over a save still due.
+        tab.update(cx, |t, cx| {
+            t.save(cx);
+            t.forget(cx);
+        });
+        cx.executor().advance_clock(super::super::SAVE_AFTER);
+        cx.run_until_parked();
+        assert!(!file.exists(), "a forgotten terminal's file never comes back");
+        let at = Instant::now();
+        tab.update(cx, |t, cx| t.close(true, cx));
+        took.push(("close (written at once)", at.elapsed()));
+        assert!(file.exists(), "close writes before it returns");
+        // Measured 16 Dec (debug build, one 7,000-row block): the old
+        // synchronous save 256 ms on the UI thread at every block end; now
+        // 0 ms to schedule and 5 ms to copy when due, the write elsewhere.
+        // Close still writes at once (236 ms).
+        let words = took.iter().map(|(w, d)| format!("{w} {} ms", d.as_millis())).collect::<Vec<_>>().join(" · ");
+        assert!(took[1].1 < std::time::Duration::from_millis(50) && took[2].1 < std::time::Duration::from_millis(150), "the UI thread's part stays small: {words}");
+    }
+
+    /// Run 8: an asked statement you changed before Run says so.
+    #[test]
+    fn an_edited_ask_says_edited_and_run_by_you() {
+        let mut b = Block::new(1, "shop=#".into(), "update t set n = 2 where id = 1;".into());
+        b.run_by = RunBy::Assisted;
+        b.agent = Some(BlockAgent { name: "Claude Code".into(), reason: "r".into(), step: None, from_history: false, dry_run: false, approved: None, added: Vec::new(), always_allowed: None, sent_by: None, code_run: None, display: Some("Qa23Bot".into()), autocommit: None });
+        b.finished = None;
+        assert_eq!(b.assisted_note().as_deref(), Some("-- written by Qa23Bot · run by you"));
+        b.edited = true;
+        assert_eq!(b.assisted_note().as_deref(), Some("-- written by Qa23Bot · edited and run by you"));
+    }
+
+    /// Run 8: the Run box's statement changed before Run marks its block
+    /// edited; run as asked, it is not.
+    #[gpui_kit::test]
+    fn a_run_box_statement_you_change_is_marked_edited(cx: &mut TestAppContext) {
+        let (window, tab) = open_tab(cx);
+        let sql = "update orders set status = 'shipped' where id = 1042;";
+        cx.update_window(window, |_, window, cx| {
+            tab.update(cx, |t, cx| {
+                for edited in [false, true] {
+                    t.ask_to_run(sql, "Mark it shipped", "r", None, Some("Qa21Bot"), window, cx).expect("the ask is in the prompt");
+                    // What the prompt holds (its name line included), as is or changed.
+                    let held = t.input(cx);
+                    let typed = if edited { held.replace("1042", "1043") } else { held };
+                    let typed = typed.as_str();
+                    t.take_ask_for_submit(typed);
+                    let mut b = Block::new(t.next_block, "shop=#".into(), typed.into());
+                    t.stamp_block(&mut b);
+                    t.next_block += 1;
+                    assert_eq!((b.run_by, b.edited), (RunBy::Assisted, edited), "{typed}");
+                }
+            });
+        })
+        .expect("the test window is open");
+    }
+
     /// Run 8 item 5: the user's tick changes the connection's default, and
     /// an agent's mode in effect never follows it. Attaching, being asked
     /// about a write, or running one pins the agent's mode here; the

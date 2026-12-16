@@ -79,21 +79,73 @@ pub fn load(id: Uuid, cx: &App) -> Saved {
 /// Writes the finished blocks (a running one is left out) and the
 /// console's settings.
 pub fn save(id: Uuid, blocks: &[Block], recall: &Recall, cwd: Option<&PathBuf>, console: Option<ConsoleState>, display: Display, cx: &App) {
-    let finished: Vec<Block> = blocks.iter().filter(|b| !b.is_running()).cloned().collect();
+    let (path, saved) = snapshot(id, blocks, recall, cwd, console, display, cx);
+    write(&path, &saved);
+}
+
+/// What [`save`] writes, and where: taken on the UI thread (a copy), so
+/// the slow part, writing it, can run elsewhere ([`Writer`]).
+pub fn snapshot(id: Uuid, blocks: &[Block], recall: &Recall, cwd: Option<&PathBuf>, console: Option<ConsoleState>, display: Display, cx: &App) -> (PathBuf, Saved) {
+    let finished: Vec<&Block> = blocks.iter().filter(|b| !b.is_running()).collect();
     let skip = finished.len().saturating_sub(KEEP_BLOCKS);
-    let saved = Saved { blocks: finished.into_iter().skip(skip).collect(), recall: recall.clone(), cwd: cwd.cloned(), console, display: Some(display) };
-    let path = path(id, cx);
-    let write = || -> std::io::Result<()> {
+    let saved = Saved { blocks: finished.into_iter().skip(skip).cloned().collect(), recall: recall.clone(), cwd: cwd.cloned(), console, display: Some(display) };
+    (path(id, cx), saved)
+}
+
+/// Serialises and writes `saved` to `path` (a temp file, then renamed).
+pub fn write(path: &std::path::Path, saved: &Saved) {
+    let run = || -> std::io::Result<()> {
         if let Some(dir) = path.parent() {
             std::fs::create_dir_all(dir)?;
         }
         let tmp = path.with_extension("json.tmp");
-        std::fs::write(&tmp, serde_json::to_vec(&saved).map_err(std::io::Error::other)?)?;
-        std::fs::rename(&tmp, &path)
+        std::fs::write(&tmp, serde_json::to_vec(saved).map_err(std::io::Error::other)?)?;
+        std::fs::rename(&tmp, path)
     };
-    if let Err(e) = write() {
+    if let Err(e) = run() {
         log::warn!("terminal: could not save {}: {e}", path.display());
     }
+}
+
+/// Run 8: one terminal's file writes, in order, from any thread. Each
+/// write carries a number; one older than the last written (or than a
+/// forget) is skipped, so a slow background write never overwrites a
+/// newer one, and nothing brings back a forgotten file.
+#[derive(Clone, Default)]
+pub struct Writer {
+    last: std::sync::Arc<std::sync::Mutex<u64>>,
+    next: std::sync::Arc<std::sync::atomic::AtomicU64>,
+}
+
+impl Writer {
+    /// The number for the next write (taken when its snapshot is).
+    pub fn ticket(&self) -> u64 {
+        self.next.fetch_add(1, std::sync::atomic::Ordering::SeqCst) + 1
+    }
+
+    /// Writes `saved` unless a newer write (or a forget) came first.
+    pub fn write(&self, ticket: u64, path: &std::path::Path, saved: &Saved) -> bool {
+        let mut last = self.last.lock().unwrap_or_else(|e| e.into_inner());
+        if ticket <= *last {
+            return false;
+        }
+        write(path, saved);
+        *last = ticket;
+        true
+    }
+
+    /// Forgets the file: no write already taken lands after this.
+    pub fn forget(&self, path: &std::path::Path) {
+        let ticket = self.ticket();
+        let mut last = self.last.lock().unwrap_or_else(|e| e.into_inner());
+        *last = (*last).max(ticket);
+        let _ = std::fs::remove_file(path);
+    }
+}
+
+/// The file terminal `id` saves to.
+pub fn file(id: Uuid, cx: &App) -> PathBuf {
+    path(id, cx)
 }
 
 /// Forgets a closed terminal's file.
