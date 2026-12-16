@@ -174,6 +174,10 @@ pub struct ResultsControls {
     /// The table query as an agent last set it (17l): while the bar still
     /// shows it, its pills carry the agent's tint.
     agent_set: Option<TableQuery>,
+    /// What the bar says isn't what the grid shows (a failed or cancelled
+    /// load): Run carries its "not yet run" dot (phase 22, TT7). The tab
+    /// sets it before each frame.
+    run_pending: bool,
     _meta_task: Option<Task<()>>,
     _subscriptions: Vec<Subscription>,
 }
@@ -217,9 +221,20 @@ impl ResultsControls {
             meta_superseded: false,
             agent_note: None,
             agent_set: None,
+            run_pending: false,
             _meta_task: None,
             _subscriptions: subscriptions,
         }
+    }
+
+    /// Whether Run shows its "not yet run" dot (the tab's last load failed
+    /// or was cancelled).
+    pub fn set_run_pending(&mut self, pending: bool) {
+        self.run_pending = pending;
+    }
+
+    pub fn run_pending(&self) -> bool {
+        self.run_pending
     }
 
 
@@ -1605,7 +1620,7 @@ impl ResultsControls {
                     .xsmall()
                     .icon(AppIcon::Run)
                     .text_color(theme.primary)
-                    .accessibility_label("Run table query")
+                    .accessibility_label(if self.run_pending { "Run table query, not yet run" } else { "Run table query" })
                     .tooltip_with_action("Run table query", &RunTableQuery, Some(QUERY_CONTEXT))
                     .on_click(cx.listener(|this, _, window, cx| this.run_table(window, cx))),
             )

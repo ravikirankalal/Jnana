@@ -50,11 +50,11 @@ impl QueryTab {
                 .map(|o| (o.schema.clone(), o.name.clone())),
         };
         match classify_open(text, &name, find_table) {
-            Opened::Table { header, schema, table, body } => {
+            // A table's script opens as a file tab (phase 22: a table tab has
+            // no editor and never follows a script); saves keep its header.
+            Opened::Table { header, body, .. } => {
                 let mut this = Self::new(Some(connection), body, false, window, cx);
-                this.make_table_tab(connection, TableTarget::new(schema, table), cx);
                 this.attach_file(path, Some(header), cx);
-                this.queue_table_run(window, cx);
                 this
             }
             Opened::Query { text, missing } => {
@@ -81,37 +81,6 @@ impl QueryTab {
         self.results_ui.update(cx, |controls, cx| controls.set_table(engine, target.schema(), target.name(), cx));
         self.table = Some(TableTab { target, sql: sql.into() });
         self.update_title(cx);
-    }
-
-    /// Where a table tab's script lives and the header it starts with.
-    fn table_script(&self, cx: &gpui_kit::App) -> Option<(PathBuf, ScriptHeader)> {
-        let table = self.table.as_ref()?;
-        let connection = self.connection?;
-        let scripts = Scripts::try_global(cx)?;
-        let database = ConnectionRegistry::global(cx).read(cx).profile(connection)?.database.clone();
-        let scripts = scripts.read(cx);
-        let (schema, name) = (table.target.schema(), table.target.name());
-        Some((
-            scripts.table_script_path(connection, &database, schema, name, cx),
-            scripts.table_header(connection, &database, schema, name, cx),
-        ))
-    }
-
-    /// A new table tab: when its table already has a script, the editor
-    /// opens it (the text below the header) and the tab saves to it.
-    pub(super) fn adopt_table_script(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        let Some((path, header)) = self.table_script(cx) else { return };
-        if !path.is_file() {
-            return;
-        }
-        let Ok(text) = jnana_scripts::read_script(&path) else { return };
-        let body = match jnana_scripts::parse_header(&text) {
-            Some((_, body)) => body.to_string(),
-            None => text,
-        };
-        self.editor.update(cx, |editor, cx| editor.set_value(body, window, cx));
-        self.attach_file(path, Some(header), cx);
-        self.refresh_text_marks(cx);
     }
 
     /// Makes `path` the tab's file: autosave and the watcher follow it.
@@ -257,8 +226,9 @@ impl QueryTab {
     /// chose the name, the first ⌘S asks to confirm it). `None` in "Ask
     /// where to save" mode (and without the Scripts model).
     fn new_file_target(&self, cx: &gpui_kit::App) -> Option<(PathBuf, Option<ScriptHeader>, bool)> {
+        // A table tab has no editor, so nothing of it is saved (phase 22).
         if self.table.is_some() {
-            return self.table_script(cx).map(|(path, header)| (path, Some(header), false));
+            return None;
         }
         // An agent's untitled tab (17l) is saved only where save_file says.
         if self.agent_untitled {

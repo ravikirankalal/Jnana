@@ -641,7 +641,10 @@ impl QueryTab {
                     m.session_lost = false;
                 }
                 self.messages.push(Message::new(Tone::Success, "Reconnected", None));
-                if wait.run_again && let Some(script) = self.last_script.clone() {
+                if wait.run_again && self.is_table_tab() {
+                    // A table tab's Retry: load the table query as the bar says now.
+                    self.start(RunKind::Table, window, cx);
+                } else if wait.run_again && let Some(script) = self.last_script.clone() {
                     let kind = self.run_kind.unwrap_or(RunKind::Statement);
                     self.launch_again(script, kind, window, cx);
                 }

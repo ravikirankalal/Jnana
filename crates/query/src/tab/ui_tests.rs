@@ -70,6 +70,12 @@ fn focus_editor(tab: &Entity<QueryTab>, cx: &mut VisualTestContext) {
     cx.run_until_parked();
 }
 
+/// Gives the keyboard to the tab (a table tab has no editor).
+fn focus_tab(tab: &Entity<QueryTab>, cx: &mut VisualTestContext) {
+    cx.update(|window, cx| tab.read(cx).focus_handle(cx).focus(window, cx));
+    cx.run_until_parked();
+}
+
 fn move_cursor_to(tab: &Entity<QueryTab>, offset: usize, cx: &mut VisualTestContext) {
     let editor = tab.read_with(cx, |t, _| t.editor().clone());
     editor.update(cx, |editor, cx| editor.set_selected_range(offset..offset, cx));
@@ -171,7 +177,7 @@ fn table_tabs_have_no_read_only_line(cx: &mut TestAppContext) {
     assert_eq!(tab.read_with(cx, |t, _| t.run_requests().to_vec()), vec!["SELECT * FROM public.orders LIMIT 100;".to_string()]);
     // The grid's bar sets another table query; ⌘0 runs it.
     tab.update(cx, |t, cx| t.set_table_query_sql("SELECT * FROM public.orders WHERE id = 1 LIMIT 100;", cx));
-    focus_editor(&tab, cx);
+    focus_tab(&tab, cx);
     let key = if cfg!(target_os = "macos") { "cmd-0" } else { "ctrl-0" };
     cx.simulate_keystrokes(key);
     cx.run_until_parked();
@@ -179,6 +185,40 @@ fn table_tabs_have_no_read_only_line(cx: &mut TestAppContext) {
         tab.read_with(cx, |t, _| t.run_requests().last().cloned()),
         Some("SELECT * FROM public.orders WHERE id = 1 LIMIT 100;".to_string())
     );
+    // ⌘↵ runs it too: a table tab has no editor (phase 22, TT15).
+    let before = tab.read_with(cx, |t, _| t.run_requests().len());
+    let key = if cfg!(target_os = "macos") { "cmd-enter" } else { "ctrl-enter" };
+    cx.simulate_keystrokes(key);
+    cx.run_until_parked();
+    assert_eq!(tab.read_with(cx, |t, _| t.run_requests().len()), before + 1, "⌘↵ ran the table query");
+}
+
+#[gpui_kit::test]
+fn a_failed_table_load_shows_in_place_of_the_grid_with_retry(cx: &mut TestAppContext) {
+    let conn = Uuid::new_v4();
+    let (tab, cx) = open(cx, move |window, cx| QueryTab::new_table(conn, TableTarget::new("public", "orders"), window, cx));
+    let sql = "SELECT * FROM public.orders LIMIT 100;";
+    cx.update(|window, cx| {
+        tab.update(cx, |t, cx| {
+            t.replay_table_run(Engine::Postgres, failed(0, sql, "ERROR: permission denied for table orders"), window, cx)
+        })
+    });
+    cx.run_until_parked();
+    let problem = tab.read_with(cx, |t, _| t.load_problem()).expect("the failure is shown");
+    assert_eq!(problem.kind, crate::LoadProblemKind::Failed);
+    assert_eq!(problem.title, "Couldn’t load orders");
+    assert_eq!(problem.error.as_deref(), Some("ERROR: permission denied for table orders"));
+    assert!(tab.read_with(cx, |t, _| t.table_run_pending()), "Run carries its dot");
+    // Nothing for the path row while no rows are shown.
+    assert!(cx.update(|window, cx| tab.update(cx, |t, cx| t.render_path_actions(window, cx).is_none())));
+    // Retry runs the table query again.
+    let before = tab.read_with(cx, |t, _| t.run_requests().len());
+    cx.update(|window, cx| tab.update(cx, |t, cx| t.retry_table_load(window, cx)));
+    cx.run_until_parked();
+    assert_eq!(tab.read_with(cx, |t, _| t.run_requests().len()), before + 1);
+    // An agent can't edit text the user can't see.
+    let refused = cx.update(|window, cx| tab.update(cx, |t, cx| t.replace_lines(1, 0, "SELECT 1;", window, cx)));
+    assert_eq!(refused.unwrap_err(), crate::tab::TABLE_TAB_HAS_NO_EDITOR);
 }
 
 #[gpui_kit::test]
@@ -638,29 +678,7 @@ fn a_tab_follows_its_file_when_renamed_and_keeps_its_text_when_trashed(cx: &mut 
 }
 
 #[gpui_kit::test]
-fn a_trashed_table_script_is_not_written_back_by_autosave(cx: &mut TestAppContext) {
-    let path = temp_dir("trash-table").join("orders.sql");
-    std::fs::write(&path, "SELECT 1;").unwrap();
-    let conn = Uuid::new_v4();
-    let (tab, cx) = open(cx, move |window, cx| QueryTab::new_table(conn, TableTarget::new("public", "orders"), window, cx));
-    // Stand-in for the table script (no profile here, so no Jnana-folder path).
-    tab.update(cx, |t, cx| t.attach_file(path.clone(), None, cx));
-    std::fs::remove_file(&path).unwrap();
-    tab.update(cx, |t, cx| t.detach_file(cx));
-    focus_editor(&tab, cx);
-    cx.simulate_input("SELECT 5;");
-    cx.executor().advance_clock(Duration::from_secs(1));
-    cx.run_until_parked();
-    assert!(!path.exists(), "autosave did not recreate the table script");
-    tab.read_with(cx, |t, cx| {
-        assert!(t.is_table_tab());
-        assert!(t.file_path().is_none());
-        assert!(t.is_unsaved(cx));
-    });
-}
-
-#[gpui_kit::test]
-fn a_table_script_opened_as_a_file_gets_the_table_query_bar(cx: &mut TestAppContext) {
+fn a_table_script_opens_as_a_file_tab(cx: &mut TestAppContext) {
     setup(cx);
     // No profile here: the connection's name is empty, and so is the
     // header's, so the header is this connection's. No schema snapshot yet:
@@ -671,17 +689,14 @@ fn a_table_script_opened_as_a_file_gets_the_table_query_bar(cx: &mut TestAppCont
     let file = path.clone();
     let (tab, cx) = cx.add_window_view(move |window, cx| QueryTab::open_file(file, conn, window, cx));
     cx.run_until_parked();
+    // Phase 22: a table tab has no editor and never follows a script, so the
+    // script is a file tab holding the text below its header; nothing runs.
     tab.read_with(cx, |t, cx| {
-        assert!(t.is_table_tab());
+        assert!(!t.is_table_tab());
         assert_eq!(t.sql(cx), "SELECT 1;", "the header stays out of the editor");
-        assert_eq!(t.title().as_ref(), "orders");
-        assert!(t.results_ui.read(cx).table_sql().is_some(), "the grid's table query bar knows the table");
+        assert_eq!(t.file_path(), Some(path.as_path()));
     });
-    assert_eq!(
-        tab.read_with(cx, |t, _| t.run_requests().to_vec()),
-        vec!["SELECT * FROM public.orders LIMIT 100;".to_string()],
-        "the table query runs when the tab opens"
-    );
+    assert!(tab.read_with(cx, |t, _| t.run_requests().is_empty()), "nothing runs when it opens");
 }
 
 #[gpui_kit::test]

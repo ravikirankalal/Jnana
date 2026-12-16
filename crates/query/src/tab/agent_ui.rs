@@ -206,6 +206,11 @@ impl QueryTab {
     /// before `start` when `end` is `start - 1`. One undo step; the new
     /// lines are left selected and in view.
     pub fn replace_lines(&mut self, start: usize, end: usize, text: &str, window: &mut Window, cx: &mut Context<Self>) -> Result<LineEdit, String> {
+        // A table tab has no editor (phase 22): nothing may change text the
+        // user can't see.
+        if self.is_table_tab() {
+            return Err(super::TABLE_TAB_HAS_NO_EDITOR.into());
+        }
         let current = self.sql(cx);
         let count = current.lines().count().max(1);
         if start == 0 || start > count + 1 || end + 1 < start || end > count {
