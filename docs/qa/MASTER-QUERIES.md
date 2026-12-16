@@ -343,3 +343,27 @@ Seen in Run 7:
 - Nit: the Autocommit tick is not shown in a Production terminal (Maria set to Production): the prompt row shows only the time.
 - Nit: saving the Edit connection dialog rewrote Shop's `confirm_commits` from true to false (the dialog has no such field now).
 - Environment: after the Read-only save at 17:23 the window stopped repainting (screenshots frozen) and clicks by coordinates missed; between 17:24 and 18:31 two stray scripts were created in the QA scripts folder and the sidebar width changed (not by Claude's commands). Removed/restored afterwards.
+
+## Run 8: 16 Dec 2026, on-screen check after the fixes (binary built 18:52 IST, newer than db5932d), Postgres `lab` schema in shop
+
+Claude drove the app as Qa25Bot (program "Claude Code") in its own store, 18:51 to 19:16 IST, 2x shots in `p21/shots8/` (prefix `r8-`). Local DBs only; no tables created; writes were net-neutral updates on `lab.suppliers` (`set rating = rating`), all rolled back; 0 idle-in-transaction sessions at the end. No repaint stop and no stray files this run.
+
+| Item | Result |
+|---|---|
+| 1 B1 ⌘⇧T | ✓ a closed view tab, table tab and query tab (unsaved text restored) come back in their old place, in front. Nit: a closed terminal is not reopened |
+| 2 B2 one name | partial: ✓ card, Run box, blocks, "-- written by Qa25Bot", sidebar, status bar, Activity, lock wait, Commit bar, Release popover all say Qa25Bot. ✗ the Command palette Queries rows say "by Claude Code" (`r8-05-palette-hold-s.png`) |
+| 3 ▾ on the write card | ✓ opened with one click, 5 of 5 (`r8-03-caret-s.png`) |
+| 4 Lock-wait clock | ✓ on its own line under "Waiting for you", not clipped, counts up (`r8-04-lw-agent2-s.png`, `r8-02-commitbar-s.png`); the elapsed of the waiting statement is recorded correctly (25.5 s and 2 min 59 s) |
+| 5 The hold | partial: ✓ run held and went on after close with Preferences, the palette (⌘K), the palette Connections scope (⌘N), the Edit connection dialog, a waiting write card in another terminal, a Run anyway question; ✓ a run already going (`pg_sleep(8)`) finishes with Preferences open, 8.0 s. ✗ the waiting words do not name what is open (sidebar "Waiting for you", status bar "Qa25Bot is waiting for you on Shop"); ✗ with a short `wait_ms` the agent does not hear `needs_user` / `user_deciding`: the call stays pending the whole time the overlay is open (50 s and 90 s tried) and `ask_to_run` ends `not_run` / `no_answer` after close; the chevron connection menu does not hold |
+| 6 Autocommit tick after Edit then Save | ✓ the tick stayed as it was (ticked and unticked); ✗ side effect: Save wrote the active terminal's tick into `confirm_commits` (Shop true to false with Terminal 2 ticked), which flipped every Shop terminal, the agent's too, to Autocommit with no notice |
+| 7 Run 7 items 2 to 9 on `lab` | ✓ Preferences › Agents layout (Let agents connect, one table, foot, While agents work, Code runs); ✓ Safety page; ✓ write card and Allow/Deny on lab.suppliers; ✓ Read-only refuses the agent and you; ✓ ask_to_run Run / ↑ recall; ✓ own Run anyway question; ✓ sidebar lists `lab` with 10 tables and the view with row counts; ✓ lab.cart_lines grid. Nits: the Agents table has no Since column; the schema chip over lab.cart_lines says "public" |
+
+Seen in Run 8:
+- ✗ Palette Queries rows say "by Claude Code" for agent runs (B2).
+- ✗ Hold: no wording names the open overlay, and the agent never gets `needs_user` / `user_deciding` with a short `wait_ms` (the call waits until the overlay closes).
+- ✗ The pending message to the agent for a card in Terminal 2 says "allow the statement in Qa25Bot · Terminal 1" (wrong terminal named).
+- ✗ Edit connection › Save rewrites `confirm_commits` from the active terminal's tick (still from Run 7).
+- Nit: `activity_read` shows agent statements with `origin: "you"` (the panel rows show Qa25Bot).
+- Nit: a Run box answered by editing the statement (typed over) still shows "-- written by Qa25Bot · run by you"; the agent is told `edited: true`.
+- Nit: Esc pressed in an agent terminal during a lock wait cancels the statement (as the hint says).
+- Not reproduced: a block showing 40 ms for a 20 to 30 s wait; the lock-wait blocks showed their true elapsed, and a Run box answered after 9 s showed 4 ms because the human wait is not counted.
