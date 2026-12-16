@@ -588,7 +588,8 @@ impl Workspace {
             menu.item(PopupMenuItem::new("Close finished agent terminals").disabled(finished == 0).on_click(move |_, window, cx| {
                 _ = me.update(cx, |this, cx| this.close_finished_agent_terminals(connection, window, cx));
             }))
-        });
+        })
+        .on_open_change(jnana_ui::menu_open_tracker("the agent's More menu"));
         let confirm = view.hold.as_ref().map(|hold| self.release_confirm_popover(connection, &name, hold, cx));
         let more = div().relative().flex_none().child(more).children(confirm.map(|c| div().absolute().right_0().bottom_0().child(c)));
         let title = h_flex()

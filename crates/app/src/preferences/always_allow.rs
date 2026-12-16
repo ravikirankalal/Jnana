@@ -19,7 +19,7 @@ use gpui_kit::component::{
     switch::Switch,
     v_flex,
 };
-use gpui_kit::{AnyElement, App, FontWeight, InteractiveElement as _, IntoElement, ParentElement as _, SharedString, Styled as _, div, rems};
+use gpui_kit::{AnyElement, App, FontWeight, InteractiveElement as _, IntoElement, StatefulInteractiveElement as _, ParentElement as _, SharedString, Styled as _, div, rems};
 use jnana_db::{AllowKind, AllowedClient};
 use gpui_kit::base::TestSupportExt as _;
 use jnana_ui::{AgentMark, AppPrefs, InfoMark, SettingGroup};
@@ -132,6 +132,7 @@ fn client_row(i: usize, c: AllowedClient, cx: &App) -> AnyElement {
             .child(
                 div()
                     .id(SharedString::from(format!("agents-writes-since-{i}")))
+                    .aria_label(writes.clone().unwrap_or_else(|| "Asks".into()))
                     .test_support()
                     .truncate()
                     .text_xs()

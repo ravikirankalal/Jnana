@@ -607,6 +607,30 @@ fn a_table_tab_runs_its_table_query_when_it_opens(cx: &mut TestAppContext) {
     });
 }
 
+/// Run 8: a table tab's path is its table's own location (lab, not the
+/// session's public), with no session-schema button, and the session's
+/// schema stays as it was.
+#[gpui_kit::test]
+fn a_table_tab_shows_its_table_s_schema_not_its_session_s(cx: &mut TestAppContext) {
+    let ui = boot(cx);
+    ui.settle_connection(cx);
+    let query = ui.front(cx);
+    let schema_of = |cx: &mut TestAppContext| {
+        cx.update(|cx| {
+            let registry = jnana_connections::ConnectionRegistry::global(cx).read(cx);
+            query.read(cx).session_key_or_primary(cx).and_then(|k| registry.current_schema(k)).map(|s| s.to_string())
+        })
+    };
+    let before = schema_of(cx);
+    ui.open_table(cx, "lab", "cart_lines");
+    ui.look(cx, |w, _| {
+        assert_eq!(w.find("path-schema").label(), Some("lab"), "the table's schema");
+        assert!(shown(w, "path-table"), "then the table");
+        assert!(!shown(w, "session-schema"), "no session-schema button on a table tab");
+    });
+    assert_eq!(schema_of(cx), before, "the session's schema is not switched");
+}
+
 #[gpui_kit::test]
 fn a_new_query_tab_is_an_empty_file_without_a_table_query(cx: &mut TestAppContext) {
     let ui = boot(cx);

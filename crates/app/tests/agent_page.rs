@@ -1395,3 +1395,27 @@ fn preferences_a_dialog_the_palette_and_a_waiting_card_hold_agents(cx: &mut Test
     assert_eq!(d.what, format!("a write card is waiting in {place}"));
     assert_eq!(d.waiting, format!("Waiting for your answer in {place}"));
 }
+
+/// Run 8: a dropdown menu holds agents while it is open, and lets them go
+/// when it closes, whether by Esc or by picking an item.
+#[gpui_kit::test]
+fn an_open_dropdown_menu_holds_agents_until_it_closes(cx: &mut TestAppContext) {
+    let ui = boot(cx);
+    let deciding = |ui: &Ui, cx: &mut TestAppContext| {
+        let ws = ui.workspace.clone();
+        ui.look(cx, |window, cx| jnana::Workspace::user_is_deciding(&ws, window, cx))
+    };
+    assert_eq!(deciding(&ui, cx), None, "nothing open");
+    ui.click(cx, "new-tab-menu");
+    let d = deciding(&ui, cx).expect("the open menu holds");
+    assert_eq!((d.what.as_str(), d.waiting.as_str()), ("the New tab menu is open", "Waiting for you to close the New tab menu"));
+    ui.press(cx, "escape");
+    assert_eq!(deciding(&ui, cx), None, "Esc closed it: agents go on");
+    // Picking an item closes it too.
+    let before = ui.tabs(cx).len();
+    ui.click(cx, "new-tab-menu");
+    assert!(deciding(&ui, cx).is_some());
+    ui.click_label(cx, "Query");
+    assert_eq!(ui.tabs(cx).len(), before + 1, "the item ran");
+    assert_eq!(deciding(&ui, cx), None, "picked: agents go on");
+}
