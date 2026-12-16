@@ -104,7 +104,12 @@ pub(super) async fn hold(client: ClientId, tool: &str, args: &Value, t: &Target,
     }
     let Some(first) = deciding(t, cx) else { return Hold::Free };
     let wait = hold_wait(tool, args);
-    let connections = cx.update(|cx| connections_of(client, args, cx));
+    let mut connections = cx.update(|cx| connections_of(client, args, cx));
+    // Run 10: with no connection of its own (no argument, no terminal
+    // yet), it shows on the connection in front: nothing waits unseen.
+    if connections.is_empty() {
+        connections.extend(cx.update(|cx| t.startup.read(cx).workspace().and_then(|ws| ws.read(cx).front_connection())));
+    }
     let before: Vec<(Uuid, AgentState)> = cx.update(|cx| connections.iter().map(|c| (*c, AgentSteps::global(cx).read(cx).state(*c))).collect());
     let mut shown: Option<String> = None;
     let mut show = |d: &Deciding, cx: &mut AsyncApp| {
@@ -175,7 +180,16 @@ fn list_held(client: ClientId, tool: &str, args: &Value, connections: &[Uuid], d
         ..Entry::default()
     };
     let told = Told { sub: format!("{}: nothing of it runs until the user is done.", capital(&d.what)), answer: String::new(), at: chrono::Local::now(), failed: false };
-    Some((connection, AgentSteps::global(cx).update(cx, |s, cx| s.push_told(connection, entry, told, cx))))
+    Some((
+        connection,
+        AgentSteps::global(cx).update(cx, |s, cx| {
+            // A connection no agent worked on yet: its header names this one.
+            if s.agent(connection).is_none_or(str::is_empty) {
+                s.set_agent(connection, entry.actor.as_deref().unwrap_or_default(), cx);
+            }
+            s.push_told(connection, entry, told, cx)
+        }),
+    ))
 }
 
 /// The held line once the hold ends: not run when the wait ended first
