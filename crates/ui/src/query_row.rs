@@ -381,13 +381,15 @@ impl RenderOnce for QueryRow {
                 .child(div().w(rems(RUNS_W)).overflow_hidden().pt(rems(0.1333)).children(strip))
                 .child(
                     // Outcomes wrap to two lines (the row is two lines
-                    // tall) rather than cut after a word; the whole text on
-                    // hover when given.
+                    // tall); the whole text on hover when given.
                     div()
                         .id(ElementId::NamedChild(std::sync::Arc::new(self.id.clone()), "meta".into()))
                         .w(rems(META_W))
                         .whitespace_normal()
+                        // Past two lines it keeps the start and ends in "…"
+                        // (never clipped on the left by the right alignment).
                         .line_clamp(2)
+                        .text_ellipsis()
                         .text_right()
                         .text_sm()
                         .text_color(fact_color)
