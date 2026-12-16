@@ -42,9 +42,8 @@ pub enum DryRun {
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum ApprovalAnswer {
     Run,
-    /// Run it, and from now on let the agent run this kind (its edits,
-    /// deletes or schema changes) on this connection without asking (off
-    /// Production only; the app stores it).
+    /// Run it, and from now on let the agent write on this connection
+    /// without asking (every connection, Production too; the app stores it).
     RunAlways(jnana_db::AllowKind),
     DontRun,
 }
@@ -58,79 +57,37 @@ pub enum ApprovalKind {
     Real { commits: bool },
 }
 
-/// The prompt's kind (phase 19, canvas permit card): one card per kind,
-/// coloured by kind, each with its word.
+/// The prompt's kind (phase 19, canvas permit card). The user's call: the
+/// Edit, Delete and Schema change cards are one write card ("Everything
+/// should just get merged into one card, which is write access"), on every
+/// connection, Production included. Code blocks too ("Separate type is not
+/// needed for code block. This should also be covered under write.").
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum PromptKind {
-    /// UPDATE, INSERT, MERGE: ochre.
-    Edit,
-    /// DELETE, TRUNCATE: red.
-    Delete,
-    /// CREATE, ALTER, DROP: violet.
-    Schema,
-    /// A write of no one kind (several kinds, GRANT…): ochre.
+    /// Any write (UPDATE, INSERT, DELETE, TRUNCATE, CREATE, ALTER, DROP,
+    /// GRANT…, a PL/SQL or DO block, a procedure call): ochre.
     Write,
-    /// A PL/SQL or DO block, a procedure call: cyan. Never dry-run.
-    CodeBlock,
-    /// Anything on Production: red, with the name typed.
-    Production,
 }
 
 impl PromptKind {
     /// The tag's word.
     pub fn word(self) -> &'static str {
         match self {
-            PromptKind::Edit => "Edit",
-            PromptKind::Delete => "Delete",
-            PromptKind::Schema => "Schema change",
             PromptKind::Write => "Write",
-            PromptKind::CodeBlock => "Code block",
-            PromptKind::Production => "Production",
         }
     }
 
-    /// "wants to edit rows in" (before the connection's name).
+    /// "wants to write in" (before the connection's name).
     pub fn ask(self) -> &'static str {
         match self {
-            PromptKind::Edit => "wants to edit rows in",
-            PromptKind::Delete => "wants to delete rows in",
-            PromptKind::Schema => "wants to change the schema of",
-            PromptKind::Write | PromptKind::Production => "wants to write to",
-            PromptKind::CodeBlock => "wants to run a code block on",
-        }
-    }
-
-    /// The kind of `sql`'s writes (reads aside): Delete over Schema over
-    /// Edit; a write no kind covers makes it Write.
-    pub fn of(sql: &str, engine: Engine) -> PromptKind {
-        use jnana_db::AllowKind;
-        let mut kinds = Vec::new();
-        for stmt in jnana_db::sql::split_statements(sql, engine) {
-            if jnana_db::gate::is_plain_read(&stmt, engine) || !jnana_db::safety::is_write(&stmt, engine) {
-                continue;
-            }
-            kinds.push(AllowKind::of_statement(&stmt, engine));
-        }
-        if kinds.iter().any(Option::is_none) {
-            return PromptKind::Write;
-        }
-        if kinds.contains(&Some(AllowKind::Deletes)) {
-            PromptKind::Delete
-        } else if kinds.contains(&Some(AllowKind::Schema)) {
-            PromptKind::Schema
-        } else {
-            PromptKind::Edit
+            PromptKind::Write => "wants to write in",
         }
     }
 
     /// Its colour: the card's hairline, its tag and its Allow button.
     pub fn color(self, cx: &App) -> gpui_kit::Hsla {
-        let theme = cx.theme();
         match self {
-            PromptKind::Edit | PromptKind::Write => theme.warning,
-            PromptKind::Delete | PromptKind::Production => theme.danger,
-            PromptKind::Schema => jnana_ui::Accent::Schema.color(cx),
-            PromptKind::CodeBlock => jnana_ui::Accent::CodeBlock.color(cx),
+            PromptKind::Write => cx.theme().warning,
         }
     }
 }
@@ -147,14 +104,11 @@ fn held_title(sent: Option<String>, known: Option<String>, sql: &str) -> String 
 /// The card's foot line (phase 19): what Allow does, or why it waits.
 /// Allow is permission to write, never to commit (canvas WR1–WR2): the
 /// write commits with the agent's Autocommit, or when it sends COMMIT.
-fn foot_line(kind: PromptKind, dry_ask: bool, held: bool, connection: &str, agent: &str) -> String {
-    let allow = format!("Allow runs it. It commits with Autocommit, or when {agent} sends COMMIT.");
-    match (held, dry_ask, kind) {
-        (true, ..) => "Waits for your transaction: Commit or Roll back, then Allow.".into(),
-        (false, true, _) => format!("Jnana runs it inside a transaction and rolls it back. Nothing changes in {connection}."),
-        (false, false, PromptKind::CodeBlock) => format!("Code blocks ask every time. {allow}"),
-        (false, false, PromptKind::Production) => format!("Production asks every time. {allow}"),
-        (false, false, _) => allow,
+fn foot_line(dry_ask: bool, held: bool, connection: &str, agent: &str) -> String {
+    match (held, dry_ask) {
+        (true, _) => "Waits for your transaction: Commit or Roll back, then Allow.".into(),
+        (false, true) => format!("Jnana runs it inside a transaction and rolls it back. Nothing changes in {connection}."),
+        (false, false) => format!("Allow runs it. It commits with Autocommit, or when {agent} sends COMMIT."),
     }
 }
 
@@ -218,21 +172,15 @@ pub(crate) struct Approval {
     pub confirm_name: Option<String>,
     pub typed: Option<Entity<InputState>>,
     pub question: Option<ApprovalQuestion>,
-    /// The connection is Production (known when the card was asked).
-    pub production: bool,
     /// The code-run step that asked (17d): the run's end closes the card.
     pub code_run: Option<crate::block::CodeRunStep>,
-    /// Procedural code (a PL/SQL or DO block, a procedure call), as the app
-    /// found it: the card is a Code block.
-    pub code_block: bool,
 }
 
 impl Approval {
-    /// The card's kind and the words of its ask.
-    fn prompt(&self, engine: Engine) -> (PromptKind, PromptKind) {
-        let base = if self.code_block { PromptKind::CodeBlock } else { PromptKind::of(&self.sql, engine) };
-        let tag = if self.confirm_name.is_some() || self.production { PromptKind::Production } else { base };
-        (tag, base)
+    /// The card's kind: always the write card (whatever it writes, code
+    /// blocks included; the same card on every connection).
+    fn prompt(&self) -> PromptKind {
+        PromptKind::Write
     }
 }
 
@@ -427,7 +375,7 @@ impl TerminalTab {
         }
         // Shown whole: the card asks about it now.
         self.collab.line = Some(AgentLine::new(text.trim_end().to_string(), None));
-        self.collab.approval = Some(Approval { sql: text.trim_end().to_string(), step, kind, confirm_name, typed, question: None, production: self.is_production(cx), code_run: self.collab.code_run.clone(), code_block: false });
+        self.collab.approval = Some(Approval { sql: text.trim_end().to_string(), step, kind, confirm_name, typed, question: None, code_run: self.collab.code_run.clone() });
         self.collab.approval_answer = None;
         self.follow(cx);
         cx.notify();
@@ -447,15 +395,6 @@ impl TerminalTab {
         a.question = Some(question);
         cx.notify();
         Ok(())
-    }
-
-    /// Marks the waiting card as procedural code (the app knows; call it
-    /// right after `ask_approval`): a Code block card.
-    pub fn set_approval_code_block(&mut self, cx: &mut Context<Self>) {
-        if let Some(a) = self.collab.approval.as_mut() {
-            a.code_block = true;
-            cx.notify();
-        }
     }
 
     /// Phase 19 (option 3): one connection holds one transaction, so while
@@ -749,12 +688,11 @@ impl TerminalTab {
     }
 
     /// What the card offers as Always allow for approval `a`: the kind its
-    /// statement is (one kind only), off Production, never on the dry-run
-    /// question or Jnana's question.
+    /// statement is (one kind only), on every connection (Production
+    /// too), never on the dry-run question or Jnana's question.
     pub(super) fn always_offer_for(&self, a: &Approval) -> super::allow::AlwaysOffer {
         let kind = jnana_db::AllowKind::of_script(&a.sql, self.engine());
-        let production = a.confirm_name.is_some() || a.production;
-        super::allow::always_offer(production, matches!(a.kind, ApprovalKind::DryRun), self.agent.as_ref().map(|g| g.ask_writes), kind, a.question.is_some())
+        super::allow::always_offer(matches!(a.kind, ApprovalKind::DryRun), self.agent.as_ref().map(|g| g.ask_writes), kind, a.question.is_some())
     }
 
     /// The user's answers after block `id` (`None`: before the first).
@@ -823,13 +761,13 @@ impl TerminalTab {
         let production = a.confirm_name.is_some();
         let dry_ask = matches!(a.kind, ApprovalKind::DryRun);
         let held = self.approval_held(cx);
-        let (kind, base) = a.prompt(self.engine());
-        // One colour per kind: the hairline, the tag and Allow. A dry-run
+        let kind = a.prompt();
+        // One colour per card: the hairline, the tag and Allow. A dry-run
         // question is grey and dashed.
         let color = if dry_ask { theme.muted_foreground } else { kind.color(cx) };
         let line = if dry_ask { theme.border } else { color.opacity(0.5) };
         let (_, button) = title_and_button(a.kind, production, a.question.as_ref());
-        let ask = if dry_ask { "wants to try a write first on" } else { base.ask() };
+        let ask = if dry_ask { "wants to try a write first on" } else { kind.ask() };
         let header = h_flex()
             .gap_2()
             .items_center()
@@ -872,8 +810,8 @@ impl TerminalTab {
         let body = v_flex().gap(rems(0.2667)).px(rems(0.9333)).pb(rems(0.5333)).children(rows);
         let ok = self.can_run_approved(cx);
         let offer = self.always_offer_for(a);
-        // Always allow <kind>: never on Production, a code block, the
-        // dry-run question or while your transaction holds it.
+        // Always allow writes (code blocks too): never on the dry-run question
+        // or while your transaction holds it (Production alike).
         let always_kind = match offer {
             super::allow::AlwaysOffer::Offer(k) if !held => Some(k),
             _ => None,
@@ -889,12 +827,12 @@ impl TerminalTab {
             .when(dry_ask, |d| d.border_dashed())
             .text_size(rems(0.8))
             .text_color(theme.muted_foreground)
-            .child(div().flex_1().min_w_0().child(foot_line(kind, dry_ask, held, &connection, &self.agent_display_name().unwrap_or_else(|| "the agent".into()))))
+            .child(div().flex_1().min_w_0().child(foot_line(dry_ask, held, &connection, &self.agent_display_name().unwrap_or_else(|| "the agent".into()))))
             // 13 Dec (the user's call): Deny · Always allow · Allow.
             // Deny is a red outline (the user's comment, 13 Dec), as Roll back is rose.
             .child(Button::new("approval-decline").outline().small().label(DENY).text_color(theme.danger).border_color(theme.danger.opacity(0.6)).on_click(cx.listener(|this, _, _, cx| this.answer_approval(false, cx))))
-            .when_some(always_kind, |d, k| {
-                let (label, tip) = super::allow::always_copy(&name, k, &connection, false);
+            .when_some(always_kind, |d, _| {
+                let (label, tip) = super::allow::always_copy(&name, &connection);
                 d.child(Button::new("approval-always").outline().small().label(label).tooltip(tip).on_click(cx.listener(|this, _, _, cx| this.answer_always(cx))))
             })
             .child({
@@ -1050,6 +988,16 @@ mod tests {
         // QA Run 3, D7: a held write's line names whose write it was.
         assert_eq!(super::held_cancelled_line("Qa19Bot", Some("Bump row 3"), "the agent's code run ended", "19:43"), "Qa19Bot's “Bump row 3” not run: its code run ended · 19:43");
         assert_eq!(super::held_cancelled_line("Qa19Bot", None, "the agent's code run ended", "19:43"), "Qa19Bot's write not run: its code run ended · 19:43");
+    }
+
+    #[test]
+    fn every_write_has_one_card_code_blocks_included() {
+        use super::{PromptKind, foot_line};
+        // The user's call: Edit, Delete, Schema change and Code block are
+        // one write card, with one foot line.
+        assert_eq!((PromptKind::Write.word(), PromptKind::Write.ask()), ("Write", "wants to write in"));
+        assert_eq!(foot_line(false, false, "Shop", "Qa21Bot"), "Allow runs it. It commits with Autocommit, or when Qa21Bot sends COMMIT.");
+        assert!(!foot_line(false, false, "Shop", "Qa21Bot").contains("Code blocks"));
     }
 
     #[test]

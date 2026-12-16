@@ -14,6 +14,18 @@ pub struct LastAgent {
     /// The agent's session token (14j), opaque here; `None` until 14j
     /// issues one.
     pub session: Option<String>,
+    /// Its registered name ("Qa21Bot", 17i), saved with the tab so a
+    /// restored terminal says who it was ("Qa21Bot · not connected"), not
+    /// the program. `None`: not registered, or saved before it.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub display: Option<String>,
+}
+
+impl LastAgent {
+    /// The name the strip shows: the registered one, else the program's.
+    pub fn shown_name(&self) -> &str {
+        self.display.as_deref().filter(|d| !d.is_empty()).unwrap_or(&self.name)
+    }
 }
 
 /// Why a terminal's open transaction ended without the user's Roll back:
@@ -175,9 +187,22 @@ impl AgentMemory {
     /// An agent took this terminal: remember it, keeping a session token
     /// already known for the same agent.
     pub fn connected(&mut self, name: &str) {
+        // Its registered name comes again with the live session's identity
+        // (`named`): a new session of the same program may be another agent,
+        // and a stale name would say the wrong one.
         let session = self.last.take().filter(|l| l.name == name).and_then(|l| l.session);
-        self.last = Some(LastAgent { name: name.to_string(), session });
+        self.last = Some(LastAgent { name: name.to_string(), session, display: None });
         self.holds = true;
+    }
+
+    /// The agent's registered name, once known (register, resume, rename):
+    /// kept with the remembered agent of that program.
+    pub fn named(&mut self, program: &str, display: Option<&str>) {
+        if let Some(l) = self.last.as_mut().filter(|l| l.name == program)
+            && let Some(d) = display.filter(|d| !d.is_empty())
+        {
+            l.display = Some(d.to_string());
+        }
     }
 
     /// Given back on reopen (or a session token filled in by 14j).
@@ -214,7 +239,34 @@ mod tests {
     use super::*;
 
     fn claude(session: Option<&str>) -> LastAgent {
-        LastAgent { name: "Claude Code".into(), session: session.map(str::to_string) }
+        LastAgent { name: "Claude Code".into(), session: session.map(str::to_string), display: None }
+    }
+
+    /// Run 6: a resumed or restored agent keeps its registered name; the
+    /// program's shows only before it registers.
+    #[test]
+    fn the_remembered_agent_keeps_its_registered_name() {
+        let mut m = AgentMemory::default();
+        m.connected("Claude Code");
+        assert_eq!(m.last.as_ref().map(LastAgent::shown_name), Some("Claude Code"), "before register");
+        m.named("Claude Code", Some("Qa21Bot"));
+        assert_eq!(m.last.as_ref().map(LastAgent::shown_name), Some("Qa21Bot"));
+        m.named("Cursor", Some("OtherBot"));
+        assert_eq!(m.last.as_ref().map(LastAgent::shown_name), Some("Qa21Bot"), "another program's name isn't taken");
+        // Saved and restored with the tab; older files without it load.
+        let saved = serde_json::to_string(m.last.as_ref().unwrap()).unwrap();
+        let back: LastAgent = serde_json::from_str(&saved).unwrap();
+        assert_eq!(back.shown_name(), "Qa21Bot");
+        let old: LastAgent = serde_json::from_str(r#"{"name":"Claude Code","session":"as_1"}"#).unwrap();
+        assert_eq!((old.display.as_deref(), old.shown_name()), (None, "Claude Code"));
+        let strip = strip_copy(back.shown_name(), false);
+        assert_eq!(strip.lead, "Qa21Bot · not connected. ");
+        // A session connecting takes its name from its own identity again
+        // (a new session of the program may be another agent).
+        m.connected("Claude Code");
+        assert_eq!(m.last.as_ref().map(LastAgent::shown_name), Some("Claude Code"));
+        m.named("Claude Code", Some("Qa21Bot"));
+        assert_eq!(m.last.as_ref().map(LastAgent::shown_name), Some("Qa21Bot"), "resumed: named again");
     }
 
     #[test]
@@ -239,7 +291,7 @@ mod tests {
         m.connected("Claude Code");
         assert_eq!(m.last, Some(claude(Some("as_7f3k"))));
         m.connected("Cursor");
-        assert_eq!(m.last, Some(LastAgent { name: "Cursor".into(), session: None }), "another agent's token is not kept");
+        assert_eq!(m.last, Some(LastAgent { name: "Cursor".into(), session: None, display: None }), "another agent's token is not kept");
     }
 
     #[test]
@@ -283,7 +335,7 @@ mod tests {
     }
 
     fn agent(read_only: bool) -> jnana_db::AgentSession {
-        jnana_db::AgentSession { name: "Claude Code".into(), read_only, ask_writes: false, environment: "Staging".into() }
+        jnana_db::AgentSession { name: "Claude Code".into(), read_only, ask_writes: false }
     }
 
     #[test]

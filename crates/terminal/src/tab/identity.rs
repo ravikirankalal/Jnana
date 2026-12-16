@@ -79,6 +79,11 @@ impl TerminalTab {
             if let Some(session) = self.session() {
                 session.set_agent_name(identity.as_ref().map(|i| i.name.as_ref()));
             }
+            // Run 6: remembered with the tab, so a restored or resumed
+            // terminal says the registered name, not the program's.
+            if let Some(program) = self.agent.as_ref().map(|a| a.name.to_string()) {
+                self.memory.named(&program, identity.as_ref().map(|i| i.name.as_ref()));
+            }
             self.identity.agent = identity;
             cx.notify();
         }
@@ -93,6 +98,24 @@ impl TerminalTab {
     pub fn agent_display_name(&self) -> Option<String> {
         let client = self.agent.as_ref().map(|a| a.name.to_string())?;
         Some(self.identity.agent.as_ref().map(|i| i.name.to_string()).filter(|n| !n.is_empty()).unwrap_or(client))
+    }
+
+    /// The name to show for the agent whose program is `program` (a key,
+    /// e.g. a transaction's writer): this terminal's agent by its
+    /// registered name, else the latest block of that program's own shown
+    /// name, else the program (Run 6: never the program while a name is
+    /// known).
+    pub(crate) fn shown_agent_name(&self, program: &str) -> String {
+        if self.agent.as_ref().is_some_and(|a| a.name.as_ref() == program) {
+            return self.agent_display_name().unwrap_or_else(|| program.to_string());
+        }
+        self.blocks
+            .iter()
+            .rev()
+            .filter_map(|b| b.agent.as_ref())
+            .find(|a| a.name == program)
+            .map(|a| a.shown_name().to_string())
+            .unwrap_or_else(|| program.to_string())
     }
 
     /// The app's answer to [`TerminalEvent::RenameAgent`]: done (the field

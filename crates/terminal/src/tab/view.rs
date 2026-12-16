@@ -620,10 +620,18 @@ impl TerminalTab {
         // to stop it (ER5). The motion stays in the margin: no second
         // spinner here.
         let ran_for = self.running.as_ref().filter(|r| r.block == block.id).map(|r| r.started.elapsed()).unwrap_or_default();
-        let running = (block.mark == Mark::Running && ran_for >= STILL_RUNNING_AFTER).then(|| {
-            meta_text(h_flex().id(("terminal-still-running", block.id as usize)).test_support().pt(rems(0.2667)), theme)
+        // Blocked by your open transaction: it says so (it isn't working,
+        // it waits for you), and how to stop it all the same.
+        let blocked = self.run_blocked(block.id);
+        let running = (block.mark == Mark::Running && (blocked || ran_for >= STILL_RUNNING_AFTER)).then(|| {
+            let words = if blocked {
+                format!("Waits for your open transaction: Commit or Roll back · {} or Esc cancels", key("⌃C", "Ctrl+C"))
+            } else {
+                format!("Still running · {} or Esc cancels", key("⌃C", "Ctrl+C"))
+            };
+            meta_text(h_flex().id(("terminal-still-running", block.id as usize)).test_support().aria_label(words.clone()).pt(rems(0.2667)), theme)
                 .text_color(theme.muted_foreground)
-                .child(format!("Still running · {} or Esc cancels", key("⌃C", "Ctrl+C")))
+                .child(words)
         });
         let (visible, hidden) = block.visible();
         let tab = cx.weak_entity();
@@ -1141,27 +1149,10 @@ impl TerminalTab {
         let simulated = self.simulated_txn().then(|| super::TxnSummary { writes: 1, uncounted: false, rows: 1, first_write: None, pid: None, opened_at: std::time::Instant::now() });
         let txn = self.txn(cx).or(simulated)?;
         let production = self.is_production(cx);
-        // Always allow, named by whose writes the transaction holds (the
-        // agent's or yours; both always ask, so neither is offered).
-        let (agent, you) = self.txn_writers();
-        let always = super::commit_always(agent, you);
+        // No Always allow here (the user's call): an agent's commits are
+        // covered by its Always allow writes, and yours by the prompt's
+        // Autocommit checkbox.
         let mut buttons = vec![roll_back(false)];
-        if let Some(whose) = always {
-            let (label, tip) = super::commit_always_copy(whose.as_deref(), &name, production);
-            buttons.push(
-                Button::new("terminal-commit-always")
-                    .label(label)
-                    .small()
-                    .outline()
-                    .disabled(production)
-                    .tooltip(tip)
-                    .on_click(cx.listener(move |this, _, window, cx| {
-                        cx.emit(TerminalEvent::AlwaysAllowCommits { agent: whose.clone() });
-                        this.end_transaction(true, window, cx);
-                    }))
-                    .into_any_element(),
-            );
-        }
         buttons.push(Button::new("terminal-commit").label("Commit").small().warning().on_click(cx.listener(|this, _, window, cx| this.end_transaction(true, window, cx))).into_any_element());
         // Phase 19: a standing summary. You keep running reads and writes
         // in it; one Commit commits them all.
@@ -1863,6 +1854,14 @@ impl TerminalTab {
         let line = margin_line(theme).id(("terminal-block-state", block.id)).test_support();
         let line = match block.mark {
             _ if waits => line.aria_label("Waiting for you").child(StateMark::new(MarkKind::Waiting).with_word("Waiting for you", theme.warning)),
+            // Your open transaction holds what it needs (a row lock): the
+            // waiting mark, as a held write's, and its clock still runs.
+            Mark::Running if self.run_blocked(block.id) => {
+                let elapsed = self.running.as_ref().filter(|r| r.block == block.id).map(|r| r.started.elapsed()).unwrap_or_default();
+                line.aria_label(format!("Waiting for you · {}", prompt::clock(elapsed)))
+                    .child(StateMark::new(MarkKind::Waiting).with_word("Waiting for you", theme.warning))
+                    .child(div().flex_none().text_color(jnana_ui::Accent::RunTime.color(cx)).font_features(jnana_ui::tabular_figures()).child(prompt::clock(elapsed)))
+            }
             Mark::Running => {
                 // ER5: the one spinner and the ticking clock, steel blue,
                 // tabular; it becomes the end state's mark the frame it ends.
@@ -2212,7 +2211,9 @@ impl TerminalTab {
     /// "{name} · not connected", on the chrome; the terminal is the user's.
     fn render_agent_strip(&self, cx: &Context<Self>) -> Option<AnyElement> {
         // 17i: the registered name while the agent is here.
-        let name = self.agent_display_name().or_else(|| self.memory.last.as_ref().map(|l| l.name.clone()))?;
+        // Run 6: a restored terminal's remembered agent by its registered
+        // name ("Qa21Bot · not connected").
+        let name = self.agent_display_name().or_else(|| self.memory.last.as_ref().map(|l| l.shown_name().to_string()))?;
         let connected = self.agent.is_some() && self.agent_connected;
         // Its AgentMark opens AgentDetails (the name in the sentence stays
         // words). While a code run of it lives here, a RunMark before the
@@ -2738,6 +2739,71 @@ mod ui_tests {
         assert_eq!(copied, update, "never part of its SQL");
     }
 
+    /// An agent's running statement your open transaction blocks (a row
+    /// lock): its margin says Waiting for you with its clock, the line
+    /// under it says why and how to cancel; back to running when it clears.
+    #[gpui_kit::test]
+    fn a_run_your_transaction_blocks_waits_for_you(cx: &mut TestAppContext) {
+        let (window, tab) = open_tab(cx);
+        tab.update(cx, |t, cx| {
+            let mut b = agent_block(1, Some(3));
+            b.mark = Mark::Running;
+            b.finished = None;
+            b.input = "update orders set status = 'paid' where id = 7;".into();
+            b.statements = vec![b.input.clone()];
+            t.blocks.push(b);
+            t.next_block = 2;
+            t.set_run_blocked(1, true, cx);
+            assert!(t.run_blocked(1));
+            // A block that isn't running is never marked.
+            t.set_run_blocked(9, true, cx);
+            assert!(t.run_blocked(1) && !t.run_blocked(9));
+        });
+        cx.run_until_parked();
+        let state = ElementId::NamedInteger("terminal-block-state".into(), 1);
+        let under = ElementId::from(("terminal-still-running", 1usize));
+        cx.update_window(window, |_, window, cx| {
+            window.render_frame(cx);
+            let label = window.find(state.clone()).label().map(str::to_string).unwrap_or_default();
+            assert!(label.starts_with("Waiting for you · "), "the waiting mark and its clock: {label}");
+            let why = window.find(under.clone()).label().map(str::to_string).unwrap_or_default();
+            assert!(why.starts_with("Waits for your open transaction: Commit or Roll back · ") && why.ends_with("or Esc cancels"), "{why}");
+        })
+        .expect("the test window is open");
+        tab.update(cx, |t, cx| t.set_run_blocked(1, false, cx));
+        cx.run_until_parked();
+        cx.update_window(window, |_, window, cx| {
+            window.render_frame(cx);
+            let label = window.find(state).label().map(str::to_string).unwrap_or_default();
+            assert!(label.starts_with("Running · "), "the lock cleared: running again: {label}");
+            assert!(window.try_find(under).is_none(), "under 1 s of running: no line");
+        })
+        .expect("the test window is open");
+    }
+
+    /// Run 6: a resumed agent shows its registered name, and a restored
+    /// terminal remembers it ("Qa21Bot · not connected"); the Commit bar's
+    /// Always allow names it too, never the program.
+    #[gpui_kit::test]
+    fn a_resumed_or_restored_agent_keeps_its_registered_name(cx: &mut TestAppContext) {
+        let (_window, tab) = open_tab(cx);
+        let saved = tab.update(cx, |t, cx| {
+            t.set_agent(jnana_db::AgentSession { name: "Claude Code".into(), read_only: false, ask_writes: true }, cx);
+            assert_eq!(t.agent_display_name().as_deref(), Some("Claude Code"), "before it registers");
+            t.set_agent_identity(Some(AgentIdentity { name: "Qa21Bot".into(), program: "Claude Code".into(), ..Default::default() }), cx);
+            assert_eq!(t.agent_display_name().as_deref(), Some("Qa21Bot"));
+            assert_eq!(t.shown_agent_name("Claude Code"), "Qa21Bot", "a transaction's writer is named by it");
+            t.last_agent().expect("remembered")
+        });
+        assert_eq!((saved.name.as_str(), saved.display.as_deref()), ("Claude Code", Some("Qa21Bot")), "saved with the tab");
+        // A restart: the restored terminal has no live agent, only its memory.
+        let (_window2, restored) = open_tab(cx);
+        restored.update(cx, |t, cx| {
+            t.set_last_agent(Some(saved.clone()), cx);
+            assert_eq!(t.last_agent().as_ref().map(|l| l.shown_name().to_string()).as_deref(), Some("Qa21Bot"), "Qa21Bot · not connected");
+        });
+    }
+
     /// A restored terminal on no saved connection, in a window of its own
     /// (nothing opens, no server): the kit, Jnana and its files set up in a
     /// temp folder.
@@ -2848,7 +2914,7 @@ mod ui_tests {
 
         // 17i: the registered name shows; the program's stays the key.
         tab.update(cx, |t, cx| {
-            t.set_agent(jnana_db::AgentSession { name: "Claude Code".into(), read_only: false, ask_writes: false, environment: String::new() }, cx);
+            t.set_agent(jnana_db::AgentSession { name: "Claude Code".into(), read_only: false, ask_writes: false }, cx);
             t.set_agent_connected(true, cx);
             assert_eq!(t.agent_display_name().as_deref(), Some("Claude Code"), "before register: the program");
             let who = AgentIdentity { name: "RaviBot".into(), program: "Claude Code".into(), path: "/usr/bin/claude".into(), session: Some("as_7f3a91c2".into()), ..Default::default() };

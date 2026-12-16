@@ -14,7 +14,7 @@ use super::{RunMark, TerminalEvent, TerminalTab};
 
 /// What the user always allows on this tab's connection, for the tab's
 /// agent and for the user (the app keeps it current with
-/// [`TerminalTab::set_allowances`]; empty on Production).
+/// [`TerminalTab::set_allowances`]; on Production only the agent's).
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub struct TabAllowances {
     /// This tab's agent on this connection.
@@ -57,53 +57,40 @@ pub(crate) enum AutoCommitState {
     Running { block: u64, line: String },
 }
 
-/// The approval card's Always allow: not shown, shown, or shown disabled
-/// (Production asks every time).
+/// The approval card's Always allow: not shown, or shown.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(crate) enum AlwaysOffer {
     Hidden,
     Offer(AllowKind),
-    Disabled(AllowKind),
 }
 
 /// Whether the real-run card offers Always allow for its statement of
 /// `kind` (`None`: mixed kinds, PL/SQL, DO blocks, procedure calls). Never
 /// on the dry-run question or a card asking Jnana's question, nor where the
 /// agent already writes without asking (`ask_writes` false; `None`: a guest
-/// run, where the app decides). On Production it shows, disabled.
-pub(crate) fn always_offer(production: bool, dry_ask: bool, ask_writes: Option<bool>, kind: Option<AllowKind>, question: bool) -> AlwaysOffer {
-    let Some(kind) = kind.filter(|k| *k != AllowKind::Commits) else { return AlwaysOffer::Hidden };
+/// run, where the app decides). The same on every connection, Production
+/// included (the user's call: agent access is uniform).
+pub(crate) fn always_offer(dry_ask: bool, ask_writes: Option<bool>, kind: Option<AllowKind>, question: bool) -> AlwaysOffer {
+    let Some(kind) = kind else { return AlwaysOffer::Hidden };
     if dry_ask || question || ask_writes == Some(false) {
         return AlwaysOffer::Hidden;
     }
-    if production { AlwaysOffer::Disabled(kind) } else { AlwaysOffer::Offer(kind) }
+    AlwaysOffer::Offer(kind)
 }
 
 /// The card's Always allow label and tooltip.
-pub(crate) fn always_copy(agent: &str, kind: AllowKind, connection: &str, production: bool) -> (String, String) {
-    // 13 Dec (the user's call): just "Always allow"; the kind is the card's
-    // own (its title and colour), the agent is named on its line, and the
-    // tooltip says what it covers.
-    let label = "Always allow".to_string();
-    let tip = if production {
-        "Production asks every time. Always allow never covers it.".to_string()
-    } else {
-        format!(
-            "Allow this, and let {agent} make {} ({}) on {connection} without asking. Each commits with {agent}'s Autocommit, or when it sends COMMIT. Other kinds still ask. Revoke it from the strip or Preferences › Agents.",
-            kind.word(),
-            kind.verbs()
-        )
-    };
+pub(crate) fn always_copy(agent: &str, connection: &str) -> (String, String) {
+    // The user's call: one write card, so one Always allow for every write
+    // (its words and its tooltip name no kind).
+    let label = "Always allow writes".to_string();
+    let tip = format!(
+        "Allow this, and let {agent} write on {connection} without asking. Each write commits with {agent}'s Autocommit, or when it sends COMMIT. Revoke it from the strip or Preferences › Agents."
+    );
     (label, tip)
 }
 
-/// The answer line of Always allow: "Always allow Claude Code's edits ·
-/// from now on its edits on Staging Postgres run without asking".
-/// Who sent an automatic COMMIT for `agent`: Jnana, under its allowance.
-pub(crate) fn jnana_sent_by(agent: &str) -> String {
-    format!("Jnana, under Always allow commits for {agent}")
-}
-
+/// The answer line of Always allow: "Always allow Claude Code's writes ·
+/// from now on its writes on Staging Postgres run without asking".
 pub(crate) fn always_answer(agent: &str, kind: AllowKind, connection: &str) -> String {
     let word = kind.word();
     format!("Always allow {agent}'s {word} · from now on its {word} on {connection} run without asking")
@@ -145,16 +132,14 @@ pub(crate) fn agent_chip_text(allow: &AgentAllowance) -> Option<String> {
     (!words.is_empty()).then(|| format!("{}: {}", allow.name, words.join(", ")))
 }
 
-/// A switch's label and hint in the chip's menu: "Edits without asking",
-/// "UPDATE, INSERT, MERGE · since 16:58" (or "· asks each time").
+/// A switch's label and hint in the chip's menu: "Writes without asking",
+/// "INSERT, UPDATE, DELETE, … · since 16:58" (or "· asks each time").
 pub(crate) fn switch_copy(kind: AllowKind, since: Option<&str>) -> (String, String) {
     let label = match kind {
-        AllowKind::Edits => "Edits without asking",
-        AllowKind::Deletes => "Deletes without asking",
-        AllowKind::Schema => "Schema changes without asking",
-        AllowKind::Commits => "Commits without asking",
+        AllowKind::Writes => "Writes without asking",
     };
-    let what = if kind == AllowKind::Commits { "its own transactions" } else { kind.verbs() };
+    // It covers code blocks too (the user's call): say so.
+    let what = format!("{}, and code blocks (DO, PL/SQL, CALL)", kind.verbs());
     let when = since.map(|s| format!("since {s}")).unwrap_or_else(|| "asks each time".into());
     (label.to_string(), format!("{what} · {when}"))
 }
@@ -162,9 +147,10 @@ pub(crate) fn switch_copy(kind: AllowKind, since: Option<&str>) -> (String, Stri
 impl TerminalTab {
     /// What the user always allows here, kept current by the app: drives
     /// the chips, the commits made without asking and the questions a
-    /// kind covers. Ignored on Production (it always asks).
+    /// kind covers. An agent's apply on every connection, Production
+    /// included; your own Always allow my commits never on Production.
     pub fn set_allowances(&mut self, allowances: TabAllowances, cx: &mut Context<Self>) {
-        let allowances = if self.is_production(cx) { TabAllowances::default() } else { allowances };
+        let allowances = if self.is_production(cx) { TabAllowances { your_commits: false, ..allowances } } else { allowances };
         if self.allowances != allowances {
             self.allowances = allowances;
             cx.notify();
@@ -202,12 +188,13 @@ impl TerminalTab {
         self.commit_allowed(step, false, window, cx)
     }
 
-    /// The agent's own COMMIT (it asked for it; the app held it), when its
-    /// commits are always allowed: it goes through even after the agent's
-    /// own BEGIN, as the agent's block (`step`, the Always allowed tag),
-    /// with the line "Committed · Always allow for Claude Code · 17:06".
-    /// Without the allowance (or with your writes in the transaction, or on
-    /// Production) `No`: it stays held for the Commit bar.
+    /// The agent's own COMMIT (it asked for it; the app held it): allowing
+    /// its writes allowed committing them, so it goes through without
+    /// asking, even after the agent's own BEGIN, as the agent's block
+    /// (`step`), with the line "Committed · Qa21Bot's COMMIT · its writes
+    /// were allowed · 17:06". With your writes in the transaction `No`: it
+    /// stays held for your Commit bar (an agent never commits your writes).
+    /// Production alike.
     pub fn commit_for_agent(&mut self, step: Option<u32>, window: &mut Window, cx: &mut Context<Self>) -> AutoCommit {
         self.commit_allowed(step, true, window, cx)
     }
@@ -218,28 +205,30 @@ impl TerminalTab {
         // A statement still runs (e.g. the one the user just said Run anyway
         // to): commit when it ends, if it's still allowed then.
         if self.running.is_some() {
-            if self.is_production(cx) || !self.auto_commit_allowed() {
+            // Production too: `your_commits` is never set there
+            // (`set_allowances`), an agent's commits are (uniform access).
+            if !self.auto_commit_allowed(asked) {
                 return AutoCommit::No;
             }
             self.auto_commit = Some(AutoCommitState::AfterRun { step, asked });
             return AutoCommit::AfterRun;
         }
-        if self.is_production(cx) || self.txn(cx).is_none() || self.console.txn_failed() || (!asked && self.began_txn()) {
+        if self.txn(cx).is_none() || self.console.txn_failed() || (!asked && self.began_txn()) {
             return AutoCommit::No;
         }
         let before = self.blocks.last().map(|b| b.id);
         let line = match self.txn_writers() {
-            (Some(agent), false) => {
-                let Some(since) = self.allowance_for(&agent).and_then(|a| a.since(AllowKind::Commits)).map(str::to_string) else { return AutoCommit::No };
+            // The agent's own COMMIT of a transaction holding only its
+            // writes (the user's call: "Agent never asks for commit, it only
+            // asks for write permission, which automatically gives it commit
+            // permission"): each write was allowed, once or always, so its
+            // COMMIT runs without asking, as the agent's own. Jnana never
+            // commits an agent's transaction by itself: its Autocommit does.
+            (Some(agent), false) if asked => {
                 let guest = self.agent.is_none().then(|| agent.clone());
-                let reason = if asked { format!("Committed · Always allow for {agent}") } else { format!("Committed automatically · Always allow for {agent}") };
-                // Jnana sends this COMMIT, not the agent: the block and its
-                // transaction's outcome credit Jnana (explore-pg trace).
-                self.mark_next_run(RunMark {
-                    always_allowed: Some(format!("Always allowed · {agent}'s commits since {since}")),
-                    sent_by: Some(jnana_sent_by(&agent)),
-                    ..Default::default()
-                });
+                let shown = self.shown_agent_name(&agent);
+                let reason = format!("Committed · {shown}'s COMMIT · its writes were allowed");
+                self.mark_next_run(RunMark::default());
                 if !self.run_as_agent("COMMIT;", &reason, step, guest.as_deref(), window, cx) {
                     self.mark_next_run(RunMark::default());
                     return AutoCommit::No;
@@ -268,15 +257,16 @@ impl TerminalTab {
         self.auto_commit.is_some()
     }
 
-    /// Whether the open transaction's commit is always allowed (by its
-    /// only writer's allowance).
-    fn auto_commit_allowed(&self) -> bool {
+    /// Whether the open transaction's commit goes without asking: the
+    /// agent's own COMMIT (`asked`) of only its writes always (allowing a
+    /// write allows committing it); yours automatically by your own rule.
+    fn auto_commit_allowed(&self, asked: bool) -> bool {
         match self.txn_writers() {
-            (Some(agent), false) => self.allowance_for(&agent).and_then(|a| a.since(AllowKind::Commits)).is_some(),
-            (None, true) => self.allowances.your_commits,
-            // The running statement may be the first write: the agent's
-            // allowance decides when it ends.
-            (None, false) => self.allowances.agent.as_ref().is_some_and(|a| a.since(AllowKind::Commits).is_some()) || self.allowances.your_commits,
+            (Some(_), false) => asked,
+            (None, true) => !asked && self.allowances.your_commits,
+            // The running statement may be the first write: who wrote it
+            // decides when it ends.
+            (None, false) => asked || self.allowances.your_commits,
             _ => false,
         }
     }
@@ -365,7 +355,7 @@ impl TerminalTab {
                                     .child(v_flex().flex_1().min_w_0().child(div().child("My commits without asking")).child(div().text_xs().text_color(muted).child("your own transactions")))
                                     .child(Switch::new("allow-switch-yours").checked(true).accessibility_label("My commits without asking").on_change(move |on: &bool, _, cx| {
                                         let on = *on;
-                                        _ = me_switch.update(cx, |_, cx| cx.emit(TerminalEvent::SetAllowed { agent: None, kind: AllowKind::Commits, on }));
+                                        _ = me_switch.update(cx, |_, cx| cx.emit(TerminalEvent::SetYourCommits { on }));
                                     })),
                             )
                             .child(div().mt_1().pt_1().border_t_1().border_color(border).child(
@@ -390,50 +380,46 @@ mod tests {
     }
 
     #[test]
-    fn jnana_s_automatic_commit_credits_jnana() {
-        assert_eq!(jnana_sent_by("Claude Code"), "Jnana, under Always allow commits for Claude Code");
-    }
-
-    #[test]
-    fn the_card_offers_always_allow_only_for_one_kind_off_production() {
-        let e = Some(AllowKind::Edits);
-        assert_eq!(always_offer(false, false, Some(true), e, false), AlwaysOffer::Offer(AllowKind::Edits));
-        assert_eq!(always_offer(true, false, Some(true), e, false), AlwaysOffer::Disabled(AllowKind::Edits), "Production shows it, disabled");
-        assert_eq!(always_offer(false, false, Some(true), None, false), AlwaysOffer::Hidden, "mixed kinds, PL/SQL, DO, CALL");
-        assert_eq!(always_offer(false, true, Some(true), e, false), AlwaysOffer::Hidden, "never on the dry-run question");
-        assert_eq!(always_offer(false, false, Some(true), e, true), AlwaysOffer::Hidden, "never on Jnana's question");
-        assert_eq!(always_offer(false, false, Some(false), e, false), AlwaysOffer::Hidden, "already read and write");
-        assert_eq!(always_offer(false, false, None, e, false), AlwaysOffer::Offer(AllowKind::Edits), "a guest run: the app decides");
+    fn the_card_offers_always_allow_only_for_one_kind() {
+        let e = Some(AllowKind::Writes);
+        // The same on every connection, Production included.
+        assert_eq!(always_offer(false, Some(true), e, false), AlwaysOffer::Offer(AllowKind::Writes));
+        assert_eq!(always_offer(false, Some(true), None, false), AlwaysOffer::Hidden, "mixed kinds, PL/SQL, DO, CALL");
+        assert_eq!(always_offer(true, Some(true), e, false), AlwaysOffer::Hidden, "never on the dry-run question");
+        assert_eq!(always_offer(false, Some(true), e, true), AlwaysOffer::Hidden, "never on Jnana's question");
+        assert_eq!(always_offer(false, Some(false), e, false), AlwaysOffer::Hidden, "already read and write");
+        assert_eq!(always_offer(false, None, e, false), AlwaysOffer::Offer(AllowKind::Writes), "a guest run: the app decides");
     }
 
     #[test]
     fn always_allow_names_the_owner_and_the_kind() {
-        let (label, tip) = always_copy("Claude Code", AllowKind::Edits, "Staging Postgres", false);
-        // 13 Dec: the button is just "Always allow"; the tooltip names the kind.
-        assert_eq!(label, "Always allow");
-        assert!(tip.starts_with("Allow this, and let Claude Code make edits (UPDATE, INSERT, MERGE) on Staging Postgres without asking. Each commits with Claude Code's Autocommit, or when it sends COMMIT."), "{tip}");
+        let (label, tip) = always_copy("Claude Code", "Staging Postgres");
+        // One write card: "Always allow writes", no kind in its words.
+        assert_eq!(label, "Always allow writes");
+        assert!(tip.starts_with("Allow this, and let Claude Code write on Staging Postgres without asking. Each write commits with Claude Code's Autocommit, or when it sends COMMIT."), "{tip}");
         assert!(!tip.contains("commits as it runs"), "Always allow is permission to write, never to commit");
         // Live QA 13 Dec: no automatic dry run, so none is promised.
         assert!(!tip.contains("dry-run"), "{tip}");
-        assert!(always_copy("Claude Code", AllowKind::Edits, "S", true).1.starts_with("Production asks every time."));
+        // The same on Production (agent access is uniform).
+        assert!(always_copy("Claude Code", "Shop Production").1.starts_with("Allow this, and let Claude Code write on Shop Production"));
         assert_eq!(
-            always_answer("Claude Code", AllowKind::Edits, "Staging Postgres"),
-            "Always allow Claude Code's edits · from now on its edits on Staging Postgres run without asking"
+            always_answer("Claude Code", AllowKind::Writes, "Staging Postgres"),
+            "Always allow Claude Code's writes · from now on its writes on Staging Postgres run without asking"
         );
     }
 
     #[test]
     fn a_covered_question_runs_past_only_when_every_reason_is_covered() {
         let drop = Reason::ImplicitCommit { verb: "DROP".into(), engine: jnana_db::Engine::Postgres };
-        let schema = claude(&[(AllowKind::Schema, "17:20")], &[CoveredQuestion::Drop]);
+        let schema = claude(&[(AllowKind::Writes, "17:20")], &[CoveredQuestion::Drop]);
         if CoveredQuestion::of_reason(&drop) == Some(CoveredQuestion::Drop) {
-            assert_eq!(covered_line(&schema, std::slice::from_ref(&drop)).as_deref(), Some("Run without asking · DROP is always allowed for Claude Code's schema changes · since 17:20"));
+            assert_eq!(covered_line(&schema, std::slice::from_ref(&drop)).as_deref(), Some("Run without asking · DROP is always allowed for Claude Code's writes · since 17:20"));
             // The switch is off: it asks.
-            assert_eq!(covered_line(&claude(&[(AllowKind::Schema, "17:20")], &[]), std::slice::from_ref(&drop)), None);
+            assert_eq!(covered_line(&claude(&[(AllowKind::Writes, "17:20")], &[]), std::slice::from_ref(&drop)), None);
         }
         let every = Reason::UnboundedWrite { verb: "DELETE".into(), table: Some("jnana_q".into()) };
-        let deletes = claude(&[(AllowKind::Deletes, "16:00")], &[CoveredQuestion::EveryRowDelete]);
-        assert_eq!(covered_line(&deletes, std::slice::from_ref(&every)).as_deref(), Some("Run without asking · Deletes on every row are always allowed for Claude Code's deletes · since 16:00"));
+        let deletes = claude(&[(AllowKind::Writes, "16:00")], &[CoveredQuestion::EveryRowDelete]);
+        assert_eq!(covered_line(&deletes, std::slice::from_ref(&every)).as_deref(), Some("Run without asking · Deletes on every row are always allowed for Claude Code's writes · since 16:00"));
         // The kind itself isn't allowed: it asks.
         assert_eq!(covered_line(&claude(&[], &[CoveredQuestion::EveryRowDelete]), std::slice::from_ref(&every)), None);
         // EXPLAIN ANALYZE is never covered.
@@ -444,11 +430,16 @@ mod tests {
 
     #[test]
     fn the_chip_and_its_switches_name_the_kinds() {
-        let a = claude(&[(AllowKind::Commits, "17:04"), (AllowKind::Edits, "16:58")], &[]);
-        assert_eq!(agent_chip_text(&a).as_deref(), Some("Claude Code: edits, commits"));
+        // No commits grant (the user's call): writes only.
+        let a = claude(&[(AllowKind::Writes, "16:58")], &[]);
+        assert_eq!(agent_chip_text(&a).as_deref(), Some("Claude Code: writes"));
         assert_eq!(agent_chip_text(&claude(&[], &[])), None);
-        assert_eq!(switch_copy(AllowKind::Edits, Some("16:58")), ("Edits without asking".into(), "UPDATE, INSERT, MERGE · since 16:58".into()));
-        assert_eq!(switch_copy(AllowKind::Deletes, None), ("Deletes without asking".into(), "DELETE, TRUNCATE · asks each time".into()));
-        assert_eq!(switch_copy(AllowKind::Commits, Some("17:04")).1, "its own transactions · since 17:04");
+        assert_eq!(
+            switch_copy(AllowKind::Writes, Some("16:58")),
+            ("Writes without asking".into(), format!("{}, and code blocks (DO, PL/SQL, CALL) · since 16:58", AllowKind::Writes.verbs()))
+        );
+        assert_eq!(switch_copy(AllowKind::Writes, None).1, format!("{}, and code blocks (DO, PL/SQL, CALL) · asks each time", AllowKind::Writes.verbs()));
+        let hint = switch_copy(AllowKind::Writes, None).1;
+        assert!(hint.contains("DROP") && hint.contains(", and code blocks (DO, PL/SQL, CALL)"), "it says what it covers: {hint}");
     }
 }

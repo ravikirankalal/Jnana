@@ -94,8 +94,11 @@ pub enum TerminalEvent {
     /// don't ask. The app stores it; the tab has already committed.
     AlwaysAllowCommits { agent: Option<String> },
     /// A switch in the chip's menu: always allow `kind` for `agent` (by
-    /// name), or for you (`None`, commits), on this connection, or not.
+    /// name; `None` is no longer sent), on this connection, or not.
     SetAllowed { agent: Option<String>, kind: jnana_db::AllowKind, on: bool },
+    /// Your own chip's switch: always allow your commits on this
+    /// connection, or not (unchanged rule; db's `YourAllow::Commits`).
+    SetYourCommits { on: bool },
     /// The chip menu's "Preferences › Agents…".
     OpenAgentPrefs,
     /// The strip's ⋯ › Show on the Agent page.
@@ -354,6 +357,11 @@ pub struct TerminalTab {
     /// Connect asked for the password: the terminal opens its connection
     /// as soon as the hold is released (the connection connected).
     open_on_release: bool,
+    /// The running block an agent's statement is in, while the user's own
+    /// open transaction holds what it needs (a row lock; the app tells,
+    /// from db's blockers): its margin says Waiting for you, its clock
+    /// still runs, and ⌃C or Esc still cancels.
+    blocked_by_you: Option<u64>,
     confirm: Option<PendingConfirm>,
     /// The last question's answer, with its block and how it was given.
     last_confirm: Option<(u64, ConfirmAnswer, ConfirmBy)>,
@@ -541,6 +549,7 @@ impl TerminalTab {
             cwd,
             held: restored && (production || waits_for_password),
             open_on_release: false,
+            blocked_by_you: None,
             confirm: None,
             last_confirm: None,
             put_back: None,
@@ -666,6 +675,30 @@ impl TerminalTab {
 
     pub fn is_running(&self) -> bool {
         self.running.is_some()
+    }
+
+    /// The app's word on block `block`'s running statement (an agent's):
+    /// `true` while the user's own open transaction blocks it (a row lock),
+    /// `false` once the lock clears. Its margin says Waiting for you (the
+    /// waiting mark, the clock still running) instead of running; ⌃C or
+    /// Esc still cancels. Ignored for a block that isn't running.
+    pub fn set_run_blocked(&mut self, block: u64, blocked: bool, cx: &mut Context<Self>) {
+        let running = self.blocks.iter().any(|b| b.id == block && b.mark == Mark::Running);
+        let now = if blocked {
+            if running { Some(block) } else { self.blocked_by_you }
+        } else {
+            self.blocked_by_you.filter(|b| *b != block)
+        };
+        if now != self.blocked_by_you {
+            self.blocked_by_you = now;
+            cx.notify();
+        }
+    }
+
+    /// Whether block `block` is running and waits on the user's open
+    /// transaction.
+    pub fn run_blocked(&self, block: u64) -> bool {
+        self.blocked_by_you == Some(block) && self.blocks.iter().any(|b| b.id == block && b.mark == Mark::Running)
     }
 
     /// A terminal restored at launch (Production, or its connection needs
@@ -3100,36 +3133,6 @@ fn begins_txn(stmt: &str) -> bool {
     }
 }
 
-/// Which Always allow the Commit bar offers for a transaction written by
-/// `agent` and/or `you`: `Some(Some(name))` the agent's commits; `None`
-/// when you wrote (13 Dec: "Always allow my commits" is gone; the
-/// prompt's Autocommit checkbox is the one switch for your commits), when
-/// both wrote (it always asks) or no one did.
-fn commit_always(agent: Option<String>, you: bool) -> Option<Option<String>> {
-    match (agent, you) {
-        (Some(name), false) => Some(Some(name)),
-        _ => None,
-    }
-}
-
-/// The Commit bar's Always allow button and its tooltip, for the agent's
-/// commits (`agent`) or yours, on `connection`.
-fn commit_always_copy(agent: Option<&str>, connection: &str, production: bool) -> (String, String) {
-    let label = match agent {
-        Some(a) => format!("Always allow {a}'s commits"),
-        None => "Always allow my commits".to_string(),
-    };
-    let tip = match (production, agent) {
-        (true, _) => "Production asks every time. Always allow never covers it, for writes or commits.".to_string(),
-        (false, Some(a)) => format!(
-            "Commit this, and let {a} commit its own transactions on {connection} without asking. Your own commits are separate (Autocommit, at the prompt). A transaction with your writes in it still waits for you."
-        ),
-        (false, None) => format!(
-            "Commit this, and commit your own transactions on {connection} without asking. An agent's commits are separate. A transaction with an agent's writes in it still waits for you."
-        ),
-    };
-    (label, tip)
-}
 
 /// Who wrote in `blocks`: (the agent, by name, and whether you did). A
 /// block counts when one of its statements writes; the agent's dry runs
@@ -3591,16 +3594,6 @@ mod tests {
         let pin = gpui_kit::px(2.);
         assert!(follows(gpui_kit::px(-400.), gpui_kit::px(400.), pin), "ended the last frame at the foot");
         assert!(!follows(gpui_kit::px(-390.), gpui_kit::px(400.), pin), "a small scroll up is the user's");
-    }
-
-    #[test]
-    fn the_commit_bar_offers_always_allow_to_the_only_writer() {
-        assert_eq!(commit_always(Some("Claude Code".into()), false), Some(Some("Claude Code".into())));
-        assert_eq!(commit_always(None, true), None, "yours: the prompt's Autocommit checkbox, not the bar");
-        assert_eq!(commit_always(Some("Claude Code".into()), true), None, "both wrote: it always asks");
-        assert_eq!(commit_always(None, false), None);
-        assert_eq!(commit_always_copy(Some("Claude Code"), "Staging", false).0, "Always allow Claude Code's commits");
-        assert!(commit_always_copy(None, "Staging", true).1.starts_with("Production asks every time."));
     }
 
     #[test]
