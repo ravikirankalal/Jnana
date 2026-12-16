@@ -88,6 +88,10 @@ pub enum Own {
     Cancel,
     /// Setting up a session: `SET`, `ALTER SESSION`, `USE`, opening one.
     Session,
+    /// A first open of a connection (its `-- connect` row).
+    Connect,
+    /// Checking the server on a first open (version, user, current schema).
+    ConnectCheck,
     /// Opening a new server session for a lost one (the `-- reconnect` row).
     Reconnect,
     /// Restoring the lost session's settings on the new one.
@@ -101,6 +105,9 @@ impl Own {
     /// SQL reads.
     pub fn of_entry(e: &ActivityEntry) -> Own {
         match e.own {
+            Some(jnana_db::OwnKind::Connect) => Own::Connect,
+            Some(jnana_db::OwnKind::SetUp) => Own::Session,
+            Some(jnana_db::OwnKind::ConnectCheck) => Own::ConnectCheck,
             Some(jnana_db::OwnKind::Reconnect) => Own::Reconnect,
             Some(jnana_db::OwnKind::RestoreSettings) => Own::RestoreSettings,
             Some(jnana_db::OwnKind::ServerCheck) => Own::ServerCheck,
@@ -113,6 +120,7 @@ impl Own {
     pub fn heading_for(e: &ActivityEntry) -> String {
         match Own::of_entry(e) {
             Own::Reconnect if !e.connection.is_empty() => format!("Jnana reconnected {}", e.connection),
+            Own::Connect if !e.connection.is_empty() => format!("Jnana connected {}", e.connection),
             own => own.heading().to_string(),
         }
     }
@@ -135,6 +143,8 @@ impl Own {
             Own::Catalog => JNANA_READS,
             Own::Cancel => "Jnana cancelled a query",
             Own::Session => "Jnana set up the session",
+            Own::Connect => "Jnana connected",
+            Own::ConnectCheck => "Jnana checked the server",
             Own::Reconnect => "Jnana reconnected",
             Own::RestoreSettings => "Jnana restored the session’s settings",
             Own::ServerCheck => "Jnana checked the server after reconnecting",
@@ -510,6 +520,15 @@ mod tests {
         );
         let folded = build(&entries, false, "");
         assert_eq!(folded.len(), 4, "server checks fold together, apart from the catalog reads");
+        // A first open: connected, set up, checked.
+        let first = vec![
+            marked(3, "SELECT VERSION()", jnana_db::OwnKind::ConnectCheck),
+            marked(2, "SET SESSION sql_mode = 'ANSI'", jnana_db::OwnKind::SetUp),
+            marked(1, "-- connect MySQL localhost:3306/shop S1", jnana_db::OwnKind::Connect),
+        ];
+        let headings: Vec<String> =
+            build(&first, true, "").iter().filter_map(|r| if let Row::Query(g) = r { g.heading() } else { None }).collect();
+        assert_eq!(headings, ["Jnana checked the server", "Jnana set up the session", "Jnana connected shop-maria"]);
     }
 
     #[test]
