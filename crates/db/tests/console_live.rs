@@ -429,7 +429,6 @@ async fn terminal_reopens(engine: Engine) {
         name: "jnana live test".into(),
         read_only,
         ask_writes: false,
-        environment: "Local".into(),
     };
     let defaults = ConsoleDefaults::native(engine);
     // Open, then at once drop it and open again (the agent's reopen).

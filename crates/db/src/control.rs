@@ -1,6 +1,7 @@
-//! The control lane: one per connection, carrying only cancel requests (and
-//! its own keep-alive ping), so Cancel never waits behind schema browsing
-//! or another tab's statement.
+//! The control lane: one per connection, carrying only cancel requests,
+//! "who blocks this session" questions ([`BlockedBy`]: one quick query,
+//! at most 2 s) and its own keep-alive ping, so Cancel never waits behind
+//! schema browsing or another tab's statement.
 //!
 //! - PostgreSQL: `SELECT pg_cancel_backend(pid)` on the lane's own session.
 //! - MySQL / MariaDB: `KILL QUERY id` on the lane's own session.
@@ -159,6 +160,25 @@ impl ControlConn {
         }
     }
 
+    /// The first column of every row of `sql`, as text (`None` for NULL).
+    async fn texts(&mut self, sql: &str) -> Result<Vec<Option<String>>, String> {
+        match self {
+            ControlConn::Postgres(c) => sqlx::query_scalar::<_, Option<String>>(AssertSqlSafe(sql.to_string()))
+                .fetch_all(c)
+                .await
+                .map_err(|e| crate::engine::postgres::driver::describe_error(&e)),
+            ControlConn::MySql(c) => sqlx::query_scalar::<_, Option<String>>(AssertSqlSafe(sql.to_string()))
+                .fetch_all(c)
+                .await
+                .map_err(|e| crate::engine::mysql::driver::describe_error(&e)),
+            ControlConn::Oracle(c) => c
+                .query(sql, &[])
+                .await
+                .map(|r| r.rows.iter().map(|row| row.get(0).filter(|v| !v.is_null()).map(|v| v.to_string())).collect())
+                .map_err(|e| crate::engine::oracle::driver::describe_error(&e)),
+        }
+    }
+
     /// Its own server session id (for its Activity lines), best effort.
     async fn session_id(&mut self) -> Option<String> {
         match self {
@@ -195,6 +215,61 @@ impl ControlConn {
                 let _ = c.close().await;
             }
         }
+    }
+}
+
+/// How long one "who blocks this session" question may take on the lane.
+const BLOCKERS_IO: Duration = Duration::from_secs(2);
+
+/// Which server sessions a waiting session waits on: what holds the row
+/// (or table) locks it asked for. Ids are server session ids, as
+/// [`crate::UserSession::server_session_id`] gives them: PostgreSQL's
+/// backend pid, MySQL's / MariaDB's connection id, Oracle's SID.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum BlockedBy {
+    /// It waits on these sessions (sorted, no repeats).
+    Ids(Vec<i64>),
+    /// No lock wait found: it isn't waiting on another session's lock (or
+    /// waits on something the server doesn't report as one).
+    NotBlocked,
+    /// The server couldn't be asked or wouldn't say (no privilege on
+    /// `v$session` / InnoDB's tables, the lane busy or closed): the reason,
+    /// for logs. Never shown to the user as an error.
+    Unknown(String),
+}
+
+impl BlockedBy {
+    pub(crate) fn from_rows(rows: Vec<Option<String>>) -> Self {
+        let mut ids: Vec<i64> = rows.into_iter().flatten().filter_map(|s| s.trim().parse().ok()).collect();
+        ids.sort_unstable();
+        ids.dedup();
+        if ids.is_empty() { BlockedBy::NotBlocked } else { BlockedBy::Ids(ids) }
+    }
+}
+
+/// The questions that name `blocked`'s blockers, tried in order until one
+/// answers. MySQL 8 has `performance_schema.data_lock_waits`; MariaDB (and
+/// MySQL 5.7) `information_schema.innodb_lock_waits` (both need the PROCESS
+/// privilege or performance_schema access). Oracle needs SELECT on
+/// `v$session`.
+pub(crate) fn blocker_queries(engine: Engine, blocked: i64) -> Vec<String> {
+    match engine {
+        Engine::Postgres => vec![format!("SELECT unnest(pg_blocking_pids({blocked}))::text")],
+        Engine::MySql => vec![
+            format!(
+                "SELECT DISTINCT CAST(b.PROCESSLIST_ID AS CHAR) FROM performance_schema.data_lock_waits w \
+                 JOIN performance_schema.threads r ON r.THREAD_ID = w.REQUESTING_THREAD_ID \
+                 JOIN performance_schema.threads b ON b.THREAD_ID = w.BLOCKING_THREAD_ID \
+                 WHERE r.PROCESSLIST_ID = {blocked}"
+            ),
+            format!(
+                "SELECT DISTINCT CAST(b.trx_mysql_thread_id AS CHAR) FROM information_schema.innodb_lock_waits w \
+                 JOIN information_schema.innodb_trx b ON b.trx_id = w.blocking_trx_id \
+                 JOIN information_schema.innodb_trx r ON r.trx_id = w.requesting_trx_id \
+                 WHERE r.trx_mysql_thread_id = {blocked}"
+            ),
+        ],
+        Engine::Oracle => vec![format!("SELECT TO_CHAR(blocking_session) FROM v$session WHERE sid = {blocked}")],
     }
 }
 
@@ -343,6 +418,34 @@ impl ControlLane {
             return Err(CancelError::NotRunning);
         }
         Ok(if reopened { Sent::ReopenedAndRequested } else { Sent::Requested })
+    }
+
+    /// Which server sessions hold the locks server session `blocked` waits
+    /// on (see [`BlockedBy`]). Asked on the lane, since the blocked session
+    /// itself is busy. Never waits behind a cancel: a lane busy for more
+    /// than a moment answers `Unknown`. Not recorded in Activity: the app
+    /// asks about once a second while a statement waits, and shows the
+    /// answer where the statement runs.
+    pub(crate) async fn blockers(&self, blocked: i64) -> BlockedBy {
+        let Ok(mut conn) = tokio::time::timeout(Duration::from_millis(250), self.conn.lock()).await else {
+            return BlockedBy::Unknown("the control session is busy".into());
+        };
+        let Some(c) = conn.as_mut() else {
+            return BlockedBy::Unknown("the control session is not open".into());
+        };
+        let mut errors = Vec::new();
+        for sql in blocker_queries(self.engine, blocked) {
+            match tokio::time::timeout(BLOCKERS_IO, c.texts(&sql)).await {
+                Ok(Ok(rows)) => return BlockedBy::from_rows(rows),
+                Ok(Err(e)) => errors.push(e),
+                Err(_) => {
+                    // Mid-exchange: never reused; the next cancel reopens it.
+                    conn.take();
+                    return BlockedBy::Unknown(format!("no answer within {} s", BLOCKERS_IO.as_secs()));
+                }
+            }
+        }
+        BlockedBy::Unknown(errors.join(" · "))
     }
 
     /// The lane's keep-alive (from the connection's upkeep). A dead lane is

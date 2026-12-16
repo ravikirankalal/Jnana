@@ -3206,3 +3206,95 @@ fn live_postgres_aborted_block_and_error_parts() {
         }
     });
 }
+
+/// "Who blocks this session": one connection holds a row lock in an open
+/// transaction, another updates the same row and waits; asked from the
+/// waiter's connection (its control lane), the answer names the holder.
+/// `Unknown` (no privilege on InnoDB's tables or `v$session`) is printed
+/// and allowed on MySQL and Oracle; PostgreSQL must answer.
+async fn names_the_blocker(engine: Engine) {
+    let table = "jnana_lockwait";
+    let holder = step("connect", Connection::open(profile(engine), ActivityLog::default())).await.expect("connect");
+    let waiter = step("connect", Connection::open(profile(engine), ActivityLog::default())).await.expect("connect");
+    let drop_old = if engine == Engine::Oracle { format!("DROP TABLE {table}") } else { format!("DROP TABLE IF EXISTS {table}") };
+    script(&holder, &drop_old, 0).await; // Oracle: an error when it isn't there.
+    script(&holder, &format!("CREATE TABLE {table} (id INT PRIMARY KEY, v INT)"), 0).await;
+    one(&holder, &format!("INSERT INTO {table} (id, v) VALUES (1, 0)"), 0).await;
+    if engine == Engine::Oracle {
+        one(&holder, "COMMIT", 0).await;
+    }
+    // Not waiting on anything yet.
+    let w = waiter.s1();
+    let before = step("blockers", waiter.blocked_by(&w)).await;
+    assert!(matches!(before.ids_or_note(engine).as_deref(), None | Some([])), "{}: {before:?}", engine.label());
+
+    // The holder's open transaction locks the row.
+    holder.s1().set_manual_commit(true);
+    one(&holder, &format!("UPDATE {table} SET v = 1 WHERE id = 1"), 0).await;
+    let txn = open_txn(&holder);
+    let holder_id = holder.s1().server_session_id().expect("the holder's server id");
+
+    // The waiter's update blocks on it.
+    let (handle, done) = w.start_script(&format!("UPDATE {table} SET v = 2 WHERE id = 1"), 0, RunRequest::default());
+    let deadline = Instant::now() + Duration::from_secs(10);
+    let seen = loop {
+        tokio::time::sleep(Duration::from_millis(300)).await;
+        let b = step("blockers", waiter.blocked_by(&w)).await;
+        if b != jnana_db::BlockedBy::NotBlocked || Instant::now() > deadline {
+            break b;
+        }
+    };
+    match seen.ids_or_note(engine) {
+        Some(ids) => assert_eq!(ids, [holder_id], "{}: {seen:?}", engine.label()),
+        None => eprintln!("note: {} couldn't say who blocks: {seen:?}", engine.label()),
+    }
+
+    // Rolled back: the waiter's update runs, and nothing blocks it now.
+    step("rollback", holder.rollback(txn)).await.expect("rollback");
+    let ran = step("waiter's update", done).await.expect("the run ran");
+    assert!(matches!(ran, Gated::Ran(_) | Gated::NeedsConfirmation(_)), "{ran:?}");
+    drop(handle);
+    let after = step("blockers", waiter.blocked_by(&w)).await;
+    assert!(matches!(after.ids_or_note(engine).as_deref(), None | Some([])), "{}: {after:?}", engine.label());
+    if let Some(t) = waiter.snapshot().txn {
+        let _ = step("rollback", waiter.rollback(t.id)).await;
+    }
+    holder.s1().set_manual_commit(false);
+    script(&holder, &format!("DROP TABLE {table}"), 0).await;
+    step("close", holder.close()).await;
+    step("close", waiter.close()).await;
+}
+
+trait IdsOrNote {
+    /// The ids (empty when not blocked); `None` for `Unknown`, allowed on
+    /// MySQL and Oracle only.
+    fn ids_or_note(&self, engine: Engine) -> Option<Vec<i64>>;
+}
+
+impl IdsOrNote for jnana_db::BlockedBy {
+    fn ids_or_note(&self, engine: Engine) -> Option<Vec<i64>> {
+        match self {
+            jnana_db::BlockedBy::Ids(ids) => Some(ids.clone()),
+            jnana_db::BlockedBy::NotBlocked => Some(Vec::new()),
+            jnana_db::BlockedBy::Unknown(why) => {
+                assert_ne!(engine, Engine::Postgres, "PostgreSQL always answers: {why}");
+                eprintln!("note: {} can't say who blocks ({why}); for MySQL/MariaDB run dev/seed_mysql_process.sql", engine.label());
+                None
+            }
+        }
+    }
+}
+
+#[test]
+fn live_lock_waits_name_the_blocker() {
+    if !enabled() {
+        return;
+    }
+    block_on(async {
+        names_the_blocker(Engine::Postgres).await;
+        names_the_blocker(Engine::MySql).await;
+        if oracle_up() {
+            names_the_blocker(Engine::Oracle).await;
+        }
+    });
+}

@@ -43,7 +43,7 @@ pub use history::{
     HistoryRunId, RunPage, RunRecord, RunSource, SourceKind, StatusFilter,
 };
 pub use agents::{
-    AgentAccess, AgentAccessByEnvironment, AgentAllow, AgentPrefs, AllowKind, AllowedClient, BringToFront, CodeLimit, CodeRunLimits,
+    AgentAllow, AgentPrefs, AllowKind, AllowedClient, BringToFront, CodeLimit, CodeRunLimits,
     CoveredQuestion, MovedAgentPrefs, YourAllow,
 };
 pub use agents::code_runs::{CodeRefs, CodeSha, CodeStepRef, CodeStore, RunId as CodeRunId};
@@ -74,7 +74,7 @@ pub use session::ManualClock;
 pub use ssh::{HopResult, test_tunnel, test_tunnel_to};
 pub use tls::CertInfo;
 pub use stream::{CHUNK_ROWS, FIRST_CHUNK_ROWS, Notice, StreamEvent, StreamOutcome, StreamSummary};
-pub use control::{CancelError, CancelPath, CancelUnavailable, Capabilities};
+pub use control::{BlockedBy, CancelError, CancelPath, CancelUnavailable, Capabilities};
 pub use meta::{MetaError, MetaPriority, MetaRequest, MetaSlot, MetaTicket};
 #[cfg(any(test, feature = "test-support"))]
 pub use meta::{FAKE_LOST, FakeMeta};
@@ -653,29 +653,18 @@ pub struct AgentSession {
     /// Writes are refused on this session (and the server session is
     /// read-only where the engine enforces it), whatever the profile says.
     pub read_only: bool,
-    /// Each write waits for the user's OK (Ask before writes, issue #85).
+    /// Each write waits for the user's Allow on the permission card; false
+    /// when the user always allows this agent (or the session is read-only).
     pub ask_writes: bool,
-    /// What the access was set by, for the refusal ("Staging").
-    pub environment: String,
 }
 
-/// [`AgentSession::environment`] when the connection's own Read-only switch
-/// (not the environment's access) made the session read-only.
-pub const READ_ONLY_CONNECTION: &str = "a read-only connection";
-
 impl AgentSession {
-    /// The refusal of a write on a read-only agent session (mockup "A write
-    /// outside its access is refused").
+    /// The refusal of a write on a read-only agent session: only the
+    /// connection's own Read-only switch makes one.
     pub fn read_only_message(&self) -> String {
-        if self.environment == READ_ONLY_CONNECTION {
-            return format!(
-                "This connection is read-only, so agents may only read here. {} was told the same. To let agents write here, turn off Read-only in the connection’s Safety settings.",
-                self.name
-            );
-        }
         format!(
-            "Agents have read-only access on {}. {} was told the same. To let agents write here, change {} in Preferences › Agents.",
-            self.environment, self.name, self.environment
+            "This connection is read-only, so agents may only read here. {} was told the same. To let agents write here, turn off Read-only in the connection’s Safety settings.",
+            self.name
         )
     }
 }
@@ -1762,6 +1751,24 @@ impl Connection {
         let mut v = self.sessions.read().clone();
         v.sort_by_key(|s| s.id);
         v
+    }
+
+    /// Which server sessions hold the locks server session `blocked` waits on
+    /// (an id from [`UserSession::server_session_id`]), asked on the
+    /// connection's control lane since the waiting session is busy. Cheap
+    /// enough to ask once a second while a statement runs. Never an error:
+    /// what can't be asked is [`BlockedBy::Unknown`].
+    pub async fn blockers(&self, blocked: i64) -> BlockedBy {
+        self.shared.control.blockers(blocked).await
+    }
+
+    /// [`Connection::blockers`] of `session` (any connection's session:
+    /// only its server id is used).
+    pub async fn blocked_by(&self, session: &UserSession) -> BlockedBy {
+        match session.server_session_id() {
+            Some(id) => self.blockers(id).await,
+            None => BlockedBy::Unknown("the session's server id is unknown".into()),
+        }
     }
 
     /// The open session `id`: a query connection, or a terminal's
