@@ -852,12 +852,12 @@ pub fn tool_list() -> Vec<Value> {
         }),
         json!({
             "name": "list_tabs",
-            "description": "Terminals you can see: yours (opened_by you, can_run), and the user's own terminals on connections in agent mode (opened_by the user: read them with read_terminal and annotate their results, but don't run there). Each with handle (t1, t2…: pass it as terminal; files have f1, f2…), session (yours or not yours), idle_for (seconds since its last run ended, from its blocks for a reopened terminal, or since Jnana first listed it when nothing ran yet; 0 while it runs), id, title, connection, whether it runs now, whether the user is typing in its prompt, and its open transaction (as run answers it; writes null with uncounted true when the server holds writes Jnana couldn't count). Also your session token. With resumable: true, also your earlier sessions that no connected agent holds (same client and program, within 15 minutes of their disconnect), with their terminals and files: take one back with resume. saving: autosave's write is pending; unsaved stays true until it lands.",
+            "description": "Terminals you can see: yours (opened_by you, can_run), and the user's own terminals on connections in agent mode (opened_by the user: read them with read_terminal and annotate their results; you run in your own terminal, open_terminal). Each with handle (t1, t2…: pass it as terminal; files have f1, f2…), session (yours or not yours), idle_for (seconds since its last run ended, from its blocks for a reopened terminal, or since Jnana first listed it when nothing ran yet; 0 while it runs), id, title, connection, whether it runs now, whether the user is typing in its prompt, and its open transaction (as run answers it; writes null with uncounted true when the server holds writes Jnana couldn't count). Also your session token. With resumable: true, also your earlier sessions that no connected agent holds (same client and program, within 15 minutes of their disconnect), with their terminals and files: take one back with resume. saving: autosave's write is pending; unsaved stays true until it lands.",
             "inputSchema": { "type": "object", "properties": { "resumable": { "type": "boolean", "description": "Also list your sessions you may resume." } } },
         }),
         json!({
             "name": "ask_to_run",
-            "description": "Puts a statement in the user's prompt with your reason above it, and waits for the user to run it (maybe edited) or decline. Use it for writes your access doesn't allow, or anything the user should own. The run is the user's (\"assisted\"). The prompt shows your name as the -- jnana: line above it. Returns status ran / declined / waiting, and the block when it ran (edited: whether the user changed it). After waiting, call it again with the same sql to keep waiting for that ask. async: true returns a request at once; collect it with wait.",
+            "description": "Puts a statement in the user's prompt with your reason above it, and waits for the user to run it (maybe edited) or decline. Only for when you want the user to run a statement themselves: by default you run your own statements in your own terminal with run (reads at once, writes on the write card). The run is the user's (\"assisted\"): your access and Always allow don't apply to it; only the user's own rules do. The prompt shows your name as the -- jnana: line above it. Returns status ran / declined / waiting, and the block when it ran (edited: whether the user changed it). After waiting, call it again with the same sql to keep waiting for that ask. async: true returns a request at once; collect it with wait.",
             "inputSchema": {
                 "type": "object",
                 "properties": {
@@ -1007,6 +1007,21 @@ mod close_tests {
     use super::super::errors::Code;
     use super::{close_answer, close_refusal, idle_for};
     use serde_json::json;
+
+    /// The user, 16 Dec: ask_to_run is only for when the agent wants the
+    /// user to run something, and that run is the user's: no agent
+    /// permission applies to it (no write card, no Always allow, no hold).
+    /// The agent's own terminal comes first everywhere.
+    #[test]
+    fn ask_to_run_is_the_users_run_and_not_the_default_path() {
+        let tools = super::tool_list();
+        let desc = |name: &str| tools.iter().find(|t| t["name"] == name).and_then(|t| t["description"].as_str()).unwrap_or_default().to_string();
+        let ask = desc("ask_to_run");
+        assert!(ask.contains("Only for when you want the user to run a statement themselves"), "{ask}");
+        assert!(ask.contains("your access and Always allow don't apply to it"), "{ask}");
+        let tabs = desc("list_tabs");
+        assert!(tabs.contains("you run in your own terminal, open_terminal") && !tabs.contains("ask_to_run"), "{tabs}");
+    }
 
     #[test]
     fn list_tabs_says_each_tab_s_kind() {

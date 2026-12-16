@@ -670,13 +670,16 @@ impl Workspace {
     /// What the agent may run here without asking (canvas AllowChip): one
     /// item per kind, checked when allowed (with since when), else "asks
     /// each time"; Preferences › Agents…; Revoke takes back every Always
-    /// allow of this agent here. None when nothing is allowed (never on
-    /// Production: the stored check says no there).
+    /// allow of this agent (Jnana-wide, board AC). None when nothing is
+    /// allowed, and on a read-only connection, which refuses writes anyway.
     fn allow_chip(&self, connection: Uuid, agent: &str, cx: &mut Context<Self>) -> Option<AllowChip> {
         let profile = ConnectionRegistry::global(cx).read(cx).profile(connection).cloned()?;
+        if profile.read_only {
+            return None;
+        }
         let prefs = AppPrefs::global(cx).prefs().agents.clone();
         let since: Vec<(jnana_db::AllowKind, Option<String>)> =
-            jnana_db::AllowKind::ALL.into_iter().map(|k| (k, prefs.allowed(agent, &profile, k).map(crate::agents::tools::since_clock))).collect();
+            jnana_db::AllowKind::ALL.into_iter().map(|k| (k, prefs.allowed(agent, k).map(crate::agents::tools::since_clock))).collect();
         let on: Vec<&str> = since.iter().filter(|(_, at)| at.is_some()).map(|(k, _)| k.word()).collect();
         if on.is_empty() {
             return None;
@@ -689,12 +692,12 @@ impl Workspace {
             };
             let (who, was) = (agent.to_string(), at.is_some());
             chip = chip.item(format!("{} without asking", capital(kind.word())), detail, was, move |_, cx| {
-                crate::agents::allow::set_agent_kind(&who, connection, kind, !was, cx);
+                crate::agents::allow::set_agent_kind(&who, Some(connection), kind, !was, cx);
             });
         }
         let who = agent.to_string();
         Some(chip.on_preferences(|window, cx| crate::preferences::open_agent_preferences(window, cx)).on_revoke(move |_, _, cx| {
-            crate::agents::allow::take_back_agent(&who, connection, cx);
+            crate::agents::allow::take_back_agent(&who, Some(connection), cx);
         }))
     }
 }
@@ -770,14 +773,6 @@ pub(super) fn pill_words(ws: &Workspace, cx: &App) -> Option<(String, AgentTone)
         return Some((format!("{agent} · {}", jnana_terminal::prompt::running(elapsed)), tone));
     }
     (!view.status.pill.is_empty()).then_some((view.status.pill, tone))
-}
-
-/// "Confirm commits · your commits always allowed" (the coordinator's
-/// decision): in a plain terminal or query tab, when the user's own
-/// commits are always allowed on this connection. Never on Production.
-pub(super) fn your_commits_allowed(connection: Uuid, cx: &App) -> bool {
-    let Some(profile) = ConnectionRegistry::global(cx).read(cx).profile(connection).cloned() else { return false };
-    AppPrefs::global(cx).prefs().agents.you_allowed(&profile, jnana_db::YourAllow::Commits).is_some()
 }
 
 #[cfg(test)]

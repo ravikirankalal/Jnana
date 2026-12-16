@@ -568,7 +568,7 @@ impl Workspace {
                 return Some(Line { ix, who: Who::Agent(agent.to_string()), step: None, reason: String::new(), at, row });
             };
             let dry = matches!(w.kind, jnana_terminal::ApprovalKind::DryRun);
-            let sentence = w.question.as_ref().filter(|_| !dry).map_or_else(|| w.line.clone(), |q| format!("{} {}", q.title, q.description));
+            let sentence = w.line.clone();
             // On Production the card waits for the connection's name typed,
             // not for Allow: the row says so (as the old page's pointer did).
             let row = |what: String, reason: String| {

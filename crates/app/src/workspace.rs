@@ -1151,15 +1151,8 @@ impl Workspace {
                 QueryTabEvent::ShowHistory { connection, key, sql } => {
                     this.show_history(*connection, *key, Some(sql.clone()), window, cx)
                 }
-                // Canvas agent-allow: the commit strip's Always allow (the
-                // tab committed already) and the chip's Preferences link.
-                // 16 Dec: an agent's commits come with its writes; only
-                // the user's own commits are a switch.
-                QueryTabEvent::AlwaysAllowCommits { connection, agent } => {
-                    if agent.is_none() {
-                        crate::agents::allow::set_yours(*connection, jnana_db::YourAllow::Commits, true, cx)
-                    }
-                }
+                // Canvas agent-allow: the chip's Preferences link. Board
+                // AC: the user has no Always allow of their own.
                 QueryTabEvent::OpenAllowances { .. } => crate::preferences::open_agent_preferences(window, cx),
                 // 17l: Stop code run on a file or table tab's strip.
                 QueryTabEvent::StopCodeRun { run } => {
@@ -3073,34 +3066,11 @@ impl Workspace {
                 } else {
                     // The connection's commit mode, as in the mockups (Production
                     // always confirms).
+                    // Board AC: the user has no Always allow of their own;
+                    // the Autocommit tick is the one control.
                     let confirm = connections.profile(id).is_some_and(|p| p.confirms_commits());
-                    // The coordinator's decision (Always allow): in a plain
-                    // terminal or query tab (no agent's), "your commits
-                    // always allowed" beside Confirm commits; a click opens
-                    // Preferences › Agents › Always allow. Never on
-                    // Production (the stored check says no there).
-                    let agents_tab = match self.front_terminal() {
-                        Some(t) => t.read(cx).agent().is_some(),
-                        None => crate::agents::hold_of(id, cx).is_some_and(|h| self.active_tab().is_some_and(|a| h.files.iter().any(|f| f == a))),
-                    };
-                    let yours = confirm && !agents_tab && agent_status_ui::your_commits_allowed(id, cx);
-                    let mode: SharedString = match (confirm, yours) {
-                        (true, true) => "Confirm commits · your commits always allowed",
-                        (true, false) => "Confirm commits",
-                        _ => "Auto-commit",
-                    }
-                    .into();
-                    let segment = segment(mode.clone()).id("status-commit-mode").test_support().aria_label(mode).text_color(muted);
-                    let fg = cx.theme().foreground;
-                    bar.left(if yours {
-                        segment
-                            .cursor_pointer()
-                            .hover(move |s| s.text_color(fg))
-                            .on_click(|_, window, cx| crate::preferences::open_agent_preferences(window, cx))
-                            .into_any_element()
-                    } else {
-                        segment.into_any_element()
-                    })
+                    let mode: SharedString = if confirm { "Confirm commits" } else { "Auto-commit" }.into();
+                    bar.left(segment(mode.clone()).id("status-commit-mode").test_support().aria_label(mode).text_color(muted).into_any_element())
                 };
                 // The connection's query connections, which open the popover.
                 if let Some(pool) = self.render_pool_segment(id, me.clone(), cx) {

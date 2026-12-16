@@ -354,10 +354,12 @@ fn list_connections(client: ClientId, cx: &mut App) -> Value {
             // 14i: who works on it now (one agent per connection).
             let holder = hub.holder(Some(client), p.id);
             row["held_by_you"] = json!(holder.as_ref().is_some_and(|(_, _, mine)| *mine));
-            // The user's Always allow for you here: kinds with since.
+            // The user's Always allow for you (Jnana-wide, board AC): kinds
+            // with since; none on a read-only connection, which refuses
+            // writes whatever is allowed.
             row["always_allow"] = match hub.client_name(client) {
-                Some(agent) => super::allow::always_allow_json(&agent.to_string(), &p, cx),
-                None => json!([]),
+                Some(agent) if !p.read_only => super::allow::always_allow_json(&agent.to_string(), cx),
+                _ => json!([]),
             };
             row["busy_by"] = match holder {
                 Some((agent, since, false)) => busy_by_json(&agent, since, hub.holder_left(p.id)),
@@ -1125,7 +1127,7 @@ pub(super) fn runnable_terminal(client: ClientId, args: &Value, t: &Target, cx: 
     }
     Err(err(
         Code::ReadOnly,
-        "you can't run in the user's terminal: there your writes would skip the user's Allow. Run it in your own terminal (open_terminal), or ask_to_run so the user runs it.",
+        "that is the user's terminal: run it in your own terminal (open_terminal on that connection, then run): reads run at once, writes ask on the write card. Only if you want the user to run it themselves, ask_to_run.",
     ))
 }
 
@@ -1358,8 +1360,6 @@ pub(super) async fn run_input(client: ClientId, args: &Value, t: &Target, cx: &m
     // Approved on the card: the write's kind, and since when when the card's
     // Always allow was chosen.
     let mut on_card: Option<(Option<jnana_db::AllowKind>, Option<String>)> = None;
-    // The card showed Jnana's question, and Run anyway answered it.
-    let mut question_on_card = false;
     let mut mark = jnana_terminal::RunMark {
         dry_run: args.get("_dry_run").and_then(Value::as_bool).unwrap_or(false),
         approved: args.get("_said").and_then(Value::as_str).map(str::to_string),
@@ -1372,18 +1372,11 @@ pub(super) async fn run_input(client: ClientId, args: &Value, t: &Target, cx: &m
     // which stands in for a COMMIT the agent sent (held above).
     let mut ended_by_jnana = false;
     if guest.is_none() && !args.get("_approved").and_then(Value::as_bool).unwrap_or(false) {
-        // Jnana's own question about it (no WHERE, DROP, a commit by
-        // itself), shown on the card: its Run anyway answers it, and the
-        // terminal goes past exactly that question once (`confirmed`).
-        // 16 Dec (the user): the card's Allow carries the write's commit,
-        // so a statement that commits by itself asks no question of its
-        // own on the card.
-        let reasons = cx.update(|cx| terminal_question(&tab, &sql, cx)).map(|r| without_implicit_commit(r)).filter(|r| !r.is_empty());
-        let question = reasons.as_deref().and_then(jnana_query::confirmation_question).map(|(title, description, ok)| jnana_terminal::ApprovalQuestion {
-            title,
-            description,
-            ok: ok.to_string(),
-        });
+        // The user, 16 Dec (item 3): Jnana's safety questions (no WHERE,
+        // TRUNCATE, a commit by itself, EXPLAIN ANALYZE that runs) never
+        // ask on an agent's statement: the write card or Always allow
+        // writes decides, and the terminal runs past the gate's question
+        // with a muted line saying so.
         // Phase 19: an agent commits the way the user does. Always allow
         // and Read and write are permission to write, never to commit: with
         // the agent's Autocommit on, Jnana commits the write where the
@@ -1399,7 +1392,7 @@ pub(super) async fn run_input(client: ClientId, args: &Value, t: &Target, cx: &m
             });
             ends.then(|| format!("{}\nCOMMIT;", super::object_tools::terminated(sql)))
         };
-        match super::approval::approve(client, args, &tab, &sql, &reason, question, t, cx).await? {
+        match super::approval::approve(client, args, &tab, &sql, &reason, t, cx).await? {
             super::approval::Approval::NotNeeded => {}
             // The user's Always allow: the block says so, and so does the
             // answer (`by: "always_allow"`), never silent.
@@ -1414,15 +1407,11 @@ pub(super) async fn run_input(client: ClientId, args: &Value, t: &Target, cx: &m
                     mark.added.push("COMMIT;".into());
                 }
             }
-            super::approval::Approval::Approved { how, commit, question_shown, kind, dry, always_since } => {
+            super::approval::Approval::Approved { how, commit, kind, dry, always_since } => {
                 approved = true;
                 dry_ran = dry.is_some();
                 dry_said = dry;
                 on_card = Some((kind, always_since));
-                if question_shown {
-                    mark.confirmed = reasons.clone();
-                    question_on_card = true;
-                }
                 mark.approved = Some(how);
                 if commit {
                     // Ended first (a PL/SQL block keeps its / line), so
@@ -1712,13 +1701,6 @@ pub(super) async fn run_input(client: ClientId, args: &Value, t: &Target, cx: &m
             }
             out["card_covered"] = json!(covered);
         }
-        // Jnana's question was on the card (explore-pg: a TRUNCATE said
-        // nothing of it): answered there, said like the bar's answers.
-        if question_on_card && out.get("confirmation").is_none_or(Value::is_null) {
-            let engine = cx.update(|cx| tab.read(cx).engine());
-            let asked = jnana_db::sql::split_statements(&sql, engine).into_iter().find(|s| !jnana_db::gate::is_plain_read(s, engine)).unwrap_or_default();
-            out["confirmation"] = json!({ "statement": asked, "answer": "run_anyway", "by": "card", "note": "Jnana's question was on the approval card; the user's Run anyway there answered it, so the terminal didn't ask again." });
-        }
         if let (Some(kind), Some(since)) = (kind, always_since) {
             out["always_allow"] = json!({
                 "on": true,
@@ -1928,13 +1910,6 @@ fn terminal_question(tab: &Entity<TerminalTab>, sql: &str, cx: &App) -> Option<V
 /// the agent's COMMIT of its own writes never asks (16 Dec).
 pub(super) fn holds_agents_commit(users_open: bool, own: bool) -> bool {
     users_open && !own
-}
-
-/// Jnana's question without its implicit-commit reason: an agent's write
-/// allowed carries its commit (16 Dec), so that one is never asked on the
-/// agent's card.
-pub(super) fn without_implicit_commit(reasons: Vec<jnana_db::Reason>) -> Vec<jnana_db::Reason> {
-    reasons.into_iter().filter(|r| !matches!(r, jnana_db::Reason::ImplicitCommit { .. })).collect()
 }
 
 /// The agent's COMMIT under Confirm commits.
@@ -2733,11 +2708,11 @@ pub(super) fn block_json(b: &Block) -> Value {
             out["rows_would_change_why"] = json!(not_counted_why(&b.statements));
         }
     }
-    // Canvas agent-allow: run without asking by the user's Always allow
-    // (the write, or Jnana's question it went past), never silent.
-    let always = b.agent.as_ref().and_then(|a| a.always_allowed.clone());
-    if always.is_some() || b.allowed_past.is_some() {
-        out["always_allowed"] = json!({ "by": "always_allow", "write": always, "question": b.allowed_past });
+    // Canvas agent-allow: run without asking by the user's Always allow,
+    // never silent. (Jnana's safety questions never ask on an agent's
+    // statement, 16 Dec: nothing to say about them.)
+    if let Some(always) = b.agent.as_ref().and_then(|a| a.always_allowed.clone()) {
+        out["always_allowed"] = json!({ "by": "always_allow", "write": always });
     }
     // The input ended without a terminator: its last statement didn't run.
     // The terminal's own text (the block doesn't say its engine: any of them).
@@ -2851,7 +2826,7 @@ pub fn tool_list() -> Vec<Value> {
         }),
         json!({
             "name": "run",
-            "description": "Runs input in your terminal (only yours: in the user's terminals, ask_to_run), as typed at its prompt: SQL statements or the client's commands. name: one per SQL statement (commands such as \\d or SET take none); History keeps it with the run. Leave it out (or give fewer) and Jnana names the rest: each block says named_by agent or jnana. Waits until it ends and returns the blocks it made with their output (a long result keeps its footer, values over 500 characters are cut; truncated and output_note say what was cut and how to get the rest, e.g. with LIMIT/OFFSET). While the connection waits for the user to answer the system keychain prompt, it answers code connecting with retry_after_ms: call again then. Agent mode must be on for its connection: when it is off (Jnana restarted, or the user turned it off), Jnana asks the user as open_terminal does and answers needs_user at once (declined on a no); call again. reason is required: one sentence on why, shown to the user above the input and in Activity. Writes on a read-only connection are refused. Elsewhere, Production too, a write waits for the user's Allow on one write card (up to 10 minutes; Jnana doesn't dry-run it for you: call dry_run first when the user should see what it would change): status \"approved\" (it ran), \"declined\" or \"no_answer\" (nothing ran). The card's Always allow lets your later writes there run without asking (by: always_allow). A write the user allows (Allow or Always allow) carries permission to commit it: your COMMIT or ROLLBACK of your own writes never asks, and a statement that commits by itself is covered by its write's Allow. You commit the way the user does, by your own Autocommit mode in the terminal (open_terminal's autocommit, set_autocommit; it starts as the connection's setting, and every answer says autocommit): on, Jnana commits each write of yours as it runs (a write that fails is rolled back); off, the write leaves your own transaction open and you end it with COMMIT or ROLLBACK. You never get a Commit bar. While the user's own transaction is open in the terminal, your write waits on its card until the user commits or rolls back, then allows it; your reads still run. PL/SQL blocks, DO blocks and procedure calls are writes too: the same card, and Always allow writes covers them. If you open a transaction yourself (BEGIN), it is yours to end with COMMIT or ROLLBACK. async: true returns a request at once while it waits for the user's OK; collect it with wait.",
+            "description": "Runs input in your own terminal (open_terminal first; never in the user's terminals), as typed at its prompt: SQL statements or the client's commands. name: one per SQL statement (commands such as \\d or SET take none); History keeps it with the run. Leave it out (or give fewer) and Jnana names the rest: each block says named_by agent or jnana. Waits until it ends and returns the blocks it made with their output (a long result keeps its footer, values over 500 characters are cut; truncated and output_note say what was cut and how to get the rest, e.g. with LIMIT/OFFSET). While the connection waits for the user to answer the system keychain prompt, it answers code connecting with retry_after_ms: call again then. Agent mode must be on for its connection: when it is off (Jnana restarted, or the user turned it off), Jnana asks the user as open_terminal does and answers needs_user at once (declined on a no); call again. reason is required: one sentence on why, shown to the user above the input and in Activity. Writes on a read-only connection are refused. Elsewhere, Production too, a write waits for the user's Allow on one write card (up to 10 minutes; Jnana doesn't dry-run it for you: call dry_run first when the user should see what it would change): status \"approved\" (it ran), \"declined\" or \"no_answer\" (nothing ran). The card's Always allow lets your later writes there run without asking (by: always_allow). A write the user allows (Allow or Always allow) carries permission to commit it: your COMMIT or ROLLBACK of your own writes never asks, and a statement that commits by itself is covered by its write's Allow. You commit the way the user does, by your own Autocommit mode in the terminal (open_terminal's autocommit, set_autocommit; it starts as the connection's setting, and every answer says autocommit): on, Jnana commits each write of yours as it runs (a write that fails is rolled back); off, the write leaves your own transaction open and you end it with COMMIT or ROLLBACK. You never get a Commit bar. While the user's own transaction is open in the terminal, your write waits on its card until the user commits or rolls back, then allows it; your reads still run. PL/SQL blocks, DO blocks and procedure calls are writes too: the same card, and Always allow writes covers them. If you open a transaction yourself (BEGIN), it is yours to end with COMMIT or ROLLBACK. async: true returns a request at once while it waits for the user's OK; collect it with wait.",
             "inputSchema": {
                 "type": "object",
                 "properties": {
@@ -2966,10 +2941,6 @@ mod tests {
         assert!(!holds_agents_commit(false, false), "its write's transaction: the COMMIT runs");
         assert!(!holds_agents_commit(true, true), "its own BEGIN: the COMMIT runs");
         assert!(holds_agents_commit(true, false), "the user's open transaction: never committed behind their back");
-        let implicit = jnana_db::Reason::ImplicitCommit { verb: "ALTER TABLE".into(), engine: Engine::Oracle };
-        let unbounded = jnana_db::Reason::UnboundedWrite { verb: "DELETE".into(), table: Some("orders".into()) };
-        assert!(without_implicit_commit(vec![implicit.clone()]).is_empty(), "Allow covers the implicit commit");
-        assert_eq!(without_implicit_commit(vec![implicit, unbounded.clone()]), vec![unbounded], "Jnana's other questions stay");
     }
 
     /// Live bug: an agent's `UPDATE …; COMMIT;` committed with Confirm

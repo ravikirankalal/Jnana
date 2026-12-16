@@ -39,7 +39,8 @@ pub enum Difference {
     /// Only when one side is Production (decision 2).
     Environment { kept: Option<Environment>, dropped: Option<Environment> },
     ReadOnly { kept: bool, dropped: bool },
-    ConfirmCommits { kept: bool, dropped: bool },
+    // Board AC: Confirm commits is the Autocommit tick in the terminal and
+    // editor, not a safety setting: never a difference.
     /// TLS mode, CA or client certificate (decision 13).
     Tls { kept: TlsMode, dropped: TlsMode },
 }
@@ -50,7 +51,6 @@ impl Difference {
         match self {
             Difference::Environment { .. } => "Environment",
             Difference::ReadOnly { .. } => "Read only",
-            Difference::ConfirmCommits { .. } => "Confirm commits",
             Difference::Tls { .. } => "TLS",
         }
     }
@@ -101,7 +101,6 @@ impl MergePlan {
 pub struct Safety {
     pub environment: Option<Environment>,
     pub read_only: bool,
-    pub confirm_commits: bool,
     /// The TLS mode with the certificates that go with it, from one copy.
     pub tls_from: Uuid,
 }
@@ -138,7 +137,6 @@ pub struct MergeUndo {
     /// The pair was kept both before ("Merge with…" on it removed that).
     pub was_kept_both: bool,
     pub history: Option<jnana_db::history::MovedHistory>,
-    pub agents: Option<jnana_db::agents::MovedAgentPrefs>,
     /// Merged by itself (the toast) or by the user (the sheet).
     pub automatic: bool,
 }
@@ -210,9 +208,6 @@ pub fn differences(kept: &ConnectionProfile, dropped: &ConnectionProfile, _open:
     }
     if kept.read_only != dropped.read_only {
         out.push(Difference::ReadOnly { kept: kept.read_only, dropped: dropped.read_only });
-    }
-    if kept.confirm_commits != dropped.confirm_commits {
-        out.push(Difference::ConfirmCommits { kept: kept.confirm_commits, dropped: dropped.confirm_commits });
     }
     if jnana_db::found::tls_differs(kept, dropped) {
         out.push(Difference::Tls { kept: kept.tls_mode, dropped: dropped.tls_mode });
@@ -298,7 +293,6 @@ pub fn stricter(kept: &ConnectionProfile, dropped: &ConnectionProfile, _open: &O
     Safety {
         environment: if is_prod(kept.environment) || is_prod(dropped.environment) { Some(Environment::Production) } else { named_first(kept, dropped).environment },
         read_only: kept.read_only || dropped.read_only,
-        confirm_commits: kept.confirm_commits || dropped.confirm_commits,
         tls_from: if tls_rank(dropped.tls_mode) > tls_rank(kept.tls_mode) { dropped.id } else { kept.id },
     }
 }
@@ -335,7 +329,8 @@ pub fn merged_profile(kept: &ConnectionProfile, dropped: &ConnectionProfile, saf
     out.ssh = kept.ssh.clone();
     out.environment = safety.environment;
     out.read_only = safety.read_only;
-    out.confirm_commits = safety.confirm_commits;
+    // The kept copy's Autocommit tick (board AC: not a safety setting).
+    out.confirm_commits = kept.confirm_commits;
     let tls = if safety.tls_from == dropped.id { dropped } else { kept };
     out.tls_mode = tls.tls_mode;
     out.ca_cert = tls.ca_cert.clone();
@@ -389,18 +384,16 @@ pub fn safety_of(choice: &MergeChoice, kept: &ConnectionProfile, dropped: &Conne
     }
 }
 
-/// Keep both: the environment both variants get, and Confirm commits on
-/// for one that becomes Production (decision 5).
+/// Keep both: the environment both variants get (decision 5; one that
+/// becomes Production confirms its commits by itself, board AC).
 pub fn keep_both_profiles(a: &ConnectionProfile, b: &ConnectionProfile, env: EnvChoice) -> (ConnectionProfile, ConnectionProfile) {
     let mut a = a.clone();
     let mut b = b.clone();
     if let EnvChoice::Both(e) = env {
+        // Board AC: a copy that becomes Production confirms its commits by
+        // itself; its Autocommit tick is left as it was.
         for p in [&mut a, &mut b] {
-            let becomes_prod = is_prod(e) && !is_prod(p.environment);
             p.environment = e;
-            if becomes_prod {
-                p.confirm_commits = true;
-            }
         }
     }
     (a, b)
@@ -491,15 +484,18 @@ mod tests {
     #[test]
     fn each_safety_setting_asks() {
         let a = profile("Shop", "localhost");
-        for change in 0..3 {
+        for change in 0..2 {
             let mut b = profile("Shop 2", "localhost");
             match change {
                 0 => b.read_only = true,
-                1 => b.confirm_commits = true,
                 _ => b.tls_mode = TlsMode::VerifyFull,
             }
             assert!(matches!(plan(&a, &b, &order(&[&a, &b]), &OpenState::default()), MergePlan::Ask { .. }), "change {change}");
         }
+        // Board AC: the Autocommit tick differing is never asked about.
+        let mut b = profile("Shop 2", "localhost");
+        b.confirm_commits = !a.confirm_commits;
+        assert!(differences(&a, &b, &OpenState::default()).is_empty(), "Confirm commits is not a safety difference");
         // Agent access is the same everywhere (16 Dec): never a difference.
         let b = profile("Shop 2", "localhost");
         assert!(!matches!(plan(&a, &b, &order(&[&a, &b]), &OpenState::default()), MergePlan::Ask { .. }), "nothing to ask");
@@ -546,7 +542,6 @@ mod tests {
             dropped_index: 1,
             was_kept_both: false,
             history: None,
-            agents: None,
             automatic: true,
         };
         let own = undo(profile("Oracle (old)", "127.0.0.1"));
@@ -648,7 +643,8 @@ mod tests {
         let a = profile("Ledger", "localhost");
         let b = profile("ledger-dev", "localhost");
         let (a2, b2) = keep_both_profiles(&a, &b, EnvChoice::Both(Some(Environment::Production)));
-        assert!(a2.confirm_commits && b2.confirm_commits);
+        assert!(a2.confirms_commits() && b2.confirms_commits(), "Production confirms by itself");
+        assert_eq!((a2.confirm_commits, b2.confirm_commits), (a.confirm_commits, b.confirm_commits), "the ticks are left as they were");
         assert_eq!((a2.environment, b2.environment), (Some(Environment::Production), Some(Environment::Production)));
         assert!(suggested_rename(&b2, &a2).is_some(), "ledger-dev on Production contradicts its name");
         assert!(suggested_rename(&a2, &b2).is_none());

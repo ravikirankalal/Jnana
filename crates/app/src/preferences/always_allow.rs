@@ -1,27 +1,46 @@
-//! Preferences › Agents › Always allow (canvas "Allow and Always allow",
-//! board Prefs): what runs without asking, per connection. Yours (my
-//! commits, statements that commit by themselves, every-row writes, DROP)
-//! and each agent's writes (one kind since 16 Dec), each a switch with
-//! since when, a Revoke per row, and an agent row that opens which of
-//! Jnana's questions its writes cover. Yours never apply on Production; an
-//! agent's do (16 Dec), so its Production rows show.
+//! Preferences › Agents › Agents (board AC, approved 16 Dec 2026): one
+//! table, one row per allowed client: the bot glyph with its name and
+//! program, its status, its Agent mode switch, its one Always allow writes
+//! switch with since when (or "Asks"), and Remove. The foot row is the
+//! command that adds Jnana to Claude Code. No › and no Jnana's questions
+//! (the user, 16 Dec, item 3): Jnana's safety questions never ask on an
+//! agent's statement; the write card or Always allow writes decides.
+//!
+//! An agent's Always allow is Jnana's, not a connection's: one switch
+//! covers its writes (code blocks and their commits too) on every
+//! connection, Production included; a read-only connection still refuses
+//! them. There is no Always allow of the user's own: Jnana never asks the
+//! user Allow.
 
-use gpui_kit::component::{ActiveTheme as _, Disableable as _, Sizable as _, button::Button, h_flex, switch::Switch, v_flex};
-use gpui_kit::{
-    AnyElement, App, FontWeight, Global, InteractiveElement as _, IntoElement, ParentElement as _, SharedString, StatefulInteractiveElement as _,
-    Styled as _, div, prelude::FluentBuilder as _, rems,
+use gpui_kit::component::{
+    ActiveTheme as _, Sizable as _,
+    button::Button,
+    h_flex,
+    switch::Switch,
+    v_flex,
 };
-use jnana_connections::ConnectionRegistry;
-use jnana_db::{AllowKind, CoveredQuestion, Environment, YourAllow};
-use jnana_ui::AppPrefs;
-use uuid::Uuid;
+use gpui_kit::{AnyElement, App, FontWeight, InteractiveElement as _, IntoElement, ParentElement as _, SharedString, Styled as _, div, rems};
+use jnana_db::{AllowKind, AllowedClient};
+use gpui_kit::base::TestSupportExt as _;
+use jnana_ui::{AgentMark, AppPrefs, InfoMark, SettingGroup};
 
 use crate::agents::allow;
 
-/// The agent row whose questions are open.
-#[derive(Default)]
-struct Open(Option<(String, Uuid)>);
-impl Global for Open {}
+/// Remove's tooltip (copy table AC9).
+pub const REMOVE_TIP: &str = "Disconnects it and drops its Always allow. It asks again next time.";
+
+/// Always allow writes' ⓘ.
+pub const WRITES_INFO: &str =
+    "INSERT, UPDATE, MERGE, DELETE, TRUNCATE, CREATE, ALTER, DROP, code blocks, and committing them, on every connection. A read-only connection still refuses them.";
+
+/// Agent mode's ⓘ.
+pub const MODE_INFO: &str = "Turns agent mode on for this client on every connection except Production, after restarts too.";
+
+/// The table's column widths: the agent takes the rest.
+const STATUS_W: f32 = 6.5;
+const MODE_W: f32 = 6.;
+const WRITES_W: f32 = 9.;
+const ACTION_W: f32 = 4.75;
 
 /// "Since 15:08", "Since 5 Dec".
 fn since(stamp: &str) -> String {
@@ -34,265 +53,188 @@ fn since(stamp: &str) -> String {
     }
 }
 
-const YOURS: [(YourAllow, &str); 4] = [
-    (YourAllow::Commits, "My commits"),
-    (YourAllow::ImplicitCommits, "Statements that commit by themselves"),
-    (YourAllow::EveryRowWrites, "UPDATE or DELETE on every row"),
-    (YourAllow::Drop, "DROP"),
-];
+/// A stored time as a short day: "today", "14 Dec".
+fn day(stamp: &str) -> String {
+    let Ok(at) = chrono::DateTime::parse_from_rfc3339(stamp) else { return String::new() };
+    let at = at.with_timezone(&chrono::Local);
+    if at.date_naive() == chrono::Local::now().date_naive() { "today".into() } else { at.format("%-d %b").to_string() }
+}
 
-/// The kinds an agent's row shows: one, its writes (16 Dec: one write
-/// card; the agent never asks to commit: a write allowed carries its
-/// commit, so there is no Commits switch).
-const AGENT_KINDS: [AllowKind; 1] = [AllowKind::Writes];
-
-fn kind_head(kind: AllowKind) -> &'static str {
-    match kind {
-        AllowKind::Writes => "Writes · INSERT, UPDATE, MERGE, DELETE, TRUNCATE, CREATE, ALTER, DROP, and committing them",
+/// The status column: "Connected now", "Last 14 Dec", "Allowed today".
+pub fn status_words(connected: bool, c: &AllowedClient) -> String {
+    if connected {
+        return "Connected now".into();
+    }
+    match c.last_seen.as_deref() {
+        Some(seen) => format!("Last {}", day(seen)),
+        None => format!("Allowed {}", day(&c.allowed_at)),
     }
 }
 
-fn kind_name(kind: AllowKind) -> &'static str {
-    match kind {
-        AllowKind::Writes => "Writes",
-    }
-}
-
-/// A connection Always allow may show: known, and for yours not
-/// Production (yours never apply there; an agent's do, 16 Dec).
-fn shown(connection: Uuid, agent: bool, cx: &App) -> Option<(String, String)> {
-    let profile = ConnectionRegistry::global(cx).read(cx).profile(connection)?.clone();
-    if !agent && profile.environment == Some(Environment::Production) {
-        return None;
-    }
-    let env = profile.environment.map_or("No environment", |e| e.label());
-    Some((profile.display_name(), env.to_string()))
-}
-
-/// One switch cell: the switch, then "Since 16:58" (tinted by its owner)
-/// or "Asks".
-fn cell(id: SharedString, label: String, on: Option<&String>, agent: bool, cx: &App, change: impl Fn(bool, &mut App) + 'static) -> AnyElement {
-    let theme = cx.theme();
-    let word = on.map_or_else(|| "Asks".to_string(), |s| since(s));
-    let tone = match (on.is_some(), agent) {
-        (true, true) => theme.primary,
-        (true, false) => theme.foreground,
-        _ => theme.muted_foreground,
+/// The head row: Agent, Status, Agent mode ⓘ, Always allow writes ⓘ.
+fn head(cx: &App) -> AnyElement {
+    let muted = cx.theme().muted_foreground;
+    let col = |w: Option<f32>| match w {
+        Some(w) => h_flex().w(rems(w)).flex_none().gap_1().items_center(),
+        None => h_flex().flex_1().min_w_0().gap_1().items_center(),
     };
     h_flex()
+        .w_full()
+        .gap_3()
+        .px_3p5()
+        .py_1p5()
+        .text_xs()
+        .font_weight(FontWeight::MEDIUM)
+        .text_color(muted)
+        .child(col(None).child("Agent"))
+        .child(col(Some(STATUS_W)).child("Status"))
+        .child(col(Some(MODE_W)).child("Agent mode").child(InfoMark::new("agents-head-mode-info", MODE_INFO)))
+        .child(col(Some(WRITES_W)).child("Always allow writes").child(InfoMark::new("agents-head-writes-info", WRITES_INFO)))
+        .child(div().w(rems(ACTION_W)).flex_none())
+        .into_any_element()
+}
+
+/// One client's row.
+fn client_row(i: usize, c: AllowedClient, cx: &App) -> AnyElement {
+    let theme = cx.theme();
+    let muted = theme.muted_foreground;
+    let prefs = &AppPrefs::global(cx).prefs().agents;
+    let connected = crate::agents::is_connected(&c.name, cx);
+    let writes = prefs.allowed(&c.name, AllowKind::Writes).map(since);
+    let (name, path) = (c.name.clone(), c.path.clone());
+    let agent = h_flex()
+        .id(SharedString::from(format!("agents-agent-{i}")))
         .flex_1()
         .min_w_0()
-        .gap_2()
-        .child(Switch::new(id).small().checked(on.is_some()).accessibility_label(label).on_change(move |v: &bool, _, cx| change(*v, cx)))
-        .child(div().truncate().text_xs().text_color(tone).child(word))
-        .into_any_element()
-}
-
-fn head_row(first: &'static str, heads: Vec<&'static str>, cx: &App) -> AnyElement {
-    let theme = cx.theme();
-    h_flex()
-        .gap_3()
-        .pl_3p5()
-        .pr_2p5()
-        .py_1p5()
-        .bg(theme.muted)
-        .text_xs()
-        .text_color(theme.muted_foreground)
-        .child(div().w(rems(10.5)).flex_none().child(first))
-        .children(heads.into_iter().map(|h| div().flex_1().min_w_0().child(h)))
-        .child(div().w(rems(5.5)).flex_none())
-        .into_any_element()
-}
-
-pub fn render(cx: &App) -> AnyElement {
-    let theme = cx.theme().clone();
-    let prefs = AppPrefs::global(cx).prefs().agents.clone();
-    let muted = theme.muted_foreground;
-    let note = |text: &'static str| div().text_sm().text_color(muted).child(text);
-    let table = || v_flex().border_1().border_color(theme.border).rounded(theme.radius_lg).overflow_hidden();
-
-    // Yours.
-    let yours: Vec<AnyElement> = prefs
-        .your_allow
-        .iter()
-        .filter(|(_, m)| !m.is_empty())
-        .filter_map(|(id, m)| shown(*id, false, cx).map(|(name, env)| (*id, name, env, m.clone())))
-        .map(|(id, name, env, m)| {
-            h_flex()
-                .gap_3()
-                .min_h(rems(2.75))
-                .pl_3p5()
-                .pr_2p5()
-                .py_1()
-                .border_t_1()
-                .border_color(theme.border)
-                .child(v_flex().w(rems(10.5)).flex_none().child(div().truncate().text_sm().child(name.clone())).child(div().text_xs().text_color(muted).child(env)))
-                .children(YOURS.iter().map(|(what, label)| {
-                    let what = *what;
-                    cell(SharedString::from(format!("allow-you-{id}-{what:?}")), format!("{label}, you on {name}"), m.get(&what), false, cx, move |on, cx| {
-                        allow::set_yours(id, what, on, cx)
-                    })
-                }))
-                .child(
-                    h_flex().w(rems(5.5)).flex_none().justify_end().child(
-                        Button::new(SharedString::from(format!("allow-you-back-{id}"))).outline().xsmall().label("Revoke").on_click(move |_, _, cx| allow::take_back_yours(id, cx)),
-                    ),
-                )
-                .into_any_element()
-        })
-        .collect();
-    let yours_box = v_flex()
-        .gap_2()
-        .child(h_flex().gap_2().child(div().text_sm().font_weight(FontWeight::MEDIUM).child("Yours")).child(note("Set with Always allow on your own Commit bar or Jnana’s questions.")))
-        .map(|d| {
-            if yours.is_empty() {
-                d.child(note("Nothing yet: your commits and Jnana’s questions ask every time."))
-            } else {
-                d.child(table().child(head_row("Connection", YOURS.iter().map(|(_, h)| *h).collect(), cx)).children(yours))
-            }
-        });
-
-    // Agents.
-    let open = cx.try_global::<Open>().and_then(|o| o.0.clone());
-    let agents: Vec<AnyElement> = prefs
-        .agent_allow
-        .iter()
-        .filter(|a| !a.kinds.is_empty())
-        .filter_map(|a| shown(a.connection, true, cx).map(|(name, env)| (a.clone(), name, env)))
-        .enumerate()
-        .map(|(i, (a, name, env))| {
-            let id = a.connection;
-            let is_open = open.as_ref().is_some_and(|(n, c)| *n == a.agent && *c == id);
-            let key = (a.agent.clone(), id);
-            let row = h_flex()
-                .gap_3()
-                .min_h(rems(2.75))
-                .pl_3p5()
-                .pr_2p5()
-                .py_1()
-                .child(
-                    h_flex()
-                        .id(SharedString::from(format!("allow-agent-open-{i}")))
-                        .w(rems(10.5))
-                        .flex_none()
-                        .gap_1p5()
-                        .cursor_pointer()
-                        .child(
-                            gpui_kit::component::Icon::new(if is_open { gpui_kit::component::IconName::ChevronDown } else { gpui_kit::component::IconName::ChevronRight })
-                                .xsmall()
-                                .text_color(muted),
-                        )
-                        .child(v_flex().min_w_0().child(div().truncate().text_sm().text_color(theme.primary).child(a.agent.clone())).child(div().truncate().text_xs().text_color(muted).child(format!("{name} · {env}"))))
-                        .on_click(move |_, window, cx| {
-                            let next = if cx.try_global::<Open>().and_then(|o| o.0.clone()).as_ref() == Some(&key) { None } else { Some(key.clone()) };
-                            cx.set_global(Open(next));
-                            window.refresh();
-                        }),
-                )
-                .children(AGENT_KINDS.into_iter().map(|kind| {
-                    let agent = a.agent.clone();
-                    cell(
-                        SharedString::from(format!("allow-agent-{i}-{kind:?}")),
-                        format!("{}, {} on {name}", kind_name(kind), a.agent),
-                        a.kinds.get(&kind),
-                        true,
-                        cx,
-                        move |on, cx| allow::set_agent_kind(&agent, id, kind, on, cx),
-                    )
-                }))
-                .child({
-                    let agent = a.agent.clone();
-                    h_flex().w(rems(5.5)).flex_none().justify_end().child(
-                        Button::new(SharedString::from(format!("allow-agent-back-{i}"))).outline().xsmall().label("Revoke").on_click(move |_, _, cx| allow::take_back_agent(&agent, id, cx)),
-                    )
+        .gap_1p5()
+        .items_center()
+        .child(AgentMark::new(format!("agents-mark-{i}"), c.name.clone()).small())
+        .child(div().flex_none().text_sm().child(c.name.clone()))
+        .child(
+            div()
+                .min_w_0()
+                .truncate()
+                .text_xs()
+                .font_family(theme.mono_font_family.clone())
+                .text_color(muted)
+                .child(if c.path.is_empty() { "Program unknown".to_string() } else { c.path.clone() }),
+        );
+    let mode = {
+        let (n, p) = (name.clone(), path.clone());
+        Switch::new(SharedString::from(format!("agents-mode-{i}")))
+            .small()
+            .checked(c.always_allow)
+            .accessibility_label(format!("{}: agent mode", c.name))
+            .on_change(move |on: &bool, _, cx| {
+                let (on, n, p) = (*on, n.clone(), p.clone());
+                AppPrefs::update(cx, move |prefs| {
+                    crate::agents::turn_on::set_always_allow(&mut prefs.agents, &n, &p, on);
                 });
-            v_flex()
-                .border_t_1()
-                .border_color(theme.border)
-                .when(is_open, |d| d.bg(jnana_ui::tokens::agent_tint(cx)))
-                .child(row)
-                .when(is_open, |d| d.child(questions_panel(i, &a, &name, cx)))
-                .into_any_element()
-        })
-        .collect();
-    let agents_box = v_flex()
-        .gap_2()
-        .child(h_flex().gap_2().child(div().text_sm().font_weight(FontWeight::MEDIUM).child("Agents")).child(note("One agent on one connection. A write allowed carries its commit: the agent never asks to commit.")))
-        .map(|d| {
-            if agents.is_empty() {
-                d.child(note("Nothing yet. An agent’s write card offers Always allow."))
-            } else {
-                d.child(table().child(head_row("Agent, connection", AGENT_KINDS.into_iter().map(kind_head).collect(), cx)).children(agents))
-            }
-        });
-
-    v_flex()
+            })
+    };
+    let writes_cell = {
+        let n = name.clone();
+        h_flex()
+            .w(rems(WRITES_W))
+            .flex_none()
+            .gap_2()
+            .items_center()
+            .child(
+                Switch::new(SharedString::from(format!("agents-writes-{i}")))
+                    .small()
+                    .checked(writes.is_some())
+                    .accessibility_label(format!("{}: always allow writes", c.name))
+                    .on_change(move |on: &bool, _, cx| allow::set_agent_kind(&n, None, AllowKind::Writes, *on, cx)),
+            )
+            .child(
+                div()
+                    .id(SharedString::from(format!("agents-writes-since-{i}")))
+                    .test_support()
+                    .truncate()
+                    .text_xs()
+                    .text_color(if writes.is_some() { theme.primary } else { muted })
+                    .child(writes.clone().unwrap_or_else(|| "Asks".into())),
+            )
+    };
+    let remove = Button::new(SharedString::from(format!("agents-remove-{i}")))
+        .outline()
+        .xsmall()
+        .label("Remove")
+        .tooltip(REMOVE_TIP)
+        .on_click(move |_, _, cx| remove_client(&name, &path, cx));
+    h_flex()
+        .id(SharedString::from(format!("agents-row-{i}")))
+        .test_support()
+        .w_full()
+        .min_h(rems(2.75))
         .gap_3()
+        .px_3p5()
+        .py_1()
+        .items_center()
+        .child(agent)
+        .child(div().w(rems(STATUS_W)).flex_none().truncate().text_xs().text_color(muted).child(status_words(connected, &c)))
+        .child(h_flex().w(rems(MODE_W)).flex_none().child(mode))
+        .child(writes_cell)
+        .child(h_flex().w(rems(ACTION_W)).flex_none().justify_end().child(remove))
+        .into_any_element()
+}
+
+/// Remove: disconnects the client, forgets it, and drops its Always allow
+/// when no other program of that name is still allowed (Remove's tooltip).
+pub fn remove_client(name: &str, path: &str, cx: &mut App) {
+    crate::agents::disconnect(name, cx);
+    let (n, p) = (name.to_string(), path.to_string());
+    AppPrefs::update(cx, move |prefs| prefs.agents.clients.retain(|c| !(c.name == n && c.path == p)));
+    if !AppPrefs::global(cx).prefs().agents.clients.iter().any(|c| c.name == name) {
+        allow::take_back_agent(name, None, cx);
+    }
+}
+
+/// The foot row: the command that adds Jnana to Claude Code.
+fn command_row(cx: &App) -> AnyElement {
+    let theme = cx.theme();
+    let command: SharedString = super::agents::connect_command().into();
+    let copy = command.to_string();
+    h_flex()
+        .w_full()
+        .min_h(rems(2.75))
+        .gap_4()
+        .px_3p5()
+        .py_1p5()
+        .items_center()
         .child(
             v_flex()
-                .gap_0p5()
-                .child(div().text_sm().font_weight(FontWeight::SEMIBOLD).child("Always allow"))
-                .child(note("What runs without asking, per connection. Yours and each agent’s are separate. Yours never apply on Production; an agent’s do.")),
+                .flex_1()
+                .min_w_0()
+                .child(div().text_sm().child("Add to Claude Code"))
+                .child(
+                    div()
+                        .id("agents-command")
+                        .truncate()
+                        .text_xs()
+                        .font_family(theme.mono_font_family.clone())
+                        .text_color(theme.muted_foreground)
+                        .child(command),
+                ),
         )
-        .child(yours_box)
-        .child(agents_box)
+        .child(Button::new("agents-copy-command").outline().small().label("Copy command").on_click(move |_, _, cx| {
+            cx.write_to_clipboard(gpui_kit::ClipboardItem::new_string(copy.clone()));
+        }))
         .into_any_element()
 }
 
-/// Which of Jnana's questions each kind covers, for one agent on one
-/// connection: a switch each (off by default, needs its kind), and the
-/// ones that always ask.
-fn questions_panel(i: usize, a: &jnana_db::AgentAllow, conn: &str, cx: &App) -> AnyElement {
+/// The Agents table: first on the page.
+pub fn render(cx: &App) -> AnyElement {
     let theme = cx.theme();
-    let muted = theme.muted_foreground;
-    let row = |q: SharedString, by: SharedString, control: Option<AnyElement>, dim: bool| {
-        h_flex()
-            .gap_3()
-            .py_1()
-            .child(div().flex_1().min_w_0().text_sm().when(dim, |d| d.text_color(muted)).child(q))
-            .child(div().w(rems(16.)).flex_none().text_xs().text_color(muted).child(by))
-            .child(div().w(rems(2.5)).flex_none().children(control))
-    };
-    let switches = CoveredQuestion::ALL.into_iter().map(|q| {
-        let kind_on = a.kinds.contains_key(&q.kind());
-        let on = a.questions.contains_key(&q);
-        let (agent, id) = (a.agent.clone(), a.connection);
-        let control = Switch::new(SharedString::from(format!("allow-q-{i}-{q:?}")))
-            .small()
-            .checked(on)
-            .disabled(!kind_on)
-            .accessibility_label(format!("{} for {} on {conn}", allow::question_label(q), a.agent))
-            .on_change(move |v: &bool, _, cx| {
-                allow::set_agent_question(&agent, id, q, *v, cx);
-            })
-            .into_any_element();
-        row(allow::question_label(q).into(), format!("Covered by {} when on", kind_name(q.kind())).into(), Some(control), false).into_any_element()
-    });
-    let fixed = [
-        ("Statements that commit by themselves", "Included in Writes: no switch of its own"),
-        ("PL/SQL, DO blocks, procedure calls", "Included in Writes: no switch of their own"),
-        ("A transaction with your writes in it", "Always asks: it’s yours too"),
-        ("Closing or reconnecting with a transaction open", "Always asks: you started it"),
-    ]
-    .into_iter()
-    .enumerate()
-    .map(|(n, (q, by))| row(q.into(), by.into(), None, n > 0).into_any_element());
-    v_flex()
-        .mx_2p5()
-        .mb_2p5()
-        .ml_3p5()
-        .px_3()
-        .py_2p5()
-        .gap_1()
-        .rounded(theme.radius)
-        .border_1()
-        .border_color(theme.border)
-        .bg(theme.popover)
-        .child(div().text_sm().font_weight(FontWeight::MEDIUM).child(format!("Jnana’s questions for {} on {conn}", a.agent)))
-        .child(div().text_xs().text_color(muted).child("Off: Jnana asks with Run anyway, even when the kind is always allowed. A switch needs its kind on."))
-        .children(switches)
-        .children(fixed)
-        .into_any_element()
+    let clients = AppPrefs::global(cx).prefs().agents.clients.clone();
+    let mut group = SettingGroup::new("agents-table").title("Agents").lead("Allowed clients, and what each may run without asking").head(head(cx));
+    if clients.is_empty() {
+        group = group.row(div().px_3p5().py_2p5().text_sm().text_color(theme.muted_foreground).child("None yet. A client appears when you allow it."));
+    }
+    for (i, c) in clients.into_iter().enumerate() {
+        group = group.row(client_row(i, c, cx));
+    }
+    group.foot(command_row(cx)).into_any_element()
 }
 
 #[cfg(test)]
@@ -305,7 +247,19 @@ mod tests {
         assert!(since(&now).starts_with("Since "), "{}", since(&now));
         assert_eq!(since("2020-03-05T10:00:00Z"), "Since 5 Mar");
         assert_eq!(since("not a time"), "On");
-        assert_eq!(kind_name(AllowKind::Writes), "Writes");
-        assert_eq!(AGENT_KINDS, [AllowKind::Writes], "one Writes column per agent");
+    }
+
+    #[test]
+    fn the_status_column_is_short() {
+        let c = |seen: Option<&str>| AllowedClient {
+            name: "Claude Code".into(),
+            path: "/opt/claude".into(),
+            allowed_at: chrono::Utc::now().to_rfc3339(),
+            last_seen: seen.map(str::to_string),
+            always_allow: false,
+        };
+        assert_eq!(status_words(true, &c(None)), "Connected now");
+        assert_eq!(status_words(false, &c(None)), "Allowed today");
+        assert_eq!(status_words(false, &c(Some("2020-12-14T10:00:00Z"))), "Last 14 Dec");
     }
 }

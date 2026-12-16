@@ -6,7 +6,6 @@ use std::rc::Rc;
 
 use gpui_kit::{App, Context, Global};
 use jnana_db::ConnectionProfile;
-use jnana_ui::AppPrefs;
 use uuid::Uuid;
 
 use super::{ProfileEvent, ProfileStore};
@@ -124,14 +123,8 @@ impl ProfileStore {
         let history = crate::StatementLog::try_global(cx)
             .and_then(|l| l.read(cx).history())
             .and_then(|h| h.move_connection(drop, keep, kept_before.engine).map_err(|e| eprintln!("merge: history didn't move: {e}")).ok());
-        // Agent permissions: the kept id's stay; the dropped one's Always
-        // allow never widens the kept connection by itself (agent access
-        // is no longer a choice in the sheet, 16 Dec).
-        let use_dropped = false;
-        let mut agents = None;
-        if cx.has_global::<AppPrefs>() {
-            AppPrefs::update(cx, |p| agents = Some(p.agents.merge_connection(&kept_after, drop, use_dropped)));
-        }
+        // Agent permissions are Jnana's, not a connection's (board AC):
+        // nothing moves.
         let was_kept_both = self.links.is_kept_both(keep, drop);
         self.links.forget_kept_both(keep, drop);
         self.links.add_merged(drop, keep);
@@ -146,7 +139,7 @@ impl ProfileStore {
         self.forget_secrets.push(drop);
         self.sync_groups();
         self.persist(cx);
-        let undo = MergeUndo { kept_before, kept_after, dropped, dropped_index, was_kept_both, history, agents, automatic };
+        let undo = MergeUndo { kept_before, kept_after, dropped, dropped_index, was_kept_both, history, automatic };
         self.undos.push(undo.clone());
         // Merged first: the app moves the dropped id's tabs before Changed
         // would close them as a deleted connection's.
@@ -215,11 +208,6 @@ impl ProfileStore {
             && let Err(e) = h.undo_move(moved)
         {
             eprintln!("undo merge: history didn't move back: {e}");
-        }
-        if let Some(moved) = &undo.agents
-            && cx.has_global::<AppPrefs>()
-        {
-            AppPrefs::update(cx, |p| p.agents.undo_merge_connection(moved));
         }
         self.links.remove_merged(drop);
         // QA D2: "Undo keeps both": the pair is never merged again by
@@ -511,7 +499,8 @@ mod tests {
         s.read_with(cx, |s, _| {
             assert!(s.twins_of(a.id).is_empty(), "kept both: no twin");
             assert_eq!(s.kept_both_with(a.id), vec![b.id]);
-            assert!(s.profiles().iter().all(|p| p.confirm_commits && p.environment == Some(Environment::Production)));
+            // Board AC: Production confirms by itself; the ticks are left as they were.
+            assert!(s.profiles().iter().all(|p| p.confirms_commits() && p.environment == Some(Environment::Production)));
         });
         assert!(s.update(cx, |s, cx| s.merge_pass(cx)).merged.is_empty(), "never merged");
     }

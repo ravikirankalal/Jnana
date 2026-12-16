@@ -1258,12 +1258,11 @@ mod shots {
     /// The Always allowed chip's menu open.
     fn agent_allow_menu(shot: &mut Shot) {
         shot.agent_few_steps();
-        let shop = shot.shop();
-        // Allowed 5 minutes before the capture.
+        // Allowed 5 minutes before the capture (board AC: Jnana-wide).
         let since = (chrono::Utc::now() - chrono::Duration::minutes(5)).to_rfc3339_opts(chrono::SecondsFormat::Secs, true);
         shot.cx.update(move |cx| {
             jnana_ui::AppPrefs::update(cx, |p| {
-                p.agents.set_allowed(AGENT, shop, jnana_db::AllowKind::Writes, true, &since);
+                p.agents.set_allowed(AGENT, jnana_db::AllowKind::Writes, true, &since);
             })
         });
         shot.settle();

@@ -29,6 +29,7 @@ use super::{Attempt, CONTEXT, ConnectionDialog, Entry, Kind, Loading, Origin, Ss
 use super::RowState;
 use gpui_kit::base::TestSupportExt as _;
 use crate::core_api::Fix;
+use jnana_ui::{SettingGroup, SettingRow, Tone};
 
 /// The title at the top left: what the dialog is for.
 fn title(this: &ConnectionDialog) -> &'static str {
@@ -854,7 +855,7 @@ impl ConnectionDialog {
                     .rounded(theme.radius)
                     .text_xs()
                     .bg(warning_tint(&theme))
-                    .child("Production: commits wait for your OK and a lost session waits for you. Change them on Safety and agents."),
+                    .child("Production: commits always wait for your OK, and a lost session waits for you (Reconnect, on Safety)."),
             );
         }
         if let Some(rows) = self.attempt.rows() {
@@ -1204,47 +1205,77 @@ impl ConnectionDialog {
                     _ => Vec::new(),
                 };
                 let was = |label: &str| logic::was(&changes, label).map(|w| hint(w, &theme).text_color(theme.primary));
-                let toggle = |id: &'static str, name: &'static str, help: &'static str, on: bool, set: fn(&mut ConnectionDialog, bool), cx: &mut Context<Self>| {
-                    let was = was(name);
-                    h_flex()
-                        .items_start()
-                        .gap_3()
-                        .pb(cv(12.))
-                        .border_b_1()
-                        .border_color(theme.border)
-                        .child(v_flex().flex_1().gap(cv(2.)).child(name).child(hint(help, &theme)).children(was))
-                        .child(
-                            Switch::new(id)
-                                .checked(on)
-                                .accessibility_label(name)
-                                .on_change(cx.listener(move |this, on: &bool, _, cx| {
-                                    set(this, *on);
-                                    this.on_field_changed(cx);
-                                })),
-                        )
+                // Board AC: one hairline group of setting rows (label, one
+                // hint, the control on the right; descriptions behind ⓘ).
+                // No agent settings and no Confirm commits: agents' grants
+                // are Jnana's, and commits follow the Autocommit tick.
+                let switch = |id: &'static str, name: &'static str, on: bool, set: fn(&mut ConnectionDialog, bool), cx: &mut Context<Self>| {
+                    Switch::new(id).checked(on).accessibility_label(name).on_change(cx.listener(move |this, on: &bool, _, cx| {
+                        set(this, *on);
+                        this.on_field_changed(cx);
+                    }))
                 };
-                v_flex()
-                    .gap(cv(14.))
-                    .child(toggle(
-                        "read-only",
-                        "Read-only",
-                        "Only statements that read run here. Writes are blocked.",
-                        self.profile.read_only,
-                        |this, on| this.profile.read_only = on,
-                        cx,
-                    ))
-                    .children(logic::read_only_enforced_note(&self.profile).map(|note| {
+                let production = self.profile.environment == Some(Environment::Production);
+                let mut read_only = SettingRow::new("safety-read-only", "Read-only")
+                    .hint(logic::READ_ONLY_HINT)
+                    .control(switch("read-only", "Read-only", self.profile.read_only, |this, on| this.profile.read_only = on, cx));
+                if let Some(w) = was("Read-only") {
+                    read_only = read_only.below(w);
+                }
+                if let Some(note) = logic::read_only_enforced_note(&self.profile) {
+                    read_only = read_only.below(
                         h_flex()
                             .id("read-only-enforced")
                             .test_support()
                             .items_start()
                             .gap_2()
-                            .text_xs()
                             .child(div().mt(cv(2.)).child(Icon::new(IconName::Check).xsmall().text_color(theme.success)))
-                            .child(div().flex_1().child(note))
-                    }))
-                    .children(logic::oracle_read_only_advice(&self.profile).map(|advice| {
+                            .child(div().flex_1().child(note)),
+                    );
+                }
+                let mut reconnect = SettingRow::new("safety-reconnect", "Reconnect after a lost session")
+                    .hint(if production { "Production default" } else { logic::RECONNECT_SHORT })
+                    .info(logic::RECONNECT_HINT)
+                    .control(
+                        segmented_fit(
+                            "reconnect-mode",
+                            &["Automatic", "Manual"],
+                            usize::from(self.profile.reconnect == jnana_db::ReconnectMode::Manual),
+                            cx.listener(|this, ix: &usize, _, cx| {
+                                this.set_reconnect(if *ix == 1 { jnana_db::ReconnectMode::Manual } else { jnana_db::ReconnectMode::Automatic });
+                                this.on_field_changed(cx);
+                            }),
+                        ),
+                    );
+                if production {
+                    reconnect = reconnect.hint_tone(Tone::Danger);
+                }
+                if let Some(w) = was("Reconnect") {
+                    reconnect = reconnect.below(w);
+                }
+                let mut row_limit =
+                    SettingRow::new("safety-row-limit", "Row limit").control(div().w(cv(140.)).child(Input::new(&i.row_limit).id("row-limit").font_family(mono.clone())));
+                if let Some(w) = was("Row limit") {
+                    row_limit = row_limit.below(w);
+                }
+                let mut timeout = SettingRow::new("safety-timeout", "Statement timeout")
+                    .hint("Optional")
+                    .control(div().w(cv(140.)).child(Input::new(&i.timeout).id("statement-timeout").font_family(mono.clone())));
+                if let Some(w) = was("Timeout") {
+                    timeout = timeout.below(w);
+                }
+                // Phase 7: on by default everywhere, Production included.
+                let mut keep = SettingRow::new("safety-keep-results", logic::KEEP_RESULTS_LABEL)
+                    .hint(logic::KEEP_RESULTS_SHORT)
+                    .info(logic::KEEP_RESULTS_HINT)
+                    .control(switch("keep-results", logic::KEEP_RESULTS_LABEL, self.profile.keep_results, |this, on| this.profile.keep_results = on, cx));
+                if let Some(w) = was(logic::KEEP_RESULTS_LABEL) {
+                    keep = keep.below(w);
+                }
+                // Oracle's advice shows under Read-only, as before.
+                if let Some(advice) = logic::oracle_read_only_advice(&self.profile) {
                         let grant = advice.grant.join("\n");
+                        read_only = read_only.below(
                         v_flex()
                             .id("oracle-read-only-advice")
                             .test_support()
@@ -1303,89 +1334,10 @@ impl ConnectionDialog {
                                             }),
                                     ),
                             )
-                            .child(div().text_color(theme.muted_foreground).child(advice.foot))
-                    }))
-                    .child({
-                        // Production always confirms: the switch is locked on.
-                        let production = self.profile.environment == Some(Environment::Production);
-                        let help = if production {
-                            "Production connections always confirm commits."
-                        } else {
-                            "Writes run in a transaction and wait for Commit or Roll back."
-                        };
-                        h_flex()
-                            .items_start()
-                            .gap_3()
-                            .pb(cv(12.))
-                            .border_b_1()
-                            .border_color(theme.border)
-                            .child(v_flex().flex_1().gap(cv(2.)).child("Confirm commits").child(hint(help, &theme)).children(was("Confirm commits")))
-                            .child(
-                                Switch::new("confirm-commits")
-                                    .checked(self.profile.confirm_commits || production)
-                                    .disabled(production)
-                                    .accessibility_label("Confirm commits")
-                                    .on_change(cx.listener(move |this, on: &bool, _, cx| {
-                                        this.profile.confirm_commits = *on;
-                                        this.on_field_changed(cx);
-                                    })),
-                            )
-                    })
-                    .child(
-                        field(
-                            h_flex()
-                                .gap_2()
-                                .child(label("Reconnect after a lost session"))
-                                .when(self.profile.environment == Some(Environment::Production), |row| {
-                                    row.child(
-                                        div()
-                                            .id("reconnect-production-default")
-                                            .px(cv(6.))
-                                            .rounded(cv(4.))
-                                            .text_xs()
-                                            .text_color(theme.danger)
-                                            .bg(theme.danger.opacity(if theme.is_dark() { 0.16 } else { 0.10 }))
-                                            .child("Production default"),
-                                    )
-                                }),
-                            segmented(
-                                "reconnect-mode",
-                                &["Automatic", "Manual"],
-                                usize::from(self.profile.reconnect == jnana_db::ReconnectMode::Manual),
-                                cx.listener(|this, ix: &usize, _, cx| {
-                                    this.set_reconnect(if *ix == 1 {
-                                        jnana_db::ReconnectMode::Manual
-                                    } else {
-                                        jnana_db::ReconnectMode::Automatic
-                                    });
-                                    this.on_field_changed(cx);
-                                }),
-                            ),
-                        )
-                        .child(hint(logic::RECONNECT_HINT, &theme))
-                        .children(was("Reconnect")),
-                    )
-                    .child(
-                        h_flex()
-                            .gap_3()
-                            .items_start()
-                            .child(field(label("Row limit"), Input::new(&i.row_limit).id("row-limit").font_family(mono.clone())).children(was("Row limit")).flex_1())
-                            .child(
-                                field(label_with("Statement timeout", "(optional)", &theme), Input::new(&i.timeout).id("statement-timeout").font_family(mono.clone()))
-                                    .children(was("Timeout"))
-                                    .flex_1(),
-                            ),
-                    )
-                    // Phase 7: on by default everywhere, Production included.
-                    .child(toggle(
-                        "keep-results",
-                        logic::KEEP_RESULTS_LABEL,
-                        logic::KEEP_RESULTS_HINT,
-                        self.profile.keep_results,
-                        |this, on| this.profile.keep_results = on,
-                        cx,
-                    ))
-                    .into_any_element()
+                            .child(div().text_color(theme.muted_foreground).child(advice.foot)),
+                        );
+                }
+                SettingGroup::new("safety-group").row(read_only).row(reconnect).row(row_limit).row(timeout).row(keep).into_any_element()
             }
             SectionKey::Connections => {
                 let note = |icon: gpui_kit::assets::IconName, text: &'static str| {

@@ -250,7 +250,7 @@ async fn dry_run(client: ClientId, args: &Value, t: &Target, cx: &mut AsyncApp) 
     });
     let (name, by) = super::names::fill_one(args, &sql, engine)?;
     if read_only {
-        return Err(err(Code::ReadOnly, "your access here is read only, so even a dry run's write is refused; use explain, or ask_to_run so the user runs it"));
+        return Err(err(Code::ReadOnly, "this connection is read only, so even a dry run's write is refused; use explain (ask_to_run only if you want the user to run it)"));
     }
     if open && let Some(refusal) = in_transaction_refusal(&sql, engine) {
         return Err(refusal);

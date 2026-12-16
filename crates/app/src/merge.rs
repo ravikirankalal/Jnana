@@ -118,7 +118,7 @@ impl SheetModel {
 
     /// One copy's safety as it is.
     pub fn safety_of(&self, p: &ConnectionProfile) -> Safety {
-        Safety { environment: p.environment, read_only: p.read_only, confirm_commits: p.confirm_commits, tls_from: p.id }
+        Safety { environment: p.environment, read_only: p.read_only, tls_from: p.id }
     }
 
     pub fn stricter(&self) -> Safety {
@@ -143,10 +143,7 @@ impl SheetModel {
     /// safety is the same (QA 5).
     pub fn stricter_tag(&self) -> Option<SafetyPick> {
         // TLS is told by which copy it comes from: compare the modes instead.
-        let plain = |p: &ConnectionProfile| {
-            let s = self.safety_of(p);
-            (s.read_only, s.confirm_commits)
-        };
+        let plain = |p: &ConnectionProfile| self.safety_of(p).read_only;
         if plain(&self.kept) == plain(&self.dropped) && !jnana_db::found::tls_differs(&self.kept, &self.dropped) {
             return None;
         }
@@ -177,7 +174,6 @@ impl SheetModel {
                     }
                     match d {
                         Difference::ReadOnly { dropped, .. } => s.read_only = *dropped,
-                        Difference::ConfirmCommits { dropped, .. } => s.confirm_commits = *dropped,
                         Difference::Tls { .. } => s.tls_from = self.dropped.id,
                         Difference::Environment { .. } => {}
                     }
@@ -265,21 +261,9 @@ impl SheetModel {
 
     /// The text of the Keep card, and its lines.
     pub fn keep_text(&self) -> String {
-        let (a, b) = (self.kept.display_name(), self.dropped.display_name());
-        let env = if self.asks_environment() { self.environment } else { self.kept.environment };
-        let prod = env == Some(Environment::Production);
-        let becomes = |p: &ConnectionProfile| prod && p.environment != Some(Environment::Production) && !p.confirm_commits;
-        let mut text = "Each keeps its own safety".to_string();
-        let changed: Vec<String> = [(&self.kept, &a), (&self.dropped, &b)].into_iter().filter(|(p, _)| becomes(p)).map(|(_, n)| n.clone()).collect();
-        if changed.is_empty() {
-            text.push('.');
-        } else {
-            text.push_str(&format!(
-                ", with one change: {} becomes Production, so “ask before commits” is switched on for it. You can turn that off later.",
-                changed.join(" and ")
-            ));
-        }
-        text
+        // Board AC: a copy that becomes Production confirms its commits by
+        // itself (Production has no Autocommit tick): nothing to switch on.
+        "Each keeps its own safety.".to_string()
     }
 
     pub fn keep_lines(&self) -> Vec<String> {
@@ -312,12 +296,11 @@ fn what_is_open(tabs: usize, terminals: usize) -> Option<String> {
     }
 }
 
-/// A one-line summary of a copy's safety: "Read only, asks before
-/// commits." (Agent access is the same everywhere since 16 Dec.)
+/// A one-line summary of a copy's safety: "Read only." (Agent access is
+/// the same everywhere, and Confirm commits is the Autocommit tick, not a
+/// safety setting: board AC, 16 Dec.)
 pub fn safety_summary(s: &Safety) -> String {
-    let rw = if s.read_only { "Read only" } else { "Read and write" };
-    let commits = if s.confirm_commits { "asks before commits" } else { "commits at once" };
-    format!("{rw}, {commits}.")
+    if s.read_only { "Read only.".into() } else { "Read and write.".into() }
 }
 
 /// The difference's two values, for "Choose each setting…".
@@ -326,9 +309,6 @@ pub(crate) fn difference_values(d: &Difference) -> (String, String) {
     match d {
         Difference::Environment { kept, dropped } => (env_word(*kept), env_word(*dropped)),
         Difference::ReadOnly { kept, dropped } => (yes_no(*kept, "Read only", "Read and write"), yes_no(*dropped, "Read only", "Read and write")),
-        Difference::ConfirmCommits { kept, dropped } => {
-            (yes_no(*kept, "Asks before commits", "Commits at once"), yes_no(*dropped, "Asks before commits", "Commits at once"))
-        }
         Difference::Tls { kept, dropped } => (format!("{kept:?}"), format!("{dropped:?}")),
     }
 }
@@ -714,7 +694,6 @@ impl MergeSheet {
                                     .map(|d| {
                                         let use_dropped = match &d {
                                             Difference::ReadOnly { dropped, .. } => *dropped == strict.read_only,
-                                            Difference::ConfirmCommits { dropped, .. } => *dropped == strict.confirm_commits,
                                             Difference::Tls { .. } => strict.tls_from == m.dropped.id,
                                             Difference::Environment { .. } => false,
                                         };
@@ -972,7 +951,6 @@ mod tests {
     fn the_stricter_copy_is_the_default_and_tagged() {
         let mut a = profile("Ledger");
         a.read_only = true;
-        a.confirm_commits = true;
         let b = profile("Ledger dev");
         let m = model(a, b);
         assert_eq!(m.stricter_side(), Some(SafetyPick::Kept));
@@ -998,12 +976,13 @@ mod tests {
         let mut a = profile("Ledger");
         a.read_only = true;
         let mut b = profile("Ledger dev");
-        b.confirm_commits = true;
+        b.tls_mode = jnana_db::TlsMode::VerifyFull;
+        let b_id = b.id;
         let m = model(a, b);
         assert_eq!(m.stricter_side(), None);
         assert_eq!(m.safety, SafetyPick::Stricter);
         let s = m.chosen_safety();
-        assert!(s.read_only && s.confirm_commits);
+        assert!(s.read_only && s.tls_from == b_id);
     }
 
     #[test]
@@ -1026,7 +1005,7 @@ mod tests {
         m.path = SheetPath::Keep;
         assert_eq!(m.primary_label(), "Keep both as variants");
         assert_eq!(m.env_choice(), EnvChoice::Both(Some(Environment::Production)));
-        assert!(m.keep_text().contains("Ledger dev becomes Production"));
+        assert_eq!(m.keep_text(), "Each keeps its own safety.", "board AC: Production confirms by itself, no tick switched on");
         assert_eq!(m.keep_lines().last().map(String::as_str), Some("Jnana remembers the pair and won’t ask about it again."));
     }
 

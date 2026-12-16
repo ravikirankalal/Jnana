@@ -1040,20 +1040,14 @@ async fn approve_file_writes(
     let sql = writes.iter().map(|w| terminated_for(w, engine)).collect::<Vec<_>>().join("\n");
     let mut a = args.clone();
     a["_no_dry_run"] = json!(FILE_NO_DRY_RUN);
-    // The gate's question for these writes (what the tab would ask), shown
-    // on the card with the tab's own words.
-    let question = question.and_then(|reasons| jnana_query::confirmation_question(reasons)).map(|(title, description, ok)| jnana_terminal::ApprovalQuestion {
-        title,
-        description,
-        ok: ok.to_string(),
-    });
-    Ok(match super::approval::approve(client, &a, &terminal, &sql, reason, question, t, cx).await? {
+    // The card no longer carries the gate's question (the terminal's card
+    // has none since 16 Dec): it answers the writes alone, and the file
+    // tab still asks its own question (file cards stay as they are until
+    // the query tab work).
+    let _ = question;
+    Ok(match super::approval::approve(client, &a, &terminal, &sql, reason, t, cx).await? {
         super::approval::Approval::Stopped(reply) => FileApproval::Stopped(reply),
-        // Only the user's own Run anyway on a card that showed the gate's
-        // own question answers it (option B); a card without it answered
-        // the writes alone, and the tab still asks its question. Either
-        // way the answer says the card was shown and approved.
-        super::approval::Approval::Approved { question_shown, kind, always_since, .. } => FileApproval::Approved { question: question_shown, kind, always_since },
+        super::approval::Approval::Approved { kind, always_since, .. } => FileApproval::Approved { question: false, kind, always_since },
         super::approval::Approval::NotNeeded => FileApproval::NoCard,
         // The user's Always allow for this kind: no card; the tab still asks
         // its own questions unless their switches cover them.
@@ -1538,9 +1532,6 @@ enum Asked {
     /// No dialog: the user's Run it on the approval card, which showed
     /// the same question, answered it.
     OnCard,
-    /// No dialog: the user's switch for this question (Preferences ›
-    /// Agents › Always allow) covers it; the tab said so in Messages.
-    AlwaysAllowed,
 }
 
 /// What one or more runs of a file tab left: receipts in order, Messages,
@@ -1716,7 +1707,6 @@ async fn run_once(file: &Entity<QueryTab>, which: Which, reason: &str, confirm: 
     if asked.is_none() && confirm.is_some() {
         match cx.update(|cx| file.read(cx).confirm_answer()) {
             Some(jnana_query::ConfirmAnswer::AnsweredBefore) => asked = Some(Asked::OnCard),
-            Some(jnana_query::ConfirmAnswer::AlwaysAllowed) => asked = Some(Asked::AlwaysAllowed),
             _ => {}
         }
     }
@@ -1824,7 +1814,7 @@ async fn run_segments(
             connection: None,
         });
         let one = run_once(file, which, reason, confirm, wait, window, cx).await?;
-        let stop = one.timed_out || one.error_text.is_some() || one.held.is_some() || one.asked.is_some_and(|a| !matches!(a, Asked::Confirmed | Asked::OnCard | Asked::AlwaysAllowed));
+        let stop = one.timed_out || one.error_text.is_some() || one.held.is_some() || one.asked.is_some_and(|a| !matches!(a, Asked::Confirmed | Asked::OnCard));
         all.add(one);
         if stop {
             break;
@@ -1876,7 +1866,6 @@ fn file_confirm_outcome(out: &mut Value, k: usize, sql: &str, asked: Option<Aske
         (Some(Asked::Declined), _) => "cancel",
         (Some(Asked::Unanswered), _) => "none",
         (Some(Asked::OnCard), _) => "approved_on_card",
-        (Some(Asked::AlwaysAllowed), _) => "always_allowed",
         (None, true) => "not_asked",
         // An earlier statement stopped the file: it was never asked.
         (None, false) => "not_reached",
@@ -1884,12 +1873,12 @@ fn file_confirm_outcome(out: &mut Value, k: usize, sql: &str, asked: Option<Aske
     // Each not_run with why (explore-pg trace: bare strings, though the
     // description promises why).
     let after = match asked {
-        Some(Asked::OnCard | Asked::AlwaysAllowed | Asked::Confirmed) | None if k_ran => "after the statement Jnana asks about: the file run stops there, so it didn't run (call run_file again with statement: N)",
+        Some(Asked::OnCard | Asked::Confirmed) | None if k_ran => "after the statement Jnana asks about: the file run stops there, so it didn't run (call run_file again with statement: N)",
         None => "an earlier statement stopped the file run before it",
         _ => "after the statement Jnana asked about: a question stops the file run, whatever the answer",
     };
     let mut not_run: Vec<Value> = not_run.drain(..).map(|s| json!({ "sql": s, "why": after })).collect();
-    if !k_ran && !matches!(asked, Some(Asked::Confirmed | Asked::OnCard | Asked::AlwaysAllowed)) {
+    if !k_ran && !matches!(asked, Some(Asked::Confirmed | Asked::OnCard)) {
         let why = match asked {
             Some(Asked::Declined) => "Jnana asked the user about it and they cancelled",
             Some(Asked::Unanswered) => "Jnana's question on it is still open",
@@ -1900,7 +1889,6 @@ fn file_confirm_outcome(out: &mut Value, k: usize, sql: &str, asked: Option<Aske
     let by = match asked {
         Some(Asked::Confirmed | Asked::Declined | Asked::Unanswered) => json!("dialog"),
         Some(Asked::OnCard) => json!("card"),
-        Some(Asked::AlwaysAllowed) => json!("always_allow"),
         None => Value::Null,
     };
     out["confirmation"] = json!({ "statement": k, "sql": sql, "answer": answer, "by": by });
@@ -1926,10 +1914,6 @@ fn file_confirm_outcome(out: &mut Value, k: usize, sql: &str, asked: Option<Aske
         Some(Asked::OnCard) => {
             out["confirmed"] = json!(true);
             out["message"] = json!(format!("The user approved statement {k} on the approval card, which showed Jnana's question, and it ran.{rest}"));
-        }
-        Some(Asked::AlwaysAllowed) => {
-            out["confirmation"]["by"] = json!("always_allow");
-            out["message"] = json!(format!("Statement {k} ran without Jnana's question: the user's Always allow switch for it covers it on this connection.{rest}"));
         }
         None => {}
     }

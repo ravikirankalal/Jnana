@@ -432,26 +432,13 @@ impl Workspace {
                 self.release_agent_on(connection, cx);
                 self.persist_session(cx);
             }
-            // Canvas agent-allow: the Commit bar's Always allow (it
-            // committed already), and the chips' switches. Stored, said in
-            // Activity, told to the agent (agents::allow).
-            TerminalEvent::AlwaysAllowCommits { agent } => {
-                let connection = tab.read(cx).connection();
-                // 16 Dec: an agent's commits come with its writes.
-                if agent.is_none() {
-                    crate::agents::allow::set_yours(connection, jnana_db::YourAllow::Commits, true, cx)
-                }
-            }
-            // The user's own "My commits without asking" on the chip.
-            TerminalEvent::SetYourCommits { on } => {
-                let connection = tab.read(cx).connection();
-                crate::agents::allow::set_yours(connection, jnana_db::YourAllow::Commits, *on, cx)
-            }
+            // Canvas agent-allow: the chip's switch. Stored (Jnana-wide,
+            // board AC), said in Activity, told to the agent (agents::allow).
             TerminalEvent::SetAllowed { agent, kind, on } => {
                 let connection = tab.read(cx).connection();
                 // The agent's writes; the terminal has no switch of yours.
                 if let Some(agent) = agent {
-                    crate::agents::allow::set_agent_kind(agent, connection, *kind, *on, cx)
+                    crate::agents::allow::set_agent_kind(agent, Some(connection), *kind, *on, cx)
                 }
             }
             TerminalEvent::OpenAgentPrefs => crate::preferences::open_agent_preferences(window, cx),

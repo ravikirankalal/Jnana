@@ -11,6 +11,7 @@
 mod common;
 
 mod agent_page;
+mod agent_prefs;
 mod batch_c;
 mod clear_history;
 mod cli;
