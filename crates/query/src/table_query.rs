@@ -1154,6 +1154,9 @@ impl ResultsControls {
             } else {
                 None
             };
+            // Load all with a known count fetches everything: nothing is left
+            // after it (QA: the links stayed at 20,000 of 20,000).
+            let everything = all && total.is_some();
             let run = {
                 let me = me.clone();
                 let grid_weak = grid_weak.clone();
@@ -1196,7 +1199,7 @@ impl ResultsControls {
                                     });
                                     if let Some(shown) = this.shown.as_mut() {
                                         shown.paged = true;
-                                        shown.has_more = if from_table { got >= rows } else { truncated };
+                                        shown.has_more = if from_table { got >= rows && !everything } else { truncated };
                                     }
                                 }
                                 Some(Outcome::Error(e) | Outcome::Unknown(e)) => {
@@ -1771,11 +1774,13 @@ impl ResultsControls {
                         .on_click(cx.listener(|this, _, window, cx| this.add_row(window, cx))),
                 )
         });
-        let grouped = self.applied.group.is_some() && self.shown.as_ref().is_some_and(|s| s.from_table);
-        let more = self.shows_paging();
+        // No grid (a load that failed, was refused or waits): no count and
+        // nothing to load more of; the line keeps only its end (QA 7).
+        let has_grid = self.grid().is_some();
+        let grouped = has_grid && self.applied.group.is_some() && self.shown.as_ref().is_some_and(|s| s.from_table);
+        let more = has_grid && self.shows_paging();
         let always = end.is_some();
         let paging = (more || grouped || always).then(|| {
-            let has_grid = self.grid().is_some();
             let rows = self.grid().map(|g| g.read(cx).delegate().fetched_rows()).unwrap_or(0);
             let loading = self.paging.is_some();
             // "4 groups · double-click one to see its rows" (Q22-4).

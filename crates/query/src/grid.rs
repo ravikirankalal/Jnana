@@ -206,6 +206,8 @@ pub struct ResultsGrid {
     /// The data column whose header the pointer is on (its marks show).
     hovered_header: Option<usize>,
     header_menu: Option<HeaderMenu>,
+    /// The data column whose column menu (the controls') is open.
+    menu_column: Option<usize>,
 }
 
 impl ResultsGrid {
@@ -246,7 +248,14 @@ impl ResultsGrid {
             moved: None,
             hovered_header: None,
             header_menu: None,
+            menu_column: None,
         }
+    }
+
+    /// The data column whose column menu is open (its header stays
+    /// revealed and its ⌄ shows no tooltip over the menu).
+    pub fn set_menu_column(&mut self, column: Option<usize>) {
+        self.menu_column = column;
     }
 
     /// Draws a table tab's headers and cells (see [`HeaderMarks`]); `None`
@@ -1202,7 +1211,8 @@ impl ResultsGrid {
         };
         let condition = marks.filters.iter().find(|(f, _)| *f == c).map(|(_, text)| SharedString::from(text.clone()));
         let grouped = marks.group == Some(c);
-        let revealed = self.hovered_header == Some(c) || self.header_menu.as_ref().is_some_and(|m| m.column == c);
+        let menu_open = self.menu_column == Some(c) || self.header_menu.as_ref().is_some_and(|m| m.column == c);
+        let revealed = self.hovered_header == Some(c) || menu_open;
         let table = cx.entity().downgrade();
         let hidden = self.hidden.len();
         let name = col.name.clone();
@@ -1251,7 +1261,8 @@ impl ResultsGrid {
                 });
             })
             .grouped(grouped)
-            .revealed(revealed);
+            .revealed(revealed)
+            .menu_open(menu_open);
         let open_menu = self.header_menu.as_ref().filter(|m| m.column == c).map(|m| {
             gpui_kit::deferred(gpui_kit::anchored().position(m.at.bottom_left()).snap_to_window().child(m.menu.clone())).with_priority(1)
         });

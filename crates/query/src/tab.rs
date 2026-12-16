@@ -544,6 +544,9 @@ pub struct QueryTab {
     last_session: Option<SessionKey>,
     /// A table tab's own Activity, docked under the grid while open.
     docked: Option<jnana_ui::panes::ActivityPane>,
+    /// The log, so the tab draws again when its Activity count changes.
+    _docked_log: Option<Subscription>,
+    docked_seen: usize,
     docked_open: bool,
     docked_focus: FocusHandle,
     /// The running Explain's handle (dropping it cancels the Explain).
@@ -843,6 +846,8 @@ impl QueryTab {
             txn_writers: Vec::new(),
             last_session: None,
             docked: None,
+            _docked_log: None,
+            docked_seen: 0,
             docked_open: false,
             docked_focus: cx.focus_handle(),
             explain_run: None,

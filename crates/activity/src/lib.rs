@@ -133,7 +133,10 @@ impl ActivityView {
         let subscriptions = vec![
             cx.subscribe(&log, |this, _, event, cx| match event {
                 LogEvent::Appended { .. } => {
-                    if this.painted {
+                    // A scoped view (a table tab's) reads at once even while
+                    // not drawn: its count is the tab's Activity badge, and a
+                    // run that happened must be counted (QA 8).
+                    if this.painted || this.scope.is_some() {
                         this.read_new(cx);
                     } else {
                         this.behind = true;

@@ -195,13 +195,22 @@ impl ResultsControls {
         menu.focus_handle(cx).focus(window, cx);
         let subscription = cx.subscribe_in(&menu, window, |this, _, _: &DismissEvent, window, cx| {
             this.column_menu = None;
-            // Focus goes back to the grid.
+            // Focus goes back to the grid; its ⌄ tooltip may show again.
             if let Some(grid) = this.grid() {
+                grid.update(cx, |t, cx| {
+                    t.delegate_mut().set_menu_column(None);
+                    cx.notify();
+                });
                 grid.focus_handle(cx).focus(window, cx);
             }
             cx.notify();
         });
         self.column_menu = Some((menu, at, subscription));
+        // The open column's header keeps its marks and drops the ⌄ tooltip.
+        grid.update(cx, |t, cx| {
+            t.delegate_mut().set_menu_column(Some(c));
+            cx.notify();
+        });
         cx.notify();
     }
 

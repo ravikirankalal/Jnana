@@ -1929,3 +1929,114 @@ mod confirmation_stop {
         assert_eq!(tab.read_with(&vcx, |t, cx| t.output_receipts(cx).0[0].affected), Some(9));
     }
 }
+
+// ---------------------------------------------------------------------------
+// Phase 22 QA: a table tab's refused load, and its keys behind an open wait
+// ---------------------------------------------------------------------------
+
+mod table_tab_states {
+    use super::*;
+    use crate::table_load::LoadProblemKind;
+    use gpui_kit::AppContext as _;
+    use jnana_db::{Gated, RefuseReason, Refusal};
+
+    const REFUSED: &str = "This connection is read only: the table query was not sent.";
+
+    /// A table tab on public.users in a real window, its runs answered by
+    /// `answer` (never a real connect).
+    fn table_tab(
+        cx: &mut TestAppContext,
+        answer: super::super::test_support::SimulatedRuns,
+    ) -> (Entity<QueryTab>, Uuid, VisualTestContext) {
+        setup(cx);
+        let profile = jnana_db::ConnectionProfile::new(Engine::Postgres);
+        let id = profile.id;
+        cx.update(|cx| jnana_connections::ProfileStore::global(cx).update(cx, |s, cx| s.insert_for_test(profile, cx)));
+        let (handle, tab) = cx
+            .update(|cx| {
+                gpui_kit::open_window(Default::default(), cx, move |window, cx| {
+                    cx.new(|cx| {
+                        let mut tab = QueryTab::new_table(id, TableTarget::new("public", "users"), window, cx);
+                        tab.simulate(answer);
+                        tab
+                    })
+                })
+            })
+            .expect("open the test window");
+        let vcx = VisualTestContext::from_window(handle, cx);
+        vcx.run_until_parked();
+        (tab, id, vcx)
+    }
+
+    fn two_rows() -> super::super::test_support::SimulatedRuns {
+        std::rc::Rc::new(|script: &str, _, _| {
+            Some(Gated::Ran(rows(0, script, &[("id", "int4"), ("email", "text")], &[&[Some("1"), Some("a@x.org")], &[Some("2"), Some("b@x.org")]], false)))
+        })
+    }
+
+    fn focus_tab(tab: &Entity<QueryTab>, vcx: &mut VisualTestContext) {
+        let tab = tab.clone();
+        vcx.update(|window, cx| {
+            window.render_frame(cx);
+            let focus = tab.read(cx).focus_handle(cx);
+            focus.focus(window, cx);
+        });
+        vcx.run_until_parked();
+    }
+
+    /// A refused run shows the gate's reason verbatim where the grid would
+    /// be, with Retry and Copy error, and says nothing was sent.
+    #[gpui_kit::test]
+    fn a_refused_load_shows_its_reason_verbatim_in_place_of_the_grid(cx: &mut TestAppContext) {
+        let answer: super::super::test_support::SimulatedRuns = std::rc::Rc::new(|script: &str, _, _| {
+            Some(Gated::Refused(Refusal { reason: RefuseReason::ReadOnly, statement: script.to_string(), message: REFUSED.to_string() }))
+        });
+        let (tab, _, mut vcx) = table_tab(cx, answer);
+        let problem = tab.read_with(&vcx, |t, _| t.load_problem()).expect("the load says what happened");
+        assert_eq!(problem.kind, LoadProblemKind::Refused);
+        assert_eq!(problem.error.as_deref(), Some(REFUSED), "the reason, verbatim");
+        assert!(problem.line.starts_with(crate::messages::NOTHING_SENT), "{}", problem.line);
+        vcx.update(|window, cx| {
+            window.render_frame(cx);
+            assert!(window.try_find("table-load-problem").is_some(), "in place of the grid");
+            assert!(window.try_find("table-retry").is_some() && window.try_find("table-copy-error").is_some());
+            assert!(window.try_find("results-grid").is_none(), "no grid for a load that didn't happen");
+        });
+    }
+
+    /// While the tab's run waits (for a connection, or for the user), ⌘↵
+    /// and ⌘0 start nothing; the wait panel stays where the grid was.
+    #[gpui_kit::test]
+    fn keys_run_nothing_while_the_tab_waits(cx: &mut TestAppContext) {
+        let (tab, id, mut vcx) = table_tab(cx, two_rows());
+        let runs = |vcx: &mut VisualTestContext| tab.read_with(vcx, |t, _| t.run_requests().len());
+        let before = runs(&mut vcx);
+        tab.update(&mut vcx, |t, cx| t.simulate_waiting(id, None, cx));
+        focus_tab(&tab, &mut vcx);
+        vcx.dispatch_action(jnana_ui::actions::RunStatement);
+        vcx.dispatch_action(jnana_ui::actions::RunTableQuery);
+        vcx.run_until_parked();
+        tab.update_in(&mut vcx, |t, window, cx| t.run_table_query(window, cx));
+        vcx.run_until_parked();
+        assert_eq!(runs(&mut vcx), before, "nothing ran behind the wait");
+        assert_eq!(tab.read_with(&vcx, |t, _| t.waiting_for()), Some(id), "still waiting");
+    }
+
+    /// ⌘F from anywhere in a table tab opens find in results, drawn in
+    /// the tab (QA 5: it opened nothing).
+    #[gpui_kit::test]
+    fn find_opens_in_a_table_tab(cx: &mut TestAppContext) {
+        let (tab, _, mut vcx) = table_tab(cx, two_rows());
+        let events = rows(0, "SELECT * FROM public.users LIMIT 100;", &[("id", "int4"), ("email", "text")], &[&[Some("1"), Some("a@x.org")]], false);
+        tab.update_in(&mut vcx, |t, window, cx| t.replay_table_run(Engine::Postgres, events, window, cx));
+        vcx.run_until_parked();
+        focus_tab(&tab, &mut vcx);
+        vcx.dispatch_action(jnana_ui::actions::FindInResults);
+        vcx.run_until_parked();
+        assert!(tab.read_with(&vcx, |t, cx| t.is_find_open(cx)));
+        // The shell draws the path row; here the tab's own actions are drawn
+        // to check the field is among them.
+        let actions = tab.update_in(&mut vcx, |t, window, cx| t.render_path_actions(window, cx).is_some());
+        assert!(actions, "the path row's actions, with the find field, show with rows");
+    }
+}

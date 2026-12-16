@@ -36,16 +36,28 @@ impl QueryTab {
             let tag = self.activity_tag();
             let scope: jnana_ui::panes::ActivityScope = Rc::new(move |e: &ActivityEntry| is_own(tag, e));
             self.docked = jnana_ui::panes::activity_for(scope, window, cx);
+            // The view reads each new entry at once (it subscribed first);
+            // the tab draws again when that changes its count (QA 8).
+            let log = jnana_connections::StatementLog::global(cx);
+            self._docked_log = Some(cx.subscribe(&log, |this, _, _: &jnana_connections::LogEvent, cx| {
+                let n = this.docked.as_ref().map_or(0, |pane| (pane.count)(cx));
+                if n != this.docked_seen {
+                    this.docked_seen = n;
+                    cx.notify();
+                }
+            }));
         }
         self.docked.as_ref()
     }
 
     /// How many statements the tab's own Activity shows (the toggle's count).
     fn docked_count(&mut self, window: &mut Window, cx: &mut Context<Self>) -> usize {
-        match self.docked_activity(window, cx) {
+        let n = match self.docked_activity(window, cx) {
             Some(pane) => (pane.count)(cx),
             None => 0,
-        }
+        };
+        self.docked_seen = n;
+        n
     }
 
     pub(super) fn toggle_docked(&mut self, window: &mut Window, cx: &mut Context<Self>) {
