@@ -316,10 +316,10 @@ Sidebar workspace + document tabs (a "document workspace" shell).
    is told truthfully, both ways:
    - The user sees each agent action where it happens (its tab, terminal or
      grid, its strip, Activity), with the SQL actually sent, who ran it and
-     why: agent-marked blocks, the approval card's dry run, `ran_as`.
+     why: agent-marked blocks, the write card, `ran_as`.
    - Nothing runs behind the user's back or behind an open prompt, and an
      agent never applies what the user is asked to decide (Review, Run it,
-     Run anyway, a typed name): the approval cards, a run that stops at a
+     Run anyway): the write card, a run that stops at a
      blocking confirmation, `user_prompt_open`.
    - The agent is told exactly what happened: no silent or empty answer, no
      "success" for something that failed, didn't run, or still waits for the
@@ -369,6 +369,16 @@ Approved by the user on 14 Dec 2026 on the canvas "Jnana phase 21b: panel header
 - **Colour and type.** No new colour. State colours keep their meanings: ochre waits and Staging, green connected, `danger` errors, lapis the agent.
 - **⌘F** (`FocusPanelFilter`, bound in the `ConnectionsPage`, `ExplorerTree`, `ScriptsTree` and `AgentPanel` contexts). Opens the panel's filter with focus in a left panel; selects its text when it is already open; keeps Find in results with a grid focused, and the SQL editor's find.
 - **Tree rows.** Tables and views are leaf rows: no caret, nothing to expand; schemas and groups still do. A table's columns are read in Table details, which is the place for columns and each column's Copy name.
+
+### Settings rows (16 Dec, board AC)
+
+Approved by the user on 16 Dec on the canvas boards AC, AN and WC (`docs/prototype/phase21b-panel-headers/`). Settings pages (Preferences › Agents, the connection dialog's Safety page) are built from three design-system pieces in `crates/ui/src/system/setting_row.rs` (D25), not from one-off rows:
+- **SettingGroup** (`SettingGroup::new(id).title(..).lead(..).row(..)`): a titled group of rows with an optional one-line lead.
+- **SettingRow** (`SettingRow::new(id, label).hint(..).control(..)`): the label and a one-line hint at the left, the control at the right, one spine for the whole column. Longer explanations are not hint text; they sit behind an InfoMark.
+- **InfoMark** (`InfoMark::new(id, text)`): the ⓘ that holds the longer explanation (for example "What agents can do" in the Agents header).
+- `NumberSetting` has a Reset that puts the default back.
+- The agent write card (board WC, in the terminal) is a card, not a settings row: "{agent} wants to write in {connection}", the reason, Deny (Esc), Allow (↵) with Always allow writes (⌘↵) in its menu, and an Autocommit tick. Its colour and keys follow the terminal blueprint.
+
 ## Connection tab bar
 
 (History: phase 21 replaced the connection tabs with the connection header
