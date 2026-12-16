@@ -53,7 +53,7 @@ impl Row {
     pub fn key(&self) -> String {
         match self {
             Row::Query(g) => g.key.clone(),
-            Row::JnanaReads(e) => format!("jnana-own-{:?}", Own::of(&e[0].sql)),
+            Row::JnanaReads(e) => format!("jnana-own-{:?}", Own::of_entry(&e[0])),
             Row::Run(r) => format!("code-run-{}", r.run),
         }
     }
@@ -88,9 +88,35 @@ pub enum Own {
     Cancel,
     /// Setting up a session: `SET`, `ALTER SESSION`, `USE`, opening one.
     Session,
+    /// Opening a new server session for a lost one (the `-- reconnect` row).
+    Reconnect,
+    /// Restoring the lost session's settings on the new one.
+    RestoreSettings,
+    /// Checking the server after reconnecting (version, current schema).
+    ServerCheck,
 }
 
 impl Own {
+    /// What `e` was for: as db marked it (a reconnect's rows), else as its
+    /// SQL reads.
+    pub fn of_entry(e: &ActivityEntry) -> Own {
+        match e.own {
+            Some(jnana_db::OwnKind::Reconnect) => Own::Reconnect,
+            Some(jnana_db::OwnKind::RestoreSettings) => Own::RestoreSettings,
+            Some(jnana_db::OwnKind::ServerCheck) => Own::ServerCheck,
+            None => Own::of(&e.sql),
+        }
+    }
+
+    /// The row's heading for `e`: "Jnana reconnected shop-maria", "Jnana
+    /// read the catalog", …
+    pub fn heading_for(e: &ActivityEntry) -> String {
+        match Own::of_entry(e) {
+            Own::Reconnect if !e.connection.is_empty() => format!("Jnana reconnected {}", e.connection),
+            own => own.heading().to_string(),
+        }
+    }
+
     pub fn of(sql: &str) -> Own {
         let lower = sql.trim_start().to_lowercase();
         let cancel = ["pg_cancel_backend", "kill query", "alter system cancel", "(cancel connection)", "-- cancel"];
@@ -109,6 +135,9 @@ impl Own {
             Own::Catalog => JNANA_READS,
             Own::Cancel => "Jnana cancelled a query",
             Own::Session => "Jnana set up the session",
+            Own::Reconnect => "Jnana reconnected",
+            Own::RestoreSettings => "Jnana restored the session’s settings",
+            Own::ServerCheck => "Jnana checked the server after reconnecting",
         }
     }
 }
@@ -141,14 +170,14 @@ pub fn build(entries: &[ActivityEntry], show_internal: bool, filter: &str) -> Ve
         }
         if e.origin == Origin::Internal && !show_internal {
             // One folded row per kind: catalog reads, cancels, set-up.
-            match folds.get(&Own::of(&e.sql)) {
+            match folds.get(&Own::of_entry(e)) {
                 Some(&ix) => {
                     if let Row::JnanaReads(list) = &mut rows[ix] {
                         list.push(e.clone());
                     }
                 }
                 None => {
-                    folds.insert(Own::of(&e.sql), rows.len());
+                    folds.insert(Own::of_entry(e), rows.len());
                     rows.push(Row::JnanaReads(vec![e.clone()]));
                 }
             }
@@ -195,8 +224,10 @@ impl QueryGroup {
     /// The row's heading: its name, or "Jnana read the catalog" for a
     /// statement Jnana ran for itself (shown with Show Jnana's reads on),
     /// never "No name yet" for one of those.
-    pub fn heading(&self) -> Option<&str> {
-        self.name().or_else(|| self.entries.iter().all(|e| e.origin == Origin::Internal).then(|| Own::of(&self.latest().sql).heading()))
+    pub fn heading(&self) -> Option<String> {
+        self.name()
+            .map(str::to_string)
+            .or_else(|| self.entries.iter().all(|e| e.origin == Origin::Internal).then(|| Own::heading_for(self.latest())))
     }
 
     /// The agent that ran it last, for "by RaviBot": its registered name
@@ -316,6 +347,15 @@ pub fn failed(e: &ActivityEntry) -> bool {
     e.status.is_err() && !cancelled(e)
 }
 
+/// The outcome in full, for the cell's tooltip: the status, or the error's
+/// first paragraph.
+pub fn result_full(e: &ActivityEntry) -> String {
+    match &e.status {
+        Ok(s) => s.trim().to_string(),
+        Err(err) => err.split("\n\n").next().unwrap_or_default().trim().to_string(),
+    }
+}
+
 fn short_outcome(s: &str) -> String {
     let lower = s.trim().to_lowercase();
     if lower.starts_with("cancel") {
@@ -413,7 +453,7 @@ mod tests {
         assert_eq!(strip.len(), MAX_TICKS, "35 runs: the newest only, so the strip fits");
         assert!(strip.last().is_some_and(|t| t.latest), "the latest stays on the right");
         let Row::Query(read) = &rows[2] else { panic!() };
-        assert_eq!(read.heading(), Some(JNANA_READS), "never \"No name yet\" for Jnana's own read");
+        assert_eq!(read.heading().as_deref(), Some(JNANA_READS), "never \"No name yet\" for Jnana's own read");
         assert_eq!(read.name(), None, "Open does not give it that name");
         let Row::Query(user) = &rows[0] else { panic!() };
         assert_eq!(user.heading(), None);
@@ -434,7 +474,42 @@ mod tests {
         assert_eq!(hidden.len(), 2, "a cancel is not folded into the catalog reads");
         let shown = build(&entries, true, "");
         let Row::Query(cancel) = &shown[0] else { panic!() };
-        assert_eq!(cancel.heading(), Some("Jnana cancelled a query"));
+        assert_eq!(cancel.heading().as_deref(), Some("Jnana cancelled a query"));
+    }
+
+    /// A reconnect's rows say what they were for, as db marked them, and
+    /// fold by that kind; unmarked rows keep the SQL's reading.
+    #[test]
+    fn a_reconnect_s_rows_say_reconnected_restored_and_checked() {
+        let marked = |seq, sql: &str, own| {
+            let mut e = entry(seq, Origin::Internal, sql, 1, true);
+            e.connection = "shop-maria".into();
+            e.own = Some(own);
+            e
+        };
+        let entries = vec![
+            marked(5, "SELECT DATABASE()", jnana_db::OwnKind::ServerCheck),
+            marked(4, "SELECT @@session.sql_mode", jnana_db::OwnKind::RestoreSettings),
+            marked(3, "-- reconnect MySQL localhost:3306/shop S1", jnana_db::OwnKind::Reconnect),
+            marked(2, "SELECT VERSION(), CONNECTION_ID()", jnana_db::OwnKind::ServerCheck),
+            entry(1, Origin::Internal, "select a.attname from pg_attribute a", 3, true),
+        ];
+        let headings: Vec<String> = build(&entries, true, "")
+            .iter()
+            .filter_map(|r| if let Row::Query(g) = r { g.heading() } else { None })
+            .collect();
+        assert_eq!(
+            headings,
+            [
+                "Jnana checked the server after reconnecting",
+                "Jnana restored the session’s settings",
+                "Jnana reconnected shop-maria",
+                "Jnana checked the server after reconnecting",
+                JNANA_READS,
+            ]
+        );
+        let folded = build(&entries, false, "");
+        assert_eq!(folded.len(), 4, "server checks fold together, apart from the catalog reads");
     }
 
     #[test]

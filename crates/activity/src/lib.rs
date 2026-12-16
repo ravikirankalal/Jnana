@@ -319,7 +319,7 @@ impl ActivityView {
             Row::Query(g) => {
                 let tag = g.agent().map(|a| SharedString::from(format!("by {a}")));
                 QueryRow::new(("activity-query", ix), latest.sql.clone())
-                    .name(g.heading().map(|n| SharedString::from(n.to_string())))
+                    .name(g.heading().map(SharedString::from))
                     .tag(tag)
                     .engine(latest.engine)
                     .place(groups::tables_label(&latest.sql).map(SharedString::from))
@@ -327,13 +327,15 @@ impl ActivityView {
                     .runs(g.ticks())
                     .runs_label(g.runs_label().map(SharedString::from))
                     .meta(vec![SharedString::from(groups::result_label(&latest))])
+                    // The cell wraps to two lines; the whole outcome on hover (QA TT25).
+                    .meta_tooltip(Some(SharedString::from(groups::result_full(&latest))))
                     .time(Some(SharedString::from(latest.at.format("%H:%M").to_string())))
                     .failed(groups::failed(&latest))
                     .selected(selected)
                     .columns(true)
             }
             Row::JnanaReads(entries) => QueryRow::new(("activity-query", ix), latest.sql.clone())
-                .name(Some(groups::Own::of(&latest.sql).heading().into()))
+                .name(Some(groups::Own::heading_for(&latest).into()))
                 .engine(latest.engine)
                 .place(Some(SharedString::from(latest.connection.clone())))
                 .runs(groups::ticks(entries))
