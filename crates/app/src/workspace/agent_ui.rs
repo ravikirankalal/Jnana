@@ -882,7 +882,8 @@ impl Workspace {
         let d = &line.row.detail;
         let agent = match &line.who {
             Who::Agent(name) => name.clone(),
-            _ => "The agent".to_string(),
+            // B2 (Run 7): its registered name, never "The agent".
+            _ => super::agent_status_ui::connected_agent(connection, cx).unwrap_or_else(|| "An agent".to_string()),
         };
         let go = d.go.clone().map(|go| {
             let icon = if go.label().ends_with(".sql") { AppIcon::Query } else { AppIcon::Terminal };

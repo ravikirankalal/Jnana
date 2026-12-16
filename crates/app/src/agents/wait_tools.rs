@@ -590,7 +590,7 @@ async fn wait_transaction(client: ClientId, args: &Value, t: &Target, cx: &mut A
     // The Commit bar says "{agent} is waiting for your Commit or Roll back"
     // while this call waits: its registered name (Qa19Bot), as the status
     // bar says it, never its client's (live check: "Claude Code").
-    let agent = cx.update(|cx| Hub::global(cx).read(cx).agent_label(client)).unwrap_or_else(|| "The agent".into());
+    let agent = cx.update(|cx| super::name_of_agent(client, &tab, cx));
     // Its commits always allowed here (and only its writes in it): the tab
     // commits by itself, with its visible line, instead of waiting.
     cx.update(|cx| super::allow::sync_tab(&tab, cx));

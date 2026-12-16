@@ -58,9 +58,13 @@ impl Workspace {
             }
             Closed::Text(text)
         };
+        let id = tab.entity_id();
+        let at = self.bar_tabs(connection).iter().position(|t| t.entity_id() == id).unwrap_or(usize::MAX);
         self.closed_tabs.push((connection, closed));
+        self.closed_at.push(at);
         if self.closed_tabs.len() > KEPT {
             self.closed_tabs.remove(0);
+            self.closed_at.remove(0);
         }
     }
 
@@ -90,12 +94,25 @@ impl Workspace {
         }
     }
 
-    /// Reopens the closed tab at `ix` of `closed_tabs`, in front.
+    /// Reopens the closed tab at `ix` of `closed_tabs`, in front, in its
+    /// old place in the bar (board TB), not at its end.
     pub(super) fn reopen_closed_at(&mut self, ix: usize, window: &mut Window, cx: &mut Context<Self>) {
         if ix >= self.closed_tabs.len() {
             return;
         }
         let (connection, closed) = self.closed_tabs.remove(ix);
+        let at = if ix < self.closed_at.len() { self.closed_at.remove(ix) } else { usize::MAX };
+        let before: Vec<gpui_kit::EntityId> = self.bar_tabs(connection).iter().map(|t| t.entity_id()).collect();
+        self.reopen_now(connection, closed, window, cx);
+        // The tab it opened (a table already open is only brought forward).
+        let new: Vec<gpui_kit::EntityId> = self.bar_tabs(connection).iter().map(|t| t.entity_id()).filter(|id| !before.contains(id)).collect();
+        if let [id] = new.as_slice() {
+            self.place_in_bar_at(connection, *id, at);
+            cx.notify();
+        }
+    }
+
+    fn reopen_now(&mut self, connection: Uuid, closed: Closed, window: &mut Window, cx: &mut Context<Self>) {
         match closed {
             Closed::Table { schema, name } => self.open_table_tab(connection, schema.into(), name.into(), window, cx),
             Closed::File(path) if path.is_file() => {

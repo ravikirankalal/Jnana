@@ -142,6 +142,12 @@ pub(super) fn connection_merged_json(was: Uuid, now: Uuid, name: &str) -> Value 
 }
 
 async fn run_tool(client: ClientId, tool: &str, args: &Value, t: &Target, cx: &mut AsyncApp) -> Res {
+    // The user's rule (16 Dec): no agent action starts while the user is
+    // deciding (Preferences, any dialog, sheet or popover, a waiting
+    // prompt). The call holds until they are done, then goes on.
+    if let Some(answer) = super::hold::hold(client, tool, args, t, cx).await {
+        return Ok(answer);
+    }
     // The user's rule: a confirmation (Run anyway, Run it, a typed name)
     // blocks the window; nothing acts there behind it.
     if super::prompts::guarded(tool, args)
@@ -1108,6 +1114,11 @@ pub(super) async fn run_input(client: ClientId, args: &Value, t: &Target, cx: &m
     let (sql, reason) = sql_and_reason(args)?;
     let wait = Duration::from_millis(args.get("wait_ms").and_then(Value::as_u64).unwrap_or(RUN_WAIT_MS));
     let (tab, guest) = runnable_terminal(client, args, t, cx)?;
+    // B2 (Run 7): a guest's blocks, card and lines show its registered
+    // name; `guest` (the program) stays the key.
+    if let Some(program) = &guest {
+        cx.update(|cx| super::name_guest(client, &tab, program, cx));
+    }
     let connection = cx.update(|cx| tab.read(cx).connection());
     // 16 Dec (the user): an agent never asks to commit. A write the user
     // allowed (once or always) carries permission to commit it, so the
@@ -1437,7 +1448,8 @@ pub(super) async fn run_input(client: ClientId, args: &Value, t: &Target, cx: &m
     // Board LN4 for a row lock: a wait on the user's open transaction
     // shows as a wait for their Commit (16 Dec).
     if let Some(id) = block_id {
-        super::lock_wait::watch(tab.clone(), id, t.clone(), cx);
+        let agent = cx.update(|cx| super::name_of_agent(client, &tab, cx));
+        super::lock_wait::watch(tab.clone(), id, agent, t.clone(), cx);
     }
     let begun = Instant::now();
     let timed_out = loop {

@@ -204,13 +204,19 @@ pub fn set_agent_kind(agent: &str, at: Option<Uuid>, kind: AllowKind, on: bool, 
     let (a, now) = (agent.to_string(), now_stamp());
     AppPrefs::update(cx, move |p| p.agents.set_allowed(&a, kind, on, &now));
     let what = owned_kind(Some(agent), kind);
-    let line = if on {
-        format!("You chose Always allow {what} on every connection · {}", clock())
-    } else {
-        format!("You revoked Always allow {what} on every connection · {}", clock())
+    // B2 (Run 7): the user's lines name it by its registered name (`agent`
+    // is the program: the key the grant is kept under).
+    let line = |connection: Uuid, cx: &App| {
+        let shown = owned_kind(Some(&super::shown_name(Some(connection), agent, cx)), kind);
+        if on {
+            format!("You chose Always allow {shown} on every connection · {}", clock())
+        } else {
+            format!("You revoked Always allow {shown} on every connection · {}", clock())
+        }
     };
     for connection in said_on(agent, at, cx) {
-        activity(connection, line.clone(), cx);
+        let line = line(connection, cx);
+        activity(connection, line, cx);
     }
     let allowed = allowed_now(agent, cx);
     let message = if on {

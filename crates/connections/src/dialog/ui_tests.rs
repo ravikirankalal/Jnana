@@ -479,6 +479,32 @@ fn saving_an_edit_keeps_the_stored_autocommit_tick(cx: &mut TestAppContext) {
     assert_eq!(stored, Some(true), "Save didn't write the dialog's stale copy over the tick");
 }
 
+/// Run 7: Autocommit unticked (Confirm commits) and nothing touched in
+/// between: Save keeps it unticked; the user ticking Autocommit while Edit
+/// is open makes Save keep that instead.
+#[gpui_kit::test]
+fn saving_an_edit_leaves_confirm_commits_as_the_tick_says(cx: &mut TestAppContext) {
+    let window = setup(cx);
+    let mut p = ConnectionProfile::new(Engine::Postgres);
+    p.name = "Shop".into();
+    p.host = "127.0.0.1".into();
+    p.database = "shop".into();
+    p.confirm_commits = true;
+    let saved = p.clone();
+    cx.update(|cx| ProfileStore::global(cx).update(cx, |s, cx| s.save(saved, cx)));
+    let stored = |cx: &mut TestAppContext| cx.update(|cx| ProfileStore::global(cx).read(cx).profile(p.id).map(|p| p.confirm_commits));
+    let view = cx.update_window(window, |_, window, cx| open_for_test(Mode::Edit(p.id, Some(Section::Safety)), window, cx)).unwrap();
+    cx.run_until_parked();
+    act(cx, window, |window, cx| view.update(cx, |d, cx| d.save_edit(window, cx)));
+    assert_eq!(stored(cx), Some(true), "Save never unticks Confirm commits by itself");
+    // Autocommit ticked in a terminal while Edit is open: that is kept.
+    let view = cx.update_window(window, |_, window, cx| open_for_test(Mode::Edit(p.id, Some(Section::Safety)), window, cx)).unwrap();
+    cx.run_until_parked();
+    cx.update(|cx| ProfileStore::global(cx).update(cx, |s, cx| s.set_confirm_commits(p.id, false, cx)));
+    act(cx, window, |window, cx| view.update(cx, |d, cx| d.save_edit(window, cx)));
+    assert_eq!(stored(cx), Some(false), "the user's tick, as it was at Save");
+}
+
 /// Board AC: the Safety page is one group of the connection's own
 /// settings, in order: Read-only, Reconnect, Row limit, Statement timeout,
 /// Keep results. No agent settings, no Confirm commits (commits follow the

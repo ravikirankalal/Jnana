@@ -27,6 +27,7 @@ mod collab_tools;
 pub mod errors;
 mod file_tools;
 mod handles;
+mod hold;
 pub(crate) mod lock_wait;
 pub mod identity;
 mod names;
@@ -477,7 +478,8 @@ impl Hub {
             live.map(|l| l.terminals.iter().filter_map(WeakEntity::upgrade).filter(|t| t.read(cx).connection() == connection).collect()).unwrap_or_default();
         let files: Vec<Entity<jnana_query::QueryTab>> =
             live.map(|l| l.files.iter().filter_map(WeakEntity::upgrade).filter(|f| f.read(cx).connection(cx) == Some(connection)).collect()).unwrap_or_default();
-        Some(release::Hold { token: s.token.clone(), agent: s.name.clone(), since, left: s.left(), terminals, files })
+        // B2 (Run 7): the session's registered name, as the user knows it.
+        Some(release::Hold { token: s.token.clone(), agent: s.label().to_string(), since, left: s.left(), terminals, files })
     }
 
     /// Release: session `token`'s files on `connection` leave it, as they
@@ -1248,6 +1250,26 @@ pub fn shown_name(connection: Option<uuid::Uuid>, program: &str, cx: &App) -> St
         .or_else(|| (attached.len() == 1).then(|| attached[0]))
         .or_else(|| named.iter().find(|s| holds(s)));
     pick.map(|s| s.label().to_string()).unwrap_or_else(|| program.to_string())
+}
+
+/// B2 (Run 7): the one name the user knows client `client` by in what Jnana
+/// shows (the status bar, Activity, the lock-wait sidebar, the Commit bar's
+/// waiter): its session's registered name; else the terminal's agent as
+/// [`shown_name`] says it; never "The agent".
+pub(crate) fn name_of_agent(client: ClientId, tab: &Entity<TerminalTab>, cx: &App) -> String {
+    let t = tab.read(cx);
+    Hub::try_global(cx)
+        .and_then(|h| h.read(cx).agent_label(client))
+        .or_else(|| t.agent_name().map(|p| shown_name(Some(t.connection()), p, cx)))
+        .unwrap_or_else(|| "An agent".to_string())
+}
+
+/// B2 (Run 7): client `client` works in terminal `tab` as a guest under
+/// `program` (the key): the terminal shows its registered name on its
+/// blocks, card and lines.
+pub(crate) fn name_guest(client: ClientId, tab: &Entity<TerminalTab>, program: &str, cx: &mut App) {
+    let name = Hub::try_global(cx).and_then(|h| h.read(cx).agent_label(client));
+    tab.update(cx, |t, cx| t.set_guest_name(program, name, cx));
 }
 
 /// The client id [`hold_for_test`]'s session is held by.

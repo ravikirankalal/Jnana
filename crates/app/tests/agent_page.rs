@@ -1349,3 +1349,49 @@ fn line_2_shows_the_agents_own_transaction(cx: &mut TestAppContext) {
     assert!(label.is_some_and(|l| l.contains(" · Transaction open")), "full words for assistive technology");
     assert!(bot, "the bot");
 }
+
+/// The user is deciding (the user's rule, 16 Dec): Preferences, any dialog,
+/// the palette and a waiting write card each hold every agent action; the
+/// one check names what is open. Nothing open: nothing holds.
+#[cfg(unix)]
+#[gpui_kit::test]
+fn preferences_a_dialog_the_palette_and_a_waiting_card_hold_agents(cx: &mut TestAppContext) {
+    use gpui_kit::component::WindowExt as _;
+    let ui = boot(cx);
+    let deciding = |ui: &Ui, cx: &mut TestAppContext| {
+        let ws = ui.workspace.clone();
+        ui.look(cx, |window, cx| jnana::Workspace::user_is_deciding(&ws, window, cx))
+    };
+    let close = |ui: &Ui, cx: &mut TestAppContext| {
+        ui.act(cx, |window, cx| window.close_all_dialogs(cx));
+        cx.executor().advance_clock(std::time::Duration::from_secs(1));
+        cx.run_until_parked();
+    };
+    assert_eq!(deciding(&ui, cx), None, "nothing open");
+    // Preferences.
+    ui.press(cx, "secondary-,");
+    let d = deciding(&ui, cx).expect("Preferences holds");
+    assert_eq!((d.what.as_str(), d.waiting.as_str()), ("Preferences is open", "Waiting for you to close Preferences"));
+    close(&ui, cx);
+    assert_eq!(deciding(&ui, cx), None, "closed: agents go on");
+    // Any dialog.
+    ui.act(cx, |window, cx| window.open_dialog(cx, |dialog, _, _| dialog.title("A question")));
+    assert_eq!(deciding(&ui, cx).map(|d| d.waiting), Some("Waiting for you to close the dialog".into()));
+    close(&ui, cx);
+    // The palette.
+    ui.press(cx, "secondary-k");
+    assert!(deciding(&ui, cx).is_some(), "the palette holds");
+    close(&ui, cx);
+    assert_eq!(deciding(&ui, cx), None);
+    // A write card waiting in a terminal.
+    let terminal = agent_with_terminal(&ui, cx);
+    ui.act(cx, |window, cx| {
+        terminal
+            .update(cx, |t, cx| t.ask_approval("delete from orders where id = 4", "void order 4", Some(2), jnana_terminal::ApprovalKind::Real { commits: false }, None, None, window, cx))
+            .expect("the card waits");
+    });
+    let place = terminal.read_with(cx, |t, _| t.title().to_string());
+    let d = deciding(&ui, cx).expect("the card holds");
+    assert_eq!(d.what, format!("a write card is waiting in {place}"));
+    assert_eq!(d.waiting, format!("Waiting for your answer in {place}"));
+}

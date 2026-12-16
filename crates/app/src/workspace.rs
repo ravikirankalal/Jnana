@@ -11,6 +11,7 @@ mod agent_ui;
 mod bar_end_ui;
 mod bar_order;
 mod connection;
+mod deciding;
 mod disconnect_ui;
 mod files;
 mod header_ui;
@@ -23,6 +24,7 @@ mod restore_ui;
 mod scratch_ui;
 mod terminal_ui;
 pub(crate) use scratch_ui::append_sql;
+pub use deciding::Deciding;
 
 use gpui_kit::base::TestSupportExt as _;
 use std::cell::Cell;
@@ -302,6 +304,9 @@ pub struct Workspace {
     switcher_trigger: FocusHandle,
     /// Query tabs closed this session, oldest first, for ⌘⇧T (phase 21).
     closed_tabs: Vec<(Uuid, reopen_ui::Closed)>,
+    /// Where each of `closed_tabs` stood in its bar (after the scratch
+    /// tab, 0-based): ⌘⇧T puts it back there (board TB).
+    closed_at: Vec<usize>,
     /// The pointer is on About Jnana at the rail's foot (its rows go ink).
     about_hovered: bool,
     /// The header open as a popover from the rail (panel hidden, decision 15).
@@ -647,6 +652,7 @@ impl Workspace {
             switcher_refresh: None,
             switcher_trigger: cx.focus_handle(),
             closed_tabs: Vec::new(),
+            closed_at: Vec::new(),
             about_hovered: false,
             rail_header_open: false,
             sessions: Default::default(),

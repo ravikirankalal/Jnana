@@ -367,7 +367,15 @@ pub(super) async fn approve(
     }
     // The write's kind ("writes"), said in the card's answer.
     let write_kind = jnana_db::AllowKind::of_script(sql, engine).or(Some(jnana_db::AllowKind::Writes));
-    let agent = who.clone().unwrap_or_else(|| "The agent".to_string());
+    // B2 (Run 7): the user knows the agent by one name, its session's
+    // registered name ({agent}): never the program's, never "The agent".
+    let agent = cx.update(|cx| super::name_of_agent(_client, tab, cx));
+    // A guest's card shows its registered name (`who` stays the key).
+    if let Some(program) = who.as_deref()
+        && cx.update(|cx| tab.read(cx).agent_name().is_none())
+    {
+        cx.update(|cx| super::name_guest(_client, tab, program, cx));
+    }
     let title = cx.update(|cx| tab.read(cx).title().to_string());
     // One system notification for this approval, whatever its cards.
     let key = call_key(args);
@@ -400,6 +408,8 @@ pub(super) async fn approve(
             // 16 Dec (the user): one write card, the same on Production (no
             // typed name) and for a code block (no card of its own).
             // Board AN5: in the user's terminal the card is the guest agent's.
+            // `guest` is the program: the terminal keys the agent's
+            // Autocommit by it (B2: its display name is the terminal's).
             let guest = if tab.agent_name().is_none() { who.as_deref() } else { None };
             tab.ask_approval(sql, reason, None, ApprovalKind::Real { commits }, None, guest, window, cx)?;
             tab.label_approval_line(super::names::sent(args).into_iter().next(), reason, cx);

@@ -134,7 +134,8 @@ fn user_txns(connection: Uuid, t: &Target, cx: &App) -> Vec<UserTxn> {
 /// Watches the agent's run of `block` in its terminal `tab` until it ends
 /// (see the module notes). Detached: it outlives the run's call when that
 /// times out with the statement still running.
-pub(crate) fn watch(tab: Entity<TerminalTab>, block: u64, t: Target, cx: &mut AsyncApp) {
+/// `agent`: the agent's registered name (B2, Run 7), as every wait says it.
+pub(crate) fn watch(tab: Entity<TerminalTab>, block: u64, agent: String, t: Target, cx: &mut AsyncApp) {
     cx.spawn(async move |cx| {
         super::tools::sleep(cx, FIRST_ASK).await;
         // The wait shown now: its place and the user's terminal, if one.
@@ -166,12 +167,12 @@ pub(crate) fn watch(tab: Entity<TerminalTab>, block: u64, t: Target, cx: &mut As
             };
             match (&shown, found) {
                 (None, Some(user)) => {
-                    show(&tab, block, &user, &t, cx);
+                    show(&tab, block, &user, &agent, &t, cx);
                     shown = Some(user);
                 }
                 (Some(was), Some(user)) if was.server_id != user.server_id => {
                     clear(&tab, block, was, true, cx);
-                    show(&tab, block, &user, &t, cx);
+                    show(&tab, block, &user, &agent, &t, cx);
                     shown = Some(user);
                 }
                 (Some(was), None) => {
@@ -195,14 +196,12 @@ async fn ask(conn: Arc<jnana_db::Connection>, session: Arc<jnana_db::UserSession
 }
 
 /// The wait goes up everywhere a held write's does (board LN4).
-fn show(tab: &Entity<TerminalTab>, block: u64, user: &UserTxn, t: &Target, cx: &mut AsyncApp) {
+fn show(tab: &Entity<TerminalTab>, block: u64, user: &UserTxn, agent: &str, t: &Target, cx: &mut AsyncApp) {
     let place = user.place.clone();
-    let (agent, conn) = cx.update(|cx| {
-        let tb = tab.read(cx);
-        let agent = tb.agent_identity().map(|i| i.name.to_string()).or_else(|| tb.agent_name().map(str::to_string)).unwrap_or_else(|| "The agent".into());
-        let conn = ConnectionRegistry::global(cx).read(cx).profile(tb.connection()).map(|p| p.display_name()).unwrap_or_default();
-        (agent, conn)
-    });
+    // B2 (Run 7): the registered name, never the program's, never "The
+    // agent" (a guest in the user's terminal included).
+    let agent = agent.to_string();
+    let conn = cx.update(|cx| ConnectionRegistry::global(cx).read(cx).profile(tab.read(cx).connection()).map(|p| p.display_name()).unwrap_or_default());
     cx.update(|cx| {
         tab.update(cx, |t, cx| t.set_run_blocked(block, true, cx));
         if let Some(term) = &user.terminal {

@@ -631,6 +631,10 @@ async fn ask_to_run(client: ClientId, args: &Value, t: &Target, cx: &mut AsyncAp
     let reason = reason_arg(args)?;
     let wait = Duration::from_millis(args.get("wait_ms").and_then(Value::as_u64).unwrap_or(USER_WAIT_MS));
     let (tab, guest) = ask_target(client, args, t, cx)?;
+    // B2 (Run 7): its Run box names it by its registered name.
+    if let Some(program) = &guest {
+        cx.update(|cx| super::name_guest(client, &tab, program, cx));
+    }
     let engine = cx.update(|cx| tab.read(cx).engine());
     let names = super::names::require(args, &sql, engine)?;
     let name = names.first().cloned().unwrap_or_default();

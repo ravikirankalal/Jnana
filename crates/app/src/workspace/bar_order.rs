@@ -43,6 +43,16 @@ pub(crate) fn in_order<K: PartialEq, T>(items: Vec<(K, T)>, order: &[K]) -> Vec<
     keyed.into_iter().map(|(_, _, t)| t).collect()
 }
 
+/// `id` into `order` before the tab now shown at `at` (`shown`: the bar
+/// without `id`); at the end when `at` is past it.
+fn place_at<K: PartialEq + Copy>(order: &mut Vec<K>, shown: &[K], id: K, at: usize) {
+    order.retain(|o| *o != id);
+    match shown.get(at).and_then(|before| order.iter().position(|o| o == before)) {
+        Some(p) => order.insert(p, id),
+        None => order.push(id),
+    }
+}
+
 impl Workspace {
     /// Tab `id` opened on (or moved to) `connection`: last in its bar.
     pub(super) fn place_in_bar(&mut self, connection: Uuid, id: EntityId) {
@@ -50,6 +60,15 @@ impl Workspace {
             order.retain(|o| *o != id);
         }
         self.bar_order.entry(connection).or_default().push(id);
+    }
+
+    /// Tab `id` back at place `at` of `connection`'s bar (after its scratch
+    /// tab, 0-based; past the end: last), as ⌘⇧T reopens a closed tab where
+    /// it stood (board TB).
+    pub(super) fn place_in_bar_at(&mut self, connection: Uuid, id: EntityId, at: usize) {
+        let shown: Vec<EntityId> = self.bar_tabs(connection).iter().map(BarTab::entity_id).filter(|x| *x != id).collect();
+        let order = self.bar_order.entry(connection).or_default();
+        place_at(order, &shown, id, at);
     }
 
     /// Tab `id` closed: out of every bar's order.
@@ -137,7 +156,23 @@ impl Workspace {
 
 #[cfg(test)]
 mod tests {
-    use super::in_order;
+    use super::{in_order, place_at};
+
+    /// Board TB: ⌘⇧T puts a closed tab back where it stood, not last.
+    #[test]
+    fn a_reopened_tab_goes_back_to_its_place() {
+        // Bar: 1, 2 (closed), 3, 4; reopened as 9 at place 1.
+        let mut order = vec![1, 3, 4, 9];
+        place_at(&mut order, &[1, 3, 4], 9, 1);
+        assert_eq!(order, [1, 9, 3, 4]);
+        // First and last places; past the end goes last.
+        let mut order = vec![3, 4, 9];
+        place_at(&mut order, &[3, 4], 9, 0);
+        assert_eq!(order, [9, 3, 4]);
+        let mut order = vec![9, 3, 4];
+        place_at(&mut order, &[3, 4], 9, usize::MAX);
+        assert_eq!(order, [3, 4, 9]);
+    }
 
     #[test]
     fn tabs_follow_the_bar_order_and_unknown_ones_go_last() {

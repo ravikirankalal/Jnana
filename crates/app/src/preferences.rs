@@ -74,6 +74,18 @@ struct PreferencesView {
     _subscriptions: Vec<Subscription>,
 }
 
+/// The Preferences open last; it is open while its view lives (the dialog
+/// holds it).
+struct PreferencesOpen(gpui_kit::WeakEntity<PreferencesView>);
+
+impl gpui_kit::Global for PreferencesOpen {}
+
+/// Preferences is open (the user's rule: no agent action starts until it
+/// closes).
+pub(crate) fn preferences_open(cx: &App) -> bool {
+    cx.try_global::<PreferencesOpen>().is_some_and(|p| p.0.upgrade().is_some())
+}
+
 pub fn open_preferences(window: &mut Window, cx: &mut App) {
     open_at(Section::Shortcuts, window, cx);
 }
@@ -109,6 +121,8 @@ fn open_at(section: Section, window: &mut Window, cx: &mut App) -> Entity<Prefer
         view.section = section;
         view
     });
+    // While it is open no agent action starts (Workspace::user_is_deciding).
+    cx.set_global(PreferencesOpen(view.downgrade()));
     let dialog_view = view.clone();
     // 940×712 as the phase 6 and 7 canvases draw it (Terminal's four-column
     // table needs the width), at Jnana's 15px rem, centred on the scrim; a
