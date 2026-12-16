@@ -286,6 +286,31 @@ Seen in Run 5 (phase 21):
 - ✗ `open_terminal`'s `agent_mode.message` says the user answered yes to "Claude Code's request"; the dialog and everything else say Qa21Bot.
 - Nit: the relay's reason and the run's reason are joined with " · ", so the reason shows twice.
 
+## Run 6: 16 Dec 2026, on-screen check of the Run 5 fixes and board LN (debug build of fix/dialog-focus 4b4dad4)
+
+Claude drove the app as Qa21Bot (and Qa22Bot on a second connection for LN7) in its own store, 13:34–13:55 IST, 2x shots. `jnana_tt` created and dropped outside the app as in Run 5.
+
+| Check | Result |
+|---|---|
+| Preferences | ✓ with a query tab or a terminal in front: click a field, switch section, type, ⌘↵, ⌘⇧↵: nothing typed or run behind it; Done and Return hand focus back. ✗ once in 13 tries a letter typed right after the section click reached the query editor behind (no run). A click on the dim area closes Preferences, as the kit's dialogs do |
+| Type-in time | ✓ `commit;` 0.56 s, one line 1.10 s, 3 lines 1.55 s, 6 lines 2.05 s |
+| Autocommit end line | ✓ yours and the agent's writes end with `-- committed by Autocommit · time`, no COMMIT keyword; none on a read or a failed write; write-then-read makes two blocks, the line on the write's; no copy includes it; unticked + agent Autocommit keeps Jnana's real COMMIT line |
+| E2 | ✓ "Qa21Bot · Terminal 1"; your own first terminal "Terminal" (numbers are shared per connection) |
+| Agent mode message | ✓ names Qa21Bot |
+| Reason once | ✓ |
+| `commit;` highlight | ✓ C8 and C10 both bold keyword |
+| LN2, LN5 | ✓ "Transaction open 0:02 · 1 write", narrow "Txn open 0:03", no pause mark, no agent; click → your terminal at its prompt |
+| LN3 | ✓ "Qa21Bot waits for your OK", narrow "Waiting" + bot; status bar matches; click → the waiting step |
+| LN4 | ✓ "Qa21Bot waits for your Commit"; status bar "… your Commit or Roll back on Shop"; click → the terminal with the Commit bar |
+| LN6 | ✓ "Qa21Bot · Transaction open", narrow "Txn 0:02"; status bar "Qa21Bot has a transaction open on Shop" |
+| LN7 | header ✓ "Waits for your Commit · 1 other"; ✗ the status bar names the other connection's wait, not the front one's |
+
+Seen in Run 6:
+- ✗ LN7: with Shop in front (Qa21Bot waiting for Commit) and Orcl waiting too (Qa22Bot, a card), the status bar says "Qa22Bot is waiting for your OK on Orcl"; with Orcl in front it names Shop's wait.
+- ✗ After a restart and `resume`, the terminal banner, card, block header and "Reconnected" line name "Claude Code" instead of Qa21Bot (the Agent panel is right). The Commit bar's "Always allow Claude Code's commits" says the program name even before a restart.
+- ✗ An agent's write blocked on a row lock held by your open transaction in another session runs ("Still running"), and line 2 stays "Transaction open": nothing says the agent waits on you.
+- Nit: the agent's `commit;` with nothing open says "on Autocommit" while the terminal is in manual commit. A restored agent terminal showed its old title "Terminal" and "Claude Code · not connected".
+
 Seen on the way, not bugs:
 - C1's read says Autocommitted (as A1 does): a read outside a transaction under Autocommit.
 
