@@ -392,3 +392,22 @@ Seen in Run 9:
 - Nit: ticking a terminal's Autocommit changes the connection's `confirm_commits` (status bar "Auto-commit"), a connection-level setting rather than a terminal one.
 - Nit: after an `ask_to_run` is answered by an edited Run, the block is named "Value" (not the agent's name "R9 box"), `named_by: jnana`.
 - Store restored: `connections.json` (Shop true) and `preferences.json` (`always_allow` false, `agent_allow` empty) match the baseline; `sample` needs no `timeout` on this Mac.
+
+## Run 10: 16 Dec 2026, on-screen check of a7bc0b0 (full build 20:21 IST)
+
+Claude drove the app as Qa30Bot (program "Claude Code") in its own store, 20:21 to 20:28 IST, 2x shots in `p21/shots9/` (prefix `r10-`). Local DBs only; no tables created, no writes; 0 idle-in-transaction sessions at the end.
+
+| Item | Result |
+|---|---|
+| 1 Held words | partial: ✓ the terminal strip says "Qa30Bot is waiting for you to close Preferences." while a run is held and goes back to "Qa30Bot is working in this tab…" after Esc (`r10-01-prefs-s.png`, `r10-01-after-s.png`). ✗ the sidebar Agent header still says "Qa30Bot Working" (no "waiting for you to close Preferences"), and the status bar says "running code on Shop · 1 step" (`r10-01-prefs-s.png`, `r10-02-during-s.png`) |
+| 2 In-code `wait_ms` / `wait_s` | partial: ✓ `jnana.run({..., wait_ms:3000})` inside `codemode` with Preferences open answered after 3.1 s with `needs_user` / `user_deciding`, `not_run` = `[{tool:"run", sql, terminal:"t1", code_run:"c158", step:1}]`, steps `not_run: 1`; ✓ `ask_to_run` with `wait_s:3` the same (3.1 s, `tool:"ask_to_run"`). ✗ a held code run is not in the Agent panel while it is held (only after it ends), and the two `needs_user` code runs (c158, c159) never appear there (`r10-03-held-s.png`, `r10-02-panel-s.png`); a code run waiting for the Run box does appear with "Waiting for you" (`r10-05-box-s.png`) |
+| 3 Held about 7 s, then released | ✓ block time 7,258 ms, `took` "7.3 s waiting for you to close Preferences · 4 ms on the server"; the answer has `held_ms: 7253`, `held_for: "you to close Preferences"`; the panel shows 7.3 s |
+| 4 Clean close | ✓ closing the MCP connection logged "Qa30Bot left (its session ended)" at once; a new session registered the same name Qa30Bot in 1 s and `open_terminal` on Shop took the terminal over (`adopted: true`, `waited_ms: 0`; `r10-04-new-s.png`). Note: after a restart of the app (kill) the earlier session still held Shop until "frees at 20:23", as designed for a dropped connection |
+| 5 Run box edit without the "-- jnana:" line | ✓ the box held "-- jnana: R10 box" + SQL; replaced by `select 502 as box_c;`, then Run: block header "R10 box" (named after the agent's name, not "Value"), "-- written by Qa30Bot · edited and run by you"; answer `edited: true`, `name: "R10 box"`, `named_by: "agent"` (`r10-05-ran-s.png`) |
+| 6 Big result regression | ✓ `select * from lab.cart_lines;` twice by the agent: answer in 1.6 s and 1.9 s, block 96 to 99 ms, `took` "24 ms on the server · 67 ms showing the rows"; typing answered in 42 to 45 ms; CPU 3 to 4% a few seconds after, 4.7% after 20 s (`top`); `terminal_read` 1.07 s with two big blocks in the transcript (`r10-06-big-s.png`) |
+
+Seen in Run 10:
+- ✗ The sidebar Agent header and the status bar do not use the held words (only the terminal strip does).
+- ✗ A held code run and the answered-`needs_user` code runs are missing from the Agent panel list.
+- Nit: right after the clean close the sidebar header read "Claude Code Active" and the old rows were renamed "Claude Code connected / Took over Qa30Bot · Terminal 1" (`r10-04-left-s.png`); the name comes back after the new session registers.
+- Store restored: `connections.json`, `preferences.json` (`always_allow` false, `agent_allow` empty) and the store file list match the baseline; instance pid 15378 and relay 15399/15401 stopped (checked JNANA_CONFIG_DIR), plus the second relay of this run.
