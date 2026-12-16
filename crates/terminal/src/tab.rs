@@ -84,8 +84,6 @@ pub enum TerminalEvent {
     OpenTerminalPreferences,
     /// A block's Step chip: show that step of the agent (phase 9).
     ShowStep(u32),
-    /// The header's Agent mode switch was flipped (phase 9).
-    SetAgentMode(bool),
     /// The user released the agent on the strip (14i, 14l): the terminal
     /// forgot it; the app drops the agent's hold on the connection.
     AgentReleased,
@@ -417,9 +415,6 @@ pub struct TerminalTab {
     collab: collab::Collab,
     /// The agent's registered name and details, and the rename field (17i).
     identity: identity::Identity,
-    /// Agent mode of this terminal's connection (phase 9): `None` while
-    /// agents can't connect (no switch shows), else whether it is on.
-    agent_mode: Option<bool>,
     /// Whether the agent is still connected (its strip says so).
     agent_connected: bool,
     /// The agent connected now or last, whether it holds the connection,
@@ -576,7 +571,6 @@ impl TerminalTab {
             agent: None,
             collab: collab::Collab::default(),
             identity: identity::Identity::default(),
-            agent_mode: None,
             agent_connected: false,
             memory: last_agent::AgentMemory::default(),
             commit_waiter: None,
@@ -1530,6 +1524,9 @@ impl TerminalTab {
             self.dismiss_confirm_by(ConfirmBy::Esc, cx);
         } else if self.awaits_approval() {
             self.answer_approval(false, cx);
+        } else if self.collab.ask.is_some() {
+            // Board AN7: Esc does nothing on the Run box (there is no
+            // Don't run: leaving it is the no).
         } else if self.search.take().is_some() || self.copy_menu.take().is_some() {
             self.focus_prompt(window, cx);
             cx.notify();

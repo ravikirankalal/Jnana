@@ -443,6 +443,12 @@ pub struct Block {
     /// blocks saved before it (they get no such line).
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub autocommit: bool,
+    /// What the user decided on the card that asked about this agent's
+    /// statement (boards WC, AN, 16 Dec): "Allowed · 18:40", "Always
+    /// allowed · 18:41", "Denied · 18:42", "Not run · no answer". The card
+    /// goes once answered and keeps nothing; the margin says this instead.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub decided: Option<String>,
 }
 
 /// A transaction-control line folded into a one-write block: its SQL as
@@ -1548,7 +1554,23 @@ impl Block {
             joined: Vec::new(),
             folded: Vec::new(),
             autocommit: false,
+            decided: None,
         }
+    }
+
+    /// The faded attribution line of a statement the agent asked you to
+    /// run (board AN8): "-- written by Qa21Bot · run by you · 18:47:09",
+    /// under the query, above its Autocommit line. Never part of its SQL
+    /// (Copy leaves it out). None for every other block.
+    pub fn assisted_note(&self) -> Option<String> {
+        if self.run_by != RunBy::Assisted {
+            return None;
+        }
+        let name = self.agent.as_ref()?.shown_name().to_string();
+        Some(match self.finished {
+            Some(at) => format!("-- written by {name} · run by you · {}", at.format("%H:%M:%S")),
+            None => format!("-- written by {name} · run by you"),
+        })
     }
 
     /// Whether the block is new since block `id` (a run's blocks after its
@@ -2391,6 +2413,11 @@ mod tests {
         assert_eq!(back.agent.as_ref().map(|a| (a.name.as_str(), a.shown_name())), Some(("Claude Code", "RaviBot")), "the key and the name are both kept");
         b.run_by = RunBy::Assisted;
         assert_eq!(b.by(), RunBy::Assisted);
+        // Board AN8: the faded attribution line, never part of its SQL.
+        b.finished = Some(chrono::Local::now());
+        let note = b.assisted_note().expect("an assisted block says who wrote it");
+        assert!(note.starts_with("-- written by RaviBot · run by you · "), "by its registered name: {note}");
+        assert!(!b.copy(CopyPart::Statement).contains("written by"), "Copy leaves it out");
         assert_eq!(RunBy::from_word("assisted"), Some(RunBy::Assisted));
         assert_eq!(RunBy::Assisted.label("Claude Code"), "You + Claude");
     }

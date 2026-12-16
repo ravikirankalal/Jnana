@@ -1,6 +1,6 @@
 //! Agent names in the terminal (phase 17, part 17i). The agent's session
 //! (`AgentSession.name`) keeps the program's name: it is the key for Always
-//! allow, allowed clients and agent mode. The registered name ("RaviBot")
+//! allow and allowed clients. The registered name ("RaviBot")
 //! is for showing only: the block heads, the strip and the cards draw it,
 //! and its AgentMark (or name) opens AgentDetails, filled from what the app
 //! pushes here. Rename… is the app's: the terminal emits

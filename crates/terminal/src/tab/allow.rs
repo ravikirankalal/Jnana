@@ -90,14 +90,6 @@ pub(crate) fn always_copy(agent: &str) -> (String, String) {
     (label, tip)
 }
 
-/// The answer line of Always allow: "Always allow Claude Code's writes ·
-/// from now on its writes on every connection run without asking" (board
-/// AC: the grant is the agent's, Jnana-wide).
-pub(crate) fn always_answer(agent: &str, kind: AllowKind) -> String {
-    let word = kind.word();
-    format!("Always allow {agent}'s {word} · from now on its {word} on every connection run without asking")
-}
-
 /// The agent chip's text: "Claude Code: edits, commits".
 pub(crate) fn agent_chip_text(allow: &AgentAllowance) -> Option<String> {
     let words: Vec<&str> = AllowKind::ALL.iter().filter(|k| allow.since(**k).is_some()).map(|k| k.word()).collect();
@@ -324,10 +316,6 @@ mod tests {
         assert!(!tip.contains("commits as it runs"), "Always allow is permission to write, never to commit");
         // Live QA 13 Dec: no automatic dry run, so none is promised.
         assert!(!tip.contains("dry-run"), "{tip}");
-        assert_eq!(
-            always_answer("Claude Code", AllowKind::Writes),
-            "Always allow Claude Code's writes · from now on its writes on every connection run without asking"
-        );
     }
 
     #[test]

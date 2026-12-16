@@ -85,8 +85,17 @@ actions!(
         OpenSettings,
         /// Reset this terminal's settings to the defaults (asks first).
         ResetSettings,
+        /// ↵ while a card waits (boards WC, AN7): Allow on the write card,
+        /// Run on the Run box.
+        CardAllow,
+        /// ⌘↵ while the write card waits: Always allow writes (its ▾ menu).
+        CardAlwaysAllow,
     ]
 );
+
+/// Key context added to the tab while a card waits under a statement (the
+/// write card, the Run box): its keys outrank the tab's own.
+pub(crate) const CARD_CONTEXT: &str = "TerminalCard";
 
 /// Key context of a terminal tab.
 pub const CONTEXT: &str = "Terminal";
@@ -127,6 +136,10 @@ pub fn init(cx: &mut App) {
         key_binding("right", Box::new(SuggestRight), Some(PROMPT), cx),
         key_binding("secondary-right", Box::new(SuggestTakeAll), Some(PROMPT), cx),
         key_binding("ctrl-space", Box::new(SuggestOpen), Some(PROMPT), cx),
+        // While a card waits (the prompt line hidden for the write card).
+        // The Run box keeps the prompt: there ↵ in the prompt runs it.
+        key_binding("enter", Box::new(CardAllow), Some(CARD_CONTEXT), cx),
+        key_binding("secondary-enter", Box::new(CardAlwaysAllow), Some(CARD_CONTEXT), cx),
     ]);
     if cfg!(target_os = "macos") {
         cx.bind_keys([key_binding("alt-escape", Box::new(SuggestOpen), Some(PROMPT), cx)]);

@@ -130,6 +130,22 @@ pub(crate) struct Collab {
     /// An answer that lets the agent's next statement run, until its block
     /// starts and it goes under that block.
     pub pending_answer: Option<super::approval::AnswerLine>,
+    /// What the user decided on the write card ("Allowed · 18:40"), until
+    /// the agent's statement's block starts and its margin says it (WC5).
+    pub pending_decided: Option<String>,
+    /// What the write card's Autocommit tick showed when the user allowed
+    /// the write (`None`: no tick, Production or read-only); kept until the
+    /// next card ([`TerminalTab::card_autocommit`]).
+    pub card_autocommit: Option<bool>,
+    /// The same, for the allowed statement's own run: it decides whether
+    /// that write commits at once (taken by the run).
+    pub tick_for_next_run: Option<bool>,
+    /// The agent a waiting write card is for, when it works in your own
+    /// terminal (board AN5: no `agent` here): its program's name.
+    pub card_guest: Option<String>,
+    /// A card was answered or ended: the prompt comes back, and takes the
+    /// focus back if the tab had it (render does it, with the window).
+    pub refocus_prompt: bool,
     /// The code-run step an approved statement was asked in, with its step
     /// number: its run keeps the "cN · step M" tag even when the code run
     /// ended while the card waited (QA pass 2).
@@ -259,6 +275,9 @@ pub struct Ask {
     pub step: Option<u32>,
     /// The code-run step that handed it over (17d): the run's end cancels it.
     pub code_run: Option<CodeRunStep>,
+    /// The agent that asked, when it asked in your own terminal (board
+    /// AN7: no `agent` here): its program's name.
+    pub guest: Option<String>,
 }
 
 /// What the user did with an ask.
@@ -267,7 +286,12 @@ pub enum AskOutcome {
     /// Ran it as block `block`, with the text as it was run; `edited` when
     /// the user changed it (spacing aside).
     Ran { block: u64, sql: String, edited: bool },
+    /// The user cleared the prompt (leaving it is the no: there is no
+    /// Don't run, board AN).
     Declined,
+    /// Nobody ran it before the agent's wait ended
+    /// ([`TerminalTab::end_request_unanswered`]): not run, no answer.
+    NoAnswer,
 }
 
 /// The next launch's kind, reason and step.
@@ -414,19 +438,6 @@ impl TerminalTab {
         cx.notify();
     }
 
-    /// Agent mode of the connection, as the shell knows it (`None`: agents
-    /// can't connect, so the header shows no switch).
-    pub fn set_agent_mode(&mut self, mode: Option<bool>, cx: &mut Context<Self>) {
-        if self.agent_mode != mode {
-            self.agent_mode = mode;
-            cx.notify();
-        }
-    }
-
-    pub fn agent_mode(&self) -> Option<bool> {
-        self.agent_mode
-    }
-
     /// Whether blocks show who ran them: an agent worked here.
     pub fn shows_run_kinds(&self) -> bool {
         self.agent.is_some() || self.blocks.iter().any(|b| matches!(b.by(), RunBy::Agent | RunBy::Assisted))
@@ -514,7 +525,10 @@ impl TerminalTab {
         // Phase 19: the agent's own Autocommit mode here (a dry run is
         // rolled back whatever it is).
         let who = self.agent.as_ref().map(|a| a.name.to_string()).or_else(|| guest.clone()).unwrap_or_default();
-        let autocommit = (!mark.dry_run).then(|| self.agent_autocommit(&who, cx));
+        // WC: the write card's tick, as it showed when the user allowed this
+        // statement, decides whether it commits at once; else the agent's mode.
+        let ticked = if mark.dry_run { None } else { self.collab.tick_for_next_run.take() };
+        let autocommit = (!mark.dry_run).then(|| ticked.unwrap_or_else(|| self.agent_autocommit(&who, cx)));
         self.collab.next = Some(NextRun { by: RunBy::Agent, reason: reason.trim().to_string(), step, from_history, guest, dry_run: mark.dry_run, approved: mark.approved, added: mark.added, names: mark.names, ask_name: None, always_allowed: mark.always_allowed.filter(|_| !mark.dry_run), sent_by: mark.sent_by, autocommit, code_run });
         self.launch(text.trim_end().to_string(), window, cx);
         true
@@ -564,10 +578,13 @@ impl TerminalTab {
     /// it is: the agent brings Jnana to the front if it needs to. Run with
     /// the name line unchanged, the name stays the agent's; edited, it is
     /// the user's; deleted, Jnana names it.
-    pub fn ask_to_run(&mut self, sql: &str, name: &str, reason: &str, step: Option<u32>, window: &mut Window, cx: &mut Context<Self>) -> Result<(), String> {
-        if self.agent.is_none() {
+    /// `guest`: the agent asking in your own terminal (board AN7: the Run
+    /// box says its name; no `set_agent`).
+    pub fn ask_to_run(&mut self, sql: &str, name: &str, reason: &str, step: Option<u32>, guest: Option<&str>, window: &mut Window, cx: &mut Context<Self>) -> Result<(), String> {
+        if self.agent.is_none() && guest.is_none() {
             return Err("not an agent's terminal".into());
         }
+        let guest = guest.filter(|_| self.agent.is_none()).map(str::to_string);
         if self.collab.ask.is_some() {
             return Err("the user hasn't answered your last ask yet: call ask_to_run again with the same sql to keep waiting for it".into());
         }
@@ -579,7 +596,7 @@ impl TerminalTab {
         self.collab.last_ask_for = None;
         let name = crate::names::clean(name);
         let text = if name.is_empty() { sql.trim().to_string() } else { format!("{}\n{}", crate::names::comment_line(&name), sql.trim()) };
-        self.collab.ask = Some(Ask { sql: text.clone(), asked: sql.trim().to_string(), name, reason: reason.trim().to_string(), step, code_run: self.collab.code_run.clone() });
+        self.collab.ask = Some(Ask { sql: text.clone(), asked: sql.trim().to_string(), name, reason: reason.trim().to_string(), step, code_run: self.collab.code_run.clone(), guest });
         self.set_input(&text, window, cx);
         self.follow(cx);
         cx.notify();
@@ -630,15 +647,37 @@ impl TerminalTab {
         }
     }
 
-    /// Agent mode went off: an open ask counts as declined and an open
-    /// card as Don't run, so the agent's waiting call returns.
+    /// The agent was stopped (Disconnect, Remove, Let agents connect off):
+    /// an open ask counts as declined and an open card as Deny, so the
+    /// agent's waiting call returns; the card goes and the prompt is back.
     pub fn withdraw_requests(&mut self, cx: &mut Context<Self>) {
         self.end_ask(AskOutcome::Declined);
         if self.collab.approval.take().is_some() {
             self.collab.approval_answer = Some(super::approval::ApprovalAnswer::DontRun);
             self.collab.line = None;
+            self.collab.refocus_prompt = true;
         }
         cx.notify();
+    }
+
+    /// The agent's wait for its ask of `sql` ended with no answer (board
+    /// AN9): the Run box goes, the statement leaves the prompt (↑ brings it
+    /// back), the agent's block for it says "⊘ Not run · no answer", and
+    /// the prompt is back. The agent's outcome is [`AskOutcome::NoAnswer`].
+    /// False when no ask of `sql` waits.
+    pub fn end_request_unanswered(&mut self, sql: &str, window: &mut Window, cx: &mut Context<Self>) -> bool {
+        let Some(ask) = self.collab.ask.clone().filter(|a| one_line(&a.asked) == one_line(sql)) else { return false };
+        let typed = self.input(cx);
+        if !typed.trim().is_empty() {
+            self.recall.push(&typed);
+        }
+        let title = (!ask.name.is_empty()).then(|| ask.name.clone());
+        self.push_unrun_block(ask.guest.clone(), &ask.asked, title, ask.reason.clone(), ask.step, ask.code_run.clone(), super::approval::NO_ANSWER.to_string(), cx);
+        self.end_ask(AskOutcome::NoAnswer);
+        self.set_input("", window, cx);
+        self.collab.refocus_prompt = true;
+        cx.notify();
+        true
     }
 
     /// The kind of the user's submit: assisted while an ask waits (the
@@ -646,7 +685,8 @@ impl TerminalTab {
     pub(super) fn take_ask_for_submit(&mut self, text: &str) {
         if let Some(ask) = self.collab.ran_ask(text, self.next_block) {
             let ask_name = (!ask.name.is_empty()).then_some(ask.name);
-            self.collab.next = Some(NextRun { by: RunBy::Assisted, reason: ask.reason, step: ask.step, from_history: false, guest: None, dry_run: false, approved: None, added: Vec::new(), names: Vec::new(), ask_name, always_allowed: None, sent_by: None, autocommit: None, code_run: ask.code_run });
+            // A guest's ask keeps its name for the attribution (AN8).
+            self.collab.next = Some(NextRun { by: RunBy::Assisted, reason: ask.reason, step: ask.step, from_history: false, guest: ask.guest, dry_run: false, approved: None, added: Vec::new(), names: Vec::new(), ask_name, always_allowed: None, sent_by: None, autocommit: None, code_run: ask.code_run });
         }
     }
 
@@ -662,6 +702,11 @@ impl TerminalTab {
         block.run_by = by;
         if by == RunBy::Agent {
             self.place_pending_answer(block.id);
+            // WC5: what the card decided, in the margin of the run it let
+            // through (a dry run isn't that run).
+            if !next.as_ref().is_some_and(|n| n.dry_run) {
+                block.decided = self.collab.pending_decided.take();
+            }
         }
         let name = self.agent.as_ref().map(|a| a.name.to_string()).or_else(|| next.as_ref().and_then(|n| n.guest.clone()));
         // Its own agent's registered name (17i); a guest's name is the one
@@ -864,7 +909,7 @@ mod tests {
 
     fn asking(sql: &str, step: u32) -> Collab {
         let mut c = Collab::default();
-        c.ask = Some(Ask { sql: format!("-- jnana: Count\n{sql}"), asked: sql.into(), name: "Count".into(), reason: "r".into(), step: Some(step), code_run: None });
+        c.ask = Some(Ask { sql: format!("-- jnana: Count\n{sql}"), asked: sql.into(), name: "Count".into(), reason: "r".into(), step: Some(step), code_run: None, guest: None });
         c
     }
 

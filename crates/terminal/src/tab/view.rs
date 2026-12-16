@@ -378,7 +378,6 @@ impl TerminalTab {
                 d.child(Button::new("terminal-connect").label("Connect").small().primary().on_click(cx.listener(|this, _, window, cx| this.connect(window, cx))))
             })
             .when_some(txn, |d, (text, color)| d.child(div().whitespace_nowrap().text_color(color).child(text)))
-            // 13 Dec (the user's call): the header's Agent mode switch is gone.
             .when(production, |d| d.child(tag("Production", theme.danger, Some(jnana_ui::Tone::Danger.tint(cx)), false, theme)))
             .child(self.render_settings_button(cx))
     }
@@ -614,7 +613,20 @@ impl TerminalTab {
                 .child(lead(lines.len()))
                 .child(note)
         });
-        let statement = statement.children(autocommitted).w_full();
+        // Board AN8: a statement the agent asked you to run says so, faded,
+        // above its Autocommit line. Not in its SQL either.
+        let assisted = block.assisted_note().map(|note| {
+            h_flex()
+                .id(("terminal-assisted-note", block.id as usize))
+                .test_support()
+                .aria_label(note.clone())
+                .h(query_h)
+                .whitespace_nowrap()
+                .text_color(rule_color(theme))
+                .child(lead(lines.len()))
+                .child(note)
+        });
+        let statement = statement.children(assisted).children(autocommitted).w_full();
         let input_rows = div().w_full().font_family(theme.mono_font_family.clone()).child(statement);
         // Past 1 s a running block adds one quiet line under the query: how
         // to stop it (ER5). The motion stays in the margin: no second
@@ -1187,7 +1199,7 @@ impl TerminalTab {
     /// transaction already open still waits for Commit or Roll back, and
     /// BEGIN still opens one that is yours to end. None on Production
     /// (always confirms, no checkbox) and while there is no profile.
-    fn render_autocommit(&self, cx: &Context<Self>) -> Option<AnyElement> {
+    pub(super) fn render_autocommit(&self, cx: &Context<Self>) -> Option<AnyElement> {
         let profile = ConnectionRegistry::global(cx).read(cx).profile(self.connection)?.clone();
         if profile.read_only {
             return None;
@@ -1261,7 +1273,8 @@ impl TerminalTab {
         // 13 Dec (canvas Permissions, proposal B, the user's pick): the
         // Autocommit checkbox at the line's end, Confirm commits' opposite,
         // from the next statement. Never on Production (it always confirms).
-        let autocommit = self.render_autocommit(cx);
+        // While a card waits the tick moves into it (WC, AN7).
+        let autocommit = if self.card_waits() { None } else { self.render_autocommit(cx) };
         let right: Option<AnyElement> = match (right, autocommit) {
             (Some(r), Some(a)) => Some(h_flex().items_center().gap_4().child(r).child(a).into_any_element()),
             (r, a) => r.or(a),
@@ -1321,6 +1334,7 @@ impl TerminalTab {
         };
         h_flex()
             .id("terminal-prompt-line")
+            .test_support()
             .relative()
             .items_start()
             .gap_3()
@@ -1765,6 +1779,21 @@ impl TerminalTab {
         if let Some(status) = self.block_status(ix, block, cx) {
             out.push(status);
         }
+        // Board WC5: under a run's own state, what was decided on its card
+        // ("Allowed · 18:40", "Always allowed · 18:41"); a block that never
+        // ran says it as its state (block_status).
+        if block.mark != Mark::Cancelled
+            && let Some(decided) = block.decided.clone()
+        {
+            out.push(
+                margin_line(theme)
+                    .id(("terminal-block-decided", block.id))
+                    .test_support()
+                    .aria_label(decided.clone())
+                    .child(div().flex_none().text_color(theme.muted_foreground).font_weight(FontWeight::MEDIUM).child(decided))
+                    .into_any_element(),
+            );
+        }
         // Its status already is Waiting for you when the card asks about
         // this very statement (it hasn't run): never the line twice.
         let status_waits = self.pending_confirm().is_some_and(|(id, ..)| id == block.id);
@@ -1876,6 +1905,12 @@ impl TerminalTab {
                     .child(div().flex_none().text_color(time).font_features(jnana_ui::tabular_figures()).child(prompt::clock(elapsed)))
             }
             Mark::Refused => line.aria_label("Refused").child(StateMark::new(MarkKind::Refused).with_word("Refused", theme.warning)),
+            // Boards WC, AN: a card's outcome is the block's own state
+            // ("⊘ Denied · 18:42" in red, "⊘ Not run · no answer").
+            Mark::Cancelled if let Some(decided) = block.decided.clone() => {
+                let ink = if decided.starts_with(super::approval::DENIED_WORD) { theme.danger } else { theme.muted_foreground };
+                line.aria_label(decided.clone()).child(StateMark::new(MarkKind::NotRun).with_word(decided, ink))
+            }
             Mark::Cancelled => {
                 let not_run = block.denied || block.lines.first().is_some_and(|l| l.text.starts_with("Not run"));
                 let word = if not_run { "Not run" } else { "Cancelled" };
@@ -2031,7 +2066,8 @@ impl TerminalTab {
     /// came from when recalled from history.
     fn render_agent_line(&self, line_h: Pixels, cx: &Context<Self>) -> Option<AnyElement> {
         let line = self.agent_line()?;
-        let name = self.agent_display_name()?;
+        // A guest's line in your own terminal names it (AN5).
+        let name = self.card_agent_shown()?;
         let theme = cx.theme();
         // Phase 18 (14): while it types, the part typed so far, coloured as
         // the whole (final) statement colours it.
@@ -2084,7 +2120,10 @@ impl TerminalTab {
         let _ = line_h;
         // Its title · reason, whole from the first frame (as the block's
         // title line will show them).
-        let described = (line.title.is_some() || line.reason.is_some()).then(|| {
+        // WC: while its card waits the reason is the card's line, not
+        // repeated here.
+        let reason = line.reason.clone().filter(|_| !waits);
+        let described = (line.title.is_some() || reason.is_some()).then(|| {
             prose_text(h_flex(), theme)
                 .w_full()
                 .min_w_0()
@@ -2093,7 +2132,7 @@ impl TerminalTab {
                 .whitespace_nowrap()
                 .overflow_hidden()
                 .children(line.title.clone().map(|t| div().flex_none().font_weight(FontWeight::SEMIBOLD).text_color(theme.foreground).child(t.clone()).test_text(t)))
-                .children(line.reason.clone().map(|r| div().min_w_0().truncate().text_color(theme.muted_foreground).child(r.clone()).test_text(r)))
+                .children(reason.map(|r| div().min_w_0().truncate().text_color(theme.muted_foreground).child(r.clone()).test_text(r)))
         });
         let statement = div()
             .flex_1()
@@ -2133,78 +2172,6 @@ impl TerminalTab {
         )
     }
 
-    /// The agent's ask to run, above the prompt it filled (phase 9
-    /// decision 7): its reason, Don't run, and Run.
-    fn render_ask(&self, line_h: Pixels, cx: &Context<Self>) -> Option<AnyElement> {
-        let ask = self.ask()?;
-        let name = self.agent_display_name()?;
-        let theme = cx.theme();
-        // Phase 18 (10): a card with the agent's blue hairline on the
-        // popover surface; the margin has the agent's mark (it opens
-        // AgentDetails) and the ochre ring: it waits on you.
-        let header = h_flex()
-            .gap(rems(0.5333))
-            .items_center()
-            .child(div().flex_none().text_color(theme.foreground).font_weight(FontWeight::SEMIBOLD).child("For you to run"))
-            // Board TerminalAsk: the query's name, then its reason below
-            // (unless it says the same).
-            .when(!ask.name.is_empty(), |d| d.child(div().min_w_0().truncate().text_color(theme.foreground).font_weight(FontWeight::MEDIUM).child(ask.name.clone())))
-            .when(ask.name.is_empty(), |d| d.child(div().min_w_0().truncate().text_color(theme.muted_foreground).child(ask.reason.clone())))
-            .when_some(ask.step, |d, step| {
-                d.child(
-                    Button::new("ask-step")
-                        .outline()
-                        .xsmall()
-                        .label(format!("Step {step}"))
-                        .on_click(cx.listener(move |_, _, _, cx| cx.emit(TerminalEvent::ShowStep(step)))),
-                )
-            });
-        let guidance = div().text_size(rems(META_SIZE)).text_color(theme.muted_foreground).child(format!(
-            "{name} put it in your prompt below, name and all. Edit either; ↑ brings back what you had typed."
-        ));
-        // A hairline above the buttons.
-        let footer = h_flex()
-            .gap_2()
-            .items_center()
-            .justify_end()
-            .mt(rems(0.5333))
-            .pt(rems(0.5333))
-            .border_t_1()
-            .border_color(jnana_ui::tokens::agent_line(cx))
-            .child(Button::new("ask-decline").ghost().xsmall().label("Don't run").on_click(cx.listener(|this, _, window, cx| this.answer_ask(false, window, cx))))
-            .child(Button::new("ask-run").primary().xsmall().label("Run ↵").on_click(cx.listener(|this, _, window, cx| this.answer_ask(true, window, cx))));
-        let _ = line_h;
-        Some(
-            h_flex()
-                .items_start()
-                .gap_3()
-                .px_4()
-                .pb_3()
-                .child(self.card_margin("terminal-ask-agent", &name, true, cx))
-                .child(
-                    prose_text(v_flex(), theme)
-                        .mt(rems(0.5333))
-                        .max_w(rems(50.6667))
-                        .flex_1()
-                        .min_w_0()
-                        .px(rems(0.9333))
-                        .pt(rems(0.6667))
-                        .pb(rems(0.6667))
-                        .rounded(rems(0.5333))
-                        .border_1()
-                        .border_color(jnana_ui::tokens::agent_line(cx))
-                        .bg(theme.popover)
-                        .whitespace_normal()
-                        .child(header)
-                        .when(!ask.name.is_empty() && !ask.reason.is_empty() && !crate::names::reason_repeats_name(&ask.name, &ask.reason), |d| {
-                            d.child(div().text_color(theme.muted_foreground).child(ask.reason.clone()))
-                        })
-                        .child(guidance)
-                        .child(footer),
-                )
-                .into_any_element(),
-        )
-    }
 }
 
 impl TerminalTab {
@@ -2408,6 +2375,11 @@ impl Render for TerminalTab {
         // child, so the scroll handle's items are the blocks by index after
         // the opening lines ([`FIRST_BLOCK_ITEM`]).
         self.ensure_ticking(cx);
+        // A card was answered or ended: the prompt is back, with the keys if
+        // the tab had them.
+        if std::mem::take(&mut self.collab.refocus_prompt) && self.collab.approval.is_none() && self.focus.is_focused(window) {
+            cx.defer_in(window, |this, window, cx| this.focus_prompt(window, cx));
+        }
         let (gate_block, mut gate) = match self.render_gate(cx) {
             Some((block, gate)) => (block, Some(gate)),
             None => (None, None),
@@ -2442,8 +2414,14 @@ impl Render for TerminalTab {
         }
         transcript.extend(self.render_agent_line(line_h, cx));
         transcript.extend(self.render_approval(cx));
-        transcript.extend(self.render_ask(line_h, cx));
-        transcript.push(self.render_prompt_line(txn_lines.open.or_else(|| (!self.line_now(cx).is_idle()).then_some((txn_lines.next, block::LineTone::Open))), cx));
+        // Boards WC, AN (the user, 16 Dec): while the write card waits the
+        // terminal ends at it, the prompt line hidden; the Run box sits
+        // under the prompt that holds its statement. Once a card is
+        // answered or ends it goes, and the prompt is back.
+        if self.collab.approval.is_none() {
+            transcript.push(self.render_prompt_line(txn_lines.open.or_else(|| (!self.line_now(cx).is_idle()).then_some((txn_lines.next, block::LineTone::Open))), cx));
+        }
+        transcript.extend(self.render_run_box(cx));
         // Why ↵ didn't run while not connected, under the prompt, in the
         // opening lines' indent.
         if let Some(note) = self.render_offline_note(cx) {
@@ -2459,9 +2437,13 @@ impl Render for TerminalTab {
         }
         let copy_menu = self.copy_menu.as_ref().map(|(menu, at, _)| deferred(anchored().position(*at).child(menu.clone())).with_priority(1));
         let search = self.search.as_ref().map(|(s, _)| s.clone());
+        // While a card waits its keys (↵, ⌘↵) outrank the tab's own.
+        let context = if self.card_waits() { format!("{} {}", crate::CONTEXT, crate::CARD_CONTEXT) } else { crate::CONTEXT.to_string() };
         v_flex()
-            .key_context(crate::CONTEXT)
+            .key_context(context.as_str())
             .track_focus(&self.focus)
+            .on_action(cx.listener(Self::on_card_allow))
+            .on_action(cx.listener(Self::on_card_always))
             .on_action(cx.listener(Self::on_submit))
             .on_action(cx.listener(Self::on_new_line))
             .on_action(cx.listener(Self::on_complete))
@@ -2627,8 +2609,8 @@ mod ui_tests {
 
     use super::{TerminalEvent, TerminalTab};
     use crate::block::{Block, BlockAgent, CodeRunStep, Mark, RunBy};
-    use crate::tab::collab::Ask;
-    use crate::tab::{AgentIdentity, CODE_RUN_ENDED, CODE_RUN_STOPPED};
+    use crate::tab::collab::{Ask, AskOutcome};
+    use crate::tab::{AgentIdentity, ApprovalAnswer, ApprovalKind, CODE_RUN_ENDED, CODE_RUN_STOPPED};
 
     /// QA Run 5 C8/C10: the agent's joined `commit;` is drawn in the same
     /// keyword style whether its transaction began in the block (`begin;`
@@ -2821,7 +2803,7 @@ mod ui_tests {
             tab.update(cx, |t, cx| {
                 t.set_agent(jnana_db::AgentSession { name: "Claude Code".into(), read_only: false, ask_writes: true }, cx);
                 assert_eq!(t.allowances().agent, None, "no grant");
-                t.ask_to_run(sql, "Mark paid", "the customer paid", Some(4), window, cx).expect("the ask goes in the prompt");
+                t.ask_to_run(sql, "Mark paid", "the customer paid", Some(4), None, window, cx).expect("the ask goes in the prompt");
                 let text = t.input(cx);
                 t.take_ask_for_submit(&text);
                 let mut b = crate::Block::new(1, "shop=#".into(), text.clone());
@@ -2839,6 +2821,137 @@ mod ui_tests {
             });
         })
         .expect("the test window is open");
+    }
+
+    /// Whether the window drew element `id` this frame.
+    fn drawn(cx: &mut TestAppContext, window: gpui_kit::AnyWindowHandle, id: &'static str) -> bool {
+        cx.update_window(window, |_, window, cx| {
+            window.render_frame(cx);
+            window.try_find(ElementId::from(id)).is_some()
+        })
+        .expect("the test window is open")
+    }
+
+    /// Boards AN5, WC (16 Dec): an agent's write in your own terminal (no
+    /// agent mode, no `set_agent`): the write card is the guest's, crisp
+    /// ("Qa21Bot wants to write in …", its reason as the one line), the
+    /// prompt line hidden while it waits; ↵ allows, and then the card goes,
+    /// keeps nothing, and the prompt is back. Deny leaves the struck block
+    /// "Denied · time"; a wait that ends leaves "Not run · no answer".
+    #[gpui_kit::test]
+    fn the_write_card_waits_alone_and_its_outcome_is_the_block_s_state(cx: &mut TestAppContext) {
+        let (window, tab) = open_tab(cx);
+        let sql = "update orders set status = 'shipped' where id = 1042;";
+        cx.update_window(window, |_, window, cx| {
+            tab.update(cx, |t, cx| {
+                window.focus(&t.focus, cx);
+                t.ask_approval(sql, "The courier confirmed 1042 left", None, ApprovalKind::Real { commits: false }, None, Some("Qa21Bot"), window, cx).expect("the card waits");
+                assert!(t.card_waits());
+                let a = t.collab.approval.as_ref().expect("its card");
+                assert_eq!(a.reason, "The courier confirmed 1042 left");
+                assert_eq!(a.tick, None, "no profile here: no tick, as on Production or read-only");
+                assert_eq!(t.card_agent_shown().as_deref(), Some("Qa21Bot"), "the guest's card");
+            });
+        })
+        .expect("the test window is open");
+        assert!(drawn(cx, window, "terminal-approval"), "the card");
+        assert!(!drawn(cx, window, "terminal-prompt-line"), "the prompt line is hidden while the card waits");
+        // ↵ (the card's key) allows it.
+        cx.update_window(window, |_, window, cx| window.dispatch_action(Box::new(crate::CardAllow), cx)).expect("the test window is open");
+        cx.run_until_parked();
+        tab.read_with(cx, |t, _| {
+            assert_eq!(t.approval_answer(), Some(ApprovalAnswer::Run));
+            assert!(t.collab.approval.is_none() && t.collab.answers.is_empty(), "the card goes and keeps nothing");
+            assert!(t.collab.pending_decided.as_deref().is_some_and(|d| d.starts_with("Allowed · ")), "the run's margin will say Allowed");
+            assert_eq!(t.card_autocommit(), None, "no tick, no tick's answer");
+        });
+        assert!(!drawn(cx, window, "terminal-approval"));
+        assert!(drawn(cx, window, "terminal-prompt-line"), "the prompt is back");
+        // Deny: the struck block says so.
+        cx.update_window(window, |_, window, cx| {
+            tab.update(cx, |t, cx| {
+                t.ask_approval(sql, "r", None, ApprovalKind::Real { commits: false }, None, Some("Qa21Bot"), window, cx).expect("a second card");
+                t.answer_approval(false, cx);
+                let b = t.blocks.last().expect("the denied statement's block");
+                assert!(b.denied && b.mark == Mark::Cancelled);
+                assert!(b.decided.as_deref().is_some_and(|d| d.starts_with("Denied · ")), "{:?}", b.decided);
+                assert_eq!(b.agent.as_ref().map(|a| a.name.as_str()), Some("Qa21Bot"));
+                // The wait ends: "Not run · no answer".
+                t.ask_approval(sql, "r", None, ApprovalKind::Real { commits: false }, None, Some("Qa21Bot"), window, cx).expect("a third card");
+                t.withdraw_approval(cx);
+                assert_eq!(t.blocks.last().and_then(|b| b.decided.clone()).as_deref(), Some(super::super::approval::NO_ANSWER));
+                assert!(t.collab.approval.is_none() && t.collab.answers.is_empty());
+            });
+        })
+        .expect("the test window is open");
+        let state = ElementId::NamedInteger("terminal-block-state".into(), tab.read_with(cx, |t, _| t.blocks.last().map(|b| b.id).unwrap_or_default()));
+        cx.update_window(window, |_, window, cx| {
+            window.render_frame(cx);
+            assert_eq!(window.find(state).label(), Some(super::super::approval::NO_ANSWER), "the block's own state says it");
+        })
+        .expect("the test window is open");
+    }
+
+    /// WC: the tick as it shows at Allow decides that write, and the app
+    /// reads it after (card_autocommit); ⌘↵ is Always allow writes.
+    #[gpui_kit::test]
+    fn the_card_s_tick_decides_the_write_and_cmd_enter_always_allows(cx: &mut TestAppContext) {
+        let (window, tab) = open_tab(cx);
+        cx.update_window(window, |_, window, cx| {
+            tab.update(cx, |t, cx| {
+                window.focus(&t.focus, cx);
+                t.set_agent(jnana_db::AgentSession { name: "Claude Code".into(), read_only: false, ask_writes: true }, cx);
+                t.ask_approval("delete from t where id = 9;", "r", None, ApprovalKind::Real { commits: false }, None, None, window, cx).expect("the card waits");
+                // As if the connection showed a tick, started on; the user unticks it.
+                t.collab.approval.as_mut().expect("its card").tick = Some(true);
+                t.set_card_tick(false, cx);
+            });
+            window.render_frame(cx);
+            window.dispatch_action(Box::new(crate::CardAlwaysAllow), cx);
+        })
+        .expect("the test window is open");
+        cx.run_until_parked();
+        tab.read_with(cx, |t, _| {
+            assert!(matches!(t.approval_answer(), Some(ApprovalAnswer::RunAlways(_))), "⌘↵: Always allow writes");
+            assert_eq!(t.card_autocommit(), Some(false), "what the tick showed");
+            assert_eq!(t.collab.tick_for_next_run, Some(false), "and the allowed run takes it");
+            assert!(t.collab.pending_decided.as_deref().is_some_and(|d| d.starts_with("Always allowed · ")));
+        });
+    }
+
+    /// Board AN7: ask_to_run's Run box sits under the statement in your
+    /// prompt (the prompt stays), says "{agent} asks you to run this", and
+    /// Esc does nothing; its wait ending leaves "Not run · no answer", the
+    /// statement out of the prompt and the box gone (AN9).
+    #[gpui_kit::test]
+    fn the_run_box_waits_under_your_prompt_and_ends_unanswered(cx: &mut TestAppContext) {
+        let (window, tab) = open_tab(cx);
+        let sql = "update orders set status = 'shipped' where id = 1042;";
+        cx.update_window(window, |_, window, cx| {
+            tab.update(cx, |t, cx| {
+                t.ask_to_run(sql, "Mark 1042 shipped", "Please make this change yourself", Some(3), Some("Qa21Bot"), window, cx).expect("the ask is in the prompt");
+                assert!(t.card_waits());
+            });
+        })
+        .expect("the test window is open");
+        assert!(drawn(cx, window, "terminal-run-box"), "the Run box");
+        assert!(drawn(cx, window, "terminal-prompt-line"), "the prompt holding the statement stays");
+        cx.update_window(window, |_, window, cx| {
+            tab.update(cx, |t, cx| {
+                window.focus(&t.focus, cx);
+                t.on_interrupt(&crate::Interrupt, window, cx);
+                assert!(t.ask().is_some(), "Esc does nothing on the Run box");
+                assert!(!t.end_request_unanswered("select 1;", window, cx), "not that ask");
+                assert!(t.end_request_unanswered(sql, window, cx));
+                assert!(t.ask().is_none() && t.input(cx).is_empty(), "the box goes; the statement leaves the prompt");
+                assert_eq!(t.take_ask_outcome(), Some(AskOutcome::NoAnswer));
+                let b = t.blocks.last().expect("the asked statement's block");
+                assert_eq!(b.decided.as_deref(), Some(super::super::approval::NO_ANSWER));
+                assert_eq!((b.run_by, b.agent.as_ref().map(|a| a.name.as_str())), (RunBy::Agent, Some("Qa21Bot")));
+            });
+        })
+        .expect("the test window is open");
+        assert!(!drawn(cx, window, "terminal-run-box"));
     }
 
     /// A restored terminal on no saved connection, in a window of its own
@@ -3094,7 +3207,7 @@ mod ui_tests {
             tab.update(cx, |t, cx| {
                 t.set_code_run_step(Some(CodeRunStep::new("c4", 8)));
                 assert_eq!(t.code_run_step(), Some(&CodeRunStep::new("c4", 8)));
-                t.collab.ask = Some(Ask { sql: "SELECT 2;".into(), asked: "SELECT 2;".into(), name: String::new(), reason: "r".into(), step: Some(265), code_run: t.code_run_step().cloned() });
+                t.collab.ask = Some(Ask { sql: "SELECT 2;".into(), asked: "SELECT 2;".into(), name: String::new(), reason: "r".into(), step: Some(265), code_run: t.code_run_step().cloned(), guest: None });
                 t.set_input("SELECT 2;", window, cx);
                 // Another run's end leaves it.
                 assert!(t.end_code_run("c5", window, cx).is_empty());
