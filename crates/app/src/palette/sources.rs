@@ -1334,14 +1334,9 @@ mod tests {
             sql: sql.into(),
             elapsed: Duration::from_millis(seq),
             status: Ok("7 rows".into()),
-            session: None,
-            lane: None,
-            pid: None,
-            binds: None,
             engine: Some(jnana_db::Engine::Postgres),
-            agent: None,
-            name: None,
-            notices: Vec::new(),
+            // New fields (notices, the tab, …) take their defaults.
+            ..Default::default()
         }
     }
 
