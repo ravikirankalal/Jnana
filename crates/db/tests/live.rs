@@ -3254,7 +3254,17 @@ async fn names_the_blocker(engine: Engine) {
     let ran = step("waiter's update", done).await.expect("the run ran");
     assert!(matches!(ran, Gated::Ran(_) | Gated::NeedsConfirmation(_)), "{ran:?}");
     drop(handle);
-    let after = step("blockers", waiter.blocked_by(&w)).await;
+    // MariaDB/MySQL 5.7 serve InnoDB's lock tables from a cache refreshed
+    // at most every 100 ms: a read right after the previous one can still
+    // show the released lock. Ask again until it clears (2 s at most).
+    let deadline = Instant::now() + Duration::from_secs(2);
+    let after = loop {
+        let b = step("blockers", waiter.blocked_by(&w)).await;
+        if matches!(b.ids_or_note(engine).as_deref(), None | Some([])) || Instant::now() > deadline {
+            break b;
+        }
+        tokio::time::sleep(Duration::from_millis(150)).await;
+    };
     assert!(matches!(after.ids_or_note(engine).as_deref(), None | Some([])), "{}: {after:?}", engine.label());
     if let Some(t) = waiter.snapshot().txn {
         let _ = step("rollback", waiter.rollback(t.id)).await;
