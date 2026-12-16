@@ -11,6 +11,7 @@
 
 use std::rc::Rc;
 
+use gpui_kit::base::TestSupportExt as _;
 use gpui_kit::component::spinner::Spinner;
 use gpui_kit::component::{ActiveTheme as _, Sizable as _, h_flex};
 use gpui_kit::{
@@ -39,6 +40,11 @@ pub enum ValueState {
 }
 
 type OnActivate = Rc<dyn Fn(&mut Window, &mut App)>;
+
+/// Design pixels as rems (Jnana's rem is 15 px).
+fn dp(px: f32) -> gpui_kit::Rems {
+    rems(px / 15.)
+}
 
 #[derive(IntoElement)]
 pub struct ValueRow {
@@ -114,22 +120,22 @@ impl RenderOnce for ValueRow {
                 words(value.clone())
                     .id(part("value"))
                     .font_family(theme.mono_font_family.clone())
-                    .text_size(rems(0.78125))
+                    .text_size(dp(12.5))
                     .font_features(tabular_figures())
                     .text_color(theme.foreground),
             ),
-            ValueState::Failed { short, .. } => Some(words(short.clone()).id(part("value")).text_size(rems(0.78125)).text_color(theme.danger)),
+            ValueState::Failed { short, .. } => Some(words(short.clone()).id(part("value")).text_size(dp(12.5)).text_color(theme.danger)),
             _ => None,
         };
         // The slot: a bar button, icon only, or the spinner; pulled out
         // 5 px so its icon ends on the row's 8 px inset.
         let slot = match &self.state {
             ValueState::Running => div()
-                .size(rems(1.5))
+                .size(dp(24.))
                 .flex()
                 .items_center()
                 .justify_center()
-                .child(Spinner::new().color(theme.muted_foreground).with_size(rems(0.875).to_pixels(window.rem_size())))
+                .child(Spinner::new().color(theme.muted_foreground).with_size(dp(14.).to_pixels(window.rem_size())))
                 .into_any_element(),
             state => {
                 let icon = if matches!(state, ValueState::Idle | ValueState::Off(_)) { AppIcon::Compute } else { AppIcon::Refresh };
@@ -145,23 +151,27 @@ impl RenderOnce for ValueRow {
                 button.into_any_element()
             }
         };
-        let muted = theme.muted;
+        // The menu's own hover and selection colour (the kit's PopupMenu).
+        let muted = theme.accent;
         h_flex()
             .id(self.id.clone())
-            .h(rems(1.75))
-            .pl(rems(0.5))
-            .pr(rems(0.5))
-            .gap(rems(0.5))
+            .test_support()
+            .h(dp(28.))
+            // The menu's own rows: inset 4 px from its edge, words 8 px in.
+            .mx(dp(4.))
+            .pl(dp(8.))
+            .pr(dp(8.))
+            .gap(dp(8.))
             .items_center()
-            .rounded(rems(0.375))
+            .rounded(dp(6.))
             .aria_label(name)
             .when(off, |d| d.opacity(0.5))
             .when(self.selected && !off, |d| d.bg(muted))
             .when(!self.selected && !off, |d| d.hover(move |s| s.bg(muted)))
             .when_some(act, |d, act| d.cursor_pointer().on_click(move |_, window, cx| act(window, cx)))
-            .child(words(self.label.clone()).id(part("label")).flex_1().min_w_0().truncate().text_size(rems(0.8125)))
+            .child(words(self.label.clone()).id(part("label")).flex_1().min_w_0().truncate().text_size(dp(13.)))
             .children(value)
-            .child(div().flex_none().mr(rems(-0.3125)).child(slot))
+            .child(div().flex_none().mr(dp(-5.)).child(slot))
     }
 }
 
@@ -197,7 +207,8 @@ impl ValueFooter {
 impl RenderOnce for ValueFooter {
     fn render(self, _: &mut Window, cx: &mut App) -> impl IntoElement {
         let text = self.text();
-        h_flex().px(rems(0.5)).py(rems(0.25)).child(words(text).id("value-footer").text_size(rems(0.71875)).text_color(cx.theme().muted_foreground))
+        // In line with the rows' words: 4 px inset + 8 px.
+        h_flex().px(dp(12.)).py(dp(4.)).child(words(text).id("value-footer").text_size(dp(11.5)).text_color(cx.theme().muted_foreground))
     }
 }
 

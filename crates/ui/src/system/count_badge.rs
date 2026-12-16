@@ -36,25 +36,26 @@ impl RenderOnce for CountBadge {
         let theme = cx.theme();
         let text = Self::text(self.count);
         // 3 px above the corner; one figure 5 px past it, two 7, "99+" 9.
-        let past = match text.as_ref().map(|t| t.len()).unwrap_or(0) {
-            0 | 1 => 0.3125,
-            2 => 0.4375,
-            _ => 0.5625,
+        // Sizes in rems of Jnana's 15 px.
+        let past: f32 = match text.as_ref().map(|t| t.len()).unwrap_or(0) {
+            0 | 1 => 5.,
+            2 => 7.,
+            _ => 9.,
         };
         h_flex()
             .when(text.is_none(), |badge| badge.hidden())
             .absolute()
-            .top(rems(-0.1875))
-            .right(rems(-past))
-            .h(rems(0.875))
-            .min_w(rems(0.875))
-            .px(rems(0.1875))
+            .top(rems(-3. / 15.))
+            .right(rems(-past / 15.))
+            .h(rems(14. / 15.))
+            .min_w(rems(14. / 15.))
+            .px(rems(3. / 15.))
             .justify_center()
             .items_center()
             .rounded_full()
             .bg(theme.primary)
             .text_color(theme.primary_foreground)
-            .text_size(rems(0.625))
+            .text_size(rems(10. / 15.))
             .font_weight(FontWeight::SEMIBOLD)
             .font_features(tabular_figures())
             .when_some(text, |badge, text| badge.child(text))

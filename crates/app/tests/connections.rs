@@ -192,7 +192,9 @@ fn pending_writes_show_the_pill_the_strip_and_gutter_marks_until_rolled_back(cx:
     ui.type_text(cx, &format!("SELECT 1;\n{UPDATE};"));
     open_txn(cx, id, &tab, vec![1]);
     ui.look(cx, |window, _| {
-        assert!(shown(window, gpui_kit::ElementId::Name(format!("uncommitted-{id}").into())), "the Uncommitted pill");
+        // Since phase 21 the connection header says so (the Uncommitted
+        // mark and its words, a click to the Commit bar), not a tab pill.
+        assert!(shown(window, "connection-header-txn"), "the connection header shows the open transaction");
         let strip = window.find("commit-strip");
         assert_eq!(strip.label(), Some("Not committed yet. UPDATE changed 42 rows in shop (confirm)."));
         assert!(has_visible_label(window, "Roll back") || shown(window, "commit-strip-rollback"));
@@ -206,7 +208,7 @@ fn pending_writes_show_the_pill_the_strip_and_gutter_marks_until_rolled_back(cx:
     ui.click(cx, "commit-strip-rollback");
     ui.look(cx, |window, _| {
         assert!(!shown(window, "commit-strip"));
-        assert!(!shown(window, gpui_kit::ElementId::Name(format!("uncommitted-{id}").into())));
+        assert!(!shown(window, "connection-header-txn"), "the header no longer shows a transaction");
     });
     assert_ne!(tab.read_with(cx, |t, _| t.gutter_badges()[1]), GutterBadge::Pending);
 }

@@ -847,6 +847,10 @@ fn inspector_copies_and_inserts_column_names(cx: &mut TestAppContext) {
     // a double-click does nothing.
     ui.click(cx, "navigate-back");
     assert_eq!(ui.front(cx), table);
+    // The table tab in front points the inspector at its table again, which
+    // reloads it; with no database, its details are given once more.
+    let inspector = ui.workspace.read_with(cx, |ws, _| ws.inspector().clone());
+    ui.act(cx, move |_, cx| inspector.update(cx, |i, cx| i.show_loaded(id, orders_details(), cx)));
     ui.act(cx, |w, cx| w.hover(ElementId::Name("inspector-col-status".into()), cx));
     ui.look(cx, |w, _| assert!(!shown(w, "inspector-insert-status"), "no Insert in a table tab"));
     ui.act(cx, |w, cx| w.double_click(ElementId::Name("inspector-col-customer_id".into()), cx));

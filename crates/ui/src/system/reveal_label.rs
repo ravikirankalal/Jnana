@@ -21,14 +21,15 @@ use crate::AppIcon;
 pub const REVEAL_OUT: Duration = Duration::from_millis(150);
 pub const REVEAL_IN: Duration = Duration::from_millis(100);
 
-/// The label's text size and the icon's box (DS22: 13 px label, 14 px icon).
-const LABEL_SIZE: f32 = 0.8125;
-const ICON_SIZE: f32 = 0.875;
+/// The label's text size and the icon's box (DS22: 13 px label, 14 px icon),
+/// in rems of Jnana's 15 px.
+const LABEL_SIZE: f32 = 13. / 15.;
+const ICON_SIZE: f32 = 14. / 15.;
 /// Side padding at rest (the icon centred in 24 px) and revealed.
-const PAD_REST: f32 = 0.3125;
-const PAD_OUT: f32 = 0.5;
+const PAD_REST: f32 = 5. / 15.;
+const PAD_OUT: f32 = 8. / 15.;
 /// The gap between the icon and the label once out.
-const GAP_OUT: f32 = 0.375;
+const GAP_OUT: f32 = 6. / 15.;
 
 #[derive(IntoElement)]
 pub struct RevealLabel {
@@ -133,6 +134,7 @@ impl RenderOnce for RevealLabel {
 
 #[cfg(test)]
 mod tests {
+    use gpui_kit::base::TestSupportExt as _;
     use gpui_kit::{InteractiveElement as _, TestAppContext, px};
 
     use super::*;
@@ -144,8 +146,8 @@ mod tests {
     fn the_label_comes_out_beside_the_icon(cx: &mut TestAppContext) {
         let window = harness::mount(cx, |_, _| {
             h_flex()
-                .child(div().id("rest").child(RevealLabel::new("rest-label", AppIcon::RawText, "Raw")))
-                .child(div().id("out").child(RevealLabel::new("out-label", AppIcon::RawText, "Raw").out(true)))
+                .child(div().id("rest").test_support().child(RevealLabel::new("rest-label", AppIcon::RawText, "Raw")))
+                .child(div().id("out").test_support().child(RevealLabel::new("out-label", AppIcon::RawText, "Raw").out(true)))
                 .into_any_element()
         });
         harness::look(cx, window, |window, _| {

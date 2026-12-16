@@ -16,8 +16,8 @@ use gpui_kit::component::button::{Button, ButtonVariants as _};
 use gpui_kit::component::menu::{DropdownMenu as _, PopupMenu};
 use gpui_kit::component::{ActiveTheme as _, Disableable as _, Icon, Selectable as _, Sizable as _};
 use gpui_kit::{
-    Action, Anchor, AnyElement, App, ClickEvent, Context, ElementId, IntoElement, ParentElement as _, RenderOnce, SharedString, Styled as _, Task,
-    Window, div, prelude::FluentBuilder as _, rems,
+    Action, Anchor, AnyElement, App, ClickEvent, Context, ElementId, InteractiveElement as _, IntoElement, ParentElement as _, RenderOnce,
+    SharedString, StatefulInteractiveElement as _, Styled as _, Task, Window, div, prelude::FluentBuilder as _, rems,
 };
 
 use super::{CountBadge, OnClick, RevealLabel, Tone};
@@ -258,18 +258,20 @@ impl IconButton {
             if self.dot { format!("{base}, not yet run").into() } else { base.into() }
         };
         let part = self.role == Role::MenuPart;
-        let button = Button::new(id.clone()).small().p_0().h(rems(1.5));
+        // Sizes in rems of Jnana's 15 px: 24 px tall, 24 px square at rest.
+        let button = Button::new(id.clone()).small().p_0().h(rems(24. / 15.));
         let button = if part {
-            // The narrow ▾: no label slides out of it.
+            // The narrow ▾ (16 × 24, a 12 px chevron, 4 px into the gap): no
+            // label slides out of it.
             let muted = cx.theme().muted_foreground;
             button
-                .w(rems(1.))
-                .min_w(rems(1.))
-                .ml(rems(-0.25))
-                .child(Icon::new(self.icon).text_color(muted).with_size(rems(0.75).to_pixels(window.rem_size())))
+                .w(rems(16. / 15.))
+                .min_w(rems(16. / 15.))
+                .ml(rems(-4. / 15.))
+                .child(Icon::new(self.icon).text_color(muted).with_size(rems(12. / 15.).to_pixels(window.rem_size())))
         } else {
             let reveal = RevealLabel::new(ElementId::Name(id.clone()), self.icon, self.label.clone()).out(out).strong(self.primary).hue(self.hue);
-            button.min_w(rems(1.5)).child(reveal)
+            button.min_w(rems(24. / 15.)).child(reveal)
         };
         let button = button
             .accessibility_label(name)
@@ -283,8 +285,11 @@ impl IconButton {
             Some((action, context)) if enabled => button.tooltip_with_action(tip, action.as_ref(), context),
             _ => button.tooltip(tip),
         };
+        // The hover intent listens on the wrapper, not the Button: the kit's
+        // tooltip already holds the Button's one on_hover (GPUI allows one
+        // per element).
         let hovered = hover.clone();
-        let button = button.on_hover(move |on, window, cx| {
+        let on_hover = move |on: &bool, window: &mut Window, cx: &mut App| {
             let on = *on;
             hovered.update(cx, |h, _| {
                 h.on = on;
@@ -311,7 +316,7 @@ impl IconButton {
                 }
             }
             window.refresh();
-        });
+        };
         let button = match self.on_click {
             Some(f) => button.on_click(move |e, w, cx| f(e, w, cx)),
             None => button,
@@ -322,17 +327,19 @@ impl IconButton {
         };
         let theme = cx.theme();
         div()
+            .id(SharedString::from(format!("{id}-hover")))
             .relative()
             .flex_none()
+            .on_hover(on_hover)
             .child(button)
             .when(self.dot, |wrap| {
                 // 7 px ochre, ringed in the bar's colour, 2 px past the corner.
                 wrap.child(
                     div()
                         .absolute()
-                        .top(rems(-0.125))
-                        .right(rems(-0.125))
-                        .size(rems(0.4375))
+                        .top(rems(-2. / 15.))
+                        .right(rems(-2. / 15.))
+                        .size(rems(7. / 15.))
                         .rounded_full()
                         .bg(theme.warning)
                         .border_1()
@@ -420,7 +427,7 @@ mod tests {
             let seen = seen.clone();
             gpui_kit::div()
                 .child(IconButton::in_bar("raw", AppIcon::RawText, "Raw").on_click(move |_, _, _| seen.set(seen.get() + 1)))
-                .child(IconButton::in_bar("run", AppIcon::Run, "Run table query").primary().dot(true))
+                .child(IconButton::in_bar("run", AppIcon::Run, "Run").primary().dot(true))
                 .child(IconButton::in_bar("edit", AppIcon::Write, "Edit").disabled_because("a view can't be edited"))
                 .child(IconButton::in_bar("activity", AppIcon::Activity, "Activity").tooltip("Activity for this tab · 3 rows").count(3).pressed(true))
                 .into_any_element()
@@ -430,7 +437,7 @@ mod tests {
             assert_eq!(raw.bounds().size.width, raw.bounds().size.height, "a square at rest");
             assert_eq!(raw.bounds().size.height, gpui_kit::px(24.));
             assert_eq!(raw.label(), Some("Raw"));
-            assert_eq!(window.find("run").label(), Some("Run table query, not yet run"));
+            assert_eq!(window.find("run").label(), Some("Run, not yet run"));
             assert_eq!(window.find("edit").label(), Some("Edit, a view can't be edited"));
             assert_eq!(window.find("activity").label(), Some("Activity for this tab, 3 rows"));
         });
@@ -444,7 +451,7 @@ mod tests {
     fn the_menu_part_is_narrow_and_opens_its_menu(cx: &mut TestAppContext) {
         let window = harness::mount(cx, |_, _| {
             gpui_kit::component::h_flex()
-                .gap(rems(0.5))
+                .gap(rems(8. / 15.))
                 .child(IconButton::in_bar("copy", AppIcon::Copy, "Copy"))
                 .child(IconButton::menu_part("copy-as", "Copy as…", |menu, _, _| menu.label("As CSV")))
                 .child(IconButton::in_bar("export", AppIcon::Export, "Export…").dropdown_menu(|menu, _, _| menu.label("CSV file")))

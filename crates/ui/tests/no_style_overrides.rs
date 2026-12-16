@@ -63,7 +63,7 @@ const COMPONENTS: &[(&str, &[&str])] = &[
     ("IconButton::menu_part", &["disabled_because", "tooltip"]),
     ("CountBadge::new", &[]),
     ("RevealLabel::new", &["out", "strong", "hue"]),
-    ("ColumnHeader::new", &["pin", "sort", "filter", "menu", "grouped", "revealed", "focus"]),
+    ("ColumnHeader::new", &["pin", "sort", "filter", "menu", "grouped", "revealed", "menu_open", "focus"]),
     ("DockedPanel::new", &["context", "focus", "on_close", "child"]),
     ("docked_split", &["panel"]),
     ("ViewRow::new", &["time", "current", "selected", "on_click"]),

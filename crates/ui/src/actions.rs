@@ -331,7 +331,7 @@ pub fn shortcut_reference() -> Vec<(&'static str, Box<dyn Action>, Option<&'stat
         ("Run file", Box::new(RunScript), Some(QUERY_CONTEXT)),
         ("Run statement 1–9 by number", Box::new(RunStatementN(1)), Some(QUERY_CONTEXT)),
         ("Statements of the file", Box::new(OpenStatements), Some(QUERY_CONTEXT)),
-        ("Run table query (table tabs)", Box::new(RunTableQuery), Some(QUERY_CONTEXT)),
+        ("Run (table tabs)", Box::new(RunTableQuery), Some(TABLE_CONTEXT)),
         ("Cancel running statement", Box::new(CancelRun), Some(QUERY_CONTEXT)),
         ("Explain statement", Box::new(ExplainStatement), Some(QUERY_CONTEXT)),
         ("Explain analyze (runs the statement)", Box::new(ExplainAnalyze), Some(QUERY_CONTEXT)),

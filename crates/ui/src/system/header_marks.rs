@@ -18,6 +18,7 @@ use std::cell::Cell;
 use std::rc::Rc;
 use std::sync::Arc;
 
+use gpui_kit::base::TestSupportExt as _;
 use gpui_kit::component::{ActiveTheme as _, Icon, Sizable as _, Theme, v_flex};
 use gpui_kit::{
     AnyElement, App, Bounds, ElementId, FocusHandle, FontWeight, Hsla, InteractiveElement as _, IntoElement, ParentElement as _, Pixels,
@@ -50,6 +51,7 @@ pub struct ColumnHeader {
     menu: Option<AtBounds>,
     grouped: bool,
     revealed: bool,
+    menu_open: bool,
     focus: Option<FocusHandle>,
 }
 
@@ -67,6 +69,7 @@ impl ColumnHeader {
             menu: None,
             grouped: false,
             revealed: false,
+            menu_open: false,
             focus: None,
         }
     }
@@ -107,6 +110,13 @@ impl ColumnHeader {
     /// The header is hovered or focused: every mark it offers shows.
     pub fn revealed(mut self, revealed: bool) -> Self {
         self.revealed = revealed;
+        self
+    }
+
+    /// This column's menu is open: ⌄ shows no tooltip, which would cover
+    /// the menu's first item.
+    pub fn menu_open(mut self, open: bool) -> Self {
+        self.menu_open = open;
         self
     }
 
@@ -153,7 +163,13 @@ impl MarkWords<'_> {
     }
 }
 
-/// One mark: a 16 px cell at `(left, top)` rems from the header's corner.
+/// Design pixels as rems (Jnana's rem is 15 px), so sizes follow the
+/// user's font size.
+fn dp(px: f32) -> gpui_kit::Rems {
+    rems(px / 15.)
+}
+
+/// One mark: a 16 px cell at `(left, top)` design px from the header's corner.
 struct Mark {
     key: &'static str,
     left: f32,
@@ -162,6 +178,7 @@ struct Mark {
     active: bool,
     words: SharedString,
     act: Act,
+    quiet: bool,
 }
 
 fn cell(id: &SharedString, mark: Mark, shown: bool, window: &mut Window, cx: &mut App, theme: &Theme) -> AnyElement {
@@ -177,14 +194,15 @@ fn cell(id: &SharedString, mark: Mark, shown: bool, window: &mut Window, cx: &mu
     let name = mark.words.replace(" · ", ", ");
     div()
         .id(key)
+        .test_support()
         .absolute()
-        .left(rems(mark.left))
-        .top(rems(mark.top))
-        .size(rems(1.))
+        .left(dp(mark.left))
+        .top(dp(mark.top))
+        .size(dp(16.))
         .flex()
         .items_center()
         .justify_center()
-        .rounded(rems(0.25))
+        .rounded(dp(4.))
         .track_focus(&focus)
         .tab_stop(true)
         .aria_label(SharedString::from(name))
@@ -193,10 +211,13 @@ fn cell(id: &SharedString, mark: Mark, shown: bool, window: &mut Window, cx: &mu
         .cursor_pointer()
         .hover(move |s| s.text_color(hover))
         .when(focused, |d| d.border_2().border_color(theme.primary))
-        .child(Icon::new(mark.icon).with_size(rems(0.875).to_pixels(window.rem_size())))
-        .tooltip({
-            let words = mark.words.clone();
-            move |window, cx| gpui_kit::component::tooltip::Tooltip::new(words.clone()).build(window, cx)
+        .child(Icon::new(mark.icon).with_size(dp(14.).to_pixels(window.rem_size())))
+        // No tooltip while its menu is open: it would cover the menu.
+        .when(!mark.quiet, |d| {
+            d.tooltip({
+                let words = mark.words.clone();
+                move |window, cx| gpui_kit::component::tooltip::Tooltip::new(words.clone()).build(window, cx)
+            })
         })
         .on_click(move |_, window, cx| {
             cx.stop_propagation();
@@ -220,7 +241,7 @@ impl RenderOnce for ColumnHeader {
         let words_for = mark_words(&self.name);
         let mut marks: Vec<Mark> = Vec::new();
         if let Some((pinned, act)) = self.pin.clone() {
-            marks.push(Mark { key: "pin", left: 0.5625, top: 0.5, icon: AppIcon::Pin, active: pinned, words: words_for.pin(pinned), act });
+            marks.push(Mark { key: "pin", left: 9., top: 8., icon: AppIcon::Pin, active: pinned, words: words_for.pin(pinned), act, quiet: false });
         }
         if let Some((sort, act)) = self.sort.clone() {
             let icon = match sort {
@@ -228,11 +249,11 @@ impl RenderOnce for ColumnHeader {
                 SortMark::Asc => AppIcon::SortUp,
                 SortMark::Desc => AppIcon::SortDown,
             };
-            marks.push(Mark { key: "sort", left: 1.6875, top: 0.5, icon, active: sort != SortMark::Off, words: words_for.sort(sort), act });
+            marks.push(Mark { key: "sort", left: 27., top: 8., icon, active: sort != SortMark::Off, words: words_for.sort(sort), act, quiet: false });
         }
         if let Some((condition, act)) = self.filter.clone() {
             let words = words_for.filter(condition.as_deref());
-            marks.push(Mark { key: "filter", left: 0.5625, top: 1.5625, icon: AppIcon::ColumnFilter, active: condition.is_some(), words, act });
+            marks.push(Mark { key: "filter", left: 9., top: 25., icon: AppIcon::ColumnFilter, active: condition.is_some(), words, act, quiet: false });
         }
         // ⌄ reports where it is drawn, so the menu opens under it.
         let menu_at: Rc<Cell<Bounds<Pixels>>> = window
@@ -242,13 +263,14 @@ impl RenderOnce for ColumnHeader {
         if let Some(open) = self.menu.clone() {
             let at = menu_at.clone();
             let act: Act = Rc::new(move |window, cx| open(at.get(), window, cx));
-            marks.push(Mark { key: "menu", left: 1.6875, top: 1.5625, icon: AppIcon::Expanded, active: false, words: "Column menu".into(), act });
+            let quiet = self.menu_open;
+            marks.push(Mark { key: "menu", left: 27., top: 25., icon: AppIcon::Expanded, active: false, words: "Column menu".into(), act, quiet });
         }
         // What shows on each line decides how far the words keep clear:
         // the name 33 / 15 / 0 px, the type 39 / 21 / 0 (DS22).
         let visible = |key: &str| marks.iter().any(|m| m.key == key && (shown || m.active));
-        let name_pad = if visible("sort") { 2.0625 } else if visible("pin") { 0.9375 } else { 0. };
-        let type_pad = if visible("menu") { 2.4375 } else if visible("filter") { 1.3125 } else { 0. };
+        let name_pad = if visible("sort") { 33. } else if visible("pin") { 15. } else { 0. };
+        let type_pad = if visible("menu") { 39. } else if visible("filter") { 21. } else { 0. };
         let has_menu = self.menu.is_some();
         let cells: Vec<AnyElement> = marks.into_iter().map(|m| cell(&self.id, m, shown, window, cx, &theme)).collect();
         let name_color = if active { theme.primary } else { theme.foreground };
@@ -256,18 +278,18 @@ impl RenderOnce for ColumnHeader {
             .id(SharedString::from(format!("{}-header", self.id)))
             .relative()
             .size_full()
-            .pt(rems(0.4375))
-            .px(rems(0.625))
+            .pt(dp(7.))
+            .px(dp(10.))
             .when_some(self.focus.as_ref(), |d, f| d.track_focus(f))
             .child(
                 words(self.name.clone())
                     .id(SharedString::from(format!("{}-name", self.id)))
                     .w_full()
-                    .pl(rems(name_pad))
+                    .pl(dp(name_pad))
                     .text_right()
                     .truncate()
-                    .text_size(rems(0.8125))
-                    .line_height(rems(1.125))
+                    .text_size(dp(13.))
+                    .line_height(dp(18.))
                     .font_weight(FontWeight::SEMIBOLD)
                     .text_color(name_color),
             )
@@ -275,12 +297,12 @@ impl RenderOnce for ColumnHeader {
                 words(self.type_name.clone())
                     .id(SharedString::from(format!("{}-type", self.id)))
                     .w_full()
-                    .pl(rems(type_pad))
+                    .pl(dp(type_pad))
                     .text_right()
                     .truncate()
                     .font_family(theme.mono_font_family.clone())
-                    .text_size(rems(0.71875))
-                    .line_height(rems(1.))
+                    .text_size(dp(11.5))
+                    .line_height(dp(16.))
                     .text_color(theme.muted_foreground),
             )
             .children(cells)
@@ -290,9 +312,9 @@ impl RenderOnce for ColumnHeader {
                 d.child(
                     div()
                         .absolute()
-                        .left(rems(1.6875))
-                        .top(rems(1.5625))
-                        .size(rems(1.))
+                        .left(dp(27.))
+                        .top(dp(25.))
+                        .size(dp(16.))
                         .child(canvas(move |bounds, _, _| at.set(bounds), |_, _, _, _| {}).size_full()),
                 )
             })

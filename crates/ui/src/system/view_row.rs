@@ -10,6 +10,7 @@
 
 use std::rc::Rc;
 
+use gpui_kit::base::TestSupportExt as _;
 use gpui_kit::component::{ActiveTheme as _, h_flex, v_flex};
 use gpui_kit::{
     AnyElement, App, ClickEvent, ElementId, FontWeight, InteractiveElement as _, IntoElement, ParentElement as _, RenderOnce, SharedString,
@@ -23,8 +24,13 @@ use crate::{Shortcut, sql_hl};
 /// The most lines of SQL an open row shows.
 const SQL_LINES: usize = 3;
 /// One line of the SQL block (12 / 18 mono), and its top padding.
-const SQL_LINE: f32 = 1.125;
-const SQL_PAD_Y: f32 = 0.375;
+const SQL_LINE: f32 = 18.;
+const SQL_PAD_Y: f32 = 6.;
+
+/// Design pixels as rems (Jnana's rem is 15 px).
+fn dp(px: f32) -> gpui_kit::Rems {
+    rems(px / 15.)
+}
 
 /// One past view of the table: its summary ("qty >= 2 · sort cart_id ↑ ·
 /// 2 hidden"), when it was shown, and the SQL it runs.
@@ -89,46 +95,46 @@ impl RenderOnce for ViewRow {
         let name = self.name();
         let open = self.current || self.selected;
         let line = h_flex()
-            .h(rems(1.75))
-            .px(rems(0.5))
-            .gap(rems(0.5))
+            .h(dp(28.))
+            .px(dp(8.))
+            .gap(dp(8.))
             .items_center()
             // ✓ in its own 14 px column, so every summary starts in line.
             .child(
                 div()
-                    .w(rems(0.875))
+                    .w(dp(14.))
                     .flex_none()
-                    .text_size(rems(0.8125))
+                    .text_size(dp(13.))
                     .font_weight(FontWeight::SEMIBOLD)
                     .text_color(theme.primary)
                     .when(self.current, |d| d.child("✓")),
             )
-            .child(words(self.summary.clone()).id(ElementId::NamedChild(std::sync::Arc::new(self.id.clone()), "summary".into())).flex_1().min_w_0().truncate().text_size(rems(0.8125)))
+            .child(words(self.summary.clone()).id(ElementId::NamedChild(std::sync::Arc::new(self.id.clone()), "summary".into())).flex_1().min_w_0().truncate().text_size(dp(13.)))
             .when_some(self.time.clone(), |row, time| {
                 row.child(
                     words(time)
                         .id(ElementId::NamedChild(std::sync::Arc::new(self.id.clone()), "time".into()))
                         .flex_none()
-                        .text_size(rems(0.75))
+                        .text_size(dp(12.))
                         .text_color(theme.muted_foreground),
                 )
             });
         let sql = open.then(|| {
             let hl = sql_hl::highlights(&self.sql, &theme);
             let text = StyledText::new(hl.line.clone()).with_highlights(hl.line_styles.clone());
-            div().pl(rems(1.875)).pr(rems(0.5)).pb(rems(0.5)).child(
+            div().pl(dp(30.)).pr(dp(8.)).pb(dp(8.)).child(
                 div()
                     .relative()
                     .overflow_hidden()
-                    .px(rems(0.625))
-                    .py(rems(SQL_PAD_Y))
-                    .rounded(rems(0.3125))
+                    .px(dp(10.))
+                    .py(dp(SQL_PAD_Y))
+                    .rounded(dp(5.))
                     .bg(theme.background)
                     .border_1()
                     .border_color(theme.border)
                     .font_family(theme.mono_font_family.clone())
-                    .text_size(rems(0.75))
-                    .line_height(rems(SQL_LINE))
+                    .text_size(dp(12.))
+                    .line_height(dp(SQL_LINE))
                     .text_color(theme.foreground)
                     .child(div().line_clamp(SQL_LINES).child(text))
                     // The third line fades out toward its end; with fewer
@@ -138,8 +144,8 @@ impl RenderOnce for ViewRow {
                             .absolute()
                             .left_0()
                             .right_0()
-                            .top(rems(SQL_PAD_Y + SQL_LINE * (SQL_LINES - 1) as f32))
-                            .h(rems(SQL_LINE))
+                            .top(dp(SQL_PAD_Y + SQL_LINE * (SQL_LINES - 1) as f32))
+                            .h(dp(SQL_LINE))
                             .bg(linear_gradient(90., linear_color_stop(theme.background.opacity(0.), 0.5), linear_color_stop(theme.background, 1.))),
                     ),
             )
@@ -148,9 +154,10 @@ impl RenderOnce for ViewRow {
         let muted = theme.muted;
         v_flex()
             .id(self.id)
+            .test_support()
             .w_full()
             .min_w_0()
-            .rounded(rems(0.375))
+            .rounded(dp(6.))
             .aria_label(name)
             .when(self.current, |d| d.bg(crate::tokens::primary_tint(cx)))
             .when(!self.current && self.selected, |d| d.bg(muted))
@@ -193,12 +200,12 @@ impl RenderOnce for ViewsHeading {
             .w_full()
             .child(
                 h_flex()
-                    .h(rems(1.5))
-                    .px(rems(0.5))
-                    .child(words(format!("Recent views of {}", self.table)).id("views-heading").text_size(rems(0.75)).text_color(muted)),
+                    .h(dp(24.))
+                    .px(dp(8.))
+                    .child(words(format!("Recent views of {}", self.table)).id("views-heading").text_size(dp(12.)).text_color(muted)),
             )
             .when(self.only_current, |d| {
-                d.child(h_flex().h(rems(1.75)).px(rems(0.5)).child(words(NO_OTHER_VIEWS).id("views-empty").text_size(rems(0.75)).text_color(muted)))
+                d.child(h_flex().h(dp(28.)).px(dp(8.)).child(words(NO_OTHER_VIEWS).id("views-empty").text_size(dp(12.)).text_color(muted)))
             })
     }
 }
@@ -235,13 +242,14 @@ fn foot_row(id: &'static str, label: &'static str, keys: Shortcut, on: Option<On
     let enabled = on.is_some();
     h_flex()
         .id(id)
-        .h(rems(1.75))
-        .px(rems(0.5))
-        .pl(rems(1.875))
-        .gap(rems(0.5))
-        .rounded(rems(0.375))
+        .test_support()
+        .h(dp(28.))
+        .px(dp(8.))
+        .pl(dp(30.))
+        .gap(dp(8.))
+        .rounded(dp(6.))
         .aria_label(SharedString::from(if enabled { label.to_string() } else { format!("{label}, none") }))
-        .text_size(rems(0.8125))
+        .text_size(dp(13.))
         .text_color(if enabled { theme.foreground } else { theme.muted_foreground })
         .when(!enabled, |d| d.opacity(0.5))
         .when_some(on, |d, f| d.cursor_pointer().hover(move |s| s.bg(muted)).on_click(move |e, w, cx| f(e, w, cx)))
@@ -254,7 +262,7 @@ impl RenderOnce for ViewsFooter {
     fn render(self, _: &mut Window, cx: &mut App) -> impl IntoElement {
         v_flex()
             .w_full()
-            .pt(rems(0.25))
+            .pt(dp(4.))
             .border_t_1()
             .border_color(cx.theme().border)
             .child(foot_row("views-previous", "Previous view", Shortcut::new(Box::new(PreviousView), Some(TABLE_CONTEXT)).plain(), self.previous, cx))

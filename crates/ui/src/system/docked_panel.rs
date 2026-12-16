@@ -14,6 +14,7 @@
 
 use std::rc::Rc;
 
+use gpui_kit::base::TestSupportExt as _;
 use gpui_kit::component::resizable::{ResizableState, resizable_panel, v_resizable};
 use gpui_kit::component::{ActiveTheme as _, h_flex, v_flex};
 use gpui_kit::{
@@ -187,7 +188,7 @@ fn render_panel(panel: DockedPanel, state: &Entity<ResizableState>, window: &mut
         .on_key_down(on_key)
         .child(
             div()
-                .w(rems(2.))
+                .w(rems(32. / 15.))
                 .h(px(2.))
                 .rounded_full()
                 .bg(if engaged { theme.primary } else { theme.border })
@@ -195,17 +196,17 @@ fn render_panel(panel: DockedPanel, state: &Entity<ResizableState>, window: &mut
                 .when(grip_focused, |bar| bar.h(px(4.)).border_1().border_color(theme.ring)),
         );
     let header = h_flex()
-        .h(rems(1.75))
+        .h(rems(28. / 15.))
         .flex_none()
-        .gap(rems(0.5))
-        .pl(rems(0.875))
-        .pr(rems(0.625))
-        .child(words(panel.title.clone()).id(SharedString::from(format!("{id}-title"))).text_size(rems(0.8125)).font_weight(FontWeight::SEMIBOLD))
+        .gap(rems(8. / 15.))
+        .pl(rems(14. / 15.))
+        .pr(rems(10. / 15.))
+        .child(words(panel.title.clone()).id(SharedString::from(format!("{id}-title"))).text_size(rems(13. / 15.)).font_weight(FontWeight::SEMIBOLD))
         .when_some(panel.context.clone(), |row, context| {
-            row.child(words(context).id(SharedString::from(format!("{id}-context"))).text_size(rems(0.8125)).text_color(theme.muted_foreground).truncate())
+            row.child(words(context).id(SharedString::from(format!("{id}-context"))).text_size(rems(13. / 15.)).text_color(theme.muted_foreground).truncate())
         })
         .child(div().flex_1())
-        .child(words(hint).id(SharedString::from(format!("{id}-hint"))).text_size(rems(0.75)).text_color(theme.muted_foreground))
+        .child(words(hint).id(SharedString::from(format!("{id}-hint"))).text_size(rems(12. / 15.)).text_color(theme.muted_foreground))
         .child(IconButton::in_bar(format!("{id}-close"), AppIcon::Close, format!("Close {}", panel.title)).on_click(move |_, window, cx| {
             if let Some(close) = &close {
                 close(window, cx);
@@ -213,6 +214,7 @@ fn render_panel(panel: DockedPanel, state: &Entity<ResizableState>, window: &mut
         }));
     v_flex()
         .id(SharedString::from(id.clone()))
+        .test_support()
         .key_context(DOCKED_CONTEXT)
         .size_full()
         .min_h_0()
@@ -264,7 +266,7 @@ mod tests {
             div()
                 .h(px(500.))
                 .child(
-                    docked_split("t", div().id("grid").size_full()).panel(Some(
+                    docked_split("t", div().id("grid").test_support().size_full()).panel(Some(
                         DockedPanel::new("activity", "Activity")
                             .context("this tab · lab.cart_lines")
                             .on_close(move |_, _| seen.set(seen.get() + 1))

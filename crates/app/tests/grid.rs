@@ -13,6 +13,14 @@ fn header(c: usize) -> ElementId {
     ElementId::from(("sort-header", c))
 }
 
+/// A table tab's sort mark on `column` (phase 22: the header's marks sort,
+/// not a click on the header itself). It shows while the header is hovered.
+fn sort_mark(ui: &Ui, cx: &mut TestAppContext, c: usize, column: &str) {
+    ui.act(cx, |w, cx| w.hover(header(c), cx));
+    let mark = ElementId::NamedChild(std::sync::Arc::new(ElementId::Name(format!("th-{column}").into())), "sort".into());
+    ui.click(cx, mark);
+}
+
 fn row(ix: usize) -> ElementId {
     ElementId::from(("row", ix))
 }
@@ -58,9 +66,9 @@ fn a_table_tab_has_the_table_query_bar_and_a_header_sort_reruns_it(cx: &mut Test
         ui.replay(cx, &tab, 1, orders(0));
         last
     };
-    ui.click(cx, header(2));
+    sort_mark(&ui, cx, 2, "total");
     assert_eq!(rerun(cx).as_deref(), Some("SELECT * FROM public.orders ORDER BY total LIMIT 100;"));
-    ui.click(cx, header(2));
+    sort_mark(&ui, cx, 2, "total");
     assert_eq!(rerun(cx).as_deref(), Some("SELECT * FROM public.orders ORDER BY total DESC LIMIT 100;"));
     ui.look(cx, |w, _| {
         assert!(shown(w, "sort-chip"), "the sort is a pill");
@@ -217,12 +225,19 @@ fn your_own_query_ends_edit_mode_and_asks_first_with_changes(cx: &mut TestAppCon
         ui.act(cx, move |window, cx| controls.update(cx, |c, cx| c.edit_for_test(vec!["id".into()], window, cx)));
         cx.run_until_parked();
     };
-    ui.type_text(cx, "SELECT status, count(*) FROM orders GROUP BY status");
+    // An editable statement first (a GROUP BY has no edit target), then
+    // your own query replaces it just before ⌘↵.
+    let set_sql = |cx: &mut TestAppContext, sql: &'static str| {
+        let editor = tab.read_with(cx, |t, _| t.editor().clone());
+        ui.act(cx, move |window, cx| editor.update(cx, |e, cx| e.set_value(sql, window, cx)));
+    };
+    set_sql(cx, "SELECT * FROM orders");
 
     // No pending changes: running your statement just leaves edit mode.
     start_editing(cx);
     assert!(editing(cx));
     ui.look(cx, |w, _| assert!(shown(w, "edit-strip")));
+    set_sql(cx, "SELECT status, count(*) FROM orders GROUP BY status");
     let runs = ui.run_requests(cx, &tab).len();
     ui.press(cx, "secondary-enter");
     cx.run_until_parked();
@@ -232,9 +247,11 @@ fn your_own_query_ends_edit_mode_and_asks_first_with_changes(cx: &mut TestAppCon
 
     // Pending changes: the Done prompt first; Discard leaves and runs it.
     ui.settle_connection(cx);
+    set_sql(cx, "SELECT * FROM orders");
     start_editing(cx);
     let controls = tab.read_with(cx, |t, _| t.results_controls().clone());
     ui.act(cx, move |_, cx| controls.update(cx, |c, cx| c.delete_first_row_for_test(cx)));
+    set_sql(cx, "SELECT status, count(*) FROM orders GROUP BY status");
     let runs = ui.run_requests(cx, &tab).len();
     ui.press(cx, "secondary-enter");
     cx.run_until_parked();
