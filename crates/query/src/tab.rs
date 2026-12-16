@@ -2462,7 +2462,8 @@ impl QueryTab {
                 let rs = ResultSet { columns, cells: Vec::new(), truncated: false };
                 let mut grid = ResultsGrid::new(rs, window, cx);
                 // A table tab's headers carry the marks (Q22-3).
-                if self.table.is_some() {
+                let is_table = self.table.is_some();
+                if is_table {
                     grid.set_header_marks(Some(crate::grid::HeaderMarks::default()));
                     grid.fit_to_sample(window, cx);
                 }
@@ -2473,7 +2474,8 @@ impl QueryTab {
                         .cell_selectable(true)
                         .row_selectable(true)
                         .row_header(false)
-                        .col_movable(false)
+                        // A table tab's headers drag to move (Q22-4).
+                        .col_movable(is_table)
                         // A header click sorts; it does not select the column.
                         .col_selectable(false)
                         .sortable(true)

@@ -90,6 +90,8 @@ pub enum GridRequest {
     Group(Option<usize>),
     /// A grouped row double-clicked: its rows, filtered to its value.
     OpenGroup { column: usize, value: Option<String> },
+    /// A table tab's header ⌄: its column menu, under the mark at `at`.
+    OpenColumnMenu { column: usize, at: gpui_kit::Bounds<Pixels> },
 }
 
 /// Why a table tab's result has no rows, for the empty state (a regular
@@ -198,6 +200,9 @@ pub struct ResultsGrid {
     on_request: Option<RequestHandler>,
     /// A table tab's headers; `None` in a query tab.
     marks: Option<HeaderMarks>,
+    /// The data columns in the order the user moved them to (a table
+    /// tab's Move left / right and header drags); `None`: the server's.
+    moved: Option<Vec<usize>>,
     /// The data column whose header the pointer is on (its marks show).
     hovered_header: Option<usize>,
     header_menu: Option<HeaderMenu>,
@@ -238,6 +243,7 @@ impl ResultsGrid {
             empty_note: None,
             on_request: None,
             marks: None,
+            moved: None,
             hovered_header: None,
             header_menu: None,
         }
@@ -399,7 +405,14 @@ impl ResultsGrid {
 
     fn update_view(&mut self) {
         let hidden = &self.hidden;
-        self.view = pins::display_order(self.columns.len(), &self.pinned).into_iter().filter(|c| !hidden.contains(c)).collect();
+        // Pinned first (in pin order), then the rest in the order the user
+        // moved them to (the server's until then).
+        let mut view: Vec<usize> = self.pinned.clone();
+        match &self.moved {
+            Some(order) => view.extend(order.iter().copied().filter(|c| !self.pinned.contains(c))),
+            None => view = pins::display_order(self.columns.len(), &self.pinned),
+        }
+        self.view = view.into_iter().filter(|c| !hidden.contains(c)).collect();
         self.refresh_find();
     }
 
@@ -410,6 +423,62 @@ impl ResultsGrid {
             self.hidden.insert(c);
             self.update_view();
         }
+    }
+
+    /// The order the user moved the columns to; `None` is the server's.
+    pub fn moved_columns(&self) -> Option<&[usize]> {
+        self.moved.as_deref()
+    }
+
+    /// Sets the moved order (unknown and repeated columns dropped, missing
+    /// ones after); `None` goes back to the server's.
+    pub fn set_moved_columns(&mut self, order: Option<Vec<usize>>) {
+        self.moved = order.map(|order| {
+            let n = self.columns.len();
+            let mut kept: Vec<usize> = Vec::with_capacity(n);
+            for c in order {
+                if c < n && !kept.contains(&c) {
+                    kept.push(c);
+                }
+            }
+            let missing: Vec<usize> = (0..n).filter(|c| !kept.contains(c)).collect();
+            kept.extend(missing);
+            kept
+        });
+        if self.moved.as_ref().is_some_and(|m| m.iter().copied().eq(0..self.columns.len())) {
+            self.moved = None;
+        }
+        self.update_view();
+    }
+
+    /// The shown column next to data column `c` on the left (`delta` -1) or
+    /// right (+1), within its region (pinned or not): where Move left /
+    /// right takes it. `None` at the region's edge.
+    pub fn move_target(&self, c: usize, delta: isize) -> Option<usize> {
+        let pos = self.view.iter().position(|x| *x == c)?;
+        let to = pos.checked_add_signed(delta)?;
+        let other = *self.view.get(to)?;
+        (self.is_pinned(other) == self.is_pinned(c)).then_some(other)
+    }
+
+    /// Move left / right: data column `c` swaps places with its shown
+    /// neighbour (pinned columns change their pin order).
+    pub fn move_by(&mut self, c: usize, delta: isize) {
+        let Some(other) = self.move_target(c, delta) else { return };
+        if self.is_pinned(c) {
+            let (a, b) = (self.pinned.iter().position(|x| *x == c), self.pinned.iter().position(|x| *x == other));
+            if let (Some(a), Some(b)) = (a, b) {
+                self.pinned.swap(a, b);
+            }
+            self.update_view();
+            return;
+        }
+        let mut order = self.moved.clone().unwrap_or_else(|| (0..self.columns.len()).collect());
+        let (a, b) = (order.iter().position(|x| *x == c), order.iter().position(|x| *x == other));
+        if let (Some(a), Some(b)) = (a, b) {
+            order.swap(a, b);
+        }
+        self.set_moved_columns(Some(order));
     }
 
     pub fn show_all_columns(&mut self) {
@@ -1161,6 +1230,12 @@ impl ResultsGrid {
             })
             .menu(move |at, window, cx| {
                 let Some(t) = menu_t.upgrade() else { return };
+                // A table tab's own column menu (values, stays open); the
+                // popup menu only without one.
+                if let Some(handler) = t.read(cx).delegate().request_handler() {
+                    handler(GridRequest::OpenColumnMenu { column: c, at }, window, cx);
+                    return;
+                }
                 let weak = menu_t.clone();
                 let name = menu_name.clone();
                 let menu = PopupMenu::build(window, cx, move |menu, _, cx| Self::column_menu(menu, weak.clone(), c, name.clone(), hidden, pinned, cx));
@@ -1325,11 +1400,46 @@ impl TableDelegate for ResultsGrid {
         // sorted column and on hover.
         Column::new(SharedString::from(format!("c{c}")), SharedString::from(col.name.clone()))
             .width(self.widths[c])
-            .movable(false)
+            // A table tab's headers drag to move (Q22-4).
+            .movable(self.marks.is_some())
             // Pinned columns follow the leading columns, so they are the
             // leading fixed columns the table needs; it draws the edge after them.
             .when(self.is_pinned(c), |c| c.fixed_left())
             .when(self.right_aligned(col.kind), |c| c.text_right())
+    }
+
+    /// A header dragged in a table tab (the table moves its own column
+    /// layout, widths included; within the pinned or unpinned columns
+    /// only): the view and the moved order follow.
+    fn move_column(&mut self, col_ix: usize, to_ix: usize, _: &mut Window, cx: &mut Context<TableState<Self>>) {
+        let lead = self.lead();
+        let (Some(from), Some(to)) = (col_ix.checked_sub(lead), to_ix.checked_sub(lead)) else { return };
+        if from >= self.view.len() || to >= self.view.len() {
+            return;
+        }
+        let c = self.view[from];
+        let mut view = self.view.clone();
+        view.remove(from);
+        view.insert(to, c);
+        if self.is_pinned(c) {
+            self.pinned = view.iter().copied().filter(|x| self.pinned.contains(x)).collect();
+            self.remember_pins(cx);
+        } else {
+            // In the full order, right after the shown column now before it.
+            let mut order = self.moved.clone().unwrap_or_else(|| (0..self.columns.len()).collect());
+            order.retain(|x| *x != c);
+            let at = match to.checked_sub(1).map(|p| view[p]).filter(|p| !self.is_pinned(*p)) {
+                Some(before) => order.iter().position(|x| *x == before).map_or(0, |i| i + 1),
+                None => order.iter().position(|x| view[to..].contains(x)).unwrap_or(0),
+            };
+            order.insert(at, c);
+            self.moved = Some(order);
+            if self.moved.as_ref().is_some_and(|m| m.iter().copied().eq(0..self.columns.len())) {
+                self.moved = None;
+            }
+        }
+        self.view = view;
+        self.refresh_find();
     }
 
     fn perform_sort(&mut self, col_ix: usize, sort: ColumnSort, _: &mut Window, _: &mut Context<TableState<Self>>) {

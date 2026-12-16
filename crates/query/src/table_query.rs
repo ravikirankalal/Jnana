@@ -46,6 +46,7 @@ use crate::logic::compare_cells;
 use crate::tab::QueryTab;
 
 mod agent;
+mod column_menu;
 mod views_ui;
 pub use agent::{AgentFilter, PendingChange, PendingKind, TableRows, filter_op, not_null_error};
 
@@ -181,10 +182,15 @@ pub struct ResultsControls {
     run_pending: bool,
     /// The Views list is open (Q22-5).
     views_open: bool,
+    views_menu: Option<Entity<views_ui::ViewsMenu>>,
     /// Which of the table's listed views the grid shows (0: the newest).
     view_at: usize,
     /// A view being shown whose columns go on when its rows arrive.
     pending_view: Option<crate::views::TableView>,
+    /// Column values computing (Q22-6), by where they are kept.
+    aggregates: std::collections::HashMap<String, column_menu::RunningAggregate>,
+    /// A table tab's column menu, open under a header's ⌄.
+    column_menu: Option<column_menu::OpenColumnMenu>,
     _meta_task: Option<Task<()>>,
     _subscriptions: Vec<Subscription>,
 }
@@ -230,8 +236,11 @@ impl ResultsControls {
             agent_set: None,
             run_pending: false,
             views_open: false,
+            views_menu: None,
             view_at: 0,
             pending_view: None,
+            aggregates: Default::default(),
+            column_menu: None,
             _meta_task: None,
             _subscriptions: subscriptions,
         }
@@ -464,6 +473,7 @@ impl ResultsControls {
                 };
                 self.query_changed(window, cx);
             }
+            GridRequest::OpenColumnMenu { column: c, at } => self.open_column_menu(c, at, window, cx),
             // A group's rows: the grouping goes, its value becomes a filter.
             GridRequest::OpenGroup { column: c, value } => {
                 let Some(col) = column(c, cx) else { return };
@@ -1312,6 +1322,7 @@ impl ResultsControls {
             .w_full()
             .children(self.render_strip(cx))
             .children(self.render_bar(cx))
+            .children(self.render_column_menu())
             .into_any_element()
     }
 
@@ -1533,6 +1544,27 @@ impl ResultsControls {
                     .child(remove("remove-group".into(), "Stop grouping".into()).on_click(cx.listener(|this, _, window, cx| {
                         this.query.group = None;
                         this.query_changed(window, cx);
+                    }))),
+            );
+        }
+        // Hidden columns (Q22-4): how many, and × shows them all again.
+        let hidden = self.grid().map(|g| g.read(cx).delegate().hidden_count()).unwrap_or(0);
+        if is_table && hidden > 0 {
+            row = row.child(
+                chip("hidden-chip".into())
+                    .child(
+                        h_flex()
+                            .pl_2()
+                            .pr(rems(0.1333))
+                            .h_full()
+                            .items_center()
+                            .text_color(theme.muted_foreground)
+                            .child(SharedString::from(format!("{hidden} hidden"))),
+                    )
+                    .child(remove("show-hidden".into(), "Show hidden columns".into()).on_click(cx.listener(|this, _, _, cx| {
+                        if let Some(grid) = this.grid() {
+                            grid.update(cx, |t, cx| ResultsGrid::relayout(t, cx, ResultsGrid::show_all_columns));
+                        }
                     }))),
             );
         }
