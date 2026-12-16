@@ -318,3 +318,28 @@ Seen in Run 2, not bugs:
 - A typed statement took the name "Agent's own transaction": Jnana remembers a name per connection and SQL (`names` table), and Run 1 had given that SQL this name.
 - The status bar said "Qa19Bot is waiting for your OK" while the write waited for the user's Commit, not a card (nit: could say "for your Commit or Roll back").
 - The agent's own `begin; update; commit;` (C8) shows as three blocks; the one-block view (canvas P12–P14) is for the user's own transactions.
+
+## Run 7: 16 Dec 2026, on-screen check of phase 21b boards AC, AN, WC, TB, LN4 (debug build of the full build queued 17:07 IST)
+
+Claude drove the app as Qa23Bot (program "Claude Code") in its own store, 17:07–17:24 IST (the on-screen driving then stalled, see below), 2x shots. `jnana_tt` created in the `postgres` database and dropped outside the app; the foreign `jnana_tt` in `shop` was left alone. Maria saw only zero-row writes, rolled back.
+
+| Item | Result |
+|---|---|
+| 1 Tabs | partial: ✓ query, terminal, table and view tabs open at the end of the strip; ✓ only scratch is pinned (⌘W does not close it); ✓ ⌘W brings the right-hand neighbour forward (left when last). ✗ ⌘⇧T reopens a closed table or view tab at the END of the strip, not "in the place it had, in front" (customers and revenue_by_country, twice). Not tested: drag, "Recently closed" in the tab list |
+| 2 Preferences › Agents (940×712) | ✓ "Let agents connect" top right; one table (Agent, Status, Always allow writes + Since, Remove); foot "Add to Claude Code" + Copy command; While agents work; Code runs; no Agent mode column, no Yours, no › |
+| 3 Connection dialog | ✓ one Safety page (Read-only, Reconnect, Row limit, Statement timeout, Keep results); no agents, no Confirm commits; saving an edit (also with reconnect) keeps the terminal's Autocommit tick |
+| 4 Connects | ✓ first connect: "Allow Qa23Bot to use Jnana?" (Don't allow Esc, Allow ↵); later connect: toast "Qa23Bot connected" bottom right, a click opens the Agent panel |
+| 5 Write card in your terminal | ✓ read runs; write card "Claude Code wants to write in Shop", reason, Deny Esc, Allow ↵, ▾ Always allow writes ⌘↵; prompt hidden while waiting; tick on: "Allowed · time", Autocommitted, prompt back; tick off: "Allowed · time", agent-owned open transaction; Deny: "Denied · time", agent told Not run |
+| 6 Always allow writes | ✓ from the card: next write on Shop, on Maria and on Maria set to Production ran with no card; switch off in Preferences: card returns (Denied); Read-only (Safety page) refuses the agent ("Not run: Shop is read-only") and your own write in the terminal ("Refused") |
+| 7 ask_to_run | ✓ Run box under the prompt, one Run ↵, Esc does nothing; Run: "-- written by Claude Code · run by you · time", no card; no answer: "Not run · no answer", agent told `not_run`/`no_answer`, ↑ brings the statement back |
+| 8 No safety question for agents | ✓ agent UPDATE with no WHERE: card only, ran; your own: "Run anyway" / Esc; `jnana.ask_user` is not a function |
+| 9 Autocommit end line, LN4 | ✓ "-- committed by Autocommit · time" on a write with the tick on, none with it off; lock wait: "Waits for your open transaction: Commit or Roll back", status bar "Qa23Bot is waiting for your Commit or Roll back on Shop", Commit bar in your terminal with "The agent is waiting for your Commit or Roll back"; Roll back lets the agent's write go |
+
+Seen in Run 7:
+- ✗ Item 1: ⌘⇧T puts a reopened table or view tab at the end, not in its old place and in front (shots `r7-01-tabs-f-before.png`, `r7-01-tabs-f-after.png`). Empty query tabs and terminals are not reopened; a discarded modified query comes back as a new "Query N".
+- ✗ Naming: card title, block headers, "-- written by", "You chose Always allow … writes" say the program name ("Claude Code"); the sidebar, status bar and Activity say the session name (Qa23Bot); the lock-wait sidebar and Commit bar say "The agent". Boards say {agent}.
+- Nit: the lock-wait block's elapsed "34.0 s" is clipped in the narrow margin column.
+- Nit: the card's ▾ often needs a second click to open.
+- Nit: the Autocommit tick is not shown in a Production terminal (Maria set to Production): the prompt row shows only the time.
+- Nit: saving the Edit connection dialog rewrote Shop's `confirm_commits` from true to false (the dialog has no such field now).
+- Environment: after the Read-only save at 17:23 the window stopped repainting (screenshots frozen) and clicks by coordinates missed; between 17:24 and 18:31 two stray scripts were created in the QA scripts folder and the sidebar width changed (not by Claude's commands). Removed/restored afterwards.
