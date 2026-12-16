@@ -27,3 +27,22 @@ pub fn activity(window: &mut Window, cx: &mut App) -> Option<ActivityPane> {
     let factory = cx.try_global::<ActivityFactory>()?.0;
     Some(factory(window, cx))
 }
+
+/// Which log entries a scoped Activity pane keeps (phase 22: one table
+/// tab's own, for its docked panel).
+pub type ActivityScope = Rc<dyn Fn(&jnana_db::ActivityEntry) -> bool>;
+
+struct ScopedActivityFactory(fn(ActivityScope, &mut Window, &mut App) -> ActivityPane);
+impl Global for ScopedActivityFactory {}
+
+/// The shell registers how a scoped Activity pane is made, once at startup.
+pub fn register_activity_for(factory: fn(ActivityScope, &mut Window, &mut App) -> ActivityPane, cx: &mut App) {
+    cx.set_global(ScopedActivityFactory(factory));
+}
+
+/// A new Activity pane showing only the entries `scope` keeps, its count
+/// theirs; `None` until the shell registered one.
+pub fn activity_for(scope: ActivityScope, window: &mut Window, cx: &mut App) -> Option<ActivityPane> {
+    let factory = cx.try_global::<ScopedActivityFactory>()?.0;
+    Some(factory(scope, window, cx))
+}
