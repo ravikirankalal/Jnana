@@ -29,6 +29,7 @@ mod table_load;
 mod table_query;
 mod table_state;
 pub mod txn;
+pub mod views;
 
 pub use export::ExportFormat;
 pub use formats::{FormatOptions, ResultRows, TextFormat};

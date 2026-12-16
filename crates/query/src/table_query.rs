@@ -326,6 +326,7 @@ impl ResultsControls {
         });
         let local = (self.table.is_none() && self.query.is_refined()).then(|| self.query.clone());
         let server_sort = if from_table { self.query.sorts.first().cloned() } else { None };
+        let applied = self.query.clone();
         let find = self.find.read(cx).is_open().then(|| self.find.read(cx).query(cx));
         // Why the table query's result is empty: its filters, or the table.
         let empty_note = match (&self.table, from_table) {
@@ -340,6 +341,10 @@ impl ResultsControls {
             if let Some((name, desc)) = server_sort {
                 let c = grid.column_index(&name);
                 grid.set_server_sort(c.map(|c| (c, desc)));
+            }
+            // A table tab's header marks: each filtered column's condition.
+            if grid.header_marks().is_some() && from_table {
+                grid.set_header_marks(Some(marks_for(&applied, grid)));
             }
             if local.is_some() {
                 grid.set_local_query(local);
@@ -429,6 +434,27 @@ impl ResultsControls {
             }
             GridRequest::ClearFilters => {
                 self.query.filters.clear();
+                self.query_changed(window, cx);
+            }
+            GridRequest::Group(c) => {
+                self.query.group = match c {
+                    Some(c) => match column(c, cx) {
+                        Some(col) => Some(col.name),
+                        None => return,
+                    },
+                    None => None,
+                };
+                self.query_changed(window, cx);
+            }
+            // A group's rows: the grouping goes, its value becomes a filter.
+            GridRequest::OpenGroup { column: c, value } => {
+                let Some(col) = column(c, cx) else { return };
+                self.query.group = None;
+                let filter = match value {
+                    None => Filter::new(&col.name, &col.type_name, FilterOp::IsNull, ""),
+                    Some(v) => Filter::new(&col.name, &col.type_name, FilterOp::Eq, v),
+                };
+                self.query.filters.push(filter);
                 self.query_changed(window, cx);
             }
         }
@@ -674,6 +700,10 @@ impl ResultsControls {
         // A read-only connection refuses writes: say so before anything else.
         if let Some(reason) = self.connection.and_then(|id| read_only_reason(id, cx)) {
             return EditAvailability::Disabled(reason.into());
+        }
+        // Counts per value are not rows (Q22-4).
+        if let Some(group) = &self.applied.group {
+            return EditAvailability::Disabled(format!("Grouped by {group}: double-click a group to edit its rows.").into());
         }
         match &self.meta {
             TableMeta::Ready { is_view: true, .. } => {
@@ -1228,28 +1258,26 @@ impl ResultsControls {
             EditAvailability::Disabled(reason) => (false, reason.to_string(), None),
             _ => (true, "Edit rows".into(), None),
         };
-        let button = Button::new("edit-mode")
-            .ghost()
-            .small()
-            .icon(gpui_kit::assets::IconName::Pencil)
-            .label("Edit")
-            .selected(self.editing)
-            .toggled(self.editing)
-            .disabled(!enabled)
+        // DS22 part 1: an icon button at rest; unavailable, it says why.
+        let button = jnana_ui::IconButton::in_bar("edit-mode", AppIcon::Write, "Edit")
+            .pressed(self.editing)
+            .expanded(self.editing)
+            .tooltip(if self.editing { "Leave edit mode" } else { "Edit rows" })
+            .shortcut(Box::new(jnana_ui::actions::ToggleEditMode), Some(QUERY_CONTEXT))
             .on_click(cx.listener(|this, _, window, cx| this.toggle_edit(window, cx)));
+        let button = if enabled {
+            button
+        } else {
+            let why = match after {
+                Some(after) => format!("{before} {after}"),
+                None => before,
+            };
+            button.disabled_because(why)
+        };
         Some(
             h_flex()
                 .items_center()
-                .child(
-                    // A disabled button gets no hover: the wrapper carries the reason.
-                    div()
-                        .id("edit-mode-tip")
-                        .child(button)
-                        .tooltip(move |window, cx| {
-                            let (before, after) = (before.clone(), after.clone());
-                            Tooltip::element(move |_, _| edit_tip(before.clone(), after.clone())).build(window, cx)
-                        }),
-                )
+                .child(button)
                 // A hairline between Edit and the result's commands (1 px by design).
                 .child(div().mx_1().w(px(1.)).h(rems(1.0667)).bg(theme.border))
                 .into_any_element(),
@@ -1462,6 +1490,27 @@ impl ResultsControls {
                     }))),
             );
         }
+        // Grouped (Q22-4): the count per value of one column.
+        if let Some(group) = self.query.group.clone() {
+            row = row.child(
+                chip("group-chip".into())
+                    .child(
+                        h_flex()
+                            .gap_1()
+                            .pl_2()
+                            .pr(rems(0.1333))
+                            .h_full()
+                            .items_center()
+                            .text_color(theme.foreground)
+                            .child(div().text_color(theme.muted_foreground).child("Grouped by"))
+                            .child(SharedString::from(group.clone())),
+                    )
+                    .child(remove("remove-group".into(), "Stop grouping".into()).on_click(cx.listener(|this, _, window, cx| {
+                        this.query.group = None;
+                        this.query_changed(window, cx);
+                    }))),
+            );
+        }
         let me = cx.entity().downgrade();
         let panel = self.filters.clone();
         let open = self.filters_open;
@@ -1584,13 +1633,7 @@ impl ResultsControls {
                     .child(gpui_kit::StyledText::new(SharedString::from(sql)).with_highlights(highlights)),
             )
             .child(
-                Button::new("copy-table-query")
-                    .ghost()
-                    .xsmall()
-                    .icon(AppIcon::Copy)
-                    .accessibility_label("Copy query")
-                    .tooltip("Copy query")
-                    .on_click(move |_, _, cx| cx.write_to_clipboard(ClipboardItem::new_string(copy.clone()))),
+                jnana_ui::IconButton::in_bar("copy-table-query", AppIcon::Copy, "Copy query").on_click(move |_, _, cx| cx.write_to_clipboard(ClipboardItem::new_string(copy.clone()))),
             )
             .into_any_element()
     }
@@ -1615,13 +1658,12 @@ impl ResultsControls {
             .gap_1()
             .items_center()
             .child(
-                Button::new("run-table-query")
-                    .ghost()
-                    .xsmall()
-                    .icon(AppIcon::Run)
-                    .text_color(theme.primary)
-                    .accessibility_label(if self.run_pending { "Run table query, not yet run" } else { "Run table query" })
-                    .tooltip_with_action("Run table query", &RunTableQuery, Some(QUERY_CONTEXT))
+                // The dot: what the bar says isn't what the grid shows (TT7).
+                jnana_ui::IconButton::in_bar("run-table-query", AppIcon::Run, "Run")
+                    .primary()
+                    .dot(self.run_pending)
+                    .tooltip(if self.run_pending { "Run table query, not yet run" } else { "Run table query" })
+                    .shortcut(Box::new(RunTableQuery), Some(QUERY_CONTEXT))
                     .on_click(cx.listener(|this, _, window, cx| this.run_table(window, cx))),
             )
             .child(
@@ -1648,8 +1690,10 @@ impl ResultsControls {
             .into_any_element()
     }
 
-    /// "+ Add row" under the rows in edit mode, then the paging line.
-    pub fn render_below(&mut self, cx: &mut Context<Self>) -> AnyElement {
+    /// "+ Add row" under the rows in edit mode, then the paging line. A
+    /// table tab gives the line's `end` (its Activity toggle, Q22-7) and
+    /// always has the line.
+    pub fn render_below(&mut self, end: Option<AnyElement>, cx: &mut Context<Self>) -> AnyElement {
         let theme = cx.theme().clone();
         let add_row = self.editing.then(|| {
             h_flex()
@@ -1668,9 +1712,20 @@ impl ResultsControls {
                         .on_click(cx.listener(|this, _, window, cx| this.add_row(window, cx))),
                 )
         });
-        let paging = self.shows_paging().then(|| {
+        let grouped = self.applied.group.is_some() && self.shown.as_ref().is_some_and(|s| s.from_table);
+        let more = self.shows_paging();
+        let always = end.is_some();
+        let paging = (more || grouped || always).then(|| {
+            let has_grid = self.grid().is_some();
             let rows = self.grid().map(|g| g.read(cx).delegate().fetched_rows()).unwrap_or(0);
             let loading = self.paging.is_some();
+            // "4 groups · double-click one to see its rows" (Q22-4).
+            let count = match (grouped, rows) {
+                (true, 1) => "1 group".to_string(),
+                (true, n) => format!("{} groups", jnana_db::fmt::count(n as u64)),
+                (false, 1) => "1 row".to_string(),
+                (false, n) => format!("{} rows", jnana_db::fmt::count(n as u64)),
+            };
             h_flex()
                 .id("paging")
                 .test_support()
@@ -1689,10 +1744,13 @@ impl ResultsControls {
                     h_flex()
                         .gap_1p5()
                         .items_center()
-                        .child(format!("{} {}", jnana_db::fmt::count(rows as u64), if rows == 1 { "row" } else { "rows" }))
-                        .child("·")
+                        .when(has_grid, |this| this.child(count))
+                        .when(grouped, |this| this.child("·").child("double-click one to see its rows"))
+                        .when(more, |this| this.child("·"))
                         .map(|this| {
-                            if loading {
+                            if !more {
+                                this
+                            } else if loading {
                                 this.child("Loading…")
                             } else {
                                 this.child(
@@ -1718,7 +1776,7 @@ impl ResultsControls {
                             }
                         }),
                 )
-                .child(div())
+                .child(h_flex().items_center().children(end))
         });
         let note = self.render_agent_note(cx);
         v_flex().flex_none().w_full().children(note).children(add_row).children(paging).into_any_element()
@@ -1774,18 +1832,28 @@ impl ResultsControls {
     }
 }
 
-/// The Edit toggle's tooltip: wrapped at 300 px, with the table query's
-/// key as a key cap between `before` and `after` when there is an `after`.
-fn edit_tip(before: String, after: Option<String>) -> impl IntoElement {
-    let words = |text: &str| text.split_whitespace().map(|w| div().child(SharedString::from(w.to_string()))).collect::<Vec<_>>();
-    h_flex()
-        .flex_wrap()
-        .max_w(rems(20.))
-        .gap_x(rems(0.25))
-        .children(words(&before))
-        .when_some(after, |this, after| {
-            this.child(jnana_ui::Shortcut::new(Box::new(RunTableQuery), Some(QUERY_CONTEXT))).children(words(&after))
-        })
+/// The header marks a table query gives its grid: each filtered column's
+/// conditions ("qty >= 2", joined by "and" or "or"), the grouped column.
+fn marks_for(query: &TableQuery, grid: &ResultsGrid) -> crate::grid::HeaderMarks {
+    let mut filters: Vec<(usize, String)> = Vec::new();
+    let join = if query.any { " or " } else { " and " };
+    for f in &query.filters {
+        let Some(c) = grid.column_index(&f.column) else { continue };
+        let mut text = format!("{} {}", f.column, f.op.label(f.kind()));
+        if f.op.takes_value() {
+            text.push(' ');
+            text.push_str(&f.value_label());
+        }
+        match filters.iter_mut().find(|(fc, _)| *fc == c) {
+            Some((_, existing)) => {
+                existing.push_str(join);
+                existing.push_str(&text);
+            }
+            None => filters.push((c, text)),
+        }
+    }
+    let group = query.group.as_deref().and_then(|g| grid.column_index(g));
+    crate::grid::HeaderMarks { filters, group }
 }
 
 /// Scrolls to a match (its tint marks it; the selection stays put).

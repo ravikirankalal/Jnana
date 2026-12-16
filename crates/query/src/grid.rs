@@ -86,6 +86,10 @@ pub enum GridRequest {
     FilterValue { column: usize, value: Option<String>, exclude: bool },
     /// "Clear filters" on the empty state: drop every filter.
     ClearFilters,
+    /// "Group by {column}" (a data column) or "Stop grouping" (`None`).
+    Group(Option<usize>),
+    /// A grouped row double-clicked: its rows, filtered to its value.
+    OpenGroup { column: usize, value: Option<String> },
 }
 
 /// Why a table tab's result has no rows, for the empty state (a regular
@@ -108,6 +112,26 @@ pub struct EmptyText {
 }
 
 pub type RequestHandler = Rc<dyn Fn(GridRequest, &mut Window, &mut App)>;
+
+/// A table tab's headers (phase 22, Q22-3, DS22 part 2): the header marks
+/// at the left edge, the name and type right-aligned, every value
+/// right-aligned in the value font. Query tabs keep their headers.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct HeaderMarks {
+    /// Each filtered data column's condition, as its mark names it
+    /// ("qty >= 2").
+    pub filters: Vec<(usize, String)>,
+    /// The data column the rows are grouped by.
+    pub group: Option<usize>,
+}
+
+/// The column menu opened from a header's ⌄: the data column, where ⌄ is.
+struct HeaderMenu {
+    column: usize,
+    at: gpui_kit::Bounds<Pixels>,
+    menu: Entity<PopupMenu>,
+    _subscription: Subscription,
+}
 
 /// A cell being typed into in edit mode.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -172,6 +196,11 @@ pub struct ResultsGrid {
     /// Why a table tab's result is empty (see [`EmptyNote`]).
     empty_note: Option<EmptyNote>,
     on_request: Option<RequestHandler>,
+    /// A table tab's headers; `None` in a query tab.
+    marks: Option<HeaderMarks>,
+    /// The data column whose header the pointer is on (its marks show).
+    hovered_header: Option<usize>,
+    header_menu: Option<HeaderMenu>,
 }
 
 impl ResultsGrid {
@@ -208,7 +237,30 @@ impl ResultsGrid {
             agent_cells: BTreeSet::new(),
             empty_note: None,
             on_request: None,
+            marks: None,
+            hovered_header: None,
+            header_menu: None,
         }
+    }
+
+    /// Draws a table tab's headers and cells (see [`HeaderMarks`]); `None`
+    /// keeps a query tab's. Call `fit_to_sample` after turning them on.
+    pub fn set_header_marks(&mut self, marks: Option<HeaderMarks>) {
+        self.marks = marks;
+    }
+
+    pub fn header_marks(&self) -> Option<&HeaderMarks> {
+        self.marks.as_ref()
+    }
+
+    /// Whether every value is right-aligned in the value font (a table
+    /// tab), else by its kind.
+    fn right_aligned(&self, kind: ValueKind) -> bool {
+        self.marks.is_some() || kind.right_aligned()
+    }
+
+    fn mono(&self, kind: ValueKind) -> bool {
+        self.marks.is_some() || mono_kind(kind)
     }
 
     /// Where header and menu commands about the query go (sort, filter).
@@ -964,7 +1016,21 @@ impl ResultsGrid {
     /// header name's drawn width.
     fn content_width(&self, c: usize, rows: usize, max_chars: usize, name: Pixels, m: &Metrics) -> Pixels {
         let col = &self.columns[c];
-        let char_w = if mono_kind(col.kind) { m.mono } else { m.sans };
+        let char_w = if self.mono(col.kind) { m.mono } else { m.sans };
+        // A table tab's header: the marks' 2 × 2 block left of the words,
+        // the type always shown.
+        if self.marks.is_some() {
+            let widest = (0..rows)
+                .map(|r| match self.value(r, c) {
+                    None => 4,
+                    Some(v) => v.lines().next().unwrap_or("").chars().count().min(max_chars),
+                })
+                .max()
+                .unwrap_or(0);
+            let block = m.header_icons;
+            let type_width = m.mono * col.type_name.chars().count() as f32;
+            return (char_w * widest as f32).max(name.max(type_width) + block);
+        }
         let widest = (0..rows)
             .map(|r| match self.value(r, c) {
                 None => 4, // NULL
@@ -1017,11 +1083,20 @@ impl ResultsGrid {
         };
         let hide = table.clone();
         let show = table.clone();
+        // A table tab groups by a column (Q22-4): the count per value.
+        let group = table.upgrade().and_then(|t| t.read(cx).delegate().marks.as_ref().map(|m| m.group));
         let mut menu = menu
             .item(PopupMenuItem::new("Sort ascending").on_click(request(GridRequest::Sort(c, Some(false)))))
             .item(PopupMenuItem::new("Sort descending").on_click(request(GridRequest::Sort(c, Some(true)))))
             .separator()
-            .item(PopupMenuItem::new("Filter…").on_click(request(GridRequest::Filter(c))))
+            .item(PopupMenuItem::new("Filter…").on_click(request(GridRequest::Filter(c))));
+        if let Some(group) = group {
+            menu = match group {
+                Some(g) if g == c => menu.item(PopupMenuItem::new("Stop grouping").on_click(request(GridRequest::Group(None)))),
+                _ => menu.item(PopupMenuItem::new(format!("Group by {name}")).on_click(request(GridRequest::Group(Some(c))))),
+            };
+        }
+        let mut menu = menu
             .item(PopupMenuItem::new("Hide column").on_click(move |_, _, cx| {
                 _ = hide.update(cx, |t, cx| Self::relayout(t, cx, |grid| grid.hide_column(c)));
             }));
@@ -1040,6 +1115,91 @@ impl ResultsGrid {
             .item(PopupMenuItem::new("Copy name").on_click(move |_, _, cx| {
                 cx.write_to_clipboard(ClipboardItem::new_string(name.clone()));
             }))
+    }
+}
+
+impl ResultsGrid {
+    /// A table tab's header for data column `c` (DS22 part 2): the marks in
+    /// their fixed cells, shown on hover; the name and type right-aligned;
+    /// ⌄ opens the column menu under it; right-click opens it where clicked.
+    fn render_marked_th(&mut self, c: usize, _: &mut Window, cx: &mut Context<TableState<Self>>) -> gpui_kit::AnyElement {
+        let col = &self.columns[c];
+        let marks = self.marks.clone().unwrap_or_default();
+        let pinned = self.is_pinned(c);
+        let sort = match self.sort_of(c) {
+            None => jnana_ui::SortMark::Off,
+            Some(false) => jnana_ui::SortMark::Asc,
+            Some(true) => jnana_ui::SortMark::Desc,
+        };
+        let condition = marks.filters.iter().find(|(f, _)| *f == c).map(|(_, text)| SharedString::from(text.clone()));
+        let grouped = marks.group == Some(c);
+        let revealed = self.hovered_header == Some(c) || self.header_menu.as_ref().is_some_and(|m| m.column == c);
+        let table = cx.entity().downgrade();
+        let hidden = self.hidden.len();
+        let name = col.name.clone();
+        let type_name = col.type_name.to_ascii_lowercase();
+        // The pad the kit gives every cell: the header draws its own.
+        let pad = gpui_kit::component::Size::Small.table_cell_padding();
+        let (pin_t, sort_t, filter_t, menu_t, ctx_t) = (table.clone(), table.clone(), table.clone(), table.clone(), table.clone());
+        let (menu_name, ctx_name) = (name.clone(), name.clone());
+        let header = jnana_ui::ColumnHeader::new(format!("th-{name}"), name.clone(), type_name)
+            .pin(pinned, move |_, cx| {
+                _ = pin_t.update(cx, |t, cx| Self::change_pins(t, cx, |grid| grid.toggle_pin(c)));
+            })
+            .sort(sort, move |window, cx| {
+                _ = sort_t.update(cx, |t, cx| {
+                    if !t.delegate().request(GridRequest::CycleSort(c), window, cx) {
+                        t.delegate_mut().cycle_sort(c);
+                    }
+                    cx.notify();
+                });
+            })
+            .filter(condition, move |window, cx| {
+                _ = filter_t.update(cx, |t, cx| {
+                    t.delegate().request(GridRequest::Filter(c), window, cx);
+                });
+            })
+            .menu(move |at, window, cx| {
+                let Some(t) = menu_t.upgrade() else { return };
+                let weak = menu_t.clone();
+                let name = menu_name.clone();
+                let menu = PopupMenu::build(window, cx, move |menu, _, cx| Self::column_menu(menu, weak.clone(), c, name.clone(), hidden, pinned, cx));
+                menu.focus_handle(cx).focus(window, cx);
+                t.update(cx, |t, cx| {
+                    let subscription = cx.subscribe_in(&menu, window, |t, _, _: &gpui_kit::DismissEvent, _, cx| {
+                        t.delegate_mut().header_menu = None;
+                        cx.notify();
+                    });
+                    t.delegate_mut().header_menu = Some(HeaderMenu { column: c, at, menu, _subscription: subscription });
+                    cx.notify();
+                });
+            })
+            .grouped(grouped)
+            .revealed(revealed);
+        let open_menu = self.header_menu.as_ref().filter(|m| m.column == c).map(|m| {
+            gpui_kit::deferred(gpui_kit::anchored().position(m.at.bottom_left()).snap_to_window().child(m.menu.clone())).with_priority(1)
+        });
+        div()
+            .id(("sort-header", c))
+            .test_support()
+            .relative()
+            .h_full()
+            .flex_1()
+            .min_w_0()
+            .mx(-pad.left)
+            .on_hover(cx.listener(move |t, hovered: &bool, _, cx| {
+                let grid = t.delegate_mut();
+                if *hovered {
+                    grid.hovered_header = Some(c);
+                } else if grid.hovered_header == Some(c) {
+                    grid.hovered_header = None;
+                }
+                cx.notify();
+            }))
+            .context_menu(move |menu, _, cx| Self::column_menu(menu, ctx_t.clone(), c, ctx_name.clone(), hidden, pinned, cx))
+            .child(header)
+            .children(open_menu)
+            .into_any_element()
     }
 }
 
@@ -1169,7 +1329,7 @@ impl TableDelegate for ResultsGrid {
             // Pinned columns follow the leading columns, so they are the
             // leading fixed columns the table needs; it draws the edge after them.
             .when(self.is_pinned(c), |c| c.fixed_left())
-            .when(col.kind.right_aligned(), |c| c.text_right())
+            .when(self.right_aligned(col.kind), |c| c.text_right())
     }
 
     fn perform_sort(&mut self, col_ix: usize, sort: ColumnSort, _: &mut Window, _: &mut Context<TableState<Self>>) {
@@ -1187,7 +1347,12 @@ impl TableDelegate for ResultsGrid {
         Some(self.content_width(c, rows, DISPLAY_CHARS, name, &metrics))
     }
 
-    fn render_th(&mut self, col_ix: usize, _: &mut Window, cx: &mut Context<TableState<Self>>) -> impl IntoElement {
+    fn render_th(&mut self, col_ix: usize, window: &mut Window, cx: &mut Context<TableState<Self>>) -> impl IntoElement {
+        if self.marks.is_some()
+            && let Some(c) = self.data_col(col_ix)
+        {
+            return self.render_marked_th(c, window, cx);
+        }
         let theme = cx.theme();
         if col_ix == 0 {
             return div()
@@ -1411,7 +1576,7 @@ impl TableDelegate for ResultsGrid {
                             .h(rems(1.6))
                             .border_color(theme.primary)
                             .aria_label(SharedString::from(format!("Edit {}", self.columns[c].name)))
-                            .when(kind.right_aligned(), |i| i.text_right())
+                            .when(self.right_aligned(kind), |i| i.text_right())
                             .font_family(theme.mono_font_family.clone()),
                     )
                     .into_any_element();
@@ -1463,8 +1628,8 @@ impl TableDelegate for ResultsGrid {
                 None => this.w_full().h_full(),
             })
             .children(agent_bar)
-            .when(kind.right_aligned(), |this| this.justify_end())
-            .when(mono_kind(kind), |this| this.font_family(theme.mono_font_family.clone()).text_size(rems(COMPACT_TEXT)))
+            .when(self.right_aligned(kind), |this| this.justify_end())
+            .when(self.mono(kind), |this| this.font_family(theme.mono_font_family.clone()).text_size(rems(COMPACT_TEXT)))
             .when(deleted, |this| this.line_through().text_color(theme.muted_foreground));
         match shown {
             Shown::Default => cell
@@ -1510,8 +1675,19 @@ impl TableDelegate for ResultsGrid {
         // also while picked.
         let marked = data_row.is_some_and(|r| self.marked.contains(&r));
         let bar = marked.then(|| agent_bar(cx));
+        // A grouped view: double-clicking a group shows its rows (Q22-4).
+        let group = self.marks.as_ref().and_then(|m| m.group).zip(data_row);
         div()
             .id(("row", row_ix))
+            .when_some(group, |this, (c, r)| {
+                this.on_click(cx.listener(move |table, e: &gpui_kit::ClickEvent, window, cx| {
+                    if e.click_count() != 2 {
+                        return;
+                    }
+                    let value = table.delegate().cell(r, c).map(str::to_string);
+                    table.delegate().request(GridRequest::OpenGroup { column: c, value }, window, cx);
+                }))
+            })
             // A layer under the cells, not the row's background: the table
             // paints its stripe over a row background after this returns.
             .when_some(tint, |this, tint| this.relative().child(div().absolute().inset_0().bg(tint)))
@@ -1726,6 +1902,7 @@ mod tests {
             any: false,
             sorts: vec![("id".into(), true)],
             limit: None,
+            group: None,
         };
         g.set_local_query(Some(q.clone()));
         assert_eq!((0..g.row_count()).map(|r| g.value(r, 0)).collect::<Vec<_>>(), [Some("3"), Some("2")]);
@@ -1773,6 +1950,7 @@ mod tests {
             any: false,
             sorts: vec![],
             limit: None,
+            group: None,
         }));
         assert_eq!(g.row_count(), 1);
         assert_eq!(limit_note(&g, false).as_deref(), Some("Stopped at the 3-row limit"));

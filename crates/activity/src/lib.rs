@@ -108,10 +108,25 @@ pub struct ActivityView {
     menu: Option<(Entity<PopupMenu>, Point<Pixels>, Subscription)>,
     /// Code runs whose every step shows (their "Show N more" was clicked).
     unfolded: std::collections::HashSet<jnana_db::CodeRunId>,
+    /// A tab's own Activity (phase 22, the docked panel): only what this
+    /// accepts is kept. `None`: everything.
+    scope: Option<ActivityScope>,
     _subscriptions: Vec<Subscription>,
 }
 
+/// Which entries a scoped view keeps (a table tab's sessions).
+pub type ActivityScope = std::rc::Rc<dyn Fn(&ActivityEntry) -> bool>;
+
 impl ActivityView {
+    /// A view of what `scope` accepts only: a tab's own Activity.
+    pub fn scoped(scope: ActivityScope, window: &mut Window, cx: &mut Context<Self>) -> Self {
+        let mut this = Self::new(window, cx);
+        this.scope = Some(scope);
+        this.all.retain(|e| this.scope.as_ref().is_none_or(|s| s(e)));
+        this.refilter(cx);
+        this
+    }
+
     pub fn new(window: &mut Window, cx: &mut Context<Self>) -> Self {
         let filter = cx.new(|cx| InputState::new(window, cx).placeholder("Filter by name, table or SQL"));
         let log = StatementLog::global(cx);
@@ -152,6 +167,7 @@ impl ActivityView {
             reads: 0,
             menu: None,
             unfolded: Default::default(),
+            scope: None,
             _subscriptions: subscriptions,
         };
         this.read_new(cx);
@@ -192,7 +208,9 @@ impl ActivityView {
             let n = page.entries.len();
             self.cursor = page.entries.last().map_or(page.last_seq.max(self.cursor), |e| e.seq);
             for e in page.entries {
-                self.all.push_front(e);
+                if self.scope.as_ref().is_none_or(|s| s(&e)) {
+                    self.all.push_front(e);
+                }
             }
             if n < KEPT {
                 break;

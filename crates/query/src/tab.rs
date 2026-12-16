@@ -74,6 +74,7 @@ mod ghost;
 mod names_ui;
 pub use names_ui::AgentNameOutcome;
 mod statements_dialog;
+mod docked;
 mod table_tab;
 mod waiting;
 #[cfg(test)]
@@ -541,6 +542,12 @@ pub struct QueryTab {
     confirm_lease: Option<Lease>,
     /// The query connection the tab's last run (or Explain) went to.
     last_session: Option<SessionKey>,
+    /// The query connections the tab held, for its own Activity (Q22-7).
+    own_sessions: docked::OwnSessions,
+    /// A table tab's own Activity, docked under the grid while open.
+    docked: Option<jnana_ui::panes::ActivityPane>,
+    docked_open: bool,
+    docked_focus: FocusHandle,
     /// The running Explain's handle (dropping it cancels the Explain).
     explain_run: Option<RunHandle>,
     connection: Option<Uuid>,
@@ -693,9 +700,6 @@ pub struct QueryTab {
     /// The step an ended code run was on: the strip's Step chip keeps it
     /// until the agent's next step here.
     last_run_step: Option<u32>,
-    /// A table tab's "N notices from the server" line is open to them
-    /// (until Activity shows notices under the run's row).
-    notices_open: bool,
     _subscriptions: Vec<Subscription>,
 }
 
@@ -840,6 +844,10 @@ impl QueryTab {
             commit_waiter: None,
             txn_writers: Vec::new(),
             last_session: None,
+            own_sessions: Default::default(),
+            docked: None,
+            docked_open: false,
+            docked_focus: cx.focus_handle(),
             explain_run: None,
             last_script: None,
             last_run_names: Vec::new(),
@@ -893,7 +901,6 @@ impl QueryTab {
             code_run_tick: None,
             code_run_waiting: false,
             last_run_step: None,
-            notices_open: false,
             _subscriptions: subscriptions.into_iter().chain([results_sub]).collect(),
         };
         this.title = this.compute_title(cx);
@@ -997,6 +1004,18 @@ impl QueryTab {
         if self.table.is_none() || self.run_when_shown {
             return;
         }
+        // Nothing runs behind an open question (⌘↵ and ⌘0 reach here in a
+        // table tab): a gate's yes or no, a stopped run's Continue, an
+        // agent's delete card, a run waiting for a connection or a reconnect.
+        if self.running.is_some()
+            || self.confirming.is_some()
+            || self.confirm_stop.is_some()
+            || self.delete_ask.is_some()
+            || self.waiting.is_some()
+            || self.awaiting_reconnect.is_some()
+        {
+            return;
+        }
         // The new rows replace the grid: unsaved edits are never dropped
         // silently (⌘0, Show table, the statements list, an agent).
         if self.results_ui.read(cx).has_pending_changes(cx) {
@@ -1084,7 +1103,7 @@ impl QueryTab {
             self.end_wait(cx);
             self.granted = None;
             self.confirm_lease = None;
-            self.last_session = None;
+            self.set_last_session(None, cx);
             let me = self.me;
             ConnectionRegistry::global(cx).update(cx, |c, cx| c.release(me, cx));
         }
@@ -1390,7 +1409,7 @@ impl QueryTab {
             return;
         };
         let connection: Arc<UserSession> = (*lease).clone();
-        self.last_session = Some(SessionKey::new(id, connection.id));
+        self.set_last_session(Some(SessionKey::new(id, connection.id)), cx);
         let (stmt, range) = {
             let editor = self.editor.read(cx);
             let text = editor.value().to_string();
@@ -1600,7 +1619,7 @@ impl QueryTab {
             return;
         };
         let connection: Arc<UserSession> = (*lease).clone();
-        self.last_session = Some(SessionKey::new(id, connection.id));
+        self.set_last_session(Some(SessionKey::new(id, connection.id)), cx);
         let row_limit = ConnectionRegistry::global(cx).read(cx).row_limit(cx);
         let total = jnana_db::sql::split_statements(&script, connection.engine()).len();
         let req = RunRequest { names: self.last_run_names.clone(), ..self.run_request(cx) };
@@ -1619,7 +1638,7 @@ impl QueryTab {
         let Some(lease) = self.lease_or_wait(id, None, window, cx, move |this, window, cx| this.set_schema(again, window, cx)) else {
             return;
         };
-        self.last_session = Some(SessionKey::new(id, lease.id));
+        self.set_last_session(Some(SessionKey::new(id, lease.id)), cx);
         ConnectionRegistry::global(cx).update(cx, |c, cx| c.set_schema_on(lease, id, schema, cx));
     }
 
@@ -2216,7 +2235,7 @@ impl QueryTab {
         // The run counts its own use of the connection once started; the
         // lease goes back when this returns.
         let connection: Arc<UserSession> = (*lease).clone();
-        self.last_session = Some(SessionKey::new(id, connection.id));
+        self.set_last_session(Some(SessionKey::new(id, connection.id)), cx);
         let row_limit = connections.read(cx).row_limit(cx);
         if kind == RunKind::Table {
             let Some(sql) = self.table.as_ref().map(|t| t.sql.to_string()) else { return };
@@ -2445,6 +2464,11 @@ impl QueryTab {
                 let Some(output) = self.outputs.get_mut(stmt) else { return };
                 let rs = ResultSet { columns, cells: Vec::new(), truncated: false };
                 let mut grid = ResultsGrid::new(rs, window, cx);
+                // A table tab's headers carry the marks (Q22-3).
+                if self.table.is_some() {
+                    grid.set_header_marks(Some(crate::grid::HeaderMarks::default()));
+                    grid.fit_to_sample(window, cx);
+                }
                 let key = pins::pin_key(connection, &output.sql, output.engine, grid.column_names());
                 grid.restore_pins(key, cx);
                 output.body = OutputBody::Rows(cx.new(|cx| {
@@ -3390,11 +3414,65 @@ impl QueryTab {
                 }))
                 .into_any_element();
         }
+        Button::new("copy-results")
+            .ghost()
+            .small()
+            .icon(AppIcon::Copy)
+            .label("Copy")
+            .dropdown_caret(true)
+            .tooltip_with_action("Copy results", &CopyResults, Some(QUERY_CONTEXT))
+            .dropdown_menu_with_anchor(Anchor::TopRight, self.copy_menu(total, selected, cx))
+            .into_any_element()
+    }
+
+    /// Copy in a table tab's path row (DS22 part 1): the bar button copies
+    /// as last chosen; its ▾ ("Copy as…") holds the menu. After a copy it
+    /// says what it copied, as in a query tab.
+    pub(crate) fn render_bar_copy(&self, total: usize, selected: usize, cx: &mut Context<Self>) -> Vec<gpui_kit::AnyElement> {
+        if self.copied.is_some() {
+            return vec![self.render_copy_button(total, selected, cx)];
+        }
+        vec![
+            jnana_ui::system::IconButton::in_bar("copy-results", AppIcon::Copy, "Copy")
+                .shortcut(Box::new(CopyResults), Some(QUERY_CONTEXT))
+                .on_click(cx.listener(|this, _, window, cx| this.copy_results(None, CopyScope::Remembered, window, cx)))
+                .into_any_element(),
+            jnana_ui::system::IconButton::menu_part("copy-as", "Copy as…", self.copy_menu(total, selected, cx)).into_any_element(),
+        ]
+    }
+
+    /// Export… in a table tab's path row: a bar button opening the formats.
+    pub(crate) fn render_bar_export(&self, cx: &mut Context<Self>) -> gpui_kit::AnyElement {
+        let entity = cx.entity().downgrade();
+        let button = jnana_ui::system::IconButton::in_bar("export", AppIcon::Export, "Export…");
+        let button = if self.exporting { button.disabled_because("exporting") } else { button };
+        button
+            .dropdown_menu_with_anchor(Anchor::TopRight, move |mut menu, _, _| {
+                for format in ExportFormat::ALL {
+                    let entity = entity.clone();
+                    menu = menu.item(PopupMenuItem::new(format.menu_label()).on_click(move |_, window, cx| {
+                        _ = entity.update(cx, |this, cx| this.export(format, window, cx));
+                    }));
+                }
+                menu
+            })
+            .into_any_element()
+    }
+
+    /// The Copy menu: which rows, the format (choosing one copies), column
+    /// names and NULLs.
+    fn copy_menu(
+        &self,
+        total: usize,
+        selected: usize,
+        cx: &mut Context<Self>,
+    ) -> impl Fn(gpui_kit::component::menu::PopupMenu, &mut Window, &mut Context<gpui_kit::component::menu::PopupMenu>) -> gpui_kit::component::menu::PopupMenu
+    + 'static {
         let entity = cx.entity().downgrade();
         let current = self.copy_format;
         let use_selected = self.copy_selected && selected > 0;
         let (header, null_empty) = (self.copy_header, self.copy_null_as_empty);
-        let muted = theme.muted_foreground;
+        let muted = cx.theme().muted_foreground;
         let hinted = move |label: SharedString, hint: Option<SharedString>| {
             PopupMenuItem::element(move |_, _| {
                 h_flex()
@@ -3404,14 +3482,7 @@ impl QueryTab {
                     .children(hint.clone().map(|hint| div().text_xs().text_color(muted).child(hint)))
             })
         };
-        Button::new("copy-results")
-            .ghost()
-            .small()
-            .icon(AppIcon::Copy)
-            .label("Copy")
-            .dropdown_caret(true)
-            .tooltip_with_action("Copy results", &CopyResults, Some(QUERY_CONTEXT))
-            .dropdown_menu_with_anchor(Anchor::TopRight, move |menu, window, _| {
+        move |menu, window, _| {
                 let on = |f: fn(&mut QueryTab, &mut Window, &mut Context<QueryTab>)| {
                     let entity = entity.clone();
                     move |_: &gpui_kit::ClickEvent, window: &mut Window, cx: &mut App| {
@@ -3460,8 +3531,7 @@ impl QueryTab {
                         this.copy_null_as_empty = !this.copy_null_as_empty;
                         cx.notify();
                     })))
-            })
-            .into_any_element()
+        }
     }
 
     /// The Raw view: the Format menu, the size, Wrap lines and Copy all over
@@ -3568,7 +3638,14 @@ impl QueryTab {
                 let at = self.right_click_at.clone();
                 let has_pins = table.read(cx).delegate().has_pins();
                 // 30 px, one line of names; two lines when types show under them.
-                let header = if AppPrefs::global(cx).is_show_column_types() { rems(2.5) } else { rems(2.) };
+                // A table tab's headers: the marks' two lines, types always (DS22).
+                let header = if table.read(cx).delegate().header_marks().is_some() {
+                    rems(3.25)
+                } else if AppPrefs::global(cx).is_show_column_types() {
+                    rems(2.5)
+                } else {
+                    rems(2.)
+                };
                 div()
                     .id("results-grid")
                     .test_support()
@@ -4137,7 +4214,7 @@ impl Render for QueryTab {
                 Some(raw) => raw,
                 None => {
                     let body = self.render_results(cx).into_any_element();
-                    let (above, below) = self.results_ui.update(cx, |c, cx| (c.render_above(cx), c.render_below(cx)));
+                    let (above, below) = self.results_ui.update(cx, |c, cx| (c.render_above(cx), c.render_below(None, cx)));
                     v_flex().size_full().child(above).child(div().flex_1().min_h_0().child(body)).child(below).into_any_element()
                 }
             },

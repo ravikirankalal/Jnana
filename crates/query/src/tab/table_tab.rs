@@ -5,16 +5,15 @@
 //! row, which the shell draws with [`QueryTab::render_path_actions`].
 
 use gpui_kit::base::TestSupportExt as _;
-use gpui_kit::component::button::{Button, ButtonVariants as _};
 use gpui_kit::component::progress::Progress;
-use gpui_kit::component::{ActiveTheme as _, Icon, Selectable as _, Sizable as _, h_flex, v_flex};
+use gpui_kit::component::{ActiveTheme as _, Icon, Sizable as _, h_flex, v_flex};
 use gpui_kit::{
     AnyElement, ClipboardItem, Context, Focusable as _, FontWeight, InteractiveElement as _, IntoElement, ParentElement as _, SharedString,
     StatefulInteractiveElement as _, Styled as _, Window, anchored, deferred, div, prelude::FluentBuilder as _, rems,
 };
 use jnana_connections::ConnectionRegistry;
 use jnana_db::fmt;
-use jnana_ui::AppIcon;
+use jnana_ui::{AppIcon, IconButton};
 use jnana_ui::actions::{FindInResults, OpenStatements, RunScript, RunStatement, RunTableQuery, ToggleRawResults};
 
 use super::{OutputBody, QueryTab, TABLE_TAB_CONTEXT, empty_state, selected_rows};
@@ -87,18 +86,14 @@ impl QueryTab {
                 })
                 .children(self.results_ui.update(cx, |c, cx| c.render_edit_toggle(cx)))
                 .child(
-                    Button::new("raw-results")
-                        .ghost()
-                        .small()
-                        .icon(AppIcon::RawText)
-                        .label("Raw")
-                        .selected(raw)
-                        .toggled(raw)
-                        .tooltip_with_action("Show raw results", &ToggleRawResults, Some(jnana_ui::actions::QUERY_CONTEXT))
+                    IconButton::in_bar("raw-results", AppIcon::RawText, "Raw")
+                        .pressed(raw)
+                        .tooltip(if raw { "Show the grid" } else { "Show raw results" })
+                        .shortcut(Box::new(ToggleRawResults), Some(jnana_ui::actions::QUERY_CONTEXT))
                         .on_click(cx.listener(|this, _, window, cx| this.toggle_raw(window, cx))),
                 )
-                .child(self.render_copy_button(n, selected, cx))
-                .child(self.render_export_button(cx))
+                .children(self.render_bar_copy(n, selected, cx))
+                .child(self.render_bar_export(cx))
                 .into_any_element(),
         )
     }
@@ -123,17 +118,20 @@ impl QueryTab {
             Some(raw) => raw,
             None => {
                 let grid = self.render_table_body(cx);
-                let notices = self.render_notices(cx);
                 let pending = self.table_run_pending();
+                // The paging line ends with this tab's Activity toggle; the
+                // panel docks between the grid and the line (Q22-7). What
+                // the server said shows under each run's row there.
+                let toggle = self.render_docked_toggle(window, cx);
+                let panel = self.docked_panel(window, cx);
                 let (above, below) = self.results_ui.update(cx, |c, cx| {
                     c.set_run_pending(pending);
-                    (c.render_above(cx), c.render_below(cx))
+                    (c.render_above(cx), c.render_below(Some(toggle), cx))
                 });
                 v_flex()
                     .size_full()
                     .child(above)
-                    .child(div().flex_1().min_h_0().child(grid))
-                    .children(notices)
+                    .child(div().flex_1().min_h_0().child(jnana_ui::docked_split("table-grid", grid).panel(panel)))
                     .child(below)
                     .into_any_element()
             }
@@ -219,85 +217,6 @@ impl QueryTab {
         }
     }
 
-    /// "2 notices from the server" under the grid, opening to them: what the
-    /// server said while the table query ran (PostgreSQL notices, MySQL
-    /// warnings, DBMS_OUTPUT) is never hidden while a table tab has no
-    /// Messages. Goes once Activity shows notices under the run's row.
-    fn render_notices(&self, cx: &mut Context<Self>) -> Option<AnyElement> {
-        if self.running.is_some() {
-            return None;
-        }
-        let output = self.outputs.get(self.selected_output)?;
-        if output.notices.is_empty() {
-            return None;
-        }
-        let entries = crate::messages::for_notices(&output.notices);
-        let theme = cx.theme().clone();
-        let n = output.notices.len();
-        let open = self.notices_open;
-        let label = format!("{n} {} from the server", if n == 1 { "notice" } else { "notices" });
-        Some(
-            v_flex()
-                .id("table-notices")
-                .test_support()
-                .flex_none()
-                .w_full()
-                .border_t_1()
-                .border_color(theme.border)
-                .child(
-                    h_flex()
-                        .px_3()
-                        .gap_1()
-                        .items_center()
-                        .child(
-                            Button::new("table-notices-toggle")
-                                .ghost()
-                                .xsmall()
-                                .icon(if open { gpui_kit::component::IconName::ChevronDown } else { gpui_kit::component::IconName::ChevronRight })
-                                .label(SharedString::from(label))
-                                .text_color(theme.muted_foreground)
-                                .on_click(cx.listener(|this, _, _, cx| {
-                                    this.notices_open = !this.notices_open;
-                                    cx.notify();
-                                })),
-                        ),
-                )
-                .when(open, |this| {
-                    this.child(
-                        v_flex()
-                            .id("table-notices-list")
-                            .max_h(rems(10.))
-                            .overflow_y_scroll()
-                            .px_4()
-                            .pb_2()
-                            .gap_1p5()
-                            .text_xs()
-                            .children(entries.into_iter().enumerate().map(|(i, m)| {
-                                let color = match m.tone {
-                                    crate::messages::Tone::Error => theme.danger,
-                                    crate::messages::Tone::Warning => theme.warning,
-                                    _ => theme.muted_foreground,
-                                };
-                                v_flex()
-                                    .id(("table-notice", i))
-                                    .child(div().text_color(color).child(gpui_kit::base::SelectableText::new(
-                                        ("table-notice-title", i),
-                                        SharedString::from(m.title.clone()),
-                                    )))
-                                    .children(m.body.clone().map(|body| {
-                                        div()
-                                            .font_family(theme.mono_font_family.clone())
-                                            .text_color(theme.foreground)
-                                            .whitespace_normal()
-                                            .child(gpui_kit::base::SelectableText::new(("table-notice-body", i), SharedString::from(body)))
-                                    }))
-                            })),
-                    )
-                })
-                .into_any_element(),
-        )
-    }
-
     /// What failed and when, the server's words verbatim, Retry and Copy
     /// error, where the grid was (TT7).
     fn render_load_problem(&self, problem: LoadProblem, cx: &mut Context<Self>) -> AnyElement {
@@ -350,20 +269,14 @@ impl QueryTab {
                 h_flex()
                     .gap_1()
                     .child(
-                        Button::new("table-retry")
-                            .small()
+                        IconButton::in_bar("table-retry", AppIcon::Refresh, "Retry")
                             .primary()
-                            .icon(AppIcon::Run)
-                            .label("Retry")
-                            .tooltip_with_action(retry_tip, &RunTableQuery, Some(jnana_ui::actions::QUERY_CONTEXT))
+                            .tooltip(retry_tip)
+                            .shortcut(Box::new(RunTableQuery), Some(jnana_ui::actions::QUERY_CONTEXT))
                             .on_click(cx.listener(|this, _, window, cx| this.retry_table_load(window, cx))),
                     )
                     .child(
-                        Button::new("table-copy-error")
-                            .small()
-                            .ghost()
-                            .icon(AppIcon::Copy)
-                            .label("Copy error")
+                        IconButton::in_bar("table-copy-error", AppIcon::Copy, "Copy error")
                             .on_click(move |_, _, cx| cx.write_to_clipboard(ClipboardItem::new_string(copy.clone()))),
                     ),
             )
