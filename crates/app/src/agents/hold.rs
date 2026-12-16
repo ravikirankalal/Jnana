@@ -22,7 +22,29 @@ use crate::workspace::Deciding;
 
 /// Calls that only read what the agent already has (no SQL, no change to
 /// any tab, file or setting): they answer while the user decides.
-const PASSIVE: &[&str] = &["register", "list_connections", "list_tabs", "read_terminal", "read_file", "recent_runs", "requests", "wait", "wait_transaction", "history_search", "check"];
+/// `codemode` itself is not held (Run 9): its code acts only through tool
+/// calls, and each of those holds on its own, with its own wait, and is
+/// listed by name in not_run.
+const PASSIVE: &[&str] = &["register", "list_connections", "list_tabs", "read_terminal", "read_file", "recent_runs", "requests", "wait", "wait_transaction", "history_search", "check", "codemode"];
+
+/// The wait the code gave a step (`wait_ms`, else `wait_s`), kept apart
+/// from the whole-run wait the host fills in for the step's own wait.
+pub(crate) const CODE_WAIT: &str = "_hold_wait_ms";
+
+/// The wait a call gave: `wait_ms`, else `wait_s` in seconds.
+pub(crate) fn given_wait_ms(args: &Value) -> Option<u64> {
+    args.get("wait_ms").and_then(Value::as_u64).or_else(|| args.get("wait_s").and_then(Value::as_u64).map(|s| s.saturating_mul(1000)))
+}
+
+/// How long `tool` called with `args` waits while held: the wait it gave,
+/// else the tool's default (ask_to_run waits 5 minutes for the user; the
+/// rest 2 minutes). A step of a code run counts only the wait its code
+/// gave, never the whole-run wait the host adds.
+pub(crate) fn hold_wait(tool: &str, args: &Value) -> Duration {
+    let default = if tool == "ask_to_run" { Duration::from_millis(super::collab_tools::USER_WAIT_MS) } else { HOLD_WAIT };
+    let given = if args.get("_code_step").is_some() { args.get(CODE_WAIT).and_then(Value::as_u64) } else { given_wait_ms(args) };
+    given.map_or(default, Duration::from_millis)
+}
 
 /// How long a held call waits for the user, unless it gives `wait_ms`.
 const HOLD_WAIT: Duration = Duration::from_secs(120);
@@ -39,17 +61,48 @@ pub(super) fn deciding(t: &Target, cx: &mut AsyncApp) -> Option<Deciding> {
     cx.update_window(t.window, |_, window, cx| crate::Workspace::user_is_deciding(&ws, window, cx)).ok().flatten()
 }
 
-/// Holds `tool` while the user decides. `None`: go on (nothing open, or the
-/// user is done); `Some(answer)`: the wait ended first, and nothing ran.
-pub(super) async fn hold(client: ClientId, tool: &str, args: &Value, t: &Target, cx: &mut AsyncApp) -> Option<Value> {
-    if !holds(tool) {
-        return None;
+/// How a call came through the hold.
+#[derive(Debug, Clone, PartialEq)]
+pub(super) enum Hold {
+    /// Nothing was open: it goes on at once.
+    Free,
+    /// It waited `ms` while the user decided (`for_what`: "you to close
+    /// Preferences"), then goes on.
+    Waited { ms: u64, for_what: String },
+    /// The wait ended first: this answer, and nothing ran.
+    Answer(Value),
+}
+
+impl Hold {
+    /// What a call that went on after the hold carries to its run and its
+    /// answer (Run 9): `_held_ms` and `_held_for` in its args.
+    pub(super) fn mark(&self, args: &Value) -> Option<Value> {
+        let Hold::Waited { ms, for_what } = self else { return None };
+        let mut args = if args.is_object() { args.clone() } else { json!({}) };
+        args["_held_ms"] = json!(ms);
+        args["_held_for"] = json!(for_what);
+        Some(args)
     }
-    let first = deciding(t, cx)?;
-    // The call's own wait: its wait_ms, else the tool's default (ask_to_run
-    // waits 5 minutes for the user; the rest as run).
-    let default = if tool == "ask_to_run" { Duration::from_millis(super::collab_tools::USER_WAIT_MS) } else { HOLD_WAIT };
-    let wait = args.get("wait_ms").and_then(Value::as_u64).map_or(default, Duration::from_millis);
+}
+
+/// Adds the hold to a call's answer: `held_ms` and `held_for` ("you to
+/// close Preferences") when it waited.
+pub(super) fn note_on_answer(answer: &mut Value, args: &Value) {
+    if let (Some(ms), Some(obj)) = (args.get("_held_ms").and_then(Value::as_u64), answer.as_object_mut()) {
+        obj.insert("held_ms".into(), json!(ms));
+        if let Some(what) = args.get("_held_for") {
+            obj.insert("held_for".into(), what.clone());
+        }
+    }
+}
+
+/// Holds `tool` while the user decides.
+pub(super) async fn hold(client: ClientId, tool: &str, args: &Value, t: &Target, cx: &mut AsyncApp) -> Hold {
+    if !holds(tool) {
+        return Hold::Free;
+    }
+    let Some(first) = deciding(t, cx) else { return Hold::Free };
+    let wait = hold_wait(tool, args);
     let connections = cx.update(|cx| connections_of(client, args, cx));
     let before: Vec<(Uuid, AgentState)> = cx.update(|cx| connections.iter().map(|c| (*c, AgentSteps::global(cx).read(cx).state(*c))).collect());
     let mut shown: Option<String> = None;
@@ -60,13 +113,20 @@ pub(super) async fn hold(client: ClientId, tool: &str, args: &Value, t: &Target,
         shown = Some(d.waiting.clone());
         let state = AgentState::Waiting(d.waiting.clone());
         cx.update(|cx| AgentSteps::global(cx).update(cx, |s, cx| connections.iter().for_each(|c| s.set_state(*c, state.clone(), cx))));
+        // Run 9: its terminals' strips say why it waits.
+        let rest = d.waiting.strip_prefix("Waiting for ").unwrap_or(&d.waiting).to_string();
+        strip_words(client, Some(&rest), cx);
     };
     show(&first, cx);
     log::debug!("hold: {tool} held ({}), wait {} ms", first.what, wait.as_millis());
-    let begun = std::time::Instant::now();
+    let clock = cx.background_executor().clone();
+    let begun = clock.now();
     let outcome = held(first, wait, |cx| deciding(t, cx), |d, cx| show(d, cx), cx).await;
-    log::debug!("hold: {tool} {} after {} ms", if outcome.is_some() { "answered user_deciding" } else { "goes on" }, begun.elapsed().as_millis());
+    let ms = clock.now().duration_since(begun).as_millis() as u64;
+    log::debug!("hold: {tool} {} after {ms} ms", if outcome.is_some() { "answered user_deciding" } else { "goes on" });
+    let for_what = shown.as_deref().map(|w| w.strip_prefix("Waiting for ").unwrap_or(w).to_string()).unwrap_or_default();
     // Its state as it was, unless something else changed it meanwhile.
+    strip_words(client, None, cx);
     if let Some(words) = shown {
         cx.update(|cx| {
             AgentSteps::global(cx).update(cx, |s, cx| {
@@ -78,7 +138,24 @@ pub(super) async fn hold(client: ClientId, tool: &str, args: &Value, t: &Target,
             })
         });
     }
-    outcome.map(|d| answer(tool, args, &d))
+    match outcome {
+        Some(d) => Hold::Answer(answer(tool, args, &d)),
+        None => Hold::Waited { ms, for_what },
+    }
+}
+
+/// The strip of each of `client`'s terminals: "Qa26Bot is waiting for you
+/// to close Preferences" while held (`rest`: "you to close Preferences"),
+/// its usual words again with `None`.
+fn strip_words(client: ClientId, rest: Option<&str>, cx: &mut AsyncApp) {
+    cx.update(|cx| {
+        let Some(hub) = Hub::try_global(cx) else { return };
+        let tabs = hub.read(cx).terminals(client);
+        for tab in tabs {
+            let words = rest.map(|rest| format!("{} is waiting for {rest}", super::name_of_agent(client, &tab, cx)));
+            tab.update(cx, |t, cx| t.set_agent_hold_words(words, cx));
+        }
+    });
 }
 
 /// The hold itself: polls `now` until nothing is open (twice in a row, so
@@ -151,10 +228,15 @@ pub(super) fn answer(tool: &str, args: &Value, d: &Deciding) -> Value {
 fn not_run(tool: &str, args: &Value) -> Vec<Value> {
     let one = |tool: &str, args: &Value| {
         let mut v = json!({ "tool": tool });
-        for key in ["sql", "file", "terminal", "connection"] {
+        for key in ["sql", "input", "file", "path", "terminal", "connection"] {
             if let Some(x) = args.get(key).filter(|x| !x.is_null()) {
                 v[key] = x.clone();
             }
+        }
+        // Run 9: a step of a code run says which.
+        if let Some(step) = args.get("_code_step") {
+            v["code_run"] = step.get("run").cloned().unwrap_or(Value::Null);
+            v["step"] = step.get("n").cloned().unwrap_or(Value::Null);
         }
         v
     };
@@ -180,9 +262,42 @@ mod tests {
         for tool in ["run", "run_file", "describe", "ask_to_run", "open_terminal", "save_file", "batch", "stop", "explain", "table_read"] {
             assert!(holds(tool), "{tool}");
         }
-        for tool in ["list_connections", "read_terminal", "wait", "requests", "register"] {
+        // Run 9: codemode itself isn't held; each call in its code is.
+        for tool in ["list_connections", "read_terminal", "wait", "requests", "register", "codemode"] {
             assert!(!holds(tool), "{tool}");
         }
+    }
+
+    /// Run 9: a call's own wait (wait_ms, wait_s), its tool's default, and
+    /// in code only the wait the code gave, never the whole run's.
+    #[test]
+    fn a_held_call_waits_as_long_as_it_asked() {
+        assert_eq!(hold_wait("run", &json!({ "wait_ms": 3000 })), Duration::from_millis(3000));
+        assert_eq!(hold_wait("run", &json!({ "wait_s": 4 })), Duration::from_secs(4));
+        assert_eq!(hold_wait("run", &json!({})), HOLD_WAIT);
+        assert_eq!(hold_wait("ask_to_run", &json!({})), Duration::from_secs(300));
+        let step = json!({ "run": "c4", "n": 2 });
+        // The host filled in the whole run's wait; the code gave none.
+        assert_eq!(hold_wait("run", &json!({ "_code_step": step, "wait_ms": 1_800_000 })), HOLD_WAIT);
+        assert_eq!(hold_wait("run", &json!({ "_code_step": step, "wait_ms": 1_800_000, "_hold_wait_ms": 3000 })), Duration::from_millis(3000));
+    }
+
+    /// Run 9: a step of a code run is listed as not run by its own tool and
+    /// statement, with its run and step.
+    #[test]
+    fn a_held_code_step_lists_its_own_statement() {
+        let args = json!({ "sql": "select 1", "terminal": "t2", "_code_step": { "run": "c9", "n": 3 } });
+        assert_eq!(not_run("run", &args), vec![json!({ "tool": "run", "sql": "select 1", "terminal": "t2", "code_run": "c9", "step": 3 })]);
+    }
+
+    /// Run 9: a call that waited carries the time to its run and answer.
+    #[test]
+    fn a_call_that_waited_says_how_long() {
+        assert_eq!(Hold::Free.mark(&json!({})), None);
+        let marked = Hold::Waited { ms: 7300, for_what: "you to close Preferences".into() }.mark(&json!({ "sql": "select 1" })).unwrap();
+        let mut answer = json!({ "status": "ok" });
+        note_on_answer(&mut answer, &marked);
+        assert_eq!(answer, json!({ "status": "ok", "held_ms": 7300, "held_for": "you to close Preferences" }));
     }
 
     /// The wait ended with Preferences open: needs_user, user_deciding,

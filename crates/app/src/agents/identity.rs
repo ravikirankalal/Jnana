@@ -280,6 +280,23 @@ mod tests {
         assert!(register(&mut s, &b, &json!({ "name": "OrdersBot" }), at(20)).is_ok());
     }
 
+    /// Run 9: an agent that closed its MCP connection (goodbye) frees its
+    /// name and its connections at once, not after the grace.
+    #[test]
+    fn a_session_that_said_goodbye_frees_its_name_and_holds_at_once() {
+        let mut s = Sessions::default();
+        let a = s.issue("Claude Code", "/bin/claude", 1, at(0));
+        let b = s.issue("Claude Code", "/bin/claude", 2, at(0));
+        register(&mut s, &a, &json!({ "name": "Qa26Bot" }), at(1)).unwrap();
+        let shop = uuid::Uuid::new_v4();
+        s.hold(&a, shop, at(1));
+        s.detach(1, at(2));
+        s.get_mut(&a).unwrap().end_now(at(2));
+        assert!(s.holder(shop, at(2)).is_none(), "Shop is free at once");
+        assert!(register(&mut s, &b, &json!({ "name": "Qa26Bot" }), at(2)).is_ok(), "the name is free at once");
+        assert_eq!(s.expire(at(2)).len(), 1, "and the session goes");
+    }
+
     #[test]
     fn a_rename_by_the_user_is_told_once() {
         let mut s = Sessions::default();

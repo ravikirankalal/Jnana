@@ -97,6 +97,11 @@ pub fn run() -> i32 {
             }
         }
     }
+    // Run 9: the agent closed its MCP connection: Jnana ends its session
+    // now, so its name and connections free at once.
+    if let Some(mut link) = link {
+        let _ = writeln!(link.stream, "{}", goodbye_line()).and_then(|_| link.stream.flush());
+    }
     0
 }
 
@@ -278,6 +283,13 @@ fn connect(client: &str, session: Option<&str>, name: Option<&str>) -> Result<(L
     let hello = exchange(&mut link, &hello_line(client, session, name)).map_err(|Broken(e)| e)?;
     let welcome = answer(&hello)?;
     Ok((link, welcome.get("session").and_then(Value::as_str).map(str::to_string)))
+}
+
+/// `{"goodbye": true}`: the bridge's last line to Jnana.
+fn goodbye_line() -> Value {
+    let mut line = json!({});
+    line[super::GOODBYE] = json!(true);
+    line
 }
 
 /// `{"hello": {"client": …, "session": …, "name": …}}`; no session the

@@ -551,7 +551,12 @@ impl Workspace {
         let hold = crate::agents::hold_of(connection, cx);
         let frees = hold.as_ref().and_then(|h| h.left).map(|(_, frees)| crate::agent_status::clock(local(frees)));
         let released = AgentSteps::try_global(cx).and_then(|s| s.read(cx).facts(connection).released.map(|(at, _)| crate::agent_status::clock(at)));
-        let word = status_word(st.tone, frees, released);
+        // Run 9: waiting, the header says what for, as the status bar does
+        // ("Waiting for you to close Preferences").
+        let word = match (&st.tone, &st.chip) {
+            (Some(AgentTone::Waiting), Some(chip)) => chip.text.to_string(),
+            _ => status_word(st.tone, frees, released),
+        };
         let known = agent != "Agent" && !agent.is_empty();
         let mark: AnyElement = if known && st.tone.is_some() {
             jnana_ui::agent_details("agent-status-agent", agent, cx).trigger(jnana_ui::AgentTrigger::Mark).into_any_element()

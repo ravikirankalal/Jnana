@@ -118,6 +118,11 @@ async fn one_step(client: ClientId, id: CodeRunId, n: u32, tool: &str, mut args:
             .unwrap_or_default()
     });
     args["reason"] = json!(joined_reason(&run_reason, step_reason.as_deref()));
+    // Run 9: the wait the code gave goes to the hold as it was given; none
+    // given, the hold uses the tool's default, not the whole run.
+    if let Some(ms) = super::super::hold::given_wait_ms(&args) {
+        args[super::super::hold::CODE_WAIT] = json!(ms);
+    }
     if WAITING_TOOLS.contains(&tool) && args.get("wait_ms").is_none() {
         args["wait_ms"] = json!(whole_run.as_millis() as u64);
     }

@@ -145,9 +145,22 @@ async fn run_tool(client: ClientId, tool: &str, args: &Value, t: &Target, cx: &m
     // The user's rule (16 Dec): no agent action starts while the user is
     // deciding (Preferences, any dialog, sheet or popover, a waiting
     // prompt). The call holds until they are done, then goes on.
-    if let Some(answer) = super::hold::hold(client, tool, args, t, cx).await {
+    let hold = super::hold::hold(client, tool, args, t, cx).await;
+    if let super::hold::Hold::Answer(answer) = hold {
         return Ok(answer);
     }
+    // Run 9: the time it waited goes with its run (its block's timing) and
+    // into its answer (held_ms).
+    let Some(marked) = hold.mark(args) else { return run_free(client, tool, args, t, cx).await };
+    let mut result = run_free(client, tool, &marked, t, cx).await;
+    if let Ok(v) = &mut result {
+        super::hold::note_on_answer(v, &marked);
+    }
+    result
+}
+
+/// A call no longer held.
+async fn run_free(client: ClientId, tool: &str, args: &Value, t: &Target, cx: &mut AsyncApp) -> Res {
     // The user's rule: a confirmation (Run anyway, Run it, a typed name)
     // blocks the window; nothing acts there behind it.
     if super::prompts::guarded(tool, args)
@@ -1424,6 +1437,13 @@ pub(super) async fn run_input(client: ClientId, args: &Value, t: &Target, cx: &m
                     tab.set_code_run_step(late_step.clone());
                 }
                 tab.mark_next_run(mark.clone());
+                // Run 9: the time it was held while the user decided is
+                // part of its block's wait ("7.3 s waiting for you to close
+                // Preferences").
+                if let Some(ms) = args.get("_held_ms").and_then(Value::as_u64) {
+                    let for_what = format!("for {}", args.get("_held_for").and_then(Value::as_str).unwrap_or("you"));
+                    tab.set_agent_held(Some((Duration::from_millis(ms), for_what.into())));
+                }
                 let started = tab.run_as_agent(&sql, &reason, Some(step), guest.as_deref(), window, cx);
                 if late_step.is_some() {
                     tab.set_code_run_step(None);
