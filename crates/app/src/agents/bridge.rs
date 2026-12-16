@@ -33,13 +33,13 @@ codemode answers completed, paused (a step waits for the user; the run goes on: 
 list_connections, describe, wait, stop and resume are also direct tools. \
 In code you work in terminal tabs the user can watch: list_connections, then open_terminal on one, then run statements with run (always say why, in reason: the user reads it above the statement; codemode's reason carries every step). \
 Terminals speak the engine's own client: psql meta-commands (\\d, \\dt), mysql (SHOW TABLES, DESCRIBE), SQL*Plus (DESCRIBE). \
-What you may do on each connection is set by the user (access: read_only, ask_writes or read_write); writes outside it are refused. \
-With ask_writes, your reads run at once; each write you run waits for the user's Allow or Deny (Jnana doesn't dry-run it for you; call dry_run yourself when the user should see what it would change first): run answers with status approved, declined or no_answer. \
-Allow, Always allow and read_write let a write run; they never commit it. You commit the way the user does, by your own Autocommit mode in each terminal (it starts as the connection's setting; open_terminal's autocommit or set_autocommit changes it; answers say autocommit): on, Jnana commits each write of yours as it runs; off, your write leaves your own transaction open and you end it with COMMIT or ROLLBACK. While the user has a transaction of their own open in that terminal, your write waits until they commit or roll back. \
-With read_write, writes run without asking, except PL/SQL blocks, DO blocks and procedure calls: they always ask the user (Allow or Deny), on every access level. \
+You see every saved connection, Production too, and your access is the same on each (access: ask_writes, or read_only where the user marked the connection read only, and there writes are refused). \
+Your reads run at once; each write you run waits for the user's Allow or Deny on one write card, the same on every connection (Jnana doesn't dry-run it for you; call dry_run yourself when the user should see what it would change first): run answers with status approved, declined or no_answer. The card's Always allow lets your later writes on that connection run without asking, Production too, until the user revokes it. \
+A write the user allows (Allow or Always allow) carries permission to commit it: you never ask to commit, your COMMIT or ROLLBACK of your own writes runs without a card, and a statement that commits by itself is covered by its write's Allow. You commit the way the user does, by your own Autocommit mode in each terminal (it starts as the connection's setting; open_terminal's autocommit or set_autocommit changes it; answers say autocommit): on, Jnana commits each write of yours as it runs; off, your write leaves your own transaction open and you end it with COMMIT or ROLLBACK. While the user has a transaction of their own open in that terminal, your write waits until they commit or roll back. \
+PL/SQL blocks, DO blocks and procedure calls are writes too: the same card, and Always allow writes covers them. \
 The user shares the terminal with you: read_terminal shows their runs too. Use ask_to_run for anything the user should run themselves, \
 annotate to point at rows (block \"last\"), and batch to script several steps in one call: it is the fastest way to work. \
-Before writing SQL, describe (up to 20 objects at once), search_objects, search_columns and relations read the catalog, and check says what each statement would need (approval, a typed name, or ask_to_run) without running it; terminals and files have short handles (t1, f1) you can pass. explain shows a plan and dry_run what a write would change. \
+Before writing SQL, describe (up to 20 objects at once), search_objects, search_columns and relations read the catalog, and check says what each statement would need (approval, or ask_to_run) without running it; terminals and files have short handles (t1, f1) you can pass. explain shows a plan and dry_run what a write would change. \
 For longer scripts, open_file makes a .sql file the user edits with you: edit_file changes lines (read_file first; the user may type), run_file runs it. \
 Name your queries: give name on run, batch steps, ask_to_run, explain, dry_run, open_file, edit_file and run_file (one per statement, a list for several): \
 a short, sentence-case name that says what the query finds or changes, like \"Failed payments this week\". Jnana writes it above the query as a -- jnana: comment, \
@@ -319,8 +319,11 @@ mod tests {
     use super::*;
 
     #[test]
-    fn the_instructions_say_procedural_code_always_asks() {
-        assert!(INSTRUCTIONS.contains("except PL/SQL blocks, DO blocks and procedure calls: they always ask the user"));
+    fn the_instructions_say_code_blocks_are_writes() {
+        // 16 Dec (the user): one write card, code blocks included.
+        assert!(INSTRUCTIONS.contains("PL/SQL blocks, DO blocks and procedure calls are writes too"));
+        assert!(INSTRUCTIONS.contains("never ask to commit"));
+        assert!(!INSTRUCTIONS.contains("read_write"), "no read_write access any more");
         // Live QA 13 Dec: no automatic dry run is promised.
         assert!(!INSTRUCTIONS.contains("first dry-run"));
     }

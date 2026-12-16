@@ -7,9 +7,8 @@
 use std::time::{Duration, Instant};
 
 use gpui_kit::{AppContext as _, AsyncApp, Entity};
-use jnana_db::AgentAccess;
+use super::access::AgentAccess;
 use jnana_query::{AgentFilter, QueryTab, filter_op};
-use jnana_ui::AppPrefs;
 use serde_json::{Value, json};
 
 use super::errors::{AgentError, Code, bad_args, err, tab_refusal, window_gone};
@@ -335,14 +334,14 @@ async fn table_edit(client: ClientId, args: &Value, t: &Target, cx: &mut AsyncAp
     let access = cx.update(|cx| {
         let connection = tab.read(cx).connection(cx)?;
         let profile = jnana_connections::ConnectionRegistry::global(cx).read(cx).profile(connection)?.clone();
-        Some(AppPrefs::global(cx).prefs().agents.access_to(&profile))
+        Some(super::access::access_of(&profile))
     });
-    // Ask before writes allows it too: the edits wait unsaved until the
-    // user applies them in Review.
-    if !matches!(access, Some(AgentAccess::ReadWrite | AgentAccess::AskWrites)) {
+    // The edits wait unsaved until the user applies them in Review; only a
+    // read-only connection refuses them.
+    if access != Some(AgentAccess::AskWrites) {
         return Err(err(
             Code::ReadOnly,
-            "editing rows needs read and write access on this connection, and yours is read only. Mark the rows and say what to change (table_mark), so the user edits them.",
+            "this connection is read only, so its rows can't be edited. Mark the rows and say what to change (table_mark), so the user decides.",
         ));
     }
     let cells = cells_arg(args)?;
@@ -452,7 +451,7 @@ pub fn tool_list() -> Vec<Value> {
         }),
         json!({
             "name": "table_edit",
-            "description": "Changes cells of a table tab in edit mode (rows 0-based as shown; value null sets NULL). Like the user's edits they wait unsaved: nothing is written until the user applies them in Review (table_review). Needs read and write access and a table with a primary key.",
+            "description": "Changes cells of a table tab in edit mode (rows 0-based as shown; value null sets NULL). Like the user's edits they wait unsaved: nothing is written until the user applies them in Review (table_review). Needs a connection that isn't read only and a table with a primary key.",
             "inputSchema": { "type": "object", "properties": {
                 "file": file,
                 "cells": { "type": "array", "items": { "type": "object", "properties": { "row": { "type": "integer" }, "column": { "type": "string" }, "value": {} }, "required": ["row", "column"] } },

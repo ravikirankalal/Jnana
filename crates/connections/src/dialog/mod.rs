@@ -354,9 +354,6 @@ pub struct ConnectionDialog {
     /// Whether the user picked a reconnect mode; until then it follows the
     /// environment's default (Production: Manual).
     pub(crate) reconnect_chosen: bool,
-    /// What agents may do on this connection, set on its own (phase 10);
-    /// `None`: as its environment says. Saved with the connection.
-    pub(crate) agent_access: Option<jnana_db::AgentAccess>,
     /// The page shown at the right.
     pub(crate) page: Page,
     /// Whether the user chose the environment; until then a New connection's
@@ -552,7 +549,6 @@ impl ConnectionDialog {
             tns,
             tns_aliases,
             reconnect_chosen: false,
-            agent_access: None,
             page: Page::Connection,
             env_chosen: false,
             ssh_on: false,
@@ -587,7 +583,6 @@ impl ConnectionDialog {
                 if let Some(profile) = profile {
                     let open = connections.read(cx).status(id) != crate::ConnStatus::Idle;
                     this.kind = Kind::Edit { original: profile.clone(), open };
-                    this.agent_access = jnana_ui::AppPrefs::global(cx).prefs().agents.per_connection.get(&id).copied();
                     this.origin = Origin::Existing;
                     this.fill(&profile, window, cx);
                     // Opens in lists the schemas an open connection knows.
@@ -1176,7 +1171,6 @@ impl ConnectionDialog {
                     if let Some(profile) = ConnectionRegistry::global(cx).read(cx).profile(id).cloned() {
                         let open = ConnectionRegistry::global(cx).read(cx).status(id) != crate::ConnStatus::Idle;
                         self.kind = Kind::Edit { original: profile.clone(), open };
-                        self.agent_access = jnana_ui::AppPrefs::global(cx).prefs().agents.per_connection.get(&id).copied();
                         self.fill(&profile, window, cx);
                         self.pending_focus = Some(Focus::Name);
                     }
@@ -1405,8 +1399,6 @@ impl ConnectionDialog {
             s.save(profile.clone(), cx);
             s.note_recent_host(&profile);
         });
-        // Saved with it, also when the dialog closes before Pick finishes.
-        self.save_agent_access(&profile, cx);
         self.step = Step::Pick;
         self.pending_focus = Some(Focus::PickFilter);
         if self.needs_pick() {
@@ -1603,7 +1595,6 @@ impl ConnectionDialog {
             s.save(profile.clone(), cx);
             s.note_recent_host(&profile);
         });
-        self.save_agent_access(&profile, cx);
         ConnectionRegistry::global(cx).update(cx, |c, cx| {
             if connect {
                 c.set_active(id, cx);
@@ -1615,25 +1606,6 @@ impl ConnectionDialog {
             }
         });
         window.close_dialog(cx);
-    }
-
-    /// The agents' access set on this connection (Agents in the dialog),
-    /// saved with the profile on every save path: "As its environment"
-    /// (`None`) removes the entry, and Production keeps its environment's.
-    /// P0: the edit's Save used to skip it.
-    pub(crate) fn save_agent_access(&self, profile: &ConnectionProfile, cx: &mut App) {
-        let id = profile.id;
-        let own = self.agent_access.filter(|_| profile.environment != Some(Environment::Production));
-        if jnana_ui::AppPrefs::global(cx).prefs().agents.per_connection.get(&id).copied() != own {
-            jnana_ui::AppPrefs::update(cx, move |p| match own {
-                Some(a) => {
-                    p.agents.per_connection.insert(id, a);
-                }
-                None => {
-                    p.agents.per_connection.remove(&id);
-                }
-            });
-        }
     }
 
     /// Unreachable: keep the details and connect later from its tab.
@@ -1708,7 +1680,6 @@ impl ConnectionDialog {
             s.save(profile.clone(), cx);
             s.note_recent_host(&profile);
         });
-        self.save_agent_access(&profile, cx);
         ConnectionRegistry::global(cx).update(cx, |c, cx| {
             if open {
                 c.disconnect(id, cx);

@@ -340,7 +340,8 @@ fn list_tabs(client: ClientId, args: &Value, target: &Target, cx: &mut AsyncApp)
                     None if yours => "you".into(),
                     None => "the user".into(),
                 };
-                let can_run = yours || registry.profile(t.connection()).is_some_and(|p| AppPrefs::global(cx).prefs().agents.access_to(p) == jnana_db::AgentAccess::ReadWrite);
+                // 16 Dec: an agent runs only in its own terminals.
+                let can_run = yours;
                 // A transaction in a tab you can't run in is the user's:
                 // nothing to wait on or commit (live retest 5: it said
                 // next: wait_transaction after Release).
@@ -355,7 +356,7 @@ fn list_tabs(client: ClientId, args: &Value, target: &Target, cx: &mut AsyncApp)
                     "session": if yours { "yours" } else { "not yours" },
                     "idle_for": idle_for(t.is_running(), idle.get(&tab.entity_id()).copied().flatten(), chrono::Local::now()),
                     "opened_by": opened_by,
-                    // The user's terminals: with read and write access only.
+                    // Your own terminals only (16 Dec).
                     "can_run": can_run,
                     "id": tab.entity_id().as_u64(),
                     "title": t.title().to_string(),

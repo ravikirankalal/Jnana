@@ -435,42 +435,26 @@ fn the_connections_page_shows_its_hint_and_applies_at_once(cx: &mut TestAppConte
     });
 }
 
-/// P0: editing a connection, changing Agents and pressing Save keeps the
-/// agents' access (it used to be lost: only Connect's finish saved it);
-/// "As its environment" removes the connection's own entry.
+/// 16 Dec (the user): agents' access is the same on every connection, so
+/// the dialog has no Agents field, on Production too.
 #[gpui_kit::test]
-fn save_on_edit_keeps_the_agents_access(cx: &mut TestAppContext) {
+fn the_dialog_has_no_agent_access_field(cx: &mut TestAppContext) {
     let window = setup(cx);
     let mut p = ConnectionProfile::new(Engine::Postgres);
     p.name = "Local Postgres".into();
     p.host = "localhost".into();
     p.database = "shop".into();
     p.user = "postgres".into();
-    p.environment = Some(jnana_db::Environment::Staging);
+    p.environment = Some(jnana_db::Environment::Production);
     let saved = p.clone();
     cx.update(|cx| ProfileStore::global(cx).update(cx, |s, cx| s.save(saved, cx)));
-    let own = |cx: &mut TestAppContext| cx.update(|cx| jnana_ui::AppPrefs::global(cx).prefs().agents.per_connection.get(&p.id).copied());
-
-    let view = cx.update_window(window, |_, window, cx| open_for_test(Mode::Edit(p.id, None), window, cx)).unwrap();
+    let _view = cx.update_window(window, |_, window, cx| open_for_test(Mode::Edit(p.id, None), window, cx)).unwrap();
     cx.run_until_parked();
-    act(cx, window, |window, cx| {
-        view.update(cx, |d, cx| {
-            d.agent_access = Some(jnana_db::AgentAccess::AskWrites);
-            d.save_edit(window, cx);
-        })
-    });
-    assert_eq!(own(cx), Some(jnana_db::AgentAccess::AskWrites), "Save keeps Agents › Ask before writes");
-
-    let view = cx.update_window(window, |_, window, cx| open_for_test(Mode::Edit(p.id, None), window, cx)).unwrap();
-    cx.run_until_parked();
-    assert_eq!(view.read_with(cx, |d, _| d.agent_access), Some(jnana_db::AgentAccess::AskWrites), "the dialog opens with it");
-    act(cx, window, |window, cx| {
-        view.update(cx, |d, cx| {
-            d.agent_access = None;
-            d.save_edit(window, cx);
-        })
-    });
-    assert_eq!(own(cx), None, "As its environment removes the connection's own entry");
+    cx.update_window(window, |_, window, cx| {
+        window.render_frame(cx);
+        assert!(window.try_find("agent-access").is_none(), "no Agents field");
+    })
+    .unwrap();
 }
 
 /// Types `text` into one of the form's fields.

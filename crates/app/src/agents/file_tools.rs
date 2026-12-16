@@ -5,16 +5,16 @@
 //! a connection in agent mode, unsaved text included; `edit_file` replaces
 //! lines through the editor (one ⌘Z undoes it, the user's cursor stays);
 //! `save_file` saves; `run_file` runs the file or one statement as the
-//! user's ⌘⇧↵ would, so it needs read and write access. Each is a step.
+//! user's ⌘⇧↵ would (its writes ask on the card; not on a read-only
+//! connection). Each is a step.
 
 use std::path::{Component, Path, PathBuf};
 use std::time::{Duration, Instant};
 
 use gpui_kit::{AppContext as _, AsyncApp, Entity};
-use jnana_db::AgentAccess;
+use super::access::AgentAccess;
 use jnana_query::{QueryTab, SaveOutcome, TextFormat, Tone};
 use jnana_terminal::RunBy;
-use jnana_ui::AppPrefs;
 use serde_json::{Value, json};
 use uuid::Uuid;
 
@@ -97,10 +97,8 @@ fn open_untitled(client: ClientId, args: &Value, t: &Target, cx: &mut AsyncApp) 
 async fn open_table(client: ClientId, args: &Value, t: &Target, cx: &mut AsyncApp) -> Res {
     let table = str_arg(args, "table").map(str::trim).filter(|s| !s.is_empty()).ok_or_else(|| bad_args("table", "table is required: schema.name, or name"))?.to_string();
     let reason = str_arg(args, "reason").unwrap_or("").to_string();
-    let (connection, access) = tab_connection(client, args, cx)?;
-    if access == AgentAccess::None {
-        return Err(err(Code::NoAccess, "You have no access to this connection").hint("the user gives agents access in the connection's dialog or Preferences › Agents"));
-    }
+    // Every connection is open to agents (16 Dec): reads run, writes ask.
+    let (connection, _) = tab_connection(client, args, cx)?;
     cx.update(|cx| super::check_hold(client, connection, cx))?;
     // `name` alone is the table in the session's current schema (QA:
     // `"".orders` opened a broken tab); never a guess between schemas.
@@ -1056,7 +1054,7 @@ async fn approve_file_writes(
         // the writes alone, and the tab still asks its question. Either
         // way the answer says the card was shown and approved.
         super::approval::Approval::Approved { question_shown, kind, always_since, .. } => FileApproval::Approved { question: question_shown, kind, always_since },
-        super::approval::Approval::Allowed { .. } | super::approval::Approval::NotNeeded => FileApproval::NoCard,
+        super::approval::Approval::NotNeeded => FileApproval::NoCard,
         // The user's Always allow for this kind: no card; the tab still asks
         // its own questions unless their switches cover them.
         super::approval::Approval::AlwaysAllowed { kind, since, .. } => FileApproval::AlwaysAllowed { kind, since },
@@ -1180,7 +1178,7 @@ fn save_answer(step: u32, saved: bool, error: Option<String>, path: Option<Strin
 }
 
 /// Runs the file (or statement `statement`, 1-based) in its tab, like
-/// ⌘⇧↵; read and write access only.
+/// ⌘⇧↵; not on a read-only connection.
 async fn run_file(client: ClientId, args: &Value, t: &Target, cx: &mut AsyncApp) -> Res {
     let file = own_file(client, args, cx)?;
     if let Some(answer) = super::tools::gate_tab(client, &file, args, t, cx).await? {
@@ -1201,7 +1199,7 @@ async fn run_file(client: ClientId, args: &Value, t: &Target, cx: &mut AsyncApp)
     let access = cx.update(|cx| {
         let connection = file.read(cx).connection(cx)?;
         let profile = jnana_connections::ConnectionRegistry::global(cx).read(cx).profile(connection)?.clone();
-        Some((AppPrefs::global(cx).prefs().agents.access_to(&profile), profile.engine))
+        Some((super::access::access_of(&profile), profile.engine))
     });
     let statement = args.get("statement").and_then(Value::as_u64).map(|n| n as usize);
     // The file session's open transaction before the run, for what a
@@ -1223,9 +1221,8 @@ async fn run_file(client: ClientId, args: &Value, t: &Target, cx: &mut AsyncApp)
     match access {
         // Reads run as they are. A write never runs unchecked: files can't
         // be dry-run yet, so like procedural code it waits for the user's
-        // Run it on the approval card in the agent's terminal there, on
-        // Read and write as on Ask before writes.
-        Some((AgentAccess::ReadWrite | AgentAccess::AskWrites, engine)) => {
+        // Run it on the approval card in the agent's terminal there.
+        Some((AgentAccess::AskWrites, engine)) => {
             let text = cx.update(|cx| file.read(cx).sql(cx));
             let all = jnana_db::sql::split_statements(&text, engine);
             let chosen: Vec<&String> = match statement {
@@ -1291,7 +1288,7 @@ async fn run_file(client: ClientId, args: &Value, t: &Target, cx: &mut AsyncApp)
         _ => {
             return Err(err(
                 Code::ReadOnly,
-                "running a file needs read and write access on this connection, and yours is read only. Run its statements in your terminal with run, or hand a write to the user with ask_to_run.",
+                "this connection is read only, so a file's writes can't run here. Run its reads in your terminal with run, or hand a write to the user with ask_to_run.",
             ));
         }
     }
@@ -2183,7 +2180,7 @@ pub fn tool_list() -> Vec<Value> {
         }),
         json!({
             "name": "run_file",
-            "description": "Runs a file you opened in its tab, as the user's Run file would (or one statement of it, 1-based), after scrolling to and selecting what runs; the usual confirmations apply, and a file stops at the first statement Jnana asks about (no WHERE, TRUNCATE, one that commits by itself): the statements before it run in one go, it waits behind the tab's confirmation (past wait_ms the answer is needs_user with a request: wait collects confirmed, declined or no_answer), and the statements after it never run (not_run): call again with statement for them. confirmation.answer says how it was answered: run_anyway, cancel (Cancel or Esc; by says which), none (still open), approved_on_card, not_asked (it ran with no question) or not_reached; a statement that ran is never in not_run. When the file writes, the approval card shows that same question with Run anyway, and the user's Run anyway there answers it (approved_on_card, no second dialog). While any question for the user is open in the window, other calls that act are refused with user_prompt_open. Needs read and write or ask_writes access; with read-only access run statements in your terminal instead. Reads run at once. Files can't be dry-run yet, so when what runs writes, the user is asked first, on every access level (read_write too), on one approval card in your terminal on this connection (open_terminal there first), before anything in the file runs: it covers the writes up to and including the first statement Jnana asks about (showing its question), never the ones after it. Allow (or Run anyway) runs the file as above; Deny or Esc runs nothing at all, the statements before the questioned one included: status declined, no_answer or cancelled, card_covered (what the card covered) and not_run (every statement, each with why). A statement no server can parse (no statement verb) gets no card: the server's error comes back. name: one per statement that runs (a list for the whole file, null for one that already has a -- jnana: name); Jnana writes each above its statement before the run and names any you leave out. Returns status (done, failed or running) and, when a statement failed, error as run gives it (code, message, sqlstate/db_code, position, db_hint); statements: one entry per statement that ran, with its name, status, rows or rows_changed, message and elapsed_ms (the shown result's first 50 rows as TSV on its entry); names in order; Messages; naming (what happened to each name); and transaction as run gives it ({open: false} when none is open; when its writes wait for the user's Commit, call wait_transaction with this file).",
+            "description": "Runs a file you opened in its tab, as the user's Run file would (or one statement of it, 1-based), after scrolling to and selecting what runs; the usual confirmations apply, and a file stops at the first statement Jnana asks about (no WHERE, TRUNCATE, one that commits by itself): the statements before it run in one go, it waits behind the tab's confirmation (past wait_ms the answer is needs_user with a request: wait collects confirmed, declined or no_answer), and the statements after it never run (not_run): call again with statement for them. confirmation.answer says how it was answered: run_anyway, cancel (Cancel or Esc; by says which), none (still open), approved_on_card, not_asked (it ran with no question) or not_reached; a statement that ran is never in not_run. When the file writes, the approval card shows that same question with Run anyway, and the user's Run anyway there answers it (approved_on_card, no second dialog). While any question for the user is open in the window, other calls that act are refused with user_prompt_open. Refused on a read-only connection; there run its reads in your terminal instead. Reads run at once. Files can't be dry-run yet, so when what runs writes, the user is asked first, under Always allow too, on one approval card in your terminal on this connection (open_terminal there first), before anything in the file runs: it covers the writes up to and including the first statement Jnana asks about (showing its question), never the ones after it. Allow (or Run anyway) runs the file as above; Deny or Esc runs nothing at all, the statements before the questioned one included: status declined, no_answer or cancelled, card_covered (what the card covered) and not_run (every statement, each with why). A statement no server can parse (no statement verb) gets no card: the server's error comes back. name: one per statement that runs (a list for the whole file, null for one that already has a -- jnana: name); Jnana writes each above its statement before the run and names any you leave out. Returns status (done, failed or running) and, when a statement failed, error as run gives it (code, message, sqlstate/db_code, position, db_hint); statements: one entry per statement that ran, with its name, status, rows or rows_changed, message and elapsed_ms (the shown result's first 50 rows as TSV on its entry); names in order; Messages; naming (what happened to each name); and transaction as run gives it ({open: false} when none is open; when its writes wait for the user's Commit, call wait_transaction with this file).",
             "inputSchema": { "type": "object", "properties": {
                 "file": file, "statement": { "type": "integer" }, "wait_ms": { "type": "integer" }, "name": super::names::schema(), "reason": reason,
             }, "required": ["reason"] },

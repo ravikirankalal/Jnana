@@ -1,5 +1,5 @@
 //! Preferences › Agents (docs/AGENTS.md; mockup "Preferences › Agents"):
-//! the switch, access by environment, what an agent can do, the command
+//! the switch, what an agent can do, the command
 //! that connects Claude Code, and the allowed clients.
 
 use gpui_kit::component::{
@@ -13,7 +13,7 @@ use gpui_kit::component::{
 use gpui_kit::{
     AnyElement, App, IntoElement, ParentElement as _, SharedString, Styled as _, div, prelude::FluentBuilder as _, rems,
 };
-use jnana_db::{AgentAccess, AllowedClient, CodeLimit, CodeRunLimits};
+use jnana_db::{AllowedClient, CodeLimit, CodeRunLimits};
 use jnana_ui::{AppPrefs, NumberSetting};
 
 /// The command that adds Jnana to Claude Code: this program, `--mcp`.
@@ -67,49 +67,8 @@ pub fn render(agent_terminals: &gpui_kit::Entity<gpui_kit::component::input::Inp
             ),
         );
 
-    let rows = crate::agents::access_rows(&prefs);
-    let access = v_flex().border_1().border_color(theme.border).rounded(theme.radius_lg).children(rows.into_iter().enumerate().map(
-        |(i, (env, label, access))| {
-            h_flex()
-                .gap_3()
-                .pl_3p5()
-                .pr_2()
-                .py_1p5()
-                .when(i > 0, |r| r.border_t_1().border_color(theme.border))
-                .child(
-                    // QA round 2: "No environment set  Was: Read only" pushed
-                    // the button out of its column; the note wraps instead.
-                    h_flex()
-                        .flex_1()
-                        .min_w_0()
-                        .flex_wrap()
-                        .gap_x_2()
-                        .text_sm()
-                        .child(crate::agents::environment_label(env, label, cx))
-                        // Staging's and unset's default was Read only before
-                        // Ask before writes (board "Ask before writes").
-                        .when(access == AgentAccess::AskWrites && matches!(env, Some(jnana_db::Environment::Staging) | None), |d| {
-                            d.child(div().text_xs().text_color(muted).child("Was: Read only"))
-                        }),
-                )
-                .child(
-                    Button::new(SharedString::from(format!("agents-access-{i}")))
-                        .outline()
-                        .small()
-                        .flex_none()
-                        .w(rems(10.))
-                        .label(access.label())
-                        .dropdown_menu(move |mut menu, _, _| {
-                            for choice in AgentAccess::ALL {
-                                menu = menu.item(PopupMenuItem::new(choice.label()).checked(choice == access).on_click(move |_, _, cx| {
-                                    AppPrefs::update(cx, move |p| p.agents.access.set(env, choice));
-                                }));
-                            }
-                            menu
-                        }),
-                )
-        },
-    ));
+    // 16 Dec (the user): no "Access by environment". Agents read on every
+    // connection and each write asks, the same everywhere.
 
     // Canvas agent-allow (Prefs): Always allow replaces "Set on their own".
     let always_allow = super::always_allow::render(cx);
@@ -199,7 +158,7 @@ pub fn render(agent_terminals: &gpui_kit::Entity<gpui_kit::component::input::Inp
                 .gap_1()
                 .text_sm()
                 .child("• See connection names, schemas and tables")
-                .child("• Open terminal tabs and run statements, within the access above. Each statement comes with the agent’s reason, shown above it in the tab and in Activity.")
+                .child("• Open terminal tabs and run statements. Reads run; each write waits for your Allow unless you always allow it there, and a read-only connection refuses it. Each statement comes with the agent’s reason, shown above it in the tab and in Activity.")
                 .child("• Read results and Result history"),
         )
         .child(note("It never sees passwords, changes connections or preferences, or uses the rest of the app."));
@@ -255,13 +214,6 @@ pub fn render(agent_terminals: &gpui_kit::Entity<gpui_kit::component::input::Inp
                         .flex_1()
                         .min_w_0()
                         .gap_5()
-                        .child(
-                            v_flex()
-                                .gap_2()
-                                .child(section("Access by environment", cx))
-                                .child(note("Set by each connection’s environment. Production confirmations always come to you, not to the agent."))
-                                .child(access),
-                        )
                         .child(front)
                         .child(notify)
                         .child(one_per_connection)

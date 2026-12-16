@@ -1,9 +1,10 @@
 //! Preferences › Agents › Always allow (canvas "Allow and Always allow",
 //! board Prefs): what runs without asking, per connection. Yours (my
 //! commits, statements that commit by themselves, every-row writes, DROP)
-//! and each agent's (edits, deletes, schema changes, commits), each a
-//! switch with since when, a Revoke per row, and an agent row that opens
-//! which of Jnana's questions each kind covers. Production never appears.
+//! and each agent's writes (one kind since 16 Dec), each a switch with
+//! since when, a Revoke per row, and an agent row that opens which of
+//! Jnana's questions its writes cover. Yours never apply on Production; an
+//! agent's do (16 Dec), so its Production rows show.
 
 use gpui_kit::component::{ActiveTheme as _, Disableable as _, Sizable as _, button::Button, h_flex, switch::Switch, v_flex};
 use gpui_kit::{
@@ -40,32 +41,28 @@ const YOURS: [(YourAllow, &str); 4] = [
     (YourAllow::Drop, "DROP"),
 ];
 
-/// The kinds an agent's row shows (phase 19): an agent's writes commit when
-/// they are allowed, so it has no Commits of its own to allow.
-const AGENT_KINDS: [AllowKind; 3] = [AllowKind::Edits, AllowKind::Deletes, AllowKind::Schema];
+/// The kinds an agent's row shows: one, its writes (16 Dec: one write
+/// card; the agent never asks to commit: a write allowed carries its
+/// commit, so there is no Commits switch).
+const AGENT_KINDS: [AllowKind; 1] = [AllowKind::Writes];
 
 fn kind_head(kind: AllowKind) -> &'static str {
     match kind {
-        AllowKind::Edits => "Edits · UPDATE, INSERT, MERGE",
-        AllowKind::Deletes => "Deletes · DELETE, TRUNCATE",
-        AllowKind::Schema => "Schema · CREATE, ALTER, and statements that commit by themselves",
-        AllowKind::Commits => "Commits · its writes commit as soon as they run; no 5-minute automatic rollback",
+        AllowKind::Writes => "Writes · INSERT, UPDATE, MERGE, DELETE, TRUNCATE, CREATE, ALTER, DROP, and committing them",
     }
 }
 
 fn kind_name(kind: AllowKind) -> &'static str {
     match kind {
-        AllowKind::Edits => "Edits",
-        AllowKind::Deletes => "Deletes",
-        AllowKind::Schema => "Schema changes",
-        AllowKind::Commits => "Commits",
+        AllowKind::Writes => "Writes",
     }
 }
 
-/// A connection Always allow may show: known, and not Production.
-fn shown(connection: Uuid, cx: &App) -> Option<(String, String)> {
+/// A connection Always allow may show: known, and for yours not
+/// Production (yours never apply there; an agent's do, 16 Dec).
+fn shown(connection: Uuid, agent: bool, cx: &App) -> Option<(String, String)> {
     let profile = ConnectionRegistry::global(cx).read(cx).profile(connection)?.clone();
-    if profile.environment == Some(Environment::Production) {
+    if !agent && profile.environment == Some(Environment::Production) {
         return None;
     }
     let env = profile.environment.map_or("No environment", |e| e.label());
@@ -119,7 +116,7 @@ pub fn render(cx: &App) -> AnyElement {
         .your_allow
         .iter()
         .filter(|(_, m)| !m.is_empty())
-        .filter_map(|(id, m)| shown(*id, cx).map(|(name, env)| (*id, name, env, m.clone())))
+        .filter_map(|(id, m)| shown(*id, false, cx).map(|(name, env)| (*id, name, env, m.clone())))
         .map(|(id, name, env, m)| {
             h_flex()
                 .gap_3()
@@ -161,7 +158,7 @@ pub fn render(cx: &App) -> AnyElement {
         .agent_allow
         .iter()
         .filter(|a| !a.kinds.is_empty())
-        .filter_map(|a| shown(a.connection, cx).map(|(name, env)| (a.clone(), name, env)))
+        .filter_map(|a| shown(a.connection, true, cx).map(|(name, env)| (a.clone(), name, env)))
         .enumerate()
         .map(|(i, (a, name, env))| {
             let id = a.connection;
@@ -220,10 +217,10 @@ pub fn render(cx: &App) -> AnyElement {
         .collect();
     let agents_box = v_flex()
         .gap_2()
-        .child(h_flex().gap_2().child(div().text_sm().font_weight(FontWeight::MEDIUM).child("Agents")).child(note("One agent on one connection, each kind on its own. Permission to write, not to commit: the agent commits with its Autocommit, or with COMMIT.")))
+        .child(h_flex().gap_2().child(div().text_sm().font_weight(FontWeight::MEDIUM).child("Agents")).child(note("One agent on one connection. A write allowed carries its commit: the agent never asks to commit.")))
         .map(|d| {
             if agents.is_empty() {
-                d.child(note("Nothing yet. An agent’s card offers Always allow for the kind of write it asks about."))
+                d.child(note("Nothing yet. An agent’s write card offers Always allow."))
             } else {
                 d.child(table().child(head_row("Agent, connection", AGENT_KINDS.into_iter().map(kind_head).collect(), cx)).children(agents))
             }
@@ -235,7 +232,7 @@ pub fn render(cx: &App) -> AnyElement {
             v_flex()
                 .gap_0p5()
                 .child(div().text_sm().font_weight(FontWeight::SEMIBOLD).child("Always allow"))
-                .child(note("What runs without asking, per connection. Yours and each agent’s are separate. Production never appears here: it asks every time.")),
+                .child(note("What runs without asking, per connection. Yours and each agent’s are separate. Yours never apply on Production; an agent’s do.")),
         )
         .child(yours_box)
         .child(agents_box)
@@ -272,11 +269,10 @@ fn questions_panel(i: usize, a: &jnana_db::AgentAllow, conn: &str, cx: &App) -> 
         row(allow::question_label(q).into(), format!("Covered by {} when on", kind_name(q.kind())).into(), Some(control), false).into_any_element()
     });
     let fixed = [
-        ("Statements that commit by themselves", "Included in Schema: no switch of its own"),
-        ("PL/SQL, DO blocks, procedure calls", "Always ask: they can’t be dry-run"),
+        ("Statements that commit by themselves", "Included in Writes: no switch of its own"),
+        ("PL/SQL, DO blocks, procedure calls", "Included in Writes: no switch of their own"),
         ("A transaction with your writes in it", "Always asks: it’s yours too"),
         ("Closing or reconnecting with a transaction open", "Always asks: you started it"),
-        ("Production, with its name typed", "Always asks"),
     ]
     .into_iter()
     .enumerate()
@@ -309,6 +305,7 @@ mod tests {
         assert!(since(&now).starts_with("Since "), "{}", since(&now));
         assert_eq!(since("2020-03-05T10:00:00Z"), "Since 5 Mar");
         assert_eq!(since("not a time"), "On");
-        assert_eq!(kind_head(AllowKind::Schema), "Schema · CREATE, ALTER, and statements that commit by themselves");
+        assert_eq!(kind_name(AllowKind::Writes), "Writes");
+        assert_eq!(AGENT_KINDS, [AllowKind::Writes], "one Writes column per agent");
     }
 }

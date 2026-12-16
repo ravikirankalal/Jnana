@@ -1,5 +1,6 @@
 //! History tabs in the shell (phase 7, decision 7): a read-only tab per
-//! (connection, query) in the connection's strip, after its terminals.
+//! (connection, query) in the connection's bar, in the order it opened
+//! among the other tabs (bar_order).
 //! "Show history" (⌘Y, a query tab, a terminal block, the palette, Recent)
 //! opens one or brings the open one to the front. A history tab reads
 //! History only, never the server, so it needs no session and never waits
@@ -120,6 +121,8 @@ impl Workspace {
         });
         self.history_subscriptions.insert(tab.entity_id(), subscription);
         self.histories.push((connection, tab.clone()));
+        // After the bar's last tab, like any tab.
+        self.place_in_bar(connection, tab.entity_id());
         if front {
             self.conns.show_other(connection, tab.entity_id().as_u64());
             self.focus_front(window, cx);
@@ -155,10 +158,14 @@ impl Workspace {
         let Some(ix) = self.histories.iter().position(|(_, t)| t == tab) else { return };
         // Build 12, lost tabs: every close says which tab went.
         log::info!("tab closed: Result history tab (close_history)");
+        let next = self.next_front_after_close(tab.entity_id());
         self.histories.remove(ix);
+        self.forget_in_bar(tab.entity_id());
         self.history_subscriptions.remove(&tab.entity_id());
         self.conns.clear_other(tab.entity_id().as_u64());
         self.nav.remove(tab.entity_id());
+        // Its bar neighbour comes forward, whatever its kind.
+        self.bring_forward_after_close(next, window, cx);
         self.persist_session(cx);
         self.focus_front(window, cx);
         cx.notify();

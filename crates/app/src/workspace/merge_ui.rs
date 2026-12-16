@@ -43,6 +43,8 @@ impl Workspace {
         // The merged-away copy's tabs land on a read-only connection they
         // weren't on: each says so once.
         let turns_read_only = store.read(cx).profile(kept).is_some_and(|p| p.read_only) && store.read(cx).undo_for(kept).is_some_and(|u| !u.dropped.read_only);
+        // Its bar's order, kept after the kept connection's own tabs.
+        let dropped_order: Vec<gpui_kit::EntityId> = self.bar_tabs(dropped).iter().map(|t| t.entity_id()).collect();
         // Query, file and table tabs, in place.
         let merged = self.conns.merge_into(dropped, kept);
         let had_tab = merged.is_some();
@@ -89,6 +91,11 @@ impl Workspace {
                 tab.update(cx, |t, cx| t.move_connection(dropped, kept, cx));
                 histories.push(tab.clone());
             }
+        }
+        // In the kept bar: its scratch (now a tab) first, then the rest in
+        // their own order.
+        for id in scratch.iter().map(|s| s.entity_id()).chain(dropped_order) {
+            self.place_in_bar(kept, id);
         }
         // Pins, script folders, and what a closed tab remembered.
         let pins = jnana_query::pins::move_connection(dropped, kept, cx);
@@ -154,6 +161,19 @@ impl Workspace {
                 *connection = dropped;
                 tab.update(cx, |t, cx| t.move_connection(kept, dropped, cx));
             }
+        }
+        // Back in its own bar, in the order they had.
+        let gone: Vec<gpui_kit::EntityId> = moved
+            .queries
+            .iter()
+            .filter(|q| moved.scratch.as_ref() != Some(*q))
+            .map(|q| q.entity_id())
+            .chain(moved.terminals.iter().map(|t| t.entity_id()))
+            .chain(moved.histories.iter().map(|h| h.entity_id()))
+            .collect();
+        let back: Vec<gpui_kit::EntityId> = self.bar_order.get(&kept).map(|o| o.iter().copied().filter(|id| gone.contains(id)).collect()).unwrap_or_default();
+        for id in back {
+            self.place_in_bar(dropped, id);
         }
         if let Some(scripts) = jnana_scripts::Scripts::try_global(cx) {
             scripts.update(cx, |s, cx| s.unmerge_folders(kept, &moved.folders, cx));

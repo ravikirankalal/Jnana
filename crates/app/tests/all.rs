@@ -28,6 +28,7 @@ mod reopen_tabs;
 mod scratch;
 mod session_events;
 mod sessions;
+mod tab_order;
 mod terminal;
 mod title_bar;
 mod ui;

@@ -472,6 +472,22 @@ impl AgentSteps {
         })
     }
 
+    /// The wait the status bar names (Run 6, LN7): the `front`
+    /// connection's first, as header line 2 does; else an OK anywhere, else
+    /// a Commit anywhere. `(connection, agent, commit)`: `commit` is a
+    /// wait for the user's Commit or Roll back, else for their OK.
+    pub fn wait_first(&self, front: Option<Uuid>) -> Option<(Uuid, String, bool)> {
+        let of = |id: &Uuid, c: &Connection| match &c.state {
+            AgentState::WaitingOk(_) => Some((*id, c.agent.clone(), false)),
+            AgentState::WaitingCommit(_) => Some((*id, c.agent.clone(), true)),
+            _ => None,
+        };
+        front
+            .and_then(|f| self.by_connection.get(&f).and_then(|c| of(&f, c)))
+            .or_else(|| self.waiting_ok().map(|(id, agent, _)| (id, agent, false)))
+            .or_else(|| self.waiting_commit().map(|(id, agent)| (id, agent, true)))
+    }
+
     /// Agent mode went off, or the agent left: its state is idle.
     pub fn end(&mut self, connection: Uuid, cx: &mut Context<Self>) {
         let c = self.conn(connection);
@@ -507,6 +523,30 @@ fn answered_end(outcome: &str) -> Option<crate::agents::code::run::StepEnd> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// Run 6 (LN7): Shop waits for the user's Commit and Orcl for an OK.
+    /// The status bar names the front connection's wait first, whichever
+    /// kind; with nothing waiting in front, an OK anywhere comes first.
+    #[gpui_kit::test]
+    fn the_front_connections_wait_comes_first(cx: &mut gpui_kit::TestAppContext) {
+        let (shop, orcl, other) = (Uuid::new_v4(), Uuid::new_v4(), Uuid::new_v4());
+        let steps = cx.update(AgentSteps::global);
+        steps.update(cx, |s, cx| {
+            s.set_agent(shop, "Qa21Bot", cx);
+            s.set_agent(orcl, "Qa22Bot", cx);
+            s.set_state(shop, AgentState::WaitingCommit("Terminal 1".into()), cx);
+            s.set_state(orcl, AgentState::WaitingOk("It wants to write in Terminal 1".into()), cx);
+            assert_eq!(s.wait_first(Some(shop)), Some((shop, "Qa21Bot".to_string(), true)), "Shop in front: its Commit");
+            assert_eq!(s.wait_first(Some(orcl)), Some((orcl, "Qa22Bot".to_string(), false)), "Orcl in front: its OK");
+            assert_eq!(s.wait_first(Some(other)), Some((orcl, "Qa22Bot".to_string(), false)), "nothing in front: an OK anywhere");
+            s.set_state(orcl, AgentState::Idle, cx);
+            assert_eq!(s.wait_first(Some(other)), Some((shop, "Qa21Bot".to_string(), true)), "then a Commit anywhere");
+        });
+        assert_eq!(
+            crate::agents::status_wait_words("Qa21Bot", "Shop", true),
+            "Qa21Bot is waiting for your Commit or Roll back on Shop"
+        );
+    }
 
     /// Canvas agent-status: a step is timed, Working is remembered after
     /// it ends (shown at least 1 s), and a new step ends "released".

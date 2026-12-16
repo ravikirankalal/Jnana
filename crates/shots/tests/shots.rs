@@ -1263,8 +1263,7 @@ mod shots {
         let since = (chrono::Utc::now() - chrono::Duration::minutes(5)).to_rfc3339_opts(chrono::SecondsFormat::Secs, true);
         shot.cx.update(move |cx| {
             jnana_ui::AppPrefs::update(cx, |p| {
-                p.agents.set_allowed(AGENT, shop, jnana_db::AllowKind::Edits, true, &since);
-                p.agents.set_allowed(AGENT, shop, jnana_db::AllowKind::Commits, true, &since);
+                p.agents.set_allowed(AGENT, shop, jnana_db::AllowKind::Writes, true, &since);
             })
         });
         shot.settle();

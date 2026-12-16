@@ -23,7 +23,7 @@ use gpui_kit::{
 use gpui_kit::base::TestSupportExt as _;
 use jnana_connections::ProfileStore;
 use jnana_connections::merge::{self, Difference, EnvChoice, MergeChoice, MergePlan, OpenState, PasswordPick, Safety};
-use jnana_db::{AgentAccess, ConnectionProfile, Environment};
+use jnana_db::{ConnectionProfile, Environment};
 use uuid::Uuid;
 
 const CONTEXT: &str = "MergeSheet";
@@ -116,13 +116,9 @@ impl SheetModel {
         merge::password_pick(&self.kept, &self.dropped) == PasswordPick::Ask
     }
 
-    fn access(&self, id: Uuid) -> AgentAccess {
-        self.open.access.get(&id).copied().unwrap_or(AgentAccess::None)
-    }
-
     /// One copy's safety as it is.
     pub fn safety_of(&self, p: &ConnectionProfile) -> Safety {
-        Safety { environment: p.environment, read_only: p.read_only, confirm_commits: p.confirm_commits, access: self.access(p.id), tls_from: p.id }
+        Safety { environment: p.environment, read_only: p.read_only, confirm_commits: p.confirm_commits, tls_from: p.id }
     }
 
     pub fn stricter(&self) -> Safety {
@@ -149,7 +145,7 @@ impl SheetModel {
         // TLS is told by which copy it comes from: compare the modes instead.
         let plain = |p: &ConnectionProfile| {
             let s = self.safety_of(p);
-            (s.read_only, s.confirm_commits, s.access)
+            (s.read_only, s.confirm_commits)
         };
         if plain(&self.kept) == plain(&self.dropped) && !jnana_db::found::tls_differs(&self.kept, &self.dropped) {
             return None;
@@ -182,7 +178,6 @@ impl SheetModel {
                     match d {
                         Difference::ReadOnly { dropped, .. } => s.read_only = *dropped,
                         Difference::ConfirmCommits { dropped, .. } => s.confirm_commits = *dropped,
-                        Difference::AgentAccess { dropped, .. } => s.access = *dropped,
                         Difference::Tls { .. } => s.tls_from = self.dropped.id,
                         Difference::Environment { .. } => {}
                     }
@@ -317,18 +312,12 @@ fn what_is_open(tabs: usize, terminals: usize) -> Option<String> {
     }
 }
 
-/// A one-line summary of a copy's safety: "Read only, asks before commits,
-/// no agent access."
+/// A one-line summary of a copy's safety: "Read only, asks before
+/// commits." (Agent access is the same everywhere since 16 Dec.)
 pub fn safety_summary(s: &Safety) -> String {
     let rw = if s.read_only { "Read only" } else { "Read and write" };
     let commits = if s.confirm_commits { "asks before commits" } else { "commits at once" };
-    let agents = match s.access {
-        AgentAccess::None => "no agent access",
-        AgentAccess::ReadOnly => "agents may read",
-        AgentAccess::AskWrites => "agents ask before writes",
-        AgentAccess::ReadWrite => "agents may write",
-    };
-    format!("{rw}, {commits}, {agents}.")
+    format!("{rw}, {commits}.")
 }
 
 /// The difference's two values, for "Choose each setting…".
@@ -340,19 +329,8 @@ pub(crate) fn difference_values(d: &Difference) -> (String, String) {
         Difference::ConfirmCommits { kept, dropped } => {
             (yes_no(*kept, "Asks before commits", "Commits at once"), yes_no(*dropped, "Asks before commits", "Commits at once"))
         }
-        Difference::AgentAccess { kept, dropped } => (access_word(*kept), access_word(*dropped)),
         Difference::Tls { kept, dropped } => (format!("{kept:?}"), format!("{dropped:?}")),
     }
-}
-
-fn access_word(a: AgentAccess) -> String {
-    match a {
-        AgentAccess::None => "No agent access",
-        AgentAccess::ReadOnly => "Agents may read",
-        AgentAccess::AskWrites => "Agents ask before writes",
-        AgentAccess::ReadWrite => "Agents may write",
-    }
-    .into()
 }
 
 fn env_word(e: Option<Environment>) -> String {
@@ -737,7 +715,6 @@ impl MergeSheet {
                                         let use_dropped = match &d {
                                             Difference::ReadOnly { dropped, .. } => *dropped == strict.read_only,
                                             Difference::ConfirmCommits { dropped, .. } => *dropped == strict.confirm_commits,
-                                            Difference::AgentAccess { dropped, .. } => *dropped == strict.access,
                                             Difference::Tls { .. } => strict.tls_from == m.dropped.id,
                                             Difference::Environment { .. } => false,
                                         };

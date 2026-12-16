@@ -267,7 +267,8 @@ async fn reconnect(client: ClientId, args: &Value, t: &Target, cx: &mut AsyncApp
         .chars()
         .take(300)
         .collect::<String>();
-    let agent = cx.update(|cx| Hub::global(cx).read(cx).client_name(client)).ok_or_else(client_gone)?;
+    // Run 6: its registered name in every line ("Qa21Bot reconnected …").
+    let agent = cx.update(|cx| Hub::global(cx).read(cx).agent_label(client)).ok_or_else(client_gone)?;
     let subject = match (str_arg(args, "connection"), args.get("terminal").is_some_and(|v| !v.is_null())) {
         (Some(arg), false) => {
             let (profile, _) = cx.update(|cx| resolve_connection(arg, cx))?;
@@ -311,7 +312,7 @@ pub(super) async fn before_run(client: ClientId, tab: &Entity<TerminalTab>, reas
     if !reconnect_first {
         return None;
     }
-    let agent = cx.update(|cx| Hub::global(cx).read(cx).client_name(client))?;
+    let agent = cx.update(|cx| Hub::global(cx).read(cx).agent_label(client))?;
     let why = if reason.trim().is_empty() { "to run its statement".to_string() } else { format!("to run: {}", reason.trim()) };
     let outcome = reconnect_terminal(&agent, tab, &why, t, cx).await;
     let name = cx.update(|cx| name_of(tab.read(cx).connection(), cx));

@@ -45,10 +45,6 @@ impl<Q: PartialEq> ConnTab<Q> {
         self.queries.len() + usize::from(self.scratch.is_some())
     }
 
-    pub fn is_empty(&self) -> bool {
-        self.len() == 0
-    }
-
     /// The tab at `ix` in strip order.
     pub fn at(&self, ix: usize) -> Option<&Q> {
         self.all().nth(ix)

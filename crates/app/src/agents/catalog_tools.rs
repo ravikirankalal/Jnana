@@ -238,11 +238,9 @@ pub fn uri_part(s: &str) -> String {
 fn resources_list(cx: &mut AsyncApp) -> Value {
     cx.update(|cx| {
         let registry = ConnectionRegistry::global(cx).read(cx);
-        let prefs = &jnana_ui::AppPrefs::global(cx).prefs().agents;
         let list: Vec<Value> = registry
             .profiles()
             .iter()
-            .filter(|p| prefs.access_to(p) != jnana_db::AgentAccess::None)
             .filter(|p| matches!(registry.status(p.id), ConnStatus::Connected))
             .map(|p| {
                 let name = super::tools::agent_name(p);

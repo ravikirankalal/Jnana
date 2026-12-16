@@ -1,5 +1,6 @@
 //! Terminal tabs in the shell (phase 6, decisions 1, 2, 7, 8): they sit in
-//! their connection's tab strip after its query tabs, a connection can have
+//! their connection's tab bar among its other tabs, in the order they
+//! opened (bar_order, 16 Dec), a connection can have
 //! several, ⌃` opens one on the connection in front. Each holds its own
 //! connection ([`TerminalTab`]); closing one with a transaction open asks
 //! first. Restored terminals reopen their connection when focused (a
@@ -148,6 +149,8 @@ impl Workspace {
         let mode = crate::agent_mode::AgentMode::available(cx).then(|| crate::agent_mode::AgentMode::is_on(connection, cx));
         tab.update(cx, |t, cx| t.set_agent_mode(mode, cx));
         self.terminals.push((connection, tab.clone()));
+        // After the bar's last tab, like any tab.
+        self.place_in_bar(connection, tab.entity_id());
         self.number_terminals(connection, cx);
         if front {
             self.conns.show_other(connection, tab.entity_id().as_u64());
@@ -165,7 +168,18 @@ impl Workspace {
             // agent's name (QA pass 2: it showed plain "Terminal").
             let (owner, shown) = {
                 let t = tab.read(cx);
-                let owner = t.agent().is_none().then(|| t.last_agent().and_then(|a| a.session).and_then(|token| crate::agents::owner_name(&token, t.id(), cx))).flatten();
+                let owner = t
+                    .agent()
+                    .is_none()
+                    .then(|| {
+                        t.last_agent()
+                            .and_then(|a| a.session)
+                            .and_then(|token| crate::agents::owner_name(&token, t.id(), cx))
+                            // Run 6: the registered name saved with the tab,
+                            // when its session isn't known any more.
+                            .or_else(|| t.last_agent().and_then(|a| a.display))
+                    })
+                    .flatten();
                 // An agent's terminal before its identity arrived: its
                 // session's registered name.
                 let shown = t.agent().and_then(|_| crate::agents::terminal_owner(t.id(), cx));
@@ -245,12 +259,16 @@ impl Workspace {
         // An agent's write waiting for the user never runs once its
         // terminal is gone (the agent's close says which; none left here).
         crate::agents::cancel_approvals(tab, "its terminal was closed", cx);
+        let next = self.next_front_after_close(tab.entity_id());
         let (connection, _) = self.terminals.remove(ix);
+        self.forget_in_bar(tab.entity_id());
         self.number_terminals(connection, cx);
         self.terminal_subscriptions.remove(&tab.entity_id());
         self.conns.clear_other(tab.entity_id().as_u64());
         self.nav.remove(tab.entity_id());
         tab.update(cx, |t, cx| t.close(false, cx));
+        // Its bar neighbour comes forward, whatever its kind.
+        self.bring_forward_after_close(next, window, cx);
         self.recheck_holds(connection, cx);
         self.persist_session(cx);
         self.focus_front(window, cx);
@@ -419,18 +437,21 @@ impl Workspace {
             // Activity, told to the agent (agents::allow).
             TerminalEvent::AlwaysAllowCommits { agent } => {
                 let connection = tab.read(cx).connection();
-                match agent {
-                    Some(agent) => crate::agents::allow::set_agent_kind(agent, connection, jnana_db::AllowKind::Commits, true, cx),
-                    None => crate::agents::allow::set_yours(connection, jnana_db::YourAllow::Commits, true, cx),
+                // 16 Dec: an agent's commits come with its writes.
+                if agent.is_none() {
+                    crate::agents::allow::set_yours(connection, jnana_db::YourAllow::Commits, true, cx)
                 }
+            }
+            // The user's own "My commits without asking" on the chip.
+            TerminalEvent::SetYourCommits { on } => {
+                let connection = tab.read(cx).connection();
+                crate::agents::allow::set_yours(connection, jnana_db::YourAllow::Commits, *on, cx)
             }
             TerminalEvent::SetAllowed { agent, kind, on } => {
                 let connection = tab.read(cx).connection();
-                match agent {
-                    Some(agent) => crate::agents::allow::set_agent_kind(agent, connection, *kind, *on, cx),
-                    // Yours on the chip: only commits.
-                    None if *kind == jnana_db::AllowKind::Commits => crate::agents::allow::set_yours(connection, jnana_db::YourAllow::Commits, *on, cx),
-                    None => {}
+                // The agent's writes; the terminal has no switch of yours.
+                if let Some(agent) = agent {
+                    crate::agents::allow::set_agent_kind(agent, connection, *kind, *on, cx)
                 }
             }
             TerminalEvent::OpenAgentPrefs => crate::preferences::open_agent_preferences(window, cx),

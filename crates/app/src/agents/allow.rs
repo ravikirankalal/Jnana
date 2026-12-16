@@ -1,10 +1,11 @@
 //! Phase 14 (canvas "Allow and Always allow"): the user's Always allow
 //! choices, made on a card, a Commit bar or strip, a chip, or Preferences ›
 //! Agents. Each choice is stored (`jnana_db::AgentPrefs`), shown in
-//! Activity ("You chose Always allow Claude Code’s edits on Staging
+//! Activity ("You chose Always allow Claude Code’s writes on Staging
 //! Postgres · 16:58", and a line when one is revoked), and told to the
-//! agent on its next answer (`always_allow_changed`). Never on Production:
-//! the stored checks say no there whatever is set.
+//! agent on its next answer (`always_allow_changed`). An agent's Always
+//! allow works on Production too (16 Dec); the user's own switches never
+//! apply there.
 
 use std::collections::HashMap;
 
@@ -16,6 +17,7 @@ use jnana_ui::AppPrefs;
 use serde_json::{Value, json};
 use uuid::Uuid;
 
+use super::access::{AgentAccess, access_of};
 use crate::agent_steps::{AgentSteps, Entry};
 
 /// What each agent (by client name) hasn't been told yet about its Always
@@ -36,7 +38,7 @@ fn connection_name(connection: Uuid, cx: &App) -> String {
     ConnectionRegistry::global(cx).read(cx).profile(connection).map(|p| p.display_name()).unwrap_or_else(|| "this connection".into())
 }
 
-/// "Claude Code’s edits", "my commits".
+/// "Claude Code’s writes", "my commits".
 pub fn owned_kind(agent: Option<&str>, kind: AllowKind) -> String {
     match agent {
         Some(a) => format!("{a}’s {}", kind.word()),
@@ -65,7 +67,7 @@ fn tell(agent: &str, mut notice: Value, cx: &mut App) {
 
 /// Each connection's agent access as last seen, to tell a change.
 #[derive(Default)]
-struct AccessSeen(HashMap<Uuid, jnana_db::AgentAccess>);
+struct AccessSeen(HashMap<Uuid, AgentAccess>);
 impl Global for AccessSeen {}
 
 /// What each agent hasn't been told yet about access changes on the
@@ -74,26 +76,15 @@ impl Global for AccessSeen {}
 struct AccessNotices(HashMap<String, Vec<Value>>);
 impl Global for AccessNotices {}
 
-fn access_word(a: jnana_db::AgentAccess) -> &'static str {
+fn access_meaning(a: AgentAccess) -> &'static str {
     match a {
-        jnana_db::AgentAccess::None => "none",
-        jnana_db::AgentAccess::ReadOnly => "read_only",
-        jnana_db::AgentAccess::AskWrites => "ask_writes",
-        jnana_db::AgentAccess::ReadWrite => "read_write",
+        AgentAccess::ReadOnly => "you may only read there; writes are refused",
+        AgentAccess::AskWrites => "each write there waits for the user's Allow, unless they always allow it",
     }
 }
 
-fn access_meaning(a: jnana_db::AgentAccess) -> &'static str {
-    match a {
-        jnana_db::AgentAccess::None => "the connection is no longer shown to you, and nothing runs there",
-        jnana_db::AgentAccess::ReadOnly => "you may only read there; writes are refused",
-        jnana_db::AgentAccess::AskWrites => "each write there waits for the user's Allow",
-        jnana_db::AgentAccess::ReadWrite => "writes there run without asking",
-    }
-}
-
-/// Follows the agents' access per connection (the connection dialog's
-/// Agents, Preferences › Agents' environments): a change is an Activity
+/// Follows the agents' access per connection, the same everywhere (16 Dec)
+/// and changed only by the connection's Read only: a change is an Activity
 /// line on the connection and, for each agent working there, an
 /// `access_changed` notice on its next answer. Called from `agents::start`.
 pub(super) fn watch_access(cx: &mut App) {
@@ -105,15 +96,14 @@ pub(super) fn watch_access(cx: &mut App) {
     cx.observe(&registry, |_, cx| access_maybe_changed(cx)).detach();
 }
 
-fn effective_access(cx: &App) -> HashMap<Uuid, jnana_db::AgentAccess> {
-    let prefs = &AppPrefs::global(cx).prefs().agents;
-    ConnectionRegistry::global(cx).read(cx).profiles().iter().map(|p| (p.id, prefs.access_to(p))).collect()
+fn effective_access(cx: &App) -> HashMap<Uuid, AgentAccess> {
+    ConnectionRegistry::global(cx).read(cx).profiles().iter().map(|p| (p.id, access_of(p))).collect()
 }
 
 fn access_maybe_changed(cx: &mut App) {
     let now = effective_access(cx);
     let before = std::mem::take(&mut cx.default_global::<AccessSeen>().0);
-    let changed: Vec<(Uuid, jnana_db::AgentAccess, jnana_db::AgentAccess)> =
+    let changed: Vec<(Uuid, AgentAccess, AgentAccess)> =
         now.iter().filter_map(|(id, a)| before.get(id).filter(|b| *b != a).map(|b| (*id, *b, *a))).collect();
     cx.default_global::<AccessSeen>().0 = now;
     for (connection, was, is) in changed {
@@ -124,7 +114,7 @@ fn access_maybe_changed(cx: &mut App) {
         let profile = ConnectionRegistry::global(cx).read(cx).profile(connection).cloned();
         for tab in terminals {
             let Some(agent) = tab.read(cx).agent_name().map(str::to_string) else { continue };
-            let Some(session) = profile.as_ref().and_then(|p| AppPrefs::global(cx).prefs().agents.session_for(&agent, p)) else { continue };
+            let Some(session) = profile.as_ref().map(|p| AppPrefs::global(cx).prefs().agents.session_for(&agent, p)) else { continue };
             tab.update(cx, |t, cx| t.set_agent(session, cx));
         }
         let name = connection_name(connection, cx);
@@ -132,27 +122,18 @@ fn access_maybe_changed(cx: &mut App) {
         // An Activity line where agents work (an environment's change in
         // Preferences touches every connection of it; only those matter).
         if !agents.is_empty() {
-            activity(connection, format!("You changed agents’ access on {name} to {} · {}", access_label(is), clock()), cx);
+            activity(connection, format!("You changed agents’ access on {name} to {} · {}", is.label(), clock()), cx);
         }
         for agent in agents {
             let mut notice = json!({
                 "connection": name,
-                "was": access_word(was),
-                "access": access_word(is),
-                "message": format!("The user changed your access on {name} from {} to {}: {}.", access_word(was), access_word(is), access_meaning(is)),
+                "was": was.word(),
+                "access": is.word(),
+                "message": format!("The user changed your access on {name} from {} to {}: {}.", was.word(), is.word(), access_meaning(is)),
             });
             notice["at"] = json!(super::sessions::ist(chrono::Utc::now()));
             cx.default_global::<AccessNotices>().0.entry(agent).or_default().push(notice);
         }
-    }
-}
-
-fn access_label(a: jnana_db::AgentAccess) -> &'static str {
-    match a {
-        jnana_db::AgentAccess::None => "No access",
-        jnana_db::AgentAccess::ReadOnly => "Read only",
-        jnana_db::AgentAccess::AskWrites => "Ask before writes",
-        jnana_db::AgentAccess::ReadWrite => "Read and write",
     }
 }
 
@@ -244,7 +225,7 @@ pub fn take_back_agent(agent: &str, connection: Uuid, cx: &mut App) {
     AppPrefs::update(cx, move |p| p.agents.take_back_all(&a, connection));
     let name = connection_name(connection, cx);
     activity(connection, format!("You revoked every Always allow for {agent} on {name} · {}", clock()), cx);
-    tell(agent, json!({ "connection": name, "allowed_now": [], "message": format!("The user revoked every Always allow for you on {name}: your writes and commits there ask again.") }), cx);
+    tell(agent, json!({ "connection": name, "allowed_now": [], "message": format!("The user revoked every Always allow for you on {name}: your writes there ask again (a write you're allowed carries its commit).") }), cx);
 }
 
 /// The user's own switch `what` on `connection`.
@@ -321,8 +302,8 @@ mod tests {
 
     #[test]
     fn names_carry_the_owner() {
-        assert_eq!(owned_kind(Some("Claude Code"), AllowKind::Edits), "Claude Code’s edits");
-        assert_eq!(owned_kind(None, AllowKind::Commits), "my commits");
+        assert_eq!(owned_kind(Some("Claude Code"), AllowKind::Writes), "Claude Code’s writes");
+        assert_eq!(owned_kind(None, AllowKind::Writes), "my writes");
         assert_eq!(yours_label(YourAllow::ImplicitCommits), "statements that commit by themselves");
         assert_eq!(question_label(CoveredQuestion::Drop), "DROP (Run anyway)");
     }

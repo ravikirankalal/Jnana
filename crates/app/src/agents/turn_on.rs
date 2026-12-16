@@ -19,7 +19,8 @@ use gpui_kit::component::dialog::DialogFooter;
 use gpui_kit::component::checkbox::Checkbox;
 use gpui_kit::component::{ActiveTheme as _, Icon, Sizable as _, WindowExt as _, h_flex, v_flex};
 use gpui_kit::{AnyElement, AppContext as _, AsyncApp, FontWeight, Global, IntoElement as _, ParentElement as _, Styled as _, div, rems};
-use jnana_db::{AgentAccess, AgentPrefs, ConnectionProfile, Environment};
+use super::access::AgentAccess;
+use jnana_db::{AgentPrefs, ConnectionProfile, Environment};
 use jnana_ui::{AppIcon, AppPrefs};
 use serde_json::{Value, json};
 
@@ -296,9 +297,8 @@ pub(crate) fn primary_label(ticked: bool) -> &'static str {
 /// What the access level means here (the first fact's second line).
 pub(crate) fn level_detail(access: AgentAccess) -> &'static str {
     match access {
-        AgentAccess::ReadOnly | AgentAccess::None => "It can only read here.",
+        AgentAccess::ReadOnly => "It can only read here.",
         AgentAccess::AskWrites => "Reads run; each write waits for your Allow.",
-        AgentAccess::ReadWrite => "Writes run without asking; PL/SQL blocks, DO blocks and procedure calls always ask you.",
     }
 }
 
@@ -662,12 +662,11 @@ mod tests {
         assert_eq!(prod.env, Some(("Production", true)));
         assert_eq!(prod.reason, None, "no reason: no row");
         assert_eq!((prod.level, prod.level_detail), ("Read only", "It can only read here."));
-        assert_eq!(
-            level_detail(AgentAccess::ReadWrite),
-            "Writes run without asking; PL/SQL blocks, DO blocks and procedure calls always ask you."
-        );
+        // 16 Dec: Production asks the same as any connection.
+        let prod_ask = dialog_copy("Claude Code", "", "", "Production orders", Some(Environment::Production), AgentAccess::AskWrites, Allow { production: true, always: false });
+        assert_eq!((prod_ask.level, prod_ask.level_detail), ("Ask before writes", "Reads run; each write waits for your Allow."));
 
-        let plain = dialog_copy("Claude Code", "", "x", "Local Postgres", None, AgentAccess::ReadWrite, ask);
+        let plain = dialog_copy("Claude Code", "", "x", "Local Postgres", None, AgentAccess::AskWrites, ask);
         assert_eq!(plain.env, None, "no environment: no word");
     }
 }

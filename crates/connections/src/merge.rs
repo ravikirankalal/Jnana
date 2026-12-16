@@ -6,12 +6,12 @@
 
 use std::collections::BTreeMap;
 
-use jnana_db::{AgentAccess, ConnectionProfile, Environment, TlsMode};
+use jnana_db::{ConnectionProfile, Environment, TlsMode};
 use uuid::Uuid;
 
 /// What is open right now, for [`plan`]: the connected profiles, those
-/// with a transaction running, those an agent has a request open on, and
-/// each profile's agent access (`AgentPrefs::access_to`).
+/// with a transaction running, and those an agent has a request open on.
+/// (Agent access is no longer compared: it is the same everywhere, 16 Dec.)
 #[derive(Debug, Clone, Default)]
 pub struct OpenState {
     pub connected: Vec<Uuid>,
@@ -20,7 +20,6 @@ pub struct OpenState {
     /// Held by an agent: the merge waits when the two are held by different
     /// agents (decision 10).
     pub held_by: BTreeMap<Uuid, String>,
-    pub access: BTreeMap<Uuid, AgentAccess>,
 }
 
 /// Which password stays.
@@ -41,7 +40,6 @@ pub enum Difference {
     Environment { kept: Option<Environment>, dropped: Option<Environment> },
     ReadOnly { kept: bool, dropped: bool },
     ConfirmCommits { kept: bool, dropped: bool },
-    AgentAccess { kept: AgentAccess, dropped: AgentAccess },
     /// TLS mode, CA or client certificate (decision 13).
     Tls { kept: TlsMode, dropped: TlsMode },
 }
@@ -53,7 +51,6 @@ impl Difference {
             Difference::Environment { .. } => "Environment",
             Difference::ReadOnly { .. } => "Read only",
             Difference::ConfirmCommits { .. } => "Confirm commits",
-            Difference::AgentAccess { .. } => "Agent access",
             Difference::Tls { .. } => "TLS",
         }
     }
@@ -105,7 +102,6 @@ pub struct Safety {
     pub environment: Option<Environment>,
     pub read_only: bool,
     pub confirm_commits: bool,
-    pub access: AgentAccess,
     /// The TLS mode with the certificates that go with it, from one copy.
     pub tls_from: Uuid,
 }
@@ -191,16 +187,6 @@ pub fn named(p: &ConnectionProfile) -> bool {
     p.origin.is_none() && !p.name.trim().is_empty()
 }
 
-/// Strictness of an agent's access: lower is stricter.
-fn access_rank(a: AgentAccess) -> u8 {
-    match a {
-        AgentAccess::None => 0,
-        AgentAccess::ReadOnly => 1,
-        AgentAccess::AskWrites => 2,
-        AgentAccess::ReadWrite => 3,
-    }
-}
-
 /// Strictness of TLS: higher is stricter.
 fn tls_rank(t: TlsMode) -> u8 {
     match t {
@@ -217,7 +203,7 @@ fn is_prod(e: Option<Environment>) -> bool {
 }
 
 /// The safety settings `kept` and `dropped` disagree on (decision 2, 13).
-pub fn differences(kept: &ConnectionProfile, dropped: &ConnectionProfile, open: &OpenState) -> Vec<Difference> {
+pub fn differences(kept: &ConnectionProfile, dropped: &ConnectionProfile, _open: &OpenState) -> Vec<Difference> {
     let mut out = Vec::new();
     if is_prod(kept.environment) != is_prod(dropped.environment) {
         out.push(Difference::Environment { kept: kept.environment, dropped: dropped.environment });
@@ -227,12 +213,6 @@ pub fn differences(kept: &ConnectionProfile, dropped: &ConnectionProfile, open: 
     }
     if kept.confirm_commits != dropped.confirm_commits {
         out.push(Difference::ConfirmCommits { kept: kept.confirm_commits, dropped: dropped.confirm_commits });
-    }
-    let access = |id: Uuid| open.access.get(&id).copied();
-    if let (Some(a), Some(b)) = (access(kept.id), access(dropped.id))
-        && a != b
-    {
-        out.push(Difference::AgentAccess { kept: a, dropped: b });
     }
     if jnana_db::found::tls_differs(kept, dropped) {
         out.push(Difference::Tls { kept: kept.tls_mode, dropped: dropped.tls_mode });
@@ -314,14 +294,11 @@ pub fn plan(a: &ConnectionProfile, b: &ConnectionProfile, order: &[Uuid], open: 
 }
 
 /// The stricter of each safety setting (the sheet's default, "Stricter").
-pub fn stricter(kept: &ConnectionProfile, dropped: &ConnectionProfile, open: &OpenState) -> Safety {
-    let access = |id: Uuid| open.access.get(&id).copied().unwrap_or(AgentAccess::None);
-    let (ak, ad) = (access(kept.id), access(dropped.id));
+pub fn stricter(kept: &ConnectionProfile, dropped: &ConnectionProfile, _open: &OpenState) -> Safety {
     Safety {
         environment: if is_prod(kept.environment) || is_prod(dropped.environment) { Some(Environment::Production) } else { named_first(kept, dropped).environment },
         read_only: kept.read_only || dropped.read_only,
         confirm_commits: kept.confirm_commits || dropped.confirm_commits,
-        access: if access_rank(ak) <= access_rank(ad) { ak } else { ad },
         tls_from: if tls_rank(dropped.tls_mode) > tls_rank(kept.tls_mode) { dropped.id } else { kept.id },
     }
 }
@@ -523,11 +500,9 @@ mod tests {
             }
             assert!(matches!(plan(&a, &b, &order(&[&a, &b]), &OpenState::default()), MergePlan::Ask { .. }), "change {change}");
         }
+        // Agent access is the same everywhere (16 Dec): never a difference.
         let b = profile("Shop 2", "localhost");
-        let mut open = OpenState::default();
-        open.access.insert(a.id, AgentAccess::ReadWrite);
-        open.access.insert(b.id, AgentAccess::ReadOnly);
-        assert!(matches!(plan(&a, &b, &order(&[&a, &b]), &open), MergePlan::Ask { .. }), "agent access");
+        assert!(!matches!(plan(&a, &b, &order(&[&a, &b]), &OpenState::default()), MergePlan::Ask { .. }), "nothing to ask");
     }
 
     #[test]
@@ -663,11 +638,8 @@ mod tests {
         let mut b = profile("Ledger 2", "localhost");
         b.environment = Some(Environment::Production);
         b.tls_mode = TlsMode::VerifyFull;
-        let mut open = OpenState::default();
-        open.access.insert(a.id, AgentAccess::ReadWrite);
-        open.access.insert(b.id, AgentAccess::None);
-        let s = stricter(&a, &b, &open);
-        assert_eq!((s.environment, s.access, s.tls_from), (Some(Environment::Production), AgentAccess::None, b.id));
+        let s = stricter(&a, &b, &OpenState::default());
+        assert_eq!((s.environment, s.tls_from), (Some(Environment::Production), b.id));
         assert_eq!(merged_profile(&a, &b, &s, PasswordPick::Kept).tls_mode, TlsMode::VerifyFull);
     }
 

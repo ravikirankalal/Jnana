@@ -84,7 +84,6 @@ impl ProfileStore {
     pub fn open_state(&self, cx: &App) -> OpenState {
         let mut open = OpenState::default();
         let registry = crate::ConnectionRegistry::try_global(cx).map(|r| r.read(cx));
-        let prefs = cx.try_global::<AppPrefs>().map(AppPrefs::prefs);
         for p in &self.profiles {
             if let Some(r) = &registry {
                 if matches!(r.status(p.id), crate::ConnStatus::Connected | crate::ConnStatus::Connecting) {
@@ -93,9 +92,6 @@ impl ProfileStore {
                 if r.any_txn(p.id) {
                     open.in_transaction.push(p.id);
                 }
-            }
-            if let Some(prefs) = prefs {
-                open.access.insert(p.id, prefs.agents.access_to(p));
             }
         }
         if let Some(hook) = cx.try_global::<OpenStateHook>() {
@@ -128,9 +124,10 @@ impl ProfileStore {
         let history = crate::StatementLog::try_global(cx)
             .and_then(|l| l.read(cx).history())
             .and_then(|h| h.move_connection(drop, keep, kept_before.engine).map_err(|e| eprintln!("merge: history didn't move: {e}")).ok());
-        // Agent permissions: the kept id's stay; the dropped one's are used
-        // only when the user chose its access in the sheet.
-        let use_dropped = matches!(&choice, MergeChoice::Each { safety, .. } if open.access.get(&drop) == Some(&safety.access) && open.access.get(&keep) != Some(&safety.access));
+        // Agent permissions: the kept id's stay; the dropped one's Always
+        // allow never widens the kept connection by itself (agent access
+        // is no longer a choice in the sheet, 16 Dec).
+        let use_dropped = false;
         let mut agents = None;
         if cx.has_global::<AppPrefs>() {
             AppPrefs::update(cx, |p| agents = Some(p.agents.merge_connection(&kept_after, drop, use_dropped)));

@@ -226,7 +226,7 @@ fn the_header_says_left_then_released_and_release_gives_the_terminal_back(cx: &m
     // A terminal of an agent whose session is gone: finished, and closed
     // from the header's ⋯ (phase 20: no row of its own).
     let other = open_terminal(&ui, cx);
-    let agent = jnana_db::AgentSession { name: AGENT.into(), read_only: false, ask_writes: false, environment: String::new() };
+    let agent = jnana_db::AgentSession { name: AGENT.into(), read_only: false, ask_writes: false };
     ui.act(cx, |_, cx| other.update(cx, |t, cx| t.set_agent(agent, cx)));
     ui.click(cx, "agent-more");
     ui.look(cx, |w, _| assert!(!w.find_all_by_label("Close finished agent terminals").is_empty(), "the ⋯ menu offers it: {:?}", labels(w)));
@@ -371,7 +371,11 @@ fn jnanas_automatic_commit_and_rollback_are_its_own_rows(cx: &mut TestAppContext
     select(cx, commit);
     ui.look(cx, |w, _| {
         assert!(has(w, "Jnana committed the open transaction."), "who committed: {:?}", labels(w));
-        assert!(has(w, &format!("Committed at once, because you always allow {AGENT}’s commits on {name}.")), "why it didn't ask: {:?}", labels(w));
+        assert!(
+            has(w, &format!("Committed at once: {AGENT}’s Autocommit is on, and its write on {name} was allowed, which carries its commit.")),
+            "why it didn't ask: {:?}",
+            labels(w)
+        );
         assert!(shown(w, format!("agent-entry-{commit}-told")), "what the agent was told");
     });
     select(cx, rollback);

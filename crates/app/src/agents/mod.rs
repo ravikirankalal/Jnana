@@ -12,6 +12,7 @@
 //!   whose sessions carry its name (Activity) and are read-only where its
 //!   access is.
 
+pub mod access;
 mod activity;
 pub(crate) mod allow;
 mod approval;
@@ -25,6 +26,7 @@ mod collab_tools;
 pub mod errors;
 mod file_tools;
 mod handles;
+pub(crate) mod lock_wait;
 pub mod identity;
 mod names;
 mod object_tools;
@@ -61,7 +63,7 @@ use gpui_kit::{
     AnyElement, AnyWindowHandle, App, AppContext as _, Context, Entity, Global, InteractiveElement as _, IntoElement,
     ParentElement as _, SharedString, StatefulInteractiveElement as _, Styled as _, WeakEntity, Window, div, prelude::FluentBuilder as _, rems,
 };
-use jnana_db::{AgentAccess, AllowedClient, Environment};
+use jnana_db::AllowedClient;
 use jnana_terminal::TerminalTab;
 use jnana_ui::AppPrefs;
 use serde_json::{Value, json};
@@ -320,9 +322,12 @@ impl Hub {
         }
         let connection = tab.read(cx).connection();
         let holds = self.holds(&token, connection);
+        // Run 6: its registered name goes with it, so a restored or resumed
+        // terminal says "Qa21Bot", not the program.
+        let display = self.sessions.get(&token).and_then(|s| s.identity.name.clone());
         tab.update(cx, |t, cx| {
             t.set_agent_connected(true, cx);
-            t.set_last_agent(Some(jnana_terminal::LastAgent { name, session: Some(token.clone()) }), cx);
+            t.set_last_agent(Some(jnana_terminal::LastAgent { name, session: Some(token.clone()), display }), cx);
             t.set_agent_holds(holds, cx);
         });
         // 17i: the terminal draws the session's name (after this update).
@@ -1255,10 +1260,10 @@ const TEST_CLIENT: ClientId = 9_000;
 pub fn give_terminal_for_test(tab: &Entity<TerminalTab>, cx: &mut App) {
     let Some(hub) = Hub::try_global(cx) else { return };
     let Some((name, token)) = hub.read(cx).sessions.of_client(TEST_CLIENT).map(|s| (s.name.clone(), s.token.clone())) else { return };
-    let agent = jnana_db::AgentSession { name: name.as_str().into(), read_only: false, ask_writes: false, environment: String::new() };
+    let agent = jnana_db::AgentSession { name: name.as_str().into(), read_only: false, ask_writes: false };
     tab.update(cx, |t, cx| t.set_agent(agent, cx));
     hub.update(cx, |h, cx| h.add_terminal(TEST_CLIENT, tab, cx));
-    tab.update(cx, |t, cx| t.set_last_agent(Some(jnana_terminal::LastAgent { name, session: Some(token) }), cx));
+    tab.update(cx, |t, cx| t.set_last_agent(Some(jnana_terminal::LastAgent { name, session: Some(token), display: None }), cx));
 }
 
 /// For the headless tests (QA round 2): [`hold_for_test`]'s agent's client
@@ -1610,43 +1615,6 @@ fn ask_to_allow(name: String, path: String, peer: &HelloPeer, t: &Target, cx: &m
 // The approval dialog (mockup "First connection: allow the client")
 // ---------------------------------------------------------------------------
 
-/// The access rows the dialog lists, in the order of Preferences › Agents.
-pub fn access_rows(prefs: &jnana_db::AgentPrefs) -> Vec<(Option<Environment>, &'static str, AgentAccess)> {
-    [
-        (Some(Environment::Production), "Production"),
-        (Some(Environment::Staging), "Staging"),
-        (Some(Environment::Development), "Development"),
-        (Some(Environment::Local), "Local"),
-        (None, "No environment set"),
-    ]
-    .into_iter()
-    .map(|(env, label)| (env, label, prefs.access.get(env)))
-    .collect()
-}
-
-/// An environment's name as Jnana marks it: Production in the danger
-/// colour, Staging in the warning colour, the others plain.
-pub fn environment_label(env: Option<Environment>, label: &'static str, cx: &App) -> AnyElement {
-    let theme = cx.theme();
-    match env {
-        Some(Environment::Production) => div().text_color(theme.danger).font_weight(gpui_kit::FontWeight::SEMIBOLD).child(label).into_any_element(),
-        Some(Environment::Staging) => h_flex()
-            .child(
-                div()
-            .px_1p5()
-            .rounded(theme.radius)
-            .bg(theme.warning.opacity(0.14))
-            .text_color(theme.warning)
-            .text_xs()
-            .font_weight(gpui_kit::FontWeight::SEMIBOLD)
-            .child(label),
-            )
-            .into_any_element(),
-        None => div().text_color(theme.muted_foreground).child(label).into_any_element(),
-        _ => div().child(label).into_any_element(),
-    }
-}
-
 /// 17g: how the dialog names the agent: its registered name, when its
 /// first call was register, and the folder it runs in.
 struct ShownAs {
@@ -1716,19 +1684,6 @@ fn approval_dialog(name: String, path: String, shown_as: ShownAs, key: String, w
             }
         };
         let theme = cx.theme();
-        let prefs = AppPrefs::global(cx).prefs().agents.clone();
-        let rows = access_rows(&prefs);
-        let list = v_flex().border_1().border_color(theme.border).rounded(theme.radius_lg).children(rows.into_iter().enumerate().map(
-            |(i, (env, label, access))| {
-                h_flex()
-                    .px_3()
-                    .py_1p5()
-                    .gap_2()
-                    .when(i > 0, |r| r.border_t_1().border_color(theme.border))
-                    .child(div().flex_1().child(environment_label(env, label, cx)))
-                    .child(div().text_color(theme.muted_foreground).child(access.label()))
-            },
-        ));
         // Only its buttons close it: the agent waits for an answer.
         dialog
             .w(width)
@@ -1756,8 +1711,11 @@ fn approval_dialog(name: String, path: String, shown_as: ShownAs, key: String, w
                             .child(div().font_family(theme.mono_font_family.clone()).text_xs().text_color(theme.muted_foreground).child(program.clone()))
                             .when_some(folder.clone(), |c, f| c.child(div().text_xs().text_color(theme.muted_foreground).child(f))),
                     )
-                    .child(div().font_weight(gpui_kit::FontWeight::MEDIUM).child("If you allow it, it can run statements with this access:"))
-                    .child(list)
+                    // The same on every connection, Production included
+                    // (16 Dec): no access by environment.
+                    .child(div().font_weight(gpui_kit::FontWeight::MEDIUM).child(
+                        "If you allow it, it can read on every connection in agent mode; each write asks you first, unless you always allow it there. A read-only connection refuses its writes.",
+                    ))
                     .child(div().text_color(theme.muted_foreground).child(
                         "It never sees your passwords. It works in terminal tabs named after it and gives a reason for every statement, so you can follow along. You can change this later in Preferences › Agents.",
                     )),
@@ -1789,9 +1747,16 @@ pub fn any_connected(cx: &App) -> bool {
 /// session that left still holding shows the pill without Disconnect.
 /// `agent_txn`: "Qa21Bot has a transaction open on Shop" while the front
 /// connection's agent has its own transaction open (board LN6).
+/// The status bar's words for an agent's wait (board LN4/LN7).
+pub(crate) fn status_wait_words(agent: &str, conn: &str, commit: bool) -> String {
+    if commit { format!("{agent} is waiting for your Commit or Roll back on {conn}") } else { format!("{agent} is waiting for your OK on {conn}") }
+}
+
+/// `front`: the connection in front, whose wait the pill names first.
 pub fn status_pill(
     session: Option<(String, jnana_ui::AgentTone)>,
     agent_txn: Option<String>,
+    front: Option<uuid::Uuid>,
     open: impl Fn(&mut gpui_kit::Window, &mut App) + 'static,
     cx: &App,
 ) -> Option<AnyElement> {
@@ -1818,20 +1783,14 @@ pub fn status_pill(
     }
     let first = names.first()?.clone();
     let theme = cx.theme();
-    // A write waiting for the user's OK says so, and where (phase 10).
-    let waiting = crate::agent_steps::AgentSteps::try_global(cx).and_then(|s| s.read(cx).waiting_ok()).map(|(id, agent, _)| {
+    // A write waiting for the user's OK (phase 10) or an agent waiting on
+    // the user's Commit (14a, board LN4: the Commit bar's words) says so,
+    // and where. Run 6 (LN7): the front connection's wait first, as header
+    // line 2 names it; another connection's only when the front has none.
+    let waiting = crate::agent_steps::AgentSteps::try_global(cx).and_then(|s| s.read(cx).wait_first(front)).map(|(id, agent, commit)| {
         let conn = jnana_connections::ConnectionRegistry::global(cx).read(cx).profile(id).map(|p| p.display_name()).unwrap_or_default();
         let agent = if agent.is_empty() { first.clone() } else { shown_name(Some(id), &agent, cx) };
-        format!("{agent} is waiting for your OK on {conn}")
-    });
-    // 14a (canvas decision 3): an agent waits on the user's Commit.
-    let waiting = waiting.or_else(|| {
-        crate::agent_steps::AgentSteps::try_global(cx).and_then(|s| s.read(cx).waiting_commit()).map(|(id, agent)| {
-            let conn = jnana_connections::ConnectionRegistry::global(cx).read(cx).profile(id).map(|p| p.display_name()).unwrap_or_default();
-            let agent = if agent.is_empty() { first.clone() } else { shown_name(Some(id), &agent, cx) };
-            // Board LN4: the Commit bar's words.
-            format!("{agent} is waiting for your Commit or Roll back on {conn}")
-        })
+        status_wait_words(&agent, &conn, commit)
     });
     // Board LN6: else the agent's own open transaction on the front
     // connection, nobody waiting: the ring, muted words.

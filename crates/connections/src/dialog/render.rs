@@ -224,15 +224,10 @@ pub(crate) fn footer(view: &Entity<ConnectionDialog>, _: &mut Window, cx: &mut A
         (Step::Form, Kind::Edit { original, open }) => {
             let current = this.preview_profile(cx);
             let changes = logic::changes(original, &current);
-            let agents_changed = this.agents_changed(cx);
             let reconnect = *open && this.collect(cx).map_or(true, |p| logic::needs_reconnect(original, &p));
             let status = match this.problems(cx).into_iter().next() {
                 Some(p) => two_tone(&p.long, " Saving keeps it; connecting will fail until it’s fixed.", theme.danger, &theme),
                 None => {
-                    let mut changes = changes;
-                    if agents_changed {
-                        changes.push(logic::Change { label: "Agents", old: String::new(), new: String::new() });
-                    }
                     let s = logic::edit_status(&original.display_name(), *open, &changes, reconnect);
                     two_tone(&s.first, &s.rest, theme.foreground, &theme)
                 }
@@ -501,38 +496,6 @@ impl ConnectionDialog {
         (*f == focus).then(|| div().text_xs().text_color(cx.theme().danger).child(message.clone()).into_any_element())
     }
 
-    /// What agents may do here, in words ("Ask before writes"), and whether
-    /// it is set on this connection.
-    fn agents_label(&self, cx: &App) -> String {
-        let prefs = &jnana_ui::AppPrefs::global(cx).prefs().agents;
-        let production = self.profile.environment == Some(Environment::Production);
-        match self.agent_access.filter(|_| !production) {
-            Some(a) => a.label().to_string(),
-            None => prefs.access.get(self.profile.environment).label().to_string(),
-        }
-    }
-
-    /// Whether Edit changed what agents may do on this connection.
-    pub(crate) fn agents_changed(&self, cx: &App) -> bool {
-        let Kind::Edit { original, .. } = &self.kind else { return false };
-        let saved = jnana_ui::AppPrefs::global(cx).prefs().agents.per_connection.get(&original.id).copied();
-        let production = self.profile.environment == Some(Environment::Production);
-        saved != self.agent_access.filter(|_| !production)
-    }
-
-    /// The agents' access as it was before this edit, for "Was:".
-    fn agents_was(&self, cx: &App) -> Option<String> {
-        let Kind::Edit { original, .. } = &self.kind else { return None };
-        if !self.agents_changed(cx) {
-            return None;
-        }
-        let prefs = &jnana_ui::AppPrefs::global(cx).prefs().agents;
-        Some(match prefs.per_connection.get(&original.id) {
-            Some(a) => format!("Was: {}", a.label()),
-            None => format!("Was: As its environment ({})", prefs.access.get(original.environment).label()),
-        })
-    }
-
     /// What stops the connection from working, page by page.
     pub(crate) fn problems(&self, cx: &App) -> Vec<Problem> {
         let mut out = Vec::new();
@@ -566,15 +529,10 @@ impl ConnectionDialog {
     fn render_nav(&self, cx: &mut Context<Self>) -> impl IntoElement + use<> {
         let theme = cx.theme().clone();
         let p = self.preview_profile(cx);
-        let agents = self.agents_label(cx).to_lowercase();
+        // No agent access to summarize: it is the same everywhere (16 Dec).
+        let agents = String::new();
         let changed: Vec<Page> = match &self.kind {
-            Kind::Edit { original, .. } => {
-                let mut pages: Vec<Page> = logic::changes(original, &p).iter().map(|c| c.page()).collect();
-                if self.agents_changed(cx) {
-                    pages.push(Page::Safety);
-                }
-                pages
-            }
+            Kind::Edit { original, .. } => logic::changes(original, &p).iter().map(|c| c.page()).collect(),
             _ => Vec::new(),
         };
         let problems = self.problems(cx);
@@ -953,45 +911,6 @@ impl ConnectionDialog {
                 this.set_environment(logic::ENVIRONMENTS[*ix], cx)
             })),
         )
-    }
-
-    /// Agents: what an agent may do here, as its environment says or set
-    /// on this connection (phase 10, board "Ask before writes").
-    fn render_agent_access(&self, cx: &mut Context<Self>) -> gpui_kit::Div {
-        let theme = cx.theme().clone();
-        let prefs = &jnana_ui::AppPrefs::global(cx).prefs().agents;
-        let env_access = prefs.access.get(self.profile.environment);
-        let production = self.profile.environment == Some(Environment::Production);
-        let own = self.agent_access.filter(|_| !production);
-        let as_env = format!("As its environment ({})", env_access.label());
-        let shown = own.map_or(as_env.clone(), |a| a.label().to_string());
-        let weak = cx.weak_entity();
-        let button = Button::new("agent-access")
-            .outline()
-            .small()
-            .label(shown)
-            .disabled(production)
-            .dropdown_menu(move |mut menu, _, _| {
-                let set = |weak: gpui_kit::WeakEntity<Self>, v: Option<jnana_db::AgentAccess>| {
-                    move |_: &gpui_kit::ClickEvent, _: &mut Window, cx: &mut App| {
-                        let _ = weak.update(cx, |this, cx| {
-                            this.agent_access = v;
-                            cx.notify();
-                        });
-                    }
-                };
-                menu = menu.item(PopupMenuItem::new(as_env.clone()).checked(own.is_none()).on_click(set(weak.clone(), None)));
-                for a in jnana_db::AgentAccess::ALL {
-                    menu = menu.item(PopupMenuItem::new(a.label()).checked(own == Some(a)).on_click(set(weak.clone(), Some(a))));
-                }
-                menu
-            });
-        let note = if production {
-            "Production always follows Preferences › Agents › Production."
-        } else {
-            "Agents are AI tools such as Claude Code, working over MCP."
-        };
-        field(label("Agents"), h_flex().child(button)).child(hint(note, &theme))
     }
 
     fn render_keep_password(&self, cx: &mut Context<Self>) -> gpui_kit::Div {
@@ -1466,7 +1385,6 @@ impl ConnectionDialog {
                         |this, on| this.profile.keep_results = on,
                         cx,
                     ))
-                    .child(self.render_agent_access(cx).children(self.agents_was(cx).map(|w| hint(w, &theme).text_color(theme.primary))))
                     .into_any_element()
             }
             SectionKey::Connections => {

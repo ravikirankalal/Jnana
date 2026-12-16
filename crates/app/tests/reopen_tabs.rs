@@ -79,7 +79,7 @@ fn every_kind(ui: &Ui, cx: &mut TestAppContext) -> Entity<QueryTab> {
     ui.act(cx, |window, cx| ui.workspace.update(cx, |ws, cx| ws.open_sql_tab(id, DRAFT.into(), window, cx)));
     ui.press(cx, "ctrl-`");
     let terminal = ui.workspace.read_with(cx, |ws, _| ws.front_terminal()).expect("⌃` opens a terminal");
-    let agent = LastAgent { name: "Claude Code".into(), session: Some("s-14l".into()) };
+    let agent = LastAgent { name: "Claude Code".into(), session: Some("s-14l".into()), display: Some("Qa21Bot".into()) };
     ui.act(cx, |_, cx| terminal.update(cx, |t, cx| t.set_last_agent(Some(agent), cx)));
     let key = QueryKey::of(id, profile().engine, HISTORY);
     ui.act(cx, |window, cx| ui.workspace.update(cx, |ws, cx| ws.show_history(id, key, Some(HISTORY.into()), window, cx)));
@@ -154,7 +154,7 @@ fn an_agent_terminal_keeps_who_last_worked_in_it(cx: &mut TestAppContext) {
     reopen(&ui, cx, id);
     let terminal = terminals(&ui, cx).into_iter().next().expect("the terminal is back");
     let last = terminal.read_with(cx, |t, _| t.last_agent());
-    assert_eq!(last, Some(LastAgent { name: "Claude Code".into(), session: Some("s-14l".into()) }));
+    assert_eq!(last, Some(LastAgent { name: "Claude Code".into(), session: Some("s-14l".into()), display: Some("Qa21Bot".into()) }), "with its registered name (Run 6)");
 }
 
 #[gpui_kit::test]
@@ -264,13 +264,13 @@ fn quitting_keeps_untitled_text_of_open_connections_as_drafts(cx: &mut TestAppCo
 fn resuming_re_tags_a_reopened_agent_terminal_as_the_agent_s(cx: &mut TestAppContext) {
     let ui = boot(cx);
     let id = profile().id;
-    // The agent may read here, so its access comes back with the terminal.
-    cx.update(|cx| AppPrefs::update(cx, |p| p.agents.access.set(None, jnana_db::AgentAccess::ReadOnly)));
+    // Its access (the same everywhere: reads run, writes ask) comes back
+    // with the terminal.
     every_kind(&ui, cx);
     let terminal = terminals(&ui, cx).into_iter().next().unwrap();
     let token = "as_resumetest0000000000000000";
     ui.act(cx, |_, cx| {
-        terminal.update(cx, |t, cx| t.set_last_agent(Some(LastAgent { name: "Claude Code".into(), session: Some(token.into()) }), cx))
+        terminal.update(cx, |t, cx| t.set_last_agent(Some(LastAgent { name: "Claude Code".into(), session: Some(token.into()), display: None }), cx))
     });
     close(&ui, cx, id);
     reopen(&ui, cx, id);
@@ -280,8 +280,8 @@ fn resuming_re_tags_a_reopened_agent_terminal_as_the_agent_s(cx: &mut TestAppCon
     ui.act(cx, |_, cx| jnana::agents::retag(&back, "Claude Code", token, cx));
     back.read_with(cx, |t, _| {
         assert_eq!(t.agent().map(|a| a.name.to_string()).as_deref(), Some("Claude Code"), "the agent's again");
-        assert!(t.agent().is_some_and(|a| a.read_only), "with its access there");
-        assert_eq!(t.last_agent(), Some(LastAgent { name: "Claude Code".into(), session: Some(token.into()) }));
+        assert!(t.agent().is_some_and(|a| !a.read_only && a.ask_writes), "with its access there");
+        assert_eq!(t.last_agent(), Some(LastAgent { name: "Claude Code".into(), session: Some(token.into()), display: None }));
     });
 }
 
@@ -299,7 +299,7 @@ fn a_transaction_open_at_quit_comes_back_rolled_back(cx: &mut TestAppContext) {
     let id = profile().id;
     close(&ui, cx, id);
     let terminal = Uuid::new_v4();
-    let agent = LastAgent { name: "Claude Code".into(), session: Some("s-quit".into()) };
+    let agent = LastAgent { name: "Claude Code".into(), session: Some("s-quit".into()), display: None };
     ui.act(cx, |_, cx| {
         ui.workspace.update(cx, |ws, _| {
             ws.remember(Remembered {

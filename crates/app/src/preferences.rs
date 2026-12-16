@@ -187,8 +187,13 @@ impl PreferencesView {
                     .text_sm()
                     .selected(self.section == section)
                     .child(*label)
-                    .on_click(cx.listener(move |this, _, _, cx| {
+                    .on_click(cx.listener(move |this, _, window, cx| {
                         this.section = section;
+                        // Run 6: the dialog takes the keyboard now, before
+                        // the focused field of the old section goes away, so
+                        // no frame is left with nothing (or the editor
+                        // behind) focused and a key typed at once stays here.
+                        this.focus.focus(window, cx);
                         cx.notify();
                     }))
             }))

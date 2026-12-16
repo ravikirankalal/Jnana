@@ -10,9 +10,9 @@ use std::cell::RefCell;
 use std::rc::Rc;
 
 use crate::common::*;
-use gpui_kit::{Focusable as _, TestAppContext};
+use gpui_kit::{AppContext as _, Focusable as _, TestAppContext};
 #[allow(unused_imports)]
-use gpui_kit::test::{TestQueryExt as _, TestWindowExt as _};
+use gpui_kit::test::{TestEventExt as _, TestQueryExt as _, TestWindowExt as _};
 
 /// Opens Preferences, focuses Row limit, then switches section, so the
 /// focused field leaves the dialog (the user's case).
@@ -55,6 +55,32 @@ fn nothing_types_or_runs_in_a_query_tab_behind_preferences(cx: &mut TestAppConte
     cx.run_until_parked();
     ui.type_text(cx, "2");
     assert_eq!(tab.read_with(cx, |t, cx| t.sql(cx)), format!("{before}2"), "the editor types again after Done");
+}
+
+/// Run 6 (1 in 13 on screen): the section switch and the first key in the
+/// same frame, no frame or deferred task between them. The dialog has the
+/// keyboard already when the click returns, so the key stays in it.
+#[gpui_kit::test]
+fn a_key_in_the_same_frame_as_the_section_switch_stays_in_preferences(cx: &mut TestAppContext) {
+    let ui = boot(cx);
+    let tab = ui.front(cx);
+    ui.act(cx, |window, cx| tab.focus_handle(cx).focus(window, cx));
+    ui.type_text(cx, "select 1 as probe");
+    let before = tab.read_with(cx, |t, cx| t.sql(cx));
+    let runs = ui.run_requests(cx, &tab).len();
+    ui.press(cx, "secondary-,");
+    ui.click(cx, "pref-General");
+    ui.click(cx, "pref-row-limit");
+    cx.update_window(ui.window, |_, window, cx| {
+        window.click("pref-Results", cx);
+        window.input("x", cx);
+        window.press("secondary-enter", cx);
+        window.press("secondary-shift-enter", cx);
+    })
+    .expect("window is open");
+    cx.run_until_parked();
+    assert_eq!(tab.read_with(cx, |t, cx| t.sql(cx)), before, "no letter reached the editor behind Preferences");
+    assert_eq!(ui.run_requests(cx, &tab).len(), runs, "nothing ran behind Preferences");
 }
 
 #[gpui_kit::test]

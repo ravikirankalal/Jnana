@@ -9,6 +9,7 @@
 mod agent_status_ui;
 mod agent_ui;
 mod bar_end_ui;
+mod bar_order;
 mod connection;
 mod disconnect_ui;
 mod files;
@@ -352,13 +353,17 @@ pub struct Workspace {
     _subscriptions: Vec<Subscription>,
     query_subscriptions: HashMap<EntityId, Subscription>,
     /// Terminal tabs, each with its connection, in the order they opened;
-    /// each connection's strip shows its own after its query tabs.
+    /// the bar shows them in `bar_order`, among the other tabs.
     terminals: Vec<(Uuid, Entity<jnana_terminal::TerminalTab>)>,
     terminal_subscriptions: HashMap<EntityId, Subscription>,
     /// History tabs (phase 7), each with its connection, in the order they
-    /// opened; each connection's strip shows its own after its terminals.
+    /// opened; the bar shows them in `bar_order`.
     histories: Vec<(Uuid, Entity<jnana_history::HistoryTab>)>,
     history_subscriptions: HashMap<EntityId, Subscription>,
+    /// Each connection's bar order after its scratch tab: query, file,
+    /// table, terminal and history tabs alike, in the order they opened
+    /// (the user, 16 Dec: terminals no longer stick to the right).
+    bar_order: HashMap<Uuid, Vec<EntityId>>,
     /// Phase 15c: what each merge moved, by the merged-away id, so Undo
     /// moves it back.
     merged_open: HashMap<Uuid, merge_ui::MovedOpen>,
@@ -668,6 +673,7 @@ impl Workspace {
             terminal_subscriptions: HashMap::new(),
             histories: Vec::new(),
             history_subscriptions: HashMap::new(),
+            bar_order: HashMap::new(),
             merged_open: HashMap::new(),
         };
         // What was open comes back, without connecting by itself.
@@ -1088,6 +1094,8 @@ impl Workspace {
         if !self.conns.add_query(connection, tab.clone()) {
             return;
         }
+        // After the bar's last tab, whatever its kind.
+        self.place_in_bar(connection, tab.entity_id());
         self.wire_tab(&tab, window, cx);
     }
 
@@ -1145,10 +1153,13 @@ impl Workspace {
                 }
                 // Canvas agent-allow: the commit strip's Always allow (the
                 // tab committed already) and the chip's Preferences link.
-                QueryTabEvent::AlwaysAllowCommits { connection, agent } => match agent {
-                    Some(agent) => crate::agents::allow::set_agent_kind(agent, *connection, jnana_db::AllowKind::Commits, true, cx),
-                    None => crate::agents::allow::set_yours(*connection, jnana_db::YourAllow::Commits, true, cx),
-                },
+                // 16 Dec: an agent's commits come with its writes; only
+                // the user's own commits are a switch.
+                QueryTabEvent::AlwaysAllowCommits { connection, agent } => {
+                    if agent.is_none() {
+                        crate::agents::allow::set_yours(*connection, jnana_db::YourAllow::Commits, true, cx)
+                    }
+                }
                 QueryTabEvent::OpenAllowances { .. } => crate::preferences::open_agent_preferences(window, cx),
                 // 17l: Stop code run on a file or table tab's strip.
                 QueryTabEvent::StopCodeRun { run } => {
@@ -1221,7 +1232,11 @@ impl Workspace {
         if !scratch && self.conns.tabs().iter().any(|c| c.contains(tab)) {
             self.note_closed(tab, cx);
         }
+        let next = self.next_front_after_close(tab.entity_id());
         if let Some(removed) = self.conns.remove_query(tab) {
+            self.forget_in_bar(tab.entity_id());
+            // Its bar neighbour comes forward, whatever its kind.
+            self.bring_forward_after_close(next, window, cx);
             // Build 12, lost tabs: every close says which tab went.
             log::info!("tab closed: query tab \u{201C}{}\u{201D} (close_query_tab)", tab.read(cx).title());
             self.drop_queries(&[removed], cx);
@@ -1425,39 +1440,23 @@ impl Workspace {
     }
 
     /// Brings the tab before (or after) the front one forward, on the
-    /// connection in front, in strip order (query tabs, then terminals,
-    /// then result history tabs), wrapping around at the ends. A terminal
-    /// or history tab in front steps from its own place.
+    /// connection in front, in bar order (the scratch tab, then every kind
+    /// as they opened), wrapping around at the ends.
     fn step_query_tab(&mut self, forward: bool, window: &mut Window, cx: &mut Context<Self>) {
-        enum Stop {
-            Query(usize),
-            Terminal(Entity<jnana_terminal::TerminalTab>),
-            History(Entity<jnana_history::HistoryTab>),
-        }
+        // The bar's order: the scratch tab, then every kind as they opened.
         let Some(conn) = self.conns.active() else { return };
-        let (id, front, queries) = (conn.id, conn.front, conn.len());
-        let mut stops: Vec<Stop> = (0..queries).map(Stop::Query).collect();
-        stops.extend(self.terminals_of(id).into_iter().map(Stop::Terminal));
-        stops.extend(self.histories_of(id).into_iter().map(Stop::History));
-        let here = match self.conns.front_other() {
-            Some(other) => stops.iter().position(|s| match s {
-                Stop::Terminal(t) => t.entity_id().as_u64() == other,
-                Stop::History(h) => h.entity_id().as_u64() == other,
-                Stop::Query(_) => false,
-            }),
-            None => Some(front),
-        };
-        let Some(next) = crate::conn_tabs::wrap_step(here.unwrap_or(front), stops.len(), forward) else { return };
-        match &stops[next] {
-            Stop::Query(ix) => self.select_query_tab(*ix, window, cx),
-            Stop::Terminal(t) => {
-                let t = t.clone();
-                self.select_terminal(&t, window, cx);
+        let id = conn.id;
+        let scratch = conn.scratch.is_some();
+        let bar = self.bar_tabs(id);
+        let offset = usize::from(scratch);
+        let here = self.bar_front(id, &bar).map(|ix| ix + offset).unwrap_or(0);
+        let Some(next) = crate::conn_tabs::wrap_step(here, bar.len() + offset, forward) else { return };
+        match next.checked_sub(offset) {
+            Some(ix) => {
+                let tab = bar[ix].clone();
+                self.select_bar_tab(&tab, window, cx);
             }
-            Stop::History(h) => {
-                let h = h.clone();
-                self.select_history(&h, window, cx);
-            }
+            None => self.select_query_tab(0, window, cx),
         }
     }
 
@@ -1658,6 +1657,7 @@ impl Workspace {
         if !self.conns.move_query(tab, to) {
             return;
         }
+        self.place_in_bar(to, tab.entity_id());
         tab.update(cx, |tab, cx| tab.set_connection(Some(to), cx));
         self.conns.show_query(tab);
         ConnectionRegistry::global(cx).update(cx, |c, cx| c.set_active(to, cx));
@@ -2230,25 +2230,17 @@ impl Workspace {
         // is always in sight. The bar's own indexes start after it.
         let mut tabs = tabs;
         let pinned_scratch = conn.scratch.is_some().then(|| tabs.remove(0));
-        let offset = usize::from(pinned_scratch.is_some());
-        // Terminal tabs after the query tabs (decision 1), history tabs after
-        // the terminals (phase 7).
-        let queries = conn.len();
-        let (conn_id, other_front) = (conn.id, conn.other_front);
-        let terminals = self.terminals_of(conn_id);
-        let histories = self.histories_of(conn_id);
-        let others: Vec<u64> = terminals
-            .iter()
-            .map(|t| t.entity_id().as_u64())
-            .chain(histories.iter().map(|t| t.entity_id().as_u64()))
-            .collect();
-        let selected = match other_front.and_then(|id| others.iter().position(|o| *o == id)) {
-            Some(ix) => Some(queries + ix),
-            None => (!conn.is_empty()).then_some(conn.front),
-        };
-        let n_terminals = terminals.len();
-        let terminal_tabs = self.render_terminal_tabs(conn_id, line, cx);
-        let history_tabs = self.render_history_tabs(conn_id, line, cx);
+        // One order for every kind after the scratch (the user, 16 Dec):
+        // query, file, table, terminal and history tabs as they opened.
+        let conn_id = conn.id;
+        let mut items: Vec<(EntityId, Tab)> = conn.queries.iter().map(|q| q.entity_id()).zip(tabs).collect();
+        items.extend(self.terminals_of(conn_id).iter().map(|t| t.entity_id()).zip(self.render_terminal_tabs(conn_id, line, cx)));
+        items.extend(self.histories_of(conn_id).iter().map(|h| h.entity_id()).zip(self.render_history_tabs(conn_id, line, cx)));
+        let tabs = bar_order::in_order(items, self.bar_order.get(&conn_id).map(Vec::as_slice).unwrap_or_default());
+        let bar = self.bar_tabs(conn_id);
+        // In the bar's own indexes (after the pinned scratch tab).
+        let bar_selected = self.bar_front(conn_id, &bar);
+        let scratch_front = conn.scratch.is_some() && conn.other_front.is_none() && conn.front == 0;
         // + and New terminal sit right after the last tab; when the tabs
         // overflow (a narrow window, QA pass 2, 42) they scrolled out of
         // view, so they stay in sight before the commands instead.
@@ -2263,9 +2255,6 @@ impl Workspace {
         if !overflows && self.query_tabs_scroll.offset().x != px(0.) {
             self.query_tabs_scroll.set_offset(gpui_kit::point(px(0.), px(0.)));
         }
-        // In the bar's own indexes (after the pinned scratch tab).
-        let scratch_front = offset == 1 && selected == Some(0);
-        let bar_selected = selected.and_then(|ix| ix.checked_sub(offset));
         if let Some(ix) = bar_selected
             && overflows
             && strip_width > px(0.)
@@ -2309,20 +2298,12 @@ impl Workspace {
             .when_some(pinned_scratch, |bar, scratch| bar.prefix(scratch))
             .when_some(bar_selected, |bar, ix| bar.selected_index(ix))
             .on_click(cx.listener(move |this, ix: &usize, window, cx| {
-                let ix = &(*ix + offset);
-                if *ix < queries {
-                    this.select_query_tab(*ix, window, cx);
-                } else if *ix < queries + n_terminals {
-                    if let Some(terminal) = this.terminals_of(conn_id).get(*ix - queries).cloned() {
-                        this.select_terminal(&terminal, window, cx);
-                    }
-                } else if let Some(history) = this.histories_of(conn_id).get(*ix - queries - n_terminals).cloned() {
-                    this.select_history(&history, window, cx);
+                // Found again on the click, in the same bar order.
+                if let Some(tab) = this.bar_tabs(conn_id).get(*ix).cloned() {
+                    this.select_bar_tab(&tab, window, cx);
                 }
             }))
             .children(tabs)
-            .children(terminal_tabs)
-            .children(history_tabs)
             // Right after the last tab, where a new one appears.
             .when_some(after_tabs, |bar, buttons| bar.last_empty_space(buttons))
             .suffix(commands)
@@ -3158,7 +3139,7 @@ impl Workspace {
         // "<agent> · running 3.6 s" for its statement; the plain segment
         // below is for the user's own.
         let pill_runs = pill_words.as_ref().is_some_and(|(w, _)| w.contains(" · running "));
-        if let Some(pill) = crate::agents::status_pill(pill_words, self.agent_txn_pill(cx), open_pill, cx) {
+        if let Some(pill) = crate::agents::status_pill(pill_words, self.agent_txn_pill(cx), self.front_connection(), open_pill, cx) {
             bar = bar.right(pill);
             // While an agent is connected the bar's top line is the accent
             // colour: Jnana is being worked in (the user asked for it).
