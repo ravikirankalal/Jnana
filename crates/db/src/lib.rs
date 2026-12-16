@@ -44,7 +44,6 @@ pub use history::{
 };
 pub use agents::{
     AgentAllow, AgentPrefs, AllowKind, AllowedClient, BringToFront, CodeLimit, CodeRunLimits,
-    CoveredQuestion, MovedAgentPrefs, YourAllow,
 };
 pub use agents::code_runs::{CodeRefs, CodeSha, CodeStepRef, CodeStore, RunId as CodeRunId};
 pub use catalog::{CatalogColumn, ForeignKey};
