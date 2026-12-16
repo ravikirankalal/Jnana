@@ -2515,7 +2515,8 @@ async fn detect_cancel(shared: &Arc<Shared>, s1: &Arc<UserSession>) -> control::
             let alter = if usable && control::ORACLE_BREAK_VERIFIED {
                 None
             } else {
-                s1.session_row("SELECT COUNT(*) FROM session_privs WHERE privilege = 'ALTER SYSTEM'")
+                // A server check (may Jnana cancel this way?), not a catalog read.
+                as_own(OwnKind::ServerCheck, s1.session_row("SELECT COUNT(*) FROM session_privs WHERE privilege = 'ALTER SYSTEM'"))
                     .await
                     .ok()
                     .and_then(|r| r.first().cloned().flatten())
