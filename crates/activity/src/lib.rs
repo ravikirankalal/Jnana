@@ -41,6 +41,31 @@ use runs::{ActivityRuns, RunGroup};
 /// Entries a view keeps (the ring's capacity).
 const KEPT: usize = 5_000;
 
+/// Notice lines a row shows until it is selected.
+const NOTICES_FOLDED: usize = 3;
+
+/// What the server said while a statement ran, one line each, verbatim:
+/// "NOTICE: …" (PostgreSQL), "Warning (Code 1365): …" (MariaDB, already
+/// labelled), DBMS_OUTPUT lines as they are (Oracle); DETAIL and HINT on
+/// their own lines.
+pub fn notice_lines(e: &ActivityEntry) -> Vec<String> {
+    let mut out = Vec::new();
+    for n in &e.notices {
+        if n.severity == "OUTPUT" {
+            out.push(n.message.clone());
+            continue;
+        }
+        if n.message.starts_with(n.severity) {
+            out.push(n.message.clone());
+        } else {
+            out.push(format!("{}: {}", n.severity, n.message));
+        }
+        out.extend(n.detail.iter().map(|d| format!("DETAIL: {d}")));
+        out.extend(n.hint.iter().map(|h| format!("HINT: {h}")));
+    }
+    out
+}
+
 /// Open (the row's Open): the shell goes to the query where it lives, its
 /// tab or its file at the line; a query with neither opens in a new tab.
 /// With `run`, it runs there too (Run it).
@@ -319,6 +344,27 @@ impl ActivityView {
             ),
             _ => None,
         };
+        // What the server said while it ran, under its row (phase 22: a
+        // table tab has no Messages, so notices are read here). Folded to
+        // the first few until the row is selected.
+        let lines = notice_lines(&latest);
+        let folded = lines.len().saturating_sub(NOTICES_FOLDED);
+        let notices = (!lines.is_empty()).then(|| {
+            let shown = if selected { lines.len() } else { lines.len().min(NOTICES_FOLDED) };
+            v_flex()
+                .id(("activity-notices", ix))
+                .pl(rems(2.4))
+                .pr_3()
+                .pb_1p5()
+                .gap_0p5()
+                .text_xs()
+                .font_family(theme.mono_font_family.clone())
+                .text_color(theme.muted_foreground)
+                .children(lines.into_iter().take(shown).map(|line| div().whitespace_normal().child(SharedString::from(line))))
+                .when(!selected && folded > 0, |this| {
+                    this.child(div().child(SharedString::from(format!("{folded} more · select the row to see them"))))
+                })
+        });
         v_flex()
             .id(("activity-row", ix))
             .w_full()
@@ -346,6 +392,7 @@ impl ActivityView {
                             })),
                     ),
             )
+            .children(notices)
             .children(details)
             .into_any_element()
     }
@@ -655,8 +702,29 @@ mod ui_tests;
 mod tests {
     use std::sync::Arc;
 
-    use super::{pid_cell, row_text};
+    use super::{notice_lines, pid_cell, row_text};
     use jnana_db::{ActivityEntry, Bind, BoundStatement, Engine, Lane, Origin};
+
+    #[test]
+    fn notices_read_verbatim_under_the_run() {
+        let notice = |severity: &'static str, message: &str, detail: Option<&str>| jnana_db::Notice {
+            severity,
+            message: message.into(),
+            detail: detail.map(str::to_string),
+            hint: None,
+        };
+        let mut e = entry(Origin::User, Ok("3 rows".into()));
+        assert!(notice_lines(&e).is_empty());
+        e.notices = vec![
+            notice("NOTICE", "table is large", Some("7,000 rows")),
+            notice("Warning", "Warning (Code 1365): Division by 0", None),
+            notice("OUTPUT", "hello", None),
+        ];
+        assert_eq!(
+            notice_lines(&e),
+            vec!["NOTICE: table is large", "DETAIL: 7,000 rows", "Warning (Code 1365): Division by 0", "hello"]
+        );
+    }
 
     fn entry(origin: Origin, status: Result<String, String>) -> ActivityEntry {
         ActivityEntry {
@@ -675,6 +743,7 @@ mod tests {
             engine: Some(Engine::Postgres),
             agent: None,
             name: None,
+            notices: Vec::new(),
         }
     }
 
