@@ -12,12 +12,13 @@
 
 use std::time::Duration;
 
-use gpui_kit::{AppContext as _, AsyncApp};
+use gpui_kit::{App, AppContext as _, AsyncApp};
 use serde_json::{Value, json};
 use uuid::Uuid;
 
 use super::{ClientId, Hub, Target};
-use crate::agent_steps::{AgentState, AgentSteps};
+use crate::agent_log::{HELD, HELD_NOT_RUN};
+use crate::agent_steps::{AgentState, AgentSteps, Entry, Told};
 use crate::workspace::Deciding;
 
 /// Calls that only read what the agent already has (no SQL, no change to
@@ -117,6 +118,9 @@ pub(super) async fn hold(client: ClientId, tool: &str, args: &Value, t: &Target,
         let rest = d.waiting.strip_prefix("Waiting for ").unwrap_or(&d.waiting).to_string();
         strip_words(client, Some(&rest), cx);
     };
+    // Run 10: the held call is listed in the Agent panel from now (a code
+    // run's step under its run), waiting, with the words.
+    let line = cx.update(|cx| list_held(client, tool, args, &connections, &first, cx));
     show(&first, cx);
     log::debug!("hold: {tool} held ({}), wait {} ms", first.what, wait.as_millis());
     let clock = cx.background_executor().clone();
@@ -138,10 +142,90 @@ pub(super) async fn hold(client: ClientId, tool: &str, args: &Value, t: &Target,
             })
         });
     }
-    match outcome {
-        Some(d) => Hold::Answer(answer(tool, args, &d)),
-        None => Hold::Waited { ms, for_what },
+    let result = match &outcome {
+        Some(d) => Hold::Answer(answer(tool, args, d)),
+        None => Hold::Waited { ms, for_what: for_what.clone() },
+    };
+    if let Some((connection, ix)) = line {
+        cx.update(|cx| end_held_line(connection, ix, outcome.as_ref(), ms, &for_what, &result, cx));
     }
+    result
+}
+
+/// The Agent panel's line for a held call: who, what it would do, waiting
+/// ("Waiting for you · to close Preferences"), under its code run.
+fn list_held(client: ClientId, tool: &str, args: &Value, connections: &[Uuid], d: &Deciding, cx: &mut App) -> Option<(Uuid, usize)> {
+    let connection = *connections.first()?;
+    let agent = Hub::try_global(cx).and_then(|h| h.read(cx).client_name(client))?;
+    let sql = args.get("sql").and_then(Value::as_str).map(str::to_string);
+    let name = args.get("name").and_then(Value::as_str).map(str::trim).filter(|n| !n.is_empty()).map(str::to_string);
+    let title = sql.clone().unwrap_or_else(|| tool_words(tool));
+    let code_step = args.get("_code_step").and_then(|c| Some((c.get("run")?.as_str()?.to_string(), c.get("n")?.as_u64()? as u32)));
+    let rest = d.waiting.strip_prefix("Waiting for you").unwrap_or(&d.waiting).trim();
+    let entry = Entry {
+        by: jnana_terminal::RunBy::Agent,
+        actor: Some(agent),
+        title,
+        name,
+        sql,
+        reason: args.get("reason").and_then(Value::as_str).unwrap_or_default().to_string(),
+        tag: Some("waiting".into()),
+        outcome: Some(format!("{HELD} {rest}")),
+        code_step,
+        ..Entry::default()
+    };
+    let told = Told { sub: format!("{}: nothing of it runs until the user is done.", capital(&d.what)), answer: String::new(), at: chrono::Local::now(), failed: false };
+    Some((connection, AgentSteps::global(cx).update(cx, |s, cx| s.push_told(connection, entry, told, cx))))
+}
+
+/// The held line once the hold ends: not run when the wait ended first
+/// ("⊘ Not run · Preferences was open"), else what it waited ("Waited
+/// 7.3 s for you to close Preferences") before its own step.
+fn end_held_line(connection: Uuid, ix: usize, open: Option<&Deciding>, ms: u64, for_what: &str, result: &Hold, cx: &mut App) {
+    let told = match result {
+        Hold::Answer(answer) => Some(Told { sub: answer.get("message").and_then(Value::as_str).unwrap_or_default().to_string(), answer: answer.to_string(), at: chrono::Local::now(), failed: false }),
+        _ => None,
+    };
+    AgentSteps::global(cx).update(cx, |s, cx| {
+        s.update(
+            connection,
+            ix,
+            |e| match open {
+                Some(d) => {
+                    e.tag = None;
+                    e.outcome = Some(format!("{HELD_NOT_RUN} {}", was_open(&d.what)));
+                    e.waited = Some(Duration::from_millis(ms));
+                }
+                None => {
+                    // A quiet line: its own step follows with its block.
+                    e.tag = Some(crate::agent_steps::PRESENCE.into());
+                    e.outcome = None;
+                    e.title = format!("Waited {} for {for_what}", crate::agent_log::duration_words(Duration::from_millis(ms)));
+                    e.sql = None;
+                }
+            },
+            cx,
+        );
+        if let Some(told) = told {
+            s.set_told(connection, ix, told, cx);
+        }
+    });
+}
+
+/// "Preferences is open" → "Preferences was open"; "a write card is
+/// waiting in Terminal 2" → "a write card was waiting in Terminal 2".
+fn was_open(what: &str) -> String {
+    what.replacen(" is ", " was ", 1)
+}
+
+fn capital(s: &str) -> String {
+    let mut c = s.chars();
+    c.next().map(|f| f.to_uppercase().collect::<String>() + c.as_str()).unwrap_or_default()
+}
+
+/// A tool's action in words: "open_terminal" → "Open terminal".
+fn tool_words(tool: &str) -> String {
+    capital(&tool.replace('_', " "))
 }
 
 /// The strip of each of `client`'s terminals: "Qa26Bot is waiting for you

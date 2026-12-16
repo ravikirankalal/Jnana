@@ -137,6 +137,10 @@ pub struct Hub {
     /// last answer, by session token: (merged-away id, kept id). The next
     /// answer to that session says so, whatever handle it used.
     merged_since: std::collections::HashMap<String, Vec<(uuid::Uuid, uuid::Uuid)>>,
+    /// Run 10: the registered name of a session that ended, by its program
+    /// and each connection it held (and `None`): its rows keep that name
+    /// after it left, never the program's ("Claude Code connected").
+    left_names: std::collections::HashMap<(String, Option<uuid::Uuid>), String>,
 }
 
 struct GlobalHub(Entity<Hub>);
@@ -715,6 +719,12 @@ impl Hub {
             return Vec::new();
         }
         for s in &gone {
+            if let Some(name) = &s.identity.name {
+                for (c, _) in &s.holds {
+                    self.left_names.insert((s.name.clone(), Some(*c)), name.clone());
+                }
+                self.left_names.insert((s.name.clone(), None), name.clone());
+            }
             self.requests.drop_session(&s.token);
             record::forget_session(&s.token, cx);
             if let Some(live) = self.live.remove(&s.token) {
@@ -1277,7 +1287,9 @@ pub fn shown_name(connection: Option<uuid::Uuid>, program: &str, cx: &App) -> St
         .find(|s| holds(s) && s.held_by.is_some())
         .or_else(|| (attached.len() == 1).then(|| attached[0]))
         .or_else(|| named.iter().find(|s| holds(s)));
-    pick.map(|s| s.label().to_string()).unwrap_or_else(|| program.to_string())
+    // Run 10: a session that ended keeps its name on what it did there.
+    let left = || h.left_names.get(&(program.to_string(), connection)).or_else(|| h.left_names.get(&(program.to_string(), None))).cloned();
+    pick.map(|s| s.label().to_string()).or_else(left).unwrap_or_else(|| program.to_string())
 }
 
 /// B2 (Run 7): the one name the user knows client `client` by in what Jnana

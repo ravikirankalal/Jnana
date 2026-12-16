@@ -40,6 +40,11 @@ pub enum Who {
 pub const ASKED: &str = "asked";
 /// The title of a wait_transaction step that waits for the user.
 pub const WAITS_FOR_COMMIT: &str = "Waiting for your Commit or Roll back";
+/// Run 10: the outcome of a call held while the user decides ("held: to
+/// close Preferences"), and of one whose wait ended first ("not run:
+/// held: Preferences was open"). Lower case: outcomes compare so.
+pub const HELD: &str = "held:";
+pub const HELD_NOT_RUN: &str = "not run: held:";
 
 /// The tags of presence lines and folded reads (as `agent_steps` records
 /// them).
@@ -612,6 +617,8 @@ fn state_of_outcome(outcome: &str, tag: &str) -> Option<State> {
         o if o.starts_with("rolled back") && tag == "dry run" => State::DryRolledBack,
         o if o.starts_with("rolled back") => State::RolledBack,
         o if o.starts_with("not run · you chose") || o.starts_with("not run: the user chose") || o.starts_with("not run: no answer") => State::NotRun,
+        // Run 10: held while the user decided until its wait ended.
+        o if o.starts_with(HELD_NOT_RUN) => State::NotRun,
         // Build 6: never sent, with nothing refused: a COMMIT with nothing
         // to commit, a code run's step it never reached.
         "not run" | "not run: nothing to commit" | "nothing to commit" => State::NotRun,
@@ -744,6 +751,10 @@ pub fn row(f: &Facts) -> Row {
         // "⊘ Not run · nothing to commit", "· no answer".
         (Some(State::NotRun), _) if outcome.ends_with("nothing to commit") => Some("nothing to commit".to_string()),
         (Some(State::NotRun), _) if outcome == "not run: no answer" => Some("no answer".to_string()),
+        // Run 10: "⊘ Not run · Preferences was open"; held: "Waiting for
+        // you · to close Preferences".
+        (Some(State::NotRun), _) if outcome.starts_with(HELD_NOT_RUN) => Some(f.outcome.trim()[HELD_NOT_RUN.len()..].trim().to_string()),
+        (Some(State::Waiting), _) if outcome.starts_with(HELD) => Some(f.outcome.trim()[HELD.len()..].trim().to_string()),
         (_, Some(_)) => f
             .told
             .as_ref()
@@ -1348,6 +1359,18 @@ mod tests {
             let r = row(&f);
             assert_eq!((r.state.clone(), r.also.as_deref()), (Some(State::NotRun), also), "{o}");
         }
+        // Run 10: held while the user decides, then not run when its wait
+        // ended first, each saying why.
+        let mut f = facts(rb(), None, "select 1");
+        f.sql = "select 1".into();
+        f.tag = Some("waiting".into());
+        f.outcome = format!("{HELD} to close Preferences");
+        let r = row(&f);
+        assert_eq!((r.state.clone(), r.also.as_deref()), (Some(State::Waiting), Some("to close Preferences")));
+        f.tag = None;
+        f.outcome = format!("{HELD_NOT_RUN} Preferences was open");
+        let r = row(&f);
+        assert_eq!((r.state.clone(), r.also.as_deref()), (Some(State::NotRun), Some("Preferences was open")));
     }
 
     #[test]

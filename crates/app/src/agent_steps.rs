@@ -114,6 +114,9 @@ struct Connection {
     waiting_since: Option<DateTime<Local>>,
     /// The user released the connection: when, and from which agent.
     released: Option<(DateTime<Local>, String)>,
+    /// Run 10: when its agent left (its session ended), until it comes
+    /// back; the header says "Left", never "Active".
+    left: Option<DateTime<Local>>,
     /// Entries that carry what the agent was told (a reconnect, board f4),
     /// by entry index.
     told: HashMap<usize, Told>,
@@ -147,6 +150,8 @@ pub struct StatusFacts {
     pub working: Option<(DateTime<Local>, String)>,
     pub waiting_since: Option<DateTime<Local>>,
     pub released: Option<(DateTime<Local>, String)>,
+    /// When its agent left (its session ended), unless it came back.
+    pub left: Option<DateTime<Local>>,
 }
 
 /// Activity of agents, per connection.
@@ -224,6 +229,7 @@ impl AgentSteps {
             c.step_times.retain(|t| now.signed_duration_since(*t) <= chrono::Duration::minutes(crate::agent_status::RAIL_MINUTES));
             c.step_times.push(now);
             c.released = None;
+            c.left = None;
         }
         c.entries.push(entry);
         c.times.push(now);
@@ -282,6 +288,7 @@ impl AgentSteps {
             return;
         }
         c.present = true;
+        c.left = None;
         let agent = c.agent.clone();
         self.push(connection, Entry::presence(RunBy::Agent, Some(&agent), format!("{agent} connected"), ""), cx);
     }
@@ -301,7 +308,10 @@ impl AgentSteps {
     pub fn left(&mut self, agent: &str, cx: &mut Context<Self>) {
         let here: Vec<Uuid> = self.by_connection.iter().filter(|(_, c)| c.present && c.agent == agent).map(|(id, _)| *id).collect();
         for connection in here {
-            self.conn(connection).present = false;
+            let c = self.conn(connection);
+            c.present = false;
+            c.left = Some(Local::now());
+            c.working = None;
             self.push(connection, Entry::presence(RunBy::Agent, Some(agent), format!("{agent} left (its session ended)"), ""), cx);
         }
     }
@@ -451,6 +461,7 @@ impl AgentSteps {
             working: c.working.clone(),
             waiting_since: c.waiting_since,
             released: c.released.clone(),
+            left: c.left,
         }
     }
 

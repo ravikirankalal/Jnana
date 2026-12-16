@@ -155,6 +155,20 @@ pub fn status(f: &StatusFacts, hold: &HoldFacts, connection: &str, now: DateTime
             rail_aria: "No steps since it left".into(),
         };
     }
+    // Run 10: it left and no longer holds the connection (its session
+    // ended, e.g. a clean goodbye): "Left", never "Active".
+    if let Some(at) = f.left.filter(|_| !hold.held) {
+        return Status {
+            tone: Some(AgentTone::Left),
+            title: format!("{agent} left"),
+            detail: format!("Its session ended at {}", clock(at)),
+            chip: chip(AgentTone::Left, format!("Left at {}", clock(at))),
+            pill: String::new(),
+            show_it: false,
+            rail_label: format!("Left {}", clock(at)),
+            rail_aria: "No steps since it left".into(),
+        };
+    }
     // Waiting for the user.
     let waiting = match &f.state {
         AgentState::Waiting(what) => Some(("you", what.clone())),
@@ -370,6 +384,14 @@ pub fn run_end_line(id: &str, by: &RunEndBy, at: DateTime<Local>, steps: usize) 
 pub fn with_code_run(mut st: Status, run: &RunFacts, agent: &str, connection: &str, now: DateTime<Local>) -> Status {
     let steps = if run.steps == 1 { "1 step".to_string() } else { format!("{} steps", run.steps) };
     let chip = |tone, text: String| Some(AgentChip { tone, text: text.into() });
+    // Run 10: a step held while the user decides keeps the hold's words
+    // ("… is waiting for you to close Preferences") over "running code".
+    if run.live && st.tone == Some(AgentTone::Waiting) && st.detail.starts_with("Waiting for ") {
+        if !st.pill.ends_with("code run") {
+            st.pill = format!("{} · code run", st.pill);
+        }
+        return st;
+    }
     if run.live {
         match run.waiting {
             Some(what) => {
@@ -392,7 +414,7 @@ pub fn with_code_run(mut st: Status, run: &RunFacts, agent: &str, connection: &s
         }
     } else if let Some((at, line)) = &run.ended
         && now.signed_duration_since(*at).num_seconds() < ACTIVE_SECS
-        && !matches!(st.tone, Some(AgentTone::Waiting | AgentTone::Working))
+        && !matches!(st.tone, Some(AgentTone::Waiting | AgentTone::Working | AgentTone::Left))
     {
         st.tone = Some(AgentTone::Active);
         st.title = format!("{agent} is active");
@@ -441,6 +463,30 @@ mod tests {
         assert_eq!(s.title, "Claude Code is waiting for you to close Preferences");
         assert_eq!(s.pill, "Claude Code is waiting for you to close Preferences on Shop");
         assert_eq!(s.chip.unwrap().text.as_ref(), "Waiting for you to close Preferences");
+    }
+
+    /// Run 10: after a clean goodbye the header says Left, not Active, even
+    /// right after a code run ended.
+    #[test]
+    fn an_agent_that_left_is_left_not_active() {
+        let mut f = facts(AgentState::Idle, &[at(15, 0, 0)]);
+        f.left = Some(at(15, 0, 2));
+        let s = status(&f, &HoldFacts::default(), "Shop", at(15, 0, 3));
+        assert_eq!((s.tone, s.title.as_str()), (Some(AgentTone::Left), "Claude Code left"));
+        let run = RunFacts { id: "c4".into(), reason: "Check".into(), steps: 1, waiting: None, live: false, ended: Some((at(15, 0, 1), "Code run c4 completed".into())), ended_warns: false };
+        assert_eq!(with_code_run(s, &run, "Qa30Bot", "Shop", at(15, 0, 3)).tone, Some(AgentTone::Left));
+    }
+
+    /// Run 10: a code run's held step shows the hold's words, not "running code".
+    #[test]
+    fn a_held_code_run_step_says_what_it_waits_for() {
+        let f = facts(AgentState::Waiting("Waiting for you to close Preferences".into()), &[at(15, 0, 0)]);
+        let base = status(&f, &HoldFacts { held: true, left: None }, "Shop", at(15, 0, 5));
+        let run = RunFacts { id: "c4".into(), reason: "Check".into(), steps: 1, waiting: None, live: true, ended: None, ended_warns: false };
+        let s = with_code_run(base, &run, "Qa30Bot", "Shop", at(15, 0, 5));
+        assert_eq!(s.tone, Some(AgentTone::Waiting));
+        assert_eq!(s.chip.unwrap().text.as_ref(), "Waiting for you to close Preferences");
+        assert_eq!(s.pill, "Claude Code is waiting for you to close Preferences on Shop · code run");
     }
 
     #[test]
