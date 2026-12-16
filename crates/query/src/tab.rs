@@ -542,8 +542,6 @@ pub struct QueryTab {
     confirm_lease: Option<Lease>,
     /// The query connection the tab's last run (or Explain) went to.
     last_session: Option<SessionKey>,
-    /// The query connections the tab held, for its own Activity (Q22-7).
-    own_sessions: docked::OwnSessions,
     /// A table tab's own Activity, docked under the grid while open.
     docked: Option<jnana_ui::panes::ActivityPane>,
     docked_open: bool,
@@ -844,7 +842,6 @@ impl QueryTab {
             commit_waiter: None,
             txn_writers: Vec::new(),
             last_session: None,
-            own_sessions: Default::default(),
             docked: None,
             docked_open: false,
             docked_focus: cx.focus_handle(),
@@ -1103,7 +1100,7 @@ impl QueryTab {
             self.end_wait(cx);
             self.granted = None;
             self.confirm_lease = None;
-            self.set_last_session(None, cx);
+            self.last_session = None;
             let me = self.me;
             ConnectionRegistry::global(cx).update(cx, |c, cx| c.release(me, cx));
         }
@@ -1409,7 +1406,7 @@ impl QueryTab {
             return;
         };
         let connection: Arc<UserSession> = (*lease).clone();
-        self.set_last_session(Some(SessionKey::new(id, connection.id)), cx);
+        self.last_session = Some(SessionKey::new(id, connection.id));
         let (stmt, range) = {
             let editor = self.editor.read(cx);
             let text = editor.value().to_string();
@@ -1619,7 +1616,7 @@ impl QueryTab {
             return;
         };
         let connection: Arc<UserSession> = (*lease).clone();
-        self.set_last_session(Some(SessionKey::new(id, connection.id)), cx);
+        self.last_session = Some(SessionKey::new(id, connection.id));
         let row_limit = ConnectionRegistry::global(cx).read(cx).row_limit(cx);
         let total = jnana_db::sql::split_statements(&script, connection.engine()).len();
         let req = RunRequest { names: self.last_run_names.clone(), ..self.run_request(cx) };
@@ -1638,7 +1635,7 @@ impl QueryTab {
         let Some(lease) = self.lease_or_wait(id, None, window, cx, move |this, window, cx| this.set_schema(again, window, cx)) else {
             return;
         };
-        self.set_last_session(Some(SessionKey::new(id, lease.id)), cx);
+        self.last_session = Some(SessionKey::new(id, lease.id));
         ConnectionRegistry::global(cx).update(cx, |c, cx| c.set_schema_on(lease, id, schema, cx));
     }
 
@@ -2235,7 +2232,7 @@ impl QueryTab {
         // The run counts its own use of the connection once started; the
         // lease goes back when this returns.
         let connection: Arc<UserSession> = (*lease).clone();
-        self.set_last_session(Some(SessionKey::new(id, connection.id)), cx);
+        self.last_session = Some(SessionKey::new(id, connection.id));
         let row_limit = connections.read(cx).row_limit(cx);
         if kind == RunKind::Table {
             let Some(sql) = self.table.as_ref().map(|t| t.sql.to_string()) else { return };

@@ -144,7 +144,14 @@ impl QueryTab {
     pub(super) fn source_request(&self) -> RunRequest {
         let source = self.next_run_source.clone().unwrap_or_else(|| self.run_source());
         // An agent's step here (17f, 17i): its rows carry its name and step.
-        RunRequest { source_file: self.file_path().map(Path::to_path_buf), source: Some(source), agent: self.agent_note.clone(), ..RunRequest::default() }
+        RunRequest {
+            source_file: self.file_path().map(Path::to_path_buf),
+            source: Some(source),
+            agent: self.agent_note.clone(),
+            // Activity knows the tab it ran in (the tab's docked Activity).
+            tab: Some(self.me.as_u64()),
+            ..RunRequest::default()
+        }
     }
 
     /// What "Show history" opens for the statement at the cursor: the tab's

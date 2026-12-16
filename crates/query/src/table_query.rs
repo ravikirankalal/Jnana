@@ -46,6 +46,7 @@ use crate::logic::compare_cells;
 use crate::tab::QueryTab;
 
 mod agent;
+mod views_ui;
 pub use agent::{AgentFilter, PendingChange, PendingKind, TableRows, filter_op, not_null_error};
 
 /// Rows "Load 100 more" fetches.
@@ -178,6 +179,12 @@ pub struct ResultsControls {
     /// load): Run carries its "not yet run" dot (phase 22, TT7). The tab
     /// sets it before each frame.
     run_pending: bool,
+    /// The Views list is open (Q22-5).
+    views_open: bool,
+    /// Which of the table's listed views the grid shows (0: the newest).
+    view_at: usize,
+    /// A view being shown whose columns go on when its rows arrive.
+    pending_view: Option<crate::views::TableView>,
     _meta_task: Option<Task<()>>,
     _subscriptions: Vec<Subscription>,
 }
@@ -222,6 +229,9 @@ impl ResultsControls {
             agent_note: None,
             agent_set: None,
             run_pending: false,
+            views_open: false,
+            view_at: 0,
+            pending_view: None,
             _meta_task: None,
             _subscriptions: subscriptions,
         }
@@ -370,6 +380,10 @@ impl ResultsControls {
                     if shown.from_table { limit.is_some_and(|l| grid.fetched_rows() >= l) } else { grid.truncated() };
             }
             this.sync_find_label(cx);
+            // Pinned or hidden columns: the view on show follows (Q22-5).
+            if this.table.is_some() && this.shown.as_ref().is_some_and(|s| s.from_table) {
+                this.on_view_columns(cx);
+            }
             cx.notify();
         });
         // Columns for the filter popover: those of the table query's result,
@@ -397,6 +411,10 @@ impl ResultsControls {
         if from_table {
             if self.editing {
                 self.start_editing(window, cx);
+            }
+            // A table tab's view: recorded, with a shown view's columns.
+            if self.table.is_some() {
+                self.on_view_loaded(table, cx);
             }
         }
         self.sync_find_label(cx);
@@ -1021,6 +1039,8 @@ impl ResultsControls {
             }
         };
         let rows = self.pending_changes(cx);
+        // Its statements show in the tab's own Activity.
+        let tab_tag = Some(self.tab.entity_id().as_u64());
         panel.update(cx, |p, cx| p.set_applying(true, cx));
         cx.spawn_in(window, async move |this, cx| {
             // A query connection of the tab's (waiting while all are busy);
@@ -1028,7 +1048,7 @@ impl ResultsControls {
             let result = match acquire.await {
                 Ok(lease) => {
                     jnana_ui::on_tokio(cx, async move {
-                        let r = lease.apply_edits(&plan).await;
+                        let r = lease.apply_edits_for(&plan, tab_tag).await;
                         drop(lease);
                         r
                     })
@@ -1100,7 +1120,8 @@ impl ResultsControls {
         let grid_weak = grid.downgrade();
         // An agent's paging logs under its name, like its other runs; the
         // user's own Fetch more stays the user's, even during its step.
-        let request = move || RunRequest { agent: agent.clone(), ..RunRequest::default() };
+        let tab_tag = Some(self.tab.entity_id().as_u64());
+        let request = move || RunRequest { agent: agent.clone(), tab: tab_tag, ..RunRequest::default() };
         let task = cx.spawn_in(window, async move |this, cx| {
             // A query connection of the tab's, kept until the page's run has
             // started (the run then counts its own use).
@@ -1407,6 +1428,10 @@ impl ResultsControls {
             Button::new(id).ghost().xsmall().icon(IconName::Close).accessibility_label(label).mr(rems(0.1333))
         };
         let mut row = h_flex().flex_1().min_w_0().gap_1p5().items_center().overflow_hidden();
+        // Views at the bar's start (TT7).
+        if is_table {
+            row = row.children(self.render_views(cx));
+        }
         if is_table && !refined {
             let name = self.table.as_ref().map(|t| t.target.display()).unwrap_or_default();
             let name = SharedString::from(name);

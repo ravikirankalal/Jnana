@@ -374,7 +374,7 @@ mod tests {
             engine: Some(Engine::Postgres),
             agent: None,
             name: None,
-            notices: Vec::new(),
+            ..Default::default()
         }
     }
 

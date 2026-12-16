@@ -308,6 +308,41 @@ fn path(dir: &Path) -> PathBuf {
     dir.join(FILE_NAME)
 }
 
+/// Every table's views in the app, loaded from the settings folder on first
+/// use (none in a headless test without a store).
+struct RememberedViews {
+    views: RecentViews,
+    dir: Option<PathBuf>,
+}
+
+impl gpui_kit::Global for RememberedViews {}
+
+fn remembered(cx: &mut gpui_kit::App) -> &mut RememberedViews {
+    if !cx.has_global::<RememberedViews>() {
+        let dir = cx.try_global::<jnana_ui::AppPrefs>().and_then(|p| p.store()).map(|s| s.dir().to_path_buf());
+        let views = dir.as_deref().map(RecentViews::load).unwrap_or_default();
+        cx.set_global(RememberedViews { views, dir });
+    }
+    cx.global_mut::<RememberedViews>()
+}
+
+/// A table's views, newest first.
+pub(crate) fn listed(key: &str, cx: &mut gpui_kit::App) -> Vec<TableView> {
+    remembered(cx).views.list(key).to_vec()
+}
+
+/// Changes the app's views and saves the file when `edit` says it changed
+/// something. Best effort: a settings folder that can't be written only
+/// means the views are gone after a restart.
+pub(crate) fn change(cx: &mut gpui_kit::App, edit: impl FnOnce(&mut RecentViews) -> bool) {
+    let this = remembered(cx);
+    if edit(&mut this.views)
+        && let Some(dir) = &this.dir
+    {
+        let _ = this.views.save(dir);
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;

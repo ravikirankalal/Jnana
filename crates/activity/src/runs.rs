@@ -368,7 +368,7 @@ mod tests {
                 ..Default::default()
             }),
             name: None,
-            notices: Vec::new(),
+            ..Default::default()
         }
     }
 

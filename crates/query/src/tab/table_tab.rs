@@ -167,6 +167,13 @@ impl QueryTab {
                     .on_action(cx.listener(|this, _: &FindInResults, window, cx| {
                         this.results_ui.update(cx, |c, cx| c.open_find(window, cx));
                     }))
+                    // ⌥⌘[ ⌥⌘]: the table's recent views (Q22-5).
+                    .on_action(cx.listener(|this, _: &jnana_ui::actions::PreviousView, window, cx| {
+                        this.results_ui.update(cx, |c, cx| c.step_view(true, window, cx));
+                    }))
+                    .on_action(cx.listener(|this, _: &jnana_ui::actions::NextView, window, cx| {
+                        this.results_ui.update(cx, |c, cx| c.step_view(false, window, cx));
+                    }))
                     .children(self.render_merge_note(cx))
                     .children(self.render_session_notice(cx))
                     .children(self.render_not_restored(cx))

@@ -2,76 +2,39 @@
 //! DS22 part 5, TT11): the paging line's Activity toggle opens it; ⌘J's
 //! Activity stays global.
 //!
-//! "This tab's" Activity is every statement that ran on a query connection
-//! while the tab held it: the user's runs, an agent's runs in the tab (with
-//! who ran it, as Activity always says), paging and grid edits. The tab
-//! notes each connection it takes and the log's position then; a scoped
-//! [`ActivityPane`] keeps the entries of those connections from that
-//! position on (until the tab moved to another), so a connection handed to
-//! another tab later doesn't bring that tab's statements here. The toggle's
-//! count is the panel's own count: the same set.
+//! "This tab's" Activity is every statement a run the tab started sent:
+//! the user's runs and an agent's runs in the tab (with who ran it, as
+//! Activity always says), paging, Load all and its count, grid edits, and
+//! Jnana's own statements around them. Each run's request carries the tab's
+//! tag ([`QueryTab::activity_tag`]), the log keeps it on every row, and the
+//! scoped [`ActivityPane`] keeps the rows with this tag. The toggle's count
+//! is the panel's own count: the same set.
 
-use std::cell::RefCell;
 use std::rc::Rc;
 
 use gpui_kit::{AnyElement, App, Context, IntoElement, Window};
-use jnana_connections::{SessionKey, StatementLog};
 use jnana_db::ActivityEntry;
 use jnana_ui::panes::ActivityPane;
 use jnana_ui::{AppIcon, DockedPanel, IconButton};
 
 use super::QueryTab;
 
-/// A query connection the tab held, from the log's position when it took it
-/// to the position when it moved to another (`None`: still its).
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub(crate) struct OwnSession {
-    key: SessionKey,
-    from: u64,
-    to: Option<u64>,
-}
-
-/// The connections a tab held, shared with its scoped Activity.
-pub(crate) type OwnSessions = Rc<RefCell<Vec<OwnSession>>>;
-
-/// Whether `e` ran on a connection the tab held at the time.
-fn is_own(sessions: &[OwnSession], e: &ActivityEntry) -> bool {
-    let (Some(connection), Some(session)) = (e.connection_id, e.session) else { return false };
-    sessions.iter().any(|s| {
-        s.key.connection == connection && s.key.session == session && e.seq > s.from && s.to.is_none_or(|to| e.seq <= to)
-    })
-}
-
-/// Notes that the tab now holds `key` (or none) from the log's newest entry
-/// on; the connection it held before is closed there.
-fn note(sessions: &OwnSessions, key: Option<SessionKey>, newest: u64) {
-    let mut list = sessions.borrow_mut();
-    let open = list.iter().position(|s| s.to.is_none());
-    if let Some(ix) = open {
-        if Some(list[ix].key) == key {
-            return;
-        }
-        list[ix].to = Some(newest);
-    }
-    if let Some(key) = key {
-        list.push(OwnSession { key, from: newest, to: None });
-    }
+/// Whether `e` came from a run of the tab tagged `tag`.
+fn is_own(tag: u64, e: &ActivityEntry) -> bool {
+    e.tab == Some(tag)
 }
 
 impl QueryTab {
-    /// The query connection the tab's last run went to; also noted for
-    /// the tab's own Activity.
-    pub(super) fn set_last_session(&mut self, key: Option<SessionKey>, cx: &mut Context<Self>) {
-        self.last_session = key;
-        let newest = StatementLog::global(cx).read(cx).read(u64::MAX, 0).last_seq;
-        note(&self.own_sessions, key, newest);
+    /// The tag every run of this tab carries into Activity.
+    pub(crate) fn activity_tag(&self) -> u64 {
+        self.me.as_u64()
     }
 
     /// The tab's own Activity, made the first time it is asked for.
     fn docked_activity(&mut self, window: &mut Window, cx: &mut Context<Self>) -> Option<&ActivityPane> {
         if self.docked.is_none() {
-            let sessions = self.own_sessions.clone();
-            let scope: jnana_ui::panes::ActivityScope = Rc::new(move |e: &ActivityEntry| is_own(&sessions.borrow(), e));
+            let tag = self.activity_tag();
+            let scope: jnana_ui::panes::ActivityScope = Rc::new(move |e: &ActivityEntry| is_own(tag, e));
             self.docked = jnana_ui::panes::activity_for(scope, window, cx);
         }
         self.docked.as_ref()
@@ -135,28 +98,14 @@ impl QueryTab {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use jnana_db::SessionId;
 
-    fn entry(connection: uuid::Uuid, session: SessionId, seq: u64) -> ActivityEntry {
-        ActivityEntry { connection_id: Some(connection), session: Some(session), seq, ..ActivityEntry::default() }
-    }
-
-    /// A connection the tab held counts from when it took it until it moved
-    /// on; the same connection held later by another tab doesn't.
+    /// Only the rows a run of this tab logged: another tab's, or an
+    /// untagged one (the sidebar's reads), stay out.
     #[test]
-    fn own_runs_are_those_on_the_connections_the_tab_held_while_it_held_them() {
-        let c = uuid::Uuid::new_v4();
-        let (s1, s2) = (SessionId::new(1), SessionId::new(2));
-        let sessions: OwnSessions = Rc::default();
-        note(&sessions, Some(SessionKey::new(c, s1)), 10);
-        note(&sessions, Some(SessionKey::new(c, s1)), 12);
-        assert!(is_own(&sessions.borrow(), &entry(c, s1, 11)));
-        assert!(is_own(&sessions.borrow(), &entry(c, s1, 13)));
-        assert!(!is_own(&sessions.borrow(), &entry(c, s1, 10)), "before the tab took it");
-        note(&sessions, Some(SessionKey::new(c, s2)), 20);
-        assert!(is_own(&sessions.borrow(), &entry(c, s1, 20)));
-        assert!(!is_own(&sessions.borrow(), &entry(c, s1, 21)), "after the tab moved on");
-        assert!(is_own(&sessions.borrow(), &entry(c, s2, 21)));
-        assert!(!is_own(&sessions.borrow(), &entry(uuid::Uuid::new_v4(), s2, 21)));
+    fn own_rows_are_those_tagged_with_the_tab() {
+        let row = |tab| ActivityEntry { tab, ..ActivityEntry::default() };
+        assert!(is_own(7, &row(Some(7))));
+        assert!(!is_own(7, &row(Some(8))));
+        assert!(!is_own(7, &row(None)));
     }
 }
