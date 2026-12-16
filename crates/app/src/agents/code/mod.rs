@@ -7,6 +7,7 @@
 pub mod export;
 mod host;
 pub mod run;
+pub(crate) use host::join_run;
 
 use std::sync::OnceLock;
 use std::time::{Duration, Instant};
@@ -1717,6 +1718,10 @@ mod tests {
     fn a_step_waiting_for_the_user_is_not_done() {
         use serde_json::json;
         assert!(host::waits_for_user(&json!({ "status": "needs_user" })));
+        // Run 8: the hold's answer is final (nothing ran), never a pause.
+        let held = json!({ "status": "needs_user", "needs": "user_deciding", "not_run": [{ "tool": "run" }] });
+        assert!(!host::waits_for_user(&held));
+        assert_eq!(host::step_end_of(&held, false), StepEnd::Cancelled);
         assert!(host::waits_for_user(&json!({ "request": "r1", "status": "pending" })));
         assert!(host::waits_for_user(&json!({ "terminal": "t1", "pending": true })));
         assert!(!host::waits_for_user(&json!({ "status": "ok", "terminal": "t1" })));

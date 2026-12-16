@@ -46,7 +46,10 @@ pub(super) async fn hold(client: ClientId, tool: &str, args: &Value, t: &Target,
         return None;
     }
     let first = deciding(t, cx)?;
-    let wait = args.get("wait_ms").and_then(Value::as_u64).map_or(HOLD_WAIT, Duration::from_millis);
+    // The call's own wait: its wait_ms, else the tool's default (ask_to_run
+    // waits 5 minutes for the user; the rest as run).
+    let default = if tool == "ask_to_run" { Duration::from_millis(super::collab_tools::USER_WAIT_MS) } else { HOLD_WAIT };
+    let wait = args.get("wait_ms").and_then(Value::as_u64).map_or(default, Duration::from_millis);
     let connections = cx.update(|cx| connections_of(client, args, cx));
     let before: Vec<(Uuid, AgentState)> = cx.update(|cx| connections.iter().map(|c| (*c, AgentSteps::global(cx).read(cx).state(*c))).collect());
     let mut shown: Option<String> = None;
@@ -59,7 +62,10 @@ pub(super) async fn hold(client: ClientId, tool: &str, args: &Value, t: &Target,
         cx.update(|cx| AgentSteps::global(cx).update(cx, |s, cx| connections.iter().for_each(|c| s.set_state(*c, state.clone(), cx))));
     };
     show(&first, cx);
+    log::debug!("hold: {tool} held ({}), wait {} ms", first.what, wait.as_millis());
+    let begun = std::time::Instant::now();
     let outcome = held(first, wait, |cx| deciding(t, cx), |d, cx| show(d, cx), cx).await;
+    log::debug!("hold: {tool} {} after {} ms", if outcome.is_some() { "answered user_deciding" } else { "goes on" }, begun.elapsed().as_millis());
     // Its state as it was, unless something else changed it meanwhile.
     if let Some(words) = shown {
         cx.update(|cx| {

@@ -19,7 +19,7 @@ use super::{ClientId, Hub, Target};
 use crate::agent_steps::{AgentState, AgentSteps, Entry};
 
 /// How long a tool that waits for the user waits, by default.
-const USER_WAIT_MS: u64 = 300_000;
+pub(super) const USER_WAIT_MS: u64 = 300_000;
 /// How often a waiting tool looks again.
 const POLL: Duration = Duration::from_millis(40);
 
@@ -633,7 +633,10 @@ async fn ask_to_run(client: ClientId, args: &Value, t: &Target, cx: &mut AsyncAp
     let (tab, guest) = ask_target(client, args, t, cx)?;
     // B2 (Run 7): its Run box names it by its registered name.
     if let Some(program) = &guest {
-        cx.update(|cx| super::name_guest(client, &tab, program, cx));
+        cx.update(|cx| {
+            super::name_guest(client, &tab, program, cx);
+            super::code::join_run(args, &tab, cx);
+        });
     }
     let engine = cx.update(|cx| tab.read(cx).engine());
     let names = super::names::require(args, &sql, engine)?;

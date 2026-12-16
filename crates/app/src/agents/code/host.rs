@@ -380,6 +380,25 @@ fn tag_tabs(client: ClientId, id: CodeRunId, n: u32, tool: &str, sha: String, sa
     });
 }
 
+/// Run 8: a code run's step works in `tab`, a terminal of the user's (a
+/// guest's card or Run box): it joins the run, so the run's wait names the
+/// terminal that holds its card, not the agent's own.
+pub(crate) fn join_run(args: &Value, tab: &gpui_kit::Entity<jnana_terminal::TerminalTab>, cx: &mut gpui_kit::App) {
+    let Some(id) = args.get("_code_step").and_then(|c| c.get("run")).and_then(Value::as_str).and_then(CodeRunId::parse) else { return };
+    let connection = tab.read(cx).connection();
+    let Some(runs) = CodeRuns::try_global(cx) else { return };
+    runs.update(cx, |r, _| {
+        if let Some(run) = r.get_mut(id) {
+            if !run.terminals.iter().any(|w| w.entity_id() == tab.entity_id()) {
+                run.terminals.push(tab.downgrade());
+            }
+            if !run.connections.contains(&connection) {
+                run.connections.push(connection);
+            }
+        }
+    });
+}
+
 /// After a step: terminals it opened join the run (connections, home).
 fn tag_tabs_quietly(client: ClientId, id: CodeRunId, cx: &mut gpui_kit::App) {
     let Some(hub) = Hub::try_global(cx) else { return };
@@ -600,7 +619,7 @@ pub(crate) fn step_end_of(v: &Value, stopping: bool) -> StepEnd {
         StepEnd::Waiting
     } else if matches!(status, "declined" | "not now") && !stopping {
         StepEnd::Declined
-    } else if not_done_status(status) || (stopping && waits_for_user(v)) {
+    } else if not_done_status(status) || held_unrun(v) || (stopping && waits_for_user(v)) {
         StepEnd::Cancelled
     } else if failed.is_empty() {
         StepEnd::Done
@@ -653,12 +672,23 @@ pub(crate) fn needs_dialog(v: &Value) -> bool {
 /// An answer saying the step still waits for the user (a request left
 /// pending): never done.
 pub(crate) fn waits_for_user(v: &Value) -> bool {
+    // Run 8: a call held while the user decided, whose wait ended, is a
+    // final answer: nothing ran (not run), never a pause with no request.
+    if held_unrun(v) {
+        return false;
+    }
     matches!(v.get("status").and_then(Value::as_str), Some("needs_user" | "pending" | "waiting")) || v.get("pending") == Some(&json!(true))
 }
 
 /// An answer's `status` saying nothing of the step happened: the user said
 /// no or didn't answer, it was cancelled (a Stop, a release), or not run.
 /// Counted with `declined`, never `done`.
+/// The hold's answer (needs `user_deciding`): the call's wait ended while
+/// the user decided, and nothing of it ran.
+pub(crate) fn held_unrun(v: &Value) -> bool {
+    v.get("needs").and_then(Value::as_str) == Some("user_deciding")
+}
+
 pub(crate) fn not_done_status(status: &str) -> bool {
     matches!(status, "declined" | "no_answer" | "cancelled" | "not_run" | "not now" | "stopped" | "timeout" | "not_possible") || status.starts_with("not run")
 }

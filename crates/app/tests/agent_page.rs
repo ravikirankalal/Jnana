@@ -1380,7 +1380,7 @@ fn preferences_a_dialog_the_palette_and_a_waiting_card_hold_agents(cx: &mut Test
     close(&ui, cx);
     // The palette.
     ui.press(cx, "secondary-k");
-    assert!(deciding(&ui, cx).is_some(), "the palette holds");
+    assert_eq!(deciding(&ui, cx).map(|d| d.what), Some("the palette is open".into()), "the palette holds, by name");
     close(&ui, cx);
     assert_eq!(deciding(&ui, cx), None);
     // A write card waiting in a terminal.

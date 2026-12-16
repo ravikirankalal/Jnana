@@ -162,6 +162,24 @@ pub fn status(f: &StatusFacts, hold: &HoldFacts, connection: &str, now: DateTime
         AgentState::WaitingCommit(what) => Some(("your Commit", format!("Commit or Roll back in {what}"))),
         _ => None,
     };
+    // Run 8: held while the user decides, the words name what is open
+    // ("Waiting for you to close Preferences") on Line 2, the status bar and
+    // the Agent panel alike.
+    if let AgentState::Waiting(words) = &f.state
+        && let Some(rest) = words.strip_prefix("Waiting for ")
+    {
+        let waited = f.waiting_since.map(|at| now.signed_duration_since(at).num_seconds()).unwrap_or(0);
+        return Status {
+            tone: Some(AgentTone::Waiting),
+            title: format!("{agent} is waiting for {rest}"),
+            detail: words.clone(),
+            chip: chip(AgentTone::Waiting, words.clone()),
+            pill: format!("{agent} is waiting for {rest} on {connection}"),
+            show_it: true,
+            rail_label: format!("Waiting {}", span(waited)),
+            rail_aria: steps_aria,
+        };
+    }
     if let Some((on, what)) = waiting {
         let waited = f.waiting_since.map(|at| now.signed_duration_since(at).num_seconds()).unwrap_or(0);
         return Status {
@@ -414,6 +432,15 @@ mod tests {
             step_times: steps.to_vec(),
             ..Default::default()
         }
+    }
+
+    #[test]
+    fn a_held_agent_names_what_is_open() {
+        let f = facts(AgentState::Waiting("Waiting for you to close Preferences".into()), &[at(15, 0, 0)]);
+        let s = status(&f, &HoldFacts { held: true, left: None }, "Shop", at(15, 0, 5));
+        assert_eq!(s.title, "Claude Code is waiting for you to close Preferences");
+        assert_eq!(s.pill, "Claude Code is waiting for you to close Preferences on Shop");
+        assert_eq!(s.chip.unwrap().text.as_ref(), "Waiting for you to close Preferences");
     }
 
     #[test]

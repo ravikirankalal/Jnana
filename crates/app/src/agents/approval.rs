@@ -374,7 +374,11 @@ pub(super) async fn approve(
     if let Some(program) = who.as_deref()
         && cx.update(|cx| tab.read(cx).agent_name().is_none())
     {
-        cx.update(|cx| super::name_guest(_client, tab, program, cx));
+        cx.update(|cx| {
+            super::name_guest(_client, tab, program, cx);
+            // Run 8: a code run's wait names this terminal, where its card is.
+            super::code::join_run(args, tab, cx);
+        });
     }
     let title = cx.update(|cx| tab.read(cx).title().to_string());
     // One system notification for this approval, whatever its cards.

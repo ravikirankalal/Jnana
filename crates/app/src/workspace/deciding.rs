@@ -41,17 +41,36 @@ impl Workspace {
         if let Some(d) = Self::prompt_waiting(this, cx) {
             return Some(d);
         }
-        if let Some(name) = first_connect_asking(cx) {
-            return Some(Deciding { what: format!("Jnana is asking whether to allow {name}"), waiting: format!("Waiting for your answer to Allow {name}") });
-        }
-        if this.read(cx).pool_popover.is_some() {
+        // The Connections popover shows only on the connection in front: one
+        // left open on another holds nothing (it isn't on screen).
+        let ws = this.read(cx);
+        if ws.pool_popover.is_some() && ws.pool_popover == ws.conns.active_id() {
             return Some(Deciding::close("the Connections popover is open".into(), "the Connections popover"));
         }
+        // The shell's own menus and popovers (Run 8: the connection's ⌄
+        // menu let a run through).
+        let shell = if ws.switcher.is_some() {
+            Some("the connection menu")
+        } else if ws.rail_header_open {
+            Some("the connection popover")
+        } else if ws.release_confirm.is_some() {
+            Some("the Release question")
+        } else {
+            None
+        };
+        if let Some(name) = shell {
+            return Some(Deciding::close(format!("{name} is open"), name));
+        }
         // Preferences, the palette, the connection dialog, a merge, any
-        // confirmation: a kit dialog or sheet.
+        // confirmation, the first connect's Allow: a kit dialog or sheet.
+        // Only a dialog on screen holds (never a stale flag).
         if super::overlay_open(window, cx) {
-            return Some(if crate::preferences::preferences_open(cx) {
+            return Some(if let Some(name) = first_connect_asking(cx) {
+                Deciding { what: format!("Jnana is asking whether to allow {name}"), waiting: format!("Waiting for your answer to Allow {name}") }
+            } else if crate::preferences::preferences_open(cx) {
                 Deciding::close("Preferences is open".into(), "Preferences")
+            } else if crate::palette::palette_open(cx) {
+                Deciding::close("the palette is open".into(), "the palette")
             } else {
                 Deciding::close("a dialog is open in Jnana".into(), "the dialog")
             });
