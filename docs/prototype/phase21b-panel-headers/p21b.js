@@ -1559,11 +1559,34 @@
       ['“1 session lost” (click)', 'Switcher header line 2', 'Fronts the tab whose session was lost', stc(t, 'new')],
       ['Shortcuts', 'No new key. ↵ at a not-connected prompt keeps today’s rule: not run, the statement stays, the note says why', '–', stc(t, 'same')]
     ]) }));
-    return { kicker: 'Phase 21b · connection state · Approved 18 Dec 2026', title: 'CS · One connection state, told the same everywhere', sub: 'The switcher header tells the connection’s own state; a tab’s header, and the status bar while that tab is in front, tell its own session. Where they differ the switcher says so in place (“· this terminal: Session lost”, “1 session lost”), with the same words, marks and buttons as the tab. Before frames are as built (survey of 18 Dec, rows 1, 2, 3, 6, 7, 9, 10).', frames: f };
+
+    /* As built 18 Dec 2026 (QA Run 12, header_ui.rs switcher_menu, down_word): the switcher list in two groups. A connection that
+       failed or was never connected sits under “Not connected”, after a separator, with its state word in the shared colour;
+       connected, connecting, reconnecting and a connection with a lost session (the connection itself is up) stay under “Connected”. */
+    var cnt = function (x) { return S(x, c(t.mutedFg, 'font: 400 12px/30px ' + t.sans + '; margin-right: 10px;')); };
+    var num = function (x) { return S(x, c(t.mutedFg, 'font: 400 12px/30px ' + t.sans + '; margin-left: 10px; width: 34px; text-align: right;')); };
+    var cRow = function (label, o) { o = o || {}; return { icon: 'postgres', col: P.PG(t), label: label, b: o.cur, sel: o.cur, word: o.word, right: [cnt(o.tabs)].concat(o.marks || []).concat([num(o.key)]) }; };
+    var tail = [{ head: 'Recent' }, { icon: 'postgres', col: J.alpha(P.PG(t), 0.5), label: 'analytics replica', dim: true }, { label: 'All connections…', key: '⌘⇧O' }, { icon: 'plus', label: 'New connection…', key: '⌘N' }];
+    var shopR = cRow('Shop', { cur: true, tabs: '3 tabs', key: '⌃⌘1' });
+    var stgR = cRow('staging-db', { word: ['Staging', t.ochre], tabs: '1 tab', key: '⌃⌘2', marks: [P.spin(t)] });
+    var deadB = cRow('orders-archive', { tabs: '2 tabs', key: '⌃⌘3' }), idleB = cRow('reports', { tabs: '1 tab', key: '⌃⌘4' });
+    var deadA = cRow('orders-archive', { word: ['Can’t connect', t.red], tabs: '2 tabs', key: '⌃⌘3' }), idleA = cRow('reports', { word: ['Not connected', t.mutedFg], tabs: '1 tab', key: '⌃⌘4' });
+    var swBefore = P.menu(t, [{ head: 'Connected' }, shopR, stgR, deadB, idleB].concat(tail), { pos: 'left: 24px; top: 54px;', w: 380, search: 'Switch connection…' });
+    var swAfter = P.menu(t, [{ head: 'Connected' }, shopR, stgR, '-', { head: 'Not connected' }, deadA, idleA].concat(tail), { pos: 'left: 452px; top: 54px;', w: 380, search: 'Switch connection…' });
+    var capAt = function (x, left) { return { s: 'position: absolute; left: ' + left + 'px; top: 22px;', rows: [row([S(x, c(t.mutedFg, 'font: 500 12px/18px ' + t.sans + ';'))], [])] }; };
+    var swNote = { s: 'position: absolute; left: 880px; top: 54px; width: 560px;', rows: [row([S('Before (QA Run 12): orders-archive (its connect failed) and reports (never connected this run) sat under “Connected”, with nothing to say they were not.\n\nAs built: they move under “Not connected”, after the menu’s separator and a muted group label, each with its state word in the shared CS colour beside the name (Can’t connect red; Not answering ochre; Password refused red; Not connected muted). Nothing else in the row changes: tab count, live marks, ⌃⌘N.\n\nStill “Connected”: connecting, reconnecting (staging-db, its spinner), and a connection with a lost session: the connection is up, so its row stays here and the count (“1 session lost”) is said on the header’s line 2 (CS8). Read aloud: “orders-archive, Can’t connect”. The group shows only when it has a row; the separator only when both groups do.', c(t.fg, 'font: 400 13px/20px ' + t.sans + ';'))], [], 'white-space: pre-wrap;')] };
+    f.push(X.frame(t, { w: W1, h: 430, noTab: true, cap: 'The switcher list: a connection that isn’t connected sits under “Not connected”, never under “Connected” (as built, 18 Dec 2026, QA Run 12)', items: [], ov: [capAt('Before', 24), capAt('As built', 452), swBefore, swAfter, swNote] }));
+
+    /* As built 18 Dec 2026 (QA Run 12, db keep-alive and close detection): how soon a loss shows. */
+    f.push(X.sheet(t, { w: W1, h: 160, noTab: true, cap: 'How soon Session lost shows (as built, 18 Dec 2026, QA Run 12)', items: P.table(t, [['What ended the session', 420], ['Noticed', 300], ['Then', 744]], [
+      ['The server closed it: a killed session, a restart, a closed SSH tunnel channel', 'within about 1 s, even while idle', 'Session lost (red dot) with Reconnect, in the switcher line, the status bar and the terminal (CS6)'],
+      ['A silent network drop (no close reaches Jnana)', 'about 30 s (over SSH, 30–40 s)', 'The same. “Session lost · N min ago” counts from the real loss, not from when it was noticed']
+    ]) }));
+    return { kicker: 'Phase 21b · connection state · Approved 18 Dec 2026', title: 'CS · One connection state, told the same everywhere', sub: 'The switcher header tells the connection’s own state; a tab’s header, and the status bar while that tab is in front, tell its own session. Where they differ the switcher says so in place (“· this terminal: Session lost”, “1 session lost”), with the same words, marks and buttons as the tab. Before frames are as built (survey of 18 Dec, rows 1, 2, 3, 6, 7, 9, 10). As built 18 Dec 2026 (QA Run 12): the switcher list groups connections that aren’t connected under “Not connected” (CS16); a closed session is noticed within about 1 s, a dropped network in about 30 s (CS17).', frames: f };
   };
 
   var CODE = { plan: 'PL', database: 'DB', scripts: 'SC', agent: 'AG', connections: 'CN', moves: 'MV', entry: 'EP', tabs: 'TB', access: 'AC', card: 'WC', autoline: 'AL', lock: 'LK', also: 'AF', agentmode: 'AN', agentleft: 'AGL', cs: 'CS' };
-  var H = { plan: 1400, database: 2560, scripts: 1880, agent: 3700, connections: 2040, moves: 1800, entry: 1680, tabs: 2690, access: 5120, card: 4580, autoline: 2680, lock: 2200, also: 780, agentmode: 6180, agentleft: 3760, cs: 4440 };
+  var H = { plan: 1400, database: 2560, scripts: 1880, agent: 3700, connections: 2040, moves: 1800, entry: 1680, tabs: 2690, access: 5120, card: 4580, autoline: 2680, lock: 2200, also: 780, agentmode: 6180, agentleft: 3760, cs: 5140 };
   window.BOARDS21B = { make: function (name, t) {
     /* LN (line 2 states, QA Run 5) is a phase 21 board (lib/tabs.js MAKE.line2), shown here at the coordinator's request. */
     if (name === 'line2') { var l2 = window.BOARDS.make('line2', t, { noToday: true }); l2.h = 2880; return l2; }
