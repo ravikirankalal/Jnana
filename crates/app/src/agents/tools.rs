@@ -151,12 +151,57 @@ async fn run_tool(client: ClientId, tool: &str, args: &Value, t: &Target, cx: &m
     }
     // Run 9: the time it waited goes with its run (its block's timing) and
     // into its answer (held_ms).
-    let Some(marked) = hold.mark(args) else { return run_free(client, tool, args, t, cx).await };
-    let mut result = run_free(client, tool, &marked, t, cx).await;
+    let marked = hold.mark(args);
+    let mut result = run_free(client, tool, marked.as_ref().unwrap_or(args), t, cx).await;
     if let Ok(v) = &mut result {
-        super::hold::note_on_answer(v, &marked);
+        if let Some(marked) = &marked {
+            super::hold::note_on_answer(v, marked);
+        }
+        // QA Run 11 (a4): a statement that failed is said at the top.
+        if matches!(tool, "run" | "run_file" | "ask_to_run") {
+            say_failures(v);
+        }
     }
     result
+}
+
+/// An answer whose blocks failed says so at its top (QA Run 11: only the
+/// block said "error"): `status` "failed" when every statement failed,
+/// "completed_with_errors" when some did; `failed` (how many) and a
+/// one-line `message` ("1 of 1 statement failed: ERROR: …"). A status that
+/// already says what happened (cancelled, declined, needs_user, running,
+/// …) stays; the blocks keep their own detail.
+pub(crate) fn say_failures(v: &mut Value) {
+    // ask_to_run's answer carries its one block under `block`.
+    let blocks: Vec<Value> = match (v.get("blocks").and_then(Value::as_array), v.get("block").filter(|b| b.is_object())) {
+        (Some(bs), _) => bs.clone(),
+        (None, Some(b)) => vec![b.clone()],
+        _ => return,
+    };
+    let failed =|b: &Value| matches!(b.get("status").and_then(Value::as_str), Some("error" | "failed" | "dry_run_failed"));
+    let statements = |b: &Value| b.get("statements").and_then(Value::as_array).map_or(1, |s| s.len().max(1));
+    let bad: Vec<&Value> = blocks.iter().filter(|b| failed(b)).collect();
+    let Some(first) = bad.first() else { return };
+    let total: usize = blocks.iter().map(statements).sum();
+    let n: usize = bad.iter().map(|b| statements(b)).sum::<usize>().min(total);
+    let why = first
+        .get("error")
+        .and_then(|e| e.get("message"))
+        .and_then(Value::as_str)
+        .map(|m| format!(": {}", m.trim()))
+        .unwrap_or_default();
+    let noun = if total == 1 { "statement" } else { "statements" };
+    let message = format!("{n} of {total} {noun} failed{why}");
+    let plain = v.get("status").and_then(Value::as_str).is_none_or(|s| matches!(s, "done" | "ok" | "completed" | "approved" | "ran"));
+    if plain {
+        v["status"] = json!(if bad.len() == blocks.len() { "failed" } else { "completed_with_errors" });
+    }
+    v["failed"] = json!(n);
+    if v.get("message").is_none_or(Value::is_null) {
+        v["message"] = json!(message);
+    } else {
+        v["failed_message"] = json!(message);
+    }
 }
 
 /// A call no longer held.
@@ -2769,7 +2814,7 @@ pub fn tool_list() -> Vec<Value> {
         }),
         json!({
             "name": "run",
-            "description": "Runs input in a terminal, your own (open_terminal first; the default) or one of the user's (pass terminal; see list_tabs), under the same rules in both, as typed at its prompt: SQL statements or the client's commands. name: one per SQL statement (commands such as \\d or SET take none); History keeps it with the run. Leave it out (or give fewer) and Jnana names the rest: each block says named_by agent or jnana. Waits until it ends and returns the blocks it made with their output (a long result keeps its footer, values over 500 characters are cut; truncated and output_note say what was cut and how to get the rest, e.g. with LIMIT/OFFSET). While the connection waits for the user to answer the system keychain prompt, it answers code connecting with retry_after_ms: call again then. reason is required: one sentence on why, shown to the user above the input and in Activity. Writes on a read-only connection are refused. Elsewhere, Production too, a write waits for the user's Allow on one write card (up to 10 minutes; Jnana doesn't dry-run it for you: call dry_run first when the user should see what it would change): status \"approved\" (it ran), \"declined\" or \"no_answer\" (nothing ran). The card's Always allow lets your later writes there run without asking (by: always_allow). The card carries an Autocommit tick that starts at your mode: what it shows when the user allows decides whether that write commits at once (card_autocommit in the answer says which applied). A write the user allows (Allow or Always allow) carries permission to commit it: your COMMIT or ROLLBACK of your own writes never asks, and a statement that commits by itself is covered by its write's Allow. You commit the way the user does, by your own Autocommit mode in the terminal (open_terminal's autocommit, set_autocommit; it starts as the connection's setting, and every answer says autocommit): on, Jnana commits each write of yours as it runs (a write that fails is rolled back); off, the write leaves your own transaction open and you end it with COMMIT or ROLLBACK. You never get a Commit bar. While the user's own transaction is open in the terminal, your write waits on its card until the user commits or rolls back, then allows it; your reads still run. PL/SQL blocks, DO blocks and procedure calls are writes too: the same card, and Always allow writes covers them. If you open a transaction yourself (BEGIN), it is yours to end with COMMIT or ROLLBACK. async: true returns a request at once while it waits for the user's OK; collect it with wait.",
+            "description": "Runs input in a terminal, your own (open_terminal first; the default) or one of the user's (pass terminal; see list_tabs), under the same rules in both, as typed at its prompt: SQL statements or the client's commands. name: one per SQL statement (commands such as \\d or SET take none); History keeps it with the run. Leave it out (or give fewer) and Jnana names the rest: each block says named_by agent or jnana. Waits until it ends and returns the blocks it made with their output; when a statement failed, the top says so too: status failed (every statement failed) or completed_with_errors (some did), failed (how many) and message (\"1 of 1 statement failed: …\"), each block keeping its own error (a long result keeps its footer, values over 500 characters are cut; truncated and output_note say what was cut and how to get the rest, e.g. with LIMIT/OFFSET). While the connection waits for the user to answer the system keychain prompt, it answers code connecting with retry_after_ms: call again then. reason is required: one sentence on why, shown to the user above the input and in Activity. Writes on a read-only connection are refused. Elsewhere, Production too, a write waits for the user's Allow on one write card (up to 10 minutes; Jnana doesn't dry-run it for you: call dry_run first when the user should see what it would change): status \"approved\" (it ran), \"declined\" or \"no_answer\" (nothing ran). The card's Always allow lets your later writes there run without asking (by: always_allow). The card carries an Autocommit tick that starts at your mode: what it shows when the user allows decides whether that write commits at once (card_autocommit in the answer says which applied). A write the user allows (Allow or Always allow) carries permission to commit it: your COMMIT or ROLLBACK of your own writes never asks, and a statement that commits by itself is covered by its write's Allow. You commit the way the user does, by your own Autocommit mode in the terminal (open_terminal's autocommit, set_autocommit; it starts as the connection's setting, and every answer says autocommit): on, Jnana commits each write of yours as it runs (a write that fails is rolled back); off, the write leaves your own transaction open and you end it with COMMIT or ROLLBACK. You never get a Commit bar. While the user's own transaction is open in the terminal, your write waits on its card until the user commits or rolls back, then allows it; your reads still run. PL/SQL blocks, DO blocks and procedure calls are writes too: the same card, and Always allow writes covers them. If you open a transaction yourself (BEGIN), it is yours to end with COMMIT or ROLLBACK. async: true returns a request at once while it waits for the user's OK; collect it with wait.",
             "inputSchema": {
                 "type": "object",
                 "properties": {
@@ -2827,6 +2872,32 @@ pub fn tool_list() -> Vec<Value> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// QA Run 11 (a4): a failed statement is said at the top of run's
+    /// answer, never only in its block.
+    #[test]
+    fn a_failed_statement_is_said_at_the_top() {
+        let err = json!({ "code": "db_error", "message": "ERROR:  column \"status\" does not exist" });
+        let mut one = json!({ "blocks": [{ "status": "error", "statements": ["select status from t"], "error": err }] });
+        say_failures(&mut one);
+        assert_eq!((one["status"].as_str(), one["failed"].as_u64()), (Some("failed"), Some(1)));
+        assert_eq!(one["message"], "1 of 1 statement failed: ERROR:  column \"status\" does not exist");
+        let mut some = json!({ "status": "done", "blocks": [{ "status": "ok", "statements": ["select 1"] }, { "status": "error", "statements": ["select x"], "error": err }] });
+        say_failures(&mut some);
+        assert_eq!(some["status"], "completed_with_errors");
+        assert!(some["message"].as_str().unwrap().starts_with("1 of 2 statements failed"));
+        // A status that already says what happened stays.
+        let mut asked = json!({ "status": "declined", "blocks": [{ "status": "error", "error": err }] });
+        say_failures(&mut asked);
+        assert_eq!(asked["status"], "declined");
+        // ask_to_run: the user ran it and it failed.
+        let mut ran = json!({ "status": "ran", "block": { "status": "error", "statements": ["select x"], "error": err } });
+        say_failures(&mut ran);
+        assert_eq!((ran["status"].as_str(), ran["failed"].as_u64()), (Some("failed"), Some(1)));
+        let mut fine = json!({ "blocks": [{ "status": "ok" }] });
+        say_failures(&mut fine);
+        assert!(fine.get("status").is_none() && fine.get("failed").is_none());
+    }
 
     /// QA D-A: a refusal for a merged-away id carries the note too, keeps
     /// its own extra fields, and names the kept connection.

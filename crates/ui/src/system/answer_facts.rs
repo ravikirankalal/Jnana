@@ -195,7 +195,7 @@ fn tone_of(key: &str, value: &Value) -> Option<Tone> {
     match (key, value) {
         ("status", Value::String(s)) => match s.as_str() {
             "completed" | "done" | "ok" | "registered" | "resumed" | "saved" | "committed" => Some(Tone::Success),
-            "error" | "refused" | "failed" | "dry_run_failed" => Some(Tone::Danger),
+            "error" | "refused" | "failed" | "dry_run_failed" | "completed_with_errors" => Some(Tone::Danger),
             _ => None,
         },
         ("ok", Value::Bool(false)) => Some(Tone::Warning),

@@ -139,6 +139,9 @@ impl Workspace {
         let name = ConnectionRegistry::global(cx).read(cx).profile(connection).map(|p| p.display_name()).unwrap_or_default();
         let hold = crate::agents::hold_of(connection, cx);
         if facts.agent.is_empty() {
+            // QA Run 11: an agent is named here only when it worked here or
+            // holds the connection; another connection's agent never reads
+            // "Active" over this one's "Nothing yet".
             facts.agent = connected_agent(connection, cx).unwrap_or_default();
         } else {
             // The record keeps the program (the key); the header and the
@@ -749,20 +752,14 @@ impl Workspace {
 /// The status's tone in the design system's terms, and whether its dot is
 /// a ring (present, not active): canvas Header.
 /// The agent on `connection` by name, when one is known: the one that
-/// worked there, else the one holding it, else the only agent connected to
-/// Jnana (it connected and hasn't called here yet). `None`: no agent yet.
+/// worked there, else the one holding it. `None`: no agent here yet (QA
+/// Run 11: an agent working on another connection is never named on this
+/// one, where it did nothing).
 pub(super) fn connected_agent(connection: Uuid, cx: &App) -> Option<String> {
     if let Some(name) = AgentSteps::try_global(cx).and_then(|s| s.read(cx).agent(connection).map(str::to_string)) {
         return Some(crate::agents::shown_name(Some(connection), &name, cx));
     }
-    if let Some(h) = crate::agents::hold_of(connection, cx) {
-        return Some(crate::agents::shown_name(Some(connection), &h.agent, cx));
-    }
-    let names = crate::agents::Hub::try_global(cx).map(|h| h.read(cx).connected_labels()).unwrap_or_default();
-    match names.as_slice() {
-        [one] => Some(one.clone()),
-        _ => None,
-    }
+    crate::agents::hold_of(connection, cx).map(|h| crate::agents::shown_name(Some(connection), &h.agent, cx))
 }
 
 fn status_tone(tone: Option<AgentTone>) -> (Tone, bool) {
@@ -822,6 +819,19 @@ pub(super) fn pill_words(ws: &Workspace, cx: &App) -> Option<(String, AgentTone)
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// QA Run 11: Qa30Bot works on Shop; Maria, where it did nothing, names
+    /// no agent (its panel shows only the empty state).
+    #[gpui_kit::test]
+    fn an_agent_is_named_only_where_it_worked(cx: &mut gpui_kit::TestAppContext) {
+        let (shop, maria) = (Uuid::new_v4(), Uuid::new_v4());
+        let steps = cx.update(AgentSteps::global);
+        steps.update(cx, |s, cx| s.set_agent(shop, "Qa30Bot", cx));
+        cx.update(|cx| {
+            assert_eq!(connected_agent(shop, cx).as_deref(), Some("Qa30Bot"));
+            assert_eq!(connected_agent(maria, cx), None, "never named where it did nothing");
+        });
+    }
 
     #[test]
     fn what_becomes_yours_is_named() {

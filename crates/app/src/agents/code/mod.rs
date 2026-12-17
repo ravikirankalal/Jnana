@@ -51,7 +51,7 @@ pub fn is_offered(name: &str) -> bool {
 fn schema() -> Value {
     json!({
         "name": "codemode",
-        "description": "Runs JavaScript in Jnana's sandbox: write an async arrow function, `async () => { …; return value; }`. Globals: `jnana` (one function per Jnana tool: jnana.run, jnana.search_objects, …, same arguments and answers; a refusal throws JnanaError with code, message and hint) and `codemode` (codemode.search(words) finds functions, codemode.describe(\"jnana.run\") gives their TypeScript types; codemode.save/run/list keep code for reuse). Every SQL statement shows in the user's terminal with your reason and goes through their approvals; a step that waits for the user pauses the code. No network, files or timers. Answers completed (result, the value you return), paused (the run goes on: wait { run }), error or stopped, with steps counted and what did not run.",
+        "description": "Runs JavaScript in Jnana's sandbox: write an async arrow function, `async () => { …; return value; }`. Globals: `jnana` (one function per Jnana tool: jnana.run, jnana.search_objects, …, same arguments and answers; a refusal throws JnanaError with code, message and hint) and `codemode` (codemode.search(words) finds functions, codemode.describe(\"jnana.run\") gives their TypeScript types; codemode.save/run/list keep code for reuse). Every SQL statement shows in the user's terminal with your reason and goes through their approvals; a step that waits for the user pauses the code. No network, files or timers. Answers completed (result, the value you return), completed_with_errors (the code ran to its end but a statement in it failed or was refused: failed counts them, message gives the first error, steps.not_done each one), paused (the run goes on: wait { run }), error or stopped, with steps counted and what did not run.",
         "inputSchema": {
             "type": "object",
             "properties": {
@@ -691,7 +691,18 @@ fn ended(run: &Run, f: &Finished, connected: bool) -> (Value, Option<StoppedBy>,
     let after = |n: usize| if n == 0 { "None of the code's steps ran.".to_string() } else { format!("The code after step {n} did not run.") };
     let (by, outcome, record, cancel) = match &f.outcome {
         Outcome::Completed { result, result_note, .. } => {
-            answer.insert("status".into(), json!("completed"));
+            // QA Run 11 (a4): the code ran to its end, but a statement in
+            // it failed or was refused: never a plain "completed".
+            match failures(run) {
+                Some((n, message)) => {
+                    answer.insert("status".into(), json!("completed_with_errors"));
+                    answer.insert("failed".into(), json!(n));
+                    answer.insert("message".into(), json!(message));
+                }
+                None => {
+                    answer.insert("status".into(), json!("completed"));
+                }
+            }
             answer.insert("result".into(), result.clone());
             if let Some(note) = result_note {
                 answer.insert("result_note".into(), json!(note));
@@ -749,6 +760,21 @@ fn ended(run: &Run, f: &Finished, connected: bool) -> (Value, Option<StoppedBy>,
     }
     answer.insert("steps".into(), run.steps_json());
     (Value::Object(answer), by, outcome, record, cancel)
+}
+
+/// The steps of `run` that failed or were refused: how many, and one line
+/// saying so ("1 of 3 steps failed: ERROR:  column \"status\" does not
+/// exist"). `None` when none did.
+pub(crate) fn failures(run: &Run) -> Option<(usize, String)> {
+    let bad: Vec<&Step> = run.steps.iter().filter(|s| matches!(s.end, Some(StepEnd::Failed | StepEnd::Refused))).collect();
+    let first = bad.first()?;
+    let total = run.steps.len();
+    let verb = if bad.iter().all(|s| s.end == Some(StepEnd::Refused)) { "were refused" } else { "failed" };
+    let verb = if bad.len() == 1 { verb.replace("were", "was") } else { verb.to_string() };
+    let steps = if total == 1 { "step".to_string() } else { "steps".to_string() };
+    let why = first.error.as_ref().and_then(|e| e.get("message").and_then(Value::as_str)).map(|m| format!(": {}", m.trim())).unwrap_or_default();
+    let more = if bad.len() > 1 { format!(" (step {} first; see steps.not_done)", first.n) } else { format!(" (step {})", first.n) };
+    Some((bad.len(), format!("{} of {total} {steps} {verb}{more}{why}", bad.len())))
 }
 
 /// A run that ended `error` because its last step threw what the user
@@ -1385,6 +1411,20 @@ mod tests {
         assert_eq!(a["steps"]["done"], json!(1));
         assert!(a.get("not_run").is_none(), "nothing is said not run when all ran");
         assert_eq!((by, words.as_str(), record, cancel), (None, "Completed", RunOutcome::Completed, false));
+    }
+
+    /// QA Run 11 (a4): code that ran to its end with a failed statement is
+    /// never a plain "completed".
+    #[test]
+    fn a_run_with_a_failed_statement_completes_with_errors() {
+        let mut run = test_run(170);
+        let mut bad = test_step(1, "run", Some(StepEnd::Failed));
+        bad.error = Some(json!({ "code": "db_error", "message": "ERROR:  column \"status\" does not exist" }));
+        run.steps = vec![bad];
+        let (a, ..) = ended(&run, &finished(Outcome::Completed { result: Value::Null, result_note: None, logs: vec![] }), true);
+        assert_eq!((a["status"].as_str(), a["failed"].as_u64()), (Some("completed_with_errors"), Some(1)));
+        assert_eq!(a["message"], "1 of 1 step failed (step 1): ERROR:  column \"status\" does not exist");
+        assert_eq!(a["steps"]["failed"], json!(1), "the per-step detail stays");
     }
 
     /// QA pass 3: the step a Stop cut off counts not_run, as the answer's

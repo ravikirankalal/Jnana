@@ -2097,13 +2097,23 @@ fn run_file_answer(
         })
         .collect();
     let failed = statements.iter().filter(|s| s["status"] == "failed").count();
+    // QA Run 11: some failed and some ran: said so at the top, never just
+    // "failed" or "done".
     let status = if timed_out {
         "running"
+    } else if failed > 0 && failed < statements.len() {
+        "completed_with_errors"
     } else if failed > 0 {
         "failed"
     } else {
         "done"
     };
+    let failed_message = statements.iter().find(|s| s["status"] == "failed").map(|s| {
+        let total = statements.len();
+        let noun = if total == 1 { "statement" } else { "statements" };
+        let why = s["error"]["message"].as_str().map(|m| format!(": {}", m.trim())).unwrap_or_default();
+        format!("{failed} of {total} {noun} failed{why}")
+    });
     let names: Vec<Value> = statements.iter().map(|s| s["name"].clone()).collect();
     let mut out = json!({
         "step": step,
@@ -2115,6 +2125,9 @@ fn run_file_answer(
         "messages": messages,
         "result": result,
     });
+    if let Some(m) = failed_message {
+        out["message"] = json!(m);
+    }
     if let Some(e) = error {
         out["error"] = e;
     } else if let Some(text) = error_text.filter(|_| ran.is_empty()) {
@@ -2169,7 +2182,7 @@ pub fn tool_list() -> Vec<Value> {
         }),
         json!({
             "name": "run_file",
-            "description": "Runs a file you opened in its tab, as the user's Run file would (or one statement of it, 1-based), after scrolling to and selecting what runs. Jnana's own questions (no WHERE, TRUNCATE, a statement that commits by itself) never stop your statements: the write card or Always allow writes decides, and the file runs to its end (confirmation.answer not_asked). A failure, or wait_ms ending, stops the run: what was never sent is in not_run, each with why; a statement that ran is never in not_run. While any question for the user is open in the window, other calls that act are refused with user_prompt_open. Refused on a read-only connection; there run its reads in your terminal instead. Reads run at once. Files can't be dry-run yet, so when what runs writes, the user is asked first (unless they always allow your writes here) on one write card in your terminal on this connection (open_terminal there first), before anything in the file runs: it covers every write you chose. Allow runs the file as above; Deny or Esc runs nothing at all, its reads included: status declined, no_answer or cancelled, card_covered (what the card covered) and not_run (every statement, each with why). A statement no server can parse (no statement verb) gets no card: the server's error comes back. name: one per statement that runs (a list for the whole file, null for one that already has a -- jnana: name); Jnana writes each above its statement before the run and names any you leave out. Returns status (done, failed or running) and, when a statement failed, error as run gives it (code, message, sqlstate/db_code, position, db_hint); statements: one entry per statement that ran, with its name, status, rows or rows_changed, message and elapsed_ms (the shown result's first 50 rows as TSV on its entry); names in order; Messages; naming (what happened to each name); and transaction as run gives it ({open: false} when none is open; when its writes wait for the user's Commit, call wait_transaction with this file).",
+            "description": "Runs a file you opened in its tab, as the user's Run file would (or one statement of it, 1-based), after scrolling to and selecting what runs. Jnana's own questions (no WHERE, TRUNCATE, a statement that commits by itself) never stop your statements: the write card or Always allow writes decides, and the file runs to its end (confirmation.answer not_asked). A failure, or wait_ms ending, stops the run: what was never sent is in not_run, each with why; a statement that ran is never in not_run. While any question for the user is open in the window, other calls that act are refused with user_prompt_open. Refused on a read-only connection; there run its reads in your terminal instead. Reads run at once. Files can't be dry-run yet, so when what runs writes, the user is asked first (unless they always allow your writes here) on one write card in your terminal on this connection (open_terminal there first), before anything in the file runs: it covers every write you chose. Allow runs the file as above; Deny or Esc runs nothing at all, its reads included: status declined, no_answer or cancelled, card_covered (what the card covered) and not_run (every statement, each with why). A statement no server can parse (no statement verb) gets no card: the server's error comes back. name: one per statement that runs (a list for the whole file, null for one that already has a -- jnana: name); Jnana writes each above its statement before the run and names any you leave out. Returns status (done; failed when every statement that ran failed; completed_with_errors when some did; or running), failed (how many) and message (\"1 of 3 statements failed: …\") and, when a statement failed, error as run gives it (code, message, sqlstate/db_code, position, db_hint); statements: one entry per statement that ran, with its name, status, rows or rows_changed, message and elapsed_ms (the shown result's first 50 rows as TSV on its entry); names in order; Messages; naming (what happened to each name); and transaction as run gives it ({open: false} when none is open; when its writes wait for the user's Commit, call wait_transaction with this file).",
             "inputSchema": { "type": "object", "properties": {
                 "file": file, "statement": { "type": "integer" }, "wait_ms": { "type": "integer" }, "name": super::names::schema(), "reason": reason,
             }, "required": ["reason"] },
@@ -2348,6 +2361,9 @@ mod tests {
         assert_eq!(out["statements"][2]["error"]["sqlstate"], "42601", "the second error too");
         assert_eq!(out["error"]["sqlstate"], "42703", "the first error on the answer");
         assert_eq!(out["failed"], 2);
+        // QA Run 11: one ran, two failed: said at the top.
+        assert_eq!(out["status"], "completed_with_errors");
+        assert_eq!(out["message"].as_str().map(|m| m.starts_with("2 of 3 statements failed: ")), Some(true), "{}", out["message"]);
     }
 
     #[test]
