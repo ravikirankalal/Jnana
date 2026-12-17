@@ -91,6 +91,13 @@ impl SessionRec {
         self.left_txn = txn;
     }
 
+    /// Whether it dropped (its socket went without a goodbye): it left and
+    /// kept no transaction's hold. A goodbye with its transaction open is
+    /// a leave, never a drop (QA Run 12, defect 8).
+    pub fn dropped(&self) -> bool {
+        self.left().is_some() && self.left_txn.is_empty()
+    }
+
     fn same_client(&self, name: &str, path: &str) -> bool {
         self.name == name && self.path == path
     }
@@ -203,6 +210,9 @@ impl Sessions {
         s.held_by = Some(client);
         s.detached_at = None;
         s.last_seen = now;
+        // QA Run 12 (defect 8): back, it no longer "left a transaction
+        // open"; a later drop is a drop.
+        s.left_txn.clear();
         for t in terminals {
             if !s.terminals.contains(&t) {
                 s.terminals.push(t);
@@ -285,13 +295,22 @@ impl Sessions {
 
     /// Ends every hold on `connection` (Release, or its last tab there
     /// closed). The tokens that held it.
-    pub fn release(&mut self, connection: Uuid) -> Vec<String> {
+    pub fn release(&mut self, connection: Uuid, now: DateTime<Utc>) -> Vec<String> {
         let mut out = Vec::new();
         for s in &mut self.list {
             let before = s.holds.len();
             s.holds.retain(|(c, _)| *c != connection);
             if s.holds.len() != before {
                 out.push(s.token.clone());
+                // QA Run 12 (defect 9): a session that left (a drop, or a
+                // goodbye with its transaction open) and now holds nothing
+                // is done: the user took over what it held, so it isn't
+                // resuming, and its name is free at once, as after a clean
+                // goodbye.
+                if s.left().is_some() && s.holds.is_empty() {
+                    s.end_now(now);
+                    s.left_txn.clear();
+                }
             }
         }
         out
@@ -681,6 +700,26 @@ mod tests {
         assert!(s.get(&second).unwrap().left().is_none(), "attached: it hasn't left");
     }
 
+    /// Defect 8: a socket that closes with no goodbye is a drop; a goodbye
+    /// with its own transaction open is a leave, never a drop.
+    #[test]
+    fn a_goodbye_with_its_transaction_open_is_left_not_dropped() {
+        let mut s = Sessions::default();
+        let conn = Uuid::new_v4();
+        let gone = s.issue(CLAUDE, BIN, 1, at(0));
+        let bye = s.issue(CLAUDE, BIN, 2, at(0));
+        s.hold(&gone, conn, at(1));
+        s.hold(&bye, conn, at(1));
+        s.detach(1, at(2));
+        assert!(s.get(&gone).unwrap().dropped(), "no goodbye: dropped");
+        s.get_mut(&bye).unwrap().end_clean(at(2), vec![conn]);
+        let rec = s.get(&bye).unwrap();
+        assert!(rec.left().is_some() && !rec.dropped(), "goodbye with its transaction open: left");
+        // Resumed: neither.
+        s.attach(&bye, CLAUDE, BIN, 3, at(3)).unwrap();
+        assert!(!s.get(&bye).unwrap().dropped());
+    }
+
     #[test]
     fn a_hold_ends_by_release_by_expiry_or_when_agents_go_off() {
         let mut s = Sessions::default();
@@ -692,10 +731,16 @@ mod tests {
         s.detach(1, at(2));
         assert!(s.check_hold(&second, conn, "c", at(10)).is_err(), "kept within the grace");
         // Release (the user, or its last tab there closed).
-        assert_eq!(s.release(conn), vec![first.clone()]);
+        assert_eq!(s.release(conn, at(10)), vec![first.clone()]);
         assert!(s.check_hold(&second, conn, "c", at(10)).is_ok());
-        // Expiry.
-        s.hold(&first, conn, at(11));
+        // Defect 9: it had left and now holds nothing, so it ended at once.
+        assert!(s.get(&first).unwrap().expired(at(10)));
+        // Expiry: a session that left keeps its hold for the grace only.
+        let third = s.issue(CLAUDE, BIN, 3, at(2));
+        s.hold(&third, conn, at(2));
+        s.detach(3, at(3));
+        assert!(s.holder(conn, at(17)).is_some(), "within the grace");
+        assert!(s.holder(conn, at(18)).is_none(), "expired 15 minutes after it left");
         assert!(s.holder(conn, at(18)).is_none(), "expired 15 minutes after it left");
         s.expire(at(18));
         assert!(s.check_hold(&second, conn, "c", at(18)).is_ok());

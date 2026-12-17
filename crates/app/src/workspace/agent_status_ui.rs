@@ -162,6 +162,16 @@ impl Workspace {
         let asks = hold.as_ref().map(|h| waiting_things(h, cx)).unwrap_or_default();
         let facts_hold = HoldFacts { held: hold.is_some(), left: hold.as_ref().and_then(|h| h.left).map(|(a, b)| (local(a), local(b))) };
         let mut st = status(&facts, &facts_hold, &name, now);
+        // QA Run 12 (defect 8): a drop (no goodbye) can resume until its
+        // hold frees: said so, as the log line says it, never "Left".
+        if let Some(h) = hold.as_ref().filter(|h| h.dropped)
+            && let Some((_, until)) = h.left
+            && st.tone == Some(AgentTone::Left)
+        {
+            let until = crate::agent_status::clock(local(until));
+            st.title = format!("{} dropped; it can resume until {until}", h.agent);
+            st.chip = Some(jnana_ui::AgentChip { tone: AgentTone::Left, text: format!("Dropped · can resume until {until}").into() });
+        }
         // QA Run 11b: a clean leave with its own transaction open: why it
         // still holds the connection, in the header and the pill.
         if let Some(h) = hold.as_ref().filter(|h| h.left_txn) {
@@ -177,6 +187,13 @@ impl Workspace {
             Some((r, _)) => crate::agent_status::with_code_run(st, r, &facts.agent, &name, now),
             None => st,
         };
+        // QA Run 12 (defect 10): a connection that isn't connected (lost,
+        // disconnected, failed) never reads "idle" or "active" for the
+        // agent there: it says so.
+        // An agent terminal there with a live session of its own is
+        // connected, whatever the shared connection says.
+        let terminal_live = self.terminals_of(connection).iter().any(|t| t.read(cx).agent().is_some() && t.read(cx).session().is_some() && !t.read(cx).session_lost());
+        let st = if terminal_live { st } else { not_connected_status(st, &facts.agent, &name, &self.connection_state(connection, cx)) };
         let hold_view = hold.map(|h| {
             // "Terminal 2", not "Claude Code · Terminal 2" (QA D4).
             let terminals: Vec<String> = h.terminals.iter().map(|t| crate::agent_log::tab_label(t.read(cx).title().as_ref(), &h.agent)).collect();
@@ -567,6 +584,10 @@ impl Workspace {
         // ("Waiting for you to close Preferences").
         let word = match (&st.tone, &st.chip) {
             (Some(AgentTone::Waiting), Some(chip)) => chip.text.to_string(),
+            // QA Run 12 (defect 8): "Dropped · can resume until 02:50".
+            (Some(AgentTone::Left), Some(chip)) if hold.as_ref().is_some_and(|h| h.dropped) => chip.text.to_string(),
+            // QA Run 12 (defect 10): "Not connected", never "Idle".
+            (Some(AgentTone::Idle), Some(chip)) if chip.text.as_ref() == "Not connected" => chip.text.to_string(),
             _ => status_word(st.tone, frees, released),
         };
         let known = agent != "Agent" && !agent.is_empty();
@@ -843,6 +864,25 @@ fn status_tone(tone: Option<AgentTone>) -> (Tone, bool) {
     }
 }
 
+/// QA Run 12 (defect 10): the agent on a connection that isn't connected
+/// (its session lost, disconnected, failed) is "not connected" there, never
+/// idle or active: "Qa32Bot · not connected on Maria". Other states (it
+/// works, waits, left) keep their own words.
+fn not_connected_status(mut st: Status, agent: &str, connection: &str, state: &jnana_ui::status::ConnState) -> Status {
+    use jnana_ui::status::ConnState;
+    let down = !matches!(state, ConnState::Connected | ConnState::Connecting | ConnState::Reconnecting);
+    if !down || !matches!(st.tone, Some(AgentTone::Idle | AgentTone::Active)) || agent.is_empty() {
+        return st;
+    }
+    let word = state.word().label().to_string();
+    st.tone = Some(AgentTone::Idle);
+    st.title = format!("{agent} · not connected");
+    st.detail = format!("{connection}: {word}");
+    st.chip = Some(jnana_ui::AgentChip { tone: AgentTone::Idle, text: "Not connected".into() });
+    st.pill = format!("{agent} · not connected on {connection}");
+    st
+}
+
 /// The header's status word (canvas phase 20, as the terminal strip says
 /// it): Working, Active, Waiting for you, Idle, "Left · frees at 18:40",
 /// "Released at 18:42".
@@ -900,6 +940,20 @@ mod tests {
         assert_eq!(names_words(&names(&["Shop", "Maria"])), ("Shop and Maria".into(), None));
         assert_eq!(names_words(&names(&["Shop", "Maria", "Orcl"])), ("Shop, Maria and Orcl".into(), None));
         assert_eq!(names_words(&names(&["Shop", "Maria", "Orcl", "Dead"])), ("4 connections".into(), Some("Shop, Maria, Orcl and Dead".into())));
+    }
+
+    /// QA Run 12 (defect 10): on a connection that was lost or
+    /// disconnected the agent is "not connected", never "idle".
+    #[test]
+    fn a_lost_connection_is_not_idle() {
+        use jnana_ui::status::ConnState;
+        let idle = Status { tone: Some(AgentTone::Idle), title: "Qa32Bot is idle".into(), detail: String::new(), chip: None, pill: "Qa32Bot · idle on Maria".into(), show_it: false, rail_label: String::new(), rail_aria: String::new() };
+        let s = not_connected_status(idle.clone(), "Qa32Bot", "Maria", &ConnState::Idle);
+        assert_eq!((s.pill.as_str(), s.chip.as_ref().map(|c| c.text.as_ref())), ("Qa32Bot · not connected on Maria", Some("Not connected")));
+        assert_eq!(not_connected_status(idle.clone(), "Qa32Bot", "Maria", &ConnState::Lost).pill, "Qa32Bot · not connected on Maria");
+        assert_eq!(not_connected_status(idle.clone(), "Qa32Bot", "Maria", &ConnState::Connected).pill, "Qa32Bot · idle on Maria", "connected: idle stays");
+        let working = Status { tone: Some(AgentTone::Working), ..idle };
+        assert_eq!(not_connected_status(working, "Qa32Bot", "Maria", &ConnState::Lost).tone, Some(AgentTone::Working), "its own words while it works");
     }
 
     /// QA Run 11: Qa30Bot works on Shop; Maria, where it did nothing, names

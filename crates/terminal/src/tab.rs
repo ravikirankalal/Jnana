@@ -373,8 +373,9 @@ pub struct TerminalTab {
     /// The last connect attempt ran out of time ([`CONNECT_TIMEOUT`]): a
     /// run waiting on it ends with "couldn't connect … within 25 s".
     connect_timed_out: bool,
-    /// This attempt started the connection's own connect (Esc cancels it).
-    started_connect: bool,
+    /// Why the last ↵ didn't run: a statement was still running here
+    /// ([`Self::hold_while_running`]); shown while it runs.
+    busy_note: Option<String>,
     /// When its session was first seen reconnecting (link_state's since).
     reconnecting_since: std::cell::Cell<Option<Instant>>,
     /// When its session was first seen lost ([`Self::lost_since`]).
@@ -627,7 +628,7 @@ impl TerminalTab {
             connect_since: None,
             connect_watch: None,
             connect_timed_out: false,
-            started_connect: false,
+            busy_note: None,
             reconnecting_since: Default::default(),
             lost_since: Default::default(),
             running: None,
@@ -998,15 +999,12 @@ impl TerminalTab {
         let fresh = matches!(self.link, Link::Closed);
         if fresh {
             self.connect_timed_out = false;
-            self.started_connect = false;
         }
         let registry = ConnectionRegistry::global(cx);
         let Some(conn) = registry.read(cx).connection(self.connection) else {
             if matches!(registry.read(cx).status(self.connection), ConnStatus::Idle | ConnStatus::Failed(_)) {
                 let id = self.connection;
                 registry.update(cx, |r, cx| r.connect(id, cx));
-                // Esc while it waits cancels this connect (it started it).
-                self.started_connect = true;
             }
             self.link = Link::Waiting;
             self.watch_connect(fresh, cx);
@@ -1262,6 +1260,15 @@ impl TerminalTab {
             // Connected elsewhere (the sidebar, Enter password…): this
             // terminal opens again, and says so.
             self.connection_back(cx);
+        } else if matches!(self.link, Link::Failed(_)) && status == ConnStatus::Connecting && self.session().is_none() {
+            // Board CS4 (QA Run 12 continued, defect 5): its connection
+            // started a new connect (the switcher, a focus, ⌃⌘N, another
+            // tab): this terminal waits on that attempt, so it, the
+            // switcher and the status bar all say Connecting… together, and
+            // all end together when the attempt does.
+            self.link = Link::Closed;
+            self.offline.retrying_from_focus();
+            self.ensure_open(cx);
         } else if let Link::Open { seen, .. } = &mut self.link {
             if known {
                 *seen = true;
@@ -1449,7 +1456,30 @@ impl TerminalTab {
             self.editor.update(cx, |e, cx| e.insert("\n", window, cx));
             return;
         }
+        if self.hold_while_running(&text, cx) {
+            return;
+        }
         self.submit(&text, window, cx);
+    }
+
+    /// QA Run 12 (continued), item 5: ↵ on a complete statement while a
+    /// statement runs here never vanishes. It stays in the prompt and one
+    /// line under it says who is running what and what to do (the session
+    /// runs one statement at a time). Whether it was held.
+    fn hold_while_running(&mut self, text: &str, cx: &mut Context<Self>) -> bool {
+        let Some(id) = self.running.as_ref().map(|r| r.block) else {
+            self.busy_note = None;
+            return false;
+        };
+        if text.trim().is_empty() {
+            return false;
+        }
+        let who = self.blocks.iter().find(|b| b.id == id).and_then(|b| b.agent.as_ref()).map(|a| {
+            self.identity.agent.as_ref().map(|i| i.name.to_string()).filter(|n| !n.is_empty()).unwrap_or_else(|| a.name.clone())
+        });
+        self.busy_note = Some(offline::busy_text(who.as_deref()));
+        cx.notify();
+        true
     }
 
     fn on_new_line(&mut self, _: &crate::NewLine, window: &mut Window, cx: &mut Context<Self>) {
@@ -1507,6 +1537,7 @@ impl TerminalTab {
         if text.trim().is_empty() || self.running.is_some() || self.held {
             return;
         }
+        self.busy_note = None;
         // The user may type in an agent's terminal (phase 9); what an ask
         // put in the prompt runs as assisted.
         self.take_ask_for_submit(text);
@@ -1704,6 +1735,8 @@ impl TerminalTab {
         // A lost session opens again too: the agent asked for its terminal.
         if matches!(self.link, Link::Failed(_)) || self.session_lost() {
             self.drop_lost_or_failed();
+            // ER12: a new attempt after a failure reads Reconnecting….
+            self.offline.retrying_from_focus();
         }
         self.ensure_open(cx);
     }
@@ -1730,6 +1763,9 @@ impl TerminalTab {
         }
         if self.console.completeness(&text) == Completeness::NeedMore {
             self.editor.update(cx, |e, cx| e.insert("\n", window, cx));
+            return;
+        }
+        if self.hold_while_running(&text, cx) {
             return;
         }
         self.submit(&text, window, cx);

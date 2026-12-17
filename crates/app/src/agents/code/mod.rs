@@ -1804,6 +1804,17 @@ mod tests {
         assert_eq!(host::step_end_of(&open, false), StepEnd::Failed);
     }
 
+    /// Defect 4: an open_terminal the user stopped with Esc is their
+    /// cancel: not run, never the step failing.
+    #[test]
+    fn an_open_the_user_stopped_is_their_cancel() {
+        let stopped = json!({ "status": "stopped", "by": "user", "cancelled_by": "user", "connected": false, "error": null });
+        assert_eq!(host::step_end_of(&stopped, false), StepEnd::Cancelled);
+        let mut step = test_step(1, "open_terminal", Some(StepEnd::Cancelled));
+        step.error = Some(stopped);
+        assert!(step.user_cancelled());
+    }
+
     #[test]
     fn an_error_says_what_did_not_run() {
         let run = two_steps();

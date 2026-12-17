@@ -490,7 +490,11 @@ impl Hub {
         let files: Vec<Entity<jnana_query::QueryTab>> =
             live.map(|l| l.files.iter().filter_map(WeakEntity::upgrade).filter(|f| f.read(cx).connection(cx) == Some(connection)).collect()).unwrap_or_default();
         // B2 (Run 7): the session's registered name, as the user knows it.
-        Some(release::Hold { token: s.token.clone(), agent: s.label().to_string(), since, left: s.left(), left_txn: s.left_txn.contains(&connection), terminals, files })
+        // QA Run 12 (defect 8): "left a transaction open" only while it is
+        // away and that transaction is still open.
+        let txn_open = terminals.iter().any(|t| t.read(cx).agent_own_txn().is_some() && t.read(cx).txn(cx).is_some());
+        let left_txn = s.left().is_some() && s.left_txn.contains(&connection) && txn_open;
+        Some(release::Hold { token: s.token.clone(), agent: s.label().to_string(), since, left: s.left(), left_txn, dropped: s.dropped(), terminals, files })
     }
 
     /// Release: session `token`'s files on `connection` leave it, as they
@@ -521,7 +525,7 @@ impl Hub {
     /// Release (the strip or the Agent page): no session holds
     /// `connection` any more.
     pub(crate) fn release_connection(&mut self, connection: uuid::Uuid, cx: &mut Context<Self>) {
-        let tokens = self.sessions.release(connection);
+        let tokens = self.sessions.release(connection, chrono::Utc::now());
         // 17b: a code run working there ends ("Ended: you released the connection").
         cx.defer(move |cx| code::connection_released(connection, cx));
         for token in &tokens {
@@ -673,6 +677,9 @@ impl Hub {
     /// Client `id` (agent `name`) is gone, its socket closed: what its
     /// leaving does to its tabs, the log and its session.
     fn client_left(&mut self, id: ClientId, name: &str, cx: &mut Context<Self>) {
+        // Run 12d: the log and the panel say its registered name ("Qa32Bot
+        // left"), never its program's (still attached here: detached below).
+        let shown = self.sessions.of_client(id).map(|s| s.label().to_string()).unwrap_or_else(|| name.to_string());
         if let Some(live) = self.live_of(id) {
             let (terminals, files): (Vec<_>, Vec<_>) =
                 (live.terminals.iter().filter_map(WeakEntity::upgrade).collect(), live.files.iter().filter_map(WeakEntity::upgrade).collect());
@@ -680,7 +687,14 @@ impl Hub {
                 // Its write waiting for Run it is cancelled: never run for
                 // an agent that left (it hears so when it resumes).
                 approval::cancel_approvals(&tab, "the agent disconnected", cx);
-                tab.update(cx, |t, cx| t.set_agent_connected(false, cx));
+                tab.update(cx, |t, cx| {
+                    t.set_agent_connected(false, cx);
+                    // QA Run 12 (defect 7): a terminal it left never says
+                    // it is working in it ("reconnected this terminal …
+                    // and is working in it"): its usual "not connected"
+                    // copy instead.
+                    t.set_strip_note(None, cx);
+                });
             }
             for file in files {
                 file.update(cx, |f, cx| f.set_agent_strip(None, cx));
@@ -692,7 +706,7 @@ impl Hub {
             // QA Run 11b: a drop can resume until its grace ends; a clean
             // leave (goodbye) cannot.
             let until = (self.ending != Some(id)).then(|| chrono::Local::now() + chrono::Duration::from_std(sessions::GRACE).expect("grace"));
-            crate::agent_steps::AgentSteps::global(cx).update(cx, |s, cx| s.left(name, until, cx));
+            crate::agent_steps::AgentSteps::global(cx).update(cx, |s, cx| s.left(name, &shown, until, cx));
         }
         self.resumed.remove(&id);
         // The answers kept for its uncollected requests go with it.
@@ -1396,6 +1410,19 @@ pub fn goodbye_for_test(cx: &mut App) {
         }
         let gone = h.expire(cx);
         drop(gone);
+    });
+}
+
+/// For the headless tests (Run 12d): [`hold_for_test`]'s agent registers
+/// `name` (17g), as `register` does.
+#[doc(hidden)]
+pub fn register_name_for_test(name: &str, cx: &mut App) {
+    let Some(hub) = Hub::try_global(cx) else { return };
+    hub.update(cx, |h, _| {
+        let Some(token) = h.sessions.of_client(TEST_CLIENT).map(|s| s.token.clone()) else { return };
+        if let Some(s) = h.sessions.get_mut(&token) {
+            s.identity.name = Some(name.to_string());
+        }
     });
 }
 

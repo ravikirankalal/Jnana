@@ -665,6 +665,31 @@ impl ConnectionRegistry {
         cx.notify();
     }
 
+    /// Makes `id` the active connection as a switch does (focus, ⌃⌘1): it
+    /// connects as [`Self::set_active`] does, except when its last connect
+    /// failed. That one stays Failed with its Retry: a switch never retries
+    /// it silently (QA Run 12 continued, defect 5); Retry or an agent's run
+    /// does.
+    ///
+    /// `stopped`: the user stopped its open (Esc on a terminal opening on
+    /// it). Never undone by a switch either (Run 12d): it stays as the user
+    /// left it until their Retry.
+    pub fn switch_to(&mut self, id: Uuid, stopped: bool, cx: &mut Context<Self>) {
+        if !stopped && !matches!(self.sessions.get(&id), Some(Session::Failed(_))) {
+            self.set_active(id, cx);
+            return;
+        }
+        self.sync_profiles(cx);
+        if self.profile(id).is_none() {
+            return;
+        }
+        if self.active != Some(id) {
+            self.active = Some(id);
+            cx.emit(RegistryEvent::ActiveChanged(Some(id)));
+        }
+        cx.notify();
+    }
+
     /// Makes `id` the active connection without connecting it: its tab opens
     /// idle and connects when the user asks ("Save without connecting").
     pub fn activate_idle(&mut self, id: Uuid, cx: &mut Context<Self>) {
@@ -1214,6 +1239,26 @@ mod tests {
         cx.update(|cx| entity.update(cx, |c, cx| c.connecting_for_test(other, cx)));
         assert!(cx.update(|cx| entity.update(cx, |c, cx| c.cancel_connect(other, cx))));
         cx.update(|cx| assert_eq!(entity.read(cx).status(other), ConnStatus::Idle));
+    }
+
+    /// Defect 5: switching to a connection whose last connect failed keeps
+    /// it Failed (with its Retry); it never retries on its own.
+    #[gpui_kit::test]
+    fn a_switch_never_retries_a_failed_connect(cx: &mut TestAppContext) {
+        let (entity, id, _) = setup(cx);
+        let at = std::time::SystemTime::now();
+        cx.update(|cx| entity.update(cx, |c, cx| c.fail_for_test(id, "Connection refused", at, cx)));
+        cx.update(|cx| entity.update(cx, |c, cx| c.switch_to(id, false, cx)));
+        cx.update(|cx| {
+            let c = entity.read(cx);
+            assert_eq!(c.status(id), ConnStatus::Failed("Connection refused".into()));
+            assert_eq!(c.failed_at(id), Some(at), "the same failure: nothing was tried");
+        });
+        // Run 12d: an open the user stopped (Esc) leaves it idle; a switch
+        // keeps it so.
+        let stopped = Uuid::new_v4();
+        cx.update(|cx| entity.update(cx, |c, cx| c.switch_to(stopped, true, cx)));
+        cx.update(|cx| assert_eq!(entity.read(cx).status(stopped), ConnStatus::Idle));
     }
 
     #[gpui_kit::test]

@@ -4264,6 +4264,66 @@ mod ui_tests {
         })
         .expect("the test window is open");
         assert!(tab.read_with(cx, |t, _| t.is_running()), "runs and waits, shown as running");
+        // ER13: at the deadline its block ends Not run, saying why and that
+        // nothing was sent (QA Run 12 continued: `;` alone has nothing to
+        // send, so it ends at once; a statement waits for this).
+        past_the_connect_deadline(cx, &tab);
+        tab.read_with(cx, |t, cx| {
+            let seen = seen_now(t, cx);
+            assert!(!t.is_running(), "{seen}");
+            let b = t.blocks.last().expect("its block");
+            assert_eq!(b.mark, Mark::Refused, "{seen}");
+            assert!(
+                b.lines.iter().any(|l| l.text.starts_with("Not run · not connected: couldn’t connect to the server") && l.text.ends_with("Nothing was sent.")),
+                "{seen}"
+            );
+        });
+    }
+
+    /// ER12 (QA Run 12 continued, defect 11): while its first open is in
+    /// flight (an agent's open_terminal) the margin says Connecting… and
+    /// the prompt "Opening …", never a live-looking prompt; a new attempt
+    /// after a failure says Reconnecting….
+    #[gpui_kit::test]
+    fn an_open_in_flight_never_looks_live(cx: &mut TestAppContext) {
+        let (_window, tab) = on_a_connect_that_never_answers(cx);
+        tab.update(cx, |t, cx| t.open_now(cx));
+        cx.run_until_parked();
+        tab.read_with(cx, |t, cx| {
+            let seen = seen_now(t, cx);
+            assert!(t.is_opening(), "{seen}");
+            assert_eq!(t.prompt_mode(cx), super::super::offline::PromptMode::Retrying, "{seen}");
+            assert_eq!(t.conn_state(cx), jnana_ui::status::ConnState::Connecting, "{seen}");
+        });
+        past_the_connect_deadline(cx, &tab);
+        tab.update(cx, |t, cx| t.open_now(cx));
+        cx.run_until_parked();
+        tab.read_with(cx, |t, cx| {
+            let seen = seen_now(t, cx);
+            assert_eq!(t.conn_state(cx), jnana_ui::status::ConnState::Reconnecting, "{seen}");
+        });
+    }
+
+    /// QA Run 12 continued, item 5: ↵ while a statement runs here keeps the
+    /// text and says why, under the prompt; the next ↵ after it ends runs.
+    #[gpui_kit::test]
+    fn enter_while_a_statement_runs_says_why(cx: &mut TestAppContext) {
+        let (window, tab) = on_a_connect_that_never_answers(cx);
+        cx.update_window(window, |_, window, cx| tab.update(cx, |t, cx| t.run_as_agent("select 1;", "check it", Some(1), None, window, cx))).expect("the test window is open");
+        cx.run_until_parked();
+        assert!(tab.read_with(cx, |t, _| t.is_running()), "the agent's statement waits, running");
+        let before = tab.read_with(cx, |t, _| t.blocks.len());
+        cx.update_window(window, |_, window, cx| {
+            tab.update(cx, |t, cx| {
+                t.set_input("select 99;", window, cx);
+                t.enter(window, cx);
+                assert_eq!(t.input(cx), "select 99;", "kept in the prompt");
+                let note = t.busy_note.clone().unwrap_or_default();
+                assert!(note.starts_with("Not run: ") && note.contains("is running a statement here"), "{note}");
+            })
+        })
+        .expect("the test window is open");
+        assert_eq!(tab.read_with(cx, |t, _| t.blocks.len()), before, "no block for the held ↵");
     }
 
     /// QA Run 12 (3): one deadline. While the connection itself connects,
@@ -4299,15 +4359,36 @@ mod ui_tests {
     #[gpui_kit::test]
     fn esc_stops_an_open_at_once(cx: &mut TestAppContext) {
         let (window, tab) = on_a_connect_that_never_answers(cx);
+        let conn = tab.read_with(cx, |t, _| t.connection);
         tab.update(cx, |t, cx| t.open_now(cx));
+        cx.run_until_parked();
+        // The connect it waits on was started elsewhere (an agent's
+        // open_terminal starts it from the app).
+        cx.update(|cx| ConnectionRegistry::global(cx).update(cx, |r, cx| r.connecting_for_test(conn, cx)));
         cx.run_until_parked();
         assert!(tab.read_with(cx, |t, _| t.is_opening()));
         cx.update_window(window, |_, window, cx| tab.update(cx, |t, cx| t.on_interrupt(&crate::Interrupt, window, cx))).expect("the test window is open");
+        cx.run_until_parked();
+        // CS4 (defect 4): the connection stops connecting at the same moment.
+        assert_ne!(cx.update(|cx| ConnectionRegistry::global(cx).read(cx).status(conn)), jnana_connections::ConnStatus::Connecting, "the switcher and status bar no longer say Connecting");
         tab.read_with(cx, |t, cx| {
             let seen = seen_now(t, cx);
             assert!(!t.is_opening(), "stopped: {seen}");
             assert_eq!(t.open_error(), Some(super::super::offline::stopped_text("the server").as_str()), "{seen}");
-            assert_eq!(t.conn_state(cx).actions(), &[jnana_ui::status::ConnAction::Retry], "{seen}");
+            // A user's Esc is no error: Not connected (muted), with Retry.
+            let state = t.conn_state(cx);
+            assert_eq!(state, jnana_ui::status::ConnState::Idle, "{seen}");
+            assert_eq!(t.header_state(cx).1, "Not connected", "{seen}");
+            assert_eq!(t.conn_actions(&state), &[jnana_ui::status::ConnAction::Retry], "{seen}");
+        });
+        // CS4 (defect 5): a new connect of its connection (a focus, ⌃⌘N,
+        // the switcher) is this terminal's attempt too: Connecting together.
+        cx.update(|cx| ConnectionRegistry::global(cx).update(cx, |r, cx| r.connecting_for_test(conn, cx)));
+        cx.run_until_parked();
+        tab.read_with(cx, |t, cx| {
+            let seen = seen_now(t, cx);
+            assert!(t.is_opening(), "follows the connection's new attempt: {seen}");
+            assert!(t.failure_lines(cx).is_empty(), "the stop line goes with the new attempt: {seen}");
         });
     }
 

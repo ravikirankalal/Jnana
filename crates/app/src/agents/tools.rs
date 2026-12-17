@@ -749,7 +749,8 @@ fn say_open_failed(tab: &Entity<TerminalTab>, entry: usize, cx: &mut AsyncApp) {
     cx.update(|cx| {
         let t = tab.read(cx);
         let Some(error) = t.open_error().filter(|_| !session_ready(t)) else { return };
-        let outcome = open_failed_outcome(error);
+        // Defect 4: the user's Esc is "stopped", never "failed".
+        let outcome = if t.stopped_by_user() { "stopped".to_string() } else { open_failed_outcome(error) };
         let connection = t.connection();
         crate::agent_steps::AgentSteps::global(cx).update(cx, |s, cx| s.update(connection, entry, |e| e.outcome = Some(outcome), cx));
     });
@@ -906,8 +907,22 @@ fn terminal_answer(client: ClientId, tab: &Entity<TerminalTab>, profile: &Connec
     } else if t.is_held() && t.session().is_none() {
         answer["waiting_for"] = json!("user");
         answer["message"] = json!("This terminal is closed or waits for the user's Connect; call open_terminal with new: true for a fresh one.");
+    } else if !linked(t) && t.stopped_by_user() {
+        stopped_by_user_answer(&mut answer, t.open_error());
     }
     with_open_wait(answer)
+}
+
+/// QA Run 12 (continued, defect 4): the user pressed Esc while the
+/// terminal opened. Their choice, never the agent's error: `stopped`, by
+/// the user, with the terminal's own line as the message.
+fn stopped_by_user_answer(answer: &mut Value, line: Option<&str>) {
+    answer["status"] = json!("stopped");
+    answer["by"] = json!("user");
+    answer["cancelled_by"] = json!("user");
+    answer["error"] = Value::Null;
+    answer["message"] = json!(line.unwrap_or("The user pressed Esc before the terminal connected. Nothing was sent."));
+    answer["next"] = json!("The user stopped this open. Don't open it again on your own; ask the user, or wait for them to press Retry.");
 }
 
 /// The terminal's own connect deadline (jnana_terminal's CONNECT_TIMEOUT,
@@ -1037,7 +1052,8 @@ fn mark_taken(out: &mut Value, reused: bool, adopted: bool) {
 /// `answer` not connected yet, not failed and not waiting on the keychain:
 /// says so, and when to call again (never `connected: true` early).
 fn with_open_wait(mut answer: Value) -> Value {
-    if answer["connected"] == json!(false) && answer["error"].is_null() && answer.get("waiting_for").is_none() {
+    // A stopped open (the user's Esc) waits for nothing.
+    if answer["connected"] == json!(false) && answer["error"].is_null() && answer.get("waiting_for").is_none() && answer.get("status") != Some(&json!("stopped")) {
         answer["waiting_for"] = json!("connection");
         answer["message"] = json!("The terminal's connection hasn't opened yet; call open_terminal again to wait for it.");
         answer["retry_after_ms"] = json!(OPEN_RETRY_MS);
@@ -3696,6 +3712,19 @@ mod tests {
         assert_eq!(out["error"]["code"], "incomplete");
         assert!(out["error"]["message"].as_str().unwrap().starts_with("No terminator:"));
         assert_eq!(out["next"], INCOMPLETE_NEXT);
+    }
+
+    /// Defect 4: the user's Esc on an opening terminal answers `stopped`,
+    /// by the user, waits for nothing, and counts as the user's cancel in
+    /// a code run, never a failure.
+    #[test]
+    fn a_users_esc_on_an_open_is_stopped_not_failed() {
+        let mut answer = json!({ "connected": false, "error": "Stopped: you pressed Esc before Shop connected. Nothing was sent; Retry opens it again." });
+        stopped_by_user_answer(&mut answer, Some("Stopped: you pressed Esc before Shop connected. Nothing was sent; Retry opens it again."));
+        let answer = with_open_wait(answer);
+        assert_eq!((answer["status"].as_str(), answer["by"].as_str()), (Some("stopped"), Some("user")));
+        assert!(answer["error"].is_null() && answer.get("waiting_for").is_none());
+        assert!(answer["message"].as_str().unwrap().starts_with("Stopped: you pressed Esc"));
     }
 
     #[test]

@@ -3120,12 +3120,15 @@ impl Workspace {
                 // included. Not a transaction the agent owns (its BEGIN, its
                 // Autocommit-off write), nor one an agent waits on (the
                 // Commit bar and its status say that).
+                // QA Run 12 (defect 6): released, the agent's transaction is
+                // the user's.
+                let agent_holds = crate::agents::hold_of(id, cx).is_some();
                 let yours = |t: &Entity<jnana_terminal::TerminalTab>| {
                     let t = t.read(cx);
                     let txn = t.session_key().and_then(|k| connections.txn(k));
                     user_txn_shows(
                         txn.is_some_and(|x| !x.writes.is_empty() || x.uncounted()),
-                        t.agent_own_txn().is_some(),
+                        t.agent_own_txn().is_some() && (agent_holds || t.agent().is_some()),
                         t.commit_waiter().is_some() || t.holds_write(),
                     )
                 };

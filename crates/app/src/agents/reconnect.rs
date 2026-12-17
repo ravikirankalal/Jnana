@@ -286,7 +286,8 @@ async fn reconnect(client: ClientId, args: &Value, t: &Target, cx: &mut AsyncApp
             answer(&outcome, &name)
         }
         Subject::Connection(id) => {
-            let outcome = reconnect_connection(&agent, id, &why, cx).await;
+            let lost = cx.update(|cx| lost_terminals(id, t, cx));
+            let outcome = reconnect_connection(&agent, id, &why, lost, cx).await;
             let name = cx.update(|cx| name_of(id, cx));
             answer(&outcome, &name)
         }
@@ -349,12 +350,9 @@ async fn reconnect_terminal(agent: &str, tab: &Entity<TerminalTab>, why: &str, t
     };
     if let Some(pid) = alive {
         let outcome = Outcome::Connected { pid, attempts: 0 };
-        cx.update(|cx| {
-            let registry = ConnectionRegistry::global(cx);
-            if clears_lost(&outcome, registry.read(cx).is_lost(connection)) {
-                registry.update(cx, |r, cx| r.reconnect(connection, cx));
-            }
-        });
+        // QA Run 12 (defect 3): the agent's reconnect is its own terminal's
+        // only; the user's lost sessions stay lost until they choose
+        // Reconnect.
         let (title, sub) = activity_words(agent, &what, &outcome);
         record(agent, connection, Some(tab), &title, why, sub, &outcome, &name, false, cx);
         return outcome;
@@ -501,13 +499,10 @@ async fn reconnect_terminal(agent: &str, tab: &Entity<TerminalTab>, why: &str, t
             }
         });
         finish(key, &outcome, cx);
-        // QA recheck 4 (D-b): the server answers again, so the
-        // connection's other sessions found lost come back too (as the
-        // status bar's Reconnect): no "Session lost" left behind.
-        let registry = ConnectionRegistry::global(cx);
-        if clears_lost(&outcome, registry.read(cx).is_lost(connection)) {
-            registry.update(cx, |r, cx| r.reconnect(connection, cx));
-        }
+        // QA Run 12 (defect 3): only this terminal. The connection's other
+        // lost sessions (the user's terminals and tabs) stay lost, said in
+        // the switcher with its Reconnect, until the user chooses it: an
+        // agent never brings the user's terminal back behind their back.
     });
     let (title, sub) = activity_words(agent, &what, &outcome);
     let by_user = matches!(outcome, Outcome::Stopped { .. });
@@ -517,7 +512,7 @@ async fn reconnect_terminal(agent: &str, tab: &Entity<TerminalTab>, why: &str, t
 
 /// One reconnect of a connection (no terminal): the status bar and
 /// Activity.
-async fn reconnect_connection(agent: &str, id: Uuid, why: &str, cx: &mut AsyncApp) -> Outcome {
+async fn reconnect_connection(agent: &str, id: Uuid, why: &str, lost_before: Vec<Entity<TerminalTab>>, cx: &mut AsyncApp) -> Outcome {
     let key = Key::Connection(id);
     let name = cx.update(|cx| name_of(id, cx));
     let now = SystemTime::now();
@@ -608,8 +603,30 @@ async fn reconnect_connection(agent: &str, id: Uuid, why: &str, cx: &mut AsyncAp
         }
     };
     cx.update(|cx| finish(key, &outcome, cx));
+    // QA Run 12 (defect 3): the connection's reconnect brings back every
+    // lost session there, the user's terminals too; each one says so in
+    // its transcript, and Activity names them. Nothing comes back
+    // silently.
+    let revived: Vec<String> = cx.update(|cx| {
+        if !matches!(outcome, Outcome::Connected { .. }) {
+            return Vec::new();
+        }
+        let at = SystemTime::now();
+        let back: Vec<&Entity<TerminalTab>> = lost_before.iter().filter(|tab| !tab.read(cx).session_lost()).collect();
+        back.into_iter()
+            .map(|tab| {
+                tab.update(cx, |t, cx| {
+                    t.push_status_line(revived_line(agent, &name, at), StatusTone::Normal, cx);
+                    t.title().to_string()
+                })
+            })
+            .collect()
+    });
     let failed = !matches!(outcome, Outcome::Connected { .. } | Outcome::Stopped { .. });
-    let (title, sub) = activity_words(agent, &name, &outcome);
+    let (title, mut sub) = activity_words(agent, &name, &outcome);
+    if !revived.is_empty() {
+        sub.push_str(&format!(" · also brought back {}", revived.join(", ")));
+    }
     let by_user = matches!(outcome, Outcome::Stopped { .. });
     record(agent, id, None, &title, if by_user { "" } else { why }, sub, &outcome, &name, failed, cx);
     outcome
@@ -617,7 +634,7 @@ async fn reconnect_connection(agent: &str, id: Uuid, why: &str, cx: &mut AsyncAp
 
 /// [`reconnect_connection`], for the headless tests' hook.
 pub(super) async fn reconnect_connection_now(agent: &str, id: Uuid, why: &str, cx: &mut AsyncApp) -> Outcome {
-    reconnect_connection(agent, id, why, cx).await
+    reconnect_connection(agent, id, why, Vec::new(), cx).await
 }
 
 /// Connects `id` once and waits for how it ends: its pid, or the error.
@@ -799,10 +816,19 @@ fn end_line(agent: &str, outcome: &Outcome) -> Option<String> {
     }
 }
 
-/// Whether a terminal's reconnect also reconnects its connection's lost
-/// sessions: once it connected (the server answers) and some are lost.
-fn clears_lost(outcome: &Outcome, lost: bool) -> bool {
-    lost && matches!(outcome, Outcome::Connected { .. })
+/// QA Run 12 (defect 3): the line on a terminal of the user's whose lost
+/// session came back with the agent's reconnect of the whole connection:
+/// nothing comes back silently.
+fn revived_line(agent: &str, name: &str, at: SystemTime) -> String {
+    format!("Reconnected by {agent} {} · its reconnect of {name} brought back every lost session there, this one too.", clock_s(at))
+}
+
+/// The terminals on `connection` whose session is lost now (the user's
+/// too): told when the agent's reconnect of the connection brings them
+/// back.
+fn lost_terminals(connection: Uuid, t: &Target, cx: &App) -> Vec<Entity<TerminalTab>> {
+    let Some(ws) = t.startup.read(cx).workspace() else { return Vec::new() };
+    ws.read(cx).terminal_tabs().into_iter().filter(|tab| tab.read(cx).connection() == connection && tab.read(cx).session_lost()).collect()
 }
 
 /// " · pid 41822", or nothing without one.
@@ -977,16 +1003,12 @@ mod tests {
         assert!(sub.starts_with("3 of 3 attempts, 2 s and 5 s apart · none answered · nothing ran"), "{sub}");
     }
 
-    /// QA recheck 4 (D-b): a connected terminal brings back its
-    /// connection's lost sessions; nothing else does.
+    /// QA Run 12 (defect 3): a terminal of the user's that the agent's
+    /// reconnect of the connection brought back says so, by name and time.
     #[test]
-    fn only_a_connected_reconnect_clears_the_lost_state() {
-        assert!(clears_lost(&Outcome::Connected { pid: "1".into(), attempts: 1 }, true));
-        assert!(clears_lost(&Outcome::Connected { pid: "1".into(), attempts: 0 }, true));
-        assert!(!clears_lost(&Outcome::Connected { pid: "1".into(), attempts: 1 }, false), "nothing lost: nothing to do");
-        assert!(!clears_lost(&Outcome::Stopped { attempts: 1, button: "Reconnect" }, true));
-        let later = SystemTime::now() + RETRY_AFTER;
-        assert!(!clears_lost(&Outcome::NotConnected { reason: "not_answering", detail: String::new(), attempts: 3, retry_after: later }, true));
+    fn a_revived_terminal_says_who_brought_it_back() {
+        let line = revived_line("Qa32Bot", "Shop", at(2, 23, 32));
+        assert!(line.starts_with("Reconnected by Qa32Bot 02:23:32 · its reconnect of Shop"), "{line}");
     }
 
     /// QA recheck 4 (D-a): every kind of entry says its own result; only

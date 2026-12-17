@@ -73,6 +73,22 @@ pub struct SwitcherRow {
     pub number: Option<usize>,
     /// The agent holding it, by its shown name (the bare lapis bot).
     pub agent: Option<String>,
+    /// QA Run 12: its state when it isn't connected ("Can’t connect",
+    /// "Not connected"): such a row sits under "Not connected", never
+    /// under "Connected". `None` while connected or connecting.
+    pub down: Option<ConnWord>,
+}
+
+/// A switcher row's state word when its connection isn't connected (QA
+/// Run 12: Dead and Hang sat under "Connected"). Connected, connecting,
+/// reconnecting and lost sessions (the connection still up) are
+/// "connected".
+fn down_word(state: &jnana_ui::status::ConnState) -> Option<ConnWord> {
+    use jnana_ui::status::ConnState;
+    match state {
+        ConnState::Connected | ConnState::Connecting | ConnState::Reconnecting | ConnState::Lost => None,
+        s => Some(s.word()),
+    }
 }
 
 /// The hint for ⌃⌘N: "⌃⌘3" on macOS, "Ctrl+Alt+3" elsewhere.
@@ -215,8 +231,13 @@ impl Workspace {
     /// The agent's own open transactions on `id` (board LN6): its
     /// terminal, that terminal's session, and the agent by its shown name.
     pub(super) fn agent_own_txns(&self, id: Uuid, cx: &App) -> Vec<(EntityId, Option<SessionKey>, String)> {
+        // QA Run 12 (defect 6): once released, a transaction the agent
+        // began is the user's: no agent holds the connection and the
+        // terminal has no agent any more.
+        let held = crate::agents::hold_of(id, cx).is_some();
         self.terminals_of(id)
             .into_iter()
+            .filter(|t| held || t.read(cx).agent().is_some())
             .filter_map(|t| {
                 let tab = t.read(cx);
                 let agent = tab.agent_own_txn()?;
@@ -297,6 +318,7 @@ impl Workspace {
                     running: t.all().any(|q| q.read(cx).is_running()) || self.terminals_of(t.id).iter().any(|x| x.read(cx).is_running()),
                     number: self.connection_number(t.id),
                     agent: crate::agents::hold_of(t.id, cx).map(|h| crate::agents::shown_name(Some(t.id), &h.agent, cx)),
+                    down: down_word(&self.connection_state(t.id, cx)),
                 })
             })
             .collect()
@@ -859,10 +881,24 @@ fn switcher_menu(
     if searching && rows.is_empty() && recent.is_empty() {
         return menu.item(PopupMenuItem::new(format!("No connection matches \u{201C}{query}\u{201D}")).disabled(true));
     }
-    if !rows.is_empty() {
-        menu = menu.label("Connected");
+    // QA Run 12: a connection that failed or was never connected is no
+    // "Connected" row: those sit under "Not connected", with their word.
+    let (up, down): (Vec<SwitcherRow>, Vec<SwitcherRow>) = rows.into_iter().partition(|r| r.down.is_none());
+    let had_up = !up.is_empty();
+    let mut rows: Vec<(Option<&'static str>, SwitcherRow)> = Vec::new();
+    for (i, row) in up.into_iter().enumerate() {
+        rows.push(((i == 0).then_some("Connected"), row));
     }
-    for row in rows {
+    for (i, row) in down.into_iter().enumerate() {
+        rows.push(((i == 0).then_some("Not connected"), row));
+    }
+    for (label, row) in rows {
+        if let Some(label) = label {
+            if label == "Not connected" && had_up {
+                menu = menu.separator();
+            }
+            menu = menu.label(label);
+        }
         let id = row.id;
         let ws = ws.clone();
         let mark = ConnectionRegistry::global(cx).read(cx).profile(id).map(|p| p.mark());
@@ -879,6 +915,9 @@ fn switcher_menu(
                 if row.needs_you {
                     label.push_str(", waiting for you");
                 }
+                if let Some(word) = &row.down {
+                    label.push_str(&format!(", {}", word.label()));
+                }
                 h_flex()
                     .id(SharedString::from(format!("switcher-row-{}", row.id)))
                     .test_support()
@@ -892,6 +931,8 @@ fn switcher_menu(
                         let color = if e == "Production" { theme.danger } else { theme.warning };
                         div().flex_none().text_xs().text_color(color).child(e)
                     }))
+                    // Not connected: its state, in the shared words and colour.
+                    .children(row.down.as_ref().map(|w| div().flex_none().text_xs().text_color(w.color(cx)).child(w.label())))
                     .child(div().flex_1())
                     // An agent holds it: the bare lapis bot (board EP).
                     .when(row.agent.is_some(), |d| {
@@ -1114,6 +1155,18 @@ fn current_connection_items(menu: PopupMenu, id: Uuid, workspace: &WeakEntity<Wo
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// QA Run 12: a failed or never-connected connection isn't listed as
+    /// "Connected" in the switcher; it says its state.
+    #[test]
+    fn a_failed_connection_is_not_a_connected_row() {
+        use jnana_ui::status::ConnState;
+        assert_eq!(down_word(&ConnState::Connected), None);
+        assert_eq!(down_word(&ConnState::Connecting), None);
+        assert_eq!(down_word(&ConnState::Lost), None, "the connection is up; a session lost is said on its line");
+        assert_eq!(down_word(&ConnState::Idle).map(|w| w.label()), Some("Not connected"));
+        assert!(down_word(&ConnState::Failed("Connection refused".into())).is_some());
+    }
 
     /// Board LN3, LN4, LN7: who waits, and for what; narrow keeps
     /// "Waiting" (the bot follows); beside "1 other" the name drops.

@@ -230,7 +230,11 @@ impl TerminalTab {
         if let Some(a) = &self.offline.agent {
             return PromptMode::Agent(a.clone());
         }
-        if self.offline.retrying && (self.is_opening() || matches!(self.link, Link::Waiting)) {
+        // ER12 (QA Run 12 continued, defect 11): any open in flight, the
+        // first one included (an agent's open_terminal, a new terminal),
+        // shows its state in the margin and "Opening …" in the prompt; the
+        // prompt never looks live before it is.
+        if self.is_opening() {
             return PromptMode::Retrying;
         }
         match self.offline(cx) {
@@ -319,7 +323,11 @@ impl TerminalTab {
             cx.emit(TerminalEvent::StopAgentReconnect);
             return true;
         }
-        if matches!(self.link, Link::Waiting) && self.started_connect {
+        // Board CS4 (QA Run 12 continued, defect 4): the connect it waits on
+        // stops too, whoever started it (an agent's open_terminal starts it
+        // from the app), so the switcher and the status bar stop saying
+        // Connecting… at the same moment as the terminal.
+        if matches!(self.link, Link::Waiting) {
             let id = self.connection;
             ConnectionRegistry::global(cx).update(cx, |r, cx| r.cancel_connect(id, cx));
         }
@@ -575,7 +583,8 @@ impl TerminalTab {
             }
             (None, None) => return Vec::new(),
         };
-        let first = if past {
+        // An open the user stopped is no failure: its line is muted.
+        let first = if past || text.starts_with(STOPPED_LEAD) {
             theme.muted_foreground
         } else {
             match kind {
@@ -626,12 +635,28 @@ impl TerminalTab {
             // reconnect, or the user's Reconnect / Retry.
             LinkState::Connecting { .. } if self.session_reconnecting() || self.offline.agent.is_some() || self.offline.retrying => ConnState::Reconnecting,
             LinkState::Connecting { .. } => ConnState::Connecting,
+            // A user's Esc is never an error (QA Run 12 continued, defect
+            // 4): Not connected, muted, as the switcher and status bar say
+            // once the connect is cancelled; its line and Retry stay.
+            LinkState::Failed(_) if self.stopped_by_user() => ConnState::Idle,
             LinkState::Failed(m) => ConnState::Failed(m),
             LinkState::Closed => match self.offline_error(cx) {
                 Some(e) => ConnState::Failed(e),
                 None => ConnState::Idle,
             },
         }
+    }
+
+    /// Whether its open ended because the user pressed Esc ([`stopped_text`]).
+    pub fn stopped_by_user(&self) -> bool {
+        matches!(&self.link, Link::Failed(m) if m.starts_with(STOPPED_LEAD))
+    }
+
+    /// What fixes `state` here: its shared actions, but Retry after an
+    /// open the user stopped (Idle's own action is a held terminal's
+    /// Connect).
+    pub fn conn_actions(&self, state: &ConnState) -> &'static [ConnAction] {
+        if self.stopped_by_user() { &[ConnAction::Retry] } else { state.actions() }
     }
 
     /// The terminal's own state as the shared word (board CS), for the
@@ -658,6 +683,7 @@ impl TerminalTab {
             ConnState::Lost => theme.danger,
             ConnState::Failed(e) if jnana_ui::status::is_not_answering(e) => theme.warning,
             ConnState::Failed(_) => theme.danger,
+            ConnState::Idle => theme.muted_foreground,
             _ => theme.foreground,
         }
     }
@@ -712,7 +738,7 @@ impl TerminalTab {
                 let shared = self.conn_state(cx);
                 let color = Self::state_color(&shared, cx);
                 lines.push(line().child(StatusMark::new(shared.clone())).child(word(shared.words().into(), color)).into_any_element());
-                for action in shared.actions() {
+                for action in self.conn_actions(&shared) {
                     let action = *action;
                     let id = match action {
                         ConnAction::EnterPassword => "terminal-enter-password",
@@ -728,8 +754,16 @@ impl TerminalTab {
                     );
                 }
             }
-            // CS2: Reconnecting is the shared ochre spinner.
-            PromptMode::Retrying => lines.push(line().child(StatusMark::new(ConnState::Reconnecting)).child(word(ConnState::Reconnecting.words().into(), theme.warning)).into_any_element()),
+            // CS2: Connecting and Reconnecting are the shared ochre spinner;
+            // the word is the one the header says (Connecting… on a first
+            // open, Reconnecting… on Retry or Reconnect).
+            PromptMode::Retrying => {
+                let state = match self.conn_state(cx) {
+                    s @ (ConnState::Connecting | ConnState::Reconnecting) => s,
+                    _ => ConnState::Reconnecting,
+                };
+                lines.push(line().child(StatusMark::new(state.clone())).child(word(state.words().into(), theme.warning)).into_any_element());
+            }
             PromptMode::Agent(a) => {
                 lines.push(line().child(StatusMark::new(ConnState::Reconnecting)).child(word(agent_pill_text(&a).into(), theme.warning)).into_any_element());
                 lines.push(line().child(stop_button("terminal-agent-reconnect-stop", cx)).into_any_element());
@@ -746,7 +780,9 @@ impl TerminalTab {
 
     /// Why ↵ didn't run, under the prompt.
     pub(super) fn render_offline_note(&self, cx: &Context<Self>) -> Option<AnyElement> {
-        let note = self.offline.note.as_ref().filter(|_| self.session().is_none() || self.session_lost())?;
+        // A ↵ held while a statement runs says so while it runs.
+        let busy = self.busy_note.as_ref().filter(|_| self.running.is_some());
+        let note = busy.or_else(|| self.offline.note.as_ref().filter(|_| self.session().is_none() || self.session_lost()))?;
         // Wraps at the tab's edge (Phase 15 QA D4).
         // Phase 18: ochre, as Not run reads everywhere.
         Some(div().w_full().text_color(cx.theme().warning).whitespace_normal().child(note.clone()).into_any_element())
@@ -813,6 +849,15 @@ fn connected_text(at: &str, pid: Option<&str>) -> String {
     match pid {
         Some(p) => format!("Connected {at} · own connection, pid {p}."),
         None => format!("Connected {at} · own connection."),
+    }
+}
+
+/// Why ↵ didn't run while a statement runs here (QA Run 12 continued,
+/// item 5): `who` is the agent running it, if it is an agent's.
+pub(crate) fn busy_text(who: Option<&str>) -> String {
+    match who {
+        Some(agent) => format!("Not run: {agent} is running a statement here. ↵ once it ends runs yours; Esc stops it."),
+        None => "Not run: a statement is still running here. ↵ once it ends runs this; Esc stops it.".to_string(),
     }
 }
 

@@ -237,6 +237,61 @@ fn block_json(b: &Block) -> Value {
 /// the live prompt and input, whether it runs, the transaction, the
 /// settings changed count, the server pid.
 fn read_terminal(tab: &Entity<TerminalTab>, since: Option<u64>, cx: &App) -> Value {
+    let mut out = read_terminal_fields(tab, since, cx);
+    with_link(&mut out, tab, cx);
+    out
+}
+
+/// The terminal's link as it is (defect-1 gate): `link_state` (open, lost,
+/// reconnecting, connecting, failed, closed), `lost_since_ms` while lost,
+/// the shared state words and their actions (board CS), and its agent:
+/// who, whether that agent is connected. `connected` means the link is
+/// open: a lost session is still there, so `session().is_some()` is not.
+fn with_link(out: &mut Value, tab: &Entity<TerminalTab>, cx: &App) {
+    let t = tab.read(cx);
+    let link = t.link_state();
+    let state = t.conn_state(cx);
+    out["connected"] = json!(link == jnana_terminal::LinkState::Open);
+    out["link_state"] = json!(link_word(&link, &state));
+    out["lost_since_ms"] = json!(t.lost_since().map(|s| s.elapsed().as_millis() as u64));
+    out["state_words"] = json!(t.state_words(cx));
+    out["state_actions"] = json!(t.conn_actions(&state).iter().map(|a| a.label()).collect::<Vec<_>>());
+    out["stopped_by_user"] = json!(t.stopped_by_user());
+    // Run 12d: its registered name, as every surface shows it ("Qa32Bot"),
+    // also after a goodbye; the program's name only as `agent_program`.
+    out["agent"] = json!(t.agent_name().map(|p| crate::agents::shown_name(Some(t.connection()), p, cx)));
+    out["agent_program"] = json!(t.agent_name());
+    out["agent_connected"] = json!(t.agent_connected());
+}
+
+/// [`super::terminal_read_for_test`].
+pub(super) fn read_terminal_for_test(tab: &Entity<TerminalTab>, cx: &App) -> Value {
+    read_terminal(tab, None, cx)
+}
+
+/// `link_state`'s word: the terminal's own link, with Reconnecting told
+/// apart from a first connect as every surface tells it.
+fn link_word(link: &jnana_terminal::LinkState, state: &jnana_ui::status::ConnState) -> &'static str {
+    use jnana_terminal::LinkState;
+    match link {
+        LinkState::Open => "open",
+        LinkState::Lost => "lost",
+        LinkState::Connecting { .. } if *state == jnana_ui::status::ConnState::Reconnecting => "reconnecting",
+        LinkState::Connecting { .. } => "connecting",
+        LinkState::Failed(_) => "failed",
+        LinkState::Closed => "closed",
+    }
+}
+
+/// The agent status on `connection` as the Agent page header draws it:
+/// its title, tone (idle, working, waiting, left, not connected as Idle
+/// with the chip "Not connected"…), and the strips' chip.
+fn agent_status_json(ws: &Entity<Workspace>, connection: Uuid, cx: &App) -> Value {
+    let (title, tone, ring, chip) = ws.read(cx).agent_status_for_test(connection, cx);
+    json!({ "title": title, "tone": tone.map(|t| format!("{t:?}").to_lowercase()), "ring": ring, "chip": chip })
+}
+
+fn read_terminal_fields(tab: &Entity<TerminalTab>, since: Option<u64>, cx: &App) -> Value {
     let t = tab.read(cx);
     // Uncounted (phase 14n): writes null, never "0 writes".
     let txn = t.txn(cx).map(|x| {
@@ -250,7 +305,6 @@ fn read_terminal(tab: &Entity<TerminalTab>, since: Option<u64>, cx: &App) -> Val
         "title": t.title().to_string(),
         "connection": t.connection().to_string(),
         "engine": engine_word(t.engine()),
-        "connected": t.session().is_some(),
         "open_error": t.open_error(),
         "held": t.is_held(),
         "prompt": t.native_prompt(cx),
@@ -315,9 +369,12 @@ fn app_state(t: &Target, cx: &mut AsyncApp) -> Res {
                     .collect();
                 tabs.extend(w.terminals_of(id).into_iter().map(|tab| {
                     let n = tab.entity_id().as_u64();
-                    json!({ "id": n, "kind": "terminal", "title": tab.read(cx).title().to_string(), "front": front_id == Some(n) })
+                    let mut out = json!({ "id": n, "kind": "terminal", "title": tab.read(cx).title().to_string(), "front": front_id == Some(n) });
+                    // Its real link (lost, failed…), never "has a session".
+                    with_link(&mut out, &tab, cx);
+                    out
                 }));
-                json!({ "connection": id.to_string(), "tabs": tabs })
+                json!({ "connection": id.to_string(), "tabs": tabs, "agent_status": agent_status_json(&ws, id, cx) })
             })
             .collect();
         json!({
@@ -419,17 +476,19 @@ async fn new_terminal(args: &Value, t: &Target, cx: &mut AsyncApp) -> Res {
     };
     Ok(cx.update(|cx| {
         let t = tab.read(cx);
-        json!({
+        let mut out = json!({
             "terminal": tab.entity_id().as_u64(),
             "uuid": t.id().to_string(),
             "title": t.title().to_string(),
             "prompt": t.native_prompt(cx),
-            "connected": t.session().is_some(),
             "pid": t.pid(cx),
             "error": t.open_error(),
             "held": t.is_held(),
             "timed_out": timed_out,
-        })
+        });
+        // `connected` from the link, never `session().is_some()`.
+        with_link(&mut out, &tab, cx);
+        out
     }))
 }
 
@@ -476,7 +535,11 @@ fn terminal_read(args: &Value, t: &Target, cx: &mut AsyncApp) -> Res {
     let ws = workspace(t, cx)?;
     let since = args.get("since_block").and_then(Value::as_u64);
     let tab = cx.update(|cx| resolve_terminal(args, &ws, cx))?;
-    Ok(cx.update(|cx| read_terminal(&tab, since, cx)))
+    Ok(cx.update(|cx| {
+        let mut out = read_terminal(&tab, since, cx);
+        out["agent_status"] = agent_status_json(&ws, tab.read(cx).connection(), cx);
+        out
+    }))
 }
 
 /// The keys of `press`: one or more keystrokes, separated by spaces
@@ -617,6 +680,22 @@ async fn wait_idle(args: &Value, t: &Target, cx: &mut AsyncApp) -> Res {
 mod tests {
     use super::*;
     use jnana_db::console::SettingGroup;
+
+    /// Defect-1 gate: `link_state` says a reconnect (a lost session being
+    /// brought back, an agent's reconnect, Retry) as "reconnecting", a
+    /// first connect as "connecting".
+    #[test]
+    fn link_state_tells_a_reconnect_from_a_connect() {
+        use jnana_terminal::LinkState;
+        use jnana_ui::status::ConnState;
+        let connecting = LinkState::Connecting { since: Instant::now() };
+        assert_eq!(link_word(&connecting, &ConnState::Reconnecting), "reconnecting");
+        assert_eq!(link_word(&connecting, &ConnState::Connecting), "connecting");
+        assert_eq!(link_word(&LinkState::Lost, &ConnState::Lost), "lost");
+        assert_eq!(link_word(&LinkState::Open, &ConnState::Connected), "open");
+        assert_eq!(link_word(&LinkState::Failed("x".into()), &ConnState::Idle), "failed");
+        assert_eq!(link_word(&LinkState::Closed, &ConnState::Idle), "closed");
+    }
 
     #[test]
     fn actions_are_named_with_their_namespace() {

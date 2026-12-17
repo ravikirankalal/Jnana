@@ -432,7 +432,9 @@ pub fn with_code_run(mut st: Status, run: &RunFacts, agent: &str, connection: &s
         }
     } else if let Some((at, line)) = &run.ended
         && now.signed_duration_since(*at).num_seconds() < ACTIVE_SECS
-        && !matches!(st.tone, Some(AgentTone::Waiting | AgentTone::Working | AgentTone::Left))
+        // QA Run 12 (defect 6): never over a release ("Released at"), a
+        // leave or a lost connection: only a live agent is "active".
+        && matches!(st.tone, Some(AgentTone::Active | AgentTone::Idle))
     {
         st.tone = Some(AgentTone::Active);
         st.title = format!("{agent} is active");
@@ -589,6 +591,11 @@ mod tests {
         assert_eq!(s.title, "No agent holds Local Postgres");
         assert_eq!(s.detail, "You released it at 15:20. Claude Code’s next call asks again.");
         assert!(s.chip.is_none() && s.tone.is_none());
+        // QA Run 12 (defect 6): a code run that ended a moment ago never
+        // makes a released connection's agent "Active" again.
+        let run = RunFacts { id: "c4".into(), reason: "Check".into(), steps: 1, waiting: None, live: false, ended: Some((at(15, 20, 50), "Code run c4 completed".into())), ended_warns: false };
+        let s = with_code_run(s, &run, "Claude Code", "Local Postgres", at(15, 21, 0));
+        assert!(s.tone.is_none(), "released: no live agent");
     }
 
     #[test]

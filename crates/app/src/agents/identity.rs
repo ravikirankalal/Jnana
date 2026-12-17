@@ -310,6 +310,23 @@ mod tests {
         assert_eq!(s.expire(at(2)).len(), 1, "and the session goes");
     }
 
+    /// QA Run 12 (defect 9): a goodbye with its transaction open keeps the
+    /// name until the user releases the connection; Release frees it at
+    /// once (the user took over: it isn't resuming).
+    #[test]
+    fn release_frees_the_name_of_a_session_that_left() {
+        let mut s = Sessions::default();
+        let a = s.issue("Claude Code", "/bin/claude", 1, at(0));
+        let b = s.issue("Claude Code", "/bin/claude", 2, at(0));
+        register(&mut s, &a, &json!({ "name": "Qa32Bot" }), at(1)).unwrap();
+        let shop = uuid::Uuid::new_v4();
+        s.hold(&a, shop, at(1));
+        s.get_mut(&a).unwrap().end_clean(at(2), vec![shop]);
+        assert_eq!(register(&mut s, &b, &json!({ "name": "Qa32Bot" }), at(3)).unwrap_err().code, Code::NameTaken, "it can still resume");
+        assert_eq!(s.release(shop, at(3)), vec![a.clone()]);
+        assert!(register(&mut s, &b, &json!({ "name": "Qa32Bot" }), at(3)).is_ok(), "released: the name is free at once");
+    }
+
     #[test]
     fn a_rename_by_the_user_is_told_once() {
         let mut s = Sessions::default();

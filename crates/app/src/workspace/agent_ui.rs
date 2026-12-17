@@ -823,9 +823,9 @@ impl Workspace {
             // Deny"; a commit's in full): the row's own label is only what
             // happened.
             let said: Vec<String> = row.ms.iter().cloned().chain(row.state_label.clone().or_else(|| row.state.as_ref().map(State::word))).chain(row.also.iter().cloned()).collect();
-            let mut l = h_flex().id(format!("{id}-state")).test_support().aria_label(said.join(" · ")).w_full().pl(rems(WHO)).items_center().gap_1().text_xs();
+            let mut l = h_flex().id(format!("{id}-state")).test_support().aria_label(said.join(" · ")).w_full().min_w_0().pl(rems(WHO)).items_center().gap_1().text_xs();
             if let Some(ms) = &row.ms {
-                l = l.child(div().text_color(Accent::RunTime.color(cx)).child(format!("◷ {ms}")));
+                l = l.child(div().flex_none().text_color(Accent::RunTime.color(cx)).child(format!("◷ {ms}")));
             }
             if let Some(state) = &row.state {
                 if row.ms.is_some() {
@@ -843,11 +843,14 @@ impl Workspace {
                 } else {
                     // The shared map, with its word (the commits alone are
                     // icon-only here, above).
-                    l = l.child(StateMark::new(state.icon()).with_word(state.word(), ink(state.inks().1, cx)));
+                    l = l.child(div().flex_none().child(StateMark::new(state.icon()).with_word(state.word(), ink(state.inks().1, cx))));
                 }
             }
             if let Some(also) = &row.also {
-                l = l.child(div().text_color(theme.muted_foreground).child(format!("· {also}")));
+                // QA Run 12: a long why ends in "…" at the panel's edge,
+                // never cut mid-word; the whole of it is in the label and
+                // the detail.
+                l = l.child(div().min_w_0().truncate().text_color(theme.muted_foreground).child(format!("· {also}")));
             }
             // ST22: past 2 s a hover (or the row's focus) offers Stop,
             // which cancels this statement.
