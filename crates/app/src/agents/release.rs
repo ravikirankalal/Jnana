@@ -27,6 +27,9 @@ pub(crate) struct Hold {
     pub since: DateTime<Utc>,
     /// Its client left: when, and when the hold frees.
     pub left: Option<(DateTime<Utc>, DateTime<Utc>)>,
+    /// QA Run 11b: it said goodbye with its own transaction open here:
+    /// the only reason it still holds this connection.
+    pub left_txn: bool,
     pub terminals: Vec<Entity<TerminalTab>>,
     pub files: Vec<Entity<jnana_query::QueryTab>>,
 }

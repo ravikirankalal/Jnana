@@ -131,7 +131,7 @@ impl Workspace {
     /// Whether `id` is a Production connection restored at launch that has
     /// not been connected yet: it waits for its Connect button, whatever
     /// brings it forward (a tab click, the palette, Back, a shortcut).
-    fn waits_for_click(&self, id: Uuid, cx: &App) -> bool {
+    pub(super) fn waits_for_click(&self, id: Uuid, cx: &App) -> bool {
         self.held.contains(&id)
             && super::restore_ui::is_production(id, cx)
             && self.connection_state(id, cx) != jnana_ui::status::ConnState::Connected

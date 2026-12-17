@@ -161,7 +161,16 @@ impl Workspace {
         // A write or a handed statement of the agent's waits in its terminal.
         let asks = hold.as_ref().map(|h| waiting_things(h, cx)).unwrap_or_default();
         let facts_hold = HoldFacts { held: hold.is_some(), left: hold.as_ref().and_then(|h| h.left).map(|(a, b)| (local(a), local(b))) };
-        let st = status(&facts, &facts_hold, &name, now);
+        let mut st = status(&facts, &facts_hold, &name, now);
+        // QA Run 11b: a clean leave with its own transaction open: why it
+        // still holds the connection, in the header and the pill.
+        if let Some(h) = hold.as_ref().filter(|h| h.left_txn) {
+            st.title = format!("{} left a transaction open on {name}", h.agent);
+            st.pill = st.title.clone();
+            if let Some((_, frees)) = h.left {
+                st.detail = format!("Its terminal and transaction become yours at {} unless {} resumes; Release… hands them over now", crate::agent_status::clock(local(frees)), h.agent);
+            }
+        }
         // 17c: a code run on top (Running code, its waits, "You stopped …").
         let run = crate::agents::code::run_on(connection, cx);
         let st = match &run {
@@ -561,7 +570,27 @@ impl Workspace {
             _ => status_word(st.tone, frees, released),
         };
         let known = agent != "Agent" && !agent.is_empty();
-        let mark: AnyElement = if known && st.tone.is_some() {
+        // Board AG: a connection with no agent's steps says "No agent here"
+        // and who is connected where (AGL8); an agent whose session ended
+        // says "{agent} left" and when (AGL3). No dot or state word for
+        // either, the bot mark muted.
+        let quiet: Option<(String, String)> = if !known {
+            Some(("No agent here".to_string(), no_agent_line(connection, cx)))
+        } else if st.tone == Some(AgentTone::Left) && hold.is_none() {
+            let steps = AgentSteps::try_global(cx).map(|s| s.read(cx).entries(connection).iter().filter(|e| e.step.is_some()).count()).unwrap_or(0);
+            let n = if steps == 1 { "1 step".to_string() } else { format!("{steps} steps") };
+            Some((format!("{agent} left"), format!("{} · {n}", st.detail)))
+        } else {
+            None
+        };
+        let (title_text, word) = match &quiet {
+            Some((title, _)) => (title.clone(), String::new()),
+            None => (agent.to_string(), word),
+        };
+        let st = if quiet.is_some() { Status { tone: None, ..st } } else { st };
+        let mark: AnyElement = if let Some((title, _)) = &quiet {
+            AgentMark::new("agent-status-mark", title.clone()).muted().into_any_element()
+        } else if known && st.tone.is_some() {
             jnana_ui::agent_details("agent-status-agent", agent, cx).trigger(jnana_ui::AgentTrigger::Mark).into_any_element()
         } else {
             AgentMark::new("agent-status-mark", agent.to_string()).into_any_element()
@@ -603,7 +632,7 @@ impl Workspace {
         let title = h_flex()
             .id("agent-status")
             .test_support()
-            .aria_label(format!("{agent}, {word}"))
+            .aria_label(if word.is_empty() { title_text.clone() } else { format!("{title_text}, {word}") })
             .w_full()
             .h_8()
             .pl_3()
@@ -611,7 +640,7 @@ impl Workspace {
             .gap_2()
             .items_center()
             .child(div().flex_none().child(mark))
-            .child(div().flex_none().text_size(rems(14. / 15.)).font_weight(gpui_kit::FontWeight::SEMIBOLD).text_color(theme.foreground).child(agent.to_string()))
+            .child(div().flex_none().text_size(rems(14. / 15.)).font_weight(gpui_kit::FontWeight::SEMIBOLD).text_color(theme.foreground).child(title_text.clone()))
             .child(
                 h_flex()
                     .id("agent-status-word")
@@ -637,8 +666,13 @@ impl Workspace {
         let narrow = super::header_ui::narrow_panel(cx);
         // Narrow (canvas AG): "since 16:02" alone; its full line stays the
         // accessible name.
-        let hold_label = view.hold.as_ref().map(|h| h.sub.clone()).unwrap_or_default();
-        let hold_text = view.hold.as_ref().map(|h| if narrow && !h.when.is_empty() { h.when.clone() } else { h.sub.clone() }).unwrap_or_default();
+        let (hold_label, hold_text) = match &quiet {
+            Some((_, line)) => (line.clone(), line.clone()),
+            None => (
+                view.hold.as_ref().map(|h| h.sub.clone()).unwrap_or_default(),
+                view.hold.as_ref().map(|h| if narrow && !h.when.is_empty() { h.when.clone() } else { h.sub.clone() }).unwrap_or_default(),
+            ),
+        };
         let hold_line = h_flex()
             .w_full()
             .h(rems(20. / 15.))
@@ -749,8 +783,21 @@ impl Workspace {
     }
 }
 
-/// The status's tone in the design system's terms, and whether its dot is
-/// a ring (present, not active): canvas Header.
+/// The hold line of a connection with no agent's steps (board AG, AGL8):
+/// who is connected, on which connection; else that none is; else that none
+/// has connected yet (AGL5).
+pub(super) fn no_agent_line(connection: Uuid, cx: &App) -> String {
+    match crate::agents::connected_elsewhere(connection, cx) {
+        Some((agent, Some(on))) => {
+            let on = ConnectionRegistry::global(cx).read(cx).profile(on).map(|p| p.display_name()).unwrap_or_else(|| "another connection".into());
+            format!("{agent} is connected, on {on}")
+        }
+        Some((agent, None)) => format!("{agent} is connected"),
+        None if crate::agents::ever_connected(cx) => "No agent is connected".to_string(),
+        None => "No agent has connected yet".to_string(),
+    }
+}
+
 /// The agent on `connection` by name, when one is known: the one that
 /// worked there, else the one holding it. `None`: no agent here yet (QA
 /// Run 11: an agent working on another connection is never named on this

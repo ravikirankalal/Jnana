@@ -34,7 +34,8 @@ use crate::agent_steps::{AgentSteps, Entry};
 /// page while an agent is connected to Jnana, or once one worked there
 /// this run (its steps stay readable after it leaves).
 pub(crate) fn agent_page_here(connection: Uuid, cx: &App) -> bool {
-    crate::agents::any_connected(cx) || agent_worked_here(connection, cx)
+    // Board AG: once an agent has connected this run, on every connection.
+    crate::agents::ever_connected(cx) || crate::agents::any_connected(cx) || agent_worked_here(connection, cx)
 }
 
 /// An agent worked on `connection` this run: the Agent page is shown there
@@ -219,17 +220,29 @@ impl Workspace {
     /// Whether "Show agent activity" has a page to show: an agent is
     /// connected, or worked on the connection in front this run (the
     /// palette offers the command only then).
-    pub fn agent_activity_available(&self, cx: &App) -> bool {
-        self.conns.active_id().is_some_and(|c| agent_page_here(c, cx))
+    pub fn agent_activity_available(&self, _cx: &App) -> bool {
+        // Board AG (AGL10): it always opens the panel, its empty state when
+        // no agent has connected yet.
+        self.conns.active_id().is_some()
+    }
+
+    /// Whether the Agent panel (and the rail's icon) is there on the
+    /// connection in front: an agent connected this run or worked here, or
+    /// ⌘⇧A opened its empty state (AGL5).
+    pub(super) fn agent_panel_here(&self, cx: &App) -> bool {
+        self.conns.active_id().is_some_and(|c| agent_page_here(c, cx) || (self.agent_forced && self.sidebar_view == SidebarView::Agent))
     }
 
     /// ⌘⇧A, the palette's Show agent activity (EP1): the panel, its list
     /// focused for ↑↓ ↵ Esc; the step waiting for the user selected when
     /// one waits.
     pub(super) fn open_agent_activity(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        let Some(connection) = self.conns.active_id().filter(|c| agent_page_here(*c, cx)) else { return };
+        let Some(connection) = self.conns.active_id() else { return };
+        // AGL5: before any agent connected, its empty state, never nothing.
+        let forced = !agent_page_here(connection, cx);
         self.agent_page_closed.remove(&connection);
         self.show_sidebar_view(SidebarView::Agent, cx);
+        self.agent_forced = forced;
         if let Some(ix) = self.agent_waiting_entry(connection, cx) {
             self.show_every_agent_step(window, cx);
             self.select_agent_entry(connection, ix, cx);
@@ -454,13 +467,20 @@ impl Workspace {
             .filter(|(_, e)| !(e.by == RunBy::You && e.block.is_some_and(|b| e.tab.as_ref().and_then(|t| t.upgrade()).is_some_and(|t| t.read(cx).block_joined(b)))))
             .map(|(ix, e)| {
                 let tab = e.tab.as_ref().and_then(|t| t.upgrade());
-                let block = tab.as_ref().and_then(|t| {
-                    let id = e.block?;
-                    let mut facts = t.read(cx).block_facts(id, cx)?;
-                    let lines = txn_lines.entry(t.entity_id()).or_insert_with(|| t.read(cx).txn_lines(cx));
-                    facts.txn = t.read(cx).txn_seg(id, lines);
-                    Some(facts)
-                });
+                let block = tab
+                    .as_ref()
+                    .and_then(|t| {
+                        let id = e.block?;
+                        let mut facts = t.read(cx).block_facts(id, cx)?;
+                        let lines = txn_lines.entry(t.entity_id()).or_insert_with(|| t.read(cx).txn_lines(cx));
+                        facts.txn = t.read(cx).txn_seg(id, lines);
+                        Some(facts)
+                    })
+                    // QA Run 11b D1: its terminal closed: the outcome it had.
+                    .or_else(|| {
+                        let id = e.tab.as_ref()?.entity_id();
+                        self.agent_block_memo.get(&(id, e.block?)).cloned()
+                    });
                 let file = e.file.as_ref().and_then(|f| f.upgrade());
                 // The record keeps the program (the key); the panel says the
                 // registered name (QA).
@@ -703,7 +723,18 @@ impl Workspace {
         // filter's words.
         let only_quiet = lines.iter().all(|l| l.row.quiet);
         let empty = if query.is_empty() && only_quiet {
-            Some(EmptyState::new("agent-empty", AppIcon::Agent, "Nothing yet").description(format!("What an agent does on {name} shows here, one line per step.")))
+            // Board AG: before any agent connected (AGL5); with an agent
+            // connected elsewhere, where its steps are (AGL8).
+            Some(match crate::agents::connected_elsewhere(connection, cx) {
+                _ if !crate::agents::ever_connected(cx) && !crate::agents::any_connected(cx) => {
+                    EmptyState::new("agent-empty", AppIcon::Agent, "No agent has connected yet").description(format!("What an agent does on {name} shows here, one line per step."))
+                }
+                Some((agent, Some(on))) if lines.is_empty() => {
+                    let on = jnana_connections::ConnectionRegistry::global(cx).read(cx).profile(on).map(|p| p.display_name()).unwrap_or_default();
+                    EmptyState::new("agent-empty", AppIcon::Agent, "Nothing yet").description(format!("An agent’s steps on {name} show here. {agent}’s steps are on {on}."))
+                }
+                _ => EmptyState::new("agent-empty", AppIcon::Agent, "Nothing yet").description(format!("What an agent does on {name} shows here, one line per step.")),
+            })
         } else if rows.is_empty() {
             let typed = self.agent_filter.read(cx).input().read(cx).value().trim().to_string();
             Some(EmptyState::new("agent-none-here", AppIcon::Agent, "Nothing matches").description(format!("No step matches “{typed}”. Esc clears the filter.")))

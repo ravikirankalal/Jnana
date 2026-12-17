@@ -43,6 +43,10 @@ pub struct SessionRec {
     pub holds: Vec<(Uuid, DateTime<Utc>)>,
     /// 17g: its name, purpose, folder and start.
     pub identity: Identity,
+    /// QA Run 11b: it said goodbye with a transaction of its own open:
+    /// the connections that keeps held (this run only). Everything else
+    /// it had was freed at once.
+    pub left_txn: Vec<Uuid>,
 }
 
 impl SessionRec {
@@ -69,6 +73,22 @@ impl SessionRec {
     pub fn end_now(&mut self, now: DateTime<Utc>) {
         self.held_by = None;
         self.detached_at = Some(now - chrono::Duration::from_std(GRACE).expect("grace"));
+    }
+
+    /// QA Run 11b, the rule for a clean leave (goodbye): the session ends
+    /// at once (its name, its connections and its terminals free) unless it
+    /// left a transaction of its own open: then the connections in `txn`
+    /// stay held for its grace, so it can resume and end it, and nothing
+    /// else does.
+    pub fn end_clean(&mut self, now: DateTime<Utc>, txn: Vec<Uuid>) {
+        if txn.is_empty() {
+            self.end_now(now);
+            return;
+        }
+        self.held_by = None;
+        self.detached_at = Some(now);
+        self.holds.retain(|(c, _)| txn.contains(c));
+        self.left_txn = txn;
     }
 
     fn same_client(&self, name: &str, path: &str) -> bool {
@@ -134,6 +154,7 @@ impl Sessions {
             held_by: Some(client),
             holds: Vec::new(),
             identity: Identity { started: Some(now), ..Identity::default() },
+            left_txn: Vec::new(),
         });
         token
     }
@@ -421,6 +442,7 @@ impl Sessions {
                                     renamed: None,
                                 }
                             },
+                            left_txn: Vec::new(),
                         })
                     })
                     .collect()
@@ -462,6 +484,31 @@ pub fn save(sessions: &Sessions) {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// QA Run 11b, the rule: a clean goodbye ends the session at once,
+    /// unless it left its own transaction open: then only that connection
+    /// stays held, for the grace.
+    #[test]
+    fn a_clean_leave_frees_everything_but_an_open_transaction() {
+        let (shop, maria) = (Uuid::new_v4(), Uuid::new_v4());
+        let now = Utc::now();
+        let mut s = Sessions::default();
+        let a = s.issue("Claude Code", "/bin/claude", 1, now);
+        s.hold(&a, shop, now);
+        s.hold(&a, maria, now);
+        s.get_mut(&a).unwrap().end_clean(now, Vec::new());
+        assert!(s.expire(now).iter().any(|r| r.token == a), "no transaction: ended at once");
+
+        let b = s.issue("Claude Code", "/bin/claude", 2, now);
+        s.hold(&b, shop, now);
+        s.hold(&b, maria, now);
+        s.get_mut(&b).unwrap().end_clean(now, vec![shop]);
+        assert!(s.expire(now).is_empty(), "its transaction keeps it");
+        let rec = s.get(&b).unwrap();
+        assert_eq!(rec.holds.iter().map(|(c, _)| *c).collect::<Vec<_>>(), vec![shop], "Maria is free");
+        assert_eq!(rec.left_txn, vec![shop]);
+        assert!(rec.left().is_some(), "it can resume to end it");
+    }
 
     /// Phase 15c (decision 10): a hold on a merged-away id moves to the
     /// kept one, once.

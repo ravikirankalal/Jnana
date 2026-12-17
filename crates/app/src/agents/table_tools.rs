@@ -296,9 +296,52 @@ async fn table_query(client: ClientId, args: &Value, t: &Target, cx: &mut AsyncA
 
 async fn table_read(client: ClientId, args: &Value, t: &Target, cx: &mut AsyncApp) -> Res {
     let tab = table_tab_to_read(client, args, t, cx)?;
-    ensure_rows(&tab, t, cx).await?;
     let offset = args.get("offset").and_then(Value::as_u64).map_or(0, |n| n as usize);
+    // Stuck fix: on a lost or connecting connection, rows already in the
+    // tab are read from it, said as such; only a new fetch answers
+    // not_connected or reconnecting at once, never a silent wait.
+    let down = cx.update(|cx| {
+        let connection = tab.read(cx).connection(cx)?;
+        super::tools::connection_not_connected(connection, json!([{ "read": "the table's rows", "why": "not connected: nothing was sent" }]), cx)
+    });
+    if let Some(answer) = down {
+        if cx.update(|cx| tab.read(cx).results_controls().read(cx).agent_ready()) {
+            let mut out = rows_json(&tab, offset, max_rows(args), cx);
+            out["note"] = json!(loaded_rows_note(&answer, rows_loaded_at(&tab, cx)));
+            out["connection_status"] = answer["status"].clone();
+            return Ok(out);
+        }
+        return Ok(answer);
+    }
+    ensure_rows(&tab, t, cx).await?;
+    note_rows_loaded(&tab, cx);
     Ok(rows_json(&tab, offset, max_rows(args), cx))
+}
+
+thread_local! {
+    /// When each table tab's rows were last seen loaded by an agent call
+    /// on a working connection (the note on rows read while it is down).
+    static LOADED_AT: std::cell::RefCell<std::collections::HashMap<gpui_kit::EntityId, chrono::DateTime<chrono::Local>>> = Default::default();
+}
+
+/// Rows were just loaded (or read) on a working connection: now.
+pub(super) fn note_rows_loaded(tab: &Entity<QueryTab>, _cx: &mut AsyncApp) {
+    let id = tab.entity_id();
+    LOADED_AT.with(|m| m.borrow_mut().insert(id, chrono::Local::now()));
+}
+
+fn rows_loaded_at(tab: &Entity<QueryTab>, _cx: &mut AsyncApp) -> Option<chrono::DateTime<chrono::Local>> {
+    LOADED_AT.with(|m| m.borrow().get(&tab.entity_id()).copied())
+}
+
+/// "connection to Shop is lost; these are the rows loaded at 17:20".
+pub(crate) fn loaded_rows_note(down: &Value, at: Option<chrono::DateTime<chrono::Local>>) -> String {
+    let name = down["connection"].as_str().unwrap_or("the connection");
+    let state = if down["status"] == "reconnecting" { "reconnecting" } else { "lost" };
+    match at {
+        Some(at) => format!("connection to {name} is {state}; these are the rows loaded at {}", at.format("%H:%M")),
+        None => format!("connection to {name} is {state}; these are the rows loaded before"),
+    }
 }
 
 /// `max_rows`: rows to return (default 50, at most 1000).
@@ -527,5 +570,18 @@ mod tests {
         assert_eq!(v[1]["kind"], "delete");
         let r = review_json(&jnana_query::ReviewOutcome::new(jnana_query::ReviewResult::Cancelled, 0));
         assert_eq!((r["outcome"].as_str(), r["rows_written"].as_u64()), (Some("cancelled"), Some(0)));
+    }
+
+    /// The stuck fix: rows already loaded are read while the connection is
+    /// down, said as such and when they were loaded.
+    #[test]
+    fn rows_read_while_down_say_when_they_were_loaded() {
+        use chrono::TimeZone as _;
+        let at = chrono::Local.with_ymd_and_hms(2026, 12, 18, 17, 20, 0).unwrap();
+        let lost = json!({ "status": "not_connected", "connection": "Shop" });
+        assert_eq!(loaded_rows_note(&lost, Some(at)), "connection to Shop is lost; these are the rows loaded at 17:20");
+        let connecting = json!({ "status": "reconnecting", "connection": "Shop" });
+        assert_eq!(loaded_rows_note(&connecting, Some(at)), "connection to Shop is reconnecting; these are the rows loaded at 17:20");
+        assert_eq!(loaded_rows_note(&lost, None), "connection to Shop is lost; these are the rows loaded before");
     }
 }

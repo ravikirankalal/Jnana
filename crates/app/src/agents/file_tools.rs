@@ -100,6 +100,10 @@ async fn open_table(client: ClientId, args: &Value, t: &Target, cx: &mut AsyncAp
     // Every connection is open to agents (16 Dec): reads run, writes ask.
     let (connection, _) = tab_connection(client, args, cx)?;
     cx.update(|cx| super::check_hold(client, connection, cx))?;
+    // Stuck fix: never a table query on a lost or connecting connection.
+    if let Some(answer) = cx.update(|cx| super::tools::connection_not_connected(connection, json!([{ "table": table, "why": "not connected: nothing was sent" }]), cx)) {
+        return Ok(answer);
+    }
     // `name` alone is the table in the session's current schema (QA:
     // `"".orders` opened a broken tab); never a guess between schemas.
     let (schema, name) = resolve_table(client, connection, &table, cx).await?;
@@ -136,6 +140,7 @@ async fn open_table(client: ClientId, args: &Value, t: &Target, cx: &mut AsyncAp
     let mut out = json!({ "step": step, "handle": handle, "file": file.entity_id().as_u64() });
     match opened {
         Some(o) => {
+            super::table_tools::note_rows_loaded(&file, cx);
             out["table"] = json!(o.table);
             out["rows"] = json!(o.rows);
             out["truncated"] = json!(o.truncated);
@@ -1180,6 +1185,15 @@ async fn run_file(client: ClientId, args: &Value, t: &Target, cx: &mut AsyncApp)
     });
     if let Some(name) = keychain {
         return Err(super::tools::keychain_wait_on(&name));
+    }
+    // Stuck fix: a lost or connecting connection answers at once, the
+    // file's statements as not run.
+    if let Some(answer) = cx.update(|cx| {
+        let connection = file.read(cx).connection(cx)?;
+        let text = file.read(cx).sql(cx);
+        super::tools::connection_not_connected(connection, json!([{ "sql": text, "why": "not connected: nothing was sent" }]), cx)
+    }) {
+        return Ok(answer);
     }
     let access = cx.update(|cx| {
         let connection = file.read(cx).connection(cx)?;

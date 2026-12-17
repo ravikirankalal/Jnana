@@ -147,6 +147,9 @@ pub enum State {
     CantCommit,
     /// A code run's own ends.
     Completed,
+    /// Board AG (AGL9): a code run that returned with some of its steps
+    /// failed (Danger, ×): "Completed with errors · 1 of 2 steps failed".
+    CompletedWithErrors,
     Stopped,
     /// A code run that ended on the user's answer to a step (Deny, or a
     /// step's Cancel): nobody stopped it (QA P20-3).
@@ -165,7 +168,7 @@ impl State {
             State::Committed => MarkKind::Committed,
             State::Autocommitted => MarkKind::Autocommitted,
             State::Completed => MarkKind::Completed,
-            State::Failed | State::CantCommit => MarkKind::Failed,
+            State::Failed | State::CantCommit | State::CompletedWithErrors => MarkKind::Failed,
             State::NotRun | State::Cancelled | State::Stopped | State::Ended => MarkKind::NotRun,
             State::Refused => MarkKind::Refused,
             State::RolledBack => MarkKind::RolledBack,
@@ -184,7 +187,7 @@ impl State {
     pub fn glyph(&self) -> Option<&'static str> {
         match self {
             State::Running(_) | State::Waiting | State::Uncommitted | State::InTransaction => None,
-            State::Failed | State::CantCommit => Some("×"),
+            State::Failed | State::CantCommit | State::CompletedWithErrors => Some("×"),
             State::NotRun | State::Cancelled | State::Refused | State::Stopped | State::Ended => Some("⊘"),
             State::Committed | State::Autocommitted | State::Completed => Some("✓"),
             State::RolledBack | State::DryRolledBack => Some("↺"),
@@ -206,6 +209,7 @@ impl State {
             State::InTransaction => "In transaction".into(),
             State::CantCommit => "Can’t commit".into(),
             State::Completed => "Completed".into(),
+            State::CompletedWithErrors => "Completed with errors".into(),
             State::Stopped => "Stopped".into(),
             State::Ended => "Ended".into(),
         }
@@ -218,7 +222,7 @@ impl State {
             State::Waiting | State::Uncommitted => (Ink::Warning, Ink::Warning),
             State::Refused => (Ink::Warning, Ink::Warning),
             State::InTransaction => (Ink::Warning, Ink::Muted),
-            State::Failed | State::CantCommit => (Ink::Danger, Ink::Danger),
+            State::Failed | State::CantCommit | State::CompletedWithErrors => (Ink::Danger, Ink::Danger),
             State::NotRun | State::Cancelled | State::Stopped | State::Ended | State::DryRolledBack => (Ink::Muted, Ink::Muted),
             State::Committed | State::Autocommitted | State::Completed => (Ink::Success, Ink::Success),
             State::RolledBack => (Ink::Rose, Ink::Rose),
@@ -924,7 +928,7 @@ fn detail(f: &Facts, state: &Option<State>, sql: &str, edit: Option<String>, wai
         Some(State::Autocommitted) => prose.push((format!("{}; committed by itself.", did.clone().unwrap_or_else(|| "It ran".into())), Ink::Fg)),
         Some(State::Uncommitted) => prose.push((format!("{}; not committed yet.", did.clone().unwrap_or_else(|| "It ran".into())), Ink::Warning)),
         Some(State::InTransaction) => prose.push(("Read inside the open transaction: it sees its uncommitted changes.".into(), Ink::Muted)),
-        Some(State::Completed | State::Stopped | State::Ended) => {}
+        Some(State::Completed | State::CompletedWithErrors | State::Stopped | State::Ended) => {}
         None => {
             if let Some(e) = &edit {
                 prose.push((e.clone(), Ink::Fg));

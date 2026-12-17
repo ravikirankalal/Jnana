@@ -28,14 +28,22 @@ pub struct AgentMark {
     id: SharedString,
     agent: SharedString,
     size: Size,
+    muted: bool,
 }
 
 impl AgentMark {
+    /// In the muted icon ink: no agent is live here (it left, or none is
+    /// here; board AG, AGL3 and AGL8). Blue marks only a live agent.
+    pub fn muted(mut self) -> Self {
+        self.muted = true;
+        self
+    }
+
     /// `id` is unique per mark: its owner's id with a suffix (RailHead,
     /// EventRow and Legend derive it), never the agent's name alone, which
     /// two heads of one agent share.
     pub fn new(id: impl Into<SharedString>, agent: impl Into<SharedString>) -> Self {
-        Self { id: id.into(), agent: agent.into(), size: Size::Medium }
+        Self { id: id.into(), agent: agent.into(), size: Size::Medium, muted: false }
     }
 }
 
@@ -55,7 +63,7 @@ impl RenderOnce for AgentMark {
             .aria_label(self.agent.clone())
             .test_support()
             .flex_none()
-            .child(cell(self.size).child(Icon::new(AppIcon::Agent).with_size(self.size).text_color(Tone::Agent.fg(cx))))
+            .child(cell(self.size).child(Icon::new(AppIcon::Agent).with_size(self.size).text_color(if self.muted { cx.theme().muted_foreground } else { Tone::Agent.fg(cx) })))
     }
 }
 

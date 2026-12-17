@@ -51,7 +51,7 @@ pub fn is_offered(name: &str) -> bool {
 fn schema() -> Value {
     json!({
         "name": "codemode",
-        "description": "Runs JavaScript in Jnana's sandbox: write an async arrow function, `async () => { …; return value; }`. Globals: `jnana` (one function per Jnana tool: jnana.run, jnana.search_objects, …, same arguments and answers; a refusal throws JnanaError with code, message and hint) and `codemode` (codemode.search(words) finds functions, codemode.describe(\"jnana.run\") gives their TypeScript types; codemode.save/run/list keep code for reuse). Every SQL statement shows in the user's terminal with your reason and goes through their approvals; a step that waits for the user pauses the code. No network, files or timers. Answers completed (result, the value you return), completed_with_errors (the code ran to its end but a statement in it failed or was refused: failed counts them, message gives the first error, steps.not_done each one), paused (the run goes on: wait { run }), error or stopped, with steps counted and what did not run.",
+        "description": "Runs JavaScript in Jnana's sandbox: write an async arrow function, `async () => { …; return value; }`. Globals: `jnana` (one function per Jnana tool: jnana.run, jnana.search_objects, …, same arguments and answers; a refusal throws JnanaError with code, message and hint) and `codemode` (codemode.search(words) finds functions, codemode.describe(\"jnana.run\") gives their TypeScript types; codemode.save/run/list keep code for reuse). Put the queries for one task in one call, even when one depends on another: your code can read a query's rows and pass values into the next. Every SQL statement shows in the user's terminal with your reason and goes through their approvals; a step that waits for the user pauses the code. No network, files or timers. Answers completed (result, the value you return), completed_with_errors (the code ran to its end but some of its steps failed or were refused: failed counts them, message gives the first error, steps.not_done each one), failed (every step failed or was refused, same fields), paused (the run goes on: wait { run }), error or stopped, with steps counted and what did not run.",
         "inputSchema": {
             "type": "object",
             "properties": {
@@ -693,11 +693,14 @@ fn ended(run: &Run, f: &Finished, connected: bool) -> (Value, Option<StoppedBy>,
         Outcome::Completed { result, result_note, .. } => {
             // QA Run 11 (a4): the code ran to its end, but a statement in
             // it failed or was refused: never a plain "completed".
-            match failures(run) {
-                Some((n, message)) => {
-                    answer.insert("status".into(), json!("completed_with_errors"));
-                    answer.insert("failed".into(), json!(n));
-                    answer.insert("message".into(), json!(message));
+            // One rule for every answer: "failed" when every step failed,
+            // "completed_with_errors" when only some did.
+            let failed = failures(run);
+            match &failed {
+                Some(f) => {
+                    answer.insert("status".into(), json!(if f.all() { "failed" } else { "completed_with_errors" }));
+                    answer.insert("failed".into(), json!(f.failed));
+                    answer.insert("message".into(), json!(f.message));
                 }
                 None => {
                     answer.insert("status".into(), json!("completed"));
@@ -707,7 +710,12 @@ fn ended(run: &Run, f: &Finished, connected: bool) -> (Value, Option<StoppedBy>,
             if let Some(note) = result_note {
                 answer.insert("result_note".into(), json!(note));
             }
-            (None, "Completed".to_string(), RunOutcome::Completed, false)
+            // AGL9: the run's outcome in the run line's words.
+            let words = match &failed {
+                Some(f) => f.outcome_words(),
+                None => "Completed".to_string(),
+            };
+            (None, words, RunOutcome::Completed, false)
         }
         Outcome::Error { error, .. } => {
             answer.insert("status".into(), json!("error"));
@@ -765,7 +773,7 @@ fn ended(run: &Run, f: &Finished, connected: bool) -> (Value, Option<StoppedBy>,
 /// The steps of `run` that failed or were refused: how many, and one line
 /// saying so ("1 of 3 steps failed: ERROR:  column \"status\" does not
 /// exist"). `None` when none did.
-pub(crate) fn failures(run: &Run) -> Option<(usize, String)> {
+pub(crate) fn failures(run: &Run) -> Option<Failures> {
     let bad: Vec<&Step> = run.steps.iter().filter(|s| matches!(s.end, Some(StepEnd::Failed | StepEnd::Refused))).collect();
     let first = bad.first()?;
     let total = run.steps.len();
@@ -774,7 +782,35 @@ pub(crate) fn failures(run: &Run) -> Option<(usize, String)> {
     let steps = if total == 1 { "step".to_string() } else { "steps".to_string() };
     let why = first.error.as_ref().and_then(|e| e.get("message").and_then(Value::as_str)).map(|m| format!(": {}", m.trim())).unwrap_or_default();
     let more = if bad.len() > 1 { format!(" (step {} first; see steps.not_done)", first.n) } else { format!(" (step {})", first.n) };
-    Some((bad.len(), format!("{} of {total} {steps} {verb}{more}{why}", bad.len())))
+    Some(Failures { failed: bad.len(), total, message: format!("{} of {total} {steps} {verb}{more}{why}", bad.len()) })
+}
+
+/// A run's steps that failed or were refused, of all its steps.
+pub(crate) struct Failures {
+    pub failed: usize,
+    pub total: usize,
+    /// "1 of 3 steps failed (step 2): ERROR: …", for the agent.
+    pub message: String,
+}
+
+impl Failures {
+    /// Every step failed: the run failed.
+    pub fn all(&self) -> bool {
+        self.failed >= self.total
+    }
+
+    /// "1 of 2 steps failed" (board AG, AGL9).
+    pub fn count_words(&self) -> String {
+        let steps = if self.total == 1 { "step" } else { "steps" };
+        format!("{} of {} {steps} failed", self.failed, self.total)
+    }
+
+    /// The run's outcome in the board's words: "Completed with errors · 1
+    /// of 2 steps failed", "Failed · 2 of 2 steps failed".
+    pub fn outcome_words(&self) -> String {
+        let lead = if self.all() { "Failed" } else { "Completed with errors" };
+        format!("{lead} · {}", self.count_words())
+    }
 }
 
 /// A run that ended `error` because its last step threw what the user
@@ -932,7 +968,12 @@ pub fn run_on(connection: Uuid, cx: &App) -> Option<(crate::agent_status::RunFac
                         None => RunEndBy::Error,
                     }
                 }
-                None => RunEndBy::Completed,
+                // AGL9: a run that returned with failed steps says so.
+                None => match failures(run) {
+                    Some(f) if f.all() => RunEndBy::Failed { failed: f.failed, total: f.total },
+                    Some(f) => RunEndBy::CompletedWithErrors { failed: f.failed, total: f.total },
+                    None => RunEndBy::Completed,
+                },
                 Some(StoppedBy::User) => RunEndBy::You,
                 Some(StoppedBy::Agent) => RunEndBy::Agent(run.agent.clone()),
                 Some(StoppedBy::Limit) => RunEndBy::Limit,
@@ -1005,6 +1046,11 @@ pub(crate) fn run_head_words(run: &Run) -> (String, Option<String>) {
         true => format!("{} · {} done, the rest not run", e.outcome, c.done),
         // N9 (Phase 18 QA): never a plain "Completed · 1 done" when steps
         // failed: every count that isn't zero, as the agent was told.
+        // AGL9: the outcome already says how many failed.
+        false if failures(run).is_some() => {
+            let f = failures(run).expect("checked");
+            format!("{}{}", f.outcome_words(), last_ran_words(run).unwrap_or_default())
+        }
         false => match run_tally_words(run) {
             Some(words) => format!("{} · {words}{}", e.outcome, last_ran_words(run).unwrap_or_default()),
             None => e.outcome.clone(),
@@ -1166,6 +1212,8 @@ fn head_facts(run: &Run) -> RunHeadFacts {
             // The user's own Cancel or Esc ended it: theirs, not a failure.
             (None, Some("error")) if user_ended(run, e.answer.pointer("/error/code").and_then(Value::as_str).unwrap_or_default()).is_some() => Tone::Muted,
             (None, Some("error")) => Tone::Danger,
+            // AGL9: a step failed: Danger, never "Completed".
+            _ if failures(run).is_some() => Tone::Danger,
             _ if run_had_trouble(run) => Tone::Warning,
             _ => Tone::Success,
         },
@@ -1226,7 +1274,13 @@ fn run_head_state(run: &Run) -> (crate::agent_log::State, Option<String>) {
             }
             None => (State::Failed, tally),
         },
-        None => (State::Completed, tally),
+        // AGL9: Activity's run group says what the panel says: "1 of 2
+        // steps failed", failed when every step did; never "Completed".
+        None => match failures(run) {
+            Some(f) if f.all() => (State::Failed, Some(f.count_words())),
+            Some(f) => (State::CompletedWithErrors, Some(f.count_words())),
+            None => (State::Completed, tally),
+        },
     }
 }
 
@@ -1421,10 +1475,18 @@ mod tests {
         let mut bad = test_step(1, "run", Some(StepEnd::Failed));
         bad.error = Some(json!({ "code": "db_error", "message": "ERROR:  column \"status\" does not exist" }));
         run.steps = vec![bad];
-        let (a, ..) = ended(&run, &finished(Outcome::Completed { result: Value::Null, result_note: None, logs: vec![] }), true);
-        assert_eq!((a["status"].as_str(), a["failed"].as_u64()), (Some("completed_with_errors"), Some(1)));
+        let (a, _, words, ..) = ended(&run, &finished(Outcome::Completed { result: Value::Null, result_note: None, logs: vec![] }), true);
+        // One rule: every step failed, so the run failed.
+        assert_eq!((a["status"].as_str(), a["failed"].as_u64()), (Some("failed"), Some(1)));
         assert_eq!(a["message"], "1 of 1 step failed (step 1): ERROR:  column \"status\" does not exist");
         assert_eq!(a["steps"]["failed"], json!(1), "the per-step detail stays");
+        assert_eq!(words, "Failed · 1 of 1 step failed");
+        // Only some failed: completed_with_errors.
+        run.steps.insert(0, test_step(1, "run", Some(StepEnd::Done)));
+        run.steps[1].n = 2;
+        let (a, _, words, ..) = ended(&run, &finished(Outcome::Completed { result: Value::Null, result_note: None, logs: vec![] }), true);
+        assert_eq!((a["status"].as_str(), a["failed"].as_u64()), (Some("completed_with_errors"), Some(1)));
+        assert_eq!(words, "Completed with errors · 1 of 2 steps failed");
     }
 
     /// QA pass 3: the step a Stop cut off counts not_run, as the answer's
@@ -1469,10 +1531,15 @@ mod tests {
         assert!(run_had_trouble(&run), "0 done, 1 not run is no success");
         run.steps[2].end = Some(StepEnd::Done);
         assert!(!run_had_trouble(&run));
-        // N9: failed steps are said, never a plain Completed.
+        // N9, board AG (AGL9): failed steps are said, never "Completed".
         run.steps[1].end = Some(StepEnd::Failed);
         run.steps[2].end = Some(StepEnd::Failed);
-        assert_eq!(run_head_words(&run).1.as_deref(), Some("Completed · 1 done, 2 failed"));
+        assert_eq!(run_head_words(&run).1.as_deref(), Some("Completed with errors · 2 of 3 steps failed"));
+        assert_eq!(run_head_state(&run), (crate::agent_log::State::CompletedWithErrors, Some("2 of 3 steps failed".into())));
+        assert_eq!(head_facts(&run).tone, jnana_ui::Tone::Danger);
+        run.steps[0].end = Some(StepEnd::Failed);
+        assert_eq!(run_head_words(&run).1.as_deref(), Some("Failed · 3 of 3 steps failed"));
+        run.steps[0].end = Some(StepEnd::Done);
         assert!(run_had_trouble(&run));
         run.steps[1].end = Some(StepEnd::Done);
         run.steps[2].end = Some(StepEnd::Declined);

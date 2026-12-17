@@ -641,6 +641,14 @@ async fn ask_to_run(client: ClientId, args: &Value, t: &Target, cx: &mut AsyncAp
     let engine = cx.update(|cx| tab.read(cx).engine());
     let names = super::names::require(args, &sql, engine)?;
     let name = names.first().cloned().unwrap_or_default();
+    // Stuck fix: on a lost or connecting terminal nothing is handed over;
+    // the answer says why at once, with the statement as not run.
+    if let Some(answer) = cx.update(|cx| super::tools::not_connected_answer(&tab, &sql, cx)) {
+        if answer["status"] == "not_connected" {
+            cx.update(|cx| tab.update(cx, |tab, cx| tab.open_now(cx)));
+        }
+        return Ok(answer);
+    }
     show_tab(&tab, t, cx)?;
     let connection = cx.update(|cx| tab.read(cx).connection());
     let waiting = AgentState::Waiting("Asked you to run a statement".into());

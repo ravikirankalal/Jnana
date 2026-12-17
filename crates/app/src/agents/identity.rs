@@ -152,6 +152,15 @@ pub fn register(sessions: &mut Sessions, token: &str, args: &Value, now: DateTim
             return Err(err(Code::BadArgs, format!("This session is {have}; only the user can rename it")).hint(format!("keep using {have}")));
         }
         None => {
+            // QA Run 11b: the name is a session's that left and can still
+            // resume (a drop, or a goodbye with a transaction open): said
+            // plainly, never as another agent's.
+            if let Some((left, until)) = holder_of_name(sessions, &name, Some(token), now).and_then(|t| sessions.get(t)).and_then(|s| s.left()) {
+                let (left, until) = (super::sessions::ist(left), super::sessions::ist(until));
+                return Err(err(Code::NameTaken, format!("{name} left at {left} and can resume until {until}; call resume with its session token"))
+                    .hint("resume { session } with the token open_terminal gave; list_tabs with resumable: true if you lost it")
+                    .with(json!({ "left_at": left, "resumable_until": until })));
+            }
             if holder_of_name(sessions, &name, Some(token), now).is_some() {
                 let free = suggest(&name, |n| holder_of_name(sessions, n, Some(token), now).is_some());
                 return Err(err(Code::NameTaken, format!("{name} is another agent session's name")).hint(format!("use another name, e.g. {free}")).with(json!({ "suggestion": free })));
@@ -197,7 +206,7 @@ pub fn take_renamed(sessions: &mut Sessions, token: &str) -> Option<Value> {
 pub fn tool_list() -> Vec<Value> {
     vec![json!({
         "name": "register",
-        "description": "Names your session before any other tool (every other tool answers needs_name until you do). name: one word, a proper noun ending in Bot, letters and digits, up to 20 characters, e.g. RaviBot; pick one that says who you are, since several agent sessions may be connected at once. The user sees this name wherever your work shows. purpose: optional, one sentence on what you are here for, shown in your details. Registering again with the same name answers registered again; only the user can rename you, and your next answer then says renamed. A name another live session has (or one that left and can still resume) is refused with name_taken and a free one suggested. After resume, your session keeps its name.",
+        "description": "Names your session before any other tool (every other tool answers needs_name until you do). name: one word, a proper noun ending in Bot, letters and digits, up to 20 characters, e.g. RaviBot; pick one that says who you are, since several agent sessions may be connected at once. The user sees this name wherever your work shows. purpose: optional, one sentence on what you are here for, shown in your details. Registering again with the same name answers registered again; only the user can rename you, and your next answer then says renamed. A name another live session has is refused with name_taken and a free one suggested. A name of a session that left and can still resume (it dropped, or said goodbye with a transaction of its own open) is refused with name_taken saying when it left and until when it can resume: call resume with that session's token. A session that said goodbye cleanly frees its name at once. After resume, your session keeps its name.",
         "inputSchema": {
             "type": "object",
             "properties": {
@@ -275,7 +284,11 @@ mod tests {
         assert_eq!(register(&mut s, &b, &json!({ "name": "OrdersBot" }), at(1)).unwrap_err().hint.as_deref(), Some("use another name, e.g. Orders2Bot"));
         // It left: still taken within its 15-minute grace.
         s.detach(1, at(2));
-        assert_eq!(register(&mut s, &b, &json!({ "name": "OrdersBot" }), at(10)).unwrap_err().code, Code::NameTaken);
+        let e = register(&mut s, &b, &json!({ "name": "OrdersBot" }), at(10)).unwrap_err();
+        assert_eq!(e.code, Code::NameTaken);
+        // QA Run 11b: said plainly, with no other agent named.
+        assert!(e.message.starts_with("OrdersBot left at ") && e.message.ends_with("; call resume with its session token"), "{}", e.message);
+        assert!(e.message.contains(" and can resume until "), "{}", e.message);
         // Past the grace: free.
         assert!(register(&mut s, &b, &json!({ "name": "OrdersBot" }), at(20)).is_ok());
     }

@@ -334,14 +334,21 @@ impl AgentSteps {
 
     /// Agent `agent`'s client went away: "left (its session ended)" where
     /// it was.
-    pub fn left(&mut self, agent: &str, cx: &mut Context<Self>) {
+    /// QA Run 11b: a clean leave (goodbye) reads "{agent} left" (AGL3); a
+    /// drop, which can resume, "{agent} dropped · can resume until 00:24"
+    /// (`resume_until`).
+    pub fn left(&mut self, agent: &str, resume_until: Option<DateTime<Local>>, cx: &mut Context<Self>) {
         let here: Vec<Uuid> = self.by_connection.iter().filter(|(_, c)| c.present && c.agent == agent).map(|(id, _)| *id).collect();
+        let title = match resume_until {
+            Some(until) => format!("{agent} dropped · can resume until {}", until.format("%H:%M")),
+            None => format!("{agent} left"),
+        };
         for connection in here {
             let c = self.conn(connection);
             c.present = false;
             c.left = Some(Local::now());
             c.working = None;
-            self.push(connection, Entry::presence(RunBy::Agent, Some(agent), format!("{agent} left (its session ended)"), ""), cx);
+            self.push(connection, Entry::presence(RunBy::Agent, Some(agent), title.clone(), ""), cx);
         }
     }
 
@@ -668,10 +675,10 @@ mod tests {
             s.push(a, Entry { step: Some(1), title: "Ran".into(), ..Entry::default() }, cx);
             s.read(a, "Claude Code", None, None, cx);
             assert_eq!(s.entries(a).len(), 4, "a read after a step is a new line");
-            s.left("Claude Code", cx);
+            s.left("Claude Code", None, cx);
             s.stopped(a, cx);
             let titles: Vec<&str> = s.entries(a).iter().map(|e| e.title.as_str()).collect();
-            assert_eq!(titles.last(), Some(&"Claude Code left (its session ended)"), "left once; nothing to stop after");
+            assert_eq!(titles.last(), Some(&"Claude Code left"), "left once; nothing to stop after");
             s.arrive(a, cx);
             s.stopped(a, cx);
             let titles: Vec<&str> = s.entries(a).iter().rev().take(2).map(|e| e.title.as_str()).collect();

@@ -240,6 +240,14 @@ pub struct Workspace {
     /// Connections an agent worked on where the user chose another sidebar view
     /// than the Agent page (which is shown there by default).
     agent_page_closed: std::collections::HashSet<Uuid>,
+    /// Board AG (AGL5): ⌘⇧A, the palette or a toast opened the Agent panel
+    /// before any agent connected this run: its empty state shows, with
+    /// the rail's icon (grey) while it is open.
+    agent_forced: bool,
+    /// QA Run 11b D1: each finished block of a terminal that closed, as the
+    /// Agent panel read it, so its step keeps its outcome (Failed, its
+    /// time) after the terminal is gone.
+    agent_block_memo: HashMap<(gpui_kit::EntityId, u64), jnana_terminal::BlockFacts>,
     /// The last save's outcome in the status bar, and the timer that clears it.
     save_status: Option<SaveStatus>,
     save_status_clear: Option<gpui_kit::Task<()>>,
@@ -626,6 +634,8 @@ impl Workspace {
             scripts_view,
             sidebar_view: SidebarView::default(),
             agent_page_closed: Default::default(),
+            agent_forced: false,
+            agent_block_memo: HashMap::new(),
             save_status: None,
             save_status_clear: None,
             query_tabs_scroll: gpui_kit::ScrollHandle::new(),
@@ -810,7 +820,7 @@ impl Workspace {
         let worked = front.filter(|c| agent_ui::agent_worked_here(*c, cx));
         match worked {
             Some(c) if !self.agent_page_closed.contains(&c) => SidebarView::Agent,
-            _ if self.sidebar_view == SidebarView::Agent && !front.is_some_and(|c| agent_ui::agent_page_here(c, cx)) => SidebarView::Database,
+            _ if self.sidebar_view == SidebarView::Agent && !self.agent_forced && !front.is_some_and(|c| agent_ui::agent_page_here(c, cx)) => SidebarView::Database,
             _ => self.sidebar_view,
         }
     }
@@ -1062,6 +1072,9 @@ impl Workspace {
     /// Shows `view` in the sidebar, showing the sidebar when it is hidden.
     fn show_sidebar_view(&mut self, view: SidebarView, cx: &mut Context<Self>) {
         self.sidebar_view = view;
+        if view != SidebarView::Agent {
+            self.agent_forced = false;
+        }
         if let Some(c) = self.conns.active_id().filter(|c| agent_ui::agent_page_here(*c, cx)) {
             if view == SidebarView::Agent {
                 self.agent_page_closed.remove(&c);
@@ -2758,9 +2771,10 @@ impl Workspace {
             .child(button("rail-connections", AppIcon::Connections, "Connections", SidebarView::Connections, Box::new(ShowConnectionsView)))
             .child(button("rail-database", AppIcon::Database, "Database", SidebarView::Database, Box::new(ShowDatabaseView)))
             .child(button("rail-scripts", AppIcon::Scripts, "Scripts", SidebarView::Scripts, Box::new(ShowScriptsView)))
-            // The Agent page, while an agent is connected or worked on the
-            // connection in front (board AN: no agent mode).
-            .when(self.conns.active_id().is_some_and(|c| agent_ui::agent_page_here(c, cx)), |d| {
+            // The Agent page: once an agent has connected this run, on every
+            // connection, for the rest of the run (board AG); before that,
+            // while ⌘⇧A shows its empty state (AGL5).
+            .when(self.agent_panel_here(cx), |d| {
                 let selected = self.show_sidebar && shown == SidebarView::Agent;
                 // Blue while an agent is connected, like the status bar's line.
                 let connected = crate::agents::any_connected(cx);
@@ -2789,7 +2803,7 @@ impl Workspace {
         let theme = cx.theme().clone();
         let view = self.shown_sidebar_view(cx);
         if view == SidebarView::Agent
-            && let Some(connection) = self.conns.active_id().filter(|c| agent_ui::agent_page_here(*c, cx))
+            && let Some(connection) = self.conns.active_id().filter(|_| self.agent_panel_here(cx))
         {
             return self.render_agent_page(connection, cx);
         }
