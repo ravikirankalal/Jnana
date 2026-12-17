@@ -308,7 +308,7 @@ async fn table_read(client: ClientId, args: &Value, t: &Target, cx: &mut AsyncAp
         if cx.update(|cx| tab.read(cx).results_controls().read(cx).agent_ready()) {
             let mut out = rows_json(&tab, offset, max_rows(args), cx);
             // The tab's own time its rows arrived (never a guess).
-            let at = cx.update(|cx| tab.read(cx).results_controls().read(cx).loaded_at());
+            let at = cx.update(|cx| tab.read(cx).results_controls().read(cx).loaded_at(cx));
             out["note"] = json!(loaded_rows_note(&answer, at));
             out["connection_status"] = answer["status"].clone();
             return Ok(out);

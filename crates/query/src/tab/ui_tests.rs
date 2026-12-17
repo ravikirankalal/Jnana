@@ -1406,6 +1406,29 @@ mod pending_edits {
         assert_eq!(changes.first().map(|c| (c.kind, c.row)), Some((PendingKind::Delete, Some(0))));
     }
 
+    /// table_read's note: the table tab says when the rows on show were
+    /// fetched. Its load's completion sets it; a refresh that returns the
+    /// same rows into the same grid moves it on; a new run's grid has its
+    /// own.
+    #[gpui_kit::test]
+    fn the_table_tab_knows_when_its_rows_were_loaded(cx: &mut TestAppContext) {
+        let (tab, controls, mut vcx) = editing(cx);
+        let loaded = |vcx: &mut VisualTestContext| controls.read_with(vcx, |c, cx| c.loaded_at(cx));
+        let first = loaded(&mut vcx).expect("the load completed");
+        std::thread::sleep(std::time::Duration::from_millis(2));
+        controls.update(&mut vcx, |c, cx| c.refetch_same_rows_for_test(cx));
+        let again = loaded(&mut vcx).expect("still loaded");
+        assert!(again > first, "the same rows fetched again: a later time ({first} → {again})");
+        // A new run of the table query: its own grid, its own time.
+        std::thread::sleep(std::time::Duration::from_millis(2));
+        let events = rows(0, SQL, &[("id", "int4"), ("email", "text")], &[&[Some("1"), Some("a@x.org")]], false);
+        tab.update_in(&mut vcx, |t, window, cx| t.replay_table_run(Engine::Postgres, events, window, cx));
+        vcx.run_until_parked();
+        vcx.update(|window, cx| window.render_frame(cx));
+        let rerun = loaded(&mut vcx).expect("the re-run completed");
+        assert!(rerun > again, "{again} → {rerun}");
+    }
+
     #[gpui_kit::test]
     fn rerunning_the_table_query_asks_before_dropping_edits(cx: &mut TestAppContext) {
         let (tab, controls, mut vcx) = editing(cx);

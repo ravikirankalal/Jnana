@@ -208,6 +208,8 @@ pub struct ResultsGrid {
     header_menu: Option<HeaderMenu>,
     /// The data column whose column menu (the controls') is open.
     menu_column: Option<usize>,
+    /// When the last fetch into this grid completed ([`Self::loaded_at`]).
+    loaded_at: Option<chrono::DateTime<chrono::Local>>,
 }
 
 impl ResultsGrid {
@@ -249,7 +251,26 @@ impl ResultsGrid {
             hovered_header: None,
             header_menu: None,
             menu_column: None,
+            loaded_at: None,
         }
+    }
+
+    /// A fetch into this grid completed at `at` (its stream ended, a page
+    /// came in, a refresh replaced the rows, the same rows included).
+    pub fn mark_loaded(&mut self, at: chrono::DateTime<chrono::Local>) {
+        self.loaded_at = Some(at);
+    }
+
+    /// When the last fetch into this grid completed; `None` while its
+    /// first fetch is still streaming.
+    pub fn loaded_at(&self) -> Option<chrono::DateTime<chrono::Local>> {
+        self.loaded_at
+    }
+
+    /// Test hook: the rows as fetched (for a refresh of the same rows).
+    #[cfg(any(test, feature = "test-support"))]
+    pub fn cells_for_test(&self) -> Vec<Option<Box<str>>> {
+        self.cells.as_ref().clone()
     }
 
     /// The data column whose column menu is open (its header stays
@@ -1852,6 +1873,25 @@ impl TableDelegate for ResultsGrid {
 mod tests {
     use super::*;
     use jnana_db::sql::{Filter, FilterOp, TableRef};
+
+    /// table_read's "rows loaded at HH:MM": every completed fetch moves the
+    /// time, a refresh that returns the same rows into the same grid too;
+    /// a grid still streaming its first fetch has none.
+    #[test]
+    fn every_completed_fetch_moves_loaded_at() {
+        use chrono::TimeZone as _;
+        let at = |s: u32| chrono::Local.with_ymd_and_hms(2026, 12, 18, 10, 0, s).single().expect("a local time");
+        let mut g = grid(&[[Some("1"), Some("a")]]);
+        assert_eq!(g.loaded_at(), None, "its first fetch hasn't completed");
+        g.mark_loaded(at(1));
+        assert_eq!(g.loaded_at(), Some(at(1)));
+        // A refresh returns the very same rows into the same grid.
+        let same = g.cells_for_test();
+        g.replace_rows(same, false);
+        g.mark_loaded(at(7));
+        assert_eq!(g.loaded_at(), Some(at(7)), "the same rows, a later fetch: the later time");
+        assert_eq!(g.fetched_rows(), 1);
+    }
 
     #[test]
     fn the_pin_item_follows_the_column() {

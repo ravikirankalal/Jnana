@@ -130,27 +130,6 @@ struct TableInfo {
     target: TableRef,
 }
 
-/// When the rows on show last arrived: set when a grid is put on show, and
-/// moved on whenever more rows arrive in it (a stream, Load more).
-#[derive(Debug, Default, Clone, PartialEq)]
-struct LoadedAt {
-    at: Option<chrono::DateTime<chrono::Local>>,
-    rows: usize,
-}
-
-impl LoadedAt {
-    fn new_grid(&mut self, rows: usize, now: chrono::DateTime<chrono::Local>) {
-        *self = Self { at: Some(now), rows };
-    }
-
-    fn rows(&mut self, rows: usize, now: chrono::DateTime<chrono::Local>) {
-        if rows != self.rows {
-            self.rows = rows;
-            self.at = Some(now);
-        }
-    }
-}
-
 /// The grid on show and where it came from.
 struct Shown {
     table: WeakEntity<TableState<ResultsGrid>>,
@@ -212,8 +191,6 @@ pub struct ResultsControls {
     aggregates: std::collections::HashMap<String, column_menu::RunningAggregate>,
     /// A table tab's column menu, open under a header's ⌄.
     column_menu: Option<column_menu::OpenColumnMenu>,
-    /// When the rows on show last arrived ([`Self::loaded_at`]).
-    loaded: LoadedAt,
     _meta_task: Option<Task<()>>,
     _subscriptions: Vec<Subscription>,
 }
@@ -264,18 +241,38 @@ impl ResultsControls {
             pending_view: None,
             aggregates: Default::default(),
             column_menu: None,
-            loaded: LoadedAt::default(),
             _meta_task: None,
             _subscriptions: subscriptions,
         }
     }
 
-    /// When the rows the grid shows now last arrived: the end of the fetch
-    /// that put them there (a run of the table query, the user's or an
-    /// agent's, Load more or Load all, or the user's own statement), in
-    /// local time. `None` before any rows were shown.
-    pub fn loaded_at(&self) -> Option<chrono::DateTime<chrono::Local>> {
-        self.loaded.at
+    /// When the fetch that last put rows in the grid on show completed (a
+    /// run of the table query, the user's or an agent's, a refresh, Load
+    /// more or Load all, or the user's own statement), in local time. Every
+    /// completed fetch moves it, the same rows again included. `None`
+    /// while nothing is shown or its fetch hasn't completed yet.
+    pub fn loaded_at(&self, cx: &App) -> Option<chrono::DateTime<chrono::Local>> {
+        let grid = self.shown.as_ref()?.table.upgrade()?;
+        grid.read(cx).delegate().loaded_at()
+    }
+
+    /// A fetch into `grid` completed: its rows are as of now.
+    fn fetch_completed(grid: &Entity<TableState<ResultsGrid>>, cx: &mut App) {
+        grid.update(cx, |t, _| t.delegate_mut().mark_loaded(chrono::Local::now()));
+    }
+
+    /// Test hook: the grid on show gets a completed fetch of the rows it
+    /// already holds (a refresh that returned the same rows).
+    #[cfg(any(test, feature = "test-support"))]
+    pub fn refetch_same_rows_for_test(&mut self, cx: &mut Context<Self>) {
+        if let Some(grid) = self.shown.as_ref().and_then(|s| s.table.upgrade()) {
+            grid.update(cx, |t, _| {
+                let cells = t.delegate().cells_for_test();
+                let truncated = t.delegate().truncated();
+                t.delegate_mut().replace_rows(cells, truncated);
+            });
+            Self::fetch_completed(&grid, cx);
+        }
     }
 
     /// Whether Run shows its "not yet run" dot (the tab's last load failed
@@ -409,13 +406,7 @@ impl ResultsControls {
         } else {
             table.read(cx).delegate().truncated()
         };
-        // A new grid on show: its rows arrived now (more may stream in).
-        let rows = table.read(cx).delegate().fetched_rows();
-        self.loaded.new_grid(rows, chrono::Local::now());
         let subscription = cx.observe(table, |this, table, cx| {
-            // Rows that arrived since (a stream, Load more): the time moves.
-            let rows = table.read(cx).delegate().fetched_rows();
-            this.loaded.rows(rows, chrono::Local::now());
             // A streamed fetch grows the grid: keep "Load more" honest and
             // the find count current.
             let limit = this.query.limit;
@@ -1235,6 +1226,7 @@ impl ResultsControls {
                                         }
                                         cx.notify();
                                     });
+                                    Self::fetch_completed(&grid, cx);
                                     if let Some(shown) = this.shown.as_mut() {
                                         shown.paged = true;
                                         shown.has_more = if from_table { got >= rows && !everything } else { truncated };
@@ -2294,25 +2286,6 @@ impl Render for FilterPanel {
 #[cfg(test)]
 mod tests {
     use super::*;
-
-    #[test]
-    fn loaded_at_follows_the_rows_on_show() {
-        use chrono::TimeZone as _;
-        let at = |s: u32| chrono::Local.with_ymd_and_hms(2026, 12, 18, 10, 0, s).single().expect("a local time");
-        let mut l = LoadedAt::default();
-        assert_eq!(l.at, None, "nothing shown yet");
-        l.new_grid(100, at(1));
-        assert_eq!(l.at, Some(at(1)));
-        // The grid re-renders with the same rows: the time stays.
-        l.rows(100, at(5));
-        assert_eq!(l.at, Some(at(1)));
-        // Load more brings rows: the time moves.
-        l.rows(200, at(9));
-        assert_eq!(l.at, Some(at(9)));
-        // A new run's grid starts over.
-        l.new_grid(50, at(20));
-        assert_eq!((l.at, l.rows), (Some(at(20)), 50));
-    }
 
     fn f(op: FilterOp, ty: &str, v: &str) -> Filter {
         Filter::new("c", ty, op, v)

@@ -2541,6 +2541,8 @@ impl QueryTab {
                         if let OutputBody::Rows(table) = &output.body {
                             table.update(cx, |t, cx| {
                                 t.delegate_mut().set_truncated(truncated);
+                                // Its fetch completed: the rows are as of now.
+                                t.delegate_mut().mark_loaded(chrono::Local::now());
                                 cx.notify();
                             });
                         }
