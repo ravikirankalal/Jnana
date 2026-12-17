@@ -4093,12 +4093,20 @@ mod ui_tests {
         let opened = pump_until(cx, 30, |cx| tab.read_with(cx, |t, _| t.link_state() == super::super::LinkState::Open));
         assert!(opened, "opens through the proxy: {}", tab.read_with(cx, |t, cx| seen_now(t, cx)));
         assert_eq!(tab.read_with(cx, |t, cx| t.header_state(cx).1), "Connected");
+        assert_eq!(tab.read_with(cx, |t, _| t.lost_since()), None, "open: never lost");
 
         proxy.kill();
         // A statement finds the session gone.
         cx.update_window(window, |_, window, cx| tab.update(cx, |t, cx| t.submit("select 1;", window, cx))).expect("the test window is open");
-        let lost = pump_until(cx, 60, |cx| tab.read_with(cx, |t, _| !t.is_running() && t.link_state() == super::super::LinkState::Lost));
+        // (session_lost: a look that stamps nothing; this tab is never drawn,
+        // as one behind another tab.)
+        let lost = pump_until(cx, 60, |cx| tab.read_with(cx, |t, _| !t.is_running() && t.session_lost()));
         assert!(lost, "found lost: {}", tab.read_with(cx, |t, cx| seen_now(t, cx)));
+        // CS6: the time of the loss, stamped by its event while hidden, not
+        // when it is first read (the status bar would say "just now").
+        std::thread::sleep(std::time::Duration::from_millis(500));
+        let since = tab.read_with(cx, |t, _| t.lost_since()).expect("lost since");
+        assert!(since.elapsed() >= std::time::Duration::from_millis(450), "stamped at the loss: {} ms ago", since.elapsed().as_millis());
         tab.read_with(cx, |t, cx| {
             let seen = seen_now(t, cx);
             assert_eq!(t.header_state(cx).1, "Session lost", "{seen}");
@@ -4107,6 +4115,11 @@ mod ui_tests {
             assert_eq!(t.prompt_mode(cx), super::super::offline::PromptMode::Down(super::super::Offline::SessionLost), "{seen}");
             assert!(t.session().is_some(), "kept (its pid, what it held): {seen}");
         });
+        // CS6: when it was first seen lost, the same on every read.
+        let first = tab.read_with(cx, |t, _| t.lost_since());
+        assert!(first.is_some(), "lost since a moment");
+        std::thread::sleep(std::time::Duration::from_millis(20));
+        assert_eq!(tab.read_with(cx, |t, _| t.lost_since()), first, "kept, not reset on each read");
         // An agent comes back and runs: refused at once, not waiting.
         tab.update(cx, |t, cx| t.set_agent(jnana_db::AgentSession { name: "Claude Code".into(), read_only: true, ask_writes: false }, cx));
         let before = tab.read_with(cx, |t, _| t.blocks.len());
@@ -4119,6 +4132,9 @@ mod ui_tests {
             assert_eq!(b.mark, Mark::Refused, "{seen}");
             assert!(b.lines.iter().any(|l| l.text.starts_with("Not run · not connected") && l.text.contains("session was lost")), "{seen}");
         });
+        // Reconnect drops the lost session: no longer "lost since".
+        tab.update(cx, |t, cx| t.try_again(cx));
+        assert_eq!(tab.read_with(cx, |t, _| t.lost_since()), None, "cleared on reopen");
         cx.update(|cx| ConnectionRegistry::global(cx).update(cx, |r, cx| r.disconnect(id, cx)));
         pump_until(cx, 2, |_| false);
     }

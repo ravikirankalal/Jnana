@@ -150,7 +150,9 @@ pub enum Outcome {
     /// error (not retried: trying again wouldn't change it).
     NotConnected { reason: &'static str, detail: String, attempts: u8, retry_after: SystemTime },
     /// The user stopped it after `attempts`.
-    Stopped { attempts: u8 },
+    /// `button`: the user's button left for it (board CS): Reconnect for
+    /// a lost session, Retry for a failed or closed open.
+    Stopped { attempts: u8, button: &'static str },
     /// Not run: the password was refused at `refused_at` and hasn't
     /// changed since.
     PasswordRefused { refused_at: SystemTime },
@@ -203,7 +205,7 @@ pub fn answer(outcome: &Outcome, name: &str) -> Res {
                 "note": note,
             })))
         }
-        Outcome::Stopped { attempts } => {
+        Outcome::Stopped { attempts, .. } => {
             let note = "The user stopped your reconnect. Nothing ran.";
             Err(err(Code::Declined, note).with(json!({ "status": "stopped", "by": "user", "attempts": attempts, "note": note })))
         }
@@ -407,7 +409,7 @@ async fn reconnect_terminal(agent: &str, tab: &Entity<TerminalTab>, why: &str, t
         if let Some(gap) = after
             && !wait_unless_stopped(gap, &stop, cx).await
         {
-            break Outcome::Stopped { attempts };
+            break Outcome::Stopped { attempts, button: stopped_button(lost.is_some()) };
         }
         attempts += 1;
         let n = attempts;
@@ -460,7 +462,7 @@ async fn reconnect_terminal(agent: &str, tab: &Entity<TerminalTab>, why: &str, t
                     // since is closed here.
                     cancel_terminal_open(tab, agent, cx);
                 });
-                break Outcome::Stopped { attempts: n };
+                break Outcome::Stopped { attempts: n, button: stopped_button(lost.is_some()) };
             }
             Some(Ok(pid)) => {
                 let back = SystemTime::now();
@@ -577,7 +579,7 @@ async fn reconnect_connection(agent: &str, id: Uuid, why: &str, cx: &mut AsyncAp
             break Outcome::NotConnected { reason: "not_answering", detail: detail_of(&last_error), attempts, retry_after: SystemTime::now() + RETRY_AFTER };
         }
         if attempts > 0 && !wait_unless_stopped(GAPS[usize::from(attempts) - 1], &stop, cx).await {
-            break Outcome::Stopped { attempts };
+            break Outcome::Stopped { attempts, button: stopped_button(lost) };
         }
         attempts += 1;
         let n = attempts;
@@ -595,7 +597,7 @@ async fn reconnect_connection(agent: &str, id: Uuid, why: &str, cx: &mut AsyncAp
         match result {
             None => {
                 cx.update(|cx| cancel_connection_open(id, cx));
-                break Outcome::Stopped { attempts: n };
+                break Outcome::Stopped { attempts: n, button: stopped_button(lost) };
             }
             Some(Ok(pid)) => break Outcome::Connected { pid, attempts: n },
             Some(Err(e)) => match kind_of(&e) {
@@ -777,13 +779,21 @@ async fn race_stop<T: 'static>(task: gpui_kit::Task<T>, stop: &Rc<Cell<bool>>, c
     }
 }
 
+/// Board CS: the user's button once they stopped the agent's reconnect:
+/// Reconnect for a lost session (reconnected in place, still lost), Retry
+/// for a failed or closed open.
+fn stopped_button(lost: bool) -> &'static str {
+    let action = if lost { jnana_ui::status::ConnAction::Reconnect } else { jnana_ui::status::ConnAction::Retry };
+    action.label()
+}
+
 /// The terminal's closing line when it didn't connect.
 fn end_line(agent: &str, outcome: &Outcome) -> Option<String> {
     match outcome {
         Outcome::NotConnected { retry_after, attempts, .. } => {
             Some(format!("{agent}’s reconnect: not connected after {attempts} of {ATTEMPTS} attempts · nothing ran. It may try again after {}.", clock_s(*retry_after)))
         }
-        Outcome::Stopped { attempts } => Some(format!("You stopped {agent}’s reconnect after attempt {attempts} · nothing ran. Try again is yours.")),
+        Outcome::Stopped { attempts, button } => Some(format!("You stopped {agent}’s reconnect after attempt {attempts} · nothing ran. {button} is yours.")),
         Outcome::PasswordRefused { .. } => Some(format!("{agent}’s reconnect: the password was refused · nothing ran. Enter password… is yours.")),
         _ => None,
     }
@@ -840,7 +850,7 @@ pub fn activity_words(agent: &str, what: &str, outcome: &Outcome) -> (String, St
             format!("{agent}’s reconnect: didn’t connect"),
             format!("Attempt {attempts} of {ATTEMPTS} · {detail} · nothing ran"),
         ),
-        Outcome::Stopped { attempts } => (format!("You stopped {agent}’s reconnect"), format!("After attempt {attempts} · Try again stayed yours")),
+        Outcome::Stopped { attempts, button } => (format!("You stopped {agent}’s reconnect"), format!("After attempt {attempts} · {button} stayed yours")),
         Outcome::PasswordRefused { refused_at } => (
             format!("{agent}’s reconnect: not run"),
             format!("The password was refused at {} and hasn’t changed since", jnana_ui::status::clock(*refused_at)),
@@ -928,7 +938,7 @@ mod tests {
 
     #[test]
     fn stopped_and_refused_answer_as_board_f4() {
-        let v = answer(&Outcome::Stopped { attempts: 1 }, "Shop Bad").unwrap_err().to_json();
+        let v = answer(&Outcome::Stopped { attempts: 1, button: "Retry" }, "Shop Bad").unwrap_err().to_json();
         assert_eq!((v["status"].as_str(), v["by"].as_str(), v["attempts"].as_u64()), (Some("stopped"), Some("user"), Some(1)));
         assert_eq!(v["note"], "The user stopped your reconnect. Nothing ran.");
         let v = answer(&Outcome::PasswordRefused { refused_at: at(16, 42, 7) }, "Shop Bad").unwrap_err().to_json();
@@ -959,8 +969,8 @@ mod tests {
         let (head, sub) = activity_words("Claude Code", "Shop Bad’s terminal", &Outcome::Connected { pid: "41822".into(), attempts: 2 });
         assert_eq!(head, "Claude Code reconnected Shop Bad’s terminal");
         assert_eq!(sub, "Reconnected on attempt 2 of 3 (attempt 1 didn’t answer) · pid 41822");
-        let (head, sub) = activity_words("Claude Code", "Shop Bad’s terminal", &Outcome::Stopped { attempts: 1 });
-        assert_eq!((head.as_str(), sub.as_str()), ("You stopped Claude Code’s reconnect", "After attempt 1 · Try again stayed yours"));
+        let (head, sub) = activity_words("Claude Code", "Shop Bad’s terminal", &Outcome::Stopped { attempts: 1, button: stopped_button(false) });
+        assert_eq!((head.as_str(), sub.as_str()), ("You stopped Claude Code’s reconnect", "After attempt 1 · Retry stayed yours"));
         let later = SystemTime::now() + RETRY_AFTER;
         let (head, sub) = activity_words("Claude Code", "x", &Outcome::NotConnected { reason: "not_answering", detail: "Connection refused".into(), attempts: 3, retry_after: later });
         assert_eq!(head, "Claude Code’s reconnect: still not answering");
@@ -974,7 +984,7 @@ mod tests {
         assert!(clears_lost(&Outcome::Connected { pid: "1".into(), attempts: 1 }, true));
         assert!(clears_lost(&Outcome::Connected { pid: "1".into(), attempts: 0 }, true));
         assert!(!clears_lost(&Outcome::Connected { pid: "1".into(), attempts: 1 }, false), "nothing lost: nothing to do");
-        assert!(!clears_lost(&Outcome::Stopped { attempts: 1 }, true));
+        assert!(!clears_lost(&Outcome::Stopped { attempts: 1, button: "Reconnect" }, true));
         let later = SystemTime::now() + RETRY_AFTER;
         assert!(!clears_lost(&Outcome::NotConnected { reason: "not_answering", detail: String::new(), attempts: 3, retry_after: later }, true));
     }
@@ -995,7 +1005,14 @@ mod tests {
             sub(Outcome::NotConnected { reason: "failed", detail: "database \"nope\" does not exist".into(), attempts: 1, retry_after: later }),
             "Attempt 1 of 3 · database \"nope\" does not exist · nothing ran"
         );
-        assert_eq!(sub(Outcome::Stopped { attempts: 2 }), "After attempt 2 · Try again stayed yours");
+        // Board CS: the user's own button by its name: Reconnect for a
+        // lost session, Retry for a failed or closed open.
+        assert_eq!(sub(Outcome::Stopped { attempts: 2, button: stopped_button(true) }), "After attempt 2 · Reconnect stayed yours");
+        assert_eq!(sub(Outcome::Stopped { attempts: 2, button: stopped_button(false) }), "After attempt 2 · Retry stayed yours");
+        assert_eq!(
+            end_line("Claude Code", &Outcome::Stopped { attempts: 1, button: stopped_button(true) }).as_deref(),
+            Some("You stopped Claude Code’s reconnect after attempt 1 · nothing ran. Reconnect is yours.")
+        );
         assert!(sub(Outcome::PasswordRefused { refused_at: later }).starts_with("The password was refused at "));
         assert_eq!(sub(Outcome::WaitsForConnect), "Shop Proxy is Production and waits for your Connect");
         assert_eq!(gaps_words(1), "");

@@ -951,7 +951,11 @@ impl Workspace {
     /// The terminal in front on `id`, when one is: its own session's word.
     pub(super) fn front_terminal_word(&self, id: Uuid, cx: &App) -> Option<(Entity<jnana_terminal::TerminalTab>, ConnWord)> {
         let t = self.front_terminal().filter(|t| t.read(cx).connection() == id && self.conns.active_id() == Some(id))?;
-        let word = t.read(cx).conn_word(cx);
+        // CS6: a lost session says since when ("Session lost · 1 min ago").
+        let word = match t.read(cx).conn_word(cx) {
+            ConnWord::SessionLost { ago: None } => ConnWord::SessionLost { ago: t.read(cx).lost_since().map(|at| jnana_ui::status::ago(at.elapsed())) },
+            w => w,
+        };
         Some((t, word))
     }
 

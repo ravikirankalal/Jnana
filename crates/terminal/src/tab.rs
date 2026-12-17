@@ -375,6 +375,8 @@ pub struct TerminalTab {
     connect_timed_out: bool,
     /// When its session was first seen reconnecting (link_state's since).
     reconnecting_since: std::cell::Cell<Option<Instant>>,
+    /// When its session was first seen lost ([`Self::lost_since`]).
+    lost_since: std::cell::Cell<Option<Instant>>,
     running: Option<Running>,
     /// `\o file`, `tee`, `SPOOL`: where output also goes.
     spool: Option<PathBuf>,
@@ -595,6 +597,7 @@ impl TerminalTab {
             connect_watch: None,
             connect_timed_out: false,
             reconnecting_since: Default::default(),
+            lost_since: Default::default(),
             running: None,
             spool: None,
             cwd,
@@ -858,6 +861,20 @@ impl TerminalTab {
         matches!(&self.link, Link::Open { session, .. } if session.snapshot().link == jnana_db::Link::Lost)
     }
 
+    /// When the terminal's session was lost, while it is lost (board CS:
+    /// the status bar's "Terminal 1: Session lost · 1 min ago"); None once
+    /// it is open again, reopened or closed. Stamped by the registry event
+    /// that reports the loss, whether or not the tab is on screen.
+    pub fn lost_since(&self) -> Option<Instant> {
+        if !self.session_lost() {
+            self.lost_since.set(None);
+            return None;
+        }
+        let since = self.lost_since.get().unwrap_or_else(Instant::now);
+        self.lost_since.set(Some(since));
+        Some(since)
+    }
+
     /// Whether the terminal's session is being reconnected (by the
     /// connection's reconnect of its lost sessions): not Connected until
     /// it is back (board CS, row 7).
@@ -881,6 +898,8 @@ impl TerminalTab {
         if !reconnecting {
             self.reconnecting_since.set(None);
         }
+        // Keeps lost_since with the session (set when first seen lost).
+        self.lost_since();
         match &self.link {
             Link::Open { .. } if self.session_lost() => LinkState::Lost,
             // Board CS row 7: its session is being reconnected; never Open
@@ -1102,6 +1121,9 @@ impl TerminalTab {
         if !mine {
             return;
         }
+        // Board CS6: the time of the loss itself, stamped by the event that
+        // carries it (shown or not), never when the header next draws.
+        self.lost_since();
         if let RegistryEvent::TxnEnded(key, ending) = e
             && Some(*key) == self.session_key()
         {

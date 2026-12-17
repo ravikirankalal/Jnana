@@ -325,7 +325,7 @@ pub fn latency_label(d: Duration) -> String {
 }
 
 /// "just now", "2 min ago", "3 h ago".
-fn ago(d: Duration) -> String {
+pub fn ago(d: Duration) -> String {
     if d.as_secs() < 60 { "just now".into() } else { format!("{} ago", span(d)) }
 }
 
