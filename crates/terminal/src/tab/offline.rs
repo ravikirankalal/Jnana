@@ -38,12 +38,20 @@ pub enum Offline {
     NotAnswering,
     /// Any other failed open (red, "Couldn’t connect").
     Other,
+    /// Its open session was found lost (red, "Session lost", the
+    /// sidebar's words): the server ended it or the network dropped.
+    SessionLost,
 }
+
+/// What the opening lines say for a lost session.
+pub(crate) const SESSION_LOST: &str = "Session lost: the server ended this terminal’s session, or the network dropped. Nothing runs on it; Try again opens a new one.";
 
 impl Offline {
     /// The kind of the open error `error`, as the sidebar tells it.
     pub fn of(error: &str) -> Self {
-        if jnana_ui::status::is_not_answering(error) {
+        if error == SESSION_LOST {
+            Offline::SessionLost
+        } else if jnana_ui::status::is_not_answering(error) {
             Offline::NotAnswering
         } else if jnana_ui::status::is_refused_sign_in(error) {
             Offline::PasswordRefused
@@ -58,6 +66,7 @@ impl Offline {
             Offline::PasswordRefused => "Password refused",
             Offline::NotAnswering => "Not answering",
             Offline::Other => "Couldn’t connect",
+            Offline::SessionLost => "Session lost",
         }
     }
 }
@@ -186,6 +195,9 @@ impl TerminalTab {
         if self.simulated.is_some() {
             return None;
         }
+        if self.session_lost() {
+            return Some(SESSION_LOST.to_string());
+        }
         match &self.link {
             Link::Failed(m) => Some(m.clone()),
             Link::Waiting | Link::Closed if !self.held => match ConnectionRegistry::global(cx).read(cx).status(self.connection) {
@@ -210,7 +222,7 @@ impl TerminalTab {
         if self.held {
             return PromptMode::Held;
         }
-        if self.session().is_some() {
+        if self.session().is_some() && !self.session_lost() {
             return PromptMode::Live;
         }
         if let Some(a) = &self.offline.agent {
@@ -277,11 +289,12 @@ impl TerminalTab {
     /// again, connecting its connection first when that failed. The user's
     /// own choice, so a refused password is sent again too.
     pub fn try_again(&mut self, cx: &mut Context<Self>) {
-        if self.held || self.session().is_some() {
+        if self.held || (self.session().is_some() && !self.session_lost()) {
             return;
         }
-        if matches!(self.link, Link::Failed(_)) {
-            self.link = Link::Closed;
+        // A lost session is dropped (closed); a new one opens.
+        if matches!(self.link, Link::Failed(_)) || self.session_lost() {
+            self.drop_lost_or_failed();
         }
         self.offline.retrying = true;
         self.offline.note = None;
@@ -289,6 +302,15 @@ impl TerminalTab {
         self.ensure_open(cx);
         cx.emit(TerminalEvent::StateChanged);
         cx.notify();
+    }
+
+    /// Back to Closed from a failed open, or from a lost session (dropped:
+    /// its transaction already ended with it), so a new open can start.
+    pub(super) fn drop_lost_or_failed(&mut self) {
+        if self.session_lost() {
+            self.console.txn_ended();
+        }
+        self.link = Link::Closed;
     }
 
     /// Whether focusing the prompt may retry: only when the server wasn't
@@ -320,15 +342,18 @@ impl TerminalTab {
             let name = self.connection_name(cx);
             return Task::ready(Err(format!("{name} waits for Connect.")));
         }
-        if let Some(pid) = self.session().map(|s| s.server_info().session_id) {
+        // A lost session is not connected: the attempt opens a new one.
+        if !self.session_lost()
+            && let Some(pid) = self.session().map(|s| s.server_info().session_id)
+        {
             return Task::ready(Ok(pid));
         }
         // What Stop goes back to: the failure before, and whether this
         // attempt starts the registry's connect.
         let previous = self.offline_error(cx).or_else(|| self.offline.failure.as_ref().filter(|f| !f.past).map(|f| f.text.clone()));
         let before = ConnectionRegistry::global(cx).read(cx).status(self.connection);
-        if matches!(self.link, Link::Failed(_)) {
-            self.link = Link::Closed;
+        if matches!(self.link, Link::Failed(_)) || self.session_lost() {
+            self.drop_lost_or_failed();
         }
         self.offline.note = None;
         self.offline.stopped = false;
@@ -474,6 +499,7 @@ impl TerminalTab {
             Offline::PasswordRefused => "password refused".to_string(),
             Offline::NotAnswering => format!("{} isn’t answering", self.connection_name(cx)),
             Offline::Other => "its connection couldn’t open".to_string(),
+            Offline::SessionLost => "its session was lost; Try again or a reconnect opens a new one".to_string(),
         };
         Some(format!("{NOT_CONNECTED}: the terminal’s connection isn’t open ({why})."))
     }
@@ -515,9 +541,13 @@ impl TerminalTab {
         } else {
             match kind {
                 Offline::NotAnswering => theme.warning,
-                Offline::PasswordRefused | Offline::Other => theme.danger,
+                Offline::PasswordRefused | Offline::Other | Offline::SessionLost => theme.danger,
             }
         };
+        // A lost session never failed to open: its line says what happened.
+        if kind == Offline::SessionLost {
+            return vec![(text, first)];
+        }
         let mut lines: Vec<(String, Hsla)> = open_error_lines(&text).into_iter().enumerate().map(|(i, l)| (l, if i == 0 { first } else { theme.muted_foreground })).collect();
         if !past && kind == Offline::NotAnswering {
             lines.push(("Start the server, then Try again.".to_string(), theme.muted_foreground));
@@ -549,7 +579,8 @@ impl TerminalTab {
         if self.held {
             return (theme.muted_foreground, true, "Waiting for Connect", theme.foreground);
         }
-        if self.session().is_some() {
+        // A lost session reads "Session lost" (below), never Connected.
+        if self.session().is_some() && !self.session_lost() {
             return (theme.success, false, "Connected", theme.foreground);
         }
         if self.is_opening() || (self.offline.retrying && matches!(self.link, Link::Waiting)) || self.offline.agent.is_some() {
@@ -604,7 +635,7 @@ impl TerminalTab {
 
     /// Why ↵ didn't run, under the prompt.
     pub(super) fn render_offline_note(&self, cx: &Context<Self>) -> Option<AnyElement> {
-        let note = self.offline.note.as_ref().filter(|_| self.session().is_none())?;
+        let note = self.offline.note.as_ref().filter(|_| self.session().is_none() || self.session_lost())?;
         // Wraps at the tab's edge (Phase 15 QA D4).
         // Phase 18: ochre, as Not run reads everywhere.
         Some(div().w_full().text_color(cx.theme().warning).whitespace_normal().child(note.clone()).into_any_element())
@@ -680,6 +711,7 @@ fn not_run_note(kind: Offline, name: &str) -> String {
         Offline::PasswordRefused => "Not run: not connected (password refused). Enter password… or Try again, then ↵ runs it.".to_string(),
         Offline::NotAnswering => format!("Not run: not connected ({name} isn’t answering). Try again, then ↵ runs it."),
         Offline::Other => "Not run: not connected. Try again, then ↵ runs it.".to_string(),
+        Offline::SessionLost => format!("Not run: the session to {name} was lost. Try again, then ↵ runs it."),
     }
 }
 

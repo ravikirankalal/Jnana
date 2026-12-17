@@ -10,6 +10,17 @@ use crate::block::{BlockName, NameBy, RunBy};
 use crate::names::{self, Plan, Who, api};
 use crate::tab::sql_key;
 
+/// Whether a run takes `kept`, a name History keeps for its SQL: one the
+/// user gave, always; an agent's, only for an agent's run (QA Run 11b:
+/// the user's typed `lksdf;` was named "R11b e1", the agent's name for it).
+pub(super) fn keeps_name(kept: &BlockName, by_agent: bool) -> bool {
+    match kept.by {
+        NameBy::User => true,
+        NameBy::Agent(_) => by_agent,
+        NameBy::Jnana => false,
+    }
+}
+
 impl TerminalTab {
     /// Names the statements of `input` (parsed into `steps`) for whoever
     /// runs it next, and whether it splits into one block per statement.
@@ -36,11 +47,13 @@ impl TerminalTab {
         };
         let mut plan = names::plan(input, &sql, self.engine, &who, !dry_run);
         // A name someone gave this query elsewhere (a rename in History)
-        // stays: Jnana's own name never replaces it.
+        // stays: Jnana's own name never replaces it. QA Run 11b: an
+        // agent's name stays the agent's; a statement the user types never
+        // takes it.
         for (name, sql) in plan.names.iter_mut().zip(&sql) {
             if let (Some(n), Some(sql)) = (name.as_mut(), sql)
                 && n.by == NameBy::Jnana
-                && let Some(kept) = api::kept_name(self.connection, self.engine, sql, cx)
+                && let Some(kept) = api::kept_name(self.connection, self.engine, sql, cx).filter(|k| keeps_name(k, by_agent))
             {
                 *n = kept;
             }
@@ -151,6 +164,11 @@ impl TerminalTab {
         let key = sql_key(sql);
         let mut changed = false;
         for b in &mut self.blocks {
+            // QA Run 11b: an agent's name goes only on blocks an agent ran,
+            // never on one the user typed.
+            if matches!(by, NameBy::Agent(_)) && b.by() != RunBy::Agent {
+                continue;
+            }
             if b.statements.iter().any(|s| sql_key(s) == key) && b.name.as_ref().is_none_or(|n| n.text != name) {
                 b.name = Some(BlockName { was: b.name.as_ref().map(|n| n.text.clone()), ..BlockName::new(names::clean(name), by.clone()) });
                 changed = true;
@@ -160,5 +178,22 @@ impl TerminalTab {
             self.save(cx);
             cx.notify();
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::keeps_name;
+    use crate::block::{BlockName, NameBy};
+
+    /// QA Run 11b: History's name for a statement goes on a block the
+    /// user types only when the user gave it; an agent's stays the agent's.
+    #[test]
+    fn a_typed_statement_never_takes_an_agent_s_name() {
+        let agent = BlockName::new("R11b e1", NameBy::Agent("Qa31Bot".into()));
+        let user = BlockName::new("My check", NameBy::User);
+        assert!(!keeps_name(&agent, false), "typed: not the agent's name");
+        assert!(keeps_name(&agent, true), "the agent's run keeps it");
+        assert!(keeps_name(&user, false) && keeps_name(&user, true), "the user's name, always");
     }
 }
