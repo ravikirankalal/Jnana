@@ -866,6 +866,11 @@ mod tests {
     use super::*;
 
     #[test]
+    fn an_open_stopped_with_esc_says_only_that() {
+        assert_eq!(open_error_lines(&stopped_text("Hang")), vec!["Stopped: you pressed Esc before Hang connected. Nothing was sent; Retry opens it again.".to_string()]);
+    }
+
+    #[test]
     fn failures_read_as_the_sidebar_says_them() {
         assert_eq!(Offline::of("Rejected for user postgres.\nFATAL 28P01: password authentication failed for user \"postgres\""), Offline::PasswordRefused);
         assert_eq!(Offline::of("error connecting to server: Connection refused (os error 61)"), Offline::NotAnswering);

@@ -346,6 +346,10 @@ pub enum RunEndBy {
     CompletedWithErrors { words: String },
     /// No step was done ("Code run c171 failed · 2 of 2 steps failed").
     Failed { words: String },
+    /// The code ran to its end; the user cancelled some of its steps (Esc,
+    /// Cancel): "Code run c12 completed · you stopped 1 step", never an
+    /// error.
+    CompletedWithCancels { words: String },
     Error,
     /// Its step threw what the user chose ("you declined step 1"): their
     /// Cancel or Esc, never an error (QA pass 2, c14).
@@ -367,6 +371,7 @@ pub fn run_end_line(id: &str, by: &RunEndBy, at: DateTime<Local>, steps: usize) 
     match by {
         RunEndBy::CompletedWithErrors { words } => return format!("Code run {id} completed with errors · {words}"),
         RunEndBy::Failed { words } => return format!("Code run {id} failed · {words}"),
+        RunEndBy::CompletedWithCancels { words } => return format!("Code run {id} completed · {words}"),
         _ => {}
     }
     let steps = match (by, steps) {
@@ -378,7 +383,7 @@ pub fn run_end_line(id: &str, by: &RunEndBy, at: DateTime<Local>, steps: usize) 
     let at = clock(at);
     let what = match by {
         RunEndBy::Completed => format!("Code run {id} completed at {at}"),
-        RunEndBy::CompletedWithErrors { .. } | RunEndBy::Failed { .. } => unreachable!("said above"),
+        RunEndBy::CompletedWithErrors { .. } | RunEndBy::Failed { .. } | RunEndBy::CompletedWithCancels { .. } => unreachable!("said above"),
         RunEndBy::Error => format!("Code run {id} ended with an error at {at}"),
         RunEndBy::User(tail) => format!("Code run {id} ended at {at}: {tail}"),
         RunEndBy::You => format!("You stopped code run {id} at {at}"),
@@ -539,6 +544,8 @@ mod tests {
         // Board AG (AGL9): what failed is the line.
         assert_eq!(run_end_line("c170", &RunEndBy::CompletedWithErrors { words: "1 of 2 steps failed".into() }, at(15, 2, 0), 2), "Code run c170 completed with errors · 1 of 2 steps failed");
         assert_eq!(run_end_line("c171", &RunEndBy::Failed { words: "2 of 2 steps failed".into() }, at(15, 2, 0), 2), "Code run c171 failed · 2 of 2 steps failed");
+        // The user's own cancel: never an error.
+        assert_eq!(run_end_line("c172", &RunEndBy::CompletedWithCancels { words: "you stopped 1 step".into() }, at(15, 2, 0), 2), "Code run c172 completed · you stopped 1 step");
         assert_eq!(run_end_line("c169", &RunEndBy::Completed, at(17, 13, 0), 1), "Code run c169 completed at 17:13 · 1 step");
         // A minute on, the run no longer leads the header.
         assert_ne!(with_code_run(base, &run, "RaviBot", "Shop", at(15, 3, 30)).detail, run.ended.as_ref().unwrap().1);

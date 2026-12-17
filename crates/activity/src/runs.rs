@@ -68,6 +68,9 @@ pub struct StepCounts {
     pub started: u32,
     /// Steps waiting for the user now.
     pub waiting: u32,
+    /// Steps the user cancelled (Esc or Cancel on a step): the user's
+    /// choice, never an error, and not counted in `not_run`.
+    pub cancelled: u32,
 }
 
 /// A completed run's failures, as the app tells the agent ("1 of 2 steps
@@ -258,10 +261,16 @@ impl RunGroup {
             // The app says Completed with the counts: steps that failed,
             // were refused or didn't run make it "Completed with errors"
             // (or "Failed" when none succeeded), in the agent's words.
+            // Steps the user cancelled are the user's choice: never an
+            // error; alone they read "Completed · you stopped 1 step".
             Some(RunOutcome::Completed) => match summary.counts.as_ref().and_then(|c| failures_words(c, step)) {
                 Some((words, true)) => (format!("Failed · {words}"), Tone::Danger),
                 Some((words, false)) => (format!("Completed with errors · {words}"), Tone::Danger),
-                None => ("Completed".into(), Tone::Success),
+                None => match summary.counts.as_ref().map_or(0, |c| c.cancelled) {
+                    0 => ("Completed".into(), Tone::Success),
+                    1 => ("Completed · you stopped 1 step".into(), Tone::Muted),
+                    n => (format!("Completed · you stopped {n} steps"), Tone::Muted),
+                },
             },
             Some(RunOutcome::Error { message }) => match message {
                 Some(m) => (format!("Error · {}", first_line(m)), Tone::Danger),
@@ -424,6 +433,17 @@ mod tests {
         assert_eq!(words(StepCounts { failed: 1, started: 1, ..Default::default() }).0, "Failed · 1 of 1 step failed");
         // Not counted by the app (older rows): the rows' steps stand in.
         assert_eq!(words(StepCounts { failed: 1, ..Default::default() }).0, "Completed with errors · 1 of 2 steps failed");
+        // The user's own cancel is never an error.
+        assert_eq!(
+            words(StepCounts { done: 1, cancelled: 1, started: 2, ..Default::default() }),
+            ("Completed · you stopped 1 step".to_string(), Tone::Muted)
+        );
+        assert_eq!(words(StepCounts { cancelled: 2, started: 2, ..Default::default() }).0, "Completed · you stopped 2 steps");
+        // A cancel with a real failure: the failure is told, the cancel isn't one.
+        assert_eq!(
+            words(StepCounts { failed: 1, cancelled: 1, started: 2, ..Default::default() }),
+            ("Completed with errors · 1 of 2 steps failed".to_string(), Tone::Danger)
+        );
     }
 
     #[test]

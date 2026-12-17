@@ -114,13 +114,13 @@
       "x": 0,
       "y": 4780,
       "w": 3280,
-      "h": 3460,
-      "title": "Errors, not run, cancelled, running, not connected, reconnecting; Running: the one moving state and how it ends; as built 18 Dec 2026: Session lost, the 25 s connect limit, outcome unknown; approved 18 Dec 2026: the shared connection-state words (ER10, phase 21b board CS) (dark · light)",
+      "h": 4540,
+      "title": "Errors, not run, cancelled, running, not connected, reconnecting; Running: the one moving state and how it ends; as built 18 Dec 2026: Session lost, the 25 s connect limit, outcome unknown; approved 18 Dec 2026: the shared connection-state words (ER10, phase 21b board CS); as built 18 Dec 2026 (QA Run 12): ↵ while not connected, a new attempt, one deadline, Esc while it opens (ER11–ER14) (dark · light)",
       "page": "states"
     },
     "Agent.dc.html": {
       "x": 0,
-      "y": 8440,
+      "y": 9520,
       "w": 3280,
       "h": 1100,
       "title": "The agent: strip states, agent mode, annotate, its next input, ask_to_run (dark · light)",
@@ -128,7 +128,7 @@
     },
     "Writes.dc.html": {
       "x": 0,
-      "y": 9740,
+      "y": 10820,
       "w": 3280,
       "h": 1640,
       "title": "Writes: the approval card, dry run, Production typed name, read-only refusal, Always allow (dark · light)",
@@ -136,7 +136,7 @@
     },
     "CodeRuns.dc.html": {
       "x": 0,
-      "y": 11580,
+      "y": 12660,
       "w": 3280,
       "h": 1340,
       "title": "Code runs: steps, saved code, waiting for your OK, stopped, the delete card (dark · light)",
@@ -144,7 +144,7 @@
     },
     "TransactionLine.dc.html": {
       "x": 0,
-      "y": 13120,
+      "y": 14200,
       "w": 3280,
       "h": 4700,
       "title": "The transaction line: one left line for the span and the state, dot, line, dot; before and after in six cases, the rules",
