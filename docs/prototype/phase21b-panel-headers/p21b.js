@@ -42,7 +42,9 @@
     k.header = function (st) {
       st = st || {};
       var nar = st.narrow;
-      var L1 = [seal(t, 16), k.txt('Maria', t.fg, 'font: 600 13px/20px ' + t.sans + ';'), k.fix(nar ? 'Stg' : 'Staging', t.ochre, 'font: 500 12px/20px ' + t.sans + ';')];
+      /* st.shop (AGL7, AGL8): the Shop connection (PostgreSQL, no environment tag, as in the switcher). */
+      var L1 = st.shop ? [P.ico('postgres', 16, P.PG(t)), k.txt('Shop', t.fg, 'font: 600 13px/20px ' + t.sans + ';')]
+        : [seal(t, 16), k.txt('Maria', t.fg, 'font: 600 13px/20px ' + t.sans + ';'), k.fix(nar ? 'Stg' : 'Staging', t.ochre, 'font: 500 12px/20px ' + t.sans + ';')];
       var R1 = [P.ib(t, 'chevron-down', { size: 14, box: 22, col: t.mutedFg })];
       var L2 = [], R2 = [];
       var agent = st.agent && !st.panelAgent;
@@ -53,7 +55,7 @@
       else if (st.wait) { var b = X.pause(t); b.s += 'margin-right: 0;'; L2.push(b, k.fix(nar ? 'Waiting' : 'Waiting for you', t.ochre, 'font: 500 12px/18px ' + t.sans + ';')); if (agent) L2 = L2.concat(who()); }
       else if (st.txn) { L2.push(P.ring(t), k.fix(nar ? 'Txn open 2:14' : 'Transaction open 2:14', t.ochre, 'font: 500 12px/18px ' + t.sans + ';')); if (agent) L2 = L2.concat(who()); }
       else if (agent) { L2.push(dot, k.fix('Connected', t.mutedFg), k.fix('·', t.mutedFg)); L2 = L2.concat(who()); if (!nar) R2.push(k.fix('Release…', t.fg, 'font: 500 12px/18px ' + t.sans + ';')); }
-      else { L2.push(dot, k.txt('127.0.0.1:3306/shop', t.mutedFg)); }
+      else { L2.push(dot, k.txt(st.shop ? 'localhost:5432/shop' : '127.0.0.1:3306/shop', t.mutedFg)); }
       return [row(L1, R1, 'display: flex; align-items: center; gap: 8px; overflow: hidden; min-width: 0;', '', 'align-items: center; padding: 10px 8px 0 14px;'),
         row(L2, R2, 'display: flex; align-items: center; gap: 6px; overflow: hidden; min-width: 0;', 'display: flex; align-items: center;', 'align-items: center; min-height: 24px; padding: 2px 10px 8px 14px; border-bottom: 1px solid ' + t.border + ';')];
     };
@@ -243,16 +245,20 @@
       o = o || {};
       return [{ kind: 'scratch', title: 'Maria scratch', close: 'none', iconOnly: true, c: 'stg' },
         { kind: 'file', title: 'Query 3.sql', c: 'stg', active: o.front !== 'term', tw: 120 },
-        { kind: 'terminal', title: 'Qa3Bot · Terminal', agent: true, c: 'stg', active: o.front === 'term', state: o.wait ? 'wait' : undefined, tw: 130, iconOnly: o.narrow && o.front !== 'term' }];
+        /* o.noBot (AGL5: no agent has connected): the terminal is yours, Terminal 1. */
+        o.noBot ? { kind: 'terminal', title: 'Terminal 1', c: 'stg', active: false, tw: 110 }
+        : { kind: 'terminal', title: 'Qa3Bot · Terminal', agent: true, c: 'stg', active: o.front === 'term', state: o.wait ? 'wait' : undefined, tw: 130, iconOnly: o.narrow && o.front !== 'term' }];
     };
     k.win = function (o) {
       var TOP = 39, panW = o.panW || 320, SB = 26;
       var top = [P.oneBar(t, k.tabs(o), { count: 3, compact: o.compact !== false })];
-      var icons = ['plug', 'database', 'file-text', 'bot'];
+      /* o.noBot: no Agent icon on the rail; o.botCol: its colour (AGL: grey once no agent is connected). */
+      var icons = o.noBot ? ['plug', 'database', 'file-text'] : ['plug', 'database', 'file-text', 'bot'];
       var rail = { s: 'position: absolute; left: 0; top: ' + TOP + 'px; bottom: ' + SB + 'px; width: 44px; box-sizing: border-box; padding-top: 6px; background: ' + t.chrome + '; box-shadow: inset -1px 0 0 ' + t.border + ';',
-        rows: icons.map(function (n, i) { var on = i === o.railSel; return row([P.ico(n, 18, n === 'bot' ? t.primary : (on ? t.fg : t.mutedFg), { s: 'padding: 9px; border-radius: 6px;' + (on ? 'background: ' + HOV + ';' : '') })], [], 'display: flex; justify-content: center;', 'display: none;', 'gap: 0; justify-content: center; margin-bottom: 2px;'); }) };
+        rows: icons.map(function (n, i) { var on = i === o.railSel; return row([P.ico(n, 18, n === 'bot' ? (o.botCol || t.primary) : (on ? t.fg : t.mutedFg), { s: 'padding: 9px; border-radius: 6px;' + (on ? 'background: ' + HOV + ';' : '') })], [], 'display: flex; justify-content: center;', 'display: none;', 'gap: 0; justify-content: center; margin-bottom: 2px;'); }) };
       var pan = { s: 'position: absolute; left: 44px; top: ' + TOP + 'px; bottom: ' + SB + 'px; width: ' + panW + 'px; box-sizing: border-box; background: ' + P.WASH(t) + '; border-right: 1px solid ' + t.border + '; overflow: hidden;', rows: k.header(o.st).concat(o.panel) };
-      var sb = { s: 'position: absolute; left: 0; right: 0; bottom: 0; height: 26px; box-sizing: border-box; padding: 0 12px; background: ' + t.chrome + '; border-top: 1px solid ' + t.border + '; display: flex; align-items: center;', rows: [row([S('MariaDB · Maria · shop', c(t.mutedFg, 'font: 400 12px/24px ' + t.sans + ';'))], [], '', '', 'flex: 1;')] };
+      /* o.sbR: the status bar's right end (the agent pill); o.sbLine: its top line in the accent while an agent is connected. */
+      var sb = { s: 'position: absolute; left: 0; right: 0; bottom: 0; height: 26px; box-sizing: border-box; padding: 0 12px; background: ' + t.chrome + '; border-top: 1px solid ' + (o.sbLine ? t.primary : t.border) + '; display: flex; align-items: center;', rows: [row([S('MariaDB · Maria · shop', c(t.mutedFg, 'font: 400 12px/24px ' + t.sans + ';'))], o.sbR || [], '', 'display: flex; align-items: center; gap: 6px;', 'flex: 1; align-items: center;')] };
       var M = 'font: 400 12.5px/21px ' + t.mono + '; white-space: pre;';
       var body = (o.front === 'term'
         ? [['maria> ', 'UPDATE orders SET status = \'shipped\''], ['    -> ', 'WHERE id IN (10482, 10485);'], ['', 'Query OK, 2 rows affected']]
@@ -1330,8 +1336,121 @@
     return { kicker: 'Phase 21 · ' + DEC, title: 'AF · Also fixed', sub: 'Small fixes from QA Run 6 that ride along with the boards above. None changes a design; noted so the canvas matches the app.', frames: [type, tabT, list] };
   };
 
-  var CODE = { plan: 'PL', database: 'DB', scripts: 'SC', agent: 'AG', connections: 'CN', moves: 'MV', entry: 'EP', tabs: 'TB', access: 'AC', card: 'WC', autoline: 'AL', lock: 'LK', also: 'AF', agentmode: 'AN' };
-  var H = { plan: 1400, database: 2560, scripts: 1880, agent: 3700, connections: 2040, moves: 1800, entry: 1680, tabs: 2690, access: 5120, card: 4580, autoline: 2680, lock: 2200, also: 780, agentmode: 6180 };
+  /* ---------- AGL: the Agent panel after the agent leaves (the user, 17 Dec) ----------
+     Today (crates/app, read 17 Dec): the rail's Agent icon shows on a connection while any agent is connected, or when an
+     agent touched that connection this run (workspace.rs render_rail, agent_ui.rs agent_page_here); it is blue
+     (theme.primary) while any agent is connected, the rail's default (muted) otherwise. After a clean goodbye the panel says
+     "{agent} left" / "Its session ended at HH:MM" (agent_status.rs, Run 10; commit 2fb02f5) and the status bar pill goes
+     (its words are empty); a session that left but still holds keeps "{agent} not connected · holds {connection}" without
+     Disconnect. ⌘⇧A (open_agent_activity) does nothing where agent_page_here is false. The record is per run (AgentSteps,
+     in memory), so after a restart the icon and the steps are gone. */
+  MAKE.agentleft = function (t) {
+    var k = K(t), m12 = k.m12;
+    var HB = 'background: ' + t.chrome + ';';
+    var dotG = S('', 'display: inline-block; flex: none; width: 7px; height: 7px; border-radius: 50%; background: ' + t.green + ';');
+    var ringM = S('', 'display: inline-block; flex: none; width: 7px; height: 7px; box-sizing: border-box; border-radius: 50%; border: 1.5px solid ' + t.mutedFg + ';');
+    var more = P.ib(t, 'ellipsis', { size: 16, box: 24, col: t.fg });
+    var fBtn = P.ib(t, 'list-filter', { size: 14, box: 20, col: t.fg });
+    /* The title section (agent_status_ui.rs render_agent_header, the H1 header): name and state, then the muted hold line. */
+    var title = function (L, holdTxt, holdCol) {
+      return [row(L, [more], 'display: flex; align-items: center; gap: 6px; overflow: hidden; min-width: 0;', 'display: flex; align-items: center;', 'align-items: center; height: 34px; box-sizing: border-box; padding: 0 6px 0 12px;' + HB),
+        row([S(holdTxt, c(holdCol || t.mutedFg,m12 + 'line-height: 20px; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; min-width: 0;'))], [fBtn], 'display: flex; align-items: center; flex: 1; min-width: 0; overflow: hidden;', 'display: flex; align-items: center; margin-left: 6px;', 'align-items: center; height: 20px; box-sizing: content-box; padding: 0 8px 6px 34px; margin-top: -6px;' + HB)];
+    };
+    var nm = function (x, col) { return k.fix(x, col || t.fg, 'font: 600 14px/20px ' + t.sans + ';'); };
+    /* One step: its mark, its words; at the right the agent that did it (o.who) and the time. */
+    var ev = function (icon, x, at, o) {
+      o = o || {};
+      var R = [];
+      if (o.tail) R.push(k.fix(o.tail, o.tailCol || t.mutedFg, 'font: 500 12px/18px ' + t.sans + ';'));
+      if (o.who) R.push(k.fix(o.who, t.mutedFg));
+      R.push(k.fix(at, t.mutedFg));
+      return row([icon, k.txt(x, o.dim ? t.mutedFg : t.fg, 'font: ' + (o.dim ? 400 : 600) + ' 13px/20px ' + t.sans + ';')], R, 'display: flex; align-items: center; gap: 6px; overflow: hidden; min-width: 0;', 'display: flex; gap: 8px;', 'align-items: center; padding: 8px 10px 8px 12px;' + (o.err ? '' : 'border-bottom: 1px solid ' + t.border + ';') + (o.first ? 'border-top: 1px solid ' + t.border + ';' : ''));
+    };
+    var botP = function () { return k.icon('bot', 14, t.primary); }, botM = function () { return k.icon('bot', 14, t.mutedFg); };
+    var code = function () { return X.codeMark(t, 14); };
+    /* gone: Qa3Bot has left, so its “connected” step's bot mark is muted too (blue marks only a live agent). */
+    var qaSteps = function (who, gone) {
+      return [ev(code(), 'Count orders by status', '17:14:08', { who: who }), ev(code(), 'Read the pending orders', '17:12:40', { who: who }), ev(gone ? botM() : botP(), 'Qa3Bot connected', '17:10:02', { dim: true, who: who })];
+    };
+    var activeP = title([k.icon('bot', 16, t.primary), nm('Qa3Bot'), dotG, k.fix('Active', t.fg)], 'since 17:10 · 1 terminal').concat(qaSteps().map(function (r, i) { if (i === 0) r.s += 'border-top: 1px solid ' + t.border + ';'; return r; }));
+    var leftP = title([k.icon('bot', 16, t.mutedFg), nm('Qa3Bot left')],'Its session ended at 17:20 · 2 steps').concat([ev(botM(), 'Qa3Bot left', '17:20:11', { dim: true, first: true })]).concat(qaSteps(null, true));
+    var secondP = title([k.icon('bot', 16, t.primary), nm('ScoutBot'), dotG, k.fix('Active', t.fg)], 'since 17:41 · 1 terminal').concat([
+      ev(code(), 'Check refunds against orders', '17:42:30', { who: 'ScoutBot', first: true }),
+      ev(botP(), 'ScoutBot connected', '17:41:05', { dim: true, who: 'ScoutBot' }),
+      ev(botM(), 'Qa3Bot left', '17:20:11', { dim: true, who: 'Qa3Bot' })]).concat(qaSteps('Qa3Bot', true));
+    /* The status bar's pill (agents/mod.rs status_pill). */
+    /* The pill: the kit selection tint, a 7 px dot (or ring) before the words, Disconnect while connected. */
+    var pillOf = function (ring, words, disc) {
+      var p = S(words, c(t.fg, 'position: relative; display: inline-flex; align-items: center; height: 20px; padding: 0 8px 0 21px; border-radius: 6px; background: ' + t.sel + '; font: 400 12px/20px ' + t.sans + '; white-space: nowrap;'));
+      p.inner = S('', 'position: absolute; left: 8px; top: 6.5px; width: 7px; height: 7px; box-sizing: border-box; border-radius: 50%;' + (ring ? 'border: 1.5px solid ' + t.mutedFg + ';' : 'background: ' + t.green + ';'));
+      var r = [p];
+      if (disc) r.push(S('Disconnect', 'display: inline-flex; align-items: center; height: 18px; box-sizing: border-box; padding: 0 7px; border: 1px solid ' + t.border + '; border-radius: 5px; font: 500 11px/1 ' + t.sans + '; color: ' + t.fg + '; background: ' + t.bg + ';'));
+      return r;
+    };
+    var pillWrap = function (spans) { return spans; };
+    var sbConn = pillOf(false, 'Qa3Bot · active on Maria', true);
+    var sbHold = pillOf(true, 'Qa3Bot not connected · holds Maria', false);
+
+    var f = [];
+    f.push(planSheet(t, 380, '“Agent activity panel should remain even after the agent disconnects, only the panel icon should turn grey from blue.” And QA: on a connection where the agent has done nothing, the header said “{agent} Active”.',
+      '• Colour and type: the panel and rail as built (AG, AN); one change of colour only: the rail’s Agent icon goes from the accent to the muted icon token when no agent is connected. Nothing is hidden.\n• The one idea: the Agent panel is a record, not a live view. Once an agent has connected, the icon and the panel stay for the rest of the run on every connection; who is live shows in the icon’s colour, the header’s dot and the status bar.\n• Restraint: no new controls, no new words beyond “left”, “No agent here” and the time.\n• Today, as built: the icon shows where an agent is connected or worked this run, blue while any agent is connected, the rail’s muted colour otherwise; after a clean goodbye the panel already says “Qa3Bot left” and keeps its steps on that connection. It disappears on a connection the agent never touched, ⌘⇧A does nothing there, and a restart drops it all (the record is in memory).',
+      'Against the brief: the icon stays and turns grey (AGL3), the steps stay (AGL3, AGL4), a new agent turns it blue again and older steps keep their names (AGL4); the “Active” header with nothing done is fixed (AGL8). Against defaults: no badge, no banner, no toast for leaving.', 'The ask, today’s behaviour, the plan'));
+    f.push(k.win({ railSel: 3, botCol: t.primary, sbLine: true, sbR: sbConn, front: 'file', st: { agent: true, panelAgent: true }, panel: activeP, h: 470, cap: 'Connected: the rail’s Agent icon in the accent, the panel live', note: 'As built. The icon is blue while any agent is connected; the status bar’s top line and its pill say so, with Disconnect.' }));
+    f.push(k.win({ railSel: 3, botCol: t.mutedFg, front: 'file', st: {}, panel: leftP, h: 470, cap: 'Qa3Bot left: the icon stays, grey; the panel keeps every step', note: 'New: the icon never hides once an agent has connected this run; it only turns grey (the rail’s muted icon token) when no agent is connected. The header says “Qa3Bot left” with its bot mark muted (no dot, no state word), and the hold line “Its session ended at 17:20 · 2 steps”. All steps stay, newest first, with the “Qa3Bot left” step on top. No pill in the status bar and its top line goes back to the hairline (AGL6).' }));
+    f.push(k.win({ railSel: 3, botCol: t.primary, sbLine: true, sbR: pillOf(false, 'ScoutBot · active on Maria', true), front: 'file', st: { agent: true, panelAgent: true }, panel: secondP, h: 520, cap: 'A second agent connects later: blue again; older steps keep Qa3Bot', note: 'The header is the live agent (ScoutBot). Every step keeps the name of the agent that did it, at its right end, beside the time (from commit 8fac31d: rows keep the agent name they were written with); “Qa3Bot left” stays in the list between the two sessions.' }));
+    f.push(k.win({ railSel: 1, noBot: true, front: 'file', st: {}, panel: k.dbAfter(), h: 520, cap: 'No agent has connected this run: no Agent icon (as built)', note: 'Unchanged: before any agent has connected (since Jnana started), the rail has no Agent icon, as in board AN. The first connect adds it on every connection, blue. ⌘⇧A here opens the Agent panel’s empty state (“No agent has connected yet”) and shows the icon, grey, while the panel is open, so the key never does nothing.' }));
+    /* AGL5: the status bar's pill, three states. */
+    var sbRow = function (R, line, cap) {
+      return { s: 'padding: 10px 16px 6px;', ms: 'display: none;', m: [], bs: 'flex: 1; min-width: 0;', rows: [
+        row([S(cap, c(t.fg, 'font: 600 12px/18px ' + t.sans + ';'))], [], '', 'display: none;', 'margin-bottom: 6px;'),
+        row([S('MariaDB · Maria · shop', c(t.mutedFg, 'font: 400 12px/24px ' + t.sans + ';'))], R, '', 'display: flex; align-items: center; gap: 6px;', 'align-items: center; height: 26px; box-sizing: border-box; padding: 0 12px; background: ' + t.chrome + '; border: 1px solid ' + t.border + '; border-top: 1px solid ' + (line ? t.primary : t.border) + '; border-radius: 4px;')] };
+    };
+    f.push(X.sheet(t, { w: W2, h: 250, noTab: true, cap: 'The status bar’s agent pill: connected, left still holding, left', items: [
+      sbRow(sbConn, true, 'Connected (as built): the pill with Disconnect; the top line in the accent'),
+      sbRow(sbHold, false, 'Left, still holding Maria (as built): “not connected · holds Maria”, no Disconnect; a click opens the panel'),
+      sbRow([], false, 'Left, its session ended (as built): no pill, the hairline; the rail’s grey icon is how back in')], note: 'Unchanged. Nothing is connected, so nothing is offered to disconnect; the grey rail icon and ⌘⇧A open the record.' }));
+    /* AGL6: the QA fix: a connection where the agent has done nothing. */
+    var noneBefore = title([k.icon('bot', 16, t.primary), nm('Qa3Bot'), dotG, k.fix('Active', t.fg)], 'since 17:10 · 0 terminals');
+    var noneAfter = title([k.icon('bot', 16, t.mutedFg), nm('No agent here')], 'Qa3Bot is connected, on Maria').concat([k.note('An agent’s steps on Shop show here. Qa3Bot’s steps are on Maria.', { pad: '12px 14px' })]);
+    var zoomShop = function (rows, cap, note) { var z = k.zoom({ w: W3, z: 1.3, h: 300, cap: cap, note: note, st: { shop: true }, panel: rows }); return z; };
+    f.push(zoomShop(noneBefore.concat([k.note('', { pad: '6px 14px' })]), 'QA found: on Shop, where Qa3Bot has done nothing, the header said “Qa3Bot · Active”', 'Wrong: Shop’s panel reads as if Qa3Bot were working on Shop; its steps are all on Maria.'));
+    f.push(zoomShop(noneAfter, 'Fixed: “No agent here” on a connection with no steps, while an agent is connected elsewhere', 'Title “No agent here” (muted bot, no dot, no state word), the hold line says who is connected and that nothing of its is here; the list is the empty state. With no agent connected at all: “No agent here” and “No agent is connected”. Once Qa3Bot takes a step on Shop, the header becomes Qa3Bot’s.'));
+    /* AGL9: the code-run line (agent_status.rs run_end_line) by how the run ended. QA: it said “Code run c170 completed”
+       when its one statement failed, while the agent's answer said completed_with_errors (code/mod.rs). Existing rows only:
+       the title section with its hold line, and the step rows; Danger (t.red) for what failed. */
+    var xM = function () { return k.icon('x', 14, t.red); };
+    var errLine = function (x) { return row([S(x, c(t.red, m12 + 'font-family: ' + t.mono + '; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; min-width: 0;'))], [], 'display: flex; min-width: 0; overflow: hidden;', 'display: none;', 'padding: 0 10px 8px 32px; margin-top: -4px; border-bottom: 1px solid ' + t.border + ';'); };
+    var head = function () { return [k.icon('bot', 16, t.primary), nm('Qa3Bot'), dotG, k.fix('Active', t.fg)]; };
+    /* One state: its caption and what it means above, then the panel's own rows (420 wide, so the longest line, c171's, fits). */
+    var runState = function (cap, desc, rows) {
+      return [{ s: 'padding: 12px 16px 6px;', ms: 'display: none;', m: [], bs: 'flex: 1; min-width: 0;', rows: [
+          row([S(cap, c(t.fg, 'font: 600 12px/18px ' + t.sans + ';'))], [], '', 'display: none;', ''),
+          row([S(desc, c(t.mutedFg, m12 + 'white-space: normal;'))], [], 'min-width: 0;', 'display: none;', '')] },
+        { s: 'padding: 0 16px 4px;', ms: 'display: none;', m: [], bs: 'width: 420px; flex: none; border: 1px solid ' + t.border + '; border-radius: 6px; overflow: hidden; background: ' + P.WASH(t) + ';', rows: rows }];
+    };
+    var errTxt = 'ERROR: column "status" does not exist';
+    f.push(X.sheet(t, { w: W2, h: 800, noTab: true, cap: 'The code-run line: completed, completed with errors, failed, cancelled', items: [].concat(
+      runState('Completed (as built)', 'Every step ran without an error. Muted, as every hold line.',
+        title(head(), 'Code run c169 completed at 17:13 · 1 step').concat([ev(code(), 'Count orders by status', '17:13:52', { first: true })])),
+      runState('Completed with errors (new)', 'Only some steps failed: “completed with errors” and how many, in Danger; the failed step carries “failed” and its error under it, the step that ran stays as it is.',
+        title(head(), 'Code run c171 completed with errors · 1 of 2 steps failed', t.red).concat([ev(xM(), 'Count orders by status', '17:16:30', { first: true, tail: 'failed', tailCol: t.red, err: true }), errLine(errTxt), ev(code(), 'Read the pending orders', '17:16:29')])),
+      runState('Failed (fixed)', 'Every step failed (the user, 18 Dec): “failed” and the count, in Danger; each failed step marked. QA’s c170 had one statement and it failed; the line said “Code run c170 completed”.',
+        title(head(), 'Code run c170 failed · 1 of 1 step failed', t.red).concat([ev(xM(), 'Count orders by status', '17:14:08', { first: true, tail: 'failed', tailCol: t.red, err: true }), errLine(errTxt)])),
+      runState('Cancelled (as built)', 'You stopped it: who and when, muted, never Danger; the step it stopped is “cancelled” and is not counted as run.',
+        title(head(), 'You stopped code run c172 at 17:18 · 1 step ran').concat([ev(code(), 'Read the pending orders', '17:18:02', { first: true, dim: true, tail: 'cancelled' }), ev(code(), 'Count orders by status', '17:17:58')]))
+    ), note: 'Only the words and their colour change; the rows are the panel’s own. The agent is told the same: completed, completed_with_errors with the failed step and its error, failed, or stopped by you.' }));
+    f.push(X.sheet(t, { w: W1, h: 360, noTab: true, cap: 'Entry points with no agent connected (and with one, for comparison)', items: P.table(t, [['Entry point', 330], ['No agent connected: opens', 700], ['Status', 434]], [
+      ['Rail › Agent icon (grey; blue while one is connected)', 'The Agent panel for the connection in front: its steps and “{agent} left”, or “No agent here”. Before any agent has connected this run there is no icon (AGL5)', stc(t, 'changed')],
+      ['⌘⇧A Show agent activity (every context)', 'The same panel. Today it does nothing where no agent is connected or worked; after: always opens, the empty state when there is nothing (“No agent has connected yet”)', stc(t, 'changed')],
+      ['Status bar › agent pill', 'No pill after a clean goodbye; while a left session still holds the connection, “{agent} not connected · holds {connection}” opens the panel (as built)', stc(t, 'same')],
+      ['“{agent} connected” toast or macOS notification (click)', 'The Agent panel at that agent’s steps; if the agent has left meanwhile, the same panel in its left state (AGL3)', stc(t, 'same')],
+      ['Palette › Show agent activity', 'As ⌘⇧A', stc(t, 'changed')]
+    ]) }));
+    return { kicker: 'Phase 21b · agents · Approved 18 Dec 2026', title: 'AG · Agent panel after the agent leaves', sub: 'The Agent panel is the record of what agents did, so it outlives the agent. Once an agent has connected, the rail’s Agent icon stays on every connection for the rest of the run: blue while an agent is connected, grey (the rail’s muted icon) when none is. The panel keeps every step; its header says “Qa3Bot left” and when its session ended. A later agent turns the icon blue again and its own steps join the list; older steps keep their agent’s name. Also fixed (QA): a connection where the agent has done nothing says “No agent here”, never “{agent} Active”; the code-run line says “failed” when every step failed and “completed with errors” when only some did.\nRestart: not in this change: the record is kept for the run only.', frames: f };
+  };
+
+  var CODE = { plan: 'PL', database: 'DB', scripts: 'SC', agent: 'AG', connections: 'CN', moves: 'MV', entry: 'EP', tabs: 'TB', access: 'AC', card: 'WC', autoline: 'AL', lock: 'LK', also: 'AF', agentmode: 'AN', agentleft: 'AGL' };
+  var H = { plan: 1400, database: 2560, scripts: 1880, agent: 3700, connections: 2040, moves: 1800, entry: 1680, tabs: 2690, access: 5120, card: 4580, autoline: 2680, lock: 2200, also: 780, agentmode: 6180, agentleft: 3760 };
   window.BOARDS21B = { make: function (name, t) {
     /* LN (line 2 states, QA Run 5) is a phase 21 board (lib/tabs.js MAKE.line2), shown here at the coordinator's request. */
     if (name === 'line2') { var l2 = window.BOARDS.make('line2', t, { noToday: true }); l2.h = 2880; return l2; }
