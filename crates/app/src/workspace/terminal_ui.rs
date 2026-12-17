@@ -140,8 +140,10 @@ impl Workspace {
         // In front in its own connection only when that isn't the user's
         // (or when asked to focus it).
         self.add_terminal(connection, tab.clone(), focus, window, cx);
+        // In front within its own connection only: show_other would also
+        // bring that connection forward (QA Run 12, item 4).
         if !focus && front != Some(connection) {
-            self.conns.show_other(connection, tab.entity_id().as_u64());
+            self.conns.set_other_front(connection, tab.entity_id().as_u64());
         }
         // D2 (QA Run 11b): its registered name before it opens, so the
         // session's first statement is credited to it, not the program.
@@ -150,6 +152,22 @@ impl Workspace {
         }
         tab.update(cx, |t, cx| t.open_now(cx));
         Some(tab)
+    }
+
+    /// For the headless tests: an agent's open_terminal (new) on
+    /// `connection`, as `agent` with its access from Preferences.
+    #[doc(hidden)]
+    pub fn open_agent_terminal_for_test(
+        &mut self,
+        connection: Uuid,
+        agent: &str,
+        focus: bool,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> Option<Entity<TerminalTab>> {
+        let profile = ConnectionRegistry::global(cx).read(cx).profile(connection)?.clone();
+        let session = jnana_ui::AppPrefs::global(cx).prefs().agents.session_for(agent, &profile);
+        self.open_agent_terminal(connection, session, None, focus, window, cx)
     }
 
     /// Puts terminal `tab` in `connection`'s strip, in front when `front`.
