@@ -463,6 +463,10 @@ pub struct TerminalTab {
     /// Draws every block in full (no spacers): the headless timing test's
     /// "before".
     pub(crate) draw_all_blocks: bool,
+    /// Run 10: spacers found on screen as they were painted (a jump, a
+    /// resize or a header change since the positions they were chosen
+    /// from): the next frame, asked for at once, draws them in full.
+    pub(crate) spacers_seen: Rc<std::cell::RefCell<std::collections::HashSet<u64>>>,
     /// Run 9: whether each block's statements write, by (block id,
     /// statement count): parsed once, not every frame.
     writes_cache: std::cell::RefCell<HashMap<(u64, usize), bool>>,
@@ -615,6 +619,7 @@ impl TerminalTab {
             writer: store::Writer::default(),
             block_items: Vec::new(),
             draw_all_blocks: false,
+            spacers_seen: Default::default(),
             writes_cache: Default::default(),
         };
         // A new terminal starts at the top (nothing to scroll); a restored
