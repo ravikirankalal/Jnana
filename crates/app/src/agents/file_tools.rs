@@ -140,7 +140,6 @@ async fn open_table(client: ClientId, args: &Value, t: &Target, cx: &mut AsyncAp
     let mut out = json!({ "step": step, "handle": handle, "file": file.entity_id().as_u64() });
     match opened {
         Some(o) => {
-            super::table_tools::note_rows_loaded(&file, cx);
             out["table"] = json!(o.table);
             out["rows"] = json!(o.rows);
             out["truncated"] = json!(o.truncated);

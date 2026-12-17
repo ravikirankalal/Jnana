@@ -307,31 +307,16 @@ async fn table_read(client: ClientId, args: &Value, t: &Target, cx: &mut AsyncAp
     if let Some(answer) = down {
         if cx.update(|cx| tab.read(cx).results_controls().read(cx).agent_ready()) {
             let mut out = rows_json(&tab, offset, max_rows(args), cx);
-            out["note"] = json!(loaded_rows_note(&answer, rows_loaded_at(&tab, cx)));
+            // The tab's own time its rows arrived (never a guess).
+            let at = cx.update(|cx| tab.read(cx).results_controls().read(cx).loaded_at());
+            out["note"] = json!(loaded_rows_note(&answer, at));
             out["connection_status"] = answer["status"].clone();
             return Ok(out);
         }
         return Ok(answer);
     }
     ensure_rows(&tab, t, cx).await?;
-    note_rows_loaded(&tab, cx);
     Ok(rows_json(&tab, offset, max_rows(args), cx))
-}
-
-thread_local! {
-    /// When each table tab's rows were last seen loaded by an agent call
-    /// on a working connection (the note on rows read while it is down).
-    static LOADED_AT: std::cell::RefCell<std::collections::HashMap<gpui_kit::EntityId, chrono::DateTime<chrono::Local>>> = Default::default();
-}
-
-/// Rows were just loaded (or read) on a working connection: now.
-pub(super) fn note_rows_loaded(tab: &Entity<QueryTab>, _cx: &mut AsyncApp) {
-    let id = tab.entity_id();
-    LOADED_AT.with(|m| m.borrow_mut().insert(id, chrono::Local::now()));
-}
-
-fn rows_loaded_at(tab: &Entity<QueryTab>, _cx: &mut AsyncApp) -> Option<chrono::DateTime<chrono::Local>> {
-    LOADED_AT.with(|m| m.borrow().get(&tab.entity_id()).copied())
 }
 
 /// "connection to Shop is lost; these are the rows loaded at 17:20".
