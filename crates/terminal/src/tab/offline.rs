@@ -306,6 +306,34 @@ impl TerminalTab {
         cx.notify();
     }
 
+    /// Esc while the terminal's connection opens and nothing runs (QA Run
+    /// 12, item 4): an agent's reconnect is stopped as its Stop does; any
+    /// other open is dropped, the connect it started is cancelled, and the
+    /// terminal says so (an agent's open_terminal waiting on it hears the
+    /// same, at once). Whether there was an open to stop.
+    pub(super) fn stop_opening(&mut self, cx: &mut Context<Self>) -> bool {
+        if !self.is_opening() {
+            return false;
+        }
+        if self.offline.agent.is_some() {
+            cx.emit(TerminalEvent::StopAgentReconnect);
+            return true;
+        }
+        if matches!(self.link, Link::Waiting) && self.started_connect {
+            let id = self.connection;
+            ConnectionRegistry::global(cx).update(cx, |r, cx| r.cancel_connect(id, cx));
+        }
+        let name = self.connection_name(cx);
+        // Dropping the open task drops the open (a session that opens late
+        // is closed).
+        self.fail_link(stopped_text(&name));
+        self.offline.stopped = true;
+        self.connect_since = None;
+        cx.emit(TerminalEvent::StateChanged);
+        cx.notify();
+        true
+    }
+
     /// Back to Closed from a failed open, or from a lost session (dropped:
     /// its transaction already ended with it), so a new open can start.
     pub(super) fn drop_lost_or_failed(&mut self) {
@@ -484,7 +512,10 @@ impl TerminalTab {
         let note = match self.prompt_mode(cx) {
             PromptMode::Live | PromptMode::Held => return false,
             PromptMode::Down(kind) => not_run_note(kind, &name),
-            PromptMode::Retrying => format!("Not run: still connecting to {name}. ↵ runs it once the prompt is live."),
+            // QA Run 12 (1), board ER8: while it opens (Retry, Reconnect)
+            // ↵ runs, as on a terminal still opening: its block waits for the
+            // connection and ends by the connect deadline, saying so.
+            PromptMode::Retrying => return false,
             PromptMode::Agent(a) => format!("Not run: {} is reconnecting {name}. Stop, or ↵ once the prompt is live.", a.agent),
         };
         self.offline.note = Some(note);
@@ -529,6 +560,12 @@ impl TerminalTab {
     /// The failure lines of the opening lines, with their colours, and the
     /// "Start the server, then Try again." hint while not answering.
     pub(super) fn failure_lines(&self, cx: &App) -> Vec<(String, Hsla)> {
+        // QA Run 12 (2): a new attempt (Retry, Reconnect, a focus, an
+        // agent's reconnect) clears the last failure from the opening lines;
+        // if it fails again, its own failure shows.
+        if self.is_opening() {
+            return Vec::new();
+        }
         let theme = cx.theme();
         let (text, kind, past) = match (&self.offline.failure, self.offline_error(cx)) {
             (Some(f), _) => (f.text.clone(), f.kind, f.past),
@@ -701,6 +738,12 @@ impl TerminalTab {
         Some(v_flex().children(lines).into_any_element())
     }
 
+    /// The line under the prompt saying why ↵ didn't run, if shown.
+    #[cfg(test)]
+    pub(crate) fn offline_note(&self) -> Option<&str> {
+        self.offline.note.as_deref()
+    }
+
     /// Why ↵ didn't run, under the prompt.
     pub(super) fn render_offline_note(&self, cx: &Context<Self>) -> Option<AnyElement> {
         let note = self.offline.note.as_ref().filter(|_| self.session().is_none() || self.session_lost())?;
@@ -773,6 +816,11 @@ fn connected_text(at: &str, pid: Option<&str>) -> String {
     }
 }
 
+/// The open the user stopped with Esc (QA Run 12, item 4).
+pub(crate) fn stopped_text(name: &str) -> String {
+    format!("{STOPPED_LEAD} before {name} connected. Nothing was sent; Retry opens it again.")
+}
+
 /// Why ↵ didn't run while not connected.
 fn not_run_note(kind: Offline, name: &str) -> String {
     match kind {
@@ -805,8 +853,13 @@ fn placeholder_for(state: &PromptMode) -> Option<&'static str> {
 pub(super) fn open_error_lines(e: &str) -> Vec<String> {
     let mut lines = e.lines().map(str::trim).filter(|l| !l.is_empty());
     let first = lines.next().unwrap_or("");
-    std::iter::once(format!("Couldn’t open its connection: {first}")).chain(lines.map(str::to_string)).collect()
+    // An open the user stopped (Esc) says so on its own: it didn't fail.
+    let lead = if first.starts_with(STOPPED_LEAD) { first.to_string() } else { format!("Couldn’t open its connection: {first}") };
+    std::iter::once(lead).chain(lines.map(str::to_string)).collect()
 }
+
+/// How the line of an open stopped with Esc starts ([`stopped_text`]).
+const STOPPED_LEAD: &str = "Stopped: you pressed Esc";
 
 #[cfg(test)]
 mod tests {

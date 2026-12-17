@@ -340,11 +340,12 @@ pub struct RunFacts {
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum RunEndBy {
     Completed,
-    /// Board AG (AGL9): the code returned, but `failed` of its `total`
-    /// steps failed ("Code run c170 · 1 of 2 steps failed", Danger).
-    CompletedWithErrors { failed: usize, total: usize },
-    /// Every step failed ("Code run c171 failed · 2 of 2 steps failed").
-    Failed { failed: usize, total: usize },
+    /// Board AG (AGL9): the code returned, but some of its steps failed or
+    /// didn't run; `words` counts them ("1 of 2 steps failed", "1 of 2
+    /// steps not run"): "Code run c170 completed with errors · …", Danger.
+    CompletedWithErrors { words: String },
+    /// No step was done ("Code run c171 failed · 2 of 2 steps failed").
+    Failed { words: String },
     Error,
     /// Its step threw what the user chose ("you declined step 1"): their
     /// Cancel or Esc, never an error (QA pass 2, c14).
@@ -363,10 +364,9 @@ pub enum RunEndBy {
 /// step isn't one): "7 steps" once it completed, "14 steps ran" otherwise.
 pub fn run_end_line(id: &str, by: &RunEndBy, at: DateTime<Local>, steps: usize) -> String {
     // AGL9: what failed is the line; no time or count after it.
-    let failed_words = |failed: usize, total: usize| format!("{failed} of {total} {} failed", if total == 1 { "step" } else { "steps" });
     match by {
-        RunEndBy::CompletedWithErrors { failed, total } => return format!("Code run {id} completed with errors · {}", failed_words(*failed, *total)),
-        RunEndBy::Failed { failed, total } => return format!("Code run {id} failed · {}", failed_words(*failed, *total)),
+        RunEndBy::CompletedWithErrors { words } => return format!("Code run {id} completed with errors · {words}"),
+        RunEndBy::Failed { words } => return format!("Code run {id} failed · {words}"),
         _ => {}
     }
     let steps = match (by, steps) {
@@ -537,8 +537,8 @@ mod tests {
         assert_eq!(run_end_line("c12", &RunEndBy::You, at(15, 2, 0), 1), "You stopped code run c12 at 15:02 · 1 step ran");
         assert_eq!(run_end_line("c12", &RunEndBy::Agent("QaBot".into()), at(15, 2, 0), 14), "QaBot stopped code run c12 at 15:02 · 14 steps ran");
         // Board AG (AGL9): what failed is the line.
-        assert_eq!(run_end_line("c170", &RunEndBy::CompletedWithErrors { failed: 1, total: 2 }, at(15, 2, 0), 2), "Code run c170 completed with errors · 1 of 2 steps failed");
-        assert_eq!(run_end_line("c171", &RunEndBy::Failed { failed: 2, total: 2 }, at(15, 2, 0), 2), "Code run c171 failed · 2 of 2 steps failed");
+        assert_eq!(run_end_line("c170", &RunEndBy::CompletedWithErrors { words: "1 of 2 steps failed".into() }, at(15, 2, 0), 2), "Code run c170 completed with errors · 1 of 2 steps failed");
+        assert_eq!(run_end_line("c171", &RunEndBy::Failed { words: "2 of 2 steps failed".into() }, at(15, 2, 0), 2), "Code run c171 failed · 2 of 2 steps failed");
         assert_eq!(run_end_line("c169", &RunEndBy::Completed, at(17, 13, 0), 1), "Code run c169 completed at 17:13 · 1 step");
         // A minute on, the run no longer leads the header.
         assert_ne!(with_code_run(base, &run, "RaviBot", "Shop", at(15, 3, 30)).detail, run.ended.as_ref().unwrap().1);

@@ -30,6 +30,11 @@ pub fn is_tool(name: &str) -> bool {
 }
 
 const OPEN_TIMEOUT: Duration = Duration::from_secs(30);
+/// open_terminal's default wait (QA Run 12 item 9): the connection's own
+/// sign-in deadline and then the terminal's for its own session, so a
+/// cold connect that fails answers with its reason, never "still
+/// opening" a moment before the failure.
+const OPEN_TERMINAL_WAIT: Duration = jnana_db::connect::SIGN_IN_TIMEOUT.saturating_add(jnana_terminal::CONNECT_TIMEOUT);
 /// How long `run` waits for the run to end, by default.
 const RUN_WAIT_MS: u64 = 120_000;
 /// How long the agent's input shows on its line before it runs, by
@@ -627,7 +632,7 @@ async fn open_terminal_inner(client: ClientId, args: &Value, t: &Target, cx: &mu
     let wait_ms = args.get("wait_ms").and_then(Value::as_u64);
     // The terminal's session opens with the agent's access as it is now.
     let agent = cx.update(|cx| AppPrefs::global(cx).prefs().agents.session_for(&name, &profile));
-    let open_wait = wait_ms.map_or(OPEN_TIMEOUT, Duration::from_millis);
+    let open_wait = wait_ms.map_or(OPEN_TERMINAL_WAIT, Duration::from_millis);
     let new = args.get("new").and_then(Value::as_bool).unwrap_or(false);
     let focus = args.get("focus").and_then(Value::as_bool).unwrap_or(false);
     // 14k: reuse first, adopt before adding, more only on purpose.
@@ -680,11 +685,12 @@ async fn open_terminal_inner(client: ClientId, args: &Value, t: &Target, cx: &mu
         }
         let title = cx.update(|cx| format!("Took over {}", tab.read(cx).title()));
         // Working while it opens (live retest 4: "idle" during the call).
-        let (step, _) = super::collab_tools::begin_step(&tab, jnana_terminal::RunBy::Agent, &title, &reason, opening(&profile), cx);
+        let (step, entry) = super::collab_tools::begin_step(&tab, jnana_terminal::RunBy::Agent, &title, &reason, opening(&profile), cx);
         // A restored terminal opens when shown: wait_ms covers its
         // connecting too, as for a fresh one.
         cx.update(|cx| tab.update(cx, |tab, cx| tab.open_now(cx)));
         let waited = wait_open(&tab, open_wait, cx).await;
+        say_open_failed(&tab, entry, cx);
         super::collab_tools::set_state(&tab, crate::agent_steps::AgentState::Idle, cx);
         return Ok(cx.update(|cx| {
             let mut out = terminal_answer(client, &tab, &profile, access, cx);
@@ -716,11 +722,12 @@ async fn open_terminal_inner(client: ClientId, args: &Value, t: &Target, cx: &mu
         super::collab_tools::note_opened_now(tab.entity_id(), cx);
     });
     let title = cx.update(|cx| format!("Opened {}", tab.read(cx).title()));
-    let (step, _) = super::collab_tools::begin_step(&tab, jnana_terminal::RunBy::Agent, &title, &reason, opening(&profile), cx);
+    let (step, entry) = super::collab_tools::begin_step(&tab, jnana_terminal::RunBy::Agent, &title, &reason, opening(&profile), cx);
     // Opened now, not when its window is next shown (live retest 5: a
     // fresh terminal stayed unopened through three 30 s waits).
     cx.update(|cx| tab.update(cx, |tab, cx| tab.open_now(cx)));
     let waited = wait_open(&tab, open_wait, cx).await;
+    say_open_failed(&tab, entry, cx);
     super::collab_tools::set_state(&tab, crate::agent_steps::AgentState::Idle, cx);
     Ok(cx.update(|cx| {
         let mut out = terminal_answer(client, &tab, &profile, access, cx);
@@ -733,6 +740,25 @@ async fn open_terminal_inner(client: ClientId, args: &Value, t: &Target, cx: &mu
         }
         out
     }))
+}
+
+/// QA Run 12 (c217, c219, c222): an open_terminal whose terminal didn't
+/// connect says so on its Agent page line, with why ("× Failed · didn't
+/// connect: Can't reach 10.255.255.1:5432"), never a plain "Opened".
+fn say_open_failed(tab: &Entity<TerminalTab>, entry: usize, cx: &mut AsyncApp) {
+    cx.update(|cx| {
+        let t = tab.read(cx);
+        let Some(error) = t.open_error().filter(|_| !session_ready(t)) else { return };
+        let outcome = open_failed_outcome(error);
+        let connection = t.connection();
+        crate::agent_steps::AgentSteps::global(cx).update(cx, |s, cx| s.update(connection, entry, |e| e.outcome = Some(outcome), cx));
+    });
+}
+
+/// "failed: didn't connect: Can't reach …" (its first line).
+pub(crate) fn open_failed_outcome(error: &str) -> String {
+    let why = error.lines().map(str::trim).find(|l| !l.is_empty()).unwrap_or("no answer");
+    format!("{} {why}", crate::agent_log::OPEN_FAILED)
 }
 
 /// The status while open_terminal waits for the terminal's session:
@@ -925,6 +951,30 @@ pub(super) fn not_connected_answer(tab: &Entity<TerminalTab>, sql: &str, cx: &Ap
             }))
         }
         _ => None,
+    }
+}
+
+/// QA Run 12 (c218): a statement [`not_connected_answer`] kept back is
+/// still the agent's step: its line on the Agent page (under its code
+/// run's head when a run made it) says it didn't run and why.
+pub(super) fn not_run_step(tab: &Entity<TerminalTab>, args: &Value, title: &str, reason: &str, answer: &Value, cx: &mut AsyncApp) -> u32 {
+    let (step, entry) = super::collab_tools::begin_step(tab, jnana_terminal::RunBy::Agent, title, reason, crate::agent_steps::AgentState::Idle, cx);
+    super::record::claim_tab(args, tab, entry, cx);
+    let outcome = not_run_outcome(answer);
+    cx.update(|cx| {
+        let connection = tab.read(cx).connection();
+        crate::agent_steps::AgentSteps::global(cx).update(cx, |s, cx| s.update(connection, entry, |e| e.outcome = Some(outcome), cx));
+    });
+    step
+}
+
+/// The outcome word of a step kept back by [`not_connected_answer`] or
+/// [`connection_not_connected`]: "not run: not connected" (lost),
+/// "not run: still connecting".
+pub(crate) fn not_run_outcome(answer: &Value) -> String {
+    match answer.get("status").and_then(Value::as_str) {
+        Some("reconnecting") => crate::agent_log::NOT_RUN_CONNECTING.to_string(),
+        _ => crate::agent_log::NOT_RUN_NOT_CONNECTED.to_string(),
     }
 }
 
@@ -1370,10 +1420,13 @@ pub(super) async fn run_input(client: ClientId, args: &Value, t: &Target, cx: &m
     // Stuck fix: a lost session or a connect in flight answers at once,
     // with the statement as not run (a lost one starts a new session, so
     // the next call finds it connecting or open).
-    if let Some(answer) = cx.update(|cx| not_connected_answer(&tab, &sql, cx)) {
+    if let Some(mut answer) = cx.update(|cx| not_connected_answer(&tab, &sql, cx)) {
         if answer["status"] == "not_connected" {
             cx.update(|cx| tab.update(cx, |tab, cx| tab.open_now(cx)));
         }
+        // QA Run 12 (c218): the step has its line on the Agent page, under
+        // its run, saying it didn't run and why.
+        answer["step"] = json!(not_run_step(&tab, args, str_arg(args, "_title").unwrap_or(&sql), &reason, &answer, cx));
         return Ok(answer);
     }
     let (running, confirming, connected, last) = cx.update(|cx| {
@@ -2942,7 +2995,7 @@ pub fn tool_list() -> Vec<Value> {
                     "new": { "type": "boolean", "description": "Open another terminal even though you have one there, to run something in parallel. Past the cap: too_many_terminals." },
                     "focus": { "type": "boolean", "description": "Bring the terminal to the front of the user's window (default false: it opens behind, and the user's front connection and tab stay as they are)." },
                     "autocommit": { "type": "boolean", "description": "Your own Autocommit mode in this terminal (default: the connection's setting; the answer says autocommit). true: each write of yours is committed as it runs; false: your writes stay in your own transaction until you send COMMIT or ROLLBACK. See set_autocommit." },
-                    "wait_ms": { "type": "integer", "description": "How long to wait for the connection to open, including the user's answer to the system keychain prompt (default 30000; past it the answer says waiting_for: keychain)." },
+                    "wait_ms": { "type": "integer", "description": "How long to wait for the connection to open, including the user's answer to the system keychain prompt (default 55000: the connection's 30 s sign-in, then the terminal's 25 s for its own session; past it the answer says waiting_for: keychain)." },
                 },
                 "required": ["connection"],
             },

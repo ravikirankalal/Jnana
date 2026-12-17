@@ -45,6 +45,13 @@ pub const WAITS_FOR_COMMIT: &str = "Waiting for your Commit or Roll back";
 /// held: Preferences was open"). Lower case: outcomes compare so.
 pub const HELD: &str = "held:";
 pub const HELD_NOT_RUN: &str = "not run: held:";
+/// QA Run 12 (c218): a statement kept back because its session was lost
+/// or still connecting: "⊘ Not run · not connected", "· still connecting".
+pub const NOT_RUN_NOT_CONNECTED: &str = "not run: not connected";
+pub const NOT_RUN_CONNECTING: &str = "not run: still connecting";
+/// QA Run 12 (c217): an open_terminal whose terminal didn't connect:
+/// "× Failed · didn't connect: <why>". Followed by the why.
+pub const OPEN_FAILED: &str = "failed: didn't connect:";
 
 /// The tags of presence lines and folded reads (as `agent_steps` records
 /// them).
@@ -623,6 +630,8 @@ fn state_of_outcome(outcome: &str, tag: &str) -> Option<State> {
         o if o.starts_with("not run · you chose") || o.starts_with("not run: the user chose") || o.starts_with("not run: no answer") => State::NotRun,
         // Run 10: held while the user decided until its wait ended.
         o if o.starts_with(HELD_NOT_RUN) => State::NotRun,
+        NOT_RUN_NOT_CONNECTED | NOT_RUN_CONNECTING => State::NotRun,
+        o if o.starts_with(OPEN_FAILED) => State::Failed,
         // Build 6: never sent, with nothing refused: a COMMIT with nothing
         // to commit, a code run's step it never reached.
         "not run" | "not run: nothing to commit" | "nothing to commit" => State::NotRun,
@@ -759,6 +768,10 @@ pub fn row(f: &Facts) -> Row {
         // you · to close Preferences".
         (Some(State::NotRun), _) if outcome.starts_with(HELD_NOT_RUN) => Some(f.outcome.trim()[HELD_NOT_RUN.len()..].trim().to_string()),
         (Some(State::Waiting), _) if outcome.starts_with(HELD) => Some(f.outcome.trim()[HELD.len()..].trim().to_string()),
+        // QA Run 12: "⊘ Not run · not connected"; "× Failed · didn't
+        // connect: Can't reach …".
+        (Some(State::NotRun), _) if outcome == NOT_RUN_NOT_CONNECTED || outcome == NOT_RUN_CONNECTING => Some(outcome["not run: ".len()..].to_string()),
+        (Some(State::Failed), _) if outcome.starts_with(OPEN_FAILED) => Some(f.outcome.trim()["failed: ".len()..].trim().to_string()),
         (_, Some(_)) => f
             .told
             .as_ref()
@@ -1315,6 +1328,27 @@ mod tests {
         read.block = Some(block("select * from pg_tables", MarginStatus::Txn(TxnState::Autocommitted), false));
         let r = row(&read);
         assert_eq!((r.state.clone(), r.ms.as_deref(), r.bar, r.kind), (None, Some("7 ms"), None, Kind::Plain));
+    }
+
+    /// QA Run 12: a statement kept back on a lost or connecting session
+    /// says it didn't run and why (c218); an open_terminal whose terminal
+    /// didn't connect says it failed and why (c217), never a quiet
+    /// "Opened Terminal 1".
+    #[test]
+    fn not_connected_and_a_failed_open_say_so() {
+        let mut f = facts(rb(), Some(1), "select 1");
+        f.outcome = NOT_RUN_CONNECTING.into();
+        let r = row(&f);
+        assert_eq!((r.state.clone(), r.also.as_deref()), (Some(State::NotRun), Some("still connecting")));
+        f.outcome = NOT_RUN_NOT_CONNECTED.into();
+        assert_eq!(row(&f).also.as_deref(), Some("not connected"));
+        let mut f = facts(rb(), Some(1), "Opened Terminal 1");
+        f.outcome = crate::agents::tools::open_failed_outcome("Can't reach 10.255.255.1:5432. Are you on the VPN?\nNo answer within 5 s.");
+        let r = row(&f);
+        assert_eq!(r.state, Some(State::Failed));
+        assert_eq!(r.also.as_deref(), Some("didn't connect: Can't reach 10.255.255.1:5432. Are you on the VPN?"));
+        assert!(!r.quiet, "a failed open is no quiet line");
+        assert_eq!(r.kind, Kind::Problem);
     }
 
     #[test]

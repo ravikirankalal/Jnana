@@ -373,6 +373,8 @@ pub struct TerminalTab {
     /// The last connect attempt ran out of time ([`CONNECT_TIMEOUT`]): a
     /// run waiting on it ends with "couldn't connect … within 25 s".
     connect_timed_out: bool,
+    /// This attempt started the connection's own connect (Esc cancels it).
+    started_connect: bool,
     /// When its session was first seen reconnecting (link_state's since).
     reconnecting_since: std::cell::Cell<Option<Instant>>,
     /// When its session was first seen lost ([`Self::lost_since`]).
@@ -511,6 +513,35 @@ impl TerminalTab {
     /// restoring (`restored`: it opens when focused, and a Production one
     /// waits for Connect).
     pub fn new(id: Uuid, connection: Uuid, restored: bool, window: &mut Window, cx: &mut Context<Self>) -> Self {
+        let mut this = Self::build(id, connection, restored, window, cx);
+        if !restored {
+            this.ensure_open(cx);
+        }
+        this
+    }
+
+    /// A new terminal for an agent (QA Run 12, item 5): its session opens
+    /// with the agent's access and registered name from its first row.
+    /// `new` then `set_agent` opened it as the user's first (credited to
+    /// Jnana in Activity), and the agent's first run reopened it.
+    pub fn new_for_agent(
+        id: Uuid,
+        connection: Uuid,
+        agent: AgentSession,
+        identity: Option<AgentIdentity>,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> Self {
+        let mut this = Self::build(id, connection, false, window, cx);
+        this.set_agent(agent, cx);
+        if identity.is_some() {
+            this.set_agent_identity(identity, cx);
+        }
+        this.ensure_open(cx);
+        this
+    }
+
+    fn build(id: Uuid, connection: Uuid, restored: bool, window: &mut Window, cx: &mut Context<Self>) -> Self {
         let registry = ConnectionRegistry::global(cx);
         let profile = registry.read(cx).profile(connection).cloned();
         let engine = profile.as_ref().map_or(Engine::DEFAULT, |p| p.engine);
@@ -573,7 +604,7 @@ impl TerminalTab {
                 }
             }),
         ];
-        let mut this = Self {
+        let this = Self {
             id,
             connection,
             console,
@@ -596,6 +627,7 @@ impl TerminalTab {
             connect_since: None,
             connect_watch: None,
             connect_timed_out: false,
+            started_connect: false,
             reconnecting_since: Default::default(),
             lost_since: Default::default(),
             running: None,
@@ -654,9 +686,6 @@ impl TerminalTab {
         // A new terminal starts at the top (nothing to scroll); a restored
         // one opens at its foot, the prompt in view.
         this.follow(cx);
-        if !restored {
-            this.ensure_open(cx);
-        }
         this
     }
 
@@ -969,12 +998,15 @@ impl TerminalTab {
         let fresh = matches!(self.link, Link::Closed);
         if fresh {
             self.connect_timed_out = false;
+            self.started_connect = false;
         }
         let registry = ConnectionRegistry::global(cx);
         let Some(conn) = registry.read(cx).connection(self.connection) else {
             if matches!(registry.read(cx).status(self.connection), ConnStatus::Idle | ConnStatus::Failed(_)) {
                 let id = self.connection;
                 registry.update(cx, |r, cx| r.connect(id, cx));
+                // Esc while it waits cancels this connect (it started it).
+                self.started_connect = true;
             }
             self.link = Link::Waiting;
             self.watch_connect(fresh, cx);
@@ -1047,10 +1079,19 @@ impl TerminalTab {
             self.connect_since = None;
             return false;
         }
-        let (keychain, connected) = {
+        let (keychain, connected, registry_connecting) = {
             let registry = ConnectionRegistry::global(cx).read(cx);
-            (registry.waits_for_keychain(self.connection), registry.connection(self.connection).is_some())
+            (registry.waits_for_keychain(self.connection), registry.connection(self.connection).is_some(), registry.status(self.connection) == ConnStatus::Connecting)
         };
+        // QA Run 12 (3): one deadline. While the connection itself is
+        // connecting, its own connect (and its timeout) decides: the
+        // terminal fails when it fails (on_registry), so the switcher, the
+        // status bar and the terminal change together. The terminal's own
+        // clock covers only opening its own session.
+        if waiting && registry_connecting {
+            self.connect_since = Some(Instant::now());
+            return true;
+        }
         // The keychain prompt waits for the user: no deadline until it's
         // answered.
         if keychain {
@@ -1209,7 +1250,12 @@ impl TerminalTab {
             match status {
                 // Connected: open the terminal's own connection now.
                 ConnStatus::Connected => self.ensure_open(cx),
-                ConnStatus::Failed(m) => self.fail_link(m),
+                ConnStatus::Failed(m) => {
+                    // The connection's own connect ended it (its deadline,
+                    // or its error): a run waiting on it ends now, saying so.
+                    self.fail_link(m);
+                    self.connect_timed_out = true;
+                }
                 _ => {}
             }
         } else if matches!(self.link, Link::Failed(_)) && status == ConnStatus::Connected {
@@ -1390,13 +1436,17 @@ impl TerminalTab {
         self.suggest_key(crate::suggest::Key::Enter, window, cx);
         self.clear_suggestions(cx);
         let text = self.input(cx);
-        if self.console.completeness(&text) == Completeness::NeedMore {
-            self.editor.update(cx, |e, cx| e.insert("\n", window, cx));
+        // Not connected (opening, reconnecting, down): SQL doesn't run and
+        // stays in the prompt; a line under it says why (client commands
+        // such as \q still work). QA Run 12 (1): checked before the
+        // statement's completeness, so ↵ on `select 1` while it opens says
+        // why instead of becoming a silent newline (canvas "terminal not
+        // connected", decision 4).
+        if !text.trim().is_empty() && !offline::client_only(&text) && self.hold_submit(cx) {
             return;
         }
-        // Not connected: SQL doesn't run and stays in the prompt; a line
-        // under it says why (client commands such as \q still work).
-        if !offline::client_only(&text) && self.hold_submit(cx) {
+        if self.console.completeness(&text) == Completeness::NeedMore {
+            self.editor.update(cx, |e, cx| e.insert("\n", window, cx));
             return;
         }
         self.submit(&text, window, cx);
@@ -1669,13 +1719,17 @@ impl TerminalTab {
     /// line (the automation driver, debug builds).
     pub fn enter(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         let text = self.input(cx);
-        if self.console.completeness(&text) == Completeness::NeedMore {
-            self.editor.update(cx, |e, cx| e.insert("\n", window, cx));
+        // Not connected (opening, reconnecting, down): SQL doesn't run and
+        // stays in the prompt; a line under it says why (client commands
+        // such as \q still work). QA Run 12 (1): checked before the
+        // statement's completeness, so ↵ on `select 1` while it opens says
+        // why instead of becoming a silent newline (canvas "terminal not
+        // connected", decision 4).
+        if !text.trim().is_empty() && !offline::client_only(&text) && self.hold_submit(cx) {
             return;
         }
-        // Not connected: SQL doesn't run and stays in the prompt; a line
-        // under it says why (client commands such as \q still work).
-        if !offline::client_only(&text) && self.hold_submit(cx) {
+        if self.console.completeness(&text) == Completeness::NeedMore {
+            self.editor.update(cx, |e, cx| e.insert("\n", window, cx));
             return;
         }
         self.submit(&text, window, cx);
@@ -1721,6 +1775,10 @@ impl TerminalTab {
         }
         if self.running.is_some() {
             self.cancel(cx);
+        } else if self.stop_opening(cx) {
+            // QA Run 12 (4): Esc while its connection opens (an agent's
+            // open_terminal waiting on it): stopped at once, and the
+            // agent's wait ends with why.
         } else if !self.completion_open(cx)
             // ⌃C with prompt text selected copies it (below), never dismisses.
             && self.editor.read(cx).selected_text().to_string().is_empty()
@@ -2714,12 +2772,13 @@ impl TerminalTab {
         // saying how long and why, and nothing was sent.
         if self.connect_timed_out && matches!(self.link, Link::Failed(_)) {
             let name = self.connection_name(cx);
-            let why = match ConnectionRegistry::global(cx).read(cx).status(self.connection) {
-                ConnStatus::Failed(m) => format!(": {}", m.lines().next().unwrap_or("").trim()),
-                ConnStatus::Connecting => " (it was still connecting)".to_string(),
-                _ => " (no answer from the server)".to_string(),
+            let text = match ConnectionRegistry::global(cx).read(cx).status(self.connection) {
+                // The connection's own connect failed (or ran out of time).
+                ConnStatus::Failed(m) => format!("{}: couldn’t connect to {name}: {}. Nothing was sent.", offline::NOT_CONNECTED, m.lines().next().unwrap_or("").trim().trim_end_matches('.')),
+                ConnStatus::Connecting => format!("{}: couldn’t connect to {name} within {} s (it was still connecting). Nothing was sent.", offline::NOT_CONNECTED, CONNECT_TIMEOUT.as_secs()),
+                _ => format!("{}: couldn’t connect to {name} within {} s (no answer from the server). Nothing was sent.", offline::NOT_CONNECTED, CONNECT_TIMEOUT.as_secs()),
             };
-            return Attach::Failed(format!("{}: couldn’t connect to {name} within {} s{why}. Nothing was sent.", offline::NOT_CONNECTED, CONNECT_TIMEOUT.as_secs()));
+            return Attach::Failed(text);
         }
         if let Some(s) = self.session().cloned() {
             // 14j: an agent's access reaches the database only through the

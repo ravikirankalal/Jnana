@@ -1933,11 +1933,19 @@ pub fn ever_connected(cx: &App) -> bool {
 /// The name and connection of a connected agent other than on
 /// `connection` (board AG, AGL8: "Qa3Bot is connected, on Maria"): the
 /// connection it holds, when it holds one.
-pub fn connected_elsewhere(connection: uuid::Uuid, cx: &App) -> Option<(String, Option<uuid::Uuid>)> {
+pub fn connected_elsewhere(connection: uuid::Uuid, cx: &App) -> Option<(String, Vec<uuid::Uuid>)> {
     let hub = Hub::try_global(cx)?;
     let h = hub.read(cx);
     let s = h.sessions.all().iter().find(|s| s.held_by.is_some())?;
-    let on = s.holds.iter().map(|(c, _)| *c).find(|c| *c != connection);
+    // QA Run 12 item 5: every connection it is on (what it holds and where
+    // its terminals are), in that order, never just the first.
+    let mut on: Vec<uuid::Uuid> = Vec::new();
+    let terminals = s.held_by.map(|client| h.terminals(client)).unwrap_or_default();
+    for c in s.holds.iter().map(|(c, _)| *c).chain(terminals.iter().map(|t| t.read(cx).connection())) {
+        if c != connection && !on.contains(&c) {
+            on.push(c);
+        }
+    }
     Some((s.label().to_string(), on))
 }
 

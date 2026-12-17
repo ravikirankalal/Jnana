@@ -757,7 +757,7 @@ fn a_running_step_sits_under_its_run_head_while_it_runs(cx: &mut TestAppContext)
     let block = terminal.read_with(cx, |t, _| t.blocks().last().map(|b| b.id)).expect("its block");
     cx.update(|cx| AgentSteps::global(cx).update(cx, |s, cx| s.push(id, Entry { tab: Some(terminal.downgrade()), block: Some(block), outcome: None, title: "Fifteen-second wait".into(), ..step(1, "wait") }, cx)));
     // The entry begins: the app links it to its run's step (record::claim).
-    cx.update(|cx| jnana::agents::code::link_page_step("c132", 1, 1, cx));
+    cx.update(|cx| jnana::agents::code::link_page_step("c132", 1, id, 1, cx));
     cx.run_until_parked();
     assert!(terminal.read_with(cx, |t, _| t.is_running()), "still running");
     let ix = entry_where(cx, |e| e.step == Some(1));

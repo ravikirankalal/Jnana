@@ -3001,7 +3001,11 @@ impl Workspace {
                 .children(text)
                 .tooltip(move |window, cx| Tooltip::new(tip.clone()).build(window, cx))
         };
-        match connections.active().map(|id| (id, connections.connection(id), connections.status(id))) {
+        // QA Run 12 item 6: the connection whose tab is in front, at once
+        // (the registry's active one lagged a switch behind when something
+        // brought a tab forward without pointing the registry at it).
+        let front_id = self.conns.active_id().or_else(|| connections.active());
+        match front_id.map(|id| (id, connections.connection(id), connections.status(id))) {
             // Connected: a live connection, or a session published without
             // one (a simulated session in headless tests).
             Some((id, conn, status)) if conn.is_some() || status == ConnStatus::Connected => {

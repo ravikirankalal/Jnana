@@ -574,8 +574,13 @@ impl Workspace {
         // and who is connected where (AGL8); an agent whose session ended
         // says "{agent} left" and when (AGL3). No dot or state word for
         // either, the bot mark muted.
+        // Past three connections the line counts them; the hover lists
+        // them all (QA Run 12 item 5).
+        let mut every_connection: Option<String> = None;
         let quiet: Option<(String, String)> = if !known {
-            Some(("No agent here".to_string(), no_agent_line(connection, cx)))
+            let (line, all) = no_agent_line(connection, cx);
+            every_connection = all;
+            Some(("No agent here".to_string(), line))
         } else if st.tone == Some(AgentTone::Left) && hold.is_none() {
             let steps = AgentSteps::try_global(cx).map(|s| s.read(cx).entries(connection).iter().filter(|e| e.step.is_some()).count()).unwrap_or(0);
             let n = if steps == 1 { "1 step".to_string() } else { format!("{steps} steps") };
@@ -698,6 +703,7 @@ impl Workspace {
                             .truncate()
                             .text_xs()
                             .text_color(theme.muted_foreground)
+                            .when_some(every_connection.clone(), |d, all| d.tooltip(move |window, cx| gpui_kit::component::tooltip::Tooltip::new(all.clone()).build(window, cx)))
                             .child(hold_text),
                     )
                     .child(jnana_ui::panel_filter_button("agent-filter", &self.agent_filter, gpui_kit::component::Size::XSmall))
@@ -786,16 +792,34 @@ impl Workspace {
 /// The hold line of a connection with no agent's steps (board AG, AGL8):
 /// who is connected, on which connection; else that none is; else that none
 /// has connected yet (AGL5).
-pub(super) fn no_agent_line(connection: Uuid, cx: &App) -> String {
+pub(super) fn no_agent_line(connection: Uuid, cx: &App) -> (String, Option<String>) {
     match crate::agents::connected_elsewhere(connection, cx) {
-        Some((agent, Some(on))) => {
-            let on = ConnectionRegistry::global(cx).read(cx).profile(on).map(|p| p.display_name()).unwrap_or_else(|| "another connection".into());
-            format!("{agent} is connected, on {on}")
+        Some((agent, on)) if !on.is_empty() => {
+            let (on, all) = connections_words(&on, cx);
+            (format!("{agent} is connected, on {on}"), all)
         }
-        Some((agent, None)) => format!("{agent} is connected"),
-        None if crate::agents::ever_connected(cx) => "No agent is connected".to_string(),
-        None => "No agent has connected yet".to_string(),
+        Some((agent, _)) => (format!("{agent} is connected"), None),
+        None if crate::agents::ever_connected(cx) => ("No agent is connected".to_string(), None),
+        None => ("No agent has connected yet".to_string(), None),
     }
+}
+
+/// QA Run 12 item 5: the connections an agent is on, by name: "Shop",
+/// "Shop and Maria", "Shop, Maria and Orcl"; past three "4 connections",
+/// with the whole list (for the hover) as the second.
+pub(super) fn connections_words(on: &[Uuid], cx: &App) -> (String, Option<String>) {
+    let registry = ConnectionRegistry::global(cx).read(cx);
+    let names: Vec<String> = on.iter().map(|c| registry.profile(*c).map(|p| p.display_name()).unwrap_or_else(|| "another connection".into())).collect();
+    names_words(&names)
+}
+
+fn names_words(names: &[String]) -> (String, Option<String>) {
+    let list = |names: &[String]| match names {
+        [] => String::new(),
+        [one] => one.clone(),
+        [rest @ .., last] => format!("{} and {last}", rest.join(", ")),
+    };
+    if names.len() > 3 { (format!("{} connections", names.len()), Some(list(names))) } else { (list(names), None) }
 }
 
 /// The agent on `connection` by name, when one is known: the one that
@@ -866,6 +890,17 @@ pub(super) fn pill_words(ws: &Workspace, cx: &App) -> Option<(String, AgentTone)
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// QA Run 12 item 5: every connection the agent is on, by name; past
+    /// three, the count, with the whole list for the hover.
+    #[test]
+    fn the_agent_is_on_every_connection_it_works_on() {
+        let names = |n: &[&str]| n.iter().map(|s| s.to_string()).collect::<Vec<_>>();
+        assert_eq!(names_words(&names(&["Maria"])), ("Maria".into(), None));
+        assert_eq!(names_words(&names(&["Shop", "Maria"])), ("Shop and Maria".into(), None));
+        assert_eq!(names_words(&names(&["Shop", "Maria", "Orcl"])), ("Shop, Maria and Orcl".into(), None));
+        assert_eq!(names_words(&names(&["Shop", "Maria", "Orcl", "Dead"])), ("4 connections".into(), Some("Shop, Maria, Orcl and Dead".into())));
+    }
 
     /// QA Run 11: Qa30Bot works on Shop; Maria, where it did nothing, names
     /// no agent (its panel shows only the empty state).

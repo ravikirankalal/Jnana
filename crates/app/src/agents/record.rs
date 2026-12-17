@@ -152,7 +152,7 @@ pub(super) fn claim(args: &Value, connection: Uuid, ix: usize, cx: &mut App) {
         && let (Some(run), Some(n)) = (code.get("run").and_then(Value::as_str), code.get("n").and_then(Value::as_u64))
         && let Some(page) = AgentSteps::try_global(cx).and_then(|s| s.read(cx).entries(connection).get(ix).and_then(|e| e.step))
     {
-        super::code::link_page_step(run, n as u32, page, cx);
+        super::code::link_page_step(run, n as u32, connection, page, cx);
     }
     let Some(id) = args.get("_request").and_then(Value::as_str) else { return };
     let first = cx.try_global::<AtOnce>().and_then(|a| a.0.get(id)).map(|(_, v)| v.clone());

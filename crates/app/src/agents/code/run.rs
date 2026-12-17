@@ -82,6 +82,13 @@ pub struct Step {
     /// Its number on the Agent page ("Step 263 · code run c4, step 6",
     /// decision 16), when its answer gave one.
     pub page_step: Option<u32>,
+    /// The connection whose Agent page `page_step` numbers (each page
+    /// counts its own steps; QA Run 12 item 4: Orcl's step 1 went under a
+    /// Shop run's head). `None` when not known (older runs).
+    pub page_conn: Option<Uuid>,
+    /// The Agent page's log mark when the step began: the page step it
+    /// made is found after it.
+    pub log_mark: u64,
     /// What it waits for while it waits for the user ("approval",
     /// "ask_to_run", "commit").
     pub waits_for: Option<&'static str>,
@@ -96,6 +103,19 @@ pub struct Step {
     /// While a dialog in front of the user holds it (allow the client):
     /// what Jnana asks them. The run waits for it.
     pub asks_user: Option<String>,
+}
+
+impl Step {
+    /// Whether it is step `page` of `connection`'s Agent page. One whose
+    /// page isn't known (older runs) is taken as its run's.
+    pub fn is_page_step(&self, connection: Uuid, page: u32) -> bool {
+        self.page_step == Some(page) && self.page_conn.is_none_or(|c| c == connection)
+    }
+
+    /// Its page step on `connection`'s Agent page, when it made one there.
+    pub fn page_step_on(&self, connection: Uuid) -> Option<u32> {
+        self.page_step.filter(|_| self.page_conn.is_none_or(|c| c == connection))
+    }
 }
 
 /// How a run ended, in the app's words (the store's [`StoppedBy`] adds
@@ -289,6 +309,8 @@ pub fn test_step(n: u32, tool: &str, end: Option<StepEnd>) -> Step {
         error: None,
         block: None,
         page_step: None,
+        page_conn: None,
+        log_mark: 0,
         waits_for: None,
         sql: None,
         name: None,

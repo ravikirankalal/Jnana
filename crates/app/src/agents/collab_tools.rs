@@ -643,10 +643,12 @@ async fn ask_to_run(client: ClientId, args: &Value, t: &Target, cx: &mut AsyncAp
     let name = names.first().cloned().unwrap_or_default();
     // Stuck fix: on a lost or connecting terminal nothing is handed over;
     // the answer says why at once, with the statement as not run.
-    if let Some(answer) = cx.update(|cx| super::tools::not_connected_answer(&tab, &sql, cx)) {
+    if let Some(mut answer) = cx.update(|cx| super::tools::not_connected_answer(&tab, &sql, cx)) {
         if answer["status"] == "not_connected" {
             cx.update(|cx| tab.update(cx, |tab, cx| tab.open_now(cx)));
         }
+        // QA Run 12: its line on the Agent page says it didn't run, and why.
+        answer["step"] = json!(super::tools::not_run_step(&tab, args, &sql, &reason, &answer, cx));
         return Ok(answer);
     }
     show_tab(&tab, t, cx)?;

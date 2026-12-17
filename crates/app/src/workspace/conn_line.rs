@@ -108,9 +108,16 @@ pub(super) fn switcher_line(f: &Facts) -> SwitcherLine {
         ConnState::Connecting => line(word, format!("Connecting to {}…", f.host), vec![]),
         ConnState::Reconnecting => line(word, format!("Reconnecting to {}…", f.host), vec![]),
         // Rows 6, 10: Not answering, Password refused, Can't connect.
+        // QA Run 12 item 7: with a terminal in front that isn't connected
+        // either, its button runs the terminal's own action (its Retry
+        // connects the connection first, then opens the terminal again),
+        // never the connection's alone, which left the terminal failed.
         _ => {
             let text = word.line(f.name);
-            let actions = word.actions().iter().map(|a| conn(*a)).collect();
+            // Every session lost: the connection's Reconnect brings them all
+            // back, the terminal's included.
+            let target = if *f.state != ConnState::Lost && f.terminal.as_ref().is_some_and(|t| *t != ConnWord::Connected) { Target::Terminal } else { Target::Connection };
+            let actions = word.actions().iter().map(|a| (*a, target)).collect();
             line(word, text, actions)
         }
     }
@@ -248,12 +255,27 @@ mod tests {
         assert_eq!((l.text.as_str(), l.actions), ("Shop isn’t answering", vec![(Retry, Connection)]));
     }
 
+    /// QA Run 12 item 7: the connection down with a terminal in front that
+    /// isn't connected either: the button is the terminal's (its Retry
+    /// connects the connection, then opens the terminal again).
+    #[test]
+    fn a_failed_connection_with_its_terminal_in_front_retries_the_terminal() {
+        let s = ConnState::Failed("Connection refused".into());
+        let f = Facts { terminal: Some(ConnWord::NotAnswering { tried: None }), ..facts(&s) };
+        let l = switcher_line(&f);
+        assert_eq!((l.text.as_str(), l.actions), ("Shop isn’t answering", vec![(Retry, Terminal)]));
+        // A query tab in front: the connection's own.
+        assert_eq!(switcher_line(&facts(&s)).actions, vec![(Retry, Connection)]);
+    }
+
     /// Every session lost: the connection is lost (red), Reconnect.
     #[test]
     fn every_session_lost_is_the_connection_s_state() {
         let s = ConnState::Lost;
         let l = switcher_line(&facts(&s));
         assert_eq!((l.word, l.text.as_str(), l.actions), (ConnWord::SessionLost { ago: None }, "Session lost", vec![(Reconnect, Connection)]));
+        let l = switcher_line(&Facts { terminal: Some(ConnWord::SessionLost { ago: None }), ..facts(&s) });
+        assert_eq!(l.actions, vec![(Reconnect, Connection)], "the connection's Reconnect brings the terminal's back too");
     }
 
     /// Changed settings: "Reconnect to apply".

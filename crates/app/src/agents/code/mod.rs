@@ -774,20 +774,34 @@ fn ended(run: &Run, f: &Finished, connected: bool) -> (Value, Option<StoppedBy>,
 /// saying so ("1 of 3 steps failed: ERROR:  column \"status\" does not
 /// exist"). `None` when none did.
 pub(crate) fn failures(run: &Run) -> Option<Failures> {
-    let bad: Vec<&Step> = run.steps.iter().filter(|s| matches!(s.end, Some(StepEnd::Failed | StepEnd::Refused))).collect();
+    // QA Run 12 (c218): a step that didn't run (kept back on a lost or
+    // connecting session, cancelled) is not done either: never "completed".
+    let bad: Vec<&Step> = run.steps.iter().filter(|s| matches!(s.end, Some(StepEnd::Failed | StepEnd::Refused | StepEnd::Cancelled))).collect();
     let first = bad.first()?;
     let total = run.steps.len();
-    let verb = if bad.iter().all(|s| s.end == Some(StepEnd::Refused)) { "were refused" } else { "failed" };
+    let not_run = bad.iter().filter(|s| s.end == Some(StepEnd::Cancelled)).count();
+    let verb = if not_run == bad.len() {
+        "didn't run"
+    } else if not_run > 0 {
+        "failed or didn't run"
+    } else if bad.iter().all(|s| s.end == Some(StepEnd::Refused)) {
+        "were refused"
+    } else {
+        "failed"
+    };
     let verb = if bad.len() == 1 { verb.replace("were", "was") } else { verb.to_string() };
     let steps = if total == 1 { "step".to_string() } else { "steps".to_string() };
     let why = first.error.as_ref().and_then(|e| e.get("message").and_then(Value::as_str)).map(|m| format!(": {}", m.trim())).unwrap_or_default();
     let more = if bad.len() > 1 { format!(" (step {} first; see steps.not_done)", first.n) } else { format!(" (step {})", first.n) };
-    Some(Failures { failed: bad.len(), total, message: format!("{} of {total} {steps} {verb}{more}{why}", bad.len()) })
+    Some(Failures { failed: bad.len(), not_run, total, message: format!("{} of {total} {steps} {verb}{more}{why}", bad.len()) })
 }
 
-/// A run's steps that failed or were refused, of all its steps.
+/// A run's steps that failed, were refused or didn't run, of all its steps.
 pub(crate) struct Failures {
+    /// Every step not done this way, `not_run` included.
     pub failed: usize,
+    /// Of those, the ones that didn't run.
+    pub not_run: usize,
     pub total: usize,
     /// "1 of 3 steps failed (step 2): ERROR: …", for the agent.
     pub message: String,
@@ -799,10 +813,16 @@ impl Failures {
         self.failed >= self.total
     }
 
-    /// "1 of 2 steps failed" (board AG, AGL9).
+    /// "1 of 2 steps failed" (board AG, AGL9); "1 of 1 step not run",
+    /// "2 of 3 steps failed or not run".
     pub fn count_words(&self) -> String {
         let steps = if self.total == 1 { "step" } else { "steps" };
-        format!("{} of {} {steps} failed", self.failed, self.total)
+        let how = match self.not_run {
+            0 => "failed",
+            n if n == self.failed => "not run",
+            _ => "failed or not run",
+        };
+        format!("{} of {} {steps} {how}", self.failed, self.total)
     }
 
     /// The run's outcome in the board's words: "Completed with errors · 1
@@ -970,8 +990,8 @@ pub fn run_on(connection: Uuid, cx: &App) -> Option<(crate::agent_status::RunFac
                 }
                 // AGL9: a run that returned with failed steps says so.
                 None => match failures(run) {
-                    Some(f) if f.all() => RunEndBy::Failed { failed: f.failed, total: f.total },
-                    Some(f) => RunEndBy::CompletedWithErrors { failed: f.failed, total: f.total },
+                    Some(f) if f.all() => RunEndBy::Failed { words: f.count_words() },
+                    Some(f) => RunEndBy::CompletedWithErrors { words: f.count_words() },
                     None => RunEndBy::Completed,
                 },
                 Some(StoppedBy::User) => RunEndBy::You,
@@ -1005,7 +1025,7 @@ pub fn run_page_step(connection: Uuid, cx: &App) -> Option<(CodeRunId, Option<u3
     let runs = CodeRuns::try_global(cx)?;
     let r = runs.read(cx);
     let run = r.latest_on(connection)?;
-    Some((run.id, run.steps.iter().rev().find_map(|s| s.page_step)))
+    Some((run.id, run.steps.iter().rev().find_map(|s| s.page_step_on(connection))))
 }
 
 /// A run's head in Agent activity (17c): its id, reason, tone, whether it
@@ -1116,7 +1136,7 @@ fn run_had_trouble(run: &Run) -> bool {
 pub fn run_step_number(connection: Uuid, page_step: u32, cx: &App) -> Option<u32> {
     let runs = CodeRuns::try_global(cx)?;
     let r = runs.read(cx);
-    r.runs.iter().filter(|run| run.connections.contains(&connection)).find_map(|run| run.steps.iter().find(|s| s.page_step == Some(page_step)).map(|s| s.n))
+    r.runs.iter().filter(|run| run.connections.contains(&connection)).find_map(|run| run.steps.iter().find(|s| s.is_page_step(connection, page_step)).map(|s| s.n))
 }
 
 /// The run that made the Agent page's step `page_step` on `connection`,
@@ -1124,19 +1144,20 @@ pub fn run_step_number(connection: Uuid, page_step: u32, cx: &App) -> Option<u32
 pub fn run_of_step(connection: Uuid, page_step: u32, cx: &App) -> Option<RunHeadFacts> {
     let runs = CodeRuns::try_global(cx)?;
     let r = runs.read(cx);
-    let run = r.runs.iter().find(|run| run.connections.contains(&connection) && run.steps.iter().any(|s| s.page_step == Some(page_step)))?;
+    let run = r.runs.iter().find(|run| run.connections.contains(&connection) && run.steps.iter().any(|s| s.is_page_step(connection, page_step)))?;
     Some(head_facts(run))
 }
 
 /// Step `n` of run `label` ("c132") is the Agent page's step `page`, known
 /// when its entry begins (QA P20-8: a running step sat outside its run
 /// until it ended). Kept if already set (its end sets it again).
-pub fn link_page_step(label: &str, n: u32, page: u32, cx: &mut App) {
+pub fn link_page_step(label: &str, n: u32, connection: Uuid, page: u32, cx: &mut App) {
     let Some(runs) = CodeRuns::try_global(cx) else { return };
     runs.update(cx, |r, cx| {
         let Some(run) = r.runs.iter_mut().find(|run| run.id.to_string() == label) else { return };
         let Some(step) = run.steps.iter_mut().find(|s| s.n == n).filter(|s| s.page_step.is_none()) else { return };
         step.page_step = Some(page);
+        step.page_conn = Some(connection);
         let id = run.id;
         cx.emit(run::RunsEvent::Step(id));
         cx.notify();
@@ -1167,6 +1188,7 @@ pub fn add_run_for_test(id: u64, connection: Uuid, agent: &str, reason: &str, pa
         .map(|(i, page)| {
             let mut s = run::test_step(i as u32 + 1, "run", Some(StepEnd::Done));
             s.page_step = Some(*page);
+            s.page_conn = Some(connection);
             s
         })
         .collect();
@@ -1420,7 +1442,7 @@ fn mark_answered(r: &mut CodeRuns, connection: Uuid, page: u32, end: StepEnd) ->
     let mut ids = Vec::new();
     for run in r.runs.iter_mut().filter(|run| run.connections.contains(&connection)) {
         let late = run.ended.is_some();
-        if let Some(s) = run.steps.iter_mut().find(|s| s.page_step == Some(page) && s.end == Some(StepEnd::Waiting)) {
+        if let Some(s) = run.steps.iter_mut().find(|s| s.is_page_step(connection, page) && s.end == Some(StepEnd::Waiting)) {
             s.end = Some(end);
             stamp_late(s, late);
             run.answered_late |= run.ended.is_some();
@@ -1580,6 +1602,49 @@ mod tests {
         let c = runs.runs[0].counts();
         assert_eq!((c.waiting, c.declined), (0, 1));
         assert!(mark_answered(&mut runs, on, 40, StepEnd::Done).is_empty(), "answered once");
+    }
+
+    /// QA Run 12 item 4: each Agent page numbers its own steps. A run on
+    /// Shop and Orcl whose step 1 is Shop's page step 1 never claims
+    /// Orcl's step 1; one whose page isn't known still matches its run's.
+    #[test]
+    fn a_page_step_belongs_to_its_own_connection() {
+        let (shop, orcl) = (Uuid::new_v4(), Uuid::new_v4());
+        let mut s = test_step(1, "run", Some(StepEnd::Waiting));
+        s.page_step = Some(1);
+        s.page_conn = Some(shop);
+        assert!(s.is_page_step(shop, 1));
+        assert!(!s.is_page_step(orcl, 1), "Orcl's step 1 is another step");
+        assert_eq!((s.page_step_on(shop), s.page_step_on(orcl)), (Some(1), None));
+        let mut run = test_run(209);
+        run.connections = vec![shop, orcl];
+        run.steps = vec![s];
+        let mut runs = CodeRuns { runs: vec![run] };
+        assert!(mark_answered(&mut runs, orcl, 1, StepEnd::Done).is_empty(), "Orcl's step 1 isn't c209's");
+        assert_eq!(mark_answered(&mut runs, shop, 1, StepEnd::Done), vec![CodeRunId(209)]);
+        let mut older = test_step(2, "run", None);
+        older.page_step = Some(7);
+        assert!(older.is_page_step(orcl, 7) && older.is_page_step(shop, 7), "page unknown: its run's");
+    }
+
+    /// QA Run 12 item 2 (c218): a step kept back on a lost or connecting
+    /// session never ran: the run is failed (all) or completed with errors
+    /// (some), never "completed".
+    #[test]
+    fn a_step_not_run_for_its_connection_is_not_done() {
+        use serde_json::json;
+        for status in ["not_connected", "reconnecting"] {
+            assert_eq!(host::step_end_of(&json!({ "status": status, "not_run": [{ "sql": "select 1" }] }), false), StepEnd::Cancelled, "{status}");
+        }
+        let mut run = test_run(218);
+        run.steps = vec![test_step(1, "run", Some(StepEnd::Cancelled))];
+        let f = failures(&run).expect("not done");
+        assert!(f.all());
+        assert_eq!(f.outcome_words(), "Failed · 1 of 1 step not run");
+        run.steps.push(test_step(2, "run", Some(StepEnd::Done)));
+        assert_eq!(failures(&run).expect("one not done").outcome_words(), "Completed with errors · 1 of 2 steps not run");
+        run.steps.push(test_step(3, "run", Some(StepEnd::Failed)));
+        assert_eq!(failures(&run).expect("two").count_words(), "2 of 3 steps failed or not run");
     }
 
     /// QA pass 3 (c30, c32): a step that paused on a card ends as

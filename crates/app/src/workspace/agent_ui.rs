@@ -721,7 +721,9 @@ impl Workspace {
         }
         // ST9: only presence so far, or nothing; 21b: nothing matches the
         // filter's words.
-        let only_quiet = lines.iter().all(|l| l.row.quiet);
+        // QA Run 12: a run head (with its "Opened Terminal 1") is no
+        // "Nothing yet".
+        let only_quiet = lines.iter().all(|l| l.row.quiet) && heads.is_empty();
         let empty = if query.is_empty() && only_quiet {
             // Board AG: before any agent connected (AGL5); with an agent
             // connected elsewhere, where its steps are (AGL8).
@@ -729,8 +731,8 @@ impl Workspace {
                 _ if !crate::agents::ever_connected(cx) && !crate::agents::any_connected(cx) => {
                     EmptyState::new("agent-empty", AppIcon::Agent, "No agent has connected yet").description(format!("What an agent does on {name} shows here, one line per step."))
                 }
-                Some((agent, Some(on))) if lines.is_empty() => {
-                    let on = jnana_connections::ConnectionRegistry::global(cx).read(cx).profile(on).map(|p| p.display_name()).unwrap_or_default();
+                Some((agent, on)) if lines.is_empty() && !on.is_empty() => {
+                    let on = super::agent_status_ui::connections_words(&on, cx).0;
                     EmptyState::new("agent-empty", AppIcon::Agent, "Nothing yet").description(format!("An agent’s steps on {name} show here. {agent}’s steps are on {on}."))
                 }
                 _ => EmptyState::new("agent-empty", AppIcon::Agent, "Nothing yet").description(format!("What an agent does on {name} shows here, one line per step.")),

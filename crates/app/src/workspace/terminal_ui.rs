@@ -132,11 +132,11 @@ impl Workspace {
             self.conns.activate(front);
             self.point_at(front, cx);
         }
-        let tab = cx.new(|cx| {
-            let mut t = TerminalTab::new(Uuid::new_v4(), connection, false, window, cx);
-            t.set_agent(agent, cx);
-            t
-        });
+        // QA Run 12 item 8: the agent and its registered name are set
+        // before the session opens, so its first open (connect, version,
+        // catalog) is already credited to the agent, never to Jnana, and
+        // the first run doesn't reopen it.
+        let tab = cx.new(|cx| TerminalTab::new_for_agent(Uuid::new_v4(), connection, agent, identity, window, cx));
         // In front in its own connection only when that isn't the user's
         // (or when asked to focus it).
         self.add_terminal(connection, tab.clone(), focus, window, cx);
@@ -144,11 +144,6 @@ impl Workspace {
         // bring that connection forward (QA Run 12, item 4).
         if !focus && front != Some(connection) {
             self.conns.set_other_front(connection, tab.entity_id().as_u64());
-        }
-        // D2 (QA Run 11b): its registered name before it opens, so the
-        // session's first statement is credited to it, not the program.
-        if identity.is_some() {
-            tab.update(cx, |t, cx| t.set_agent_identity(identity, cx));
         }
         tab.update(cx, |t, cx| t.open_now(cx));
         Some(tab)

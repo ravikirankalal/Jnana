@@ -1022,6 +1022,10 @@ fn an_agents_terminal_on_another_connection_opens_behind(cx: &mut TestAppContext
             assert_eq!(front, Some(shop), "{when} (open_first {open_first}): Shop stays the front connection");
             assert!(terminal.is_none(), "{when} (open_first {open_first}): no terminal comes to the front");
             assert_eq!(ui.front(cx), front_tab, "{when} (open_first {open_first}): Shop's tab stays in front");
+            // QA Run 12 item 6: the registry (the status bar's engine, database
+            // and user) points at the same front connection.
+            let active = cx.update(|cx| jnana_connections::ConnectionRegistry::global(cx).read(cx).active());
+            assert_eq!(active, Some(shop), "{when} (open_first {open_first}): the registry follows the front connection");
         };
         behind(cx, "right after the call");
         // The connection connects after the call.
