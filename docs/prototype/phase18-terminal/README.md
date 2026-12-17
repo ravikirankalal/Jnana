@@ -4,11 +4,12 @@ The master design for the terminal tab (CLAUDE.md, terminal blueprint). `project
 
 - URL: https://claude.ai/artifact/HZ2CoVg1csKQx13EB6NUnD
 - Slug: 860ac2c8-4679-4a80-a4de-66a99f42f422
-- Version mirrored: 1797536553-2936 (18 Dec 2026)
+- Version mirrored: 1797536653-5a39 (18 Dec 2026)
 
 History:
 - 1797535042-a781: the user's export restored as a new artifact (the earlier artifact's link no longer opened).
 - 1797535190-8755: Errors board, as built 18 Dec 2026: Session lost, the 25 s connect limit, outcome unknown (ER7–ER9).
 - 1797536553-2936: Errors board ER10, proposal: the terminal's part of one connection state (phase 21b board CS).
+- 1797536653-5a39: ER10 approved by the user, 18 Dec 2026 (with phase 21b board CS).
 
 To render locally, serve `project/` with a `support.js` that concatenates the Design runtime (React, ReactDOM, support).

@@ -1559,7 +1559,7 @@
       ['“1 session lost” (click)', 'Switcher header line 2', 'Fronts the tab whose session was lost', stc(t, 'new')],
       ['Shortcuts', 'No new key. ↵ at a not-connected prompt keeps today’s rule: not run, the statement stays, the note says why', '–', stc(t, 'same')]
     ]) }));
-    return { kicker: 'Phase 21b · connection state · proposal 18 Dec 2026', title: 'CS · One connection state, told the same everywhere', sub: 'The switcher header tells the connection’s own state; a tab’s header, and the status bar while that tab is in front, tell its own session. Where they differ the switcher says so in place (“· this terminal: Session lost”, “1 session lost”), with the same words, marks and buttons as the tab. Before frames are as built (survey of 18 Dec, rows 1, 2, 3, 6, 7, 9, 10).', frames: f };
+    return { kicker: 'Phase 21b · connection state · Approved 18 Dec 2026', title: 'CS · One connection state, told the same everywhere', sub: 'The switcher header tells the connection’s own state; a tab’s header, and the status bar while that tab is in front, tell its own session. Where they differ the switcher says so in place (“· this terminal: Session lost”, “1 session lost”), with the same words, marks and buttons as the tab. Before frames are as built (survey of 18 Dec, rows 1, 2, 3, 6, 7, 9, 10).', frames: f };
   };
 
   var CODE = { plan: 'PL', database: 'DB', scripts: 'SC', agent: 'AG', connections: 'CN', moves: 'MV', entry: 'EP', tabs: 'TB', access: 'AC', card: 'WC', autoline: 'AL', lock: 'LK', also: 'AF', agentmode: 'AN', agentleft: 'AGL', cs: 'CS' };
