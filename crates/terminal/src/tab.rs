@@ -373,6 +373,8 @@ pub struct TerminalTab {
     /// The last connect attempt ran out of time ([`CONNECT_TIMEOUT`]): a
     /// run waiting on it ends with "couldn't connect … within 25 s".
     connect_timed_out: bool,
+    /// When its session was first seen reconnecting (link_state's since).
+    reconnecting_since: std::cell::Cell<Option<Instant>>,
     running: Option<Running>,
     /// `\o file`, `tee`, `SPOOL`: where output also goes.
     spool: Option<PathBuf>,
@@ -592,6 +594,7 @@ impl TerminalTab {
             connect_since: None,
             connect_watch: None,
             connect_timed_out: false,
+            reconnecting_since: Default::default(),
             running: None,
             spool: None,
             cwd,
@@ -855,6 +858,13 @@ impl TerminalTab {
         matches!(&self.link, Link::Open { session, .. } if session.snapshot().link == jnana_db::Link::Lost)
     }
 
+    /// Whether the terminal's session is being reconnected (by the
+    /// connection's reconnect of its lost sessions): not Connected until
+    /// it is back (board CS, row 7).
+    pub fn session_reconnecting(&self) -> bool {
+        matches!(&self.link, Link::Open { session, .. } if session.snapshot().link == jnana_db::Link::Reconnecting)
+    }
+
     /// Where the terminal's own connection is, for the app and tests.
     /// `session().is_some()` is not "connected": a lost session is still
     /// there. Use this.
@@ -867,8 +877,19 @@ impl TerminalTab {
         if self.simulated.is_some() {
             return LinkState::Open;
         }
+        let reconnecting = self.session_reconnecting();
+        if !reconnecting {
+            self.reconnecting_since.set(None);
+        }
         match &self.link {
             Link::Open { .. } if self.session_lost() => LinkState::Lost,
+            // Board CS row 7: its session is being reconnected; never Open
+            // (agents hear "reconnecting").
+            Link::Open { .. } if reconnecting => {
+                let since = self.reconnecting_since.get().unwrap_or_else(Instant::now);
+                self.reconnecting_since.set(Some(since));
+                LinkState::Connecting { since }
+            }
             Link::Open { .. } => LinkState::Open,
             Link::Waiting | Link::Opening(_) => LinkState::Connecting { since: self.connect_since.unwrap_or_else(Instant::now) },
             Link::Closed => LinkState::Closed,

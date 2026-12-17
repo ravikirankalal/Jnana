@@ -328,10 +328,10 @@ impl TerminalTab {
         let theme = cx.theme();
         let registry = ConnectionRegistry::global(cx).read(cx);
         let profile = registry.profile(self.connection);
-        // The sidebar's words and colours (canvas "terminal not connected"):
-        // Password refused red, Not answering ochre; Production waiting for
-        // Connect is a muted ring, not a failure.
-        let (dot, ring, status, word) = self.header_state(cx);
+        // Board CS2: the shared state, mark and words (the switcher's and
+        // the status bar's): Session lost red, Reconnecting… an ochre
+        // spinner; Production waiting for Connect is the muted ring.
+        let (shared, status, word) = self.header_state(cx);
         // D: the version, database and user are in the prompt's pills; the
         // header keeps the host and the session (hidden when narrow).
         let mut items: Vec<String> = Vec::new();
@@ -373,7 +373,7 @@ impl TerminalTab {
                 h_flex()
                     .flex_none()
                     .gap_1p5()
-                    .child(div().size_1p5().rounded_full().map(|d| if ring { d.border_1().border_color(dot) } else { d.bg(dot) }))
+                    .child(jnana_ui::status::StatusMark::new(shared))
                     .child(div().whitespace_nowrap().text_color(word).font_weight(FontWeight::MEDIUM).child(status)),
             )
             .child(h_flex().flex_1().min_w_0().overflow_hidden().gap_3().children(items.into_iter().map(|i| div().flex_none().whitespace_nowrap().child(i))))
@@ -3891,7 +3891,7 @@ mod ui_tests {
 
     /// What the terminal shows and does now, in one line.
     fn seen_now(t: &TerminalTab, cx: &gpui_kit::App) -> String {
-        let (_, _, header, _) = t.header_state(cx);
+        let (_, header, _) = t.header_state(cx);
         let block = t.blocks.last().map(|b| format!("block #{} {:?} {:?}", b.id, b.mark, b.lines.iter().map(|l| l.text.as_str()).collect::<Vec<_>>())).unwrap_or_else(|| "no block".into());
         let age = t.connect_since.map(|s| format!("{} ms", s.elapsed().as_millis())).unwrap_or_else(|| "none".into());
         format!(
@@ -4092,7 +4092,7 @@ mod ui_tests {
         tab.update(cx, |t, cx| t.open_now(cx));
         let opened = pump_until(cx, 30, |cx| tab.read_with(cx, |t, _| t.link_state() == super::super::LinkState::Open));
         assert!(opened, "opens through the proxy: {}", tab.read_with(cx, |t, cx| seen_now(t, cx)));
-        assert_eq!(tab.read_with(cx, |t, cx| t.header_state(cx).2), "Connected");
+        assert_eq!(tab.read_with(cx, |t, cx| t.header_state(cx).1), "Connected");
 
         proxy.kill();
         // A statement finds the session gone.
@@ -4101,7 +4101,9 @@ mod ui_tests {
         assert!(lost, "found lost: {}", tab.read_with(cx, |t, cx| seen_now(t, cx)));
         tab.read_with(cx, |t, cx| {
             let seen = seen_now(t, cx);
-            assert_eq!(t.header_state(cx).2, "Session lost", "{seen}");
+            assert_eq!(t.header_state(cx).1, "Session lost", "{seen}");
+            assert_eq!(t.conn_state(cx), jnana_ui::status::ConnState::Lost, "{seen}");
+            assert_eq!(t.conn_state(cx).actions(), &[jnana_ui::status::ConnAction::Reconnect], "{seen}");
             assert_eq!(t.prompt_mode(cx), super::super::offline::PromptMode::Down(super::super::Offline::SessionLost), "{seen}");
             assert!(t.session().is_some(), "kept (its pid, what it held): {seen}");
         });
@@ -4170,6 +4172,46 @@ mod ui_tests {
             t.apply_rename("lksdf", "My typo", crate::block::NameBy::User, cx);
             assert_eq!(t.blocks[1].name().map(str::to_string).as_deref(), Some("My typo"));
         });
+    }
+
+    /// Board CS: the header and the prompt margin say the shared state, in
+    /// the shared words, with its actions: Not connected, Connecting…, a
+    /// failed open with Retry, Reconnecting… after Retry, Waiting for
+    /// Connect while held.
+    #[gpui_kit::test]
+    fn the_header_and_margin_say_the_shared_state(cx: &mut TestAppContext) {
+        use jnana_ui::status::{ConnAction, ConnState};
+        let (window, tab) = on_a_connect_that_never_answers(cx);
+        let drawn = |cx: &mut TestAppContext, id: &'static str| {
+            cx.update_window(window, |_, window, cx| {
+                window.refresh();
+                window.render_frame(cx);
+                window.try_find(ElementId::from(id)).is_some()
+            })
+            .expect("the test window is open")
+        };
+        let words = |cx: &mut TestAppContext| tab.read_with(cx, |t, cx| (t.conn_state(cx), t.header_state(cx).1));
+        // Not opened yet: Not connected.
+        assert_eq!(words(cx), (ConnState::Idle, "Not connected"));
+        // Opening: Connecting…
+        tab.update(cx, |t, cx| t.open_now(cx));
+        cx.run_until_parked();
+        assert_eq!(words(cx), (ConnState::Connecting, "Connecting…"));
+        // Past the deadline: the failure, with Retry in the margin.
+        past_the_connect_deadline(cx, &tab);
+        let (state, word) = words(cx);
+        assert!(matches!(state, ConnState::Failed(_)), "{state:?}");
+        assert_eq!(word, state.words());
+        assert_eq!(state.actions(), &[ConnAction::Retry]);
+        assert!(drawn(cx, "terminal-retry"), "Retry in the margin");
+        assert!(!drawn(cx, "terminal-reconnect"), "Reconnect is for a lost session");
+        // Retry: Reconnecting…, the shared spinner.
+        cx.update_window(window, |_, window, cx| tab.update(cx, |t, cx| t.run_conn_action(ConnAction::Retry, window, cx))).expect("the test window is open");
+        cx.run_until_parked();
+        assert_eq!(words(cx), (ConnState::Reconnecting, "Reconnecting…"));
+        // Held (Production restored): Idle's mark, its own words.
+        tab.update(cx, |t, _| t.held = true);
+        assert_eq!(words(cx), (ConnState::Idle, "Waiting for Connect"));
     }
 
     /// Esc frees a waiting run at once, with the lines the user's block 1

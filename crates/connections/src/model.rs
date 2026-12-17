@@ -506,6 +506,18 @@ impl ConnectionRegistry {
         self.projection.link(id)
     }
 
+    /// Board CS: the connection's own link (Connected while any session
+    /// is), which the switcher and the connection tab show; a lost session
+    /// among live ones is counted by [`Self::lost_sessions`].
+    pub fn own_link(&self, id: Uuid) -> Option<Link> {
+        self.projection.own_link(id)
+    }
+
+    /// Board CS: `id`'s held sessions whose link is lost ("1 session lost").
+    pub fn lost_sessions(&self, id: Uuid) -> Vec<SessionKey> {
+        self.projection.lost_sessions(id).into_iter().map(|s| SessionKey::new(id, s)).collect()
+    }
+
     /// A session's open transaction, as last published.
     pub fn txn(&self, key: SessionKey) -> Option<&TxnInfo> {
         self.snapshot(key).and_then(|s| s.txn.as_ref())
