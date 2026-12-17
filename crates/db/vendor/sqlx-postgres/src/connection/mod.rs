@@ -97,6 +97,13 @@ impl PgConnection {
         std::mem::take(&mut self.inner.stream.notices) // jnana
     } // jnana
 
+    /// jnana: the TCP socket's descriptor (`None` over a Unix socket, or
+    /// off Unix), for reading its state without reading from it. Valid
+    /// while this connection is held.
+    pub fn socket_fd(&self) -> Option<i32> { // jnana
+        self.inner.stream.raw_fd // jnana
+    } // jnana
+
     // will return when the connection is ready for another query
     pub(crate) async fn wait_until_ready(&mut self) -> Result<(), Error> {
         if !self.inner.stream.write_buffer_mut().is_empty() {

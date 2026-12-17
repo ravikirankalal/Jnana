@@ -309,6 +309,13 @@ pub(crate) trait SessionDriver: Send + Sync {
     fn ping(&self) -> BoxFuture<'_, bool>;
     fn close(&self) -> BoxFuture<'_, ()>;
     fn target(&self) -> crate::control::Target;
+    /// Whether the server closed the session's connection (FIN or RST),
+    /// read from its TCP state without sending or reading anything
+    /// (`link_probe`). `None` when it can't be told: the session is busy,
+    /// closed, not on TCP, or the platform can't say.
+    fn peer_closed(&self) -> Option<bool> {
+        None
+    }
 }
 
 impl Engine {

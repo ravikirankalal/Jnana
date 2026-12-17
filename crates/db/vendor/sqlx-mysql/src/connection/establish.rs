@@ -13,6 +13,8 @@ use bytes::Bytes;
 impl MySqlConnection {
     pub(crate) async fn establish(options: &MySqlConnectOptions) -> Result<Self, Error> {
         let do_handshake = DoHandshake::new(options)?;
+        #[allow(unused_mut)]
+        let mut raw_fd: Option<i32> = None; // jnana
 
         let handshake = match &options.socket {
             Some(path) => crate::net::connect_uds(path, do_handshake).await?,
@@ -24,6 +26,10 @@ impl MySqlConnection {
                 let stream = tokio::net::TcpStream::connect((host, options.port)).await?;
                 stream.set_nodelay(true)?;
                 keepalive(&stream)?;
+                #[cfg(unix)]
+                {
+                    raw_fd = Some(std::os::fd::AsRawFd::as_raw_fd(&stream));
+                }
                 do_handshake.with_socket(stream).await
             }
         };
@@ -37,6 +43,7 @@ impl MySqlConnection {
                 status_flags: Default::default(),
                 cache_statement: StatementCache::new(options.statement_cache_capacity),
                 log_settings: options.log_settings.clone(),
+                raw_fd, // jnana
             }),
         })
     }

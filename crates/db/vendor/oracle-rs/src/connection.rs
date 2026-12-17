@@ -923,6 +923,13 @@ pub struct BreakHandle {
 }
 
 impl BreakHandle {
+    /// The socket's descriptor (jnana patch), for reading its TCP state
+    /// without reading from it. Valid while this handle is held.
+    #[cfg(unix)]
+    pub fn raw_fd(&self) -> i32 {
+        std::os::fd::AsRawFd::as_raw_fd(&self.socket)
+    }
+
     /// Asks the server to interrupt the current call. Harmless-ish when idle:
     /// the server then answers the next call with ORA-01013, so only send it
     /// while a call is in flight.

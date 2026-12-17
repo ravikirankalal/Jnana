@@ -647,6 +647,59 @@ async fn dead_link_frees_the_terminal() {
     tokio::time::timeout(Duration::from_secs(10), conn.close()).await.ok();
 }
 
+/// Run 12 (defect 1): an idle terminal whose server session is killed is
+/// marked lost within about a second (the upkeep's TCP-state check), not
+/// on its next use or keep-alive ping 60 s later. Nothing is sent to find
+/// out.
+async fn idle_session_loss_noticed_at_once(engine: Engine) {
+    let what = engine.label();
+    let (conn, t, _c) = open(engine).await;
+    let id = t.server_info().session_id.clone();
+    let killer = step("killer", Connection::open(profile(engine), ActivityLog::default())).await.expect("killer");
+    let kt = step("killer terminal", killer.open_terminal(Borrower(9401), &ConsoleDefaults::native(engine))).await.expect("open");
+    // Idle: nothing runs on the terminal's session from here on, and its
+    // upkeep has ticked at least once.
+    tokio::time::sleep(Duration::from_millis(1500)).await;
+    assert_eq!(t.snapshot().link, jnana_db::Link::Connected, "{what}: connected before the kill");
+    let kill = match engine {
+        Engine::Postgres => format!("SELECT pg_terminate_backend({id})"),
+        Engine::MySql => format!("KILL {id}"),
+        Engine::Oracle => format!("ALTER SYSTEM KILL SESSION '{id}' IMMEDIATE"),
+    };
+    let killed = std::time::Instant::now();
+    let r = sql(&kt, &kill).await;
+    assert!(!matches!(r.outcome, Outcome::Error(_)), "{what}: {r:?}");
+    let mut noticed = None;
+    for _ in 0..100 {
+        if t.snapshot().link == jnana_db::Link::Lost {
+            noticed = Some(killed.elapsed());
+            break;
+        }
+        tokio::time::sleep(Duration::from_millis(50)).await;
+    }
+    let noticed = noticed.unwrap_or_else(|| panic!("{what}: still {:?} 5 s after the kill", t.snapshot().link));
+    eprintln!("{what}: idle session's loss noticed {noticed:?} after the kill");
+    assert!(noticed < Duration::from_secs(3), "{what}: {noticed:?}");
+    drop(kt);
+    killer.close().await;
+    drop(t);
+    tokio::time::timeout(Duration::from_secs(10), conn.close()).await.ok();
+}
+
+#[test]
+fn live_console_idle_session_loss_noticed_at_once() {
+    if !enabled() {
+        return;
+    }
+    jnana_db::runtime().block_on(async {
+        idle_session_loss_noticed_at_once(Engine::Postgres).await;
+        idle_session_loss_noticed_at_once(Engine::MySql).await;
+        if oracle_up() {
+            idle_session_loss_noticed_at_once(Engine::Oracle).await;
+        }
+    });
+}
+
 #[test]
 fn live_console_dead_link_frees_the_terminal() {
     if !enabled() {

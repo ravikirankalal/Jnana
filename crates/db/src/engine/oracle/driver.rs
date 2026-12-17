@@ -535,6 +535,22 @@ impl crate::engine::SessionDriver for OraSession {
     fn target(&self) -> crate::control::Target {
         crate::control::Target::OracleSidSerial(self.sid_serial().to_string())
     }
+
+    fn peer_closed(&self) -> Option<bool> {
+        // Plain TCP only (the break handle is a second handle on the
+        // socket, kept for the connection's life); never mid-call.
+        if self.is_running() {
+            return None;
+        }
+        #[cfg(unix)]
+        {
+            crate::link_probe::peer_closed(self.break_handle()?.raw_fd())
+        }
+        #[cfg(not(unix))]
+        {
+            None
+        }
+    }
 }
 
 #[cfg(test)]

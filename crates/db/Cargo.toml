@@ -17,6 +17,8 @@ sqlx.workspace = true
 # servers. Changes are marked "jnana patch"; see vendor/oracle-rs/JNANA-PATCHES.md.
 oracle-rs = { path = "vendor/oracle-rs" }
 tokio = { workspace = true, features = ["net", "io-util"] }
+# A session's TCP state, read without reading its data (link_probe.rs).
+libc = "0.2"
 anyhow.workspace = true
 serde.workspace = true
 chrono = { workspace = true, features = ["serde"] }

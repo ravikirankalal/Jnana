@@ -23,6 +23,7 @@ pub mod names;
 pub mod plan;
 pub mod preview;
 pub mod pool;
+mod link_probe;
 mod profile;
 mod run;
 mod user;
@@ -1306,6 +1307,11 @@ impl SessionBackend {
 
     pub(crate) async fn close(&self) {
         self.driver().close().await
+    }
+
+    /// See [`engine::SessionDriver::peer_closed`].
+    pub(crate) fn peer_closed(&self) -> Option<bool> {
+        self.driver().peer_closed()
     }
 
     /// What the control lane cancels for this session.

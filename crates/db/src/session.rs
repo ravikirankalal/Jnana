@@ -1751,6 +1751,51 @@ impl Drop for RunGuard<'_> {
 pub(crate) fn start_upkeep(user: &Arc<crate::UserSession>) {
     let weak: Weak<crate::UserSession> = Arc::downgrade(user);
     let task = crate::runtime().spawn(async move {
+        // The loss checks run on their own clock, beside the tick's
+        // ROLLBACK and ping: neither a run holding the run lock nor a tick
+        // action waiting on the server ever holds them up (QA Run 12: an
+        // idle terminal's killed session went unnoticed for minutes).
+        tokio::join!(watch_link(weak.clone()), tick_upkeep(weak));
+    });
+    user.actor.set_upkeep(task);
+}
+
+/// Once a second, for a Connected session: a tunnel whose SSH session
+/// closed, or a server that closed the session's connection (the session
+/// killed, the server restarted), marks it lost. Nothing is sent: the
+/// server's close is read from the socket's TCP state, and only while no
+/// statement is on it (`SessionDriver::peer_closed`). Marked lost only; the
+/// next use reconnects (Automatic). Worst case about a second.
+async fn watch_link(weak: Weak<crate::UserSession>) {
+    let mut tick = tokio::time::interval(Duration::from_secs(1));
+    tick.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Delay);
+    loop {
+        tick.tick().await;
+        let Some(user) = weak.upgrade() else { break };
+        let link = user.actor.snapshot().link;
+        if link == Link::Closed {
+            break;
+        }
+        if link != Link::Connected {
+            continue;
+        }
+        let tunnel_gone = !user.shared.transport_alive();
+        if tunnel_gone || user.backend().peer_closed() == Some(true) {
+            log::info!(
+                "session {:?}: {}; marked lost",
+                user.id,
+                if tunnel_gone { "its SSH tunnel closed" } else { "the server closed its connection" }
+            );
+            let epoch = user.actor.snapshot().epoch;
+            user.actor.apply(Input::LinkLost { in_flight: None, epoch });
+        }
+    }
+}
+
+/// Once a second: ticks the core and runs what it asks for (the idle
+/// transaction's ROLLBACK, the keep-alive ping).
+async fn tick_upkeep(weak: Weak<crate::UserSession>) {
+    {
         let mut tick = tokio::time::interval(Duration::from_secs(1));
         tick.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Delay);
         loop {
@@ -1759,13 +1804,6 @@ pub(crate) fn start_upkeep(user: &Arc<crate::UserSession>) {
             let link = user.actor.snapshot().link;
             if link == Link::Closed {
                 break;
-            }
-            // A tunnel whose SSH session closed takes the session with it.
-            if link == Link::Connected && !user.shared.transport_alive() {
-                // Marked lost only; the next use reconnects (Automatic).
-                let epoch = user.actor.snapshot().epoch;
-                user.actor.apply(Input::LinkLost { in_flight: None, epoch });
-                continue;
             }
             // Decided under the run lock: a run waiting for it can't use the
             // transaction between the idle check and its rollback. A busy
@@ -1786,8 +1824,7 @@ pub(crate) fn start_upkeep(user: &Arc<crate::UserSession>) {
                 }
             }
         }
-    });
-    user.actor.set_upkeep(task);
+    }
 }
 
 #[cfg(test)]

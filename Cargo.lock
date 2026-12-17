@@ -4562,6 +4562,7 @@ dependencies = [
  "dirs 7.0.0",
  "futures",
  "keyring",
+ "libc",
  "log",
  "oracle-rs",
  "parking_lot",

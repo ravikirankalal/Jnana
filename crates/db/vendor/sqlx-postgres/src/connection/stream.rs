@@ -41,6 +41,10 @@ pub struct PgStream {
     // jnana: the notices received since the last `take_notices`, oldest
     // first, at most NOTICES_KEPT (the rest are dropped).
     pub(crate) notices: Vec<PgDatabaseError>,
+
+    // jnana patch: the TCP socket's descriptor (not a Unix socket's), for
+    // reading its state without reading from it (`PgConnection::socket_fd`).
+    pub(crate) raw_fd: Option<i32>,
 }
 
 // jnana patch: TCP keep-alive on every connection (sessions and lanes).
@@ -71,6 +75,8 @@ pub(crate) const NOTICES_KEPT: usize = 1000;
 
 impl PgStream {
     pub(super) async fn connect(options: &PgConnectOptions) -> Result<Self, Error> {
+        #[allow(unused_mut)]
+        let mut raw_fd: Option<i32> = None; // jnana
         let socket_result = match options.make_socket_path() {
             Some(ref path) => net::connect_uds(path, MaybeUpgradeTls(options)).await?,
             // jnana patch: our own TCP connect, to turn TCP keep-alive on
@@ -87,6 +93,10 @@ impl PgStream {
                 };
                 stream.set_nodelay(true)?;
                 keepalive(&stream)?;
+                #[cfg(unix)]
+                {
+                    raw_fd = Some(std::os::fd::AsRawFd::as_raw_fd(&stream));
+                }
                 net::WithSocket::with_socket(MaybeUpgradeTls(options), stream).await
             }
         };
@@ -99,6 +109,7 @@ impl PgStream {
             parameter_statuses: BTreeMap::default(),
             server_version_num: None,
             notices: Vec::new(), // jnana
+            raw_fd,              // jnana
         })
     }
 
