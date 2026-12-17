@@ -1449,8 +1449,121 @@
     return { kicker: 'Phase 21b · agents · Approved 18 Dec 2026', title: 'AG · Agent panel after the agent leaves', sub: 'The Agent panel is the record of what agents did, so it outlives the agent. Once an agent has connected, the rail’s Agent icon stays on every connection for the rest of the run: blue while an agent is connected, grey (the rail’s muted icon) when none is. The panel keeps every step; its header says “Qa3Bot left” and when its session ended. A later agent turns the icon blue again and its own steps join the list; older steps keep their agent’s name. Also fixed (QA): a connection where the agent has done nothing says “No agent here”, never “{agent} Active”; the code-run line says “failed” when every step failed and “completed with errors” when only some did.\nRestart: not in this change: the record is kept for the run only.', frames: f };
   };
 
-  var CODE = { plan: 'PL', database: 'DB', scripts: 'SC', agent: 'AG', connections: 'CN', moves: 'MV', entry: 'EP', tabs: 'TB', access: 'AC', card: 'WC', autoline: 'AL', lock: 'LK', also: 'AF', agentmode: 'AN', agentleft: 'AGL' };
-  var H = { plan: 1400, database: 2560, scripts: 1880, agent: 3700, connections: 2040, moves: 1800, entry: 1680, tabs: 2690, access: 5120, card: 4580, autoline: 2680, lock: 2200, also: 780, agentmode: 6180, agentleft: 3760 };
+  /* ---------- CS: one connection state, told the same everywhere (the user, 18 Dec) ---------- */
+  /* Rows are the terminal owner's survey of 18 Dec (fix/agent-truth): 1 all connected, 2 the terminal's own session lost, 3 another
+     held session lost, 6 the terminal's own open failed, 7 the registry reconnecting, 9 idle, 10 a failed connect. Before = as built
+     (header_ui.rs:678-717, status.rs:210-235, workspace.rs:3014-3041 and 3165-3179, offline.rs:577); After = the proposal. */
+  MAKE.cs = function (t) {
+    var k = K(t), m12 = k.m12, A = X.A(t);
+    var b12 = 'font: 500 12px/18px ' + t.sans + ';';
+    /* The marks, one per state (status.rs StatusMark): green dot, muted ring, ochre spinner, red dot, red cross, ochre dot. */
+    var MK = {
+      ok: function () { return S('', 'display: inline-block; flex: none; width: 7px; height: 7px; border-radius: 50%; background: ' + t.green + ';'); },
+      ring: function () { return S('', 'display: inline-block; flex: none; width: 7px; height: 7px; border-radius: 50%; box-sizing: border-box; border: 1.5px solid ' + t.mutedFg + ';'); },
+      spin: function (col) { var s = X.spinner(t, col || t.ochre); s.s += 'margin-right: 0;'; return s; },
+      dot: function (col) { return S('', 'display: inline-block; flex: none; width: 7px; height: 7px; border-radius: 50%; background: ' + col + ';'); },
+      x: function () { return k.icon('x', 12, t.red, ''); }
+    };
+    /* The connection header in the left panel (line 1 Shop, line 2 the state). */
+    var hdr = function (L2, R2) {
+      return [row([P.ico('postgres', 16, P.PG(t)), k.txt('Shop', t.fg, 'font: 600 13px/20px ' + t.sans + ';')], [P.ib(t, 'chevron-down', { size: 14, box: 22, col: t.mutedFg })], 'display: flex; align-items: center; gap: 8px; overflow: hidden; min-width: 0;', '', 'align-items: center; padding: 10px 8px 0 14px;'),
+        row(L2, R2 || [], 'display: flex; align-items: center; gap: 6px; overflow: hidden; min-width: 0;', 'display: flex; align-items: center;', 'align-items: center; min-height: 24px; padding: 2px 10px 8px 14px;')];
+    };
+    /* The status bar, front tab Terminal 1 (the after rule: it follows the front tab, terminals included). */
+    var sbar = function (L, R) { return [row(L, R || [], 'display: flex; align-items: center; gap: 6px; overflow: hidden; min-width: 0;', 'display: flex; align-items: center; gap: 6px;', 'align-items: center; height: 26px; box-sizing: border-box; padding: 0 12px; background: ' + t.chrome + ';')]; };
+    var sbt = function (x, col, w) { return k.fix(x, col || t.mutedFg, w ? b12 : m12); };
+    /* The terminal header (view.rs render_header): the state, the host, the pid and "own connection". */
+    var th = function (o) { var r = A.header(o); if (o.spin) r.l[0] = X.spinner(t, t.ochre); if (o.cross) r.l[0] = k.icon('x', 12, t.red, 'margin-right: 6px;'); return [r]; };
+    var prompt = function (word, col, btn) {
+      var L = [S(word, c(col, 'font: 500 12px/26px ' + t.sans + '; display: inline-block; width: 132px;'))];
+      if (btn) L = L.concat(btn.map(function (x) { return k.outline(x); }));
+      return [row(L, [], 'display: flex; align-items: center; gap: 8px;', '', 'align-items: center; padding: 8px 16px; border-top: 1px solid ' + t.border + ';')];
+    };
+    var lab = function (x) { return { s: 'padding: 12px 20px 4px;', ms: 'display: none;', m: [], bs: '', rows: [row([S(x, c(t.mutedFg, 'font: 500 11px/16px ' + t.sans + '; letter-spacing: 0.04em; text-transform: uppercase;'))], [])] }; };
+    var box = function (rows, w) { return { s: 'padding: 0 20px 4px;', ms: 'display: none;', m: [], bs: 'width: ' + (w || 380) + 'px; flex: none; background: ' + P.WASH(t) + '; border: 1px solid ' + t.border + '; border-radius: 4px; overflow: hidden;', rows: rows }; };
+    var wide = function (rows) { return { s: 'padding: 0 20px 4px;', ms: 'display: none;', m: [], bs: 'flex: 1; min-width: 0; background: ' + t.bg + '; border: 1px solid ' + t.border + '; border-radius: 4px; overflow: hidden;', rows: rows }; };
+    var note = function (x, col) { return P.para(t, x, { col: col || t.mutedFg, pad: '10px 20px 12px' }); };
+    /* One side of a row: the switcher header, the status bar and the terminal header (with its prompt margin), as the user sees them. */
+    var side = function (cap, s, h) {
+      var items = [lab('Switcher header (left panel)'), box(s.sw), lab('Status bar · Terminal 1 in front'), wide(s.sb), lab('Terminal 1 header and prompt margin'), wide(s.th.concat(s.pm || []))];
+      if (s.note) items.push(note(s.note, s.noteCol));
+      return X.sheet(t, { w: W2, h: h || 520, noTab: true, cap: cap, items: items });
+    };
+    var conn = function (extra, R2) { return hdr([MK.ok(), k.fix(extra ? 'Connected' : 'localhost:5432/shop', t.mutedFg)].concat(extra || []), R2); };
+    var thisT = function (word, col) { return [k.fix('·', t.mutedFg), k.fix('this terminal: ' + word, col, b12)]; };
+    var pid = 'pid 6652, own connection';
+    var sbConnected = sbar([sbt('PostgreSQL 16.15 · Shop · public · ' + pid)]);
+
+    var f = [];
+    var plan3 = function (h, ask, plan, check, cap) {
+      return X.sheet(t, { w: W1, h: h, noTab: true, cap: cap, items: [P.heading(t, 'The ask (the user, 18 Dec)'), P.para(t, ask, { col: t.fg }), P.heading(t, 'Plan (frontend-design process)', { rule: true }), P.para(t, plan, { col: t.fg }), P.heading(t, 'Checked against the brief and against generic defaults', { rule: true }), P.para(t, check, { col: t.fg })] });
+    };
+    f.push(plan3(500, '“connection state container which allows us to switch container already shows the state of the connection, both of these should be consistent with each other.” (relayed 18 Dec; the alpha.16 screenshot: the switcher said Not connected with Connect while the terminal said Connected)',
+      '• The rule: two scopes, one vocabulary. The switcher header tells the connection’s own state; a tab (the terminal’s header, and the status bar while that tab is in front) tells its own session. They may differ, but never with different words for the same state, and the switcher says so in place when the front tab differs (“· this terminal: Session lost”).\n• One set of words, marks and actions (CS2): Connected (green dot) · Connecting… and Reconnecting… (ochre spinner) · Session lost (red dot) + Reconnect · Not answering (ochre dot) + Retry · Password refused (red ×) + Enter password… · Can’t connect: why (red ×) + Retry · Not connected (muted ring) + Connect · Waiting for Connect (muted ring) + Connect.\n• A lost session is counted, never escalated: one lost terminal no longer turns a connected connection into “Not connected · Connect” (row 2); another tab’s lost session reads “Connected · 1 session lost” with Reconnect (row 3).\n• The status bar follows the front tab, terminals included (today it shows the pool’s session with a terminal in front, so it said Connected beside a lost terminal).\n• Colour and type: Jnana’s tokens, the header as built (13 px 600 name, 12 px state); the one change of colour is Session lost from ochre to red in the switcher, so it matches the terminal (today ochre in one, red in the other). No new component; the words move between the places that already exist.',
+      'Against the brief: every frame shows the switcher, the status bar and the terminal side by side, before and after, for survey rows 1, 2, 3, 6, 7, 9 and 10; each after says the same state in the same words. Against defaults: no banner, no toast, no new badge; the count and “this terminal” ride on line 2 the header already has. Open for you: the terminal’s “Try again” becomes the shared words (Reconnect for a lost session, Retry for a failed open); the terminal canvas’s ER10 shows it.', 'The ask and the plan'));
+
+    var mk = function (spans) { return [spans]; };
+    var stRows = [
+      ['Connected', [MK.ok()], 'Connected (switcher line 2: the host when nothing else follows)', '–', 'green dot'],
+      ['Connecting…', [MK.spin()], 'Connecting to localhost…', '–', 'ochre spinner (today lapis in the switcher, warning in the terminal)'],
+      ['Reconnecting…', [MK.spin()], 'Reconnecting to Shop… (today “Connecting to …” in the switcher, “Connected” in the terminal)', '–', 'ochre spinner'],
+      ['Session lost', [MK.dot(t.red)], 'Session lost · 2 min ago (the switcher: “1 session lost” or “this terminal: Session lost” while the connection holds others)', 'Reconnect', 'red dot (today ochre in the switcher, red in the terminal)'],
+      ['Not answering', [MK.dot(t.ochre)], 'Shop isn’t answering · tried at 13:42', 'Retry', 'ochre dot'],
+      ['Password refused', [MK.x()], 'Password refused', 'Enter password…  Retry', 'red ×'],
+      ['Can’t connect', [MK.x()], 'Can’t connect: {the server’s reason}', 'Retry', 'red ×'],
+      ['Not connected', [MK.ring()], 'Not connected · idle for 30 min', 'Connect', 'muted ring'],
+      ['Waiting for Connect', [MK.ring()], 'Waiting for Connect (Production restored: nothing opens until you choose)', 'Connect', 'muted ring']
+    ];
+    f.push(X.sheet(t, { w: W1, h: 420, noTab: true, cap: 'One set of words, marks and actions: the same in the switcher, the status bar, the terminal header and its prompt margin', items: P.table(t, [['State', 200], ['Mark', 70], ['Words', 640], ['Action', 190], ['Mark, today and after', 364]],
+      stRows.map(function (r) { return [[k.fix(r[0], t.fg, 'font: 600 13px/20px ' + t.sans + ';')], [r[1][0], S('', '')], r[2], r[3], r[4]]; })) }));
+
+    /* Row 1 and row 9 already agree: drawn once each. */
+    f.push(side('Row 1 · All connected: already consistent (unchanged)', { sw: conn(), sb: sbConnected, th: th({ host: 'localhost:5432' }), note: 'The switcher shows the host; the status bar the front tab’s session; the terminal “Connected”. Nothing changes.' }, 330));
+    f.push(side('Row 9 · Idle (Disconnect, or a restart): already consistent; after, the status bar also offers Connect', { sw: hdr([MK.ring(), k.fix('Not connected', t.mutedFg)], [k.outline('Connect')]), sb: sbar([sbt('Not connected · idle for 30 min')], [k.outline('Connect')]), th: th({ status: 'Not connected', statusColor: t.fg, dot: t.mutedFg, ring: true, host: 'localhost:5432', pid: ' ' }), note: 'Words and ring agree today. The one change: the status bar gains Connect, the same button as the header’s.' }, 330));
+
+    /* Row 2: the user's case (alpha.16). */
+    f.push(side('Row 2 · Before: the terminal’s own session lost, the connection otherwise fine (the alpha.16 report)', { sw: hdr([MK.dot(t.ochre), k.fix('Not connected', t.mutedFg)], [k.outline('Connect')]), sb: sbConnected, th: th({ status: 'Session lost', statusColor: t.red, dot: t.red, host: 'localhost:5432', pid: ' ' }), pm: prompt('Not connected', t.red, ['Try again']),
+      note: 'Three answers to one question: the switcher says Not connected (with an ochre dot and Connect, because the worst held link wins), the status bar says Connected (it reads the pool’s session, not the terminal’s), the terminal says Session lost in red with Try again.', noteCol: t.fg }, 400));
+    f.push(side('Row 2 · After: the connection is connected; this terminal’s session is lost, said the same way in all three', { sw: conn(thisT('Session lost', t.red), [k.outline('Reconnect')]), sb: sbar([MK.dot(t.red), sbt('Terminal 1: Session lost · 1 min ago', t.red, true)], [k.outline('Reconnect')]), th: th({ status: 'Session lost', statusColor: t.red, dot: t.red, host: 'localhost:5432', pid: ' ' }), pm: prompt('Session lost', t.red, ['Reconnect']),
+      note: 'One word, one mark, one action: Session lost, a red dot, Reconnect (it opens a new session for this terminal only; the connection and its other tabs are untouched). The switcher keeps Connected for the connection and adds “· this terminal: Session lost” while Terminal 1 is in front. Under 300 px of sidebar it shortens to “· this terminal lost”; the ▾ menu and hover say it in full.' }, 400));
+
+    /* Row 3: another tab's session lost, the terminal fine. */
+    f.push(side('Row 3 · Before: another tab’s session lost (Query 2), Terminal 1 fine', { sw: hdr([MK.dot(t.ochre), k.fix('Not connected', t.mutedFg)], [k.outline('Connect')]), sb: sbConnected, th: th({ host: 'localhost:5432' }),
+      note: 'The switcher escalates one lost query session to the whole connection (“Not connected · Connect”); the status bar and the terminal say Connected.', noteCol: t.fg }, 360));
+    f.push(side('Row 3 · After: the connection is connected and counts the lost session', { sw: conn([k.fix('·', t.mutedFg), k.fix('1 session lost', t.ochre, b12)], [k.outline('Reconnect')]), sb: sbar([sbt('PostgreSQL 16.15 · Shop · public · ' + pid)], [MK.dot(t.red), sbt('Query 2: Session lost', t.red, true)]), th: th({ host: 'localhost:5432' }),
+      note: '“Connected · 1 session lost” in ochre: a count, not a state of the connection. Reconnect reopens the lost one; a click on the count fronts Query 2, which then says Session lost in red, as in row 2. The status bar names it at its right end, like “1 other needs you”.' }, 360));
+
+    /* Row 6: the terminal's own open failed while the connection is up. */
+    f.push(side('Row 6 · Before: Terminal 1 couldn’t open its own session; the connection is up', { sw: conn(), sb: sbConnected, th: th({ status: 'Not answering', statusColor: t.ochre, dot: t.ochre, host: 'localhost:5432', pid: ' ' }), pm: prompt('Not connected', t.red, ['Try again']),
+      note: 'The switcher and status bar say Connected; the terminal says Not answering, with “Not connected” in red under it and Try again.', noteCol: t.fg }, 400));
+    f.push(side('Row 6 · After: the switcher names this terminal’s state; the words match', { sw: conn(thisT('Not answering', t.ochre), [k.outline('Retry')]), sb: sbar([MK.dot(t.ochre), sbt('Terminal 1: Shop isn’t answering · tried at 13:42', t.ochre, true)], [k.outline('Retry')]), th: th({ status: 'Not answering', statusColor: t.ochre, dot: t.ochre, host: 'localhost:5432', pid: ' ' }), pm: prompt('Not answering', t.ochre, ['Retry']),
+      note: 'Not answering everywhere, ochre everywhere, Retry everywhere. The prompt margin says the state itself instead of a red “Not connected”. Password refused would say Password refused with Enter password… and Retry, in red, in all three.' }, 400));
+
+    /* Row 7: the registry reconnecting a lost session. */
+    f.push(side('Row 7 · Before: Shop reconnecting after a dropped link', { sw: hdr([MK.spin(), k.fix('Connecting to localhost…', t.mutedFg)]), sb: sbar([MK.spin(), sbt('Reconnecting to Shop…')]), th: th({ host: 'localhost:5432' }),
+      note: 'The switcher says Connecting, the status bar Reconnecting, the terminal Connected (its link maps the db’s Reconnecting to Open).', noteCol: t.fg }, 400));
+    f.push(side('Row 7 · After: Reconnecting… in all three, the terminal included', { sw: hdr([MK.spin(), k.fix('Reconnecting to localhost…', t.mutedFg)]), sb: sbar([MK.spin(), sbt('Reconnecting to Shop…')]), th: th({ status: 'Reconnecting…', statusColor: t.fg, spin: true, host: 'localhost:5432', pid: ' ' }), pm: prompt('Reconnecting…', t.ochre),
+      note: 'The terminal says Reconnecting… with the same ochre spinner, and its prompt waits (↵ runs once the link is back, or ends at 25 s, as built). Needs link_state to map the db’s Reconnecting to Connecting.' }, 400));
+
+    /* Row 10: a failed connect. */
+    f.push(side('Row 10 · Before: the connect failed (password)', { sw: hdr([MK.x(), k.txt('Can’t connect: password authentication failed for user “postgres”', t.red)], [k.outline('Retry')]), sb: sbar([sbt('Couldn’t connect: password authentication failed for user “postgres”', t.red)]), th: th({ status: 'Password refused', statusColor: t.red, dot: t.red, host: 'localhost:5432', pid: ' ' }), pm: prompt('Not connected', t.red, ['Enter password…', 'Try again']),
+      note: 'Three wordings of one failure: “Can’t connect: …” with Retry, “Couldn’t connect: …” with nothing, “Password refused” with Enter password… and Try again.', noteCol: t.fg }, 400));
+    f.push(side('Row 10 · After: Password refused, with the same two buttons everywhere', { sw: hdr([MK.x(), k.fix('Password refused', t.red, b12)], [k.outline('Enter password…'), S('', 'display: inline-block; width: 6px;'), k.outline('Retry')]), sb: sbar([MK.x(), sbt('Password refused for postgres on Shop', t.red, true)], [k.outline('Enter password…'), k.outline('Retry')]), th: th({ status: 'Password refused', statusColor: t.red, cross: true, host: 'localhost:5432', pid: ' ' }), pm: prompt('Password refused', t.red, ['Enter password…', 'Retry']),
+      note: 'The short words name the state; the server’s full message stays one hover away (the header’s tooltip, the terminal’s opening line). Other failures read “Can’t connect: {reason}” with Retry, and Not answering as in row 6.' }, 400));
+
+    f.push(X.sheet(t, { w: W1, h: 400, noTab: true, cap: 'Entry points: Connect, Reconnect, Retry, Enter password… (where each sits and what it does)', items: P.table(t, [['Action', 200], ['Where it sits', 560], ['What it does', 560], ['Status', 144]], [
+      ['Connect', 'Switcher header line 2 (Not connected, Waiting for Connect); status bar right end (new); the terminal prompt margin while waiting; ⌘K “Connect”', 'Opens the connection (asks for the password first when none is kept)', stc(t, 'changed')],
+      ['Reconnect', 'Switcher header line 2 beside “this terminal: Session lost” or “1 session lost”; status bar right end; the terminal prompt margin (today “Try again”); header ▾ Reconnect', 'Opens a new session for the lost one only: this terminal’s, or the counted tab’s. Never closes the others', stc(t, 'changed')],
+      ['Retry', 'Switcher header (Can’t connect, Not answering, this terminal’s failed open); status bar right end (new); the terminal prompt margin (today “Try again”)', 'Tries the same open again: the connection’s, or this terminal’s own', stc(t, 'changed')],
+      ['Enter password…', 'Switcher header and status bar on Password refused; the terminal prompt margin (as built)', 'The password prompt, then the open (as built)', stc(t, 'same')],
+      ['“1 session lost” (click)', 'Switcher header line 2', 'Fronts the tab whose session was lost', stc(t, 'new')],
+      ['Shortcuts', 'No new key. ↵ at a not-connected prompt keeps today’s rule: not run, the statement stays, the note says why', '–', stc(t, 'same')]
+    ]) }));
+    return { kicker: 'Phase 21b · connection state · proposal 18 Dec 2026', title: 'CS · One connection state, told the same everywhere', sub: 'The switcher header tells the connection’s own state; a tab’s header, and the status bar while that tab is in front, tell its own session. Where they differ the switcher says so in place (“· this terminal: Session lost”, “1 session lost”), with the same words, marks and buttons as the tab. Before frames are as built (survey of 18 Dec, rows 1, 2, 3, 6, 7, 9, 10).', frames: f };
+  };
+
+  var CODE = { plan: 'PL', database: 'DB', scripts: 'SC', agent: 'AG', connections: 'CN', moves: 'MV', entry: 'EP', tabs: 'TB', access: 'AC', card: 'WC', autoline: 'AL', lock: 'LK', also: 'AF', agentmode: 'AN', agentleft: 'AGL', cs: 'CS' };
+  var H = { plan: 1400, database: 2560, scripts: 1880, agent: 3700, connections: 2040, moves: 1800, entry: 1680, tabs: 2690, access: 5120, card: 4580, autoline: 2680, lock: 2200, also: 780, agentmode: 6180, agentleft: 3760, cs: 4440 };
   window.BOARDS21B = { make: function (name, t) {
     /* LN (line 2 states, QA Run 5) is a phase 21 board (lib/tabs.js MAKE.line2), shown here at the coordinator's request. */
     if (name === 'line2') { var l2 = window.BOARDS.make('line2', t, { noToday: true }); l2.h = 2880; return l2; }

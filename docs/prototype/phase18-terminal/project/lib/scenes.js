@@ -161,7 +161,7 @@
       { by: 'assisted', agent: A, title: 'Refunds by reason', sql: 'SELECT reason, count(*) FROM refunds GROUP BY reason ORDER BY 2 DESC;', at: '15:41:40', ms: '5 ms', status: 'ok', result: { table: { cols: ['reason', 'count'], rows: [['damaged', '19'], ['late', '12'], ['wrong_item', '7'], ['other', '3']] }, foot: '(4 rows)' } },
       { by: 'agent', agent: A, title: 'Hold the three late orders', reason: 'Dry run before asking you', dry: true, status: 'dry', ms: '4 ms', at: '15:42:02',
         sql: "BEGIN;\nUPDATE orders SET status = 'on_hold' WHERE id IN (88102, 88140, 88177);\nROLLBACK;", added: [0, 2],
-        result: { text: [[['UPDATE 3', 'm']]], dashed: true }, prose: [['↺ Rolled back. Nothing changed in shop-dev.']] }
+        result: { text: [[['UPDATE 3', 'm']]], dashed: true } }
     ];
   }
 
