@@ -16,8 +16,15 @@ impl MySqlConnection {
 
         let handshake = match &options.socket {
             Some(path) => crate::net::connect_uds(path, do_handshake).await?,
+            // jnana patch: our own TCP connect, to turn TCP keep-alive on
+            // (`keepalive`). Without it a link that died silently left a
+            // statement waiting for ever.
             None => {
-                crate::net::connect_tcp((&options.host).into(), options.port, do_handshake).await?
+                let host = options.host.stripped().trim_matches(&['[', ']'][..]);
+                let stream = tokio::net::TcpStream::connect((host, options.port)).await?;
+                stream.set_nodelay(true)?;
+                keepalive(&stream)?;
+                do_handshake.with_socket(stream).await
             }
         };
 
@@ -33,6 +40,30 @@ impl MySqlConnection {
             }),
         })
     }
+}
+
+// jnana patch: TCP keep-alive on every connection (sessions and lanes).
+// The first probe after 15 s without traffic, then one every 5 s, and
+// after 3 unanswered the OS closes the socket: a dead link is noticed
+// within about 30 s, also while a long statement waits for its answer. A
+// healthy server answers the probes, so no statement is ever cut short.
+// Linux also bounds data the server never acknowledges (TCP_USER_TIMEOUT).
+// The same values as the vendored sqlx-postgres.
+const KEEPALIVE_IDLE: std::time::Duration = std::time::Duration::from_secs(15);
+const KEEPALIVE_INTERVAL: std::time::Duration = std::time::Duration::from_secs(5);
+const KEEPALIVE_RETRIES: u32 = 3;
+
+fn keepalive(stream: &tokio::net::TcpStream) -> std::io::Result<()> {
+    let sock = socket2::SockRef::from(stream);
+    let ka = socket2::TcpKeepalive::new().with_time(KEEPALIVE_IDLE);
+    #[cfg(any(target_os = "linux", target_os = "android", target_os = "macos", target_os = "ios", target_os = "freebsd", target_os = "windows"))]
+    let ka = ka.with_interval(KEEPALIVE_INTERVAL);
+    #[cfg(any(target_os = "linux", target_os = "android", target_os = "macos", target_os = "ios", target_os = "freebsd"))]
+    let ka = ka.with_retries(KEEPALIVE_RETRIES);
+    sock.set_tcp_keepalive(&ka)?;
+    #[cfg(any(target_os = "linux", target_os = "android"))]
+    sock.set_tcp_user_timeout(Some(KEEPALIVE_IDLE + KEEPALIVE_INTERVAL * KEEPALIVE_RETRIES))?;
+    Ok(())
 }
 
 struct DoHandshake<'a> {

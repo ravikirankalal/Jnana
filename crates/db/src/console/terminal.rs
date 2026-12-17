@@ -52,18 +52,23 @@ impl Connection {
     /// SET NLS_… change them). Build the tab's [`super::Console`] with
     /// [`super::Console::new_with`] and the same `defaults`.
     pub async fn open_terminal(self: &Arc<Self>, who: Borrower, defaults: &super::ConsoleDefaults) -> Result<TerminalSession, OpenSessionError> {
-        self.open_terminal_for(who, defaults, None).await
+        self.open_terminal_for(who, defaults, None, None).await
     }
 
     /// [`Connection::open_terminal`] for an AI agent (docs/AGENTS.md): the
     /// session's Activity lines carry the agent's name, and when its access
     /// is read only the server session is opened read-only (as a read-only
     /// profile's is) and the gate refuses writes, whatever the profile says.
+    /// `display`: the name the agent registered ("Qa31Bot"), on every row
+    /// of the session from the sign-in on; `agent.name` stays the program's
+    /// name (its Always allow grants are keyed by it). Renamed later with
+    /// [`UserSession::set_agent_name`].
     pub async fn open_terminal_for(
         self: &Arc<Self>,
         who: Borrower,
         defaults: &super::ConsoleDefaults,
         agent: Option<crate::AgentSession>,
+        display: Option<&str>,
     ) -> Result<TerminalSession, OpenSessionError> {
         // Every wait below is bounded, and the open lock is held only for
         // quick checks, never across the dial or a statement: an open that
@@ -98,11 +103,11 @@ impl Connection {
         };
         let label = format!("-- connect {} {} (terminal {})", self.engine().label(), self.profile.target(), id.number() - TERMINAL_BASE);
         let mut s_tracer = self.tracer.for_session(id, Arc::new(|_| {}));
-        s_tracer.agent = agent.as_ref().map(|a| Arc::new(crate::AgentTag::new(a.name.clone())));
+        s_tracer.agent = agent.as_ref().map(|a| Arc::new(crate::AgentTag::named(a.name.clone(), display)));
         stage("signing in");
         // Bounded by its own sign-in timeout.
         let (backend, info) = connect::open_session(&dial, &s_tracer, &label, &|_, _| {}).await.map_err(OpenSessionError::Connect)?;
-        let user = UserSession::new_for(id, self.shared.clone(), backend, info.clone(), Some(dial.reach), agent);
+        let user = UserSession::new_for(id, self.shared.clone(), backend, info.clone(), Some(dial.reach), agent, display);
         stage("reading the current schema");
         // A session that doesn't answer its first query is not kept.
         if let Err(e) = bounded("the current schema", STEP_WAIT, user.refresh_current_schema()).await {

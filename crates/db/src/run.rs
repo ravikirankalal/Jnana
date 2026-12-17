@@ -6,6 +6,9 @@
 //!   lane, when cancel is available), then lets it drain: nothing more is
 //!   sent, except a guard's closing ROLLBACK, and the session sees every
 //!   statement finish.
+//! - A cancel (Esc, or a dropped handle) that can't reach the server within
+//!   [`CANCEL_DELIVERY`] stops the wait for the statement: the session's
+//!   link is treated as lost and the statement's outcome is unknown.
 //! - A run whose handle is dropped while it waits for its session's run
 //!   lock never starts.
 //!
@@ -38,6 +41,11 @@ pub(crate) struct RunState {
     running: Option<RunId>,
     /// The statement a cancel was requested for (one request per statement).
     cancelled: Option<RunId>,
+    /// When to stop waiting for `RunId`'s answer and let the session go
+    /// (its link is then treated as lost): set when a cancel is requested,
+    /// cleared once the server took the request, brought forward to now
+    /// when it could not be delivered. See [`RunShared::stop_wanted`].
+    stop_at: Option<(RunId, std::time::Instant)>,
 }
 
 impl RunState {
@@ -106,7 +114,34 @@ impl RunState {
         self.dropped = true;
         self.cancel(available)
     }
+
+    /// Stop waiting for `run` at `at` at the latest (an earlier time
+    /// already set stays).
+    pub(crate) fn stop_by(&mut self, run: RunId, at: std::time::Instant) {
+        match self.stop_at {
+            Some((r, t)) if r == run && t <= at => {}
+            _ => self.stop_at = Some((run, at)),
+        }
+    }
+
+    /// The server took the cancel for `run`: its answer is awaited.
+    pub(crate) fn stop_not_needed(&mut self, run: RunId) {
+        if self.stop_at.is_some_and(|(r, _)| r == run) {
+            self.stop_at = None;
+        }
+    }
+
+    /// When to stop waiting for `run`, if ever.
+    pub(crate) fn stop_time(&self, run: RunId) -> Option<std::time::Instant> {
+        self.stop_at.filter(|(r, _)| *r == run && !self.finished).map(|(_, t)| t)
+    }
 }
+
+/// How long a cancel request may take to reach the server before the run
+/// stops waiting for its statement (the server is then out of reach: the
+/// session's link is treated as lost). A server that takes the request
+/// answers the statement itself, however long it takes.
+pub(crate) const CANCEL_DELIVERY: std::time::Duration = std::time::Duration::from_secs(3);
 
 /// What tests watch on a test handle.
 #[cfg(any(test, feature = "test-support"))]
@@ -133,6 +168,8 @@ pub(crate) struct RunShared {
     state: Mutex<RunState>,
     session: Weak<UserSession>,
     dropped: tokio::sync::Notify,
+    /// Wakes [`RunShared::stop_wanted`] when `stop_at` changes.
+    stop: tokio::sync::Notify,
     #[cfg(any(test, feature = "test-support"))]
     probe: Option<Arc<RunProbe>>,
 }
@@ -143,9 +180,60 @@ impl RunShared {
             state: Mutex::new(RunState::default()),
             session,
             dropped: tokio::sync::Notify::new(),
+            stop: tokio::sync::Notify::new(),
             #[cfg(any(test, feature = "test-support"))]
             probe: None,
         })
+    }
+
+    fn stop_by(&self, run: RunId, at: std::time::Instant) {
+        self.state.lock().stop_by(run, at);
+        self.stop.notify_waiters();
+    }
+
+    fn stop_not_needed(&self, run: RunId) {
+        self.state.lock().stop_not_needed(run);
+        self.stop.notify_waiters();
+    }
+
+    /// After a cancel request for `run`: waits for it to reach the server
+    /// (the run's answer is then awaited as usual) and stops the wait when
+    /// it can't be delivered, at once or after [`CANCEL_DELIVERY`].
+    async fn deliver_cancel(self: &Arc<Self>, session: &UserSession, run: RunId) -> Result<(), CancelError> {
+        self.stop_by(run, std::time::Instant::now() + CANCEL_DELIVERY);
+        let r = session.cancel_running(run).await;
+        match &r {
+            Ok(()) => self.stop_not_needed(run),
+            Err(CancelError::Failed(_) | CancelError::Unavailable(_)) => self.stop_by(run, std::time::Instant::now()),
+            Err(_) => {}
+        }
+        r
+    }
+
+    /// Resolves when the run should stop waiting for statement `run`'s
+    /// answer: a cancel (Esc, or the handle dropped) could not reach the
+    /// server. Never resolves otherwise.
+    pub(crate) async fn stop_wanted(&self, run: RunId) {
+        loop {
+            let changed = self.stop.notified();
+            tokio::pin!(changed);
+            changed.as_mut().enable();
+            let at = self.state.lock().stop_time(run);
+            match at {
+                Some(at) => {
+                    tokio::select! {
+                        () = tokio::time::sleep_until(at.into()) => {
+                            // Still wanted (not cleared meanwhile)?
+                            if self.state.lock().stop_time(run).is_some_and(|t| t <= std::time::Instant::now()) {
+                                return;
+                            }
+                        }
+                        () = &mut changed => {}
+                    }
+                }
+                None => changed.await,
+            }
+        }
     }
 
     pub(crate) fn may_send(&self) -> bool {
@@ -207,8 +295,9 @@ impl RunShared {
             }
         }
         if let (Some(run), Some(session)) = (to_cancel, self.session.upgrade()) {
+            let me = self.clone();
             crate::runtime().spawn(async move {
-                let _ = session.cancel_running(run).await;
+                let _ = me.deliver_cancel(&session, run).await;
             });
         }
     }
@@ -256,6 +345,7 @@ impl RunHandle {
             state: Mutex::new(RunState { started: true, running: Some(RunId::for_test(1)), ..RunState::default() }),
             session: Weak::new(),
             dropped: tokio::sync::Notify::new(),
+            stop: tokio::sync::Notify::new(),
             probe: Some(probe.clone()),
         });
         (Self { shared, session }, probe)
@@ -293,6 +383,15 @@ impl RunCancel {
         }
         let Some(session) = self.shared.session.upgrade() else { return Err(CancelError::NotRunning) };
         if let Some(u) = session.cancel_unavailable() {
+            // The control lane can't reach the server: stop waiting for the
+            // statement now (the session's link is treated as lost), so the
+            // user is never stuck behind a server out of reach.
+            if matches!(u, crate::control::CancelUnavailable::LaneFailed { .. }) {
+                let running = self.shared.state.lock().running;
+                if let Some(run) = running {
+                    self.shared.stop_by(run, std::time::Instant::now());
+                }
+            }
             return Err(CancelError::Unavailable(u));
         }
         let run = {
@@ -306,7 +405,7 @@ impl RunCancel {
                 None => return Ok(()),
             }
         };
-        let r = session.cancel_running(run).await;
+        let r = self.shared.deliver_cancel(&session, run).await;
         if matches!(r, Err(CancelError::Failed(_) | CancelError::Unavailable(_))) {
             // Not delivered: a later Cancel may try again.
             self.shared.state.lock().cancel_not_delivered(run);
@@ -357,6 +456,27 @@ mod tests {
 
     fn run(n: u64) -> RunId {
         RunId::for_test(n)
+    }
+
+    #[test]
+    fn a_cancel_that_cannot_reach_the_server_stops_the_wait() {
+        let now = std::time::Instant::now();
+        let mut s = RunState::default();
+        s.start();
+        assert!(s.statement_started(run(1), false));
+        assert_eq!(s.stop_time(run(1)), None, "no cancel: waited for as long as it runs");
+        s.stop_by(run(1), now + CANCEL_DELIVERY);
+        assert_eq!(s.stop_time(run(1)), Some(now + CANCEL_DELIVERY), "the cancel's delivery limit");
+        s.stop_by(run(1), now);
+        assert_eq!(s.stop_time(run(1)), Some(now), "not delivered: at once");
+        s.stop_by(run(1), now + CANCEL_DELIVERY);
+        assert_eq!(s.stop_time(run(1)), Some(now), "never put off again");
+        assert_eq!(s.stop_time(run(2)), None, "another statement's");
+        s.stop_not_needed(run(1));
+        assert_eq!(s.stop_time(run(1)), None, "the server took the cancel: its answer is awaited");
+        s.stop_by(run(1), now);
+        s.finish();
+        assert_eq!(s.stop_time(run(1)), None, "a finished run waits for nothing");
     }
 
     #[test]

@@ -739,6 +739,14 @@ impl AgentTag {
         }
     }
 
+    /// [`AgentTag::new`] with the name the session registered already set
+    /// (`display`), so its first rows carry it, never the program's name.
+    pub fn named(name: Arc<str>, display: Option<&str>) -> Self {
+        let tag = Self::new(name);
+        tag.set_agent_name(display);
+        tag
+    }
+
     /// The name the session registered ("RaviBot"); `None` clears it.
     pub fn set_agent_name(&self, name: Option<&str>) {
         *self.agent_name.write() = name.map(str::trim).filter(|n| !n.is_empty()).map(Arc::from);

@@ -20,8 +20,10 @@ use crate::{
 /// session's process; without a limit a stalled server left "connecting" forever.
 const CONNECT_TIMEOUT: std::time::Duration = std::time::Duration::from_secs(30);
 
-/// Idle time before TCP keep-alive probes start on a session's socket.
-const TCP_KEEPALIVE: std::time::Duration = std::time::Duration::from_secs(60);
+/// Idle time before TCP keep-alive probes start on a session's socket: with
+/// the driver's 3 probes 5 s apart, a dead link is noticed within ~30 s,
+/// as on Postgres and MySQL (their vendored drivers).
+const TCP_KEEPALIVE: std::time::Duration = std::time::Duration::from_secs(15);
 
 /// One Oracle user session. Schema reads run on the metadata lane
 /// (`meta::oracle`), cancel on the control lane (`control`).
