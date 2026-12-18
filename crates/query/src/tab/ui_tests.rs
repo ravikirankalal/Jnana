@@ -2019,6 +2019,42 @@ mod table_tab_states {
         vcx.run_until_parked();
     }
 
+    /// The same Esc rule as a query tab: first press closes the panel and
+    /// starts no cancel, second press cancels. The two tabs share
+    /// `on_cancel` and the same panel, and the header makes the same
+    /// promise in both, so they must not answer Esc differently — the user
+    /// asked for them to be consistent.
+    ///
+    /// A table tab has no editor and writes no rows of its own
+    /// (`add_not_sent` returns early for one), so the panel is opened
+    /// directly here. That is the state `on_cancel` branches on, which is
+    /// what this pins.
+    #[gpui_kit::test]
+    fn the_first_esc_closes_the_panel_and_the_second_cancels_in_a_table_tab(cx: &mut TestAppContext) {
+        let (tab, _, mut vcx) = table_tab(cx, two_rows());
+        let cancels = |vcx: &mut VisualTestContext| tab.read_with(vcx, |t, _| t.cancel_requests_for_test());
+        tab.update_in(&mut vcx, |t, _, cx| {
+            t.open_docked(cx);
+            // Pending, not running: it reaches `cancel_by` but returns
+            // before the hop to tokio, so the test stays deterministic.
+            t.pending = Some(crate::tab::RunKind::Statement);
+            cx.notify();
+        });
+        vcx.run_until_parked();
+        focus_tab(&tab, &mut vcx);
+        assert!(tab.read_with(&vcx, |t, _| t.docked_open()), "precondition: the panel is open");
+        assert_eq!(cancels(&mut vcx), 0, "precondition: nothing cancelled yet");
+
+        vcx.simulate_keystrokes("escape");
+        vcx.run_until_parked();
+        assert!(!tab.read_with(&vcx, |t, _| t.docked_open()), "the first Esc closes the panel here too");
+        assert_eq!(cancels(&mut vcx), 0, "and starts no cancel");
+
+        vcx.simulate_keystrokes("escape");
+        vcx.run_until_parked();
+        assert_eq!(cancels(&mut vcx), 1, "the second Esc cancels, as in a query tab");
+    }
+
     /// A refused run shows the gate's reason verbatim where the grid would
     /// be, with Retry and Copy error, and says nothing was sent.
     #[gpui_kit::test]
@@ -2225,35 +2261,58 @@ mod query_results {
     /// closes", and a user who reads that will press it to dismiss the
     /// panel — so what Esc does must not depend on something they can't see.
     ///
-    /// This covers only the half a headless test can answer honestly:
-    /// whether Esc closes the panel, from inside it and from the editor.
-    /// Whether the same press also cancels a running statement is NOT
-    /// tested here and must not be inferred from it — `cancel_by` hops to a
-    /// real tokio thread (`jnana_ui::on_tokio`, tab.rs:2020), so a cancel
-    /// lands outside gpui's deterministic test scheduler. Asserting on it
-    /// made this test decide by coin toss, and then abort the suite with
-    /// "Your test is not deterministic". QA settles that half on screen.
+    /// The user's rule: the first Esc closes the panel from anywhere in the
+    /// tab and starts no cancel; the second, with the panel closed, cancels.
+    ///
+    /// The cancel half is asserted through `cancel_requests_for_test`, not
+    /// a run probe. `cancel_by` hands the request to a tokio thread
+    /// (`jnana_ui::on_tokio`), outside gpui's deterministic scheduler, so a
+    /// probe reading after a keystroke is a race — it had this test
+    /// deciding by coin toss and then aborting the suite with "Your test is
+    /// not deterministic". The counter is taken as `cancel_by` is entered,
+    /// which is the moment the tab decides, and is what Esc actually
+    /// settles. Whether the cancel then reaches the server is QA's.
     #[gpui_kit::test]
-    fn esc_closes_the_docked_panel_only_from_inside_it(cx: &mut TestAppContext) {
+    fn the_first_esc_closes_the_panel_and_the_second_cancels(cx: &mut TestAppContext) {
         let (tab, vcx) = open(cx, |window, cx| QueryTab::new(None, FILE.into(), false, window, cx));
+        let cancels = |vcx: &mut VisualTestContext| tab.read_with(vcx, |t, _| t.cancel_requests_for_test());
         // A row gives the panel something to show — and opens it: every row
         // the tab writes does, so a self-opened panel is the common case,
-        // not the edge one.
-        tab.update_in(vcx, |t, _, cx| t.push_not_sent(crate::tab::not_sent::nothing_to_run(), cx));
+        // not the edge one, which is why Esc's behaviour here matters.
+        tab.update_in(vcx, |t, _, cx| {
+            t.push_not_sent(crate::tab::not_sent::nothing_to_run(), cx);
+            // A run asked for but not yet started: it reaches `cancel_by`
+            // like a running one, but returns before the hop to tokio, so
+            // the whole test stays inside gpui's scheduler.
+            t.pending = Some(crate::tab::RunKind::Statement);
+            cx.notify();
+        });
         vcx.run_until_parked();
         assert!(tab.read_with(vcx, |t, _| t.docked_open()), "precondition: the panel is open");
+        assert!(tab.read_with(vcx, |t, _| t.pending.is_some()), "precondition: a run is pending, so a cancel has something to do");
+        assert_eq!(cancels(vcx), 0, "precondition: nothing cancelled yet");
 
-        // 1. The keyboard in the editor, where `open_docked` leaves it: the
-        //    panel's key context is not on the dispatch path, so Esc is not
-        //    the panel's close. The header promises otherwise.
+        // 1. The keyboard in the editor, where `open_docked` leaves it —
+        //    the panel's own key context is not even on the dispatch path.
         focus_editor(&tab, vcx);
         let editor = vcx.update(|_, cx| tab.read(cx).editor().focus_handle(cx));
         assert!(vcx.update(|window, _| editor.is_focused(window)), "precondition: the keyboard is in the editor");
         vcx.simulate_keystrokes("escape");
         vcx.run_until_parked();
-        assert!(tab.read_with(vcx, |t, _| t.docked_open()), "Esc from the editor does not close the panel");
+        assert!(!tab.read_with(vcx, |t, _| t.docked_open()), "the first Esc closes the panel, wherever the keyboard is");
+        assert_eq!(cancels(vcx), 0, "and starts no cancel: the user was dismissing a panel, not stopping their run");
+        assert!(tab.read_with(vcx, |t, _| t.pending.is_some()), "so the run is untouched");
 
-        // 2. The keyboard inside the panel: Esc closes it, as promised.
+        // 2. Panel closed: Esc is the cancel again, as it always was.
+        vcx.simulate_keystrokes("escape");
+        vcx.run_until_parked();
+        assert_eq!(cancels(vcx), 1, "the second Esc cancels");
+
+        // 3. The keyboard inside the panel reaches the same end by the
+        //    panel's own binding rather than the tab's, so the two routes
+        //    cannot drift apart.
+        tab.update_in(vcx, |t, _, cx| t.open_docked(cx));
+        vcx.run_until_parked();
         let docked = tab.read_with(vcx, |t, _| t.docked_focus.clone());
         vcx.update(|window, cx| docked.focus(window, cx));
         vcx.run_until_parked();
@@ -2261,9 +2320,11 @@ mod query_results {
             vcx.update(|window, _| docked.is_focused(window)),
             "precondition: the keyboard is inside the panel (if this fails, the case below is untested, not disproved)"
         );
+        let before = cancels(vcx);
         vcx.simulate_keystrokes("escape");
         vcx.run_until_parked();
-        assert!(!tab.read_with(vcx, |t, _| t.docked_open()), "Esc inside the panel closes it, as the header promises");
+        assert!(!tab.read_with(vcx, |t, _| t.docked_open()), "Esc inside the panel closes it too");
+        assert_eq!(cancels(vcx), before, "and starts no cancel either");
     }
 
     /// What the agent is told is read off the panel, not assembled

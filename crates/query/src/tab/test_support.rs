@@ -32,6 +32,15 @@ impl QueryTab {
         self.not_sent.iter().filter(|r| r.not_run).map(|r| super::not_sent::statement_number(&r.key).1).collect()
     }
 
+    /// How many cancels the tab has set going, counted as
+    /// [`QueryTab::cancel_by`] is entered. A headless test cannot see a
+    /// cancel reach the server — the request hops to a tokio thread,
+    /// outside gpui's deterministic scheduler — so this is what the Esc
+    /// tests assert on: whether the press started a cancel at all.
+    pub fn cancel_requests_for_test(&self) -> usize {
+        self.cancel_requests
+    }
+
     /// The tab's own rows in its docked Activity, as title and sentence —
     /// what Messages used to hold (phase 23).
     pub fn not_sent_text_for_test(&self, _cx: &mut Context<Self>) -> Vec<String> {

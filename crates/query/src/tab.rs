@@ -562,6 +562,13 @@ pub struct QueryTab {
     txn_endings: docked::TxnEndings,
     docked_open: bool,
     docked_focus: FocusHandle,
+    /// How many times a cancel has been asked for, counted the moment
+    /// [`Self::cancel_by`] is entered. The request itself hops to a tokio
+    /// thread (`jnana_ui::on_tokio`), which is outside gpui's deterministic
+    /// test scheduler, so a headless test cannot observe whether a cancel
+    /// reached the server — only whether the tab set one going. That is the
+    /// question Esc raises, so this counter is what the Esc tests assert on.
+    cancel_requests: usize,
     /// The running Explain's handle (dropping it cancels the Explain).
     explain_run: Option<RunHandle>,
     connection: Option<Uuid>,
@@ -900,6 +907,7 @@ impl QueryTab {
             docked_seen: 0,
             txn_endings: Default::default(),
             docked_open: false,
+            cancel_requests: 0,
             docked_focus: cx.focus_handle(),
             explain_run: None,
             last_script: None,
@@ -1988,6 +1996,10 @@ impl QueryTab {
     /// so a stop is never credited to someone who did not ask for it
     /// (phase 23). The agent's **registered** name, never an MCP client's.
     pub fn cancel_by(&mut self, by: CancelledBy, cx: &mut Context<Self>) {
+        // Counted here, before any early return and before the hop to
+        // tokio: this is the moment the tab decided to cancel, and the only
+        // point a headless test can see.
+        self.cancel_requests += 1;
         self.pending = None;
         if self.waiting.is_some() {
             self.end_wait(cx);
@@ -3295,6 +3307,15 @@ impl QueryTab {
             } else {
                 cx.propagate();
             }
+        } else if self.docked_open {
+            // The panel's header promises "Esc closes", and until phase 23's
+            // QA that was true only with the keyboard inside it — which it
+            // usually is not, since every row the tab writes opens the panel
+            // without taking focus. So a user following the hint cancelled
+            // their run instead. Now the first Esc closes the panel from
+            // anywhere in the tab and starts no cancel; the second, with the
+            // panel closed, cancels as it always did (the user's decision).
+            self.toggle_docked(window, cx);
         } else if self.waiting.is_some() {
             self.end_wait(cx);
         } else if self.running.is_some() || self.pending.is_some() {
