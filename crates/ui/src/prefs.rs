@@ -16,6 +16,15 @@ pub(crate) fn init(cx: &mut App) {
     cx.set_global(this);
 }
 
+/// For the crate's own headless tests: default preferences with no store,
+/// so a test never reads (or writes) the developer's own settings.
+#[cfg(test)]
+pub(crate) fn init_isolated(cx: &mut App) {
+    let this = AppPrefs::load(None);
+    hand_to_gate(&this.prefs);
+    cx.set_global(this);
+}
+
 /// The session's gate reads the preferences that decide what needs a yes
 /// (an UPDATE or DELETE without WHERE); it gets them at start and on every
 /// change.

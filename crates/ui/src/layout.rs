@@ -86,6 +86,14 @@ pub(crate) fn init(cx: &mut App) {
     cx.set_global(LayoutGlobal { layout, path });
 }
 
+/// For the crate's own headless tests: the default layout, kept nowhere,
+/// so a test never sees the developer's remembered sizes (a docked panel
+/// they dragged to 314 px) and never writes theirs.
+#[cfg(test)]
+pub(crate) fn init_isolated(cx: &mut App) {
+    cx.set_global(LayoutGlobal { layout: PaneLayout::default(), path: None });
+}
+
 fn size(value: Option<f32>) -> Option<Pixels> {
     value.filter(|v| v.is_finite() && *v > 0.).map(px)
 }

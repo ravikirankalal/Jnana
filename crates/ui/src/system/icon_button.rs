@@ -350,7 +350,7 @@ impl IconButton {
                         .border_color(theme.background),
                 )
             })
-            .when_some(self.count.filter(|n| *n > 0), |wrap, n| wrap.child(CountBadge::new(n)))
+            .when_some(self.count.filter(|n| *n > 0), |wrap, n| wrap.child(CountBadge::new(n).owned_by(&id)))
             .into_any_element()
     }
 }
@@ -447,6 +447,32 @@ mod tests {
         });
         harness::act(cx, window, |window, cx| window.click("raw", cx));
         assert_eq!(clicks.get(), 1);
+    }
+
+    /// A count stays inside its button (phase 23 boards: on the 28 px line
+    /// under a table tab's rows, a badge hung above the corner crossed the
+    /// line's top border and was cut). One figure, two, and "99+".
+    #[gpui_kit::test]
+    fn a_count_stays_inside_its_button(cx: &mut TestAppContext) {
+        let window = harness::mount(cx, |_, _| {
+            gpui_kit::component::h_flex()
+                .gap(rems(8. / 15.))
+                .child(IconButton::in_bar("one", AppIcon::Activity, "Activity").count(3))
+                .child(IconButton::in_bar("two", AppIcon::Activity, "Activity").count(42))
+                .child(IconButton::in_bar("many", AppIcon::Activity, "Activity").count(120).pressed(true))
+                .into_any_element()
+        });
+        harness::look(cx, window, |window, _| {
+            for id in ["one", "two", "many"] {
+                let button = window.find(id).bounds();
+                let badge = window.find(SharedString::from(format!("{id}-count"))).bounds();
+                assert!(badge.size.width > gpui_kit::px(0.) && badge.size.height > gpui_kit::px(0.), "{id}: the badge is drawn");
+                assert!(
+                    badge.top() >= button.top() && badge.right() <= button.right() && badge.left() >= button.left() && badge.bottom() <= button.bottom(),
+                    "{id}: the badge {badge:?} stays inside its button {button:?}"
+                );
+            }
+        });
     }
 
     /// Copy and its ▾: the ▾ is the narrow 16 × 24 part drawn 4 px into
