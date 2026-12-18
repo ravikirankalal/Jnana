@@ -142,10 +142,12 @@ impl UserSession {
     /// connection's merged stream. The upkeep starts with
     /// [`session::start_upkeep`].
     pub(crate) fn new(id: SessionId, shared: Arc<Shared>, backend: SessionBackend, info: ServerInfo, latency: Option<Duration>) -> Arc<Self> {
-        Self::new_for(id, shared, backend, info, latency, None)
+        Self::new_for(id, shared, backend, info, latency, None, None)
     }
 
-    /// [`UserSession::new`] for an agent's terminal (`agent`), or the user's (`None`).
+    /// [`UserSession::new`] for an agent's terminal (`agent`), or the user's
+    /// (`None`). `display`: the name the agent registered ("Qa31Bot"), on
+    /// its rows from the first one.
     pub(crate) fn new_for(
         id: SessionId,
         shared: Arc<Shared>,
@@ -153,6 +155,7 @@ impl UserSession {
         info: ServerInfo,
         latency: Option<Duration>,
         agent: Option<crate::AgentSession>,
+        display: Option<&str>,
     ) -> Arc<Self> {
         let fanout = shared.clone();
         // MySQL: what connecting set up (the profile's safety statements).
@@ -198,7 +201,7 @@ impl UserSession {
         });
         let pid: crate::PidCell = Arc::new(parking_lot::RwLock::new(Some(info.session_id.clone()).filter(|s| !s.is_empty())));
         let mut tracer = shared.tracer.for_session(id, on_append).on_lane(crate::Lane::Query, pid.clone());
-        let agent_tag = agent.as_ref().map(|a| Arc::new(crate::AgentTag::new(a.name.clone())));
+        let agent_tag = agent.as_ref().map(|a| Arc::new(crate::AgentTag::named(a.name.clone(), display)));
         tracer.agent = agent_tag.clone();
         let address = backend.target();
         let user = Arc::new(Self {
@@ -1549,19 +1552,43 @@ impl UserSession {
         } else {
             Some(self.canceller())
         };
-        let exec = backend.execute(stmt, binds, sink, early_stop.as_ref()).await;
+        // A cancel that can't reach the server (Esc, or the run's handle
+        // dropped) stops the wait: the statement is left to the server and
+        // the session's link is treated as lost (below).
+        let stop = crate::run::RUN.try_with(Arc::clone).ok();
+        let exec = match &stop {
+            Some(r) => tokio::select! {
+                biased;
+                e = backend.execute(stmt, binds, sink, early_stop.as_ref()) => Some(e),
+                () = r.stop_wanted(run) => None,
+            },
+            None => Some(backend.execute(stmt, binds, sink, early_stop.as_ref()).await),
+        };
         if let Some(w) = watchdog {
             w.abort();
         }
+        let gave_up = exec.is_none();
+        if gave_up {
+            // Its socket goes now (half a reply is all it would read).
+            let b = backend.clone();
+            tokio::spawn(async move {
+                let _ = tokio::time::timeout(Duration::from_secs(2), b.close()).await;
+            });
+        }
         sink.flush().await;
         let outcome = match exec {
-            Ok(Exec::Rows) => StreamOutcome::Rows { count: sink.row_count(), truncated: sink.truncated() },
-            Ok(Exec::Affected(n)) => StreamOutcome::Affected(n),
-            Ok(Exec::Error(e)) => StreamOutcome::Error(e),
-            Err(e) => StreamOutcome::Error(format!("{e:#}")),
+            Some(Ok(Exec::Rows)) => StreamOutcome::Rows { count: sink.row_count(), truncated: sink.truncated() },
+            Some(Ok(Exec::Affected(n))) => StreamOutcome::Affected(n),
+            Some(Ok(Exec::Error(e))) => StreamOutcome::Error(e),
+            Some(Err(e)) => StreamOutcome::Error(format!("{e:#}")),
+            None => StreamOutcome::Error(cancel_unreached_message(&self.profile().display_name())),
         };
         let failed = matches!(outcome, StreamOutcome::Error(_));
-        let lost = failed && !backend.ping().await;
+        // A failure on a link that no longer answers is the link's loss. The
+        // check is bounded: a dead link that is not yet closed never holds
+        // the run.
+        let lost = gave_up
+            || (failed && !tokio::time::timeout(PING_AFTER_FAILURE, backend.ping()).await.unwrap_or(false));
         // MySQL: the statement's warnings, read now. Any query Jnana sends
         // after it (the autocommit read, the transaction check) may replace
         // the server's list, and a failed one puts its own error there.
@@ -1642,9 +1669,29 @@ impl UserSession {
                 let applied = self.actor.apply(session::Input::LinkLost { in_flight, epoch });
                 if applied.actions.contains(&session::Action::Reconnect) {
                     // Published as Reconnected / ReconnectFailed; the
-                    // statement is never re-run.
-                    let _ = Box::pin(self.replace_session(|_, _| {}, true)).await;
+                    // statement is never re-run. After a cancel that could
+                    // not reach the server, the reconnect runs on its own:
+                    // the user who pressed Esc isn't held by it.
+                    match self.shared.session(self.id).filter(|_| gave_up) {
+                        Some(me) => {
+                            tokio::spawn(async move {
+                                let _ = Box::pin(me.replace_session(|_, _| {}, true)).await;
+                            });
+                        }
+                        None => {
+                            let _ = Box::pin(self.replace_session(|_, _| {}, true)).await;
+                        }
+                    }
                 }
+                // Said plainly: the link went while the statement ran.
+                let e = if gave_up {
+                    e
+                } else {
+                    format!(
+                        "The connection to {} was lost while the statement ran: it may or may not have run.\n{e}",
+                        self.profile().display_name()
+                    )
+                };
                 if purpose == session::Purpose::Guard {
                     (StreamOutcome::Error(e), Some(ErrorKind::SessionLost))
                 } else {
@@ -2195,6 +2242,19 @@ impl Drop for InUse {
 /// The run's note when Jnana rolled back the transaction its own BEGIN
 /// opened for a statement that failed.
 pub const GUARD_ROLLED_BACK: &str = "Jnana's BEGIN for this statement was rolled back: it failed before writing anything.";
+
+/// How long the link check after a failed statement may take: a link that
+/// doesn't answer within it is lost.
+const PING_AFTER_FAILURE: Duration = Duration::from_secs(5);
+
+/// A statement whose cancel could not reach the server: the wait was
+/// stopped and the session's connection closed. Its outcome is unknown.
+pub(crate) fn cancel_unreached_message(name: &str) -> String {
+    format!(
+        "Stopped waiting: the cancel could not reach {name}, so the connection was closed. \
+         The statement may or may not have run; check before you run it again."
+    )
+}
 
 /// Whether the transaction open after a guarded statement failed is the one
 /// Jnana's BEGIN opened for it (`same`, `Confirming`) and holds no write

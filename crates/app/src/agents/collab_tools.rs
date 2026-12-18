@@ -641,6 +641,16 @@ async fn ask_to_run(client: ClientId, args: &Value, t: &Target, cx: &mut AsyncAp
     let engine = cx.update(|cx| tab.read(cx).engine());
     let names = super::names::require(args, &sql, engine)?;
     let name = names.first().cloned().unwrap_or_default();
+    // Stuck fix: on a lost or connecting terminal nothing is handed over;
+    // the answer says why at once, with the statement as not run.
+    if let Some(mut answer) = cx.update(|cx| super::tools::not_connected_answer(&tab, &sql, cx)) {
+        if answer["status"] == "not_connected" {
+            cx.update(|cx| tab.update(cx, |tab, cx| tab.open_now(cx)));
+        }
+        // QA Run 12: its line on the Agent page says it didn't run, and why.
+        answer["step"] = json!(super::tools::not_run_step(&tab, args, &sql, &reason, &answer, cx));
+        return Ok(answer);
+    }
     show_tab(&tab, t, cx)?;
     let connection = cx.update(|cx| tab.read(cx).connection());
     let waiting = AgentState::Waiting("Asked you to run a statement".into());
@@ -859,7 +869,7 @@ pub fn tool_list() -> Vec<Value> {
         }),
         json!({
             "name": "ask_to_run",
-            "description": "Puts a statement in the user's prompt, in their terminal (the one in front, or terminal), with your reason in a box under it, and waits for the user to run it (maybe edited). Only for when you want the user to run a statement themselves: by default you run your statements yourself with run (reads at once, writes on the write card). The run is the user's (\"assisted\"): your access and Always allow don't apply to it; only the user's own rules do (their Autocommit, their read-only). Returns status ran with the block (edited: whether the user changed it), or, when the user didn't run it before wait_ms ended, status not_run with why no_answer: the request is taken out of their prompt and nothing ran (ask again if it is still needed). async: true returns a request at once; collect it with wait.",
+            "description": "Puts a statement in the user's prompt, in their terminal (the one in front, or terminal), with your reason in a box under it, and waits for the user to run it (maybe edited). Only for when you want the user to run a statement themselves: by default you run your statements yourself with run (reads at once, writes on the write card). The run is the user's (\"assisted\"): your access and Always allow don't apply to it; only the user's own rules do (their Autocommit, their read-only). Returns status ran with the block (edited: whether the user changed it; when its statement failed, status failed, failed and message say so at the top), or, when the user didn't run it before wait_ms ended, status not_run with why no_answer: the request is taken out of their prompt and nothing ran (ask again if it is still needed). async: true returns a request at once; collect it with wait.",
             "inputSchema": {
                 "type": "object",
                 "properties": {

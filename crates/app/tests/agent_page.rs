@@ -183,22 +183,26 @@ fn the_header_says_left_then_released_and_release_gives_the_terminal_back(cx: &m
     cx.update(|cx| AgentSteps::global(cx).update(cx, |s, cx| s.push(id, Entry { tab: Some(weak), ..step(1, "count today’s orders") }, cx)));
     cx.run_until_parked();
 
-    // Left.
+    // Left without a goodbye (its socket closed: leave_for_test): a drop.
+    // QA Run 12 (defect 8): said as the log says it, "dropped; it can
+    // resume until", never "Left · frees at". A clean goodbye with its
+    // transaction open stays "left" (agents::tests::
+    // a_goodbye_with_its_transaction_open_is_left_not_dropped).
     cx.update(jnana::agents::leave_for_test);
     cx.run_until_parked();
     let (title, tone, ring, chip) = status(&ui, cx);
-    assert_eq!(title, format!("{AGENT} left; it still holds {name}"));
+    assert!(title.starts_with(&format!("{AGENT} dropped; it can resume until ")), "{title:?}");
     assert_eq!((tone, ring), (Some(AgentTone::Left), true), "Left: its dot is a ring");
-    assert!(chip.as_deref().is_some_and(|c| c.starts_with("Left · frees at ")), "the strips' chip: {chip:?}");
+    assert!(chip.as_deref().is_some_and(|c| c.starts_with("Dropped · can resume until ")), "the strips' chip: {chip:?}");
     assert!(!terminal.read_with(cx, |t, _| t.agent_connected()), "its terminal says it left");
     ui.look(cx, |w, _| {
-        // Phase 20: the header says the strip's word ("Left · frees at
-        // 18:40"); the full sentence is the strips' and the pill's.
+        // Phase 20: the header says the strip's word; the full sentence is
+        // the strips' and the pill's.
         let status = w.find("agent-status").label().unwrap_or_default().to_string();
-        assert!(status.starts_with(&format!("{AGENT}, Left · frees at ")), "the header's word: {status:?}");
+        assert!(status.starts_with(&format!("{AGENT}, Dropped · can resume until ")), "the header's word: {status:?}");
         assert!(!shown(w, "agent-stop-code-run"), "no Stop: it isn't working");
         assert!(labels(w).iter().any(|l| l.ends_with("Its terminals wait for it; release them now if you want them")), "the hold line: {:?}", labels(w));
-        assert!(has(w, "left (its session ended)"), "the log says it left: {:?}", labels(w));
+        assert!(labels(w).iter().any(|l| l.contains("dropped · can resume until ")), "the log says it dropped: {:?}", labels(w));
     });
 
     // Release, from the page: the confirmation names what becomes yours.
@@ -304,11 +308,13 @@ fn presence_says_stopped_connected_and_left(cx: &mut TestAppContext) {
     cx.update(|cx| AgentSteps::global(cx).update(cx, |s, cx| s.arrive(id, cx)));
     cx.update(jnana::agents::leave_for_test);
     cx.run_until_parked();
-    assert_eq!(titles(cx).last().map(String::as_str), Some("Claude Code left (its session ended)"));
+    // QA Run 11b: a drop (no goodbye) says until when it can resume.
+    let last = titles(cx).last().cloned().unwrap_or_default();
+    assert!(last.starts_with("Claude Code dropped · can resume until "), "{last:?}");
     assert!(!titles(cx).iter().any(|t| t.contains("agent mode")), "no agent mode lines: {:?}", titles(cx));
     ui.look(cx, |w, _| {
         let all = labels(w);
-        for words in ["Claude Code stopped", "Claude Code connected", "Claude Code left (its session ended)"] {
+        for words in ["Claude Code stopped", "Claude Code connected", last.as_str()] {
             assert!(all.iter().any(|l| l == words), "{words:?} in the log, one line: {all:?}");
         }
     });
@@ -755,7 +761,7 @@ fn a_running_step_sits_under_its_run_head_while_it_runs(cx: &mut TestAppContext)
     let block = terminal.read_with(cx, |t, _| t.blocks().last().map(|b| b.id)).expect("its block");
     cx.update(|cx| AgentSteps::global(cx).update(cx, |s, cx| s.push(id, Entry { tab: Some(terminal.downgrade()), block: Some(block), outcome: None, title: "Fifteen-second wait".into(), ..step(1, "wait") }, cx)));
     // The entry begins: the app links it to its run's step (record::claim).
-    cx.update(|cx| jnana::agents::code::link_page_step("c132", 1, 1, cx));
+    cx.update(|cx| jnana::agents::code::link_page_step("c132", 1, id, 1, cx));
     cx.run_until_parked();
     assert!(terminal.read_with(cx, |t, _| t.is_running()), "still running");
     let ix = entry_where(cx, |e| e.step == Some(1));
@@ -1418,4 +1424,122 @@ fn an_open_dropdown_menu_holds_agents_until_it_closes(cx: &mut TestAppContext) {
     ui.click_label(cx, "Query");
     assert_eq!(ui.tabs(cx).len(), before + 1, "the item ran");
     assert_eq!(deciding(&ui, cx), None, "picked: agents go on");
+}
+
+/// Board AG (AGL3): after a clean goodbye the panel stays, with the rail's
+/// icon; its header says "Claude Code left" and when its session ended,
+/// with how many steps; every step is kept, the leave on top.
+#[cfg(unix)]
+#[gpui_kit::test]
+fn the_agent_panel_stays_after_the_agent_leaves(cx: &mut TestAppContext) {
+    let ui = boot(cx);
+    let id = profile().id;
+    let _terminal = agent_with_terminal(&ui, cx);
+    cx.update(jnana::agents::set_ever_connected_for_test);
+    cx.update(|cx| {
+        AgentSteps::global(cx).update(cx, |s, cx| {
+            s.push(id, step(1, "Count orders"), cx);
+            s.push(id, step(2, "Check sizes"), cx);
+        })
+    });
+    cx.update(jnana::agents::goodbye_for_test);
+    cx.run_until_parked();
+    let titles = cx.update(|cx| AgentSteps::global(cx).read(cx).entries(id).iter().map(|e| e.title.clone()).collect::<Vec<_>>());
+    assert_eq!(titles.last().map(String::as_str), Some("Claude Code left"), "a clean leave says left: {titles:?}");
+    assert!(titles.iter().filter(|t| t.as_str() != "Claude Code left" && !t.contains("connected")).count() >= 2, "every step kept: {titles:?}");
+    ui.act(cx, |window, cx| ui.workspace.update(cx, |ws, cx| ws.run_command(jnana::workspace::ShellCommand::ShowAgentActivity, window, cx)));
+    ui.look(cx, |w, _| {
+        assert!(shown(w, "rail-agent"), "the rail's icon stays (grey)");
+        let status = w.find("agent-status").label().unwrap_or_default().to_string();
+        assert_eq!(status, format!("{AGENT} left"), "no dot or state word");
+        let hold = w.find("agent-hold").label().unwrap_or_default().to_string();
+        assert!(hold.starts_with("Its session ended at ") && hold.ends_with(" · 2 steps"), "the hold line: {hold:?}");
+    });
+}
+
+/// Run 12d: after a clean goodbye with nothing held, the log, the panel and
+/// terminal_read name the agent by its registered name, never its program's.
+#[cfg(unix)]
+#[gpui_kit::test]
+fn a_goodbye_says_the_registered_name(cx: &mut TestAppContext) {
+    let ui = boot(cx);
+    let id = profile().id;
+    let terminal = agent_with_terminal(&ui, cx);
+    cx.update(|cx| jnana::agents::register_name_for_test("Qa32Bot", cx));
+    cx.update(jnana::agents::goodbye_for_test);
+    cx.run_until_parked();
+    let titles = cx.update(|cx| AgentSteps::global(cx).read(cx).entries(id).iter().map(|e| e.title.clone()).collect::<Vec<_>>());
+    assert_eq!(titles.last().map(String::as_str), Some("Qa32Bot left"), "{titles:?}");
+    let read = cx.update(|cx| jnana::automation::terminal_read_for_test(&terminal, cx));
+    if !read["agent"].is_null() {
+        assert_eq!(read["agent"], "Qa32Bot", "{read}");
+    }
+}
+
+/// Board AG (AGL8): with an agent connected this run but no steps here,
+/// the header says "No agent here" and that no agent is connected.
+#[cfg(unix)]
+#[gpui_kit::test]
+fn a_connection_with_no_steps_says_no_agent_here(cx: &mut TestAppContext) {
+    let ui = boot(cx);
+    cx.update(jnana::agents::set_ever_connected_for_test);
+    cx.run_until_parked();
+    ui.look(cx, |w, _| assert!(shown(w, "rail-agent"), "once an agent connected this run: on every connection"));
+    ui.act(cx, |window, cx| ui.workspace.update(cx, |ws, cx| ws.run_command(jnana::workspace::ShellCommand::ShowAgentActivity, window, cx)));
+    ui.look(cx, |w, _| {
+        assert_eq!(w.find("agent-status").label(), Some("No agent here"));
+        assert_eq!(w.find("agent-hold").label(), Some("No agent is connected"));
+    });
+}
+
+/// The stuck-terminal fix: on a lost terminal, or one still connecting, a
+/// call that would run SQL answers at once (not_connected, reconnecting),
+/// naming the connection, when to try again, and the SQL as not run.
+#[cfg(unix)]
+#[gpui_kit::test]
+fn a_lost_or_connecting_terminal_answers_at_once(cx: &mut TestAppContext) {
+    use jnana_terminal::LinkState;
+    let ui = boot(cx);
+    let terminal = agent_with_terminal(&ui, cx);
+    let answer = |cx: &mut TestAppContext| cx.update(|cx| jnana::agents::not_connected_for_test(&terminal, "select 1", cx));
+    assert_eq!(answer(cx), None, "open: it runs");
+    terminal.update(cx, |t, _| t.force_link_state_for_test(Some(LinkState::Lost)));
+    let lost = answer(cx).expect("lost: answered");
+    assert_eq!(lost["status"], "not_connected");
+    assert_eq!(lost["not_run"][0]["sql"], "select 1");
+    assert!(lost["retry_after_ms"].as_u64().is_some());
+    assert!(lost["message"].as_str().is_some_and(|m| m.contains("lost") && m.contains("Nothing was sent")), "{lost}");
+    terminal.update(cx, |t, _| t.force_link_state_for_test(Some(LinkState::Connecting { since: std::time::Instant::now() })));
+    let connecting = answer(cx).expect("connecting: answered");
+    assert_eq!(connecting["status"], "reconnecting");
+    assert_eq!(connecting["not_run"][0]["sql"], "select 1");
+    assert!(connecting["message"].as_str().is_some_and(|m| m.contains("25 s")), "{connecting}");
+}
+
+/// Defect-1 gate: the driver's terminal_read says the terminal's real
+/// link. A lost session is still there, so `connected` comes from the
+/// link, never from having a session.
+#[cfg(unix)]
+#[gpui_kit::test]
+fn terminal_read_says_a_lost_session_is_not_connected(cx: &mut TestAppContext) {
+    use jnana_terminal::LinkState;
+    let ui = boot(cx);
+    let terminal = agent_with_terminal(&ui, cx);
+    let read = |cx: &mut TestAppContext| cx.update(|cx| jnana::automation::terminal_read_for_test(&terminal, cx));
+    let open = read(cx);
+    assert_eq!((open["connected"].as_bool(), open["link_state"].as_str()), (Some(true), Some("open")), "{open}");
+    terminal.update(cx, |t, _| t.force_link_state_for_test(Some(LinkState::Lost)));
+    let lost = read(cx);
+    assert_eq!((lost["connected"].as_bool(), lost["link_state"].as_str()), (Some(false), Some("lost")), "{lost}");
+    assert_eq!(lost["state_words"], "Session lost", "{lost}");
+    terminal.update(cx, |t, _| t.force_link_state_for_test(Some(LinkState::Connecting { since: std::time::Instant::now() })));
+    let back = read(cx);
+    // A bare connect (no lost session being brought back, no agent's
+    // reconnect or Retry in flight) is "connecting"; "reconnecting" comes
+    // from those, as the switcher and status bar say it.
+    assert_eq!((back["connected"].as_bool(), back["link_state"].as_str()), (Some(false), Some("connecting")), "{back}");
+    assert_eq!(back["state_words"], "Connecting…", "{back}");
+    terminal.update(cx, |t, _| t.force_link_state_for_test(Some(LinkState::Failed("Connection refused".into()))));
+    let failed = read(cx);
+    assert_eq!((failed["connected"].as_bool(), failed["link_state"].as_str()), (Some(false), Some("failed")), "{failed}");
 }

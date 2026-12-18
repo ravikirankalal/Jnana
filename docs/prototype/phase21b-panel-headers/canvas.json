@@ -4,7 +4,7 @@
   "title": "Jnana phase 21b: panel headers",
   "launch": { "view": "canvas" },
   "pages": [],
-  "order": ["Plan.dc.html", "Database.dc.html", "Scripts.dc.html", "Agent.dc.html", "Connections.dc.html", "Moves.dc.html", "EntryPoints.dc.html", "Line2.dc.html", "Tabs.dc.html", "Access.dc.html", "WriteCard.dc.html", "AutocommitLine.dc.html", "LockWait.dc.html", "AlsoFixed.dc.html", "AgentMode.dc.html", "Board.dc.html"],
+  "order": ["Plan.dc.html", "Database.dc.html", "Scripts.dc.html", "Agent.dc.html", "Connections.dc.html", "Moves.dc.html", "EntryPoints.dc.html", "Line2.dc.html", "Tabs.dc.html", "Access.dc.html", "WriteCard.dc.html", "AutocommitLine.dc.html", "LockWait.dc.html", "AlsoFixed.dc.html", "AgentMode.dc.html", "AgentLeft.dc.html", "CS.dc.html", "Board.dc.html"],
   "notes": {},
   "designSystems": [],
   "boards": {
@@ -23,6 +23,8 @@
     "AutocommitLine.dc.html": { "x": 0, "y": 31650, "w": 3280, "h": 2680, "title": "AL · The Autocommit end line: “-- committed by Autocommit · time” on successful writes only; Jnana’s real COMMIT unchanged (decided 16 Dec, building) (dark | light)" },
     "LockWait.dc.html": { "x": 0, "y": 34450, "w": 3280, "h": 2200, "title": "LK · A write waiting on your lock: the agent’s block, line 2, status bar and your Commit bar say who waits for what (decided 16 Dec, building) (dark | light)" },
     "AlsoFixed.dc.html": { "x": 0, "y": 36770, "w": 3280, "h": 780, "title": "AF · Also fixed: typing speed by size, “Qa21Bot · Terminal 1”, Preferences keeps the keyboard, the agent’s name after resume (dark | light)" },
-    "AgentMode.dc.html": { "x": 0, "y": 37670, "w": 3280, "h": 6180, "title": "AN · No agent mode: one permission ask on the first connect (crisp); then “Qa21Bot connected” (toast, or a macOS notification when behind); the agent in any tab, your Terminal 1 included, with its name and the write card; stop and take back; ask_to_run with one button, Run, and no commit prompt after it (Autocommit); every agent-mode place listed removed (approved 16 Dec, building) (dark | light)" }
+    "AgentMode.dc.html": { "x": 0, "y": 37670, "w": 3280, "h": 6180, "title": "AN · No agent mode: one permission ask on the first connect (crisp); then “Qa21Bot connected” (toast, or a macOS notification when behind); the agent in any tab, your Terminal 1 included, with its name and the write card; stop and take back; ask_to_run with one button, Run, and no commit prompt after it (Autocommit); every agent-mode place listed removed (approved 16 Dec, building) (dark | light)" },
+    "AgentLeft.dc.html": { "x": 0, "y": 43970, "w": 3280, "h": 3760, "title": "AG · Agent panel after the agent leaves: the rail’s Agent icon stays, grey when no agent is connected; every step kept; “Qa3Bot left · its session ended at 17:20”; a second agent; no agent yet; the status bar pill; “No agent here” on Shop (QA fix); the code-run line: completed, completed with errors (some steps failed), failed (every step failed), cancelled (QA fix); entry points (approved 18 Dec 2026) (dark | light)" },
+    "CS.dc.html": { "x": 0, "y": 47850, "w": 3280, "h": 5140, "title": "CS · One connection state, told the same everywhere: one set of words, marks and actions; the switcher tells the connection, a tab tells its session, and the switcher says “this terminal: …” or “1 session lost” where they differ; before and after for survey rows 1, 2, 3, 6, 7, 9, 10; entry points (approved 18 Dec 2026); as built 18 Dec 2026: the switcher list’s “Not connected” group, how soon a loss shows (dark | light)" }
   }
 }

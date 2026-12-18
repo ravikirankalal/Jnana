@@ -200,8 +200,9 @@ fn switching_to_a_waiting_production_connection_only_brings_it_forward(cx: &mut 
     // A connect attempt would fail (nothing listens) and say “Couldn’t connect”.
     let state = ui.state_words(cx, prod);
     assert_eq!(state, "Not connected", "the palette's switch does not connect a waiting Production connection");
-    // The header's line 2 says so too, with Connect.
-    ui.look(cx, |w, _| assert_eq!(w.find("connection-header-state").label(), Some("Not connected")));
+    // The header's line 2 says so too, with Connect (board CS: a restored
+    // Production connection is "Waiting for Connect").
+    ui.look(cx, |w, _| assert_eq!(w.find("connection-header-state").label(), Some("Waiting for Connect")));
     assert!(ui.workspace.read_with(cx, |ws, cx| ws.shows_restore_card(cx)), "it comes forward and still asks");
     assert!(ui.front(cx).read_with(cx, |t, _| t.is_held()), "its tab stays held");
 }

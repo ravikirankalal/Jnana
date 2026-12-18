@@ -83,7 +83,9 @@ impl Drop for Tunnel {
 fn config() -> Arc<client::Config> {
     Arc::new(client::Config {
         inactivity_timeout: None,
-        keepalive_interval: Some(Duration::from_secs(30)),
+        // A dead hop is noticed within ~30-40 s (3 unanswered keep-alives
+        // 10 s apart), as a direct link is by TCP keep-alive.
+        keepalive_interval: Some(Duration::from_secs(10)),
         keepalive_max: 3,
         nodelay: true,
         ..Default::default()

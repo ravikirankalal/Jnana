@@ -419,6 +419,12 @@ impl crate::engine::SessionDriver for PgSession {
     fn target(&self) -> crate::control::Target {
         crate::control::Target::Pid(self.pid())
     }
+
+    fn peer_closed(&self) -> Option<bool> {
+        // Only while idle: the lock held keeps the socket open meanwhile.
+        let guard = self.session.try_lock().ok()?;
+        crate::link_probe::peer_closed(guard.as_ref()?.socket_fd()?)
+    }
 }
 
 #[cfg(test)]

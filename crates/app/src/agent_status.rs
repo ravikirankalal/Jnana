@@ -340,6 +340,16 @@ pub struct RunFacts {
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum RunEndBy {
     Completed,
+    /// Board AG (AGL9): the code returned, but some of its steps failed or
+    /// didn't run; `words` counts them ("1 of 2 steps failed", "1 of 2
+    /// steps not run"): "Code run c170 completed with errors · …", Danger.
+    CompletedWithErrors { words: String },
+    /// No step was done ("Code run c171 failed · 2 of 2 steps failed").
+    Failed { words: String },
+    /// The code ran to its end; the user cancelled some of its steps (Esc,
+    /// Cancel): "Code run c12 completed · you stopped 1 step", never an
+    /// error.
+    CompletedWithCancels { words: String },
     Error,
     /// Its step threw what the user chose ("you declined step 1"): their
     /// Cancel or Esc, never an error (QA pass 2, c14).
@@ -357,6 +367,13 @@ pub enum RunEndBy {
 /// `steps` counts the steps that ran (QA pass 2: a stopped run's cancelled
 /// step isn't one): "7 steps" once it completed, "14 steps ran" otherwise.
 pub fn run_end_line(id: &str, by: &RunEndBy, at: DateTime<Local>, steps: usize) -> String {
+    // AGL9: what failed is the line; no time or count after it.
+    match by {
+        RunEndBy::CompletedWithErrors { words } => return format!("Code run {id} completed with errors · {words}"),
+        RunEndBy::Failed { words } => return format!("Code run {id} failed · {words}"),
+        RunEndBy::CompletedWithCancels { words } => return format!("Code run {id} completed · {words}"),
+        _ => {}
+    }
     let steps = match (by, steps) {
         (RunEndBy::Completed | RunEndBy::Error | RunEndBy::User(_), 1) => "1 step".to_string(),
         (RunEndBy::Completed | RunEndBy::Error | RunEndBy::User(_), n) => format!("{n} steps"),
@@ -366,6 +383,7 @@ pub fn run_end_line(id: &str, by: &RunEndBy, at: DateTime<Local>, steps: usize) 
     let at = clock(at);
     let what = match by {
         RunEndBy::Completed => format!("Code run {id} completed at {at}"),
+        RunEndBy::CompletedWithErrors { .. } | RunEndBy::Failed { .. } | RunEndBy::CompletedWithCancels { .. } => unreachable!("said above"),
         RunEndBy::Error => format!("Code run {id} ended with an error at {at}"),
         RunEndBy::User(tail) => format!("Code run {id} ended at {at}: {tail}"),
         RunEndBy::You => format!("You stopped code run {id} at {at}"),
@@ -414,7 +432,9 @@ pub fn with_code_run(mut st: Status, run: &RunFacts, agent: &str, connection: &s
         }
     } else if let Some((at, line)) = &run.ended
         && now.signed_duration_since(*at).num_seconds() < ACTIVE_SECS
-        && !matches!(st.tone, Some(AgentTone::Waiting | AgentTone::Working | AgentTone::Left))
+        // QA Run 12 (defect 6): never over a release ("Released at"), a
+        // leave or a lost connection: only a live agent is "active".
+        && matches!(st.tone, Some(AgentTone::Active | AgentTone::Idle))
     {
         st.tone = Some(AgentTone::Active);
         st.title = format!("{agent} is active");
@@ -523,6 +543,12 @@ mod tests {
         assert_eq!((s.title.as_str(), s.detail.as_str()), ("RaviBot is active", "Code run c4 completed at 15:02 · 3 steps"));
         assert_eq!(run_end_line("c12", &RunEndBy::You, at(15, 2, 0), 1), "You stopped code run c12 at 15:02 · 1 step ran");
         assert_eq!(run_end_line("c12", &RunEndBy::Agent("QaBot".into()), at(15, 2, 0), 14), "QaBot stopped code run c12 at 15:02 · 14 steps ran");
+        // Board AG (AGL9): what failed is the line.
+        assert_eq!(run_end_line("c170", &RunEndBy::CompletedWithErrors { words: "1 of 2 steps failed".into() }, at(15, 2, 0), 2), "Code run c170 completed with errors · 1 of 2 steps failed");
+        assert_eq!(run_end_line("c171", &RunEndBy::Failed { words: "2 of 2 steps failed".into() }, at(15, 2, 0), 2), "Code run c171 failed · 2 of 2 steps failed");
+        // The user's own cancel: never an error.
+        assert_eq!(run_end_line("c172", &RunEndBy::CompletedWithCancels { words: "you stopped 1 step".into() }, at(15, 2, 0), 2), "Code run c172 completed · you stopped 1 step");
+        assert_eq!(run_end_line("c169", &RunEndBy::Completed, at(17, 13, 0), 1), "Code run c169 completed at 17:13 · 1 step");
         // A minute on, the run no longer leads the header.
         assert_ne!(with_code_run(base, &run, "RaviBot", "Shop", at(15, 3, 30)).detail, run.ended.as_ref().unwrap().1);
     }
@@ -565,6 +591,11 @@ mod tests {
         assert_eq!(s.title, "No agent holds Local Postgres");
         assert_eq!(s.detail, "You released it at 15:20. Claude Code’s next call asks again.");
         assert!(s.chip.is_none() && s.tone.is_none());
+        // QA Run 12 (defect 6): a code run that ended a moment ago never
+        // makes a released connection's agent "Active" again.
+        let run = RunFacts { id: "c4".into(), reason: "Check".into(), steps: 1, waiting: None, live: false, ended: Some((at(15, 20, 50), "Code run c4 completed".into())), ended_warns: false };
+        let s = with_code_run(s, &run, "Claude Code", "Local Postgres", at(15, 21, 0));
+        assert!(s.tone.is_none(), "released: no live agent");
     }
 
     #[test]

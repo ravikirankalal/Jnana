@@ -10,6 +10,7 @@ mod agent_status_ui;
 mod agent_ui;
 mod bar_end_ui;
 mod bar_order;
+mod conn_line;
 mod connection;
 mod deciding;
 mod disconnect_ui;
@@ -52,7 +53,7 @@ use gpui_kit::{
     prelude::FluentBuilder as _, px, rems,
 };
 use jnana_connections::{ConnStatus, ConnectionRegistry, ProfileEvent, ProfileStore, RegistryEvent, SchemaCatalog, SchemaMenu, SessionNotice, SessionKey};
-use jnana_ui::status::{ConnState, StatusMark};
+use jnana_ui::status::{ConnAction, ConnState, ConnWord, StatusMark};
 use jnana_db::fmt;
 use jnana_ui::actions::{
     CancelRun, CloseTab, CloseWindow, DockOutput, ExplainAnalyze, ExplainStatement, FormatSql, MaximizeOutput,
@@ -240,6 +241,14 @@ pub struct Workspace {
     /// Connections an agent worked on where the user chose another sidebar view
     /// than the Agent page (which is shown there by default).
     agent_page_closed: std::collections::HashSet<Uuid>,
+    /// Board AG (AGL5): ⌘⇧A, the palette or a toast opened the Agent panel
+    /// before any agent connected this run: its empty state shows, with
+    /// the rail's icon (grey) while it is open.
+    agent_forced: bool,
+    /// QA Run 11b D1: each finished block of a terminal that closed, as the
+    /// Agent panel read it, so its step keeps its outcome (Failed, its
+    /// time) after the terminal is gone.
+    agent_block_memo: HashMap<(gpui_kit::EntityId, u64), jnana_terminal::BlockFacts>,
     /// The last save's outcome in the status bar, and the timer that clears it.
     save_status: Option<SaveStatus>,
     save_status_clear: Option<gpui_kit::Task<()>>,
@@ -626,6 +635,8 @@ impl Workspace {
             scripts_view,
             sidebar_view: SidebarView::default(),
             agent_page_closed: Default::default(),
+            agent_forced: false,
+            agent_block_memo: HashMap::new(),
             save_status: None,
             save_status_clear: None,
             query_tabs_scroll: gpui_kit::ScrollHandle::new(),
@@ -810,7 +821,7 @@ impl Workspace {
         let worked = front.filter(|c| agent_ui::agent_worked_here(*c, cx));
         match worked {
             Some(c) if !self.agent_page_closed.contains(&c) => SidebarView::Agent,
-            _ if self.sidebar_view == SidebarView::Agent && !front.is_some_and(|c| agent_ui::agent_page_here(c, cx)) => SidebarView::Database,
+            _ if self.sidebar_view == SidebarView::Agent && !self.agent_forced && !front.is_some_and(|c| agent_ui::agent_page_here(c, cx)) => SidebarView::Database,
             _ => self.sidebar_view,
         }
     }
@@ -1062,6 +1073,9 @@ impl Workspace {
     /// Shows `view` in the sidebar, showing the sidebar when it is hidden.
     fn show_sidebar_view(&mut self, view: SidebarView, cx: &mut Context<Self>) {
         self.sidebar_view = view;
+        if view != SidebarView::Agent {
+            self.agent_forced = false;
+        }
         if let Some(c) = self.conns.active_id().filter(|c| agent_ui::agent_page_here(*c, cx)) {
             if view == SidebarView::Agent {
                 self.agent_page_closed.remove(&c);
@@ -2758,9 +2772,10 @@ impl Workspace {
             .child(button("rail-connections", AppIcon::Connections, "Connections", SidebarView::Connections, Box::new(ShowConnectionsView)))
             .child(button("rail-database", AppIcon::Database, "Database", SidebarView::Database, Box::new(ShowDatabaseView)))
             .child(button("rail-scripts", AppIcon::Scripts, "Scripts", SidebarView::Scripts, Box::new(ShowScriptsView)))
-            // The Agent page, while an agent is connected or worked on the
-            // connection in front (board AN: no agent mode).
-            .when(self.conns.active_id().is_some_and(|c| agent_ui::agent_page_here(c, cx)), |d| {
+            // The Agent page: once an agent has connected this run, on every
+            // connection, for the rest of the run (board AG); before that,
+            // while ⌘⇧A shows its empty state (AGL5).
+            .when(self.agent_panel_here(cx), |d| {
                 let selected = self.show_sidebar && shown == SidebarView::Agent;
                 // Blue while an agent is connected, like the status bar's line.
                 let connected = crate::agents::any_connected(cx);
@@ -2789,7 +2804,7 @@ impl Workspace {
         let theme = cx.theme().clone();
         let view = self.shown_sidebar_view(cx);
         if view == SidebarView::Agent
-            && let Some(connection) = self.conns.active_id().filter(|c| agent_ui::agent_page_here(*c, cx))
+            && let Some(connection) = self.conns.active_id().filter(|_| self.agent_panel_here(cx))
         {
             return self.render_agent_page(connection, cx);
         }
@@ -2939,14 +2954,6 @@ impl Workspace {
 
     fn render_status_bar(&self, window: &mut Window, cx: &mut Context<Self>) -> AnyElement {
         let me = cx.entity().downgrade();
-        // Reconnect beside a lost session's state, whichever branch shows it.
-        let status_reconnect = |id: Uuid| {
-            Button::new("status-reconnect")
-                .ghost()
-                .xsmall()
-                .label("Reconnect")
-                .on_click(move |_, _, cx| ConnectionRegistry::global(cx).update(cx, |c, cx| c.reconnect(id, cx)))
-        };
         let foreground = cx.theme().foreground;
         // Canvas terminal-offline (f1): an agent reconnecting leads the bar.
         // An agent's state never leaves the bar (transparent agency): short
@@ -2994,7 +3001,11 @@ impl Workspace {
                 .children(text)
                 .tooltip(move |window, cx| Tooltip::new(tip.clone()).build(window, cx))
         };
-        match connections.active().map(|id| (id, connections.connection(id), connections.status(id))) {
+        // QA Run 12 item 6: the connection whose tab is in front, at once
+        // (the registry's active one lagged a switch behind when something
+        // brought a tab forward without pointing the registry at it).
+        let front_id = self.conns.active_id().or_else(|| connections.active());
+        match front_id.map(|id| (id, connections.connection(id), connections.status(id))) {
             // Connected: a live connection, or a session published without
             // one (a simulated session in headless tests).
             Some((id, conn, status)) if conn.is_some() || status == ConnStatus::Connected => {
@@ -3018,15 +3029,33 @@ impl Workspace {
                 let engine = conn.as_ref().map(|c| c.engine()).or_else(|| connections.profile(id).map(|p| p.engine)).unwrap_or(jnana_db::Engine::DEFAULT);
                 // The front tab's session's link, not the connection's worst.
                 let state = crate::session::derive(&connections.status(id), connections.snapshot(key).map(|s| s.link));
-                let lost = state == ConnState::Lost;
                 let name = connections.profile(id).map(|p| p.display_name()).unwrap_or_default();
                 let mark = connections.profile(id).map(|p| p.mark()).unwrap_or(jnana_db::EngineMark::Postgres);
-                let words = if connections.waits_for_keychain(id) {
-                    Some(jnana_connections::KEYCHAIN_WAIT.to_string())
+                // Board CS: the status bar follows the front tab, terminals
+                // included ("Terminal 1: Session lost" + Reconnect).
+                let front = self.front_terminal_word(id, cx).map(|(t, w)| (t.read(cx).title().to_string(), w));
+                // A terminal in front tells its own session, never a query
+                // tab's behind it.
+                let front_state = if front.is_some() { ConnState::Connected } else { state.clone() };
+                let told = conn_line::status_line(&front_state, self.sessions.since(id, now), &name, front.as_ref().map(|(t, w)| (t.as_str(), w.clone())));
+                let lost = state == ConnState::Lost || told.is_some();
+                if connections.waits_for_keychain(id) {
+                    bar = bar.left(state_segment(id, state, Some(jnana_connections::KEYCHAIN_WAIT.to_string()), cx));
+                } else if let Some((word, text, actions)) = told {
+                    // Run 12e: after the user's Esc on an open, Retry.
+                    let actions = conn_line::after_a_stop(actions, self.open_stopped(id, cx));
+                    bar = bar.left(cs_segment("status-connection-state", &word, text, cx));
+                    for button in cs_buttons(me.clone(), id, &actions) {
+                        bar = bar.right(button);
+                    }
                 } else {
-                    (state != ConnState::Connected).then(|| state.status_text(&name, self.sessions.since(id, now)))
-                };
-                bar = bar.left(state_segment(id, state, words, cx));
+                    bar = bar.left(state_segment(id, state, None, cx));
+                    // CS row 3: another tab's lost session, named at the
+                    // right end.
+                    if let Some(title) = self.lost_tab_title(id, cx) {
+                        bar = bar.right(cs_segment("status-lost-tab", &ConnWord::SessionLost { ago: None }, format!("{title}: Session lost"), cx));
+                    }
+                }
                 let full_version: SharedString = info.version.clone().into();
                 // A detail not known yet (server info still loading) takes no
                 // room: an empty segment would leave a gap in the row.
@@ -3093,12 +3122,15 @@ impl Workspace {
                 // included. Not a transaction the agent owns (its BEGIN, its
                 // Autocommit-off write), nor one an agent waits on (the
                 // Commit bar and its status say that).
+                // QA Run 12 (defect 6): released, the agent's transaction is
+                // the user's.
+                let agent_holds = crate::agents::hold_of(id, cx).is_some();
                 let yours = |t: &Entity<jnana_terminal::TerminalTab>| {
                     let t = t.read(cx);
                     let txn = t.session_key().and_then(|k| connections.txn(k));
                     user_txn_shows(
                         txn.is_some_and(|x| !x.writes.is_empty() || x.uncounted()),
-                        t.agent_own_txn().is_some(),
+                        t.agent_own_txn().is_some() && (agent_holds || t.agent().is_some()),
                         t.commit_waiter().is_some() || t.holds_write(),
                     )
                 };
@@ -3107,9 +3139,9 @@ impl Workspace {
                     self.terminals.iter().filter(|(c, t)| *c == id && yours(t)).filter_map(|(_, t)| t.read(cx).session_key()).collect();
                 let txn_key = status_txn_key(key, front_terminal, &terminal_keys, |k| connections.txn(k).is_some());
                 bar = if lost {
-                    // A lost session (Manual profiles wait here): Reconnect
-                    // right beside its state (approved mockup 3.0d).
-                    bar.left(status_reconnect(id))
+                    // A lost session (Manual profiles wait here): its
+                    // Reconnect is already at the right end (board CS).
+                    bar
                 } else if let Some((key, txn)) = txn_key.and_then(|k| connections.txn(k).map(|t| (k, t))) {
                     // Writes the server holds but Jnana couldn't count say
                     // so (phase 14n), never "0 writes".
@@ -3158,14 +3190,21 @@ impl Workspace {
             Some((id, _, _)) => {
                 let name = connections.profile(id).map(|p| p.display_name()).unwrap_or_default();
                 let state = crate::session::state_of(connections, id);
-                let text = if connections.waits_for_keychain(id) {
+                if connections.waits_for_keychain(id) {
                     // Why it doesn't connect: macOS's keychain prompt waits.
-                    jnana_connections::KEYCHAIN_WAIT.to_string()
-                } else {
-                    state.status_text(&name, self.sessions.since(id, now))
-                };
-                let lost = state == ConnState::Lost;
-                bar = bar.left(state_segment(id, state, Some(text), cx)).when(lost, |bar| bar.left(status_reconnect(id)));
+                    bar = bar.left(state_segment(id, state, Some(jnana_connections::KEYCHAIN_WAIT.to_string()), cx));
+                } else if let Some((word, text, actions)) = conn_line::status_line(&state, self.sessions.since(id, now), &name, None) {
+                    // Board CS: the same words, mark and buttons as the
+                    // switcher (idle offers Connect, row 9; Password
+                    // refused, Enter password… and Retry, row 10).
+                    let word = if state == ConnState::Idle && self.waits_for_click(id, cx) { ConnWord::WaitingForConnect } else { word };
+                    let text = if word == ConnWord::WaitingForConnect { word.label().to_string() } else { text };
+                    let actions = conn_line::after_a_stop(actions, self.open_stopped(id, cx));
+                    bar = bar.left(cs_segment("status-connection-state", &word, text, cx));
+                    for button in cs_buttons(me.clone(), id, &actions) {
+                        bar = bar.right(button);
+                    }
+                }
             }
             None => bar = bar.left(segment("No connection".into()).text_color(muted)),
         }
@@ -3362,6 +3401,46 @@ fn status_txn_key(front: SessionKey, front_terminal: Option<SessionKey>, termina
 /// their own BEGIN there.
 fn user_txn_shows(open_with_writes: bool, agent_owns: bool, agent_waits: bool) -> bool {
     open_with_writes && !agent_owns && !agent_waits
+}
+
+/// Board CS: a state in the status bar, in ConnWord's mark, words and
+/// colour ("Terminal 1: Session lost · 1 min ago").
+fn cs_segment(id: &'static str, word: &ConnWord, text: String, cx: &App) -> AnyElement {
+    let tip = SharedString::from(text.clone());
+    h_flex()
+        .id(id)
+        .test_support()
+        .aria_label(tip.clone())
+        .px_2()
+        .gap_1p5()
+        .items_center()
+        .text_xs()
+        .text_color(word.color(cx))
+        .child(word.mark())
+        .child(div().min_w_0().truncate().child(text))
+        .tooltip(move |window, cx| Tooltip::new(tip.clone()).build(window, cx))
+        .into_any_element()
+}
+
+/// Board CS15: the state's buttons at the status bar's right end, the same
+/// as the switcher's (Connect, Reconnect, Retry, Enter password…).
+fn cs_buttons(ws: WeakEntity<Workspace>, id: Uuid, actions: &[(ConnAction, conn_line::Target)]) -> Vec<AnyElement> {
+    actions
+        .iter()
+        .enumerate()
+        .map(|(i, (action, target))| {
+            let (action, target, ws) = (*action, *target, ws.clone());
+            let button_id = if i == 0 { SharedString::from("status-reconnect") } else { SharedString::from(format!("status-action-{i}")) };
+            Button::new(button_id)
+                .outline()
+                .xsmall()
+                .label(action.label())
+                .on_click(move |_, window, cx| {
+                    _ = ws.update(cx, |ws, cx| ws.run_conn_action(id, action, target, window, cx));
+                })
+                .into_any_element()
+        })
+        .collect()
 }
 
 /// The status bar's open-transaction words: "Transaction open", or

@@ -437,9 +437,9 @@ async fn terminal_reopens(engine: Engine) {
     // Open, then at once drop it and open again (the agent's reopen).
     let t = step("open", conn.open_terminal(Borrower(9101), &defaults)).await.expect("open");
     drop(t);
-    let t = step("reopen", conn.open_terminal_for(Borrower(9101), &defaults, Some(agent(false)))).await.expect("reopen");
+    let t = step("reopen", conn.open_terminal_for(Borrower(9101), &defaults, Some(agent(false)), None)).await.expect("reopen");
     drop(t);
-    let t = step("reopen read only", conn.open_terminal_for(Borrower(9101), &defaults, Some(agent(true)))).await.expect("reopen");
+    let t = step("reopen read only", conn.open_terminal_for(Borrower(9101), &defaults, Some(agent(true)), None)).await.expect("reopen");
     let r = sql(&t, if engine == Engine::Oracle { "SELECT 1 FROM dual;" } else { "SELECT 1;" }).await;
     assert!(!matches!(r.outcome, Outcome::Error(_)), "{what}: the reopened terminal runs: {r:?}");
     drop(t);
@@ -448,8 +448,8 @@ async fn terminal_reopens(engine: Engine) {
         "two opens at once",
         async {
             tokio::join!(
-                conn.open_terminal_for(Borrower(9102), &defaults, Some(agent(false))),
-                conn.open_terminal_for(Borrower(9103), &defaults, Some(agent(true))),
+                conn.open_terminal_for(Borrower(9102), &defaults, Some(agent(false)), Some("Qa31Bot")),
+                conn.open_terminal_for(Borrower(9103), &defaults, Some(agent(true)), None),
             )
         },
     )
@@ -473,6 +473,239 @@ async fn terminal_reopens(engine: Engine) {
     }
     assert!(conn.pool().terminals.is_empty(), "{what}: every terminal closed, none left over: {:?}", conn.pool().terminals);
     conn.close().await;
+}
+
+/// Run 11b: a fresh agent terminal's first rows were credited to the MCP
+/// program ("Qa31Bot client"), as the registered name came after the open.
+/// With the name given to the open, the sign-in and setup rows, a catalog
+/// read and the first statement all carry it; the program name stays the
+/// session's key.
+async fn agent_terminal_rows_carry_the_registered_name() {
+    let log = ActivityLog::default();
+    let conn = step("connect", Connection::open(profile(Engine::Postgres), log.clone())).await.expect("connect");
+    let from = log.last_seq();
+    let agent = jnana_db::AgentSession { name: "Qa31Bot client".into(), read_only: false, ask_writes: true };
+    let defaults = ConsoleDefaults::native(Engine::Postgres);
+    let t = step("open", conn.open_terminal_for(Borrower(9201), &defaults, Some(agent), Some("Qa31Bot"))).await.expect("open");
+    let c = Console::new(Engine::Postgres);
+    let list = Meta::List { kind: console::ListKind::Tables, pattern: None, verbose: false };
+    step("catalog", console::describe(&t, &list, &c.formatter())).await.expect("catalog");
+    let r = sql(&t, "SELECT 1").await;
+    assert!(!matches!(r.outcome, Outcome::Error(_)), "{r:?}");
+    let rows: Vec<_> = log.since(from).into_iter().filter(|e| e.session == Some(t.id)).collect();
+    assert!(rows.iter().any(|e| e.sql.starts_with("-- connect")), "the sign-in row: {rows:#?}");
+    assert!(rows.iter().any(|e| e.sql == "SELECT 1"), "the first statement: {rows:#?}");
+    assert!(rows.len() >= 4, "setup, catalog and the statement: {rows:#?}");
+    for e in &rows {
+        let note = e.agent.as_ref().unwrap_or_else(|| panic!("no agent on {:?}", e.sql));
+        assert_eq!(note.agent_name.as_deref(), Some("Qa31Bot"), "{:?}", e.sql);
+        assert_eq!(&*note.name, "Qa31Bot client", "the program name stays the key: {:?}", e.sql);
+    }
+    closes_on_drop_any(&conn, t).await;
+    conn.close().await;
+}
+
+#[test]
+fn live_console_agent_terminal_rows_carry_the_registered_name() {
+    if !enabled() {
+        return;
+    }
+    jnana_db::runtime().block_on(agent_terminal_rows_carry_the_registered_name());
+}
+
+/// A TCP proxy to a local server that can go silent: once frozen it stops
+/// passing bytes both ways and takes new connections without answering,
+/// as a link that died without a reset (a VPN or Wi-Fi drop) looks to us.
+struct Proxy {
+    port: u16,
+    frozen: Arc<std::sync::atomic::AtomicBool>,
+    task: tokio::task::JoinHandle<()>,
+}
+
+impl Proxy {
+    async fn to(upstream: u16) -> Self {
+        use std::sync::atomic::Ordering::SeqCst;
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.expect("bind");
+        let port = listener.local_addr().unwrap().port();
+        let frozen = Arc::new(std::sync::atomic::AtomicBool::new(false));
+        let f = frozen.clone();
+        let task = tokio::spawn(async move {
+            loop {
+                let Ok((mut client, _)) = listener.accept().await else { return };
+                let f = f.clone();
+                tokio::spawn(async move {
+                    if f.load(SeqCst) {
+                        // Held open, never answered.
+                        tokio::time::sleep(Duration::from_secs(600)).await;
+                        drop(client);
+                        return;
+                    }
+                    let Ok(mut server) = tokio::net::TcpStream::connect(("127.0.0.1", upstream)).await else { return };
+                    let (mut cr, mut cw) = client.split();
+                    let (mut sr, mut sw) = server.split();
+                    let up = async {
+                        let mut buf = vec![0u8; 16 * 1024];
+                        loop {
+                            use tokio::io::{AsyncReadExt, AsyncWriteExt};
+                            let n = match cr.read(&mut buf).await {
+                                Ok(0) | Err(_) => return,
+                                Ok(n) => n,
+                            };
+                            while f.load(SeqCst) {
+                                tokio::time::sleep(Duration::from_millis(50)).await;
+                            }
+                            if sw.write_all(&buf[..n]).await.is_err() {
+                                return;
+                            }
+                        }
+                    };
+                    let down = async {
+                        let mut buf = vec![0u8; 16 * 1024];
+                        loop {
+                            use tokio::io::{AsyncReadExt, AsyncWriteExt};
+                            let n = match sr.read(&mut buf).await {
+                                Ok(0) | Err(_) => return,
+                                Ok(n) => n,
+                            };
+                            while f.load(SeqCst) {
+                                tokio::time::sleep(Duration::from_millis(50)).await;
+                            }
+                            if cw.write_all(&buf[..n]).await.is_err() {
+                                return;
+                            }
+                        }
+                    };
+                    tokio::select! { () = up => {}, () = down => {} }
+                });
+            }
+        });
+        Self { port, frozen, task }
+    }
+
+    fn freeze(&self) {
+        self.frozen.store(true, std::sync::atomic::Ordering::SeqCst);
+    }
+}
+
+impl Drop for Proxy {
+    fn drop(&mut self) {
+        self.task.abort();
+    }
+}
+
+/// Run 11b, stuck terminal: a statement on a link that went silent. Esc
+/// can't reach the server (its cancel goes the same dead way), so after
+/// the cancel's delivery limit the run stops waiting: the terminal is free
+/// at once, the outcome is unknown and said so, and the session is lost.
+/// Also: a statement whose server session is killed ends as lost, with
+/// "may or may not have run".
+async fn dead_link_frees_the_terminal() {
+    // Killed server session: the driver hears it at once.
+    let (conn, t, _c) = open(Engine::Postgres).await;
+    let pid: i32 = t.server_info().session_id.parse().expect("pid");
+    let (h, d) = t.start_console_typed("SELECT pg_sleep(30)", None, 100, RunRequest::default());
+    tokio::time::sleep(Duration::from_millis(500)).await;
+    let killer = step("killer", Connection::open(profile(Engine::Postgres), ActivityLog::default())).await.expect("killer");
+    let kt = step("killer terminal", killer.open_terminal(Borrower(9301), &ConsoleDefaults::native(Engine::Postgres))).await.expect("open");
+    sql(&kt, &format!("SELECT pg_terminate_backend({pid})")).await;
+    let r = step("killed", d).await.expect("run").ran().expect("ran");
+    drop(h);
+    match &r.outcome {
+        Outcome::Unknown(e) => assert!(e.contains("was lost while the statement ran: it may or may not have run"), "{e}"),
+        other => panic!("killed: {other:?}"),
+    }
+    drop(kt);
+    killer.close().await;
+    drop(t);
+    conn.close().await;
+
+    // A link gone silent: Esc frees the terminal within the cancel's limit.
+    let proxy = Proxy::to(5432).await;
+    let mut p = profile(Engine::Postgres);
+    p.host = "127.0.0.1".into();
+    p.port = proxy.port;
+    let conn = step("connect via proxy", Connection::open(p, ActivityLog::default())).await.expect("connect");
+    let t = step("open via proxy", conn.open_terminal(Borrower(9302), &ConsoleDefaults::native(Engine::Postgres))).await.expect("open");
+    let (h, d) = t.start_console_typed("SELECT pg_sleep(60)", None, 100, RunRequest::default());
+    tokio::time::sleep(Duration::from_millis(500)).await;
+    proxy.freeze();
+    let pressed = std::time::Instant::now();
+    let canceller = h.canceller();
+    tokio::spawn(async move {
+        let _ = canceller.cancel().await;
+    });
+    let r = tokio::time::timeout(Duration::from_secs(10), d).await.expect("freed within 10 s of Esc").expect("run").ran().expect("ran");
+    let waited = pressed.elapsed();
+    drop(h);
+    assert!(waited < Duration::from_secs(8), "freed {waited:?} after Esc");
+    match &r.outcome {
+        Outcome::Unknown(e) => assert!(e.contains("Stopped waiting") && e.contains("may or may not have run"), "{e}"),
+        other => panic!("silent link: {other:?}"),
+    }
+    eprintln!("silent link: freed {waited:?} after Esc");
+    drop(t);
+    tokio::time::timeout(Duration::from_secs(10), conn.close()).await.ok();
+}
+
+/// Run 12 (defect 1): an idle terminal whose server session is killed is
+/// marked lost within about a second (the upkeep's TCP-state check), not
+/// on its next use or keep-alive ping 60 s later. Nothing is sent to find
+/// out.
+async fn idle_session_loss_noticed_at_once(engine: Engine) {
+    let what = engine.label();
+    let (conn, t, _c) = open(engine).await;
+    let id = t.server_info().session_id.clone();
+    let killer = step("killer", Connection::open(profile(engine), ActivityLog::default())).await.expect("killer");
+    let kt = step("killer terminal", killer.open_terminal(Borrower(9401), &ConsoleDefaults::native(engine))).await.expect("open");
+    // Idle: nothing runs on the terminal's session from here on, and its
+    // upkeep has ticked at least once.
+    tokio::time::sleep(Duration::from_millis(1500)).await;
+    assert_eq!(t.snapshot().link, jnana_db::Link::Connected, "{what}: connected before the kill");
+    let kill = match engine {
+        Engine::Postgres => format!("SELECT pg_terminate_backend({id})"),
+        Engine::MySql => format!("KILL {id}"),
+        Engine::Oracle => format!("ALTER SYSTEM KILL SESSION '{id}' IMMEDIATE"),
+    };
+    let killed = std::time::Instant::now();
+    let r = sql(&kt, &kill).await;
+    assert!(!matches!(r.outcome, Outcome::Error(_)), "{what}: {r:?}");
+    let mut noticed = None;
+    for _ in 0..100 {
+        if t.snapshot().link == jnana_db::Link::Lost {
+            noticed = Some(killed.elapsed());
+            break;
+        }
+        tokio::time::sleep(Duration::from_millis(50)).await;
+    }
+    let noticed = noticed.unwrap_or_else(|| panic!("{what}: still {:?} 5 s after the kill", t.snapshot().link));
+    eprintln!("{what}: idle session's loss noticed {noticed:?} after the kill");
+    assert!(noticed < Duration::from_secs(3), "{what}: {noticed:?}");
+    drop(kt);
+    killer.close().await;
+    drop(t);
+    tokio::time::timeout(Duration::from_secs(10), conn.close()).await.ok();
+}
+
+#[test]
+fn live_console_idle_session_loss_noticed_at_once() {
+    if !enabled() {
+        return;
+    }
+    jnana_db::runtime().block_on(async {
+        idle_session_loss_noticed_at_once(Engine::Postgres).await;
+        idle_session_loss_noticed_at_once(Engine::MySql).await;
+        if oracle_up() {
+            idle_session_loss_noticed_at_once(Engine::Oracle).await;
+        }
+    });
+}
+
+#[test]
+fn live_console_dead_link_frees_the_terminal() {
+    if !enabled() {
+        return;
+    }
+    jnana_db::runtime().block_on(dead_link_frees_the_terminal());
 }
 
 /// Drops `t`; its connection leaves the pool's terminals.

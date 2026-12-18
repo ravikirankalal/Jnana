@@ -110,24 +110,59 @@ impl Workspace {
         &mut self,
         connection: Uuid,
         agent: jnana_db::AgentSession,
+        identity: Option<jnana_terminal::AgentIdentity>,
+        focus: bool,
         window: &mut Window,
         cx: &mut Context<Self>,
     ) -> Option<Entity<TerminalTab>> {
         ConnectionRegistry::global(cx).read(cx).profile(connection)?;
+        // QA Run 11b: an agent never moves the user's view: its terminal
+        // opens behind, the front connection and tab stay, unless the call
+        // asked for focus.
+        let front = self.conns.active_id();
         if self.conns.position(connection).is_none() {
             self.open_connection(connection, window, cx);
-        } else {
+        } else if focus {
             self.conns.activate(connection);
             self.bring_forward(connection, cx);
+        } else if !self.waits_for_click(connection, cx) {
+            self.release_held(connection, cx);
         }
-        let tab = cx.new(|cx| {
-            let mut t = TerminalTab::new(Uuid::new_v4(), connection, false, window, cx);
-            t.set_agent(agent, cx);
-            t
-        });
-        self.add_terminal(connection, tab.clone(), true, window, cx);
+        if !focus && let Some(front) = front.filter(|f| *f != connection) {
+            self.conns.activate(front);
+            self.point_at(front, cx);
+        }
+        // QA Run 12 item 8: the agent and its registered name are set
+        // before the session opens, so its first open (connect, version,
+        // catalog) is already credited to the agent, never to Jnana, and
+        // the first run doesn't reopen it.
+        let tab = cx.new(|cx| TerminalTab::new_for_agent(Uuid::new_v4(), connection, agent, identity, window, cx));
+        // In front in its own connection only when that isn't the user's
+        // (or when asked to focus it).
+        self.add_terminal(connection, tab.clone(), focus, window, cx);
+        // In front within its own connection only: show_other would also
+        // bring that connection forward (QA Run 12, item 4).
+        if !focus && front != Some(connection) {
+            self.conns.set_other_front(connection, tab.entity_id().as_u64());
+        }
         tab.update(cx, |t, cx| t.open_now(cx));
         Some(tab)
+    }
+
+    /// For the headless tests: an agent's open_terminal (new) on
+    /// `connection`, as `agent` with its access from Preferences.
+    #[doc(hidden)]
+    pub fn open_agent_terminal_for_test(
+        &mut self,
+        connection: Uuid,
+        agent: &str,
+        focus: bool,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> Option<Entity<TerminalTab>> {
+        let profile = ConnectionRegistry::global(cx).read(cx).profile(connection)?.clone();
+        let session = jnana_ui::AppPrefs::global(cx).prefs().agents.session_for(agent, &profile);
+        self.open_agent_terminal(connection, session, None, focus, window, cx)
     }
 
     /// Puts terminal `tab` in `connection`'s strip, in front when `front`.
@@ -254,6 +289,7 @@ impl Workspace {
         // An agent's write waiting for the user never runs once its
         // terminal is gone (the agent's close says which; none left here).
         crate::agents::cancel_approvals(tab, "its terminal was closed", cx);
+        self.remember_agent_blocks(tab, cx);
         let next = self.next_front_after_close(tab.entity_id());
         let (connection, _) = self.terminals.remove(ix);
         self.forget_in_bar(tab.entity_id());
@@ -268,6 +304,27 @@ impl Workspace {
         self.persist_session(cx);
         self.focus_front(window, cx);
         cx.notify();
+    }
+
+    /// QA Run 11b D1: before terminal `tab` goes, the finished blocks the
+    /// Agent panel's steps read there, so each keeps its outcome (Failed,
+    /// its time) once the terminal is gone.
+    pub(crate) fn remember_agent_blocks(&mut self, tab: &Entity<TerminalTab>, cx: &gpui_kit::App) {
+        let Some(steps) = crate::agent_steps::AgentSteps::try_global(cx) else { return };
+        let t = tab.read(cx);
+        let id = tab.entity_id();
+        let blocks: Vec<u64> = steps
+            .read(cx)
+            .entries(t.connection())
+            .iter()
+            .filter(|e| e.tab.as_ref().is_some_and(|w| w.entity_id() == id))
+            .filter_map(|e| e.block)
+            .collect();
+        for block in blocks {
+            if let Some(facts) = t.block_facts(block, cx).filter(|f| f.finished.is_some()) {
+                self.agent_block_memo.insert((id, block), facts);
+            }
+        }
     }
 
     /// 14i: a tab on `connection` closed; an agent session with no terminal

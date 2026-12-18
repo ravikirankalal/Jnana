@@ -32,6 +32,13 @@ use serde_json::{Value, json};
 
 use crate::Startup;
 
+/// For the headless tests (defect-1 gate): what `terminal_read` says of
+/// `tab`'s link (`connected`, `link_state`, `lost_since_ms`, its words).
+#[doc(hidden)]
+pub fn terminal_read_for_test(tab: &Entity<jnana_terminal::TerminalTab>, cx: &App) -> Value {
+    tools::read_terminal_for_test(tab, cx)
+}
+
 /// The environment switch that turns the driver on.
 pub const ENV: &str = "JNANA_AUTOMATION";
 

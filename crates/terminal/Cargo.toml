@@ -27,3 +27,5 @@ test-support = []
 
 [dev-dependencies]
 gpui-kit = { workspace = true, features = ["test-support"] }
+# The registry's connect states without a server (connecting_for_test).
+jnana-connections = { path = "../connections", features = ["test-support"] }
