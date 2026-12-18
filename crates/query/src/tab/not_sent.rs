@@ -72,13 +72,15 @@ impl Unsent {
     /// thing the agent's `not_run` says, in the same words: QA 24 found the
     /// two describing one event differently, which leaves whoever compares
     /// them unable to tell whether they are about the same run.
+    ///
+    /// All five sentences are the user's wording, approved in phase 23
+    /// (the first four after QA 24). Change them only on their say-so.
     fn sentence(self) -> &'static str {
         match self {
             Unsent::Failed => "Not sent: an earlier statement failed, so the run stopped there.",
             Unsent::Refused => "Not sent: an earlier statement was refused, so the run stopped there.",
             Unsent::Confirmation => "Not sent: the run stopped at a confirmation before its turn.",
             Unsent::Stopped => "Not sent: the run was stopped before its turn.",
-            // The user's words, approved in phase 23.
             Unsent::StoppedWaiting { .. } => "Not sent: the agent stopped waiting before its turn.",
         }
     }
@@ -406,16 +408,19 @@ pub(crate) fn not_run(number: usize, sql: &str, why: Unsent) -> NotSentRow {
         .not_run()
 }
 
-/// The summary over those rows: what is still going, and why the rest never
-/// went. Info, not a warning — nothing has gone wrong yet. The wording is
-/// the user's, approved in phase 23.
+/// The summary over those rows: what is still going. Info, not a warning —
+/// nothing has gone wrong yet. The wording is the user's, approved in
+/// phase 23 (QA 24).
+///
+/// It says nothing about the rest of the file, and must not. A part goes to
+/// the server as one script, so when `wait_ms` runs out mid-part the
+/// statements behind this one have *already been sent* and will run. The
+/// earlier wording claimed Jnana hadn't sent them, which was false in
+/// exactly the case this row exists for. Only the per-statement rows speak
+/// about sending, and they are written only for statements genuinely not
+/// sent.
 pub(crate) fn still_running(number: usize) -> NotSentRow {
-    NotSentRow::new(
-        "still-running",
-        NoteTone::Info,
-        format!("Statement {number} is still running"),
-        "The agent stopped waiting for it, so Jnana didn’t send the rest of the file.",
-    )
+    NotSentRow::new("still-running", NoteTone::Info, format!("Statement {number} is still running"), "The agent stopped waiting for it.")
 }
 
 /// The statement a "Not run" row is about, for ordering them: one list in
@@ -676,6 +681,29 @@ mod polarity {
             assert!(!row.sentence.contains("Nothing was sent"), "{}", row.sentence);
             assert!(row.sentence.contains("still open"), "and it says what is unsettled: {}", row.sentence);
         }
+    }
+
+    /// The summary row says nothing about what was or was not sent (QA 24).
+    /// It is written when `wait_ms` runs out mid-part — and a part reaches
+    /// the server as one script, so the statements behind the running one
+    /// have already been sent and will run. Any claim about sending is
+    /// therefore false in the one case this row exists for. Only the
+    /// per-statement rows speak about sending, and only for statements
+    /// genuinely not sent.
+    #[test]
+    fn the_summary_row_makes_no_claim_about_what_was_sent() {
+        for number in [1, 7] {
+            let row = still_running(number);
+            let said = row.sentence.to_lowercase();
+            assert!(!said.contains("sent") && !said.contains("send"), "the summary row claims something about sending: {}", row.sentence);
+            assert!(!said.contains("rest of the file"), "nor about the rest of the file: {}", row.sentence);
+            assert!(!row.not_run, "and it is not a Not run row: nothing of it is a statement that did not run");
+            // It still says the two things that are true and known.
+            assert!(row.title.contains(&format!("Statement {number}")) && row.title.contains("still running"), "{}", row.title);
+            assert_eq!(row.sentence, "The agent stopped waiting for it.");
+        }
+        // The per-statement rows are the ones that may speak about sending.
+        assert!(not_run(2, "select 1", Unsent::StoppedWaiting { running: 1 }).sentence.contains("Not sent"));
     }
 
     /// Where Jnana does not know a number, no digit stands in for it: a zero

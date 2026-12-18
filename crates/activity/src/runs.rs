@@ -266,6 +266,11 @@ impl RunGroup {
         // head stays live and says so, whatever the stored outcome is —
         // "Completed" here would tell the user there is nothing left to
         // watch while their data is still being written (QA 24).
+        //
+        // "Code finished · statements still running in <file>" is the
+        // user's wording, approved in phase 23; `crates/app` says the same
+        // words on the agent's side. Change it only on their say-so, and
+        // change both together.
         if let Some(where_) = summary.still_running.as_deref() {
             return (format!("Code finished · {where_}"), Tone::Agent);
         }
