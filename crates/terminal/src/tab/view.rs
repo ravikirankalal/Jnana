@@ -3497,14 +3497,13 @@ mod ui_tests {
         assert_eq!(blank, Vec::<u64>::new(), "blocks in view drawn as blanks after the jump");
     }
 
-    /// The space between block `a`'s item and block `b`'s, last frame.
-    fn gap_between(cx: &mut TestAppContext, tab: &gpui_kit::Entity<TerminalTab>, a: u64, b: u64) -> gpui_kit::Pixels {
+    /// The space between block `a`'s item and block `b`'s, last frame; None
+    /// when either has no item or no bounds (nothing was measured, which
+    /// must fail the caller, never pass as a small gap).
+    fn gap_between(cx: &mut TestAppContext, tab: &gpui_kit::Entity<TerminalTab>, a: u64, b: u64) -> Option<gpui_kit::Pixels> {
         tab.read_with(cx, |t, _| {
             let item = |id: u64| t.block_items.iter().find(|(i, _)| *i == id).and_then(|(_, ix)| t.scroll.bounds_for_item(*ix));
-            match (item(a), item(b)) {
-                (Some(a), Some(b)) => b.top() - a.bottom(),
-                _ => gpui_kit::px(-1.),
-            }
+            Some(item(b)?.top() - item(a)?.bottom())
         })
     }
 
@@ -3536,7 +3535,9 @@ mod ui_tests {
             let blank = spacers_in_view(cx, window, &tab);
             let gap = gap_between(cx, &tab, 20, 21);
             seen.push(format!("{}: spacers in view {blank:?}, gap #20→#21 {gap:?}", if in_front { "in front" } else { "behind" }));
-            assert!(blank.is_empty() && gap < gpui_kit::px(60.), "{}", seen.join(" | "));
+            // None: blocks 20 and 21 have no bounds (the pre-append item
+            // map), the regression this test exists for.
+            assert!(blank.is_empty() && gap.is_some_and(|g| g < gpui_kit::px(60.)), "{}", seen.join(" | "));
         }
     }
 
