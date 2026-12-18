@@ -44,11 +44,20 @@ pub struct AgentLine {
     selected: bool,
     hairline: bool,
     write: bool,
+    step: Option<u32>,
 }
 
 impl AgentLine {
     pub fn new(id: impl Into<SharedString>, kind: EntryKind, what: impl Into<SharedString>, who: LineWho, time: impl Into<SharedString>) -> Self {
-        Self { id: id.into(), kind, what: what.into(), who, time: time.into(), quiet: false, run_time: None, state: None, also: None, selected: false, hairline: false, write: false }
+        Self { id: id.into(), kind, what: what.into(), who, time: time.into(), quiet: false, run_time: None, state: None, also: None, selected: false, hairline: false, write: false, step: None }
+    }
+
+    /// A step of a code run: its number leads the row and no who mark is
+    /// drawn (the run's head already says who), as the panel's steps are
+    /// numbered from their run today.
+    pub fn step(mut self, n: u32) -> Self {
+        self.step = Some(n);
+        self
     }
 
     /// It changes the database or a file: its kind glyph in the write ochre.
@@ -108,17 +117,20 @@ impl RenderOnce for AgentLine {
     fn render(self, _: &mut Window, cx: &mut App) -> impl IntoElement {
         let theme = cx.theme().clone();
         let id = self.id;
-        let who: gpui_kit::AnyElement = match &self.who {
-            LineWho::Agent(name) => AgentMark::new(format!("{id}-who"), name.clone()).xsmall().into_any_element(),
-            LineWho::You => YouMark::new(format!("{id}-who")).xsmall().into_any_element(),
-            LineWho::Jnana => Icon::new(AppIcon::Agent).xsmall().text_color(theme.muted_foreground).into_any_element(),
+        let who: Option<gpui_kit::AnyElement> = match (&self.who, self.step) {
+            (_, Some(_)) => None,
+            (LineWho::Agent(name), None) => Some(AgentMark::new(format!("{id}-who"), name.clone()).xsmall().into_any_element()),
+            (LineWho::You, None) => Some(YouMark::new(format!("{id}-who")).xsmall().into_any_element()),
+            (LineWho::Jnana, None) => Some(Icon::new(AppIcon::Agent).xsmall().text_color(theme.muted_foreground).into_any_element()),
         };
+        let number = self.step.map(|n| div().id(format!("{id}-n")).test_support().aria_label(format!("Step {n}")).flex_none().w(rems(1.0)).text_xs().text_color(theme.muted_foreground).child(n.to_string()));
         let ink = if self.quiet { theme.muted_foreground } else { theme.foreground };
         let line1 = h_flex()
             .w_full()
             .min_w_0()
             .items_center()
             .gap_1()
+            .children(number)
             .child(KindMark::new(format!("{id}-kind"), self.kind).write(self.write))
             .child(
                 div()
@@ -132,10 +144,11 @@ impl RenderOnce for AgentLine {
                     .when(!self.quiet, |d| d.font_weight(FontWeight::MEDIUM))
                     .child(self.what.clone()),
             )
-            .child(who)
+            .children(who)
             .child(div().id(format!("{id}-at")).test_support().aria_label(self.time.clone()).flex_none().text_xs().font_features(tabular_figures()).text_color(theme.muted_foreground).child(self.time.clone()));
         let line2 = (self.run_time.is_some() || self.state.is_some() || self.also.is_some()).then(|| {
-            let mut l = h_flex().id(format!("{id}-state")).test_support().w_full().min_w_0().pl(rems(1.25)).items_center().gap_1().text_xs();
+            let indent = if self.step.is_some() { 2.5 } else { 1.25 };
+            let mut l = h_flex().id(format!("{id}-state")).test_support().w_full().min_w_0().pl(rems(indent)).items_center().gap_1().text_xs();
             if let Some(ms) = &self.run_time {
                 l = l.child(div().flex_none().text_color(Accent::RunTime.color(cx)).child(format!("◷ {ms}")));
             }
