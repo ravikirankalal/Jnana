@@ -1,0 +1,107 @@
+//! Jnana's mocks, in Rust. A board is one screen (or one part of one) in a
+//! fixed state, built only from `jnana_ui::system` components plus layout:
+//! the same components, with the same names and props, that the real
+//! screen is built from. No database, no app state, no async. A board is
+//! the spec; the screen that implements it is the same code driven by real
+//! state.
+//!
+//! The process (replaces the JS canvases from here on; `docs/prototype`
+//! keeps what is already there):
+//! 1. A component the feature needs that `jnana_ui::system` lacks (or one
+//!    that must change) is added or changed there first, with its test.
+//! 2. The feature's boards go here: one module per feature, each board a
+//!    [`Board`] with its entry points, listed in [`boards`].
+//! 3. The boards are rendered to PNGs (`cargo test -p jnana-mocks --test
+//!    boards`, dark first) and shown for approval; in a debug build they
+//!    are also in the app (palette: Show mocks).
+//! 4. The screen is built from the same components.
+//!
+//! Boards are shaped for a later board test: each renders from a fixed
+//! state with no app state, async or database, under a root id the screen
+//! shares, so a future phase can drive the real screen into a board's state
+//! and compare what each draws. Nothing does that comparison yet.
+//!
+//! [`example`] is the template every feature copies.
+
+use gpui_kit::component::ActiveTheme as _;
+use gpui_kit::{AnyElement, App, InteractiveElement as _, IntoElement, ParentElement as _, Styled as _, Window, div, px};
+
+pub mod example;
+
+/// One place a feature opens from (the user's standing rule: every mock
+/// lists them all), what it opens there, and whether that place is new.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct EntryPoint {
+    /// "⌘⇧A", "Palette: Show agent activity", "the strip's ⋯ menu",
+    /// "an error line's Reconnect", "first run".
+    pub place: &'static str,
+    /// What it opens: "the Agent page on the connection in front".
+    pub opens: &'static str,
+    /// A place this feature adds (checked against the shortcut map and the
+    /// code for clashes before approval).
+    pub new: bool,
+}
+
+/// One mock: a screen in one fixed state.
+#[derive(Clone, Copy)]
+pub struct Board {
+    /// Unique, kebab-case: the PNG is `mock-<id>-<theme>.png`.
+    pub id: &'static str,
+    /// The phase it belongs to ("22").
+    pub phase: &'static str,
+    pub title: &'static str,
+    /// What the board shows and what to look at.
+    pub note: &'static str,
+    pub entry_points: &'static [EntryPoint],
+    /// The frame, in px: the size the screen has where it lives (a sidebar
+    /// panel is 370 wide).
+    pub size: (f32, f32),
+    /// The id of the board's outermost element, which the screen's root
+    /// carries too (for the later board test).
+    pub root: &'static str,
+    /// The board itself. Components and layout only; every value fixed.
+    pub render: fn(&mut Window, &mut App) -> AnyElement,
+}
+
+/// Every board, in review order.
+pub fn boards() -> &'static [Board] {
+    &[example::SESSIONS]
+}
+
+/// The board by its id.
+pub fn board(id: &str) -> Option<&'static Board> {
+    boards().iter().find(|b| b.id == id)
+}
+
+/// The board in its frame: its size, on the theme's background, as the
+/// PNGs and the app's Mocks view draw it.
+pub fn frame(board: &Board, window: &mut Window, cx: &mut App) -> AnyElement {
+    let background = cx.theme().background;
+    div()
+        .id("mock-frame")
+        .flex_none()
+        .w(px(board.size.0))
+        .h(px(board.size.1))
+        .overflow_hidden()
+        .bg(background)
+        .child((board.render)(window, cx))
+        .into_any_element()
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn every_board_is_listed_once_and_says_where_it_opens_from() {
+        let mut ids: Vec<&str> = boards().iter().map(|b| b.id).collect();
+        ids.sort_unstable();
+        ids.dedup();
+        assert_eq!(ids.len(), boards().len(), "board ids are unique");
+        for b in boards() {
+            assert!(!b.entry_points.is_empty(), "{}: every mock lists its entry points", b.id);
+            assert!(!b.title.is_empty() && !b.note.is_empty() && !b.phase.is_empty(), "{}: titled", b.id);
+            assert!(b.id.chars().all(|c| c.is_ascii_lowercase() || c.is_ascii_digit() || c == '-'), "{}: kebab-case", b.id);
+        }
+    }
+}

@@ -4502,6 +4502,7 @@ dependencies = [
  "jnana-db",
  "jnana-explorer",
  "jnana-history",
+ "jnana-mocks",
  "jnana-query",
  "jnana-scripts",
  "jnana-terminal",
@@ -4605,6 +4606,16 @@ dependencies = [
  "jnana-connections",
  "jnana-db",
  "jnana-query",
+ "jnana-ui",
+ "uuid",
+]
+
+[[package]]
+name = "jnana-mocks"
+version = "0.1.0-alpha.16"
+dependencies = [
+ "gpui-kit",
+ "image",
  "jnana-ui",
  "uuid",
 ]

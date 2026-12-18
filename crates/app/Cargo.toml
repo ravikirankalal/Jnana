@@ -52,6 +52,17 @@ serde_json.workspace = true
 futures.workspace = true
 # Agents over MCP (docs/AGENTS.md): who is on the other end of the socket.
 libc = "0.2"
+# The boards the Mocks window shows (feature `mocks`; the window itself is
+# compiled only into debug builds).
+jnana-mocks = { path = "../mocks", optional = true }
+
+[features]
+# The Mocks window (palette: Show mocks), a dev tool. On by default so a
+# debug build has it; its code is behind `debug_assertions` too, so a
+# release build never contains it (build releases with
+# `--no-default-features` to leave out the crate as well).
+default = ["mocks"]
+mocks = ["dep:jnana-mocks"]
 
 [dev-dependencies]
 # Headless UI integration tests (tests/*.rs): the same gpui-kit as above with

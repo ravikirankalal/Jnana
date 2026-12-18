@@ -83,7 +83,10 @@ jobs:
           echo "version=$v" >> "$GITHUB_OUTPUT"
 
       - name: Build
-        run: cargo build --release --locked -p jnana --target ${{ matrix.target }}
+        # --no-default-features drops the `mocks` feature, so the Mocks
+        # window's crate is not even linked into a release build (its code
+        # is behind `debug_assertions` as well).
+        run: cargo build --release --locked --no-default-features -p jnana --target ${{ matrix.target }}
 
       - name: Bundle .app
         run: script/bundle-macos.sh ${{ matrix.target }} ${{ steps.version.outputs.version }}

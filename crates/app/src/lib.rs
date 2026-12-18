@@ -23,6 +23,10 @@ pub mod agent_log;
 #[cfg(all(debug_assertions, unix))]
 pub mod automation;
 mod conn_tabs;
+/// The Mocks window: crates/mocks's boards, a dev tool (palette: Show
+/// mocks). Debug builds with the `mocks` feature only.
+#[cfg(all(feature = "mocks", debug_assertions))]
+pub mod mocks_view;
 pub mod dbeaver;
 pub mod dialogs;
 pub mod import_dbeaver;
