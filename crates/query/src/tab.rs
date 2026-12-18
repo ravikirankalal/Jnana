@@ -1686,6 +1686,25 @@ impl QueryTab {
         self.waiting.as_ref().map(|w| w.since.elapsed())
     }
 
+    /// True while a run of this tab is held waiting for its connection to
+    /// come up: the user asked to run, the connection was `Connecting`, and
+    /// the run is kept until it is `Connected` or `Failed`.
+    ///
+    /// Not the same wait as [`Self::waiting_for`], which is the queue for a
+    /// busy query connection. A run in either wait has sent nothing.
+    ///
+    /// `run_file` needs this because such a run is not
+    /// [`Self::is_running`] — nothing is on the server yet — so without it
+    /// a connect slower than its two seconds reads as a part that finished,
+    /// and the agent is told nothing went wrong while the connect is still
+    /// going (QA 24d). It reads false the moment the tab stops waiting,
+    /// whichever way: connected, failed, left ([`Self::leave_run`]) or
+    /// cancelled ([`Self::cancel_by`], which Esc reaches), so a run_file
+    /// never waits on a connection the user has already abandoned.
+    pub fn is_waiting_for_connection(&self) -> bool {
+        self.pending.is_some()
+    }
+
     /// Drops the tab's run (cancelled, then it drains) and its wait for a
     /// connection: a run never continues on a connection the tab left.
     pub fn leave_run(&mut self, cx: &mut Context<Self>) {

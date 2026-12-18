@@ -1475,6 +1475,11 @@ impl UserSession {
         if said.note.is_none() {
             said.note = note.clone().map(crate::drift_note);
         }
+        // Where the server says the error is (PostgreSQL's P field), read
+        // before `status` dropped it; never one guessed from the message.
+        if let StreamOutcome::Error(e) | StreamOutcome::Unknown(e) = &outcome {
+            said.error_position = crate::DbError::parse(engine, e).position;
+        }
         let output_read = if origin == Origin::User && purpose == session::Purpose::Statement {
             let (notices, output_read) = self.statement_notices(stmt, sink, sent).await;
             sink.set_notices(notices.clone());

@@ -963,45 +963,9 @@ fn error_position(msg: &str, sql: &str) -> Option<usize> {
 
 /// psql's `LINE n: …` and caret lines for char offset `pos` of `sql` (the
 /// statement as sent, with its `;`).
+/// The same lines Activity draws ([`crate::error_excerpt`]).
 fn line_excerpt(sql: &str, pos: usize) -> Vec<String> {
-    const DISPLAY: usize = 60;
-    const RIGHT_CUT: usize = 10;
-    let text = format!("{sql};");
-    let mut line_no = 1;
-    let mut line_start = 0;
-    for (i, c) in text.chars().enumerate() {
-        if i >= pos {
-            break;
-        }
-        if c == '\n' {
-            line_no += 1;
-            line_start = i + 1;
-        }
-    }
-    let line: Vec<char> = text.chars().skip(line_start).take_while(|&c| c != '\n').collect();
-    let mut col = pos - line_start;
-    let (mut begin, mut end) = (0, line.len());
-    let mut lead = "";
-    let mut trail = "";
-    if line.len() > DISPLAY {
-        if col + RIGHT_CUT < DISPLAY {
-            end = DISPLAY;
-            trail = "...";
-        } else {
-            end = (col + RIGHT_CUT).min(line.len());
-            begin = end.saturating_sub(DISPLAY);
-            if begin > 0 {
-                lead = "...";
-                col = col - begin + 3;
-            }
-            if end < line.len() {
-                trail = "...";
-            }
-        }
-    }
-    let shown: String = line[begin..end].iter().collect();
-    let prefix = format!("LINE {line_no}: ");
-    vec![format!("{prefix}{lead}{shown}{trail}"), format!("{}^", " ".repeat(prefix.len() + col))]
+    crate::error::error_excerpt(sql, pos)
 }
 
 fn pg_time(d: Duration) -> String {

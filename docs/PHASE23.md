@@ -158,6 +158,12 @@ Follow-ups found while building the phase, each left out on purpose:
   run's row in the docked Activity does not change the grid. Re-running the
   one statement executes it again. The count of statements run, and "2 of 5"
   for a stopped script, are shown nowhere.
+- **Esc with a grid cell selected takes three presses.** The data table is the
+  kit's component and uses the first Esc to clear a cell selection; the second
+  closes the docked panel and the third cancels a running statement. The user
+  decided (18 Dec 2026) to leave the grid's Esc as it is, so the rule "Esc
+  closes the panel from anywhere in the tab" holds except while a cell is
+  selected. This is not a defect.
 - **A cancel cannot be observed in a headless test.** `QueryTab::cancel_by`
   sends the cancel through `jnana_ui::on_tokio`, outside gpui's deterministic
   scheduler, so a test that presses Esc and then reads `probe.cancels()` races

@@ -115,23 +115,40 @@ fn column(c: &sqlx::postgres::PgColumn, types: &HashMap<u32, UserType>, missing:
 pub(crate) fn describe_error(e: &sqlx::Error) -> String {
     if let Some(db) = e.as_database_error() {
         if let Some(pg) = db.try_downcast_ref::<PgDatabaseError>() {
-            let mut s = format!("{} {}: {}", pg.severity_str(), pg.code(), pg.message());
-            if let Some(d) = pg.detail() {
-                s.push_str(&format!("\nDETAIL: {d}"));
-            }
-            if let Some(h) = pg.hint() {
-                s.push_str(&format!("\nHINT: {h}"));
-            }
-            // The P field: where in the statement (1-based, in characters).
-            // Read into `DbError::position`; the displays leave it out.
-            if let Some(sqlx::postgres::PgErrorPosition::Original(p)) = pg.position() {
-                s.push_str(&format!("\n{}{p}", crate::error::POSITION_LINE));
-            }
-            return s;
+            let position = match pg.position() {
+                Some(sqlx::postgres::PgErrorPosition::Original(p)) => Some(p),
+                _ => None,
+            };
+            return error_text(pg.severity_str(), pg.code(), pg.message(), pg.detail(), pg.hint(), position);
         }
         return db.message().to_string();
     }
     e.to_string()
+}
+
+/// The text [`describe_error`] writes for a server error's fields:
+/// `SEVERITY CODE: message`, then `DETAIL: …` and `HINT: …` when sent, and
+/// the P field (`position`, 1-based characters) as a `POSITION: n` line,
+/// which `DbError::position` reads and the displays leave out.
+pub(crate) fn error_text(
+    severity: &str,
+    code: &str,
+    message: &str,
+    detail: Option<&str>,
+    hint: Option<&str>,
+    position: Option<usize>,
+) -> String {
+    let mut s = format!("{severity} {code}: {message}");
+    if let Some(d) = detail {
+        s.push_str(&format!("\nDETAIL: {d}"));
+    }
+    if let Some(h) = hint {
+        s.push_str(&format!("\nHINT: {h}"));
+    }
+    if let Some(p) = position {
+        s.push_str(&format!("\n{}{p}", crate::error::POSITION_LINE));
+    }
+    s
 }
 
 trait SeverityStr {

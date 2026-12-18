@@ -2351,6 +2351,136 @@ mod query_results {
         assert!(notes.iter().filter(|n| n.not_run).count() == 2, "and statements 2 and 3 are: {notes:?}");
     }
 
+    /// A connect failure sends nothing at all, so the first statement never
+    /// sent is statement 1 — and its row is the connect row itself, which
+    /// already carries statement 1's SQL. Every statement after it gets its
+    /// own "Not run" row, with the approved sentence, read back through the
+    /// agent's own path.
+    ///
+    /// QA 24d found the panel holding the connect row alone: statements 2
+    /// and 3 had no row and the sentence appeared nowhere. The cause is not
+    /// here — `list_unsent_in_tab` (crates/app) calls this only when the
+    /// first statement not sent is 2 or later, and on a connect failure it
+    /// is 1, so the call was skipped. This pins what that call must produce
+    /// once it is made.
+    #[gpui_kit::test]
+    fn a_connect_failure_lists_every_statement_after_the_connect_row(cx: &mut TestAppContext) {
+        use crate::tab::not_sent::{from_driver, Unsent};
+
+        let (tab, mut vcx) = file_tab_with(cx, "select 1;\nselect 2;\nselect 3;\n");
+        tab.update_in(&mut vcx, |t, _, cx| {
+            let row = from_driver("Couldn’t connect to shop", "connection refused (os error 61)").statement(t.statement_sql(0, cx));
+            t.push_not_sent(row, cx);
+            // What the connect path must ask for: nothing ran, so the list
+            // starts after statement 1 and covers the rest of the file.
+            t.list_unsent(0, 2, Unsent::Connect, cx);
+        });
+
+        let (notes, shown) = tab.update_in(&mut vcx, |t, _, cx| (t.not_sent_notes(), t.not_sent_text_for_test(cx)));
+        assert_eq!(notes.len(), shown.len(), "one note per row, no more and no fewer");
+        let connect = notes.iter().find(|n| n.key == "connect").unwrap_or_else(|| panic!("the connect row is missing: {notes:?}"));
+        assert!(!connect.not_run, "it stands for statement 1, which the run never sent");
+        let not_run: Vec<_> = notes.iter().filter(|n| n.not_run).collect();
+        assert_eq!(not_run.len(), 2, "statements 2 and 3 each get a row: {notes:?}");
+        for (note, number) in not_run.iter().zip([2, 3]) {
+            assert_eq!(note.title, format!("Statement {number}"));
+            assert_eq!(note.sentence, "Not sent: Jnana couldn’t connect, so nothing in this run was sent.");
+        }
+    }
+
+    /// A tab whose connection is still coming up, with a run already asked
+    /// for: the run is held (`pending`) until the connection is up or
+    /// fails. Nothing has been sent.
+    fn connecting_tab(cx: &mut TestAppContext, text: &str) -> (Uuid, Entity<QueryTab>, VisualTestContext) {
+        setup(cx);
+        let profile = jnana_db::ConnectionProfile::new(Engine::Postgres);
+        let id = profile.id;
+        let text = text.to_string();
+        cx.update(|cx| jnana_connections::ProfileStore::global(cx).update(cx, |s, cx| s.insert_for_test(profile, cx)));
+        cx.run_until_parked();
+        cx.update(|cx| jnana_connections::ConnectionRegistry::global(cx).update(cx, |c, cx| c.connecting_for_test(id, cx)));
+        cx.run_until_parked();
+        let (handle, tab) = cx
+            .update(|cx| gpui_kit::open_window(Default::default(), cx, |window, cx| cx.new(|cx| QueryTab::new(Some(id), text.clone(), false, window, cx))))
+            .expect("open the test window");
+        let mut vcx = VisualTestContext::from_window(handle, cx);
+        vcx.run_until_parked();
+        tab.update_in(&mut vcx, |t, window, cx| t.run_script(window, cx));
+        vcx.run_until_parked();
+        assert!(tab.read_with(&vcx, |t, _| t.is_waiting_for_connection()), "the run is held for the connection");
+        assert!(!tab.read_with(&vcx, |t, _| t.is_running()), "and is not running: nothing is on the server");
+        (id, tab, vcx)
+    }
+
+    /// The connection comes up: the wait is over and the held statement is
+    /// sent.
+    ///
+    /// `run_file` decides a part has finished once the tab is not running
+    /// and its two seconds are up. A run held for a slow connect is not
+    /// running — nothing is on the server yet — so without this accessor
+    /// run_file sends the next part while the first is still waiting, and
+    /// the agent is told nothing went wrong (QA 24d).
+    ///
+    /// The simulator goes on **after** the run is held and before the
+    /// connect lands, which is the only arrangement that matches what the
+    /// tab sees. `simulate_session` makes the registry's *status*
+    /// `Connected` but leaves `connection(id)` `None`, and `start_checked`
+    /// reads the connection, not the status: without the simulator the tab
+    /// is handed a connection that does not exist, decides it must connect
+    /// after all, and holds the run again — correctly. The first version of
+    /// this test did exactly that and failed, and the accessor was right
+    /// both times.
+    #[gpui_kit::test]
+    fn a_run_held_for_a_connection_stops_saying_so_once_it_connects(cx: &mut TestAppContext) {
+        let (id, tab, mut vcx) = connecting_tab(cx, "select 1;\n");
+        let started = std::rc::Rc::new(std::cell::Cell::new(false));
+        let sent = started.clone();
+        tab.update_in(&mut vcx, |t, _, _| {
+            t.simulate(std::rc::Rc::new(move |sql: &str, _: Option<usize>, _: bool| {
+                sent.set(sql.contains("select 1"));
+                Some(jnana_db::Gated::Ran(Vec::new()))
+            }));
+        });
+        assert!(!started.get(), "precondition: nothing has been sent while the connect is still going");
+
+        vcx.update(|_, cx| jnana_connections::ConnectionRegistry::global(cx).update(cx, |c, cx| c.simulate_session(id, cx)));
+        vcx.run_until_parked();
+        assert!(!tab.read_with(&vcx, |t, _| t.is_waiting_for_connection()), "the connection came up, so the wait is over");
+        assert!(started.get(), "and the statement the tab was holding is the one that then went");
+    }
+
+    /// The connect fails: the wait is over too, and the panel's connect row
+    /// is what the user and the agent read instead.
+    #[gpui_kit::test]
+    fn a_run_held_for_a_connection_stops_saying_so_when_the_connect_fails(cx: &mut TestAppContext) {
+        let (id, tab, mut vcx) = connecting_tab(cx, "select 1;\n");
+        vcx.update(|_, cx| {
+            jnana_connections::ConnectionRegistry::global(cx)
+                .update(cx, |c, cx| c.fail_for_test(id, "connection refused (os error 61)", std::time::SystemTime::now(), cx))
+        });
+        vcx.run_until_parked();
+        assert!(!tab.read_with(&vcx, |t, _| t.is_waiting_for_connection()), "the connect failed, so nothing is waiting");
+        let notes = tab.read_with(&vcx, |t, _| t.not_sent_notes());
+        assert!(notes.iter().any(|n| n.key == "connect"), "and the panel says so: {notes:?}");
+    }
+
+    /// The user gives up waiting. A run_file must not go on waiting for a
+    /// connection its user has already abandoned, so the accessor reads
+    /// false from the keystroke, not from whatever the connect does later.
+    #[gpui_kit::test]
+    fn esc_ends_a_run_held_for_a_connection(cx: &mut TestAppContext) {
+        let (_, tab, mut vcx) = connecting_tab(cx, "select 1;\n");
+        // Esc routes to the cancel only from the tab: with the panel shut
+        // and no queue to leave, `on_cancel` reaches `cancel`, which drops
+        // the held run before anything hops off this thread.
+        assert!(!tab.read_with(&vcx, |t, _| t.docked_open()), "no panel to close first");
+        focus_editor(&tab, &mut vcx);
+        let editor = vcx.update(|_, cx| tab.read(cx).editor().focus_handle(cx));
+        assert!(vcx.update(|window, _| editor.is_focused(window)), "the keyboard is in the editor");
+        vcx.simulate_keystrokes("escape");
+        assert!(!tab.read_with(&vcx, |t, _| t.is_waiting_for_connection()), "the user stopped waiting");
+    }
+
     /// A row is marked by the transaction it ran in, never by its SQL or
     /// its time: a statement that ran in a different transaction, or in
     /// none, is left alone however alike it looks (phase 23).

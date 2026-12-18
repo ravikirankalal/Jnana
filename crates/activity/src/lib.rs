@@ -93,14 +93,32 @@ pub fn notice_lines(e: &ActivityEntry) -> Vec<String> {
 /// server's voice: [`jnana_db::error::DbError::parse`] yields a `code` for a
 /// real SQL error (PostgreSQL's and MySQL's SQLSTATE, Oracle's `ORA-…`) and
 /// none for anything else. The text is returned **raw**, not through that
-/// parser, because the parser strips the `LINE n:` and caret lines into a
-/// position — and those are exactly the lines the board shows.
+/// parser, so nothing of what the server said is dropped on the way.
+///
+/// `LINE n:` and the caret are not the server's words at all: PostgreSQL
+/// sends a position, and psql draws the excerpt from it. So does the
+/// terminal, and so does this, through the terminal's own renderer
+/// ([`jnana_db::error_excerpt`]) — the two draw the same thing because they
+/// are the same code. **Only** when the server sent a position
+/// ([`ActivityEntry::error_position`]): never a caret guessed from a name
+/// quoted in the message. MySQL sends no position, and Jnana's Oracle
+/// driver keeps none, so those rows are their text alone.
+///
+/// The order is psql's, which board `q23-run-failed` shows: the message,
+/// then the excerpt pointing into it, then DETAIL and HINT. The server
+/// sends all three as one text, so the excerpt goes in after its first
+/// line rather than at the end (QA 24d).
 pub fn error_lines(e: &ActivityEntry) -> Vec<String> {
     let (Err(text), Some(engine)) = (&e.status, e.engine) else { return Vec::new() };
     if jnana_db::error::DbError::parse(engine, text).code.is_none() {
         return Vec::new();
     }
-    text.trim().lines().map(|l| l.trim_end().to_string()).collect()
+    let mut out: Vec<String> = text.trim().lines().map(|l| l.trim_end().to_string()).collect();
+    if let Some(p) = e.error_position {
+        let at = out.len().min(1);
+        out.splice(at..at, jnana_db::error_excerpt(&e.sql, p));
+    }
+    out
 }
 
 /// Open (the row's Open): the shell goes to the query where it lives, its
@@ -819,23 +837,46 @@ mod tests {
     /// (QA 24): before this the status column truncated it to "ERROR 42703:
     /// colu…" and nothing anywhere carried LINE, the caret or HINT. After
     /// Messages went, that was the full text's only remaining home.
+    ///
+    /// Built from what the driver really writes, through db's own code
+    /// path, and sent with the leading whitespace a file run sends. The
+    /// first version of this test used a hand-written string with `LINE`
+    /// and the caret inside the status text, a shape the real path never
+    /// produces: the server sends a position, not those lines, and the row
+    /// keeps it moved into the trimmed SQL. That test passed while the
+    /// screen showed one line (QA 24d).
     #[test]
     fn a_failed_statement_shows_the_servers_error_in_full() {
-        let text = "ERROR 42703: column o.totl does not exist\nLINE 1: select o.totl from orders o\n               ^\nHINT: Perhaps you meant to reference the column \"o.total\".";
-        let mut e = entry(Origin::User, Err(text.into()));
-        e.engine = Some(Engine::Postgres);
-        let lines = error_lines(&e);
-        // Every line of the chain, verbatim and unreformatted — the caret
-        // keeps its leading spaces, which is the whole point of it.
-        assert_eq!(
-            lines,
-            vec![
-                "ERROR 42703: column o.totl does not exist",
-                "LINE 1: select o.totl from orders o",
-                "               ^",
-                "HINT: Perhaps you meant to reference the column \"o.total\".",
-            ]
+        let sent = "  \n  select refund_at from orders\n";
+        let raw = jnana_db::pg_error_for_test(
+            "42703",
+            "column \"refund_at\" does not exist",
+            Some(13),
+            Some("the column was dropped"),
+            Some("Perhaps you meant \"orders.refunded_at\"."),
         );
+        let e = ActivityEntry::failed_for_test(Engine::Postgres, sent, &raw);
+        assert_eq!(e.sql, "select refund_at from orders");
+        assert_eq!(e.error_position, Some(7), "the server's position, moved into the trimmed text");
+
+        let lines = error_lines(&e);
+        // psql's order, which board q23-run-failed shows: the message, the
+        // excerpt pointing into it, then DETAIL and HINT. The caret keeps
+        // its leading spaces, which is the whole point of it.
+        assert_eq!(lines[0], "ERROR 42703: column \"refund_at\" does not exist");
+        assert_eq!(lines[1], "LINE 1: select refund_at from orders;");
+        assert_eq!(lines[2], "               ^");
+        assert!(lines[3].starts_with("DETAIL"), "DETAIL comes after the excerpt: {lines:?}");
+        assert!(lines[4].starts_with("HINT"), "and HINT after that: {lines:?}");
+        assert_eq!(lines.len(), 5, "nothing else: {lines:?}");
+
+        // No position, no excerpt: MySQL never sends one and Jnana's Oracle
+        // driver keeps none. A caret guessed from the name the message
+        // quotes would be Jnana inventing where the error is.
+        let guessless = ActivityEntry { error_position: None, ..ActivityEntry::failed_for_test(Engine::Postgres, sent, &raw) };
+        let lines = error_lines(&guessless);
+        assert!(!lines.iter().any(|l| l.starts_with("LINE ") || l.trim() == "^"), "no position, no excerpt: {lines:?}");
+        assert_eq!(lines.len(), 3, "the message, DETAIL and HINT alone: {lines:?}");
 
         // A statement that succeeded has no error to show.
         let ok = ActivityEntry { engine: Some(Engine::Postgres), ..entry(Origin::User, Ok("3 rows".into())) };
@@ -848,14 +889,15 @@ mod tests {
         assert!(error_lines(&driver).is_empty(), "a driver error is not the server speaking");
 
         // With no engine there is no parser to vouch for it either.
-        let unknown = ActivityEntry { engine: None, ..entry(Origin::User, Err(text.into())) };
+        let unknown = ActivityEntry { engine: None, ..ActivityEntry::failed_for_test(Engine::Postgres, sent, &raw) };
         assert!(error_lines(&unknown).is_empty());
 
         // Notices come while it runs, the error ends it: that order.
+        let mut e = ActivityEntry::failed_for_test(Engine::Postgres, sent, &raw);
         e.notices = vec![jnana_db::Notice { severity: "NOTICE", message: "table is large".into(), detail: None, hint: None }];
         let all: Vec<String> = notice_lines(&e).into_iter().chain(error_lines(&e)).collect();
         assert_eq!(all.first().unwrap(), "NOTICE: table is large");
-        assert_eq!(all.last().unwrap(), "HINT: Perhaps you meant to reference the column \"o.total\".");
+        assert!(all.last().unwrap().starts_with("HINT"), "the error has the last word: {all:?}");
     }
 
     /// A failed step of a code run shows its error in the server's words
@@ -864,13 +906,17 @@ mod tests {
     /// about why it failed is the same defect one level down.
     #[test]
     fn a_failed_step_shows_its_error_by_the_same_test_as_a_row() {
-        let text = "ERROR 42703: column o.totl does not exist\nLINE 1: select o.totl from orders o\nHINT: Perhaps you meant \"o.total\".";
-        let failed = ActivityEntry { engine: Some(Engine::Postgres), ..entry(Origin::User, Err(text.into())) };
+        let raw = jnana_db::pg_error_for_test("42703", "column \"o.totl\" does not exist", Some(8), None, Some("Perhaps you meant \"o.total\"."));
+        let failed = ActivityEntry::failed_for_test(Engine::Postgres, "select o.totl from orders o", &raw);
         // The step row is given `notices` then the error, as the query row is.
         let lines: Vec<String> = notice_lines(&failed).into_iter().chain(error_lines(&failed)).collect();
-        assert_eq!(lines.len(), 3, "every line of the chain: {lines:?}");
-        assert_eq!(lines[0], "ERROR 42703: column o.totl does not exist");
-        assert_eq!(lines[2], "HINT: Perhaps you meant \"o.total\".");
+        assert_eq!(lines.len(), 4, "every line of the chain, excerpt included: {lines:?}");
+        assert_eq!(lines[0], "ERROR 42703: column \"o.totl\" does not exist");
+        // The excerpt reaches a step row too: a step with the error alone
+        // and no caret is the same defect one level down.
+        assert_eq!(lines[1], "LINE 1: select o.totl from orders o;");
+        assert_eq!(lines[2], "               ^");
+        assert_eq!(lines[3], "HINT: Perhaps you meant \"o.total\".");
 
         // A driver failure is not the server speaking and never fills the
         // server's slot — the same rule as the query row, so a step and a

@@ -48,7 +48,7 @@ pub use agents::{
 };
 pub use agents::code_runs::{CodeRefs, CodeSha, CodeStepRef, CodeStore, RunId as CodeRunId};
 pub use catalog::{CatalogColumn, ForeignKey};
-pub use error::DbError;
+pub use error::{DbError, error_excerpt};
 pub use inspect::{ConstraintInfo, ConstraintKind, DetailsPart, IndexInfo, PartialDetails, TableDetails};
 pub use plan::{Plan, PlanNode};
 pub use profile::{
@@ -648,6 +648,15 @@ pub struct ActivityEntry {
     /// fate ([`SessionEvent`]: committed, rolled back by the user, a
     /// timeout or the server) applies to every row carrying its id.
     pub txn: Option<TxnId>,
+    /// Where in [`ActivityEntry::sql`] the server says a failed statement's
+    /// error is: a 0-based character offset, PostgreSQL's P field, which
+    /// [`error_excerpt`] draws as psql's `LINE n:` line and caret. Only the
+    /// server's own position, never one guessed from the message: `None`
+    /// when it sent none (MySQL never does; Jnana's Oracle driver keeps
+    /// none; many PostgreSQL errors have none), and then the row has no
+    /// excerpt. [`ActivityEntry::status`] keeps the error's text (DETAIL and
+    /// HINT included) without the position.
+    pub error_position: Option<usize>,
 }
 
 /// Who asked to stop a running statement.
@@ -706,6 +715,9 @@ pub(crate) struct Said {
     pub note: Option<(NoteTone, String)>,
     pub cancelled_by: Option<CancelledBy>,
     pub txn: Option<TxnId>,
+    /// The server's position in the statement as sent (untrimmed), when
+    /// it failed with one; [`Tracer::push`] moves it into the trimmed SQL.
+    pub error_position: Option<usize>,
 }
 
 /// The transaction a statement ran in ([`ActivityEntry::txn`]), from the
@@ -795,8 +807,37 @@ impl Default for ActivityEntry {
             note: None,
             cancelled_by: None,
             txn: None,
+            error_position: None,
         }
     }
+}
+
+#[cfg(any(test, feature = "test-support"))]
+impl ActivityEntry {
+    /// A user statement's row as Jnana logs it when `sent` (the statement
+    /// as sent, untrimmed) failed on `engine` with `raw`, the driver's error
+    /// text ([`pg_error_for_test`] for PostgreSQL's): `status` without the
+    /// position line, `sql` trimmed, and `error_position` the server's
+    /// position moved into the trimmed text, by the same functions the log
+    /// uses.
+    pub fn failed_for_test(engine: Engine, sent: &str, raw: &str) -> ActivityEntry {
+        ActivityEntry {
+            origin: Origin::User,
+            engine: Some(engine),
+            sql: sent.trim().to_string(),
+            status: Err(error::without_position(raw).into_owned()),
+            error_position: DbError::parse(engine, raw).position.and_then(|p| error::trimmed_position(sent, p)),
+            ..ActivityEntry::default()
+        }
+    }
+}
+
+/// The text the PostgreSQL driver writes for an ERROR with these fields,
+/// through the same function as a real server error: `position` is the
+/// server's P field (1-based characters into the statement as sent).
+#[cfg(any(test, feature = "test-support"))]
+pub fn pg_error_for_test(code: &str, message: &str, position: Option<usize>, detail: Option<&str>, hint: Option<&str>) -> String {
+    engine::postgres::driver::error_text("ERROR", code, message, detail, hint, position)
 }
 
 /// Who sent a statement for an agent, and why (Activity's agent lines).
@@ -1050,6 +1091,10 @@ impl ActivityEntry {
         if let Some(txn) = self.txn {
             o.insert("txn".into(), json!(txn.get()));
         }
+        // 0-based characters into `sql`; only the server's own.
+        if let Some(p) = self.error_position {
+            o.insert("position".into(), json!(p));
+        }
         if let Some(a) = &self.agent {
             o.insert("agent".into(), json!(&*a.name));
             if let Some(n) = &a.agent_name {
@@ -1283,8 +1328,11 @@ impl Tracer {
         elapsed: Duration,
         status: Result<String, String>,
         notices: Vec<Notice>,
-        said: Said,
+        mut said: Said,
     ) {
+        // The server's position is in the text as sent; the row keeps it trimmed.
+        let sent = bound.map_or(sql, |b| b.sql.as_str());
+        said.error_position = said.error_position.and_then(|p| error::trimmed_position(sent, p));
         match bound {
             Some(b) => self.push(origin, b.sql.trim().to_string(), Some(Arc::new(b.clone())), elapsed, status, notices, said),
             None => self.push(origin, sql.trim().to_string(), None, elapsed, status, notices, said),
@@ -1333,6 +1381,7 @@ impl Tracer {
             note: said.note,
             cancelled_by: said.cancelled_by,
             txn: said.txn,
+            error_position: said.error_position,
         });
         if let Some(on_append) = &self.on_append {
             on_append(seq);
@@ -2783,7 +2832,29 @@ mod tests {
             note: None,
             cancelled_by: None,
             txn: None,
+            error_position: None,
         }
+    }
+
+    /// The export writes the server's position only when it sent one.
+    #[test]
+    fn the_activity_export_carries_the_error_position_only_when_set() {
+        let failed = ActivityEntry {
+            status: Err("ERROR 42703: column \"refund_at\" does not exist".into()),
+            error_position: Some(7),
+            ..entry("select refund_at from orders")
+        };
+        assert_eq!(failed.export_json()["position"], 7);
+        assert!(entry("select 1").export_json().get("position").is_none());
+        let no_position = ActivityEntry { status: Err("ERROR 1054 (42S22): Unknown column".into()), ..entry("select x") };
+        assert!(no_position.export_json().get("position").is_none());
+
+        // Built as the log builds it: sent with leading whitespace (P 13).
+        let raw = pg_error_for_test("42703", "column \"refund_at\" does not exist", Some(13), None, None);
+        let e = ActivityEntry::failed_for_test(Engine::Postgres, "  \n  select refund_at from orders\n", &raw);
+        assert_eq!((e.sql.as_str(), e.error_position), ("select refund_at from orders", Some(7)));
+        assert_eq!(e.status, Err("ERROR 42703: column \"refund_at\" does not exist".to_string()));
+        assert_eq!(error_excerpt(&e.sql, 7)[1], "               ^");
     }
 
     #[test]
