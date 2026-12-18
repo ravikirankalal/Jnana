@@ -302,7 +302,8 @@ impl ActivityView {
         let show_internal = AppPrefs::global(cx).is_show_internal();
         let filter = self.filter.read(cx).value().to_string();
         let entries: Vec<ActivityEntry> = self.all.iter().cloned().collect();
-        self.rows = groups::build(&entries, show_internal, &filter);
+        // A tab's own Activity lists statements only: no code-run rows.
+        self.rows = groups::build_with(&entries, show_internal, &filter, self.scope.is_none());
         if self.selected.as_ref().is_some_and(|k| !self.rows.iter().any(|r| &r.key() == k)) {
             self.selected = None;
         }

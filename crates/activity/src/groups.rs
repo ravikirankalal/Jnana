@@ -153,6 +153,16 @@ impl Own {
 }
 
 pub fn build(entries: &[ActivityEntry], show_internal: bool, filter: &str) -> Vec<Row> {
+    build_with(entries, show_internal, filter, true)
+}
+
+/// [`build`], with the choice of folding a code run's statements under one
+/// row for the run. A query tab's own Activity says what ran and who ran it
+/// (you, an agent by its name, Jnana) and nothing about how the agent was
+/// driven: there `fold_runs` is false, and each statement is a row of its
+/// own. The run (its reason, steps, outcome, what the agent was told) is the
+/// Agent panel's.
+pub fn build_with(entries: &[ActivityEntry], show_internal: bool, filter: &str, fold_runs: bool) -> Vec<Row> {
     let words: Vec<String> = filter.split_whitespace().map(str::to_lowercase).collect();
     let mut rows: Vec<Row> = Vec::new();
     let mut by_key: HashMap<String, usize> = HashMap::new();
@@ -164,7 +174,7 @@ pub fn build(entries: &[ActivityEntry], show_internal: bool, filter: &str) -> Ve
         }
         // A code run's statements fold under its one row (17e), placed by
         // its newest statement.
-        if let Some(code) = e.agent.as_ref().and_then(|a| a.code.as_ref()) {
+        if let Some(code) = e.agent.as_ref().and_then(|a| a.code.as_ref()).filter(|_| fold_runs) {
             match by_run.get(&code.run) {
                 Some(&ix) => {
                     if let Row::Run(r) = &mut rows[ix] {
@@ -604,5 +614,35 @@ mod tests {
         assert_eq!(build(&entries, false, "ravibot").len(), 1);
         let Row::Query(g) = &build(&entries, false, "")[0] else { panic!() };
         assert_eq!(g.agent().as_deref(), Some("RaviBot"));
+    }
+
+    /// A tab's own Activity lists statements, not how an agent was driven:
+    /// the statements of a code run are plain rows, each by its agent (and
+    /// the user's own by nobody), and no row is a code run. ⌘J's Activity
+    /// still folds them.
+    #[test]
+    fn a_tabs_activity_has_no_code_run_rows_and_still_says_who_ran_what() {
+        use jnana_db::{CodeRunId, CodeStepRef};
+        let mut a = entry(3, Origin::User, "select count(*) from orders", 5, true);
+        a.agent = Some(AgentNote {
+            name: "Claude Code".into(),
+            agent_name: Some("RaviBot".into()),
+            code: Some(CodeStepRef { run: CodeRunId(4), step: 1, sha: jnana_db::CodeSha::of("x"), saved: None }),
+            ..Default::default()
+        });
+        let mut b = a.clone();
+        b.seq = 2;
+        b.sql = "select count(*) from customers".into();
+        let mine = entry(1, Origin::User, "select 1", 1, true);
+        let entries = vec![a, b, mine];
+
+        let global = build(&entries, false, "");
+        assert!(global.iter().any(|r| matches!(r, Row::Run(_))), "⌘J folds a code run: {global:?}");
+
+        let tab = build_with(&entries, false, "", false);
+        assert_eq!(tab.len(), 3, "one row per statement: {tab:?}");
+        assert!(tab.iter().all(|r| matches!(r, Row::Query(_))), "no code run row: {tab:?}");
+        let by: Vec<Option<String>> = tab.iter().map(|r| if let Row::Query(g) = r { g.agent() } else { None }).collect();
+        assert_eq!(by, vec![Some("RaviBot".into()), Some("RaviBot".into()), None], "who ran each");
     }
 }
