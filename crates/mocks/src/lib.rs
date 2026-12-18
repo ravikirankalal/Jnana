@@ -27,6 +27,7 @@ use gpui_kit::component::ActiveTheme as _;
 use gpui_kit::{AnyElement, App, InteractiveElement as _, IntoElement, ParentElement as _, Styled as _, Window, div, px};
 
 pub mod example;
+pub mod q23;
 
 /// One place a feature opens from (the user's standing rule: every mock
 /// lists them all), what it opens there, and whether that place is new.
@@ -65,7 +66,7 @@ pub struct Board {
 
 /// Every board, in review order.
 pub fn boards() -> &'static [Board] {
-    &[example::SESSIONS]
+    &[example::SESSIONS, q23::RESULTS_CLOSED, q23::ACTIVITY_OPEN, q23::RUN_FAILED, q23::AGENT_IN_FILE, q23::AGENT_RELEASED, q23::MOVE_TO]
 }
 
 /// The board by its id.
