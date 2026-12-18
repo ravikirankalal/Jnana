@@ -14,7 +14,7 @@ use gpui_kit::component::{Icon, Sizable as _, h_flex, v_flex};
 use gpui_kit::{App, InteractiveElement as _, IntoElement, ParentElement as _, RenderOnce, Role, SharedString, StatefulInteractiveElement as _, Styled as _, Window, rems};
 
 use super::{SectionHeader, Tone, words};
-use crate::AppIcon;
+use crate::{Accent, AppIcon};
 
 /// What an entry is about, grouped by family.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
@@ -201,12 +201,21 @@ pub struct KindMark {
     id: SharedString,
     kind: EntryKind,
     write: bool,
+    not_run: bool,
 }
 
 impl KindMark {
     /// `id` is unique per mark (its row's id with a suffix).
     pub fn new(id: impl Into<SharedString>, kind: EntryKind) -> Self {
-        Self { id: id.into(), kind, write: false }
+        Self { id: id.into(), kind, write: false, not_run: false }
+    }
+
+    /// It never happened (denied, refused, not run): the glyph stays, in
+    /// muted ink whatever its kind, so a delete that was denied never looks
+    /// like one that took something away.
+    pub fn not_run(mut self, not_run: bool) -> Self {
+        self.not_run = not_run;
+        self
     }
 
     /// The entry changes the database or a file (a write): the same glyph in
@@ -220,8 +229,17 @@ impl KindMark {
     /// Its ink: red for what takes something away (a file deleted, a
     /// connection released), ochre for a write, muted for a read.
     pub fn ink(&self, cx: &App) -> gpui_kit::Hsla {
-        if self.kind.removes() {
+        if self.not_run {
+            Tone::Muted.fg(cx)
+        } else if self.kind.removes() {
             Tone::Danger.fg(cx)
+        } else if self.kind == EntryKind::Terminal {
+            // The violet a terminal already has on its tab (decision 10).
+            Accent::TabTerminal.color(cx)
+        } else if matches!(self.kind, EntryKind::SaveFile | EntryKind::Connect | EntryKind::Reconnect) {
+            // Saved to disk, connected, reconnected: done and in place (the
+            // user's rule: green).
+            Tone::Success.fg(cx)
         } else if self.write {
             Tone::Warning.fg(cx)
         } else {
@@ -365,6 +383,44 @@ mod tests {
             }
             assert_eq!(EntryKind::ALL.iter().filter(|k| k.removes()).count(), 2);
             assert_ne!(KindMark::new("k", EntryKind::EditFile).write(true).ink(cx), red);
+        });
+    }
+
+    /// A denied delete never took anything away: its glyph is muted.
+    #[gpui_kit::test]
+    fn what_never_ran_is_muted(cx: &mut TestAppContext) {
+        harness::setup(cx);
+        cx.update(|cx| {
+            let muted = cx.theme().muted_foreground;
+            assert_eq!(KindMark::new("k", EntryKind::DeleteFile).not_run(true).ink(cx), muted);
+            assert_eq!(KindMark::new("k", EntryKind::Connect).not_run(true).ink(cx), muted);
+            assert_ne!(KindMark::new("k", EntryKind::DeleteFile).ink(cx), muted);
+        });
+    }
+
+    /// A terminal is the violet its tab already has.
+    #[gpui_kit::test]
+    fn a_terminal_is_its_tabs_violet(cx: &mut TestAppContext) {
+        harness::setup(cx);
+        cx.update(|cx| {
+            assert_eq!(KindMark::new("k", EntryKind::Terminal).ink(cx), Accent::TabTerminal.color(cx));
+            assert_eq!(KindMark::new("k", EntryKind::Terminal).write(true).ink(cx), Accent::TabTerminal.color(cx));
+        });
+    }
+
+    /// A saved file, a connect and a reconnect are green, whatever else
+    /// they are.
+    #[gpui_kit::test]
+    fn a_saved_file_and_a_connection_made_are_green(cx: &mut TestAppContext) {
+        harness::setup(cx);
+        cx.update(|cx| {
+            let green = cx.theme().success;
+            for kind in [EntryKind::Connect, EntryKind::Reconnect] {
+                assert_eq!(KindMark::new("k", kind).ink(cx), green, "{kind:?}");
+            }
+            assert_eq!(KindMark::new("k", EntryKind::SaveFile).ink(cx), green);
+            assert_eq!(KindMark::new("k", EntryKind::SaveFile).write(true).ink(cx), green, "green, not the write ochre");
+            assert_ne!(KindMark::new("k", EntryKind::EditFile).write(true).ink(cx), green);
         });
     }
 

@@ -45,11 +45,20 @@ pub struct AgentLine {
     hairline: bool,
     write: bool,
     step: Option<u32>,
+    diff: Option<(u32, u32)>,
 }
 
 impl AgentLine {
     pub fn new(id: impl Into<SharedString>, kind: EntryKind, what: impl Into<SharedString>, who: LineWho, time: impl Into<SharedString>) -> Self {
-        Self { id: id.into(), kind, what: what.into(), who, time: time.into(), quiet: false, run_time: None, state: None, also: None, selected: false, hairline: false, write: false, step: None }
+        Self { id: id.into(), kind, what: what.into(), who, time: time.into(), quiet: false, run_time: None, state: None, also: None, selected: false, hairline: false, write: false, step: None, diff: None }
+    }
+
+    /// What an edit changed, as a diffstat: "+2 −1", the added lines in
+    /// green and the removed in red, as a code review shows it. Its words
+    /// for assistive tech are "2 added, 1 removed".
+    pub fn diff(mut self, added: u32, removed: u32) -> Self {
+        self.diff = Some((added, removed));
+        self
     }
 
     /// A step of a code run: its number leads the row and no who mark is
@@ -131,7 +140,7 @@ impl RenderOnce for AgentLine {
             .items_center()
             .gap_1()
             .children(number)
-            .child(KindMark::new(format!("{id}-kind"), self.kind).write(self.write))
+            .child(KindMark::new(format!("{id}-kind"), self.kind).write(self.write).not_run(matches!(self.state, Some((MarkKind::NotRun | MarkKind::Refused, _)))))
             .child(
                 div()
                     .id(format!("{id}-what"))
@@ -146,7 +155,7 @@ impl RenderOnce for AgentLine {
             )
             .children(who)
             .child(div().id(format!("{id}-at")).test_support().aria_label(self.time.clone()).flex_none().text_xs().font_features(tabular_figures()).text_color(theme.muted_foreground).child(self.time.clone()));
-        let line2 = (self.run_time.is_some() || self.state.is_some() || self.also.is_some()).then(|| {
+        let line2 = (self.run_time.is_some() || self.state.is_some() || self.also.is_some() || self.diff.is_some()).then(|| {
             let indent = if self.step.is_some() { 2.5 } else { 1.25 };
             let mut l = h_flex().id(format!("{id}-state")).test_support().w_full().min_w_0().pl(rems(indent)).items_center().gap_1().text_xs();
             if let Some(ms) = &self.run_time {
@@ -164,6 +173,20 @@ impl RenderOnce for AgentLine {
                     StateMark::new(*kind).with_word(word.clone(), Self::word_ink(*kind, cx))
                 };
                 l = l.child(div().id(format!("{id}-outcome")).test_support().aria_label(word.clone()).flex_none().child(mark));
+            }
+            if let Some((added, removed)) = self.diff {
+                l = l.child(
+                    h_flex()
+                        .id(format!("{id}-diff"))
+                        .test_support()
+                        .aria_label(format!("{added} added, {removed} removed"))
+                        .flex_none()
+                        .gap_1()
+                        .font_features(tabular_figures())
+                        .font_weight(FontWeight::MEDIUM)
+                        .child(div().text_color(theme.success).child(format!("+{added}")))
+                        .child(div().text_color(theme.danger).child(format!("−{removed}"))),
+                );
             }
             if let Some(also) = &self.also {
                 l = l.child(div().min_w_0().truncate().text_color(theme.muted_foreground).child(format!("· {also}")));
@@ -217,6 +240,16 @@ mod tests {
             assert_eq!(window.find("a-who").label(), Some("LedgerBot"));
             assert_eq!(window.find("b-who").label(), Some("You"));
             assert_eq!(window.find("a-who").role(), Some(Role::Image));
+        });
+    }
+
+    /// An edit's subline is a diffstat: added in green, removed in red.
+    #[gpui_kit::test]
+    fn an_edit_shows_a_green_and_red_diffstat(cx: &mut TestAppContext) {
+        let window = harness::mount(cx, |_, _| AgentLine::new("e", EntryKind::EditFile, "Edited late_refunds.sql", LineWho::You, "15:00:00").diff(2, 1).writes().into_any_element());
+        harness::look(cx, window, |window, _| {
+            assert_eq!(window.find("e-diff").label(), Some("2 added, 1 removed"));
+            assert!(window.try_find("e-state").is_some(), "the diffstat sits on the second line");
         });
     }
 

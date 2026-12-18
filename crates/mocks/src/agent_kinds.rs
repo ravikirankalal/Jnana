@@ -52,12 +52,15 @@ pub const LIST: Board = Board {
     note: "The Agent panel's list, newest first, as an agent (LedgerBot) and its user work on one connection: a statement waiting for you, a commit of yours, a failed file run, edits and saves, a delete that waits for your card, a rename, a new file, a catalog look-up, a connect, a reconnect after a lost session, the agent releasing its connection (newest), a terminal, an access decision. \
            What changed: the left column used to hold the agent's bot on every row; it now holds the kind (a statement's play mark, a file's own glyph for open, create, edit, save, move, delete, run, give back), and who did it (the bot for LedgerBot, the person for you, the bot muted for Jnana) moves to the right, beside the clock. Nothing else moves: the column is still 1 rem, the second line still starts under the words, the outcome is still the mark and word under them, and the commits are still the ✓✓ alone. \
            Your answers are entries too. A call that waited for you is followed by your answer: \"You allowed deleting tmp_scratch.sql\" (yours, with your mark) under the agent's \"Deleted tmp_scratch.sql\". The first time you choose Always allow is its own entry (\"You chose Always allow for writes on shop\"). After that, what the agent does under that rule is just its entry: \"Fix refund totals\" ran as a write with no waiting line, no allowed line and no stamp, because nothing was asked. The agent's one waiting entry (the delete of old_refunds.sql) stays until you answer it. \
-           Red (the user's rule): what takes something away, a deleted file and a released connection, is the same glyph in red, the waiting delete included. Everything else is as below. \
+           Red (the user's rule): what takes something away, a deleted file and a released connection, is the same glyph in red, the waiting delete included. An edit's subline is a diffstat like a code review's (the user's rule): \"+2 −1\", the added lines in green and the removed in red, in place of \"3 lines\"; its accessible name reads \"2 added, 1 removed\". \
+           Denials are entries too: \"You denied deleting archive_2023.sql\" (yours), and under it the agent's own entry, \"Wanted to delete archive_2023.sql\", which says \"Not run · you chose Deny\" and nothing more: it never ran, so it is listed as not run, never as a failure, and its delete glyph is muted, not red, because nothing was taken away. \
+           Violet (the user's rule): a terminal, the violet a terminal tab already has. \
+           Green (the user's rule): a saved file, a connect and a reconnect, the same glyphs in green. Everything else is as below. \
            Read or write (the user's rule): the glyph never changes, only its ink. A read is muted; a write (a commit, the update, an edit, a save, a new file, a move, a delete waiting for your card) is the same glyph in the ochre the terminal's write bar already uses, so a statement that ran never looks like an edit. The ink is never the only signal: the mark's accessible name ends \"(write)\". The kind is muted otherwise, so the outcome keeps the other colours. \
            Decisions for approval: (1) who moves beside the clock rather than staying left beside the kind; (2) the filter (⌘F) also matches a kind's name, so \"file\" finds every file operation. \
            Scaffold: the panel's header, the hold line and the run heads are not drawn; a code run's steps keep their step numbers in this column (unchanged).",
     entry_points: OPENS,
-    size: (370., 900.),
+    size: (370., 960.),
     root: "agent-kinds-list",
     render: list,
 };
@@ -71,7 +74,7 @@ pub const RUN: Board = Board {
            Outside the run, newest first: the agent releasing its connection, the delete waiting for your card, your commit, and below the run your two access decisions (the first Always allow for writes on shop, and letting LedgerBot use Jnana). They are separate entries, so they keep their who mark and no rule. Step 12's write ran with nothing asked, because the Always allow above covers it: no waiting line, no allowed line. \
            Decision for approval: the rule is the one new thing (everything else is today's head, strip and numbers). Rejected: a tinted background behind the whole run (a second block fill competing with the selected row's) and indenting the steps further (the column is already one who-width in).",
     entry_points: OPENS,
-    size: (370., 960.),
+    size: (370., 1030.),
     root: "agent-kinds-run",
     render: run,
 };
@@ -107,10 +110,12 @@ fn list(_: &mut Window, _: &mut App) -> AnyElement {
                 .child(AgentLine::new("kinds-2", EntryKind::Commit, "Committed “Fix refund totals”", LineWho::You, "15:24:31").state(MarkKind::Committed, "Committed").hairline().writes())
                 .child(AgentLine::new("kinds-3", EntryKind::Run, "Fix refund totals", agent(), "15:24:20").run_time("9 ms").state(MarkKind::Uncommitted, "Uncommitted").hairline().writes())
                 .child(AgentLine::new("kinds-4", EntryKind::Run, "Check refund totals", agent(), "15:24:02").run_time("12 ms").hairline())
-                .child(AgentLine::new("kinds-5", EntryKind::EditFile, "Edited late_refunds.sql", agent(), "15:23:48").also("3 lines").hairline().writes())
+                .child(AgentLine::new("kinds-5", EntryKind::EditFile, "Edited late_refunds.sql", agent(), "15:23:48").diff(2, 1).hairline().writes())
                 .child(AgentLine::new("kinds-5a", EntryKind::DeleteFile, "Deleted tmp_scratch.sql", agent(), "15:23:41").hairline().writes())
                 .child(AgentLine::new("kinds-5b", EntryKind::Access, "You allowed deleting tmp_scratch.sql", LineWho::You, "15:23:40").hairline())
                 .child(AgentLine::new("kinds-6", EntryKind::SaveFile, "Saved late_refunds.sql", agent(), "15:23:30").hairline().writes())
+                .child(AgentLine::new("kinds-6a", EntryKind::DeleteFile, "Wanted to delete archive_2023.sql", agent(), "15:23:21").state(MarkKind::NotRun, "Not run").also("you chose Deny").hairline())
+                .child(AgentLine::new("kinds-6b", EntryKind::Access, "You denied deleting archive_2023.sql", LineWho::You, "15:23:20").hairline())
                 .child(AgentLine::new("kinds-7", EntryKind::RunFile, "Ran late_refunds.sql", agent(), "15:23:12").run_time("41 ms").state(MarkKind::Failed, "Failed").also("column does not exist").hairline())
                 .child(AgentLine::new("kinds-8", EntryKind::CreateFile, "Created late_refunds.sql", agent(), "15:22:58").hairline().writes())
                 .child(AgentLine::new("kinds-9", EntryKind::MoveFile, "Moved refunds.sql to finance", agent(), "15:22:44").hairline().writes())
@@ -161,15 +166,17 @@ fn run(_: &mut Window, _: &mut App) -> AnyElement {
                             step(3, EntryKind::Catalog, "Looked up the refunds columns", "15:22:31").run_time("4 ms"),
                             step(4, EntryKind::MoveFile, "Moved refunds.sql to finance", "15:22:44").writes(),
                             step(5, EntryKind::CreateFile, "Created late_refunds.sql", "15:22:58").writes(),
-                            step(6, EntryKind::EditFile, "Edited late_refunds.sql", "15:23:05").also("3 lines").writes(),
+                            step(6, EntryKind::EditFile, "Edited late_refunds.sql", "15:23:05").diff(2, 1).writes(),
                             step(7, EntryKind::SaveFile, "Saved late_refunds.sql", "15:23:09").writes(),
                             step(8, EntryKind::RunFile, "Ran late_refunds.sql", "15:23:12").run_time("41 ms").state(MarkKind::Failed, "Failed").also("column does not exist"),
-                            step(9, EntryKind::EditFile, "Edited late_refunds.sql", "15:23:48").also("1 line").writes(),
+                            step(9, EntryKind::EditFile, "Edited late_refunds.sql", "15:23:48").diff(1, 1).writes(),
                             step(10, EntryKind::SaveFile, "Saved late_refunds.sql", "15:23:52").writes(),
                             step(11, EntryKind::Run, "Check refund totals", "15:24:02").run_time("12 ms"),
                             step(12, EntryKind::Run, "Fix refund totals", "15:24:20").run_time("9 ms").state(MarkKind::Uncommitted, "Uncommitted").writes(),
                         ]),
                 )
+                .child(AgentLine::new("run-out-3a", EntryKind::DeleteFile, "Wanted to delete archive_2023.sql", agent(), "15:21:58").state(MarkKind::NotRun, "Not run").also("you chose Deny").hairline())
+                .child(AgentLine::new("run-out-3b", EntryKind::Access, "You denied deleting archive_2023.sql", LineWho::You, "15:21:57").hairline())
                 .child(AgentLine::new("run-out-4", EntryKind::Access, "You chose Always allow for writes on shop", LineWho::You, "15:21:50").hairline())
                 .child(AgentLine::new("run-out-5", EntryKind::Access, "You allowed LedgerBot to use Jnana", LineWho::You, "15:21:44").quiet().hairline()),
         )
