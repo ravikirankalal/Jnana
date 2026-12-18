@@ -664,12 +664,16 @@ fn a_runs_steps_sit_one_indent_in_and_other_rows_stay_flush(cx: &mut TestAppCont
         // The who column: the mark's column and its gap (1.25 rem; 20 px at
         // a 16 px rem), measured on the flush row as mark + gap.
         let indent = left(format!("agent-entry-{inside}-fill")) - left(format!("agent-entry-{flush}-fill"));
-        let who = left(format!("agent-entry-{flush}-what")) - left(format!("agent-entry-{flush}-mark"));
-        assert!(indent > 0. && (indent - who).abs() < 0.5, "one who column in: {indent} vs {who}");
+        // Board "agent-kinds": the glyph's column leads the row now, and who
+        // sits beside the clock.
+        let who = left(format!("agent-entry-{flush}-what")) - left(format!("agent-entry-{flush}-kind"));
+        assert!(indent > 0. && (indent - who).abs() < 0.5, "one glyph column in: {indent} vs {who}");
         assert!((left(format!("agent-entry-{inside}")) - left(format!("agent-entry-{flush}"))).abs() < 0.5, "the row itself spans the panel");
+        // A step's number sits in the run's indent, and its glyph one column
+        // after it: number, glyph, title.
         let n = left(format!("agent-entry-{inside}-n"));
-        let title = left(format!("agent-entry-{flush}-what"));
-        assert!((n - title).abs() < 0.5, "the step number lines up under the titles: {n} vs {title}");
+        let glyph = left(format!("agent-entry-{inside}-kind"));
+        assert!((glyph - n - who).abs() < 0.5, "the glyph follows the step number: {n} then {glyph}");
     });
 }
 

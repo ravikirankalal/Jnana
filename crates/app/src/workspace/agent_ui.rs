@@ -23,7 +23,7 @@ use gpui_kit::{
 };
 use jnana_terminal::block::TxnSeg;
 use jnana_terminal::{RunBy, TerminalTab};
-use jnana_ui::{Accent, AgentMark, AppIcon, EmptyState, MarkKind, Stamp, StateMark, YouMark, divider};
+use jnana_ui::{Accent, AgentMark, AppIcon, EmptyState, EntryKind, KindMark, MarkKind, Stamp, StateMark, YouMark, divider};
 use uuid::Uuid;
 
 use super::{SidebarView, Workspace};
@@ -787,21 +787,28 @@ impl Workspace {
         let ix = line.ix;
         let id = format!("agent-entry-{ix}");
         let row = &line.row;
-        let who: AnyElement = match (&line.who, in_run) {
-            // Numbered from its run, as the head counts (QA P20-1).
-            (_, true) => div().id(format!("{id}-n")).test_support().aria_label(run_step.map(|s| format!("Step {s}")).unwrap_or_default()).text_xs().text_color(theme.muted_foreground).child(run_step.map(|s| s.to_string()).unwrap_or_default()).into_any_element(),
-            (Who::Agent(name), false) => AgentMark::new(format!("{id}-mark"), name.clone()).into_any_element(),
-            (Who::You, false) => YouMark::new(format!("{id}-mark")).into_any_element(),
-            (Who::Jnana, false) => Icon::new(AppIcon::Agent).xsmall().text_color(theme.muted_foreground).into_any_element(),
+        // Board "agent-kinds": the left column says what the entry is about
+        // (its kind's glyph); who did it moves beside the clock. A step keeps
+        // its number first, then the glyph.
+        let who: AnyElement = match &line.who {
+            Who::Agent(name) => AgentMark::new(format!("{id}-mark"), name.clone()).into_any_element(),
+            Who::You => YouMark::new(format!("{id}-mark")).into_any_element(),
+            Who::Jnana => Icon::new(AppIcon::Agent).xsmall().text_color(theme.muted_foreground).into_any_element(),
         };
+        let number = in_run.then(|| div().id(format!("{id}-n")).test_support().aria_label(run_step.map(|s| format!("Step {s}")).unwrap_or_default()).flex_none().w(rems(1.0)).text_xs().text_color(theme.muted_foreground).child(run_step.map(|s| s.to_string()).unwrap_or_default()));
+        let written = row.bar.is_some() || matches!(row.entry, EntryKind::CreateFile | EntryKind::EditFile | EntryKind::MoveFile | EntryKind::Commit);
+        // The text starts after the (step number and) glyph column.
+        let indent = if in_run { WHO + 1.25 } else { WHO };
+        let not_run = matches!(row.state, Some(State::NotRun | State::Refused | State::Cancelled));
+        let kind_mark = KindMark::new(format!("{id}-kind"), row.entry).write(written).deletes(row.deletes).not_run(not_run);
         let what_ink = if row.quiet || row.faded { theme.muted_foreground } else { theme.foreground };
         let line1 = h_flex()
             .w_full()
             .min_w_0()
             .items_center()
             .gap_1()
-            // The mark's column; a step's number starts where the title does.
-            .child(div().flex_none().w(rems(1.0)).flex().when(!in_run, |d| d.justify_center()).child(who))
+            .children(number)
+            .child(kind_mark)
             .child(
                 div()
                     .id(format!("{id}-what"))
@@ -814,16 +821,18 @@ impl Workspace {
                     .when(!row.quiet, |d| d.font_weight(FontWeight::MEDIUM))
                     .child(row.what.clone()),
             )
+            // Who, beside the clock (a step's is its run's, in the head).
+            .children((!in_run).then(|| div().flex_none().child(who)))
             .child({
                 let clock = line.at.format("%H:%M:%S").to_string();
                 div().id(format!("{id}-at")).test_support().aria_label(clock.clone()).flex_none().text_xs().text_color(theme.muted_foreground).child(clock)
             });
-        let line2 = (row.ms.is_some() || row.state.is_some()).then(|| {
+        let line2 = (row.ms.is_some() || row.state.is_some() || row.diff.is_some()).then(|| {
             // Its words for assistive tech too ("3 ms · Failed · you chose
             // Deny"; a commit's in full): the row's own label is only what
             // happened.
             let said: Vec<String> = row.ms.iter().cloned().chain(row.state_label.clone().or_else(|| row.state.as_ref().map(State::word))).chain(row.also.iter().cloned()).collect();
-            let mut l = h_flex().id(format!("{id}-state")).test_support().aria_label(said.join(" · ")).w_full().min_w_0().pl(rems(WHO)).items_center().gap_1().text_xs();
+            let mut l = h_flex().id(format!("{id}-state")).test_support().aria_label(said.join(" · ")).w_full().min_w_0().pl(rems(indent)).items_center().gap_1().text_xs();
             if let Some(ms) = &row.ms {
                 l = l.child(div().flex_none().text_color(Accent::RunTime.color(cx)).child(format!("◷ {ms}")));
             }
@@ -845,6 +854,20 @@ impl Workspace {
                     // icon-only here, above).
                     l = l.child(div().flex_none().child(StateMark::new(state.icon()).with_word(state.word(), ink(state.inks().1, cx))));
                 }
+            }
+            if let Some((added, removed)) = row.diff {
+                // An edit's diffstat, as a code review shows it.
+                l = l.child(
+                    h_flex()
+                        .id(format!("{id}-diff"))
+                        .test_support()
+                        .aria_label(format!("{added} added, {removed} removed"))
+                        .flex_none()
+                        .gap_1()
+                        .font_weight(FontWeight::MEDIUM)
+                        .child(div().text_color(theme.success).child(format!("+{added}")))
+                        .child(div().text_color(theme.danger).child(format!("−{removed}"))),
+                );
             }
             if let Some(also) = &row.also {
                 // QA Run 12: a long why ends in "…" at the panel's edge,

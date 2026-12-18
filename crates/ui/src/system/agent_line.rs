@@ -232,7 +232,10 @@ impl RenderOnce for AgentLine {
             if let Some(ms) = &self.run_time {
                 l = l.child(div().flex_none().text_color(Accent::RunTime.color(cx)).child(format!("◷ {ms}")));
             }
-            if let Some((kind, word)) = &self.state {
+            // "1 failed" in the counts says it already: a run that counts its
+            // failures does not say "Failed" a second time.
+            let counted_failure = self.counts.is_some() && self.failed.is_some_and(|n| n > 0);
+            if let Some((kind, word)) = self.state.as_ref().filter(|(k, _)| !(counted_failure && *k == MarkKind::Failed)) {
                 if self.run_time.is_some() {
                     l = l.child(div().w_1());
                 }
@@ -435,13 +438,15 @@ mod tests {
     fn a_file_run_counts_its_reads_and_writes(cx: &mut TestAppContext) {
         let window = harness::mount(cx, |_, _| {
             v_flex()
-                .child(AgentLine::new("f", EntryKind::RunFile, "Ran late_refunds.sql", LineWho::You, "15:00:00").counts(3, 2).failed(1))
+                .child(AgentLine::new("f", EntryKind::RunFile, "Ran late_refunds.sql", LineWho::You, "15:00:00").state(MarkKind::Failed, "Failed").counts(3, 2).failed(1))
                 .child(AgentLine::new("g", EntryKind::RunFile, "Ran one.sql", LineWho::You, "15:00:01").counts(1, 1))
                 .into_any_element()
         });
         harness::look(cx, window, |window, _| {
             assert_eq!(window.find("f-counts").label(), Some("3 reads, 2 writes, 1 failed"));
             assert_eq!(window.find("g-counts").label(), Some("1 read, 1 write"), "singular at one");
+            // The failed count says "failed"; the outcome mark does not repeat it.
+            assert!(window.try_find("f-outcome").is_none());
         });
     }
 
