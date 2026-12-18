@@ -332,16 +332,13 @@ impl ConnectionRegistry {
         for id in gone {
             self.disconnect(id, cx);
         }
-        // A new query connection limit applies at once, without reconnecting;
-        // so does Keep results (phase 7), from the next statement, terminals
-        // included (their sessions are on the same connection).
+        // A new query connection limit applies at once, without reconnecting.
+        // (Keep results went with Result history in phase 23: the profile's
+        // flag still loads and saves, and nothing reads it.)
         for p in &self.profiles {
             if let Some(Session::Connected(conn)) = self.sessions.get(&p.id) {
                 if conn.session_limit() != p.session_limit() {
                     conn.set_pool_limit(p.session_limit());
-                }
-                if conn.keeps_results() != p.keep_results {
-                    conn.set_keep_results(p.keep_results);
                 }
                 // Confirm commits too (the terminal's Autocommit checkbox).
                 if conn.confirm_commits_flag() != p.confirm_commits {

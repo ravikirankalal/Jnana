@@ -53,7 +53,7 @@ pub struct Preview {
     /// Tables: "Reading columns…" or why they could not be read.
     pub columns_note: Option<SharedString>,
     /// Queries: their actions as buttons under the facts (phase 12: Open,
-    /// Run it, Rename…, Show all runs, Copy SQL).
+    /// Run it, Rename…, Copy SQL).
     pub query_actions: bool,
     /// Queries: the run strip beside the Runs fact, newest first.
     pub ticks: Vec<(std::time::Duration, bool)>,
@@ -168,9 +168,6 @@ pub struct PreviewContext<'a> {
     /// statement starts on, `Some(None)` when it was edited away, `None`
     /// while the file is read.
     pub statement_line: Option<Option<usize>>,
-    /// Recent queries: the distinct results History keeps of its runs,
-    /// once counted.
-    pub kept: Option<u64>,
     pub now: i64,
     pub local_now: chrono::DateTime<chrono::Local>,
 }
@@ -221,18 +218,13 @@ fn query_place(
 }
 
 /// A query's Runs fact: "5", "5, under 2 names", "2, both by Claude
-/// Code"; with the results History keeps once counted, "48, 3 results kept".
-fn runs_fact(runs: u64, names: usize, name: Option<&super::qnames::QName>, kept: Option<u64>) -> String {
+/// Code".
+fn runs_fact(runs: u64, names: usize, name: Option<&super::qnames::QName>) -> String {
     let mut out = fmt::count(runs);
     match name.map(|n| &n.by) {
         _ if names > 1 => out.push_str(&format!(", under {names} names")),
         Some(super::qnames::NamedBy::Agent(agent)) if runs == 2 => out.push_str(&format!(", both by {agent}")),
         Some(super::qnames::NamedBy::Agent(agent)) if runs > 2 => out.push_str(&format!(", all by {agent}")),
-        _ => {}
-    }
-    match kept {
-        Some(1) => out.push_str(", 1 result kept"),
-        Some(n) if n > 1 => out.push_str(&format!(", {} results kept", fmt::count(n))),
         _ => {}
     }
     out
@@ -323,7 +315,7 @@ pub fn preview(item: &Item, cx: &PreviewContext) -> Preview {
                 out.facts.push(fact("Last run", format!("{}, failed: {}", since(*at), summary.lines().next().unwrap_or_default())));
             }
             if *runs > 0 {
-                out.facts.push(fact("Runs", runs_fact(*runs, q.run_names, q.name.as_ref(), cx.kept)));
+                out.facts.push(fact("Runs", runs_fact(*runs, q.run_names, q.name.as_ref())));
                 out.ticks = q.ticks.clone();
             }
             if let Some(was) = q.name.as_ref().and_then(|n| n.was.clone()) {
@@ -477,7 +469,6 @@ mod tests {
             text: None,
             tab_file: None,
             statement_line: None,
-            kept: None,
             now: 0,
             local_now: now,
         };
@@ -492,8 +483,8 @@ mod tests {
         assert_eq!(fact_of("Tables").as_deref(), Some("refunds, customers"));
         assert!(p.query_actions);
         assert!(!preview(&crate::palette::index::tests::item(Kind::File, "a.sql"), &pcx).query_actions);
-        assert_eq!(runs_fact(5, 2, None, None), "5, under 2 names", "board Search");
-        assert_eq!(runs_fact(2, 1, Some(&QName::new("x", NamedBy::Agent("Claude Code".into()))), None), "2, both by Claude Code");
+        assert_eq!(runs_fact(5, 2, None), "5, under 2 names", "board Search");
+        assert_eq!(runs_fact(2, 1, Some(&QName::new("x", NamedBy::Agent("Claude Code".into())))), "2, both by Claude Code");
     }
 
     #[test]

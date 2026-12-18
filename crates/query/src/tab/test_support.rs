@@ -76,7 +76,7 @@ impl QueryTab {
     /// Puts `handle` in the tab as its running run (no server): closing the
     /// tab, or Cancel, reaches it. `cancel_off`: the connection can't cancel.
     pub fn simulate_running(&mut self, handle: jnana_db::RunHandle, cancel_off: bool, cx: &mut Context<Self>) {
-        self.begin_outputs(1);
+        self.begin_outputs();
         self.run_kind = Some(super::RunKind::Statement);
         self.run_base = Some(0);
         self.running = Some(super::Running {
@@ -101,7 +101,7 @@ impl QueryTab {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
-        self.begin_outputs(total);
+        self.begin_outputs();
         let row_limit = jnana_ui::AppPrefs::global(cx).row_limit();
         for event in events {
             self.apply_stream_event(engine, event, row_limit, window, cx);
@@ -115,7 +115,7 @@ impl QueryTab {
         // This is the run the tab's first load waited for (a test has no
         // connection to connect): it starts, as a real one takes `pending`.
         self.pending = None;
-        self.begin_outputs(1);
+        self.begin_outputs();
         self.run_kind = Some(super::RunKind::Table);
         let row_limit = jnana_ui::AppPrefs::global(cx).row_limit();
         for event in events {
@@ -129,7 +129,7 @@ impl QueryTab {
     /// gutter shows ✓ and ✗ until the next edit.
     pub fn replay_file_run(&mut self, engine: Engine, events: Vec<StreamEvent>, window: &mut Window, cx: &mut Context<Self>) {
         let total = self.statements.len();
-        self.begin_outputs(total);
+        self.begin_outputs();
         self.run_kind = Some(super::RunKind::Script);
         self.run_base = Some(0);
         self.file_marks = true;
@@ -145,7 +145,7 @@ impl QueryTab {
     /// a yes (the question opens; its yes is a no-op here, with no
     /// connection to send to).
     pub fn replay_gate(&mut self, gated: Gated<()>, total: usize, window: &mut Window, cx: &mut Context<Self>) {
-        self.begin_outputs(total);
+        self.begin_outputs();
         match gated {
             Gated::Ran(()) => self.complete_run(total, window, cx),
             Gated::Refused(refusal) => {
@@ -205,7 +205,7 @@ impl QueryTab {
         self.confirm_stop = Some(super::ConfirmStop { at, rest, prefix: at > 0 });
         let mut pending = Some((confirmation, then));
         let mut ask = move |this: &mut Self, window: &mut Window, cx: &mut Context<Self>| {
-            this.begin_outputs(1);
+            this.begin_outputs();
             this.run_kind = Some(super::RunKind::Numbered(at));
             this.run_base = Some(at);
             if let Some((c, then)) = pending.take() {
@@ -217,7 +217,7 @@ impl QueryTab {
             return;
         }
         self.test_continue = Some(Box::new(move |this, _, window, cx| ask(this, window, cx)));
-        self.begin_outputs(at);
+        self.begin_outputs();
         self.run_kind = Some(if at == 1 { super::RunKind::Numbered(0) } else { super::RunKind::Range(0, at - 1) });
         self.run_base = Some(0);
         self.file_marks = true;
@@ -237,7 +237,7 @@ impl QueryTab {
     /// One statement's run, played after its confirmation: its result adds
     /// to a stopped file run's (see `begin_outputs`).
     fn play_one(&mut self, engine: Engine, statement: Option<usize>, events: Vec<StreamEvent>, window: &mut Window, cx: &mut Context<Self>) {
-        self.begin_outputs(1);
+        self.begin_outputs();
         self.run_base = statement;
         let row_limit = jnana_ui::AppPrefs::global(cx).row_limit();
         for event in events {
@@ -334,7 +334,7 @@ impl QueryTab {
         self.last_script = Some(script.clone());
         self.run_notice = None;
         self.next_run_source = None;
-        self.begin_outputs(total);
+        self.begin_outputs();
         self.run_kind = Some(kind);
         self.run_base = base;
         self.file_marks = matches!(kind, super::RunKind::Script | super::RunKind::Range(..)) || (self.file_marks && self.stmt_offset > 0);

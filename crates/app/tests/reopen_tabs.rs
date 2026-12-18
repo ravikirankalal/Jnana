@@ -12,14 +12,12 @@ use crate::common::*;
 use gpui_kit::{Entity, TestAppContext};
 #[allow(unused_imports)]
 use gpui_kit::test::{TestQueryExt as _, TestWindowExt as _};
-use jnana_db::QueryKey;
 use jnana_query::QueryTab;
 use jnana_terminal::{LastAgent, TerminalTab};
 use jnana_ui::AppPrefs;
 use uuid::Uuid;
 
 const DRAFT: &str = "SELECT 'kept while closed';";
-const HISTORY: &str = "select count(*) from customers";
 
 fn close(ui: &Ui, cx: &mut TestAppContext, id: Uuid) {
     // Phase 21: closing asks once (the Disconnect question); answer it.
@@ -76,8 +74,8 @@ fn kinds(ui: &Ui, cx: &mut TestAppContext) -> Vec<String> {
 }
 
 /// The test connection with one tab of each kind: its scratch tab, a table
-/// tab, an untitled tab with text, a terminal an agent worked in, and a
-/// result history tab, with the table tab in front.
+/// tab, an untitled tab with text and a terminal an agent worked in, with
+/// the table tab in front.
 fn every_kind(ui: &Ui, cx: &mut TestAppContext) -> Entity<QueryTab> {
     let id = profile().id;
     let table = ui.open_table(cx, "public", "orders");
@@ -86,8 +84,6 @@ fn every_kind(ui: &Ui, cx: &mut TestAppContext) -> Entity<QueryTab> {
     let terminal = ui.workspace.read_with(cx, |ws, _| ws.front_terminal()).expect("⌃` opens a terminal");
     let agent = LastAgent { name: "Claude Code".into(), session: Some("s-14l".into()), display: Some("Qa21Bot".into()) };
     ui.act(cx, |_, cx| terminal.update(cx, |t, cx| t.set_last_agent(Some(agent), cx)));
-    let key = QueryKey::of(id, profile().engine, HISTORY);
-    ui.act(cx, |window, cx| ui.workspace.update(cx, |ws, cx| ws.show_history(id, key, Some(HISTORY.into()), window, cx)));
     // The table tab back in front.
     ui.act(cx, |window, cx| {
         ui.workspace.update(cx, |ws, cx| ws.open_table_tab(id, "public".into(), "orders".into(), window, cx))
@@ -115,7 +111,6 @@ fn closing_and_reopening_brings_back_every_tab_in_order_with_the_front_one_in_fr
     let front = ui.front(cx);
     assert_eq!(front.read_with(cx, |q, _| q.table_target().map(|t| t.name().to_string())), Some("orders".into()), "the front tab in front");
     assert_eq!(terminals(&ui, cx).len(), 1, "its terminal");
-    assert_eq!(ui.workspace.read_with(cx, |ws, _| ws.histories_of(id).len()), 1, "its history tab");
 }
 
 #[gpui_kit::test]
@@ -173,7 +168,6 @@ fn with_the_preference_off_a_connection_reopens_empty(cx: &mut TestAppContext) {
     reopen(&ui, cx, id);
     assert_eq!(kinds(&ui, cx), vec!["scratch".to_string()], "only its scratch tab");
     assert!(terminals(&ui, cx).is_empty());
-    assert!(ui.workspace.read_with(cx, |ws, _| ws.histories_of(id).is_empty()));
     cx.update(|cx| AppPrefs::update(cx, |p| p.reopen_tabs = true));
 }
 

@@ -43,10 +43,6 @@ use crate::prompt::{self, PillKind, Tone, TxnShown};
 /// A statement's colours: byte ranges and their styles.
 pub(super) type SqlStyles = Vec<(Range<usize>, HighlightStyle)>;
 
-/// "Show result history", last in a block's menu (phase 7 decision 8, no
-/// key; the app answers [`TerminalEvent::ShowHistory`]).
-const SHOW_HISTORY: bool = true;
-
 /// The transcript's rows, as a multiple of the code font's size (the
 /// editor's own leading, so the input and the output line up).
 const LINE_HEIGHT: f32 = 1.5;
@@ -1532,7 +1528,7 @@ fn short_version_line(engine: Engine, version: &str) -> String {
 }
 
 /// The block's menu (⋯, right-click, ⌘C): Copy statement / result (in a
-/// format) / both, then Open in grid and Show result history.
+/// format) / both, then Rename query…, Open in grid and Show as.
 #[allow(clippy::too_many_arguments)]
 fn copy_menu(
     menu: PopupMenu,
@@ -1549,7 +1545,6 @@ fn copy_menu(
     cx: &mut Context<PopupMenu>,
 ) -> PopupMenu {
     let grid_tab = tab.clone();
-    let history_tab = tab.clone();
     let show_tab = tab.clone();
     let rename_tab = tab.clone();
     // A query's block can be renamed (phase 12d); commands can't.
@@ -1578,11 +1573,6 @@ fn copy_menu(
                 }
                 submenu
             })
-        })
-        .when(SHOW_HISTORY, |menu| {
-            menu.item(PopupMenuItem::new("Show result history").icon(Icon::new(AppIcon::ResultHistory)).disabled(!has_sql).on_click(move |_, _, cx| {
-                _ = history_tab.update(cx, |t, cx| t.show_history(ix, cx));
-            }))
         })
 }
 

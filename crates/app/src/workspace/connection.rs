@@ -182,10 +182,9 @@ impl Workspace {
         for id in self.open_connections() {
             let Some(profile) = connections.profile(id) else { continue };
             let mut now = profile.clone();
-            // Keep results applies at once (the registry follows the saved
-            // profile), so it never asks to reconnect.
-            // Confirm commits too (13 Dec: the prompt's Autocommit checkbox),
-            // from the next statement.
+            // Confirm commits applies from the next statement (13 Dec: the
+            // prompt's Autocommit checkbox), so it never asks to reconnect.
+            // Nor does the unused Keep results flag (phase 23).
             if let Some(then) = self.applied.get(&id) {
                 now.keep_results = then.keep_results;
                 now.confirm_commits = then.confirm_commits;

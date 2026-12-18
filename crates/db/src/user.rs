@@ -1281,16 +1281,9 @@ impl UserSession {
         // A rewrite of what was typed (the LIMIT above, a terminal's
         // bind-variable block): what was sent, for the result.
         let rewritten = input.typed.filter(|t| t.trim() != stmt.trim()).map(|_| stmt.to_string());
-        // History: a user statement (not one Jnana generated) is recorded;
-        // a read's result is captured within the limits when the
-        // connection keeps results.
+        // History: a user statement (not one Jnana generated) is recorded:
+        // the run, never its result's rows.
         let recorded = origin == Origin::User && UNRECORDED.try_with(|_| ()).is_err();
-        if recorded
-            && class == StatementClass::Read
-            && let Some(limits) = self.shared.result_capture_limits()
-        {
-            sink.start_capture(limits.max_result_rows, limits.max_result_bytes);
-        }
         // An end (`Purpose::End`) that found its transaction already ended.
         let mut end_gone = false;
         let mut note = None;
@@ -1456,7 +1449,6 @@ impl UserSession {
         let schema_may_have_changed =
             origin == Origin::User && status.is_ok() && sql::may_change_session_schema(stmt, engine);
         if recorded {
-            let captured = sink.take_capture();
             // A LIMIT rewrite's error, with its position in the typed text.
             let typed_status: Option<Result<String, String>> = match (&status, input.typed) {
                 (Err(e), Some(typed)) if engine == Engine::Oracle => crate::console::limit::oracle_limit(
@@ -1472,9 +1464,6 @@ impl UserSession {
                 elapsed,
                 &outcome,
                 typed_status.as_ref().unwrap_or(&status),
-                captured,
-                sink.columns(),
-                self.current_schema(),
                 crate::current_run_agent().or_else(|| self.agent_tag.as_ref().and_then(|t| t.active_note())),
             );
         }

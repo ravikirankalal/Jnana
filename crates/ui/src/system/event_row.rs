@@ -1,8 +1,11 @@
 //! EventRow: one entry of the agent's log (canvas component EventRow).
 //! Every slot is optional and their order is fixed: under the head (icon,
 //! who, what, the answer button, the time) come the place, the sentence,
-//! its own reason (muted, when not its thread's), the quote, the stamp, the facts and the pointer; the exact answer opens
-//! under them.
+//! what the server said (mono, muted), its own reason (muted, when not its
+//! thread's), the quote, the stamp, the facts and the pointer; the exact
+//! answer opens under them.
+//! - Phase 23: a failed step shows the server's error as the server wrote
+//!   it (`server`), in mono like the Activity row's, under Jnana's sentence.
 //!
 //! - Inside a thread (`rail`) the head names no actor: the thread's head
 //!   already says who. Jnana, another agent and presence lines keep theirs.
@@ -44,6 +47,7 @@ pub struct EventRow {
     time: Option<SharedString>,
     place: Option<LinkButton>,
     sentence: Option<SharedString>,
+    server: Vec<SharedString>,
     why: Option<SharedString>,
     quote: Option<SharedString>,
     stamp: Option<Stamp>,
@@ -87,6 +91,7 @@ impl EventRow {
             time: None,
             place: None,
             sentence: None,
+            server: Vec::new(),
             why: None,
             quote: None,
             stamp: None,
@@ -169,6 +174,14 @@ impl EventRow {
     /// What happened, in one or two sentences.
     pub fn sentence(mut self, sentence: impl Into<SharedString>) -> Self {
         self.sentence = Some(sentence.into()).filter(|s: &SharedString| !s.is_empty());
+        self
+    }
+
+    /// What the server said, one line each, as it said it ("ERROR: column
+    /// “refund_at” does not exist", "LINE 1: …"): mono and muted under the
+    /// sentence, which stays Jnana's own words. Blank lines are dropped.
+    pub fn server(mut self, lines: impl IntoIterator<Item = impl Into<SharedString>>) -> Self {
+        self.server = lines.into_iter().map(Into::into).filter(|l: &SharedString| !l.trim().is_empty()).collect();
         self
     }
 
@@ -361,6 +374,18 @@ impl RenderOnce for EventRow {
             .children(answer_button)
             .children(self.time.clone().map(|t| words(t).flex_none().text_xs().text_color(theme.muted_foreground)));
 
+        let id = self.id.clone();
+        let server = (!self.server.is_empty()).then(|| {
+            v_flex()
+                .id(SharedString::from(format!("{id}-server")))
+                .w_full()
+                .min_w_0()
+                .gap_0p5()
+                .text_xs()
+                .font_family(theme.mono_font_family.clone())
+                .text_color(theme.muted_foreground)
+                .children(self.server.iter().enumerate().map(|(i, line)| words(line.clone()).id(SharedString::from(format!("{id}-server-{i}"))).whitespace_normal()))
+        });
         let body = (!self.compact).then(|| {
             v_flex()
                 .w_full()
@@ -371,6 +396,7 @@ impl RenderOnce for EventRow {
                 // stretches, and a button centres what it holds).
                 .children(self.place.map(|p| h_flex().w_full().min_w_0().justify_start().child(p)))
                 .children(self.sentence.map(|s| words(s).text_xs().text_color(theme.foreground)))
+                .children(server)
                 .children(self.why.map(|w| words(w).text_xs().text_color(theme.muted_foreground)))
                 .children(self.quote.map(|q| words(q).pl_2().border_l_2().border_color(theme.border).text_xs().text_color(theme.foreground)))
                 .children(self.diff)
@@ -501,6 +527,36 @@ mod tests {
             let labels = harness::labels(window);
             assert!(labels.iter().any(|l| l == "Done"), "{labels:?}");
             assert!(!labels.iter().any(|l| l.contains("\"status\"")), "no JSON drawn: {labels:?}");
+        });
+    }
+
+    /// Phase 23: a failed step says what happened in Jnana's words, then
+    /// the server's error as the server wrote it, one line each, before the
+    /// step's reason; blank lines are dropped, and a step without it has none.
+    #[gpui_kit::test]
+    fn a_failed_step_shows_the_server_s_words_under_the_sentence(cx: &mut TestAppContext) {
+        let window = harness::mount(cx, |_, _| {
+            v_flex()
+                .child(
+                    EventRow::new("step-4", AppIcon::Error, Tone::Danger, "", "ran statement 2 of “late.sql”")
+                        .sentence("The server refused it. Nothing changed.")
+                        .server(["ERROR:  column \"refund_at\" does not exist", "", "LINE 1: select refund_at from orders"])
+                        .why("Why: “find the late ones”")
+                        .rail(),
+                )
+                .child(EventRow::new("step-5", AppIcon::Run, Tone::Agent, "", "ran statement 3").sentence("3 rows.").rail())
+                .into_any_element()
+        });
+        harness::look(cx, window, |window, _| {
+            // Words are a Label node, named by its value (the kit's Label).
+            assert_eq!(window.find("step-4-server-0").value(), Some("ERROR:  column \"refund_at\" does not exist"));
+            assert_eq!(window.find("step-4-server-1").value(), Some("LINE 1: select refund_at from orders"), "the blank line dropped");
+            assert!(window.try_find("step-4-server-2").is_none());
+            let labels = harness::labels(window);
+            let at = |s: &str| labels.iter().position(|l| l == s).unwrap_or_else(|| panic!("{s} in {labels:?}"));
+            assert!(at("The server refused it. Nothing changed.") < at("ERROR:  column \"refund_at\" does not exist"), "Jnana's sentence first");
+            assert!(at("LINE 1: select refund_at from orders") < at("Why: “find the late ones”"), "the server's words before the reason");
+            assert!(window.try_find("step-5-server").is_none(), "nothing for a step the server had no words for");
         });
     }
 

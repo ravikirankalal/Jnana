@@ -6,7 +6,7 @@
 //! tables it reads, a strip of its runs, what the last run returned and
 //! when. Jnana's own reads fold into one row unless "Show Jnana's reads" is
 //! on. The selected row opens to its full SQL with its timing, its last
-//! failure, and Open, Run it and Show runs. Right-click or ⋯ copies.
+//! failure, and Open and Run it. Right-click or ⋯ copies.
 //!
 //! It reads the [`StatementLog`] by cursor: on [`LogEvent::Appended`] it
 //! reads only what it has not seen, and only when it has been painted since
@@ -79,6 +79,30 @@ pub fn notice_lines(e: &ActivityEntry) -> Vec<String> {
     out
 }
 
+/// The server's own words about a statement that **failed**: the error
+/// exactly as it arrived, one line each (QA 24, board `q23-run-failed`).
+///
+/// The error text lives in [`ActivityEntry::status`]'s `Err`, never in
+/// `notices`, so before this nothing drew it in full — the status column
+/// truncated it and a tooltip took only its first paragraph, which is how
+/// LINE, the caret and HINT disappeared. After Messages went, that left the
+/// full text with no home at all.
+///
+/// Only an error the engine's own parser recognises as one of its own is
+/// returned, so a driver or transport failure is never drawn in the
+/// server's voice: [`jnana_db::error::DbError::parse`] yields a `code` for a
+/// real SQL error (PostgreSQL's and MySQL's SQLSTATE, Oracle's `ORA-…`) and
+/// none for anything else. The text is returned **raw**, not through that
+/// parser, because the parser strips the `LINE n:` and caret lines into a
+/// position — and those are exactly the lines the board shows.
+pub fn error_lines(e: &ActivityEntry) -> Vec<String> {
+    let (Err(text), Some(engine)) = (&e.status, e.engine) else { return Vec::new() };
+    if jnana_db::error::DbError::parse(engine, text).code.is_none() {
+        return Vec::new();
+    }
+    text.trim().lines().map(|l| l.trim_end().to_string()).collect()
+}
+
 /// Open (the row's Open): the shell goes to the query where it lives, its
 /// tab or its file at the line; a query with neither opens in a new tab.
 /// With `run`, it runs there too (Run it).
@@ -89,14 +113,6 @@ pub struct OpenActivityQuery {
     pub sql: String,
     pub name: Option<String>,
     pub run: bool,
-}
-
-/// Show runs: the query's result history.
-#[derive(Clone, PartialEq, Debug, gpui_kit::Action)]
-#[action(namespace = jnana_activity, no_json)]
-pub struct ShowActivityRuns {
-    pub connection: Uuid,
-    pub sql: String,
 }
 
 pub struct ActivityView {
@@ -334,12 +350,6 @@ impl ActivityView {
         window.dispatch_action(Box::new(action), cx);
     }
 
-    fn show_runs(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        let Some(Row::Query(g)) = self.selected_row() else { return };
-        let Some(connection) = g.latest().connection_id else { return };
-        window.dispatch_action(Box::new(ShowActivityRuns { connection, sql: g.latest().sql.clone() }), cx);
-    }
-
     fn render_row(&mut self, ix: usize, _: &mut Window, cx: &mut Context<Self>) -> AnyElement {
         let Some(row) = self.rows.get(ix).cloned() else { return div().into_any_element() };
         let selected = self.selected.as_deref() == Some(row.key().as_str());
@@ -403,7 +413,10 @@ impl ActivityView {
         // What the server said while it ran, under its row (phase 22: a
         // table tab has no Messages; phase 23: nor does a query tab, so
         // notices are read here). The shared row folds them.
-        let server: Vec<SharedString> = notice_lines(&latest).into_iter().map(SharedString::from).collect();
+        // Notices came while it ran; the error ended it, so it reads last —
+        // the order the server said them in.
+        let server: Vec<SharedString> =
+            notice_lines(&latest).into_iter().chain(error_lines(&latest)).map(SharedString::from).collect();
         let menu = cx.entity().downgrade();
         let mut row = ActivityRunRow::new(ix, query).server(server);
         // Jnana's own line about the statement, in sans under the server's
@@ -492,11 +505,23 @@ impl ActivityView {
                     (AppIcon::Success, jnana_ui::Tone::Success)
                 };
                 let sentence = format!("{} · {}", groups::result_label(e), jnana_db::fmt::duration(e.elapsed));
-                let row = jnana_ui::EventRow::new(format!("activity-run-{key}-step-{}", step.step), icon, step_tone, "", runs::step_text(e))
+                // `seq` as well as `step`: a run_file step sends several
+                // statements, so `RunGroup::steps()` gives several rows with
+                // one `step.step`. Keyed on that alone they shared an
+                // element id, and the Labels inside them shared it too,
+                // which panicked as a duplicate once the row was expanded
+                // with the a11y tree on (QA 24). `seq` is unique per entry.
+                let row = jnana_ui::EventRow::new(format!("activity-run-{key}-step-{}-{}", step.step, e.seq), icon, step_tone, "", runs::step_text(e))
                     .step(step.step)
                     .time(e.at.format("%H:%M:%S").to_string())
                     .in_run(part, live)
-                    .sentence(sentence);
+                    .sentence(sentence)
+                    // A failed step's error in the server's own words, by
+                    // the same test the query row uses (QA 24, finding 4's
+                    // other half): without this the agent's failed
+                    // statement could be opened and still showed nothing of
+                    // why it failed.
+                    .server(notice_lines(e).into_iter().chain(error_lines(e)));
                 list = list.child(if runs::step_is_compact(e) { row.compact() } else { row });
             }
             // Its facts and what the agent was told: plain words, the JSON
@@ -546,7 +571,7 @@ impl ActivityView {
     }
 
     /// Under the selected query: its timing, its last failure, where it ran,
-    /// and Open, Run it, Show runs (board Activity).
+    /// and Open, Run it (board Activity).
     fn render_details(&self, g: &groups::QueryGroup, cx: &mut Context<Self>) -> AnyElement {
         let theme = cx.theme().clone();
         let latest = g.latest();
@@ -596,16 +621,7 @@ impl ActivityView {
                 h_flex()
                     .gap_1()
                     .child(Button::new("activity-open").outline().xsmall().label("Open").on_click(cx.listener(|this, _, window, cx| this.open(false, window, cx))))
-                    .child(Button::new("activity-run").ghost().xsmall().label("Run it").on_click(cx.listener(|this, _, window, cx| this.open(true, window, cx))))
-                    .when(latest.connection_id.is_some(), |this| {
-                        this.child(
-                            Button::new("activity-runs")
-                                .ghost()
-                                .xsmall()
-                                .label("Show runs")
-                                .on_click(cx.listener(|this, _, window, cx| this.show_runs(window, cx))),
-                        )
-                    }),
+                    .child(Button::new("activity-run").ghost().xsmall().label("Run it").on_click(cx.listener(|this, _, window, cx| this.open(true, window, cx)))),
             )
             .into_any_element()
     }
@@ -739,7 +755,7 @@ mod ui_tests;
 mod tests {
     use std::sync::Arc;
 
-    use super::{note_tone, notice_lines, pid_cell, row_text};
+    use super::{error_lines, note_tone, notice_lines, pid_cell, row_text};
     use jnana_db::{ActivityEntry, Bind, BoundStatement, Engine, Lane, Origin};
     use jnana_ui::system::NoteTone;
 
@@ -797,6 +813,71 @@ mod tests {
             notice_lines(&e),
             vec!["NOTICE: table is large", "DETAIL: 7,000 rows", "Warning (Code 1365): Division by 0", "hello"]
         );
+    }
+
+    /// A failed statement shows the server's error in full under its row
+    /// (QA 24): before this the status column truncated it to "ERROR 42703:
+    /// colu…" and nothing anywhere carried LINE, the caret or HINT. After
+    /// Messages went, that was the full text's only remaining home.
+    #[test]
+    fn a_failed_statement_shows_the_servers_error_in_full() {
+        let text = "ERROR 42703: column o.totl does not exist\nLINE 1: select o.totl from orders o\n               ^\nHINT: Perhaps you meant to reference the column \"o.total\".";
+        let mut e = entry(Origin::User, Err(text.into()));
+        e.engine = Some(Engine::Postgres);
+        let lines = error_lines(&e);
+        // Every line of the chain, verbatim and unreformatted — the caret
+        // keeps its leading spaces, which is the whole point of it.
+        assert_eq!(
+            lines,
+            vec![
+                "ERROR 42703: column o.totl does not exist",
+                "LINE 1: select o.totl from orders o",
+                "               ^",
+                "HINT: Perhaps you meant to reference the column \"o.total\".",
+            ]
+        );
+
+        // A statement that succeeded has no error to show.
+        let ok = ActivityEntry { engine: Some(Engine::Postgres), ..entry(Origin::User, Ok("3 rows".into())) };
+        assert!(error_lines(&ok).is_empty());
+
+        // A driver or transport failure is not the server's words and is
+        // never drawn in the server's voice: the engine's parser gives it
+        // no code, so it is left out of the mono block.
+        let driver = ActivityEntry { engine: Some(Engine::Postgres), ..entry(Origin::User, Err("connection refused (os error 61)".into())) };
+        assert!(error_lines(&driver).is_empty(), "a driver error is not the server speaking");
+
+        // With no engine there is no parser to vouch for it either.
+        let unknown = ActivityEntry { engine: None, ..entry(Origin::User, Err(text.into())) };
+        assert!(error_lines(&unknown).is_empty());
+
+        // Notices come while it runs, the error ends it: that order.
+        e.notices = vec![jnana_db::Notice { severity: "NOTICE", message: "table is large".into(), detail: None, hint: None }];
+        let all: Vec<String> = notice_lines(&e).into_iter().chain(error_lines(&e)).collect();
+        assert_eq!(all.first().unwrap(), "NOTICE: table is large");
+        assert_eq!(all.last().unwrap(), "HINT: Perhaps you meant to reference the column \"o.total\".");
+    }
+
+    /// A failed step of a code run shows its error in the server's words
+    /// too, by the same test the query row uses (QA 24, finding 4). Opening
+    /// the run's head and finding the failed statement with nothing to say
+    /// about why it failed is the same defect one level down.
+    #[test]
+    fn a_failed_step_shows_its_error_by_the_same_test_as_a_row() {
+        let text = "ERROR 42703: column o.totl does not exist\nLINE 1: select o.totl from orders o\nHINT: Perhaps you meant \"o.total\".";
+        let failed = ActivityEntry { engine: Some(Engine::Postgres), ..entry(Origin::User, Err(text.into())) };
+        // The step row is given `notices` then the error, as the query row is.
+        let lines: Vec<String> = notice_lines(&failed).into_iter().chain(error_lines(&failed)).collect();
+        assert_eq!(lines.len(), 3, "every line of the chain: {lines:?}");
+        assert_eq!(lines[0], "ERROR 42703: column o.totl does not exist");
+        assert_eq!(lines[2], "HINT: Perhaps you meant \"o.total\".");
+
+        // A driver failure is not the server speaking and never fills the
+        // server's slot — the same rule as the query row, so a step and a
+        // row cannot disagree about whose words they are showing.
+        let driver = ActivityEntry { engine: Some(Engine::Postgres), ..entry(Origin::User, Err("connection reset by peer".into())) };
+        let none: Vec<String> = notice_lines(&driver).into_iter().chain(error_lines(&driver)).collect();
+        assert!(none.is_empty(), "a driver error stays out of the server's slot: {none:?}");
     }
 
     fn entry(origin: Origin, status: Result<String, String>) -> ActivityEntry {

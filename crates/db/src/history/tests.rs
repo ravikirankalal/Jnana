@@ -29,17 +29,18 @@ fn base() -> DateTime<Local> {
     Local.with_ymd_and_hms(2026, 12, 2, 9, 0, 0).unwrap()
 }
 
-fn answer(rows: usize, salt: &str) -> CapturedResult {
-    let mut cells = Vec::new();
-    for i in 0..rows {
-        cells.push(Some(i.to_string().into()));
-        cells.push(Some(format!("{salt}{i}").into()));
-    }
-    CapturedResult { columns: vec![("id".into(), "INT4".into()), ("name".into(), "TEXT".into())], cells }
+/// A read's row count. (`_content` named what the rows held when History
+/// kept results; only the count is recorded now.)
+fn answer(rows: usize, _content: &str) -> u64 {
+    rows as u64
 }
 
-fn read(conn: uuid::Uuid, sql: &str, at: i64, result: CapturedResult) -> NewRun {
-    let rows = result.row_count() as u64;
+/// A one-row, one-column read.
+fn count_of(_value: &str) -> u64 {
+    1
+}
+
+fn read(conn: uuid::Uuid, sql: &str, at: i64, rows: u64) -> NewRun {
     NewRun {
         connection: conn,
         engine: Some(Engine::Postgres),
@@ -51,7 +52,6 @@ fn read(conn: uuid::Uuid, sql: &str, at: i64, result: CapturedResult) -> NewRun 
         rows: Some(rows),
         ok: true,
         summary: format!("{rows} rows"),
-        capture: Capture::Result(result),
         ..Default::default()
     }
 }
@@ -61,10 +61,26 @@ fn write(conn: uuid::Uuid, sql: &str, at: i64) -> NewRun {
         class: Some(StatementClass::Write),
         summary: "1 affected".into(),
         rows: Some(1),
-        capture: Capture::NotRead,
         source: RunSource::File(PathBuf::from("/scripts/fix.sql")),
-        ..read(conn, sql, at, CapturedResult::default())
+        ..read(conn, sql, at, 0)
     }
+}
+
+/// `runs.result_state` and the result columns of run `id`, as stored.
+fn stored_result_columns(h: &History, id: HistoryRunId) -> (i64, [Option<String>; 7]) {
+    h.read
+        .lock()
+        .query_row(
+            "SELECT result_state, CAST(result_id AS TEXT), CAST(shape AS TEXT), columns, key_rule, change, cell, \
+             CAST(cell_kept AS TEXT) FROM runs WHERE id = ?1",
+            [id.0],
+            |r| Ok((r.get(0)?, [r.get(1)?, r.get(2)?, r.get(3)?, r.get(4)?, r.get(5)?, r.get(6)?, r.get(7)?])),
+        )
+        .unwrap()
+}
+
+fn table_rows(h: &History, table: &str) -> i64 {
+    h.read.lock().query_row(&format!("SELECT count(*) FROM {table}"), [], |r| r.get(0)).unwrap()
 }
 
 fn key(conn: uuid::Uuid, sql: &str) -> QueryKey {
@@ -101,85 +117,109 @@ fn one_history_per_query_across_sources_and_spellings() {
     assert_eq!(page.runs[0].rows, Some(2));
     assert_eq!(page.runs[0].elapsed, Duration::from_millis(3));
     assert_eq!(page.next, None);
-    assert_eq!(page.runs[0].result, page.runs[1].result, "same answer, one result");
 }
 
+/// Phase 23: Result history is gone. A run is its outcome, never its rows:
+/// reads, writes and errors all write "no result kept" (0) and leave every
+/// result column NULL, which an older build reads as a run without a
+/// result; `results` and `keep_results_log` never grow.
 #[test]
-fn identical_results_are_stored_once_globally() {
-    let (_d, h) = open(HistoryLimits::default());
-    let (c1, c2) = (uuid::Uuid::new_v4(), uuid::Uuid::new_v4());
-    for i in 0..500 {
-        h.record_run(read(c1, "SELECT id, name FROM customers ORDER BY id", i, answer(20, "n")));
-    }
-    h.flush();
-    let (n, bytes) = h.result_usage().unwrap();
-    assert_eq!(n, 1, "500 runs with the same answer store one result");
-    assert!(bytes > 0);
-
-    // Another query, and another connection, with the same answer share it.
-    h.record_run(read(c1, "SELECT id, name FROM customers WHERE id < 20 ORDER BY id", 600, answer(20, "n")));
-    h.record_run(read(c2, "SELECT id, name FROM people", 601, answer(20, "n")));
-    // Non-consecutive repeats too.
-    h.record_run(read(c1, "SELECT id, name FROM customers ORDER BY id", 602, answer(20, "x")));
-    h.record_run(read(c1, "SELECT id, name FROM customers ORDER BY id", 603, answer(20, "n")));
-    h.flush();
-    assert_eq!(h.result_usage().unwrap().0, 2, "only the one different answer is new");
-
-    let first = h.runs(key(c1, "SELECT id, name FROM customers ORDER BY id"), &RunFilter::default(), None, 1).unwrap();
-    let other = h.runs(key(c2, "SELECT id, name FROM people"), &RunFilter::default(), None, 1).unwrap();
-    let shared = first.runs[0].result.result().expect("kept");
-    assert_eq!(other.runs[0].result.result(), Some(shared));
-    let refs: i64 = h.read.lock().query_row("SELECT refs FROM results WHERE id = ?1", [shared.0], |r| r.get(0)).unwrap();
-    assert_eq!(refs, 503);
-    let rs = h.result(shared).unwrap().unwrap();
-    assert_eq!(rs.row_count(), 20);
-    assert_eq!(rs.cell(3, 1), Some("n3"));
-}
-
-#[test]
-fn a_hash_match_with_other_bytes_is_never_shared() {
+fn a_run_records_its_outcome_and_never_its_result() {
     let (_d, h) = open(HistoryLimits::default());
     let c = uuid::Uuid::new_v4();
-    h.record_run(read(c, "SELECT 1", 0, answer(1, "a")));
-    h.flush();
-    // Forge a collision: the stored copy's bytes no longer match its hash.
-    let other = codec::compress(&answer(1, "b").encode()).unwrap();
-    {
-        let w = rusqlite::Connection::open(h.path()).unwrap();
-        w.execute("UPDATE results SET data = ?1", [other]).unwrap();
+    let mut ids = Vec::new();
+    for i in 0..50 {
+        ids.push(h.record_run(read(c, "SELECT id, name FROM customers ORDER BY id", i, answer(20, "n"))));
     }
-    h.record_run(read(c, "SELECT 1", 1, answer(1, "a")));
+    let one = h.record_run(read(c, "SELECT count(*) FROM orders", 60, count_of("1502")));
+    let update = h.record_run(NewRun { affected: Some(412), ..write(c, "UPDATE orders SET x = 1", 61) });
+    let failed = h.record_run(NewRun {
+        ok: false,
+        rows: None,
+        summary: "relation \"nope\" does not exist".into(),
+        ..read(c, "SELECT * FROM nope", 62, 0)
+    });
+    ids.extend([one, update, failed]);
     h.flush();
-    let page = h.runs(key(c, "SELECT 1"), &RunFilter::default(), None, 1).unwrap();
-    assert_eq!(page.runs[0].result, ResultState::Unavailable);
+    for id in &ids {
+        assert_eq!(stored_result_columns(&h, *id), (0, Default::default()), "run {id:?}");
+    }
+    assert_eq!(table_rows(&h, "results"), 0);
+    assert_eq!(table_rows(&h, "keep_results_log"), 0);
+    assert_eq!(h.result_usage().unwrap(), (0, 0));
+    // What a run is still told by.
+    let r = h.run(one).unwrap().expect("run");
+    assert_eq!((r.rows, r.ok, r.command.as_deref()), (Some(1), true, Some("SELECT 1")));
+    let u = h.run(update).unwrap().expect("run");
+    assert_eq!((u.command.as_deref(), u.affected), (Some("UPDATE 1"), Some(412)));
+    let f = h.run(failed).unwrap().expect("run");
+    assert!(!f.ok && f.summary.contains("nope"));
 }
 
+/// Puts a result on run `id` the way a build before phase 23 stored one
+/// (`bytes` stored), through a connection of its own, as that build would.
+fn keep_old_result(path: &std::path::Path, id: HistoryRunId, n: u8, bytes: i64, last_used: i64) {
+    let w = rusqlite::Connection::open(path).unwrap();
+    let rid: i64 = w
+        .query_row(
+            "INSERT INTO results (hash, data, columns, rows, size, stored, refs, last_used) \
+             VALUES (?1, ?2, 1, 1, ?3, ?3, 1, ?4) RETURNING id",
+            rusqlite::params![vec![n; 32], vec![0u8; bytes as usize], bytes, last_used],
+            |r| r.get(0),
+        )
+        .unwrap();
+    w.execute("UPDATE runs SET result_state = 1, result_id = ?1, shape = 3 WHERE id = ?2", [rid, id.0]).unwrap();
+}
+
+/// Results a file kept before phase 23 stay readable to an older build and
+/// are never read here; they go with their runs (the run limit), past the
+/// total budget (oldest first, their runs marked pruned), and with Clear
+/// history. A new run beside them still records none.
 #[test]
-fn what_is_kept_by_kind_and_limits() {
-    let limits = HistoryLimits { max_result_rows: 10, max_result_bytes: 2_000, ..HistoryLimits::default() };
-    let (_d, h) = open(limits);
+fn results_kept_before_go_with_their_runs_the_budget_and_clear() {
+    let dir = Dir(temp_dir());
     let c = uuid::Uuid::new_v4();
-    h.record_run(read(c, "SELECT * FROM a", 0, answer(11, "x")));
-    h.record_run(read(c, "SELECT * FROM b", 1, answer(5, &"y".repeat(500))));
-    h.record_run(write(c, "UPDATE a SET x = 1", 2));
-    let mut failed = read(c, "SELECT * FROM nope", 3, answer(1, "z"));
-    failed.ok = false;
-    failed.summary = "relation \"nope\" does not exist".into();
-    h.record_run(failed);
-    let mut off = read(c, "SELECT * FROM c", 4, answer(1, "z"));
-    off.capture = Capture::Off;
-    h.record_run(off);
+    let ids: Vec<HistoryRunId> = {
+        let h = History::open(&dir.0, HistoryLimits::default()).unwrap();
+        let ids = (0..6).map(|i| h.record_run(read(c, &format!("SELECT {i}"), i, count_of("x")))).collect();
+        h.flush();
+        ids
+    };
+    let path = dir.0.join(HISTORY_DB);
+    for (i, id) in ids.iter().enumerate() {
+        keep_old_result(&path, *id, i as u8, 1_000, i as i64);
+    }
+    let h = History::open(&dir.0, HistoryLimits::default()).unwrap();
     h.flush();
-    let state = |sql: &str| h.runs(key(c, sql), &RunFilter::default(), None, 1).unwrap().runs[0].result;
-    assert_eq!(state("SELECT * FROM a"), ResultState::TooLarge, "over the row limit");
-    assert_eq!(state("SELECT * FROM b"), ResultState::TooLarge, "over the byte limit");
-    assert_eq!(state("UPDATE a SET x = 1"), ResultState::NotRead);
-    assert_eq!(state("SELECT * FROM nope"), ResultState::NotRead, "errors keep the run only");
-    assert_eq!(state("SELECT * FROM c"), ResultState::Off);
-    assert_eq!(ResultState::TooLarge.label(), Some("Result too large to keep"));
-    assert_eq!(h.result_usage().unwrap().0, 0);
-    let err = h.runs(key(c, "SELECT * FROM nope"), &RunFilter::default(), None, 1).unwrap();
-    assert!(!err.runs[0].ok && err.runs[0].summary.contains("nope"));
+    assert_eq!(h.result_usage().unwrap(), (6, 6_000));
+    // Read as any other run: no result field, nothing fails.
+    assert_eq!(h.run(ids[0]).unwrap().expect("run").rows, Some(1));
+
+    // A new run records none.
+    let new = h.record_run(read(c, "SELECT 0", 10, count_of("x")));
+    h.flush();
+    assert_eq!(stored_result_columns(&h, new).0, 0);
+    assert_eq!(h.result_usage().unwrap().0, 6);
+
+    // The run limit: the oldest run goes, and its result with it.
+    h.set_limits(HistoryLimits { max_runs: 6, ..HistoryLimits::default() });
+    h.flush();
+    assert_eq!(h.len(), 6);
+    assert!(h.run(ids[0]).unwrap().is_none());
+    assert_eq!(h.result_usage().unwrap(), (5, 5_000));
+
+    // The budget: least recently used first; the runs stay, marked pruned.
+    h.set_limits(HistoryLimits { max_runs: 6, max_total_result_bytes: 3_000 });
+    h.flush();
+    assert_eq!(h.result_usage().unwrap(), (3, 3_000));
+    assert_eq!(h.len(), 6);
+    assert_eq!(stored_result_columns(&h, ids[1]).0, 5, "pruned");
+    assert_eq!(stored_result_columns(&h, ids[1]).1[0], None);
+    assert_eq!(stored_result_columns(&h, ids[5]).0, 1, "the newest is still there");
+
+    h.clear_all().unwrap();
+    assert_eq!(h.result_usage().unwrap(), (0, 0));
+    assert_eq!(table_rows(&h, "keep_results_log"), 0);
 }
 
 #[test]
@@ -226,38 +266,7 @@ fn filters_and_paging() {
 }
 
 #[test]
-fn streaks_and_groups_of_unchanged_results() {
-    let (_d, h) = open(HistoryLimits::default());
-    let c = uuid::Uuid::new_v4();
-    let sql = "SELECT status FROM jobs";
-    // a a a b b a (oldest first), then a write breaks nothing (another query).
-    for (i, salt) in ["a", "a", "a", "b", "b", "a"].iter().enumerate() {
-        h.record_run(read(c, sql, i as i64, answer(2, salt)));
-    }
-    h.flush();
-    let k = key(c, sql);
-    let runs = h.runs(k, &RunFilter::default(), None, 10).unwrap().runs;
-    let groups = group_runs(&runs);
-    assert_eq!(groups.iter().map(|g| g.count).collect::<Vec<_>>(), [1, 2, 3]);
-    assert_eq!(groups[2].runs, 3..6);
-    assert_eq!(groups[2].from, base());
-    assert_eq!(groups[2].to, base() + chrono::Duration::seconds(2));
-
-    let oldest = runs.last().unwrap().id;
-    let s = h.result_streak(oldest, &RunFilter::default()).unwrap().unwrap();
-    assert_eq!(s.count, 3);
-    assert_eq!((s.from, s.to), (base(), base() + chrono::Duration::seconds(2)));
-    let s = h.result_streak(runs[0].id, &RunFilter::default()).unwrap().unwrap();
-    assert_eq!(s.count, 1, "the newest 'a' is not next to the others");
-    assert_eq!(h.result_streak(HistoryRunId(999_999), &RunFilter::default()).unwrap(), None);
-
-    let d = h.diff_runs(runs[1].id, runs[0].id).unwrap().expect("both kept");
-    assert_eq!(d.changed, 2, "b → a on both rows");
-    assert_eq!(d.key_column.as_deref(), Some("id"));
-}
-
-#[test]
-fn run_limit_prunes_oldest_and_releases_results() {
+fn run_limit_prunes_oldest() {
     let limits = HistoryLimits { max_runs: 10, ..HistoryLimits::default() };
     let (_d, h) = open(limits);
     let c = uuid::Uuid::new_v4();
@@ -268,7 +277,6 @@ fn run_limit_prunes_oldest_and_releases_results() {
     h.flush();
     assert_eq!(h.len(), 10);
     assert!(h.query(key(c, "SELECT 'old'")).unwrap().is_none(), "a query without runs is gone");
-    assert_eq!(h.result_usage().unwrap().0, 1, "the old query's result went with its last run");
     assert_eq!(h.query(key(c, "SELECT 'new'")).unwrap().unwrap().run_count, 10);
 
     // Lowering the limit prunes at once.
@@ -276,39 +284,6 @@ fn run_limit_prunes_oldest_and_releases_results() {
     h.flush();
     assert_eq!(h.len(), 4);
     assert_eq!(h.limits().max_runs, 4);
-}
-
-#[test]
-fn result_budget_counts_each_result_once_and_prunes_oldest() {
-    let (_d, h) = open(HistoryLimits::default());
-    let c = uuid::Uuid::new_v4();
-    // Many runs of one result: far below any budget that counts it once.
-    for i in 0..200 {
-        h.record_run(read(c, "SELECT * FROM same", i, answer(50, "same")));
-    }
-    h.flush();
-    let (_, one) = h.result_usage().unwrap();
-    // Distinct results, each about `one` bytes, newest last.
-    for i in 0..10 {
-        h.record_run(read(c, &format!("SELECT * FROM t{i}"), 1_000 + i, answer(50, &format!("t{i}-"))));
-    }
-    h.flush();
-    let (n, total) = h.result_usage().unwrap();
-    assert_eq!(n, 11);
-    // A budget of about four results: the oldest runs give up theirs.
-    let budget = total * 4 / 11;
-    h.set_limits(HistoryLimits { max_total_result_bytes: budget, ..HistoryLimits::default() });
-    h.flush();
-    let (n, total) = h.result_usage().unwrap();
-    assert!(total <= budget, "{total} > {budget}");
-    assert!(n >= 2 && n <= 4, "{n} results left");
-    assert!(one > 0);
-    // Runs are kept, marked pruned; the newest result is still there.
-    assert_eq!(h.len(), 210);
-    let old = h.runs(key(c, "SELECT * FROM same"), &RunFilter::default(), None, 1).unwrap();
-    assert_eq!(old.runs[0].result, ResultState::Pruned);
-    let newest = h.runs(key(c, "SELECT * FROM t9"), &RunFilter::default(), None, 1).unwrap();
-    assert!(matches!(newest.runs[0].result, ResultState::Kept(_)));
 }
 
 #[test]
@@ -391,7 +366,7 @@ fn imports_history_jsonl_once() {
         assert_eq!(runs[0].source, RunSource::File(PathBuf::from("/s/a.sql")));
         assert_eq!(runs[1].source, RunSource::Unknown);
         assert_eq!(runs[1].class, None);
-        assert_eq!(runs[1].result, ResultState::NotRead);
+        assert_eq!(stored_result_columns(&h, runs[1].id).0, 0);
     }
     let h = History::open(&dir.0, HistoryLimits::default()).unwrap();
     h.flush();
@@ -411,8 +386,10 @@ fn changes_are_announced() {
 
 #[test]
 fn limits_load_with_defaults_for_missing_fields() {
+    // The per-result limits of a file written before phase 23 are ignored.
+    let l: HistoryLimits = serde_json::from_str(r#"{"max_result_rows":50,"max_result_bytes":1024,"max_runs":7}"#).unwrap();
+    assert_eq!(l.max_runs, 7);
     let l: HistoryLimits = serde_json::from_str(r#"{"max_result_rows":50}"#).unwrap();
-    assert_eq!(l.max_result_rows, 50);
     assert_eq!(l.max_runs, 100_000);
     assert_eq!(l.max_total_result_bytes, 500 * 1024 * 1024);
     let p: crate::store::Preferences = serde_json::from_str(r#"{"row_limit":5}"#).unwrap();
@@ -439,9 +416,7 @@ fn scale_100k_runs() {
     h.flush();
     let write_time = started.elapsed();
     assert_eq!(h.len(), 100_000);
-    let (results, bytes) = h.result_usage().unwrap();
-    assert!(results < 12_000, "{results} results for 100,000 runs");
-    eprintln!("100k runs written in {write_time:?}; {results} results, {bytes} bytes");
+    eprintln!("100k runs written in {write_time:?}");
 
     let t = Instant::now();
     let recent = h.recent_queries(None, 50).unwrap();
@@ -451,8 +426,7 @@ fn scale_100k_runs() {
     let k = found[0].key;
     let page = h.runs(k, &RunFilter::default(), None, 100).unwrap();
     assert_eq!(page.runs.len(), 50);
-    let _ = h.result_streak(page.runs[10].id, &RunFilter::default()).unwrap();
-    let _ = h.run_result(page.runs[0].id).unwrap().unwrap();
+    let _ = h.run(page.runs[10].id).unwrap().unwrap();
     let _ = h.recent(None, DEFAULT_CAP);
     let reads = t.elapsed();
     eprintln!("reads in {reads:?}");
@@ -468,92 +442,58 @@ fn scale_100k_runs() {
     eprintln!("1,000 runs past the limit in {:?}", t.elapsed());
 }
 
-fn count_of(n: &str) -> CapturedResult {
-    CapturedResult { columns: vec![("count".into(), "INT8".into())], cells: vec![Some(n.into())] }
-}
-
 #[test]
-fn shape_command_error_and_change_are_recorded() {
+fn command_and_error_are_recorded() {
     let (_d, h) = open(HistoryLimits::default());
     let c = uuid::Uuid::new_v4();
     let count = "SELECT count(*) FROM orders";
     let first = h.record_run(read(c, count, 1, count_of("1502")));
     let second = h.record_run(read(c, count, 2, count_of("1502")));
-    let third = h.record_run(read(c, count, 3, count_of("1616")));
-    assert!(first.0 < second.0 && second.0 < third.0, "ids in order");
+    assert!(first.0 < second.0, "ids in order");
     let update = h.record_run(NewRun { affected: Some(412), ..write(c, "UPDATE orders SET x = 1", 4) });
     let failed = h.record_run(NewRun {
         ok: false,
         rows: None,
         summary: "ERROR 42P01: relation \"nope\" does not exist".into(),
         error: Some("ERROR 42P01: relation \"nope\" does not exist\nHINT: check the name".into()),
-        capture: Capture::NotRead,
-        ..read(c, "SELECT * FROM nope", 5, CapturedResult::default())
-    });
-    // Rows not kept: the shape and columns still are.
-    let wide = h.record_run(NewRun {
-        capture: Capture::TooLarge,
-        rows: Some(5000),
-        columns: vec![ColumnShape { name: "id".into(), type_name: "INT4".into() }, ColumnShape { name: "name".into(), type_name: "TEXT".into() }],
-        ..read(c, "SELECT id, name FROM customers", 6, CapturedResult::default())
+        ..read(c, "SELECT * FROM nope", 5, 0)
     });
     h.flush();
     let r = |id| h.run(id).unwrap().expect("run");
-    assert_eq!(r(first).shape, ResultShape::Cell);
     assert_eq!(r(first).command.as_deref(), Some("SELECT 1"));
-    assert_eq!(r(first).key, KeyRule::FirstColumn("count".into()));
-    assert_eq!(r(first).change, None, "nothing came before it");
-    assert_eq!(r(second).change.as_deref(), Some("No change"));
-    assert_eq!(r(third).change.as_deref(), Some("count changed 1,502 → 1,616"));
     let u = r(update);
-    assert_eq!((u.shape, u.command.as_deref(), u.affected), (ResultShape::Message, Some("UPDATE 1"), Some(412)));
-    let f = r(failed);
-    assert_eq!(f.shape, ResultShape::Message);
-    let e = f.error.expect("error");
+    assert_eq!((u.command.as_deref(), u.affected), (Some("UPDATE 1"), Some(412)));
+    let e = r(failed).error.expect("error");
     assert_eq!((e.code.as_deref(), e.sqlstate.as_deref()), (Some("42P01"), Some("42P01")));
     assert!(e.text.contains("HINT: check the name"), "verbatim");
-    let w = r(wide);
-    assert_eq!((w.shape, w.columns.len(), w.result), (ResultShape::Table, 2, ResultState::TooLarge));
-    assert_eq!(h.kept_results(key(c, count)).unwrap(), 2);
-
-    // The cell series, oldest first, without the error.
-    let series = h.cell_series(key(c, count), &RunFilter::default()).unwrap();
-    let values: Vec<Option<&str>> = series.iter().map(|(_, _, v)| v.as_deref()).collect();
-    assert_eq!(values, [Some("1502"), Some("1502"), Some("1616")]);
-    assert_eq!(series[0].0, first);
-    let d = h.diff_runs(second, third).unwrap().expect("diff");
-    assert_eq!(d.cell.expect("cell").delta, Some(114.0));
 }
 
+/// Clearing one connection takes its runs, queries, names and the Keep
+/// results markers an older build wrote, and leaves the others'.
 #[test]
-fn keep_results_markers_and_clearing_one_connection() {
+fn clearing_one_connection() {
     let (_d, h) = open(HistoryLimits::default());
     let (c1, c2) = (uuid::Uuid::new_v4(), uuid::Uuid::new_v4());
-    h.record_keep_results(c1, false);
-    h.record_keep_results(c1, false);
-    h.record_keep_results(c1, true);
-    h.record_keep_results(c2, false);
     h.record_run(read(c1, "SELECT id, name FROM a", 1, answer(3, "x")));
     h.record_run(read(c2, "SELECT id, name FROM b", 2, answer(3, "x")));
     h.record_run(read(c1, "SELECT id, name FROM c", 3, answer(4, "y")));
     h.flush();
-    let marks = h.keep_results_changes(c1, None, None).unwrap();
-    assert_eq!(marks.iter().map(|m| m.keep).collect::<Vec<_>>(), [false, true], "a repeat is not a change");
-    assert_eq!(h.result_usage().unwrap().0, 2);
-
+    {
+        let w = rusqlite::Connection::open(h.path()).unwrap();
+        for c in [c1, c1, c2] {
+            w.execute("INSERT INTO keep_results_log (connection, at, keep) VALUES (?1, 0, 0)", [c.as_bytes().as_slice()]).unwrap();
+        }
+    }
     h.clear_connection(c1).unwrap();
     assert!(h.query(key(c1, "SELECT id, name FROM a")).unwrap().is_none());
-    assert!(h.keep_results_changes(c1, None, None).unwrap().is_empty());
-    assert_eq!(h.keep_results_changes(c2, None, None).unwrap().len(), 1);
-    // c2's run still holds the shared result; c1's own result is gone.
-    assert_eq!(h.result_usage().unwrap().0, 1);
+    assert_eq!(table_rows(&h, "keep_results_log"), 1, "c2's marker stays");
     assert_eq!(h.len(), 1);
 
     // Ids keep counting after a clear.
     let next = h.record_run(read(c1, "SELECT id, name FROM a", 4, answer(3, "x")));
     h.clear_all().unwrap();
     assert!(h.is_empty());
-    assert_eq!(h.result_usage().unwrap().0, 0);
+    assert_eq!(table_rows(&h, "keep_results_log"), 0);
     assert!(h.record_run(read(c1, "SELECT 1", 5, count_of("1"))).0 > next.0);
 }
 
@@ -611,7 +551,7 @@ fn a_schema_1_file_gets_the_new_columns() {
     let id = h.record_run(read(c, "SELECT 1", 1, count_of("1")));
     assert_eq!(id.0, 8, "numbered after the runs already there");
     h.flush();
-    assert_eq!(h.run(id).unwrap().expect("run").shape, ResultShape::Cell);
+    assert_eq!(h.run(id).unwrap().expect("run").command.as_deref(), Some("SELECT 1"));
 }
 
 // ---------------------------------------------------------------------------
@@ -979,8 +919,7 @@ fn failed(conn: uuid::Uuid, sql: &str, at: i64) -> NewRun {
         rows: None,
         summary: "ERROR 42P01: relation does not exist".into(),
         error: Some("ERROR 42P01: relation does not exist".into()),
-        capture: Capture::NotRead,
-        ..read(conn, sql, at, CapturedResult::default())
+        ..read(conn, sql, at, 0)
     }
 }
 
@@ -1070,8 +1009,8 @@ fn another_handles_writes_refresh_the_suggestions() {
 }
 
 /// Phase 15a: a merge moves one connection's history to the other. Queries
-/// are rehashed; one both ran merges (runs joined, counts added); names and
-/// kept results follow; Undo splits them back and nothing is lost.
+/// are rehashed; one both ran merges (runs joined, counts added); names
+/// follow; Undo splits them back and nothing is lost.
 #[test]
 fn move_connection_rehashes_merges_and_undoes() {
     let (_d, h) = open(HistoryLimits::default());
@@ -1104,8 +1043,6 @@ fn move_connection_rehashes_merges_and_undoes() {
     assert_eq!(h.name_record(to, "Orders").unwrap().map(|r| r.by), Some(NamedBy::Jnana), "the kept name wins");
     assert!(h.name_record(from, "Orders").unwrap().is_none());
     assert_eq!(total_runs(other), 1, "other connections untouched");
-    // The kept results came along with their runs.
-    assert!(runs_of(orders.key).iter().all(|r| matches!(r.result, ResultState::Kept(_))), "{:?}", runs_of(orders.key));
 
     // Undo: both histories as they were.
     h.undo_move(&moved).unwrap();

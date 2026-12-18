@@ -36,6 +36,9 @@ const COMPONENTS: &[(&str, &[&str])] = &[
         &[
             "actor_tone", "time", "place", "sentence", "why", "quote", "stamp", "facts", "pointer", "answer", "answer_open", "on_answer", "mark", "compact", "quiet", "rail",
             "rail_end", "selected", "step", "on_click", "in_run", "diff", "told",
+            // Phase 23: the server's own words on a failed step (meaning,
+            // like ActivityRunRow's `server`).
+            "server",
         ],
     ),
     ("RailHead::new", &["meta", "why"]),

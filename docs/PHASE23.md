@@ -150,6 +150,14 @@ Follow-ups found while building the phase, each left out on purpose:
   the code returns. If Jnana quits while those statements run, the record reads
   "Completed" on the next launch. The fix is a stored
   `Completed { still_running }`, updated when the statements end or Jnana quits.
+- **Earlier result sets of a whole-file run cannot be reached.** The user had
+  the "Ran n statements" receipt and the "Statement x of n" drop-down removed
+  (18 Dec 2026) and will design their replacement later. After a whole-file
+  run the grid shows the last statement that returned rows, else the last
+  statement. Nothing switches it to an earlier statement's rows; selecting a
+  run's row in the docked Activity does not change the grid. Re-running the
+  one statement executes it again. The count of statements run, and "2 of 5"
+  for a stopped script, are shown nowhere.
 - **A cancel cannot be observed in a headless test.** `QueryTab::cancel_by`
   sends the cancel through `jnana_ui::on_tokio`, outside gpui's deterministic
   scheduler, so a test that presses Esc and then reads `probe.cancels()` races
@@ -164,6 +172,31 @@ Follow-ups found while building the phase, each left out on purpose:
 - **Narrow panels.** Below about 520 px every columned `QueryRow` gives its
   name and SQL no width. Older than this phase; the docked panel does not reach
   that width today.
+- **Result history and result comparison are removed** (the user's decision,
+  18 Dec 2026). The Result history tab, its comparison of two runs, every
+  entry point to it (the palette's "Show result history" and "Show all runs",
+  the editor menu item, the History button on a result's status row,
+  Activity's "Show runs", the terminal block's menu item) and the automation
+  tool `history_read` are gone, with the `crates/history` crate. Jnana **no
+  longer saves result sets**, and the palette's query preview no longer says
+  how many results were kept. The kept-result preferences ("Keep a result up
+  to", "All kept results", "Keep results per connection") are gone. History,
+  the store, stays: run records, statement names, the palette's Queries (⌘Y),
+  recent and often-used suggestions, the terminal's shared history,
+  `recent_runs`, `history_search` and Clear history. A saved session that had
+  a Result history tab open still restores; that tab is skipped.
+- **Result sets already saved stay on disk.** The user chose to leave the
+  ones in `history.db` untouched, not to delete them at launch or migrate the
+  schema. Nothing can display them any more, and they are unencrypted real
+  data (mode 0600, Production included) that nothing prunes except the run
+  limit; **Clear history** in Preferences is the way to remove them. A later
+  phase may drop the result tables and compact the file, once the user says
+  they are not wanted.
+- **For the release notes of the next alpha.** Say that users who had kept
+  results lose the ability to view them, and that the data stays on disk until
+  they clear history. Also say that the Result history tab, Compare and
+  `history_read` are gone, and that the Keep results switch and the kept-result
+  limits in Preferences are gone with them.
 
 ## Boards
 

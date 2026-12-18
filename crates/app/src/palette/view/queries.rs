@@ -140,7 +140,7 @@ impl PaletteView {
     }
 
     /// The preview's buttons, as drawn: Open (primary, Enter), Run it
-    /// (⌘Enter), Rename…, Show all runs, Copy SQL (⌘C).
+    /// (⌘Enter), Rename…, Copy SQL (⌘C).
     pub(super) fn render_query_actions(&self, item: &Item, cx: &mut Context<Self>) -> AnyElement {
         let theme = cx.theme().clone();
         h_flex()

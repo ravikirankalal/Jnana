@@ -1,6 +1,7 @@
 //! The signal that history was cleared (phase 7, decision 7): Preferences ›
 //! History › Clear history… sets it once the store has committed the clear,
-//! and whatever shows history (a result history tab) observes it and reloads.
+//! and whatever shows history (a query tab's suggestions, a terminal's
+//! recall) observes it and reloads.
 //!
 //! ```ignore
 //! cx.observe_global::<HistoryCleared>(|this, cx| {

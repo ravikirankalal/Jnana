@@ -2972,7 +2972,7 @@ pub(super) fn read_call(tab: &Entity<TerminalTab>, since: u64, step: Option<u32>
     })
 }
 
-/// The latest runs in Result history on connections the agent may see
+/// The latest runs History recorded on connections the agent may see
 /// (any author: the user's runs too), newest first.
 fn recent_runs(args: &Value, cx: &mut AsyncApp) -> Res {
     let limit = args.get("limit").and_then(Value::as_u64).unwrap_or(20).min(200) as usize;
@@ -2984,7 +2984,7 @@ fn recent_runs(args: &Value, cx: &mut AsyncApp) -> Res {
             None => None,
         };
         let Some(history) = StatementLog::global(cx).read(cx).history() else {
-            return Ok(json!({ "runs": [], "note": "Result history is off or not open" }));
+            return Ok(json!({ "runs": [], "note": "Jnana's run history isn't available (it couldn't be opened), so no runs can be listed" }));
         };
         let runs: Vec<Value> = history
             .recent(only, limit * 4)
@@ -3067,7 +3067,7 @@ pub fn tool_list() -> Vec<Value> {
         }),
         json!({
             "name": "recent_runs",
-            "description": "The latest runs kept in Result history (the user's and yours) on connections you may use, newest first: when, connection, SQL, outcome.",
+            "description": "The latest runs Jnana recorded (the user's and yours) on connections you may use, newest first: when, connection, SQL, outcome (ok, summary, elapsed_ms). Run records only: no result rows.",
             "inputSchema": {
                 "type": "object",
                 "properties": {

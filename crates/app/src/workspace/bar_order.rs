@@ -1,13 +1,13 @@
 //! One order for a connection's tab bar (the user, 16 Dec: "the terminal
 //! tabs are sticking to the right. Make them behave like regular tabs").
 //!
-//! After the pinned scratch tab, query, file, table, terminal and history
-//! tabs share one list, in the order they opened: a new tab goes after the
-//! bar's last tab, whatever its kind. The bar, its clicks, ⌘⇧[ ⌘⇧], the
-//! tab list, Close tabs to the right and session.txt all read this order.
+//! After the pinned scratch tab, query, file, table and terminal tabs share
+//! one list, in the order they opened: a new tab goes after the bar's last
+//! tab, whatever its kind. The bar, its clicks, ⌘⇧[ ⌘⇧], the tab list,
+//! Close tabs to the right and session.txt all read this order.
 //!
 //! The tabs themselves stay where they are kept (`ConnTabs` for query tabs,
-//! `terminals`, `histories`); this keeps only their order, by entity id. A
+//! `terminals`); this keeps only their order, by entity id. A
 //! tab it hasn't seen (none should be) goes last, in the old order.
 
 use gpui_kit::{Entity, EntityId};
@@ -21,7 +21,6 @@ use super::Workspace;
 pub(crate) enum BarTab {
     Query(Entity<QueryTab>),
     Terminal(Entity<jnana_terminal::TerminalTab>),
-    History(Entity<jnana_history::HistoryTab>),
 }
 
 impl BarTab {
@@ -29,7 +28,6 @@ impl BarTab {
         match self {
             BarTab::Query(t) => t.entity_id(),
             BarTab::Terminal(t) => t.entity_id(),
-            BarTab::History(t) => t.entity_id(),
         }
     }
 }
@@ -85,7 +83,6 @@ impl Workspace {
             items.extend(conn.queries.iter().map(|q| (q.entity_id(), BarTab::Query(q.clone()))));
         }
         items.extend(self.terminals_of(connection).into_iter().map(|t| (t.entity_id(), BarTab::Terminal(t))));
-        items.extend(self.histories_of(connection).into_iter().map(|h| (h.entity_id(), BarTab::History(h))));
         let order = self.bar_order.get(&connection).map(Vec::as_slice).unwrap_or_default();
         in_order(items, order)
     }
@@ -145,10 +142,6 @@ impl Workspace {
             BarTab::Terminal(t) => {
                 let t = t.clone();
                 self.select_terminal(&t, window, cx);
-            }
-            BarTab::History(h) => {
-                let h = h.clone();
-                self.select_history(&h, window, cx);
             }
         }
     }

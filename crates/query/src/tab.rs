@@ -53,7 +53,7 @@ use crate::complete::SqlCompletions;
 use crate::export::ExportFormat;
 use crate::formats::{FormatOptions, ResultRows, TextFormat};
 use crate::plan::PlanGrid;
-use crate::logic::{RunTally, StepMark, derive_title, export_table_name, extra_keyword_ranges, format_sql, quoted_ident_ranges};
+use crate::logic::{derive_title, export_table_name, extra_keyword_ranges, format_sql, quoted_ident_ranges};
 use crate::messages::{self, Message, Tone};
 use crate::pins;
 use crate::file::ScriptFile;
@@ -70,7 +70,6 @@ pub use gate_ui::{confirmation_buttons, confirmation_question, CONFIRM_CANCEL};
 mod gutter;
 mod history_ui;
 use history_ui::editor_context_menu;
-pub use history_ui::ShowStatementHistory;
 mod session_ui;
 pub use gutter::GutterBadge;
 pub use session_ui::{LostStrip, NotRestored, Replay};
@@ -116,12 +115,6 @@ const TABLE_TAB_CONTEXT: &str = jnana_ui::actions::TABLE_CONTEXT;
 /// How long the Copy button says what it copied.
 const COPIED_FOR: Duration = Duration::from_secs(2);
 
-/// Height of one statement row in the opened "Ran n statements" list (rem).
-const RUN_STEP_HEIGHT: f32 = 1.625;
-/// Statement rows the opened list shows before it scrolls, so the grid
-/// below keeps its room.
-const RUN_STEPS_VISIBLE: f32 = 8.;
-
 /// The SQL editor's rows: 20 px for the default 13 px font, in proportion
 /// for other sizes.
 const EDITOR_LINE_HEIGHT: f32 = 20. / 13.;
@@ -164,10 +157,6 @@ pub enum QueryTabEvent {
     /// A tab link in the waiting panel: the window brings that tab to the
     /// front.
     ShowTab(gpui_kit::EntityId),
-    /// "Show result history" ([`ShowStatementHistory`]): the window opens the run
-    /// history of `key` (the statement at the cursor, or the shown result's)
-    /// on `connection`; `sql` is that statement, for a history with no runs.
-    ShowHistory { connection: Uuid, key: jnana_db::history::QueryKey, sql: String },
     /// The agent strip's Step chip: the window shows that step on the
     /// Agent page.
     ShowAgentStep(u32),
@@ -503,10 +492,6 @@ pub struct QueryTab {
     /// Where the next run comes from instead of the tab (a palette run):
     /// kept while the run waits for a connection, cleared once it is sent.
     next_run_source: Option<jnana_db::history::RunSource>,
-    /// Runs History holds of the shown result's statement (the receipt's
-    /// History button), and the read of it under way.
-    history_count: Option<(jnana_db::history::QueryKey, u64)>,
-    history_count_task: Option<Task<()>>,
     /// The window the tab lives in, to reload text the watcher reports.
     window_handle: gpui_kit::AnyWindowHandle,
     /// What each run asked for (the SQL of a table query, else the kind), so
@@ -646,10 +631,6 @@ pub struct QueryTab {
     custom_title: Option<SharedString>,
     /// Long lines wrap in the editor.
     word_wrap: bool,
-    /// The status row over the output is open to its statements.
-    steps_open: bool,
-    /// Statements the last run was asked to send.
-    run_total: usize,
     /// The Results output shows the selected result as text.
     raw: bool,
     raw_format: TextFormat,
@@ -854,8 +835,6 @@ impl QueryTab {
             file_detached: false,
             scratch: false,
             next_run_source: None,
-            history_count: None,
-            history_count_task: None,
             window_handle: window.window_handle(),
             #[cfg(any(test, feature = "test-support"))]
             run_requests: Vec::new(),
@@ -915,8 +894,6 @@ impl QueryTab {
             suggest: ghost::EditorSuggest::new(completions, strike),
             custom_title: None,
             word_wrap: false,
-            steps_open: false,
-            run_total: 0,
             raw: false,
             raw_format: TextFormat::TextTable,
             raw_wrap: false,
@@ -1577,7 +1554,7 @@ impl QueryTab {
                     }
                     Err(e) => {
                         let what = if analyze { "Explain analyze failed" } else { "Explain failed" };
-                        this.show_driver_problem(what, format!("{e:#}"), cx);
+                        this.show_driver_problem(what, format!("{e:#}"), None, cx);
                     }
                 }
                 cx.notify();
@@ -1685,7 +1662,7 @@ impl QueryTab {
 
     fn acquire_failed(&mut self, e: AcquireError, cx: &mut Context<Self>) {
         match e {
-            AcquireError::Open(e) => self.show_driver_problem("Couldn’t open a connection", e, cx),
+            AcquireError::Open(e) => self.show_driver_problem("Couldn’t open a connection", e, None, cx),
             AcquireError::Closed => self.show_problem("Not connected", Some("Connect, then run again.".into()), cx),
         }
     }
@@ -2108,7 +2085,24 @@ impl QueryTab {
             }
             ConnStatus::Failed(e) => {
                 self.pending = None;
-                self.show_driver_problem("Couldn’t connect", e, cx);
+                // Named, as board q23-not-sent shows: with several
+                // connections open, "Couldn't connect" alone doesn't say
+                // which one wouldn't (QA 24).
+                let title = match ConnectionRegistry::global(cx).read(cx).profile(*id).map(|p| p.display_name()) {
+                    Some(name) if !name.is_empty() => format!("Couldn’t connect to {name}"),
+                    _ => "Couldn’t connect".to_string(),
+                };
+                // The statement the run would have sent first, under the
+                // row: the summary row stands for statement 1, so without
+                // it the user is told a statement wasn't sent and never
+                // shown which (QA 24).
+                let sql = match kind {
+                    RunKind::Numbered(n) => self.statement_sql(n, cx),
+                    RunKind::Range(first, _) => self.statement_sql(first, cx),
+                    RunKind::Script => self.statement_sql(0, cx),
+                    RunKind::Statement | RunKind::Table => None,
+                };
+                self.show_driver_problem(&title, e, sql, cx);
             }
             _ => {}
         }
@@ -2124,10 +2118,12 @@ impl QueryTab {
     }
 
     /// A connect that failed: the driver's own text, quoted as the
-    /// driver's, with Reconnect and run again (phase 23).
-    fn show_driver_problem(&mut self, title: &str, error: String, cx: &mut Context<Self>) {
+    /// driver's, with Reconnect and run again (phase 23). `sql`: the
+    /// statement that never went, under the row as board `q23-not-sent`
+    /// shows and as a refusal's row already does (QA 24).
+    fn show_driver_problem(&mut self, title: &str, error: String, sql: Option<String>, cx: &mut Context<Self>) {
         self.messages = vec![Message::new(Tone::Error, title, Some(error.clone())).with_problem(messages::Problem::Connect)];
-        self.push_not_sent(not_sent::from_driver(title, &error), cx);
+        self.push_not_sent(not_sent::from_driver(title, &error).statement(sql), cx);
         cx.notify();
     }
 
@@ -2513,7 +2509,7 @@ impl QueryTab {
                 }
             }
         });
-        self.begin_outputs(total);
+        self.begin_outputs();
         self.run_kind = Some(kind);
         self.run_base = base;
         self.file_marks = matches!(kind, RunKind::Script | RunKind::Range(..)) || (self.file_marks && self.stmt_offset > 0);
@@ -2532,13 +2528,12 @@ impl QueryTab {
         cx.notify();
     }
 
-    /// Clears the last run's output for a run of `total` statements.
-    fn begin_outputs(&mut self, total: usize) {
+    /// Clears the last run's output.
+    fn begin_outputs(&mut self) {
         // The statement a file run stopped at adds its result after the
         // ones before it.
         if std::mem::take(&mut self.append_outputs) {
             self.stmt_offset = self.outputs.len();
-            self.run_total = self.outputs.len() + total;
             self.table_subscription = None;
             return;
         }
@@ -2558,8 +2553,6 @@ impl QueryTab {
         self.messages.clear();
         // The tab's own rows belong to one run, as its messages do.
         self.clear_not_sent();
-        self.run_total = total;
-        self.steps_open = false;
         // A run's output is the next thing to read.
         if self.panel == PanelSize::Collapsed {
             self.panel = PanelSize::Normal;
@@ -2853,7 +2846,6 @@ impl QueryTab {
     fn select_output(&mut self, ix: usize, window: &mut Window, cx: &mut Context<Self>) {
         self.selected_output = ix;
         self.context_menu = None;
-        self.refresh_history_count(cx);
         self.table_subscription = self.selected_table().map(|table| {
             cx.subscribe_in(&table, window, |this, table, event: &TableEvent, window, cx| match event {
                 TableEvent::RightClickedCell(_, _) => this.open_cell_menu(table.clone(), window, cx),
@@ -3372,9 +3364,6 @@ impl QueryTab {
                     .gap_1()
                     .px_1p5()
                     .items_center()
-                    // Docked beside the editor the row is narrow: the status row
-                    // lists the statements instead.
-                    .when(self.shows_output_picker() && !self.is_narrow(cx), |this| this.child(self.render_output_picker(cx)))
                     .when(self.output_kind == OutputKind::Results, |this| this.child(self.results_ui.read(cx).find_bar().clone()))
                     .children(status)
                     .child(self.render_panel_controls(cx)),
@@ -3462,60 +3451,6 @@ impl QueryTab {
         cx.notify();
     }
 
-    /// "Statement 3 of 5": the shown result's statement, numbered as in the
-    /// file when it is one of the file's statements, else within the run.
-    fn output_label(&self, ix: usize) -> (usize, usize) {
-        match self.outputs.get(ix).and_then(|o| o.statement) {
-            Some(statement) if self.statements.len() > statement => (statement + 1, self.statements.len()),
-            _ => (ix + 1, self.outputs.len()),
-        }
-    }
-
-    /// Whether the output row lists the run's results: a run of several, or
-    /// one statement of a file that has several.
-    fn shows_output_picker(&self) -> bool {
-        self.outputs.len() > 1
-            || (self.statements.len() > 1 && self.outputs.get(self.selected_output).is_some_and(|o| o.statement.is_some()))
-    }
-
-    fn render_output_picker(&self, cx: &mut Context<Self>) -> impl IntoElement {
-        let current = &self.outputs[self.selected_output];
-        let (number, total) = self.output_label(self.selected_output);
-        let label = format!("Statement {number} of {total}");
-        let items: Vec<(usize, String)> = self
-            .outputs
-            .iter()
-            .enumerate()
-            .map(|(i, o)| {
-                // A named statement reads by its name (phase 12, board FileScript).
-                let name = o.statement.and_then(|ix| self.statements.get(ix)).and_then(|s| s.name());
-                let summary = output_summary(o, cx);
-                let text = match name {
-                    Some(name) => format!("{}  {name} · {summary}", self.output_label(i).0),
-                    None => format!("{}  {summary}", self.output_label(i).0),
-                };
-                (i, text)
-            })
-            .collect();
-        let entity = cx.entity().downgrade();
-        Button::new("output-picker")
-            .small()
-            .ghost()
-            .label(label)
-            .dropdown_caret(true)
-            .tooltip(SharedString::from(single_line(&current.sql, 120)))
-            .dropdown_menu(move |mut menu, _, _| {
-                for (i, text) in &items {
-                    let i = *i;
-                    let entity = entity.clone();
-                    menu = menu.item(PopupMenuItem::new(text.clone()).on_click(move |_, window, cx| {
-                        _ = entity.update(cx, |this, cx| this.select_output(i, window, cx));
-                    }));
-                }
-                menu
-            })
-    }
-
     /// "Running statement 3…" while a statement of the file runs (else
     /// "Running…"), "Cancelling…" once cancel was asked. No row count or
     /// clock: the rows shown may be an earlier statement's, and the gutter's
@@ -3572,19 +3507,16 @@ impl QueryTab {
                             .tooltip_with_action("Show raw results", &ToggleRawResults, Some(QUERY_CONTEXT))
                             .on_click(cx.listener(|this, _, window, cx| this.toggle_raw(window, cx))),
                     )
-                    .child(self.render_copy_button(n, selected, cx))
-                    .children(self.render_history_button(cx));
+                    .child(self.render_copy_button(n, selected, cx));
                 row = row.when(!self.is_narrow(cx), |row| row.child(self.render_export_button(cx)));
             }
             OutputBody::Affected(n) => {
                 row = row.child(text(format!("{} {}", fmt::count(*n), if *n == 1 { "row affected" } else { "rows affected" }))).child(duration);
-                row = row.children(self.render_history_button(cx));
             }
             OutputBody::Error => {
                 row = row
                     .child(h_flex().px_1().gap_1().text_color(theme.danger).child(Icon::new(AppIcon::Error).xsmall()).child("Failed"))
                     .child(duration);
-                row = row.children(self.render_history_button(cx));
             }
             OutputBody::Pending => return None,
         }
@@ -3610,24 +3542,6 @@ impl QueryTab {
                 menu
             })
             .into_any_element()
-    }
-
-    /// "History 48" on the receipt: the run history of the shown result's
-    /// statement. Shown once History has counted at least one run.
-    fn render_history_button(&self, cx: &mut Context<Self>) -> Option<gpui_kit::AnyElement> {
-        let count = self.shown_history_count(cx).filter(|n| *n > 0)?;
-        let muted = cx.theme().muted_foreground;
-        Some(
-            Button::new("receipt-history")
-                .ghost()
-                .small()
-                .icon(AppIcon::ResultHistory)
-                .label("Result history")
-                .child(div().text_color(muted).child(SharedString::from(fmt::count(count))))
-                .tooltip("Show result history")
-                .on_click(cx.listener(|this, _, _, cx| this.show_output_history(cx)))
-                .into_any_element(),
-        )
     }
 
     /// "Copy ⌄" and its menu: which rows, the format (choosing one copies),
@@ -3969,131 +3883,6 @@ impl QueryTab {
         )
     }
 
-    /// How each statement of the last run came out.
-    fn step_marks(&self, cx: &App) -> Vec<StepMark> {
-        self.outputs.iter().map(|o| step_mark(o, cx)).collect()
-    }
-
-    /// "✓ Ran 3 statements · 1 warning ›" between the output's tab row and the
-    /// grid, after a run of several statements or one that warned. It opens to
-    /// one line per statement; picking one shows its result.
-    fn render_status_row(&self, cx: &mut Context<Self>) -> Option<gpui_kit::AnyElement> {
-        if self.running.is_some() || self.output_kind != OutputKind::Results {
-            return None;
-        }
-        let marks = self.step_marks(cx);
-        let tally = RunTally::new(&marks, self.run_total);
-        if !tally.is_worth_showing() {
-            return None;
-        }
-        let theme = cx.theme().clone();
-        let open = self.steps_open;
-        let (icon, color) = if tally.failed() > 0 { (AppIcon::Error, theme.danger) } else { (AppIcon::Success, theme.success) };
-        let separator = || div().text_color(theme.muted_foreground).child("·");
-        let row = h_flex()
-            .id("run-status")
-            .test_support()
-            .aria_expanded(open)
-            .flex_none()
-            .w_full()
-            .h(rems(1.75))
-            .px_3()
-            .gap_1p5()
-            .items_center()
-            .text_xs()
-            .text_color(theme.muted_foreground)
-            .border_b_1()
-            .border_color(if open { theme.transparent } else { theme.border })
-            .when(open, |row| row.bg(theme.title_bar))
-            .hover(|style| style.bg(theme.accent))
-            .active(|style| style.bg(theme.secondary_active))
-            .cursor_default()
-            .child(Icon::new(icon).xsmall().text_color(color))
-            .child(tally.headline())
-            .when_some(tally.failed_label(), |row, text| row.child(separator()).child(div().text_color(theme.danger).child(text)))
-            .when_some(tally.warnings_label(), |row, text| row.child(separator()).child(div().text_color(theme.warning).child(text)))
-            .child(Icon::new(if open { IconName::ChevronDown } else { IconName::ChevronRight }).xsmall())
-            .on_click(cx.listener(|this, _, _, cx| {
-                this.steps_open = !this.steps_open;
-                cx.notify();
-            }));
-        let steps = open.then(|| {
-            // At most RUN_STEPS_VISIBLE rows, the rest scroll: a long script
-            // otherwise pushed the grid out of the output area.
-            let list = v_flex()
-                .id("run-steps")
-                .flex_none()
-                .max_h(rems(RUN_STEP_HEIGHT * RUN_STEPS_VISIBLE))
-                .overflow_y_scroll()
-                .children(self.outputs.iter().zip(marks.iter()).enumerate().map(|(ix, (output, mark))| {
-                    let (icon, color) = match mark {
-                        StepMark::Ok => (AppIcon::Success, theme.success),
-                        StepMark::Warning => (AppIcon::Warning, theme.warning),
-                        StepMark::Failed => (AppIcon::Error, theme.danger),
-                        StepMark::Pending => (AppIcon::Info, theme.muted_foreground),
-                    };
-                    let selected = ix == self.selected_output;
-                    h_flex()
-                        .id(("run-step", ix))
-                        .test_support()
-                        .flex_none()
-                        .h(rems(RUN_STEP_HEIGHT))
-                        .pl(rems(0.875))
-                        .pr_3()
-                        .gap_2p5()
-                        .items_center()
-                        .text_xs()
-                        .when(selected, |row| row.bg(theme.muted))
-                        .hover(|style| style.bg(theme.accent))
-                        .cursor_default()
-                        .child(Icon::new(icon).xsmall().flex_none().text_color(color))
-                        .child(
-                            div()
-                                .flex_1()
-                                .min_w_0()
-                                .truncate()
-                                .font_family(theme.mono_font_family.clone())
-                                .child(SharedString::from(single_line(&output.sql, 200))),
-                        )
-                        .child(
-                            div()
-                                .flex_none()
-                                .text_color(if *mark == StepMark::Ok { theme.muted_foreground } else { color })
-                                .child(SharedString::from(step_result(output, cx))),
-                        )
-                        .child(
-                            div()
-                                .flex_none()
-                                .w(rems(4.))
-                                .text_right()
-                                .text_color(theme.muted_foreground)
-                                .child(SharedString::from(fmt::duration(output.elapsed))),
-                        )
-                        .on_click(cx.listener(move |this, _, window, cx| this.select_output(ix, window, cx)))
-                }));
-            v_flex()
-                .flex_none()
-                .pt_1()
-                .pb_1p5()
-                .bg(theme.title_bar)
-                .border_b_1()
-                .border_color(theme.border)
-                .child(list)
-                .child(
-                    div()
-                        .pt_1()
-                        .pl(rems(2.375))
-                        .text_xs()
-                        .text_color(theme.muted_foreground)
-                        .child(SharedString::from(format!(
-                            "{} and what the server said about them are in Activity, below.",
-                            if self.outputs.len() == 1 { "The statement".to_string() } else { format!("All {} statements", self.outputs.len()) }
-                        ))),
-                )
-        });
-        Some(v_flex().flex_none().child(row).children(steps).into_any_element())
-    }
-
 }
 
 /// The banner of a tab that a merge made read only (phase 15c), in the
@@ -4176,54 +3965,6 @@ fn split_duration(s: &str) -> (String, &'static str) {
         }
     }
     (s.to_string(), "")
-}
-
-fn single_line(s: &str, max: usize) -> String {
-    let joined = s.split_whitespace().collect::<Vec<_>>().join(" ");
-    if joined.chars().count() > max {
-        let mut t: String = joined.chars().take(max - 1).collect();
-        t.push('…');
-        t
-    } else {
-        joined
-    }
-}
-
-fn output_summary(o: &StatementOutput, cx: &App) -> String {
-    let what = match &o.body {
-        OutputBody::Rows(t) => {
-            let n = t.read(cx).delegate().row_count();
-            format!("{} row{}", fmt::count(n as u64), if n == 1 { "" } else { "s" })
-        }
-        OutputBody::Affected(n) => format!("{} affected", fmt::count(*n)),
-        OutputBody::Error => "failed".into(),
-        OutputBody::Pending => "running".into(),
-    };
-    format!("{} · {what}", single_line(&o.sql, 60))
-}
-
-fn step_mark(output: &StatementOutput, cx: &App) -> StepMark {
-    match &output.body {
-        OutputBody::Rows(t) if t.read(cx).delegate().truncated() => StepMark::Warning,
-        OutputBody::Rows(_) | OutputBody::Affected(_) => StepMark::Ok,
-        OutputBody::Error => StepMark::Failed,
-        OutputBody::Pending => StepMark::Pending,
-    }
-}
-
-/// "20 rows", "1 row affected", "1,000 rows · stopped at the limit", "failed".
-fn step_result(output: &StatementOutput, cx: &App) -> String {
-    match &output.body {
-        OutputBody::Rows(t) => {
-            let grid = t.read(cx).delegate();
-            let n = grid.row_count();
-            let rows = format!("{} row{}", fmt::count(n as u64), if n == 1 { "" } else { "s" });
-            if grid.truncated() { format!("{rows} · stopped at the row limit") } else { rows }
-        }
-        OutputBody::Affected(n) => format!("{} row{} affected", fmt::count(*n), if *n == 1 { "" } else { "s" }),
-        OutputBody::Error => "failed".into(),
-        OutputBody::Pending => "no answer".into(),
-    }
 }
 
 fn empty_state(content: impl IntoElement, cx: &App) -> impl IntoElement {
@@ -4337,7 +4078,6 @@ impl Render for QueryTab {
         };
         let running = self.running.is_some();
         let panel = self.panel;
-        let status_row = self.render_status_row(cx);
         let commit_strip = self.render_commit_strip(cx);
         // Commit and Roll back stay reachable with the output collapsed:
         // the strip then sits right under the output bar.
@@ -4358,7 +4098,6 @@ impl Render for QueryTab {
                         .border_color(theme.border)
                         .children(lost_strip)
                         .children(commit_strip)
-                        .children(status_row)
                         .child(div().flex_1().min_h_0().child(output))
                         .when(running, |this| {
                             this.child(
@@ -4459,7 +4198,6 @@ impl Render for QueryTab {
                     this.rename_query_at(start, window, cx);
                 }
             }))
-            .on_action(cx.listener(Self::on_show_statement_history))
             .on_action(cx.listener(Self::on_cancel))
             .on_action(cx.listener(|this, _: &jnana_ui::actions::ToggleEditMode, window, cx| {
                 this.results_ui.update(cx, |c, cx| c.toggle_edit(window, cx));
@@ -4562,11 +4300,5 @@ mod tests {
         assert_eq!(running_label(false, Some(3)), "Running statement 3…");
         assert_eq!(running_label(false, None), "Running…");
         assert_eq!(running_label(true, Some(3)), "Cancelling…");
-    }
-
-    #[test]
-    fn summaries_fold_whitespace() {
-        assert_eq!(single_line("SELECT *\n  FROM t", 100), "SELECT * FROM t");
-        assert_eq!(single_line("abcdef", 4), "abc…");
     }
 }

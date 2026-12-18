@@ -142,7 +142,6 @@ pub fn oracle_read_only_advice(p: &ConnectionProfile) -> Option<Advice> {
 /// Board AC: the Safety page's one-line hints (the rest is in each ⓘ).
 pub const READ_ONLY_HINT: &str = "Reads only, for you and agents";
 pub const RECONNECT_SHORT: &str = "Production starts on Manual";
-pub const KEEP_RESULTS_SHORT: &str = "Small read results, on this machine";
 
 /// Reconnect's ⓘ (approved mockup 3.0d's hint).
 pub const RECONNECT_HINT: &str = "Manual: after a lost session nothing runs until you choose Reconnect, and you see what was lost first. Automatic: the next statement reconnects. Production connections start on Manual.";
@@ -438,8 +437,9 @@ pub const POOL_NOTE_IDLE: &str = "Connections open when a run needs one. Idle on
 pub const POOL_SERVER_HINT: &str = "Each is one more connection on the server, so keep the total within its limit.";
 
 /// Whether saving `new` over `old` on an open connection needs a
-/// reconnect: any change but the query connection limit, Keep results, the
-/// name and the tab colour, which apply at once ("Save").
+/// reconnect: any change but the query connection limit, the name and the
+/// tab colour, which apply at once ("Save"). The unused Keep results flag
+/// (phase 23: nothing reads it) never asks either.
 pub fn needs_reconnect(old: &ConnectionProfile, new: &ConnectionProfile) -> bool {
     let mut same = old.clone();
     same.max_sessions = new.max_sessions;
@@ -454,10 +454,6 @@ pub fn needs_reconnect(old: &ConnectionProfile, new: &ConnectionProfile) -> bool
     same != *new
 }
 
-/// Keep results in the connection dialog's Safety section and in
-/// Preferences › History (phase 7, decision 7).
-pub const KEEP_RESULTS_LABEL: &str = "Keep results";
-pub const KEEP_RESULTS_HINT: &str = "History keeps small read results of this connection on this machine. Run records are kept either way; turning it off keeps no new rows.";
 
 /// The Sessions input's text, clamped to 1–16 (on blur); unreadable text
 /// keeps `current`.
@@ -493,9 +489,6 @@ pub fn section_summary(key: SectionKey, p: &ConnectionProfile, tns_count: usize)
             }
             if let Some(t) = p.statement_timeout {
                 parts.push(format!("{} timeout", timeout_label(t)));
-            }
-            if !p.keep_results {
-                parts.push("Results not kept".into());
             }
             if parts.is_empty() { "Defaults".into() } else { parts.join(" · ") }
         }
@@ -703,7 +696,6 @@ pub fn changes(old: &ConnectionProfile, new: &ConnectionProfile) -> Vec<Change> 
     push("Client key", opt(&old.client_key), opt(&new.client_key));
     let on = |b: bool| if b { "On".to_string() } else { "Off".to_string() };
     push("Read-only", on(old.read_only), on(new.read_only));
-    push("Keep results", on(old.keep_results), on(new.keep_results));
     push("Reconnect", old.reconnect.label().into(), new.reconnect.label().into());
     push("Query connections", old.max_sessions.to_string(), new.max_sessions.to_string());
     let rows = |n: Option<usize>| n.map(thousands).unwrap_or_else(|| "Default".into());
@@ -1019,18 +1011,38 @@ mod tests {
     }
 
     #[test]
-    fn keep_results_applies_at_once_and_shows_when_off() {
+    fn confirm_commits_applies_without_a_reconnect() {
         let p = pg();
-        assert!(p.keep_results, "on by default");
-        let mut q = p.clone();
-        q.keep_results = false;
-        assert!(!needs_reconnect(&p, &q), "Keep results applies without a reconnect");
         let mut r = p.clone();
         r.confirm_commits = !p.confirm_commits;
         assert!(!needs_reconnect(&p, &r), "Confirm commits applies from the next statement (13 Dec)");
-        let c = changes(&p, &q);
-        assert!(c.iter().any(|c| c.label == "Keep results" && c.old == "On" && c.new == "Off"), "{c:?}");
-        assert!(section_summary(SectionKey::Safety, &q, 0).contains("Results not kept"));
-        assert!(!section_summary(SectionKey::Safety, &p, 0).contains("Results not kept"));
+    }
+
+    /// Phase 23 removed Keep results with Result history: the profile's flag
+    /// still loads from a saved file and saves back unchanged (so a file
+    /// opens in older builds and newer ones alike), and the dialog never
+    /// mentions it: not in the Safety summary, not in the changes list, and
+    /// it never asks for a reconnect.
+    #[test]
+    fn keep_results_still_loads_and_saves_but_the_dialog_never_mentions_it() {
+        for keep in [true, false] {
+            let mut p = pg();
+            p.keep_results = keep;
+            let json = serde_json::to_string(&p).unwrap();
+            assert!(json.contains(&format!("\"keep_results\":{keep}")), "saved as it was: {json}");
+            let back: ConnectionProfile = serde_json::from_str(&json).unwrap();
+            assert_eq!(back.keep_results, keep, "loads back");
+            assert_eq!(serde_json::to_string(&back).unwrap(), json, "saves back unchanged");
+
+            let mut flipped = p.clone();
+            flipped.keep_results = !keep;
+            assert!(!needs_reconnect(&p, &flipped), "never asks for a reconnect");
+            let c = changes(&p, &flipped);
+            assert!(c.is_empty(), "nothing in the changes list: {c:?}");
+            for profile in [&p, &flipped] {
+                let summary = section_summary(SectionKey::Safety, profile, 0);
+                assert!(!summary.to_lowercase().contains("result"), "the Safety summary: {summary}");
+            }
+        }
     }
 }

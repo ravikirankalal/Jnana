@@ -14,7 +14,7 @@ disagree, the guides win.
 | Always-available actions | Run (statement at cursor / selection / script), Cancel, switch connection, new tab |
 | Information needed to decide | Which server and session you are on, transaction state, what exactly ran, how long it took, how many rows, whether rows were cut off |
 | States | No connections (first run) · connecting · connected · connection failed · running · cancelled · error · empty result · truncated result · offline (server closed the session) |
-| Keyboard path | `Ctrl/⌘+Enter` run at cursor · `Ctrl/⌘+Shift+Enter` run script · `Esc` while running cancels · `Ctrl/⌘+T` new query tab · `Ctrl/⌘+W` close query tab · `Ctrl/⌘+N` new connection · `Ctrl/⌘+K` command palette (find a table, file, tab or action) · `⌘Y` (`Ctrl+H` on Windows and Linux) Recent queries, the palette's `!` scope · `` Ctrl+` `` new terminal · `Ctrl/⌘+B` toggle sidebar · `Ctrl/⌘+J` toggle Activity. Result history has no shortcut |
+| Keyboard path | `Ctrl/⌘+Enter` run at cursor · `Ctrl/⌘+Shift+Enter` run script · `Esc` while running cancels · `Ctrl/⌘+T` new query tab · `Ctrl/⌘+W` close query tab · `Ctrl/⌘+N` new connection · `Ctrl/⌘+K` command palette (find a table, file, tab or action) · `⌘Y` (`Ctrl+H` on Windows and Linux) Recent queries, the palette's `!` scope · `` Ctrl+` `` new terminal · `Ctrl/⌘+B` toggle sidebar · `Ctrl/⌘+J` toggle Activity |
 
 ## Transparency is the product
 
@@ -71,8 +71,8 @@ Documented terminal hairlines and sizes (phase 6, decision 16):
 - the gutter's transaction rail and status dot.
 
 Documented tab-strip sizes (phase 6, decision 17; one bar since phase 21):
-- **One bar** (phase 21, canvas "Jnana phase 21: tabs"): the title bar holds the current connection's tabs (scratch, query, table, terminal and Result history). There is no connection strip and no second documents strip.
-  - The scratch tab is pinned first, its icon alone, with no × and a hairline after it; ⌘W there says "The scratch tab stays open." in the status bar. It is the only pinned tab (16 Dec): after it, query, file, table, terminal and Result history tabs share one list in the order they opened, a new tab going after the last whatever its kind, so terminals no longer sit at the right end.
+- **One bar** (phase 21, canvas "Jnana phase 21: tabs"): the title bar holds the current connection's tabs (scratch, query, table and terminal; the Result history tab was removed in phase 23). There is no connection strip and no second documents strip.
+  - The scratch tab is pinned first, its icon alone, with no × and a hairline after it; ⌘W there says "The scratch tab stays open." in the status bar. It is the only pinned tab (16 Dec): after it, query, file, table and terminal tabs share one list in the order they opened, a new tab going after the last whatever its kind, so terminals no longer sit at the right end.
   - "+" opens a query tab; its ▾ offers Terminal (⌃\`), Query (⌘T) and Table or view… (⌘⌥T).
   - The left end: the window buttons, then the sidebar toggle and Back / Forward (About moved to the rail's foot in phase 21).
   - The right end (phase 21, board PL f2, f3): the tab count (faint, how many tabs the connection has), the tab list (a search field "Find a tab on {connection}", every tab with its kind icon and live mark, the front one checked, then Recently closed, what ⌘⇧T reopens) and ⋯ (one menu for the front tab of any kind: Rename tab… F2, Duplicate tab, Copy SQL, Close other tabs, Close tabs to the right, Close tab ⌘W; what doesn't apply is disabled), a hairline, then Table details and the Preferences gear (canvas 7.13). Split and Pop out are not built.
@@ -90,7 +90,7 @@ Documented tab-strip sizes (phase 6, decision 17; one bar since phase 21):
 - **The bar is 38px** (`jnana_ui::TITLE_BAR_HEIGHT`, phase 21 decision 9) and holds the kit's large tabs, **`jnana_ui::TAB_HEIGHT`** (36px, the kit's fixed large `TabVariant::Tab` height).
 - **A tab** (board PR): 12px inset (`TAB_INSET`), the 16px kind icon (`TAB_ICON`; Lucide's stroke draws 1.33px at that size), 8px, the 13px title (`TAB_LABEL_SIZE`), the 16px state slot (`TAB_STATE_SLOT`), the close button. Behind the front tab they shrink to 120px, then the bar scrolls; the front tab keeps up to 260px. The scratch tab is the kit's icon-only tab and sits outside the scrolling list, so it never scrolls away.
   - The kit's Tab forces text_sm, so titles are children (`jnana_ui::tab_label`, with the tab's `aria_label`).
-- **Kind hues** (decision 10; `jnana_ui::TabKind::hue`, fixed accents `Accent::TabTerminal`, `TabQuery`, `TabTable`): the kind icon only. Terminal violet, Query and SQL file magenta, Table or view olive; scratch and Result history ink. A back tab's icon mixes 18 % toward `title_bar`.
+- **Kind hues** (decision 10; `jnana_ui::TabKind::hue`, fixed accents `Accent::TabTerminal`, `TabQuery`, `TabTable`): the kind icon only. Terminal violet, Query and SQL file magenta, Table or view olive; scratch ink. A back tab's icon mixes 18 % toward `title_bar`.
 - **The state slot** holds the tab's one mark: the spinner while it runs, else the pin (transaction or held session), else the unsaved dot, else the unseen-results dot. The kind icon never changes. An agent's terminal adds the bare lapis bot after its violet icon.
 - **The rail** (decision 12): 44px (`RAIL_WIDTH`), 36px buttons (`RAIL_BUTTON`) holding 18px icons (`RAIL_ICON`), all on the centre line. About Jnana sits at its foot, 12px above the status bar: the brand glyph at 24px, rows `muted_foreground` at rest and `foreground` on hover, the strip always `primary`. With the panel hidden (⌘B) the rail's top shows the current connection's engine mark with its state dot over the corner; a click opens the connection header as a popover.
 
@@ -117,7 +117,6 @@ there, together.
 | Explain · plan | `list-tree` | query-tab row, palette |
 | Export | `download` | result receipt |
 | Recent queries (query history) | `rotate-ccw-clock` | palette (⌘K `!` scope), query tab, the terminal's ⌃R search |
-| Result history (the results a query kept) | `layers` | Result history tab, "Show result history" (query tab menu, receipt, terminal block, Recent queries row) |
 | Search (everything) | `search` | palette, query tab, find, the terminal's settings sheet |
 | Filter (this list) | `list-filter` | tree filter |
 | Pin column · pinned column | `pin` | result column header (always on a pinned column, on hover otherwise) |
@@ -127,17 +126,17 @@ there, together.
 | Preferences (the app's) | `settings` | query-tab row, palette |
 | One surface's own settings | `settings-2` | the terminal's settings sheet, palette |
 | Reset to defaults | `undo-2` | the terminal's settings sheet, palette |
-| Terminal | `square-terminal` | a terminal's tab, palette, Result history (a run from a terminal) |
+| Terminal | `square-terminal` | a terminal's tab, palette |
 | Query tab | `file-code` | query tab, palette |
 | Scratch file | `notebook-pen` | a connection's scratch tab (first in its strip), the palette's Scratch files in `/`, "Open in shop scratch" for a recent query with no file |
 | Switch to light theme | `sun` | palette action (shown in the dark theme) |
 | Switch to dark theme | `moon` | palette action (shown in the light theme) |
-| Success | `circle-check` | messages, connection test, statement outcome, history |
+| Success | `circle-check` | activity, connection test, statement outcome |
 | Warning | `triangle-alert` | open transaction |
-| Error | `circle-x` | messages, activity, history, status bar, connection status |
-| Info | `info` | messages |
+| Error | `circle-x` | activity, status bar, connection status, inline errors (the Messages and Result history tabs it once marked are gone, phase 23) |
+| Info | `info` | activity notes, setting rows, a cancelled table load |
 | Working | the kit's `Spinner` | connecting, running tab, test |
-| Copy · just copied | `copy` · `check` | copy commands, inspector, Result history |
+| Copy · just copied | `copy` · `check` | copy commands, inspector |
 | Insert at the cursor | `corner-down-left` | inspector column rows |
 | Raw text view | `braces` | query tab, palette |
 | Reconnect | `refresh-cw` | a failed, dropped or closed connection |
@@ -145,23 +144,20 @@ there, together.
 | A code run (braces and play, in Code block cyan; not an actor) | `jnana-code-run` | the Agent panel's run heads only |
 | Sidebar · Inspector · Output panel · Dock right | `panel-left` · `panel-right` · `panel-bottom` · `columns-2` | window toggles, palette |
 | Activity | `activity` | palette |
-| Maximize · restore | `maximize-2` · `minimize-2` | panes, Result history |
+| Maximize · restore | `maximize-2` · `minimize-2` | panes |
 | Back · forward through tabs visited | `chevron-left` · `chevron-right` | title bar, palette |
 | Format SQL · word wrap · find in the editor | `list-indent-increase` · `text-wrap` · `text-search` | editor toolbar, palette |
 | More commands for a region | `ellipsis` | query tab, Scripts, terminal |
-| Group and sort | `arrow-down-wide-narrow` | the sidebar's Group and sort menu, Result history |
+| Group and sort | `arrow-down-wide-narrow` | the sidebar's Group and sort menu |
 | Database view · Scripts view · script file | `database` · `file-text` | sidebar rail, palette |
 | Refresh · refreshing | `rotate-cw` · `loader-circle` | sidebar views, schemas, folders; the arc that spins |
-| Read-only | `lock` | Result history tab |
-| Open in a tab of its own | `square-arrow-out-up-right` | Result history (a run's SQL in a new query tab) |
-| Where a query ran from: the palette | `command` | Result history |
-| Disclosure open · closed | `chevron-down` · `chevron-right` | Result history rows |
-| Results not kept (Keep results off) | `eye-off` | Result history |
-| A statement that writes | `pencil` | Result history |
 | Compute a value (Aggregation's Σ) | `sigma` | a table tab's column menu (Count, Sum, Average) |
 | Sort mark: not sorted · ascending · descending | `arrow-up-down` · `arrow-up` · `arrow-down` | a table tab's column headers (marks grid) |
 | A column's filter mark | `funnel` | a table tab's column headers; the query bar's own Filter stays `list-filter` |
 | Open as query | the Query kind icon (`file-code`, query hue) | a table tab's path row, tab menu and palette |
+| Needs a password | `lock` | the palette's "Enter password…" |
+| Disclosure open · closed | `chevron-down` · `chevron-right` | the Disclosure component, menu parts, the terminal's menu button |
+| Edit · rename | `pencil` | a table tab's edit mode, palette Rename…, an agent's edit step |
 
 Rules:
 

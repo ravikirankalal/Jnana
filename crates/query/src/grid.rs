@@ -1243,7 +1243,13 @@ impl ResultsGrid {
         let pad = gpui_kit::component::Size::Small.table_cell_padding();
         let (pin_t, sort_t, filter_t, menu_t, ctx_t) = (table.clone(), table.clone(), table.clone(), table.clone(), table.clone());
         let (menu_name, ctx_name) = (name.clone(), name.clone());
-        let header = jnana_ui::ColumnHeader::new(format!("th-{name}"), name.clone(), type_name)
+        // Keyed on the column's index, not its name: a result set may
+        // repeat a name (`select 1 as a, 2 as a`, or a join of two tables
+        // with a column each called `id`), and two headers with one id
+        // panic as a duplicate a11y node in a debug build and silently
+        // mis-target clicks in a release one — the same defect QA 24 hit in
+        // Activity's step rows.
+        let header = jnana_ui::ColumnHeader::new(format!("th-{c}-{name}"), name.clone(), type_name)
             .pin(pinned, move |_, cx| {
                 _ = pin_t.update(cx, |t, cx| Self::change_pins(t, cx, |grid| grid.toggle_pin(c)));
             })

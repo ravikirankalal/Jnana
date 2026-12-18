@@ -820,13 +820,6 @@ fn the_column_menu_offers_the_pin_and_pins_its_own_column(cx: &mut TestAppContex
     assert_eq!(pinned(cx), Some(true), "the header's own column is pinned");
 }
 
-#[gpui_kit::test]
-fn show_history_needs_a_connection_and_a_statement(cx: &mut TestAppContext) {
-    // No connection (and so no engine): nothing to show.
-    let (tab, cx) = open(cx, |window, cx| QueryTab::new(None, FILE.into(), false, window, cx));
-    assert_eq!(tab.read_with(cx, |t, cx| t.history_target(cx)), None);
-}
-
 // --- Suggestions in the editor (phase 13b): the key table -------------------
 
 mod suggestions {

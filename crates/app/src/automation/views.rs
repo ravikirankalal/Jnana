@@ -1,13 +1,11 @@
 //! Tools for the views around the tabs: the explorer tree and the
-//! inspector, the ⌘K palette, Preferences, Activity and Result history.
+//! inspector, the ⌘K palette, Preferences and Activity.
 
 use std::time::Duration;
 
 use gpui_kit::{App, AsyncApp, Entity};
 use jnana_connections::{CatalogState, ConnectionRegistry, SchemaCatalog, StatementLog};
 use jnana_db::{Lane, Origin, Preferences};
-use jnana_history::HistoryTab;
-use jnana_history::timeline::Item as TimelineItem;
 use jnana_ui::AppPrefs;
 use serde_json::{Value, json};
 
@@ -370,7 +368,7 @@ pub(super) fn preferences_set(args: &Value, t: &Target, cx: &mut AsyncApp) -> Re
 }
 
 // ---------------------------------------------------------------------------
-// Activity and Result history
+// Activity
 // ---------------------------------------------------------------------------
 
 pub(super) fn activity_read(args: &Value, cx: &mut AsyncApp) -> Res {
@@ -409,83 +407,6 @@ pub(super) fn activity_read(args: &Value, cx: &mut AsyncApp) -> Res {
             .collect();
         json!({ "kept": { "user": user, "all": all }, "show_internal": AppPrefs::global(cx).is_show_internal(), "entries": shown })
     }))
-}
-
-fn resolve_history(args: &Value, ws: &Entity<Workspace>, cx: &App) -> Result<Entity<HistoryTab>, String> {
-    let w = ws.read(cx);
-    match args.get("history") {
-        None | Some(Value::Null) => w
-            .front_history()
-            .or_else(|| w.history_tabs().into_iter().next())
-            .ok_or_else(|| "no Result history tab is open".to_string()),
-        Some(v) => {
-            let n = v.as_u64().or_else(|| v.as_str().and_then(|s| s.trim().parse().ok()));
-            w.history_tabs()
-                .into_iter()
-                .find(|h| Some(h.entity_id().as_u64()) == n || v.as_str().is_some_and(|s| h.read(cx).title().as_ref() == s))
-                .ok_or_else(|| format!("no Result history tab {v}"))
-        }
-    }
-}
-
-pub(super) fn history_read(args: &Value, t: &Target, cx: &mut AsyncApp) -> Res {
-    let ws = workspace(t, cx)?;
-    let limit = args.get("limit").and_then(Value::as_u64).unwrap_or(100) as usize;
-    cx.update(|cx| {
-        let tab = resolve_history(args, &ws, cx)?;
-        let h = tab.read(cx);
-        let runs = h.runs();
-        let run = |i: usize| {
-            runs.get(i).map(|r| {
-                json!({
-                    "id": r.id.0,
-                    "at": r.at.to_rfc3339(),
-                    "source": format!("{:?}", r.source),
-                    "ok": r.ok,
-                    "summary": r.summary,
-                    "rows": r.rows,
-                    "affected": r.affected,
-                    "elapsed_ms": r.elapsed.as_secs_f64() * 1000.0,
-                    "change": r.change,
-                    "error": r.error.as_ref().map(|e| format!("{e:?}")),
-                })
-            })
-        };
-        let items: Vec<Value> = h
-            .items()
-            .iter()
-            .take(limit)
-            .map(|item| match item {
-                TimelineItem::Day(d) => json!({ "item": "day", "label": d }),
-                TimelineItem::Group { id, label, sub, open } => json!({ "item": "group", "id": id.0, "label": label, "sub": sub, "open": open }),
-                TimelineItem::Run { index, nested } => json!({ "item": "run", "nested": nested, "run": run(*index), "selected": runs.get(*index).map(|r| Some(r.id) == h.selected()) }),
-                TimelineItem::More { group, hidden } => json!({ "item": "more", "group": group.0, "hidden": hidden }),
-                TimelineItem::Change { older, newer, text } => json!({ "item": "change", "older": older.0, "newer": newer.0, "text": text }),
-                TimelineItem::Marker(text) => json!({ "item": "marker", "text": text }),
-                TimelineItem::Imported(text) => json!({ "item": "imported", "text": text }),
-            })
-            .collect();
-        let f = h.filters();
-        Ok(json!({
-            "history": tab.entity_id().as_u64(),
-            "title": h.title().to_string(),
-            "connection": h.connection().to_string(),
-            "sql": h.sql(),
-            "loaded": h.is_loaded(),
-            "runs": runs.len(),
-            "filters": {
-                "sources": f.sources.as_ref().map(|s| s.iter().map(|k| format!("{k:?}")).collect::<Vec<_>>()),
-                "time": format!("{:?}", f.time),
-                "outcome": format!("{:?}", f.outcome),
-                "filtered": f.is_filtered(),
-            },
-            "selected": h.selected().map(|id| id.0),
-            "comparing": h.is_comparing(),
-            "picking": h.is_picking(),
-            "compared": h.compared().map(|(a, b, shape)| json!({ "a": a.0, "b": b.0, "shape": shape.map(|s| s.label()) })),
-            "items": items,
-        }))
-    })
 }
 
 #[cfg(test)]

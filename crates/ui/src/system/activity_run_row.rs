@@ -461,7 +461,9 @@ impl RenderOnce for ActivityRunRow {
             }))
         });
         let more = self.on_menu.clone().map(|menu| {
-            Button::new(("activity-more", ix)).ghost().xsmall().icon(AppIcon::More).mt_1().on_click(move |e: &ClickEvent, window, cx| {
+            // Icon-only, so it is named for assistive technology (and for
+            // a click by element, which aims by name).
+            Button::new(("activity-more", ix)).ghost().xsmall().icon(AppIcon::More).accessibility_label("Row actions").mt_1().on_click(move |e: &ClickEvent, window, cx| {
                 cx.stop_propagation();
                 menu(e.position(), window, cx);
             })

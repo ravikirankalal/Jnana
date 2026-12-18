@@ -59,6 +59,8 @@ pub enum Unsent {
     Refused,
     /// The run stopped at a confirmation nobody answered yes to.
     Confirmation,
+    /// Jnana never reached the server, so nothing in the run was sent.
+    Connect,
     /// Someone stopped the run — the user, an agent, Jnana quitting.
     Stopped,
     /// `wait_ms` ran out. Nothing failed and nothing stopped: `running`
@@ -73,13 +75,24 @@ impl Unsent {
     /// two describing one event differently, which leaves whoever compares
     /// them unable to tell whether they are about the same run.
     ///
-    /// All five sentences are the user's wording, approved in phase 23
-    /// (the first four after QA 24). Change them only on their say-so.
-    fn sentence(self) -> &'static str {
+    /// All six sentences are the user's wording, approved in phase 23
+    /// (the first five after QA 24). Change them only on their say-so.
+    ///
+    /// Public so a caller can compare the panel's reason with the agent's
+    /// by *value* rather than by hunting for keywords in the text: the
+    /// wording is the user's and may be reworded, and a keyword test would
+    /// then pass or fail for reasons that have nothing to do with the two
+    /// accounts agreeing.
+    pub fn sentence(self) -> &'static str {
         match self {
             Unsent::Failed => "Not sent: an earlier statement failed, so the run stopped there.",
             Unsent::Refused => "Not sent: an earlier statement was refused, so the run stopped there.",
             Unsent::Confirmation => "Not sent: the run stopped at a confirmation before its turn.",
+            // It matches the agent's own "Jnana couldn't connect, so
+            // nothing in this run was sent", which QA 24 found the panel
+            // contradicting with "the run was stopped before its turn" —
+            // nothing stopped it; it never began.
+            Unsent::Connect => "Not sent: Jnana couldn’t connect, so nothing in this run was sent.",
             Unsent::Stopped => "Not sent: the run was stopped before its turn.",
             Unsent::StoppedWaiting { .. } => "Not sent: the agent stopped waiting before its turn.",
         }
@@ -598,6 +611,7 @@ fn every_row() -> Vec<NotSentRow> {
         Unsent::Failed,
         Unsent::Refused,
         Unsent::Confirmation,
+        Unsent::Connect,
         Unsent::Stopped,
         Unsent::StoppedWaiting { running: 1 },
     ] {
@@ -731,11 +745,15 @@ mod polarity {
         assert_eq!(why_of(Unsent::Failed), "Not sent: an earlier statement failed, so the run stopped there.");
         assert_eq!(why_of(Unsent::Refused), "Not sent: an earlier statement was refused, so the run stopped there.");
         assert_eq!(why_of(Unsent::Confirmation), "Not sent: the run stopped at a confirmation before its turn.");
+        assert_eq!(why_of(Unsent::Connect), "Not sent: Jnana couldn’t connect, so nothing in this run was sent.");
         assert_eq!(why_of(Unsent::Stopped), "Not sent: the run was stopped before its turn.");
         // The user approved this one: it stays exactly as it was.
         assert_eq!(why_of(Unsent::StoppedWaiting { running: 1 }), "Not sent: the agent stopped waiting before its turn.");
+        // A connect failure never says the run was *stopped*: nothing
+        // stopped it, it never began (QA 24).
+        assert!(!why_of(Unsent::Connect).contains("stopped"));
         // Each one says it was not sent, and none of them says it ran.
-        for why in [Unsent::Failed, Unsent::Refused, Unsent::Confirmation, Unsent::Stopped, Unsent::StoppedWaiting { running: 1 }] {
+        for why in [Unsent::Failed, Unsent::Refused, Unsent::Confirmation, Unsent::Connect, Unsent::Stopped, Unsent::StoppedWaiting { running: 1 }] {
             let said = why_of(why);
             assert!(said.starts_with("Not sent:"), "{said}");
             assert!(!said.contains("rows") && !said.contains("updated"), "nothing of it ran: {said}");

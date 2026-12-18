@@ -1,6 +1,6 @@
 //! The driver's tools (docs/AUTOMATION.md): the window and connections,
 //! terminals, keys and actions here; query tabs in [`super::query`], the
-//! explorer, palette, Preferences, Activity and Result history in
+//! explorer, palette, Preferences and Activity in
 //! [`super::views`], and the generic ones (accessibility tree, clicks,
 //! menus, typing, screenshots) in [`super::ui`]. Each runs on the UI thread
 //! through the app's own entry points.
@@ -58,7 +58,6 @@ pub(super) async fn run(tool: &str, args: &Value, t: &Target, cx: &mut AsyncApp)
         "preferences_read" => views::preferences_read(cx),
         "preferences_set" => views::preferences_set(args, t, cx),
         "activity_read" => views::activity_read(args, cx),
-        "history_read" => views::history_read(args, t, cx),
         // Generic.
         "ui_read" => ui::ui_read(args, t, cx).await,
         "click" => ui::click(args, t, cx).await,

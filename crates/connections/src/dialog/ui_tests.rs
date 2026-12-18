@@ -361,7 +361,7 @@ fn oracle_read_only_shows_the_read_only_user_advice(cx: &mut TestAppContext) {
                 return None;
             }
             // Scroll over a control on the page that is in view.
-            ["keep-results", "statement-timeout", "row-limit"].into_iter().find(|id| shown(id))
+            ["statement-timeout", "row-limit"].into_iter().find(|id| shown(id))
         });
         let Some(over) = over else { break };
         let step = gpui_kit::ScrollDelta::Pixels(gpui_kit::point(px(0.), px(60.)));
@@ -528,7 +528,6 @@ fn the_safety_page_is_one_group_without_agents_or_confirm_commits(cx: &mut TestA
             ("safety-reconnect", "Reconnect after a lost session"),
             ("safety-row-limit", "Row limit"),
             ("safety-timeout", "Statement timeout"),
-            ("safety-keep-results", "Keep results"),
         ];
         let mut tops = Vec::new();
         for (id, label) in rows {
@@ -537,11 +536,11 @@ fn the_safety_page_is_one_group_without_agents_or_confirm_commits(cx: &mut TestA
             tops.push(row.bounds().top());
         }
         assert!(tops.windows(2).all(|w| w[0] < w[1]), "in order: {tops:?}");
-        for gone in ["confirm-commits", "agent-access"] {
+        // Keep results went with Result history (phase 23).
+        for gone in ["confirm-commits", "agent-access", "safety-keep-results", "keep-results"] {
             assert!(window.try_find(gone).is_none(), "{gone} is gone");
         }
         assert!(window.try_find("safety-reconnect-info").is_some(), "Reconnect's ⓘ holds its sentences");
-        assert!(window.try_find("safety-keep-results-info").is_some());
     });
 }
 

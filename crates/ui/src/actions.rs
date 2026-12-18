@@ -110,11 +110,6 @@ actions!(
         /// Phase 21: reopen the tab closed last on the current connection
         /// (⌘⇧T), this session only.
         ReopenClosedTab,
-        /// "Show result history" (phase 7, decision 8): the result history
-        /// tab of the statement at the cursor (a query tab) or of the
-        /// selected block (a terminal). No key: menus and buttons reach it.
-        /// `jnana_query` re-exports it.
-        ShowStatementHistory,
         /// Phase 12: name every unnamed statement of the front tab without
         /// running it (palette, Preferences › Editor › Name them). No key.
         /// The query tab handles it.

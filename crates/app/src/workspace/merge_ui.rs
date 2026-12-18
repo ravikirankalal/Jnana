@@ -1,5 +1,5 @@
 //! Phase 15c: what a merge does to the window. The merged-away copy's
-//! query, file, table, terminal and history tabs move to the kept
+//! query, file, table and terminal tabs move to the kept
 //! connection in place (order and the front tab kept); its pins, script
 //! folders and remembered tabs follow; Undo moves them back.
 
@@ -19,7 +19,6 @@ pub(crate) struct MovedOpen {
     /// The merged-away copy's scratch tab, now "Scratch (from {name})".
     scratch: Option<Entity<QueryTab>>,
     terminals: Vec<Entity<jnana_terminal::TerminalTab>>,
-    histories: Vec<Entity<jnana_history::HistoryTab>>,
     folders: Vec<PathBuf>,
     /// The pins that moved (Undo puts back only those).
     pins: jnana_query::pins::PinsMove,
@@ -71,7 +70,7 @@ impl Workspace {
                 tab.update(cx, |t, cx| t.note_read_only_after_merge(cx));
             }
         }
-        // Terminals and history tabs: the same entities, under the kept id.
+        // Terminals: the same entities, under the kept id.
         let mut terminals = Vec::new();
         for (connection, tab) in self.terminals.iter_mut() {
             if *connection == dropped {
@@ -83,14 +82,6 @@ impl Workspace {
         // Always allow is per connection: the kept one's now apply.
         for tab in &terminals {
             crate::agents::allow::sync_tab(tab, cx);
-        }
-        let mut histories = Vec::new();
-        for (connection, tab) in self.histories.iter_mut() {
-            if *connection == dropped {
-                *connection = kept;
-                tab.update(cx, |t, cx| t.move_connection(dropped, kept, cx));
-                histories.push(tab.clone());
-            }
         }
         // In the kept bar: its scratch (now a tab) first, then the rest in
         // their own order.
@@ -110,7 +101,7 @@ impl Workspace {
         if had_tab && was_open && !matches!(registry.read(cx).status(kept), ConnStatus::Connected | ConnStatus::Connecting) {
             registry.update(cx, |r, cx| r.connect(kept, cx));
         }
-        self.merged_open.insert(dropped, MovedOpen { kept, queries, scratch, terminals, histories, folders, pins, remembered, had_tab });
+        self.merged_open.insert(dropped, MovedOpen { kept, queries, scratch, terminals, folders, pins, remembered, had_tab });
         self.sync_scratch_titles(cx);
         self.sync_open_tables(cx);
         self.persist_session(cx);
@@ -156,12 +147,6 @@ impl Workspace {
         for tab in &moved.terminals {
             crate::agents::allow::sync_tab(tab, cx);
         }
-        for (connection, tab) in self.histories.iter_mut() {
-            if moved.histories.contains(tab) {
-                *connection = dropped;
-                tab.update(cx, |t, cx| t.move_connection(kept, dropped, cx));
-            }
-        }
         // Back in its own bar, in the order they had.
         let gone: Vec<gpui_kit::EntityId> = moved
             .queries
@@ -169,7 +154,6 @@ impl Workspace {
             .filter(|q| moved.scratch.as_ref() != Some(*q))
             .map(|q| q.entity_id())
             .chain(moved.terminals.iter().map(|t| t.entity_id()))
-            .chain(moved.histories.iter().map(|h| h.entity_id()))
             .collect();
         let back: Vec<gpui_kit::EntityId> = self.bar_order.get(&kept).map(|o| o.iter().copied().filter(|id| gone.contains(id)).collect()).unwrap_or_default();
         for id in back {

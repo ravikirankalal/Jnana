@@ -448,6 +448,30 @@ mod tests {
         RunGroup { run: CodeRunId(4), entries: (1..=n).rev().map(|i| step(4, i, "select 1", Ok("1 row"))).collect() }
     }
 
+    /// One code-run step can send several statements (`run_file`), so
+    /// `steps()` gives several rows carrying the same `step` number. The
+    /// Activity row keyed them on `step` alone, so those rows — and every
+    /// Label inside them — shared one element id, which panicked as a
+    /// duplicate a11y node once the run was expanded with the accessibility
+    /// tree on (QA 24), and in a release build would silently send a click
+    /// to the wrong row. `(step, seq)` is what makes them distinct.
+    #[test]
+    fn steps_of_one_run_are_told_apart_by_more_than_their_step_number() {
+        // Three statements of one `run_file` step, as the log holds them:
+        // one step number, three entries.
+        let entries: Vec<_> = (1..=3).map(|seq| ActivityEntry { seq, ..step(4, 1, "select 1", Ok("1 row")) }).collect();
+        let g = RunGroup { run: CodeRunId(4), entries };
+        let steps = g.shown_steps(true).steps;
+        assert_eq!(steps.len(), 3, "three statements, three rows");
+        assert_eq!(steps.iter().map(|s| s.step).collect::<Vec<_>>(), [1, 1, 1], "sharing one step number");
+
+        let ids: std::collections::HashSet<String> = steps.iter().map(|s| format!("activity-run-4-step-{}-{}", s.step, s.entry.seq)).collect();
+        assert_eq!(ids.len(), 3, "but three distinct row ids: {ids:?}");
+        // The old key, for the record: it collapsed all three into one.
+        let old: std::collections::HashSet<String> = steps.iter().map(|s| format!("activity-run-4-step-{}", s.step)).collect();
+        assert_eq!(old.len(), 1, "which the step number alone did not");
+    }
+
     /// QA Run 12: a completed run whose steps failed, were refused or
     /// didn't run says so, in the words the agent was told; only a clean
     /// run is "Completed" in green.

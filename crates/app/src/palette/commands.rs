@@ -286,18 +286,6 @@ pub fn commands(connection: Option<&str>, dark: bool) -> Vec<PaletteCommand> {
                 Some(Box::new(jnana_ui::actions::NameQueriesInFile)),
             )
         },
-        // The Result history tab of the statement at the cursor of the tab
-        // in front; a recent query's own is in its actions.
-        PaletteCommand {
-            context: Some(jnana_ui::actions::QUERY_CONTEXT),
-            ..command(
-                "show-statement-history",
-                "Show result history",
-                AppIcon::ResultHistory,
-                Route::Tab,
-                Some(Box::new(jnana_query::ShowStatementHistory)),
-            )
-        },
         command("preferences", "Preferences…", AppIcon::Preferences, Route::Shell(C::Preferences), Some(Box::new(OpenPreferences))),
         command("switch-theme", theme_label, theme_icon, Route::Theme(theme), None),
     ];

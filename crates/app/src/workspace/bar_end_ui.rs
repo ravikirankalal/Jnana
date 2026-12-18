@@ -2,7 +2,7 @@
 //! and Preferences: the tab count, the tab list and ⋯.
 //!
 //! - The count: how many tabs the current connection has (scratch, query,
-//!   terminal and history tabs), so an overflowing bar still says it.
+//!   and terminal tabs), so an overflowing bar still says it.
 //! - The tab list: "Find a tab on {connection}", then every tab of the
 //!   connection with its kind icon and live mark (the front one checked),
 //!   then "Recently closed" (what ⌘⇧T reopens, last closed first).
@@ -36,7 +36,6 @@ use super::{ShellCommand, Workspace};
 enum Pick {
     Query(Entity<QueryTab>),
     Terminal(Entity<jnana_terminal::TerminalTab>),
-    History(Entity<jnana_history::HistoryTab>),
 }
 
 #[derive(Clone)]
@@ -62,17 +61,6 @@ impl Workspace {
                 BarTab::Query(q) => q,
                 BarTab::Terminal(term) => {
                     rows.push(self.terminal_row(&term, other_front, cx));
-                    continue;
-                }
-                BarTab::History(h) => {
-                    rows.push(ListRow {
-                        title: h.read(cx).title(),
-                        icon: AppIcon::ResultHistory,
-                        kind: TabKind::History,
-                        front: other_front == Some(h.entity_id().as_u64()),
-                        mark: None,
-                        pick: Pick::History(h.clone()),
-                    });
                     continue;
                 }
             };
@@ -130,7 +118,6 @@ impl Workspace {
                 }
             }
             Pick::Terminal(t) => self.select_terminal(t, window, cx),
-            Pick::History(h) => self.select_history(h, window, cx),
         }
     }
 
@@ -147,7 +134,6 @@ impl Workspace {
             match tab {
                 BarTab::Query(q) => self.request_close_query_tab(&q, window, cx),
                 BarTab::Terminal(t) => self.request_close_terminal(&t, window, cx),
-                BarTab::History(h) => self.close_history(&h, window, cx),
             }
         }
     }
@@ -295,7 +281,7 @@ fn pane_menu(menu: PopupMenu, workspace: &WeakEntity<Workspace>, cx: &mut Contex
     let Some(ws) = workspace.upgrade() else { return menu };
     let (query_front, table_front, scratch, others, right) = {
         let w = ws.read(cx);
-        let other_front = w.front_terminal().is_some() || w.front_history().is_some();
+        let other_front = w.front_terminal().is_some();
         let front = (!other_front).then(|| w.active_tab().cloned()).flatten();
         let scratch = front.as_ref().is_some_and(|t| w.is_scratch_tab(t));
         let table_front = front.as_ref().is_some_and(|t| t.read(cx).is_table_tab());

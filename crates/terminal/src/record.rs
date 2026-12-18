@@ -4,10 +4,6 @@
 //! `UserSession::start_console`, `copy_in`, `copy_out`); callers only name
 //! the source. Every run a terminal starts takes its [`RunRequest`] from
 //! [`request`], which names it `RunSource::Terminal { title }`.
-//!
-//! "Show result history" on a block (phase 7's history tab, opened with the
-//! connection and the statement) goes through
-//! [`crate::TerminalEvent::ShowHistory`].
 
 use std::path::PathBuf;
 

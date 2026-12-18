@@ -16,7 +16,6 @@ mod deciding;
 mod disconnect_ui;
 mod files;
 mod header_ui;
-mod history_ui;
 mod menu_search;
 mod merge_ui;
 mod pool_ui;
@@ -58,7 +57,7 @@ use jnana_db::fmt;
 use jnana_ui::actions::{
     CancelRun, CloseTab, CloseWindow, DockOutput, ExplainAnalyze, ExplainStatement, FormatSql, MaximizeOutput,
     NavigateBack, NavigateForward, NewConnection, NewTab, NextConnectionTab, NextQueryTab, OpenPalette, OpenPreferences,
-    PrevConnectionTab, PrevQueryTab, QUERY_CONTEXT, RenameTab, RunScript, RunStatement, ShowHistory, ShowStatementHistory, ToggleActivity,
+    PrevConnectionTab, PrevQueryTab, QUERY_CONTEXT, RenameTab, RunScript, RunStatement, ShowHistory, ToggleActivity,
     ToggleDetails, ToggleOutput, ToggleSidebar, OpenScriptFile, RefreshSidebar, SaveAll, SaveScript, SaveScriptAs,
     ShowAgentActivity, ShowConnectionsView, ShowDatabaseView, ShowScriptsView, Quit, NewTableTab, OpenSwitcher,
 };
@@ -377,12 +376,8 @@ pub struct Workspace {
     /// the bar shows them in `bar_order`, among the other tabs.
     terminals: Vec<(Uuid, Entity<jnana_terminal::TerminalTab>)>,
     terminal_subscriptions: HashMap<EntityId, Subscription>,
-    /// History tabs (phase 7), each with its connection, in the order they
-    /// opened; the bar shows them in `bar_order`.
-    histories: Vec<(Uuid, Entity<jnana_history::HistoryTab>)>,
-    history_subscriptions: HashMap<EntityId, Subscription>,
     /// Each connection's bar order after its scratch tab: query, file,
-    /// table, terminal and history tabs alike, in the order they opened
+    /// table and terminal tabs alike, in the order they opened
     /// (the user, 16 Dec: terminals no longer stick to the right).
     bar_order: HashMap<Uuid, Vec<EntityId>>,
     /// Phase 15c: what each merge moved, by the merged-away id, so Undo
@@ -425,7 +420,6 @@ impl Workspace {
                     tab.update(cx, |tab, cx| tab.insert_at_cursor(text, window, cx));
                 }
             }
-            Intent::ShowHistory { connection, key, sql } => self.show_history(*connection, *key, sql.clone(), window, cx),
             // The sheet reads the workspace (the copy's open tabs): opened
             // after this update.
             Intent::CompareConnections { a, b } => {
@@ -568,7 +562,6 @@ impl Workspace {
                         this.drop_queries(&tab.strip(), cx);
                         this.drop_terminals(tab.id, false, cx);
                         this.recheck_holds(tab.id, cx);
-                        this.drop_histories(tab.id);
                     }
                     this.sync_active(window, cx);
                 }
@@ -695,8 +688,6 @@ impl Workspace {
             query_subscriptions: HashMap::new(),
             terminals: Vec::new(),
             terminal_subscriptions: HashMap::new(),
-            histories: Vec::new(),
-            history_subscriptions: HashMap::new(),
             bar_order: HashMap::new(),
             merged_open: HashMap::new(),
         };
@@ -922,7 +913,6 @@ impl Workspace {
         // A remembered terminal keeps its saved blocks.
         self.drop_terminals(id, remember, cx);
         self.recheck_holds(id, cx);
-        self.drop_histories(id);
         self.held.remove(&id);
         self.applied.remove(&id);
         self.apply_pending.remove(&id);
@@ -1188,10 +1178,6 @@ impl Workspace {
                     }
                 }
                 QueryTabEvent::RequestRelease { connection } => this.request_release(*connection, window, cx),
-                // ⌘Y, the editor menu, the receipt's History button.
-                QueryTabEvent::ShowHistory { connection, key, sql } => {
-                    this.show_history(*connection, *key, Some(sql.clone()), window, cx)
-                }
                 // Canvas agent-allow: the chip's Preferences link. Board
                 // AC: the user has no Always allow of their own.
                 QueryTabEvent::OpenAllowances { .. } => crate::preferences::open_agent_preferences(window, cx),
@@ -1310,14 +1296,6 @@ impl Workspace {
             self.sync_table_context(cx);
             return;
         }
-        if let Some(history) = self.front_history() {
-            self.nav.visit(history.entity_id());
-            if !behind {
-                self.focus_history(&history, window, cx);
-            }
-            self.sync_table_context(cx);
-            return;
-        }
         match self.active_tab().cloned() {
             Some(tab) => {
                 // The bar's render reveals it, in the scroll list's own
@@ -1378,8 +1356,6 @@ impl Workspace {
                 log::info!("tab close asked: \u{2318}W / Close tab command (front tab)");
                 if let Some(terminal) = self.front_terminal() {
                     self.request_close_terminal(&terminal, window, cx);
-                } else if let Some(history) = self.front_history() {
-                    self.close_history(&history, window, cx);
                 } else if let Some(tab) = self.active_tab().cloned() {
                     // Phase 21: the scratch tab closes only with its
                     // connection; ⌘W says so instead of doing nothing.
@@ -1538,8 +1514,8 @@ impl Workspace {
         loop {
             let next = if forward { self.nav.forward() } else { self.nav.back() };
             let Some(id) = next else { return };
-            // A terminal or result history tab visited comes back as well.
-            if self.show_terminal(id, window, cx) || self.show_history_tab(id, window, cx) {
+            // A terminal visited comes back as well.
+            if self.show_terminal(id, window, cx) {
                 return;
             }
             let Some(tab) = self.find_query(id) else { continue };
@@ -2273,11 +2249,10 @@ impl Workspace {
         let mut tabs = tabs;
         let pinned_scratch = conn.scratch.is_some().then(|| tabs.remove(0));
         // One order for every kind after the scratch (the user, 16 Dec):
-        // query, file, table, terminal and history tabs as they opened.
+        // query, file, table and terminal tabs as they opened.
         let conn_id = conn.id;
         let mut items: Vec<(EntityId, Tab)> = conn.queries.iter().map(|q| q.entity_id()).zip(tabs).collect();
         items.extend(self.terminals_of(conn_id).iter().map(|t| t.entity_id()).zip(self.render_terminal_tabs(conn_id, line, cx)));
-        items.extend(self.histories_of(conn_id).iter().map(|h| h.entity_id()).zip(self.render_history_tabs(conn_id, line, cx)));
         let tabs = bar_order::in_order(items, self.bar_order.get(&conn_id).map(Vec::as_slice).unwrap_or_default());
         let bar = self.bar_tabs(conn_id);
         // In the bar's own indexes (after the pinned scratch tab).
@@ -2629,14 +2604,11 @@ impl Workspace {
 
     fn render_documents(&self, window: &mut Window, cx: &mut Context<Self>) -> AnyElement {
         let terminal = self.front_terminal();
-        let history = self.front_history();
         let body: AnyElement = match (self.conns.active(), self.active_tab()) {
             // No connection tab open (the first run too): the start view.
             (None, _) => div().id("no-connection").test_support().size_full().child(self.start_view.clone()).into_any_element(),
             // A terminal draws its own status header: no path bar above it.
             (Some(_), None) if terminal.is_some() => div().size_full().children(terminal).into_any_element(),
-            // A history tab draws its own query header: read-only, no path bar.
-            (Some(_), None) if history.is_some() => div().size_full().children(history).into_any_element(),
             (Some(_), Some(tab)) => div().size_full().child(tab.clone()).into_any_element(),
             (Some(_), None) => v_flex()
                 .size_full()
@@ -3261,8 +3233,8 @@ impl Workspace {
             bar = bar.right(status);
         }
         // The editor's segments (Statements, Saved, the cursor) only while
-        // a query tab is in front, not a terminal or a Result history tab.
-        let editor_front = self.front_terminal().is_none() && self.front_history().is_none();
+        // a query tab is in front, not a terminal.
+        let editor_front = self.front_terminal().is_none();
         // A tab with statements lists them on ⌘E.
         if editor_front && self.active_tab().is_some_and(|t| !t.read(cx).sql(cx).trim().is_empty()) {
             bar = bar.right(
@@ -3659,14 +3631,6 @@ impl Render for Workspace {
                     terminal.update(cx, |t, cx| t.focus_prompt(window, cx));
                 }
             });
-        } else if lost
-            && let Some(history) = self.front_history()
-        {
-            cx.defer_in(window, move |_, window, cx| {
-                if !overlay_open(window, cx) {
-                    history.focus_handle(cx).focus(window, cx);
-                }
-            });
         } else if lost && self.conns.active_id().is_none() {
             // The start view: its find field, so ⌘K and typing work at once.
             let start = self.start_view.clone();
@@ -3698,11 +3662,10 @@ impl Render for Workspace {
             .bg(theme.background)
             .text_color(theme.foreground)
             .on_action(cx.listener(|this, _: &NewTab, window, cx| this.run_command(ShellCommand::NewTab, window, cx)))
-            // Phase 12: Activity's Open / Run it and Show runs.
+            // Phase 12: Activity's Open / Run it.
             .on_action(cx.listener(|this, a: &jnana_activity::OpenActivityQuery, window, cx| {
                 this.open_query_where_it_lives(a.connection, &a.sql, a.name.as_deref(), a.run, window, cx)
             }))
-            .on_action(cx.listener(|this, a: &jnana_activity::ShowActivityRuns, window, cx| this.show_query_runs(a.connection, &a.sql, window, cx)))
             .on_action(cx.listener(|this, _: &jnana_terminal::OpenTerminal, window, cx| {
                 this.run_command(ShellCommand::NewTerminal, window, cx)
             }))
@@ -3747,19 +3710,6 @@ impl Render for Workspace {
             .on_action(cx.listener(|this, _: &OpenPalette, window, cx| this.open_palette(window, cx)))
             // ⌘Y: Queries, the palette in its `!` scope (decision 8).
             .on_action(cx.listener(|this, _: &ShowHistory, window, cx| this.open_recent_queries(window, cx)))
-            // Show result history: a query tab answers it itself; in a
-            // terminal it is the selected block's statement (else the last
-            // block's).
-            .on_action(cx.listener(|this, _: &ShowStatementHistory, _, cx| {
-                if let Some(terminal) = this.front_terminal() {
-                    terminal.update(cx, |t, cx| {
-                        let ix = t.selected_block().or_else(|| t.blocks().len().checked_sub(1));
-                        if let Some(ix) = ix {
-                            t.show_history(ix, cx);
-                        }
-                    });
-                }
-            }))
             .on_action(cx.listener(|this, _: &RunStatement, window, cx| {
                 this.run_command(ShellCommand::RunStatement, window, cx)
             }))

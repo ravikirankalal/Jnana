@@ -33,7 +33,7 @@ use gpui_kit::{
     actions, div, prelude::FluentBuilder as _, rems,
 };
 use jnana_connections::{CatalogEvent, ConnectionRegistry, SchemaCatalog};
-use jnana_db::{DetailsPart, Environment, History, MetaError, MetaRequest, MetaSlot, ObjectKind, QueryKey};
+use jnana_db::{DetailsPart, Environment, History, MetaError, MetaRequest, MetaSlot, ObjectKind};
 use jnana_query::QueryTab;
 use jnana_ui::AppIcon;
 use jnana_ui::actions::QUERY_CONTEXT;
@@ -125,9 +125,6 @@ pub struct PaletteView {
     /// Texts already searched in History this opening.
     searched: HashSet<String>,
     search_task: Option<Task<()>>,
-    /// Recent queries: the distinct results History keeps, once counted.
-    kept: HashMap<QueryKey, u64>,
-    kept_task: Option<Task<()>>,
     memory: Memory,
     now: i64,
     rows: Vec<Row>,
@@ -300,8 +297,6 @@ impl PaletteView {
             queries,
             searched: HashSet::new(),
             search_task: None,
-            kept: HashMap::new(),
-            kept_task: None,
             memory,
             now,
             rows: Vec::new(),
@@ -518,26 +513,6 @@ impl PaletteView {
         }));
     }
 
-    /// Counts the results History keeps for a recent query's runs, once per
-    /// query and opening (the preview's History line).
-    fn load_kept(&mut self, key: QueryKey, cx: &mut Context<Self>) {
-        if self.kept.contains_key(&key) {
-            return;
-        }
-        let Some(history) = self.history.clone() else { return };
-        self.kept_task = Some(cx.spawn(async move |this, cx| {
-            // Arrowing through the list counts only where it stops.
-            cx.background_executor().timer(Duration::from_millis(120)).await;
-            let kept = cx.background_spawn(async move { sources::kept_results(&history, key) }).await;
-            _ = this.update(cx, |this, cx| {
-                if let Some(n) = kept {
-                    this.kept.insert(key, n);
-                    cx.notify();
-                }
-            });
-        }));
-    }
-
     fn set_scope(&mut self, scope: Scope, window: &mut Window, cx: &mut Context<Self>) {
         let leaving_help = self.scope == Scope::Help;
         self.scope = scope;
@@ -679,8 +654,7 @@ impl PaletteView {
                     });
                 }));
             }
-            Target::Query { key, .. } => {
-                self.load_kept(key, cx);
+            Target::Query { .. } => {
                 let Some(path) = item.target.live_file().map(Path::to_path_buf) else { return };
                 let Target::Query { sql, .. } = &item.target else { return };
                 let key = (path, sql.clone());
@@ -1381,10 +1355,6 @@ impl PaletteView {
                     .map(|spot| spot.as_ref().map(|s| s.line)),
                 _ => None,
             },
-            kept: match &item.target {
-                Target::Query { key, .. } => self.kept.get(key).copied(),
-                _ => None,
-            },
             now: self.now,
             local_now: chrono::Local::now(),
         };
@@ -1987,7 +1957,7 @@ pub fn landing_check_delay() -> Duration {
 }
 
 /// Keeps the keyboard where a pick landed (the tab it brought to the
-/// front, its editor, a history tab) through the palette's exit: once the
+/// front, its editor) through the palette's exit: once the
 /// dialog has left, focus that is gone, or that went back to what had it
 /// before the palette, returns to the landing. A pick that moved no focus
 /// (Copy) is left alone, and so is focus the user moved elsewhere since.

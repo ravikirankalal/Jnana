@@ -252,12 +252,6 @@ pub fn merge_queries(queries: &mut Vec<RecentQuery>, more: Vec<RecentQuery>) -> 
     true
 }
 
-/// How many results History keeps for a query's runs (History counts
-/// them in one read).
-pub fn kept_results(history: &History, key: QueryKey) -> Option<u64> {
-    history.kept_results(key).ok()
-}
-
 /// Where a query's statement is in its file, once the file was read: its
 /// first line and the comment above it.
 #[derive(Clone, Debug, PartialEq)]
@@ -1205,7 +1199,6 @@ mod tests {
             rows: None,
             ok: true,
             summary: "1 row".into(),
-            result: jnana_db::ResultState::NotRead,
             ..Default::default()
         }
     }

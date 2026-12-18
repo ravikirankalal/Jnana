@@ -132,8 +132,9 @@ Until 16 Dec each connection had an access level set by its environment (No acce
 - **Tabs come back (14l).** Closing a connection saves its tabs. Reopening it by any way (sidebar, ⌘K, ⌘N recent connections, an agent's `open_terminal`) brings them back, and so does launch. It covers every kind of tab:
   - files, scratch files and untitled queries (kept as drafts);
   - table tabs, with their filters, sorts, limit and view;
-  - history tabs;
   - terminals, with their blocks, title, last agent and open writes.
+
+  A saved session that still has a Result history tab (the tab is gone since phase 23) restores without it; the other tabs come back as they were.
 
   An open transaction can't come back. The terminal says "Rolled back when the connection closed" or "when Jnana quit", with "(N writes)" if there were any. Production connections wait for their Connect click first. Turn this off in **Preferences › General › Reopen a connection's tabs**. **Close and forget tabs** in a connection tab's right-click menu closes it without saving them; deleting a connection forgets its tabs too.
 - **Agents' terminals after a restart.** They come back with the rest (14l) as the user's terminals, with their blocks and "Claude Code · not connected" until the agent resumes or adopts them (see Sessions and resume).
@@ -215,7 +216,7 @@ The tools are in `agents/tools.rs`:
 | `run` | `sql` and `reason` are required. Shows the input in the prompt for a moment, runs it as a block that carries the reason, waits (default 120 s), and returns the new blocks. Says when the user is asked to confirm |
 | `read_terminal` | The blocks of one of the agent's terminals (after `since_block`) |
 | `stop` | Cancels what the agent's terminal runs, and says what it stopped (see Run answers) |
-| `recent_runs` | The latest Result history runs on connections the agent may use |
+| `recent_runs` | The latest runs Jnana recorded on connections the agent may use, newest first: when, connection, SQL, outcome (run records only: since phase 23 Jnana keeps no result sets, and there is no Result history tab to relate them to) |
 
 Phase 9 adds `batch`, `list_tabs`, `ask_to_run`, `annotate`, `history_search` and `bring_to_front` (`agents/collab_tools.rs`; contracts in `docs/PHASE9.md`). Phase 14 adds the tools below (contracts in `docs/PHASE14.md`):
 

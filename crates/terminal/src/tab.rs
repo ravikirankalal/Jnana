@@ -77,9 +77,6 @@ pub enum TerminalEvent {
     /// `\q`, `quit`, `EXIT`: close this tab (asking first with a
     /// transaction open, as any close does).
     Quit,
-    /// "Show result history" on a block: phase 7's history tab for this statement
-    /// (`QueryKey::of(connection, engine, sql)`).
-    ShowHistory { connection: Uuid, engine: Engine, sql: String },
     /// The settings sheet's "Defaults: Preferences › Terminal".
     OpenTerminalPreferences,
     /// A block's Step chip: show that step of the agent (phase 9).
@@ -2040,13 +2037,6 @@ impl TerminalTab {
         let Some(sql) = self.blocks.get(ix).and_then(|b| b.statements.last().cloned()) else { return };
         self.copy_menu = None;
         cx.emit(TerminalEvent::OpenInGrid { connection: self.connection, sql });
-    }
-
-    /// Show history: the block's last statement in phase 7's history tab.
-    pub fn show_history(&mut self, ix: usize, cx: &mut Context<Self>) {
-        let Some(sql) = self.blocks.get(ix).and_then(|b| b.statements.last().cloned()) else { return };
-        self.copy_menu = None;
-        cx.emit(TerminalEvent::ShowHistory { connection: self.connection, engine: self.engine, sql });
     }
 
     // -----------------------------------------------------------------------

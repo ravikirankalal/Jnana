@@ -53,7 +53,7 @@ impl Workspace {
     fn disconnect_stakes(&self, id: Uuid, cx: &mut Context<Self>) -> Stakes {
         let queries: Vec<Entity<QueryTab>> = self.conns.get(id).map(|c| c.strip()).unwrap_or_default();
         let terminals = self.terminals_of(id);
-        let tabs = queries.len() + terminals.len() + self.histories_of(id).len();
+        let tabs = queries.len() + terminals.len();
         let mut lines = Vec::new();
         let mut review = None;
         // Open transactions: a terminal's by its name, the query tabs' as

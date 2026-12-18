@@ -40,7 +40,7 @@ pub mod ssh;
 mod url;
 
 pub use history::{
-    History, HistoryEntry, HistoryLimits, ImportedFrom, ImportedStatement, MovedHistory, OftenUsed, QueryKey, QuerySummary, ResultDiff, ResultId, ResultState, RunFilter,
+    History, HistoryEntry, HistoryLimits, ImportedFrom, ImportedStatement, MovedHistory, OftenUsed, QueryKey, QuerySummary, RunFilter,
     HistoryRunId, RunPage, RunRecord, RunSource, SourceKind, StatusFilter,
 };
 pub use agents::{
@@ -1585,16 +1585,10 @@ pub(crate) struct Shared {
     /// S1 when connected, for `info` of the lanes.
     pub info: ServerInfo,
     history: Mutex<Option<Arc<History>>>,
-    /// History keeps read results ([`ConnectionProfile::keep_results`],
-    /// changed with [`Connection::set_keep_results`]).
-    keep_results: std::sync::atomic::AtomicBool,
     /// Confirm commits as set now ([`ConnectionProfile::confirm_commits`],
     /// changed with [`Connection::set_confirm_commits`], e.g. by the
     /// terminal's Autocommit checkbox): applies from the next statement.
     confirm_commits: std::sync::atomic::AtomicBool,
-    /// Primary keys read for History's row keys, by (schema, table)
-    /// (`None`: the table has none); emptied by a DDL statement.
-    primary_keys: Mutex<std::collections::HashMap<(String, String), Option<Vec<String>>>>,
     pub transport: parking_lot::RwLock<connect::Transport>,
     /// One reconnect (and transport re-establishment) at a time.
     pub reconnecting: tokio::sync::Mutex<()>,
@@ -1680,21 +1674,9 @@ impl Shared {
         let _ = self.cancel_with(target, tracer).await;
     }
 
-    /// The limits to capture a read's result by, when History is set and
-    /// this connection keeps results.
-    pub(crate) fn result_capture_limits(&self) -> Option<history::HistoryLimits> {
-        if !self.keep_results.load(std::sync::atomic::Ordering::Relaxed) {
-            return None;
-        }
-        self.history.lock().as_ref().map(|h| h.limits())
-    }
-
     /// Records a user statement's run in History (queued; written in the
-    /// background). `captured`: what the sink kept of a read's result;
-    /// `columns`: the result's columns; `schema`: the session's current
-    /// schema (for the row key of a plain one-table SELECT: the table's
-    /// primary key, read on the metadata lane when it is open).
-    #[allow(clippy::too_many_arguments)]
+    /// background): the run itself (what ran, its outcome, who ran and
+    /// named it), never its result's rows.
     pub(crate) fn record_history(
         self: &Arc<Self>,
         stmt: &str,
@@ -1702,9 +1684,6 @@ impl Shared {
         elapsed: Duration,
         outcome: &StreamOutcome,
         status: &Result<String, String>,
-        captured: Option<stream::Captured>,
-        columns: &[Column],
-        schema: Option<String>,
         agent: Option<AgentNote>,
     ) {
         let history = self.history.lock().clone();
@@ -1718,25 +1697,6 @@ impl Shared {
             StreamOutcome::Affected(n) => Some(*n),
             StreamOutcome::Error(_) | StreamOutcome::Unknown(_) => None,
         };
-        let keeps = self.keep_results.load(std::sync::atomic::Ordering::Relaxed);
-        let capture = match (outcome, captured) {
-            (StreamOutcome::Rows { .. }, _) if class == StatementClass::Read && !keeps => history::Capture::Off,
-            (StreamOutcome::Rows { .. }, Some(stream::Captured::Complete(r))) if class == StatementClass::Read => {
-                history::Capture::Result(r)
-            }
-            (StreamOutcome::Rows { .. }, Some(stream::Captured::TooLarge)) => history::Capture::TooLarge,
-            (StreamOutcome::Rows { .. }, Some(stream::Captured::Incomplete)) => history::Capture::Incomplete,
-            _ => history::Capture::NotRead,
-        };
-        if class == StatementClass::Ddl {
-            self.primary_keys.lock().clear();
-        }
-        let columns: Vec<history::ColumnShape> = match outcome {
-            StreamOutcome::Rows { .. } => {
-                columns.iter().map(|c| history::ColumnShape { name: c.name.clone(), type_name: c.type_name.clone() }).collect()
-            }
-            _ => Vec::new(),
-        };
         let mut run = history::NewRun {
             connection: self.profile.id,
             engine: Some(self.profile.engine),
@@ -1748,13 +1708,11 @@ impl Shared {
             rows,
             ok,
             summary,
-            capture,
             affected: match outcome {
                 StreamOutcome::Affected(n) => Some(*n),
                 _ => None,
             },
             error: status.as_ref().err().cloned(),
-            columns,
             ..Default::default()
         };
         if let Some(n) = current_run_name() {
@@ -1769,43 +1727,7 @@ impl Shared {
             run.code = a.code;
         }
         // History is a convenience: queued, never failing the statement.
-        let table = if ok && class == StatementClass::Read && !run.columns.is_empty() {
-            history::single_table(stmt, self.profile.engine)
-        } else {
-            None
-        };
-        let Some((Some(schema), table)) = table.map(|(s, t)| (s.or(schema), t)) else {
-            history.record_run(run);
-            return;
-        };
-        let cached = self.primary_keys.lock().get(&(schema.clone(), table.clone())).cloned();
-        if let Some(pk) = cached {
-            run.key = history::key_rule(&run.columns, pk.as_deref());
-            history.record_run(run);
-            return;
-        }
-        if !self.meta.is_open() {
-            // Not worth opening the metadata session for: the first column.
-            history.record_run(run);
-            return;
-        }
-        // Numbered now (runs keep their order), written once the key is read.
-        let id = history.reserve_run_id();
-        let ticket = self.list_columns(&schema, &table, MetaRequest::later());
-        let me = self.clone();
-        runtime().spawn(async move {
-            let pk = match tokio::time::timeout(Duration::from_secs(5), ticket).await {
-                Ok(Ok(cols)) => {
-                    let pk: Vec<String> = cols.iter().filter(|c| c.primary_key).map(|c| c.name.clone()).collect();
-                    let pk = (!pk.is_empty()).then_some(pk);
-                    me.primary_keys.lock().insert((schema, table), pk.clone());
-                    pk
-                }
-                _ => None,
-            };
-            run.key = history::key_rule(&run.columns, pk.as_deref());
-            history.record_run_as(id, run);
-        });
+        history.record_run(run);
     }
 
     /// The columns of one table or view, on the metadata lane.
@@ -1969,9 +1891,7 @@ impl Connection {
         let shared = Arc::new_cyclic(|weak: &std::sync::Weak<Shared>| Shared {
             info: info.clone(),
             history: Mutex::new(None),
-            keep_results: std::sync::atomic::AtomicBool::new(profile.keep_results),
             confirm_commits: std::sync::atomic::AtomicBool::new(profile.confirm_commits),
-            primary_keys: Mutex::default(),
             transport: parking_lot::RwLock::new(transport),
             reconnecting: tokio::sync::Mutex::new(()),
             control: control::ControlLane::new(profile.engine),
@@ -2325,24 +2245,6 @@ impl Connection {
     /// Records every user statement run on this connection in `history`.
     pub fn set_history(&self, history: Option<Arc<History>>) {
         *self.shared.history.lock() = history;
-    }
-
-    /// Whether History keeps this connection's read results (the
-    /// per-connection switch, [`ConnectionProfile::keep_results`]); applies
-    /// from the next statement. Runs are recorded either way.
-    pub fn set_keep_results(&self, on: bool) {
-        let was = self.shared.keep_results.swap(on, std::sync::atomic::Ordering::Relaxed);
-        // A marker on the history timeline ("Keep results turned off").
-        if was != on
-            && let Some(h) = self.shared.history.lock().clone()
-        {
-            h.record_keep_results(self.profile.id, on);
-        }
-    }
-
-    /// See [`Connection::set_keep_results`].
-    pub fn keeps_results(&self) -> bool {
-        self.shared.keep_results.load(std::sync::atomic::Ordering::Relaxed)
     }
 
     /// Confirm commits on or off without reconnecting (the terminal's

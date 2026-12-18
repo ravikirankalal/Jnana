@@ -316,44 +316,8 @@ fn a_run_finishing_out_of_sight_marks_its_tab_until_seen(cx: &mut TestAppContext
     ui.look(cx, |w, _| assert!(!shown(w, dot_id(&behind))));
 }
 
-// ---------------------------------------------------------------------------
-// 6. Status row
-// ---------------------------------------------------------------------------
-
-#[gpui_kit::test]
-fn status_row_shows_for_scripts_and_warnings_and_expands(cx: &mut TestAppContext) {
-    let ui = boot(cx);
-    let tab = ui.front(cx);
-
-    ui.replay_customers(cx, &tab);
-    ui.look(cx, |w, _| assert!(!shown(w, "run-status"), "one clean statement: the receipt says it all"));
-
-    let mut script = customers(0);
-    script.extend(affected(1, "UPDATE customers SET name = name WHERE id = 1", 1));
-    ui.replay(cx, &tab, 2, script);
-    ui.look(cx, |w, _| {
-        let row = w.find("run-status");
-        assert!(row.visible());
-        assert_eq!(row.expanded(), Some(false));
-        assert!(!shown(w, ("run-step", 0usize)));
-    });
-
-    ui.click(cx, "run-status");
-    ui.look(cx, |w, _| {
-        assert_eq!(w.find("run-status").expanded(), Some(true));
-        assert!(shown(w, ("run-step", 0usize)) && shown(w, ("run-step", 1usize)), "one line per statement");
-    });
-    ui.click(cx, "run-status");
-    ui.look(cx, |w, _| {
-        assert_eq!(w.find("run-status").expanded(), Some(false));
-        assert!(!shown(w, ("run-step", 0usize)));
-    });
-
-    // One statement that stopped at the row limit warns.
-    let truncated = rows(0, CUSTOMERS_SQL, &[("id", "int4")], &[&[Some("1")]], true);
-    ui.replay(cx, &tab, 1, truncated);
-    ui.look(cx, |w, _| assert!(shown(w, "run-status")));
-}
+// 6. Status row: removed in phase 23 with the "Ran n statements" receipt and
+// the "Statement x of n" picker (the user's decision); nothing replaces it.
 
 // ---------------------------------------------------------------------------
 // 7. Empty states

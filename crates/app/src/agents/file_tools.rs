@@ -583,6 +583,96 @@ pub(super) fn finish(file: &Entity<QueryTab>, ix: usize, outcome: Option<String>
     });
 }
 
+/// A run_file step that answered while its statements still ran ("still
+/// running") is settled when the tab's run ends: stopped, failed or done.
+/// Its word was written once, at the answer, so the step's spinner in the
+/// Agent panel never stopped (QA run 24, q24-d6). Only that step, only
+/// once, and only while it still says it is running: a later run in the
+/// tab is that run's own step.
+fn settle_when_ended(file: &Entity<QueryTab>, ix: usize, after: u64, slow: Option<String>, cx: &mut AsyncApp) {
+    cx.update(|cx| {
+        let Some(connection) = file.read(cx).connection(cx) else { return };
+        let end = Settle { tab: file.entity_id().as_u64(), connection, ix, after, slow };
+        if !file.read(cx).is_running() {
+            end.settle(cx);
+            return;
+        }
+        let done = std::rc::Rc::new(std::cell::Cell::new(false));
+        let (on_end, on_close) = (end.clone(), end);
+        let (seen, seen_close) = (done.clone(), done);
+        cx.subscribe(file, move |file, e: &jnana_query::QueryTabEvent, cx| {
+            if seen.get() || !matches!(e, jnana_query::QueryTabEvent::RunningChanged) || file.read(cx).is_running() {
+                return;
+            }
+            seen.set(true);
+            on_end.settle(cx);
+        })
+        .detach();
+        // The tab closed before its run said it ended: settle on what was
+        // logged, which may be nothing (then "outcome unknown").
+        cx.observe_release(file, move |_, cx| {
+            if !seen_close.replace(true) {
+                on_close.settle(cx);
+            }
+        })
+        .detach();
+    });
+}
+
+/// What [`settle_when_ended`] needs to settle one step.
+#[derive(Clone)]
+struct Settle {
+    /// The tab's id, as its Activity rows carry it.
+    tab: u64,
+    connection: Uuid,
+    /// The step's entry.
+    ix: usize,
+    /// The log's last seq before the run began.
+    after: u64,
+    /// The statement still running when the answer went.
+    slow: Option<String>,
+}
+
+impl Settle {
+    /// The word the step ends on, from the tab's statements logged since
+    /// the run began: a stop first (a cancel ends the statement with the
+    /// server's cancel error, which is no failure), then an error, and
+    /// "done" only when the statement that was still running is among
+    /// them. With no such evidence (the tab closed, the session was lost
+    /// and nothing was logged) it claims nothing: "outcome unknown", which
+    /// still ends the spinner.
+    fn settle(&self, cx: &mut gpui_kit::App) {
+        let ended: Vec<jnana_db::ActivityEntry> = jnana_connections::StatementLog::try_global(cx)
+            .map(|l| l.read(cx).activity().since(self.after).into_iter().filter(|e| e.tab == Some(self.tab)).collect())
+            .unwrap_or_default();
+        // The logged SQL may carry the statement's name line, or lack its
+        // trailing semicolon, so a row containing the statement counts.
+        // (Never the other way: a guard's short "ROLLBACK" would match.)
+        let slow_ended = self
+            .slow
+            .as_deref()
+            .map(|s| s.trim().trim_end_matches(';').trim())
+            .filter(|s| !s.is_empty())
+            .is_some_and(|s| ended.iter().any(|e| e.sql.contains(s)));
+        let outcome = if ended.iter().any(|e| e.cancelled_by.is_some() || jnana_activity::groups::cancelled(e)) {
+            "stopped"
+        } else if ended.iter().any(|e| e.status.is_err()) {
+            "failed"
+        } else if slow_ended {
+            "done"
+        } else {
+            "outcome unknown"
+        };
+        let (connection, ix) = (self.connection, self.ix);
+        let Some(steps) = AgentSteps::try_global(cx) else { return };
+        steps.update(cx, |s, cx| {
+            if s.entries(connection).get(ix).is_some_and(|e| e.outcome.as_deref() == Some("still running")) {
+                s.update(connection, ix, |e| e.outcome = Some(outcome.to_string()), cx);
+            }
+        });
+    }
+}
+
 /// The queries a file step touched, listed under its action (board
 /// AgentActivity).
 fn set_queries(file: &Entity<QueryTab>, ix: usize, queries: Vec<(String, String)>, cx: &mut AsyncApp) {
@@ -1597,6 +1687,9 @@ async fn run_file(client: ClientId, args: &Value, t: &Target, cx: &mut AsyncApp)
     let statements = jnana_db::sql::split_statements(&named_text, engine);
     let segments = plan_segments(statement, &statements, engine);
     let request = args.get("_request").and_then(Value::as_str).map(str::to_string);
+    // Where Activity's log stood before this run: its step's last word is
+    // read from what the run logged after it (settle_when_ended).
+    let log_mark = cx.update(|cx| jnana_connections::StatementLog::try_global(cx).map_or(0, |l| l.read(cx).activity().last_seq()));
     let all = run_segments(&file, segments, &statements, request, &name, &reason, wait, t.window, cx).await?;
     let timed_out = all.timed_out;
     let out = cx.update(|cx| {
@@ -1615,24 +1708,19 @@ async fn run_file(client: ClientId, args: &Value, t: &Target, cx: &mut AsyncApp)
         out["confirmation"] = json!({ "statement": null, "sql": null, "answer": "not_asked", "note": NOT_ASKED });
         // A failure or the wait ending stops the run between its parts:
         // what was never sent is listed, never left out.
-        let mut unsent = unsent_json(&statements, &all);
+        // Why the rest wasn't sent, as the tab's rows will say it.
+        let notes = cx.update(|cx| file.read(cx).not_sent_notes());
+        let unsent = unsent_json(&statements, &all, unsent_cause(&all, &notes));
         // Nothing ran and the tab says why (Couldn't connect, …): the agent
         // is told what the user reads, in the panel's own words, and that
         // nothing was sent (QA run 24: a connect failure answered with the
         // driver's line alone, and no not_run).
-        if all.ran.is_empty() && all.error_text.is_some() {
-            let notes = cx.update(|cx| file.read(cx).not_sent_notes());
-            if let Some(n) = notes.iter().find(|n| !n.not_run) {
-                out["nothing_sent"] = json!(true);
-                out["not_sent"] = json!({ "title": n.title, "sentence": n.sentence });
-                out["message"] = json!(format!("{}. {}", n.title.trim_end_matches('.'), n.sentence));
-                // Not Jnana refusing a statement: nothing reached a server.
-                if n.key == "connect" {
-                    for u in unsent.iter_mut() {
-                        u["why"] = json!(CONNECT_WHY);
-                    }
-                }
-            }
+        if all.ran.is_empty() && all.error_text.is_some()
+            && let Some(n) = notes.iter().find(|n| !n.not_run)
+        {
+            out["nothing_sent"] = json!(true);
+            out["not_sent"] = json!({ "title": n.title, "sentence": n.sentence });
+            out["message"] = json!(format!("{}. {}", n.title.trim_end_matches('.'), n.sentence));
         }
         if !unsent.is_empty() {
             out["not_run"] = json!(unsent);
@@ -1777,6 +1865,10 @@ async fn run_file(client: ClientId, args: &Value, t: &Target, cx: &mut AsyncApp)
         }
     }
     finish(&file, ix, Some(outcome), cx);
+    if timed_out {
+        let slow = all.ran.iter().find(|r| r.body == "pending").and_then(|r| r.statement).and_then(|i| statements.get(i).cloned());
+        settle_when_ended(&file, ix, log_mark, slow, cx);
+    }
     calm_strip(client, &file, step, cx);
     Ok(out)
 }
@@ -1797,14 +1889,14 @@ enum Asked {
 
 /// The `not_run` list of a file run that stopped between or inside its
 /// parts (`all.unsent`), each with why; empty when it didn't stop. What
-/// ran is never in it. A stop with no failed statement among those that
-/// ran is a refusal (Jnana's, before sending): the first statement not run
-/// is the refused one, said as such, never "failed".
-fn unsent_json(statements: &[String], all: &FileRun) -> Vec<Value> {
+/// ran is never in it. `cause` is [`unsent_cause`]'s, the same one the
+/// tab's rows give: after a refusal the first statement not run is the
+/// refused one, said as such, never "failed".
+fn unsent_json(statements: &[String], all: &FileRun, cause: jnana_query::Unsent) -> Vec<Value> {
+    use jnana_query::Unsent;
     let Some(from) = all.unsent else { return Vec::new() };
     let timed_out = all.timed_out;
     let ran_ix = |ix: usize| all.ran.iter().any(|r| r.statement == Some(ix) && r.body != "pending");
-    let refused = !timed_out && !all.ran.iter().any(|r| r.body == "error");
     statements
         .iter()
         .enumerate()
@@ -1812,14 +1904,14 @@ fn unsent_json(statements: &[String], all: &FileRun) -> Vec<Value> {
         .filter(|(ix, _)| !ran_ix(*ix))
         .enumerate()
         .map(|(i, (ix, s))| {
-            let why = if timed_out {
-                "not sent: the run was still going when wait_ms ended (call run_file again with statement: N)"
-            } else if refused && i == 0 {
-                REFUSED_WHY
-            } else if refused {
-                "not sent: an earlier statement was refused, so the file run stopped there"
-            } else {
-                "not sent: an earlier statement failed, so the file run stopped there"
+            let why = match cause {
+                _ if timed_out => "not sent: the run was still going when wait_ms ended (call run_file again with statement: N)",
+                Unsent::Refused if i == 0 => REFUSED_WHY,
+                Unsent::Refused => "not sent: an earlier statement was refused, so the file run stopped there",
+                Unsent::Failed => "not sent: an earlier statement failed, so the file run stopped there",
+                Unsent::Connect => CONNECT_WHY,
+                Unsent::Confirmation => "not sent: the file run stopped at a confirmation before its turn",
+                Unsent::Stopped | Unsent::StoppedWaiting { .. } => "not sent: the file run was stopped before its turn",
             };
             json!({ "statement": ix + 1, "sql": s, "why": why })
         })
@@ -1846,7 +1938,8 @@ fn list_unsent_in_tab(file: &Entity<QueryTab>, statements: &[String], all: &File
         file.update(cx, |f, cx| f.list_unsent(after, rest, jnana_query::Unsent::StoppedWaiting { running }, cx));
         return;
     }
-    let first = unsent_json(statements, all)
+    let why = unsent_cause(all, &file.read(cx).not_sent_notes());
+    let first = unsent_json(statements, all, why)
         .iter()
         .find(|v| v["why"] != json!(REFUSED_WHY))
         .and_then(|v| v["statement"].as_u64())
@@ -1856,7 +1949,33 @@ fn list_unsent_in_tab(file: &Entity<QueryTab>, statements: &[String], all: &File
     if let Some(n) = first
         && n >= 2
     {
-        file.update(cx, |f, cx| f.list_unsent(n - 2, total - (n - 1), jnana_query::Unsent::Stopped, cx));
+        file.update(cx, |f, cx| f.list_unsent(n - 2, total - (n - 1), why, cx));
+    }
+}
+
+/// Why a run that stopped (not one whose wait ended) left statements
+/// unsent, the same on both sides: [`unsent_json`] tells the agent, the
+/// tab's rows tell the user. Each specific cause needs its own evidence:
+/// Jnana couldn't connect (nothing ran, and the tab's connect row says
+/// so), a statement failed (an error among those that ran), Jnana refused
+/// one (the tab's refusal row), or a confirmation stopped it (declined or
+/// unanswered). Anything else (a stop by the user, a path not foreseen) is
+/// only "stopped", which claims nothing more. QA run 24 found the panel
+/// saying "stopped" where the agent was told the true cause; a default
+/// naming a cause would be the same error the other way.
+fn unsent_cause(all: &FileRun, notes: &[jnana_query::NotSentNote]) -> jnana_query::Unsent {
+    use jnana_query::Unsent;
+    let note = |key: &str| notes.iter().any(|n| n.key == key && !n.not_run);
+    if all.ran.is_empty() && all.error_text.is_some() && note("connect") {
+        Unsent::Connect
+    } else if all.ran.iter().any(|r| r.body == "error") {
+        Unsent::Failed
+    } else if all.error_text.is_some() && note("refused") {
+        Unsent::Refused
+    } else if matches!(all.asked, Some(Asked::Declined | Asked::Unanswered)) {
+        Unsent::Confirmation
+    } else {
+        Unsent::Stopped
     }
 }
 
@@ -3128,9 +3247,36 @@ mod tests {
             assert_eq!(all.unsent, Some(4), "listed from the refused part's first statement");
             assert_eq!(all.ran.iter().map(|r| r.statement).collect::<Vec<_>>(), [Some(0), Some(1), Some(2)], "what ran before it, and nothing after");
             assert!(!sent.borrow().iter().any(|s| s.0.contains("SELECT 4") || s.0.contains("SELECT 5")), "nothing of the refused part was sent");
-            let agent = super::super::unsent_json(&statements(), &all);
+            let agent = agent_side(&tab, &mut vcx, &all);
             assert_eq!(agent.first().map(|v| v["why"].clone()), Some(serde_json::json!(super::super::REFUSED_WHY)), "the refused one says so");
             assert_eq!(the_two_accounts(&tab, &mut vcx, &all), (vec![5], vec![5]));
+        }
+
+        /// A run that stopped with no evidence of any specific cause (no
+        /// error, no refusal, no connect failure, no confirmation): both
+        /// sides say only that it was stopped, never "refused" or "failed"
+        /// for something that didn't happen.
+        #[gpui_kit::test]
+        fn a_stop_with_no_known_cause_is_told_as_stopped_both_ways(cx: &mut TestAppContext) {
+            let (tab, mut vcx, _sent, _window) = file_tab(cx);
+            let ran = |ix: usize| super::super::Ran {
+                statement: Some(ix),
+                sql: String::new(),
+                elapsed_ms: 0,
+                body: "rows",
+                rows: None,
+                affected: None,
+                error_text: None,
+                position: None,
+                result: None,
+                printed: None,
+            };
+            // Statements 1 and 2 ran; the run stopped before 3.
+            let all = FileRun { unsent: Some(3), ran: vec![ran(0), ran(1)], ..FileRun::default() };
+            assert_eq!(super::super::unsent_cause(&all, &[]), jnana_query::Unsent::Stopped);
+            let agent = agent_side(&tab, &mut vcx, &all);
+            assert!(agent.iter().all(|v| v["why"] == serde_json::json!("not sent: the file run was stopped before its turn")), "{agent:?}");
+            assert_eq!(the_two_accounts(&tab, &mut vcx, &all), (vec![3, 4, 5], vec![3, 4, 5]));
         }
 
         /// What didn't run, as each side says it: the statement numbers
@@ -3149,7 +3295,8 @@ mod tests {
             let file = tab.clone();
             vcx.update(|_, cx| super::super::list_unsent_in_tab(&file, &statements(), all, cx));
             vcx.run_until_parked();
-            let agent: Vec<usize> = super::super::unsent_json(&statements(), all)
+            let told = agent_side(tab, vcx, all);
+            let agent: Vec<usize> = told
                 .iter()
                 .filter(|v| v["why"] != serde_json::json!(super::super::REFUSED_WHY))
                 .filter_map(|v| v["statement"].as_u64().map(|n| n as usize))
@@ -3157,7 +3304,28 @@ mod tests {
             // By the rows' keys, not their words: the words differ by why
             // (a stop, or the agent no longer waiting), the statements not.
             let panel = tab.read_with(vcx, |t, _| t.not_run_numbers_for_test());
+            // And each statement's reason, the same on both sides (QA run
+            // 24: the panel said "stopped" where the agent was told
+            // "failed" or "couldn't connect"). By value: the cause the
+            // agent's answer was built from, and the cause whose sentence
+            // each panel row carries (the words are the user's, and change).
+            use jnana_query::Unsent;
+            let notes = tab.read_with(vcx, |t, _| t.not_sent_notes());
+            let running = all.ran.iter().find(|r| r.body == "pending").and_then(|r| r.statement).unwrap_or(all.unsent.unwrap_or(2).saturating_sub(2));
+            let told_cause = if all.timed_out { Unsent::StoppedWaiting { running } } else { super::super::unsent_cause(all, &notes) };
+            let causes = [Unsent::Failed, Unsent::Refused, Unsent::Confirmation, Unsent::Connect, Unsent::Stopped, Unsent::StoppedWaiting { running }];
+            for n in notes.iter().filter(|n| n.key.starts_with("not-run-")) {
+                let shown = causes.iter().copied().find(|u| u.sentence() == n.sentence);
+                assert_eq!(shown, Some(told_cause), "{}: the panel's reason is the agent's ({:?})", n.key, n.sentence);
+            }
             (agent, panel)
+        }
+
+        /// The agent's `not_run`, as run_file builds it: its cause from the
+        /// tab's own rows, as the panel's.
+        fn agent_side(tab: &Entity<QueryTab>, vcx: &mut VisualTestContext, all: &FileRun) -> Vec<serde_json::Value> {
+            let notes = tab.read_with(vcx, |t, _| t.not_sent_notes());
+            super::super::unsent_json(&statements(), all, super::super::unsent_cause(all, &notes))
         }
 
         /// QA run 24: a code run whose code returned while a statement it

@@ -1,28 +1,25 @@
-//! Query and result history (phase 7): `history.db`, a SQLite file in the
-//! config directory (0600 on Unix).
+//! Query history (phase 7): `history.db`, a SQLite file in the config
+//! directory (0600 on Unix).
 //!
 //! - **Queries.** A query is its connection plus its normalised text
 //!   ([`normalize`], [`QueryKey`]): the same query run from two files is one
 //!   query with one history. Its display text is its most recent original text.
 //! - **Runs.** Every run of a user statement, with its source ([`RunSource`]),
-//!   time, elapsed time, rows, outcome and what happened to its result
-//!   ([`ResultState`]).
-//! - **Results.** A read's result within the limits ([`HistoryLimits`]) is
-//!   kept once per distinct content, globally: keyed by the SHA-256 of its
-//!   canonical encoding (column names and types, and rows), with the bytes
-//!   compared before a stored copy is shared, zstd-compressed, and reference
-//!   counted. A result is deleted only when no run points at it.
+//!   time, elapsed time, rows, outcome, and who ran and named it. Never its
+//!   result's rows.
+//! - **Results kept before.** Until phase 23 a read's result was kept too
+//!   (the `results` table, the result columns of `runs`, `keep_results_log`).
+//!   Nothing writes or reads them now; what a file holds stays as it is
+//!   (no migration), shrinks as its runs are pruned (a run going away
+//!   releases its result), and goes with Clear history.
 //! - **Limits.** Runs beyond [`HistoryLimits::max_runs`] are pruned oldest
-//!   first; past [`HistoryLimits::max_total_result_bytes`] (stored bytes,
-//!   each result counted once) the least recently used results are removed
-//!   from every run that kept them (those runs say [`ResultState::Pruned`]).
+//!   first; results kept before are also pruned past
+//!   [`HistoryLimits::max_total_result_bytes`], least recently used first.
 //!
 //! Writes go to a background thread that commits them in batches; reads use
 //! their own connection (WAL), through indexes, and never load everything.
 //! `history.jsonl` (the store before phase 7) is imported once.
 
-mod codec;
-mod diff;
 mod columns;
 mod identity;
 mod moves;
@@ -33,7 +30,6 @@ mod writer;
 #[cfg(test)]
 mod tests;
 
-use std::ops::Range;
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
 use std::sync::mpsc;
@@ -47,30 +43,14 @@ use rusqlite::types::Value;
 use serde::{Deserialize, Serialize};
 
 use crate::store::create_private_dir;
-use crate::{Engine, ResultSet, StatementClass};
+use crate::{Engine, StatementClass};
 
-pub use codec::CapturedResult;
-
-/// Sizes of the result encoding, for the sink's capture (see `stream.rs`).
-pub(crate) fn codec_header_bytes() -> usize {
-    codec::HEADER_BYTES
-}
-
-pub(crate) fn codec_column_bytes(c: &crate::Column) -> usize {
-    codec::column_bytes(c)
-}
-
-pub(crate) fn codec_cell_bytes(cell: &Option<Box<str>>) -> usize {
-    codec::cell_bytes(cell)
-}
-pub use diff::{CellChange, ColumnDiff, ResultDiff, RowChange, diff_results, diff_results_by};
 pub use identity::{QueryKey, normalize};
 pub use moves::MovedHistory;
 pub(crate) use identity::{NormWord, norm_words};
 pub use columns::columns_used;
 pub use tables::tables_used;
-pub use shape::{ColumnShape, KeyRule, ResultShape, RunError, change_summary, command_tag, pretty_number};
-pub(crate) use shape::{key_rule, single_table};
+pub use shape::{RunError, command_tag, pretty_number};
 
 /// The SQLite file, in the config directory.
 pub const HISTORY_DB: &str = "history.db";
@@ -88,23 +68,16 @@ pub const DEFAULT_CAP: usize = 5_000;
 pub struct HistoryLimits {
     /// Runs kept; the oldest are pruned first.
     pub max_runs: u64,
-    /// A result with more rows is not kept ("too large to keep").
-    pub max_result_rows: usize,
-    /// A result whose encoding is larger is not kept.
-    pub max_result_bytes: usize,
-    /// Stored (compressed) bytes of all results, each distinct result counted
-    /// once; past it the least recently used results are removed.
+    /// Stored (compressed) bytes of the results kept before phase 23, each
+    /// distinct result counted once; past it the least recently used are
+    /// removed. Nothing new is stored. (`max_result_rows` and
+    /// `max_result_bytes`, the per-result limits, are ignored when read.)
     pub max_total_result_bytes: u64,
 }
 
 impl Default for HistoryLimits {
     fn default() -> Self {
-        Self {
-            max_runs: 100_000,
-            max_result_rows: 100,
-            max_result_bytes: 1024 * 1024,
-            max_total_result_bytes: 500 * 1024 * 1024,
-        }
+        Self { max_runs: 100_000, max_total_result_bytes: 500 * 1024 * 1024 }
     }
 }
 
@@ -262,78 +235,15 @@ impl RunSource {
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, PartialOrd, Ord, Default)]
 pub struct HistoryRunId(pub i64);
 
-/// A stored result's id.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, PartialOrd, Ord)]
-pub struct ResultId(pub i64);
+/// `runs.result_state` as every new run writes it: "no result kept" (0),
+/// with `result_id` NULL. A build from before phase 23 reads that as it
+/// always read a run without a result ("No result kept for this
+/// statement"): no Compare, no grid, nothing missing to fail on. (The
+/// column is NOT NULL, so it is still written.)
+const NO_RESULT_CODE: i64 = 0;
 
-/// What happened to a run's result.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Default)]
-pub enum ResultState {
-    /// Kept (possibly shared with other runs of any query).
-    Kept(ResultId),
-    /// More rows or bytes than the limits.
-    TooLarge,
-    /// The fetch stopped at the row limit (or was stopped), so the whole
-    /// result was never seen.
-    Incomplete,
-    /// Not a read (a write, DDL, a session or transaction statement), or it
-    /// failed: only the run is kept.
-    #[default]
-    NotRead,
-    /// The connection's switch was off.
-    Off,
-    /// Given up to the total result budget.
-    Pruned,
-    /// Could not be stored.
-    Unavailable,
-}
-
-impl ResultState {
-    /// What the history tab says instead of a grid (`None` when kept).
-    pub fn label(self) -> Option<&'static str> {
-        match self {
-            ResultState::Kept(_) => None,
-            ResultState::TooLarge => Some("Result too large to keep"),
-            ResultState::Incomplete => Some("Result not kept: the fetch stopped at the row limit"),
-            ResultState::NotRead => Some("No result kept for this statement"),
-            ResultState::Off => Some("Results are not kept for this connection"),
-            ResultState::Pruned => Some("Result removed to stay within the history size limit"),
-            ResultState::Unavailable => Some("Result could not be kept"),
-        }
-    }
-
-    pub fn result(self) -> Option<ResultId> {
-        match self {
-            ResultState::Kept(id) => Some(id),
-            _ => None,
-        }
-    }
-
-    fn code(self) -> i64 {
-        match self {
-            ResultState::NotRead => 0,
-            ResultState::Kept(_) => 1,
-            ResultState::TooLarge => 2,
-            ResultState::Incomplete => 3,
-            ResultState::Off => 4,
-            ResultState::Pruned => 5,
-            ResultState::Unavailable => 6,
-        }
-    }
-
-    fn from_stored(code: i64, id: Option<i64>) -> Self {
-        match (code, id) {
-            (_, Some(id)) => ResultState::Kept(ResultId(id)),
-            (2, _) => ResultState::TooLarge,
-            (3, _) => ResultState::Incomplete,
-            (4, _) => ResultState::Off,
-            (5, _) => ResultState::Pruned,
-            (6, _) => ResultState::Unavailable,
-            _ => ResultState::NotRead,
-        }
-    }
-}
-
+/// `runs.result_state` of a run whose result kept before phase 23 was
+/// pruned to the total result budget.
 const PRUNED_CODE: i64 = 5;
 
 fn class_code(c: StatementClass) -> i64 {
@@ -487,23 +397,12 @@ pub struct RunRecord {
     pub ok: bool,
     /// "12 rows", "3 affected" or the error's first line.
     pub summary: String,
-    pub result: ResultState,
-    /// Its result's shape, recorded whether or not the rows were kept.
-    pub shape: ResultShape,
-    /// Its result's columns (empty when no rows were read).
-    pub columns: Vec<ColumnShape>,
     /// "SELECT 12", "UPDATE 412", "CREATE TABLE", "CALL".
     pub command: Option<String>,
     /// Rows a write affected.
     pub affected: Option<u64>,
     /// The error, verbatim, when it failed.
     pub error: Option<RunError>,
-    /// How its rows are matched with another run's (Compare).
-    pub key: KeyRule,
-    /// What changed from the query's previous kept result ("count 1,502 →
-    /// 1,616", "3 changed, 1 added", "No change"); `None` when this run kept
-    /// no result or none came before it.
-    pub change: Option<String>,
     /// The query's name when it ran (phase 12), who gave it, and the name
     /// it replaced when this run renamed the query.
     pub name: Option<String>,
@@ -518,18 +417,6 @@ pub struct RunRecord {
     /// The code run and step that sent it (phase 17f): `code_run`,
     /// `code_step`, `code_sha`, `code_saved`. `None` outside code runs.
     pub code: Option<crate::agents::code_runs::CodeStepRef>,
-}
-
-/// What a run produced, as recorded.
-#[derive(Debug, Clone, Default)]
-pub enum Capture {
-    /// A complete read result (kept if within the limits).
-    Result(CapturedResult),
-    TooLarge,
-    Incomplete,
-    #[default]
-    NotRead,
-    Off,
 }
 
 /// A run to record ([`History::record_run`]; the db layer records user
@@ -548,17 +435,11 @@ pub struct NewRun {
     pub rows: Option<u64>,
     pub ok: bool,
     pub summary: String,
-    pub capture: Capture,
-    /// The result's columns when rows were read (empty: taken from a
-    /// captured result, else no rows were read).
-    pub columns: Vec<ColumnShape>,
     /// See [`RunRecord::command`]; `None`: derived from `sql` and `rows`.
     pub command: Option<String>,
     pub affected: Option<u64>,
     /// The full error text when it failed (`None`: `summary`).
     pub error: Option<String>,
-    /// See [`RunRecord::key`]; `None`: the first column.
-    pub key: KeyRule,
     /// See [`RunRecord::name`]. A run with a name and `named_by` also
     /// records who wrote the name ([`History::name_record`]).
     pub name: Option<String>,
@@ -573,14 +454,7 @@ pub struct NewRun {
     pub code: Option<crate::agents::code_runs::CodeStepRef>,
 }
 
-/// A change of a connection's Keep results switch ([`History::keep_results_changes`]).
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub struct KeepResultsChange {
-    pub at: DateTime<Local>,
-    pub keep: bool,
-}
-
-/// The history tab's filters. The default shows every run.
+/// Filters on a query's runs ([`History::runs`]). The default shows every run.
 #[derive(Debug, Clone, Default, PartialEq)]
 pub struct RunFilter {
     /// `None`: every source.
@@ -609,51 +483,6 @@ pub struct RunPage {
     pub runs: Vec<RunRecord>,
     /// Pass as `before` for the next page; `None` on the last page.
     pub next: Option<HistoryRunId>,
-}
-
-/// The run's neighbours with the same result: "Same result as N runs, from – to".
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub struct Streak {
-    /// Runs in the streak, the run itself included.
-    pub count: u64,
-    pub first: HistoryRunId,
-    pub last: HistoryRunId,
-    pub from: DateTime<Local>,
-    pub to: DateTime<Local>,
-}
-
-/// Consecutive runs of a listing with the same kept result ([`group_runs`]).
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub struct RunGroup {
-    /// Indexes into the listing.
-    pub runs: Range<usize>,
-    /// The shared result (`None`: a run without one, never grouped).
-    pub result: Option<ResultId>,
-    pub count: usize,
-    /// The oldest and newest run's time.
-    pub from: DateTime<Local>,
-    pub to: DateTime<Local>,
-}
-
-/// Groups consecutive runs of `runs` (in listing order) that kept the same
-/// result. Runs without a kept result are groups of one.
-pub fn group_runs(runs: &[RunRecord]) -> Vec<RunGroup> {
-    let mut out: Vec<RunGroup> = Vec::new();
-    for (i, r) in runs.iter().enumerate() {
-        let result = r.result.result();
-        if let Some(g) = out.last_mut()
-            && result.is_some()
-            && g.result == result
-        {
-            g.runs.end = i + 1;
-            g.count += 1;
-            g.from = g.from.min(r.at);
-            g.to = g.to.max(r.at);
-            continue;
-        }
-        out.push(RunGroup { runs: i..i + 1, result, count: 1, from: r.at, to: r.at });
-    }
-    out
 }
 
 // ---------------------------------------------------------------------------
@@ -705,7 +534,6 @@ impl HistoryEntry {
             rows: None,
             ok: self.ok,
             summary: self.summary,
-            capture: Capture::NotRead,
             ..Default::default()
         }
     }
@@ -765,8 +593,8 @@ fn local(us: i64) -> DateTime<Local> {
 }
 
 const RUN_COLUMNS: &str = "r.id, q.key, q.connection, r.at, r.source_kind, r.source_detail, r.class, r.elapsed_us, \
-     r.rows, r.ok, r.summary, r.result_state, r.result_id, r.shape, r.columns, r.command, r.affected, r.error_text, \
-     r.key_rule, r.change, r.name, r.named_by, r.name_was, r.reason, r.agent_name, r.code_run, r.code_step, r.code_sha, \
+     r.rows, r.ok, r.summary, r.command, r.affected, r.error_text, \
+     r.name, r.named_by, r.name_was, r.reason, r.agent_name, r.code_run, r.code_step, r.code_sha, \
      r.code_saved";
 
 /// A row's code reference: all of run, step and sha, or none.
@@ -805,20 +633,15 @@ fn run_from_row(row: &rusqlite::Row<'_>) -> rusqlite::Result<RunRecord> {
         rows: rows.map(|n| n.max(0) as u64),
         ok: row.get(9)?,
         summary: row.get(10)?,
-        result: ResultState::from_stored(row.get(11)?, row.get(12)?),
-        shape: ResultShape::from_code(row.get(13)?),
-        columns: shape::decode_columns(row.get(14)?),
-        command: row.get(15)?,
-        affected: row.get::<_, Option<i64>>(16)?.map(|n| n.max(0) as u64),
-        error: row.get::<_, Option<String>>(17)?.map(|t| RunError::parse(&t)),
-        key: shape::decode_key(row.get(18)?),
-        change: row.get(19)?,
-        name: row.get(20)?,
-        named_by: row.get::<_, Option<String>>(21)?.map(|b| NamedBy::from_text(&b)),
-        name_was: row.get(22)?,
-        reason: row.get(23)?,
-        agent_name: row.get(24)?,
-        code: code_step_of(row.get(25)?, row.get(26)?, row.get(27)?, row.get(28)?),
+        command: row.get(11)?,
+        affected: row.get::<_, Option<i64>>(12)?.map(|n| n.max(0) as u64),
+        error: row.get::<_, Option<String>>(13)?.map(|t| RunError::parse(&t)),
+        name: row.get(14)?,
+        named_by: row.get::<_, Option<String>>(15)?.map(|b| NamedBy::from_text(&b)),
+        name_was: row.get(16)?,
+        reason: row.get(17)?,
+        agent_name: row.get(18)?,
+        code: code_step_of(row.get(19)?, row.get(20)?, row.get(21)?, row.get(22)?),
     })
 }
 
@@ -1035,12 +858,6 @@ impl History {
         self.send(writer::Msg::Run(Box::new(run), id.0));
     }
 
-    /// Records that `connection`'s Keep results switch is now `keep` (a
-    /// marker on its timeline; nothing when it already was).
-    pub fn record_keep_results(&self, connection: uuid::Uuid, keep: bool) {
-        self.send(writer::Msg::KeepResults { connection, at: micros(Local::now()), keep });
-    }
-
     /// Records that `by` wrote `name` on `connection` for `sql` (written in
     /// the background, like runs). `engine`: the rules `sql` is normalised
     /// by (`None`: guessed from the text). Replaces the name's earlier
@@ -1239,130 +1056,10 @@ impl History {
         Ok(db.prepare_cached(&sql)?.query_row([id.0], run_from_row).optional()?)
     }
 
-    /// The consecutive runs around `run` (among the query's runs matching
-    /// `filter`) that kept the same result. A run without a kept result is a
-    /// streak of one.
-    pub fn result_streak(&self, run: HistoryRunId, filter: &RunFilter) -> Result<Option<Streak>> {
-        let db = self.read.lock();
-        let found: Option<(i64, i64, Option<i64>)> = db
-            .prepare_cached("SELECT query_id, at, result_id FROM runs WHERE id = ?1")?
-            .query_row([run.0], |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?)))
-            .optional()?;
-        let Some((qid, at, result)) = found else { return Ok(None) };
-        let Some(result) = result else {
-            return Ok(Some(Streak { count: 1, first: run, last: run, from: local(at), to: local(at) }));
-        };
-        let mut params = vec![Value::Integer(qid), Value::Integer(run.0), Value::Integer(result)];
-        let cond = filter_sql(filter, &mut params);
-        let prev: Option<i64> = db
-            .prepare_cached(&format!(
-                "SELECT max(id) FROM runs WHERE query_id = ?1 AND id < ?2 AND result_id IS NOT ?3{cond}"
-            ))?
-            .query_row(rusqlite::params_from_iter(params.iter()), |r| r.get(0))?;
-        let next: Option<i64> = db
-            .prepare_cached(&format!(
-                "SELECT min(id) FROM runs WHERE query_id = ?1 AND id > ?2 AND result_id IS NOT ?3{cond}"
-            ))?
-            .query_row(rusqlite::params_from_iter(params.iter()), |r| r.get(0))?;
-        params[1] = Value::Integer(prev.unwrap_or(-1));
-        params[2] = Value::Integer(next.unwrap_or(i64::MAX));
-        let (count, first, last, from, to): (i64, i64, i64, i64, i64) = db
-            .prepare_cached(&format!(
-                "SELECT count(*), min(id), max(id), min(at), max(at) FROM runs \
-                 WHERE query_id = ?1 AND id > ?2 AND id < ?3{cond}"
-            ))?
-            .query_row(rusqlite::params_from_iter(params), |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?, r.get(3)?, r.get(4)?)))?;
-        if count == 0 {
-            // The run itself does not match the filter.
-            return Ok(Some(Streak { count: 1, first: run, last: run, from: local(at), to: local(at) }));
-        }
-        Ok(Some(Streak { count: count as u64, first: HistoryRunId(first), last: HistoryRunId(last), from: local(from), to: local(to) }))
-    }
+    // -- Results kept before phase 23 ----------------------------------------
 
-    // -- Results ------------------------------------------------------------
-
-    /// A stored result.
-    pub fn result(&self, id: ResultId) -> Result<Option<ResultSet>> {
-        let row: Option<(Vec<u8>, i64)> = {
-            let db = self.read.lock();
-            db.prepare_cached("SELECT data, size FROM results WHERE id = ?1")?
-                .query_row([id.0], |r| Ok((r.get(0)?, r.get(1)?)))
-                .optional()?
-        };
-        let Some((data, size)) = row else { return Ok(None) };
-        Ok(Some(codec::decode(&codec::decompress(&data, size.max(0) as usize)?)?))
-    }
-
-    /// The result a run kept, if any.
-    pub fn run_result(&self, id: HistoryRunId) -> Result<Option<ResultSet>> {
-        match self.run(id)?.and_then(|r| r.result.result()) {
-            Some(rid) => self.result(rid),
-            None => Ok(None),
-        }
-    }
-
-    /// The diff of two runs' kept results (`None` when either kept none),
-    /// rows matched by the newer run's recorded key rule.
-    pub fn diff_runs(&self, old: HistoryRunId, new: HistoryRunId) -> Result<Option<ResultDiff>> {
-        let (Some(a), Some(b)) = (self.run_result(old)?, self.run_result(new)?) else { return Ok(None) };
-        let key = self.run(new)?.map(|r| r.key).unwrap_or_default();
-        Ok(Some(diff_results_by(&a, &b, &key)))
-    }
-
-    /// How many distinct results a query's runs kept ("48 runs, 3 results
-    /// kept").
-    pub fn kept_results(&self, key: QueryKey) -> Result<u64> {
-        let db = self.read.lock();
-        let Some(qid) = Self::query_id(&db, key)? else { return Ok(0) };
-        let n: i64 = db
-            .prepare_cached("SELECT count(DISTINCT result_id) FROM runs WHERE query_id = ?1 AND result_id IS NOT NULL")?
-            .query_row([qid], |r| r.get(0))?;
-        Ok(n.max(0) as u64)
-    }
-
-    /// The values of a cell query's runs matching `filter`, oldest first
-    /// (the cell compare's trend), read without decompressing results: each
-    /// run whose result was one row of one column and was kept when it ran
-    /// (the value stays after the result is pruned). `None`: NULL.
-    pub fn cell_series(&self, key: QueryKey, filter: &RunFilter) -> Result<Vec<(HistoryRunId, DateTime<Local>, Option<String>)>> {
-        let db = self.read.lock();
-        let Some(qid) = Self::query_id(&db, key)? else { return Ok(Vec::new()) };
-        let mut params = vec![Value::Integer(qid), Value::Integer(ResultShape::Cell.code())];
-        let cond = filter_sql(filter, &mut params);
-        let sql = format!(
-            "SELECT id, at, cell FROM runs WHERE query_id = ?1 AND shape = ?2 AND cell_kept = 1{cond} ORDER BY id"
-        );
-        let mut stmt = db.prepare_cached(&sql)?;
-        let rows = stmt.query_map(rusqlite::params_from_iter(params), |r| {
-            Ok((HistoryRunId(r.get(0)?), local(r.get(1)?), r.get::<_, Option<String>>(2)?))
-        })?;
-        Ok(rows.collect::<rusqlite::Result<_>>()?)
-    }
-
-    /// The changes of `connection`'s Keep results switch between `since`
-    /// and `until` (`None`: open), oldest first: markers on the timeline.
-    pub fn keep_results_changes(
-        &self,
-        connection: uuid::Uuid,
-        since: Option<DateTime<Local>>,
-        until: Option<DateTime<Local>>,
-    ) -> Result<Vec<KeepResultsChange>> {
-        let db = self.read.lock();
-        let mut stmt = db.prepare_cached(
-            "SELECT at, keep FROM keep_results_log WHERE connection = ?1 AND at >= ?2 AND at < ?3 ORDER BY at, id",
-        )?;
-        let rows = stmt.query_map(
-            rusqlite::params![
-                connection.as_bytes().as_slice(),
-                since.map_or(i64::MIN, micros),
-                until.map_or(i64::MAX, micros)
-            ],
-            |r| Ok(KeepResultsChange { at: local(r.get(0)?), keep: r.get(1)? }),
-        )?;
-        Ok(rows.collect::<rusqlite::Result<_>>()?)
-    }
-
-    /// Distinct results stored and their stored bytes.
+    /// Distinct results still stored from before phase 23 (nothing new is
+    /// stored) and their stored bytes: what Clear history or pruning frees.
     pub fn result_usage(&self) -> Result<(u64, u64)> {
         let db = self.read.lock();
         let (n, bytes): (i64, i64) =

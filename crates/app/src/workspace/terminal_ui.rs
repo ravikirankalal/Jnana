@@ -445,11 +445,6 @@ impl Workspace {
                 let tab = tab.clone();
                 cx.defer_in(window, move |this, window, cx| this.request_close_terminal(&tab, window, cx));
             }
-            // Phase 7: the block's statement, keyed as History keys its runs.
-            TerminalEvent::ShowHistory { connection, engine, sql } => {
-                let key = jnana_db::QueryKey::of(*connection, *engine, sql);
-                self.show_history(*connection, key, Some(sql.clone()), window, cx);
-            }
             // The settings sheet's "Defaults: Preferences › Terminal" (#76),
             // on the terminal's engine.
             TerminalEvent::OpenTerminalPreferences => {

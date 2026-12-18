@@ -89,14 +89,15 @@ Wherever a `query` argument is optional, the query tab in front is used; it take
 | `palette_read` | — | Reads the open palette | Scope, text, rows (selectable ones with `index`, kind, label, detail, sub, meta, connection, selected), preview (title, connection, place, sql lines, facts, columns, hint), the actions panel's entries when open; `open: false` when closed |
 | `palette_pick` | index or label?, action? (`primary` ↵, `secondary` ⌘↵, or an actions panel entry's label) | Moves the selection with ↑↓ and confirms; an action label opens the panel with ⌘K and picks that entry | The row picked, the palette after, the tab in front |
 
-### Preferences, Activity, Result history
+### Preferences and Activity
 
 | Tool | Args | Does | Returns |
 |---|---|---|---|
 | `preferences_read` | — | Reads the saved preferences | Them as JSON, and any load error |
 | `preferences_set` | key (dotted: `row_limit`, `sidebar.group_by`, `terminal.postgres.colour_results`), section?, value | Sets one preference, checked against its type, saves it and applies it as Preferences does (theme, History limits) | The preferences |
 | `activity_read` | limit? (default 20), user_only? | Reads the statement log | Entries newest first: seq, at, connection, origin (you/jnana), sql, elapsed_ms, ok, result, lane, pid, engine |
-| `history_read` | history? (tab id or title; default the one in front), limit? | Reads a Result history tab | Title, connection, sql, loaded, run count, filters, selected run, comparing / picking, the compared pair, timeline items (day, group, run with its record, more, change, marker) |
+
+The Result history tab and its `history_read` tool are gone (phase 23): Jnana no longer keeps result sets, and nothing reads them. The run records (when, connection, SQL, outcome) remain in the store and are read by the agents' `recent_runs` and `history_search`.
 
 ### Generic
 
