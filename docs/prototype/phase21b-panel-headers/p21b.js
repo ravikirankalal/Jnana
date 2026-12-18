@@ -1511,7 +1511,7 @@
       ['Not answering', [MK.dot(t.ochre)], 'Shop isn’t answering · tried at 13:42', 'Retry', 'ochre dot'],
       ['Password refused', [MK.x()], 'Password refused', 'Enter password…  Retry', 'red ×'],
       ['Can’t connect', [MK.x()], 'Can’t connect: {the server’s reason}', 'Retry', 'red ×'],
-      ['Not connected', [MK.ring()], 'Not connected · idle for 30 min', 'Connect', 'muted ring'],
+      ['Not connected', [MK.ring()], 'Not connected · idle for 30 min (also after your Esc stopped an open: not a failure, so muted)', 'Connect if never tried; Retry once an open was tried', 'muted ring'],
       ['Waiting for Connect', [MK.ring()], 'Waiting for Connect (Production restored: nothing opens until you choose)', 'Connect', 'muted ring']
     ];
     f.push(X.sheet(t, { w: W1, h: 420, noTab: true, cap: 'One set of words, marks and actions: the same in the switcher, the status bar, the terminal header and its prompt margin', items: P.table(t, [['State', 200], ['Mark', 70], ['Words', 640], ['Action', 190], ['Mark, today and after', 364]],
@@ -1552,9 +1552,9 @@
       note: 'The short words name the state; the server’s full message stays one hover away (the header’s tooltip, the terminal’s opening line). Other failures read “Can’t connect: {reason}” with Retry, and Not answering as in row 6.' }, 400));
 
     f.push(X.sheet(t, { w: W1, h: 400, noTab: true, cap: 'Entry points: Connect, Reconnect, Retry, Enter password… (where each sits and what it does)', items: P.table(t, [['Action', 200], ['Where it sits', 560], ['What it does', 560], ['Status', 144]], [
-      ['Connect', 'Switcher header line 2 (Not connected, Waiting for Connect); status bar right end (new); the terminal prompt margin while waiting; ⌘K “Connect”', 'Opens the connection (asks for the password first when none is kept)', stc(t, 'changed')],
+      ['Connect', 'Switcher header line 2, status bar right end and the terminal prompt margin, only for a connection never tried this run (Not connected, Waiting for Connect); ⌘K “Connect”', 'Opens the connection (asks for the password first when none is kept). As built 18 Dec 2026 (QA Run 12e): never shown once an open was tried; that is Retry, so all three places say the same verb', stc(t, 'changed')],
       ['Reconnect', 'Switcher header line 2 beside “this terminal: Session lost” or “1 session lost”; status bar right end; the terminal prompt margin (today “Try again”); header ▾ Reconnect', 'Opens a new session for the lost one only: this terminal’s, or the counted tab’s. Never closes the others', stc(t, 'changed')],
-      ['Retry', 'Switcher header (Can’t connect, Not answering, this terminal’s failed open); status bar right end (new); the terminal prompt margin (today “Try again”)', 'Tries the same open again: the connection’s, or this terminal’s own', stc(t, 'changed')],
+      ['Retry', 'Switcher header, status bar right end and the terminal prompt margin, for any open that was tried and stopped or failed: Can’t connect, Not answering, this terminal’s failed open, and Not connected after your Esc (muted: not a failure)', 'Tries the same open again: the connection’s, or this terminal’s own. As built 18 Dec 2026 (QA Run 12e): the switcher, the status bar and the terminal read the same verb for a given state', stc(t, 'changed')],
       ['Enter password…', 'Switcher header and status bar on Password refused; the terminal prompt margin (as built)', 'The password prompt, then the open (as built)', stc(t, 'same')],
       ['“1 session lost” (click)', 'Switcher header line 2', 'Fronts the tab whose session was lost', stc(t, 'new')],
       ['Shortcuts', 'No new key. ↵ at a not-connected prompt keeps today’s rule: not run, the statement stays, the note says why', '–', stc(t, 'same')]
