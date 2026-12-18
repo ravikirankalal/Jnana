@@ -2287,7 +2287,14 @@ impl TerminalTab {
                 // Observed, so headless tests find the run's state on the strip.
                 .test_support()
         });
-        let copy = super::last_agent::strip_copy(&name, connected);
+        // Run 12e (2): after the user's Esc on its open the agent isn't
+        // working here, whatever its client says; Retry's open ends it.
+        let stopped = connected && self.stopped_by_user();
+        let copy = if stopped {
+            super::last_agent::strip_stopped_copy(&name, &self.connection_name(cx))
+        } else {
+            super::last_agent::strip_copy(&name, connected)
+        };
         let access: Option<SharedString> = self.agent.as_ref().filter(|_| connected).map(|agent| {
             if agent.read_only {
                 "Read only".into()
@@ -2302,7 +2309,8 @@ impl TerminalTab {
         // Run 9: while the app holds it, what it waits for, in the app's
         // words ("Qa26Bot is waiting for you to close Preferences").
         let hold = self.collab.hold_words.clone().filter(|_| connected);
-        let (lead_text, rest) = match (hold, self.strip_note()) {
+        let note = self.strip_note().filter(|_| !stopped);
+        let (lead_text, rest) = match (hold, note) {
             (Some(words), _) => (if words.ends_with('.') { words } else { format!("{words}.") }, String::new()),
             (None, Some(note)) => (name.clone(), format!(" {note}")),
             (None, None) => (copy.lead.clone(), copy.rest.clone()),

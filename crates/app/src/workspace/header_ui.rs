@@ -1007,7 +1007,7 @@ impl Workspace {
         let name = profile.display_name();
         let target = profile.target();
         let short = jnana_ui::PaneLayout::global(cx).sidebar_width().is_some_and(|w| w < gpui_kit::px(SHORT_PANEL));
-        switcher_line(&Facts {
+        let mut line = switcher_line(&Facts {
             state: &state,
             name: &name,
             host: &profile.host,
@@ -1018,7 +1018,15 @@ impl Workspace {
             apply_pending: self.apply_pending.contains(&id),
             followed,
             short,
-        })
+        });
+        line.actions = super::conn_line::after_a_stop(line.actions, self.open_stopped(id, cx));
+        line
+    }
+
+    /// Run 12e: an open on `id` the user stopped (Esc) stands: an attempt
+    /// was made, so its button is Retry, never Connect (board CS).
+    pub(super) fn open_stopped(&self, id: Uuid, cx: &App) -> bool {
+        self.terminals_of(id).iter().any(|t| t.read(cx).stopped_by_user())
     }
 
     /// CS15: an action of the switcher or the status bar. On the

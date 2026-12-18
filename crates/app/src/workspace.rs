@@ -3042,6 +3042,8 @@ impl Workspace {
                 if connections.waits_for_keychain(id) {
                     bar = bar.left(state_segment(id, state, Some(jnana_connections::KEYCHAIN_WAIT.to_string()), cx));
                 } else if let Some((word, text, actions)) = told {
+                    // Run 12e: after the user's Esc on an open, Retry.
+                    let actions = conn_line::after_a_stop(actions, self.open_stopped(id, cx));
                     bar = bar.left(cs_segment("status-connection-state", &word, text, cx));
                     for button in cs_buttons(me.clone(), id, &actions) {
                         bar = bar.right(button);
@@ -3197,6 +3199,7 @@ impl Workspace {
                     // refused, Enter password… and Retry, row 10).
                     let word = if state == ConnState::Idle && self.waits_for_click(id, cx) { ConnWord::WaitingForConnect } else { word };
                     let text = if word == ConnWord::WaitingForConnect { word.label().to_string() } else { text };
+                    let actions = conn_line::after_a_stop(actions, self.open_stopped(id, cx));
                     bar = bar.left(cs_segment("status-connection-state", &word, text, cx));
                     for button in cs_buttons(me.clone(), id, &actions) {
                         bar = bar.right(button);

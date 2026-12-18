@@ -115,6 +115,17 @@ pub(crate) fn strip_copy(name: &str, connected: bool) -> StripCopy {
     }
 }
 
+/// The strip after the user pressed Esc on the agent's open (Run 12e,
+/// item 2): the agent isn't working here, it says why and what reopens it.
+/// Muted, as the not-connected copy.
+pub(crate) fn strip_stopped_copy(name: &str, connection: &str) -> StripCopy {
+    StripCopy {
+        lead: format!("{name} · its open was stopped. "),
+        rest: format!("You pressed Esc before {connection} connected; Retry opens it again."),
+        gone: true,
+    }
+}
+
 /// A rolled-back note, drawn after block `after` (`None`: before the first).
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct RolledBack {
@@ -367,5 +378,8 @@ mod tests {
         assert_eq!(off.lead, "Claude Code · not connected. ");
         assert_eq!(off.rest, "Its blocks stay here. Use this terminal as usual; Claude Code takes it back if it returns.");
         assert!(off.gone);
+        let stopped = strip_stopped_copy("Qa32Bot", "Hang");
+        assert_eq!(format!("{}{}", stopped.lead, stopped.rest), "Qa32Bot · its open was stopped. You pressed Esc before Hang connected; Retry opens it again.");
+        assert!(stopped.gone, "muted, as not connected");
     }
 }

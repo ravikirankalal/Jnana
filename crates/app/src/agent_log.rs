@@ -594,11 +594,20 @@ pub fn told_words(sub: &str, answer: &str) -> Option<String> {
             None => "refused".to_string(),
         },
         Some(s) => s.replace('_', " "),
-        None if !sub.trim().is_empty() => sub.trim().to_string(),
+        None if !sub.trim().is_empty() => return Some(sub.trim().to_string()),
         None => return None,
     };
-    Some(words)
+    // Run 12e (defect 3): a connection's reconnect that brought back other
+    // lost sessions says so on its row ("connected · also brought back
+    // Terminal 7"), as the Activity sub and each terminal's line say it.
+    match sub.find(ALSO_BROUGHT_BACK) {
+        Some(i) => Some(format!("{words}{}", &sub[i..])),
+        None => Some(words),
+    }
 }
+
+/// How a reconnect's sub names the other sessions it brought back.
+pub const ALSO_BROUGHT_BACK: &str = " · also brought back ";
 
 /// An edit's lines in words: "Changed 3 lines in late_refunds.sql (2
 /// added, 1 removed)"; `None` for any other answer.
@@ -1349,6 +1358,15 @@ mod tests {
         assert_eq!(r.also.as_deref(), Some("didn't connect: Can't reach 10.255.255.1:5432. Are you on the VPN?"));
         assert!(!r.quiet, "a failed open is no quiet line");
         assert_eq!(r.kind, Kind::Problem);
+    }
+
+    /// Run 12e (defect 3): a reconnect that brought back other lost
+    /// sessions says which on its row.
+    #[test]
+    fn a_reconnect_row_says_what_else_it_brought_back() {
+        let sub = format!("Qa32Bot reconnected Shop{ALSO_BROUGHT_BACK}Terminal 7");
+        assert_eq!(told_words(&sub, r#"{"status":"connected"}"#).as_deref(), Some("connected · also brought back Terminal 7"));
+        assert_eq!(told_words("Qa32Bot reconnected Shop", r#"{"status":"connected"}"#).as_deref(), Some("connected"));
     }
 
     #[test]

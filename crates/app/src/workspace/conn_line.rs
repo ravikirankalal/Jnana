@@ -145,11 +145,31 @@ pub(super) fn status_line(state: &ConnState, since: Option<std::time::Duration>,
     Some((word, text, actions))
 }
 
+/// Run 12e (board CS): once an open was tried and stopped (the user's Esc),
+/// "Not connected" offers Retry, as the terminal's prompt does; Connect is
+/// for a connection never tried. A failed open already offers Retry.
+pub(super) fn after_a_stop(actions: Vec<(ConnAction, Target)>, stopped: bool) -> Vec<(ConnAction, Target)> {
+    if !stopped {
+        return actions;
+    }
+    actions.into_iter().map(|(a, t)| (if a == ConnAction::Connect { ConnAction::Retry } else { a }, t)).collect()
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
     use ConnAction::*;
     use Target::*;
+
+    #[test]
+    fn a_stopped_open_offers_retry_not_connect() {
+        let s = ConnState::Idle;
+        let (_, _, actions) = status_line(&s, None, "Shop", None).unwrap();
+        assert_eq!(after_a_stop(actions.clone(), false), vec![(Connect, Connection)], "never tried: Connect");
+        assert_eq!(after_a_stop(actions, true), vec![(Retry, Connection)], "tried and stopped: Retry");
+        let l = switcher_line(&Facts { terminal: Some(ConnWord::NotConnected { idle: None }), ..facts(&s) });
+        assert_eq!(after_a_stop(l.actions, true), vec![(Retry, Terminal)]);
+    }
 
     fn facts(state: &ConnState) -> Facts<'_> {
         Facts { state, name: "Shop", host: "localhost", target: "localhost:5432/shop", terminal: None, lost: 0, waits_for_click: false, apply_pending: false, followed: false, short: false }

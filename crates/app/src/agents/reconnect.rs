@@ -625,7 +625,7 @@ async fn reconnect_connection(agent: &str, id: Uuid, why: &str, lost_before: Vec
     let failed = !matches!(outcome, Outcome::Connected { .. } | Outcome::Stopped { .. });
     let (title, mut sub) = activity_words(agent, &name, &outcome);
     if !revived.is_empty() {
-        sub.push_str(&format!(" · also brought back {}", revived.join(", ")));
+        sub.push_str(&format!("{}{}", crate::agent_log::ALSO_BROUGHT_BACK, revived.join(", ")));
     }
     let by_user = matches!(outcome, Outcome::Stopped { .. });
     record(agent, id, None, &title, if by_user { "" } else { why }, sub, &outcome, &name, failed, cx);

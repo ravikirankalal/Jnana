@@ -785,7 +785,9 @@ async fn wait_open(tab: &Entity<TerminalTab>, wait: Duration, cx: &mut AsyncApp)
             // isn't the end: wait_ms covers the user's answer to it (live
             // MariaDB retest: waiting_for keychain well before wait_ms).
             let keychain = ConnectionRegistry::global(cx).read(cx).waits_for_keychain(t.connection());
-            let failed = t.open_error().is_some() && !keychain;
+            // Run 12e: the user's Esc ends the wait at once, keychain or
+            // not, so the step stops saying Working right away.
+            let failed = (t.open_error().is_some() && !keychain) || t.stopped_by_user();
             // Stuck fix: a lost session is not open; a connect past the
             // terminal's own 25 s deadline is not waited on any longer.
             let gave_up = matches!(t.link_state(), jnana_terminal::LinkState::Connecting { since } if since.elapsed() > TERMINAL_CONNECT + Duration::from_secs(1));
