@@ -55,8 +55,11 @@ pub enum EntryKind {
     /// A read of a terminal's output.
     Read,
     // Access.
-    /// The user's decision on what the agent may do.
+    /// The user allowed something (green): once, always, or the agent's use
+    /// of Jnana.
     Access,
+    /// The user denied something (red).
+    Deny,
     /// A question the agent put to the user.
     Ask,
     /// The agent left.
@@ -91,7 +94,7 @@ impl KindFamily {
 }
 
 impl EntryKind {
-    pub const ALL: [EntryKind; 23] = [
+    pub const ALL: [EntryKind; 24] = [
         Self::Run,
         Self::DryRun,
         Self::Explain,
@@ -113,6 +116,7 @@ impl EntryKind {
         Self::Catalog,
         Self::Read,
         Self::Access,
+        Self::Deny,
         Self::Ask,
         Self::Left,
     ];
@@ -124,7 +128,7 @@ impl EntryKind {
             Self::Connect | Self::Reconnect | Self::Disconnect | Self::Terminal => KindFamily::Connections,
             Self::Commit | Self::RollBack | Self::WaitForCommit => KindFamily::Transactions,
             Self::Catalog | Self::Read => KindFamily::Looking,
-            Self::Access | Self::Ask | Self::Left => KindFamily::Access,
+            Self::Access | Self::Deny | Self::Ask | Self::Left => KindFamily::Access,
         }
     }
 
@@ -153,6 +157,7 @@ impl EntryKind {
             Self::Catalog => AppIcon::Catalog,
             Self::Read => AppIcon::Watch,
             Self::Access => AppIcon::Access,
+            Self::Deny => AppIcon::Refused,
             Self::Ask => AppIcon::Ask,
             Self::Left => AppIcon::Left,
         }
@@ -188,7 +193,8 @@ impl EntryKind {
             Self::WaitForCommit => "Waited for your decision",
             Self::Catalog => "Looked up the catalog",
             Self::Read => "Read a terminal",
-            Self::Access => "Access decision",
+            Self::Access => "Allowed",
+            Self::Deny => "Denied",
             Self::Ask => "Asked you",
             Self::Left => "Left",
         }
@@ -202,12 +208,20 @@ pub struct KindMark {
     kind: EntryKind,
     write: bool,
     not_run: bool,
+    deletes: bool,
 }
 
 impl KindMark {
     /// `id` is unique per mark (its row's id with a suffix).
     pub fn new(id: impl Into<SharedString>, kind: EntryKind) -> Self {
-        Self { id: id.into(), kind, write: false, not_run: false }
+        Self { id: id.into(), kind, write: false, not_run: false, deletes: false }
+    }
+
+    /// A run whose statement deletes rows (DELETE, TRUNCATE, DROP): the
+    /// same glyph in the red a deleted file has, over the write yellow.
+    pub fn deletes(mut self, deletes: bool) -> Self {
+        self.deletes = deletes;
+        self
     }
 
     /// It never happened (denied, refused, not run): the glyph stays, in
@@ -231,8 +245,11 @@ impl KindMark {
     pub fn ink(&self, cx: &App) -> gpui_kit::Hsla {
         if self.not_run {
             Tone::Muted.fg(cx)
-        } else if self.kind.removes() {
+        } else if self.kind.removes() || self.kind == EntryKind::Deny || self.deletes {
             Tone::Danger.fg(cx)
+        } else if self.kind == EntryKind::Access {
+            // What you allowed (the user's rule: green).
+            Tone::Success.fg(cx)
         } else if self.kind == EntryKind::Terminal {
             // The violet a terminal already has on its tab (decision 10).
             Accent::TabTerminal.color(cx)
@@ -258,7 +275,7 @@ impl RenderOnce for KindMark {
         h_flex()
             .id(self.id)
             .role(Role::Image)
-            .aria_label(if self.write { format!("{} (write)", self.kind.label()) } else { self.kind.label().to_string() })
+            .aria_label(if self.deletes { format!("{} (deletes)", self.kind.label()) } else if self.write { format!("{} (write)", self.kind.label()) } else { self.kind.label().to_string() })
             .test_support()
             .flex_none()
             .w(rems(1.0))
@@ -419,6 +436,17 @@ mod tests {
         });
     }
 
+    /// Allowed is green, denied is red, and a not-run entry stays grey.
+    #[gpui_kit::test]
+    fn allowed_is_green_and_denied_is_red(cx: &mut TestAppContext) {
+        harness::setup(cx);
+        cx.update(|cx| {
+            assert_eq!(KindMark::new("k", EntryKind::Access).ink(cx), cx.theme().success);
+            assert_eq!(KindMark::new("k", EntryKind::Deny).ink(cx), cx.theme().danger);
+            assert_eq!(KindMark::new("k", EntryKind::Deny).not_run(true).ink(cx), cx.theme().muted_foreground);
+        });
+    }
+
     /// A terminal is the violet its tab already has.
     #[gpui_kit::test]
     fn a_terminal_is_its_tabs_violet(cx: &mut TestAppContext) {
@@ -426,6 +454,11 @@ mod tests {
         cx.update(|cx| {
             assert_eq!(KindMark::new("k", EntryKind::Terminal).ink(cx), Accent::TabTerminal.color(cx));
             assert_eq!(KindMark::new("k", EntryKind::Terminal).write(true).ink(cx), Accent::TabTerminal.color(cx));
+            // A run that deletes rows is red, not the write yellow; one that
+            // never ran stays muted.
+            let red = cx.theme().danger;
+            assert_eq!(KindMark::new("k", EntryKind::Run).write(true).deletes(true).ink(cx), red);
+            assert_eq!(KindMark::new("k", EntryKind::Run).write(true).deletes(true).not_run(true).ink(cx), cx.theme().muted_foreground);
         });
     }
 

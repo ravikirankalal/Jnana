@@ -19,6 +19,42 @@ use gpui_kit::{App, FontWeight, InteractiveElement as _, IntoElement, ParentElem
 use super::{AgentMark, EntryKind, KindMark, MarkKind, MarkShape, StateMark, YouMark, tabular_figures};
 use crate::{Accent, AppIcon};
 
+/// Where a row sits in its transaction's line, read down the list (newest
+/// first, so the top row is where the transaction ended).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum RailPart {
+    /// The span's top row: its end dot (none while it is open) and the line
+    /// running down.
+    Top,
+    /// A row in the middle: the line runs through.
+    Middle,
+    /// The span's bottom row: the line comes in and stops at its start dot
+    /// (a ring while the transaction is open).
+    Bottom,
+    /// Where a list that reads oldest first (a code run's steps) opens the
+    /// span: the start dot (a ring while open) and the line running down.
+    Begin,
+    /// Where such a list closes it: the line comes in and stops at the end
+    /// dot (none while the transaction is open).
+    Finish,
+}
+
+/// How the transaction ended, which is the line's colour.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum RailTone {
+    /// Still open, or saved (committed): the write ochre.
+    Open,
+    Saved,
+    RolledBack,
+    Failed,
+}
+
+/// Where the line's centre sits in the row's left gutter, and the start
+/// dot's centre from the row's top (level with the first line).
+const RAIL_CENTRE: f32 = 0.2667;
+const RAIL_MID: f32 = 1.0;
+const RAIL_DOT: f32 = 0.4;
+
 /// Who did it.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum LineWho {
@@ -47,17 +83,44 @@ pub struct AgentLine {
     step: Option<u32>,
     diff: Option<(u32, u32)>,
     counts: Option<(u32, u32)>,
+    failed: Option<u32>,
+    deletes: bool,
+    rail: Option<(RailPart, RailTone)>,
 }
 
 impl AgentLine {
     pub fn new(id: impl Into<SharedString>, kind: EntryKind, what: impl Into<SharedString>, who: LineWho, time: impl Into<SharedString>) -> Self {
-        Self { id: id.into(), kind, what: what.into(), who, time: time.into(), quiet: false, run_time: None, state: None, also: None, selected: false, hairline: false, write: false, step: None, diff: None, counts: None }
+        Self { id: id.into(), kind, what: what.into(), who, time: time.into(), quiet: false, run_time: None, state: None, also: None, selected: false, hairline: false, write: false, step: None, diff: None, counts: None, failed: None, deletes: false, rail: None }
     }
 
-    /// What a file run holds: "3 reads · 2 writes", the reads in the read
+    /// This row's piece of its transaction's line, in the left gutter, as
+    /// the terminal and the live panel draw it: the steps of one transaction
+    /// share one line, thick on writes and thin on reads, a dot where it
+    /// began and where it ended, a ring while it is open. Only for a span
+    /// that joins several entries: a single autocommitted statement has none.
+    pub fn rail(mut self, part: RailPart, tone: RailTone) -> Self {
+        self.rail = Some((part, tone));
+        self
+    }
+
+    /// The statement deletes rows: its run glyph turns red (see `KindMark`).
+    pub fn deletes(mut self) -> Self {
+        self.deletes = true;
+        self
+    }
+
+    /// What a file run holds: "3 reads, 2 writes", the reads in the read
     /// blue and the writes in the write yellow, as the kind glyph is.
     pub fn counts(mut self, reads: u32, writes: u32) -> Self {
         self.counts = Some((reads, writes));
+        self
+    }
+
+    /// How many of a file run's statements failed, appended to the counts
+    /// in red: "3 reads, 2 writes, 1 failed". Only the number: the error
+    /// itself belongs to the detail, not to this compact line.
+    pub fn failed(mut self, n: u32) -> Self {
+        self.failed = Some(n);
         self
     }
 
@@ -148,7 +211,7 @@ impl RenderOnce for AgentLine {
             .items_center()
             .gap_1()
             .children(number)
-            .child(KindMark::new(format!("{id}-kind"), self.kind).write(self.write).not_run(matches!(self.state, Some((MarkKind::NotRun | MarkKind::Refused, _)))))
+            .child(KindMark::new(format!("{id}-kind"), self.kind).write(self.write).deletes(self.deletes).not_run(matches!(self.state, Some((MarkKind::NotRun | MarkKind::Refused, _)))))
             .child(
                 div()
                     .id(format!("{id}-what"))
@@ -185,18 +248,30 @@ impl RenderOnce for AgentLine {
             if let Some((reads, writes)) = self.counts {
                 let noun = |n: u32, one: &str, many: &str| format!("{n} {}", if n == 1 { one } else { many });
                 let (r, w) = (noun(reads, "read", "reads"), noun(writes, "write", "writes"));
+                let failed = self.failed.filter(|n| *n > 0).map(|n| format!("{n} failed"));
+                let label = match &failed {
+                    Some(f) => format!("{r}, {w}, {f}"),
+                    None => format!("{r}, {w}"),
+                };
+                let comma = || div().text_color(theme.muted_foreground).child(",");
                 l = l.child(
                     h_flex()
                         .id(format!("{id}-counts"))
                         .test_support()
-                        .aria_label(format!("{r}, {w}"))
+                        .aria_label(label)
                         .flex_none()
-                        .gap_1()
                         .font_features(tabular_figures())
                         .font_weight(FontWeight::MEDIUM)
                         .child(div().text_color(theme.info).child(r))
-                        .child(div().text_color(theme.muted_foreground).child("·"))
-                        .child(div().text_color(theme.warning).child(w)),
+                        .child(comma())
+                        .child(div().w_1())
+                        .child(div().text_color(theme.warning).child(w))
+                        .children(failed.map(|f| {
+                            h_flex()
+                                .child(comma())
+                                .child(div().w_1())
+                                .child(div().text_color(theme.danger).child(f))
+                        })),
                 );
             }
             if let Some((added, removed)) = self.diff {
@@ -218,11 +293,62 @@ impl RenderOnce for AgentLine {
             }
             l
         });
+        let rail = self.rail.map(|(part, tone)| {
+            let full = match tone {
+                RailTone::Open | RailTone::Saved => theme.warning,
+                RailTone::Failed => theme.danger,
+                RailTone::RolledBack => Accent::RolledBack.color(cx).opacity(0.7),
+            };
+            let (width, ink) = if self.write { (0.2, full) } else { (0.1, full.opacity(0.55)) };
+            let open = tone == RailTone::Open;
+            let word = match tone {
+                RailTone::Open => "Transaction, open",
+                RailTone::Saved => "Transaction, saved",
+                RailTone::RolledBack => "Transaction, rolled back",
+                RailTone::Failed => "Transaction, failed",
+            };
+            let line = |top: Option<f32>, bottom: Option<f32>| {
+                let mut d = div().absolute().left(rems(RAIL_CENTRE - width / 2.0)).w(rems(width)).bg(ink);
+                d = match top {
+                    Some(t) => d.top(rems(t)),
+                    None => d.top_0(),
+                };
+                match bottom {
+                    Some(b) => d.bottom(rems(b)),
+                    None => d.bottom_0(),
+                }
+            };
+            let dot = |name: &str, at: f32, ring: bool| {
+                let d = div().id(format!("{id}-rail-{name}")).test_support().absolute().left(rems(RAIL_CENTRE - RAIL_DOT / 2.0)).top(rems(at - RAIL_DOT / 2.0)).size(rems(RAIL_DOT)).rounded_full();
+                if ring { d.border_2().border_color(full) } else { d.bg(full) }
+            };
+            let mut r = div().id(format!("{id}-rail")).test_support().aria_label(word).absolute().top_0().left_0().bottom_0().w(rems(0.6));
+            match part {
+                RailPart::Top => {
+                    r = r.child(line(Some(if open { 0.0 } else { RAIL_MID }), None));
+                    if !open {
+                        r = r.child(dot("end", RAIL_MID, false));
+                    }
+                }
+                RailPart::Middle => r = r.child(line(None, None)),
+                RailPart::Bottom => r = r.child(line(None, None).h(rems(RAIL_MID))).child(dot("start", RAIL_MID, open)),
+                RailPart::Begin => r = r.child(line(Some(RAIL_MID), None)).child(dot("start", RAIL_MID, open)),
+                RailPart::Finish => {
+                    r = r.child(line(None, None).h(rems(RAIL_MID)));
+                    if !open {
+                        r = r.child(dot("end", RAIL_MID, false));
+                    }
+                }
+            }
+            r
+        });
         div()
             .id(id.clone())
             .test_support()
             .aria_label(self.what.clone())
             .aria_selected(self.selected)
+            .relative()
+            .children(rail)
             .w_full()
             .px_3()
             .py_2()
@@ -278,17 +404,43 @@ mod tests {
         });
     }
 
+    /// The transaction's line is drawn in the left gutter: a span has its
+    /// end dot on top and its start dot at the bottom (a ring while open),
+    /// and a write that is its own has both.
+    #[gpui_kit::test]
+    fn a_transaction_line_has_its_dots(cx: &mut TestAppContext) {
+        let window = harness::mount(cx, |_, _| {
+            v_flex()
+                .child(AgentLine::new("t", EntryKind::Commit, "Committed", LineWho::You, "15:00:03").writes().rail(RailPart::Top, RailTone::Saved))
+                .child(AgentLine::new("m", EntryKind::Run, "Fix", LineWho::You, "15:00:02").writes().rail(RailPart::Middle, RailTone::Saved))
+                .child(AgentLine::new("b", EntryKind::Run, "Check", LineWho::You, "15:00:01").rail(RailPart::Bottom, RailTone::Saved))
+                .child(AgentLine::new("o", EntryKind::Run, "Open", LineWho::You, "15:00:00").writes().rail(RailPart::Begin, RailTone::Open))
+                .child(AgentLine::new("n", EntryKind::Run, "Autocommitted write", LineWho::You, "15:00:00").writes())
+                .into_any_element()
+        });
+        harness::look(cx, window, |window, _| {
+            assert_eq!(window.find("t-rail").label(), Some("Transaction, saved"));
+            for id in ["t-rail-end", "b-rail-start", "o-rail-start"] {
+                assert!(window.try_find(id).is_some(), "{id}");
+            }
+            assert!(window.try_find("m-rail-start").is_none() && window.try_find("m-rail-end").is_none());
+            // A single statement with its own autocommit has no line: a span
+            // is only drawn where it joins several entries.
+            assert!(window.try_find("n-rail").is_none());
+        });
+    }
+
     /// A file run says how many reads and writes it holds, on its subline.
     #[gpui_kit::test]
     fn a_file_run_counts_its_reads_and_writes(cx: &mut TestAppContext) {
         let window = harness::mount(cx, |_, _| {
             v_flex()
-                .child(AgentLine::new("f", EntryKind::RunFile, "Ran late_refunds.sql", LineWho::You, "15:00:00").counts(3, 2))
+                .child(AgentLine::new("f", EntryKind::RunFile, "Ran late_refunds.sql", LineWho::You, "15:00:00").counts(3, 2).failed(1))
                 .child(AgentLine::new("g", EntryKind::RunFile, "Ran one.sql", LineWho::You, "15:00:01").counts(1, 1))
                 .into_any_element()
         });
         harness::look(cx, window, |window, _| {
-            assert_eq!(window.find("f-counts").label(), Some("3 reads, 2 writes"));
+            assert_eq!(window.find("f-counts").label(), Some("3 reads, 2 writes, 1 failed"));
             assert_eq!(window.find("g-counts").label(), Some("1 read, 1 write"), "singular at one");
         });
     }

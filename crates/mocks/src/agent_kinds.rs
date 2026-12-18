@@ -28,7 +28,7 @@
 
 use gpui_kit::component::v_flex;
 use gpui_kit::{AnyElement, App, InteractiveElement as _, IntoElement, ParentElement as _, Styled as _, TestSupportExt as _, Window, div};
-use jnana_ui::system::{AgentLine, AgentRun, EntryKind, KindLegend, LineWho, MarkKind, SectionHeader};
+use jnana_ui::system::{AgentLine, AgentRun, EntryKind, KindLegend, LineWho, MarkKind, RailPart, RailTone, SectionHeader};
 
 use crate::{Board, EntryPoint};
 
@@ -62,7 +62,7 @@ pub const LIST: Board = Board {
            Decisions for approval: (1) who moves beside the clock rather than staying left beside the kind; (2) the filter (⌘F) also matches a kind's name, so \"file\" finds every file operation. \
            Scaffold: the panel's header, the hold line and the run heads are not drawn; a code run's steps keep their step numbers in this column (unchanged).",
     entry_points: OPENS,
-    size: (370., 1020.),
+    size: (370., 1270.),
     root: "agent-kinds-list",
     render: list,
 };
@@ -85,11 +85,11 @@ pub const KEY: Board = Board {
     id: "agent-kinds-key",
     phase: "24",
     title: "Agent panel: the kinds and their glyphs",
-    note: "Every kind once, under its family: statements (run, dry run, explain), files (open, create, edit, save, move, delete, run, give back), connections (connect, reconnect, release, terminal), transactions (commit, roll back, wait for your decision), looking (catalog, read a terminal), access (decision, question, left). Twenty-three glyphs, none shared; each is the glyph that concept already has elsewhere (the run mark of the toolbar, the scripts file, the plug of Connections) or, for the file operations, the catalogue's own file-plus, file-pen, save, folder-input, file-x and file-output. \
+    note: "Every kind once, under its family: statements (run, dry run, explain), files (open, create, edit, save, move, delete, run, give back), connections (connect, reconnect, release, terminal), transactions (commit, roll back, wait for your decision), looking (catalog, read a terminal), access (allowed, denied, question, left). Allowed is green, denied red; a step that never ran stays grey. Twenty-four glyphs, none shared; each is the glyph that concept already has elsewhere (the run mark of the toolbar, the scripts file, the plug of Connections) or, for the file operations, the catalogue's own file-plus, file-pen, save, folder-input, file-x and file-output. \
            Not drawn in the panel itself: the key is for review. In the app the glyph's name is its hover tooltip and its accessible label (\"Edited a file\"). \
            Decision for approval: a kind per operation for files (eight glyphs) rather than one file glyph for all; collapsing them is a one-line change if it is too many.",
     entry_points: OPENS,
-    size: (760., 330.),
+    size: (760., 360.),
     root: "agent-kinds-key",
     render: key,
 };
@@ -109,16 +109,21 @@ fn list(_: &mut Window, _: &mut App) -> AnyElement {
                 .pt_2()
                 .child(AgentLine::new("kinds-0", EntryKind::Disconnect, "Released the connection to shop", agent(), "15:25:12"))
                 .child(AgentLine::new("kinds-1", EntryKind::DeleteFile, "Wants to delete old_refunds.sql", agent(), "15:24:50").state(MarkKind::Waiting, "Waiting for you").also("your card is open").writes())
-                .child(AgentLine::new("kinds-2", EntryKind::Commit, "Committed “Fix refund totals”", LineWho::You, "15:24:31").state(MarkKind::Committed, "Committed").hairline().writes())
-                .child(AgentLine::new("kinds-3", EntryKind::Run, "Fix refund totals", agent(), "15:24:20").run_time("9 ms").state(MarkKind::Uncommitted, "Uncommitted").hairline().writes())
-                .child(AgentLine::new("kinds-4", EntryKind::Run, "Check refund totals", agent(), "15:24:02").run_time("12 ms").hairline())
+                .child(AgentLine::new("kinds-2", EntryKind::Commit, "Committed “Fix refund totals”", LineWho::You, "15:24:31").state(MarkKind::Committed, "Committed").hairline().writes().rail(RailPart::Top, RailTone::Saved))
+                .child(AgentLine::new("kinds-3", EntryKind::Run, "Fix refund totals", agent(), "15:24:20").run_time("9 ms").state(MarkKind::Uncommitted, "Uncommitted").hairline().writes().rail(RailPart::Middle, RailTone::Saved))
+                .child(AgentLine::new("kinds-4", EntryKind::Run, "Check refund totals", agent(), "15:24:02").run_time("12 ms").hairline().rail(RailPart::Bottom, RailTone::Saved))
+                .child(AgentLine::new("kinds-4a", EntryKind::Run, "Count open refunds", agent(), "15:24:40").run_time("7 ms").state(MarkKind::Committed, "Committed").hairline())
+                .child(AgentLine::new("kinds-4b", EntryKind::Run, "Count open refunds", agent(), "15:24:44").run_time("7 ms").state(MarkKind::RolledBack, "Rolled back").hairline())
+                .child(AgentLine::new("kinds-4c", EntryKind::Run, "Close old refunds", agent(), "15:24:50").run_time("11 ms").state(MarkKind::Committed, "Committed").hairline().writes())
+                .child(AgentLine::new("kinds-4e", EntryKind::Run, "Delete cancelled refunds", agent(), "15:24:58").run_time("14 ms").state(MarkKind::Committed, "Committed").hairline().writes().deletes())
+                .child(AgentLine::new("kinds-4d", EntryKind::Run, "Close old refunds", agent(), "15:24:55").run_time("11 ms").state(MarkKind::RolledBack, "Rolled back").hairline().writes())
                 .child(AgentLine::new("kinds-5", EntryKind::EditFile, "Edited late_refunds.sql", agent(), "15:23:48").diff(2, 1).hairline().writes())
                 .child(AgentLine::new("kinds-5a", EntryKind::DeleteFile, "Deleted tmp_scratch.sql", agent(), "15:23:41").hairline().writes())
                 .child(AgentLine::new("kinds-5b", EntryKind::Access, "You allowed deleting tmp_scratch.sql", LineWho::You, "15:23:40").hairline())
                 .child(AgentLine::new("kinds-6", EntryKind::SaveFile, "Saved late_refunds.sql", agent(), "15:23:30").hairline().writes())
                 .child(AgentLine::new("kinds-6a", EntryKind::DeleteFile, "Wanted to delete archive_2023.sql", agent(), "15:23:21").state(MarkKind::NotRun, "Not run").also("you chose Deny").hairline())
-                .child(AgentLine::new("kinds-6b", EntryKind::Access, "You denied deleting archive_2023.sql", LineWho::You, "15:23:20").hairline())
-                .child(AgentLine::new("kinds-7", EntryKind::RunFile, "Ran late_refunds.sql", agent(), "15:23:12").run_time("41 ms").state(MarkKind::Failed, "Failed").counts(3, 2).also("column does not exist").writes().hairline())
+                .child(AgentLine::new("kinds-6b", EntryKind::Deny, "You denied deleting archive_2023.sql", LineWho::You, "15:23:20").hairline())
+                .child(AgentLine::new("kinds-7", EntryKind::RunFile, "Ran late_refunds.sql", agent(), "15:23:12").run_time("41 ms").state(MarkKind::Failed, "Failed").counts(3, 2).failed(1).writes().hairline())
                 .child(AgentLine::new("kinds-8", EntryKind::CreateFile, "Created late_refunds.sql", agent(), "15:22:58").hairline().writes())
                 .child(AgentLine::new("kinds-8a", EntryKind::RunFile, "Ran refund_report.sql", agent(), "15:22:51").run_time("38 ms").counts(4, 0).hairline())
                 .child(AgentLine::new("kinds-9", EntryKind::MoveFile, "Moved refunds.sql to finance", agent(), "15:22:44").hairline().writes())
@@ -145,7 +150,7 @@ fn run(_: &mut Window, _: &mut App) -> AnyElement {
                 .pt_2()
                 .child(AgentLine::new("run-out-1", EntryKind::Disconnect, "Released the connection to shop", agent(), "15:25:12"))
                 .child(AgentLine::new("run-out-2", EntryKind::DeleteFile, "Wants to delete old_refunds.sql", agent(), "15:24:50").state(MarkKind::Waiting, "Waiting for you").also("your card is open").writes().hairline())
-                .child(AgentLine::new("run-out-3", EntryKind::Commit, "Committed “Fix refund totals”", LineWho::You, "15:24:31").state(MarkKind::Committed, "Committed").writes().hairline())
+                .child(AgentLine::new("run-out-3", EntryKind::Commit, "Committed “Fix refund totals”", LineWho::You, "15:24:31").state(MarkKind::Committed, "Committed").writes().hairline().rail(RailPart::Top, RailTone::Saved))
                 .child(
                     AgentRun::new("agent-run-c85", "c85", "Fix refund totals", "15:22:05")
                         .hairline()
@@ -171,15 +176,15 @@ fn run(_: &mut Window, _: &mut App) -> AnyElement {
                             step(5, EntryKind::CreateFile, "Created late_refunds.sql", "15:22:58").writes(),
                             step(6, EntryKind::EditFile, "Edited late_refunds.sql", "15:23:05").diff(2, 1).writes(),
                             step(7, EntryKind::SaveFile, "Saved late_refunds.sql", "15:23:09").writes(),
-                            step(8, EntryKind::RunFile, "Ran late_refunds.sql", "15:23:12").run_time("41 ms").state(MarkKind::Failed, "Failed").counts(3, 2).also("column does not exist").writes(),
+                            step(8, EntryKind::RunFile, "Ran late_refunds.sql", "15:23:12").run_time("41 ms").state(MarkKind::Failed, "Failed").counts(3, 2).failed(1).writes(),
                             step(9, EntryKind::EditFile, "Edited late_refunds.sql", "15:23:48").diff(1, 1).writes(),
                             step(10, EntryKind::SaveFile, "Saved late_refunds.sql", "15:23:52").writes(),
-                            step(11, EntryKind::Run, "Check refund totals", "15:24:02").run_time("12 ms"),
-                            step(12, EntryKind::Run, "Fix refund totals", "15:24:20").run_time("9 ms").state(MarkKind::Uncommitted, "Uncommitted").writes(),
+                            step(11, EntryKind::Run, "Check refund totals", "15:24:02").run_time("12 ms").rail(RailPart::Begin, RailTone::Open),
+                            step(12, EntryKind::Run, "Fix refund totals", "15:24:20").run_time("9 ms").state(MarkKind::Uncommitted, "Uncommitted").writes().rail(RailPart::Middle, RailTone::Open),
                         ]),
                 )
                 .child(AgentLine::new("run-out-3a", EntryKind::DeleteFile, "Wanted to delete archive_2023.sql", agent(), "15:21:58").state(MarkKind::NotRun, "Not run").also("you chose Deny").hairline())
-                .child(AgentLine::new("run-out-3b", EntryKind::Access, "You denied deleting archive_2023.sql", LineWho::You, "15:21:57").hairline())
+                .child(AgentLine::new("run-out-3b", EntryKind::Deny, "You denied deleting archive_2023.sql", LineWho::You, "15:21:57").hairline())
                 .child(AgentLine::new("run-out-4", EntryKind::Access, "You chose Always allow for writes on shop", LineWho::You, "15:21:50").hairline())
                 .child(AgentLine::new("run-out-5", EntryKind::Access, "You allowed LedgerBot to use Jnana", LineWho::You, "15:21:44").quiet().hairline()),
         )

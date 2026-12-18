@@ -64,7 +64,7 @@ use gpui_kit::{App, ClickEvent, SharedString, Window};
 
 pub use activity_run_row::{ActivityRunRow, NOT_RUN, NOT_SENT, NoteTone, SERVER_FOLDED, TxnEnding};
 pub use agent_details::{AgentDetails, AgentTrigger, NAME_RULE};
-pub use agent_line::{AgentLine, LineWho};
+pub use agent_line::{AgentLine, LineWho, RailPart, RailTone};
 pub use agent_run::AgentRun;
 pub use agent_strip::{AgentStrip, released_text};
 pub use kind_mark::{EntryKind, KindFamily, KindLegend, KindMark};
