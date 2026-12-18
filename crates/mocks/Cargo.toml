@@ -1,0 +1,31 @@
+[package]
+name = "jnana-mocks"
+description = "Jnana's mocks in Rust: static boards built from jnana-ui's system components, the same code the screens use"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+publish = false
+
+[lib]
+path = "src/lib.rs"
+
+# The boards as PNGs (target/shots/mock-<board>-<theme>.png), dark first:
+# real Metal, 2x, Jnana's fonts, as crates/shots does. Its own `main`: GPUI's
+# macOS platform must be created on the main thread.
+[[test]]
+name = "boards"
+path = "tests/boards.rs"
+harness = false
+
+[dependencies]
+gpui-kit.workspace = true
+jnana-ui = { path = "../ui" }
+
+[dev-dependencies]
+# The same features crates/app's dev-dependencies already enable, so the
+# workspace's feature resolution (and the framework's cache) is unchanged.
+gpui-kit = { workspace = true, features = ["test-support"] }
+uuid.workspace = true
+# PNG encoding, as in crates/shots (GPUI already builds image with png).
+image = { version = "0.25", default-features = false, features = ["png"] }

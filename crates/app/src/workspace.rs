@@ -148,6 +148,9 @@ pub enum ShellCommand {
     NewTableTab,
     /// Phase 21: the connection switcher under the connection header.
     OpenSwitcher,
+    /// The Mocks window (the boards of crates/mocks), a dev tool: debug
+    /// builds with the `mocks` feature; nothing elsewhere.
+    ShowMocks,
 }
 
 /// The view the sidebar shows: the schema tree or the connection's scripts.
@@ -1391,6 +1394,10 @@ impl Workspace {
             // ⌘⇧A (phase 20, EP1): the panel, its list focused, the waiting
             // step selected when one waits.
             ShellCommand::ShowAgentActivity => self.open_agent_activity(window, cx),
+            ShellCommand::ShowMocks => {
+                #[cfg(all(feature = "mocks", debug_assertions))]
+                crate::mocks_view::open(cx);
+            }
             ShellCommand::AddFolder => {
                 self.show_sidebar_view(SidebarView::Scripts, cx);
                 self.scripts_view.update(cx, |view, cx| view.add_folder(window, cx));

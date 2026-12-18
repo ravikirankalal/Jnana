@@ -201,7 +201,8 @@ pub fn commands(connection: Option<&str>, dark: bool) -> Vec<PaletteCommand> {
     } else {
         ("Switch to dark theme", AppIcon::Moon, ThemeMode::Dark)
     };
-    vec![
+    #[allow(unused_mut)]
+    let mut out = vec![
         command("run-statement", "Run statement", AppIcon::Run, Route::Shell(C::RunStatement), Some(Box::new(RunStatement))),
         command("run-file", "Run file", AppIcon::RunScript, Route::Shell(C::RunScript), Some(Box::new(RunScript))),
         // Opens the Statements dialog: pick one and Enter runs it.
@@ -299,7 +300,15 @@ pub fn commands(connection: Option<&str>, dark: bool) -> Vec<PaletteCommand> {
         },
         command("preferences", "Preferences…", AppIcon::Preferences, Route::Shell(C::Preferences), Some(Box::new(OpenPreferences))),
         command("switch-theme", theme_label, theme_icon, Route::Theme(theme), None),
-    ]
+    ];
+    // The Mocks window, a dev tool: only in a debug build with the `mocks`
+    // feature, so the palette never offers a command that cannot run.
+    #[cfg(all(feature = "mocks", debug_assertions))]
+    out.push(PaletteCommand {
+        keywords: "boards mockups design prototype",
+        ..command("show-mocks", "Show mocks", AppIcon::Watch, Route::Shell(C::ShowMocks), None)
+    });
+    out
 }
 
 /// The pane commands (the Panes group), each with its shortcut. The dock
