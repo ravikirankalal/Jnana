@@ -96,6 +96,38 @@ its own copy, and was **not** merged into `AgentStrip`. "The same conventions as
 the terminal" may want that later; it is a terminal-owner change to drawn code
 and would widen this phase.
 
+Follow-ups found while building the phase, each left out on purpose:
+
+- **The terminal cannot say a transaction's outcome is unknown** (the user's
+  decision, 18 Dec 2026: its own phase, with a board first). When a session is
+  lost or closed with a COMMIT in flight, the terminal has no transaction-level
+  "outcome unknown". A typed `commit;` gets the generic "may or may not have
+  run" line, not the approved `COMMIT_UNKNOWN` sentence, and terminal-owner's
+  reading (unconfirmed) is that the transaction's earlier writes keep
+  "○ Uncommitted". Its proposal: the margin word "Outcome unknown" on each
+  write, a transaction line "Writes, outcome unknown: the connection dropped
+  while COMMIT ran. Check the data before you redo any of it.", and the
+  `COMMIT_UNKNOWN` sentence on the COMMIT block. It also needs
+  `TxnOutcomeUnknown` forwarded as a registry event.
+- **⌘J's global Activity does not mark a rolled-back transaction's writes.**
+  Only the tab's docked panel does, because `activity` cannot see `query`,
+  where `Transactions` lives. Move `Transactions` where both can see it.
+- **A typed connect error.** `ConnStatus::Failed` is a plain string, so the
+  server's words and the operating system's cannot be told apart, and a connect
+  failure reads "The driver said: …". A typed error from `jnana-db` through
+  `jnana-connections` would let the server's own words be quoted as such.
+- **Which limit stopped a code run.** A time, step or memory limit stop reads
+  "Stopped by Jnana". The reason belongs in a separate field beside
+  `cancelled_by`, so `CancelledBy` keeps meaning only who.
+- **When a stop was asked for.** Board `q23-agent-in-file` shows the tooltip
+  "You pressed Esc at 15:19; the server cancelled the statement." Who stopped a
+  statement is recorded; when they asked is not, and it was not derived from
+  the statement's start time. The tooltip shows the server's own cancel text
+  until a request time is recorded beside `cancelled_by`.
+- **Narrow panels.** Below about 520 px every columned `QueryRow` gives its
+  name and SQL no width. Older than this phase; the docked panel does not reach
+  that width today.
+
 ## Boards
 
 In `crates/mocks/src/q23.rs`. Boards 1–4 cover the lower pane only, which is
@@ -126,3 +158,17 @@ not settled quietly:
 ## Not drawn
 
 The gutter ✗ beside a failing statement: boards 1–4 have no editor area.
+
+## For QA (run 24)
+
+Each of these is something no test written in this phase can reach. They are not a general regression list; they are the specific holes.
+
+1. **One author per run, in a real `history.db`.** Drive one whole-file `run_file`, then read the file: every statement of the run has one `named_by`; it matches what the agent was told (its registered name for names it sent, Jnana's for names Jnana filled in); and neither `user` nor a client program name (`"… client"`) appears anywhere. Then `open_file` with text followed by `run_file` with no names — the path that originally produced `user`. The unit tests observe the event, not the file, so only this proves it.
+2. **An agent's `run_file` statement stops when its code run ends.** Stop a code run while one of its file-run statements is still going; the statement must stop, and the row must name whoever ended the run. Also the timing case: end the run *between* two statements of the file, and the rest must be listed "Not run" rather than starting. `set_between_statements_for_test(agent, cx)` puts a tab in that state directly.
+3. **A file run that stops partway, told the same both ways.** The agent's `not_run` list (`run_segments`) and the panel's "Not run" rows (`complete_run`, plus `list_unsent` for parts never sent) come from separate code paths. Headless tests pin a refusal and a failure, inside the last part and before later parts. Three cases they cannot reach, to check on a real connection by comparing the agent's answer with the panel:
+   - **A held COMMIT** under Confirm commits with a transaction open: the simulator cannot set this up, so nothing compares the two accounts.
+   - **A real `wait_ms` ending.** The test stages the timed-out state by hand, because a simulated run finishes instantly. Run a slow statement mid-file with a short wait: the panel must say the statement is still running and list the later statements as "Not run", and the agent's answer must show the same statement with `status: "running"`.
+   - **The fallback summary row.** If no running statement was recorded when the wait ended, the panel's summary row names the last statement of the part that was running. Check it names the same statement as the agent's `statements`.
+4. **Both surfaces say the same thing.** `messages` is what the agent is told; the docked panel is what the user reads. For a refusal, a connect failure and a stopped-at-confirmation run, confirm the words match. They are now two renderings of one fact, and nothing but this check holds them together.
+5. **The sidebar Agent panel and the editor strip**, which QA run 23 read from code rather than on screen because the screen was locked.
+6. **Geometry, by eye.** There is no visual regression net any more (no tracked goldens, by the user's instruction of 18 Dec 2026). Look at the docked panel at the shared 172 px: a run with its server lines and the fold; a transaction row with the first marked write under it; a not-sent row directly above a real run.
