@@ -54,13 +54,15 @@ pub const LIST: Board = Board {
            Your answers are entries too. A call that waited for you is followed by your answer: \"You allowed deleting tmp_scratch.sql\" (yours, with your mark) under the agent's \"Deleted tmp_scratch.sql\". The first time you choose Always allow is its own entry (\"You chose Always allow for writes on shop\"). After that, what the agent does under that rule is just its entry: \"Fix refund totals\" ran as a write with no waiting line, no allowed line and no stamp, because nothing was asked. The agent's one waiting entry (the delete of old_refunds.sql) stays until you answer it. \
            Red (the user's rule): what takes something away, a deleted file and a released connection, is the same glyph in red, the waiting delete included. An edit's subline is a diffstat like a code review's (the user's rule): \"+2 −1\", the added lines in green and the removed in red, in place of \"3 lines\"; its accessible name reads \"2 added, 1 removed\". \
            Denials are entries too: \"You denied deleting archive_2023.sql\" (yours), and under it the agent's own entry, \"Wanted to delete archive_2023.sql\", which says \"Not run · you chose Deny\" and nothing more: it never ran, so it is listed as not run, never as a failure, and its delete glyph is muted, not red, because nothing was taken away. \
+           Runs (the user's rule): a statement run or a file run that only reads is blue; one that writes stays the write yellow (\"Fix refund totals\" is yellow, \"Check refund totals\" and the file run are blue). \
+           A file run counts what it holds on its subline (the user's rule): \"3 reads · 2 writes\", reads in the read blue and writes in the write yellow, singular at one (\"1 read\"). A file with any write is yellow like \"Ran late_refunds.sql\"; \"Ran refund_report.sql\" holds only reads (\"4 reads · 0 writes\") and is blue. \
            Violet (the user's rule): a terminal, the violet a terminal tab already has. \
            Green (the user's rule): a saved file, a connect and a reconnect, the same glyphs in green. Everything else is as below. \
            Read or write (the user's rule): the glyph never changes, only its ink. A read is muted; a write (a commit, the update, an edit, a save, a new file, a move, a delete waiting for your card) is the same glyph in the ochre the terminal's write bar already uses, so a statement that ran never looks like an edit. The ink is never the only signal: the mark's accessible name ends \"(write)\". The kind is muted otherwise, so the outcome keeps the other colours. \
            Decisions for approval: (1) who moves beside the clock rather than staying left beside the kind; (2) the filter (⌘F) also matches a kind's name, so \"file\" finds every file operation. \
            Scaffold: the panel's header, the hold line and the run heads are not drawn; a code run's steps keep their step numbers in this column (unchanged).",
     entry_points: OPENS,
-    size: (370., 960.),
+    size: (370., 1020.),
     root: "agent-kinds-list",
     render: list,
 };
@@ -116,8 +118,9 @@ fn list(_: &mut Window, _: &mut App) -> AnyElement {
                 .child(AgentLine::new("kinds-6", EntryKind::SaveFile, "Saved late_refunds.sql", agent(), "15:23:30").hairline().writes())
                 .child(AgentLine::new("kinds-6a", EntryKind::DeleteFile, "Wanted to delete archive_2023.sql", agent(), "15:23:21").state(MarkKind::NotRun, "Not run").also("you chose Deny").hairline())
                 .child(AgentLine::new("kinds-6b", EntryKind::Access, "You denied deleting archive_2023.sql", LineWho::You, "15:23:20").hairline())
-                .child(AgentLine::new("kinds-7", EntryKind::RunFile, "Ran late_refunds.sql", agent(), "15:23:12").run_time("41 ms").state(MarkKind::Failed, "Failed").also("column does not exist").hairline())
+                .child(AgentLine::new("kinds-7", EntryKind::RunFile, "Ran late_refunds.sql", agent(), "15:23:12").run_time("41 ms").state(MarkKind::Failed, "Failed").counts(3, 2).also("column does not exist").writes().hairline())
                 .child(AgentLine::new("kinds-8", EntryKind::CreateFile, "Created late_refunds.sql", agent(), "15:22:58").hairline().writes())
+                .child(AgentLine::new("kinds-8a", EntryKind::RunFile, "Ran refund_report.sql", agent(), "15:22:51").run_time("38 ms").counts(4, 0).hairline())
                 .child(AgentLine::new("kinds-9", EntryKind::MoveFile, "Moved refunds.sql to finance", agent(), "15:22:44").hairline().writes())
                 .child(AgentLine::new("kinds-10", EntryKind::Catalog, "Looked up the refunds columns", agent(), "15:22:31").run_time("4 ms").hairline())
                 .child(AgentLine::new("kinds-10b", EntryKind::Reconnect, "Reconnected to shop", agent(), "15:22:18").state(MarkKind::Completed, "Connected").also("its session was lost").hairline())
@@ -168,7 +171,7 @@ fn run(_: &mut Window, _: &mut App) -> AnyElement {
                             step(5, EntryKind::CreateFile, "Created late_refunds.sql", "15:22:58").writes(),
                             step(6, EntryKind::EditFile, "Edited late_refunds.sql", "15:23:05").diff(2, 1).writes(),
                             step(7, EntryKind::SaveFile, "Saved late_refunds.sql", "15:23:09").writes(),
-                            step(8, EntryKind::RunFile, "Ran late_refunds.sql", "15:23:12").run_time("41 ms").state(MarkKind::Failed, "Failed").also("column does not exist"),
+                            step(8, EntryKind::RunFile, "Ran late_refunds.sql", "15:23:12").run_time("41 ms").state(MarkKind::Failed, "Failed").counts(3, 2).also("column does not exist").writes(),
                             step(9, EntryKind::EditFile, "Edited late_refunds.sql", "15:23:48").diff(1, 1).writes(),
                             step(10, EntryKind::SaveFile, "Saved late_refunds.sql", "15:23:52").writes(),
                             step(11, EntryKind::Run, "Check refund totals", "15:24:02").run_time("12 ms"),

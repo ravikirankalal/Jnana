@@ -46,11 +46,19 @@ pub struct AgentLine {
     write: bool,
     step: Option<u32>,
     diff: Option<(u32, u32)>,
+    counts: Option<(u32, u32)>,
 }
 
 impl AgentLine {
     pub fn new(id: impl Into<SharedString>, kind: EntryKind, what: impl Into<SharedString>, who: LineWho, time: impl Into<SharedString>) -> Self {
-        Self { id: id.into(), kind, what: what.into(), who, time: time.into(), quiet: false, run_time: None, state: None, also: None, selected: false, hairline: false, write: false, step: None, diff: None }
+        Self { id: id.into(), kind, what: what.into(), who, time: time.into(), quiet: false, run_time: None, state: None, also: None, selected: false, hairline: false, write: false, step: None, diff: None, counts: None }
+    }
+
+    /// What a file run holds: "3 reads · 2 writes", the reads in the read
+    /// blue and the writes in the write yellow, as the kind glyph is.
+    pub fn counts(mut self, reads: u32, writes: u32) -> Self {
+        self.counts = Some((reads, writes));
+        self
     }
 
     /// What an edit changed, as a diffstat: "+2 −1", the added lines in
@@ -155,7 +163,7 @@ impl RenderOnce for AgentLine {
             )
             .children(who)
             .child(div().id(format!("{id}-at")).test_support().aria_label(self.time.clone()).flex_none().text_xs().font_features(tabular_figures()).text_color(theme.muted_foreground).child(self.time.clone()));
-        let line2 = (self.run_time.is_some() || self.state.is_some() || self.also.is_some() || self.diff.is_some()).then(|| {
+        let line2 = (self.run_time.is_some() || self.state.is_some() || self.also.is_some() || self.diff.is_some() || self.counts.is_some()).then(|| {
             let indent = if self.step.is_some() { 2.5 } else { 1.25 };
             let mut l = h_flex().id(format!("{id}-state")).test_support().w_full().min_w_0().pl(rems(indent)).items_center().gap_1().text_xs();
             if let Some(ms) = &self.run_time {
@@ -173,6 +181,23 @@ impl RenderOnce for AgentLine {
                     StateMark::new(*kind).with_word(word.clone(), Self::word_ink(*kind, cx))
                 };
                 l = l.child(div().id(format!("{id}-outcome")).test_support().aria_label(word.clone()).flex_none().child(mark));
+            }
+            if let Some((reads, writes)) = self.counts {
+                let noun = |n: u32, one: &str, many: &str| format!("{n} {}", if n == 1 { one } else { many });
+                let (r, w) = (noun(reads, "read", "reads"), noun(writes, "write", "writes"));
+                l = l.child(
+                    h_flex()
+                        .id(format!("{id}-counts"))
+                        .test_support()
+                        .aria_label(format!("{r}, {w}"))
+                        .flex_none()
+                        .gap_1()
+                        .font_features(tabular_figures())
+                        .font_weight(FontWeight::MEDIUM)
+                        .child(div().text_color(theme.info).child(r))
+                        .child(div().text_color(theme.muted_foreground).child("·"))
+                        .child(div().text_color(theme.warning).child(w)),
+                );
             }
             if let Some((added, removed)) = self.diff {
                 l = l.child(
@@ -250,6 +275,21 @@ mod tests {
         harness::look(cx, window, |window, _| {
             assert_eq!(window.find("e-diff").label(), Some("2 added, 1 removed"));
             assert!(window.try_find("e-state").is_some(), "the diffstat sits on the second line");
+        });
+    }
+
+    /// A file run says how many reads and writes it holds, on its subline.
+    #[gpui_kit::test]
+    fn a_file_run_counts_its_reads_and_writes(cx: &mut TestAppContext) {
+        let window = harness::mount(cx, |_, _| {
+            v_flex()
+                .child(AgentLine::new("f", EntryKind::RunFile, "Ran late_refunds.sql", LineWho::You, "15:00:00").counts(3, 2))
+                .child(AgentLine::new("g", EntryKind::RunFile, "Ran one.sql", LineWho::You, "15:00:01").counts(1, 1))
+                .into_any_element()
+        });
+        harness::look(cx, window, |window, _| {
+            assert_eq!(window.find("f-counts").label(), Some("3 reads, 2 writes"));
+            assert_eq!(window.find("g-counts").label(), Some("1 read, 1 write"), "singular at one");
         });
     }
 
