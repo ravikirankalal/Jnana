@@ -1,0 +1,325 @@
+//! KindMark: what an Agent-panel entry is about, as one small glyph (board
+//! "agent-kinds"). The kind says what was touched (a statement, a file, a
+//! connection, a transaction, the catalog, access), never how it ended: the
+//! outcome stays with the StateMark on the row's second line, and who did it
+//! with the AgentMark / YouMark beside the clock.
+//!
+//! One glyph per kind, all in the muted icon ink (restraint: the shape is the
+//! information, so no colour is spent on it), in the row's fixed 1 rem
+//! column. [`EntryKind::family`] groups the kinds the way the legend and a
+//! future filter would; a family's kinds share their subject, not a glyph.
+
+use gpui_kit::base::TestSupportExt as _;
+use gpui_kit::component::{ActiveTheme as _, Icon, Sizable as _, h_flex, v_flex};
+use gpui_kit::{App, InteractiveElement as _, IntoElement, ParentElement as _, RenderOnce, Role, SharedString, StatefulInteractiveElement as _, Styled as _, Window, rems};
+
+use super::{SectionHeader, words};
+use crate::AppIcon;
+
+/// What an entry is about, grouped by family.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+pub enum EntryKind {
+    // Statements.
+    /// A statement sent to the server.
+    Run,
+    /// A write run and rolled back by Jnana.
+    DryRun,
+    /// A statement's plan.
+    Explain,
+    // Files.
+    OpenFile,
+    CreateFile,
+    EditFile,
+    SaveFile,
+    /// Move or rename.
+    MoveFile,
+    DeleteFile,
+    /// Every statement of a file, run in order.
+    RunFile,
+    /// The agent gives the file back to the user.
+    ReleaseFile,
+    // Connections.
+    Connect,
+    Reconnect,
+    /// Release or close: the plug comes out.
+    Disconnect,
+    /// A terminal opened for the agent.
+    Terminal,
+    // Transactions.
+    Commit,
+    RollBack,
+    /// Held until the user commits or rolls back.
+    WaitForCommit,
+    // The catalog and what the agent only looked at.
+    Catalog,
+    /// A read of a terminal's output.
+    Read,
+    // Access.
+    /// The user's decision on what the agent may do.
+    Access,
+    /// A question the agent put to the user.
+    Ask,
+    /// The agent left.
+    Left,
+}
+
+/// Who a kind belongs with, for the legend (and a filter, later).
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+pub enum KindFamily {
+    Statements,
+    Files,
+    Connections,
+    Transactions,
+    Looking,
+    Access,
+}
+
+impl KindFamily {
+    pub const ALL: [KindFamily; 6] = [Self::Statements, Self::Files, Self::Connections, Self::Transactions, Self::Looking, Self::Access];
+
+    /// The family's name, as the legend shows it.
+    pub fn name(self) -> &'static str {
+        match self {
+            Self::Statements => "Statements",
+            Self::Files => "Files",
+            Self::Connections => "Connections",
+            Self::Transactions => "Transactions",
+            Self::Looking => "Looking",
+            Self::Access => "Access",
+        }
+    }
+}
+
+impl EntryKind {
+    pub const ALL: [EntryKind; 23] = [
+        Self::Run,
+        Self::DryRun,
+        Self::Explain,
+        Self::OpenFile,
+        Self::CreateFile,
+        Self::EditFile,
+        Self::SaveFile,
+        Self::MoveFile,
+        Self::DeleteFile,
+        Self::RunFile,
+        Self::ReleaseFile,
+        Self::Connect,
+        Self::Reconnect,
+        Self::Disconnect,
+        Self::Terminal,
+        Self::Commit,
+        Self::RollBack,
+        Self::WaitForCommit,
+        Self::Catalog,
+        Self::Read,
+        Self::Access,
+        Self::Ask,
+        Self::Left,
+    ];
+
+    pub fn family(self) -> KindFamily {
+        match self {
+            Self::Run | Self::DryRun | Self::Explain => KindFamily::Statements,
+            Self::OpenFile | Self::CreateFile | Self::EditFile | Self::SaveFile | Self::MoveFile | Self::DeleteFile | Self::RunFile | Self::ReleaseFile => KindFamily::Files,
+            Self::Connect | Self::Reconnect | Self::Disconnect | Self::Terminal => KindFamily::Connections,
+            Self::Commit | Self::RollBack | Self::WaitForCommit => KindFamily::Transactions,
+            Self::Catalog | Self::Read => KindFamily::Looking,
+            Self::Access | Self::Ask | Self::Left => KindFamily::Access,
+        }
+    }
+
+    /// Its glyph: the concept's own icon, so the same shape means the same
+    /// thing in the toolbar, the palette and here.
+    pub fn icon(self) -> AppIcon {
+        match self {
+            Self::Run => AppIcon::Run,
+            Self::DryRun => AppIcon::DryRun,
+            Self::Explain => AppIcon::Explain,
+            Self::OpenFile => AppIcon::Scripts,
+            Self::CreateFile => AppIcon::FileCreate,
+            Self::EditFile => AppIcon::FileEdit,
+            Self::SaveFile => AppIcon::FileSave,
+            Self::MoveFile => AppIcon::FileMove,
+            Self::DeleteFile => AppIcon::FileDelete,
+            Self::RunFile => AppIcon::RunScript,
+            Self::ReleaseFile => AppIcon::FileRelease,
+            Self::Connect => AppIcon::Connections,
+            Self::Reconnect => AppIcon::Reconnect,
+            Self::Disconnect => AppIcon::Release,
+            Self::Terminal => AppIcon::Terminal,
+            Self::Commit => AppIcon::Commit,
+            Self::RollBack => AppIcon::RolledBack,
+            Self::WaitForCommit => AppIcon::Lasts,
+            Self::Catalog => AppIcon::Catalog,
+            Self::Read => AppIcon::Watch,
+            Self::Access => AppIcon::Access,
+            Self::Ask => AppIcon::Ask,
+            Self::Left => AppIcon::Left,
+        }
+    }
+
+    /// Its words: the legend's label and the mark's accessible name.
+    pub fn label(self) -> &'static str {
+        match self {
+            Self::Run => "Ran a statement",
+            Self::DryRun => "Dry run",
+            Self::Explain => "Explained a statement",
+            Self::OpenFile => "Opened a file",
+            Self::CreateFile => "Created a file",
+            Self::EditFile => "Edited a file",
+            Self::SaveFile => "Saved a file",
+            Self::MoveFile => "Moved a file",
+            Self::DeleteFile => "Deleted a file",
+            Self::RunFile => "Ran a file",
+            Self::ReleaseFile => "Gave a file back",
+            Self::Connect => "Connected",
+            Self::Reconnect => "Reconnected",
+            Self::Disconnect => "Released a connection",
+            Self::Terminal => "Opened a terminal",
+            Self::Commit => "Committed",
+            Self::RollBack => "Rolled back",
+            Self::WaitForCommit => "Waited for your decision",
+            Self::Catalog => "Looked up the catalog",
+            Self::Read => "Read a terminal",
+            Self::Access => "Access decision",
+            Self::Ask => "Asked you",
+            Self::Left => "Left",
+        }
+    }
+}
+
+/// An entry's kind glyph, in the row's 1 rem column.
+#[derive(IntoElement)]
+pub struct KindMark {
+    id: SharedString,
+    kind: EntryKind,
+}
+
+impl KindMark {
+    /// `id` is unique per mark (its row's id with a suffix).
+    pub fn new(id: impl Into<SharedString>, kind: EntryKind) -> Self {
+        Self { id: id.into(), kind }
+    }
+}
+
+impl RenderOnce for KindMark {
+    fn render(self, _: &mut Window, cx: &mut App) -> impl IntoElement {
+        h_flex()
+            .id(self.id)
+            .role(Role::Image)
+            .aria_label(self.kind.label())
+            .test_support()
+            .flex_none()
+            .w(rems(1.0))
+            .justify_center()
+            .items_center()
+            .child(Icon::new(self.kind.icon()).small().text_color(cx.theme().muted_foreground))
+    }
+}
+
+/// The key to every kind: each family's name and its kinds, glyph and words,
+/// in three columns (it is read once, then the panel needs no key).
+#[derive(IntoElement)]
+pub struct KindLegend {
+    id: SharedString,
+}
+
+impl KindLegend {
+    pub fn new(id: impl Into<SharedString>) -> Self {
+        Self { id: id.into() }
+    }
+}
+
+impl RenderOnce for KindLegend {
+    fn render(self, _: &mut Window, _: &mut App) -> impl IntoElement {
+        let id = self.id;
+        let family = |family: KindFamily| {
+            v_flex()
+                .id(SharedString::from(format!("{id}-{}", family.name().to_lowercase())))
+                .w_full()
+                .pb_2()
+                .child(SectionHeader::new(format!("{id}-{}-head", family.name().to_lowercase()), family.name()))
+                .children(EntryKind::ALL.iter().copied().filter(move |k| k.family() == family).map(|k| {
+                    h_flex()
+                        .px(rems(0.875))
+                        .py_1()
+                        .gap_2()
+                        .items_center()
+                        .child(KindMark::new(format!("{id}-{k:?}"), k))
+                        .child(words(k.label()).id(SharedString::from(format!("{id}-{k:?}-words"))).text_sm())
+                }))
+        };
+        h_flex()
+            .id(id.clone())
+            .test_support()
+            .w_full()
+            .items_start()
+            .child(v_flex().flex_1().child(family(KindFamily::Statements)).child(family(KindFamily::Connections)))
+            .child(v_flex().flex_1().child(family(KindFamily::Files)))
+            .child(v_flex().flex_1().child(family(KindFamily::Transactions)).child(family(KindFamily::Looking)).child(family(KindFamily::Access)))
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use std::collections::HashSet;
+
+    use gpui_kit::test::TestWindowExt as _;
+    use gpui_kit::{TestAppContext, px};
+
+    use super::*;
+    use crate::system::harness;
+
+    /// Every kind has a glyph of its own: two kinds sharing one would read
+    /// as the same thing at a glance, which is what the marks are for.
+    #[test]
+    fn every_kind_has_its_own_glyph_and_words() {
+        use gpui_kit::assets::IconNamed as _;
+        let paths: HashSet<_> = EntryKind::ALL.iter().map(|k| k.icon().path()).collect();
+        assert_eq!(paths.len(), EntryKind::ALL.len(), "two kinds share a glyph");
+        let words: HashSet<_> = EntryKind::ALL.iter().map(|k| k.label()).collect();
+        assert_eq!(words.len(), EntryKind::ALL.len(), "two kinds share their words");
+        let all: HashSet<_> = EntryKind::ALL.iter().collect();
+        assert_eq!(all.len(), EntryKind::ALL.len());
+    }
+
+    /// Each family is named and none is empty, so the legend has no gap.
+    #[test]
+    fn every_family_has_kinds() {
+        for family in KindFamily::ALL {
+            assert!(EntryKind::ALL.iter().any(|k| k.family() == family), "{family:?} has no kinds");
+        }
+        assert!(EntryKind::ALL.iter().all(|k| KindFamily::ALL.contains(&k.family())));
+    }
+
+    /// The key lists every kind once, under its family.
+    #[gpui_kit::test]
+    fn the_key_words_every_kind_once(cx: &mut TestAppContext) {
+        let window = harness::mount_sized(cx, 760., 400., |_, _| KindLegend::new("key").into_any_element());
+        harness::look(cx, window, |window, _| {
+            let labels = harness::labels(window);
+            for kind in EntryKind::ALL {
+                assert_eq!(labels.iter().filter(|l| l.as_str() == kind.label()).count(), 1, "{kind:?}");
+            }
+            for family in KindFamily::ALL {
+                assert_eq!(labels.iter().filter(|l| l.as_str() == family.name()).count(), 1, "{family:?}");
+            }
+        });
+    }
+
+    /// The mark is an image named for its kind, in the row's 1 rem column,
+    /// carrying no words of its own.
+    #[gpui_kit::test]
+    fn the_mark_is_a_named_image_in_a_one_rem_column(cx: &mut TestAppContext) {
+        let window = harness::mount(cx, |_, _| KindMark::new("kind", EntryKind::EditFile).into_any_element());
+        harness::look(cx, window, |window, _| {
+            let mark = window.find("kind");
+            assert_eq!(mark.label(), Some("Edited a file"));
+            assert_eq!(mark.role(), Some(Role::Image));
+            let rem = window.rem_size() / px(1.);
+            let b = mark.bounds();
+            assert!(((b.size.width / px(1.)) - rem).abs() <= 0.5, "one rem wide");
+            assert!(harness::labels(window).is_empty(), "a glyph, not words");
+        });
+    }
+}

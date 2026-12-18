@@ -25,7 +25,10 @@ gpui_kit::assets::icon_assets!(
      // drew nothing ("could not find asset at path icons/list.svg").
      List,
      // Phase 22 (DS22): Aggregation's Σ, the header marks' sort and filter.
-     Sigma, ArrowUpDown, Funnel]
+     Sigma, ArrowUpDown, Funnel,
+     // The Agent panel's kind marks (board agent-kinds): each file
+     // operation, the catalog look-up.
+     FilePlus, FilePen, Save, FileX, FileOutput, FolderInput, DatabaseSearch]
 );
 
 /// Drawn for Jnana on Lucide's 24-unit grid (2-unit round stroke, no fill,

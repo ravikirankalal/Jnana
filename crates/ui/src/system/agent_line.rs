@@ -1,0 +1,219 @@
+//! AgentLine: one entry of the Agent panel's list (board "agent-kinds").
+//! Two lines at most. The first: the kind's glyph in the 1 rem column, what
+//! happened, who did it (a bare mark), the clock. The second, indented under
+//! the words: the run time, the outcome's mark and word, and why.
+//!
+//! The left edge says what the entry is about (KindMark); the right edge says
+//! who and when; the second line says how it ended. Nothing is said twice,
+//! and a column of one icon (the agent's own, on every row of a panel that is
+//! all about one agent) is no longer what the eye meets first.
+//!
+//! The live panel draws its rows in the workspace, with the transaction line
+//! and the hover and click handlers; this is the same look, static, for the
+//! board.
+
+use gpui_kit::base::TestSupportExt as _;
+use gpui_kit::component::{ActiveTheme as _, Icon, Sizable as _, h_flex, v_flex};
+use gpui_kit::{App, FontWeight, InteractiveElement as _, IntoElement, ParentElement as _, RenderOnce, SharedString, StatefulInteractiveElement as _, Styled as _, Window, div, prelude::FluentBuilder as _, rems};
+
+use super::{AgentMark, EntryKind, KindMark, MarkKind, MarkShape, StateMark, YouMark, tabular_figures};
+use crate::{Accent, AppIcon};
+
+/// Who did it.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum LineWho {
+    /// A registered agent, by name.
+    Agent(SharedString),
+    /// The user.
+    You,
+    /// Jnana itself (a presence line, a rollback it made).
+    Jnana,
+}
+
+#[derive(IntoElement)]
+pub struct AgentLine {
+    id: SharedString,
+    kind: EntryKind,
+    what: SharedString,
+    who: LineWho,
+    time: SharedString,
+    quiet: bool,
+    run_time: Option<SharedString>,
+    state: Option<(MarkKind, SharedString)>,
+    also: Option<SharedString>,
+    selected: bool,
+    hairline: bool,
+}
+
+impl AgentLine {
+    pub fn new(id: impl Into<SharedString>, kind: EntryKind, what: impl Into<SharedString>, who: LineWho, time: impl Into<SharedString>) -> Self {
+        Self { id: id.into(), kind, what: what.into(), who, time: time.into(), quiet: false, run_time: None, state: None, also: None, selected: false, hairline: false }
+    }
+
+    /// A hairline above it: every entry but the first of a list.
+    pub fn hairline(mut self) -> Self {
+        self.hairline = true;
+        self
+    }
+
+    /// A presence or a read: muted words, regular weight.
+    pub fn quiet(mut self) -> Self {
+        self.quiet = true;
+        self
+    }
+
+    /// "◷ 7 ms".
+    pub fn run_time(mut self, run_time: impl Into<SharedString>) -> Self {
+        self.run_time = Some(run_time.into());
+        self
+    }
+
+    /// How it ended: the mark and its word.
+    pub fn state(mut self, kind: MarkKind, word: impl Into<SharedString>) -> Self {
+        self.state = Some((kind, word.into()));
+        self
+    }
+
+    /// Why, after the outcome ("you chose Deny", "3 lines").
+    pub fn also(mut self, also: impl Into<SharedString>) -> Self {
+        self.also = Some(also.into());
+        self
+    }
+
+    pub fn selected(mut self) -> Self {
+        self.selected = true;
+        self
+    }
+
+    /// The word's ink: the mark's own (a transaction still open is quiet).
+    fn word_ink(kind: MarkKind, cx: &App) -> gpui_kit::Hsla {
+        if kind == MarkKind::InTransaction {
+            return cx.theme().muted_foreground;
+        }
+        match kind.shape(cx) {
+            MarkShape::Spinner(c) | MarkShape::Bars(c) | MarkShape::Ring(c) | MarkShape::Dot(c) | MarkShape::Glyph(_, c) => c,
+            MarkShape::Ticks { first, .. } => first,
+        }
+    }
+}
+
+impl RenderOnce for AgentLine {
+    fn render(self, _: &mut Window, cx: &mut App) -> impl IntoElement {
+        let theme = cx.theme().clone();
+        let id = self.id;
+        let who: gpui_kit::AnyElement = match &self.who {
+            LineWho::Agent(name) => AgentMark::new(format!("{id}-who"), name.clone()).xsmall().into_any_element(),
+            LineWho::You => YouMark::new(format!("{id}-who")).xsmall().into_any_element(),
+            LineWho::Jnana => Icon::new(AppIcon::Agent).xsmall().text_color(theme.muted_foreground).into_any_element(),
+        };
+        let ink = if self.quiet { theme.muted_foreground } else { theme.foreground };
+        let line1 = h_flex()
+            .w_full()
+            .min_w_0()
+            .items_center()
+            .gap_1()
+            .child(KindMark::new(format!("{id}-kind"), self.kind))
+            .child(
+                div()
+                    .id(format!("{id}-what"))
+                    .test_support()
+                    .flex_1()
+                    .min_w_0()
+                    .truncate()
+                    .text_sm()
+                    .text_color(ink)
+                    .when(!self.quiet, |d| d.font_weight(FontWeight::MEDIUM))
+                    .child(self.what.clone()),
+            )
+            .child(who)
+            .child(div().id(format!("{id}-at")).test_support().aria_label(self.time.clone()).flex_none().text_xs().font_features(tabular_figures()).text_color(theme.muted_foreground).child(self.time.clone()));
+        let line2 = (self.run_time.is_some() || self.state.is_some() || self.also.is_some()).then(|| {
+            let mut l = h_flex().id(format!("{id}-state")).test_support().w_full().min_w_0().pl(rems(1.25)).items_center().gap_1().text_xs();
+            if let Some(ms) = &self.run_time {
+                l = l.child(div().flex_none().text_color(Accent::RunTime.color(cx)).child(format!("◷ {ms}")));
+            }
+            if let Some((kind, word)) = &self.state {
+                if self.run_time.is_some() {
+                    l = l.child(div().w_1());
+                }
+                // The commits alone are icon-only (✓✓; the word opens on hover
+                // in the live panel), as the panel draws them today.
+                let mark = if matches!(kind, MarkKind::Committed | MarkKind::Autocommitted) {
+                    StateMark::new(*kind)
+                } else {
+                    StateMark::new(*kind).with_word(word.clone(), Self::word_ink(*kind, cx))
+                };
+                l = l.child(div().id(format!("{id}-outcome")).test_support().aria_label(word.clone()).flex_none().child(mark));
+            }
+            if let Some(also) = &self.also {
+                l = l.child(div().min_w_0().truncate().text_color(theme.muted_foreground).child(format!("· {also}")));
+            }
+            l
+        });
+        div()
+            .id(id.clone())
+            .test_support()
+            .aria_label(self.what.clone())
+            .aria_selected(self.selected)
+            .w_full()
+            .px_3()
+            .py_2()
+            .when(self.hairline, |d| d.border_t_1().border_color(theme.border))
+            .when(self.selected, |d| d.bg(theme.muted))
+            .child(v_flex().w_full().min_w_0().gap_0p5().child(line1).children(line2))
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use gpui_kit::test::TestWindowExt as _;
+    use gpui_kit::{Role, TestAppContext};
+
+    use super::*;
+    use crate::system::harness;
+
+    fn column() -> gpui_kit::AnyElement {
+        v_flex()
+            .child(AgentLine::new("a", EntryKind::RunFile, "Ran late_refunds.sql", LineWho::Agent("LedgerBot".into()), "15:18:02").state(MarkKind::Failed, "Failed").also("column does not exist"))
+            .child(AgentLine::new("d", EntryKind::Commit, "Committed", LineWho::You, "15:18:05").state(MarkKind::Committed, "Committed"))
+            .child(AgentLine::new("b", EntryKind::Run, "Find late refunds", LineWho::You, "15:18:09").run_time("12 ms"))
+            .child(AgentLine::new("c", EntryKind::Read, "Read Terminal 2", LineWho::Jnana, "15:18:11").quiet())
+            .into_any_element()
+    }
+
+    /// The kind sits left of the words, who and the clock right of them, on
+    /// one line: the left edge is what, the right edge is who and when.
+    #[gpui_kit::test]
+    fn kind_leads_and_who_and_the_clock_follow(cx: &mut TestAppContext) {
+        let window = harness::mount(cx, |_, _| column());
+        harness::look(cx, window, |window, _| {
+            let words = window.find("a-what").bounds();
+            let kind = window.find("a-kind").bounds();
+            let who = window.find("a-who").bounds();
+            let at = window.find("a-at").bounds();
+            assert!(kind.right() <= words.left(), "the kind leads");
+            assert!(words.right() <= who.left() && who.right() <= at.left(), "who, then the clock, after the words");
+            assert_eq!(window.find("a-kind").label(), Some("Ran a file"));
+            assert_eq!(window.find("a-who").label(), Some("LedgerBot"));
+            assert_eq!(window.find("b-who").label(), Some("You"));
+            assert_eq!(window.find("a-who").role(), Some(Role::Image));
+        });
+    }
+
+    /// The outcome and the run time are on their own line under the words,
+    /// indented to where the words start; a plain read has no second line.
+    #[gpui_kit::test]
+    fn the_outcome_sits_under_the_words(cx: &mut TestAppContext) {
+        let window = harness::mount(cx, |_, _| column());
+        harness::look(cx, window, |window, _| {
+            let words = window.find("a-what").bounds();
+            let state = window.find("a-state").bounds();
+            assert!(state.top() >= words.bottom(), "second line");
+            assert!(state.left() <= words.left(), "its row starts at the column; its content is indented by the kind's column");
+            assert_eq!(window.find("a-outcome").label(), Some("Failed"));
+            assert_eq!(window.find("d-outcome").label(), Some("Committed"), "a commit is its ✓✓ alone, named for assistive tech");
+            assert!(window.try_find("state-mark-word").is_some(), "the failure draws its word; a commit does not (one word in this list)");
+            assert!(window.try_find("c-state").is_none(), "no outcome, no second line");
+        });
+    }
+}

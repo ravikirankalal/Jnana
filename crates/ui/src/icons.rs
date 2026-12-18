@@ -202,10 +202,29 @@ pub enum AppIcon {
     /// A column header's filter mark: Lucide funnel (the query bar's own
     /// Filter stays list-filter).
     ColumnFilter,
+
+    // The Agent panel's kind marks (board agent-kinds): what an entry is
+    // about, by its own glyph. The rest of the kinds reuse the glyphs above.
+    /// A new file: Lucide file-plus.
+    FileCreate,
+    /// An edit to a file's text: Lucide file-pen.
+    FileEdit,
+    /// A file saved to disk: Lucide save.
+    FileSave,
+    /// A file moved or renamed: Lucide folder-input.
+    FileMove,
+    /// A file deleted: Lucide file-x.
+    FileDelete,
+    /// A file given back to the user: Lucide file-output.
+    FileRelease,
+    /// A transaction committed: Lucide git-commit-horizontal.
+    Commit,
+    /// A look at the catalog (objects, columns): Lucide database-search.
+    Catalog,
 }
 
 impl AppIcon {
-    pub const ALL: [AppIcon; 93] = [
+    pub const ALL: [AppIcon; 101] = [
         Self::Brand,
         Self::Connections,
         Self::Release,
@@ -299,6 +318,14 @@ impl AppIcon {
         Self::SortUp,
         Self::SortDown,
         Self::ColumnFilter,
+        Self::FileCreate,
+        Self::FileEdit,
+        Self::FileSave,
+        Self::FileMove,
+        Self::FileDelete,
+        Self::FileRelease,
+        Self::Commit,
+        Self::Catalog,
     ];
 
     /// The icon of a table, view or materialized view.
@@ -468,6 +495,14 @@ impl IconNamed for AppIcon {
             Self::SortUp => Lucide::ArrowUp,
             Self::SortDown => Lucide::ArrowDown,
             Self::ColumnFilter => Lucide::Funnel,
+            Self::FileCreate => Lucide::FilePlus,
+            Self::FileEdit => Lucide::FilePen,
+            Self::FileSave => Lucide::Save,
+            Self::FileMove => Lucide::FolderInput,
+            Self::FileDelete => Lucide::FileX,
+            Self::FileRelease => Lucide::FileOutput,
+            Self::Commit => Lucide::GitCommitHorizontal,
+            Self::Catalog => Lucide::DatabaseSearch,
         };
         lucide.path()
     }
