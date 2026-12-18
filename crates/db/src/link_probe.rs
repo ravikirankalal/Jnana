@@ -52,14 +52,18 @@ mod tests {
         let (mut server, _) = listener.accept().unwrap();
         assert_eq!(peer_closed(client.as_raw_fd()), Some(false), "open");
         // Data waiting unread, then the close (Postgres's FATAL, then FIN).
-        std::io::Write::write_all(&mut server, b"E\0\0\0\x05fatal").unwrap();
+        const SENT: &[u8] = b"E\0\0\0\x05fatal"; // 10 bytes
+        std::io::Write::write_all(&mut server, SENT).unwrap();
         drop(server);
         let closed = (0..100).any(|_| {
             std::thread::sleep(std::time::Duration::from_millis(10));
             peer_closed(client.as_raw_fd()) == Some(true)
         });
         assert!(closed, "the peer's close is seen with its data unread");
-        let mut buf = [0u8; 16];
-        assert_eq!(std::io::Read::read(&mut &client, &mut buf).unwrap(), 11, "nothing was read by the probe");
+        // Every byte the peer sent is still there, in order, then EOF: the
+        // probe (called up to 100 times above) consumed none of them.
+        let mut left = Vec::new();
+        std::io::Read::read_to_end(&mut &client, &mut left).unwrap();
+        assert_eq!(left, SENT, "nothing was read by the probe");
     }
 }

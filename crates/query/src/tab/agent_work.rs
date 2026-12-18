@@ -54,7 +54,9 @@ pub struct CodeRunStep {
 }
 
 /// The strip's text during a code run's step: "Code run c20, step 3: is
-/// running this file. Results and Messages show below."
+/// running this file. Results show below, and what didn't run shows in the
+/// tab's Activity." The sentence itself is the agent tool's
+/// (`run_file`'s step text): the strip and the agent say one thing.
 pub(crate) fn code_run_text(run: &CodeRunStep, text: &str) -> String {
     format!("Code run {}, step {}: {text}", run.run, run.step)
 }
@@ -628,8 +630,8 @@ mod tests {
     fn the_strip_names_the_run_and_its_step() {
         let run = CodeRunStep { run: "c20".into(), step: 3, chip: Some("3 steps · 6 s".into()) };
         assert_eq!(
-            code_run_text(&run, "is running this file. Results and Messages show below."),
-            "Code run c20, step 3: is running this file. Results and Messages show below."
+            code_run_text(&run, "is running this file. Results show below, and what didn’t run shows in the tab’s Activity."),
+            "Code run c20, step 3: is running this file. Results show below, and what didn’t run shows in the tab’s Activity."
         );
     }
 

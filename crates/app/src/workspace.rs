@@ -68,7 +68,7 @@ use uuid::Uuid;
 use jnana_explorer::{Explorer, Inspector};
 use jnana_ui::intent::{Intent, TabTarget};
 use jnana_query::txn;
-use jnana_query::{OutputKind, QueryTab, QueryTabEvent, TableTarget};
+use jnana_query::{QueryTab, QueryTabEvent, TableTarget};
 
 use crate::scripts::{self, ScriptsView, ScriptsViewEvent};
 
@@ -785,6 +785,15 @@ impl Workspace {
         self.conns.tabs().iter().flat_map(|c| c.all().cloned()).collect()
     }
 
+    /// Phase 23: an agent moved or renamed the file at `from` to `to`
+    /// (`move_file`, `rename_file`): open tabs follow, as after the user's
+    /// Move to… or Rename in Scripts.
+    pub(crate) fn file_renamed(&mut self, from: &std::path::Path, to: &std::path::Path, cx: &mut Context<Self>) {
+        let tabs = self.all_query_tabs();
+        scripts::follow_rename(&tabs, from, to, cx);
+        self.sync_scripts(cx);
+    }
+
     /// The query tabs of the connection in front, in tab order (its scratch
     /// tab first).
     pub fn query_tabs(&self) -> Vec<Entity<QueryTab>> {
@@ -1452,15 +1461,10 @@ impl Workspace {
             ShellCommand::PrevQueryTab => self.step_query_tab(false, window, cx),
             ShellCommand::NextQueryTab => self.step_query_tab(true, window, cx),
             ShellCommand::ToggleActivity => {
+                // Phase 23: Activity is the tab's docked panel, opened and
+                // closed by the bottom line's toggle; this is that toggle.
                 if let Some(tab) = self.active_tab().cloned() {
-                    tab.update(cx, |tab, cx| {
-                        let next = if tab.output_kind() == OutputKind::Activity {
-                            OutputKind::Results
-                        } else {
-                            OutputKind::Activity
-                        };
-                        tab.set_output_kind(next, cx);
-                    });
+                    tab.update(cx, |tab, cx| tab.toggle_docked(window, cx));
                 }
             }
         }

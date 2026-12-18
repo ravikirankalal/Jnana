@@ -24,7 +24,7 @@ use jnana_ui::{AppIcon, AppPrefs};
 use super::{QueryTab, RunKind};
 use crate::naming::{self, Note, Options, Plan};
 
-/// What [`QueryTab::name_statement_for_agent`] did.
+/// What [`QueryTab::name_statement_by`] did.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum AgentNameOutcome {
     /// The agent's name is on the line above the statement.
@@ -302,12 +302,19 @@ impl QueryTab {
         });
     }
 
-    /// An agent names the statement starting at byte `stmt_start` (MCP
-    /// open_file, edit_file, run_file): nothing above, or a name Jnana or
-    /// an agent wrote, takes the agent's name; the user's own name and any
-    /// other comment stay. Recorded as written by `agent`. The edit is one
-    /// undo step of its own, right after the agent's edit.
-    pub fn name_statement_for_agent(&mut self, stmt_start: usize, name: &str, agent: &str, window: &mut Window, cx: &mut Context<Self>) -> AgentNameOutcome {
+    /// Names the statement starting at byte `stmt_start` during an agent's
+    /// work (MCP open_file, edit_file, run_file): nothing above, or a name
+    /// Jnana or an agent wrote, takes `name`; the user's own name and any
+    /// other comment stay. The edit is one undo step of its own, right
+    /// after the agent's edit.
+    ///
+    /// `by` says who the name is actually from: `NamedBy::Agent(…)` for one
+    /// the agent wrote, `NamedBy::Jnana` for one Jnana generated on its
+    /// behalf (phase 23, defect 4). What is stored has to be what the agent
+    /// is told, or `history.db` and the answer disagree about who named a
+    /// statement — which is how one whole-file run came to record three
+    /// different authors.
+    pub fn name_statement_by(&mut self, stmt_start: usize, name: &str, by: NamedBy, window: &mut Window, cx: &mut Context<Self>) -> AgentNameOutcome {
         let Some(engine) = self.engine(cx) else { return AgentNameOutcome::NotNameable };
         let Some(ix) = self.statement_starting(stmt_start) else { return AgentNameOutcome::NotNameable };
         let text = self.editor.read(cx).value().to_string();
@@ -324,10 +331,10 @@ impl QueryTab {
             // The agent's edit already wrote this name: record it as the agent's.
             Above::Jnana(current) if current.trim() == name.trim() => {
                 if let (Some(history), Some(connection)) = (self.history(cx), self.connection(cx)) {
-                    history.record_name(connection, Some(engine), &sql, name.trim(), NamedBy::Agent(agent.to_string()));
+                    history.record_name(connection, Some(engine), &sql, name.trim(), by.clone());
                 }
                 if let Some(connection) = self.connection(cx) {
-                    jnana_ui::QueryRenamed::notify(connection, sql, name.trim(), NamedBy::Agent(agent.to_string()), cx);
+                    jnana_ui::QueryRenamed::notify(connection, sql, name.trim(), by.clone(), cx);
                 }
                 return AgentNameOutcome::Written;
             }
@@ -342,7 +349,7 @@ impl QueryTab {
             }
             Above::Nothing => {}
         }
-        if self.write_name(ix, name, NamedBy::Agent(agent.to_string()), window, cx) {
+        if self.write_name(ix, name, by, window, cx) {
             AgentNameOutcome::Written
         } else {
             AgentNameOutcome::NotNameable

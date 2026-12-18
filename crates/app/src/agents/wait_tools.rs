@@ -50,11 +50,14 @@ pub(super) async fn run(client: ClientId, tool: &str, args: &Value, t: &Target, 
 // How transactions ended
 // ---------------------------------------------------------------------------
 
+/// An [`Ended::status`] for a COMMIT in flight when the session ended.
+pub const OUTCOME_UNKNOWN: &str = "outcome_unknown";
+
 /// How one transaction ended, as `wait_transaction` reports it.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Ended {
     pub txn: jnana_db::TxnId,
-    /// "committed" or "rolled_back".
+    /// "committed", "rolled_back" or [`OUTCOME_UNKNOWN`].
     pub status: &'static str,
     /// "user", "agent" or "jnana".
     pub ended_by: &'static str,
@@ -180,6 +183,18 @@ pub(super) fn on_registry(event: &RegistryEvent, t: &Target, cx: &mut App) {
                         why: (by == "jnana").then(|| rollback_why_with(cause, limit)),
                     }
                 }
+                // The session ended with its COMMIT in flight: neither
+                // committed nor rolled back, and never noted as lost.
+                TxnEnding::Unknown { txn, statements, rows_changed } => Ended {
+                    txn,
+                    status: OUTCOME_UNKNOWN,
+                    ended_by: "jnana",
+                    by: None,
+                    writes: Some(statements),
+                    rows_changed,
+                    at,
+                    why: None,
+                },
             };
             if let TxnEnding::RolledBack { cause, .. } = *ending
                 && ended.ended_by == "jnana"
@@ -345,7 +360,15 @@ pub fn ended_json(e: &Ended) -> Value {
     }
     // Why Jnana rolled it back by itself (live Oracle retest: a file's
     // said only ended_by jnana).
-    if let Some(why) = &e.why {
+    if e.status == OUTCOME_UNKNOWN {
+        // Never told as committed or rolled back: nobody knows which. An
+        // agent told "undone" would run the writes again, and on a COMMIT
+        // that landed that applies each one twice.
+        v["why"] = json!("the connection's session ended while its COMMIT ran");
+        v["message"] = json!(
+            "The session ended while the COMMIT ran, so it may or may not have committed. Don't run its writes again: check the data first (or ask the user)."
+        );
+    } else if let Some(why) = &e.why {
         v["why"] = json!(why);
         v["message"] = json!(format!("Jnana rolled back the open transaction by itself ({why}). Nothing in it is saved; run the writes again if they are still wanted."));
     } else if e.ended_by == "user" {

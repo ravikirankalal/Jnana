@@ -59,7 +59,7 @@ use std::rc::Rc;
 
 use gpui_kit::{App, ClickEvent, SharedString, Window};
 
-pub use activity_run_row::{ActivityRunRow, SERVER_FOLDED};
+pub use activity_run_row::{ActivityRunRow, NOT_RUN, NOT_SENT, NoteTone, SERVER_FOLDED, TxnEnding};
 pub use agent_details::{AgentDetails, AgentTrigger, NAME_RULE};
 pub use agent_strip::{AgentStrip, released_text};
 pub use bottom_line::{BottomLine, Paging};
@@ -150,10 +150,16 @@ pub(crate) mod harness {
 
     /// Opens a window drawing `content` every frame.
     pub(crate) fn mount(cx: &mut TestAppContext, content: impl Fn(&mut Window, &mut App) -> AnyElement + 'static) -> AnyWindowHandle {
+        mount_sized(cx, 370., 600., content)
+    }
+
+    /// [`mount`] in a window `width` × `height` px: for what lives in a
+    /// wide place (a tab's docked Activity spans the results).
+    pub(crate) fn mount_sized(cx: &mut TestAppContext, width: f32, height: f32, content: impl Fn(&mut Window, &mut App) -> AnyElement + 'static) -> AnyWindowHandle {
         setup(cx);
         let (handle, _) = cx.update(|cx| {
             let options = WindowOptions {
-                window_bounds: Some(WindowBounds::Windowed(Bounds::new(Default::default(), size(px(370.), px(600.))))),
+                window_bounds: Some(WindowBounds::Windowed(Bounds::new(Default::default(), size(px(width), px(height))))),
                 ..Default::default()
             };
             gpui_kit::open_window(options, cx, |_, cx| cx.new(|_| Host(Box::new(content)))).expect("open the test window")

@@ -1,7 +1,14 @@
-//! What a run reports in the Messages tab: one entry per statement, errors
-//! verbatim, plus notes such as a cancel request or the row limit; a
-//! refused run (nothing sent), a statement whose outcome is unknown, and a
-//! transaction lost with its session (approved mockups, phase 4).
+//! What a run reports: one entry per statement, errors verbatim, plus notes
+//! such as a cancel request or the row limit; a refused run (nothing sent),
+//! a statement whose outcome is unknown, and a transaction lost with its
+//! session (approved mockups, phase 4).
+//!
+//! Phase 23 took away the Messages tab these were drawn in. They are not
+//! dead: a table tab still shows one in place of its grid, and in a query
+//! tab they are what the **agent** is told (`QueryTab::messages`), while
+//! the user reads the same news as rows in the docked Activity. Whatever
+//! goes to one goes to the other, in the same words — if they drift, the
+//! agent is told something the user cannot see.
 
 use std::time::Duration;
 
@@ -21,7 +28,8 @@ pub enum Tone {
 }
 
 /// What kind of trouble a message reports, for a table tab, which shows it
-/// in place of its grid instead of in Messages (phase 22, TT12/TT13).
+/// in place of its grid rather than as a row (phase 22, TT12/TT13; a query
+/// tab's rows go to its docked Activity instead, phase 23).
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Problem {
     /// The server rejected or aborted the statement (its error verbatim).

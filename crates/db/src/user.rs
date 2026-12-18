@@ -173,6 +173,7 @@ impl UserSession {
                 e,
                 session::SessionEvent::TxnCommitted(_)
                     | session::SessionEvent::TxnRolledBack { .. }
+                    | session::SessionEvent::TxnOutcomeUnknown { .. }
                     | session::SessionEvent::SessionLost { .. }
                     | session::SessionEvent::Reconnected { .. }
                     | session::SessionEvent::ReconnectFailed { .. }
@@ -1293,6 +1294,9 @@ impl UserSession {
         // An end (`Purpose::End`) that found its transaction already ended.
         let mut end_gone = false;
         let mut note = None;
+        // What became of the statement when the link dropped under it, and
+        // who stopped it (Activity's row; the drift note is added below).
+        let mut said = crate::Said::default();
         let mut sent = false;
         let closing_guard = purpose == session::Purpose::Guard && sql::first_keyword(stmt) == "ROLLBACK";
         if !closing_guard && !Self::run_may_send() {
@@ -1373,7 +1377,7 @@ impl UserSession {
                     } else {
                         None
                     };
-                    let (outcome, kind) = self.send(input, sink, class, origin, purpose, &mut end_gone).await;
+                    let (outcome, kind) = self.send(input, sink, class, origin, purpose, &mut end_gone, &mut said).await;
                     // `send` refuses (sends nothing) on a replaced session.
                     sent = kind != Some(ErrorKind::Refused);
                     if let Some(a) = after
@@ -1477,16 +1481,18 @@ impl UserSession {
         // The user's statement row carries what the server said about it
         // (also when it failed); a query tab's run reads them back from
         // the sink for its summary.
+        // Jnana's own words about it, kept apart from the server's notices:
+        // what the dropped link left of it, else the drift note; who stopped it.
+        if said.note.is_none() {
+            said.note = note.clone().map(crate::drift_note);
+        }
         let output_read = if origin == Origin::User && purpose == session::Purpose::Statement {
             let (notices, output_read) = self.statement_notices(stmt, sink, sent).await;
             sink.set_notices(notices.clone());
-            self.tracer.record_with_notices(origin, stmt, input.bound, elapsed, status, notices);
+            self.tracer.record_noted(origin, stmt, input.bound, elapsed, status, notices, said);
             output_read
         } else {
-            match input.bound {
-                Some(bound) => self.tracer.record_bound(origin, bound, started, status),
-                None => self.tracer.record(origin, stmt, started, status),
-            }
+            self.tracer.record_noted(origin, stmt, input.bound, started.elapsed(), status, Vec::new(), said);
             None
         };
         // Logged after the statement whose output it read.
@@ -1512,6 +1518,7 @@ impl UserSession {
         origin: Origin,
         purpose: session::Purpose,
         end_gone: &mut bool,
+        said: &mut crate::Said,
     ) -> (StreamOutcome, Option<ErrorKind>) {
         let stmt = input.text;
         let binds = input.bound.map(|b| b.binds.as_slice()).unwrap_or(&[]);
@@ -1521,7 +1528,14 @@ impl UserSession {
         // A run the gate approved runs only on the session it approved it
         // for: checked with the backend's pick, under the session's lock.
         let approved = APPROVED.try_with(|e| *e).ok();
-        let Some((run, epoch, backend)) = self.actor.start_run(approved, || self.backend()) else {
+        // Whether it commits the open transaction, known before it is sent:
+        // a session that ends under it (lost, closed) then reports the
+        // transaction's outcome unknown, never rolled back.
+        let commits = (in_txn.is_some()
+            && purpose != session::Purpose::Guard
+            && crate::statement_commits(session::TxnStep::with(stmt, engine, self.autocommit_off()), purpose))
+        .then(|| stmt.trim().to_string());
+        let Some((run, epoch, backend)) = self.actor.start_run(approved, commits, || self.backend()) else {
             let name = self.profile().display_name();
             return (StreamOutcome::Error(gate::session_replaced_message(&name, None)), Some(ErrorKind::Refused));
         };
@@ -1610,6 +1624,11 @@ impl UserSession {
             *self.warning_rows.lock() = rows;
         }
         guard.disarm();
+        // Who asked to stop it, if it didn't complete: a statement that
+        // finished before the cancel took is not "stopped".
+        if failed || gave_up {
+            said.cancelled_by = RUN.try_with(|r| r.stopped_by(run)).ok().flatten();
+        }
         let _ = RUN.try_with(|r| r.statement_ended());
         let autocommit_off = self.autocommit_off();
         let mut step = session::TxnStep::with(stmt, engine, autocommit_off);
@@ -1663,9 +1682,14 @@ impl UserSession {
             server,
         });
         *end_gone = applied.gone;
+        // The transaction it ran in (Activity marks its rows with that
+        // transaction's fate later): the one open when it was sent, else
+        // the one it opened.
+        said.txn = crate::statement_txn(in_txn, self.snapshot().txn.map(|t| t.id));
         match outcome {
             StreamOutcome::Error(e) if lost => {
                 let in_flight = (purpose != session::Purpose::Guard).then(|| in_flight_of(stmt, step, purpose, in_txn));
+                said.note = in_flight.as_ref().map(crate::lost_note);
                 let applied = self.actor.apply(session::Input::LinkLost { in_flight, epoch });
                 if applied.actions.contains(&session::Action::Reconnect) {
                     // Published as Reconnected / ReconnectFailed; the

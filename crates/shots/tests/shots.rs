@@ -48,7 +48,6 @@ mod shots {
         ColumnInfo, ConnectionProfile, DbObject, Engine, Environment, Gated, ObjectKind, Origin, Outcome, ResultSet,
         StatementClass, StatementKind, StatementResult, TableDetails, ThemeMode, Tracer,
     };
-    use jnana_query::OutputKind;
     use jnana_query::test_support::{failed, rows};
     use uuid::Uuid;
 
@@ -654,7 +653,7 @@ mod shots {
 
     /// 2–3. Two connection tabs, query tabs with the active-tab lines, the
     /// gear; the editor's highlighted SQL, the grid with typed headers, the
-    /// receipt; then Messages.
+    /// receipt. (Phase 23: Messages is gone, and its shot with it.)
     fn workspace(shot: &mut Shot) {
         shot.connect();
         let tab = shot.query_tabs();
@@ -663,10 +662,7 @@ mod shots {
             assert!(w.try_find("results-grid").is_some(), "the grid");
         });
         shot.capture("workspace");
-        let t = tab.clone();
-        shot.act(move |_, cx| t.update(cx, |t, cx| t.set_output_kind(OutputKind::Messages, cx)));
-        shot.capture("query-messages");
-        // A failed statement: the Messages tab with the error.
+        // A failed statement and where its error shows.
         let t = tab.clone();
         shot.act(move |window, cx| {
             t.update(cx, |t, cx| {
@@ -779,7 +775,9 @@ mod shots {
         shot.capture("sidebar-inspector");
     }
 
-    /// 7. The Activity panel with your statements and an error.
+    /// 7. The query tab's docked Activity panel (phase 23), for its
+    /// geometry only: where it docks, its scroll, spacing and clipping.
+    /// Its content is checked headless, not here.
     fn activity(shot: &mut Shot) {
         shot.connect();
         let tab = shot.query_tabs();
@@ -796,7 +794,8 @@ mod shots {
         });
         shot.cx.advance_clock(Duration::from_millis(20));
         let t = tab.clone();
-        shot.act(move |_, cx| t.update(cx, |t, cx| t.set_output_kind(OutputKind::Activity, cx)));
+        shot.act(move |window, cx| t.update(cx, |t, cx| t.toggle_docked(window, cx)));
+        shot.look(|w, _| assert!(w.try_find("table-activity").is_some(), "the docked panel is open"));
         shot.capture("activity");
     }
 

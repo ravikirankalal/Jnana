@@ -83,11 +83,13 @@ fn output_panel_hides_and_a_run_or_an_output_tab_reopens_it(cx: &mut TestAppCont
     // So does picking one of the outputs.
     ui.click(cx, "panel-fold");
     assert!(tab.read_with(cx, |t, _| t.is_output_hidden()));
-    ui.click_label(cx, "Messages");
+    // Phase 23: Messages is gone; Results is the output tab every tab has.
+    ui.click_label(cx, "Results");
     tab.read_with(cx, |t, _| {
         assert!(!t.is_output_hidden());
-        assert_eq!(t.output_kind(), OutputKind::Messages);
+        assert_eq!(t.output_kind(), OutputKind::Results);
     });
+    ui.look(cx, |w, _| assert!(shown(w, "results-grid"), "and its rows show again"));
 }
 
 #[gpui_kit::test]

@@ -53,7 +53,7 @@ use gpui_kit::{
 };
 use jnana_connections::{ConnStatus, ConnectionRegistry, RegistryEvent, SessionKey};
 use jnana_db::console::{self, Completeness, Console, ConsoleDefaults, EndTxn, FileOp, Meta, OnError, PromptState, Step, TerminalSession};
-use jnana_db::{AgentSession, ConfirmToken, Engine, Gated, Outcome, RunHandle, StatementResult, UserSession};
+use jnana_db::{AgentSession, CancelledBy, ConfirmToken, Engine, Gated, Outcome, RunHandle, StatementResult, UserSession};
 use uuid::Uuid;
 
 use crate::block::{self, Block, BlockAt, BlockName, CopyFormat, CopyPart, Line, LineKind, Look, Mark, Table};
@@ -1168,16 +1168,44 @@ impl TerminalTab {
         // Board CS6: the time of the loss itself, stamped by the event that
         // carries it (shown or not), never when the header next draws.
         self.lost_since();
+        // Phase 23: the session ended with its COMMIT on the wire, so the
+        // transaction may or may not be committed. It is gone from the
+        // session, but its blocks get no ending: never "Committed" nor
+        // "Rolled back". Showing "outcome unknown" is a later phase
+        // (docs/PHASE23.md, Deferred).
         if let RegistryEvent::TxnEnded(key, ending) = e
             && Some(*key) == self.session_key()
         {
             self.console.txn_ended();
             // Every block of the transaction keeps how it ended: the rail
-            // and each write say saved or rolled back, and by whom.
-            let (committed, auto) = match ending {
-                jnana_connections::TxnEnding::Committed(_) => (true, false),
-                jnana_connections::TxnEnding::RolledBack { cause, .. } => (false, *cause != jnana_db::RollbackCause::User),
+            // and each write say saved or rolled back, and by whom. An
+            // unknown outcome marks no ending (see above).
+            let marks = match ending {
+                jnana_connections::TxnEnding::Committed(_) => Some((true, false)),
+                jnana_connections::TxnEnding::RolledBack { cause, .. } => Some((false, *cause != jnana_db::RollbackCause::User)),
+                jnana_connections::TxnEnding::Unknown { .. } => None,
             };
+            if let Some((committed, auto)) = marks {
+                self.mark_txn_end(ending, committed, auto, cx);
+            }
+            self.txn_block = None;
+        }
+        // The registry can learn of the transaction after the block ends.
+        if let RegistryEvent::TxnChanged(key) = e
+            && Some(*key) == self.session_key()
+            && self.txn_block.is_none()
+            && self.txn(cx).is_some()
+        {
+            self.txn_block = self.blocks.last().map(|b| b.id);
+        }
+        self.after_registry(cx);
+    }
+
+    /// Marks the ended transaction's blocks with how it ended (`committed`;
+    /// `auto`: not by the user), by whom, and after an automatic rollback
+    /// the visible line where the Commit bar was.
+    fn mark_txn_end(&mut self, ending: &jnana_connections::TxnEnding, committed: bool, auto: bool, cx: &mut Context<Self>) {
+        {
             let span = block::txn_span(&self.blocks);
             let by = if auto {
                 None
@@ -1235,16 +1263,12 @@ impl TerminalTab {
                 self.save(cx);
                 cx.notify();
             }
-            self.txn_block = None;
         }
-        // The registry can learn of the transaction after the block ends.
-        if let RegistryEvent::TxnChanged(key) = e
-            && Some(*key) == self.session_key()
-            && self.txn_block.is_none()
-            && self.txn(cx).is_some()
-        {
-            self.txn_block = self.blocks.last().map(|b| b.id);
-        }
+    }
+
+    /// The rest of a registry event of its connection: the link follows
+    /// the connection's status.
+    fn after_registry(&mut self, cx: &mut Context<Self>) {
         let (status, known) = {
             let registry = ConnectionRegistry::global(cx).read(cx);
             (registry.status(self.connection), self.session_key().is_some_and(|k| registry.snapshot(k).is_some()))
@@ -2504,9 +2528,29 @@ impl TerminalTab {
         }
     }
 
-    /// Esc / ⌃C while running: asks the server to cancel; a run that can't
-    /// be reached (still waiting, between `\watch` rounds) stops at once.
+    /// Esc / ⌃C while running (the user's own stop: the stop button, the
+    /// Agent panel's Stop, Disconnect): asks the server to cancel; a run
+    /// that can't be reached (still waiting, between `\watch` rounds) stops
+    /// at once. Activity says the user stopped it.
     pub fn cancel(&mut self, cx: &mut Context<Self>) {
+        self.cancel_with(Some(CancelledBy::User), cx);
+    }
+
+    /// [`Self::cancel`], asked for by `by` (an agent's `stop` or
+    /// `close_terminal`: `CancelledBy::Agent` with its registered name), so
+    /// the statement's Activity row says who stopped it.
+    pub fn cancel_by(&mut self, by: CancelledBy, cx: &mut Context<Self>) {
+        self.cancel_with(Some(by), cx);
+    }
+
+    /// The agent working here, by its registered name, as a canceller
+    /// (`None` when it registered none: never the client's own name).
+    #[cfg(test)]
+    fn agent_canceller(&self) -> Option<CancelledBy> {
+        self.identity.agent.as_ref().map(|i| i.name.to_string()).filter(|n| !n.is_empty()).map(|n| CancelledBy::Agent(n.into()))
+    }
+
+    fn cancel_with(&mut self, by: Option<CancelledBy>, cx: &mut Context<Self>) {
         // Stopping a Reset stops its remaining commands too, and a split
         // input its remaining statements.
         self.settings_queue.clear();
@@ -2516,7 +2560,12 @@ impl TerminalTab {
         match &running.handle {
             Some(handle) if !handle.is_finished() => {
                 let canceller = handle.canceller();
-                let request = jnana_ui::on_tokio(cx, async move { canceller.cancel().await });
+                let request = jnana_ui::on_tokio(cx, async move {
+                    match by {
+                        Some(by) => canceller.cancel_by(by).await,
+                        None => canceller.cancel().await,
+                    }
+                });
                 cx.spawn(async move |_, _| {
                     let _ = request.await;
                 })

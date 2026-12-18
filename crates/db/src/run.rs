@@ -24,7 +24,7 @@ use tokio::sync::oneshot;
 
 use crate::control::CancelError;
 use crate::session::RunId;
-use crate::{SessionId, UserSession};
+use crate::{CancelledBy, SessionId, UserSession};
 
 tokio::task_local! {
     /// The owned run the current statements belong to.
@@ -41,6 +41,8 @@ pub(crate) struct RunState {
     running: Option<RunId>,
     /// The statement a cancel was requested for (one request per statement).
     cancelled: Option<RunId>,
+    /// Who asked for that cancel (`None`: the handle was dropped).
+    cancelled_by: Option<CancelledBy>,
     /// When to stop waiting for `RunId`'s answer and let the session go
     /// (its link is then treated as lost): set when a cancel is requested,
     /// cleared once the server took the request, brought forward to now
@@ -88,13 +90,15 @@ impl RunState {
         self.finished
     }
 
-    /// An explicit cancel: the statement to cancel, once per statement.
-    pub(crate) fn cancel(&mut self, available: bool) -> Option<RunId> {
+    /// An explicit cancel, asked for by `by`: the statement to cancel, once
+    /// per statement.
+    pub(crate) fn cancel(&mut self, available: bool, by: Option<CancelledBy>) -> Option<RunId> {
         let run = self.running?;
         if !available || self.cancelled == Some(run) || self.finished {
             return None;
         }
         self.cancelled = Some(run);
+        self.cancelled_by = by;
         Some(run)
     }
 
@@ -102,7 +106,14 @@ impl RunState {
     pub(crate) fn cancel_not_delivered(&mut self, run: RunId) {
         if self.cancelled == Some(run) {
             self.cancelled = None;
+            self.cancelled_by = None;
         }
+    }
+
+    /// Who asked to stop statement `run`, when a cancel was requested for
+    /// it (and not withdrawn as undelivered).
+    pub(crate) fn stopped_by(&self, run: RunId) -> Option<CancelledBy> {
+        if self.cancelled == Some(run) { self.cancelled_by.clone() } else { None }
     }
 
     /// The handle was dropped: nothing more is sent; the statement to
@@ -112,7 +123,9 @@ impl RunState {
             return None;
         }
         self.dropped = true;
-        self.cancel(available)
+        // A dropped handle (a tab or connection closed) names no one: who
+        // closed it is not known here.
+        self.cancel(available, None)
     }
 
     /// Stop waiting for `run` at `at` at the latest (an earlier time
@@ -149,10 +162,16 @@ pub(crate) const CANCEL_DELIVERY: std::time::Duration = std::time::Duration::fro
 pub struct RunProbe {
     cancels: std::sync::atomic::AtomicUsize,
     dropped: std::sync::atomic::AtomicBool,
+    cancelled_by: Mutex<Option<CancelledBy>>,
 }
 
 #[cfg(any(test, feature = "test-support"))]
 impl RunProbe {
+    /// Who the last explicit cancel named (`None`: no one, or none yet).
+    pub fn cancelled_by(&self) -> Option<CancelledBy> {
+        self.cancelled_by.lock().clone()
+    }
+
     /// Cancel requests the run got (explicit or from a drop).
     pub fn cancels(&self) -> usize {
         self.cancels.load(std::sync::atomic::Ordering::SeqCst)
@@ -238,6 +257,11 @@ impl RunShared {
 
     pub(crate) fn may_send(&self) -> bool {
         self.state.lock().may_send()
+    }
+
+    /// See [`RunState::stopped_by`].
+    pub(crate) fn stopped_by(&self, run: RunId) -> Option<CancelledBy> {
+        self.state.lock().stopped_by(run)
     }
 
     pub(crate) fn is_finished(&self) -> bool {
@@ -326,8 +350,15 @@ impl RunHandle {
 
     /// Explicit Cancel (the button, Esc). Idempotent: a statement gets one
     /// request. The run then ends with the server's cancellation error.
+    /// Names no one: prefer [`RunHandle::cancel_by`].
     pub async fn cancel(&self) -> Result<(), CancelError> {
         self.canceller().cancel().await
+    }
+
+    /// [`RunHandle::cancel`], asked for by `by`: the statement's Activity
+    /// row says who stopped it ([`crate::ActivityEntry::cancelled_by`]).
+    pub async fn cancel_by(&self, by: CancelledBy) -> Result<(), CancelError> {
+        self.canceller().cancel_by(by).await
     }
 
     /// A cancel that can be sent from another task (the handle stays with
@@ -374,11 +405,22 @@ pub struct RunCancel {
 }
 
 impl RunCancel {
-    /// See [`RunHandle::cancel`].
+    /// See [`RunHandle::cancel`]: names no one (the row says only that the
+    /// statement was stopped).
     pub async fn cancel(&self) -> Result<(), CancelError> {
+        self.request(None).await
+    }
+
+    /// See [`RunHandle::cancel_by`].
+    pub async fn cancel_by(&self, by: CancelledBy) -> Result<(), CancelError> {
+        self.request(Some(by)).await
+    }
+
+    async fn request(&self, by: Option<CancelledBy>) -> Result<(), CancelError> {
         #[cfg(any(test, feature = "test-support"))]
         if let Some(p) = &self.shared.probe {
             p.cancels.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+            *p.cancelled_by.lock() = by;
             return Ok(());
         }
         let Some(session) = self.shared.session.upgrade() else { return Err(CancelError::NotRunning) };
@@ -399,7 +441,7 @@ impl RunCancel {
             if s.running.is_none() {
                 return Err(CancelError::NotRunning);
             }
-            match s.cancel(true) {
+            match s.cancel(true, by) {
                 Some(run) => run,
                 // Already requested for this statement.
                 None => return Ok(()),
@@ -527,7 +569,8 @@ mod tests {
         s.start();
         assert!(s.statement_started(run(1), false));
         s.statement_ended();
-        assert_eq!(s.cancel(true), None);
+        assert_eq!(s.cancel(true, Some(CancelledBy::User)), None);
+        assert_eq!(s.stopped_by(run(1)), None, "a statement that ended was stopped by no one");
     }
 
     #[test]
@@ -544,9 +587,12 @@ mod tests {
         let mut s = RunState::default();
         s.start();
         assert!(s.statement_started(run(6), false));
-        assert_eq!(s.cancel(true), Some(run(6)));
+        assert_eq!(s.cancel(true, Some(CancelledBy::User)), Some(run(6)));
         s.cancel_not_delivered(run(6));
-        assert_eq!(s.cancel(true), Some(run(6)), "tried again");
+        assert_eq!(s.stopped_by(run(6)), None, "an undelivered cancel stopped nothing");
+        let bot = CancelledBy::Agent("LedgerBot".into());
+        assert_eq!(s.cancel(true, Some(bot.clone())), Some(run(6)), "tried again");
+        assert_eq!(s.stopped_by(run(6)), Some(bot), "the one whose request went");
     }
 
     #[test]
@@ -554,7 +600,30 @@ mod tests {
         let mut s = RunState::default();
         s.start();
         assert!(s.statement_started(run(3), false));
-        assert_eq!(s.cancel(true), Some(run(3)));
-        assert_eq!(s.cancel(true), None);
+        assert_eq!(s.cancel(true, Some(CancelledBy::User)), Some(run(3)));
+        assert_eq!(s.cancel(true, Some(CancelledBy::Agent("LedgerBot".into()))), None);
+        assert_eq!(s.stopped_by(run(3)), Some(CancelledBy::User), "the first request is the one sent");
+    }
+
+    #[test]
+    fn who_stopped_a_statement_is_kept_for_it_alone() {
+        let mut s = RunState::default();
+        s.start();
+        assert!(s.statement_started(run(7), false));
+        let bot = CancelledBy::Agent("LedgerBot".into());
+        assert_eq!(s.cancel(true, Some(bot.clone())), Some(run(7)));
+        assert_eq!(s.stopped_by(run(7)), Some(bot));
+        s.statement_ended();
+        assert!(s.statement_started(run(8), false));
+        assert_eq!(s.stopped_by(run(8)), None, "the next statement was not stopped");
+        // A dropped handle (a closed tab) names no one.
+        assert_eq!(s.drop_handle(true), Some(run(8)));
+        assert_eq!(s.stopped_by(run(8)), None);
+        // A cancel that names no one ([`RunCancel::cancel`]) says only "stopped".
+        let mut t = RunState::default();
+        t.start();
+        assert!(t.statement_started(run(9), false));
+        assert_eq!(t.cancel(true, None), Some(run(9)));
+        assert_eq!(t.stopped_by(run(9)), None);
     }
 }

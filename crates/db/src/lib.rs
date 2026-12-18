@@ -628,6 +628,107 @@ pub struct ActivityEntry {
     /// (a reconnect's rows); `None` for the user's statements and where
     /// Activity reads it from the SQL (catalog reads, cancels, set-up).
     pub own: Option<OwnKind>,
+    /// Jnana's own words about the statement, never the server's (those are
+    /// `notices`): what a setting change did beyond the statement ("Turning
+    /// autocommit on committed the open transaction."), or what became of a
+    /// statement the connection dropped under ("Outcome unknown", "Rolled
+    /// back with transaction 7"). `None` for most rows.
+    pub note: Option<(NoteTone, String)>,
+    /// Who asked to stop the statement, when it was stopped and the asker
+    /// said who it was ([`RunHandle::cancel_by`]): "Stopped by you",
+    /// "Stopped by LedgerBot". `None` when it wasn't stopped, or was stopped
+    /// without a name (a closed tab, [`RunCancel::cancel`]): then Activity
+    /// can say only "Stopped".
+    pub cancelled_by: Option<CancelledBy>,
+    /// The transaction the statement ran in, when it ran in one: the one
+    /// open when it was sent, or the one it opened (a first write with
+    /// autocommit off, BEGIN). The statement ending a transaction (COMMIT,
+    /// ROLLBACK, Jnana's own) carries the one it ended. Unique per
+    /// connection (`connection_id`), never reused: the transaction's later
+    /// fate ([`SessionEvent`]: committed, rolled back by the user, a
+    /// timeout or the server) applies to every row carrying its id.
+    pub txn: Option<TxnId>,
+}
+
+/// Who asked to stop a running statement.
+#[derive(Debug, Clone, PartialEq, Eq, Hash)]
+pub enum CancelledBy {
+    /// The user: Esc, the stop button, the gutter's stop.
+    User,
+    /// An agent, by the name its session **registered** (phase 17g), never
+    /// the MCP client's own name.
+    Agent(Arc<str>),
+    /// Jnana itself, on no one's request (quitting stops an agent's code
+    /// run): neither the user nor the agent asked.
+    Jnana,
+}
+
+impl CancelledBy {
+    /// The agent behind `tag`, by its registered name; `None` when it has
+    /// registered none (the caller must not fall back to the client name).
+    pub fn agent(tag: &AgentTag) -> Option<Self> {
+        tag.agent_name().map(CancelledBy::Agent)
+    }
+}
+
+/// How an [`ActivityEntry::note`] reads.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+pub enum NoteTone {
+    /// The statement did more than it says (a drift note: a setting change
+    /// that committed, a unit created with compilation errors, a safety
+    /// setting turned back on).
+    Warning,
+    /// The connection dropped while it ran, outside a transaction or while
+    /// it committed: it may or may not have taken effect.
+    Unknown,
+    /// News, nothing to act on: the connection dropped while it ran inside
+    /// a transaction, which the server rolled back (it has no effect), or
+    /// Oracle's LIMIT rewrite saying how it was sent ("Ran as: …").
+    Muted,
+}
+
+impl NoteTone {
+    /// The tone as the Activity export writes it.
+    pub fn key(self) -> &'static str {
+        match self {
+            NoteTone::Warning => "warning",
+            NoteTone::Unknown => "unknown",
+            NoteTone::Muted => "muted",
+        }
+    }
+}
+
+/// What Jnana itself knows about a statement it logs, apart from the
+/// server's notices: [`ActivityEntry::note`] and
+/// [`ActivityEntry::cancelled_by`].
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub(crate) struct Said {
+    pub note: Option<(NoteTone, String)>,
+    pub cancelled_by: Option<CancelledBy>,
+    pub txn: Option<TxnId>,
+}
+
+/// The transaction a statement ran in ([`ActivityEntry::txn`]), from the
+/// session's open transaction `before` it was sent and `after` it finished:
+/// the one it ran inside (also when it ended it: COMMIT, ROLLBACK, a server
+/// rollback, a MySQL BEGIN committing the open one), else the one it opened.
+pub(crate) fn statement_txn(before: Option<TxnId>, after: Option<TxnId>) -> Option<TxnId> {
+    before.or(after)
+}
+
+/// The note of a statement that ran: Oracle's LIMIT rewrite ("Ran as: …")
+/// says how it was sent and reads muted; anything else drifted (a warning).
+pub(crate) fn drift_note(note: String) -> (NoteTone, String) {
+    let tone = if note.starts_with(console::limit::RAN_AS) { NoteTone::Muted } else { NoteTone::Warning };
+    (tone, note)
+}
+
+/// The note of a statement that was running when the link dropped.
+pub(crate) fn lost_note(in_flight: &InFlight) -> (NoteTone, String) {
+    match in_flight {
+        InFlight::RolledBack { txn, .. } => (NoteTone::Muted, format!("Rolled back with transaction {txn}")),
+        InFlight::Unknown { .. } => (NoteTone::Unknown, "Outcome unknown".to_string()),
+    }
 }
 
 /// What one of Jnana's own statements was for (Activity says so instead of
@@ -691,6 +792,9 @@ impl Default for ActivityEntry {
             notices: Vec::new(),
             tab: None,
             own: None,
+            note: None,
+            cancelled_by: None,
+            txn: None,
         }
     }
 }
@@ -928,6 +1032,24 @@ impl ActivityEntry {
                 .collect();
             o.insert("notices".into(), Value::Array(notices));
         }
+        if let Some((tone, text)) = &self.note {
+            o.insert("note".into(), json!({ "tone": tone.key(), "text": text }));
+        }
+        match &self.cancelled_by {
+            Some(CancelledBy::User) => {
+                o.insert("cancelled_by".into(), json!({ "by": "user" }));
+            }
+            Some(CancelledBy::Agent(name)) => {
+                o.insert("cancelled_by".into(), json!({ "by": "agent", "agent_name": &**name }));
+            }
+            Some(CancelledBy::Jnana) => {
+                o.insert("cancelled_by".into(), json!({ "by": "jnana" }));
+            }
+            None => {}
+        }
+        if let Some(txn) = self.txn {
+            o.insert("txn".into(), json!(txn.get()));
+        }
         if let Some(a) = &self.agent {
             o.insert("agent".into(), json!(&*a.name));
             if let Some(n) = &a.agent_name {
@@ -1128,12 +1250,12 @@ impl Tracer {
 
 impl Tracer {
     pub fn record(&self, origin: Origin, sql: &str, started: Instant, status: Result<String, String>) {
-        self.push(origin, sql.trim().to_string(), None, started.elapsed(), status, Vec::new());
+        self.push(origin, sql.trim().to_string(), None, started.elapsed(), status, Vec::new(), Said::default());
     }
 
     /// Logs a bound statement: its SQL with placeholders, and its values.
     pub fn record_bound(&self, origin: Origin, stmt: &bind::BoundStatement, started: Instant, status: Result<String, String>) {
-        self.push(origin, stmt.sql.trim().to_string(), Some(Arc::new(stmt.clone())), started.elapsed(), status, Vec::new());
+        self.push(origin, stmt.sql.trim().to_string(), Some(Arc::new(stmt.clone())), started.elapsed(), status, Vec::new(), Said::default());
     }
 
     /// Logs a statement (bound or not) that took `elapsed`, with what the
@@ -1147,12 +1269,29 @@ impl Tracer {
         status: Result<String, String>,
         notices: Vec<Notice>,
     ) {
+        self.record_noted(origin, sql, bound, elapsed, status, notices, Said::default());
+    }
+
+    /// [`Tracer::record_with_notices`], with what Jnana itself knows about
+    /// the statement ([`Said`]).
+    #[allow(clippy::too_many_arguments)]
+    pub(crate) fn record_noted(
+        &self,
+        origin: Origin,
+        sql: &str,
+        bound: Option<&bind::BoundStatement>,
+        elapsed: Duration,
+        status: Result<String, String>,
+        notices: Vec<Notice>,
+        said: Said,
+    ) {
         match bound {
-            Some(b) => self.push(origin, b.sql.trim().to_string(), Some(Arc::new(b.clone())), elapsed, status, notices),
-            None => self.push(origin, sql.trim().to_string(), None, elapsed, status, notices),
+            Some(b) => self.push(origin, b.sql.trim().to_string(), Some(Arc::new(b.clone())), elapsed, status, notices, said),
+            None => self.push(origin, sql.trim().to_string(), None, elapsed, status, notices, said),
         }
     }
 
+    #[allow(clippy::too_many_arguments)]
     fn push(
         &self,
         origin: Origin,
@@ -1161,6 +1300,7 @@ impl Tracer {
         elapsed: Duration,
         status: Result<String, String>,
         notices: Vec<Notice>,
+        said: Said,
     ) {
         // Mirror to the `log` facade, so a terminal run shows what failed
         // without opening the Activity panel (see the app's `logging` module).
@@ -1190,6 +1330,9 @@ impl Tracer {
             notices,
             tab: current_run_tab(),
             own: if origin == Origin::Internal { OWN_KIND.try_with(|k| *k).ok() } else { None },
+            note: said.note,
+            cancelled_by: said.cancelled_by,
+            txn: said.txn,
         });
         if let Some(on_append) = &self.on_append {
             on_append(seq);
@@ -2682,14 +2825,19 @@ pub(crate) struct Executed {
     pub rewritten: Option<String>,
 }
 
+/// Whether a statement commits the open transaction: a COMMIT (typed, or
+/// Jnana's for the user's Commit), or one that commits implicitly.
+pub(crate) fn statement_commits(step: session::TxnStep, purpose: session::Purpose) -> bool {
+    use session::{Purpose, TxnEnd, TxnStep};
+    matches!(step, TxnStep::Commits | TxnStep::CommitsAndOpens) || matches!(purpose, Purpose::End { end: TxnEnd::Commit, .. })
+}
+
 /// What became of `stmt`, running when the link dropped: undone with the
 /// open transaction it ran in, unless it was the statement committing it
 /// (or ran in autocommit), whose outcome is unknown.
 pub(crate) fn in_flight_of(stmt: &str, step: session::TxnStep, purpose: session::Purpose, txn: Option<TxnId>) -> InFlight {
-    use session::{Purpose, TxnEnd, TxnStep};
     let statement = stmt.trim().to_string();
-    let commits = matches!(step, TxnStep::Commits | TxnStep::CommitsAndOpens)
-        || matches!(purpose, Purpose::End { end: TxnEnd::Commit, .. });
+    let commits = statement_commits(step, purpose);
     match txn {
         Some(txn) if !commits => InFlight::RolledBack { statement, txn },
         _ => InFlight::Unknown { statement },
@@ -2730,6 +2878,9 @@ mod tests {
             notices: Vec::new(),
             tab: None,
             own: None,
+            note: None,
+            cancelled_by: None,
+            txn: None,
         }
     }
 
@@ -2807,6 +2958,116 @@ mod tests {
         assert_eq!(j["notices"][3]["message"], "");
         assert_eq!(j["notices"].as_array().map(Vec::len), Some(4));
         assert!(rows[2].export_json().get("notices").is_none());
+    }
+
+    #[test]
+    fn jnanas_own_words_about_a_statement_are_its_note_not_a_notice() {
+        let log = ActivityLog::default();
+        let tracer = Tracer::new(log.clone(), "shop".into(), None);
+        let ids = session::IdSource::default();
+        let txn = ids.next_txn();
+        let rolled_back = lost_note(&InFlight::RolledBack { statement: "update t set v = 2".into(), txn });
+        let unknown = lost_note(&InFlight::Unknown { statement: "commit".into() });
+        assert_eq!(rolled_back, (NoteTone::Muted, format!("Rolled back with transaction {txn}")));
+        assert_eq!(unknown, (NoteTone::Unknown, "Outcome unknown".to_string()));
+        let drift = drift_note("Turning autocommit on committed the open transaction.".to_string());
+        assert_eq!(drift.0, NoteTone::Warning, "a drift note is a warning");
+        // How a statement was sent is news, not a warning.
+        let ran_as = drift_note("Ran as: … FETCH FIRST 10 ROWS ONLY (Oracle has no LIMIT)".to_string());
+        assert_eq!(ran_as, (NoteTone::Muted, "Ran as: … FETCH FIRST 10 ROWS ONLY (Oracle has no LIMIT)".to_string()));
+        let rewrite = console::limit::oracle_limit("select * from t limit 10", Some(19)).expect("rewritten");
+        assert_eq!(drift_note(rewrite.note).0, NoteTone::Muted, "the rewrite's own note reads muted");
+        let said = vec![Notice { severity: "NOTICE", message: "done".into(), detail: None, hint: None }];
+        let noted = |note: (NoteTone, String)| Said { note: Some(note), ..Said::default() };
+        tracer.record_noted(Origin::User, "set autocommit = 1", None, Duration::ZERO, Ok("0 affected".into()), said.clone(), noted(drift.clone()));
+        tracer.record_noted(
+            Origin::User,
+            "update t set v = 2",
+            None,
+            Duration::ZERO,
+            Err("Outcome unknown: connection reset".into()),
+            Vec::new(),
+            noted(rolled_back.clone()),
+        );
+        tracer.record_noted(Origin::User, "commit", None, Duration::ZERO, Err("Outcome unknown: eof".into()), Vec::new(), noted(unknown));
+        tracer.record_with_notices(Origin::User, "select 1", None, Duration::ZERO, Ok("1 row".into()), Vec::new());
+        let rows = log.since(0);
+        assert_eq!(rows[0].note.as_ref(), Some(&drift));
+        assert_eq!(rows[0].notices, said, "the server's words stay the server's");
+        assert_eq!(rows[1].note.as_ref(), Some(&rolled_back));
+        assert!(rows[1].notices.is_empty(), "Jnana's note is never a notice");
+        assert_eq!(rows[2].note.as_ref().map(|n| n.0), Some(NoteTone::Unknown));
+        assert!(rows[3].note.is_none());
+        assert!(ActivityEntry::default().note.is_none());
+        // The export writes it apart from the notices; a row without one has no key.
+        let j = rows[1].export_json();
+        assert_eq!(j["note"]["tone"], "muted");
+        assert_eq!(j["note"]["text"], format!("Rolled back with transaction {txn}"));
+        assert!(j.get("notices").is_none());
+        assert_eq!(rows[0].export_json()["note"]["tone"], "warning");
+        assert_eq!(rows[2].export_json()["note"]["text"], "Outcome unknown");
+        assert!(rows[3].export_json().get("note").is_none());
+    }
+
+    #[test]
+    fn a_statements_row_carries_the_transaction_it_ran_in() {
+        let ids = session::IdSource::default();
+        let (t1, t2) = (ids.next_txn(), ids.next_txn());
+        // Autocommit, no transaction before or after.
+        assert_eq!(statement_txn(None, None), None);
+        // A write inside an open transaction, which stays open.
+        assert_eq!(statement_txn(Some(t1), Some(t1)), Some(t1));
+        // The first write with autocommit off (or BEGIN) opens one.
+        assert_eq!(statement_txn(None, Some(t1)), Some(t1));
+        // COMMIT, ROLLBACK, a server rollback: the one it ended.
+        assert_eq!(statement_txn(Some(t1), None), Some(t1));
+        // MySQL's BEGIN with one open commits it and opens the next: it ran in the first.
+        assert_eq!(statement_txn(Some(t1), Some(t2)), Some(t1));
+
+        let log = ActivityLog::default();
+        let tracer = Tracer::new(log.clone(), "shop".into(), None);
+        let in_txn = |txn| Said { txn, ..Said::default() };
+        tracer.record_noted(Origin::User, "update t set v = 2", None, Duration::ZERO, Ok("41 affected".into()), Vec::new(), in_txn(Some(t1)));
+        tracer.record_noted(Origin::Internal, "ROLLBACK", None, Duration::ZERO, Ok(String::new()), Vec::new(), in_txn(Some(t1)));
+        tracer.record_noted(Origin::User, "update t set v = 3", None, Duration::ZERO, Ok("1 affected".into()), Vec::new(), in_txn(None));
+        let rows = log.since(0);
+        assert_eq!(rows[0].txn, Some(t1), "the write is marked with its transaction");
+        assert_eq!(rows[1].txn, Some(t1), "so is the statement that ended it");
+        assert_eq!(rows[2].txn, None, "a statement outside any transaction carries none");
+        assert!(ActivityEntry::default().txn.is_none());
+        assert_eq!(rows[0].export_json()["txn"], t1.get());
+        assert!(rows[2].export_json().get("txn").is_none());
+    }
+
+    #[test]
+    fn a_stopped_statements_row_says_who_stopped_it_by_registered_name() {
+        let log = ActivityLog::default();
+        let tracer = Tracer::new(log.clone(), "shop".into(), None);
+        let stopped = Err("ERROR: canceling statement due to user request".to_string());
+        let by = |b: CancelledBy| Said { cancelled_by: Some(b), ..Said::default() };
+        tracer.record_noted(Origin::User, "select pg_sleep(60)", None, Duration::ZERO, stopped.clone(), Vec::new(), by(CancelledBy::User));
+        // The agent by the name its session registered, not the client's.
+        let tag = AgentTag::named("Claude Code".into(), Some("LedgerBot"));
+        let agent = CancelledBy::agent(&tag).expect("registered");
+        tracer.record_noted(Origin::User, "select pg_sleep(60)", None, Duration::ZERO, stopped.clone(), Vec::new(), by(agent));
+        tracer.record_noted(Origin::User, "select pg_sleep(60)", None, Duration::ZERO, stopped.clone(), Vec::new(), Said::default());
+        tracer.record_noted(Origin::User, "select pg_sleep(60)", None, Duration::ZERO, stopped, Vec::new(), by(CancelledBy::Jnana));
+        let rows = log.since(0);
+        assert_eq!(rows[0].cancelled_by, Some(CancelledBy::User));
+        assert_eq!(rows[1].cancelled_by, Some(CancelledBy::Agent("LedgerBot".into())));
+        assert_eq!(rows[2].cancelled_by, None, "stopped without a name: no one is named");
+        assert!(ActivityEntry::default().cancelled_by.is_none());
+        // An agent that registered no name is never named by its client name.
+        assert_eq!(CancelledBy::agent(&AgentTag::new("Claude Code".into())), None);
+        // The export.
+        assert_eq!(rows[0].export_json()["cancelled_by"]["by"], "user");
+        let j = rows[1].export_json();
+        assert_eq!(j["cancelled_by"]["by"], "agent");
+        assert_eq!(j["cancelled_by"]["agent_name"], "LedgerBot");
+        assert!(!j.to_string().contains("Claude Code"), "the client name never appears");
+        assert!(rows[2].export_json().get("cancelled_by").is_none());
+        assert_eq!(rows[3].cancelled_by, Some(CancelledBy::Jnana), "quitting is Jnana's stop, not the user's");
+        assert_eq!(rows[3].export_json()["cancelled_by"]["by"], "jnana");
     }
 
     #[test]

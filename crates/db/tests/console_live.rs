@@ -651,6 +651,15 @@ async fn dead_link_frees_the_terminal() {
 /// marked lost within about a second (the upkeep's TCP-state check), not
 /// on its next use or keep-alive ping 60 s later. Nothing is sent to find
 /// out.
+///
+/// Which mechanism notices a loss depends on the session's state; keep
+/// both:
+/// - idle (this test): the upkeep's link check (`watch_link`), ~1 s;
+/// - a statement in flight (`commit_in_flight_when_the_session_dies`,
+///   `dead_link_frees_the_terminal`): that statement's own `send()`. The
+///   link check deliberately skips a session with a statement in flight,
+///   so it can never report a COMMIT that landed (or may have) as rolled
+///   back. Don't remove that guard to make detection "faster".
 async fn idle_session_loss_noticed_at_once(engine: Engine) {
     let what = engine.label();
     let (conn, t, _c) = open(engine).await;
@@ -698,6 +707,63 @@ fn live_console_idle_session_loss_noticed_at_once() {
             idle_session_loss_noticed_at_once(Engine::Oracle).await;
         }
     });
+}
+
+/// Phase 23 (QA question): the session dies while a COMMIT is on the wire.
+/// The COMMIT is held on the server by a deferred constraint trigger that
+/// sleeps; the server session is killed meanwhile. Whether the server
+/// committed or not, Jnana can't know: the transaction's outcome is
+/// unknown (`TxnOutcomeUnknown`), never `TxnRolledBack`, and nothing of it
+/// is shown as committed either. The statement's own `send()` reports the
+/// loss (the link check skips a session with a statement in flight).
+async fn commit_in_flight_when_the_session_dies() {
+    use jnana_db::SessionEvent;
+    let (conn, t, _c) = open(Engine::Postgres).await;
+    let pid: i32 = t.server_info().session_id.parse().expect("pid");
+    for s in [
+        "CREATE TEMP TABLE jnana_slow_commit (id int)",
+        "CREATE FUNCTION pg_temp.jnana_slow() RETURNS trigger LANGUAGE plpgsql AS $$ BEGIN PERFORM pg_sleep(5); RETURN NULL; END $$",
+        "CREATE CONSTRAINT TRIGGER jnana_slow AFTER INSERT ON jnana_slow_commit DEFERRABLE INITIALLY DEFERRED FOR EACH ROW EXECUTE FUNCTION pg_temp.jnana_slow()",
+        "BEGIN",
+        "INSERT INTO jnana_slow_commit VALUES (1)",
+    ] {
+        let r = sql(&t, s).await;
+        assert!(!matches!(r.outcome, Outcome::Error(_)), "{s}: {r:?}");
+    }
+    let txn = t.snapshot().txn.expect("a transaction is open").id;
+    let mut events = t.events();
+    let (h, d) = t.start_console_typed("COMMIT", None, 100, RunRequest::default());
+    // The COMMIT now waits in the deferred trigger's sleep.
+    tokio::time::sleep(Duration::from_millis(1500)).await;
+    assert_eq!(t.snapshot().link, jnana_db::Link::Connected, "the link check left the running COMMIT alone");
+    let killer = step("killer", Connection::open(profile(Engine::Postgres), ActivityLog::default())).await.expect("killer");
+    let kt = step("killer terminal", killer.open_terminal(Borrower(9501), &ConsoleDefaults::native(Engine::Postgres))).await.expect("open");
+    sql(&kt, &format!("SELECT pg_terminate_backend({pid})")).await;
+    let r = step("commit lost", d).await.expect("run").ran().expect("ran");
+    drop(h);
+    assert!(matches!(r.outcome, Outcome::Unknown(_)), "the COMMIT's outcome: {:?}", r.outcome);
+    let mut seen = Vec::new();
+    while let Some(e) = events.try_recv() {
+        seen.push(e);
+    }
+    assert!(!seen.iter().any(|e| matches!(e, SessionEvent::TxnRolledBack { .. } | SessionEvent::TxnCommitted(_))), "{seen:?}");
+    assert!(
+        seen.iter().any(|e| matches!(e, SessionEvent::TxnOutcomeUnknown { txn: t, statement } if t.id == txn && statement == "COMMIT")),
+        "{seen:?}"
+    );
+    assert!(seen.iter().any(|e| matches!(e, SessionEvent::SessionLost { .. })), "{seen:?}");
+    drop(kt);
+    killer.close().await;
+    drop(t);
+    tokio::time::timeout(Duration::from_secs(10), conn.close()).await.ok();
+}
+
+#[test]
+fn live_console_commit_in_flight_when_the_session_dies() {
+    if !enabled() {
+        return;
+    }
+    jnana_db::runtime().block_on(commit_in_flight_when_the_session_dies());
 }
 
 #[test]

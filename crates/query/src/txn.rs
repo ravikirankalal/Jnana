@@ -329,6 +329,11 @@ pub fn countdown_label(d: Duration) -> String {
 pub enum Ended {
     Committed,
     RolledBack(RollbackCause),
+    /// Its COMMIT was on the wire when the session ended, so neither of the
+    /// above is known to be true (phase 23). It is its own case precisely
+    /// so nobody can fold it into one of them: "rolled back" here sends a
+    /// user to run committed work a second time.
+    Unknown,
 }
 
 /// What the projection noticed in one session event.
@@ -339,7 +344,24 @@ pub enum Note<Id> {
     /// A transaction with writes ended without the user's Commit or Roll
     /// back from Jnana (those report their own outcome): the auto-rollback,
     /// the server, the session's loss, or the user's own statement.
-    Ended { txn: Id, how: Ended, tab: Option<EntityId> },
+    Ended { txn: Id, how: Ended, tab: Option<EntityId>, held: TxnHeld },
+}
+
+/// What a transaction held when it ended (phase 23): read from it at the
+/// moment it ends, never reconstructed afterwards — by then it is out of
+/// the book and any figure would be a guess. It is what lets the rollback
+/// line say *what* was undone rather than only that something was.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct TxnHeld {
+    /// Its write statements and the rows they changed together. `None` when
+    /// the parser could not count them (14n: the server says it wrote and
+    /// Jnana cannot say how much) — the line must then say so, as the
+    /// Commit strip does, rather than print a zero on exactly the
+    /// connections where the user is least sure what happened.
+    pub writes: Option<(usize, u64)>,
+    /// Who made them, in order of their first write; `None` is the user,
+    /// `Some(name)` an agent.
+    pub writers: Vec<Option<String>>,
 }
 
 /// Every connection's open transaction, built only from session events:
@@ -431,7 +453,10 @@ impl<T: TxnView> Book<T> {
         if let Some(p) = ended
             && (p.info.write_count() > 0 || p.info.uncounted())
         {
-            notes.push(Note::Ended { txn, how, tab: p.tab });
+            // Read here, while the transaction is still in hand: afterwards
+            // it is out of the book and nothing could say what it held.
+            let held = TxnHeld { writes: (!p.uncounted()).then(|| (p.statements(), p.rows())), writers: p.writers().to_vec() };
+            notes.push(Note::Ended { txn, how, tab: p.tab, held });
         }
         notes
     }
@@ -482,11 +507,22 @@ pub enum TxEvent {
     /// It began, grew or ended, or its countdown ticked.
     Changed(SessionKey),
     /// The user's Commit went through. `tab`: the tab whose writes it held.
-    Committed { connection: SessionKey, tab: Option<EntityId> },
+    /// `txn`: which transaction ended, so the rows that ran inside it can be
+    /// marked by `(connection, txn)` and never by SQL text or time
+    /// (phase 23; `jnana_db::ActivityEntry::txn` is the other half).
+    Committed { connection: SessionKey, txn: TxnId, tab: Option<EntityId> },
     /// Rolled back: by the user's Roll back (`User`), when its time ran out
     /// (`Timeout`), by the server (`Server`) or with the session
     /// (`SessionLost`).
-    RolledBack { connection: SessionKey, cause: RollbackCause, tab: Option<EntityId> },
+    /// `held`: what it held when it ended, so the line can say what was
+    /// undone (phase 23).
+    /// `txn`: which transaction, for the same reason as [`Self::Committed`].
+    RolledBack { connection: SessionKey, txn: TxnId, cause: RollbackCause, tab: Option<EntityId>, held: TxnHeld },
+    /// Its COMMIT was on the wire when the session ended: it may be in the
+    /// database and it may not (phase 23). Published instead of
+    /// [`Self::Committed`] and [`Self::RolledBack`], never with either,
+    /// because the row must not claim what nobody knows.
+    OutcomeUnknown { connection: SessionKey, txn: TxnId, tab: Option<EntityId>, held: TxnHeld },
     /// Commit or Roll back named a transaction that already ended; nothing
     /// was sent.
     Gone(SessionKey),
@@ -505,6 +541,7 @@ impl TxEvent {
             TxEvent::Committed { connection, .. }
             | TxEvent::RolledBack { connection, .. }
             | TxEvent::Failed { connection, .. }
+            | TxEvent::OutcomeUnknown { connection, .. }
             | TxEvent::Lost { connection, .. } => *connection,
         }
     }
@@ -600,6 +637,8 @@ impl Transactions {
                 let how = match ending {
                     TxnEnding::Committed(_) => Ended::Committed,
                     TxnEnding::RolledBack { cause, .. } => Ended::RolledBack(*cause),
+                    // Neither, and deliberately not mapped to either.
+                    TxnEnding::Unknown { .. } => Ended::Unknown,
                 };
                 let notes = self.book.end(*id, ending.txn(), how);
                 self.publish(*id, notes, cx);
@@ -665,10 +704,16 @@ impl Transactions {
         for note in notes {
             match note {
                 Note::Changed => cx.emit(TxEvent::Changed(connection)),
-                Note::Ended { how: Ended::RolledBack(cause), tab, .. }
+                Note::Ended { txn, how: Ended::RolledBack(cause), tab, held }
                     if matches!(cause, RollbackCause::Timeout | RollbackCause::Server | RollbackCause::SessionLost) =>
                 {
-                    cx.emit(TxEvent::RolledBack { connection, cause, tab })
+                    cx.emit(TxEvent::RolledBack { connection, txn, cause, tab, held })
+                }
+                // Nobody can say whether it committed, so it is published
+                // whoever asked — unlike a Commit the user made and watched
+                // succeed, this has no result to read off the statement.
+                Note::Ended { txn, how: Ended::Unknown, tab, held } => {
+                    cx.emit(TxEvent::OutcomeUnknown { connection, txn, tab, held })
                 }
                 // The user's own COMMIT / ROLLBACK shows as that statement's
                 // result; failed grid edits say so themselves.
@@ -695,8 +740,11 @@ impl Transactions {
         if self.busy.contains_key(&connection) {
             return;
         }
-        let tab = self.book.open(connection).filter(|p| p.id() == txn).and_then(|p| p.tab());
-        let writes = self.book.open(connection).filter(|p| p.id() == txn).map(|p| (p.statements(), p.rows()));
+        let open = self.book.open(connection).filter(|p| p.id() == txn);
+        let tab = open.and_then(|p| p.tab());
+        let writes = open.filter(|p| !p.uncounted()).map(|p| (p.statements(), p.rows()));
+        // What it holds now, for the line that says what the end undid.
+        let held = TxnHeld { writes, writers: open.map(|p| p.writers().to_vec()).unwrap_or_default() };
         let Some(conn) = ConnectionRegistry::global(cx).read(cx).user_session(connection) else {
             // The session is gone, and its transaction with it: nothing was
             // committed, whichever was asked.
@@ -704,7 +752,7 @@ impl Transactions {
                 cx.emit(if commit {
                     TxEvent::Failed { connection, message: "The session was closed, so nothing was committed.".into() }
                 } else {
-                    TxEvent::RolledBack { connection, cause: RollbackCause::User, tab }
+                    TxEvent::RolledBack { connection, txn, cause: RollbackCause::User, tab, held: held.clone() }
                 });
                 cx.emit(TxEvent::Changed(connection));
                 cx.notify();
@@ -721,9 +769,9 @@ impl Transactions {
                 this.busy.remove(&connection);
                 match result {
                     Ok(()) => cx.emit(if commit {
-                        TxEvent::Committed { connection, tab }
+                        TxEvent::Committed { connection, txn, tab }
                     } else {
-                        TxEvent::RolledBack { connection, cause: RollbackCause::User, tab }
+                        TxEvent::RolledBack { connection, txn, cause: RollbackCause::User, tab, held: held.clone() }
                     }),
                     Err(TxnError::Gone) => {
                         this.book.end_failed(connection, txn);
@@ -964,7 +1012,9 @@ fn finish_then(
             return;
         }
         let done = match event {
-            TxEvent::Committed { .. } | TxEvent::RolledBack { .. } | TxEvent::Gone(_) => true,
+            // An unknown outcome also ends the wait: the answer is that
+            // there is no answer, and waiting longer will not produce one.
+            TxEvent::Committed { .. } | TxEvent::RolledBack { .. } | TxEvent::Gone(_) | TxEvent::OutcomeUnknown { .. } => true,
             // Rolled back with its session: what Roll back asked for. A
             // Commit did not happen, so the tab stays to say so.
             TxEvent::Lost { commit: false, .. } => true,
@@ -1299,7 +1349,8 @@ mod tests {
         assert_eq!(book.set(CONN, None, true), vec![Note::Changed]);
         assert!(book.open(CONN).is_none());
         let notes = book.end(CONN, 1, Ended::Committed);
-        assert_eq!(notes, vec![Note::Ended { txn: 1, how: Ended::Committed, tab: None }]);
+        let held = TxnHeld { writes: Some((1, 3)), writers: Vec::new() };
+        assert_eq!(notes, vec![Note::Ended { txn: 1, how: Ended::Committed, tab: None, held }], "what it held, read as it ended");
         assert!(book.end(CONN, 1, Ended::Committed).is_empty(), "never twice");
         // An end for a transaction it never saw says nothing.
         assert!(book.end(CONN, 7, Ended::Committed).is_empty());
@@ -1334,10 +1385,14 @@ mod tests {
             book.record(CONN, run(10, &["DELETE FROM t"], &[2]));
             assert_eq!(book.counting_down(), vec![CONN]);
             let notes = book.end(CONN, 4, Ended::RolledBack(cause));
+            // What it held travels with the end: the line that says what was
+            // undone cannot ask afterwards, since the book no longer has it.
+            let held = TxnHeld { writes: Some((1, 9)), writers: vec![None] };
             assert_eq!(
                 notes,
-                vec![Note::Changed, Note::Ended { txn: 4, how: Ended::RolledBack(cause), tab: Some(tab(10)) }]
+                vec![Note::Changed, Note::Ended { txn: 4, how: Ended::RolledBack(cause), tab: Some(tab(10)), held }]
             );
+            assert!(book.pending(CONN).is_none(), "and the book has nothing left to ask");
             assert!(book.pending(CONN).is_none());
             assert!(book.counting_down().is_empty());
         }

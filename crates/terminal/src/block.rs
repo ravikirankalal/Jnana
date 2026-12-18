@@ -2421,6 +2421,33 @@ mod join_tests {
         let plain = blk(9, "select 1;", false, "1 row");
         assert!(!fades(&plain, None));
     }
+
+    /// KNOWN GAP, pinned for the later "outcome unknown" phase
+    /// (docs/PHASE23.md, Deferred); not the intended display. The session
+    /// is lost while the user's COMMIT runs: the COMMIT may or may not have
+    /// landed, no TxnEnded reaches the terminal (db publishes no
+    /// TxnRolledBack for it, phase 23), and the transaction is gone (`now`
+    /// Idle). Required today: no block reads Committed or Rolled back.
+    /// Pinned (the gap): the write keeps "○ Uncommitted" for a transaction
+    /// that no longer exists, and the COMMIT reads Failed. When the later
+    /// phase lands, replace the pinned half with "Outcome unknown".
+    #[test]
+    fn a_commit_lost_mid_flight_is_neither_committed_nor_rolled_back_known_gap() {
+        let begin = blk(1, "begin;", false, "BEGIN");
+        let write = blk(2, "insert into t values (1);", true, "INSERT 0 1");
+        let mut commit = blk(3, "commit;", true, "");
+        commit.mark = Mark::Error;
+        commit.lines = vec![Line::new(LineKind::Error, "The connection to Shop was lost while the statement ran: it may or may not have run.")];
+        let blocks = vec![begin, write, commit];
+        let states: Vec<_> = blocks.iter().zip(rails(&blocks, TxnShown::Idle)).map(|(b, (_, after))| txn_state(b, b.writes(PG), after)).collect();
+        for (b, (state, bar)) in blocks.iter().zip(&states) {
+            assert!(!matches!(state, Some(TxnState::Committed | TxnState::Autocommitted | TxnState::RolledBack)), "{}: {state:?}", b.input);
+            assert!(!matches!(bar, Some(WriteBar::RolledBack | WriteBar::Span(SpanTone::RolledBack))), "{}: {bar:?}", b.input);
+        }
+        // The gap, as it is today (not correct; see above).
+        assert_eq!(states[1].0, Some(TxnState::Uncommitted), "the write: {:?}", states);
+        assert_eq!(states[2].0, Some(TxnState::Failed), "the COMMIT: {:?}", states);
+    }
 }
 
 #[cfg(test)]

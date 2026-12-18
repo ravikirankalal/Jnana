@@ -280,12 +280,16 @@ async fn run_tool_now(client: ClientId, tool: &str, args: &Value, t: &Target, cx
         }
         "stop" => {
             let tab = cx.update(|cx| own_terminal(client, args, cx))?;
+            // Phase 23: the stop is the agent's, by its registered name
+            // ("Stopped by LedgerBot"), never the user's and never the
+            // program's name. Unregistered, nothing is stopped.
+            let by = cx.update(|cx| Hub::global(cx).read(cx).cancelled_by(client)).ok_or_else(super::identity::needs_name)?;
             show_tab(&tab, t, cx)?;
             let (running, block) = cx.update(|cx| {
                 tab.update(cx, |t, cx| {
                     let running = t.is_running();
                     let block = running.then(|| t.blocks().last().map(|b| b.id)).flatten();
-                    t.cancel(cx);
+                    t.cancel_by(by, cx);
                     (running, block)
                 })
             });

@@ -10,6 +10,7 @@
 //! commits or rolls back), and what the user typed stays theirs.
 
 use gpui_kit::{Context, Window};
+use jnana_db::CancelledBy;
 
 use super::approval::{AnswerLine, now};
 use super::{ConfirmAnswer, ConfirmBy, TerminalTab};
@@ -152,7 +153,23 @@ impl TerminalTab {
     /// run ended"; a gate question on its block is left. Says what it ended
     /// (empty when nothing of the run was here). Never commits, rolls back
     /// or touches the user's own runs.
-    pub fn end_code_run(&mut self, run: &str, window: &mut Window, cx: &mut Context<Self>) -> CodeRunEnded {
+    /// `by` is who ended it, for the cancelled statement's Activity row:
+    /// the user (Stop code run, a release), the agent (by its registered
+    /// name) or Jnana (quitting, a time, step or memory limit).
+    pub fn end_code_run_by(&mut self, run: &str, by: CancelledBy, window: &mut Window, cx: &mut Context<Self>) -> CodeRunEnded {
+        self.end_code_run_as(run, Some(by), window, cx)
+    }
+
+    /// [`Self::end_code_run_by`] naming the agent working here (by its
+    /// registered name; no one when it registered none), for the tests:
+    /// the app always says who ended the run.
+    #[cfg(test)]
+    pub(crate) fn end_code_run(&mut self, run: &str, window: &mut Window, cx: &mut Context<Self>) -> CodeRunEnded {
+        let by = self.agent_canceller();
+        self.end_code_run_as(run, by, window, cx)
+    }
+
+    fn end_code_run_as(&mut self, run: &str, by: Option<CancelledBy>, window: &mut Window, cx: &mut Context<Self>) -> CodeRunEnded {
         let mut ended = CodeRunEnded::default();
         if of_run(self.collab.code_run.as_ref(), run) {
             self.set_code_run_step(None);
@@ -163,7 +180,8 @@ impl TerminalTab {
         {
             self.collab.code_run_stopped = Some(id);
             ended.cancelled = Some(id);
-            self.cancel(cx);
+            // Who ended its code run stopped this statement.
+            self.cancel_with(by, cx);
             // Still running: the server answers the cancel, and the block
             // ends with the line then.
         }

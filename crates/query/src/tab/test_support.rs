@@ -24,6 +24,31 @@ use super::QueryTab;
 pub type SimulatedRuns = std::rc::Rc<dyn Fn(&str, Option<usize>, bool) -> Option<Gated<Vec<StreamEvent>>>>;
 
 impl QueryTab {
+    /// The statements (1-based) the panel lists as **not run**, in the
+    /// order it shows them. Summary rows are left out: the per-statement
+    /// sentence differs by reason while the statements do not, so a test
+    /// comparing this with the agent's own list matches on the statements.
+    pub fn not_run_numbers_for_test(&self) -> Vec<usize> {
+        self.not_sent.iter().filter(|r| r.not_run).map(|r| super::not_sent::statement_number(&r.key).1).collect()
+    }
+
+    /// The tab's own rows in its docked Activity, as title and sentence —
+    /// what Messages used to hold (phase 23).
+    pub fn not_sent_text_for_test(&self, _cx: &mut Context<Self>) -> Vec<String> {
+        self.not_sent.iter().map(|r| format!("{} {}", r.title, r.sentence)).collect()
+    }
+
+    /// Puts the tab in the state a file run is in **between** its
+    /// statements: nothing on the server, the rest about to start, started
+    /// by `agent` (`None`: by the user). The moment a code run ending in it
+    /// must still be able to stop (phase 23).
+    pub fn set_between_statements_for_test(&mut self, agent: Option<&str>, cx: &mut Context<Self>) {
+        self.append_outputs = true;
+        self.run_by = agent.map(str::to_string);
+        self.confirm_stop = Some(super::ConfirmStop { at: 0, rest: 2, prefix: false });
+        cx.notify();
+    }
+
     /// The tab's run waits for a query connection of `connection` (every
     /// one busy), statement `statement` (0-based); nothing is granted until
     /// Cancel ends the wait.
@@ -249,6 +274,13 @@ impl QueryTab {
             let editor = self.editor.read(cx);
             let text = editor.value().to_string();
             if text.trim().is_empty() {
+                // The real path says "Nothing to run" here; returning in
+                // silence would let a test pass over a case the app
+                // reports, which is the one thing test support must not do.
+                self.next_run_source = None;
+                self.messages = vec![super::Message::new(super::Tone::Info, "Nothing to run", Some("The editor holds no statement at the cursor.".into()))];
+                self.push_not_sent(super::not_sent::nothing_to_run(), cx);
+                cx.notify();
                 return;
             }
             let selection = editor.selected_range();
@@ -266,7 +298,7 @@ impl QueryTab {
             if total == 0 {
                 self.next_run_source = None;
                 self.messages = vec![super::Message::new(super::Tone::Info, "Nothing to run", Some("The editor holds no statement at the cursor.".into()))];
-                self.output_kind = super::OutputKind::Messages;
+                self.push_not_sent(super::not_sent::nothing_to_run(), cx);
                 cx.notify();
                 return;
             }
@@ -307,6 +339,13 @@ impl QueryTab {
             }
             Some(Gated::Refused(refusal)) => {
                 self.show_refusal(&refusal, cx);
+                // The same listing the real path does, so a test sees what
+                // the app does (phase 23): the statements behind the refused
+                // one never reached the server.
+                if let Some(run_base) = self.run_base {
+                    let ran = self.outputs.len();
+                    self.push_not_run_after(run_base + ran, total.saturating_sub(ran + 1), cx);
+                }
                 self.complete_run(total, window, cx);
             }
             Some(Gated::NeedsConfirmation(confirmation)) => {

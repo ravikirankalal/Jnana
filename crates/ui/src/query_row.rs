@@ -25,7 +25,7 @@ use std::ops::Range;
 use gpui_kit::component::{ActiveTheme as _, h_flex, v_flex};
 use gpui_kit::{
     AnyElement, App, ClickEvent, ElementId, FontWeight, InteractiveElement as _, IntoElement, ParentElement as _, RenderOnce, SharedString,
-    StatefulInteractiveElement as _, Styled as _, StyledText, Window, div, prelude::FluentBuilder as _, relative, rems,
+    StatefulInteractiveElement as _, Styled as _, StyledText, TestSupportExt as _, Window, div, prelude::FluentBuilder as _, relative, rems,
 };
 use jnana_db::Engine;
 
@@ -91,6 +91,9 @@ pub struct QueryRow {
     place: Option<SharedString>,
     meta: Vec<SharedString>,
     meta_tooltip: Option<SharedString>,
+    /// Phase 23: what became of the facts since, in its own tone, after
+    /// them ("41 updated · rolled back").
+    meta_after: Option<(SharedString, crate::system::Tone)>,
     time: Option<SharedString>,
     mark: Option<QueryMark>,
     runs: Vec<RunTick>,
@@ -119,6 +122,7 @@ impl QueryRow {
             place: None,
             meta: Vec::new(),
             meta_tooltip: None,
+            meta_after: None,
             time: None,
             mark: None,
             runs: Vec::new(),
@@ -168,6 +172,24 @@ impl QueryRow {
     pub fn meta_tooltip(mut self, full: Option<SharedString>) -> Self {
         self.meta_tooltip = full;
         self
+    }
+
+    /// What became of the facts since, after them in `tone` ("41 updated ·
+    /// rolled back"): the fate of the transaction a write ran in, so a row
+    /// never goes on claiming what the server undid.
+    pub fn meta_after(mut self, after: Option<(SharedString, crate::system::Tone)>) -> Self {
+        self.meta_after = after.filter(|(w, _)| !w.is_empty());
+        self
+    }
+
+    /// The facts as shown: the facts, then what became of them.
+    pub fn meta_text(&self) -> String {
+        let facts = join(&self.meta);
+        match (&self.meta_after, facts.is_empty()) {
+            (Some((after, _)), true) => after.to_string(),
+            (Some((after, _)), false) => format!("{facts} · {after}"),
+            (None, _) => facts,
+        }
     }
 
     pub fn time(mut self, time: Option<SharedString>) -> Self {
@@ -256,10 +278,11 @@ impl QueryRow {
 }
 
 /// Column widths (rem) as drawn: place 150px, strip 110px, facts 90px, time 56px.
-const PLACE_W: f32 = 10.;
-const RUNS_W: f32 = 7.3333;
-const META_W: f32 = 6.;
-const TIME_W: f32 = 3.7333;
+/// Crate-wide so ActivityRunRow's not-sent row keeps the same columns.
+pub(crate) const PLACE_W: f32 = 10.;
+pub(crate) const RUNS_W: f32 = 7.3333;
+pub(crate) const META_W: f32 = 6.;
+pub(crate) const TIME_W: f32 = 3.7333;
 /// A tick at its tallest: 16px, 3px wide.
 const TICK_H: f32 = 1.0667;
 const TICK_W: f32 = 0.2;
@@ -354,6 +377,19 @@ impl RenderOnce for QueryRow {
         };
 
         let fact_color = if self.failed { theme.danger } else { theme.foreground };
+        // The facts, then what became of them in that ending's own tone.
+        let meta_text = self.meta_text();
+        let has_meta = !meta_text.is_empty();
+        let meta_styled = {
+            let styles: Vec<(Range<usize>, gpui_kit::HighlightStyle)> = match &self.meta_after {
+                Some((after, tone)) => {
+                    let start = meta_text.len() - after.len();
+                    vec![(start..meta_text.len(), gpui_kit::HighlightStyle { color: Some(tone.fg(cx)), ..Default::default() })]
+                }
+                None => Vec::new(),
+            };
+            move || StyledText::new(SharedString::from(meta_text.clone())).with_highlights(styles.clone())
+        };
         let strip = (!self.runs.is_empty()).then(|| {
             h_flex()
                 .items_end()
@@ -372,33 +408,82 @@ impl RenderOnce for QueryRow {
                 .children(self.runs_label.clone().map(|l| div().ml(rems(0.4)).min_w_0().truncate().text_xs().text_color(muted).child(l)))
         });
 
+        // A transaction's ending is the one thing such a row must say, so it
+        // is never cut: on its own line under the facts, unwrapped, ending
+        // at the outcome column's right edge and free to run left past the
+        // column's start ("outcome unknown" is wider than the column). The
+        // place and strip columns are on the first line only, so nothing
+        // is under it (phase 23: the board showed "outcome un…").
+        let ended_line = self.meta_after.clone().map(|(after, tone)| {
+            h_flex().w_full().justify_end().child(
+                crate::system::words(after)
+                    .id(ElementId::NamedChild(std::sync::Arc::new(self.id.clone()), "ended".into()))
+                    .flex_none()
+                    .whitespace_nowrap()
+                    .text_sm()
+                    .text_color(tone.fg(cx)),
+            )
+        });
+        let facts = join(&self.meta);
         let right = if self.columns {
             h_flex()
-                .flex_none()
+                // Narrower than its columns (a docked panel at 370 px), the
+                // place and strip give way first, so the outcome and time
+                // stay in sight and aligned with every other row's.
+                .flex_shrink(1.)
+                .min_w_0()
                 .items_start()
                 .gap(rems(0.9333))
-                .child(div().w(rems(PLACE_W)).truncate().text_sm().text_color(muted).children(self.place.clone()))
-                .child(div().w(rems(RUNS_W)).overflow_hidden().pt(rems(0.1333)).children(strip))
                 .child(
-                    // Outcomes wrap to two lines (the row is two lines
-                    // tall); the whole text on hover when given.
                     div()
-                        .id(ElementId::NamedChild(std::sync::Arc::new(self.id.clone()), "meta".into()))
-                        .w(rems(META_W))
-                        .whitespace_normal()
-                        // Past two lines it keeps the start and ends in "…"
-                        // (never clipped on the left by the right alignment).
-                        .line_clamp(2)
-                        .text_ellipsis()
-                        .text_right()
+                        .id(ElementId::NamedChild(std::sync::Arc::new(self.id.clone()), "place".into()))
+                        .test_support()
+                        .w(rems(PLACE_W))
+                        .flex_shrink(1.)
+                        .min_w_0()
+                        .truncate()
                         .text_sm()
-                        .text_color(fact_color)
-                        .when(!self.meta.is_empty(), |d| d.child(SharedString::from(join(&self.meta))))
-                        .when_some(self.meta_tooltip.clone(), |d, full| {
-                            d.tooltip(move |window, cx| gpui_kit::component::tooltip::Tooltip::new(full.clone()).build(window, cx))
-                        }),
+                        .text_color(muted)
+                        .children(self.place.clone()),
                 )
-                .child(div().w(rems(TIME_W)).text_right().text_xs().text_color(muted).children(self.time.clone()))
+                .child(
+                    div()
+                        .id(ElementId::NamedChild(std::sync::Arc::new(self.id.clone()), "runs".into()))
+                        .test_support()
+                        .w(rems(RUNS_W))
+                        .flex_shrink(1.)
+                        .min_w_0()
+                        .overflow_hidden()
+                        .pt(rems(0.1333))
+                        .children(strip),
+                )
+                .child(
+                    v_flex().flex_none().w(rems(META_W)).items_end().child(
+                        // Outcomes wrap to two lines (the row is two lines
+                        // tall), one when an ending takes the second; the
+                        // whole text on hover when given.
+                        div()
+                            .id(ElementId::NamedChild(std::sync::Arc::new(self.id.clone()), "meta".into()))
+                            .test_support()
+                            .w_full()
+                            .whitespace_normal()
+                            // Past its lines it keeps the start and ends in
+                            // "…" (never clipped on the left by the right
+                            // alignment).
+                            .line_clamp(if ended_line.is_some() { 1 } else { 2 })
+                            .text_ellipsis()
+                            .text_right()
+                            .text_sm()
+                            .text_color(fact_color)
+                            .when(ended_line.is_some() && !facts.is_empty(), |d| d.child(facts.clone()))
+                            .when(ended_line.is_none() && has_meta, |d| d.child(meta_styled()))
+                            .when_some(self.meta_tooltip.clone(), |d, full| {
+                                d.tooltip(move |window, cx| gpui_kit::component::tooltip::Tooltip::new(full.clone()).build(window, cx))
+                            }),
+                    )
+                    .children(ended_line),
+                )
+                .child(div().flex_none().w(rems(TIME_W)).text_right().text_xs().text_color(muted).children(self.time.clone()))
         } else {
             h_flex()
                 .flex_none()
@@ -407,9 +492,7 @@ impl RenderOnce for QueryRow {
                 .gap(rems(0.6667))
                 .children(self.place.clone().map(|p| div().min_w_0().truncate().text_xs().text_color(muted).child(p)))
                 .children(strip)
-                .when(!self.meta.is_empty(), |d| {
-                    d.child(div().flex_none().text_xs().text_color(fact_color).child(SharedString::from(join(&self.meta))))
-                })
+                .when(has_meta, |d| d.child(div().flex_none().text_xs().text_color(fact_color).child(meta_styled())))
                 .children(self.time.clone().map(|t| div().flex_none().text_xs().text_color(muted).child(t)))
         };
 

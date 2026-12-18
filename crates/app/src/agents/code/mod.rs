@@ -560,15 +560,22 @@ pub(crate) fn cancelled_by_word(by: Option<StoppedBy>) -> &'static str {
 /// runs or waits there ends too (Stop, a leave, a limit, a release), and a
 /// statement it cancels says who did (`by`).
 fn end_in_tabs(id: CodeRunId, cancel: bool, by: Option<StoppedBy>, cx: &mut App) {
-    let (terminals, files) = CodeRuns::global(cx).read(cx).get(id).map(|r| (r.terminals.iter().filter_map(|w| w.upgrade()).collect::<Vec<_>>(), r.files.iter().filter_map(|w| w.upgrade()).collect::<Vec<_>>())).unwrap_or_default();
+    let (terminals, files, session) = CodeRuns::global(cx)
+        .read(cx)
+        .get(id)
+        .map(|r| (r.terminals.iter().filter_map(|w| w.upgrade()).collect::<Vec<_>>(), r.files.iter().filter_map(|w| w.upgrade()).collect::<Vec<_>>(), r.session.clone()))
+        .unwrap_or_default();
     let run = id.to_string();
     let window = cx.try_global::<CodeTarget>().map(|t| t.0);
+    // Phase 23: who the statement it cuts off says stopped it.
+    let cancelled = cancelled_by(by, &session, cx);
     for tab in terminals {
         if cancel && let Some(window) = window {
             let tab2 = tab.clone();
             let run = run.clone();
+            let cancelled = cancelled.clone();
             let _ = cx.update_window(window, move |_, window, cx| {
-                let ended = tab2.update(cx, |t, cx| t.end_code_run(&run, window, cx));
+                let ended = tab2.update(cx, |t, cx| t.end_code_run_by(&run, cancelled, window, cx));
                 if let Some(block) = ended.cancelled {
                     super::tools::remember_stop_by(tab2.entity_id(), block, cancelled_by_word(by), cx);
                 }
@@ -580,13 +587,46 @@ fn end_in_tabs(id: CodeRunId, cancel: bool, by: Option<StoppedBy>, cx: &mut App)
         });
     }
     for f in files {
+        let cancelled = cancelled.clone();
         f.update(cx, |f, cx| {
             f.set_agent_note(None);
             f.set_code_run_step(None, cx);
             if cancel {
                 f.cancel_delete_ask(cx);
+                // Phase 23: a run_file statement the run started stops with
+                // it, never running on with no sign of the run left; the
+                // row names who ended the run. A run the user started in
+                // the same tab is theirs and carries on.
+                if f.is_agent_run() {
+                    f.cancel_by(cancelled, cx);
+                }
             }
         });
+    }
+}
+
+/// Who stopped a statement a code run's end cut off (phase 23,
+/// `CancelledBy`): the user's Stop or Release is the user's; a limit or a
+/// quit is Jnana's; the agent's leaving, or an error in its own code
+/// (`None`), the agent's, by the name session `session` **registered**
+/// (kept after it left), never the program's.
+fn cancelled_by(by: Option<StoppedBy>, session: &str, cx: &App) -> jnana_db::CancelledBy {
+    match by {
+        Some(StoppedBy::User | StoppedBy::Released) => jnana_db::CancelledBy::User,
+        Some(StoppedBy::Jnana | StoppedBy::Limit) => jnana_db::CancelledBy::Jnana,
+        Some(StoppedBy::Agent) | None => {
+            let name = Hub::try_global(cx).and_then(|h| h.read(cx).sessions().get(session).and_then(|s| s.identity.name.clone()));
+            match name {
+                Some(name) => jnana_db::CancelledBy::Agent(name.into()),
+                // A session with no registered name can't start a run. Were
+                // it ever to, Jnana is what ends it: never the program's
+                // name, and never the user, who didn't ask.
+                None => {
+                    debug_assert!(false, "a code run's session {session} has no registered name");
+                    jnana_db::CancelledBy::Jnana
+                }
+            }
+        }
     }
 }
 

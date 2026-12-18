@@ -35,6 +35,7 @@ use gpui_kit::{
     StatefulInteractiveElement as _, Styled as _, Subscription, WeakEntity, Window, actions, div,
     prelude::FluentBuilder as _, relative, rems,
 };
+use jnana_ui::system::{FolderPicker, FolderRow, open_folder_picker};
 use jnana_ui::{AppIcon, actions::key_binding};
 use uuid::Uuid;
 
@@ -132,6 +133,118 @@ enum NameAction {
     NewScript(PathBuf),
     NewFolder(PathBuf),
     Rename(PathBuf),
+    /// New folder… in the Move to… picker: created like New folder, then
+    /// listed in the picker and picked.
+    NewFolderFor(PathBuf, Rc<MovePick>),
+}
+
+/// The Move to… picker's state (board q23-move-to): the file, the folders
+/// it can go to, and the one picked.
+struct MovePick {
+    from: PathBuf,
+    /// The connection's folders, each followed by its subfolders, with
+    /// their depth (0: a connection folder).
+    folders: RefCell<Vec<(PathBuf, usize)>>,
+    picked: std::cell::Cell<Option<usize>>,
+}
+
+/// Folders listed in the picker at most (a huge folder tree still opens).
+const MAX_PICKER_FOLDERS: usize = 500;
+
+impl MovePick {
+    fn new(from: &Path, roots: &[PathBuf]) -> Self {
+        Self { from: from.to_path_buf(), folders: RefCell::new(folder_choices(roots)), picked: std::cell::Cell::new(None) }
+    }
+
+    /// Lists the folders again and picks `dir` (a folder just made).
+    fn relist_and_pick(&self, roots: &[PathBuf], dir: &Path) {
+        let folders = folder_choices(roots);
+        self.picked.set(folders.iter().position(|(p, _)| p == dir));
+        *self.folders.borrow_mut() = folders;
+    }
+
+    /// The file's own folder: shown as current, never picked.
+    fn is_current(&self, dir: &Path) -> bool {
+        self.from.parent().is_some_and(|p| paths::same_path(p, dir))
+    }
+
+    fn rows(&self) -> Vec<FolderRow> {
+        self.folders
+            .borrow()
+            .iter()
+            .map(|(path, depth)| FolderRow { name: file_name(path).into(), depth: *depth, current: self.is_current(path) })
+            .collect()
+    }
+
+    fn picked_dir(&self) -> Option<PathBuf> {
+        let ix = self.picked.get()?;
+        self.folders.borrow().get(ix).map(|(p, _)| p.clone())
+    }
+
+    /// Where New folder… makes the folder: in the picked one, else in the
+    /// file's connection folder.
+    fn new_folder_parent(&self, roots: &[PathBuf]) -> PathBuf {
+        self.picked_dir()
+            .or_else(|| roots.iter().find(|r| self.from.starts_with(r)).cloned())
+            .or_else(|| roots.first().cloned())
+            .unwrap_or_else(|| self.from.parent().map(Path::to_path_buf).unwrap_or_default())
+    }
+}
+
+/// Each of `roots`, then its subfolders depth first by name (hidden ones
+/// left out), with their depth; at most [`MAX_PICKER_FOLDERS`].
+fn folder_choices(roots: &[PathBuf]) -> Vec<(PathBuf, usize)> {
+    fn walk(dir: &Path, depth: usize, out: &mut Vec<(PathBuf, usize)>) {
+        if out.len() >= MAX_PICKER_FOLDERS {
+            return;
+        }
+        out.push((dir.to_path_buf(), depth));
+        let Ok(read) = std::fs::read_dir(dir) else { return };
+        let mut subs: Vec<PathBuf> = read
+            .filter_map(Result::ok)
+            .filter(|e| e.file_type().is_ok_and(|t| t.is_dir()))
+            .filter(|e| !e.file_name().to_string_lossy().starts_with('.'))
+            .map(|e| e.path())
+            .collect();
+        subs.sort_by_key(|p| file_name(p).to_lowercase());
+        for sub in subs {
+            walk(&sub, depth + 1, out);
+        }
+    }
+    let mut out = Vec::new();
+    for root in roots {
+        walk(root, 0, &mut out);
+    }
+    out
+}
+
+/// A script dragged in the tree, onto a folder to move it there (phase 23).
+#[derive(Clone)]
+struct DraggedScript {
+    path: PathBuf,
+    name: SharedString,
+}
+
+/// The ghost under the pointer while a script is dragged (as Connections').
+struct DragGhost(DraggedScript);
+
+impl Render for DragGhost {
+    fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        let theme = cx.theme();
+        h_flex()
+            .gap_1p5()
+            .px_2()
+            .py_1()
+            .rounded(theme.radius)
+            .border_1()
+            .border_color(theme.border)
+            .bg(theme.popover)
+            .shadow_md()
+            .text_sm()
+            .text_color(theme.popover_foreground)
+            .child(Icon::new(AppIcon::Scripts).small().text_color(theme.muted_foreground))
+            .child(self.0.name.clone())
+    }
 }
 
 const SEP: char = '\u{1f}';
@@ -936,6 +1049,88 @@ impl ScriptsView {
         self.scripts.update(cx, |scripts, cx| scripts.remove_folder(conn, &path, cx));
     }
 
+    /// The connection's folders, in the tree's order.
+    fn roots(&self, cx: &App) -> Vec<PathBuf> {
+        let Some(conn) = self.connection else { return Vec::new() };
+        self.scripts.read(cx).folders(conn).iter().map(|f| f.path().to_path_buf()).collect()
+    }
+
+    /// Move to… (board q23-move-to): the kit's dialog with the folder
+    /// picker; the file's own folder shows as current; Move stays off until
+    /// a folder is picked; New folder… makes one and picks it.
+    fn ask_move(&mut self, from: &Path, window: &mut Window, cx: &mut Context<Self>) {
+        let roots = self.roots(cx);
+        if roots.is_empty() {
+            return;
+        }
+        let pick = Rc::new(MovePick::new(from, &roots));
+        let view = cx.entity().downgrade();
+        let body = {
+            let (pick, view) = (pick.clone(), view.clone());
+            move |_: &mut Window, _: &mut App| {
+                let on_pick = {
+                    let pick = pick.clone();
+                    move |ix: usize, window: &mut Window, _: &mut App| {
+                        pick.picked.set(Some(ix));
+                        window.refresh();
+                    }
+                };
+                let on_new_folder = {
+                    let (pick, view) = (pick.clone(), view.clone());
+                    move |_: &ClickEvent, window: &mut Window, cx: &mut App| {
+                        let pick = pick.clone();
+                        _ = view.update(cx, |this, cx| {
+                            let parent = pick.new_folder_parent(&this.roots(cx));
+                            this.ask_name(NameAction::NewFolderFor(parent, pick), window, cx);
+                        });
+                    }
+                };
+                let picker = FolderPicker::new(pick.rows()).picked(pick.picked.get()).on_pick(on_pick).on_new_folder(on_new_folder);
+                (picker, pick.picked_dir().is_some())
+            }
+        };
+        let on_ok = move |window: &mut Window, cx: &mut App| -> bool {
+            let Some(dir) = pick.picked_dir() else { return false };
+            let from = pick.from.clone();
+            match view.update(cx, |this, cx| this.move_into(&from, &dir, cx)) {
+                Ok(Ok(_)) => true,
+                Ok(Err(message)) => {
+                    fail(window, cx, message);
+                    false
+                }
+                Err(_) => true,
+            }
+        };
+        open_folder_picker(format!("Move “{}” to…", file_name(from)), "Move", window, cx, body, on_ok);
+    }
+
+    /// Moves the script at `from` into `dir`, as Rename does across
+    /// folders: open tabs follow (the workspace), every Scripts view shows
+    /// it in its new folder, selected. `Err` is the message the user reads.
+    fn move_into(&mut self, from: &Path, dir: &Path, cx: &mut Context<Self>) -> Result<PathBuf, String> {
+        let to = crate::move_script(from, dir)?;
+        if let Some(conn) = self.connection
+            && dir_is_subfolder(dir, &self.scripts, conn, cx)
+        {
+            self.states.entry(conn).or_default().expanded.insert(dir.to_path_buf());
+        }
+        self.select = Some(to.clone());
+        cx.emit(ScriptsViewEvent::Renamed { from: from.to_path_buf(), to: to.clone() });
+        crate::note_renamed(from, &to, cx);
+        Ok(to)
+    }
+
+    /// A script dropped on a folder row: moved there, without the picker.
+    /// Its own folder is no move.
+    fn drop_into(&mut self, from: &Path, dir: &Path, window: &mut Window, cx: &mut Context<Self>) {
+        if from.parent().is_some_and(|p| paths::same_path(p, dir)) {
+            return;
+        }
+        if let Err(message) = self.move_into(from, dir, cx) {
+            fail(window, cx, message);
+        }
+    }
+
     /// The dialog that names a new script or folder, or renames one.
     fn ask_name(&mut self, action: NameAction, window: &mut Window, cx: &mut Context<Self>) {
         let (title, initial, ok): (SharedString, String, &'static str) = match &action {
@@ -944,7 +1139,7 @@ impl ScriptsView {
                 file_name(&paths::unique_script_path(dir, "Untitled", |p| p.exists())),
                 "Create",
             ),
-            NameAction::NewFolder(dir) => {
+            NameAction::NewFolder(dir) | NameAction::NewFolderFor(dir, _) => {
                 ("New folder".into(), file_name(&paths::new_folder_path(dir, |p| p.exists())), "Create")
             }
             NameAction::Rename(path) => (format!("Rename “{}”", file_name(path)).into(), file_name(path), "Rename"),
@@ -1029,12 +1224,12 @@ impl ScriptsView {
         let script = match action {
             NameAction::NewScript(_) => true,
             NameAction::Rename(path) => path.is_file(),
-            NameAction::NewFolder(_) => false,
+            NameAction::NewFolder(_) | NameAction::NewFolderFor(..) => false,
         };
         let name = if script { paths::script_file_name(typed) } else { paths::plain_name(typed) }
             .ok_or_else(|| SharedString::from("Enter a name without slashes."))?;
         let dir = match action {
-            NameAction::NewScript(dir) | NameAction::NewFolder(dir) => dir.clone(),
+            NameAction::NewScript(dir) | NameAction::NewFolder(dir) | NameAction::NewFolderFor(dir, _) => dir.clone(),
             NameAction::Rename(from) => {
                 let to = crate::rename_entry(from, &name).map_err(SharedString::from)?;
                 if to != *from {
@@ -1053,7 +1248,7 @@ impl ScriptsView {
             return Err(format!("“{name}” already exists in this folder.").into());
         }
         let result = match action {
-            NameAction::NewFolder(_) => std::fs::create_dir_all(&to),
+            NameAction::NewFolder(_) | NameAction::NewFolderFor(..) => std::fs::create_dir_all(&to),
             _ => std::fs::create_dir_all(&dir)
                 .and_then(|_| std::fs::OpenOptions::new().write(true).create_new(true).open(&to).map(|_| ())),
         };
@@ -1076,6 +1271,10 @@ impl ScriptsView {
                 if let Some(conn) = self.connection {
                     self.states.entry(conn).or_default().expanded.insert(to.clone());
                 }
+            }
+            // The picker lists it, picked: Move then puts the file there.
+            NameAction::NewFolderFor(_, pick) => {
+                pick.relist_and_pick(&self.roots(cx), &to);
             }
             // Done above.
             NameAction::Rename(_) => {}
@@ -1381,10 +1580,11 @@ fn render_root(view: &WeakEntity<ScriptsView>, entry: &TreeEntry, node: &Node, s
         .gap(rems(0.125))
         .when(!menu_open, |this| this.opacity(0.).group_hover(group.clone(), |s| s.opacity(1.)))
         .child(refresh)
-        .child(more_button(view, &item.id, target, menu_open));
+        .child(more_button(view, &item.id, target.clone(), menu_open));
     ListItem::new(ElementId::Name(format!("scripts-row-{}", item.id).into()))
         .selected(selected)
         .group(group.clone())
+        .map(|row| drop_target(row, view, target.path()))
         .h(rems(1.625))
         .py_0()
         .pl(rems(0.5))
@@ -1569,11 +1769,23 @@ fn render_row(
                     .child(more),
             )
     });
+    // Phase 23: a script (not a table tab's) drags onto a folder row to move
+    // there; a folder row takes it.
+    let dragged = match &node {
+        Some(Node::Script { path, header: None, .. }) => Some(DraggedScript { path: path.clone(), name: item.label.clone() }),
+        _ => None,
+    };
+    let folder_path = match &node {
+        Some(Node::Folder { path }) => Some(path.clone()),
+        _ => None,
+    };
     let tree = tree.clone();
     let open_view = view.clone();
     ListItem::new(ElementId::Name(format!("scripts-row-{}", item.id).into()))
         .selected(selected)
         .group(group)
+        .when_some(dragged, |row, dragged| row.on_drag(dragged, |d, _, _, cx| cx.new(|_| DragGhost(d.clone()))))
+        .when_some(folder_path, |row, path| drop_target(row, view, &path))
         .h(rems(1.75))
         .py_0()
         .pl(rems(0.5 + depth * 0.875))
@@ -1664,6 +1876,16 @@ fn render_row(
                 _ = open_view.update(cx, |this, cx| this.open(&path, cx));
             })
         })
+}
+
+/// A folder row (a connection folder or a subfolder) that takes a dragged
+/// script: tinted while one is over it, and the script moves there on drop.
+fn drop_target(row: ListItem, view: &WeakEntity<ScriptsView>, dir: &Path) -> ListItem {
+    let (view, dir) = (view.clone(), dir.to_path_buf());
+    row.drag_over::<DraggedScript>(|style, _, _, cx| style.bg(cx.theme().drop_target)).on_drop(move |d: &DraggedScript, window, cx| {
+        let from = d.path.clone();
+        _ = view.update(cx, |this, cx| this.drop_into(&from, &dir, window, cx));
+    })
 }
 
 /// A script's tooltip: where it is; for a table tab's script, its table and
@@ -1790,6 +2012,9 @@ fn target_menu(view: &WeakEntity<ScriptsView>, target: Target, menu: PopupMenu, 
             .item(new_folder)
             .separator()
             .when(!table, |menu| menu.item(rename))
+            // Phase 23 (board q23-move-to): after Rename, no shortcut. A
+            // table tab's script stays where its table's tab finds it.
+            .when(!table, |menu| menu.item(item("Move to…", |this, t, window, cx| this.ask_move(t.path(), window, cx))))
             .item(item("Duplicate", |this, t, window, cx| this.duplicate(t.path(), window, cx)))
             .item(reveal)
             .separator()
@@ -2027,6 +2252,71 @@ mod tests {
             assert_eq!(window.find("scripts-name-error").label(), Some("“taken.sql” already exists in this folder."));
         })
         .unwrap();
+    }
+
+    /// Phase 23 (board q23-move-to): Move to… lists the connection's folder
+    /// and its subfolders, the file's own as current; Move is off until a
+    /// folder is picked; Move puts the file there, as a rename across
+    /// folders (tabs follow, the tree shows it, selected).
+    #[gpui_kit::test]
+    fn move_to_moves_the_script_into_the_picked_folder(cx: &mut TestAppContext) {
+        use gpui_kit::test::TestWindowExt as _;
+        let (window, view, jnana) = boot(cx);
+        let from = jnana.join("a.sql");
+        let moved = Rc::new(RefCell::new(Vec::new()));
+        let sink = moved.clone();
+        cx.update(|cx| {
+            cx.subscribe(&view, move |_, event: &ScriptsViewEvent, _| sink.borrow_mut().push(event.clone())).detach();
+        });
+        let v = view.clone();
+        let ask = from.clone();
+        cx.update_window(window, move |_, window, cx| v.update(cx, |v, cx| v.ask_move(&ask, window, cx))).unwrap();
+        cx.run_until_parked();
+        cx.update_window(window, |_, window, cx| {
+            window.render_frame(cx);
+            assert!(window.try_find(("folder-picker-row", 2usize)).is_some() && window.try_find(("folder-picker-row", 3usize)).is_none(), "the folder, shop and shop/public");
+            assert!(window.try_find("folder-picker-current-0").is_some(), "the file's own folder says current");
+            assert!(window.try_find("folder-picker-current-1").is_none());
+            assert_eq!(window.find("folder-picker-ok").disabled(), Some(true), "Move is off until a folder is picked");
+            window.click(("folder-picker-row", 0usize), cx);
+        })
+        .unwrap();
+        cx.run_until_parked();
+        cx.update_window(window, |_, window, cx| {
+            window.render_frame(cx);
+            assert_eq!(window.find("folder-picker-ok").disabled(), Some(true), "its own folder can't be picked");
+            window.click(("folder-picker-row", 1usize), cx);
+        })
+        .unwrap();
+        cx.run_until_parked();
+        cx.update_window(window, |_, window, cx| {
+            window.render_frame(cx);
+            window.click("folder-picker-ok", cx);
+        })
+        .unwrap();
+        cx.run_until_parked();
+        let to = jnana.join("shop/a.sql");
+        assert!(to.is_file() && !from.exists(), "Move moved the file");
+        assert_eq!(moved.borrow().as_slice(), [ScriptsViewEvent::Renamed { from, to: to.clone() }], "open tabs follow");
+        assert!(has(&view, cx, script_id(&to)), "the tree shows it in its new folder");
+        assert_eq!(view.read_with(cx, |v, cx| v.selected_path(cx)), Some(to));
+    }
+
+    /// A file of that name in the folder already: nothing moves, and the
+    /// message says why.
+    #[test]
+    fn a_move_onto_a_taken_name_is_refused() {
+        let dir = std::env::temp_dir().join(format!("jnana-move-{}", Uuid::new_v4()));
+        std::fs::create_dir_all(dir.join("sub")).unwrap();
+        std::fs::write(dir.join("a.sql"), "SELECT 1;").unwrap();
+        std::fs::write(dir.join("sub/a.sql"), "SELECT 2;").unwrap();
+        assert_eq!(crate::move_script(&dir.join("a.sql"), &dir.join("sub")), Err("“a.sql” already exists in that folder.".to_string()));
+        assert_eq!(crate::move_script(&dir.join("a.sql"), &dir), Err("“a.sql” is already in that folder.".to_string()));
+        assert!(dir.join("a.sql").is_file());
+        std::fs::remove_file(dir.join("sub/a.sql")).unwrap();
+        assert_eq!(crate::move_script(&dir.join("a.sql"), &dir.join("sub")), Ok(dir.join("sub/a.sql")));
+        let folders: Vec<usize> = folder_choices(std::slice::from_ref(&dir)).into_iter().map(|(_, d)| d).collect();
+        assert_eq!(folders, [0, 1], "the folder, then its subfolder");
     }
 
     #[gpui_kit::test]

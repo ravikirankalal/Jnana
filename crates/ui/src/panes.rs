@@ -32,17 +32,28 @@ pub fn activity(window: &mut Window, cx: &mut App) -> Option<ActivityPane> {
 /// tab's own, for its docked panel).
 pub type ActivityScope = Rc<dyn Fn(&jnana_db::ActivityEntry) -> bool>;
 
-struct ScopedActivityFactory(fn(ActivityScope, &mut Window, &mut App) -> ActivityPane);
+/// How the transaction a logged write ran in ended, as the pane's owner
+/// knows it (phase 23: a query tab tracks its own transactions). The pane
+/// asks it per row and marks the write "· committed" or "· rolled back"
+/// ([`crate::system::ActivityRunRow::ended`]); `None`: not ended, or not
+/// known here. The pane never works it out itself, so the owner's one copy
+/// of the fact is the only one.
+pub type ActivityEnded = Rc<dyn Fn(&jnana_db::ActivityEntry) -> Option<crate::system::TxnEnding>>;
+
+type ScopedFactory = fn(ActivityScope, Option<ActivityEnded>, &mut Window, &mut App) -> ActivityPane;
+
+struct ScopedActivityFactory(ScopedFactory);
 impl Global for ScopedActivityFactory {}
 
 /// The shell registers how a scoped Activity pane is made, once at startup.
-pub fn register_activity_for(factory: fn(ActivityScope, &mut Window, &mut App) -> ActivityPane, cx: &mut App) {
+pub fn register_activity_for(factory: ScopedFactory, cx: &mut App) {
     cx.set_global(ScopedActivityFactory(factory));
 }
 
 /// A new Activity pane showing only the entries `scope` keeps, its count
-/// theirs; `None` until the shell registered one.
-pub fn activity_for(scope: ActivityScope, window: &mut Window, cx: &mut App) -> Option<ActivityPane> {
+/// theirs, each write marked with how its transaction `ended` (`None`: no
+/// marks); `None` until the shell registered one.
+pub fn activity_for(scope: ActivityScope, ended: Option<ActivityEnded>, window: &mut Window, cx: &mut App) -> Option<ActivityPane> {
     let factory = cx.try_global::<ScopedActivityFactory>()?.0;
-    Some(factory(scope, window, cx))
+    Some(factory(scope, ended, window, cx))
 }

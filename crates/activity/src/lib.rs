@@ -29,6 +29,7 @@ use gpui_kit::{
 use jnana_connections::{LogEvent, StatementLog};
 use jnana_db::{ActivityEntry, Lane, Origin};
 use jnana_ui::actions::{CopyCell, CopyRow, RESULTS_CONTEXT};
+use jnana_ui::system::{ActivityRunRow, NoteTone};
 use jnana_ui::{AppIcon, AppPrefs, QueryRow};
 use uuid::Uuid;
 
@@ -41,8 +42,20 @@ use runs::{ActivityRuns, RunGroup};
 /// Entries a view keeps (the ring's capacity).
 const KEPT: usize = 5_000;
 
-/// Notice lines a row shows until it is selected.
-const NOTICES_FOLDED: usize = 3;
+/// How Jnana's own note on a row is drawn. Two enums on purpose: the db's
+/// says *what happened* to the statement, the library's says *how it reads*
+/// (icon and colour). Exhaustive with no catch-all, so a tone added to the
+/// db forces a decision here instead of quietly drawing as news.
+fn note_tone(tone: jnana_db::NoteTone) -> NoteTone {
+    match tone {
+        // A setting drifted: the user should know, and may want to put it back.
+        jnana_db::NoteTone::Warning => NoteTone::Warning,
+        // The session dropped mid-statement: nobody knows if it ran.
+        jnana_db::NoteTone::Unknown => NoteTone::Warning,
+        // Undone with its transaction: news, no fault.
+        jnana_db::NoteTone::Muted => NoteTone::Info,
+    }
+}
 
 /// What the server said while a statement ran, one line each, verbatim:
 /// "NOTICE: …" (PostgreSQL), "Warning (Code 1365): …" (MariaDB, already
@@ -111,11 +124,22 @@ pub struct ActivityView {
     /// A tab's own Activity (phase 22, the docked panel): only what this
     /// accepts is kept. `None`: everything.
     scope: Option<ActivityScope>,
+    /// How the transaction a row ran in ended, if the tab that owns this
+    /// view saw it end (phase 23): its writes are then marked "· rolled
+    /// back", or "· committed". `None`: no owner is watching transactions,
+    /// which is ⌘J's global Activity — it shows no marks, because
+    /// `Transactions` lives in `jnana-query`, which this crate must not
+    /// depend on. Recorded as a follow-up, not a bug to work around here.
+    ended: Option<ActivityEnded>,
     _subscriptions: Vec<Subscription>,
 }
 
 /// Which entries a scoped view keeps (a table tab's sessions).
 pub type ActivityScope = std::rc::Rc<dyn Fn(&ActivityEntry) -> bool>;
+
+/// How a row's transaction ended, as the panel's owner knows it (phase 23).
+/// The same type the shell passes through `jnana_ui::panes`.
+pub type ActivityEnded = jnana_ui::panes::ActivityEnded;
 
 impl ActivityView {
     /// A view of what `scope` accepts only: a tab's own Activity.
@@ -125,6 +149,14 @@ impl ActivityView {
         this.all.retain(|e| this.scope.as_ref().is_none_or(|s| s(e)));
         this.refilter(cx);
         this
+    }
+
+    /// Tells the view how to learn a transaction's fate (phase 23). The tab
+    /// that owns the panel supplies it; it is read while drawing, so the
+    /// tab's transaction row and its statements' marks come from one fact.
+    pub fn with_ended(mut self, ended: Option<ActivityEnded>) -> Self {
+        self.ended = ended;
+        self
     }
 
     pub fn new(window: &mut Window, cx: &mut Context<Self>) -> Self {
@@ -171,6 +203,7 @@ impl ActivityView {
             menu: None,
             unfolded: Default::default(),
             scope: None,
+            ended: None,
             _subscriptions: subscriptions,
         };
         this.read_new(cx);
@@ -368,55 +401,36 @@ impl ActivityView {
             _ => None,
         };
         // What the server said while it ran, under its row (phase 22: a
-        // table tab has no Messages, so notices are read here). Folded to
-        // the first few until the row is selected.
-        let lines = notice_lines(&latest);
-        let folded = lines.len().saturating_sub(NOTICES_FOLDED);
-        let notices = (!lines.is_empty()).then(|| {
-            let shown = if selected { lines.len() } else { lines.len().min(NOTICES_FOLDED) };
-            v_flex()
-                .id(("activity-notices", ix))
-                .pl(rems(2.4))
-                .pr_3()
-                .pb_1p5()
-                .gap_0p5()
-                .text_xs()
-                .font_family(theme.mono_font_family.clone())
-                .text_color(theme.muted_foreground)
-                .children(lines.into_iter().take(shown).map(|line| div().whitespace_normal().child(SharedString::from(line))))
-                .when(!selected && folded > 0, |this| {
-                    this.child(div().child(SharedString::from(format!("{folded} more · select the row to see them"))))
-                })
-        });
-        v_flex()
-            .id(("activity-row", ix))
-            .w_full()
-            .border_b_1()
-            .border_color(theme.border)
-            .on_click(cx.listener(move |this, _, _, cx| this.select(ix, cx)))
-            .on_mouse_down(
-                MouseButton::Right,
-                cx.listener(move |this, e: &gpui_kit::MouseDownEvent, window, cx| this.open_row_menu(ix, e.position, window, cx)),
-            )
-            .child(
-                h_flex()
-                    .w_full()
-                    .items_start()
-                    .child(div().flex_1().min_w_0().child(query))
-                    .child(
-                        Button::new(("activity-more", ix))
-                            .ghost()
-                            .xsmall()
-                            .icon(AppIcon::More)
-                            .mt_1()
-                            .on_click(cx.listener(move |this, e: &gpui_kit::ClickEvent, window, cx| {
-                                cx.stop_propagation();
-                                this.open_row_menu(ix, e.position(), window, cx);
-                            })),
-                    ),
-            )
-            .children(notices)
-            .children(details)
+        // table tab has no Messages; phase 23: nor does a query tab, so
+        // notices are read here). The shared row folds them.
+        let server: Vec<SharedString> = notice_lines(&latest).into_iter().map(SharedString::from).collect();
+        let menu = cx.entity().downgrade();
+        let mut row = ActivityRunRow::new(ix, query).server(server);
+        // Jnana's own line about the statement, in sans under the server's
+        // mono (phase 23): why its session was lost, what a setting drifted.
+        if let Some((tone, text)) = &latest.note {
+            row = row.note(note_tone(*tone), text.clone());
+        }
+        // The transaction this statement ran in has ended: its facts carry
+        // "· rolled back" so a row that reads "41 updated" cannot go on
+        // looking like a success the server has since undone (phase 23).
+        // Matched by the entry's own transaction, never by its SQL or time.
+        //
+        // Except where the statement's own outcome is unknown. The link
+        // dropped while it ran, so nobody knows whether it took effect — and
+        // a mark saying "rolled back" or "committed" would answer, in one
+        // word, the question the note beside it says cannot be answered. An
+        // unknown outcome wins: no mark, and the note stands.
+        let unknown = matches!(latest.note, Some((jnana_db::NoteTone::Unknown, _)));
+        if let Some(ending) = self.ended.as_ref().and_then(|f| f(&latest)).filter(|_| !unknown) {
+            row = row.ended(ending);
+        }
+        row.selected(selected)
+            .details(details)
+            .on_select(cx.listener(move |this, _, _, cx| this.select(ix, cx)))
+            .on_menu(move |at, window, cx| {
+                _ = menu.update(cx, |this, cx| this.open_row_menu(ix, at, window, cx));
+            })
             .into_any_element()
     }
 
@@ -725,8 +739,44 @@ mod ui_tests;
 mod tests {
     use std::sync::Arc;
 
-    use super::{notice_lines, pid_cell, row_text};
+    use super::{note_tone, notice_lines, pid_cell, row_text};
     use jnana_db::{ActivityEntry, Bind, BoundStatement, Engine, Lane, Origin};
+    use jnana_ui::system::NoteTone;
+
+    /// What happened to the statement (the db's tone) and how the row reads
+    /// (the library's) are different questions, mapped once, here.
+    #[test]
+    fn jnanas_note_is_drawn_by_what_happened() {
+        // A setting drifted: the user may want to put it back.
+        assert_eq!(note_tone(jnana_db::NoteTone::Warning), NoteTone::Warning);
+        // Nobody knows whether it ran: never quiet news.
+        assert_eq!(note_tone(jnana_db::NoteTone::Unknown), NoteTone::Warning);
+        // Undone with its transaction: news, no fault.
+        assert_eq!(note_tone(jnana_db::NoteTone::Muted), NoteTone::Info);
+    }
+
+    /// A statement whose outcome nobody knows takes no fate mark from its
+    /// transaction (phase 23). The link dropped while it ran, so "· rolled
+    /// back" or "· committed" would answer in one word the question the
+    /// note beside it says cannot be answered — and if the COMMIT landed on
+    /// the server after all, "rolled back" is a false statement about data
+    /// that exists.
+    #[test]
+    fn an_unknown_outcome_takes_no_fate_from_its_transaction() {
+        let marked = |tone: Option<jnana_db::NoteTone>| {
+            let note = tone.map(|t| (t, "The connection dropped while this statement ran.".to_string()));
+            let latest = ActivityEntry { note, ..entry(Origin::User, Ok("41 updated".into())) };
+            // The rule as `render_row` applies it, without a window.
+            !matches!(latest.note, Some((jnana_db::NoteTone::Unknown, _)))
+        };
+        assert!(!marked(Some(jnana_db::NoteTone::Unknown)), "nobody knows: the row says so and says nothing else");
+        // The link dropped inside an open transaction with no COMMIT in
+        // flight: the server did roll it back, db says so with `Muted`, and
+        // the mark agrees with the note rather than contradicting it.
+        assert!(marked(Some(jnana_db::NoteTone::Muted)), "a known rollback is marked");
+        assert!(marked(Some(jnana_db::NoteTone::Warning)), "a drift note says nothing about the transaction's fate");
+        assert!(marked(None), "and an ordinary row is marked");
+    }
 
     #[test]
     fn notices_read_verbatim_under_the_run() {

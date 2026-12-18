@@ -6,7 +6,7 @@
 use std::collections::HashMap;
 
 use jnana_db::history::{normalize, tables_used};
-use jnana_db::{ActivityEntry, Origin, StatementKind};
+use jnana_db::{ActivityEntry, CancelledBy, Origin, StatementKind};
 use jnana_ui::{QueryMark, RunTick};
 
 use crate::runs::RunGroup;
@@ -332,12 +332,25 @@ pub fn tables_label(sql: &str) -> Option<String> {
 
 /// What the run returned: "24 rows", "812 updated", or the error's first line.
 /// The row's outcome in a few words, to fit its column: "10,000 rows",
-/// "Cancelled", else the status's first line.
+/// "Stopped by you", else the status's first line.
 pub fn result_label(e: &ActivityEntry) -> String {
     match &e.status {
         Ok(s) => short_outcome(s),
-        Err(_) if cancelled(e) => "Cancelled".into(),
+        Err(_) if cancelled(e) => stopped_label(e.cancelled_by.as_ref()),
         Err(err) => err.lines().next().unwrap_or_default().to_string(),
+    }
+}
+
+/// A stopped statement names whoever asked for it (phase 23): the user, an
+/// agent by its **registered** name, or Jnana when it stopped a code run by
+/// quitting. Plain "Stopped" when nobody was recorded — a stop with no name
+/// is never credited to the user, who may not have asked for it.
+pub fn stopped_label(by: Option<&CancelledBy>) -> String {
+    match by {
+        Some(CancelledBy::User) => "Stopped by you".into(),
+        Some(CancelledBy::Agent(name)) => format!("Stopped by {name}"),
+        Some(CancelledBy::Jnana) => "Stopped by Jnana".into(),
+        None => "Stopped".into(),
     }
 }
 
@@ -532,7 +545,7 @@ mod tests {
     }
 
     #[test]
-    fn a_cancelled_run_says_cancelled_not_an_error() {
+    fn a_cancelled_run_says_who_stopped_it_not_an_error() {
         for err in [
             "ERROR 57014: canceling statement due to user request",
             "ERROR 1317 (70100): Query execution was interrupted",
@@ -540,7 +553,16 @@ mod tests {
         ] {
             let mut e = entry(1, Origin::User, "select pg_sleep(30)", 2040, false);
             e.status = Err(err.into());
-            assert_eq!(result_label(&e), "Cancelled", "{err}");
+            // Nobody recorded: never credited to the user, who may not have
+            // been the one who asked.
+            assert_eq!(result_label(&e), "Stopped", "{err}");
+            e.cancelled_by = Some(CancelledBy::User);
+            assert_eq!(result_label(&e), "Stopped by you", "{err}");
+            e.cancelled_by = Some(CancelledBy::Agent("LedgerBot".into()));
+            assert_eq!(result_label(&e), "Stopped by LedgerBot", "{err}");
+            e.cancelled_by = Some(CancelledBy::Jnana);
+            assert_eq!(result_label(&e), "Stopped by Jnana", "{err}");
+            // A stop is never a failure, whoever asked: no red.
             assert!(cancelled(&e) && !failed(&e), "{err}");
         }
         let broken = entry(1, Origin::User, "select o.totl from orders o", 3, false);

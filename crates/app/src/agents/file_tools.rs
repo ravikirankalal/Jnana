@@ -24,7 +24,8 @@ use super::tools::{Res, own_terminal, sleep, str_arg};
 use super::{ClientId, Hub, Target};
 use crate::agent_steps::{AgentState, AgentSteps, Entry};
 
-pub const TOOLS: [&str; 8] = ["open_file", "read_file", "edit_file", "save_file", "run_file", "release_file", "open_table", "delete_file"];
+pub const TOOLS: [&str; 10] =
+    ["open_file", "read_file", "edit_file", "save_file", "run_file", "release_file", "open_table", "delete_file", "move_file", "rename_file"];
 
 /// How long `run_file` waits for the run by default.
 const RUN_WAIT: Duration = Duration::from_secs(30);
@@ -44,6 +45,8 @@ pub(super) async fn run(client: ClientId, tool: &str, args: &Value, t: &Target, 
         "release_file" => release_file(client, args, cx),
         "open_table" => open_table(client, args, t, cx).await,
         "delete_file" => delete_file(client, args, t, cx).await,
+        "move_file" => move_or_rename(client, args, t, Change::Move, cx),
+        "rename_file" => move_or_rename(client, args, t, Change::Rename, cx),
         _ => return None,
     })
 }
@@ -315,6 +318,163 @@ async fn delete_file(client: ClientId, args: &Value, t: &Target, cx: &mut AsyncA
     Ok(out)
 }
 
+/// What `move_file` and `rename_file` change.
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum Change {
+    Move,
+    Rename,
+}
+
+/// Phase 23 `move_file { file | path, folder }` and `rename_file { file |
+/// path, new_name }`: what the user's Move to… and Rename in Scripts do,
+/// and refused where those refuse, plus where only an agent is refused:
+/// outside the connection's Jnana folder, a name already taken there, a
+/// file another agent works in, a file that is running. The file shows in
+/// its tab, in front, and the change is a step there; open tabs follow it.
+fn move_or_rename(client: ClientId, args: &Value, t: &Target, change: Change, cx: &mut AsyncApp) -> Res {
+    let reason = str_arg(args, "reason").unwrap_or("").to_string();
+    let (arg, what) = match change {
+        Change::Move => ("folder", "\"folder\" is required: a folder in the connection's Jnana folder, like reports/daily (\"\" for the Jnana folder itself)"),
+        Change::Rename => ("new_name", "\"new_name\" is required: the file's new name, like weekly_totals.sql (.sql is added when you leave it out)"),
+    };
+    let target = args.get(arg).and_then(Value::as_str).map(str::trim).map(str::to_string).ok_or_else(|| bad_args(arg, what))?;
+    // The file: a path in the Jnana folder, or one of the open tabs.
+    let (from, connection, open) = match str_arg(args, "path") {
+        Some(name) if args.get("file").is_none_or(Value::is_null) => {
+            let (connection, _) = tab_connection(client, args, cx)?;
+            let folder = cx.update(|cx| crate::scripts::jnana_folder(connection, cx));
+            let path = file_in(&folder, name)?;
+            if !path.is_file() {
+                return Err(err(Code::NoFile, format!("{name} doesn't exist in the connection's Jnana folder")));
+            }
+            (path, connection, None)
+        }
+        _ => {
+            let file = readable_file(client, args, t, cx)?;
+            let (path, connection) = cx.update(|cx| (file.read(cx).file_path().map(Path::to_path_buf), file.read(cx).connection(cx)));
+            let path = path.ok_or_else(|| err(Code::NoFile, "this tab has no file yet: save_file it with a path first"))?;
+            (path, connection.ok_or_else(file_connection_gone)?, Some(file))
+        }
+    };
+    cx.update(|cx| super::check_hold(client, connection, cx))?;
+    let folder = cx.update(|cx| crate::scripts::jnana_folder(connection, cx));
+    let shown = |p: &Path| p.strip_prefix(&folder).unwrap_or(p).display().to_string();
+    if !jnana_scripts::paths::is_inside(&from, &folder) {
+        return Err(bad_args("file", format!("{} is outside the connection's Jnana folder ({}); the user can move it from Scripts", from.display(), folder.display())));
+    }
+    if jnana_scripts::read_table_header(&from).is_some() {
+        return Err(bad_args("file", format!("{} is a table tab's script: it stays where its table's tab finds it", shown(&from))));
+    }
+    if let Some(other) = cx.update(|cx| Hub::global(cx).read(cx).file_held_by_other(client, &from, cx)) {
+        return Err(err(Code::NotYours, format!("{other} is working in {}; it can be moved or renamed once {other} releases it", shown(&from))));
+    }
+    let ws = cx.update(|cx| t.startup.read(cx).workspace()).ok_or_else(still_opening)?;
+    let tabs: Vec<Entity<QueryTab>> =
+        cx.update(|cx| ws.read(cx).all_query_tabs().into_iter().filter(|q| q.read(cx).file_path().is_some_and(|p| p == from)).collect());
+    if cx.update(|cx| tabs.iter().any(|q| q.read(cx).is_running())) {
+        return Err(busy("the file is running; wait for it (or stop it) before moving or renaming it"));
+    }
+    // Where it goes, checked before anything shows.
+    let dir = match change {
+        Change::Move => {
+            let rel = Path::new(target.trim_matches('/'));
+            if rel.components().any(|c| !matches!(c, Component::Normal(_) | Component::CurDir)) {
+                return Err(bad_args("folder", format!("\"{target}\" isn't a folder inside the Jnana folder")));
+            }
+            let dir = folder.join(rel);
+            if from.parent().is_some_and(|p| jnana_scripts::paths::same_path(p, &dir)) {
+                return Err(bad_args("folder", format!("{} is already in {}", shown(&from), if dir == folder { "the Jnana folder".to_string() } else { shown(&dir) })));
+            }
+            if let Some(n) = from.file_name()
+                && dir.join(n).exists()
+            {
+                return Err(bad_args("folder", format!("“{}” already exists in {}", n.to_string_lossy(), shown(&dir))));
+            }
+            Some(dir)
+        }
+        Change::Rename => {
+            let new = jnana_scripts::paths::script_file_name(&target).ok_or_else(|| bad_args("new_name", "give a file name without slashes"))?;
+            let to = from.with_file_name(&new);
+            let case_only = to != from && to.to_string_lossy().to_lowercase() == from.to_string_lossy().to_lowercase();
+            if to == from {
+                return Err(bad_args("new_name", format!("{} already has that name", shown(&from))));
+            }
+            if to.exists() && !case_only {
+                return Err(bad_args("new_name", format!("“{new}” already exists in this folder")));
+            }
+            None
+        }
+    };
+    // The file in front, in its tab (opened to show the change when it
+    // isn't open): the agent never works out of sight.
+    let file = match open.or_else(|| tabs.first().cloned()) {
+        Some(file) => file,
+        None => cx
+            .update_window(t.window, |_, window, cx| ws.update(cx, |w, cx| w.open_agent_file(connection, &from, window, cx)))
+            .map_err(window_gone)?
+            .ok_or_else(|| err(Code::Disconnected, "the file didn't open (its connection is gone)"))?,
+    };
+    show(&file, t, cx)?;
+    let mine = cx.update(|cx| Hub::global(cx).read(cx).files(client).iter().any(|f| f.entity_id() == file.entity_id()));
+    let name = from.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_default();
+    let title = match (&dir, change) {
+        (Some(dir), _) => format!("Moved {name} to {}", if *dir == folder { "the Jnana folder".to_string() } else { shown(dir) }),
+        (None, _) => format!("Renamed {name} to {}", jnana_scripts::paths::script_file_name(&target).unwrap_or_else(|| target.clone())),
+    };
+    let strip = match change {
+        Change::Move => "is moving this file.",
+        Change::Rename => "is renaming this file.",
+    };
+    let (step, ix) = begin_step(client, &file, &title, &reason, strip, AgentState::Working(title.clone()), cx)?;
+    let mut created_folder = false;
+    let done = match &dir {
+        Some(dir) => {
+            if !dir.exists() {
+                // As the picker's New folder… does.
+                created_folder = std::fs::create_dir_all(dir).is_ok();
+            }
+            jnana_scripts::move_script(&from, dir)
+        }
+        None => jnana_scripts::rename_script(&from, &target),
+    };
+    let to = match done {
+        Ok(to) => to,
+        Err(why) => {
+            finish(&file, ix, Some(format!("not {}: {why}", if change == Change::Move { "moved" } else { "renamed" })), cx);
+            if mine { calm_strip(client, &file, step, cx) } else { cx.update(|cx| file.update(cx, |f, cx| f.set_agent_strip(None, cx))) }
+            return Err(bad_args(arg, why).with(json!({ "step": step })));
+        }
+    };
+    // Every Scripts view shows it there; its tabs follow; a session that
+    // keeps it to resume keeps its new path.
+    cx.update(|cx| {
+        jnana_scripts::note_renamed(&from, &to, cx);
+        ws.update(cx, |w, cx| w.file_renamed(&from, &to, cx));
+        Hub::global(cx).update(cx, |h, _| h.file_moved(&from, &to));
+    });
+    finish(&file, ix, Some(if change == Change::Move { "moved".into() } else { "renamed".into() }), cx);
+    if mine {
+        calm_strip(client, &file, step, cx);
+    } else {
+        // The user's tab: the step stays in Activity, the strip goes.
+        cx.update(|cx| file.update(cx, |f, cx| f.set_agent_strip(None, cx)));
+    }
+    let handle = cx.update(|cx| Hub::global(cx).update(cx, |h, _| h.handle(client, super::handles::Kind::File, file.entity_id().as_u64())));
+    let mut out = json!({
+        "step": step,
+        "status": if change == Change::Move { "moved" } else { "renamed" },
+        "from": shown(&from),
+        "to": shown(&to),
+        "path": to.display().to_string(),
+        "handle": handle,
+        "file": file.entity_id().as_u64(),
+    });
+    if created_folder {
+        out["created_folder"] = json!(true);
+    }
+    Ok(out)
+}
+
 /// `name` inside `folder`: relative, no `..`, ending in `.sql`. An absolute
 /// path is taken only inside the folder.
 fn file_in(folder: &Path, name: &str) -> Result<PathBuf, AgentError> {
@@ -448,17 +608,71 @@ fn line_offset(text: &str, line: usize) -> usize {
 
 /// The agent names the statements starting at `starts` (bytes in the
 /// file's text now), last first so earlier offsets hold: each answer is
-/// (name, what happened).
-fn name_statements(file: &Entity<QueryTab>, starts: &[(usize, String)], agent: &str, t: &Target, cx: &mut AsyncApp) -> Result<Vec<(String, &'static str)>, AgentError> {
+/// (name, what happened). Phase 23 (QA Run 23, defect 4): History records
+/// each name's author as the agent is told it: the names in `jnana` (those
+/// Jnana generated for statements the agent left unnamed) as Jnana's, the
+/// rest as the agent's, by its registered name `agent`.
+fn name_statements(file: &Entity<QueryTab>, starts: &[(usize, String)], agent: &str, jnana: &[String], t: &Target, cx: &mut AsyncApp) -> Result<Vec<(String, &'static str)>, AgentError> {
     let mut out = Vec::with_capacity(starts.len());
     for (start, name) in starts.iter().rev() {
+        let by = name_author(name, agent, jnana);
         let outcome = cx
-            .update_window(t.window, |_, window, cx| file.update(cx, |f, cx| f.name_statement_for_agent(*start, name, agent, window, cx)))
+            .update_window(t.window, |_, window, cx| file.update(cx, |f, cx| f.name_statement_by(*start, name, by, window, cx)))
             .map_err(window_gone)?;
         out.push((name.clone(), super::names::outcome_word(&outcome)));
     }
     out.reverse();
     Ok(out)
+}
+
+/// Who History records as the author of `name`: Jnana for a name it
+/// generated (`jnana`), else the agent `agent` that gave it.
+fn name_author(name: &str, agent: &str, jnana: &[String]) -> jnana_db::history::NamedBy {
+    if jnana.iter().any(|n| n == name) { jnana_db::history::NamedBy::Jnana } else { jnana_db::history::NamedBy::Agent(agent.to_string()) }
+}
+
+/// The names in a new file's `text` as `fill` gave them: (statement SQL,
+/// name, who named it), for History. A name the agent wrote in its text
+/// itself is the agent's.
+fn written_names(text: &str, filled: &[(String, super::names::NamedBy)], engine: jnana_db::Engine) -> Vec<(String, String, super::names::NamedBy)> {
+    super::names::nameable(text, engine)
+        .into_iter()
+        .filter_map(|r| match jnana_db::names::above(text, r.start, engine).0 {
+            jnana_db::names::Above::Jnana(name) => {
+                let name = super::names::clean(&name);
+                let by = filled.iter().find(|(n, _)| *n == name).map_or(super::names::NamedBy::Agent, |(_, by)| *by);
+                Some((text.get(r).unwrap_or_default().to_string(), name, by))
+            }
+            _ => None,
+        })
+        .collect()
+}
+
+/// Records who wrote each of `names` (statement SQL, name, by) on
+/// `connection`, by the agent's registered name: History then stores the
+/// same author with every run of those statements as the agent was told.
+fn record_names(client: ClientId, connection: Uuid, engine: Option<jnana_db::Engine>, names: &[(String, String, super::names::NamedBy)], cx: &mut AsyncApp) {
+    if names.is_empty() {
+        return;
+    }
+    cx.update(|cx| {
+        let Some(history) = jnana_connections::StatementLog::global(cx).read(cx).history() else { return };
+        let agent = Hub::global(cx).read(cx).agent_label(client).unwrap_or_default();
+        for (sql, name, by) in names {
+            let by = match by {
+                super::names::NamedBy::Agent => jnana_db::history::NamedBy::Agent(agent.clone()),
+                super::names::NamedBy::Jnana => jnana_db::history::NamedBy::Jnana,
+            };
+            history.record_name(connection, engine, sql, name, by);
+        }
+    });
+}
+
+/// Waits until History has written what is queued (the names an agent just
+/// wrote), so a run that reads who named each statement reads them.
+async fn names_landed(cx: &mut AsyncApp) {
+    let Some(history) = cx.update(|cx| jnana_connections::StatementLog::global(cx).read(cx).history()) else { return };
+    cx.background_spawn(async move { history.flush() }).await;
 }
 
 /// The names Jnana generated among `named`.
@@ -544,6 +758,7 @@ fn open_file(client: ClientId, args: &Value, t: &Target, cx: &mut AsyncApp) -> R
         let given = args.get("text").and_then(Value::as_str).unwrap_or("");
         // Phase 12: the new file's queries carry the agent's names; 14c:
         // Jnana's for those it left out.
+        let mut records: Vec<(String, String, super::names::NamedBy)> = Vec::new();
         let named = match engine {
             Some(engine) if !given.trim().is_empty() => {
                 let filled = super::names::fill(args, given, engine)?;
@@ -551,6 +766,7 @@ fn open_file(client: ClientId, args: &Value, t: &Target, cx: &mut AsyncApp) -> R
                 let names = super::names::only_names(&filled);
                 let (named, report) = super::names::write_into(given, &names, engine);
                 answers = report;
+                records = written_names(&named, &filled, engine);
                 named
             }
             _ => given.to_string(),
@@ -560,6 +776,10 @@ fn open_file(client: ClientId, args: &Value, t: &Target, cx: &mut AsyncApp) -> R
             std::fs::create_dir_all(dir).map_err(|e| err(Code::Internal, format!("couldn't make {}: {e}", dir.display())))?;
         }
         std::fs::write(&path, text).map_err(|e| err(Code::Internal, format!("couldn't create {}: {e}", path.display())))?;
+        // Phase 23 (QA Run 23, defect 4): History learns who wrote each
+        // name now, as edit_file's and run_file's names are recorded. A
+        // name in the text with no record was later stored as the user's.
+        record_names(client, connection, engine, &records, cx);
     }
     let ws = cx.update(|cx| t.startup.read(cx).workspace()).ok_or_else(still_opening)?;
     let open_before: Vec<gpui_kit::EntityId> = cx.update(|cx| ws.read(cx).query_tabs().iter().map(|q| q.entity_id()).collect());
@@ -809,7 +1029,7 @@ async fn edit_file(client: ClientId, args: &Value, t: &Target, cx: &mut AsyncApp
             .zip(names.iter().cloned())
             .filter(|(s, _)| starts_line(&after, *s) && !kept_above(*s))
             .collect();
-        answers = name_statements(&file, &starts, &agent, t, cx)?;
+        answers = name_statements(&file, &starts, &agent, &jnana_named, t, cx)?;
         let now = cx.update(|cx| file.read(cx).sql(cx));
         let touched: Vec<usize> = super::names::file_queries(&now, engine)
             .iter()
@@ -1150,12 +1370,31 @@ fn release_file(client: ClientId, args: &Value, cx: &mut AsyncApp) -> Res {
         return Err(bad_args("file", "\"file\" is required: the id, handle (f1), path or title of a file tab of yours (see list_tabs)"));
     }
     let file = own_file(client, args, cx)?;
+    let reason = str_arg(args, "reason").unwrap_or("").to_string();
     let title = cx.update(|cx| name_of(&file, cx));
     if cx.update(|cx| file.read(cx).is_running()) {
         return Err(busy("the file is running; wait for it (or stop it) before releasing it"));
     }
-    cx.update(|cx| Hub::global(cx).update(cx, |h, cx| h.release_file(client, &file, cx)));
-    Ok(json!({ "released": title, "file": file.entity_id().as_u64(), "opened_by": "the user" }))
+    // QA Run 23 (phase 23, defect 3): letting go of the user's file is a
+    // step like the others, never silent: a numbered row in Activity (the
+    // tab's and the connection's), and the strip says so in words, as a
+    // terminal logs "{name} left". A tab whose connection is gone has no
+    // Activity to log in; it is released all the same.
+    let step = begin_step(client, &file, &format!("Released {title}"), &reason, "is releasing this file.", AgentState::Idle, cx).ok();
+    if let Some((_, ix)) = step {
+        finish(&file, ix, Some("released".into()), cx);
+    }
+    let shown = cx.update(|cx| Hub::global(cx).read(cx).agent_label(client)).unwrap_or_default();
+    let at = chrono::Local::now().format("%H:%M").to_string();
+    cx.update(|cx| {
+        Hub::global(cx).update(cx, |h, cx| h.release_file(client, &file, cx));
+        file.update(cx, |f, cx| f.set_released(Some((&shown, &at)), cx));
+    });
+    let mut out = json!({ "released": title, "file": file.entity_id().as_u64(), "opened_by": "the user", "edits_kept": true });
+    if let Some((n, _)) = step {
+        out["step"] = json!(n);
+    }
+    Ok(out)
 }
 
 /// `save_file`'s answer: saved or why not, and where; a scratch says it
@@ -1323,13 +1562,17 @@ async fn run_file(client: ClientId, args: &Value, t: &Target, cx: &mut AsyncApp)
             }
         }
     }
-    let answers = name_statements(&file, &starts, &agent, t, cx)?;
+    let answers = name_statements(&file, &starts, &agent, &jnana_named, t, cx)?;
+    // Phase 23 (QA Run 23, defect 4): the run reads who named each statement
+    // from History, where those names are still queued: wait for them, or
+    // one run is stored under three authors.
+    names_landed(cx).await;
     show(&file, t, cx)?;
     let title = match statement {
         Some(n) => format!("Ran statement {n} of {name}"),
         None => format!("Ran {name}"),
     };
-    let (step, ix) = begin_step(client, &file, &title, &reason, "is running this file. Results and Messages show below.", AgentState::Working("Running a file".into()), cx)?;
+    let (step, ix) = begin_step(client, &file, &title, &reason, "is running this file. Results show below, and what didn't run shows in the tab's Activity.", AgentState::Working("Running a file".into()), cx)?;
     super::record::claim_file(args, &file, ix, cx);
     let named_text = cx.update(|cx| file.read(cx).sql(cx));
     set_queries(&file, ix, super::names::listed(&named_text, engine, Some(&chosen)), cx);
@@ -1372,13 +1615,13 @@ async fn run_file(client: ClientId, args: &Value, t: &Target, cx: &mut AsyncApp)
         out["confirmation"] = json!({ "statement": null, "sql": null, "answer": "not_asked", "note": NOT_ASKED });
         // A failure or the wait ending stops the run between its parts:
         // what was never sent is listed, never left out.
-        if let Some(from) = all.unsent {
-            let why = if timed_out { "not sent: the run was still going when wait_ms ended (call run_file again with statement: N)" } else { "not sent: an earlier statement failed, so the file run stopped there" };
-            let unsent: Vec<Value> = statements.iter().enumerate().skip(from - 1).filter(|(ix, _)| !ran_ix(*ix)).map(|(ix, s)| json!({ "statement": ix + 1, "sql": s, "why": why })).collect();
-            if !unsent.is_empty() {
-                out["not_run"] = json!(unsent);
-            }
+        let unsent = unsent_json(&statements, &all);
+        if !unsent.is_empty() {
+            out["not_run"] = json!(unsent);
         }
+        // The user is told the same in the tab's Activity, also for the
+        // parts run_file never sent, which the tab never ran (phase 23).
+        cx.update(|cx| list_unsent_in_tab(&file, &statements, &all, cx));
     }
     out["naming"] = names_json(&answers, &jnana_named);
     // Confirm commits held the agent's COMMIT (never sent behind the
@@ -1514,6 +1757,74 @@ enum Asked {
     /// the same question, answered it.
     OnCard,
 }
+
+/// The `not_run` list of a file run that stopped between or inside its
+/// parts (`all.unsent`), each with why; empty when it didn't stop. What
+/// ran is never in it. A stop with no failed statement among those that
+/// ran is a refusal (Jnana's, before sending): the first statement not run
+/// is the refused one, said as such, never "failed".
+fn unsent_json(statements: &[String], all: &FileRun) -> Vec<Value> {
+    let Some(from) = all.unsent else { return Vec::new() };
+    let timed_out = all.timed_out;
+    let ran_ix = |ix: usize| all.ran.iter().any(|r| r.statement == Some(ix) && r.body != "pending");
+    let refused = !timed_out && !all.ran.iter().any(|r| r.body == "error");
+    statements
+        .iter()
+        .enumerate()
+        .skip(from - 1)
+        .filter(|(ix, _)| !ran_ix(*ix))
+        .enumerate()
+        .map(|(i, (ix, s))| {
+            let why = if timed_out {
+                "not sent: the run was still going when wait_ms ended (call run_file again with statement: N)"
+            } else if refused && i == 0 {
+                REFUSED_WHY
+            } else if refused {
+                "not sent: an earlier statement was refused, so the file run stopped there"
+            } else {
+                "not sent: an earlier statement failed, so the file run stopped there"
+            };
+            json!({ "statement": ix + 1, "sql": s, "why": why })
+        })
+        .collect()
+}
+
+/// Lists in the file tab's Activity what [`unsent_json`] tells the agent,
+/// so the two accounts name the same statements in the same order. The tab
+/// lists what was left of the part it ran; the parts after it were never a
+/// run of the tab's, so run_file lists them, in the same rows (keyed by
+/// statement, so a row the tab already wrote is replaced, not repeated).
+/// A refused statement has the refusal's own row and is not listed again.
+/// When wait_ms ended, nothing failed: the statement running goes on and
+/// the rows say the agent stopped waiting, never that the run stopped.
+fn list_unsent_in_tab(file: &Entity<QueryTab>, statements: &[String], all: &FileRun, cx: &mut gpui_kit::App) {
+    let Some(from) = all.unsent else { return };
+    let total = statements.len();
+    if all.timed_out {
+        // `from` is the first statement (1-based) of the first part never
+        // sent; the part before it is still running.
+        let Some(after) = from.checked_sub(2) else { return };
+        let running = all.ran.iter().find(|r| r.body == "pending").and_then(|r| r.statement).unwrap_or(after);
+        let rest = total.saturating_sub(from - 1);
+        file.update(cx, |f, cx| f.list_unsent(after, rest, jnana_query::Unsent::StoppedWaiting { running }, cx));
+        return;
+    }
+    let first = unsent_json(statements, all)
+        .iter()
+        .find(|v| v["why"] != json!(REFUSED_WHY))
+        .and_then(|v| v["statement"].as_u64())
+        .map(|n| n as usize);
+    // The first statement not run follows one that ran or was refused, so
+    // it is never statement 1.
+    if let Some(n) = first
+        && n >= 2
+    {
+        file.update(cx, |f, cx| f.list_unsent(n - 2, total - (n - 1), jnana_query::Unsent::Stopped, cx));
+    }
+}
+
+/// The refused statement's own `why` in `not_run`.
+const REFUSED_WHY: &str = "not sent: Jnana refused this statement (see error and the messages array in this answer), so nothing of it reached the server";
 
 /// What one or more runs of a file tab left: receipts in order, Messages,
 /// the last result shown, the first error.
@@ -1827,14 +2138,21 @@ async fn run_segments(
             file: true,
             connection: None,
         });
+        let start = first_of(&which);
         let one = run_once(file, which, reason, confirm, wait, window, cx).await?;
         if let (Some(n), Some(a @ (Asked::Confirmed | Asked::Declined | Asked::Unanswered))) = (at, one.asked) {
             all.dialog = Some((n, a));
         }
+        let failed = one.error_text.is_some() && !one.timed_out && one.held.is_none();
         let stop = one.timed_out || one.error_text.is_some() || one.held.is_some() || one.asked.is_some_and(|a| !matches!(a, Asked::Confirmed | Asked::OnCard));
         all.add(one);
         if stop {
-            all.unsent = segments.next().map(|w| first_of(&w));
+            // A failure or a refusal stops the run inside this part too: the
+            // statements after it here were never sent either, so the list
+            // starts at this part's first (those that ran are left out of it
+            // by the answer). Before phase 23 it started at the next part,
+            // and a refusal partway through a Run file listed nothing.
+            all.unsent = if failed { Some(start) } else { segments.next().map(|w| first_of(&w)) };
             break;
         }
     }
@@ -2195,14 +2513,14 @@ pub fn tool_list() -> Vec<Value> {
         }),
         json!({
             "name": "run_file",
-            "description": "Runs a file you opened in its tab, as the user's Run file would (or one statement of it, 1-based), after scrolling to and selecting what runs. Jnana's own questions (no WHERE, TRUNCATE, a statement that commits by itself) never stop your statements: the write card or Always allow writes decides, and the file runs to its end (confirmation.answer not_asked). A failure, or wait_ms ending, stops the run: what was never sent is in not_run, each with why; a statement that ran is never in not_run. While any question for the user is open in the window, other calls that act are refused with user_prompt_open. Refused on a read-only connection; there run its reads in your terminal instead. Reads run at once. Files can't be dry-run yet, so when what runs writes, the user is asked first (unless they always allow your writes here) on one write card in your terminal on this connection (open_terminal there first), before anything in the file runs: it covers every write you chose. Allow runs the file as above; Deny or Esc runs nothing at all, its reads included: status declined, no_answer or cancelled, card_covered (what the card covered) and not_run (every statement, each with why). A statement no server can parse (no statement verb) gets no card: the server's error comes back. name: one per statement that runs (a list for the whole file, null for one that already has a -- jnana: name); Jnana writes each above its statement before the run and names any you leave out. Returns status (done; failed when every statement that ran failed; completed_with_errors when some did; or running), failed (how many) and message (\"1 of 3 statements failed: …\") and, when a statement failed, error as run gives it (code, message, sqlstate/db_code, position, db_hint); statements: one entry per statement that ran, with its name, status, rows or rows_changed, message and elapsed_ms (the shown result's first 50 rows as TSV on its entry); names in order; Messages; naming (what happened to each name); and transaction as run gives it ({open: false} when none is open; when its writes wait for the user's Commit, call wait_transaction with this file).",
+            "description": "Runs a file you opened in its tab, as the user's Run file would (or one statement of it, 1-based), after scrolling to and selecting what runs. Jnana's own questions (no WHERE, TRUNCATE, a statement that commits by itself) never stop your statements: the write card or Always allow writes decides, and the file runs to its end (confirmation.answer not_asked). A failure, Jnana refusing a statement (nothing of it sent), or wait_ms ending, stops the run: what was never sent is in not_run, each with why (a refused statement says so); a statement that ran is never in not_run. While any question for the user is open in the window, other calls that act are refused with user_prompt_open. Refused on a read-only connection; there run its reads in your terminal instead. Reads run at once. Files can't be dry-run yet, so when what runs writes, the user is asked first (unless they always allow your writes here) on one write card in your terminal on this connection (open_terminal there first), before anything in the file runs: it covers every write you chose. Allow runs the file as above; Deny or Esc runs nothing at all, its reads included: status declined, no_answer or cancelled, card_covered (what the card covered) and not_run (every statement, each with why). A statement no server can parse (no statement verb) gets no card: the server's error comes back. name: one per statement that runs (a list for the whole file, null for one that already has a -- jnana: name); Jnana writes each above its statement before the run and names any you leave out. Returns status (done; failed when every statement that ran failed; completed_with_errors when some did; or running), failed (how many) and message (\"1 of 3 statements failed: …\") and, when a statement failed, error as run gives it (code, message, sqlstate/db_code, position, db_hint); statements: one entry per statement that ran, with its name, status, rows or rows_changed, message and elapsed_ms (the shown result's first 50 rows as TSV on its entry); names in order; messages (what Jnana said about the run: tone, title, body); naming (what happened to each name); and transaction as run gives it ({open: false} when none is open; when its writes wait for the user's Commit, call wait_transaction with this file).",
             "inputSchema": { "type": "object", "properties": {
                 "file": file, "statement": { "type": "integer" }, "wait_ms": { "type": "integer" }, "name": super::names::schema(), "reason": reason,
             }, "required": ["reason"] },
         }),
         json!({
             "name": "release_file",
-            "description": "Gives a file tab you opened or adopted (the user's scratch, say) back to the user when you are done with it: it is theirs again (list_tabs: opened_by the user), its agent strip goes, and you no longer edit or run it. Your edits stay. A tab you still work in stays yours until you release it or your session ends.",
+            "description": "Gives a file tab you opened or adopted (the user's scratch, say) back to the user when you are done with it: it is theirs again (list_tabs: opened_by the user), its agent strip gives way to \"Yours · {you} released this file at 15:20. Its edits stay; undo them with ⌘Z.\", the release is a step in Activity (step in the answer), and you no longer edit or run it. Your edits stay. A tab you still work in stays yours until you release it or your session ends.",
             "inputSchema": { "type": "object", "properties": { "file": file, "reason": reason }, "required": ["file"] },
         }),
         json!({
@@ -2224,14 +2542,66 @@ pub fn tool_list() -> Vec<Value> {
                 "reason": reason,
             } },
         }),
+        json!({
+            "name": "move_file",
+            "description": "Moves a .sql file into another folder of the connection's Jnana folder, keeping its name, as the user's Move to… in Scripts does: the file shows in its tab, in front, the move is a step in Activity, and its open tabs follow it. folder is relative to the Jnana folder (\"\" for the Jnana folder itself); a folder that doesn't exist yet is made (created_folder: true). Refused (nothing moves): a file outside the Jnana folder, a table tab's script, the folder it is already in, a file of that name already there, a file another agent works in (not_yours), a file that is running (busy). Returns step, status moved, from and to (relative), path, handle and file.",
+            "inputSchema": { "type": "object", "properties": {
+                "file": file,
+                "path": { "type": "string", "description": "A file in the connection's Jnana folder, like reports/old_totals.sql (instead of file)" },
+                "folder": { "type": "string", "description": "Where it goes, relative to the Jnana folder, like reports/daily" },
+                "connection": { "type": "string", "description": "With path: the connection's name or id. Default: your terminal's." },
+                "reason": reason,
+            }, "required": ["folder"] },
+        }),
+        json!({
+            "name": "rename_file",
+            "description": "Renames a .sql file in its folder, as the user's Rename in Scripts does (.sql is added when new_name has no extension): the file shows in its tab, in front, the rename is a step in Activity, and its open tabs follow it. Refused (nothing changes): a file outside the connection's Jnana folder, a table tab's script, a name with a slash, a name already taken in that folder, a file another agent works in (not_yours), a file that is running (busy). Returns step, status renamed, from and to (relative), path, handle and file.",
+            "inputSchema": { "type": "object", "properties": {
+                "file": file,
+                "path": { "type": "string", "description": "A file in the connection's Jnana folder, like reports/old_totals.sql (instead of file)" },
+                "new_name": { "type": "string", "description": "Its new name, like weekly_totals.sql" },
+                "connection": { "type": "string", "description": "With path: the connection's name or id. Default: your terminal's." },
+                "reason": reason,
+            }, "required": ["new_name"] },
+        }),
     ]
 }
 
 #[cfg(test)]
 mod tests {
-    use super::{Code, edit_args, file_in, pick_table};
+    use super::{Code, edit_args, file_in, name_author, pick_table, written_names};
     use serde_json::json;
     use std::path::Path;
+
+    /// QA Run 23 defect 4, one layer down: a name Jnana generated for a
+    /// statement the agent left unnamed is recorded as Jnana's, as the agent
+    /// is told (`named_by: jnana`); the agent's own by its registered name.
+    #[test]
+    fn a_name_is_recorded_by_whoever_the_agent_was_told_named_it() {
+        use jnana_db::history::NamedBy;
+        let jnana = vec!["Count of open orders".to_string()];
+        assert_eq!(name_author("Count of open orders", "LedgerBot", &jnana), NamedBy::Jnana);
+        assert_eq!(name_author("Refunds this week", "LedgerBot", &jnana), NamedBy::Agent("LedgerBot".into()));
+    }
+
+    /// QA Run 23 defect 4: a new file's names are recorded with who wrote
+    /// each, as the agent was told: its own names the agent's, the ones
+    /// Jnana filled in Jnana's. None is left for a run to store as the
+    /// user's.
+    #[test]
+    fn a_new_files_names_are_recorded_as_the_agent_was_told() {
+        use super::super::names::{NamedBy, fill, only_names, write_into};
+        let engine = jnana_db::Engine::Postgres;
+        let given = "select count(*) from orders;\nselect * from refunds;\n";
+        let args = json!({ "name": ["Open orders"] });
+        let filled = fill(&args, given, engine).unwrap();
+        let (text, _) = write_into(given, &only_names(&filled), engine);
+        let recorded = written_names(&text, &filled, engine);
+        assert_eq!(recorded.len(), 2, "{recorded:?}");
+        assert_eq!((recorded[0].1.as_str(), recorded[0].2), ("Open orders", NamedBy::Agent));
+        assert_eq!(recorded[1].2, NamedBy::Jnana, "Jnana's name stays Jnana's");
+        assert!(recorded[0].0.contains("from orders"), "with the statement it names");
+    }
 
     /// QA blocker: `open_table("orders")` opened `"".orders`. A name alone
     /// is the current schema's, else the only schema's; missing or
@@ -2493,7 +2863,7 @@ mod tests {
         use gpui_kit::{AppContext as _, Entity, TestAppContext, VisualTestContext};
         use jnana_db::{Engine, Gated, Reason};
         use jnana_query::QueryTab;
-        use jnana_query::test_support::{affected, rows};
+        use jnana_query::test_support::{affected, failed, rows};
         use std::cell::RefCell;
         use std::rc::Rc;
         use std::sync::OnceLock;
@@ -2511,6 +2881,20 @@ mod tests {
         }
 
         fn file_tab(cx: &mut TestAppContext) -> (Entity<QueryTab>, VisualTestContext, Sent, gpui_kit::AnyWindowHandle) {
+            file_tab_stopping(cx, None)
+        }
+
+        /// How a part of the file stops, at the statement holding the text.
+        #[derive(Clone, Copy)]
+        enum Stop {
+            /// Jnana refuses the whole part: nothing of it is sent.
+            Refuse(&'static str),
+            /// The server fails that statement; the part stops there.
+            Fail(&'static str),
+        }
+
+        /// [`file_tab`], with one part stopping as `stop` says.
+        fn file_tab_stopping(cx: &mut TestAppContext, stop: Option<Stop>) -> (Entity<QueryTab>, VisualTestContext, Sent, gpui_kit::AnyWindowHandle) {
             static CONFIG: OnceLock<std::path::PathBuf> = OnceLock::new();
             CONFIG.get_or_init(|| {
                 let dir = std::env::temp_dir().join(format!("jnana-app-run-file-{}", std::process::id()));
@@ -2545,6 +2929,13 @@ mod tests {
             let log = sent.clone();
             tab.update(&mut vcx, |t, _| {
                 t.simulate(Rc::new(move |script: &str, statement: Option<usize>, confirmed: bool| {
+                    if let Some(Stop::Refuse(word)) = stop.filter(|s| matches!(s, Stop::Refuse(w) if script.contains(*w))) {
+                        return Some(Gated::Refused(jnana_db::Refusal {
+                            reason: jnana_db::RefuseReason::OutsideTransaction { verb: word.into() },
+                            statement: word.into(),
+                            message: format!("{word} can’t run inside a transaction, so it was not run."),
+                        }));
+                    }
                     log.borrow_mut().push((script.to_string(), statement, confirmed));
                     if script.contains("UPDATE") && !confirmed {
                         return Some(Gated::confirm_for_test(vec![unbounded()], 7));
@@ -2552,6 +2943,13 @@ mod tests {
                     let mut events = Vec::new();
                     for (i, s) in jnana_db::sql::split_statements(script, Engine::Postgres).iter().enumerate() {
                         let sql = s.trim().trim_end_matches(';').trim();
+                        if let Some(Stop::Fail(word)) = stop
+                            && sql.contains(word)
+                        {
+                            // The server stops the part at its error.
+                            events.extend(failed(i, sql, "relation \"nope\" does not exist"));
+                            break;
+                        }
                         if sql.starts_with("UPDATE") {
                             events.extend(affected(i, sql, 9));
                         } else {
@@ -2638,5 +3036,106 @@ mod tests {
             assert_eq!(all.ran.iter().map(|r| r.statement).collect::<Vec<_>>(), [Some(0), Some(1), Some(2), Some(3), Some(4)], "each statement once, to the end");
             assert_eq!(all.ran[2].affected, Some(9));
         }
+
+        /// Phase 23: Jnana refusing a part of the file partway (nothing of
+        /// it sent) stops the run there, and the agent is told what didn't
+        /// run from that part's first statement, not from the part after
+        /// it (there is none here, so the old answer listed nothing).
+        #[gpui_kit::test]
+        fn a_refusal_partway_lists_its_part_as_not_run(cx: &mut TestAppContext) {
+            let (tab, mut vcx, sent, window) = file_tab_stopping(cx, Some(Stop::Refuse("SELECT 4")));
+            let run = start(&tab, window, &mut vcx);
+            let all = finished(&mut vcx, &run);
+            assert!(all.error_text.is_some(), "the refusal is the run's error");
+            assert_eq!(all.unsent, Some(4), "listed from the refused part's first statement");
+            assert_eq!(all.ran.iter().map(|r| r.statement).collect::<Vec<_>>(), [Some(0), Some(1), Some(2)], "what ran before it, and nothing after");
+            assert!(!sent.borrow().iter().any(|s| s.0.contains("SELECT 4") || s.0.contains("SELECT 5")), "nothing of the refused part was sent");
+            let agent = super::super::unsent_json(&statements(), &all);
+            assert_eq!(agent.first().map(|v| v["why"].clone()), Some(serde_json::json!(super::super::REFUSED_WHY)), "the refused one says so");
+            assert_eq!(the_two_accounts(&tab, &mut vcx, &all), (vec![5], vec![5]));
+        }
+
+        /// What didn't run, as each side says it: the statement numbers
+        /// (1-based) of the agent's `not_run`, and of the tab's "Not run"
+        /// rows in its Activity, both in order.
+        ///
+        /// One difference is by design and left out here: a **refused**
+        /// statement is in the agent's `not_run` (with its own why), while
+        /// the panel gives it the refusal's own row ("Not sent", the
+        /// refusal's words), not a "Not run" row. Both account for it; the
+        /// refusal row is asserted on its own where it is built.
+        ///
+        /// It first does what run_file does after its parts: lists in the
+        /// tab what it never sent (these tests drive `run_segments` alone).
+        fn the_two_accounts(tab: &Entity<QueryTab>, vcx: &mut VisualTestContext, all: &FileRun) -> (Vec<usize>, Vec<usize>) {
+            let file = tab.clone();
+            vcx.update(|_, cx| super::super::list_unsent_in_tab(&file, &statements(), all, cx));
+            vcx.run_until_parked();
+            let agent: Vec<usize> = super::super::unsent_json(&statements(), all)
+                .iter()
+                .filter(|v| v["why"] != serde_json::json!(super::super::REFUSED_WHY))
+                .filter_map(|v| v["statement"].as_u64().map(|n| n as usize))
+                .collect();
+            // By the rows' keys, not their words: the words differ by why
+            // (a stop, or the agent no longer waiting), the statements not.
+            let panel = tab.read_with(vcx, |t, _| t.not_run_numbers_for_test());
+            (agent, panel)
+        }
+
+        /// wait_ms ending: the part running goes on, so nothing of it is
+        /// listed; the parts after it were never sent, and both sides name
+        /// them. Staged from the FileRun run_file sees (a simulated run
+        /// ends at once, so it can't outlast wait_ms): statement 3 still
+        /// running, the part from 4 never sent.
+        #[gpui_kit::test]
+        fn the_parts_after_a_wait_that_ended_are_told_the_same_both_ways(cx: &mut TestAppContext) {
+            let (tab, mut vcx, _sent, _window) = file_tab(cx);
+            let all = FileRun { timed_out: true, unsent: Some(4), ..FileRun::default() };
+            assert_eq!(the_two_accounts(&tab, &mut vcx, &all), (vec![4, 5], vec![4, 5]));
+        }
+
+        /// The server failing a statement partway through a part: the rest
+        /// of that part never reached it, and both sides name the same
+        /// statements (the failed one ran, so neither lists it).
+        #[gpui_kit::test]
+        fn a_failure_inside_the_last_part_is_told_the_same_both_ways(cx: &mut TestAppContext) {
+            let (tab, mut vcx, _sent, window) = file_tab_stopping(cx, Some(Stop::Fail("SELECT 4")));
+            let run = start(&tab, window, &mut vcx);
+            let all = finished(&mut vcx, &run);
+            assert!(all.error_text.is_some(), "the failure is the run's error");
+            assert_eq!(the_two_accounts(&tab, &mut vcx, &all), (vec![5], vec![5]));
+        }
+
+        /// A failure in the **first** part: run_file then never sends the
+        /// parts after it (the answered UPDATE and the last two SELECTs),
+        /// so they too did not run, and both sides name 2 to 5. The tab's
+        /// own rows cover only the part it was running (the later parts were
+        /// never a run of the tab's), so run_file lists the rest in the same
+        /// rows (`list_unsent_in_tab`). Before that the panel named only 2:
+        /// the user was never told 3 to 5 didn't run (the coordinator's
+        /// ruling: the panel was the side giving a short account).
+        #[gpui_kit::test]
+        fn a_failure_before_later_parts_is_told_the_same_both_ways(cx: &mut TestAppContext) {
+            let (tab, mut vcx, sent, window) = file_tab_stopping(cx, Some(Stop::Fail("SELECT 1")));
+            let run = start(&tab, window, &mut vcx);
+            let all = finished(&mut vcx, &run);
+            assert!(!sent.borrow().iter().any(|s| s.0.contains("UPDATE")), "the later parts were never sent");
+            assert_eq!(the_two_accounts(&tab, &mut vcx, &all), (vec![2, 3, 4, 5], vec![2, 3, 4, 5]));
+        }
+
+        // Not compared here, and why:
+        // - A held COMMIT: run_file's `not_run` for it is built from
+        //   `HeldCommit` (the COMMIT and the `rest` after it); the tab's
+        //   rows come from its own `tell_held_commit`. Staging it needs a
+        //   Confirm-commits connection with an open transaction, which this
+        //   simulator does not do, so the two are not yet compared: a gap,
+        //   not a proof that they agree.
+        // - A declined confirmation: an agent's file run never meets the
+        //   tab's own confirmation (every statement goes answered, see
+        //   `an_agents_file_run_asks_nothing_and_runs_to_the_end`); a
+        //   denied write card runs nothing at all, before the tab runs, so
+        //   the panel has no run to list and `not_run` lists every
+        //   statement (file_stopped). The card says what was denied.
+        // (wait_ms ending is compared above, from a staged FileRun.)
     }
 }

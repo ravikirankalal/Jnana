@@ -4505,6 +4505,62 @@ mod ui_tests {
         });
     }
 
+    /// Phase 23: a transaction whose COMMIT was on the wire when its session
+    /// ended arrives as `TxnEnded(Unknown)`. The terminal forgets it (its
+    /// record of the open transaction is cleared) and marks its blocks with
+    /// no ending: never Committed, never Rolled back (showing "outcome
+    /// unknown" is a later phase, docs/PHASE23.md). Through the registry
+    /// event itself, on a real session: needs the local test Postgres
+    /// (postgres/jnana@localhost:5432/shop); skipped without it. Writes only
+    /// to a temp table, in a transaction never committed.
+    #[gpui_kit::test]
+    fn an_unknown_commit_outcome_marks_no_ending(cx: &mut TestAppContext) {
+        const SERVER: &str = "127.0.0.1:5432";
+        if std::net::TcpStream::connect_timeout(&SERVER.parse().expect("an address"), std::time::Duration::from_millis(300)).is_err() {
+            eprintln!("skipped: no local Postgres at {SERVER}");
+            return;
+        }
+        let (window, _first) = open_tab(cx);
+        let mut p = jnana_db::ConnectionProfile::new(jnana_db::Engine::Postgres);
+        p.name = "Shop Unknown".into();
+        p.host = "127.0.0.1".into();
+        p.port = 5432;
+        p.database = "shop".into();
+        p.user = "postgres".into();
+        p.password = "jnana".into();
+        let id = p.id;
+        cx.update(|cx| jnana_connections::ProfileStore::global(cx).update(cx, |s, cx| s.save(p, cx)));
+        let tab = cx
+            .update_window(window, |_, window, cx| cx.new(|cx| TerminalTab::new(Uuid::new_v4(), id, true, window, cx)))
+            .expect("the test window is open");
+        tab.update(cx, |t, cx| t.open_now(cx));
+        let opened = pump_until(cx, 30, |cx| tab.read_with(cx, |t, _| t.link_state() == super::super::LinkState::Open));
+        assert!(opened, "opens: {}", tab.read_with(cx, |t, cx| seen_now(t, cx)));
+        for sql in ["create temp table jnana_p23_unknown (x int);", "begin;", "insert into jnana_p23_unknown values (1);"] {
+            cx.update_window(window, |_, window, cx| tab.update(cx, |t, cx| t.submit(sql, window, cx))).expect("the test window is open");
+            let done = pump_until(cx, 30, |cx| tab.read_with(cx, |t, _| !t.is_running()));
+            assert!(done, "{sql}: {}", tab.read_with(cx, |t, cx| seen_now(t, cx)));
+        }
+        let (key, txn) = tab.read_with(cx, |t, cx| {
+            let key = t.session_key().expect("its session");
+            let txn = ConnectionRegistry::global(cx).read(cx).txn(key).map(|i| i.id).expect("the transaction is open");
+            (key, txn)
+        });
+        assert!(tab.read_with(cx, |t, _| t.txn_block.is_some()), "the terminal holds the open transaction");
+        let ending = jnana_connections::TxnEnding::Unknown { txn, statements: 1, rows_changed: 1 };
+        cx.update(|cx| ConnectionRegistry::global(cx).update(cx, |_, cx| cx.emit(jnana_connections::RegistryEvent::TxnEnded(key, ending))));
+        cx.run_until_parked();
+        tab.read_with(cx, |t, cx| {
+            let seen = seen_now(t, cx);
+            assert!(t.txn_block.is_none(), "its record of the open transaction is cleared: {seen}");
+            assert!(t.blocks.iter().all(|b| b.txn_end.is_none()), "no block gets an ending (neither committed nor rolled back): {seen}");
+            assert!(t.rolled_back_note().is_none(), "no automatic-rollback note: {seen}");
+        });
+        // Leave nothing open on the server.
+        cx.update_window(window, |_, window, cx| tab.update(cx, |t, cx| t.submit("rollback;", window, cx))).expect("the test window is open");
+        pump_until(cx, 30, |cx| tab.read_with(cx, |t, _| !t.is_running()));
+    }
+
     /// ER12 (QA Run 12 continued, defect 11): while its first open is in
     /// flight (an agent's open_terminal) the margin says Connecting… and
     /// the prompt "Opening …", never a live-looking prompt; a new attempt

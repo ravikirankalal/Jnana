@@ -1,6 +1,7 @@
-//! Query tabs: the SQL editor, running and cancelling statements, the results
-//! grid and the Messages list. The Activity output is the pane the shell
-//! registers (`jnana_ui::panes`).
+//! Query tabs: the SQL editor, running and cancelling statements, and the
+//! results grid with its Activity docked under it (phase 23) — the pane the
+//! shell registers (`jnana_ui::panes`), scoped to the tab, plus the tab's
+//! own rows for what never reached a server.
 
 mod allow;
 mod complete;
@@ -41,9 +42,11 @@ pub use statements::StatementKind;
 pub use messages::{Detail, Message, Problem, Tone};
 pub use table_load::{LoadProblem, LoadProblemKind};
 pub use edit::{EditSession, ReviewEvent, ReviewOutcome, ReviewPanel, ReviewResult, ReviewView};
-pub use table_query::{AgentFilter, EditAvailability, PendingChange, PendingKind, TableRows, filter_op, not_null_error};
+pub use table_query::{AgentFilter, EditAvailability, PendingChange, PendingKind, StaleRows, TableRows, filter_op, not_null_error};
 pub use table_state::TableState;
 pub use tab::{AgentTableOpened, CodeRunStep, DeleteAnswer, DeleteRefusal, TABLE_TAB_HAS_NO_EDITOR};
+/// Why a file's statements were never sent ([`QueryTab::list_unsent`]).
+pub use tab::not_sent::Unsent;
 pub use tab::{confirmation_buttons, confirmation_question, CONFIRM_CANCEL, AgentNameOutcome, ConfirmAnswer, ConfirmInfo, GutterBadge, HeldCommit, LineEdit, LostStrip, NotRestored, OutputKind, OutputReceipt, QueryTab, QueryTabEvent, Replay, ShowStatementHistory, TableTarget};
 /// Fixtures for headless UI tests: a run without a database. See
 /// [`QueryTab::replay_run`].

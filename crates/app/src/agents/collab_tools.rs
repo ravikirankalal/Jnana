@@ -514,7 +514,10 @@ fn close_terminal(client: ClientId, args: &Value, t: &Target, cx: &mut AsyncApp)
     });
     close_refusal(&title, running, writes, force, production)?;
     if running {
-        cx.update(|cx| tab.update(cx, |tb, cx| tb.cancel(cx)));
+        // Phase 23: the agent's stop, by its registered name, never the
+        // user's or the program's. Unregistered, nothing is closed.
+        let by = cx.update(|cx| super::Hub::global(cx).read(cx).cancelled_by(client)).ok_or_else(super::identity::needs_name)?;
+        cx.update(|cx| tab.update(cx, |tb, cx| tb.cancel_by(by, cx)));
     }
     // SAFETY: a write waiting for the user's Run it never outlives its
     // terminal; the answer says which requests went.

@@ -38,7 +38,10 @@ pub enum ConnStatus {
     Idle,
     Connecting,
     Connected,
-    /// Connecting failed; the server's message, verbatim.
+    /// Connecting failed: whatever the driver reported, as text. That may be
+    /// the server's own message or a transport or operating-system error
+    /// ("connection refused (os error 61)"), and nothing here tells which:
+    /// never present it as the server's words.
     Failed(String),
 }
 

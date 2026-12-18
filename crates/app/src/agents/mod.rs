@@ -197,6 +197,14 @@ impl Hub {
         }
     }
 
+    /// Phase 23: who an agent's stop names in Activity ("Stopped by
+    /// LedgerBot"): its session's **registered** name only, never the
+    /// program's. `None` before `register` (every tool is refused then).
+    pub(crate) fn cancelled_by(&self, id: ClientId) -> Option<jnana_db::CancelledBy> {
+        let name = self.sessions.of_client(id)?.identity.name.clone()?;
+        Some(jnana_db::CancelledBy::Agent(name.into()))
+    }
+
     /// 17g: client `id`'s session identity (name, purpose, folder,
     /// start), with its program name and path, for the agent's details.
     pub fn identity_of(&self, id: ClientId) -> Option<(identity::Identity, String, String)> {
@@ -433,6 +441,35 @@ impl Hub {
         tab.update(cx, |f, cx| f.set_agent_strip(None, cx));
         cx.notify();
         had
+    }
+
+    /// Phase 23: the agent other than `id` working in a tab on `path` (or a
+    /// file under it) now, by its name as the user knows it. `move_file`
+    /// and `rename_file` refuse such a file, as they refuse the user's
+    /// typing.
+    pub(crate) fn file_held_by_other(&self, id: ClientId, path: &std::path::Path, cx: &App) -> Option<String> {
+        let mine = self.session_token(id);
+        self.live.iter().filter(|(token, _)| Some(*token) != mine.as_ref()).find_map(|(token, live)| {
+            let holds = live.files.iter().filter_map(WeakEntity::upgrade).any(|f| f.read(cx).file_path().is_some_and(|p| p.starts_with(path)));
+            holds.then(|| self.sessions.get(token).map(|s| s.label().to_string()).unwrap_or_else(|| "another agent".into()))
+        })
+    }
+
+    /// Phase 23: a file moved or renamed: the sessions that keep it (to
+    /// resume) keep its new path.
+    pub(crate) fn file_moved(&mut self, from: &std::path::Path, to: &std::path::Path) {
+        let mut changed = false;
+        for rec in self.sessions.all_mut() {
+            for p in rec.files.iter_mut() {
+                if let Ok(rest) = p.strip_prefix(from) {
+                    *p = if rest.as_os_str().is_empty() { to.to_path_buf() } else { to.join(rest) };
+                    changed = true;
+                }
+            }
+        }
+        if changed {
+            sessions::save(&self.sessions);
+        }
     }
 
     pub(crate) fn adopt_file(&mut self, token: &str, tab: &Entity<jnana_query::QueryTab>) {

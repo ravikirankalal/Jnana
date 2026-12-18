@@ -75,7 +75,9 @@ const COMPONENTS: &[(&str, &[&str])] = &[
     // Phase 23: the query tab's lines, shared with the table tab and the
     // Scripts panel.
     ("BottomLine::new", &["count", "hint", "paging", "end", "text"]),
-    ("ActivityRunRow::new", &["server", "selected", "on_select", "on_menu", "details", "shown_server"]),
+    ("ActivityRunRow::new", &["server", "note", "ended", "selected", "on_select", "on_menu", "details", "shown_server", "not_sent_word", "is_loud"]),
+    ("ActivityRunRow::not_sent", &["statement", "sentence", "action", "not_run", "selected", "on_select", "on_menu", "details", "not_sent_word", "is_loud"]),
+    ("ActivityRunRow::transaction", &["sentence", "action", "time", "selected", "on_select", "on_menu", "details", "not_sent_word", "is_loud"]),
     ("AgentStrip::new", &["chip", "allowed", "step", "more", "run"]),
     ("AgentStrip::released", &[]),
     ("FolderPicker::new", &["picked", "on_pick", "on_new_folder"]),

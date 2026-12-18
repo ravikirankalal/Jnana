@@ -25,7 +25,7 @@ use gpui_kit::{App, Context, SharedString, Window};
 use jnana_connections::ConnectionRegistry;
 use jnana_db::{ConfirmToken, Confirmation, Reason, Refusal, RefuseReason, RunRequest};
 
-use super::{ConfirmAnswer, OutputKind, QueryTab, QueryTabEvent};
+use super::{ConfirmAnswer, QueryTab, QueryTabEvent};
 use crate::messages;
 use crate::txn;
 
@@ -253,7 +253,13 @@ impl QueryTab {
             && !stop.prefix
         {
             self.messages.push(messages::stopped_at_confirmation(stop.at + 1, stop.rest, false));
-            self.output_kind = OutputKind::Messages;
+            // Nothing of it reached the server: the tab's own Activity says
+            // so, where there is no run row to say it (phase 23).
+            let sql = self.statement_sql(stop.at, cx);
+            self.push_not_sent(super::not_sent::stopped_at_confirmation(stop.at + 1, stop.rest).statement(sql), cx);
+            // Then one row per statement that was still waiting its turn, so
+            // the user sees which they were, not only how many.
+            self.push_not_run_after(stop.at, stop.rest, cx);
         }
         // An agent's COMMIT after it was held back too.
         self.tell_held_commit(cx);
@@ -262,13 +268,19 @@ impl QueryTab {
         cx.notify();
     }
 
-    /// Shows a refused run in Messages: nothing of it was sent.
+    /// Shows a refused run: nothing of it was sent. The user reads it as a
+    /// row in the tab's docked Activity, which opens on it; the agent reads
+    /// the same words through `messages` (phase 23).
     pub(super) fn show_refusal(&mut self, refusal: &Refusal, cx: &mut Context<Self>) {
-        self.messages.push(messages::for_refusal(refusal));
+        let message = messages::for_refusal(refusal);
+        // The gate refused it: it was never sent, so it is the tab's own
+        // row, never a row in the statement log (phase 23).
+        let note = message.note.clone().unwrap_or_else(|| messages::NOTHING_SENT.to_string());
+        self.push_not_sent(super::not_sent::for_refusal(refusal, &note), cx);
+        self.messages.push(message);
         if refusal.reason == RefuseReason::SessionLost {
             self.keep_one_reconnect();
         }
-        self.output_kind = OutputKind::Messages;
         cx.notify();
     }
 }
