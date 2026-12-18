@@ -141,6 +141,12 @@ pub struct Hub {
     /// and each connection it held (and `None`): its rows keep that name
     /// after it left, never the program's ("Claude Code connected").
     left_names: std::collections::HashMap<(String, Option<uuid::Uuid>), String>,
+    /// Board AG: an agent has connected since Jnana started. From then the
+    /// Agent icon and panel stay on every connection for the rest of the
+    /// run (grey while none is connected).
+    ever_connected: bool,
+    /// The client saying goodbye now (its leave is clean, not a drop).
+    ending: Option<ClientId>,
 }
 
 struct GlobalHub(Entity<Hub>);
@@ -355,6 +361,7 @@ impl Hub {
         let id = self.next;
         let now = chrono::Utc::now();
         self.clients.push(Client { id, name: name.clone(), path: path.clone(), stream });
+        self.ever_connected = true;
         let resumed = session.as_deref().is_some_and(|token| self.sessions.attach(token, &name, &path, id, now).is_ok());
         let token = if resumed { session.expect("resumed") } else { self.sessions.issue(&name, &path, id, now) };
         // 17g: the folder its program runs in, as read now from its process.
@@ -483,7 +490,11 @@ impl Hub {
         let files: Vec<Entity<jnana_query::QueryTab>> =
             live.map(|l| l.files.iter().filter_map(WeakEntity::upgrade).filter(|f| f.read(cx).connection(cx) == Some(connection)).collect()).unwrap_or_default();
         // B2 (Run 7): the session's registered name, as the user knows it.
-        Some(release::Hold { token: s.token.clone(), agent: s.label().to_string(), since, left: s.left(), terminals, files })
+        // QA Run 12 (defect 8): "left a transaction open" only while it is
+        // away and that transaction is still open.
+        let txn_open = terminals.iter().any(|t| t.read(cx).agent_own_txn().is_some() && t.read(cx).txn(cx).is_some());
+        let left_txn = s.left().is_some() && s.left_txn.contains(&connection) && txn_open;
+        Some(release::Hold { token: s.token.clone(), agent: s.label().to_string(), since, left: s.left(), left_txn, dropped: s.dropped(), terminals, files })
     }
 
     /// Release: session `token`'s files on `connection` leave it, as they
@@ -514,7 +525,7 @@ impl Hub {
     /// Release (the strip or the Agent page): no session holds
     /// `connection` any more.
     pub(crate) fn release_connection(&mut self, connection: uuid::Uuid, cx: &mut Context<Self>) {
-        let tokens = self.sessions.release(connection);
+        let tokens = self.sessions.release(connection, chrono::Utc::now());
         // 17b: a code run working there ends ("Ended: you released the connection").
         cx.defer(move |cx| code::connection_released(connection, cx));
         for token in &tokens {
@@ -666,6 +677,9 @@ impl Hub {
     /// Client `id` (agent `name`) is gone, its socket closed: what its
     /// leaving does to its tabs, the log and its session.
     fn client_left(&mut self, id: ClientId, name: &str, cx: &mut Context<Self>) {
+        // Run 12d: the log and the panel say its registered name ("Qa32Bot
+        // left"), never its program's (still attached here: detached below).
+        let shown = self.sessions.of_client(id).map(|s| s.label().to_string()).unwrap_or_else(|| name.to_string());
         if let Some(live) = self.live_of(id) {
             let (terminals, files): (Vec<_>, Vec<_>) =
                 (live.terminals.iter().filter_map(WeakEntity::upgrade).collect(), live.files.iter().filter_map(WeakEntity::upgrade).collect());
@@ -673,7 +687,14 @@ impl Hub {
                 // Its write waiting for Run it is cancelled: never run for
                 // an agent that left (it hears so when it resumes).
                 approval::cancel_approvals(&tab, "the agent disconnected", cx);
-                tab.update(cx, |t, cx| t.set_agent_connected(false, cx));
+                tab.update(cx, |t, cx| {
+                    t.set_agent_connected(false, cx);
+                    // QA Run 12 (defect 7): a terminal it left never says
+                    // it is working in it ("reconnected this terminal …
+                    // and is working in it"): its usual "not connected"
+                    // copy instead.
+                    t.set_strip_note(None, cx);
+                });
             }
             for file in files {
                 file.update(cx, |f, cx| f.set_agent_strip(None, cx));
@@ -682,7 +703,10 @@ impl Hub {
         // "Claude Code left (its session ended)" where it was working,
         // unless another client of that name still is.
         if !self.clients.iter().any(|c| c.name == name) {
-            crate::agent_steps::AgentSteps::global(cx).update(cx, |s, cx| s.left(name, cx));
+            // QA Run 11b: a drop can resume until its grace ends; a clean
+            // leave (goodbye) cannot.
+            let until = (self.ending != Some(id)).then(|| chrono::Local::now() + chrono::Duration::from_std(sessions::GRACE).expect("grace"));
+            crate::agent_steps::AgentSteps::global(cx).update(cx, |s, cx| s.left(name, &shown, until, cx));
         }
         self.resumed.remove(&id);
         // The answers kept for its uncollected requests go with it.
@@ -703,9 +727,34 @@ impl Hub {
     /// stay the user's. The tokens that ended.
     fn end(&mut self, id: ClientId, cx: &mut Context<Self>) -> Vec<String> {
         let token = self.session_token(id);
+        // QA Run 11b: a terminal with its own transaction open stays held
+        // (the panel and pill say so); every other terminal is the user's.
+        let mut txn: Vec<uuid::Uuid> = Vec::new();
+        let mut freed: Vec<Entity<TerminalTab>> = Vec::new();
+        if let Some(live) = token.as_deref().and_then(|t| self.live.get(t)) {
+            for tab in live.terminals.iter().filter_map(WeakEntity::upgrade) {
+                let t = tab.read(cx);
+                if t.agent_own_txn().is_some() {
+                    if !txn.contains(&t.connection()) {
+                        txn.push(t.connection());
+                    }
+                } else {
+                    freed.push(tab.clone());
+                }
+            }
+        }
+        self.ending = Some(id);
         self.remove(id, cx);
+        self.ending = None;
         if let Some(s) = token.as_deref().and_then(|t| self.sessions.get_mut(t)) {
-            s.end_now(chrono::Utc::now());
+            s.end_clean(chrono::Utc::now(), txn.clone());
+        }
+        if !txn.is_empty() {
+            let freed: Vec<Entity<TerminalTab>> = freed.into_iter().filter(|t| !txn.contains(&t.read(cx).connection())).collect();
+            for tab in freed {
+                tab.update(cx, |t, cx| t.set_agent_holds(false, cx));
+            }
+            sessions::save(&self.sessions);
         }
         self.expire(cx)
     }
@@ -1340,6 +1389,50 @@ pub fn leave_for_test(cx: &mut App) {
     });
 }
 
+/// For the headless tests (QA Run 11b): [`hold_for_test`]'s agent says
+/// goodbye (a clean leave): its session ends at once unless a terminal of
+/// its own has its transaction open.
+#[doc(hidden)]
+pub fn goodbye_for_test(cx: &mut App) {
+    let Some(hub) = Hub::try_global(cx) else { return };
+    hub.update(cx, |h, cx| {
+        let Some((token, name)) = h.sessions.of_client(TEST_CLIENT).map(|s| (s.token.clone(), s.name.clone())) else { return };
+        let txn: Vec<uuid::Uuid> = h
+            .live
+            .get(&token)
+            .map(|l| l.terminals.iter().filter_map(WeakEntity::upgrade).filter(|t| t.read(cx).agent_own_txn().is_some()).map(|t| t.read(cx).connection()).collect())
+            .unwrap_or_default();
+        h.ending = Some(TEST_CLIENT);
+        h.client_left(TEST_CLIENT, &name, cx);
+        h.ending = None;
+        if let Some(s) = h.sessions.get_mut(&token) {
+            s.end_clean(chrono::Utc::now(), txn);
+        }
+        let gone = h.expire(cx);
+        drop(gone);
+    });
+}
+
+/// For the headless tests (Run 12d): [`hold_for_test`]'s agent registers
+/// `name` (17g), as `register` does.
+#[doc(hidden)]
+pub fn register_name_for_test(name: &str, cx: &mut App) {
+    let Some(hub) = Hub::try_global(cx) else { return };
+    hub.update(cx, |h, _| {
+        let Some(token) = h.sessions.of_client(TEST_CLIENT).map(|s| s.token.clone()) else { return };
+        if let Some(s) = h.sessions.get_mut(&token) {
+            s.identity.name = Some(name.to_string());
+        }
+    });
+}
+
+/// For the headless tests (the stuck-terminal fix): what a call that runs
+/// `sql` in `tab` answers at once on a lost or connecting terminal.
+#[doc(hidden)]
+pub fn not_connected_for_test(tab: &Entity<TerminalTab>, sql: &str, cx: &App) -> Option<Value> {
+    tools::not_connected_answer(tab, sql, cx)
+}
+
 /// For the headless tests (QA round 2, item 6): [`hold_for_test`]'s agent
 /// calls `wait` on request `id` (no waiting): its answer, or its error as
 /// the agent gets it.
@@ -1856,6 +1949,49 @@ pub fn connected_line(agent: &str) -> String {
 /// status bar's top line turn the accent colour).
 pub fn any_connected(cx: &App) -> bool {
     Hub::try_global(cx).is_some_and(|h| !h.read(cx).connected().is_empty())
+}
+
+/// Board AG: an agent has connected since Jnana started (connected now,
+/// or left since).
+pub fn ever_connected(cx: &App) -> bool {
+    Hub::try_global(cx).is_some_and(|h| h.read(cx).ever_connected)
+}
+
+/// The name and connection of a connected agent other than on
+/// `connection` (board AG, AGL8: "Qa3Bot is connected, on Maria"): the
+/// connection it holds, when it holds one.
+pub fn connected_elsewhere(connection: uuid::Uuid, cx: &App) -> Option<(String, Vec<uuid::Uuid>)> {
+    let hub = Hub::try_global(cx)?;
+    let h = hub.read(cx);
+    let s = h.sessions.all().iter().find(|s| s.held_by.is_some())?;
+    // QA Run 12 item 5: every connection it is on (what it holds and where
+    // its terminals are), in that order, never just the first.
+    let mut on: Vec<uuid::Uuid> = Vec::new();
+    let terminals = s.held_by.map(|client| h.terminals(client)).unwrap_or_default();
+    for c in s.holds.iter().map(|(c, _)| *c).chain(terminals.iter().map(|t| t.read(cx).connection())) {
+        if c != connection && !on.contains(&c) {
+            on.push(c);
+        }
+    }
+    Some((s.label().to_string(), on))
+}
+
+#[doc(hidden)]
+/// Tests: as if an agent had connected this run.
+pub fn set_ever_connected_for_test(cx: &mut App) {
+    let hub = match Hub::try_global(cx) {
+        Some(hub) => hub,
+        None => {
+            let hub = cx.new(|_| Hub::default());
+            cx.set_global(GlobalHub(hub.clone()));
+            hub
+        }
+    };
+    hub.update(cx, |h, cx| {
+        h.ever_connected = true;
+        cx.notify();
+    });
+    cx.refresh_windows();
 }
 
 /// `session`: the agent status of the connection in front (canvas

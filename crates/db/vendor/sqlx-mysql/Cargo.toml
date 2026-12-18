@@ -170,6 +170,16 @@ default-features = false
 version = "0.11.0"
 default-features = false
 
+# jnana patch: TCP keep-alive on the connection's socket (connection/establish.rs).
+[dependencies.socket2]
+version = "0.6"
+features = ["all"]
+
+# jnana patch: the TCP connect itself (connection/establish.rs).
+[dependencies.tokio]
+version = "1"
+features = ["net"]
+
 [dependencies.sqlx-core]
 version = "=0.9.1"
 

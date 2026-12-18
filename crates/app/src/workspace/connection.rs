@@ -131,18 +131,22 @@ impl Workspace {
     /// Whether `id` is a Production connection restored at launch that has
     /// not been connected yet: it waits for its Connect button, whatever
     /// brings it forward (a tab click, the palette, Back, a shortcut).
-    fn waits_for_click(&self, id: Uuid, cx: &App) -> bool {
+    pub(super) fn waits_for_click(&self, id: Uuid, cx: &App) -> bool {
         self.held.contains(&id)
             && super::restore_ui::is_production(id, cx)
             && self.connection_state(id, cx) != jnana_ui::status::ConnState::Connected
     }
 
-    /// Points the window at `id`. `set_active` connects; a connection that
-    /// waits for its click drops that attempt at once.
+    /// Points the window at `id`. `switch_to` connects, except a connection
+    /// whose last connect failed (defect 5: it keeps Failed and its Retry);
+    /// a connection that waits for its click drops that attempt at once.
     pub(super) fn point_at(&mut self, id: Uuid, cx: &mut Context<Self>) {
         let waits = self.waits_for_click(id, cx);
+        // Run 12d: an open the user stopped (Esc) stays stopped; only their
+        // Retry (or an agent's run) connects it.
+        let stopped = self.terminals_of(id).iter().any(|t| t.read(cx).stopped_by_user());
         ConnectionRegistry::global(cx).update(cx, |c, cx| {
-            c.set_active(id, cx);
+            c.switch_to(id, stopped, cx);
             if waits {
                 c.disconnect(id, cx);
             }

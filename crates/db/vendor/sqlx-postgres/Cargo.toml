@@ -223,6 +223,16 @@ default-features = false
 [dependencies.smallvec]
 version = "1.13.1"
 
+# jnana patch: TCP keep-alive on the connection's socket (connection/stream.rs).
+[dependencies.socket2]
+version = "0.6"
+features = ["all"]
+
+# jnana patch: the TCP connect itself (connection/stream.rs).
+[dependencies.tokio]
+version = "1"
+features = ["net"]
+
 [dependencies.sqlx-core]
 version = "=0.9.1"
 

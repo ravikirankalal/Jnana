@@ -38,7 +38,9 @@ use std::time::Duration;
 use jnana_db::Environment;
 use jnana_query::txn;
 use jnana_ui::actions::{NewConnection, ShowConnectionsView};
-use jnana_ui::status::{ConnState, StatusMark};
+use jnana_ui::status::{ConnAction, ConnWord, StatusMark};
+
+use super::conn_line::{Extra, Facts, SHORT_PANEL, SwitcherLine, Target, switcher_line};
 use jnana_ui::{AgentMark, AppIcon, MarkKind, StateMark};
 use std::cell::RefCell;
 use std::rc::Rc;
@@ -71,6 +73,22 @@ pub struct SwitcherRow {
     pub number: Option<usize>,
     /// The agent holding it, by its shown name (the bare lapis bot).
     pub agent: Option<String>,
+    /// QA Run 12: its state when it isn't connected ("Can’t connect",
+    /// "Not connected"): such a row sits under "Not connected", never
+    /// under "Connected". `None` while connected or connecting.
+    pub down: Option<ConnWord>,
+}
+
+/// A switcher row's state word when its connection isn't connected (QA
+/// Run 12: Dead and Hang sat under "Connected"). Connected, connecting,
+/// reconnecting and lost sessions (the connection still up) are
+/// "connected".
+fn down_word(state: &jnana_ui::status::ConnState) -> Option<ConnWord> {
+    use jnana_ui::status::ConnState;
+    match state {
+        ConnState::Connected | ConnState::Connecting | ConnState::Reconnecting | ConnState::Lost => None,
+        s => Some(s.word()),
+    }
 }
 
 /// The hint for ⌃⌘N: "⌃⌘3" on macOS, "Ctrl+Alt+3" elsewhere.
@@ -213,8 +231,13 @@ impl Workspace {
     /// The agent's own open transactions on `id` (board LN6): its
     /// terminal, that terminal's session, and the agent by its shown name.
     pub(super) fn agent_own_txns(&self, id: Uuid, cx: &App) -> Vec<(EntityId, Option<SessionKey>, String)> {
+        // QA Run 12 (defect 6): once released, a transaction the agent
+        // began is the user's: no agent holds the connection and the
+        // terminal has no agent any more.
+        let held = crate::agents::hold_of(id, cx).is_some();
         self.terminals_of(id)
             .into_iter()
+            .filter(|t| held || t.read(cx).agent().is_some())
             .filter_map(|t| {
                 let tab = t.read(cx);
                 let agent = tab.agent_own_txn()?;
@@ -295,6 +318,7 @@ impl Workspace {
                     running: t.all().any(|q| q.read(cx).is_running()) || self.terminals_of(t.id).iter().any(|x| x.read(cx).is_running()),
                     number: self.connection_number(t.id),
                     agent: crate::agents::hold_of(t.id, cx).map(|h| crate::agents::shown_name(Some(t.id), &h.agent, cx)),
+                    down: down_word(&self.connection_state(t.id, cx)),
                 })
             })
             .collect()
@@ -325,6 +349,13 @@ impl Workspace {
         let rows = self.switcher_rows(cx);
         let recent = self.recent_connections(cx);
         let current = self.conns.active_id();
+        // Board CS: the ▾ menu says the state in full when line 2 adds the
+        // front terminal's or a lost session (or shortens it).
+        let state_full: Option<String> = current.and_then(|id| {
+            let profile = ConnectionRegistry::global(cx).read(cx).profile(id).cloned()?;
+            let line = self.switcher_state_line(id, &profile, false, cx);
+            line.extra.is_some().then_some(line.full)
+        });
         // Searching finds any saved connection, open or not.
         let saved: Vec<(Uuid, String, jnana_db::EngineMark)> = ProfileStore::global(cx)
             .read(cx)
@@ -344,7 +375,7 @@ impl Workspace {
             Rc::new(move |menu, search, query, _, cx| {
                 *field.borrow_mut() = Some(search.clone());
                 let rows = shown.borrow().clone();
-                switcher_menu(menu, search, query, ws.clone(), rows, recent.clone(), saved.clone(), current, cx)
+                switcher_menu(menu, search, query, ws.clone(), rows, recent.clone(), saved.clone(), current, state_full.clone(), cx)
             })
         };
         let first_fill = fill.clone();
@@ -429,7 +460,8 @@ impl Workspace {
             .ghost()
             .w(jnana_ui::RAIL_BUTTON)
             .h(jnana_ui::RAIL_BUTTON)
-            .accessibility_label(SharedString::from(format!("{name}, {}", state.words())))
+            // Board CS: the same words as the switcher's line 2.
+            .accessibility_label(SharedString::from(format!("{name}, {}", self.switcher_state_line(id, &profile, true, cx).full)))
             .tooltip(SharedString::from(name))
             .on_click({
                 let ws = ws.clone();
@@ -582,7 +614,6 @@ impl Workspace {
         let theme = cx.theme().clone();
         let waits = self.agent_waits(cx);
         let others = self.others_needing_you(cx);
-        let state = self.connection_state(id, cx);
         let narrow = narrow_panel(cx);
         let words = |text: String, color: Hsla| div().min_w_0().truncate().text_color(color).child(text);
         let row = || h_flex().min_w_0().gap(rems(0.375)).items_center();
@@ -675,48 +706,72 @@ impl Workspace {
             None => busy = false,
         }
         if !busy {
-            let (text, action): (String, Option<(&'static str, bool)>) = match &state {
-                ConnState::Connected if self.apply_pending.contains(&id) => ("Reconnect to apply".into(), Some(("Reconnect", true))),
-                // Board ST6: with the agent (or others) after it, just
-                // "Connected".
-                ConnState::Connected if hold.is_some() || !others.is_empty() => ("Connected".into(), None),
-                ConnState::Connected => (profile.target(), None),
-                ConnState::Connecting | ConnState::Reconnecting => (format!("Connecting to {}…", profile.host), None),
-                ConnState::Failed(message) => (format!("Can\u{2019}t connect: {message}"), Some(("Retry", true))),
-                ConnState::Lost | ConnState::Idle => ("Not connected".into(), Some(("Connect", false))),
+            // Board CS: the connection's own state in ConnWord's words,
+            // mark and actions; the terminal in front, or a lost session
+            // of another tab, said in place.
+            let line = self.switcher_state_line(id, profile, hold.is_some() || !others.is_empty(), cx);
+            let color = match &line.word {
+                ConnWord::Connected => theme.muted_foreground,
+                w => w.color(cx),
             };
-            let color = match &state {
-                ConnState::Failed(_) => theme.danger,
-                _ => theme.muted_foreground,
-            };
-            let button = action.map(|(label, reconnect)| {
-                let ws = ws.clone();
-                Button::new("connection-header-connect").outline().xsmall().label(label).on_click(move |_, window, cx| {
-                    // Restored at launch without a kept password (phase
-                    // 21): ask for it first, then connect.
-                    if !reconnect && jnana_connections::password_prompt::needs_password(id, cx) {
+            let extra = line.extra.clone().map(|extra| -> AnyElement {
+                let dot = div().flex_none().text_color(theme.muted_foreground).child("\u{00B7}");
+                match extra {
+                    Extra::ThisTerminal { word, text, full } => h_flex()
+                        .id("connection-header-this-terminal")
+                        .test_support()
+                        .aria_label(SharedString::from(full))
+                        .min_w_0()
+                        .gap(rems(0.375))
+                        .child(dot)
+                        .child(div().min_w_0().truncate().font_weight(FontWeight::MEDIUM).text_color(word.color(cx)).child(text))
+                        .into_any_element(),
+                    Extra::Lost { text, .. } => {
+                        // CS15: a click fronts the tab whose session was lost.
                         let ws = ws.clone();
-                        jnana_connections::password_prompt::ask_password(id, window, cx, move |_, cx| {
-                            _ = ws.update(cx, |ws, cx| ws.reconnect_now(id, cx));
+                        let activate: Activate = Rc::new(move |window, cx| {
+                            _ = ws.update(cx, |ws, cx| ws.show_lost_session(id, window, cx));
                         });
-                        return;
+                        let button = Button::new("connection-header-lost")
+                            .text()
+                            .xsmall()
+                            .min_w_0()
+                            .accessibility_label(SharedString::from(text.clone()))
+                            .child(div().flex_none().whitespace_nowrap().font_weight(FontWeight::MEDIUM).text_color(theme.warning).child(text));
+                        h_flex().min_w_0().gap(rems(0.375)).child(dot).child(keyboard_button(button, activate)).into_any_element()
                     }
-                    _ = ws.update(cx, |ws, cx| {
-                        if reconnect {
-                            ws.request_reconnect(id, window, cx);
-                        } else {
-                            ws.reconnect_now(id, cx);
-                        }
-                    });
-                })
+                }
             });
+            let buttons: Vec<AnyElement> = line
+                .actions
+                .iter()
+                .enumerate()
+                .map(|(i, (action, target))| {
+                    let ws = ws.clone();
+                    let (action, target) = (*action, *target);
+                    let button_id = if i == 0 { SharedString::from("connection-header-connect") } else { SharedString::from(format!("connection-header-action-{i}")) };
+                    Button::new(button_id)
+                        .outline()
+                        .xsmall()
+                        .label(action.label())
+                        .on_click(move |_, window, cx| {
+                            _ = ws.update(cx, |ws, cx| ws.run_conn_action(id, action, target, window, cx));
+                        })
+                        .into_any_element()
+                })
+                .collect();
             first = row()
                 .id("connection-header-state")
                 .test_support()
-                .aria_label(SharedString::from(text.clone()))
-                .child(StatusMark::new(state.clone()))
-                .child(words(text, color))
-                .children(button)
+                .aria_label(SharedString::from(line.full.clone()))
+                .tooltip({
+                    let full = line.full.clone();
+                    move |window, cx| gpui_kit::component::tooltip::Tooltip::new(full.clone()).build(window, cx)
+                })
+                .child(line.word.mark())
+                .child(words(line.text.clone(), color))
+                .children(extra)
+                .children(buttons)
                 .into_any_element();
         }
         // Board ST6: "Connected · [bot] QaBot", Release… on the right. The
@@ -813,6 +868,7 @@ fn switcher_menu(
     recent: Vec<(Uuid, String, jnana_db::EngineMark)>,
     saved: Vec<(Uuid, String, jnana_db::EngineMark)>,
     current: Option<Uuid>,
+    state_full: Option<String>,
     cx: &mut Context<PopupMenu>,
 ) -> PopupMenu {
     use super::menu_search::matches;
@@ -825,10 +881,24 @@ fn switcher_menu(
     if searching && rows.is_empty() && recent.is_empty() {
         return menu.item(PopupMenuItem::new(format!("No connection matches \u{201C}{query}\u{201D}")).disabled(true));
     }
-    if !rows.is_empty() {
-        menu = menu.label("Connected");
+    // QA Run 12: a connection that failed or was never connected is no
+    // "Connected" row: those sit under "Not connected", with their word.
+    let (up, down): (Vec<SwitcherRow>, Vec<SwitcherRow>) = rows.into_iter().partition(|r| r.down.is_none());
+    let had_up = !up.is_empty();
+    let mut rows: Vec<(Option<&'static str>, SwitcherRow)> = Vec::new();
+    for (i, row) in up.into_iter().enumerate() {
+        rows.push(((i == 0).then_some("Connected"), row));
     }
-    for row in rows {
+    for (i, row) in down.into_iter().enumerate() {
+        rows.push(((i == 0).then_some("Not connected"), row));
+    }
+    for (label, row) in rows {
+        if let Some(label) = label {
+            if label == "Not connected" && had_up {
+                menu = menu.separator();
+            }
+            menu = menu.label(label);
+        }
         let id = row.id;
         let ws = ws.clone();
         let mark = ConnectionRegistry::global(cx).read(cx).profile(id).map(|p| p.mark());
@@ -845,6 +915,9 @@ fn switcher_menu(
                 if row.needs_you {
                     label.push_str(", waiting for you");
                 }
+                if let Some(word) = &row.down {
+                    label.push_str(&format!(", {}", word.label()));
+                }
                 h_flex()
                     .id(SharedString::from(format!("switcher-row-{}", row.id)))
                     .test_support()
@@ -858,6 +931,8 @@ fn switcher_menu(
                         let color = if e == "Production" { theme.danger } else { theme.warning };
                         div().flex_none().text_xs().text_color(color).child(e)
                     }))
+                    // Not connected: its state, in the shared words and colour.
+                    .children(row.down.as_ref().map(|w| div().flex_none().text_xs().text_color(w.color(cx)).child(w.label())))
                     .child(div().flex_1())
                     // An agent holds it: the bare lapis bot (board EP).
                     .when(row.agent.is_some(), |d| {
@@ -907,14 +982,131 @@ fn switcher_menu(
             });
         }));
     match current {
-        Some(id) => current_connection_items(menu.separator(), id, &ws, cx),
+        Some(id) => current_connection_items(menu.separator(), id, &ws, state_full, cx),
         None => menu,
+    }
+}
+
+/// Board CS: the connection state, told the same everywhere.
+impl Workspace {
+    /// The terminal in front on `id`, when one is: its own session's word.
+    pub(super) fn front_terminal_word(&self, id: Uuid, cx: &App) -> Option<(Entity<jnana_terminal::TerminalTab>, ConnWord)> {
+        let t = self.front_terminal().filter(|t| t.read(cx).connection() == id && self.conns.active_id() == Some(id))?;
+        // CS6: a lost session says since when ("Session lost · 1 min ago").
+        let word = match t.read(cx).conn_word(cx) {
+            ConnWord::SessionLost { ago: None } => ConnWord::SessionLost { ago: t.read(cx).lost_since().map(|at| jnana_ui::status::ago(at.elapsed())) },
+            w => w,
+        };
+        Some((t, word))
+    }
+
+    /// The switcher header's line 2 for `id` (its state part).
+    pub(super) fn switcher_state_line(&self, id: Uuid, profile: &jnana_db::ConnectionProfile, followed: bool, cx: &App) -> SwitcherLine {
+        let state = self.connection_state(id, cx);
+        let registry = ConnectionRegistry::global(cx).read(cx);
+        let name = profile.display_name();
+        let target = profile.target();
+        let short = jnana_ui::PaneLayout::global(cx).sidebar_width().is_some_and(|w| w < gpui_kit::px(SHORT_PANEL));
+        let mut line = switcher_line(&Facts {
+            state: &state,
+            name: &name,
+            host: &profile.host,
+            target: &target,
+            terminal: self.front_terminal_word(id, cx).map(|(_, w)| w),
+            lost: registry.lost_sessions(id).len(),
+            waits_for_click: self.waits_for_click(id, cx),
+            apply_pending: self.apply_pending.contains(&id),
+            followed,
+            short,
+        });
+        line.actions = super::conn_line::after_a_stop(line.actions, self.open_stopped(id, cx));
+        line
+    }
+
+    /// Run 12e: an open on `id` the user stopped (Esc) stands: an attempt
+    /// was made, so its button is Retry, never Connect (board CS).
+    pub(super) fn open_stopped(&self, id: Uuid, cx: &App) -> bool {
+        self.terminals_of(id).iter().any(|t| t.read(cx).stopped_by_user())
+    }
+
+    /// CS15: an action of the switcher or the status bar. On the
+    /// connection: Connect (asking for a password first when none is
+    /// kept), Retry, Reconnect (only its lost sessions), Enter password…;
+    /// on the terminal in front: its own session again.
+    pub(super) fn run_conn_action(&mut self, id: Uuid, action: ConnAction, target: Target, window: &mut Window, cx: &mut Context<Self>) {
+        match (target, action) {
+            // The terminal's own action, as its prompt margin runs it.
+            (Target::Terminal, action) => {
+                if let Some((tab, _)) = self.front_terminal_word(id, cx) {
+                    tab.update(cx, |t, cx| t.run_conn_action(action, window, cx));
+                }
+            }
+            (Target::Connection, ConnAction::EnterPassword) => {
+                let ws = cx.entity().downgrade();
+                jnana_connections::password_prompt::ask_password(id, window, cx, move |_, cx| {
+                    _ = ws.update(cx, |ws, cx| ws.reconnect_now(id, cx));
+                });
+            }
+            (Target::Connection, ConnAction::Connect) => {
+                // Restored at launch without a kept password (phase 21):
+                // ask for it first, then connect.
+                if jnana_connections::password_prompt::needs_password(id, cx) {
+                    let ws = cx.entity().downgrade();
+                    jnana_connections::password_prompt::ask_password(id, window, cx, move |_, cx| {
+                        _ = ws.update(cx, |ws, cx| ws.reconnect_now(id, cx));
+                    });
+                    return;
+                }
+                self.reconnect_now(id, cx);
+            }
+            (Target::Connection, ConnAction::Reconnect | ConnAction::Retry) => self.request_reconnect(id, window, cx),
+        }
+        cx.notify();
+    }
+
+    /// CS row 3: the title of a tab of `id` whose session was lost, other
+    /// than the one in front ("Query 2").
+    pub(super) fn lost_tab_title(&self, id: Uuid, cx: &App) -> Option<String> {
+        let lost = ConnectionRegistry::global(cx).read(cx).lost_sessions(id);
+        if lost.is_empty() {
+            return None;
+        }
+        let front_terminal = self.front_terminal().map(|t| t.entity_id());
+        let front_query = self.front_query().map(|q| q.entity_id());
+        if let Some(t) = self.terminals.iter().map(|(_, t)| t).find(|t| Some(t.entity_id()) != front_terminal && t.read(cx).session_key().is_some_and(|k| lost.contains(&k))) {
+            return Some(t.read(cx).title().to_string());
+        }
+        let c = self.conns.get(id)?;
+        let q = c.all().find(|q| Some(q.entity_id()) != front_query && q.read(cx).session_key(cx).is_some_and(|k| lost.contains(&k)))?;
+        Some(q.read(cx).title().to_string())
+    }
+
+    /// CS15: "1 session lost" fronts the tab whose session was lost.
+    pub(super) fn show_lost_session(&mut self, id: Uuid, window: &mut Window, cx: &mut Context<Self>) {
+        let lost = ConnectionRegistry::global(cx).read(cx).lost_sessions(id);
+        if let Some(terminal) = self.terminals.iter().map(|(_, t)| t.clone()).find(|t| t.read(cx).session_key().is_some_and(|k| lost.contains(&k))) {
+            self.select_terminal(&terminal, window, cx);
+            return;
+        }
+        let tab = self.conns.get(id).and_then(|c| c.all().find(|q| q.read(cx).session_key(cx).is_some_and(|k| lost.contains(&k))).cloned());
+        if let Some(tab) = tab
+            && self.conns.show_query(&tab)
+        {
+            self.focus_front(window, cx);
+            cx.notify();
+        }
     }
 }
 
 /// The current connection's commands (what its tab's menu had; EP board:
 /// Close connection is Disconnect… here).
-fn current_connection_items(menu: PopupMenu, id: Uuid, workspace: &WeakEntity<Workspace>, cx: &App) -> PopupMenu {
+fn current_connection_items(menu: PopupMenu, id: Uuid, workspace: &WeakEntity<Workspace>, state_full: Option<String>, cx: &App) -> PopupMenu {
+    // Board CS: the ▾ menu says the state in full when the line shortens
+    // or adds the front terminal's or a lost session.
+    let menu = match state_full {
+        Some(full) => menu.item(PopupMenuItem::new(full).disabled(true)).separator(),
+        None => menu,
+    };
     let registry = ConnectionRegistry::global(cx).read(cx);
     let name = registry.profile(id).map(|p| p.display_name()).unwrap_or_default();
     let status = registry.status(id);
@@ -971,6 +1163,18 @@ fn current_connection_items(menu: PopupMenu, id: Uuid, workspace: &WeakEntity<Wo
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// QA Run 12: a failed or never-connected connection isn't listed as
+    /// "Connected" in the switcher; it says its state.
+    #[test]
+    fn a_failed_connection_is_not_a_connected_row() {
+        use jnana_ui::status::ConnState;
+        assert_eq!(down_word(&ConnState::Connected), None);
+        assert_eq!(down_word(&ConnState::Connecting), None);
+        assert_eq!(down_word(&ConnState::Lost), None, "the connection is up; a session lost is said on its line");
+        assert_eq!(down_word(&ConnState::Idle).map(|w| w.label()), Some("Not connected"));
+        assert!(down_word(&ConnState::Failed("Connection refused".into())).is_some());
+    }
 
     /// Board LN3, LN4, LN7: who waits, and for what; narrow keeps
     /// "Waiting" (the bot follows); beside "1 other" the name drops.

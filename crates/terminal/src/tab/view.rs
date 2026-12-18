@@ -329,10 +329,10 @@ impl TerminalTab {
         let theme = cx.theme();
         let registry = ConnectionRegistry::global(cx).read(cx);
         let profile = registry.profile(self.connection);
-        // The sidebar's words and colours (canvas "terminal not connected"):
-        // Password refused red, Not answering ochre; Production waiting for
-        // Connect is a muted ring, not a failure.
-        let (dot, ring, status, word) = self.header_state(cx);
+        // Board CS2: the shared state, mark and words (the switcher's and
+        // the status bar's): Session lost red, Reconnecting… an ochre
+        // spinner; Production waiting for Connect is the muted ring.
+        let (shared, status, word) = self.header_state(cx);
         // D: the version, database and user are in the prompt's pills; the
         // header keeps the host and the session (hidden when narrow).
         let mut items: Vec<String> = Vec::new();
@@ -374,7 +374,7 @@ impl TerminalTab {
                 h_flex()
                     .flex_none()
                     .gap_1p5()
-                    .child(div().size_1p5().rounded_full().map(|d| if ring { d.border_1().border_color(dot) } else { d.bg(dot) }))
+                    .child(jnana_ui::status::StatusMark::new(shared))
                     .child(div().whitespace_nowrap().text_color(word).font_weight(FontWeight::MEDIUM).child(status)),
             )
             .child(h_flex().flex_1().min_w_0().overflow_hidden().gap_3().children(items.into_iter().map(|i| div().flex_none().whitespace_nowrap().child(i))))
@@ -2297,7 +2297,14 @@ impl TerminalTab {
                 // Observed, so headless tests find the run's state on the strip.
                 .test_support()
         });
-        let copy = super::last_agent::strip_copy(&name, connected);
+        // Run 12e (2): after the user's Esc on its open the agent isn't
+        // working here, whatever its client says; Retry's open ends it.
+        let stopped = connected && self.stopped_by_user();
+        let copy = if stopped {
+            super::last_agent::strip_stopped_copy(&name, &self.connection_name(cx))
+        } else {
+            super::last_agent::strip_copy(&name, connected)
+        };
         let access: Option<SharedString> = self.agent.as_ref().filter(|_| connected).map(|agent| {
             if agent.read_only {
                 "Read only".into()
@@ -2312,7 +2319,8 @@ impl TerminalTab {
         // Run 9: while the app holds it, what it waits for, in the app's
         // words ("Qa26Bot is waiting for you to close Preferences").
         let hold = self.collab.hold_words.clone().filter(|_| connected);
-        let (lead_text, rest) = match (hold, self.strip_note()) {
+        let note = self.strip_note().filter(|_| !stopped);
+        let (lead_text, rest) = match (hold, note) {
             (Some(words), _) => (if words.ends_with('.') { words } else { format!("{words}.") }, String::new()),
             (None, Some(note)) => (name.clone(), format!(" {note}")),
             (None, None) => (copy.lead.clone(), copy.rest.clone()),
@@ -2741,6 +2749,7 @@ mod ui_tests {
 
     use gpui_kit::test::TestWindowExt as _;
     use gpui_kit::{AppContext as _, Bounds, ElementId, TestAppContext, Window, WindowBounds, WindowOptions, px, size};
+    use jnana_connections::ConnectionRegistry;
     use uuid::Uuid;
 
     use super::{TerminalEvent, TerminalTab};
@@ -4083,6 +4092,567 @@ mod ui_tests {
             });
         })
         .expect("the test window is open");
+    }
+
+    // -----------------------------------------------------------------------
+    // Agent truth repro (18 Dec, the user's VisaFeeBot run c2 on PODIMPL
+    // NFS): an agent comes back to a terminal whose connection isn't
+    // connected and runs a statement; the run sat 87.6 s with nothing said
+    // until it was cancelled ("Not run: … hadn't opened yet." Cancelled.).
+    // These record what the terminal does; they fail until the fix.
+    // -----------------------------------------------------------------------
+
+    /// The terminal's link, in words.
+    fn link_word(t: &TerminalTab) -> &'static str {
+        match &t.link {
+            super::super::Link::Closed => "Closed",
+            super::super::Link::Waiting => "Waiting",
+            super::super::Link::Opening(_) => "Opening",
+            super::super::Link::Open { .. } => "Open",
+            super::super::Link::Failed(_) => "Failed",
+        }
+    }
+
+    /// What the terminal shows and does now, in one line.
+    fn seen_now(t: &TerminalTab, cx: &gpui_kit::App) -> String {
+        let (_, header, _) = t.header_state(cx);
+        let block = t.blocks.last().map(|b| format!("block #{} {:?} {:?}", b.id, b.mark, b.lines.iter().map(|l| l.text.as_str()).collect::<Vec<_>>())).unwrap_or_else(|| "no block".into());
+        let age = t.connect_since.map(|s| format!("{} ms", s.elapsed().as_millis())).unwrap_or_else(|| "none".into());
+        format!(
+            "link {}, running {}, header {header:?}, prompt {:?}, connect clock {age}, registry {:?}, {block}",
+            link_word(t),
+            t.is_running(),
+            t.prompt_mode(cx),
+            ConnectionRegistry::global(cx).read(cx).status(t.connection),
+        )
+    }
+
+    /// A terminal whose connection is connecting and never answers (a
+    /// reconnect or connect in flight: the VPN down, the keychain prompt
+    /// unanswered, a server that doesn't answer). The agent that comes
+    /// back is set on it.
+    fn on_a_connect_that_never_answers(cx: &mut TestAppContext) -> (gpui_kit::AnyWindowHandle, gpui_kit::Entity<TerminalTab>) {
+        let (window, tab) = open_tab(cx);
+        let conn = tab.read_with(cx, |t, _| t.connection);
+        cx.update(|cx| ConnectionRegistry::global(cx).update(cx, |r, cx| r.connecting_for_test(conn, cx)));
+        tab.update(cx, |t, cx| t.set_agent(jnana_db::AgentSession { name: "Claude Code".into(), read_only: true, ask_writes: false }, cx));
+        cx.run_until_parked();
+        (window, tab)
+    }
+
+    /// Past the terminal's connect deadline (CONNECT_TIMEOUT, on the real
+    /// clock): the clock it started is moved back, then the watch looks.
+    fn past_the_connect_deadline(cx: &mut TestAppContext, tab: &gpui_kit::Entity<TerminalTab>) {
+        tab.update(cx, |t, _| {
+            if t.connect_since.is_some() {
+                t.connect_since = Some(std::time::Instant::now() - super::super::CONNECT_TIMEOUT - std::time::Duration::from_secs(1));
+            }
+        });
+        for _ in 0..4 {
+            cx.executor().advance_clock(std::time::Duration::from_millis(500));
+            cx.run_until_parked();
+        }
+    }
+
+    /// Control: with no run waiting, the terminal's open gives up at its
+    /// deadline and says why (it does).
+    #[gpui_kit::test]
+    fn an_open_with_no_run_waiting_gives_up_at_its_deadline(cx: &mut TestAppContext) {
+        let (_window, tab) = on_a_connect_that_never_answers(cx);
+        tab.update(cx, |t, cx| t.open_now(cx));
+        cx.run_until_parked();
+        let before = tab.read_with(cx, |t, cx| seen_now(t, cx));
+        past_the_connect_deadline(cx, &tab);
+        let after = tab.read_with(cx, |t, cx| seen_now(t, cx));
+        assert!(tab.read_with(cx, |t, _| link_word(t) == "Failed"), "gives up: before {before} | after {after}");
+    }
+
+    /// Repro: an agent's run (run, codemode's jnana.run, ask_to_run's Run,
+    /// run_file's statements all start here) on a terminal whose
+    /// connection is connecting waits with no end: every 50 ms poll of the
+    /// run calls ensure_open, which restarts the connect clock, so the
+    /// 25 s deadline never comes. The block spins, the header says "Not
+    /// connected", and the agent hears nothing until it is cancelled.
+    #[gpui_kit::test]
+    fn an_agent_s_run_on_a_connect_that_never_answers_ends_by_the_deadline(cx: &mut TestAppContext) {
+        let (window, tab) = on_a_connect_that_never_answers(cx);
+        let started = cx
+            .update_window(window, |_, window, cx| tab.update(cx, |t, cx| t.run_as_agent("select 1;", "check it", Some(2), None, window, cx)))
+            .expect("the test window is open");
+        assert!(started, "the run starts");
+        cx.executor().advance_clock(std::time::Duration::from_millis(200));
+        cx.run_until_parked();
+        let waiting = tab.read_with(cx, |t, cx| seen_now(t, cx));
+        past_the_connect_deadline(cx, &tab);
+        let after = tab.read_with(cx, |t, cx| seen_now(t, cx));
+        // A minute more of polls (the app's clock).
+        for _ in 0..60 {
+            cx.executor().advance_clock(std::time::Duration::from_secs(1));
+            cx.run_until_parked();
+        }
+        let later = tab.read_with(cx, |t, cx| seen_now(t, cx));
+        let ended = tab.read_with(cx, |t, _| !t.is_running());
+        assert!(ended, "the run ends with Not run by the deadline.\n  waiting: {waiting}\n  past the deadline: {after}\n  a minute on: {later}");
+        tab.read_with(cx, |t, cx| {
+            let seen = seen_now(t, cx);
+            let b = t.blocks.last().expect("its block");
+            assert_eq!(b.mark, Mark::Refused, "not run, never an error: {seen}");
+            assert!(b.lines.iter().any(|l| l.text.starts_with("Not run · not connected: couldn’t connect to the server within 25 s") && l.text.ends_with("Nothing was sent.")), "{seen}");
+            // The prompt stays usable: Try again opens again.
+            assert!(matches!(t.prompt_mode(cx), super::super::offline::PromptMode::Down(_)), "{seen}");
+            assert!(matches!(t.link_state(), super::super::LinkState::Failed(_)), "{seen}");
+        });
+    }
+
+    /// Repro: the same for the user's own statement typed at the prompt
+    /// (the prompt stays live while the terminal waits).
+    #[gpui_kit::test]
+    fn a_typed_statement_on_a_connect_that_never_answers_ends_by_the_deadline(cx: &mut TestAppContext) {
+        let (window, tab) = on_a_connect_that_never_answers(cx);
+        let mode = tab.read_with(cx, |t, cx| format!("{:?}", t.prompt_mode(cx)));
+        cx.update_window(window, |_, window, cx| tab.update(cx, |t, cx| t.submit("select 1;", window, cx))).expect("the test window is open");
+        cx.executor().advance_clock(std::time::Duration::from_millis(200));
+        cx.run_until_parked();
+        let waiting = tab.read_with(cx, |t, cx| seen_now(t, cx));
+        past_the_connect_deadline(cx, &tab);
+        let after = tab.read_with(cx, |t, cx| seen_now(t, cx));
+        let ended = tab.read_with(cx, |t, _| !t.is_running());
+        assert!(ended, "the run ends with Not run by the deadline.\n  prompt before ↵: {mode}\n  waiting: {waiting}\n  past the deadline: {after}");
+    }
+
+    /// A TCP proxy on a local port to `to` (as app/tests/reconnect.rs);
+    /// `kill` shuts the port and every socket through it: the sessions
+    /// through it are dead, though nothing told them.
+    struct Proxy {
+        port: u16,
+        stop: std::sync::Arc<std::sync::atomic::AtomicBool>,
+        open: std::sync::Arc<std::sync::Mutex<Vec<std::net::TcpStream>>>,
+    }
+
+    impl Proxy {
+        fn start(to: &'static str) -> Proxy {
+            use std::net::{Shutdown, TcpListener, TcpStream};
+            use std::sync::atomic::Ordering;
+            let listener = TcpListener::bind("127.0.0.1:0").expect("a local port");
+            listener.set_nonblocking(true).expect("non-blocking");
+            let port = listener.local_addr().expect("its address").port();
+            let stop = std::sync::Arc::new(std::sync::atomic::AtomicBool::new(false));
+            let open: std::sync::Arc<std::sync::Mutex<Vec<TcpStream>>> = Default::default();
+            let (s, o) = (stop.clone(), open.clone());
+            std::thread::spawn(move || {
+                while !s.load(Ordering::SeqCst) {
+                    match listener.accept() {
+                        Ok((client, _)) => {
+                            let Ok(server) = TcpStream::connect(to) else { continue };
+                            _ = client.set_nonblocking(false);
+                            for (mut from, mut into) in [(client.try_clone().expect("clone"), server.try_clone().expect("clone")), (server.try_clone().expect("clone"), client.try_clone().expect("clone"))] {
+                                std::thread::spawn(move || {
+                                    _ = std::io::copy(&mut from, &mut into);
+                                    _ = into.shutdown(Shutdown::Both);
+                                });
+                            }
+                            o.lock().expect("lock").extend([client, server]);
+                        }
+                        Err(_) => std::thread::sleep(std::time::Duration::from_millis(10)),
+                    }
+                }
+            });
+            Proxy { port, stop, open }
+        }
+
+        fn kill(&self) {
+            self.stop.store(true, std::sync::atomic::Ordering::SeqCst);
+            for s in self.open.lock().expect("lock").drain(..) {
+                _ = s.shutdown(std::net::Shutdown::Both);
+            }
+            std::thread::sleep(std::time::Duration::from_millis(100));
+        }
+    }
+
+    /// Runs the app and the real sockets until `done`; whether it came
+    /// within `secs`.
+    fn pump_until(cx: &mut TestAppContext, secs: u64, mut done: impl FnMut(&mut TestAppContext) -> bool) -> bool {
+        let begun = std::time::Instant::now();
+        while begun.elapsed() < std::time::Duration::from_secs(secs) {
+            cx.executor().advance_clock(std::time::Duration::from_millis(100));
+            cx.run_until_parked();
+            if done(cx) {
+                return true;
+            }
+            std::thread::sleep(std::time::Duration::from_millis(20));
+        }
+        false
+    }
+
+    /// Agent truth: a session found lost is not "Connected". The local
+    /// Postgres through a proxy; the terminal opens, the proxy dies (the
+    /// network dropped), a statement finds the session lost. The header
+    /// says Session lost, link_state is Lost, the prompt isn't live, and
+    /// an agent's run is refused at once (nothing sent, nothing waits).
+    /// Needs the local test Postgres (postgres/jnana@localhost:5432/shop);
+    /// skipped without it.
+    #[gpui_kit::test]
+    fn a_lost_session_is_not_connected(cx: &mut TestAppContext) {
+        const SERVER: &str = "127.0.0.1:5432";
+        if std::net::TcpStream::connect_timeout(&SERVER.parse().expect("an address"), std::time::Duration::from_millis(300)).is_err() {
+            eprintln!("skipped: no local Postgres at {SERVER}");
+            return;
+        }
+        let (window, _first) = open_tab(cx);
+        let proxy = Proxy::start(SERVER);
+        let mut p = jnana_db::ConnectionProfile::new(jnana_db::Engine::Postgres);
+        p.name = "Shop Lost".into();
+        p.host = "127.0.0.1".into();
+        p.port = proxy.port;
+        p.database = "shop".into();
+        p.user = "postgres".into();
+        p.password = "jnana".into();
+        let id = p.id;
+        cx.update(|cx| jnana_connections::ProfileStore::global(cx).update(cx, |s, cx| s.save(p, cx)));
+        // A terminal of its own on that connection, opened now.
+        let tab = cx
+            .update_window(window, |_, window, cx| cx.new(|cx| TerminalTab::new(Uuid::new_v4(), id, true, window, cx)))
+            .expect("the test window is open");
+        tab.update(cx, |t, cx| t.open_now(cx));
+        let opened = pump_until(cx, 30, |cx| tab.read_with(cx, |t, _| t.link_state() == super::super::LinkState::Open));
+        assert!(opened, "opens through the proxy: {}", tab.read_with(cx, |t, cx| seen_now(t, cx)));
+        assert_eq!(tab.read_with(cx, |t, cx| t.header_state(cx).1), "Connected");
+        assert_eq!(tab.read_with(cx, |t, _| t.lost_since()), None, "open: never lost");
+
+        proxy.kill();
+        // A statement finds the session gone.
+        cx.update_window(window, |_, window, cx| tab.update(cx, |t, cx| t.submit("select 1;", window, cx))).expect("the test window is open");
+        // (session_lost: a look that stamps nothing; this tab is never drawn,
+        // as one behind another tab.)
+        let lost = pump_until(cx, 60, |cx| tab.read_with(cx, |t, _| !t.is_running() && t.session_lost()));
+        assert!(lost, "found lost: {}", tab.read_with(cx, |t, cx| seen_now(t, cx)));
+        // CS6: the time of the loss, stamped by its event while hidden, not
+        // when it is first read (the status bar would say "just now").
+        std::thread::sleep(std::time::Duration::from_millis(500));
+        let since = tab.read_with(cx, |t, _| t.lost_since()).expect("lost since");
+        assert!(since.elapsed() >= std::time::Duration::from_millis(450), "stamped at the loss: {} ms ago", since.elapsed().as_millis());
+        tab.read_with(cx, |t, cx| {
+            let seen = seen_now(t, cx);
+            assert_eq!(t.header_state(cx).1, "Session lost", "{seen}");
+            assert_eq!(t.conn_state(cx), jnana_ui::status::ConnState::Lost, "{seen}");
+            assert_eq!(t.conn_state(cx).actions(), &[jnana_ui::status::ConnAction::Reconnect], "{seen}");
+            assert_eq!(t.prompt_mode(cx), super::super::offline::PromptMode::Down(super::super::Offline::SessionLost), "{seen}");
+            assert!(t.session().is_some(), "kept (its pid, what it held): {seen}");
+        });
+        // CS6: when it was first seen lost, the same on every read.
+        let first = tab.read_with(cx, |t, _| t.lost_since());
+        assert!(first.is_some(), "lost since a moment");
+        std::thread::sleep(std::time::Duration::from_millis(20));
+        assert_eq!(tab.read_with(cx, |t, _| t.lost_since()), first, "kept, not reset on each read");
+        // An agent comes back and runs: refused at once, not waiting.
+        tab.update(cx, |t, cx| t.set_agent(jnana_db::AgentSession { name: "Claude Code".into(), read_only: true, ask_writes: false }, cx));
+        let before = tab.read_with(cx, |t, _| t.blocks.len());
+        cx.update_window(window, |_, window, cx| tab.update(cx, |t, cx| t.run_as_agent("select 2;", "check it", Some(3), None, window, cx))).expect("the test window is open");
+        let ended = pump_until(cx, 3, |cx| tab.read_with(cx, |t, _| !t.is_running() && t.blocks.len() > before));
+        tab.read_with(cx, |t, cx| {
+            let seen = seen_now(t, cx);
+            assert!(ended, "ends at once: {seen}");
+            let b = t.blocks.last().expect("its block");
+            assert_eq!(b.mark, Mark::Refused, "{seen}");
+            assert!(b.lines.iter().any(|l| l.text.starts_with("Not run · not connected") && l.text.contains("session was lost")), "{seen}");
+        });
+        // Reconnect drops the lost session: no longer "lost since".
+        tab.update(cx, |t, cx| t.try_again(cx));
+        assert_eq!(tab.read_with(cx, |t, _| t.lost_since()), None, "cleared on reopen");
+        cx.update(|cx| ConnectionRegistry::global(cx).update(cx, |r, cx| r.disconnect(id, cx)));
+        pump_until(cx, 2, |_| false);
+    }
+
+    /// QA Run 11b (c180): the user typed `lksdf;` in the agent's terminal
+    /// while the agent's call waited; its answer's blocks[0] was the
+    /// user's block. A call's blocks are its own, found by id and step.
+    #[gpui_kit::test]
+    fn a_call_s_blocks_never_include_one_the_user_typed_meanwhile(cx: &mut TestAppContext) {
+        let (_window, tab) = open_tab(cx);
+        tab.update(cx, |t, _| {
+            t.blocks.push(agent_block(1, Some(4)));
+            // The call starts: the last block before it.
+            let since = 1;
+            // The user types meanwhile (its error first, as in the log).
+            let mut typed = Block::new(2, "MariaDB [shop]>".into(), "lksdf;".into());
+            typed.mark = Mark::Error;
+            typed.run_by = RunBy::You;
+            t.blocks.push(typed);
+            // Then the agent's own statement runs.
+            let mut own = agent_block(3, Some(5));
+            own.mark = Mark::Error;
+            t.blocks.push(own);
+            t.next_block = 4;
+            let ids = |step| t.call_blocks_since(since, step).iter().map(|b| b.id).collect::<Vec<_>>();
+            assert_eq!(ids(Some(5)), vec![3], "only its own block");
+            assert_eq!(ids(None), vec![3], "never the user's, even without a step");
+        });
+    }
+
+    /// QA Run 11b: a name an agent gave a statement (in History, renamed
+    /// elsewhere) goes only on the agent's blocks of it, never on the
+    /// same statement the user typed.
+    #[gpui_kit::test]
+    fn an_agent_s_name_never_lands_on_a_block_the_user_typed(cx: &mut TestAppContext) {
+        let (_window, tab) = open_tab(cx);
+        tab.update(cx, |t, cx| {
+            let mut own = agent_block(1, Some(2));
+            own.input = "lksdf;".into();
+            own.statements = vec!["lksdf".into()];
+            t.blocks.push(own);
+            let mut typed = Block::new(2, "MariaDB [shop]>".into(), "lksdf;".into());
+            typed.statements = vec!["lksdf".into()];
+            typed.run_by = RunBy::You;
+            t.blocks.push(typed);
+            t.next_block = 3;
+            t.apply_rename("lksdf", "R11b e1", crate::block::NameBy::Agent("Qa31Bot".into()), cx);
+            assert_eq!(t.blocks[0].name().map(str::to_string).as_deref(), Some("R11b e1"), "the agent's block");
+            assert_eq!(t.blocks[1].name(), None, "the user's typed block keeps no agent name");
+            // A name the user gives goes on both.
+            t.apply_rename("lksdf", "My typo", crate::block::NameBy::User, cx);
+            assert_eq!(t.blocks[1].name().map(str::to_string).as_deref(), Some("My typo"));
+        });
+    }
+
+    /// Board CS: the header and the prompt margin say the shared state, in
+    /// the shared words, with its actions: Not connected, Connecting…, a
+    /// failed open with Retry, Reconnecting… after Retry, Waiting for
+    /// Connect while held.
+    #[gpui_kit::test]
+    fn the_header_and_margin_say_the_shared_state(cx: &mut TestAppContext) {
+        use jnana_ui::status::{ConnAction, ConnState};
+        let (window, tab) = on_a_connect_that_never_answers(cx);
+        let drawn = |cx: &mut TestAppContext, id: &'static str| {
+            cx.update_window(window, |_, window, cx| {
+                window.refresh();
+                window.render_frame(cx);
+                window.try_find(ElementId::from(id)).is_some()
+            })
+            .expect("the test window is open")
+        };
+        let words = |cx: &mut TestAppContext| tab.read_with(cx, |t, cx| (t.conn_state(cx), t.header_state(cx).1));
+        // Not opened yet: Not connected.
+        assert_eq!(words(cx), (ConnState::Idle, "Not connected"));
+        // Opening: Connecting…
+        tab.update(cx, |t, cx| t.open_now(cx));
+        cx.run_until_parked();
+        assert_eq!(words(cx), (ConnState::Connecting, "Connecting…"));
+        // Past the deadline: the failure, with Retry in the margin.
+        past_the_connect_deadline(cx, &tab);
+        let (state, word) = words(cx);
+        assert!(matches!(state, ConnState::Failed(_)), "{state:?}");
+        assert_eq!(word, state.words());
+        assert_eq!(state.actions(), &[ConnAction::Retry]);
+        assert!(drawn(cx, "terminal-retry"), "Retry in the margin");
+        assert!(!drawn(cx, "terminal-reconnect"), "Reconnect is for a lost session");
+        // Retry: Reconnecting…, the shared spinner.
+        cx.update_window(window, |_, window, cx| tab.update(cx, |t, cx| t.run_conn_action(ConnAction::Retry, window, cx))).expect("the test window is open");
+        cx.run_until_parked();
+        assert_eq!(words(cx), (ConnState::Reconnecting, "Reconnecting…"));
+        // Held (Production restored): Idle's mark, its own words.
+        tab.update(cx, |t, _| t.held = true);
+        assert_eq!(words(cx), (ConnState::Idle, "Waiting for Connect"));
+    }
+
+    /// QA Run 12 (1, 2): ↵ never silently becomes a newline while the
+    /// terminal can't run; a new attempt clears the old failure; ↵ during
+    /// Retry runs and waits (board ER8).
+    #[gpui_kit::test]
+    fn enter_while_not_connected_always_says_or_waits(cx: &mut TestAppContext) {
+        let (window, tab) = on_a_connect_that_never_answers(cx);
+        tab.update(cx, |t, cx| t.open_now(cx));
+        cx.run_until_parked();
+        past_the_connect_deadline(cx, &tab);
+        // Down: `select 1` (no terminator) + ↵ says why; no newline.
+        cx.update_window(window, |_, window, cx| {
+            tab.update(cx, |t, cx| {
+                t.set_input("select 1", window, cx);
+                t.enter(window, cx);
+                assert_eq!(t.input(cx), "select 1", "no newline swallowed the ↵");
+                let note = t.offline_note().unwrap_or_default().to_string();
+                assert!(note.starts_with("Not run: not connected"), "{note}");
+            })
+        })
+        .expect("the test window is open");
+        // The failure shows until a new attempt starts, then goes.
+        assert!(tab.read_with(cx, |t, cx| !t.failure_lines(cx).is_empty()), "the failure shows");
+        tab.update(cx, |t, cx| t.try_again(cx));
+        cx.run_until_parked();
+        assert!(tab.read_with(cx, |t, cx| t.failure_lines(cx).is_empty()), "a new attempt clears it");
+        // During Retry, ↵ runs: its block waits for the connection.
+        cx.update_window(window, |_, window, cx| {
+            tab.update(cx, |t, cx| {
+                t.set_input("select 1;", window, cx);
+                t.enter(window, cx);
+            })
+        })
+        .expect("the test window is open");
+        assert!(tab.read_with(cx, |t, _| t.is_running()), "runs and waits, shown as running");
+        // ER13: at the deadline its block ends Not run, saying why and that
+        // nothing was sent (QA Run 12 continued: `;` alone has nothing to
+        // send, so it ends at once; a statement waits for this).
+        past_the_connect_deadline(cx, &tab);
+        tab.read_with(cx, |t, cx| {
+            let seen = seen_now(t, cx);
+            assert!(!t.is_running(), "{seen}");
+            let b = t.blocks.last().expect("its block");
+            assert_eq!(b.mark, Mark::Refused, "{seen}");
+            assert!(
+                b.lines.iter().any(|l| l.text.starts_with("Not run · not connected: couldn’t connect to the server") && l.text.ends_with("Nothing was sent.")),
+                "{seen}"
+            );
+        });
+    }
+
+    /// ER12 (QA Run 12 continued, defect 11): while its first open is in
+    /// flight (an agent's open_terminal) the margin says Connecting… and
+    /// the prompt "Opening …", never a live-looking prompt; a new attempt
+    /// after a failure says Reconnecting….
+    #[gpui_kit::test]
+    fn an_open_in_flight_never_looks_live(cx: &mut TestAppContext) {
+        let (_window, tab) = on_a_connect_that_never_answers(cx);
+        tab.update(cx, |t, cx| t.open_now(cx));
+        cx.run_until_parked();
+        tab.read_with(cx, |t, cx| {
+            let seen = seen_now(t, cx);
+            assert!(t.is_opening(), "{seen}");
+            assert_eq!(t.prompt_mode(cx), super::super::offline::PromptMode::Retrying, "{seen}");
+            assert_eq!(t.conn_state(cx), jnana_ui::status::ConnState::Connecting, "{seen}");
+        });
+        past_the_connect_deadline(cx, &tab);
+        tab.update(cx, |t, cx| t.open_now(cx));
+        cx.run_until_parked();
+        tab.read_with(cx, |t, cx| {
+            let seen = seen_now(t, cx);
+            assert_eq!(t.conn_state(cx), jnana_ui::status::ConnState::Reconnecting, "{seen}");
+        });
+    }
+
+    /// QA Run 12 continued, item 5: ↵ while a statement runs here keeps the
+    /// text and says why, under the prompt; the next ↵ after it ends runs.
+    #[gpui_kit::test]
+    fn enter_while_a_statement_runs_says_why(cx: &mut TestAppContext) {
+        let (window, tab) = on_a_connect_that_never_answers(cx);
+        cx.update_window(window, |_, window, cx| tab.update(cx, |t, cx| t.run_as_agent("select 1;", "check it", Some(1), None, window, cx))).expect("the test window is open");
+        cx.run_until_parked();
+        assert!(tab.read_with(cx, |t, _| t.is_running()), "the agent's statement waits, running");
+        let before = tab.read_with(cx, |t, _| t.blocks.len());
+        cx.update_window(window, |_, window, cx| {
+            tab.update(cx, |t, cx| {
+                t.set_input("select 99;", window, cx);
+                t.enter(window, cx);
+                assert_eq!(t.input(cx), "select 99;", "kept in the prompt");
+                let note = t.busy_note.clone().unwrap_or_default();
+                assert!(note.starts_with("Not run: ") && note.contains("is running a statement here"), "{note}");
+            })
+        })
+        .expect("the test window is open");
+        assert_eq!(tab.read_with(cx, |t, _| t.blocks.len()), before, "no block for the held ↵");
+    }
+
+    /// QA Run 12 (3): one deadline. While the connection itself connects,
+    /// its connect decides; the terminal ends with it, not at its own 25 s.
+    #[gpui_kit::test]
+    fn the_connection_s_own_connect_decides_while_it_connects(cx: &mut TestAppContext) {
+        let (window, tab) = on_a_connect_that_never_answers(cx);
+        let conn = tab.read_with(cx, |t, _| t.connection);
+        cx.update_window(window, |_, window, cx| tab.update(cx, |t, cx| t.run_as_agent("select 1;", "check it", Some(2), None, window, cx))).expect("the test window is open");
+        cx.run_until_parked();
+        cx.update(|cx| ConnectionRegistry::global(cx).update(cx, |r, cx| r.connecting_for_test(conn, cx)));
+        cx.run_until_parked();
+        past_the_connect_deadline(cx, &tab);
+        let still = tab.read_with(cx, |t, cx| seen_now(t, cx));
+        assert!(tab.read_with(cx, |t, _| t.is_running()), "the connection is still connecting: no terminal deadline of its own: {still}");
+        cx.update(|cx| ConnectionRegistry::global(cx).update(cx, |r, cx| r.fail_for_test(conn, "connection timed out", std::time::SystemTime::now(), cx)));
+        for _ in 0..3 {
+            cx.executor().advance_clock(std::time::Duration::from_millis(100));
+            cx.run_until_parked();
+        }
+        tab.read_with(cx, |t, cx| {
+            let seen = seen_now(t, cx);
+            assert!(!t.is_running(), "ends with the connection's connect: {seen}");
+            let b = t.blocks.last().expect("its block");
+            assert_eq!(b.mark, Mark::Refused, "{seen}");
+            assert!(b.lines.iter().any(|l| l.text == "Not run · not connected: couldn’t connect to the server: connection timed out. Nothing was sent."), "{seen}");
+        });
+    }
+
+    /// QA Run 12 (4): Esc while the connection opens (an agent's
+    /// open_terminal waiting on it) stops it at once: the open fails with
+    /// why, which is what the agent's wait reads.
+    #[gpui_kit::test]
+    fn esc_stops_an_open_at_once(cx: &mut TestAppContext) {
+        let (window, tab) = on_a_connect_that_never_answers(cx);
+        let conn = tab.read_with(cx, |t, _| t.connection);
+        tab.update(cx, |t, cx| t.open_now(cx));
+        cx.run_until_parked();
+        // The connect it waits on was started elsewhere (an agent's
+        // open_terminal starts it from the app).
+        cx.update(|cx| ConnectionRegistry::global(cx).update(cx, |r, cx| r.connecting_for_test(conn, cx)));
+        cx.run_until_parked();
+        assert!(tab.read_with(cx, |t, _| t.is_opening()));
+        cx.update_window(window, |_, window, cx| tab.update(cx, |t, cx| t.on_interrupt(&crate::Interrupt, window, cx))).expect("the test window is open");
+        cx.run_until_parked();
+        // CS4 (defect 4): the connection stops connecting at the same moment.
+        assert_ne!(cx.update(|cx| ConnectionRegistry::global(cx).read(cx).status(conn)), jnana_connections::ConnStatus::Connecting, "the switcher and status bar no longer say Connecting");
+        tab.read_with(cx, |t, cx| {
+            let seen = seen_now(t, cx);
+            assert!(!t.is_opening(), "stopped: {seen}");
+            assert_eq!(t.open_error(), Some(super::super::offline::stopped_text("the server").as_str()), "{seen}");
+            // A user's Esc is no error: Not connected (muted), with Retry.
+            let state = t.conn_state(cx);
+            assert_eq!(state, jnana_ui::status::ConnState::Idle, "{seen}");
+            assert_eq!(t.header_state(cx).1, "Not connected", "{seen}");
+            assert_eq!(t.conn_actions(&state), &[jnana_ui::status::ConnAction::Retry], "{seen}");
+        });
+        // CS4 (defect 5): a new connect of its connection (a focus, ⌃⌘N,
+        // the switcher) is this terminal's attempt too: Connecting together.
+        cx.update(|cx| ConnectionRegistry::global(cx).update(cx, |r, cx| r.connecting_for_test(conn, cx)));
+        cx.run_until_parked();
+        tab.read_with(cx, |t, cx| {
+            let seen = seen_now(t, cx);
+            assert!(t.is_opening(), "follows the connection's new attempt: {seen}");
+            assert!(t.failure_lines(cx).is_empty(), "the stop line goes with the new attempt: {seen}");
+        });
+    }
+
+    /// QA Run 12 (5): a new agent terminal knows its agent and name before
+    /// its open starts (`new` opened first, as the user's, and the agent's
+    /// first run reopened it: Activity's "jnana" connect rows).
+    #[gpui_kit::test]
+    fn an_agent_terminal_opens_as_its_agent_from_the_start(cx: &mut TestAppContext) {
+        let (window, first) = open_tab(cx);
+        let conn = first.read_with(cx, |t, _| t.connection);
+        let agent = jnana_db::AgentSession { name: "Claude Code".into(), read_only: true, ask_writes: false };
+        let identity = crate::tab::AgentIdentity { name: "Qa32Bot".into(), ..Default::default() };
+        let tab = cx
+            .update_window(window, |_, window, cx| cx.new(|cx| TerminalTab::new_for_agent(Uuid::new_v4(), conn, agent, Some(identity), window, cx)))
+            .expect("the test window is open");
+        tab.read_with(cx, |t, _| {
+            assert_eq!(t.agent.as_ref().map(|a| a.name.to_string()).as_deref(), Some("Claude Code"));
+            assert_eq!(t.identity.agent.as_ref().map(|i| i.name.to_string()).as_deref(), Some("Qa32Bot"));
+            assert_ne!(link_word(t), "Closed", "its open started, after both were set");
+        });
+    }
+
+    /// Esc frees a waiting run at once, with the lines the user's block 1
+    /// has (it does): nothing was sent, and it says so.
+    #[gpui_kit::test]
+    fn esc_frees_a_run_waiting_for_its_connection(cx: &mut TestAppContext) {
+        let (window, tab) = on_a_connect_that_never_answers(cx);
+        cx.update_window(window, |_, window, cx| tab.update(cx, |t, cx| t.run_as_agent("select 1;", "check it", Some(2), None, window, cx))).expect("the test window is open");
+        cx.executor().advance_clock(std::time::Duration::from_secs(3));
+        cx.run_until_parked();
+        tab.update(cx, |t, cx| t.cancel(cx));
+        cx.run_until_parked();
+        tab.read_with(cx, |t, cx| {
+            let seen = seen_now(t, cx);
+            assert!(!t.is_running(), "{seen}");
+            let b = t.blocks.last().expect("its block");
+            assert_eq!(b.mark, Mark::Cancelled, "{seen}");
+            let texts: Vec<&str> = b.lines.iter().map(|l| l.text.as_str()).collect();
+            assert!(texts.contains(&"Not run: the terminal's connection to the server hadn't opened yet."), "{seen}");
+        });
     }
 }
 

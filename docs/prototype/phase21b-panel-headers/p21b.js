@@ -42,7 +42,9 @@
     k.header = function (st) {
       st = st || {};
       var nar = st.narrow;
-      var L1 = [seal(t, 16), k.txt('Maria', t.fg, 'font: 600 13px/20px ' + t.sans + ';'), k.fix(nar ? 'Stg' : 'Staging', t.ochre, 'font: 500 12px/20px ' + t.sans + ';')];
+      /* st.shop (AGL7, AGL8): the Shop connection (PostgreSQL, no environment tag, as in the switcher). */
+      var L1 = st.shop ? [P.ico('postgres', 16, P.PG(t)), k.txt('Shop', t.fg, 'font: 600 13px/20px ' + t.sans + ';')]
+        : [seal(t, 16), k.txt('Maria', t.fg, 'font: 600 13px/20px ' + t.sans + ';'), k.fix(nar ? 'Stg' : 'Staging', t.ochre, 'font: 500 12px/20px ' + t.sans + ';')];
       var R1 = [P.ib(t, 'chevron-down', { size: 14, box: 22, col: t.mutedFg })];
       var L2 = [], R2 = [];
       var agent = st.agent && !st.panelAgent;
@@ -53,7 +55,7 @@
       else if (st.wait) { var b = X.pause(t); b.s += 'margin-right: 0;'; L2.push(b, k.fix(nar ? 'Waiting' : 'Waiting for you', t.ochre, 'font: 500 12px/18px ' + t.sans + ';')); if (agent) L2 = L2.concat(who()); }
       else if (st.txn) { L2.push(P.ring(t), k.fix(nar ? 'Txn open 2:14' : 'Transaction open 2:14', t.ochre, 'font: 500 12px/18px ' + t.sans + ';')); if (agent) L2 = L2.concat(who()); }
       else if (agent) { L2.push(dot, k.fix('Connected', t.mutedFg), k.fix('·', t.mutedFg)); L2 = L2.concat(who()); if (!nar) R2.push(k.fix('Release…', t.fg, 'font: 500 12px/18px ' + t.sans + ';')); }
-      else { L2.push(dot, k.txt('127.0.0.1:3306/shop', t.mutedFg)); }
+      else { L2.push(dot, k.txt(st.shop ? 'localhost:5432/shop' : '127.0.0.1:3306/shop', t.mutedFg)); }
       return [row(L1, R1, 'display: flex; align-items: center; gap: 8px; overflow: hidden; min-width: 0;', '', 'align-items: center; padding: 10px 8px 0 14px;'),
         row(L2, R2, 'display: flex; align-items: center; gap: 6px; overflow: hidden; min-width: 0;', 'display: flex; align-items: center;', 'align-items: center; min-height: 24px; padding: 2px 10px 8px 14px; border-bottom: 1px solid ' + t.border + ';')];
     };
@@ -243,16 +245,20 @@
       o = o || {};
       return [{ kind: 'scratch', title: 'Maria scratch', close: 'none', iconOnly: true, c: 'stg' },
         { kind: 'file', title: 'Query 3.sql', c: 'stg', active: o.front !== 'term', tw: 120 },
-        { kind: 'terminal', title: 'Qa3Bot · Terminal', agent: true, c: 'stg', active: o.front === 'term', state: o.wait ? 'wait' : undefined, tw: 130, iconOnly: o.narrow && o.front !== 'term' }];
+        /* o.noBot (AGL5: no agent has connected): the terminal is yours, Terminal 1. */
+        o.noBot ? { kind: 'terminal', title: 'Terminal 1', c: 'stg', active: false, tw: 110 }
+        : { kind: 'terminal', title: 'Qa3Bot · Terminal', agent: true, c: 'stg', active: o.front === 'term', state: o.wait ? 'wait' : undefined, tw: 130, iconOnly: o.narrow && o.front !== 'term' }];
     };
     k.win = function (o) {
       var TOP = 39, panW = o.panW || 320, SB = 26;
       var top = [P.oneBar(t, k.tabs(o), { count: 3, compact: o.compact !== false })];
-      var icons = ['plug', 'database', 'file-text', 'bot'];
+      /* o.noBot: no Agent icon on the rail; o.botCol: its colour (AGL: grey once no agent is connected). */
+      var icons = o.noBot ? ['plug', 'database', 'file-text'] : ['plug', 'database', 'file-text', 'bot'];
       var rail = { s: 'position: absolute; left: 0; top: ' + TOP + 'px; bottom: ' + SB + 'px; width: 44px; box-sizing: border-box; padding-top: 6px; background: ' + t.chrome + '; box-shadow: inset -1px 0 0 ' + t.border + ';',
-        rows: icons.map(function (n, i) { var on = i === o.railSel; return row([P.ico(n, 18, n === 'bot' ? t.primary : (on ? t.fg : t.mutedFg), { s: 'padding: 9px; border-radius: 6px;' + (on ? 'background: ' + HOV + ';' : '') })], [], 'display: flex; justify-content: center;', 'display: none;', 'gap: 0; justify-content: center; margin-bottom: 2px;'); }) };
+        rows: icons.map(function (n, i) { var on = i === o.railSel; return row([P.ico(n, 18, n === 'bot' ? (o.botCol || t.primary) : (on ? t.fg : t.mutedFg), { s: 'padding: 9px; border-radius: 6px;' + (on ? 'background: ' + HOV + ';' : '') })], [], 'display: flex; justify-content: center;', 'display: none;', 'gap: 0; justify-content: center; margin-bottom: 2px;'); }) };
       var pan = { s: 'position: absolute; left: 44px; top: ' + TOP + 'px; bottom: ' + SB + 'px; width: ' + panW + 'px; box-sizing: border-box; background: ' + P.WASH(t) + '; border-right: 1px solid ' + t.border + '; overflow: hidden;', rows: k.header(o.st).concat(o.panel) };
-      var sb = { s: 'position: absolute; left: 0; right: 0; bottom: 0; height: 26px; box-sizing: border-box; padding: 0 12px; background: ' + t.chrome + '; border-top: 1px solid ' + t.border + '; display: flex; align-items: center;', rows: [row([S('MariaDB · Maria · shop', c(t.mutedFg, 'font: 400 12px/24px ' + t.sans + ';'))], [], '', '', 'flex: 1;')] };
+      /* o.sbR: the status bar's right end (the agent pill); o.sbLine: its top line in the accent while an agent is connected. */
+      var sb = { s: 'position: absolute; left: 0; right: 0; bottom: 0; height: 26px; box-sizing: border-box; padding: 0 12px; background: ' + t.chrome + '; border-top: 1px solid ' + (o.sbLine ? t.primary : t.border) + '; display: flex; align-items: center;', rows: [row([S('MariaDB · Maria · shop', c(t.mutedFg, 'font: 400 12px/24px ' + t.sans + ';'))], o.sbR || [], '', 'display: flex; align-items: center; gap: 6px;', 'flex: 1; align-items: center;')] };
       var M = 'font: 400 12.5px/21px ' + t.mono + '; white-space: pre;';
       var body = (o.front === 'term'
         ? [['maria> ', 'UPDATE orders SET status = \'shipped\''], ['    -> ', 'WHERE id IN (10482, 10485);'], ['', 'Query OK, 2 rows affected']]
@@ -1330,8 +1336,257 @@
     return { kicker: 'Phase 21 · ' + DEC, title: 'AF · Also fixed', sub: 'Small fixes from QA Run 6 that ride along with the boards above. None changes a design; noted so the canvas matches the app.', frames: [type, tabT, list] };
   };
 
-  var CODE = { plan: 'PL', database: 'DB', scripts: 'SC', agent: 'AG', connections: 'CN', moves: 'MV', entry: 'EP', tabs: 'TB', access: 'AC', card: 'WC', autoline: 'AL', lock: 'LK', also: 'AF', agentmode: 'AN' };
-  var H = { plan: 1400, database: 2560, scripts: 1880, agent: 3700, connections: 2040, moves: 1800, entry: 1680, tabs: 2690, access: 5120, card: 4580, autoline: 2680, lock: 2200, also: 780, agentmode: 6180 };
+  /* ---------- AGL: the Agent panel after the agent leaves (the user, 17 Dec) ----------
+     Today (crates/app, read 17 Dec): the rail's Agent icon shows on a connection while any agent is connected, or when an
+     agent touched that connection this run (workspace.rs render_rail, agent_ui.rs agent_page_here); it is blue
+     (theme.primary) while any agent is connected, the rail's default (muted) otherwise. After a clean goodbye the panel says
+     "{agent} left" / "Its session ended at HH:MM" (agent_status.rs, Run 10; commit 2fb02f5) and the status bar pill goes
+     (its words are empty); a session that left but still holds keeps "{agent} not connected · holds {connection}" without
+     Disconnect. ⌘⇧A (open_agent_activity) does nothing where agent_page_here is false. The record is per run (AgentSteps,
+     in memory), so after a restart the icon and the steps are gone. */
+  MAKE.agentleft = function (t) {
+    var k = K(t), m12 = k.m12;
+    var HB = 'background: ' + t.chrome + ';';
+    var dotG = S('', 'display: inline-block; flex: none; width: 7px; height: 7px; border-radius: 50%; background: ' + t.green + ';');
+    var ringM = S('', 'display: inline-block; flex: none; width: 7px; height: 7px; box-sizing: border-box; border-radius: 50%; border: 1.5px solid ' + t.mutedFg + ';');
+    var more = P.ib(t, 'ellipsis', { size: 16, box: 24, col: t.fg });
+    var fBtn = P.ib(t, 'list-filter', { size: 14, box: 20, col: t.fg });
+    /* The title section (agent_status_ui.rs render_agent_header, the H1 header): name and state, then the muted hold line. */
+    var title = function (L, holdTxt, holdCol) {
+      return [row(L, [more], 'display: flex; align-items: center; gap: 6px; overflow: hidden; min-width: 0;', 'display: flex; align-items: center;', 'align-items: center; height: 34px; box-sizing: border-box; padding: 0 6px 0 12px;' + HB),
+        row([S(holdTxt, c(holdCol || t.mutedFg,m12 + 'line-height: 20px; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; min-width: 0;'))], [fBtn], 'display: flex; align-items: center; flex: 1; min-width: 0; overflow: hidden;', 'display: flex; align-items: center; margin-left: 6px;', 'align-items: center; height: 20px; box-sizing: content-box; padding: 0 8px 6px 34px; margin-top: -6px;' + HB)];
+    };
+    var nm = function (x, col) { return k.fix(x, col || t.fg, 'font: 600 14px/20px ' + t.sans + ';'); };
+    /* One step: its mark, its words; at the right the agent that did it (o.who) and the time. */
+    var ev = function (icon, x, at, o) {
+      o = o || {};
+      var R = [];
+      if (o.tail) R.push(k.fix(o.tail, o.tailCol || t.mutedFg, 'font: 500 12px/18px ' + t.sans + ';'));
+      if (o.who) R.push(k.fix(o.who, t.mutedFg));
+      R.push(k.fix(at, t.mutedFg));
+      return row([icon, k.txt(x, o.dim ? t.mutedFg : t.fg, 'font: ' + (o.dim ? 400 : 600) + ' 13px/20px ' + t.sans + ';')], R, 'display: flex; align-items: center; gap: 6px; overflow: hidden; min-width: 0;', 'display: flex; gap: 8px;', 'align-items: center; padding: 8px 10px 8px 12px;' + (o.err ? '' : 'border-bottom: 1px solid ' + t.border + ';') + (o.first ? 'border-top: 1px solid ' + t.border + ';' : ''));
+    };
+    var botP = function () { return k.icon('bot', 14, t.primary); }, botM = function () { return k.icon('bot', 14, t.mutedFg); };
+    var code = function () { return X.codeMark(t, 14); };
+    /* gone: Qa3Bot has left, so its “connected” step's bot mark is muted too (blue marks only a live agent). */
+    var qaSteps = function (who, gone) {
+      return [ev(code(), 'Count orders by status', '17:14:08', { who: who }), ev(code(), 'Read the pending orders', '17:12:40', { who: who }), ev(gone ? botM() : botP(), 'Qa3Bot connected', '17:10:02', { dim: true, who: who })];
+    };
+    var activeP = title([k.icon('bot', 16, t.primary), nm('Qa3Bot'), dotG, k.fix('Active', t.fg)], 'since 17:10 · 1 terminal').concat(qaSteps().map(function (r, i) { if (i === 0) r.s += 'border-top: 1px solid ' + t.border + ';'; return r; }));
+    var leftP = title([k.icon('bot', 16, t.mutedFg), nm('Qa3Bot left')],'Its session ended at 17:20 · 2 steps').concat([ev(botM(), 'Qa3Bot left', '17:20:11', { dim: true, first: true })]).concat(qaSteps(null, true));
+    var secondP = title([k.icon('bot', 16, t.primary), nm('ScoutBot'), dotG, k.fix('Active', t.fg)], 'since 17:41 · 1 terminal').concat([
+      ev(code(), 'Check refunds against orders', '17:42:30', { who: 'ScoutBot', first: true }),
+      ev(botP(), 'ScoutBot connected', '17:41:05', { dim: true, who: 'ScoutBot' }),
+      ev(botM(), 'Qa3Bot left', '17:20:11', { dim: true, who: 'Qa3Bot' })]).concat(qaSteps('Qa3Bot', true));
+    /* The status bar's pill (agents/mod.rs status_pill). */
+    /* The pill: the kit selection tint, a 7 px dot (or ring) before the words, Disconnect while connected. */
+    var pillOf = function (ring, words, disc) {
+      var p = S(words, c(t.fg, 'position: relative; display: inline-flex; align-items: center; height: 20px; padding: 0 8px 0 21px; border-radius: 6px; background: ' + t.sel + '; font: 400 12px/20px ' + t.sans + '; white-space: nowrap;'));
+      p.inner = S('', 'position: absolute; left: 8px; top: 6.5px; width: 7px; height: 7px; box-sizing: border-box; border-radius: 50%;' + (ring ? 'border: 1.5px solid ' + t.mutedFg + ';' : 'background: ' + t.green + ';'));
+      var r = [p];
+      if (disc) r.push(S('Disconnect', 'display: inline-flex; align-items: center; height: 18px; box-sizing: border-box; padding: 0 7px; border: 1px solid ' + t.border + '; border-radius: 5px; font: 500 11px/1 ' + t.sans + '; color: ' + t.fg + '; background: ' + t.bg + ';'));
+      return r;
+    };
+    var pillWrap = function (spans) { return spans; };
+    var sbConn = pillOf(false, 'Qa3Bot · active on Maria', true);
+    var sbHold = pillOf(true, 'Qa3Bot not connected · holds Maria', false);
+
+    var f = [];
+    f.push(planSheet(t, 380, '“Agent activity panel should remain even after the agent disconnects, only the panel icon should turn grey from blue.” And QA: on a connection where the agent has done nothing, the header said “{agent} Active”.',
+      '• Colour and type: the panel and rail as built (AG, AN); one change of colour only: the rail’s Agent icon goes from the accent to the muted icon token when no agent is connected. Nothing is hidden.\n• The one idea: the Agent panel is a record, not a live view. Once an agent has connected, the icon and the panel stay for the rest of the run on every connection; who is live shows in the icon’s colour, the header’s dot and the status bar.\n• Restraint: no new controls, no new words beyond “left”, “No agent here” and the time.\n• Today, as built: the icon shows where an agent is connected or worked this run, blue while any agent is connected, the rail’s muted colour otherwise; after a clean goodbye the panel already says “Qa3Bot left” and keeps its steps on that connection. It disappears on a connection the agent never touched, ⌘⇧A does nothing there, and a restart drops it all (the record is in memory).',
+      'Against the brief: the icon stays and turns grey (AGL3), the steps stay (AGL3, AGL4), a new agent turns it blue again and older steps keep their names (AGL4); the “Active” header with nothing done is fixed (AGL8). Against defaults: no badge, no banner, no toast for leaving.', 'The ask, today’s behaviour, the plan'));
+    f.push(k.win({ railSel: 3, botCol: t.primary, sbLine: true, sbR: sbConn, front: 'file', st: { agent: true, panelAgent: true }, panel: activeP, h: 470, cap: 'Connected: the rail’s Agent icon in the accent, the panel live', note: 'As built. The icon is blue while any agent is connected; the status bar’s top line and its pill say so, with Disconnect.' }));
+    f.push(k.win({ railSel: 3, botCol: t.mutedFg, front: 'file', st: {}, panel: leftP, h: 470, cap: 'Qa3Bot left: the icon stays, grey; the panel keeps every step', note: 'New: the icon never hides once an agent has connected this run; it only turns grey (the rail’s muted icon token) when no agent is connected. The header says “Qa3Bot left” with its bot mark muted (no dot, no state word), and the hold line “Its session ended at 17:20 · 2 steps”. All steps stay, newest first, with the “Qa3Bot left” step on top. No pill in the status bar and its top line goes back to the hairline (AGL6).' }));
+    f.push(k.win({ railSel: 3, botCol: t.primary, sbLine: true, sbR: pillOf(false, 'ScoutBot · active on Maria', true), front: 'file', st: { agent: true, panelAgent: true }, panel: secondP, h: 520, cap: 'A second agent connects later: blue again; older steps keep Qa3Bot', note: 'The header is the live agent (ScoutBot). Every step keeps the name of the agent that did it, at its right end, beside the time (from commit 8fac31d: rows keep the agent name they were written with); “Qa3Bot left” stays in the list between the two sessions.' }));
+    f.push(k.win({ railSel: 1, noBot: true, front: 'file', st: {}, panel: k.dbAfter(), h: 520, cap: 'No agent has connected this run: no Agent icon (as built)', note: 'Unchanged: before any agent has connected (since Jnana started), the rail has no Agent icon, as in board AN. The first connect adds it on every connection, blue. ⌘⇧A here opens the Agent panel’s empty state (“No agent has connected yet”) and shows the icon, grey, while the panel is open, so the key never does nothing.' }));
+    /* AGL5: the status bar's pill, three states. */
+    var sbRow = function (R, line, cap) {
+      return { s: 'padding: 10px 16px 6px;', ms: 'display: none;', m: [], bs: 'flex: 1; min-width: 0;', rows: [
+        row([S(cap, c(t.fg, 'font: 600 12px/18px ' + t.sans + ';'))], [], '', 'display: none;', 'margin-bottom: 6px;'),
+        row([S('MariaDB · Maria · shop', c(t.mutedFg, 'font: 400 12px/24px ' + t.sans + ';'))], R, '', 'display: flex; align-items: center; gap: 6px;', 'align-items: center; height: 26px; box-sizing: border-box; padding: 0 12px; background: ' + t.chrome + '; border: 1px solid ' + t.border + '; border-top: 1px solid ' + (line ? t.primary : t.border) + '; border-radius: 4px;')] };
+    };
+    f.push(X.sheet(t, { w: W2, h: 250, noTab: true, cap: 'The status bar’s agent pill: connected, left still holding, left', items: [
+      sbRow(sbConn, true, 'Connected (as built): the pill with Disconnect; the top line in the accent'),
+      sbRow(sbHold, false, 'Left, still holding Maria (as built): “not connected · holds Maria”, no Disconnect; a click opens the panel'),
+      sbRow([], false, 'Left, its session ended (as built): no pill, the hairline; the rail’s grey icon is how back in')], note: 'Unchanged. Nothing is connected, so nothing is offered to disconnect; the grey rail icon and ⌘⇧A open the record.' }));
+    /* AGL6: the QA fix: a connection where the agent has done nothing. */
+    var noneBefore = title([k.icon('bot', 16, t.primary), nm('Qa3Bot'), dotG, k.fix('Active', t.fg)], 'since 17:10 · 0 terminals');
+    var noneAfter = title([k.icon('bot', 16, t.mutedFg), nm('No agent here')], 'Qa3Bot is connected, on Maria').concat([k.note('An agent’s steps on Shop show here. Qa3Bot’s steps are on Maria.', { pad: '12px 14px' })]);
+    var zoomShop = function (rows, cap, note) { var z = k.zoom({ w: W3, z: 1.3, h: 300, cap: cap, note: note, st: { shop: true }, panel: rows }); return z; };
+    f.push(zoomShop(noneBefore.concat([k.note('', { pad: '6px 14px' })]), 'QA found: on Shop, where Qa3Bot has done nothing, the header said “Qa3Bot · Active”', 'Wrong: Shop’s panel reads as if Qa3Bot were working on Shop; its steps are all on Maria.'));
+    f.push(zoomShop(noneAfter, 'Fixed: “No agent here” on a connection with no steps, while an agent is connected elsewhere', 'Title “No agent here” (muted bot, no dot, no state word), the hold line says who is connected and that nothing of its is here; the list is the empty state. With no agent connected at all: “No agent here” and “No agent is connected”. Once Qa3Bot takes a step on Shop, the header becomes Qa3Bot’s.'));
+    /* AGL9: the code-run line (agent_status.rs run_end_line) by how the run ended. QA: it said “Code run c170 completed”
+       when its one statement failed, while the agent's answer said completed_with_errors (code/mod.rs). Existing rows only:
+       the title section with its hold line, and the step rows; Danger (t.red) for what failed. */
+    var xM = function () { return k.icon('x', 14, t.red); };
+    var errLine = function (x) { return row([S(x, c(t.red, m12 + 'font-family: ' + t.mono + '; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; min-width: 0;'))], [], 'display: flex; min-width: 0; overflow: hidden;', 'display: none;', 'padding: 0 10px 8px 32px; margin-top: -4px; border-bottom: 1px solid ' + t.border + ';'); };
+    var head = function () { return [k.icon('bot', 16, t.primary), nm('Qa3Bot'), dotG, k.fix('Active', t.fg)]; };
+    /* One state: its caption and what it means above, then the panel's own rows (420 wide, so the longest line, c171's, fits). */
+    var runState = function (cap, desc, rows) {
+      return [{ s: 'padding: 12px 16px 6px;', ms: 'display: none;', m: [], bs: 'flex: 1; min-width: 0;', rows: [
+          row([S(cap, c(t.fg, 'font: 600 12px/18px ' + t.sans + ';'))], [], '', 'display: none;', ''),
+          row([S(desc, c(t.mutedFg, m12 + 'white-space: normal;'))], [], 'min-width: 0;', 'display: none;', '')] },
+        { s: 'padding: 0 16px 4px;', ms: 'display: none;', m: [], bs: 'width: 420px; flex: none; border: 1px solid ' + t.border + '; border-radius: 6px; overflow: hidden; background: ' + P.WASH(t) + ';', rows: rows }];
+    };
+    var errTxt = 'ERROR: column "status" does not exist';
+    f.push(X.sheet(t, { w: W2, h: 800, noTab: true, cap: 'The code-run line: completed, completed with errors, failed, cancelled', items: [].concat(
+      runState('Completed (as built)', 'Every step ran without an error. Muted, as every hold line.',
+        title(head(), 'Code run c169 completed at 17:13 · 1 step').concat([ev(code(), 'Count orders by status', '17:13:52', { first: true })])),
+      runState('Completed with errors (new)', 'Only some steps failed: “completed with errors” and how many, in Danger; the failed step carries “failed” and its error under it, the step that ran stays as it is.',
+        title(head(), 'Code run c171 completed with errors · 1 of 2 steps failed', t.red).concat([ev(xM(), 'Count orders by status', '17:16:30', { first: true, tail: 'failed', tailCol: t.red, err: true }), errLine(errTxt), ev(code(), 'Read the pending orders', '17:16:29')])),
+      runState('Failed (fixed)', 'Every step failed (the user, 18 Dec): “failed” and the count, in Danger; each failed step marked. QA’s c170 had one statement and it failed; the line said “Code run c170 completed”.',
+        title(head(), 'Code run c170 failed · 1 of 1 step failed', t.red).concat([ev(xM(), 'Count orders by status', '17:14:08', { first: true, tail: 'failed', tailCol: t.red, err: true }), errLine(errTxt)])),
+      runState('Cancelled (as built)', 'You stopped it: who and when, muted, never Danger; the step it stopped is “cancelled” and is not counted as run.',
+        title(head(), 'You stopped code run c172 at 17:18 · 1 step ran').concat([ev(code(), 'Read the pending orders', '17:18:02', { first: true, dim: true, tail: 'cancelled' }), ev(code(), 'Count orders by status', '17:17:58')]))
+    ), note: 'Only the words and their colour change; the rows are the panel’s own. The agent is told the same: completed, completed_with_errors with the failed step and its error, failed, or stopped by you.' }));
+    f.push(X.sheet(t, { w: W1, h: 360, noTab: true, cap: 'Entry points with no agent connected (and with one, for comparison)', items: P.table(t, [['Entry point', 330], ['No agent connected: opens', 700], ['Status', 434]], [
+      ['Rail › Agent icon (grey; blue while one is connected)', 'The Agent panel for the connection in front: its steps and “{agent} left”, or “No agent here”. Before any agent has connected this run there is no icon (AGL5)', stc(t, 'changed')],
+      ['⌘⇧A Show agent activity (every context)', 'The same panel. Today it does nothing where no agent is connected or worked; after: always opens, the empty state when there is nothing (“No agent has connected yet”)', stc(t, 'changed')],
+      ['Status bar › agent pill', 'No pill after a clean goodbye; while a left session still holds the connection, “{agent} not connected · holds {connection}” opens the panel (as built)', stc(t, 'same')],
+      ['“{agent} connected” toast or macOS notification (click)', 'The Agent panel at that agent’s steps; if the agent has left meanwhile, the same panel in its left state (AGL3)', stc(t, 'same')],
+      ['Palette › Show agent activity', 'As ⌘⇧A', stc(t, 'changed')]
+    ]) }));
+    return { kicker: 'Phase 21b · agents · Approved 18 Dec 2026', title: 'AG · Agent panel after the agent leaves', sub: 'The Agent panel is the record of what agents did, so it outlives the agent. Once an agent has connected, the rail’s Agent icon stays on every connection for the rest of the run: blue while an agent is connected, grey (the rail’s muted icon) when none is. The panel keeps every step; its header says “Qa3Bot left” and when its session ended. A later agent turns the icon blue again and its own steps join the list; older steps keep their agent’s name. Also fixed (QA): a connection where the agent has done nothing says “No agent here”, never “{agent} Active”; the code-run line says “failed” when every step failed and “completed with errors” when only some did.\nRestart: not in this change: the record is kept for the run only.', frames: f };
+  };
+
+  /* ---------- CS: one connection state, told the same everywhere (the user, 18 Dec) ---------- */
+  /* Rows are the terminal owner's survey of 18 Dec (fix/agent-truth): 1 all connected, 2 the terminal's own session lost, 3 another
+     held session lost, 6 the terminal's own open failed, 7 the registry reconnecting, 9 idle, 10 a failed connect. Before = as built
+     (header_ui.rs:678-717, status.rs:210-235, workspace.rs:3014-3041 and 3165-3179, offline.rs:577); After = the proposal. */
+  MAKE.cs = function (t) {
+    var k = K(t), m12 = k.m12, A = X.A(t);
+    var b12 = 'font: 500 12px/18px ' + t.sans + ';';
+    /* The marks, one per state (status.rs StatusMark): green dot, muted ring, ochre spinner, red dot, red cross, ochre dot. */
+    var MK = {
+      ok: function () { return S('', 'display: inline-block; flex: none; width: 7px; height: 7px; border-radius: 50%; background: ' + t.green + ';'); },
+      ring: function () { return S('', 'display: inline-block; flex: none; width: 7px; height: 7px; border-radius: 50%; box-sizing: border-box; border: 1.5px solid ' + t.mutedFg + ';'); },
+      spin: function (col) { var s = X.spinner(t, col || t.ochre); s.s += 'margin-right: 0;'; return s; },
+      dot: function (col) { return S('', 'display: inline-block; flex: none; width: 7px; height: 7px; border-radius: 50%; background: ' + col + ';'); },
+      x: function () { return k.icon('x', 12, t.red, ''); }
+    };
+    /* The connection header in the left panel (line 1 Shop, line 2 the state). */
+    var hdr = function (L2, R2) {
+      return [row([P.ico('postgres', 16, P.PG(t)), k.txt('Shop', t.fg, 'font: 600 13px/20px ' + t.sans + ';')], [P.ib(t, 'chevron-down', { size: 14, box: 22, col: t.mutedFg })], 'display: flex; align-items: center; gap: 8px; overflow: hidden; min-width: 0;', '', 'align-items: center; padding: 10px 8px 0 14px;'),
+        row(L2, R2 || [], 'display: flex; align-items: center; gap: 6px; overflow: hidden; min-width: 0;', 'display: flex; align-items: center;', 'align-items: center; min-height: 24px; padding: 2px 10px 8px 14px;')];
+    };
+    /* The status bar, front tab Terminal 1 (the after rule: it follows the front tab, terminals included). */
+    var sbar = function (L, R) { return [row(L, R || [], 'display: flex; align-items: center; gap: 6px; overflow: hidden; min-width: 0;', 'display: flex; align-items: center; gap: 6px;', 'align-items: center; height: 26px; box-sizing: border-box; padding: 0 12px; background: ' + t.chrome + ';')]; };
+    var sbt = function (x, col, w) { return k.fix(x, col || t.mutedFg, w ? b12 : m12); };
+    /* The terminal header (view.rs render_header): the state, the host, the pid and "own connection". */
+    var th = function (o) { var r = A.header(o); if (o.spin) r.l[0] = X.spinner(t, t.ochre); if (o.cross) r.l[0] = k.icon('x', 12, t.red, 'margin-right: 6px;'); return [r]; };
+    var prompt = function (word, col, btn) {
+      var L = [S(word, c(col, 'font: 500 12px/26px ' + t.sans + '; display: inline-block; width: 132px;'))];
+      if (btn) L = L.concat(btn.map(function (x) { return k.outline(x); }));
+      return [row(L, [], 'display: flex; align-items: center; gap: 8px;', '', 'align-items: center; padding: 8px 16px; border-top: 1px solid ' + t.border + ';')];
+    };
+    var lab = function (x) { return { s: 'padding: 12px 20px 4px;', ms: 'display: none;', m: [], bs: '', rows: [row([S(x, c(t.mutedFg, 'font: 500 11px/16px ' + t.sans + '; letter-spacing: 0.04em; text-transform: uppercase;'))], [])] }; };
+    var box = function (rows, w) { return { s: 'padding: 0 20px 4px;', ms: 'display: none;', m: [], bs: 'width: ' + (w || 380) + 'px; flex: none; background: ' + P.WASH(t) + '; border: 1px solid ' + t.border + '; border-radius: 4px; overflow: hidden;', rows: rows }; };
+    var wide = function (rows) { return { s: 'padding: 0 20px 4px;', ms: 'display: none;', m: [], bs: 'flex: 1; min-width: 0; background: ' + t.bg + '; border: 1px solid ' + t.border + '; border-radius: 4px; overflow: hidden;', rows: rows }; };
+    var note = function (x, col) { return P.para(t, x, { col: col || t.mutedFg, pad: '10px 20px 12px' }); };
+    /* One side of a row: the switcher header, the status bar and the terminal header (with its prompt margin), as the user sees them. */
+    var side = function (cap, s, h) {
+      var items = [lab('Switcher header (left panel)'), box(s.sw), lab('Status bar · Terminal 1 in front'), wide(s.sb), lab('Terminal 1 header and prompt margin'), wide(s.th.concat(s.pm || []))];
+      if (s.note) items.push(note(s.note, s.noteCol));
+      return X.sheet(t, { w: W2, h: h || 520, noTab: true, cap: cap, items: items });
+    };
+    var conn = function (extra, R2) { return hdr([MK.ok(), k.fix(extra ? 'Connected' : 'localhost:5432/shop', t.mutedFg)].concat(extra || []), R2); };
+    var thisT = function (word, col) { return [k.fix('·', t.mutedFg), k.fix('this terminal: ' + word, col, b12)]; };
+    var pid = 'pid 6652, own connection';
+    var sbConnected = sbar([sbt('PostgreSQL 16.15 · Shop · public · ' + pid)]);
+
+    var f = [];
+    var plan3 = function (h, ask, plan, check, cap) {
+      return X.sheet(t, { w: W1, h: h, noTab: true, cap: cap, items: [P.heading(t, 'The ask (the user, 18 Dec)'), P.para(t, ask, { col: t.fg }), P.heading(t, 'Plan (frontend-design process)', { rule: true }), P.para(t, plan, { col: t.fg }), P.heading(t, 'Checked against the brief and against generic defaults', { rule: true }), P.para(t, check, { col: t.fg })] });
+    };
+    f.push(plan3(500, '“connection state container which allows us to switch container already shows the state of the connection, both of these should be consistent with each other.” (relayed 18 Dec; the alpha.16 screenshot: the switcher said Not connected with Connect while the terminal said Connected)',
+      '• The rule: two scopes, one vocabulary. The switcher header tells the connection’s own state; a tab (the terminal’s header, and the status bar while that tab is in front) tells its own session. They may differ, but never with different words for the same state, and the switcher says so in place when the front tab differs (“· this terminal: Session lost”).\n• One set of words, marks and actions (CS2): Connected (green dot) · Connecting… and Reconnecting… (ochre spinner) · Session lost (red dot) + Reconnect · Not answering (ochre dot) + Retry · Password refused (red ×) + Enter password… · Can’t connect: why (red ×) + Retry · Not connected (muted ring) + Connect · Waiting for Connect (muted ring) + Connect.\n• A lost session is counted, never escalated: one lost terminal no longer turns a connected connection into “Not connected · Connect” (row 2); another tab’s lost session reads “Connected · 1 session lost” with Reconnect (row 3).\n• The status bar follows the front tab, terminals included (today it shows the pool’s session with a terminal in front, so it said Connected beside a lost terminal).\n• Colour and type: Jnana’s tokens, the header as built (13 px 600 name, 12 px state); the one change of colour is Session lost from ochre to red in the switcher, so it matches the terminal (today ochre in one, red in the other). No new component; the words move between the places that already exist.',
+      'Against the brief: every frame shows the switcher, the status bar and the terminal side by side, before and after, for survey rows 1, 2, 3, 6, 7, 9 and 10; each after says the same state in the same words. Against defaults: no banner, no toast, no new badge; the count and “this terminal” ride on line 2 the header already has. Open for you: the terminal’s “Try again” becomes the shared words (Reconnect for a lost session, Retry for a failed open); the terminal canvas’s ER10 shows it.', 'The ask and the plan'));
+
+    var mk = function (spans) { return [spans]; };
+    var stRows = [
+      ['Connected', [MK.ok()], 'Connected (switcher line 2: the host when nothing else follows)', '–', 'green dot'],
+      ['Connecting…', [MK.spin()], 'Connecting to localhost…', '–', 'ochre spinner (today lapis in the switcher, warning in the terminal)'],
+      ['Reconnecting…', [MK.spin()], 'Reconnecting to Shop… (today “Connecting to …” in the switcher, “Connected” in the terminal)', '–', 'ochre spinner'],
+      ['Session lost', [MK.dot(t.red)], 'Session lost · 2 min ago (the switcher: “1 session lost” or “this terminal: Session lost” while the connection holds others)', 'Reconnect', 'red dot (today ochre in the switcher, red in the terminal)'],
+      ['Not answering', [MK.dot(t.ochre)], 'Shop isn’t answering · tried at 13:42', 'Retry', 'ochre dot'],
+      ['Password refused', [MK.x()], 'Password refused', 'Enter password…  Retry', 'red ×'],
+      ['Can’t connect', [MK.x()], 'Can’t connect: {the server’s reason}', 'Retry', 'red ×'],
+      ['Not connected', [MK.ring()], 'Not connected · idle for 30 min (also after your Esc stopped an open: not a failure, so muted)', 'Connect if never tried; Retry once an open was tried', 'muted ring'],
+      ['Waiting for Connect', [MK.ring()], 'Waiting for Connect (Production restored: nothing opens until you choose)', 'Connect', 'muted ring']
+    ];
+    f.push(X.sheet(t, { w: W1, h: 420, noTab: true, cap: 'One set of words, marks and actions: the same in the switcher, the status bar, the terminal header and its prompt margin', items: P.table(t, [['State', 200], ['Mark', 70], ['Words', 640], ['Action', 190], ['Mark, today and after', 364]],
+      stRows.map(function (r) { return [[k.fix(r[0], t.fg, 'font: 600 13px/20px ' + t.sans + ';')], [r[1][0], S('', '')], r[2], r[3], r[4]]; })) }));
+
+    /* Row 1 and row 9 already agree: drawn once each. */
+    f.push(side('Row 1 · All connected: already consistent (unchanged)', { sw: conn(), sb: sbConnected, th: th({ host: 'localhost:5432' }), note: 'The switcher shows the host; the status bar the front tab’s session; the terminal “Connected”. Nothing changes.' }, 330));
+    f.push(side('Row 9 · Idle (Disconnect, or a restart): already consistent; after, the status bar also offers Connect', { sw: hdr([MK.ring(), k.fix('Not connected', t.mutedFg)], [k.outline('Connect')]), sb: sbar([sbt('Not connected · idle for 30 min')], [k.outline('Connect')]), th: th({ status: 'Not connected', statusColor: t.fg, dot: t.mutedFg, ring: true, host: 'localhost:5432', pid: ' ' }), note: 'Words and ring agree today. The one change: the status bar gains Connect, the same button as the header’s.' }, 330));
+
+    /* Row 2: the user's case (alpha.16). */
+    f.push(side('Row 2 · Before: the terminal’s own session lost, the connection otherwise fine (the alpha.16 report)', { sw: hdr([MK.dot(t.ochre), k.fix('Not connected', t.mutedFg)], [k.outline('Connect')]), sb: sbConnected, th: th({ status: 'Session lost', statusColor: t.red, dot: t.red, host: 'localhost:5432', pid: ' ' }), pm: prompt('Not connected', t.red, ['Try again']),
+      note: 'Three answers to one question: the switcher says Not connected (with an ochre dot and Connect, because the worst held link wins), the status bar says Connected (it reads the pool’s session, not the terminal’s), the terminal says Session lost in red with Try again.', noteCol: t.fg }, 400));
+    f.push(side('Row 2 · After: the connection is connected; this terminal’s session is lost, said the same way in all three', { sw: conn(thisT('Session lost', t.red), [k.outline('Reconnect')]), sb: sbar([MK.dot(t.red), sbt('Terminal 1: Session lost · 1 min ago', t.red, true)], [k.outline('Reconnect')]), th: th({ status: 'Session lost', statusColor: t.red, dot: t.red, host: 'localhost:5432', pid: ' ' }), pm: prompt('Session lost', t.red, ['Reconnect']),
+      note: 'One word, one mark, one action: Session lost, a red dot, Reconnect (it opens a new session for this terminal only; the connection and its other tabs are untouched). The switcher keeps Connected for the connection and adds “· this terminal: Session lost” while Terminal 1 is in front. Under 300 px of sidebar it shortens to “· this terminal lost”; the ▾ menu and hover say it in full.' }, 400));
+
+    /* Row 3: another tab's session lost, the terminal fine. */
+    f.push(side('Row 3 · Before: another tab’s session lost (Query 2), Terminal 1 fine', { sw: hdr([MK.dot(t.ochre), k.fix('Not connected', t.mutedFg)], [k.outline('Connect')]), sb: sbConnected, th: th({ host: 'localhost:5432' }),
+      note: 'The switcher escalates one lost query session to the whole connection (“Not connected · Connect”); the status bar and the terminal say Connected.', noteCol: t.fg }, 360));
+    f.push(side('Row 3 · After: the connection is connected and counts the lost session', { sw: conn([k.fix('·', t.mutedFg), k.fix('1 session lost', t.ochre, b12)], [k.outline('Reconnect')]), sb: sbar([sbt('PostgreSQL 16.15 · Shop · public · ' + pid)], [MK.dot(t.red), sbt('Query 2: Session lost', t.red, true)]), th: th({ host: 'localhost:5432' }),
+      note: '“Connected · 1 session lost” in ochre: a count, not a state of the connection. Reconnect reopens the lost one; a click on the count fronts Query 2, which then says Session lost in red, as in row 2. The status bar names it at its right end, like “1 other needs you”.' }, 360));
+
+    /* Row 6: the terminal's own open failed while the connection is up. */
+    f.push(side('Row 6 · Before: Terminal 1 couldn’t open its own session; the connection is up', { sw: conn(), sb: sbConnected, th: th({ status: 'Not answering', statusColor: t.ochre, dot: t.ochre, host: 'localhost:5432', pid: ' ' }), pm: prompt('Not connected', t.red, ['Try again']),
+      note: 'The switcher and status bar say Connected; the terminal says Not answering, with “Not connected” in red under it and Try again.', noteCol: t.fg }, 400));
+    f.push(side('Row 6 · After: the switcher names this terminal’s state; the words match', { sw: conn(thisT('Not answering', t.ochre), [k.outline('Retry')]), sb: sbar([MK.dot(t.ochre), sbt('Terminal 1: Shop isn’t answering · tried at 13:42', t.ochre, true)], [k.outline('Retry')]), th: th({ status: 'Not answering', statusColor: t.ochre, dot: t.ochre, host: 'localhost:5432', pid: ' ' }), pm: prompt('Not answering', t.ochre, ['Retry']),
+      note: 'Not answering everywhere, ochre everywhere, Retry everywhere. The prompt margin says the state itself instead of a red “Not connected”. Password refused would say Password refused with Enter password… and Retry, in red, in all three.' }, 400));
+
+    /* Row 7: the registry reconnecting a lost session. */
+    f.push(side('Row 7 · Before: Shop reconnecting after a dropped link', { sw: hdr([MK.spin(), k.fix('Connecting to localhost…', t.mutedFg)]), sb: sbar([MK.spin(), sbt('Reconnecting to Shop…')]), th: th({ host: 'localhost:5432' }),
+      note: 'The switcher says Connecting, the status bar Reconnecting, the terminal Connected (its link maps the db’s Reconnecting to Open).', noteCol: t.fg }, 400));
+    f.push(side('Row 7 · After: Reconnecting… in all three, the terminal included', { sw: hdr([MK.spin(), k.fix('Reconnecting to localhost…', t.mutedFg)]), sb: sbar([MK.spin(), sbt('Reconnecting to Shop…')]), th: th({ status: 'Reconnecting…', statusColor: t.fg, spin: true, host: 'localhost:5432', pid: ' ' }), pm: prompt('Reconnecting…', t.ochre),
+      note: 'The terminal says Reconnecting… with the same ochre spinner, and its prompt waits (↵ runs once the link is back, or ends at 25 s, as built). Needs link_state to map the db’s Reconnecting to Connecting.' }, 400));
+
+    /* Row 10: a failed connect. */
+    f.push(side('Row 10 · Before: the connect failed (password)', { sw: hdr([MK.x(), k.txt('Can’t connect: password authentication failed for user “postgres”', t.red)], [k.outline('Retry')]), sb: sbar([sbt('Couldn’t connect: password authentication failed for user “postgres”', t.red)]), th: th({ status: 'Password refused', statusColor: t.red, dot: t.red, host: 'localhost:5432', pid: ' ' }), pm: prompt('Not connected', t.red, ['Enter password…', 'Try again']),
+      note: 'Three wordings of one failure: “Can’t connect: …” with Retry, “Couldn’t connect: …” with nothing, “Password refused” with Enter password… and Try again.', noteCol: t.fg }, 400));
+    f.push(side('Row 10 · After: Password refused, with the same two buttons everywhere', { sw: hdr([MK.x(), k.fix('Password refused', t.red, b12)], [k.outline('Enter password…'), S('', 'display: inline-block; width: 6px;'), k.outline('Retry')]), sb: sbar([MK.x(), sbt('Password refused for postgres on Shop', t.red, true)], [k.outline('Enter password…'), k.outline('Retry')]), th: th({ status: 'Password refused', statusColor: t.red, cross: true, host: 'localhost:5432', pid: ' ' }), pm: prompt('Password refused', t.red, ['Enter password…', 'Retry']),
+      note: 'The short words name the state; the server’s full message stays one hover away (the header’s tooltip, the terminal’s opening line). Other failures read “Can’t connect: {reason}” with Retry, and Not answering as in row 6.' }, 400));
+
+    f.push(X.sheet(t, { w: W1, h: 400, noTab: true, cap: 'Entry points: Connect, Reconnect, Retry, Enter password… (where each sits and what it does)', items: P.table(t, [['Action', 200], ['Where it sits', 560], ['What it does', 560], ['Status', 144]], [
+      ['Connect', 'Switcher header line 2, status bar right end and the terminal prompt margin, only for a connection never tried this run (Not connected, Waiting for Connect); ⌘K “Connect”', 'Opens the connection (asks for the password first when none is kept). As built 18 Dec 2026 (QA Run 12e): never shown once an open was tried; that is Retry, so all three places say the same verb', stc(t, 'changed')],
+      ['Reconnect', 'Switcher header line 2 beside “this terminal: Session lost” or “1 session lost”; status bar right end; the terminal prompt margin (today “Try again”); header ▾ Reconnect', 'Opens a new session for the lost one only: this terminal’s, or the counted tab’s. Never closes the others', stc(t, 'changed')],
+      ['Retry', 'Switcher header, status bar right end and the terminal prompt margin, for any open that was tried and stopped or failed: Can’t connect, Not answering, this terminal’s failed open, and Not connected after your Esc (muted: not a failure)', 'Tries the same open again: the connection’s, or this terminal’s own. As built 18 Dec 2026 (QA Run 12e): the switcher, the status bar and the terminal read the same verb for a given state', stc(t, 'changed')],
+      ['Enter password…', 'Switcher header and status bar on Password refused; the terminal prompt margin (as built)', 'The password prompt, then the open (as built)', stc(t, 'same')],
+      ['“1 session lost” (click)', 'Switcher header line 2', 'Fronts the tab whose session was lost', stc(t, 'new')],
+      ['Shortcuts', 'No new key. ↵ at a not-connected prompt keeps today’s rule: not run, the statement stays, the note says why', '–', stc(t, 'same')]
+    ]) }));
+
+    /* As built 18 Dec 2026 (QA Run 12, header_ui.rs switcher_menu, down_word): the switcher list in two groups. A connection that
+       failed or was never connected sits under “Not connected”, after a separator, with its state word in the shared colour;
+       connected, connecting, reconnecting and a connection with a lost session (the connection itself is up) stay under “Connected”. */
+    var cnt = function (x) { return S(x, c(t.mutedFg, 'font: 400 12px/30px ' + t.sans + '; margin-right: 10px;')); };
+    var num = function (x) { return S(x, c(t.mutedFg, 'font: 400 12px/30px ' + t.sans + '; margin-left: 10px; width: 34px; text-align: right;')); };
+    var cRow = function (label, o) { o = o || {}; return { icon: 'postgres', col: P.PG(t), label: label, b: o.cur, sel: o.cur, word: o.word, right: [cnt(o.tabs)].concat(o.marks || []).concat([num(o.key)]) }; };
+    var tail = [{ head: 'Recent' }, { icon: 'postgres', col: J.alpha(P.PG(t), 0.5), label: 'analytics replica', dim: true }, { label: 'All connections…', key: '⌘⇧O' }, { icon: 'plus', label: 'New connection…', key: '⌘N' }];
+    var shopR = cRow('Shop', { cur: true, tabs: '3 tabs', key: '⌃⌘1' });
+    var stgR = cRow('staging-db', { word: ['Staging', t.ochre], tabs: '1 tab', key: '⌃⌘2', marks: [P.spin(t)] });
+    var deadB = cRow('orders-archive', { tabs: '2 tabs', key: '⌃⌘3' }), idleB = cRow('reports', { tabs: '1 tab', key: '⌃⌘4' });
+    var deadA = cRow('orders-archive', { word: ['Can’t connect', t.red], tabs: '2 tabs', key: '⌃⌘3' }), idleA = cRow('reports', { word: ['Not connected', t.mutedFg], tabs: '1 tab', key: '⌃⌘4' });
+    var swBefore = P.menu(t, [{ head: 'Connected' }, shopR, stgR, deadB, idleB].concat(tail), { pos: 'left: 24px; top: 54px;', w: 380, search: 'Switch connection…' });
+    var swAfter = P.menu(t, [{ head: 'Connected' }, shopR, stgR, '-', { head: 'Not connected' }, deadA, idleA].concat(tail), { pos: 'left: 452px; top: 54px;', w: 380, search: 'Switch connection…' });
+    var capAt = function (x, left) { return { s: 'position: absolute; left: ' + left + 'px; top: 22px;', rows: [row([S(x, c(t.mutedFg, 'font: 500 12px/18px ' + t.sans + ';'))], [])] }; };
+    var swNote = { s: 'position: absolute; left: 880px; top: 54px; width: 560px;', rows: [row([S('Before (QA Run 12): orders-archive (its connect failed) and reports (never connected this run) sat under “Connected”, with nothing to say they were not.\n\nAs built: they move under “Not connected”, after the menu’s separator and a muted group label, each with its state word in the shared CS colour beside the name (Can’t connect red; Not answering ochre; Password refused red; Not connected muted). Nothing else in the row changes: tab count, live marks, ⌃⌘N.\n\nStill “Connected”: connecting, reconnecting (staging-db, its spinner), and a connection with a lost session: the connection is up, so its row stays here and the count (“1 session lost”) is said on the header’s line 2 (CS8). Read aloud: “orders-archive, Can’t connect”. The group shows only when it has a row; the separator only when both groups do.', c(t.fg, 'font: 400 13px/20px ' + t.sans + ';'))], [], 'white-space: pre-wrap;')] };
+    f.push(X.frame(t, { w: W1, h: 430, noTab: true, cap: 'The switcher list: a connection that isn’t connected sits under “Not connected”, never under “Connected” (as built, 18 Dec 2026, QA Run 12)', items: [], ov: [capAt('Before', 24), capAt('As built', 452), swBefore, swAfter, swNote] }));
+
+    /* As built 18 Dec 2026 (QA Run 12, db keep-alive and close detection): how soon a loss shows. */
+    f.push(X.sheet(t, { w: W1, h: 160, noTab: true, cap: 'How soon Session lost shows (as built, 18 Dec 2026, QA Run 12)', items: P.table(t, [['What ended the session', 420], ['Noticed', 300], ['Then', 744]], [
+      ['The server closed it: a killed session, a restart, a closed SSH tunnel channel', 'within about 1 s, even while idle', 'Session lost (red dot) with Reconnect, in the switcher line, the status bar and the terminal (CS6)'],
+      ['A silent network drop (no close reaches Jnana)', 'about 30 s (over SSH, 30–40 s)', 'The same. “Session lost · N min ago” counts from the real loss, not from when it was noticed']
+    ]) }));
+    return { kicker: 'Phase 21b · connection state · Approved 18 Dec 2026', title: 'CS · One connection state, told the same everywhere', sub: 'The switcher header tells the connection’s own state; a tab’s header, and the status bar while that tab is in front, tell its own session. Where they differ the switcher says so in place (“· this terminal: Session lost”, “1 session lost”), with the same words, marks and buttons as the tab. Before frames are as built (survey of 18 Dec, rows 1, 2, 3, 6, 7, 9, 10). As built 18 Dec 2026 (QA Run 12): the switcher list groups connections that aren’t connected under “Not connected” (CS16); a closed session is noticed within about 1 s, a dropped network in about 30 s (CS17).', frames: f };
+  };
+
+  var CODE = { plan: 'PL', database: 'DB', scripts: 'SC', agent: 'AG', connections: 'CN', moves: 'MV', entry: 'EP', tabs: 'TB', access: 'AC', card: 'WC', autoline: 'AL', lock: 'LK', also: 'AF', agentmode: 'AN', agentleft: 'AGL', cs: 'CS' };
+  var H = { plan: 1400, database: 2560, scripts: 1880, agent: 3700, connections: 2040, moves: 1800, entry: 1680, tabs: 2690, access: 5120, card: 4580, autoline: 2680, lock: 2200, also: 780, agentmode: 6180, agentleft: 3760, cs: 5140 };
   window.BOARDS21B = { make: function (name, t) {
     /* LN (line 2 states, QA Run 5) is a phase 21 board (lib/tabs.js MAKE.line2), shown here at the coordinator's request. */
     if (name === 'line2') { var l2 = window.BOARDS.make('line2', t, { noToday: true }); l2.h = 2880; return l2; }

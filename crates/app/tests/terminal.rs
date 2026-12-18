@@ -979,3 +979,62 @@ fn clicking_run_anyway_runs_it_by_click(cx: &mut TestAppContext) {
     assert_eq!(tab.read_with(cx, |t, _| t.confirm_by(block)), Some(jnana_terminal::ConfirmBy::Click));
     assert!(drop_sent(&sent), "Run anyway ran the DROP: {:?}", sent.borrow());
 }
+
+/// A second saved connection, not open.
+fn add_connection(cx: &mut TestAppContext, name: &str) -> uuid::Uuid {
+    let id = uuid::Uuid::new_v4();
+    cx.update(|cx| {
+        let mut p = jnana_db::ConnectionProfile::new(jnana_db::Engine::Postgres);
+        p.id = id;
+        p.name = name.into();
+        p.host = "127.0.0.1".into();
+        p.port = 1;
+        p.database = "orcl".into();
+        jnana_connections::ProfileStore::global(cx).update(cx, |s, cx| s.save(p, cx));
+    });
+    id
+}
+
+/// QA Run 12, item 4: an agent's new terminal on another connection opens
+/// behind, whether that connection wasn't open or was open behind, and
+/// stays behind when it connects after the call. The user's front
+/// connection and tab stay as they were.
+#[gpui_kit::test]
+fn an_agents_terminal_on_another_connection_opens_behind(cx: &mut TestAppContext) {
+    let ui = boot(cx);
+    let shop = profile().id;
+    let front_tab = ui.front(cx);
+    for open_first in [false, true] {
+        let other = add_connection(cx, &format!("Orcl-{}", uuid::Uuid::new_v4().simple()));
+        if open_first {
+            // Open behind: opened, then the user went back to Shop.
+            ui.act(cx, |window, cx| ui.workspace.update(cx, |ws, cx| ws.open_connection(other, window, cx)));
+            ui.act(cx, |window, cx| ui.workspace.update(cx, |ws, cx| ws.open_connection(shop, window, cx)));
+        }
+        assert_eq!(ui.workspace.read_with(cx, |ws, _| ws.front_connection()), Some(shop));
+        let mut opened = None;
+        ui.act(cx, |window, cx| {
+            opened = ui.workspace.update(cx, |ws, cx| ws.open_agent_terminal_for_test(other, "Qa32Bot", false, window, cx));
+        });
+        let tab = opened.expect("the agent's terminal opened");
+        let behind = |cx: &mut TestAppContext, when: &str| {
+            let (front, terminal) = ui.workspace.read_with(cx, |ws, _| (ws.front_connection(), ws.front_terminal()));
+            assert_eq!(front, Some(shop), "{when} (open_first {open_first}): Shop stays the front connection");
+            assert!(terminal.is_none(), "{when} (open_first {open_first}): no terminal comes to the front");
+            assert_eq!(ui.front(cx), front_tab, "{when} (open_first {open_first}): Shop's tab stays in front");
+            // QA Run 12 item 6: the registry (the status bar's engine, database
+            // and user) points at the same front connection.
+            let active = cx.update(|cx| jnana_connections::ConnectionRegistry::global(cx).read(cx).active());
+            assert_eq!(active, Some(shop), "{when} (open_first {open_first}): the registry follows the front connection");
+        };
+        behind(cx, "right after the call");
+        // The connection connects after the call.
+        ui.act(cx, |_, cx| jnana_connections::ConnectionRegistry::global(cx).update(cx, |r, cx| r.simulate_session(other, cx)));
+        behind(cx, "once it connected");
+        // In its own connection, the agent's terminal is the one in front.
+        ui.act(cx, |window, cx| ui.workspace.update(cx, |ws, cx| ws.open_connection(other, window, cx)));
+        let shown = ui.workspace.read_with(cx, |ws, _| ws.front_terminal());
+        assert_eq!(shown, Some(tab), "open_first {open_first}: switching there shows the agent's terminal");
+        ui.act(cx, |window, cx| ui.workspace.update(cx, |ws, cx| ws.open_connection(shop, window, cx)));
+    }
+}

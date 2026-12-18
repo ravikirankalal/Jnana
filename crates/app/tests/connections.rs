@@ -144,7 +144,9 @@ fn each_state_shows_its_shape_and_words_in_the_tab_the_sidebar_and_the_status_ba
     ui.look(cx, |window, _| {
         assert!(!shown(window, "sidebar-connection-state"), "the header only names the connection");
         let status = window.find("status-connection-state");
-        assert!(status.label().unwrap().starts_with("shop (test) isn’t answering. Tried at "), "{status:?}");
+        assert!(status.label().unwrap().starts_with("shop (test) isn’t answering · tried at "), "{status:?}");
+        // Board CS row 6: Retry in the status bar too.
+        assert!(shown(window, "status-reconnect"), "Retry beside it");
         assert!(!shown(window, "sidebar-reconnect") && !shown(window, "sidebar-edit-connection"));
     });
     // Try again: connecting again, then not answering again.

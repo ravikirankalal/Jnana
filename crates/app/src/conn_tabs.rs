@@ -223,6 +223,15 @@ impl<Q: PartialEq> ConnTabs<Q> {
         true
     }
 
+    /// Puts `other` in front within `id`'s own tabs without bringing `id`
+    /// forward (QA Run 12, item 4: an agent's terminal opens behind; the
+    /// user's front connection stays). False when `id` has no tab.
+    pub fn set_other_front(&mut self, id: Uuid, other: u64) -> bool {
+        let Some(ix) = self.position(id) else { return false };
+        self.tabs[ix].other_front = Some(other);
+        true
+    }
+
     /// `other` is no longer in front of its connection (it closed): the
     /// connection's front query tab is again.
     pub fn clear_other(&mut self, other: u64) {

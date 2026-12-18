@@ -139,6 +139,9 @@ impl Workspace {
         let name = ConnectionRegistry::global(cx).read(cx).profile(connection).map(|p| p.display_name()).unwrap_or_default();
         let hold = crate::agents::hold_of(connection, cx);
         if facts.agent.is_empty() {
+            // QA Run 11: an agent is named here only when it worked here or
+            // holds the connection; another connection's agent never reads
+            // "Active" over this one's "Nothing yet".
             facts.agent = connected_agent(connection, cx).unwrap_or_default();
         } else {
             // The record keeps the program (the key); the header and the
@@ -158,13 +161,39 @@ impl Workspace {
         // A write or a handed statement of the agent's waits in its terminal.
         let asks = hold.as_ref().map(|h| waiting_things(h, cx)).unwrap_or_default();
         let facts_hold = HoldFacts { held: hold.is_some(), left: hold.as_ref().and_then(|h| h.left).map(|(a, b)| (local(a), local(b))) };
-        let st = status(&facts, &facts_hold, &name, now);
+        let mut st = status(&facts, &facts_hold, &name, now);
+        // QA Run 12 (defect 8): a drop (no goodbye) can resume until its
+        // hold frees: said so, as the log line says it, never "Left".
+        if let Some(h) = hold.as_ref().filter(|h| h.dropped)
+            && let Some((_, until)) = h.left
+            && st.tone == Some(AgentTone::Left)
+        {
+            let until = crate::agent_status::clock(local(until));
+            st.title = format!("{} dropped; it can resume until {until}", h.agent);
+            st.chip = Some(jnana_ui::AgentChip { tone: AgentTone::Left, text: format!("Dropped · can resume until {until}").into() });
+        }
+        // QA Run 11b: a clean leave with its own transaction open: why it
+        // still holds the connection, in the header and the pill.
+        if let Some(h) = hold.as_ref().filter(|h| h.left_txn) {
+            st.title = format!("{} left a transaction open on {name}", h.agent);
+            st.pill = st.title.clone();
+            if let Some((_, frees)) = h.left {
+                st.detail = format!("Its terminal and transaction become yours at {} unless {} resumes; Release… hands them over now", crate::agent_status::clock(local(frees)), h.agent);
+            }
+        }
         // 17c: a code run on top (Running code, its waits, "You stopped …").
         let run = crate::agents::code::run_on(connection, cx);
         let st = match &run {
             Some((r, _)) => crate::agent_status::with_code_run(st, r, &facts.agent, &name, now),
             None => st,
         };
+        // QA Run 12 (defect 10): a connection that isn't connected (lost,
+        // disconnected, failed) never reads "idle" or "active" for the
+        // agent there: it says so.
+        // An agent terminal there with a live session of its own is
+        // connected, whatever the shared connection says.
+        let terminal_live = self.terminals_of(connection).iter().any(|t| t.read(cx).agent().is_some() && t.read(cx).session().is_some() && !t.read(cx).session_lost());
+        let st = if terminal_live { st } else { not_connected_status(st, &facts.agent, &name, &self.connection_state(connection, cx)) };
         let hold_view = hold.map(|h| {
             // "Terminal 2", not "Claude Code · Terminal 2" (QA D4).
             let terminals: Vec<String> = h.terminals.iter().map(|t| crate::agent_log::tab_label(t.read(cx).title().as_ref(), &h.agent)).collect();
@@ -555,10 +584,39 @@ impl Workspace {
         // ("Waiting for you to close Preferences").
         let word = match (&st.tone, &st.chip) {
             (Some(AgentTone::Waiting), Some(chip)) => chip.text.to_string(),
+            // QA Run 12 (defect 8): "Dropped · can resume until 02:50".
+            (Some(AgentTone::Left), Some(chip)) if hold.as_ref().is_some_and(|h| h.dropped) => chip.text.to_string(),
+            // QA Run 12 (defect 10): "Not connected", never "Idle".
+            (Some(AgentTone::Idle), Some(chip)) if chip.text.as_ref() == "Not connected" => chip.text.to_string(),
             _ => status_word(st.tone, frees, released),
         };
         let known = agent != "Agent" && !agent.is_empty();
-        let mark: AnyElement = if known && st.tone.is_some() {
+        // Board AG: a connection with no agent's steps says "No agent here"
+        // and who is connected where (AGL8); an agent whose session ended
+        // says "{agent} left" and when (AGL3). No dot or state word for
+        // either, the bot mark muted.
+        // Past three connections the line counts them; the hover lists
+        // them all (QA Run 12 item 5).
+        let mut every_connection: Option<String> = None;
+        let quiet: Option<(String, String)> = if !known {
+            let (line, all) = no_agent_line(connection, cx);
+            every_connection = all;
+            Some(("No agent here".to_string(), line))
+        } else if st.tone == Some(AgentTone::Left) && hold.is_none() {
+            let steps = AgentSteps::try_global(cx).map(|s| s.read(cx).entries(connection).iter().filter(|e| e.step.is_some()).count()).unwrap_or(0);
+            let n = if steps == 1 { "1 step".to_string() } else { format!("{steps} steps") };
+            Some((format!("{agent} left"), format!("{} · {n}", st.detail)))
+        } else {
+            None
+        };
+        let (title_text, word) = match &quiet {
+            Some((title, _)) => (title.clone(), String::new()),
+            None => (agent.to_string(), word),
+        };
+        let st = if quiet.is_some() { Status { tone: None, ..st } } else { st };
+        let mark: AnyElement = if let Some((title, _)) = &quiet {
+            AgentMark::new("agent-status-mark", title.clone()).muted().into_any_element()
+        } else if known && st.tone.is_some() {
             jnana_ui::agent_details("agent-status-agent", agent, cx).trigger(jnana_ui::AgentTrigger::Mark).into_any_element()
         } else {
             AgentMark::new("agent-status-mark", agent.to_string()).into_any_element()
@@ -600,7 +658,7 @@ impl Workspace {
         let title = h_flex()
             .id("agent-status")
             .test_support()
-            .aria_label(format!("{agent}, {word}"))
+            .aria_label(if word.is_empty() { title_text.clone() } else { format!("{title_text}, {word}") })
             .w_full()
             .h_8()
             .pl_3()
@@ -608,7 +666,7 @@ impl Workspace {
             .gap_2()
             .items_center()
             .child(div().flex_none().child(mark))
-            .child(div().flex_none().text_size(rems(14. / 15.)).font_weight(gpui_kit::FontWeight::SEMIBOLD).text_color(theme.foreground).child(agent.to_string()))
+            .child(div().flex_none().text_size(rems(14. / 15.)).font_weight(gpui_kit::FontWeight::SEMIBOLD).text_color(theme.foreground).child(title_text.clone()))
             .child(
                 h_flex()
                     .id("agent-status-word")
@@ -634,8 +692,13 @@ impl Workspace {
         let narrow = super::header_ui::narrow_panel(cx);
         // Narrow (canvas AG): "since 16:02" alone; its full line stays the
         // accessible name.
-        let hold_label = view.hold.as_ref().map(|h| h.sub.clone()).unwrap_or_default();
-        let hold_text = view.hold.as_ref().map(|h| if narrow && !h.when.is_empty() { h.when.clone() } else { h.sub.clone() }).unwrap_or_default();
+        let (hold_label, hold_text) = match &quiet {
+            Some((_, line)) => (line.clone(), line.clone()),
+            None => (
+                view.hold.as_ref().map(|h| h.sub.clone()).unwrap_or_default(),
+                view.hold.as_ref().map(|h| if narrow && !h.when.is_empty() { h.when.clone() } else { h.sub.clone() }).unwrap_or_default(),
+            ),
+        };
         let hold_line = h_flex()
             .w_full()
             .h(rems(20. / 15.))
@@ -661,6 +724,7 @@ impl Workspace {
                             .truncate()
                             .text_xs()
                             .text_color(theme.muted_foreground)
+                            .when_some(every_connection.clone(), |d, all| d.tooltip(move |window, cx| gpui_kit::component::tooltip::Tooltip::new(all.clone()).build(window, cx)))
                             .child(hold_text),
                     )
                     .child(jnana_ui::panel_filter_button("agent-filter", &self.agent_filter, gpui_kit::component::Size::XSmall))
@@ -746,23 +810,48 @@ impl Workspace {
     }
 }
 
-/// The status's tone in the design system's terms, and whether its dot is
-/// a ring (present, not active): canvas Header.
+/// The hold line of a connection with no agent's steps (board AG, AGL8):
+/// who is connected, on which connection; else that none is; else that none
+/// has connected yet (AGL5).
+pub(super) fn no_agent_line(connection: Uuid, cx: &App) -> (String, Option<String>) {
+    match crate::agents::connected_elsewhere(connection, cx) {
+        Some((agent, on)) if !on.is_empty() => {
+            let (on, all) = connections_words(&on, cx);
+            (format!("{agent} is connected, on {on}"), all)
+        }
+        Some((agent, _)) => (format!("{agent} is connected"), None),
+        None if crate::agents::ever_connected(cx) => ("No agent is connected".to_string(), None),
+        None => ("No agent has connected yet".to_string(), None),
+    }
+}
+
+/// QA Run 12 item 5: the connections an agent is on, by name: "Shop",
+/// "Shop and Maria", "Shop, Maria and Orcl"; past three "4 connections",
+/// with the whole list (for the hover) as the second.
+pub(super) fn connections_words(on: &[Uuid], cx: &App) -> (String, Option<String>) {
+    let registry = ConnectionRegistry::global(cx).read(cx);
+    let names: Vec<String> = on.iter().map(|c| registry.profile(*c).map(|p| p.display_name()).unwrap_or_else(|| "another connection".into())).collect();
+    names_words(&names)
+}
+
+fn names_words(names: &[String]) -> (String, Option<String>) {
+    let list = |names: &[String]| match names {
+        [] => String::new(),
+        [one] => one.clone(),
+        [rest @ .., last] => format!("{} and {last}", rest.join(", ")),
+    };
+    if names.len() > 3 { (format!("{} connections", names.len()), Some(list(names))) } else { (list(names), None) }
+}
+
 /// The agent on `connection` by name, when one is known: the one that
-/// worked there, else the one holding it, else the only agent connected to
-/// Jnana (it connected and hasn't called here yet). `None`: no agent yet.
+/// worked there, else the one holding it. `None`: no agent here yet (QA
+/// Run 11: an agent working on another connection is never named on this
+/// one, where it did nothing).
 pub(super) fn connected_agent(connection: Uuid, cx: &App) -> Option<String> {
     if let Some(name) = AgentSteps::try_global(cx).and_then(|s| s.read(cx).agent(connection).map(str::to_string)) {
         return Some(crate::agents::shown_name(Some(connection), &name, cx));
     }
-    if let Some(h) = crate::agents::hold_of(connection, cx) {
-        return Some(crate::agents::shown_name(Some(connection), &h.agent, cx));
-    }
-    let names = crate::agents::Hub::try_global(cx).map(|h| h.read(cx).connected_labels()).unwrap_or_default();
-    match names.as_slice() {
-        [one] => Some(one.clone()),
-        _ => None,
-    }
+    crate::agents::hold_of(connection, cx).map(|h| crate::agents::shown_name(Some(connection), &h.agent, cx))
 }
 
 fn status_tone(tone: Option<AgentTone>) -> (Tone, bool) {
@@ -773,6 +862,25 @@ fn status_tone(tone: Option<AgentTone>) -> (Tone, bool) {
         Some(AgentTone::Left) => (Tone::Warning, true),
         Some(AgentTone::Idle) | None => (Tone::Muted, true),
     }
+}
+
+/// QA Run 12 (defect 10): the agent on a connection that isn't connected
+/// (its session lost, disconnected, failed) is "not connected" there, never
+/// idle or active: "Qa32Bot · not connected on Maria". Other states (it
+/// works, waits, left) keep their own words.
+fn not_connected_status(mut st: Status, agent: &str, connection: &str, state: &jnana_ui::status::ConnState) -> Status {
+    use jnana_ui::status::ConnState;
+    let down = !matches!(state, ConnState::Connected | ConnState::Connecting | ConnState::Reconnecting);
+    if !down || !matches!(st.tone, Some(AgentTone::Idle | AgentTone::Active)) || agent.is_empty() {
+        return st;
+    }
+    let word = state.word().label().to_string();
+    st.tone = Some(AgentTone::Idle);
+    st.title = format!("{agent} · not connected");
+    st.detail = format!("{connection}: {word}");
+    st.chip = Some(jnana_ui::AgentChip { tone: AgentTone::Idle, text: "Not connected".into() });
+    st.pill = format!("{agent} · not connected on {connection}");
+    st
 }
 
 /// The header's status word (canvas phase 20, as the terminal strip says
@@ -822,6 +930,44 @@ pub(super) fn pill_words(ws: &Workspace, cx: &App) -> Option<(String, AgentTone)
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// QA Run 12 item 5: every connection the agent is on, by name; past
+    /// three, the count, with the whole list for the hover.
+    #[test]
+    fn the_agent_is_on_every_connection_it_works_on() {
+        let names = |n: &[&str]| n.iter().map(|s| s.to_string()).collect::<Vec<_>>();
+        assert_eq!(names_words(&names(&["Maria"])), ("Maria".into(), None));
+        assert_eq!(names_words(&names(&["Shop", "Maria"])), ("Shop and Maria".into(), None));
+        assert_eq!(names_words(&names(&["Shop", "Maria", "Orcl"])), ("Shop, Maria and Orcl".into(), None));
+        assert_eq!(names_words(&names(&["Shop", "Maria", "Orcl", "Dead"])), ("4 connections".into(), Some("Shop, Maria, Orcl and Dead".into())));
+    }
+
+    /// QA Run 12 (defect 10): on a connection that was lost or
+    /// disconnected the agent is "not connected", never "idle".
+    #[test]
+    fn a_lost_connection_is_not_idle() {
+        use jnana_ui::status::ConnState;
+        let idle = Status { tone: Some(AgentTone::Idle), title: "Qa32Bot is idle".into(), detail: String::new(), chip: None, pill: "Qa32Bot · idle on Maria".into(), show_it: false, rail_label: String::new(), rail_aria: String::new() };
+        let s = not_connected_status(idle.clone(), "Qa32Bot", "Maria", &ConnState::Idle);
+        assert_eq!((s.pill.as_str(), s.chip.as_ref().map(|c| c.text.as_ref())), ("Qa32Bot · not connected on Maria", Some("Not connected")));
+        assert_eq!(not_connected_status(idle.clone(), "Qa32Bot", "Maria", &ConnState::Lost).pill, "Qa32Bot · not connected on Maria");
+        assert_eq!(not_connected_status(idle.clone(), "Qa32Bot", "Maria", &ConnState::Connected).pill, "Qa32Bot · idle on Maria", "connected: idle stays");
+        let working = Status { tone: Some(AgentTone::Working), ..idle };
+        assert_eq!(not_connected_status(working, "Qa32Bot", "Maria", &ConnState::Lost).tone, Some(AgentTone::Working), "its own words while it works");
+    }
+
+    /// QA Run 11: Qa30Bot works on Shop; Maria, where it did nothing, names
+    /// no agent (its panel shows only the empty state).
+    #[gpui_kit::test]
+    fn an_agent_is_named_only_where_it_worked(cx: &mut gpui_kit::TestAppContext) {
+        let (shop, maria) = (Uuid::new_v4(), Uuid::new_v4());
+        let steps = cx.update(AgentSteps::global);
+        steps.update(cx, |s, cx| s.set_agent(shop, "Qa30Bot", cx));
+        cx.update(|cx| {
+            assert_eq!(connected_agent(shop, cx).as_deref(), Some("Qa30Bot"));
+            assert_eq!(connected_agent(maria, cx), None, "never named where it did nothing");
+        });
+    }
 
     #[test]
     fn what_becomes_yours_is_named() {

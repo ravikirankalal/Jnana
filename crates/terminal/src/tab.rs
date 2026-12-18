@@ -296,6 +296,25 @@ fn not_run_line(n: usize) -> String {
     format!("{n} {} after it not run.", if n == 1 { "statement" } else { "statements" })
 }
 
+/// Where the terminal's own connection is, as the app and tests read it
+/// ([`TerminalTab::link_state`]).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum LinkState {
+    /// Its own session is open.
+    Open,
+    /// Its session was found lost (the server ended it, the network
+    /// dropped). Not open: runs are refused until it is opened again
+    /// (Try again, an agent's reconnect).
+    Lost,
+    /// Connecting (waiting for its connection, then opening its own),
+    /// since `since`: one attempt, ended by [`CONNECT_TIMEOUT`].
+    Connecting { since: Instant },
+    /// Not opened (restored, closed, or held for Connect).
+    Closed,
+    /// The last open failed: why, verbatim.
+    Failed(String),
+}
+
 /// Where the terminal's own connection is.
 enum Link {
     /// Not opened yet (a restored terminal, before it is focused).
@@ -351,6 +370,16 @@ pub struct TerminalTab {
     /// and the watch that fails it past [`CONNECT_TIMEOUT`].
     connect_since: Option<Instant>,
     connect_watch: Option<Task<()>>,
+    /// The last connect attempt ran out of time ([`CONNECT_TIMEOUT`]): a
+    /// run waiting on it ends with "couldn't connect … within 25 s".
+    connect_timed_out: bool,
+    /// Why the last ↵ didn't run: a statement was still running here
+    /// ([`Self::hold_while_running`]); shown while it runs.
+    busy_note: Option<String>,
+    /// When its session was first seen reconnecting (link_state's since).
+    reconnecting_since: std::cell::Cell<Option<Instant>>,
+    /// When its session was first seen lost ([`Self::lost_since`]).
+    lost_since: std::cell::Cell<Option<Instant>>,
     running: Option<Running>,
     /// `\o file`, `tee`, `SPOOL`: where output also goes.
     spool: Option<PathBuf>,
@@ -450,6 +479,9 @@ pub struct TerminalTab {
     /// (a simulated run has no session to ask).
     #[cfg(feature = "test-support")]
     simulated_txn_open: bool,
+    /// Headless tests: what `link_state` answers, ahead of `simulated`.
+    #[cfg(feature = "test-support")]
+    forced_link: Option<LinkState>,
     _subscriptions: Vec<Subscription>,
     /// Run 8: a save waiting out its debounce (`SAVE_AFTER`); saves within
     /// it coalesce into one write.
@@ -486,6 +518,35 @@ impl TerminalTab {
     /// restoring (`restored`: it opens when focused, and a Production one
     /// waits for Connect).
     pub fn new(id: Uuid, connection: Uuid, restored: bool, window: &mut Window, cx: &mut Context<Self>) -> Self {
+        let mut this = Self::build(id, connection, restored, window, cx);
+        if !restored {
+            this.ensure_open(cx);
+        }
+        this
+    }
+
+    /// A new terminal for an agent (QA Run 12, item 5): its session opens
+    /// with the agent's access and registered name from its first row.
+    /// `new` then `set_agent` opened it as the user's first (credited to
+    /// Jnana in Activity), and the agent's first run reopened it.
+    pub fn new_for_agent(
+        id: Uuid,
+        connection: Uuid,
+        agent: AgentSession,
+        identity: Option<AgentIdentity>,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> Self {
+        let mut this = Self::build(id, connection, false, window, cx);
+        this.set_agent(agent, cx);
+        if identity.is_some() {
+            this.set_agent_identity(identity, cx);
+        }
+        this.ensure_open(cx);
+        this
+    }
+
+    fn build(id: Uuid, connection: Uuid, restored: bool, window: &mut Window, cx: &mut Context<Self>) -> Self {
         let registry = ConnectionRegistry::global(cx);
         let profile = registry.read(cx).profile(connection).cloned();
         let engine = profile.as_ref().map_or(Engine::DEFAULT, |p| p.engine);
@@ -548,7 +609,7 @@ impl TerminalTab {
                 }
             }),
         ];
-        let mut this = Self {
+        let this = Self {
             id,
             connection,
             console,
@@ -570,6 +631,10 @@ impl TerminalTab {
             link: Link::Closed,
             connect_since: None,
             connect_watch: None,
+            connect_timed_out: false,
+            busy_note: None,
+            reconnecting_since: Default::default(),
+            lost_since: Default::default(),
             running: None,
             spool: None,
             cwd,
@@ -605,6 +670,8 @@ impl TerminalTab {
             simulated: None,
             #[cfg(feature = "test-support")]
             simulated_txn_open: false,
+            #[cfg(feature = "test-support")]
+            forced_link: None,
             agent: None,
             collab: collab::Collab::default(),
             identity: identity::Identity::default(),
@@ -625,9 +692,6 @@ impl TerminalTab {
         // A new terminal starts at the top (nothing to scroll); a restored
         // one opens at its foot, the prompt in view.
         this.follow(cx);
-        if !restored {
-            this.ensure_open(cx);
-        }
         this
     }
 
@@ -825,6 +889,75 @@ impl TerminalTab {
         }
     }
 
+    /// Whether the terminal's session was found lost (the server ended
+    /// it, the network dropped): it is kept (its pid, what it held) but
+    /// isn't open; nothing runs on it.
+    pub fn session_lost(&self) -> bool {
+        matches!(&self.link, Link::Open { session, .. } if session.snapshot().link == jnana_db::Link::Lost)
+    }
+
+    /// When the terminal's session was lost, while it is lost (board CS:
+    /// the status bar's "Terminal 1: Session lost · 1 min ago"); None once
+    /// it is open again, reopened or closed. Stamped by the registry event
+    /// that reports the loss, whether or not the tab is on screen.
+    pub fn lost_since(&self) -> Option<Instant> {
+        if !self.session_lost() {
+            self.lost_since.set(None);
+            return None;
+        }
+        let since = self.lost_since.get().unwrap_or_else(Instant::now);
+        self.lost_since.set(Some(since));
+        Some(since)
+    }
+
+    /// Whether the terminal's session is being reconnected (by the
+    /// connection's reconnect of its lost sessions): not Connected until
+    /// it is back (board CS, row 7).
+    pub fn session_reconnecting(&self) -> bool {
+        matches!(&self.link, Link::Open { session, .. } if session.snapshot().link == jnana_db::Link::Reconnecting)
+    }
+
+    /// Where the terminal's own connection is, for the app and tests.
+    /// `session().is_some()` is not "connected": a lost session is still
+    /// there. Use this.
+    pub fn link_state(&self) -> LinkState {
+        #[cfg(feature = "test-support")]
+        if let Some(forced) = &self.forced_link {
+            return forced.clone();
+        }
+        #[cfg(feature = "test-support")]
+        if self.simulated.is_some() {
+            return LinkState::Open;
+        }
+        let reconnecting = self.session_reconnecting();
+        if !reconnecting {
+            self.reconnecting_since.set(None);
+        }
+        // Keeps lost_since with the session (set when first seen lost).
+        self.lost_since();
+        match &self.link {
+            Link::Open { .. } if self.session_lost() => LinkState::Lost,
+            // Board CS row 7: its session is being reconnected; never Open
+            // (agents hear "reconnecting").
+            Link::Open { .. } if reconnecting => {
+                let since = self.reconnecting_since.get().unwrap_or_else(Instant::now);
+                self.reconnecting_since.set(Some(since));
+                LinkState::Connecting { since }
+            }
+            Link::Open { .. } => LinkState::Open,
+            Link::Waiting | Link::Opening(_) => LinkState::Connecting { since: self.connect_since.unwrap_or_else(Instant::now) },
+            Link::Closed => LinkState::Closed,
+            Link::Failed(m) => LinkState::Failed(m.clone()),
+        }
+    }
+
+    /// Headless tests: `link_state()` answers `state` while it is Some
+    /// (ahead of a simulated run's Open). It changes nothing else.
+    #[cfg(feature = "test-support")]
+    pub fn force_link_state_for_test(&mut self, state: Option<LinkState>) {
+        self.forced_link = state;
+    }
+
     /// Its key in the registry ("T1" on the connection).
     pub fn session_key(&self) -> Option<SessionKey> {
         self.session().map(|s| SessionKey::new(self.connection, s.id))
@@ -863,6 +996,15 @@ impl TerminalTab {
         if self.simulated.is_some() {
             return;
         }
+        // Agent truth (18 Dec): one clock per connect attempt. A run
+        // waiting for the connection calls this every poll; only an attempt
+        // that starts here (from Closed) starts the clock, so
+        // CONNECT_TIMEOUT ends the wait (it restarted every 50 ms, and a
+        // run waited with no end).
+        let fresh = matches!(self.link, Link::Closed);
+        if fresh {
+            self.connect_timed_out = false;
+        }
         let registry = ConnectionRegistry::global(cx);
         let Some(conn) = registry.read(cx).connection(self.connection) else {
             if matches!(registry.read(cx).status(self.connection), ConnStatus::Idle | ConnStatus::Failed(_)) {
@@ -870,15 +1012,20 @@ impl TerminalTab {
                 registry.update(cx, |r, cx| r.connect(id, cx));
             }
             self.link = Link::Waiting;
-            self.watch_connect(cx);
-            cx.notify();
+            self.watch_connect(fresh, cx);
+            if fresh {
+                cx.notify();
+            }
             return;
         };
         let who = jnana_connections::borrower(cx.entity_id());
         let defaults = self.session_defaults();
         let target = registry.read(cx).profile(self.connection).map(|p| format!("{}:{}/{}", p.host, p.port, p.database)).unwrap_or_default();
         let agent = self.agent.clone();
-        let open = jnana_ui::on_tokio(cx, async move { conn.open_terminal_for(who, &defaults, agent).await });
+        // Its rows carry the agent's registered name (Qa31Bot) from the
+        // first, not its program's.
+        let display = self.identity.agent.as_ref().map(|i| i.name.to_string());
+        let open = jnana_ui::on_tokio(cx, async move { conn.open_terminal_for(who, &defaults, agent, display.as_deref()).await });
         let task = cx.spawn(async move |this, cx| {
             let opened = open.await;
             _ = this.update(cx, |this, cx| {
@@ -899,18 +1046,20 @@ impl TerminalTab {
             });
         });
         self.link = Link::Opening(task);
-        self.watch_connect(cx);
+        self.watch_connect(fresh, cx);
         cx.notify();
     }
 
-    /// Starts the clock on a connect (waiting for the connection, or
-    /// opening the terminal's own) and the watch over it: a connection
-    /// that is connected while the terminal still waits opens the terminal
-    /// (a missed status event), and a connect past [`CONNECT_TIMEOUT`]
-    /// fails with its reason, so a run waiting on it ends and focus, a run
-    /// or `open_now` tries again.
-    fn watch_connect(&mut self, cx: &mut Context<Self>) {
-        self.connect_since = Some(Instant::now());
+    /// Starts the clock on a connect when `fresh` (or none runs) and the
+    /// watch over it: a connection that is connected while the terminal
+    /// still waits opens the terminal (a missed status event), and a
+    /// connect past [`CONNECT_TIMEOUT`] fails with its reason, so a run
+    /// waiting on it ends and focus, a run or `open_now` tries again.
+    /// Waiting, then opening, is one attempt on one clock.
+    fn watch_connect(&mut self, fresh: bool, cx: &mut Context<Self>) {
+        if fresh || self.connect_since.is_none() {
+            self.connect_since = Some(Instant::now());
+        }
         if self.connect_watch.is_some() {
             return;
         }
@@ -933,10 +1082,19 @@ impl TerminalTab {
             self.connect_since = None;
             return false;
         }
-        let (keychain, connected) = {
+        let (keychain, connected, registry_connecting) = {
             let registry = ConnectionRegistry::global(cx).read(cx);
-            (registry.waits_for_keychain(self.connection), registry.connection(self.connection).is_some())
+            (registry.waits_for_keychain(self.connection), registry.connection(self.connection).is_some(), registry.status(self.connection) == ConnStatus::Connecting)
         };
+        // QA Run 12 (3): one deadline. While the connection itself is
+        // connecting, its own connect (and its timeout) decides: the
+        // terminal fails when it fails (on_registry), so the switcher, the
+        // status bar and the terminal change together. The terminal's own
+        // clock covers only opening its own session.
+        if waiting && registry_connecting {
+            self.connect_since = Some(Instant::now());
+            return true;
+        }
         // The keychain prompt waits for the user: no deadline until it's
         // answered.
         if keychain {
@@ -958,6 +1116,8 @@ impl TerminalTab {
         // opens late is closed).
         self.fail_link(message);
         self.connect_since = None;
+        // A run waiting on it ends now, saying so (run_session).
+        self.connect_timed_out = true;
         cx.emit(TerminalEvent::StateChanged);
         cx.notify();
         false
@@ -1005,6 +1165,9 @@ impl TerminalTab {
         if !mine {
             return;
         }
+        // Board CS6: the time of the loss itself, stamped by the event that
+        // carries it (shown or not), never when the header next draws.
+        self.lost_since();
         if let RegistryEvent::TxnEnded(key, ending) = e
             && Some(*key) == self.session_key()
         {
@@ -1090,13 +1253,27 @@ impl TerminalTab {
             match status {
                 // Connected: open the terminal's own connection now.
                 ConnStatus::Connected => self.ensure_open(cx),
-                ConnStatus::Failed(m) => self.fail_link(m),
+                ConnStatus::Failed(m) => {
+                    // The connection's own connect ended it (its deadline,
+                    // or its error): a run waiting on it ends now, saying so.
+                    self.fail_link(m);
+                    self.connect_timed_out = true;
+                }
                 _ => {}
             }
         } else if matches!(self.link, Link::Failed(_)) && status == ConnStatus::Connected {
             // Connected elsewhere (the sidebar, Enter password…): this
             // terminal opens again, and says so.
             self.connection_back(cx);
+        } else if matches!(self.link, Link::Failed(_)) && status == ConnStatus::Connecting && self.session().is_none() {
+            // Board CS4 (QA Run 12 continued, defect 5): its connection
+            // started a new connect (the switcher, a focus, ⌃⌘N, another
+            // tab): this terminal waits on that attempt, so it, the
+            // switcher and the status bar all say Connecting… together, and
+            // all end together when the attempt does.
+            self.link = Link::Closed;
+            self.offline.retrying_from_focus();
+            self.ensure_open(cx);
         } else if let Link::Open { seen, .. } = &mut self.link {
             if known {
                 *seen = true;
@@ -1271,16 +1448,43 @@ impl TerminalTab {
         self.suggest_key(crate::suggest::Key::Enter, window, cx);
         self.clear_suggestions(cx);
         let text = self.input(cx);
+        // Not connected (opening, reconnecting, down): SQL doesn't run and
+        // stays in the prompt; a line under it says why (client commands
+        // such as \q still work). QA Run 12 (1): checked before the
+        // statement's completeness, so ↵ on `select 1` while it opens says
+        // why instead of becoming a silent newline (canvas "terminal not
+        // connected", decision 4).
+        if !text.trim().is_empty() && !offline::client_only(&text) && self.hold_submit(cx) {
+            return;
+        }
         if self.console.completeness(&text) == Completeness::NeedMore {
             self.editor.update(cx, |e, cx| e.insert("\n", window, cx));
             return;
         }
-        // Not connected: SQL doesn't run and stays in the prompt; a line
-        // under it says why (client commands such as \q still work).
-        if !offline::client_only(&text) && self.hold_submit(cx) {
+        if self.hold_while_running(&text, cx) {
             return;
         }
         self.submit(&text, window, cx);
+    }
+
+    /// QA Run 12 (continued), item 5: ↵ on a complete statement while a
+    /// statement runs here never vanishes. It stays in the prompt and one
+    /// line under it says who is running what and what to do (the session
+    /// runs one statement at a time). Whether it was held.
+    fn hold_while_running(&mut self, text: &str, cx: &mut Context<Self>) -> bool {
+        let Some(id) = self.running.as_ref().map(|r| r.block) else {
+            self.busy_note = None;
+            return false;
+        };
+        if text.trim().is_empty() {
+            return false;
+        }
+        let who = self.blocks.iter().find(|b| b.id == id).and_then(|b| b.agent.as_ref()).map(|a| {
+            self.identity.agent.as_ref().map(|i| i.name.to_string()).filter(|n| !n.is_empty()).unwrap_or_else(|| a.name.clone())
+        });
+        self.busy_note = Some(offline::busy_text(who.as_deref()));
+        cx.notify();
+        true
     }
 
     fn on_new_line(&mut self, _: &crate::NewLine, window: &mut Window, cx: &mut Context<Self>) {
@@ -1338,6 +1542,7 @@ impl TerminalTab {
         if text.trim().is_empty() || self.running.is_some() || self.held {
             return;
         }
+        self.busy_note = None;
         // The user may type in an agent's terminal (phase 9); what an ask
         // put in the prompt runs as assisted.
         self.take_ask_for_submit(text);
@@ -1532,8 +1737,11 @@ impl TerminalTab {
         if self.offline(cx) == Some(offline::Offline::PasswordRefused) && !self.password_changed_since_refusal() {
             return;
         }
-        if matches!(self.link, Link::Failed(_)) {
-            self.link = Link::Closed;
+        // A lost session opens again too: the agent asked for its terminal.
+        if matches!(self.link, Link::Failed(_)) || self.session_lost() {
+            self.drop_lost_or_failed();
+            // ER12: a new attempt after a failure reads Reconnecting….
+            self.offline.retrying_from_focus();
         }
         self.ensure_open(cx);
     }
@@ -1549,13 +1757,20 @@ impl TerminalTab {
     /// line (the automation driver, debug builds).
     pub fn enter(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         let text = self.input(cx);
+        // Not connected (opening, reconnecting, down): SQL doesn't run and
+        // stays in the prompt; a line under it says why (client commands
+        // such as \q still work). QA Run 12 (1): checked before the
+        // statement's completeness, so ↵ on `select 1` while it opens says
+        // why instead of becoming a silent newline (canvas "terminal not
+        // connected", decision 4).
+        if !text.trim().is_empty() && !offline::client_only(&text) && self.hold_submit(cx) {
+            return;
+        }
         if self.console.completeness(&text) == Completeness::NeedMore {
             self.editor.update(cx, |e, cx| e.insert("\n", window, cx));
             return;
         }
-        // Not connected: SQL doesn't run and stays in the prompt; a line
-        // under it says why (client commands such as \q still work).
-        if !offline::client_only(&text) && self.hold_submit(cx) {
+        if self.hold_while_running(&text, cx) {
             return;
         }
         self.submit(&text, window, cx);
@@ -1601,6 +1816,10 @@ impl TerminalTab {
         }
         if self.running.is_some() {
             self.cancel(cx);
+        } else if self.stop_opening(cx) {
+            // QA Run 12 (4): Esc while its connection opens (an agent's
+            // open_terminal waiting on it): stopped at once, and the
+            // agent's wait ends with why.
         } else if !self.completion_open(cx)
             // ⌃C with prompt text selected copies it (below), never dismisses.
             && self.editor.read(cx).selected_text().to_string().is_empty()
@@ -2326,6 +2545,15 @@ impl TerminalTab {
         self.blocks.iter_mut().find(|b| b.id == id)
     }
 
+    /// The blocks an agent's call made since block `since` (the last block
+    /// before the call): never one the user typed meanwhile (QA Run 11b:
+    /// the user's `lksdf;` was the answer's blocks[0]), and with `step`,
+    /// only that step's (and Jnana's own, such as its COMMIT after it).
+    /// Answers pick their blocks here, by id, never "the latest block".
+    pub fn call_blocks_since(&self, since: u64, step: Option<u32>) -> Vec<&Block> {
+        self.blocks.iter().filter(|b| b.since(since) && call_block(b, step)).collect()
+    }
+
     /// Block `id`, or the block it was folded into (canvas P12–P14): every
     /// lookup of a block by the number an agent, Activity or the Agent page
     /// was given goes through here.
@@ -2575,6 +2803,24 @@ impl TerminalTab {
         if self.simulated.is_some() {
             return Attach::Simulated;
         }
+        // Agent truth (18 Dec): a session found lost is not open. Nothing
+        // is sent on it and nothing retries from a run: Try again (or an
+        // agent's reconnect) opens a new one.
+        if self.session_lost() {
+            return Attach::Failed(self.not_connected_attach(cx).unwrap_or_else(|| format!("{}: the terminal’s session was lost.", offline::NOT_CONNECTED)));
+        }
+        // The connect this run waited on ran out of time: it ends now,
+        // saying how long and why, and nothing was sent.
+        if self.connect_timed_out && matches!(self.link, Link::Failed(_)) {
+            let name = self.connection_name(cx);
+            let text = match ConnectionRegistry::global(cx).read(cx).status(self.connection) {
+                // The connection's own connect failed (or ran out of time).
+                ConnStatus::Failed(m) => format!("{}: couldn’t connect to {name}: {}. Nothing was sent.", offline::NOT_CONNECTED, m.lines().next().unwrap_or("").trim().trim_end_matches('.')),
+                ConnStatus::Connecting => format!("{}: couldn’t connect to {name} within {} s (it was still connecting). Nothing was sent.", offline::NOT_CONNECTED, CONNECT_TIMEOUT.as_secs()),
+                _ => format!("{}: couldn’t connect to {name} within {} s (no answer from the server). Nothing was sent.", offline::NOT_CONNECTED, CONNECT_TIMEOUT.as_secs()),
+            };
+            return Attach::Failed(text);
+        }
         if let Some(s) = self.session().cloned() {
             // 14j: an agent's access reaches the database only through the
             // session it was opened for. An agent that took back a terminal
@@ -2612,7 +2858,13 @@ impl TerminalTab {
         if let Some(m) = self.not_connected_attach(cx) {
             return Attach::Failed(m);
         }
-        if let Link::Failed(m) = std::mem::replace(&mut self.link, Link::Closed) {
+        // Agent truth (18 Dec): only a failed link goes back to Closed. This
+        // was `mem::replace(&mut self.link, Link::Closed)`, which also put a
+        // Waiting link back to Closed on every poll of a waiting run, so
+        // each poll started a fresh attempt and its clock: no deadline.
+        if let Link::Failed(m) = &self.link {
+            let m = m.clone();
+            self.link = Link::Closed;
             return Attach::Failed(format!("Couldn't open the terminal's connection: {m}"));
         }
         self.ensure_open(cx);
@@ -2964,6 +3216,16 @@ fn worse(a: Mark, b: Mark) -> Mark {
         Mark::Cancelled => 3,
     };
     if rank(b) > rank(a) { b } else { a }
+}
+
+/// Whether `b` belongs to an agent's call of `step` (see
+/// [`TerminalTab::call_blocks_since`]).
+fn call_block(b: &Block, step: Option<u32>) -> bool {
+    match b.by() {
+        block::RunBy::You => false,
+        block::RunBy::Jnana => true,
+        block::RunBy::Agent | block::RunBy::Assisted => step.is_none() || b.agent.as_ref().is_some_and(|a| a.step == step),
+    }
 }
 
 fn is_production(p: &jnana_db::ConnectionProfile) -> bool {

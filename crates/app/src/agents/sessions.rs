@@ -43,6 +43,10 @@ pub struct SessionRec {
     pub holds: Vec<(Uuid, DateTime<Utc>)>,
     /// 17g: its name, purpose, folder and start.
     pub identity: Identity,
+    /// QA Run 11b: it said goodbye with a transaction of its own open:
+    /// the connections that keeps held (this run only). Everything else
+    /// it had was freed at once.
+    pub left_txn: Vec<Uuid>,
 }
 
 impl SessionRec {
@@ -69,6 +73,29 @@ impl SessionRec {
     pub fn end_now(&mut self, now: DateTime<Utc>) {
         self.held_by = None;
         self.detached_at = Some(now - chrono::Duration::from_std(GRACE).expect("grace"));
+    }
+
+    /// QA Run 11b, the rule for a clean leave (goodbye): the session ends
+    /// at once (its name, its connections and its terminals free) unless it
+    /// left a transaction of its own open: then the connections in `txn`
+    /// stay held for its grace, so it can resume and end it, and nothing
+    /// else does.
+    pub fn end_clean(&mut self, now: DateTime<Utc>, txn: Vec<Uuid>) {
+        if txn.is_empty() {
+            self.end_now(now);
+            return;
+        }
+        self.held_by = None;
+        self.detached_at = Some(now);
+        self.holds.retain(|(c, _)| txn.contains(c));
+        self.left_txn = txn;
+    }
+
+    /// Whether it dropped (its socket went without a goodbye): it left and
+    /// kept no transaction's hold. A goodbye with its transaction open is
+    /// a leave, never a drop (QA Run 12, defect 8).
+    pub fn dropped(&self) -> bool {
+        self.left().is_some() && self.left_txn.is_empty()
     }
 
     fn same_client(&self, name: &str, path: &str) -> bool {
@@ -134,6 +161,7 @@ impl Sessions {
             held_by: Some(client),
             holds: Vec::new(),
             identity: Identity { started: Some(now), ..Identity::default() },
+            left_txn: Vec::new(),
         });
         token
     }
@@ -182,6 +210,9 @@ impl Sessions {
         s.held_by = Some(client);
         s.detached_at = None;
         s.last_seen = now;
+        // QA Run 12 (defect 8): back, it no longer "left a transaction
+        // open"; a later drop is a drop.
+        s.left_txn.clear();
         for t in terminals {
             if !s.terminals.contains(&t) {
                 s.terminals.push(t);
@@ -264,13 +295,22 @@ impl Sessions {
 
     /// Ends every hold on `connection` (Release, or its last tab there
     /// closed). The tokens that held it.
-    pub fn release(&mut self, connection: Uuid) -> Vec<String> {
+    pub fn release(&mut self, connection: Uuid, now: DateTime<Utc>) -> Vec<String> {
         let mut out = Vec::new();
         for s in &mut self.list {
             let before = s.holds.len();
             s.holds.retain(|(c, _)| *c != connection);
             if s.holds.len() != before {
                 out.push(s.token.clone());
+                // QA Run 12 (defect 9): a session that left (a drop, or a
+                // goodbye with its transaction open) and now holds nothing
+                // is done: the user took over what it held, so it isn't
+                // resuming, and its name is free at once, as after a clean
+                // goodbye.
+                if s.left().is_some() && s.holds.is_empty() {
+                    s.end_now(now);
+                    s.left_txn.clear();
+                }
             }
         }
         out
@@ -421,6 +461,7 @@ impl Sessions {
                                     renamed: None,
                                 }
                             },
+                            left_txn: Vec::new(),
                         })
                     })
                     .collect()
@@ -462,6 +503,31 @@ pub fn save(sessions: &Sessions) {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// QA Run 11b, the rule: a clean goodbye ends the session at once,
+    /// unless it left its own transaction open: then only that connection
+    /// stays held, for the grace.
+    #[test]
+    fn a_clean_leave_frees_everything_but_an_open_transaction() {
+        let (shop, maria) = (Uuid::new_v4(), Uuid::new_v4());
+        let now = Utc::now();
+        let mut s = Sessions::default();
+        let a = s.issue("Claude Code", "/bin/claude", 1, now);
+        s.hold(&a, shop, now);
+        s.hold(&a, maria, now);
+        s.get_mut(&a).unwrap().end_clean(now, Vec::new());
+        assert!(s.expire(now).iter().any(|r| r.token == a), "no transaction: ended at once");
+
+        let b = s.issue("Claude Code", "/bin/claude", 2, now);
+        s.hold(&b, shop, now);
+        s.hold(&b, maria, now);
+        s.get_mut(&b).unwrap().end_clean(now, vec![shop]);
+        assert!(s.expire(now).is_empty(), "its transaction keeps it");
+        let rec = s.get(&b).unwrap();
+        assert_eq!(rec.holds.iter().map(|(c, _)| *c).collect::<Vec<_>>(), vec![shop], "Maria is free");
+        assert_eq!(rec.left_txn, vec![shop]);
+        assert!(rec.left().is_some(), "it can resume to end it");
+    }
 
     /// Phase 15c (decision 10): a hold on a merged-away id moves to the
     /// kept one, once.
@@ -634,6 +700,26 @@ mod tests {
         assert!(s.get(&second).unwrap().left().is_none(), "attached: it hasn't left");
     }
 
+    /// Defect 8: a socket that closes with no goodbye is a drop; a goodbye
+    /// with its own transaction open is a leave, never a drop.
+    #[test]
+    fn a_goodbye_with_its_transaction_open_is_left_not_dropped() {
+        let mut s = Sessions::default();
+        let conn = Uuid::new_v4();
+        let gone = s.issue(CLAUDE, BIN, 1, at(0));
+        let bye = s.issue(CLAUDE, BIN, 2, at(0));
+        s.hold(&gone, conn, at(1));
+        s.hold(&bye, conn, at(1));
+        s.detach(1, at(2));
+        assert!(s.get(&gone).unwrap().dropped(), "no goodbye: dropped");
+        s.get_mut(&bye).unwrap().end_clean(at(2), vec![conn]);
+        let rec = s.get(&bye).unwrap();
+        assert!(rec.left().is_some() && !rec.dropped(), "goodbye with its transaction open: left");
+        // Resumed: neither.
+        s.attach(&bye, CLAUDE, BIN, 3, at(3)).unwrap();
+        assert!(!s.get(&bye).unwrap().dropped());
+    }
+
     #[test]
     fn a_hold_ends_by_release_by_expiry_or_when_agents_go_off() {
         let mut s = Sessions::default();
@@ -645,10 +731,16 @@ mod tests {
         s.detach(1, at(2));
         assert!(s.check_hold(&second, conn, "c", at(10)).is_err(), "kept within the grace");
         // Release (the user, or its last tab there closed).
-        assert_eq!(s.release(conn), vec![first.clone()]);
+        assert_eq!(s.release(conn, at(10)), vec![first.clone()]);
         assert!(s.check_hold(&second, conn, "c", at(10)).is_ok());
-        // Expiry.
-        s.hold(&first, conn, at(11));
+        // Defect 9: it had left and now holds nothing, so it ended at once.
+        assert!(s.get(&first).unwrap().expired(at(10)));
+        // Expiry: a session that left keeps its hold for the grace only.
+        let third = s.issue(CLAUDE, BIN, 3, at(2));
+        s.hold(&third, conn, at(2));
+        s.detach(3, at(3));
+        assert!(s.holder(conn, at(17)).is_some(), "within the grace");
+        assert!(s.holder(conn, at(18)).is_none(), "expired 15 minutes after it left");
         assert!(s.holder(conn, at(18)).is_none(), "expired 15 minutes after it left");
         s.expire(at(18));
         assert!(s.check_hold(&second, conn, "c", at(18)).is_ok());

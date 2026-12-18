@@ -30,18 +30,34 @@ Wherever a `terminal` argument is optional, the front terminal is used.
 
 | Tool | Args | Does | Returns |
 |---|---|---|---|
-| `app_state` | — | Reads the window | Connections (id, name, engine, environment, status), the active connection, and each connection's tabs (id, kind, title, front) |
+| `app_state` | — | Reads the window | Connections (id, name, engine, environment, status), the active connection, and each connection's tabs (id, kind, title, front; a terminal tab also carries the link fields listed below the table). Each open connection has `agent_status` (see the link fields) |
 | `add_connection` | name, engine (`postgres`/`mysql`/`oracle`), host, port, database or service, user, password, environment | Saves a profile as the connection dialog would (password to the keychain) | Its id |
 | `connect` | connection | Makes it active and connects; waits until Connected or Failed (timeout 30 s) | Its status |
-| `new_terminal` | connection? | The same as ⌃` on that connection; waits for the session to open | Terminal id, title, prompt |
+| `new_terminal` | connection? | The same as ⌃` on that connection; waits for the session to open | Terminal id, title, prompt, and the link fields below (`connected`, `link_state`, …) |
 | `focus_terminal` | terminal | Brings the tab to the front and focuses its prompt | — |
 | `terminal_type` | text, terminal? | Puts the text in the prompt's input as if typed, without running it | The input now |
-| `terminal_send` | text, terminal?, wait_ms? (default 30,000) | Shows the text in the input for a moment (about 400 ms) so a watcher can read it, then submits it the way Enter does. Waits until nothing is running | The new blocks, as `terminal_read` returns them |
-| `terminal_read` | terminal?, since_block? | Reads the terminal | Blocks (id, prompt, input, mark, lines with kind and link, statements, elapsed ms, finished, from_settings, and `at`: the user, database, schema and transaction the block ran in), the live prompt, `prompt_pills` (`[{kind, text, icon}]`, the pills drawn before `❯`), `prompt_collapse` (0 every pill, 1 the database alone, 2 who as an icon; the engine version never collapses), `prompt_columns` (the columns measured), `colour_results` (whether results are coloured by type), input, running, the transaction summary, the settings changed count, the server pid, and the hidden-line count per block. `prompt` stays the client-native prompt that files get |
+| `terminal_send` | text, terminal?, wait_ms? (default 30,000) | Shows the text in the input for a moment (about 400 ms) so a watcher can read it, then submits it the way Enter does. Waits until nothing is running | The new blocks, as `terminal_read` returns them, with the same link fields below |
+| `terminal_read` | terminal?, since_block? | Reads the terminal | Blocks (id, prompt, input, mark, lines with kind and link, statements, elapsed ms, finished, from_settings, and `at`: the user, database, schema and transaction the block ran in), the live prompt, `prompt_pills` (`[{kind, text, icon}]`, the pills drawn before `❯`), `prompt_collapse` (0 every pill, 1 the database alone, 2 who as an icon; the engine version never collapses), `prompt_columns` (the columns measured), `colour_results` (whether results are coloured by type), input, running, the transaction summary, the settings changed count, the server pid, the hidden-line count per block, the link fields below and `agent_status`. `prompt` stays the client-native prompt that files get |
 | `terminal_settings` | terminal?, open? | Lists the terminal's settings (`setting_list`). With `open: true` it opens the settings sheet | Settings with their group, value, default and changed flag |
 | `press` | keys (e.g. `"ctrl-c"`, `"escape"`, `"cmd-k"`, `"ctrl-\`"`, `"up"`, `"tab"`, `"ctrl-r"`) | Dispatches the keystrokes to the focused element, as the keyboard would | `handled` (one bool per key), and `keys`: for each key, `{handled, contexts, bindings}`. `contexts` is the focused key-context stack; `bindings` lists the bindings it resolved to, in dispatch order |
 | `dispatch_action` | name (e.g. `"jnana::OpenPalette"`) | Builds the action by name and dispatches it on the window | — |
 | `wait_idle` | terminal? or query?, timeout_ms | Returns once the terminal is not running (with `query`: once the query tab neither runs, waits for a connection nor explains) | Whether it timed out |
+
+### Link fields (`terminal_read`, `new_terminal`, `terminal_send`, `app_state` terminal tabs)
+
+These tools tell a terminal's link as it is, the same way the app does (AGENTS.md, "Connection truth"; one set of words from board CS), so a read on a lost session is never "connected":
+
+- `connected`: true only when the link is Open. A lost session still exists, but reads `connected: false` (it was "a session is present" before).
+- `link_state`: `open`, `lost`, `reconnecting`, `connecting`, `failed` or `closed`. `reconnecting` is a connect that is a reconnect, decided as the switcher and status bar decide it; a first connect is `connecting`.
+- `lost_since_ms`: how long ago the session was lost, while it is lost; null otherwise.
+- `state_words`: the shared word for the state: "Session lost", "Not connected", "Can't connect", "Reconnecting…", and so on.
+- `state_actions`: the button labels that state offers (for example `["Reconnect"]`, `["Retry"]`; Retry after an Esc stop).
+- `stopped_by_user`: true while an open stands stopped by the user's Esc (nothing was sent; Retry opens it again).
+- `agent`: the agent on the terminal (or null), always by its registered name, the one the status bar and the pill use ("Qa32Bot"), never the MCP client's program name once it has registered (AGENTS.md, "One agent name": it never names another agent). It stays after the agent's session ended, until that session expires. Before the agent registers there is no registered name, and `agent` falls back to the program's name.
+- `agent_program`: the MCP client's program name (for example "Qa32Bot client"), kept only as a secondary field for matching a terminal to its client. Read `agent` for the name.
+- `agent_connected`: whether that agent is connected.
+
+`agent_status` comes with `terminal_read` and on each connection in `app_state`'s `open[]`. It is the Agent page header as drawn: `title`, `tone` (`working`, `active`, `waiting`, `idle` or `left`; null when none), `ring` and `chip` (the strip's chip text, or null). A lost connection reads tone `idle`, chip "Not connected" and title "{agent} · not connected"; a dropped agent reads tone `left` and chip "Dropped · can resume until …".
 
 ## Tools, second slice (every module)
 

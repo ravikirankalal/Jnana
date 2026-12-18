@@ -28,9 +28,11 @@ pub fn derive(status: &ConnStatus, link: Option<Link>) -> ConnState {
     }
 }
 
-/// The state of `id` now, from the projection.
+/// The state of `id` now, from the projection: the connection's own
+/// (board CS), never the worst of its sessions; lost ones are counted
+/// apart ([`ConnectionRegistry::lost_sessions`]).
 pub fn state_of(connections: &ConnectionRegistry, id: Uuid) -> ConnState {
-    derive(&connections.status(id), connections.link(id))
+    derive(&connections.status(id), connections.own_link(id))
 }
 
 #[derive(Clone, Debug)]

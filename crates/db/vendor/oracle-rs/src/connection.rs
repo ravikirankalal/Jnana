@@ -923,6 +923,13 @@ pub struct BreakHandle {
 }
 
 impl BreakHandle {
+    /// The socket's descriptor (jnana patch), for reading its TCP state
+    /// without reading from it. Valid while this handle is held.
+    #[cfg(unix)]
+    pub fn raw_fd(&self) -> i32 {
+        std::os::fd::AsRawFd::as_raw_fd(&self.socket)
+    }
+
     /// Asks the server to interrupt the current call. Harmless-ish when idle:
     /// the server then answers the next call with ORA-01013, so only send it
     /// while a call is in flight.
@@ -1034,11 +1041,21 @@ impl Connection {
         // remote server silently dropped sessions idle for ~10 minutes; the
         // next call then hung until the OS gave up (~40 s, "Operation timed
         // out"). Probes keep the flow alive, also while a long query runs.
+        // Probes every 5 s after `idle`, the socket closed after 3 missed: a
+        // dead link is noticed within idle + 15 s, also mid-statement (not
+        // the OS's 8-9 probes 15 s apart). Linux also bounds data the server
+        // never acknowledges (TCP_USER_TIMEOUT).
         if let Some(idle) = config.tcp_keepalive {
-            let keepalive = socket2::TcpKeepalive::new()
-                .with_time(idle)
-                .with_interval(std::time::Duration::from_secs(15));
-            socket2::SockRef::from(&tcp_stream).set_tcp_keepalive(&keepalive)?;
+            let interval = std::time::Duration::from_secs(5);
+            let keepalive = socket2::TcpKeepalive::new().with_time(idle);
+            #[cfg(any(target_os = "linux", target_os = "android", target_os = "macos", target_os = "ios", target_os = "freebsd", target_os = "windows"))]
+            let keepalive = keepalive.with_interval(interval);
+            #[cfg(any(target_os = "linux", target_os = "android", target_os = "macos", target_os = "ios", target_os = "freebsd"))]
+            let keepalive = keepalive.with_retries(3);
+            let sock = socket2::SockRef::from(&tcp_stream);
+            sock.set_tcp_keepalive(&keepalive)?;
+            #[cfg(any(target_os = "linux", target_os = "android"))]
+            sock.set_tcp_user_timeout(Some(idle + interval * 3))?;
         }
 
         // Wrap with TLS if configured

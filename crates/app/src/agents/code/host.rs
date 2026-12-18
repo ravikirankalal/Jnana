@@ -141,6 +141,8 @@ async fn one_step(client: ClientId, id: CodeRunId, n: u32, tool: &str, mut args:
             error: None,
             block: None,
             page_step: None,
+            page_conn: None,
+            log_mark: crate::agent_steps::AgentSteps::try_global(cx).map_or(0, |s| s.read(cx).mark()),
             waits_for: None,
             sql: args.get("sql").and_then(Value::as_str).map(str::to_string),
             name: ["name", "path", "file"].iter().find_map(|k| args.get(*k).and_then(Value::as_str)).map(str::to_string),
@@ -211,6 +213,10 @@ async fn one_step(client: ClientId, id: CodeRunId, n: u32, tool: &str, mut args:
     }
     .map(|s| s as u32);
     cx.update(|cx| {
+        // QA Run 12 item 4: which connection's page that step is on (each
+        // page numbers its own steps): the entry it made since it began.
+        let mark = CodeRuns::global(cx).read(cx).get(id).and_then(|run| run.steps.iter().find(|s| s.n == n)).map(|s| s.log_mark);
+        let page_conn = page_step.zip(mark).and_then(|(page, mark)| page_conn_of(page, mark, cx));
         let runs = CodeRuns::global(cx);
         runs.update(cx, |r, cx| {
             if let Some(run) = r.get_mut(id)
@@ -220,7 +226,12 @@ async fn one_step(client: ClientId, id: CodeRunId, n: u32, tool: &str, mut args:
                 s.end = Some(end);
                 s.error = error;
                 s.block = block;
-                s.page_step = page_step;
+                // A page step linked when its entry began (with its
+                // connection) stays.
+                if s.page_conn.is_none() {
+                    s.page_step = page_step;
+                    s.page_conn = page_conn;
+                }
                 s.waits_for = None;
             }
             cx.emit(super::run::RunsEvent::Step(id));
@@ -299,6 +310,14 @@ async fn run_until_answered(client: ClientId, id: CodeRunId, n: u32, tool: &str,
 
 /// Step `n` of run `id` waits for a dialog in front of the user (`Some`,
 /// what it asks), or no longer does.
+/// The connection whose Agent page has step `page` among the entries
+/// pushed after `mark` (QA Run 12 item 4). `None` when no such entry.
+fn page_conn_of(page: u32, mark: u64, cx: &gpui_kit::App) -> Option<uuid::Uuid> {
+    let steps = crate::agent_steps::AgentSteps::try_global(cx)?;
+    let s = steps.read(cx);
+    s.since(mark).into_iter().find(|(c, ix)| s.entries(*c).get(*ix).is_some_and(|e| e.step == Some(page))).map(|(c, _)| c)
+}
+
 fn set_asks_user(id: CodeRunId, n: u32, asks: Option<String>, cx: &mut AsyncApp) {
     cx.update(|cx| {
         if let Some(runs) = CodeRuns::try_global(cx) {
@@ -695,7 +714,10 @@ pub(crate) fn held_unrun(v: &Value) -> bool {
 }
 
 pub(crate) fn not_done_status(status: &str) -> bool {
-    matches!(status, "declined" | "no_answer" | "cancelled" | "not_run" | "not now" | "stopped" | "timeout" | "not_possible") || status.starts_with("not run")
+    // QA Run 12 (c218): a statement kept back on a lost or connecting
+    // session never ran.
+    matches!(status, "declined" | "no_answer" | "cancelled" | "not_run" | "not now" | "stopped" | "timeout" | "not_possible" | "not_connected" | "reconnecting")
+        || status.starts_with("not run")
 }
 
 /// What a saved-code step says on its line: "Saved code 'Table sizes' for

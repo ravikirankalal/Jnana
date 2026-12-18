@@ -41,6 +41,33 @@ pub struct PgStream {
     // jnana: the notices received since the last `take_notices`, oldest
     // first, at most NOTICES_KEPT (the rest are dropped).
     pub(crate) notices: Vec<PgDatabaseError>,
+
+    // jnana patch: the TCP socket's descriptor (not a Unix socket's), for
+    // reading its state without reading from it (`PgConnection::socket_fd`).
+    pub(crate) raw_fd: Option<i32>,
+}
+
+// jnana patch: TCP keep-alive on every connection (sessions and lanes).
+// The first probe after 15 s without traffic, then one every 5 s, and
+// after 3 unanswered the OS closes the socket: a dead link is noticed
+// within about 30 s, also while a long statement waits for its answer. A
+// healthy server answers the probes, so no statement is ever cut short.
+// Linux also bounds data the server never acknowledges (TCP_USER_TIMEOUT).
+pub(crate) const KEEPALIVE_IDLE: std::time::Duration = std::time::Duration::from_secs(15);
+pub(crate) const KEEPALIVE_INTERVAL: std::time::Duration = std::time::Duration::from_secs(5);
+pub(crate) const KEEPALIVE_RETRIES: u32 = 3;
+
+pub(crate) fn keepalive(stream: &tokio::net::TcpStream) -> std::io::Result<()> {
+    let sock = socket2::SockRef::from(stream);
+    let ka = socket2::TcpKeepalive::new().with_time(KEEPALIVE_IDLE);
+    #[cfg(any(target_os = "linux", target_os = "android", target_os = "macos", target_os = "ios", target_os = "freebsd", target_os = "windows"))]
+    let ka = ka.with_interval(KEEPALIVE_INTERVAL);
+    #[cfg(any(target_os = "linux", target_os = "android", target_os = "macos", target_os = "ios", target_os = "freebsd"))]
+    let ka = ka.with_retries(KEEPALIVE_RETRIES);
+    sock.set_tcp_keepalive(&ka)?;
+    #[cfg(any(target_os = "linux", target_os = "android"))]
+    sock.set_tcp_user_timeout(Some(KEEPALIVE_IDLE + KEEPALIVE_INTERVAL * KEEPALIVE_RETRIES))?;
+    Ok(())
 }
 
 // jnana: how many notices a connection keeps until they are taken.
@@ -48,17 +75,29 @@ pub(crate) const NOTICES_KEPT: usize = 1000;
 
 impl PgStream {
     pub(super) async fn connect(options: &PgConnectOptions) -> Result<Self, Error> {
+        #[allow(unused_mut)]
+        let mut raw_fd: Option<i32> = None; // jnana
         let socket_result = match options.make_socket_path() {
             Some(ref path) => net::connect_uds(path, MaybeUpgradeTls(options)).await?,
+            // jnana patch: our own TCP connect, to turn TCP keep-alive on
+            // (`keepalive`). Without it a link that died silently (a VPN or
+            // Wi-Fi drop, a server host gone) left a statement waiting for
+            // ever.
             None => {
-                net::connect_tcp(
-                    options
-                        .hostaddr
-                        .map_or_else(|| (&options.host).into(), Into::into),
-                    options.port,
-                    MaybeUpgradeTls(options),
-                )
-                .await?
+                let stream = match options.hostaddr {
+                    Some(ip) => tokio::net::TcpStream::connect((ip, options.port)).await?,
+                    None => {
+                        let host = options.host.stripped().trim_matches(&['[', ']'][..]);
+                        tokio::net::TcpStream::connect((host, options.port)).await?
+                    }
+                };
+                stream.set_nodelay(true)?;
+                keepalive(&stream)?;
+                #[cfg(unix)]
+                {
+                    raw_fd = Some(std::os::fd::AsRawFd::as_raw_fd(&stream));
+                }
+                net::WithSocket::with_socket(MaybeUpgradeTls(options), stream).await
             }
         };
 
@@ -70,6 +109,7 @@ impl PgStream {
             parameter_statuses: BTreeMap::default(),
             server_version_num: None,
             notices: Vec::new(), // jnana
+            raw_fd,              // jnana
         })
     }
 

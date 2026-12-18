@@ -246,6 +246,35 @@ impl ResultsControls {
         }
     }
 
+    /// When the fetch that last put rows in the grid on show completed (a
+    /// run of the table query, the user's or an agent's, a refresh, Load
+    /// more or Load all, or the user's own statement), in local time. Every
+    /// completed fetch moves it, the same rows again included. `None`
+    /// while nothing is shown or its fetch hasn't completed yet.
+    pub fn loaded_at(&self, cx: &App) -> Option<chrono::DateTime<chrono::Local>> {
+        let grid = self.shown.as_ref()?.table.upgrade()?;
+        grid.read(cx).delegate().loaded_at()
+    }
+
+    /// A fetch into `grid` completed: its rows are as of now.
+    fn fetch_completed(grid: &Entity<TableState<ResultsGrid>>, cx: &mut App) {
+        grid.update(cx, |t, _| t.delegate_mut().mark_loaded(chrono::Local::now()));
+    }
+
+    /// Test hook: the grid on show gets a completed fetch of the rows it
+    /// already holds (a refresh that returned the same rows).
+    #[cfg(any(test, feature = "test-support"))]
+    pub fn refetch_same_rows_for_test(&mut self, cx: &mut Context<Self>) {
+        if let Some(grid) = self.shown.as_ref().and_then(|s| s.table.upgrade()) {
+            grid.update(cx, |t, _| {
+                let cells = t.delegate().cells_for_test();
+                let truncated = t.delegate().truncated();
+                t.delegate_mut().replace_rows(cells, truncated);
+            });
+            Self::fetch_completed(&grid, cx);
+        }
+    }
+
     /// Whether Run shows its "not yet run" dot (the tab's last load failed
     /// or was cancelled).
     pub fn set_run_pending(&mut self, pending: bool) {
@@ -1197,6 +1226,7 @@ impl ResultsControls {
                                         }
                                         cx.notify();
                                     });
+                                    Self::fetch_completed(&grid, cx);
                                     if let Some(shown) = this.shown.as_mut() {
                                         shown.paged = true;
                                         shown.has_more = if from_table { got >= rows && !everything } else { truncated };

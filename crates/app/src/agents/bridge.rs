@@ -60,8 +60,36 @@ struct Link {
     reader: BufReader<UnixStream>,
 }
 
+/// The socket to Jnana, for the signal handler's goodbye (-1: none yet).
+static LINK_FD: std::sync::atomic::AtomicI32 = std::sync::atomic::AtomicI32::new(-1);
+
+/// QA Run 11b: an MCP client that ends its server with a signal (SIGTERM,
+/// SIGHUP, SIGINT) instead of closing stdin left without a goodbye, so
+/// Jnana read a clean leave as a drop and held its session and name for the
+/// grace. The handler sends the goodbye line, then exits (only
+/// async-signal-safe calls: write and _exit).
+extern "C" fn goodbye_on_signal(_: libc::c_int) {
+    const LINE: &[u8] = b"{\"goodbye\":true}\n";
+    let fd = LINK_FD.load(std::sync::atomic::Ordering::SeqCst);
+    if fd >= 0 {
+        // SAFETY: write(2) on a raw fd is async-signal-safe.
+        unsafe { libc::write(fd, LINE.as_ptr().cast(), LINE.len()) };
+    }
+    // SAFETY: _exit(2) is async-signal-safe.
+    unsafe { libc::_exit(0) };
+}
+
+fn goodbye_on_signals() {
+    let handler = goodbye_on_signal as extern "C" fn(libc::c_int) as libc::sighandler_t;
+    for sig in [libc::SIGTERM, libc::SIGHUP, libc::SIGINT] {
+        // SAFETY: installing a handler that only calls async-signal-safe functions.
+        unsafe { libc::signal(sig, handler) };
+    }
+}
+
 /// Runs the bridge until stdin closes; the process's exit code.
 pub fn run() -> i32 {
+    goodbye_on_signals();
     let stdin = std::io::stdin();
     let mut out = std::io::stdout();
     let mut client = String::from("An MCP client");
@@ -208,6 +236,10 @@ fn forward(link: &mut Option<Link>, client: &str, session: &mut Option<String>, 
                 // up in Jnana and the next call picks the answer up.
                 Err(e) => return super::asks::needs_answer(&e).ok_or(e),
             };
+            {
+                use std::os::fd::AsRawFd as _;
+                LINK_FD.store(connected.stream.as_raw_fd(), std::sync::atomic::Ordering::SeqCst);
+            }
             *link = Some(connected);
             if given.is_some() {
                 *session = given;

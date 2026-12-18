@@ -55,6 +55,9 @@ pub struct Tally {
     pub failed: u32,
     pub waiting: u32,
     pub not_run: u32,
+    /// Steps the user cancelled (Esc, Cancel): theirs, never the agent's
+    /// failure, and not in `not_run`.
+    pub cancelled: u32,
 }
 
 impl Tally {
@@ -82,6 +85,13 @@ pub struct Step {
     /// Its number on the Agent page ("Step 263 · code run c4, step 6",
     /// decision 16), when its answer gave one.
     pub page_step: Option<u32>,
+    /// The connection whose Agent page `page_step` numbers (each page
+    /// counts its own steps; QA Run 12 item 4: Orcl's step 1 went under a
+    /// Shop run's head). `None` when not known (older runs).
+    pub page_conn: Option<Uuid>,
+    /// The Agent page's log mark when the step began: the page step it
+    /// made is found after it.
+    pub log_mark: u64,
     /// What it waits for while it waits for the user ("approval",
     /// "ask_to_run", "commit").
     pub waits_for: Option<&'static str>,
@@ -96,6 +106,33 @@ pub struct Step {
     /// While a dialog in front of the user holds it (allow the client):
     /// what Jnana asks them. The run waits for it.
     pub asks_user: Option<String>,
+}
+
+impl Step {
+    /// Whether the user cancelled it (Esc, Cancel on its statement): their
+    /// choice, never the agent's failure (the coordinator, QA Run 12).
+    pub fn user_cancelled(&self) -> bool {
+        let by_user = |x: &Value| x.get("cancelled_by").or_else(|| x.get("error").and_then(|e| e.get("cancelled_by"))).and_then(Value::as_str) == Some("user");
+        self.end == Some(StepEnd::Cancelled)
+            && self.error.as_ref().is_some_and(|v| by_user(v) || v.get("blocks").and_then(Value::as_array).is_some_and(|b| b.iter().any(by_user)))
+    }
+
+    /// Its `ended` word in an answer's `not_done`: "cancelled" when the
+    /// user cancelled it, else its end's word.
+    pub fn ended_word(&self) -> Option<&'static str> {
+        if self.user_cancelled() { Some("cancelled") } else { self.end.map(StepEnd::word) }
+    }
+
+    /// Whether it is step `page` of `connection`'s Agent page. One whose
+    /// page isn't known (older runs) is taken as its run's.
+    pub fn is_page_step(&self, connection: Uuid, page: u32) -> bool {
+        self.page_step == Some(page) && self.page_conn.is_none_or(|c| c == connection)
+    }
+
+    /// Its page step on `connection`'s Agent page, when it made one there.
+    pub fn page_step_on(&self, connection: Uuid) -> Option<u32> {
+        self.page_step.filter(|_| self.page_conn.is_none_or(|c| c == connection))
+    }
 }
 
 /// How a run ended, in the app's words (the store's [`StoppedBy`] adds
@@ -170,6 +207,7 @@ impl Run {
                 Some(StepEnd::Declined) => c.declined += 1,
                 Some(StepEnd::Failed) => c.failed += 1,
                 Some(StepEnd::Waiting) => c.waiting += 1,
+                Some(StepEnd::Cancelled) if s.user_cancelled() => c.cancelled += 1,
                 Some(StepEnd::Cancelled) => c.not_run += 1,
                 None => {}
             }
@@ -211,7 +249,7 @@ impl Run {
             .iter()
             .filter(|s| s.end.is_some_and(|e| e != StepEnd::Done))
             .map(|s| {
-                let mut v = json!({ "step": s.n, "tool": s.tool, "ended": s.end.map(StepEnd::word) });
+                let mut v = json!({ "step": s.n, "tool": s.tool, "ended": s.ended_word() });
                 // Live QA, Phase 17: a block's `step` (the Agent page's)
                 // and this one (the run's) differed with nothing tying them;
                 // the page's number is said under its own key.
@@ -235,6 +273,9 @@ impl Run {
             })
             .collect();
         let mut out = json!({ "done": c.done, "refused": c.refused, "declined": c.declined, "failed": c.failed, "waiting": c.waiting, "not_run": c.not_run });
+        if c.cancelled > 0 {
+            out["cancelled"] = json!(c.cancelled);
+        }
         if !not_done.is_empty() {
             out["not_done"] = Value::Array(not_done);
         }
@@ -289,6 +330,8 @@ pub fn test_step(n: u32, tool: &str, end: Option<StepEnd>) -> Step {
         error: None,
         block: None,
         page_step: None,
+        page_conn: None,
+        log_mark: 0,
         waits_for: None,
         sql: None,
         name: None,

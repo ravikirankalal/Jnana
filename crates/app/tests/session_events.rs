@@ -59,6 +59,33 @@ fn the_state_follows_the_session_s_events(cx: &mut TestAppContext) {
     assert_eq!(state_label(&ui, cx, id), "Connected");
 }
 
+/// Board CS row 3: another session of the connection lost: the
+/// connection stays Connected, the switcher counts the lost one with
+/// Reconnect; every session lost is the connection's own state.
+#[gpui_kit::test]
+fn one_lost_session_is_counted_not_the_connection_s_state(cx: &mut TestAppContext) {
+    use jnana_db::{ConnectionEvent, ServerInfo, SessionId};
+    let ui = boot(cx);
+    let id = simulated(&ui, cx);
+    let s2 = SessionId::new(2);
+    ui.act(cx, move |_, cx| {
+        ConnectionRegistry::global(cx).update(cx, |c, cx| {
+            c.push_connection_events(id, vec![ConnectionEvent::SessionOpened { session: s2, info: ServerInfo::default() }], cx);
+            c.push_events_of(jnana_connections::SessionKey::new(id, s2), vec![SessionEvent::State(snap(0, Link::Lost))], cx);
+        })
+    });
+    assert_eq!(state_label(&ui, cx, id), "Connected", "one lost session never makes the connection lost");
+    ui.look(cx, |window, _| {
+        assert_eq!(window.find("connection-header-state").label(), Some("Connected · 1 session lost"));
+        assert!(shown(window, "connection-header-lost"), "the count, which fronts the lost tab");
+        assert!(shown(window, "connection-header-connect"), "Reconnect");
+    });
+    // Every session lost: the connection's own state, red, Reconnect.
+    push(&ui, cx, id, vec![SessionEvent::State(snap(1, Link::Lost))]);
+    assert_eq!(state_label(&ui, cx, id), "Session lost");
+    ui.look(cx, |window, _| assert_eq!(window.find("connection-header-state").label(), Some("Session lost")));
+}
+
 fn lost(txn: Option<jnana_db::LostTxn>, settings: Vec<String>, temp_objects: Vec<String>) -> SessionEvent {
     SessionEvent::SessionLost { epoch: jnana_db::Epoch::FIRST, txn, in_flight: None, settings, temp_objects }
 }

@@ -163,6 +163,22 @@ impl Projection {
             .or_else(|| aggregate_link(links().map(|(_, l)| l)))
     }
 
+    /// Board CS: the connection's own link, not the worst of its sessions:
+    /// Connected while any session is; else Reconnecting while one is; else
+    /// Lost when every held one is. A lost session among live ones is
+    /// counted ([`Self::lost_sessions`]), never the connection's state.
+    pub fn own_link(&self, id: Uuid) -> Option<Link> {
+        let c = self.conns.get(&id)?;
+        let links: Vec<Link> = c.sessions.iter().filter_map(|(sid, (s, _))| s.as_ref().filter(|s| s.link == Link::Connected || c.held(*sid)).map(|s| s.link)).collect();
+        [Link::Connected, Link::Reconnecting, Link::Lost].into_iter().find(|l| links.contains(l)).or_else(|| self.link(id))
+    }
+
+    /// Board CS: the held sessions of `id` whose link is lost.
+    pub fn lost_sessions(&self, id: Uuid) -> Vec<SessionId> {
+        let Some(c) = self.conns.get(&id) else { return Vec::new() };
+        c.sessions.iter().filter(|(sid, (s, _))| c.held(**sid) && s.as_ref().is_some_and(|s| s.link == Link::Lost)).map(|(sid, _)| *sid).collect()
+    }
+
     /// Forgets `id` (disconnected, failed); returns whether any of its
     /// sessions held a transaction, and which.
     pub fn remove(&mut self, id: Uuid) -> Vec<SessionId> {
@@ -382,6 +398,24 @@ mod tests {
         let c = p.apply(id, vec![ConnectionEvent::SessionClosed { session: s2 }], true);
         assert!(c.sessions);
         assert_eq!(p.link(id), Some(Link::Connected));
+    }
+
+    /// Board CS rows 2 and 3: one lost session among live ones is counted;
+    /// the connection stays Connected. Only when every held one is lost is
+    /// the connection lost.
+    #[test]
+    fn a_lost_session_is_counted_not_the_connection_s_state() {
+        let (mut p, id) = connected();
+        let s2 = SessionId::new(2);
+        p.apply(id, vec![opened(s2), st(s2, snap(0, Link::Lost))], true);
+        assert_eq!(p.link(id), Some(Link::Lost), "the worst link, as before");
+        assert_eq!(p.own_link(id), Some(Link::Connected), "the connection's own");
+        assert_eq!(p.lost_sessions(id), vec![s2]);
+        p.apply(id, vec![st(S1, snap(1, Link::Reconnecting))], true);
+        assert_eq!(p.own_link(id), Some(Link::Reconnecting));
+        p.apply(id, vec![st(S1, snap(2, Link::Lost))], true);
+        assert_eq!(p.own_link(id), Some(Link::Lost), "every session lost");
+        assert_eq!(p.lost_sessions(id).len(), 2);
     }
 
     #[test]

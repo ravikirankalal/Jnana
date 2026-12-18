@@ -8,10 +8,14 @@
 //! | State | Shape | Colour |
 //! | --- | --- | --- |
 //! | Connected | filled dot | success |
-//! | Idle (not connected) | hollow dot | muted |
-//! | Connecting | spinner ring | primary |
-//! | Reconnecting | spinner ring | warning |
-//! | Lost, or a connect that failed | ✕ | danger |
+//! | Idle (not connected), Waiting for Connect | hollow dot | muted |
+//! | Connecting, Reconnecting | spinner ring | warning |
+//! | Session lost | filled dot | danger |
+//! | Not answering | filled dot | warning |
+//! | Password refused, Can’t connect | ✕ | danger |
+//!
+//! Board CS (approved 18 Dec 2026): [`ConnWord`] is the one place each
+//! state's words, mark and actions come from.
 
 use std::time::Duration;
 
@@ -55,16 +59,14 @@ impl ConnState {
             ConnState::Idle => "Not connected",
             ConnState::Failed(e) if is_not_answering(e) => "Not answering",
             ConnState::Failed(e) if is_refused_sign_in(e) => "Password refused",
-            ConnState::Failed(_) => "Couldn’t connect",
+            ConnState::Failed(_) => "Can’t connect",
         }
     }
 
     /// The server didn't answer (phase 11f): a failed connect that never
-    /// reached it, or a session the server dropped. Ochre, not red; red is
-    /// for a refused sign-in.
+    /// reached it. Ochre. Board CS: a lost session is red, not this.
     pub fn is_not_answering(&self) -> bool {
         match self {
-            ConnState::Lost => true,
             ConnState::Failed(e) => is_not_answering(e),
             _ => false,
         }
@@ -111,26 +113,17 @@ impl ConnState {
     /// "Not connected · idle for 30 min". `since` is how long the state has
     /// lasted. Connected is told by the session segments that follow.
     pub fn status_text(&self, name: &str, since: Option<Duration>) -> String {
-        match self {
-            ConnState::Connecting => format!("Connecting to {name}…"),
-            ConnState::Reconnecting => format!("Reconnecting to {name}…"),
-            ConnState::Connected => "Connected".into(),
-            ConnState::Lost => match since.map(ago) {
-                Some(when) => format!("Session lost {when}"),
-                None => "Session lost".into(),
-            },
-            ConnState::Idle => match since.filter(|d| d.as_secs() >= 60) {
-                Some(d) => format!("Not connected · idle for {}", span(d)),
-                None => "Not connected".into(),
-            },
-            ConnState::Failed(error) if is_not_answering(error) => {
-                let at = std::time::SystemTime::now() - since.unwrap_or_default();
-                format!("{name} isn’t answering. Tried at {}.", clock(at))
-            }
-            ConnState::Failed(error) => match first_line(error) {
-                "" => format!("Couldn’t connect to {name}"),
-                line => format!("Couldn’t connect to {name}: {line}"),
-            },
+        self.word_since(since).line(name)
+    }
+
+    /// Board CS: its word with how long it has lasted filled in ("2 min
+    /// ago", "tried at 13:42", "idle for 30 min").
+    pub fn word_since(&self, since: Option<Duration>) -> ConnWord {
+        match self.word() {
+            ConnWord::SessionLost { .. } => ConnWord::SessionLost { ago: since.map(ago) },
+            ConnWord::NotConnected { .. } => ConnWord::NotConnected { idle: since.filter(|d| d.as_secs() >= 60).map(span) },
+            ConnWord::NotAnswering { .. } => ConnWord::NotAnswering { tried: Some(clock(std::time::SystemTime::now() - since.unwrap_or_default())) },
+            w => w,
         }
     }
 
@@ -145,6 +138,160 @@ impl ConnState {
             ConnState::Connected => theme.foreground,
             _ => theme.muted_foreground,
         }
+    }
+}
+
+impl ConnState {
+    /// Board CS: the one word set every surface tells this state in.
+    pub fn word(&self) -> ConnWord {
+        match self {
+            ConnState::Connecting => ConnWord::Connecting,
+            ConnState::Connected => ConnWord::Connected,
+            ConnState::Reconnecting => ConnWord::Reconnecting,
+            ConnState::Lost => ConnWord::SessionLost { ago: None },
+            ConnState::Idle => ConnWord::NotConnected { idle: None },
+            ConnState::Failed(e) => ConnWord::failed(e),
+        }
+    }
+
+    /// Board CS: the actions this state offers, the first primary.
+    pub fn actions(&self) -> &'static [ConnAction] {
+        self.word().actions()
+    }
+}
+
+/// Board CS (approved 18 Dec 2026): what fixes a state, as a button's
+/// words. The same buttons in the switcher, the status bar and the
+/// terminal's prompt margin.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum ConnAction {
+    Connect,
+    /// A new session for the lost one only (never closes the others).
+    Reconnect,
+    /// The same open again.
+    Retry,
+    EnterPassword,
+}
+
+impl ConnAction {
+    pub fn label(self) -> &'static str {
+        match self {
+            ConnAction::Connect => "Connect",
+            ConnAction::Reconnect => "Reconnect",
+            ConnAction::Retry => "Retry",
+            ConnAction::EnterPassword => "Enter password…",
+        }
+    }
+}
+
+/// Board CS (approved 18 Dec 2026): one connection state, told the same
+/// everywhere. Each state's words, mark and actions, from this one place:
+/// the switcher header, its rail chip, the status bar, and the terminal's
+/// header and prompt margin.
+///
+/// | State | Mark | Action |
+/// | --- | --- | --- |
+/// | Connected | green dot | |
+/// | Connecting…, Reconnecting… | ochre spinner | |
+/// | Session lost | red dot | Reconnect |
+/// | Not answering | ochre dot | Retry |
+/// | Password refused | red × | Enter password…, Retry |
+/// | Can’t connect | red × | Retry |
+/// | Not connected | muted ring | Connect |
+/// | Waiting for Connect | muted ring | Connect |
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum ConnWord {
+    Connected,
+    Connecting,
+    Reconnecting,
+    /// `ago`: "2 min ago", when known.
+    SessionLost { ago: Option<String> },
+    /// `tried`: "13:42", when known.
+    NotAnswering { tried: Option<String> },
+    PasswordRefused,
+    /// The server's reason, its first line.
+    CantConnect(String),
+    /// `idle`: "30 min", when known.
+    NotConnected { idle: Option<String> },
+    /// A Production connection restored at launch: nothing opens until the
+    /// user chooses.
+    WaitingForConnect,
+}
+
+impl ConnWord {
+    /// A failed open, by kind.
+    pub fn failed(error: &str) -> ConnWord {
+        if is_not_answering(error) {
+            ConnWord::NotAnswering { tried: None }
+        } else if is_refused_sign_in(error) {
+            ConnWord::PasswordRefused
+        } else {
+            ConnWord::CantConnect(first_line(error).to_string())
+        }
+    }
+
+    /// The short words: "Session lost", "Reconnecting…", "Can’t connect".
+    pub fn label(&self) -> &'static str {
+        match self {
+            ConnWord::Connected => "Connected",
+            ConnWord::Connecting => "Connecting…",
+            ConnWord::Reconnecting => "Reconnecting…",
+            ConnWord::SessionLost { .. } => "Session lost",
+            ConnWord::NotAnswering { .. } => "Not answering",
+            ConnWord::PasswordRefused => "Password refused",
+            ConnWord::CantConnect(_) => "Can’t connect",
+            ConnWord::NotConnected { .. } => "Not connected",
+            ConnWord::WaitingForConnect => "Waiting for Connect",
+        }
+    }
+
+    /// The long form on `name` where there is room: "Session lost · 2 min
+    /// ago", "Shop isn’t answering · tried at 13:42", "Can’t connect: why",
+    /// "Not connected · idle for 30 min".
+    pub fn line(&self, name: &str) -> String {
+        match self {
+            ConnWord::Connecting => format!("Connecting to {name}…"),
+            ConnWord::Reconnecting => format!("Reconnecting to {name}…"),
+            ConnWord::SessionLost { ago: Some(ago) } => format!("Session lost · {ago}"),
+            ConnWord::NotAnswering { tried: Some(at) } => format!("{name} isn’t answering · tried at {at}"),
+            ConnWord::NotAnswering { tried: None } => format!("{name} isn’t answering"),
+            ConnWord::CantConnect(why) if !why.is_empty() => format!("Can’t connect: {why}"),
+            ConnWord::NotConnected { idle: Some(idle) } => format!("Not connected · idle for {idle}"),
+            other => other.label().to_string(),
+        }
+    }
+
+    /// The actions it offers, the first primary.
+    pub fn actions(&self) -> &'static [ConnAction] {
+        match self {
+            ConnWord::SessionLost { .. } => &[ConnAction::Reconnect],
+            ConnWord::NotAnswering { .. } | ConnWord::CantConnect(_) => &[ConnAction::Retry],
+            ConnWord::PasswordRefused => &[ConnAction::EnterPassword, ConnAction::Retry],
+            ConnWord::NotConnected { .. } | ConnWord::WaitingForConnect => &[ConnAction::Connect],
+            ConnWord::Connected | ConnWord::Connecting | ConnWord::Reconnecting => &[],
+        }
+    }
+
+    /// Its mark.
+    pub fn mark(&self) -> StatusMark {
+        StatusMark { word: self.clone() }
+    }
+
+    /// Its words' colour: red for Session lost, Password refused and Can’t
+    /// connect; ochre for Not answering; muted while idle or connecting.
+    pub fn color(&self, cx: &App) -> Hsla {
+        let theme = cx.theme();
+        match self {
+            ConnWord::SessionLost { .. } | ConnWord::PasswordRefused | ConnWord::CantConnect(_) => theme.danger,
+            ConnWord::NotAnswering { .. } => theme.warning,
+            ConnWord::Connected => theme.foreground,
+            _ => theme.muted_foreground,
+        }
+    }
+
+    /// Whether it is an error the user should act on (red or ochre).
+    pub fn is_trouble(&self) -> bool {
+        matches!(self, ConnWord::SessionLost { .. } | ConnWord::NotAnswering { .. } | ConnWord::PasswordRefused | ConnWord::CantConnect(_))
     }
 }
 
@@ -178,7 +325,7 @@ pub fn latency_label(d: Duration) -> String {
 }
 
 /// "just now", "2 min ago", "3 h ago".
-fn ago(d: Duration) -> String {
+pub fn ago(d: Duration) -> String {
     if d.as_secs() < 60 { "just now".into() } else { format!("{} ago", span(d)) }
 }
 
@@ -197,12 +344,12 @@ fn first_line(s: &str) -> &str {
 /// sidebar note, the status bar text).
 #[derive(IntoElement)]
 pub struct StatusMark {
-    state: ConnState,
+    word: ConnWord,
 }
 
 impl StatusMark {
     pub fn new(state: ConnState) -> Self {
-        Self { state }
+        Self { word: state.word() }
     }
 }
 
@@ -212,22 +359,19 @@ impl RenderOnce for StatusMark {
         // The drawn mark is 7 px on the 15 px base; the slot is a 16 px square.
         let dot = rems(0.4667);
         let ring = rems(0.5333).to_pixels(window.rem_size());
-        div().size_4().flex_none().flex().items_center().justify_center().map(|slot| match &self.state {
-            ConnState::Connected => slot.child(div().size(dot).rounded_full().bg(theme.success)),
+        // Board CS2: one mark per state, the same everywhere.
+        div().size_4().flex_none().flex().items_center().justify_center().map(|slot| match &self.word {
+            ConnWord::Connected => slot.child(div().size(dot).rounded_full().bg(theme.success)),
             // 1.5px: the hollow dot's stroke is a hairline, as drawn.
-            ConnState::Idle => slot.child(
+            ConnWord::NotConnected { .. } | ConnWord::WaitingForConnect => slot.child(
                 div().size(dot).rounded_full().border(gpui_kit::px(1.5)).border_color(theme.muted_foreground),
             ),
-            ConnState::Connecting | ConnState::Reconnecting => {
-                let color = if self.state == ConnState::Reconnecting { theme.warning } else { theme.primary };
-                slot.child(
-                    Spinner::new().icon(Icon::empty().data(RING_ARC)).color(color).with_size(Size::Size(ring)),
-                )
+            ConnWord::Connecting | ConnWord::Reconnecting => {
+                slot.child(Spinner::new().icon(Icon::empty().data(RING_ARC)).color(theme.warning).with_size(Size::Size(ring)))
             }
-            // Not answering: an ochre dot (phase 11f); a refused sign-in
-            // keeps the red cross.
-            s if s.is_not_answering() => slot.child(div().size(dot).rounded_full().bg(theme.warning)),
-            ConnState::Lost | ConnState::Failed(_) => {
+            ConnWord::SessionLost { .. } => slot.child(div().size(dot).rounded_full().bg(theme.danger)),
+            ConnWord::NotAnswering { .. } => slot.child(div().size(dot).rounded_full().bg(theme.warning)),
+            ConnWord::PasswordRefused | ConnWord::CantConnect(_) => {
                 slot.child(Icon::empty().data(CROSS).size(rems(0.6667)).text_color(theme.danger))
             }
         })
@@ -258,11 +402,11 @@ mod tests {
         let refused = ConnState::Failed("Connection refused".into());
         assert!(refused.is_not_answering());
         assert_eq!(refused.words(), "Not answering");
-        assert!(refused.status_text("shop", Some(Duration::from_secs(5))).starts_with("shop isn’t answering. Tried at "));
+        assert!(refused.status_text("shop", Some(Duration::from_secs(5))).starts_with("shop isn’t answering · tried at "));
         let password = ConnState::Failed("password authentication failed for user \"jnana\"".into());
         assert!(!password.is_not_answering());
         assert_eq!(password.words(), "Password refused");
-        assert!(ConnState::Lost.is_not_answering(), "a dropped session is ochre too");
+        assert!(!ConnState::Lost.is_not_answering(), "board CS: a lost session is red");
     }
 
     #[test]
@@ -279,11 +423,39 @@ mod tests {
         let min = |m: u64| Some(Duration::from_secs(m * 60));
         assert_eq!(ConnState::Connecting.status_text("orders", None), "Connecting to orders…");
         assert_eq!(ConnState::Reconnecting.status_text("orders", None), "Reconnecting to orders…");
-        assert_eq!(ConnState::Lost.status_text("orders", min(2)), "Session lost 2 min ago");
-        assert_eq!(ConnState::Lost.status_text("orders", Some(Duration::from_secs(5))), "Session lost just now");
+        assert_eq!(ConnState::Lost.status_text("orders", min(2)), "Session lost · 2 min ago");
+        assert_eq!(ConnState::Lost.status_text("orders", Some(Duration::from_secs(5))), "Session lost · just now");
         assert_eq!(ConnState::Idle.status_text("orders", min(30)), "Not connected · idle for 30 min");
         assert_eq!(ConnState::Idle.status_text("orders", Some(Duration::from_secs(3))), "Not connected");
         assert_eq!(ConnState::Idle.status_text("orders", min(150)), "Not connected · idle for 2 h");
+    }
+
+    /// Board CS2: one word set and one action set per state.
+    #[test]
+    fn each_state_has_one_word_and_its_actions() {
+        use ConnAction::*;
+        let rows: Vec<(ConnWord, &str, &[ConnAction])> = vec![
+            (ConnWord::Connected, "Connected", &[]),
+            (ConnWord::Connecting, "Connecting…", &[]),
+            (ConnWord::Reconnecting, "Reconnecting…", &[]),
+            (ConnWord::SessionLost { ago: None }, "Session lost", &[Reconnect]),
+            (ConnWord::NotAnswering { tried: None }, "Not answering", &[Retry]),
+            (ConnWord::PasswordRefused, "Password refused", &[EnterPassword, Retry]),
+            (ConnWord::CantConnect("no such database".into()), "Can’t connect", &[Retry]),
+            (ConnWord::NotConnected { idle: None }, "Not connected", &[Connect]),
+            (ConnWord::WaitingForConnect, "Waiting for Connect", &[Connect]),
+        ];
+        for (w, label, actions) in rows {
+            assert_eq!((w.label(), w.actions()), (label, actions), "{w:?}");
+        }
+        assert_eq!(ConnWord::failed("password authentication failed for user \"postgres\""), ConnWord::PasswordRefused);
+        assert_eq!(ConnWord::failed("Connection refused"), ConnWord::NotAnswering { tried: None });
+        assert_eq!(ConnWord::failed("database \"x\" does not exist\nDETAIL"), ConnWord::CantConnect("database \"x\" does not exist".into()));
+        assert_eq!(ConnWord::CantConnect("why".into()).line("Shop"), "Can’t connect: why");
+        assert_eq!(ConnWord::SessionLost { ago: Some("1 min ago".into()) }.line("Shop"), "Session lost · 1 min ago");
+        assert_eq!(ConnWord::NotAnswering { tried: Some("13:42".into()) }.line("Shop"), "Shop isn’t answering · tried at 13:42");
+        assert_eq!(ConnState::Lost.actions(), &[Reconnect]);
+        assert_eq!(EnterPassword.label(), "Enter password…");
     }
 
     #[test]

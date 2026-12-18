@@ -49,6 +49,10 @@ pub(crate) struct MySqlConnectionInner {
     cache_statement: StatementCache<(u32, MySqlStatementMetadata)>,
 
     log_settings: LogSettings,
+
+    // jnana patch: the TCP socket's descriptor (not a Unix socket's), for
+    // reading its state without reading from it (`socket_fd`).
+    pub(crate) raw_fd: Option<i32>,
 }
 
 impl MySqlConnection {
@@ -56,6 +60,13 @@ impl MySqlConnection {
         self.inner
             .status_flags
             .intersects(Status::SERVER_STATUS_IN_TRANS)
+    }
+
+    /// jnana: the TCP socket's descriptor (`None` over a Unix socket, or
+    /// off Unix), for reading its state without reading from it. Valid
+    /// while this connection is held.
+    pub fn socket_fd(&self) -> Option<i32> {
+        self.inner.raw_fd
     }
 }
 
