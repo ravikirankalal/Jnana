@@ -43,12 +43,11 @@ mod shots {
     use jnana_terminal::{RunBy, TerminalTab};
     use jnana::{ShellCommand, Workspace};
     use jnana_connections::{CatalogState, ConnStatus, ConnectionRegistry, SchemaCatalog, StatementLog};
-    use jnana_db::history::{Capture, CapturedResult, History, HistoryLimits, NewRun, QueryKey, RunSource};
+    use jnana_db::history::{History, HistoryLimits, NewRun, RunSource};
     use jnana_db::{
         ColumnInfo, ConnectionProfile, DbObject, Engine, Environment, Gated, ObjectKind, Origin, Outcome, ResultSet,
         StatementClass, StatementKind, StatementResult, TableDetails, ThemeMode, Tracer,
     };
-    use jnana_query::OutputKind;
     use jnana_query::test_support::{failed, rows};
     use uuid::Uuid;
 
@@ -76,7 +75,6 @@ mod shots {
         ("preferences", preferences),
         ("dialog", dialog),
         ("dialog-safety", dialog_safety),
-        ("history", history),
         ("terminal", terminal),
         // The Agent page (canvas "Jnana: agent activity", phase 16).
         ("agent-session", agent_session),
@@ -303,31 +301,17 @@ mod shots {
         }
     }
 
-    /// History on disk before launch: five runs of [`HISTORY_SQL`] whose
-    /// result changes, and a few other queries for Recent queries.
     /// A ~150-line statement, for the preview's scrolling (palette-recent-long).
     fn long_sql() -> String {
         let cols: Vec<String> = (1..=150).map(|i| format!("  col_{i}")).collect();
         format!("SELECT\n{}\nFROM public.orders", cols.join(",\n"))
     }
 
+    /// History on disk before launch: runs of [`HISTORY_SQL`] over three
+    /// days, and a few other queries, for the palette's Queries.
     fn seed_history(dir: &Path, shop: Uuid, long: bool) {
         let history = History::open(dir, HistoryLimits::default()).expect("open history");
-        let result = |paid: &str, shipped: &str, revenue: &str| CapturedResult {
-            columns: vec![("status".into(), "text".into()), ("orders".into(), "int8".into()), ("revenue".into(), "numeric".into())],
-            cells: vec![
-                Some("paid".into()),
-                Some(paid.into()),
-                Some(revenue.into()),
-                Some("refunded".into()),
-                Some("12".into()),
-                Some("1840.10".into()),
-                Some("shipped".into()),
-                Some(shipped.into()),
-                Some("98112.73".into()),
-            ],
-        };
-        let run = |sql: &str, minutes: i64, ok: bool, rows: Option<u64>, capture: Capture, summary: &str| NewRun {
+        let run = |sql: &str, minutes: i64, ok: bool, rows: Option<u64>, summary: &str| NewRun {
             connection: shop,
             engine: Some(Engine::Postgres),
             sql: sql.into(),
@@ -338,38 +322,32 @@ mod shots {
             rows,
             ok,
             summary: summary.into(),
-            capture,
             ..Default::default()
         };
-        // Minutes from `days` ago at `hour`:`minute` (local) until now, so the
-        // timeline shows three days: today, yesterday and three days ago (a
-        // dated header), each with a folded group or a change line before the next.
+        // Minutes from `days` ago at `hour`:`minute` (local) until now.
         let ago = |days: i64, hour: u32, minute: u32| {
             let day = Local::now().date_naive() - chrono::Duration::days(days);
             let at = day.and_hms_opt(hour, minute, 0).expect("a time").and_local_timezone(Local).single().expect("one local time");
             (Local::now() - at).num_minutes()
         };
-        let (a, b, c) = (("1204", "880", "250311.07"), ("1502", "880", "301872.55"), ("1616", "915", "322940.18"));
-        let ok = |minutes: i64, (paid, shipped, revenue): (&str, &str, &str)| {
-            run(HISTORY_SQL, minutes, true, Some(3), Capture::Result(result(paid, shipped, revenue)), "3 rows")
-        };
-        // Three days ago: a folded group of two equal results, then a change.
-        history.record_run(ok(ago(3, 10, 0), a));
-        history.record_run(ok(ago(3, 10, 30), a));
-        history.record_run(ok(ago(3, 15, 0), b));
-        // Yesterday: another group, an error, then a change.
-        history.record_run(ok(ago(1, 11, 0), b));
-        history.record_run(ok(ago(1, 11, 20), b));
-        history.record_run(run(HISTORY_SQL, ago(1, 14, 5), false, None, Capture::NotRead, "relation \"orders\" does not exist"));
-        history.record_run(ok(ago(1, 16, 40), c));
+        let ok = |minutes: i64| run(HISTORY_SQL, minutes, true, Some(3), "3 rows");
+        // Three days ago.
+        history.record_run(ok(ago(3, 10, 0)));
+        history.record_run(ok(ago(3, 10, 30)));
+        history.record_run(ok(ago(3, 15, 0)));
+        // Yesterday, an error among them.
+        history.record_run(ok(ago(1, 11, 0)));
+        history.record_run(ok(ago(1, 11, 20)));
+        history.record_run(run(HISTORY_SQL, ago(1, 14, 5), false, None, "relation \"orders\" does not exist"));
+        history.record_run(ok(ago(1, 16, 40)));
         // Today.
-        history.record_run(ok(30, c));
-        history.record_run(run("SELECT * FROM customers WHERE email ILIKE '%@example.com' ORDER BY created_at DESC", 95, true, Some(42), Capture::NotRead, "42 rows"));
-        history.record_run(run("UPDATE orders SET status = 'shipped' WHERE id = 1041", 64, true, Some(1), Capture::NotRead, "1 row affected"));
-        history.record_run(run("SELECT p.name, sum(i.quantity) FROM order_items i JOIN products p ON p.id = i.product_id GROUP BY p.name", 12, true, Some(18), Capture::NotRead, "18 rows"));
+        history.record_run(ok(30));
+        history.record_run(run("SELECT * FROM customers WHERE email ILIKE '%@example.com' ORDER BY created_at DESC", 95, true, Some(42), "42 rows"));
+        history.record_run(run("UPDATE orders SET status = 'shipped' WHERE id = 1041", 64, true, Some(1), "1 row affected"));
+        history.record_run(run("SELECT p.name, sum(i.quantity) FROM order_items i JOIN products p ON p.id = i.product_id GROUP BY p.name", 12, true, Some(18), "18 rows"));
         if long {
             // The newest run, so ⌘Y opens with it selected.
-            history.record_run(run(&long_sql(), 2, true, Some(5000), Capture::NotRead, "5000 rows"));
+            history.record_run(run(&long_sql(), 2, true, Some(5000), "5000 rows"));
         }
         history.flush();
     }
@@ -653,8 +631,9 @@ mod shots {
     }
 
     /// 2–3. Two connection tabs, query tabs with the active-tab lines, the
-    /// gear; the editor's highlighted SQL, the grid with typed headers, the
-    /// receipt; then Messages.
+    /// gear; the editor's highlighted SQL, the grid with typed headers.
+    /// (Phase 23: Messages and the run receipt are gone, and their shots
+    /// with them.)
     fn workspace(shot: &mut Shot) {
         shot.connect();
         let tab = shot.query_tabs();
@@ -663,10 +642,7 @@ mod shots {
             assert!(w.try_find("results-grid").is_some(), "the grid");
         });
         shot.capture("workspace");
-        let t = tab.clone();
-        shot.act(move |_, cx| t.update(cx, |t, cx| t.set_output_kind(OutputKind::Messages, cx)));
-        shot.capture("query-messages");
-        // A failed statement: the Messages tab with the error.
+        // A failed statement and where its error shows.
         let t = tab.clone();
         shot.act(move |window, cx| {
             t.update(cx, |t, cx| {
@@ -779,7 +755,9 @@ mod shots {
         shot.capture("sidebar-inspector");
     }
 
-    /// 7. The Activity panel with your statements and an error.
+    /// 7. The query tab's docked Activity panel (phase 23), for its
+    /// geometry only: where it docks, its scroll, spacing and clipping.
+    /// Its content is checked headless, not here.
     fn activity(shot: &mut Shot) {
         shot.connect();
         let tab = shot.query_tabs();
@@ -796,7 +774,8 @@ mod shots {
         });
         shot.cx.advance_clock(Duration::from_millis(20));
         let t = tab.clone();
-        shot.act(move |_, cx| t.update(cx, |t, cx| t.set_output_kind(OutputKind::Activity, cx)));
+        shot.act(move |window, cx| t.update(cx, |t, cx| t.toggle_docked(window, cx)));
+        shot.look(|w, _| assert!(w.try_find("table-activity").is_some(), "the docked panel is open"));
         shot.capture("activity");
     }
 
@@ -847,24 +826,6 @@ mod shots {
             )
         });
         shot.capture("dialog-safety");
-    }
-
-    /// 10. Result history: the timeline, then a Compare.
-    fn history(shot: &mut Shot) {
-        shot.connect();
-        let shop = shot.shop();
-        let key = QueryKey::of(shop, Engine::Postgres, HISTORY_SQL);
-        shot.ws(move |ws, window, cx| ws.show_history(shop, key, Some(HISTORY_SQL.into()), window, cx));
-        let tab = shot.workspace.read_with(&shot.cx, |ws, _| ws.front_history()).expect("the history tab is in front");
-        let t = tab.clone();
-        shot.wait("the history tab to load", move |cx| t.read_with(cx, |t, _| t.is_loaded() && !t.runs().is_empty()));
-        shot.capture("history-timeline");
-        let (newest, oldest) = tab.read_with(&shot.cx, |t, _| (t.runs()[0].id, t.runs()[t.runs().len() - 1].id));
-        let t = tab.clone();
-        shot.act(move |window, cx| t.update(cx, |t, cx| t.compare(newest, oldest, window, cx)));
-        let t = tab.clone();
-        shot.wait("the compare to open", move |cx| t.read_with(cx, |t, _| t.is_comparing()));
-        shot.capture("history-compare");
     }
 
     /// 11. A terminal tab with a few blocks: rows, a write, an error.

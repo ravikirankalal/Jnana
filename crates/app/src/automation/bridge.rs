@@ -374,13 +374,13 @@ pub fn tool_list() -> Vec<Value> {
         }),
         json!({
             "name": "palette_pick",
-            "description": "Picks a palette row (index from palette_read, or label; default the selected one) with ↑↓, then ↵ (action primary), ⌘↵ (secondary), or ⌘K and the actions panel entry named by action (e.g. \"Open in new tab\", \"Show result history\"). Returns the row picked, the palette after and the tab in front.",
+            "description": "Picks a palette row (index from palette_read, or label; default the selected one) with ↑↓, then ↵ (action primary), ⌘↵ (secondary), or ⌘K and the actions panel entry named by action (e.g. \"Open in new tab\", \"Copy SQL\"). Returns the row picked, the palette after and the tab in front.",
             "inputSchema": {
                 "type": "object",
                 "properties": { "index": { "type": "integer" }, "label": { "type": "string" }, "action": { "type": "string" } },
             },
         }),
-        // Preferences, Activity, Result history.
+        // Preferences, Activity.
         json!({
             "name": "preferences_read",
             "description": "The saved preferences as JSON (row_limit, theme, editor_font_size, show_internal_activity, confirm_unbounded_writes, show_column_types, sidebar, history, terminal per engine) and any load error.",
@@ -401,14 +401,6 @@ pub fn tool_list() -> Vec<Value> {
             "inputSchema": {
                 "type": "object",
                 "properties": { "limit": { "type": "integer" }, "user_only": { "type": "boolean" } },
-            },
-        }),
-        json!({
-            "name": "history_read",
-            "description": "A Result history tab (default: the one in front): title, connection, sql, loaded, run count, filters, selected run, comparing/picking, the compared pair, and the timeline items (day, group with open, run with its record, more, change, marker).",
-            "inputSchema": {
-                "type": "object",
-                "properties": { "history": { "type": ["integer", "string"], "description": "Its tab id or title." }, "limit": { "type": "integer" } },
             },
         }),
         // Generic.

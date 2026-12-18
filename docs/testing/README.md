@@ -58,8 +58,8 @@ cargo test -p jnana-shots -- palette terminal   # screens by name prefix
 It writes `target/shots/<screen>-<theme>.png` (set `JNANA_SHOTS_DIR` to change
 the folder). The screens are start, workspace, grid and editor menus, ⌘K
 palette, sidebar and inspector, Activity, every Preferences section, the
-connection dialog per engine and Safety, Result history and Compare, and
-terminal.
+connection dialog per engine and Safety, and terminal (Result history and
+Compare were removed in phase 23).
 
 Each capture is checked only to have rendered at 2880×1800 and not be blank.
 There are no pixel goldens: the PNGs are for review against

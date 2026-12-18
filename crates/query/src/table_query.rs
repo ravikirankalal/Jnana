@@ -37,6 +37,7 @@ use jnana_db::sql::{Filter, FilterKind, FilterOp, LIMIT_CHOICES, TableQuery, Tab
 use jnana_db::{Column, Engine, Gated, MetaError, MetaRequest, MetaSlot, ObjectKind, Outcome, RunRequest, ValueKind};
 use jnana_ui::AppIcon;
 use jnana_ui::actions::{QUERY_CONTEXT, RunTableQuery};
+use jnana_ui::system::{BottomLine, Paging};
 use uuid::Uuid;
 
 use crate::edit::{self, DoneChoice, EditSession, ReviewEvent, ReviewOutcome, ReviewPanel, ReviewResult};
@@ -49,6 +50,69 @@ mod agent;
 mod column_menu;
 mod views_ui;
 pub use agent::{AgentFilter, PendingChange, PendingKind, TableRows, filter_op, not_null_error};
+
+/// Why what the grid holds is not what a reader would assume (phase 23).
+/// Keeping rows on screen is only safe while nothing lets them pass for
+/// current ones, so each reason has to say itself on the bottom line.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum StaleRows {
+    /// The last run failed and these are an earlier run's rows, kept rather
+    /// than thrown away (q23-run-failed): `at` is when they were read.
+    LastRunFailed { at: SharedString },
+    /// They were read inside a transaction the server rolled back, so what
+    /// they showed never became true.
+    RolledBack,
+    /// Read inside a transaction whose COMMIT was on the wire when the
+    /// session ended (phase 23, q23-transaction-unknown): they may be true
+    /// and may not. The line says exactly that rather than picking one; its
+    /// wording is the user's, approved with that board.
+    CommitUnknown,
+}
+
+impl StaleRows {
+    /// What the count becomes: "128 rows from 15:18", or the count alone
+    /// when the hint carries it all.
+    pub fn count(&self, rows: &str) -> SharedString {
+        match self {
+            StaleRows::LastRunFailed { at } => SharedString::from(format!("{rows} from {at}")),
+            // Neither carries a time: rows that were never true have no
+            // moment at which they were, and rows that may still be true
+            // are not helped by one.
+            StaleRows::RolledBack | StaleRows::CommitUnknown => SharedString::from(rows.to_string()),
+        }
+    }
+
+    /// The words after it.
+    pub fn hint(&self) -> SharedString {
+        match self {
+            StaleRows::LastRunFailed { .. } => "this run failed".into(),
+            StaleRows::RolledBack => "read in a transaction that was rolled back".into(),
+            StaleRows::CommitUnknown => "read in a transaction whose COMMIT may not have landed".into(),
+        }
+    }
+}
+
+#[cfg(test)]
+mod stale_tests {
+    use super::StaleRows;
+
+    /// Both reasons say themselves on the line: kept rows carry the time
+    /// they were true, rolled-back rows say they never were.
+    #[test]
+    fn stale_rows_never_pass_for_current_ones() {
+        let failed = StaleRows::LastRunFailed { at: "15:18".into() };
+        assert_eq!(failed.count("128 rows"), "128 rows from 15:18");
+        assert_eq!(failed.hint(), "this run failed");
+        // A rollback needs no time: the rows were never true, so there is
+        // no moment at which they were.
+        assert_eq!(StaleRows::RolledBack.count("128 rows"), "128 rows");
+        assert_eq!(StaleRows::RolledBack.hint(), "read in a transaction that was rolled back");
+        // Nobody knows whether these became true. The line says that, and
+        // does not round it to either answer.
+        assert_eq!(StaleRows::CommitUnknown.count("128 rows"), "128 rows");
+        assert_eq!(StaleRows::CommitUnknown.hint(), "read in a transaction whose COMMIT may not have landed");
+    }
+}
 
 /// Rows "Load 100 more" fetches.
 const PAGE_ROWS: usize = 100;
@@ -180,6 +244,9 @@ pub struct ResultsControls {
     /// load): Run carries its "not yet run" dot (phase 22, TT7). The tab
     /// sets it before each frame.
     run_pending: bool,
+    /// Why the rows in the grid are not to be read as current (phase 23).
+    /// The tab sets it per frame.
+    stale: Option<StaleRows>,
     /// The Views list is open (Q22-5).
     views_open: bool,
     views_menu: Option<Entity<views_ui::ViewsMenu>>,
@@ -235,6 +302,7 @@ impl ResultsControls {
             agent_note: None,
             agent_set: None,
             run_pending: false,
+            stale: None,
             views_open: false,
             views_menu: None,
             view_at: 0,
@@ -283,6 +351,16 @@ impl ResultsControls {
 
     pub fn run_pending(&self) -> bool {
         self.run_pending
+    }
+
+    /// Why the rows the grid holds are not to be read as current, `None`
+    /// once they are (phase 23).
+    pub fn set_stale(&mut self, why: Option<StaleRows>) {
+        self.stale = why;
+    }
+
+    pub fn stale(&self) -> Option<&StaleRows> {
+        self.stale.as_ref()
     }
 
 
@@ -1812,65 +1890,45 @@ impl ResultsControls {
         let always = end.is_some();
         let paging = (more || grouped || always).then(|| {
             let rows = self.grid().map(|g| g.read(cx).delegate().fetched_rows()).unwrap_or(0);
-            let loading = self.paging.is_some();
             // "4 groups · double-click one to see its rows" (Q22-4).
-            let count = match (grouped, rows) {
-                (true, 1) => "1 group".to_string(),
-                (true, n) => format!("{} groups", jnana_db::fmt::count(n as u64)),
-                (false, 1) => "1 row".to_string(),
-                (false, n) => format!("{} rows", jnana_db::fmt::count(n as u64)),
+            let count = has_grid.then(|| {
+                let count = match (grouped, rows) {
+                    (true, 1) => "1 group".to_string(),
+                    (true, n) => format!("{} groups", jnana_db::fmt::count(n as u64)),
+                    (false, 1) => "1 row".to_string(),
+                    (false, n) => format!("{} rows", jnana_db::fmt::count(n as u64)),
+                };
+                // Rows that are not to be read as current say so here
+                // (phase 23): keeping them on screen is only safe while
+                // nothing lets them pass for fresh ones.
+                match &self.stale {
+                    Some(why) => why.count(&count),
+                    None => SharedString::from(count),
+                }
+            });
+            let hint = match (grouped, &self.stale) {
+                (true, _) => Some(SharedString::from("double-click one to see its rows")),
+                (false, Some(why)) => Some(why.hint()),
+                (false, None) => None,
             };
-            h_flex()
-                .id("paging")
-                .test_support()
-                .flex_none()
-                // 28 px, as the board's line.
-                .h(rems(1.8667))
-                .px_3()
-                .justify_between()
-                .items_center()
-                .text_xs()
-                .text_color(theme.muted_foreground)
-                .bg(theme.tab_bar)
-                .border_t_1()
-                .border_color(theme.border)
-                .child(
-                    h_flex()
-                        .gap_1p5()
-                        .items_center()
-                        .when(has_grid, |this| this.child(count))
-                        .when(grouped, |this| this.child("·").child("double-click one to see its rows"))
-                        .when(more, |this| this.child("·"))
-                        .map(|this| {
-                            if !more {
-                                this
-                            } else if loading {
-                                this.child("Loading…")
-                            } else {
-                                this.child(
-                                    Button::new("load-more")
-                                        .ghost()
-                                        .compact()
-                                        .text_color(theme.primary)
-                                        .xsmall()
-                                        .label(format!("Load {PAGE_ROWS} more"))
-                                        .on_click(cx.listener(|this, _, window, cx| this.load_more(false, None, window, cx))),
-                                )
-                                .child("·")
-                                .child(
-                                    Button::new("load-all")
-                                        .ghost()
-                                        .compact()
-                                        .text_color(theme.primary)
-                                        .xsmall()
-                                        .label("Load all")
-                                        .tooltip("Asks first above 100,000 rows")
-                                        .on_click(cx.listener(|this, _, window, cx| this.load_more(true, None, window, cx))),
-                                )
-                            }
-                        }),
-                )
-                .child(h_flex().items_center().children(end))
+            let paging = match (more, self.paging.is_some()) {
+                (false, _) => Paging::None,
+                (true, true) => Paging::Loading,
+                (true, false) => {
+                    let (on_more, on_all) = (cx.entity().downgrade(), cx.entity().downgrade());
+                    Paging::more(
+                        format!("Load {PAGE_ROWS} more"),
+                        move |_, window, cx| {
+                            _ = on_more.update(cx, |this, cx| this.load_more(false, None, window, cx));
+                        },
+                        Some("Asks first above 100,000 rows".into()),
+                        move |_, window, cx| {
+                            _ = on_all.update(cx, |this, cx| this.load_more(true, None, window, cx));
+                        },
+                    )
+                }
+            };
+            BottomLine::new().count(count).hint(hint).paging(paging).end(end)
         });
         let note = self.render_agent_note(cx);
         v_flex().flex_none().w_full().children(note).children(add_row).children(paging).into_any_element()

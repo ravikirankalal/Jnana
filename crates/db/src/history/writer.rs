@@ -10,10 +10,9 @@ use std::time::Duration;
 use anyhow::{Context as _, Result};
 use rusqlite::{Connection, OptionalExtension as _, params};
 
-use super::codec;
 use super::identity::{QueryKey, normalize, normalize_by};
-use super::shape::{self, ColumnShape, KeyRule, ResultShape};
-use super::{Capture, HistoryEntry, ImportedStatement, Inner, NewRun, PRUNED_CODE, ResultState, class_code, micros};
+use super::shape;
+use super::{HistoryEntry, ImportedStatement, Inner, NO_RESULT_CODE, NewRun, PRUNED_CODE, class_code, micros};
 use crate::sql::LexRules;
 use crate::store::HISTORY_FILE;
 
@@ -21,8 +20,6 @@ use crate::store::HISTORY_FILE;
 pub(crate) enum Msg {
     /// A run and the id reserved for it.
     Run(Box<NewRun>, i64),
-    /// A connection's Keep results switch changed.
-    KeepResults { connection: uuid::Uuid, at: i64, keep: bool },
     /// Limits changed: prune to them.
     Prune,
     /// Everything (`None`) or one connection's history.
@@ -106,6 +103,12 @@ CREATE TRIGGER IF NOT EXISTS queries_fts_delete AFTER DELETE ON queries BEGIN
     INSERT INTO queries_fts (queries_fts, rowid, text) VALUES ('delete', old.id, old.text);
 END;
 
+-- Results, and the result columns of runs (result_state, result_id, shape,
+-- columns, key_rule, change, cell, cell_kept) and keep_results_log: written
+-- until phase 23 (Result history), read by older builds. Nothing writes
+-- them now but result_state (0, "no result kept"); the tables stay so a
+-- file keeps working in both, and what they hold goes as runs are pruned
+-- and with Clear history.
 CREATE TABLE IF NOT EXISTS results (
     id INTEGER PRIMARY KEY,
     hash BLOB NOT NULL UNIQUE,
@@ -377,12 +380,11 @@ impl Writer {
             Err(e) if e.kind() == std::io::ErrorKind::NotFound => String::new(),
             Err(e) => return Err(e).with_context(|| format!("reading {}", path.display())),
         };
-        let limits = *self.inner.limits.lock();
         let tx = self.conn.transaction()?;
         let mut n = 0usize;
         for line in text.lines().filter(|l| !l.trim().is_empty()) {
             if let Ok(entry) = serde_json::from_str::<HistoryEntry>(line) {
-                insert_run(&tx, entry.into_run(), None, &limits, &mut self.stats)?;
+                insert_run(&tx, entry.into_run(), None, &mut self.stats)?;
                 n += 1;
             }
         }
@@ -410,17 +412,9 @@ impl Writer {
             for msg in batch {
                 match msg {
                     Msg::Run(run, id) => {
-                        if let Err(e) = insert_run(&tx, *run, Some(id), &limits, &mut self.stats) {
+                        if let Err(e) = insert_run(&tx, *run, Some(id), &mut self.stats) {
                             log::warn!("history: recording a run: {e:#}");
                         }
-                    }
-                    Msg::KeepResults { connection, at, keep } => {
-                        tx.prepare_cached(
-                            "INSERT INTO keep_results_log (connection, at, keep) SELECT ?1, ?2, ?3 \
-                             WHERE coalesce((SELECT keep FROM keep_results_log WHERE connection = ?1 \
-                                             ORDER BY id DESC LIMIT 1), -1) != ?3",
-                        )?
-                        .execute(params![connection.as_bytes().as_slice(), at, keep])?;
                     }
                     Msg::Prune => {}
                     Msg::Clear(None, ack) => {
@@ -558,87 +552,9 @@ fn result_bytes(conn: &Connection) -> Result<u64> {
     Ok(b.max(0) as u64)
 }
 
-/// Stores the result (or shares the identical stored copy). Never shares
-/// on a hash alone: the stored bytes must equal the new ones.
-fn store_result(conn: &Connection, r: &codec::CapturedResult, at: i64, limits: &super::HistoryLimits, stats: &mut Stats) -> Result<ResultState> {
-    if r.row_count() > limits.max_result_rows {
-        return Ok(ResultState::TooLarge);
-    }
-    let enc = r.encode();
-    if enc.len() > limits.max_result_bytes {
-        return Ok(ResultState::TooLarge);
-    }
-    let hash = codec::sha256(&enc);
-    let found: Option<(i64, Vec<u8>, i64)> = conn
-        .prepare_cached("SELECT id, data, size FROM results WHERE hash = ?1")?
-        .query_row([hash.as_slice()], |row| Ok((row.get(0)?, row.get(1)?, row.get(2)?)))
-        .optional()?;
-    if let Some((id, data, size)) = found {
-        let same = size as usize == enc.len() && codec::decompress(&data, enc.len()).is_ok_and(|b| b == enc);
-        if !same {
-            log::error!("history: a stored result has the same SHA-256 but different bytes; not shared");
-            return Ok(ResultState::Unavailable);
-        }
-        conn.prepare_cached("UPDATE results SET refs = refs + 1, last_used = max(last_used, ?2) WHERE id = ?1")?
-            .execute(params![id, at])?;
-        return Ok(ResultState::Kept(super::ResultId(id)));
-    }
-    let data = codec::compress(&enc)?;
-    let id: i64 = conn
-        .prepare_cached(
-            "INSERT INTO results (hash, data, columns, rows, size, stored, refs, last_used) \
-             VALUES (?1, ?2, ?3, ?4, ?5, ?6, 1, ?7) RETURNING id",
-        )?
-        .query_row(
-            params![hash.as_slice(), data, r.columns.len() as i64, r.row_count() as i64, enc.len() as i64, data.len() as i64, at],
-            |row| row.get(0),
-        )?;
-    stats.result_bytes += data.len() as u64;
-    Ok(ResultState::Kept(super::ResultId(id)))
-}
-
-/// The kept result `id`, decoded.
-fn load_result(conn: &Connection, id: i64) -> Result<Option<crate::ResultSet>> {
-    let found: Option<(Vec<u8>, i64)> = conn
-        .prepare_cached("SELECT data, size FROM results WHERE id = ?1")?
-        .query_row([id], |r| Ok((r.get(0)?, r.get(1)?)))
-        .optional()?;
-    let Some((data, size)) = found else { return Ok(None) };
-    Ok(Some(codec::decode(&codec::decompress(&data, size.max(0) as usize)?)?))
-}
-
-/// What changed from the query's previous kept result (before run `id`)
-/// to `new` (kept as `rid`).
-fn change_from_previous(
-    conn: &Connection,
-    query_id: i64,
-    id: Option<i64>,
-    rid: i64,
-    new: &codec::CapturedResult,
-    key: &KeyRule,
-) -> Result<Option<String>> {
-    let prev: Option<i64> = conn
-        .prepare_cached(
-            "SELECT result_id FROM runs WHERE query_id = ?1 AND id < ?2 AND result_id IS NOT NULL ORDER BY id DESC LIMIT 1",
-        )?
-        .query_row(params![query_id, id.unwrap_or(i64::MAX)], |r| r.get(0))
-        .optional()?;
-    let Some(prev) = prev else { return Ok(None) };
-    if prev == rid {
-        return Ok(Some("No change".into()));
-    }
-    let Some(old) = load_result(conn, prev)? else { return Ok(None) };
-    let new = codec::decode(&new.encode())?;
-    Ok(Some(shape::change_summary(&old, &new, key)))
-}
-
-pub(crate) fn insert_run(
-    conn: &Connection,
-    run: NewRun,
-    id: Option<i64>,
-    limits: &super::HistoryLimits,
-    stats: &mut Stats,
-) -> Result<()> {
+/// Writes a run: its query, outcome, names and code step; never its result
+/// (the result columns stay NULL and `result_state` says none was kept).
+pub(crate) fn insert_run(conn: &Connection, run: NewRun, id: Option<i64>, stats: &mut Stats) -> Result<()> {
     let text = run.sql.trim();
     let normalized = match run.engine {
         Some(engine) => normalize(text, engine),
@@ -665,65 +581,25 @@ pub(crate) fn insert_run(
              RETURNING id",
         )?
         .query_row(params![key.0.as_slice(), run.connection.as_bytes().as_slice(), text, at, run.ok], |r| r.get(0))?;
-    let state = match &run.capture {
-        Capture::Result(r) if run.ok => store_result(conn, r, at, limits, stats).unwrap_or_else(|e| {
-            log::warn!("history: storing a result: {e:#}");
-            ResultState::Unavailable
-        }),
-        Capture::Result(_) => ResultState::NotRead,
-        Capture::TooLarge => ResultState::TooLarge,
-        Capture::Incomplete => ResultState::Incomplete,
-        Capture::NotRead => ResultState::NotRead,
-        Capture::Off => ResultState::Off,
-    };
-    // The shape, recorded whether or not the rows are kept.
-    let captured = match &run.capture {
-        Capture::Result(r) => Some(r),
-        _ => None,
-    };
-    let columns: Vec<ColumnShape> = match (run.ok, run.columns.is_empty(), captured) {
-        (false, ..) => Vec::new(),
-        (true, false, _) => run.columns.clone(),
-        (true, true, Some(r)) => r.columns.iter().map(|(n, t)| ColumnShape { name: n.clone(), type_name: t.clone() }).collect(),
-        (true, true, None) => Vec::new(),
-    };
-    let read_rows = run.rows.or(captured.map(|r| r.row_count() as u64));
-    let shape = if columns.is_empty() { ResultShape::Message } else { ResultShape::of(read_rows.unwrap_or(0), columns.len()) };
     let command = run.command.clone().or_else(|| shape::command_tag(text, run.engine, if run.ok { run.rows } else { None }));
-    let affected = run.affected.or(if run.ok && columns.is_empty() { run.rows } else { None });
+    let affected = run.affected;
     let error_text = if run.ok { None } else { Some(run.error.clone().unwrap_or_else(|| run.summary.clone())) };
-    let key = match &run.key {
-        KeyRule::None => shape::key_rule(&columns, None),
-        k => k.clone(),
-    };
-    let (cell, cell_kept) = match captured {
-        Some(r) if shape == ResultShape::Cell && r.cells.len() == 1 && state.result().is_some() => {
-            (r.cells[0].as_deref().map(str::to_string), true)
-        }
-        _ => (None, false),
-    };
     // An import's run takes the next id from the shared counter, so it can
     // never take one another thread or process has reserved.
     let id = match id {
         Some(id) => id,
         None => take_run_id(conn)?,
     };
-    let id = Some(id);
-    let change = match (state.result(), captured) {
-        (Some(rid), Some(r)) => change_from_previous(conn, query_id, id, rid.0, r, &key).unwrap_or_else(|e| {
-            log::debug!("history: the change from the previous result: {e:#}");
-            None
-        }),
-        _ => None,
-    };
+    // The result columns (result_id, shape, columns, key_rule, change, cell,
+    // cell_kept) are left NULL: what an older build reads as "no result
+    // kept", a message-shaped run.
     conn.prepare_cached(
         "INSERT INTO runs (id, query_id, at, source_kind, source_detail, class, elapsed_us, rows, ok, summary, result_state, \
-         result_id, shape, columns, command, affected, error_text, key_rule, change, cell, cell_kept, name, named_by, name_was, reason, \
-         agent_name, code_run, code_step, code_sha, code_saved) \
-         VALUES (?21, ?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13, ?14, ?15, ?16, ?17, ?18, ?19, ?20, ?22, ?23, ?24, ?25, \
-         ?26, ?27, ?28, ?29, ?30)",
+         command, affected, error_text, name, named_by, name_was, reason, agent_name, code_run, code_step, code_sha, code_saved) \
+         VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13, ?14, ?15, ?16, ?17, ?18, ?19, ?20, ?21, ?22, ?23)",
     )?
     .execute(params![
+        id,
         query_id,
         at,
         run.source.kind().code(),
@@ -733,18 +609,10 @@ pub(crate) fn insert_run(
         run.rows.map(|n| n.min(i64::MAX as u64) as i64),
         run.ok,
         run.summary,
-        state.code(),
-        state.result().map(|r| r.0),
-        shape.code(),
-        shape::encode_columns(&columns),
+        NO_RESULT_CODE,
         command,
         affected.map(|n| n.min(i64::MAX as u64) as i64),
         error_text,
-        shape::encode_key(&key),
-        change,
-        cell,
-        cell_kept,
-        id,
         name,
         named_by.as_deref(),
         name_was,

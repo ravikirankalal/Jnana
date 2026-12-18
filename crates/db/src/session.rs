@@ -417,16 +417,22 @@ pub enum SessionEvent {
     TxnOpened(TxnId),
     TxnCommitted(TxnId),
     TxnRolledBack { txn: TxnId, cause: RollbackCause, statements: usize, rows_changed: u64 },
+    /// The session ended (lost or closed) while `statement` was committing
+    /// `txn`: it may or may not be committed. Published instead of
+    /// `TxnRolledBack` / `TxnCommitted`, never with either; before
+    /// `SessionLost` when the session was lost. Nothing in `txn` should be
+    /// shown as committed or as rolled back.
+    TxnOutcomeUnknown { txn: LostTxn, statement: String },
     /// User DDL that succeeded, from its classification at execution.
     DdlExecuted { statement: String },
     /// A statement of this connection entered the `ActivityLog`.
     LogAppended { seq: u64 },
     /// The session was found lost; published once, when the loss is found,
-    /// after the lost transaction's `TxnRolledBack { SessionLost }`.
-    /// `epoch`: the session that was lost. When `in_flight` is
-    /// [`InFlight::Unknown`] and `txn` is set, the in-flight statement was
-    /// committing `txn`: it may or may not be committed (no rollback is
-    /// published for it). `settings`: the user's session
+    /// after the lost transaction's `TxnRolledBack { SessionLost }` (or its
+    /// `TxnOutcomeUnknown`). `epoch`: the session that was lost. When
+    /// `in_flight` is [`InFlight::Unknown`] and `txn` is set, the in-flight
+    /// statement was committing `txn`: it may or may not be committed (no
+    /// rollback is published for it). `settings`: the user's session
     /// settings it held; `temp_objects`: its temporary tables.
     SessionLost {
         epoch: Epoch,
@@ -698,7 +704,11 @@ impl ServerTxn {
 /// What happened, as reported to the core.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum Input {
-    StatementStarted { run: RunId },
+    /// `commits`: the statement, when it commits the open transaction (a
+    /// COMMIT, typed or Jnana's, or a statement that commits implicitly),
+    /// so a session ending under it reports the outcome unknown, not a
+    /// rollback.
+    StatementStarted { run: RunId, commits: Option<String> },
     StatementFinished {
         run: RunId,
         /// The statement, trimmed.
@@ -725,6 +735,11 @@ pub enum Input {
     /// Session `epoch` is gone (a dead SSH tunnel, a failed statement's
     /// ping), with the statement that was running on it, if any.
     LinkLost { in_flight: Option<InFlight>, epoch: Epoch },
+    /// Session `epoch` was found gone while idle (the link check: a closed
+    /// tunnel, the server's close on the socket). Ignored while a statement
+    /// runs on it: that statement's own failure reports the loss, with what
+    /// the statement was ([`Input::LinkLost`]).
+    IdleLinkLost { epoch: Epoch },
     ReconnectStarted,
     /// A fresh session replaced the old one (published as
     /// [`SessionEvent::Reconnected`], whoever asked).
@@ -778,8 +793,8 @@ pub struct SessionCore {
     reconnect_from: Link,
     txn: Option<TxnInfo>,
     /// Statements in flight, oldest first (normally at most one), with the
-    /// epoch of the session each runs on.
-    in_flight: Vec<(RunId, Epoch)>,
+    /// epoch of the session each runs on, and the statement when it commits.
+    in_flight: Vec<(RunId, Epoch, Option<String>)>,
     /// +1 each time a reconnect replaces the session.
     epoch: Epoch,
     /// User DDL run inside the open transaction: announced once it commits,
@@ -852,7 +867,7 @@ impl SessionCore {
             rev: self.rev,
             link: self.link,
             txn: self.txn.clone(),
-            running: self.in_flight.last().map(|(run, _)| *run),
+            running: self.in_flight.last().map(|(run, _, _)| *run),
             latency: self.latency,
             epoch: self.epoch,
             not_restored: self.not_restored.clone(),
@@ -904,8 +919,8 @@ impl SessionCore {
         let before = self.snapshot();
         let mut out = Vec::new();
         match input {
-            Input::StatementStarted { run } => {
-                self.in_flight.push((run, self.epoch));
+            Input::StatementStarted { run, commits } => {
+                self.in_flight.push((run, self.epoch, commits));
                 self.last_used = now;
             }
             Input::StatementFinished {
@@ -920,7 +935,7 @@ impl SessionCore {
                 server_rolled_back,
                 server,
             } => {
-                let at = self.in_flight.iter().position(|(r, _)| *r == run);
+                let at = self.in_flight.iter().position(|(r, _, _)| *r == run);
                 let epoch = at.map_or(self.epoch, |at| self.in_flight.remove(at).1);
                 self.last_used = now;
                 // It ran on a session a reconnect has since replaced: what it
@@ -952,6 +967,11 @@ impl SessionCore {
             }
             Input::LinkLost { epoch, .. } if epoch != self.epoch => {}
             Input::LinkLost { in_flight, .. } => self.lose(in_flight, policy, &mut out),
+            Input::IdleLinkLost { epoch } => {
+                if epoch == self.epoch && !self.in_flight.iter().any(|(_, e, _)| *e == self.epoch) {
+                    self.lose(None, policy, &mut out);
+                }
+            }
             Input::ReconnectStarted => {
                 if self.link != Link::Reconnecting {
                     self.reconnect_from = self.link;
@@ -960,7 +980,8 @@ impl SessionCore {
             }
             Input::Reconnected { latency } => {
                 // The old session took its transaction with it.
-                if let Some(id) = self.end_txn(TxnEnd::Rollback(RollbackCause::SessionLost), &mut out) {
+                let committing = self.committing();
+                if let Some(id) = self.end_with_session(committing, &mut out) {
                     self.remember_lost(id);
                 }
                 self.ending = None;
@@ -1003,7 +1024,10 @@ impl SessionCore {
             Input::Rollback { txn, cause } => out.push(self.ask_end(txn, TxnEnd::Rollback(cause))),
             Input::LogAppended { seq } => out.push(Output::Event(SessionEvent::LogAppended { seq })),
             Input::Close => {
-                self.end_txn(TxnEnd::Rollback(RollbackCause::SessionLost), &mut out);
+                // Closed under a COMMIT still running (the close's drain ran
+                // out): its outcome is unknown, not rolled back.
+                let committing = self.committing();
+                self.end_with_session(committing, &mut out);
                 self.link = Link::Closed;
                 self.reconnect_from = Link::Closed;
             }
@@ -1341,14 +1365,19 @@ impl SessionCore {
             Link::Reconnecting | Link::Lost | Link::Closed => return,
         }
         let txn = self.txn.as_ref().map(LostTxn::of);
+        // The statement in flight as its own run found it; else (found lost
+        // by a ping, the link check, a closed tunnel) the one this session
+        // knows is committing its transaction, if any.
+        let in_flight = in_flight.or_else(|| self.committing().map(|statement| InFlight::Unknown { statement }));
         // The statement in flight was the one committing the open
         // transaction: it may or may not be committed. The transaction is
         // gone from this session either way, but it is not reported (or
         // remembered) as rolled back: its outcome stays unknown.
-        let commit_unknown = matches!(in_flight, Some(InFlight::Unknown { .. })) && self.txn.is_some();
-        if commit_unknown {
-            self.txn = None;
-        } else if let Some(id) = self.end_txn(TxnEnd::Rollback(RollbackCause::SessionLost), out) {
+        let committing = match &in_flight {
+            Some(InFlight::Unknown { statement }) if self.txn.is_some() => Some(statement.clone()),
+            _ => None,
+        };
+        if let Some(id) = self.end_with_session(committing, out) {
             self.remember_lost(id);
         }
         self.ending = None;
@@ -1362,6 +1391,35 @@ impl SessionCore {
         }));
         if policy.reconnect == ReconnectMode::Automatic && self.link == Link::Lost {
             out.push(Output::Action(Action::Reconnect));
+        }
+    }
+
+    /// The statement committing the open transaction, when one is in flight
+    /// on the current session.
+    fn committing(&self) -> Option<String> {
+        self.txn.as_ref()?;
+        self.in_flight.iter().rev().find(|(_, epoch, commits)| *epoch == self.epoch && commits.is_some())?.2.clone()
+    }
+
+    /// The server session ended (lost, replaced or closed) with the open
+    /// transaction: the server rolled it back, unless `committing` (a
+    /// statement committing it) was in flight, whose outcome is unknown:
+    /// then [`SessionEvent::TxnOutcomeUnknown`], never a rollback. The one
+    /// rule for every way a session ends. The id when it rolled back.
+    fn end_with_session(&mut self, committing: Option<String>, out: &mut Vec<Output>) -> Option<TxnId> {
+        match committing {
+            Some(statement) if self.txn.is_some() => {
+                let t = self.txn.take()?;
+                self.savepoints.clear();
+                self.rewound_empty = None;
+                if self.ending == Some(t.id) {
+                    self.ending = None;
+                }
+                self.pending_ddl.clear();
+                out.push(Output::Event(SessionEvent::TxnOutcomeUnknown { txn: LostTxn::of(&t), statement }));
+                None
+            }
+            _ => self.end_txn(TxnEnd::Rollback(RollbackCause::SessionLost), out),
         }
     }
 
@@ -1571,7 +1629,7 @@ impl Session {
     /// Whether `run` is the statement running on the session now, read
     /// under its lock (a cancel goes only to the run that asked).
     pub(crate) fn is_running(&self, run: RunId) -> bool {
-        self.inner.lock().core.in_flight.iter().any(|(r, _)| *r == run)
+        self.inner.lock().core.in_flight.iter().any(|(r, _, _)| *r == run)
     }
 
     pub(crate) fn now(&self) -> Instant {
@@ -1669,13 +1727,20 @@ impl Session {
     /// Starts a run on the current session and picks its backend under one
     /// lock. `None` (nothing started) when `expect` names an epoch the
     /// session has moved past: the run was approved for an earlier session.
-    pub(crate) fn start_run<R>(&self, expect: Option<Epoch>, target: impl FnOnce() -> R) -> Option<(RunId, Epoch, R)> {
+    /// `commits`: the statement, when it commits the open transaction
+    /// ([`Input::StatementStarted`]).
+    pub(crate) fn start_run<R>(
+        &self,
+        expect: Option<Epoch>,
+        commits: Option<String>,
+        target: impl FnOnce() -> R,
+    ) -> Option<(RunId, Epoch, R)> {
         let mut inner = self.inner.lock();
         if expect.is_some_and(|e| e != inner.core.epoch()) {
             return None;
         }
         let run = self.ids.next_run();
-        self.apply_locked(&mut inner, Input::StatementStarted { run });
+        self.apply_locked(&mut inner, Input::StatementStarted { run, commits });
         Some((run, inner.core.epoch(), target()))
     }
 
@@ -1776,18 +1841,31 @@ async fn watch_link(weak: Weak<crate::UserSession>) {
         if link == Link::Closed {
             break;
         }
-        if link != Link::Connected {
+        // Two states, two mechanisms (keep both; don't drop this guard to
+        // "speed up" detection):
+        // - idle (no statement on the session): this check, about a second;
+        // - a statement in flight: that statement's own `send()`, which sees
+        //   the failure and reports the loss with what it was doing
+        //   (`InFlight`: a COMMIT's outcome unknown, a write rolled back).
+        //   Marking the session lost from here instead, without knowing the
+        //   statement, could report a COMMIT that landed (or may have) as
+        //   rolled back.
+        if link != Link::Connected || user.actor.snapshot().running.is_some() {
             continue;
         }
         let tunnel_gone = !user.shared.transport_alive();
         if tunnel_gone || user.backend().peer_closed() == Some(true) {
-            log::info!(
-                "session {:?}: {}; marked lost",
-                user.id,
-                if tunnel_gone { "its SSH tunnel closed" } else { "the server closed its connection" }
-            );
             let epoch = user.actor.snapshot().epoch;
-            user.actor.apply(Input::LinkLost { in_flight: None, epoch });
+            // Applied only if the session is still idle (checked under the
+            // session's lock: a statement may have started meanwhile).
+            user.actor.apply(Input::IdleLinkLost { epoch });
+            if user.actor.snapshot().link != Link::Connected {
+                log::info!(
+                    "session {:?}: {}; marked lost",
+                    user.id,
+                    if tunnel_gone { "its SSH tunnel closed" } else { "the server closed its connection" }
+                );
+            }
         }
     }
 }
@@ -1869,7 +1947,7 @@ mod tests {
         fn run_for(&mut self, sql: &str, engine: Engine, origin: Origin, purpose: Purpose, ok: bool, rows: u64) -> Vec<SessionEvent> {
             self.run += 1;
             let run = RunId(self.run);
-            let mut out = self.apply(Input::StatementStarted { run });
+            let mut out = self.apply(Input::StatementStarted { run, commits: None });
             assert_eq!(self.core.snapshot().running, Some(run));
             out.extend(self.apply(Input::StatementFinished {
                 run,
@@ -1902,7 +1980,7 @@ mod tests {
         fn checked_from(&mut self, origin: Origin, sql: &str, engine: Engine, ok: bool, rows: u64, server: ServerTxn) -> Vec<SessionEvent> {
             self.run += 1;
             let run = RunId(self.run);
-            let mut out = self.apply(Input::StatementStarted { run });
+            let mut out = self.apply(Input::StatementStarted { run, commits: None });
             out.extend(self.apply(Input::StatementFinished {
                 run,
                 statement: sql.to_string(),
@@ -2556,7 +2634,7 @@ mod tests {
         let mut h = Harness::new();
         h.user("BEGIN", Engine::Postgres, 0);
         h.advance(LIMIT);
-        h.apply(Input::StatementStarted { run: RunId(99) });
+        h.apply(Input::StatementStarted { run: RunId(99), commits: None });
         assert!(h.tick().is_empty(), "a statement is running");
         let mut h = Harness::with(TxnPolicy { auto_rollback: None, keep_alive: None, ..TxnPolicy::default() });
         h.user("BEGIN", Engine::Postgres, 0);
@@ -2609,7 +2687,7 @@ mod tests {
         assert_eq!(actions(h.apply(Input::Commit { txn: id })), [Action::Commit { txn: id }]);
         h.run += 1;
         let run = RunId(h.run);
-        h.apply(Input::StatementStarted { run });
+        h.apply(Input::StatementStarted { run, commits: None });
         let e = typed(h.apply(Input::StatementFinished {
             run,
             statement: "COMMIT".into(),
@@ -2633,7 +2711,7 @@ mod tests {
         let mut h = Harness::new();
         h.user("BEGIN", Engine::MySql, 0);
         let id = h.txn().id;
-        h.apply(Input::StatementStarted { run: RunId(50) });
+        h.apply(Input::StatementStarted { run: RunId(50), commits: None });
         assert_eq!(actions(h.apply(Input::Commit { txn: id })), [Action::Commit { txn: id }]);
         h.apply(Input::StatementFinished {
             run: RunId(50),
@@ -2648,7 +2726,7 @@ mod tests {
             server: None,
         });
         let out = {
-            h.apply(Input::StatementStarted { run: RunId(51) });
+            h.apply(Input::StatementStarted { run: RunId(51), commits: None });
             h.apply(Input::StatementFinished {
                 run: RunId(51),
                 statement: "COMMIT".into(),
@@ -2671,7 +2749,7 @@ mod tests {
         let mut h = Harness::new();
         // A ping and a statement start on the old session...
         let old = h.core.epoch();
-        h.apply(Input::StatementStarted { run: RunId(60) });
+        h.apply(Input::StatementStarted { run: RunId(60), commits: None });
         h.apply(Input::ReconnectStarted);
         h.apply(Input::Reconnected { latency: None });
         assert_ne!(h.core.epoch(), old);
@@ -2803,7 +2881,7 @@ mod tests {
         let id = h.txn().id;
         h.run += 1;
         let run = RunId(h.run);
-        h.apply(Input::StatementStarted { run });
+        h.apply(Input::StatementStarted { run, commits: None });
         let e = typed(h.apply(Input::StatementFinished {
             run,
             statement: "UPDATE t SET v = 1".into(),
@@ -2838,7 +2916,7 @@ mod tests {
         assert_eq!(h.tick(), [Action::Ping]);
         // Not while running.
         h.advance(Duration::from_secs(120));
-        h.apply(Input::StatementStarted { run: RunId(77) });
+        h.apply(Input::StatementStarted { run: RunId(77), commits: None });
         assert!(h.tick().is_empty());
         // A failed ping loses the link.
         h.apply(Input::StatementFinished {
@@ -2864,7 +2942,7 @@ mod tests {
     #[test]
     fn every_change_bumps_rev_and_ends_with_state() {
         let mut h = Harness::new();
-        let out = h.apply(Input::StatementStarted { run: RunId(1) });
+        let out = h.apply(Input::StatementStarted { run: RunId(1), commits: None });
         assert!(matches!(out.as_slice(), [Output::Event(SessionEvent::State(s))] if s.rev == 1 && s.running == Some(RunId(1))));
         let out = h.apply(Input::StatementFinished {
             run: RunId(1),
@@ -2915,11 +2993,11 @@ mod tests {
         let session = Session::new(TxnPolicy { auto_rollback: Some(LIMIT), keep_alive: None, ..TxnPolicy::default() }, clock.clone(), None);
         let mut a = session.subscribe();
         assert!(matches!(a.try_recv(), Some(SessionEvent::State(s)) if s.rev == 0 && s.link == Link::Connected));
-        let (run, epoch, ()) = session.start_run(None, || ()).unwrap();
+        let (run, epoch, ()) = session.start_run(None, None, || ()).unwrap();
         assert_eq!(epoch, Epoch::FIRST);
-        assert_eq!(session.start_run(Some(Epoch::FIRST), || ()).unwrap().0, RunId(run.get() + 1));
+        assert_eq!(session.start_run(Some(Epoch::FIRST), None, || ()).unwrap().0, RunId(run.get() + 1));
         // A run approved for another session starts nothing.
-        assert!(session.start_run(Some(Epoch::for_test(2)), || ()).is_none());
+        assert!(session.start_run(Some(Epoch::for_test(2)), None, || ()).is_none());
         let mut b = session.subscribe();
         assert!(matches!(b.try_recv(), Some(SessionEvent::State(s)) if s.running.is_some()));
         session.apply(Input::LogAppended { seq: 1 });
@@ -2944,7 +3022,7 @@ mod tests {
     fn finish(h: &mut Harness, sql: &str, engine: Engine, step: TxnStep, purpose: Purpose, ok: bool) -> Vec<SessionEvent> {
         h.run += 1;
         let run = RunId(h.run);
-        let mut out = h.apply(Input::StatementStarted { run });
+        let mut out = h.apply(Input::StatementStarted { run, commits: None });
         out.extend(h.apply(Input::StatementFinished {
             run,
             statement: sql.into(),
@@ -3003,7 +3081,7 @@ mod tests {
         let mut h = Harness::new();
         h.run += 1;
         let run = RunId(h.run);
-        h.apply(Input::StatementStarted { run });
+        h.apply(Input::StatementStarted { run, commits: None });
         let e = typed(h.apply(Input::StatementFinished {
             run,
             statement: "SET @x = (SELECT f())".into(),
@@ -3023,7 +3101,7 @@ mod tests {
         // session reports it with the Commits step (see `UserSession::send`).
         h.run += 1;
         let run = RunId(h.run);
-        h.apply(Input::StatementStarted { run });
+        h.apply(Input::StatementStarted { run, commits: None });
         h.apply(Input::StatementFinished {
             run,
             statement: "SET autocommit = 1".into(),
@@ -3161,9 +3239,154 @@ mod tests {
         let in_flight = InFlight::Unknown { statement: "COMMIT".into() };
         let e = typed(h.apply(Input::LinkLost { in_flight: Some(in_flight.clone()), epoch: Epoch::FIRST }));
         assert!(!e.iter().any(|e| matches!(e, SessionEvent::TxnRolledBack { .. })), "{e:?}");
-        assert!(matches!(&e[..], [SessionEvent::SessionLost { in_flight: Some(f), txn: Some(t), .. }] if *f == in_flight && t.id == id));
+        assert!(matches!(&e[..], [
+            SessionEvent::TxnOutcomeUnknown { txn: u, statement },
+            SessionEvent::SessionLost { in_flight: Some(f), txn: Some(t), .. },
+        ] if u.id == id && u.statements == 1 && statement == "COMMIT" && *f == in_flight && t.id == id));
         assert!(h.core.snapshot().txn.is_none());
         assert!(!h.core.lost_txns.iter().any(|(t, _)| *t == id));
+    }
+
+    /// Starts `sql` (a COMMIT when `commits`) without finishing it.
+    fn start(h: &mut Harness, sql: &str, commits: bool) -> RunId {
+        h.run += 1;
+        let run = RunId(h.run);
+        h.apply(Input::StatementStarted { run, commits: commits.then(|| sql.to_string()) });
+        run
+    }
+
+    /// An open transaction with one write, on a fresh harness.
+    fn with_write() -> (Harness, TxnId) {
+        let mut h = Harness::new();
+        h.user("BEGIN", Engine::Postgres, 0);
+        h.user("UPDATE t SET v = 1", Engine::Postgres, 2);
+        let id = h.txn().id;
+        (h, id)
+    }
+
+    fn rolled_back_any(e: &[SessionEvent]) -> bool {
+        e.iter().any(|e| matches!(e, SessionEvent::TxnRolledBack { .. }))
+    }
+
+    #[test]
+    fn a_session_closed_under_a_running_commit_reports_the_outcome_unknown() {
+        // The close's drain ran out with the COMMIT still on the wire.
+        let (mut h, id) = with_write();
+        start(&mut h, "COMMIT", true);
+        let e = typed(h.apply(Input::Close));
+        assert!(!rolled_back_any(&e), "{e:?}");
+        assert!(matches!(&e[..], [SessionEvent::TxnOutcomeUnknown { txn, statement }] if txn.id == id && statement == "COMMIT"), "{e:?}");
+        // A write in flight instead: the server rolls the transaction back.
+        let (mut h, id) = with_write();
+        start(&mut h, "UPDATE t SET v = 2", false);
+        let e = typed(h.apply(Input::Close));
+        assert!(matches!(&e[..], [SessionEvent::TxnRolledBack { txn, cause: RollbackCause::SessionLost, .. }] if *txn == id), "{e:?}");
+        // Nothing in flight: rolled back, as before.
+        let (mut h, id) = with_write();
+        let e = typed(h.apply(Input::Close));
+        assert!(matches!(&e[..], [SessionEvent::TxnRolledBack { txn, cause: RollbackCause::SessionLost, .. }] if *txn == id), "{e:?}");
+    }
+
+    #[test]
+    fn a_loss_found_without_the_statement_still_knows_a_commit_was_running() {
+        // A failed ping or any `LinkLost` without the statement, while a
+        // COMMIT runs: the session's own record of it decides.
+        let (mut h, id) = with_write();
+        start(&mut h, "COMMIT", true);
+        let e = typed(h.apply(Input::LinkLost { in_flight: None, epoch: Epoch::FIRST }));
+        assert!(!rolled_back_any(&e), "{e:?}");
+        assert!(matches!(&e[..], [
+            SessionEvent::TxnOutcomeUnknown { txn, .. },
+            SessionEvent::SessionLost { in_flight: Some(InFlight::Unknown { statement }), txn: Some(t), .. },
+        ] if txn.id == id && statement == "COMMIT" && t.id == id), "{e:?}");
+        assert!(!h.core.lost_txns.iter().any(|(t, _)| *t == id), "not remembered as rolled back");
+        // A write running instead: rolled back with its transaction.
+        let (mut h, id) = with_write();
+        start(&mut h, "UPDATE t SET v = 2", false);
+        let e = typed(h.apply(Input::LinkLost { in_flight: None, epoch: Epoch::FIRST }));
+        assert!(matches!(&e[0], SessionEvent::TxnRolledBack { txn, cause: RollbackCause::SessionLost, .. } if *txn == id), "{e:?}");
+    }
+
+    #[test]
+    fn a_reconnect_under_a_running_commit_reports_the_outcome_unknown() {
+        let (mut h, id) = with_write();
+        start(&mut h, "COMMIT", true);
+        h.apply(Input::ReconnectStarted);
+        let e = typed(h.apply(Input::Reconnected { latency: None }));
+        assert!(!rolled_back_any(&e), "{e:?}");
+        assert!(matches!(&e[0], SessionEvent::TxnOutcomeUnknown { txn, .. } if txn.id == id), "{e:?}");
+    }
+
+    /// The worst window of the link check (QA question on phase 23): the
+    /// COMMIT succeeded, the driver let go of the socket, the server then
+    /// closed it, and the COMMIT's `StatementFinished` is not applied yet.
+    #[test]
+    fn a_commit_that_landed_before_the_server_closed_is_never_reported_rolled_back() {
+        let (mut h, id) = with_write();
+        let run = start(&mut h, "COMMIT", true);
+        // The link check finds the server's close now: ignored, a statement
+        // is in flight (its own send reports any loss).
+        let e = typed(h.apply(Input::IdleLinkLost { epoch: Epoch::FIRST }));
+        assert!(e.is_empty(), "{e:?}");
+        assert_eq!(h.core.snapshot().link, Link::Connected);
+        // The COMMIT's own answer: committed.
+        let e = typed(h.apply(Input::StatementFinished {
+            run,
+            statement: "COMMIT".into(),
+            class: StatementClass::Transaction,
+            step: TxnStep::Commits,
+            origin: Origin::User,
+            purpose: Purpose::Statement,
+            ok: true,
+            rows_changed: 0,
+            server_rolled_back: false,
+            server: None,
+        }));
+        assert_eq!(e, [SessionEvent::TxnCommitted(id)]);
+        // Next second, idle: now the loss is marked, with nothing to roll back.
+        let e = typed(h.apply(Input::IdleLinkLost { epoch: Epoch::FIRST }));
+        assert!(!rolled_back_any(&e), "{e:?}");
+        assert!(matches!(&e[..], [SessionEvent::SessionLost { txn: None, in_flight: None, .. }]), "{e:?}");
+
+        // Should anything mark the loss without the statement in that same
+        // window (a ping, a LinkLost of another path): unknown, then the
+        // COMMIT's late success changes nothing, and never a rollback.
+        let (mut h, id) = with_write();
+        let run = start(&mut h, "COMMIT", true);
+        let mut e = typed(h.apply(Input::LinkLost { in_flight: None, epoch: Epoch::FIRST }));
+        e.extend(typed(h.apply(Input::StatementFinished {
+            run,
+            statement: "COMMIT".into(),
+            class: StatementClass::Transaction,
+            step: TxnStep::Commits,
+            origin: Origin::User,
+            purpose: Purpose::Statement,
+            ok: true,
+            rows_changed: 0,
+            server_rolled_back: false,
+            server: None,
+        })));
+        assert!(!rolled_back_any(&e), "{e:?}");
+        assert!(matches!(&e[0], SessionEvent::TxnOutcomeUnknown { txn, .. } if txn.id == id), "{e:?}");
+    }
+
+    #[test]
+    fn the_link_check_marks_an_idle_session_lost_and_leaves_a_running_one_to_its_statement() {
+        // Idle: the link check is what notices (about a second).
+        let (mut h, id) = with_write();
+        let e = typed(h.apply(Input::IdleLinkLost { epoch: Epoch::FIRST }));
+        assert!(matches!(&e[0], SessionEvent::TxnRolledBack { txn, cause: RollbackCause::SessionLost, .. } if *txn == id));
+        assert_eq!(h.core.snapshot().link, Link::Lost);
+        // A statement running: the statement's own failure reports the loss
+        // (`LinkLost` with its `InFlight`); the link check leaves it alone.
+        let (mut h, _) = with_write();
+        start(&mut h, "UPDATE t SET v = 2", false);
+        assert!(typed(h.apply(Input::IdleLinkLost { epoch: Epoch::FIRST })).is_empty());
+        assert_eq!(h.core.snapshot().link, Link::Connected);
+        // A replaced session's late check is ignored.
+        let mut h = Harness::new();
+        assert!(typed(h.apply(Input::IdleLinkLost { epoch: Epoch::for_test(9) })).is_empty());
+        assert_eq!(h.core.snapshot().link, Link::Connected);
     }
 
     #[test]

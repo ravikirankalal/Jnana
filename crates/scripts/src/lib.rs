@@ -364,6 +364,30 @@ pub(crate) fn rename_entry(from: &Path, name: &str) -> Result<PathBuf, String> {
     Ok(to)
 }
 
+/// Moves the script at `from` into the folder `to_dir`, keeping its name
+/// (phase 23: Move to…, a drag onto a folder, and the agent's
+/// `move_file`), and returns its new path. `Err` is the message the user
+/// or the agent reads: the folder it is already in, a name already taken
+/// there, a folder that isn't one, or the file system's refusal.
+pub fn move_script(from: &Path, to_dir: &Path) -> Result<PathBuf, String> {
+    let name = from.file_name().ok_or_else(|| "That isn't a file.".to_string())?;
+    let shown = name.to_string_lossy().into_owned();
+    if from.parent().is_some_and(|p| paths::same_path(p, to_dir)) {
+        return Err(format!("“{shown}” is already in that folder."));
+    }
+    if !to_dir.is_dir() {
+        return Err(format!("{} isn't a folder.", paths::display_path(to_dir)));
+    }
+    let to = to_dir.join(name);
+    if to.exists() {
+        return Err(format!("“{shown}” already exists in that folder."));
+    }
+    std::fs::rename(from, &to).map_err(|e| format!("Couldn’t move it: {e}"))?;
+    // What Jnana knew of the file is now true of its new path.
+    move_contents(from, &to);
+    Ok(to)
+}
+
 /// Whether the script at `path` is a table tab's script, and for which table
 /// (reads its first line).
 pub fn read_table_header(path: &Path) -> Option<ScriptHeader> {

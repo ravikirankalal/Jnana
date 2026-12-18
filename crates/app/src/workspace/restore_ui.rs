@@ -20,7 +20,6 @@ use uuid::Uuid;
 
 use super::Workspace;
 use super::bar_order::BarTab;
-use gpui_kit::EntityId;
 use crate::restore::{self, Ended, Remembered, SavedConnection, SavedSession, SavedTab};
 use crate::scripts;
 
@@ -273,11 +272,6 @@ impl Workspace {
                     self.add_terminal(id, tab.clone(), false, window, cx);
                     Some(Made::Other(tab.entity_id().as_u64()))
                 }
-                // Read-only: it reads History, never the server.
-                SavedTab::History { key, sql } => {
-                    self.restore_history(id, *key, sql.clone(), window, cx);
-                    self.histories_of(id).last().map(|t| Made::Other(t.entity_id().as_u64()))
-                }
                 SavedTab::Table { schema, name, state } => {
                     // QA pass 2: a tab kept with no schema (an open_table
                     // before names resolved) comes back in the connection's
@@ -296,7 +290,7 @@ impl Workspace {
                     Some(Made::Query(query))
                 }
             };
-            // Terminals and history tabs don't count: a connection always
+            // Terminals don't count: a connection always
             // shows a query tab.
             if matches!(made, Some(Made::Query(_))) && !is_scratch {
                 opened += 1;
@@ -336,7 +330,7 @@ impl Workspace {
     /// wasn't open, the tabs it had when it closed come back (14l), held as
     /// at launch; a connection that isn't Production is released at once.
     /// Every way of opening a connection comes here: the sidebar, ⌘K, ⌘N
-    /// recent, an agent's open_terminal, a file, a table, a history tab.
+    /// recent, an agent's open_terminal, a file, a table.
     /// Whether a tab was added.
     pub(super) fn open_conn_tab(&mut self, id: Uuid, window: &mut Window, cx: &mut Context<Self>) -> bool {
         if !self.conns.open(id) {
@@ -462,8 +456,6 @@ impl Workspace {
         let mut front = None;
         let front_query = conn.front_query().cloned();
         // The bar's one order (scratch first), every kind mixed as it shows.
-        let histories: Vec<(EntityId, SavedTab)> =
-            self.histories_of(id).iter().map(|h| h.entity_id()).zip(self.saved_histories_of(id, cx)).collect();
         for tab in conn.scratch.iter().cloned().map(BarTab::Query).chain(self.bar_tabs(id)) {
             let q = match tab {
                 BarTab::Query(q) => q,
@@ -475,15 +467,6 @@ impl Workspace {
                     // Still open, or rolled back by Close connection's question.
                     let open_writes = terminal.open_writes(cx).or_else(|| self.rolled_back_on_close.get(&terminal.id()).copied());
                     tabs.push(SavedTab::Terminal { id: terminal.id(), last_agent: terminal.last_agent(), open_writes });
-                    continue;
-                }
-                BarTab::History(h) => {
-                    if let Some((_, saved)) = histories.iter().find(|(e, _)| *e == h.entity_id()) {
-                        if conn.other_front == Some(h.entity_id().as_u64()) {
-                            front = Some(tabs.len());
-                        }
-                        tabs.push(saved.clone());
-                    }
                     continue;
                 }
             };

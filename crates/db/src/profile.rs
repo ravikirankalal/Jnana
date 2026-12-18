@@ -93,9 +93,10 @@ pub struct ConnectionProfile {
     /// applies to an open connection at once. Within [`MAX_SESSIONS_RANGE`];
     /// the name stays `max_sessions` for saved files.
     pub max_sessions: u8,
-    /// History keeps this connection's read results (phase 7; on by
-    /// default for every connection, Production included). Run records are
-    /// kept either way.
+    /// The Keep results switch of phase 7 (History kept this connection's
+    /// read results). Nothing reads it since phase 23, when History stopped
+    /// keeping results; it is still loaded and saved so a file read by an
+    /// older build keeps the user's choice.
     pub keep_results: bool,
     /// Where Jnana found this connection on the computer (phase 11b); none
     /// for one the user made.

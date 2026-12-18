@@ -15,10 +15,13 @@
 //! Text is drawn with the kit's `Label`, so every word is in the
 //! accessibility tree (and in UI tests' queries).
 
+mod activity_run_row;
 mod agent_details;
 mod agent_mark;
+mod agent_strip;
 mod allow_chip;
 mod answer_facts;
+mod bottom_line;
 mod confirm_popover;
 mod count_badge;
 mod disclosure;
@@ -27,6 +30,7 @@ mod docked_panel;
 mod empty_state;
 mod event_row;
 mod fact_list;
+mod folder_picker;
 mod header_marks;
 mod hold_line;
 mod icon_button;
@@ -55,7 +59,11 @@ use std::rc::Rc;
 
 use gpui_kit::{App, ClickEvent, SharedString, Window};
 
+pub use activity_run_row::{ActivityRunRow, NOT_RUN, NOT_SENT, NoteTone, SERVER_FOLDED, TxnEnding};
 pub use agent_details::{AgentDetails, AgentTrigger, NAME_RULE};
+pub use agent_strip::{AgentStrip, released_text};
+pub use bottom_line::{BottomLine, Paging};
+pub use folder_picker::{FolderPicker, FolderRow, open_folder_picker};
 pub use agent_mark::{AgentMark, YouMark};
 pub use allow_chip::AllowChip;
 pub use answer_facts::{AnswerFacts, AnswerText, Fact, FactLook};
@@ -131,16 +139,27 @@ pub(crate) mod harness {
             cx.set_global(Ready);
             gpui_kit::init(cx);
             crate::init(cx);
+            // Never the developer's own settings or remembered layout: a
+            // docked panel they left at 314 px is not the component's
+            // default (test-ui, phase 23).
+            crate::prefs::init_isolated(cx);
+            crate::layout::init_isolated(cx);
             cx.set_reduce_motion(true);
         });
     }
 
     /// Opens a window drawing `content` every frame.
     pub(crate) fn mount(cx: &mut TestAppContext, content: impl Fn(&mut Window, &mut App) -> AnyElement + 'static) -> AnyWindowHandle {
+        mount_sized(cx, 370., 600., content)
+    }
+
+    /// [`mount`] in a window `width` × `height` px: for what lives in a
+    /// wide place (a tab's docked Activity spans the results).
+    pub(crate) fn mount_sized(cx: &mut TestAppContext, width: f32, height: f32, content: impl Fn(&mut Window, &mut App) -> AnyElement + 'static) -> AnyWindowHandle {
         setup(cx);
         let (handle, _) = cx.update(|cx| {
             let options = WindowOptions {
-                window_bounds: Some(WindowBounds::Windowed(Bounds::new(Default::default(), size(px(370.), px(600.))))),
+                window_bounds: Some(WindowBounds::Windowed(Bounds::new(Default::default(), size(px(width), px(height))))),
                 ..Default::default()
             };
             gpui_kit::open_window(options, cx, |_, cx| cx.new(|_| Host(Box::new(content)))).expect("open the test window")

@@ -2,23 +2,37 @@
 //! part 3): the Activity toggle's rows. The kit Badge's rules (hidden at 0,
 //! "99+" from 100) with Jnana's tokens: the accent fill with on-accent
 //! figures (the kit's white figures read 2.7 : 1 on the dark accent), 14 px
-//! tall, 10 px tabular figures. A wider badge grows outward from the corner.
+//! tall, 10 px tabular figures.
 //!
-//! The owner lays it over its corner ([`super::IconButton::count`]).
+//! The owner lays it over its corner ([`super::IconButton::count`]), inside
+//! the owner's box: flush with its top-right corner, a wider badge growing
+//! inward over the icon. Phase 22 hung it 3 px above and up to 9 px past
+//! the corner, so on the 28 px line under a table tab's rows the badge
+//! crossed the line's top border and was cut (found by the phase 23 boards).
 
 use gpui_kit::component::{ActiveTheme as _, h_flex};
-use gpui_kit::{App, FontWeight, IntoElement, ParentElement as _, RenderOnce, SharedString, Styled as _, Window, prelude::FluentBuilder as _, rems};
+use gpui_kit::{
+    App, FontWeight, InteractiveElement as _, IntoElement, ParentElement as _, RenderOnce, SharedString, Styled as _, TestSupportExt as _, Window,
+    prelude::FluentBuilder as _, rems,
+};
 
 use super::tabular_figures;
 
 #[derive(IntoElement)]
 pub struct CountBadge {
     count: usize,
+    id: Option<SharedString>,
 }
 
 impl CountBadge {
     pub fn new(count: usize) -> Self {
-        Self { count }
+        Self { count, id: None }
+    }
+
+    /// Its owner's id with `-count`, so tests find it.
+    pub(crate) fn owned_by(mut self, owner: &str) -> Self {
+        self.id = Some(format!("{owner}-count").into());
+        self
     }
 
     /// The figures it shows, or `None` for none (never "0").
@@ -35,18 +49,16 @@ impl RenderOnce for CountBadge {
     fn render(self, _: &mut Window, cx: &mut App) -> impl IntoElement {
         let theme = cx.theme();
         let text = Self::text(self.count);
-        // 3 px above the corner; one figure 5 px past it, two 7, "99+" 9.
-        // Sizes in rems of Jnana's 15 px.
-        let past: f32 = match text.as_ref().map(|t| t.len()).unwrap_or(0) {
-            0 | 1 => 5.,
-            2 => 7.,
-            _ => 9.,
-        };
+        // Flush with the owner's top-right corner, inside its box. Sizes in
+        // rems of Jnana's 15 px.
+        let id = self.id.unwrap_or_else(|| "count-badge".into());
         h_flex()
+            .id(id)
+            .test_support()
             .when(text.is_none(), |badge| badge.hidden())
             .absolute()
-            .top(rems(-3. / 15.))
-            .right(rems(-past / 15.))
+            .top_0()
+            .right_0()
             .h(rems(14. / 15.))
             .min_w(rems(14. / 15.))
             .px(rems(3. / 15.))

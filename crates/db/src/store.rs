@@ -1431,7 +1431,7 @@ mod tests {
             confirm_unbounded_writes: false,
             show_column_types: true,
             sidebar: SidebarPrefs { group_by: SidebarGroup::ObjectType, sort_by: SidebarSort::Size },
-            history: crate::history::HistoryLimits { max_result_rows: 50, ..Default::default() },
+            history: crate::history::HistoryLimits { max_runs: 50, ..Default::default() },
             terminal: crate::console::TerminalDefaults {
                 oracle: crate::console::ConsoleDefaults { linesize: 200, ..Default::default() },
                 ..Default::default()

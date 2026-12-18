@@ -57,12 +57,17 @@ pub enum SessionNotice {
 pub enum TxnEnding {
     Committed(TxnId),
     RolledBack { txn: TxnId, cause: RollbackCause, statements: usize, rows_changed: u64 },
+    /// The session ended with a statement committing `txn` in flight
+    /// (db's `TxnOutcomeUnknown`): it may or may not have committed. Never
+    /// shown or told as committed or as rolled back; `statements` and
+    /// `rows_changed` are what it held, of unknown fate, never "lost".
+    Unknown { txn: TxnId, statements: usize, rows_changed: u64 },
 }
 
 impl TxnEnding {
     pub fn txn(&self) -> TxnId {
         match self {
-            TxnEnding::Committed(txn) | TxnEnding::RolledBack { txn, .. } => *txn,
+            TxnEnding::Committed(txn) | TxnEnding::RolledBack { txn, .. } | TxnEnding::Unknown { txn, .. } => *txn,
         }
     }
 }
@@ -298,6 +303,16 @@ impl Projection {
             SessionEvent::TxnRolledBack { txn, cause, statements, rows_changed } => {
                 changes.txn(session);
                 changes.typed.push((session, Typed::TxnEnded(TxnEnding::RolledBack { txn, cause, statements, rows_changed })));
+            }
+            // Comes instead of either ending, never with one: announced on
+            // the same path so every tab and terminal hears it where it
+            // hears the others, as neither.
+            SessionEvent::TxnOutcomeUnknown { txn, statement: _ } => {
+                changes.txn(session);
+                changes.typed.push((
+                    session,
+                    Typed::TxnEnded(TxnEnding::Unknown { txn: txn.id, statements: txn.statements, rows_changed: txn.rows_changed }),
+                ));
             }
             SessionEvent::DdlExecuted { .. } => changes.typed.push((session, Typed::Ddl)),
             SessionEvent::LogAppended { .. } => changes.activity = true,

@@ -18,7 +18,6 @@ mod cli;
 mod connections;
 mod dialog_focus;
 mod grid;
-mod history_tab;
 mod import;
 mod layout_memory;
 mod merge;

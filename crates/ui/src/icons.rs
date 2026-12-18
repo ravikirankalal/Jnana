@@ -8,8 +8,8 @@
 //! the table of concepts.
 //!
 //! Sort affordances and the kit's own disclosure chrome stay as `IconName`
-//! at their call sites; a disclosure Jnana draws itself (a result history
-//! row) uses [`AppIcon::Expanded`] and [`AppIcon::Collapsed`].
+//! at their call sites; a disclosure Jnana draws itself uses
+//! [`AppIcon::Expanded`] and [`AppIcon::Collapsed`].
 
 use gpui_kit::SharedString;
 use gpui_kit::assets::{IconName as Lucide, IconNamed};
@@ -150,9 +150,7 @@ pub enum AppIcon {
     Settings,
     /// Put settings back to their defaults.
     Reset,
-    /// Result history: the results a query kept, stacked (Lucide layers).
-    ResultHistory,
-    /// Something kept read-only (a result history tab's runs).
+    /// Something kept read-only.
     Lock,
     /// Open in a tab of its own (a run's SQL in a new query tab).
     OpenInTab,
@@ -207,7 +205,7 @@ pub enum AppIcon {
 }
 
 impl AppIcon {
-    pub const ALL: [AppIcon; 94] = [
+    pub const ALL: [AppIcon; 93] = [
         Self::Brand,
         Self::Connections,
         Self::Release,
@@ -278,7 +276,6 @@ impl AppIcon {
         Self::Lasts,
         Self::Settings,
         Self::Reset,
-        Self::ResultHistory,
         Self::Lock,
         Self::OpenInTab,
         Self::Palette,
@@ -448,7 +445,6 @@ impl IconNamed for AppIcon {
             Self::Lasts => Lucide::Clock,
             Self::Settings => Lucide::Settings2,
             Self::Reset => Lucide::Undo2,
-            Self::ResultHistory => Lucide::Layers,
             Self::Lock => Lucide::Lock,
             Self::OpenInTab => Lucide::SquareArrowOutUpRight,
             Self::Palette => Lucide::Command,

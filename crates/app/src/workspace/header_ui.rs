@@ -60,7 +60,7 @@ pub struct SwitcherRow {
     pub name: String,
     /// "Production", "Staging" (marked environments only).
     pub environment: Option<&'static str>,
-    /// Its tabs: the scratch tab, query, terminal and history tabs.
+    /// Its tabs: the scratch tab, query and terminal tabs.
     pub tabs: usize,
     pub current: bool,
     /// It waits for the user (an agent's write or Commit, a Commit bar).
@@ -306,7 +306,7 @@ impl Workspace {
             .iter()
             .filter_map(|t| {
                 let profile = registry.profile(t.id)?;
-                let others = self.terminals_of(t.id).len() + self.histories_of(t.id).len();
+                let others = self.terminals_of(t.id).len();
                 Some(SwitcherRow {
                     id: t.id,
                     name: profile.display_name(),

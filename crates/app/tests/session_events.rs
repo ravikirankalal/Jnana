@@ -133,8 +133,9 @@ fn a_lost_transaction_says_what_the_server_undid(cx: &mut TestAppContext) {
     assert!(text.starts_with("shop (test) lost its session at "), "{text}");
     assert!(text.ends_with(", so its 3 writes (42 rows) are undone. Jnana reconnected; nothing has run since."), "{text}");
     ui.look(cx, |window, _| assert!(window.try_find("lost-strip-activity").is_some()));
+    // Phase 23: Activity is the tab's docked panel; the strip's link opens it.
     ui.click(cx, "lost-strip-activity");
-    assert_eq!(tab.read_with(cx, |t, _| t.output_kind()), jnana_query::OutputKind::Activity);
+    assert!(tab.read_with(cx, |t, _| t.docked_open()), "the strip's Activity link opens the tab's Activity");
 }
 
 #[gpui_kit::test]
@@ -242,7 +243,10 @@ fn a_refused_run_says_nothing_was_sent(cx: &mut TestAppContext) {
     assert!(last.title.contains("VACUUM can’t run inside a transaction"));
     assert_eq!(last.sql.as_deref(), Some("VACUUM ANALYZE nfs.nfs_cbk_acceptance_log"));
     assert_eq!(last.note.as_deref(), Some("Nothing in this run was sent."));
-    assert_eq!(tab.read_with(cx, |t, _| t.output_kind()), jnana_query::OutputKind::Messages);
+    // Phase 23: Messages is gone; the refusal is a row the user can read in
+    // the tab's Activity, saying why, never a selected tab over an empty pane.
+    let rows = tab.update(cx, |t, cx| t.not_sent_text_for_test(cx));
+    assert!(rows.iter().any(|r| r.contains("VACUUM can’t run inside a transaction")), "the refusal is a row in Activity: {rows:?}");
 }
 
 #[gpui_kit::test]

@@ -59,8 +59,6 @@ pub fn init(cx: &mut App) {
     jnana_explorer::init(cx);
     // Terminal tabs: their key bindings (⌃` opens one) and blocks folder.
     jnana_terminal::init(cx);
-    // History tabs (phase 7): their key bindings.
-    jnana_history::init(cx);
     palette::init(cx);
     merge::bind_keys(cx);
     // Phase 11d: DBeaver's scripts and statements come with its connections.
@@ -77,9 +75,14 @@ pub fn init(cx: &mut App) {
 
 /// A new Activity pane keeping only the entries `scope` accepts; its count
 /// is theirs (the log's total would count every tab).
-fn scoped_activity_pane(scope: jnana_ui::panes::ActivityScope, window: &mut gpui_kit::Window, cx: &mut App) -> jnana_ui::panes::ActivityPane {
+fn scoped_activity_pane(
+    scope: jnana_ui::panes::ActivityScope,
+    ended: Option<jnana_ui::panes::ActivityEnded>,
+    window: &mut gpui_kit::Window,
+    cx: &mut App,
+) -> jnana_ui::panes::ActivityPane {
     use gpui_kit::AppContext as _;
-    let view = cx.new(|cx| jnana_activity::ActivityView::scoped(scope, window, cx));
+    let view = cx.new(|cx| jnana_activity::ActivityView::scoped(scope, window, cx).with_ended(ended));
     let counted = view.clone();
     jnana_ui::panes::ActivityPane { view: view.into(), count: std::rc::Rc::new(move |cx| counted.read(cx).count(cx)) }
 }

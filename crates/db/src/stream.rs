@@ -76,8 +76,6 @@ pub(crate) struct Sink<'a> {
     last_flush: Instant,
     first_rows_after: Option<Duration>,
     receiver_gone: bool,
-    /// A copy of the result for History, while within its limits.
-    capture: Option<CaptureBuf>,
     /// MySQL: the warnings the statement raised (its OK/EOF packets' count).
     warnings: u32,
     /// What the driver has to say about a statement that ran (Oracle: a
@@ -117,54 +115,7 @@ pub(crate) enum More {
     Error(String),
 }
 
-/// The copy [`Sink::start_capture`] keeps.
-struct CaptureBuf {
-    max_rows: usize,
-    max_bytes: usize,
-    columns: Vec<(String, String)>,
-    cells: Vec<Option<Box<str>>>,
-    /// The canonical encoding's size so far.
-    bytes: usize,
-    over: bool,
-}
-
-/// What a capturing sink saw ([`Sink::take_capture`]).
-#[derive(Debug)]
-pub(crate) enum Captured {
-    /// The whole result, within the limits.
-    Complete(crate::history::CapturedResult),
-    /// Over the row or byte limit.
-    TooLarge,
-    /// The fetch stopped early (the row limit, or the receiver went away).
-    Incomplete,
-}
-
 impl<'a> Sink<'a> {
-    /// Also keeps a copy of the result for History, up to `max_rows` rows
-    /// and `max_bytes` of its encoding (past either, the copy is dropped).
-    pub fn start_capture(&mut self, max_rows: usize, max_bytes: usize) {
-        self.capture = Some(CaptureBuf {
-            max_rows,
-            max_bytes,
-            columns: Vec::new(),
-            cells: Vec::new(),
-            bytes: crate::history::codec_header_bytes(),
-            over: false,
-        });
-    }
-
-    /// The captured result (`None` when not capturing).
-    pub fn take_capture(&mut self) -> Option<Captured> {
-        let c = self.capture.take()?;
-        Some(if c.over {
-            Captured::TooLarge
-        } else if self.stopped_early() {
-            Captured::Incomplete
-        } else {
-            Captured::Complete(crate::history::CapturedResult { columns: c.columns, cells: c.cells })
-        })
-    }
-
     pub fn collect(limit: usize) -> Self {
         Self::new(limit, None)
     }
@@ -186,7 +137,6 @@ impl<'a> Sink<'a> {
             last_flush: now,
             first_rows_after: None,
             receiver_gone: false,
-            capture: None,
             warnings: 0,
             note: None,
             more: Vec::new(),
@@ -271,13 +221,6 @@ impl<'a> Sink<'a> {
                 self.receiver_gone = true;
             }
         }
-        if let Some(c) = &mut self.capture {
-            c.bytes += columns.iter().map(crate::history::codec_column_bytes).sum::<usize>();
-            c.columns = columns.iter().map(|col| (col.name.clone(), col.type_name.clone())).collect();
-            if c.bytes > c.max_bytes {
-                c.over = true;
-            }
-        }
         self.columns = Some(columns);
         // Age partial chunks from the first row, not from the start of the call.
         self.last_flush = Instant::now();
@@ -285,16 +228,12 @@ impl<'a> Sink<'a> {
 
     /// Names column `i`'s type once the driver has looked it up after the
     /// rows (a Postgres type created after the session's type list was
-    /// read). The result and History get the name; a streamed result has
-    /// already sent its columns, so it keeps the fallback name until the
-    /// next run.
+    /// read). The result gets the name; a streamed result has already sent
+    /// its columns, so it keeps the fallback name until the next run.
     pub fn retype_column(&mut self, i: usize, type_name: &str, kind: crate::ValueKind) {
         if let Some(c) = self.columns.as_mut().and_then(|cs| cs.get_mut(i)) {
             c.type_name = type_name.to_string();
             c.kind = kind;
-        }
-        if let Some(c) = self.capture.as_mut().and_then(|c| c.columns.get_mut(i)) {
-            c.1 = type_name.to_string();
         }
     }
 
@@ -317,29 +256,11 @@ impl<'a> Sink<'a> {
     }
 
     pub fn push(&mut self, cell: Option<Box<str>>) {
-        if let Some(c) = &mut self.capture
-            && !c.over
-        {
-            c.bytes += crate::history::codec_cell_bytes(&cell);
-            if c.bytes > c.max_bytes {
-                c.over = true;
-                c.cells = Vec::new();
-            } else {
-                c.cells.push(cell.clone());
-            }
-        }
         self.cells.push(cell);
     }
 
     pub async fn end_row(&mut self) {
         self.rows += 1;
-        if let Some(c) = &mut self.capture
-            && !c.over
-            && self.rows > c.max_rows
-        {
-            c.over = true;
-            c.cells = Vec::new();
-        }
         if self.stream.is_some() {
             let due = if self.first_rows_after.is_none() { FIRST_CHUNK_ROWS } else { CHUNK_ROWS };
             let ncols = self.columns().len().max(1);
@@ -406,31 +327,6 @@ mod tests {
             let rs = sink.into_result_set();
             assert_eq!(rs.row_count(), 10);
             assert_eq!(rs.cell(9, 0), Some("9"));
-        });
-    }
-
-    #[test]
-    fn captures_for_history_within_limits() {
-        crate::runtime().block_on(async {
-            let captured = |limit: usize, max_rows: usize, max_bytes: usize, rows: usize| async move {
-                let mut sink = Sink::collect(limit);
-                sink.start_capture(max_rows, max_bytes);
-                feed(&mut sink, rows).await;
-                sink.take_capture()
-            };
-            let Some(Captured::Complete(r)) = captured(1_000, 10, 1 << 20, 5).await else { panic!("kept") };
-            assert_eq!(r.row_count(), 5);
-            assert_eq!(r.columns, [("a".to_string(), "INT4".to_string())]);
-            // The byte count is the encoding's, exactly.
-            let exact = r.encode().len();
-            assert!(matches!(captured(1_000, 10, exact, 5).await, Some(Captured::Complete(_))));
-            assert!(matches!(captured(1_000, 10, exact - 1, 5).await, Some(Captured::TooLarge)));
-            assert!(matches!(captured(1_000, 10, 1 << 20, 10).await, Some(Captured::Complete(_))));
-            assert!(matches!(captured(1_000, 10, 1 << 20, 11).await, Some(Captured::TooLarge)));
-            assert!(matches!(captured(3, 10, 1 << 20, 5).await, Some(Captured::Incomplete)), "cut by the row limit");
-            let mut plain = Sink::collect(10);
-            feed(&mut plain, 2).await;
-            assert!(plain.take_capture().is_none(), "not capturing");
         });
     }
 

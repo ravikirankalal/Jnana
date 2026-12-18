@@ -820,13 +820,6 @@ fn the_column_menu_offers_the_pin_and_pins_its_own_column(cx: &mut TestAppContex
     assert_eq!(pinned(cx), Some(true), "the header's own column is pinned");
 }
 
-#[gpui_kit::test]
-fn show_history_needs_a_connection_and_a_statement(cx: &mut TestAppContext) {
-    // No connection (and so no engine): nothing to show.
-    let (tab, cx) = open(cx, |window, cx| QueryTab::new(None, FILE.into(), false, window, cx));
-    assert_eq!(tab.read_with(cx, |t, cx| t.history_target(cx)), None);
-}
-
 // --- Suggestions in the editor (phase 13b): the key table -------------------
 
 mod suggestions {
@@ -2019,6 +2012,42 @@ mod table_tab_states {
         vcx.run_until_parked();
     }
 
+    /// The same Esc rule as a query tab: first press closes the panel and
+    /// starts no cancel, second press cancels. The two tabs share
+    /// `on_cancel` and the same panel, and the header makes the same
+    /// promise in both, so they must not answer Esc differently — the user
+    /// asked for them to be consistent.
+    ///
+    /// A table tab has no editor and writes no rows of its own
+    /// (`add_not_sent` returns early for one), so the panel is opened
+    /// directly here. That is the state `on_cancel` branches on, which is
+    /// what this pins.
+    #[gpui_kit::test]
+    fn the_first_esc_closes_the_panel_and_the_second_cancels_in_a_table_tab(cx: &mut TestAppContext) {
+        let (tab, _, mut vcx) = table_tab(cx, two_rows());
+        let cancels = |vcx: &mut VisualTestContext| tab.read_with(vcx, |t, _| t.cancel_requests_for_test());
+        tab.update_in(&mut vcx, |t, _, cx| {
+            t.open_docked(cx);
+            // Pending, not running: it reaches `cancel_by` but returns
+            // before the hop to tokio, so the test stays deterministic.
+            t.pending = Some(crate::tab::RunKind::Statement);
+            cx.notify();
+        });
+        vcx.run_until_parked();
+        focus_tab(&tab, &mut vcx);
+        assert!(tab.read_with(&vcx, |t, _| t.docked_open()), "precondition: the panel is open");
+        assert_eq!(cancels(&mut vcx), 0, "precondition: nothing cancelled yet");
+
+        vcx.simulate_keystrokes("escape");
+        vcx.run_until_parked();
+        assert!(!tab.read_with(&vcx, |t, _| t.docked_open()), "the first Esc closes the panel here too");
+        assert_eq!(cancels(&mut vcx), 0, "and starts no cancel");
+
+        vcx.simulate_keystrokes("escape");
+        vcx.run_until_parked();
+        assert_eq!(cancels(&mut vcx), 1, "the second Esc cancels, as in a query tab");
+    }
+
     /// A refused run shows the gate's reason verbatim where the grid would
     /// be, with Retry and Copy error, and says nothing was sent.
     #[gpui_kit::test]
@@ -2074,5 +2103,520 @@ mod table_tab_states {
         // to check the field is among them.
         let actions = tab.update_in(&mut vcx, |t, window, cx| t.render_path_actions(window, cx).is_some());
         assert!(actions, "the path row's actions, with the find field, show with rows");
+    }
+
+}
+
+// ---------------------------------------------------------------------------
+// Phase 23: the query tab's lower pane is the table tab's
+// ---------------------------------------------------------------------------
+
+mod query_results {
+    use super::*;
+    // `cx.new(…)` in the window builders below.
+    use gpui_kit::AppContext as _;
+
+    const FILE: &str = "SELECT 1;\n";
+
+    /// A query tab in a real gpui-kit window, with no connection: its runs
+    /// are replayed ([`QueryTab::replay_run`]).
+    fn file_tab(cx: &mut TestAppContext) -> (Entity<QueryTab>, VisualTestContext) {
+        file_tab_with(cx, FILE)
+    }
+
+    /// A tab holding `text`: the editor takes it at construction, as a tab
+    /// opened on a file does.
+    fn file_tab_with(cx: &mut TestAppContext, text: &str) -> (Entity<QueryTab>, VisualTestContext) {
+        setup(cx);
+        let text = text.to_string();
+        let (handle, tab) = cx
+            .update(|cx| {
+                gpui_kit::open_window(Default::default(), cx, |window, cx| cx.new(|cx| QueryTab::new(None, text.into(), false, window, cx)))
+            })
+            .expect("open the test window");
+        let vcx = VisualTestContext::from_window(handle, cx);
+        vcx.run_until_parked();
+        (tab, vcx)
+    }
+
+    /// A run that failed keeps the rows the user was reading — clearing
+    /// would throw them away for an error that has its own place — and the
+    /// bottom line labels them with their time, so kept rows can never pass
+    /// for fresh ones (board q23-run-failed, decisions 1 and 2).
+    #[gpui_kit::test]
+    fn a_failed_run_keeps_the_last_good_rows_and_says_when_they_are_from(cx: &mut TestAppContext) {
+        let (tab, mut vcx) = file_tab(cx);
+        let good = rows(0, "SELECT 1;", &[("?column?", "int4")], &[&[Some("1")]], false);
+        tab.update_in(&mut vcx, |t, window, cx| t.replay_run(Engine::Postgres, 1, good, window, cx));
+        vcx.run_until_parked();
+        assert!(tab.read_with(&vcx, |t, _| t.shows_rows()), "the run's own rows show");
+        assert!(tab.read_with(&vcx, |t, _| t.stale_rows_at().is_none()), "a run's own rows are never labelled stale");
+
+        let bad = failed(0, "SELECT o.totl FROM orders o;", "ERROR:  column o.totl does not exist");
+        tab.update_in(&mut vcx, |t, window, cx| t.replay_run(Engine::Postgres, 1, bad, window, cx));
+        vcx.run_until_parked();
+        assert!(tab.read_with(&vcx, |t, _| t.shows_rows()), "the grid keeps the last good rows after a failure");
+        let at = tab.read_with(&vcx, |t, _| t.stale_rows_at().cloned()).expect("the kept rows say when they are from");
+        assert_eq!(at.len(), 5, "a clock time, as 15:18: {at}");
+        // The line is told the same time, so the two surfaces agree.
+        vcx.update(|window, cx| window.render_frame(cx));
+        let line = tab.read_with(&vcx, |t, cx| t.results_controls().read(cx).stale().cloned());
+        assert_eq!(line, Some(crate::StaleRows::LastRunFailed { at: at.clone() }), "the bottom line says the rows are from {at}");
+    }
+
+    /// A failure opens this tab's Activity, where the server's own words
+    /// now live: there is no Messages pane to switch to (q23-run-failed).
+    #[gpui_kit::test]
+    fn a_failure_opens_this_tabs_activity(cx: &mut TestAppContext) {
+        let (tab, mut vcx) = file_tab(cx);
+        assert!(!tab.read_with(&vcx, |t, _| t.docked_open()), "closed until something asks for it");
+        let bad = failed(0, "SELECT o.totl FROM orders o;", "ERROR:  column o.totl does not exist");
+        tab.update_in(&mut vcx, |t, window, cx| t.replay_run(Engine::Postgres, 1, bad, window, cx));
+        vcx.run_until_parked();
+        assert!(tab.read_with(&vcx, |t, _| t.docked_open()), "a failed run opens this tab's Activity on its row");
+    }
+
+    /// The query tab's bottom line ends with the Activity toggle, as the
+    /// table tab's does (q23-results-closed).
+    #[gpui_kit::test]
+    fn the_query_tabs_bottom_line_carries_the_activity_toggle(cx: &mut TestAppContext) {
+        let (tab, mut vcx) = file_tab(cx);
+        let good = rows(0, "SELECT 1;", &[("?column?", "int4")], &[&[Some("1")]], false);
+        tab.update_in(&mut vcx, |t, window, cx| t.replay_run(Engine::Postgres, 1, good, window, cx));
+        vcx.run_until_parked();
+        vcx.update(|window, cx| {
+            window.render_frame(cx);
+            assert!(window.try_find("paging").is_some(), "the bottom line is drawn");
+            assert!(window.try_find("activity-toggle").is_some(), "its right end holds the Activity toggle");
+        });
+    }
+
+    /// Nothing reached the server, so nothing may be read as a run: the
+    /// tab says it in its own Activity instead, and opens it (phase 23).
+    #[gpui_kit::test]
+    fn what_was_never_sent_gets_its_own_row_and_opens_the_panel(cx: &mut TestAppContext) {
+        let (tab, mut vcx) = file_tab(cx);
+        // No connection: the run never leaves the tab.
+        tab.update_in(&mut vcx, |t, window, cx| t.run_statement(window, cx));
+        vcx.run_until_parked();
+        assert!(tab.read_with(&vcx, |t, _| t.docked_open()), "the user is told without having to look for it");
+        vcx.update(|window, cx| {
+            window.render_frame(cx);
+            // Jnana's own row, with its fixed outcome word: no time, no row
+            // count, no read/write mark.
+            assert!(window.try_find("activity-title-0").is_some(), "a row of Jnana's own");
+            assert!(window.try_find("activity-outcome-0").is_some(), "with Not sent in the outcome column");
+        });
+    }
+
+    /// A gate refusal partway through a file lists the statements behind it
+    /// as "Not run". They are not a *failure*, so `complete_run`'s own
+    /// listing never covered them, and before phase 23 they were listed
+    /// nowhere at all — the user saw a refusal and no account of the rest.
+    #[gpui_kit::test]
+    fn a_refusal_partway_through_a_file_lists_what_never_got_that_far(cx: &mut TestAppContext) {
+        use jnana_db::{Gated, Refusal, RefuseReason};
+
+        // Connected: `start_checked` asks for a connection before it looks
+        // at the statements, so an unconnected tab never reaches the gate.
+        //
+        // All reads on purpose. A write Jnana asks about (an unbounded
+        // DELETE) is stopped by `first_confirming` *before* the gate is
+        // consulted, which turns the run into a single-statement one and
+        // tests the confirmation path instead of this one. The simulator
+        // refuses whatever it is given, so the SQL need not be a write.
+        let (tab, mut vcx) = connected_tab(cx, "select 1;\nselect 2;\nselect 3;\nselect 4;\n");
+        // The gate refuses the run; nothing of it reaches the server.
+        tab.update_in(&mut vcx, |t, window, cx| {
+            t.simulate(std::rc::Rc::new(|_sql: &str, _st: Option<usize>, _yes: bool| {
+                Some(Gated::Refused(Refusal {
+                    reason: RefuseReason::ReadOnly,
+                    statement: "select 1".into(),
+                    message: "This connection is read only.".into(),
+                }))
+            }));
+            t.run_script(window, cx);
+        });
+        vcx.run_until_parked();
+
+        let rows = tab.update_in(&mut vcx, |t, _, cx| t.not_sent_text_for_test(cx));
+        // Each one named, so the user sees which they were and not only how
+        // many — the point of a per-statement row over a count.
+        for n in [2, 3, 4] {
+            assert!(rows.iter().any(|r| r.starts_with(&format!("Statement {n} "))), "statement {n} is listed: {rows:?}");
+        }
+        // The refused statement itself has the refusal's own row saying why;
+        // listing it again as "Not run" would say it twice, in two voices.
+        assert!(!rows.iter().any(|r| r.starts_with("Statement 1 ")), "the refused one is not listed twice: {rows:?}");
+    }
+
+    /// Esc with the docked panel open (QA 24). The header promises "Esc
+    /// closes", and a user who reads that will press it to dismiss the
+    /// panel — so what Esc does must not depend on something they can't see.
+    ///
+    /// The user's rule: the first Esc closes the panel from anywhere in the
+    /// tab and starts no cancel; the second, with the panel closed, cancels.
+    ///
+    /// The cancel half is asserted through `cancel_requests_for_test`, not
+    /// a run probe. `cancel_by` hands the request to a tokio thread
+    /// (`jnana_ui::on_tokio`), outside gpui's deterministic scheduler, so a
+    /// probe reading after a keystroke is a race — it had this test
+    /// deciding by coin toss and then aborting the suite with "Your test is
+    /// not deterministic". The counter is taken as `cancel_by` is entered,
+    /// which is the moment the tab decides, and is what Esc actually
+    /// settles. Whether the cancel then reaches the server is QA's.
+    #[gpui_kit::test]
+    fn the_first_esc_closes_the_panel_and_the_second_cancels(cx: &mut TestAppContext) {
+        let (tab, vcx) = open(cx, |window, cx| QueryTab::new(None, FILE.into(), false, window, cx));
+        let cancels = |vcx: &mut VisualTestContext| tab.read_with(vcx, |t, _| t.cancel_requests_for_test());
+        // A row gives the panel something to show — and opens it: every row
+        // the tab writes does, so a self-opened panel is the common case,
+        // not the edge one, which is why Esc's behaviour here matters.
+        tab.update_in(vcx, |t, _, cx| {
+            t.push_not_sent(crate::tab::not_sent::nothing_to_run(), cx);
+            // A run asked for but not yet started: it reaches `cancel_by`
+            // like a running one, but returns before the hop to tokio, so
+            // the whole test stays inside gpui's scheduler.
+            t.pending = Some(crate::tab::RunKind::Statement);
+            cx.notify();
+        });
+        vcx.run_until_parked();
+        assert!(tab.read_with(vcx, |t, _| t.docked_open()), "precondition: the panel is open");
+        assert!(tab.read_with(vcx, |t, _| t.pending.is_some()), "precondition: a run is pending, so a cancel has something to do");
+        assert_eq!(cancels(vcx), 0, "precondition: nothing cancelled yet");
+
+        // 1. The keyboard in the editor, where `open_docked` leaves it —
+        //    the panel's own key context is not even on the dispatch path.
+        focus_editor(&tab, vcx);
+        let editor = vcx.update(|_, cx| tab.read(cx).editor().focus_handle(cx));
+        assert!(vcx.update(|window, _| editor.is_focused(window)), "precondition: the keyboard is in the editor");
+        vcx.simulate_keystrokes("escape");
+        vcx.run_until_parked();
+        assert!(!tab.read_with(vcx, |t, _| t.docked_open()), "the first Esc closes the panel, wherever the keyboard is");
+        assert_eq!(cancels(vcx), 0, "and starts no cancel: the user was dismissing a panel, not stopping their run");
+        assert!(tab.read_with(vcx, |t, _| t.pending.is_some()), "so the run is untouched");
+
+        // 2. Panel closed: Esc is the cancel again, as it always was.
+        vcx.simulate_keystrokes("escape");
+        vcx.run_until_parked();
+        assert_eq!(cancels(vcx), 1, "the second Esc cancels");
+
+        // 3. The keyboard inside the panel reaches the same end by the
+        //    panel's own binding rather than the tab's, so the two routes
+        //    cannot drift apart.
+        tab.update_in(vcx, |t, _, cx| t.open_docked(cx));
+        vcx.run_until_parked();
+        let docked = tab.read_with(vcx, |t, _| t.docked_focus.clone());
+        vcx.update(|window, cx| docked.focus(window, cx));
+        vcx.run_until_parked();
+        assert!(
+            vcx.update(|window, _| docked.is_focused(window)),
+            "precondition: the keyboard is inside the panel (if this fails, the case below is untested, not disproved)"
+        );
+        let before = cancels(vcx);
+        vcx.simulate_keystrokes("escape");
+        vcx.run_until_parked();
+        assert!(!tab.read_with(vcx, |t, _| t.docked_open()), "Esc inside the panel closes it too");
+        assert_eq!(cancels(vcx), before, "and starts no cancel either");
+    }
+
+    /// What the agent is told is read off the panel, not assembled
+    /// separately (QA 24): a connect failure left the agent with the
+    /// driver's line alone while the panel said what had not been sent.
+    #[gpui_kit::test]
+    fn the_agent_reads_the_same_rows_the_panel_shows(cx: &mut TestAppContext) {
+        use jnana_db::{Gated, Refusal, RefuseReason};
+
+        let (tab, mut vcx) = connected_tab(cx, "select 1;\nselect 2;\nselect 3;\n");
+        tab.update_in(&mut vcx, |t, window, cx| {
+            t.simulate(std::rc::Rc::new(|_: &str, _: Option<usize>, _: bool| {
+                Some(Gated::Refused(Refusal {
+                    reason: RefuseReason::ReadOnly,
+                    statement: "select 1".into(),
+                    message: "This connection is read only.".into(),
+                }))
+            }));
+            t.run_script(window, cx);
+        });
+        vcx.run_until_parked();
+
+        let (notes, shown) = tab.update_in(&mut vcx, |t, _, cx| (t.not_sent_notes(), t.not_sent_text_for_test(cx)));
+        assert_eq!(notes.len(), shown.len(), "one note per row, no more and no fewer");
+        for (note, row) in notes.iter().zip(&shown) {
+            assert_eq!(format!("{} {}", note.title, note.sentence), *row, "the agent's words are the row's words");
+        }
+        // The kinds are distinguishable without matching on a sentence the
+        // user may yet reword.
+        assert!(notes.iter().any(|n| n.key == "refused" && !n.not_run), "the refusal is there and is not a Not run row");
+        assert!(notes.iter().filter(|n| n.not_run).count() == 2, "and statements 2 and 3 are: {notes:?}");
+    }
+
+    /// A connect failure sends nothing at all, so the first statement never
+    /// sent is statement 1 — and its row is the connect row itself, which
+    /// already carries statement 1's SQL. Every statement after it gets its
+    /// own "Not run" row, with the approved sentence, read back through the
+    /// agent's own path.
+    ///
+    /// QA 24d found the panel holding the connect row alone: statements 2
+    /// and 3 had no row and the sentence appeared nowhere. The cause is not
+    /// here — `list_unsent_in_tab` (crates/app) calls this only when the
+    /// first statement not sent is 2 or later, and on a connect failure it
+    /// is 1, so the call was skipped. This pins what that call must produce
+    /// once it is made.
+    #[gpui_kit::test]
+    fn a_connect_failure_lists_every_statement_after_the_connect_row(cx: &mut TestAppContext) {
+        use crate::tab::not_sent::{from_driver, Unsent};
+
+        let (tab, mut vcx) = file_tab_with(cx, "select 1;\nselect 2;\nselect 3;\n");
+        tab.update_in(&mut vcx, |t, _, cx| {
+            let row = from_driver("Couldn’t connect to shop", "connection refused (os error 61)").statement(t.statement_sql(0, cx));
+            t.push_not_sent(row, cx);
+            // What the connect path must ask for: nothing ran, so the list
+            // starts after statement 1 and covers the rest of the file.
+            t.list_unsent(0, 2, Unsent::Connect, cx);
+        });
+
+        let (notes, shown) = tab.update_in(&mut vcx, |t, _, cx| (t.not_sent_notes(), t.not_sent_text_for_test(cx)));
+        assert_eq!(notes.len(), shown.len(), "one note per row, no more and no fewer");
+        let connect = notes.iter().find(|n| n.key == "connect").unwrap_or_else(|| panic!("the connect row is missing: {notes:?}"));
+        assert!(!connect.not_run, "it stands for statement 1, which the run never sent");
+        let not_run: Vec<_> = notes.iter().filter(|n| n.not_run).collect();
+        assert_eq!(not_run.len(), 2, "statements 2 and 3 each get a row: {notes:?}");
+        for (note, number) in not_run.iter().zip([2, 3]) {
+            assert_eq!(note.title, format!("Statement {number}"));
+            assert_eq!(note.sentence, "Not sent: Jnana couldn’t connect, so nothing in this run was sent.");
+        }
+    }
+
+    /// A tab whose connection is still coming up, with a run already asked
+    /// for: the run is held (`pending`) until the connection is up or
+    /// fails. Nothing has been sent.
+    fn connecting_tab(cx: &mut TestAppContext, text: &str) -> (Uuid, Entity<QueryTab>, VisualTestContext) {
+        setup(cx);
+        let profile = jnana_db::ConnectionProfile::new(Engine::Postgres);
+        let id = profile.id;
+        let text = text.to_string();
+        cx.update(|cx| jnana_connections::ProfileStore::global(cx).update(cx, |s, cx| s.insert_for_test(profile, cx)));
+        cx.run_until_parked();
+        cx.update(|cx| jnana_connections::ConnectionRegistry::global(cx).update(cx, |c, cx| c.connecting_for_test(id, cx)));
+        cx.run_until_parked();
+        let (handle, tab) = cx
+            .update(|cx| gpui_kit::open_window(Default::default(), cx, |window, cx| cx.new(|cx| QueryTab::new(Some(id), text.clone(), false, window, cx))))
+            .expect("open the test window");
+        let mut vcx = VisualTestContext::from_window(handle, cx);
+        vcx.run_until_parked();
+        tab.update_in(&mut vcx, |t, window, cx| t.run_script(window, cx));
+        vcx.run_until_parked();
+        assert!(tab.read_with(&vcx, |t, _| t.is_waiting_for_connection()), "the run is held for the connection");
+        assert!(!tab.read_with(&vcx, |t, _| t.is_running()), "and is not running: nothing is on the server");
+        (id, tab, vcx)
+    }
+
+    /// The connection comes up: the wait is over and the held statement is
+    /// sent.
+    ///
+    /// `run_file` decides a part has finished once the tab is not running
+    /// and its two seconds are up. A run held for a slow connect is not
+    /// running — nothing is on the server yet — so without this accessor
+    /// run_file sends the next part while the first is still waiting, and
+    /// the agent is told nothing went wrong (QA 24d).
+    ///
+    /// The simulator goes on **after** the run is held and before the
+    /// connect lands, which is the only arrangement that matches what the
+    /// tab sees. `simulate_session` makes the registry's *status*
+    /// `Connected` but leaves `connection(id)` `None`, and `start_checked`
+    /// reads the connection, not the status: without the simulator the tab
+    /// is handed a connection that does not exist, decides it must connect
+    /// after all, and holds the run again — correctly. The first version of
+    /// this test did exactly that and failed, and the accessor was right
+    /// both times.
+    #[gpui_kit::test]
+    fn a_run_held_for_a_connection_stops_saying_so_once_it_connects(cx: &mut TestAppContext) {
+        let (id, tab, mut vcx) = connecting_tab(cx, "select 1;\n");
+        let started = std::rc::Rc::new(std::cell::Cell::new(false));
+        let sent = started.clone();
+        tab.update_in(&mut vcx, |t, _, _| {
+            t.simulate(std::rc::Rc::new(move |sql: &str, _: Option<usize>, _: bool| {
+                sent.set(sql.contains("select 1"));
+                Some(jnana_db::Gated::Ran(Vec::new()))
+            }));
+        });
+        assert!(!started.get(), "precondition: nothing has been sent while the connect is still going");
+
+        vcx.update(|_, cx| jnana_connections::ConnectionRegistry::global(cx).update(cx, |c, cx| c.simulate_session(id, cx)));
+        vcx.run_until_parked();
+        assert!(!tab.read_with(&vcx, |t, _| t.is_waiting_for_connection()), "the connection came up, so the wait is over");
+        assert!(started.get(), "and the statement the tab was holding is the one that then went");
+    }
+
+    /// The connect fails: the wait is over too, and the panel's connect row
+    /// is what the user and the agent read instead.
+    #[gpui_kit::test]
+    fn a_run_held_for_a_connection_stops_saying_so_when_the_connect_fails(cx: &mut TestAppContext) {
+        let (id, tab, mut vcx) = connecting_tab(cx, "select 1;\n");
+        vcx.update(|_, cx| {
+            jnana_connections::ConnectionRegistry::global(cx)
+                .update(cx, |c, cx| c.fail_for_test(id, "connection refused (os error 61)", std::time::SystemTime::now(), cx))
+        });
+        vcx.run_until_parked();
+        assert!(!tab.read_with(&vcx, |t, _| t.is_waiting_for_connection()), "the connect failed, so nothing is waiting");
+        let notes = tab.read_with(&vcx, |t, _| t.not_sent_notes());
+        assert!(notes.iter().any(|n| n.key == "connect"), "and the panel says so: {notes:?}");
+    }
+
+    /// The user gives up waiting. A run_file must not go on waiting for a
+    /// connection its user has already abandoned, so the accessor reads
+    /// false from the keystroke, not from whatever the connect does later.
+    #[gpui_kit::test]
+    fn esc_ends_a_run_held_for_a_connection(cx: &mut TestAppContext) {
+        let (_, tab, mut vcx) = connecting_tab(cx, "select 1;\n");
+        // Esc routes to the cancel only from the tab: with the panel shut
+        // and no queue to leave, `on_cancel` reaches `cancel`, which drops
+        // the held run before anything hops off this thread.
+        assert!(!tab.read_with(&vcx, |t, _| t.docked_open()), "no panel to close first");
+        focus_editor(&tab, &mut vcx);
+        let editor = vcx.update(|_, cx| tab.read(cx).editor().focus_handle(cx));
+        assert!(vcx.update(|window, _| editor.is_focused(window)), "the keyboard is in the editor");
+        vcx.simulate_keystrokes("escape");
+        assert!(!tab.read_with(&vcx, |t, _| t.is_waiting_for_connection()), "the user stopped waiting");
+    }
+
+    /// A row is marked by the transaction it ran in, never by its SQL or
+    /// its time: a statement that ran in a different transaction, or in
+    /// none, is left alone however alike it looks (phase 23).
+    #[gpui_kit::test]
+    fn only_the_rolled_back_transactions_own_rows_are_marked(cx: &mut TestAppContext) {
+        use jnana_db::{ActivityEntry, TxnId};
+        use jnana_ui::system::TxnEnding;
+
+        let (tab, mut vcx) = file_tab(cx);
+        let (undone, other) = (TxnId::for_test(7), TxnId::for_test(8));
+        tab.update_in(&mut vcx, |t, _, cx| t.mark_txn_ended(undone, TxnEnding::RolledBack, cx));
+
+        let row = |txn: Option<TxnId>| ActivityEntry { sql: "update orders set paid = true".into(), txn, ..Default::default() };
+        tab.read_with(&vcx, |t, _| {
+            assert_eq!(t.txn_ending_of(&row(Some(undone))), Some(TxnEnding::RolledBack));
+            // Same SQL, same tab, different transaction: a mark here would
+            // be a new false fact invented by the feature meant to remove
+            // them.
+            assert_eq!(t.txn_ending_of(&row(Some(other))), None);
+            assert_eq!(t.txn_ending_of(&row(None)), None, "and a row in no transaction is never marked");
+        });
+    }
+
+    /// Messages is gone, so nothing may reach the user only through it: a
+    /// run with nothing to run still says so, in the panel, which opens
+    /// (phase 23).
+    #[gpui_kit::test]
+    fn nothing_to_run_still_reaches_the_user_without_messages(cx: &mut TestAppContext) {
+        // Connected and simulated, so the run gets past "Choose a connection
+        // first" and reaches the empty editor without waiting on a lease.
+        let (tab, mut vcx) = connected_tab(cx, "");
+        tab.update_in(&mut vcx, |t, window, cx| {
+            t.simulate(std::rc::Rc::new(|_: &str, _: Option<usize>, _: bool| None));
+            t.run_statement(window, cx);
+        });
+        vcx.run_until_parked();
+        assert!(tab.read_with(&vcx, |t, _| t.docked_open()), "the panel opens on it");
+        let rows = tab.update_in(&mut vcx, |t, _, cx| t.not_sent_text_for_test(cx));
+        assert!(rows.iter().any(|r| r.contains("Nothing to run")), "and the row is there: {rows:?}");
+        // The destination it used to need no longer exists; Results is all
+        // the lower pane has besides a plan.
+        assert_eq!(tab.read_with(&vcx, |t, _| t.output_kind()), crate::OutputKind::Results);
+    }
+
+    /// A file run is still the agent's between its statements, and a stop
+    /// there ends the continuation: a statement that started after the run
+    /// owning it had ended would be an agent's work with no agent behind it
+    /// (phase 23).
+    #[gpui_kit::test]
+    fn an_agents_file_run_is_still_its_own_between_statements(cx: &mut TestAppContext) {
+        let (tab, mut vcx) = file_tab(cx);
+        // The state a file run is in between segments: nothing on the
+        // server, the rest about to start.
+        tab.update_in(&mut vcx, |t, _, cx| t.set_between_statements_for_test(Some("LedgerBot"), cx));
+        assert!(tab.read_with(&vcx, |t, _| t.is_running()), "the run is not over");
+        assert!(tab.read_with(&vcx, |t, _| t.is_agent_run()), "and it is still the agent's, so a code run ending stops it");
+
+        tab.update_in(&mut vcx, |t, _, cx| t.cancel_by(jnana_db::CancelledBy::Jnana, cx));
+        vcx.run_until_parked();
+        assert!(!tab.read_with(&vcx, |t, _| t.is_running()), "the rest never starts");
+        assert!(!tab.read_with(&vcx, |t, _| t.is_agent_run()));
+    }
+
+    /// The user's own file run is never the agent's, in the gap or out of
+    /// it: that is what makes tightening the gap safe.
+    #[gpui_kit::test]
+    fn the_users_own_file_run_is_never_taken_for_an_agents(cx: &mut TestAppContext) {
+        let (tab, mut vcx) = file_tab(cx);
+        tab.update_in(&mut vcx, |t, _, cx| t.set_between_statements_for_test(None, cx));
+        assert!(tab.read_with(&vcx, |t, _| t.is_running()), "it is running");
+        assert!(!tab.read_with(&vcx, |t, _| t.is_agent_run()), "but nobody's code run may stop it");
+    }
+
+    /// A query tab on a simulated session, so naming has an engine and a
+    /// connection to record against.
+    fn connected_tab(cx: &mut TestAppContext, text: &str) -> (Entity<QueryTab>, VisualTestContext) {
+        setup(cx);
+        let profile = jnana_db::ConnectionProfile::new(Engine::Postgres);
+        let id = profile.id;
+        let text = text.to_string();
+        cx.update(|cx| jnana_connections::ProfileStore::global(cx).update(cx, |s, cx| s.insert_for_test(profile, cx)));
+        cx.run_until_parked();
+        cx.update(|cx| jnana_connections::ConnectionRegistry::global(cx).update(cx, |c, cx| c.simulate_session(id, cx)));
+        cx.run_until_parked();
+        let (handle, tab) = cx
+            .update(|cx| gpui_kit::open_window(Default::default(), cx, |window, cx| cx.new(|cx| QueryTab::new(Some(id), text.clone(), false, window, cx))))
+            .expect("open the test window");
+        let vcx = VisualTestContext::from_window(handle, cx);
+        vcx.run_until_parked();
+        (tab, vcx)
+    }
+
+    /// Every statement of one whole-file run is recorded under one author,
+    /// and the author is the one the agent is told: names the agent wrote
+    /// are the agent's, names Jnana generated on its behalf are Jnana's
+    /// (phase 23, defect 4 — three authors for one run). Nothing asserted
+    /// this before, which is how the original bug survived.
+    #[gpui_kit::test]
+    fn one_run_records_one_author_for_each_statement_it_names(cx: &mut TestAppContext) {
+        use std::cell::RefCell;
+        use std::rc::Rc;
+
+        use jnana_db::history::NamedBy;
+
+        // Four statements, each starting ten bytes after the last.
+        let (tab, mut vcx) = connected_tab(cx, "SELECT 1;\nSELECT 2;\nSELECT 3;\nSELECT 4;\n");
+        let seen: Rc<RefCell<Vec<NamedBy>>> = Rc::new(RefCell::new(Vec::new()));
+        let s = seen.clone();
+        let _sub = vcx.update(|_, cx| jnana_ui::QueryRenamed::observe(cx, move |r, _| s.borrow_mut().push(r.by.clone())));
+
+        // The fourth name is one Jnana generated on the agent's behalf: it
+        // is Jnana's, as the agent is told, not the agent's. Named first and
+        // then backwards, because each name written above a statement moves
+        // every byte after it.
+        tab.update_in(&mut vcx, |t, window, cx| t.name_statement_by(30, "fours", NamedBy::Jnana, window, cx));
+        vcx.run_until_parked();
+        let by = seen.borrow().clone();
+        assert_eq!(by.as_slice(), [NamedBy::Jnana], "a name Jnana made is stored as Jnana's, not the agent's: {by:?}");
+
+        // The other three the agent wrote itself: all three are the agent's.
+        // One at a time, as the agent names them: each is its own tool call,
+        // and each rewrites the editor, so the tab has to settle before the
+        // next lookup. Three in one block would ask the stale statement list
+        // where the next one starts.
+        seen.borrow_mut().clear();
+        for (start, name) in [(20, "threes"), (10, "twos"), (0, "ones")] {
+            let outcome = tab.update_in(&mut vcx, |t, window, cx| t.name_statement_by(start, name, NamedBy::Agent("LedgerBot".into()), window, cx));
+            assert_eq!(outcome, crate::AgentNameOutcome::Written, "statement at {start} was named");
+            vcx.run_until_parked();
+        }
+        let by = seen.borrow().clone();
+        assert_eq!(by.len(), 3, "one record per statement: {by:?}");
+        assert!(by.iter().all(|b| *b == NamedBy::Agent("LedgerBot".into())), "one author for the whole run, the agent's: {by:?}");
+        assert!(
+            !by.iter().any(|b| matches!(b, NamedBy::User) || matches!(b, NamedBy::Agent(a) if a.contains("client"))),
+            "never the user, never the raw MCP client name: {by:?}"
+        );
     }
 }

@@ -616,12 +616,12 @@ fn live_postgres() {
         assert_eq!(recent.len(), 2, "{recent:?}");
         assert!(!recent[0].ok && recent[0].summary.contains("42P01"));
         assert!(recent[1].ok && recent[1].sql == "SELECT 42");
-        // The read's result is kept; the error's run has none.
+        // The read's run, with its outcome (never its rows, phase 23).
         let key = jnana_db::QueryKey::of(conn.profile.id, Engine::Postgres, "select 42;");
         let page = history.runs(key, &jnana_db::RunFilter::default(), None, 10).expect("runs");
         assert_eq!(page.runs.len(), 1);
-        let kept = history.run_result(page.runs[0].id).expect("result").expect("kept");
-        assert_eq!(kept.cell(0, 0), Some("42"));
+        assert_eq!((page.runs[0].rows, page.runs[0].command.as_deref()), (Some(1), Some("SELECT 1")));
+        assert_eq!(history.result_usage().expect("usage"), (0, 0), "no result kept");
         conn.set_history(None);
         std::fs::remove_dir_all(&dir).ok();
 

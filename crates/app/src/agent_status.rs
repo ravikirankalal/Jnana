@@ -355,11 +355,20 @@ pub enum RunEndBy {
     /// Cancel or Esc, never an error (QA pass 2, c14).
     User(String),
     You,
-    /// The agent (its registered name).
+    /// The agent stopped it (its registered name).
     Agent(String),
+    /// The agent's client left (its registered name): not its choice to
+    /// stop, never said as if it were (QA run 24).
+    AgentLeft(String),
     Limit,
     Jnana,
     Released,
+    /// Stopped, by a cause this build doesn't know (a later build's record).
+    Stopped,
+    /// The code returned while statements it started still run (QA run
+    /// 24): "Code run c12 finished · statements still running in fix.sql",
+    /// never "completed" while there is something to watch.
+    CodeFinished { words: String },
 }
 
 /// The header's line for an ended run: who ended it, by name, when, and its
@@ -372,6 +381,7 @@ pub fn run_end_line(id: &str, by: &RunEndBy, at: DateTime<Local>, steps: usize) 
         RunEndBy::CompletedWithErrors { words } => return format!("Code run {id} completed with errors · {words}"),
         RunEndBy::Failed { words } => return format!("Code run {id} failed · {words}"),
         RunEndBy::CompletedWithCancels { words } => return format!("Code run {id} completed · {words}"),
+        RunEndBy::CodeFinished { words } => return format!("Code run {id} finished at {} · {words}", clock(at)),
         _ => {}
     }
     let steps = match (by, steps) {
@@ -383,11 +393,13 @@ pub fn run_end_line(id: &str, by: &RunEndBy, at: DateTime<Local>, steps: usize) 
     let at = clock(at);
     let what = match by {
         RunEndBy::Completed => format!("Code run {id} completed at {at}"),
-        RunEndBy::CompletedWithErrors { .. } | RunEndBy::Failed { .. } | RunEndBy::CompletedWithCancels { .. } => unreachable!("said above"),
+        RunEndBy::CompletedWithErrors { .. } | RunEndBy::Failed { .. } | RunEndBy::CompletedWithCancels { .. } | RunEndBy::CodeFinished { .. } => unreachable!("said above"),
         RunEndBy::Error => format!("Code run {id} ended with an error at {at}"),
         RunEndBy::User(tail) => format!("Code run {id} ended at {at}: {tail}"),
         RunEndBy::You => format!("You stopped code run {id} at {at}"),
         RunEndBy::Agent(name) => format!("{name} stopped code run {id} at {at}"),
+        RunEndBy::AgentLeft(name) => format!("Code run {id} stopped at {at}: {name} left"),
+        RunEndBy::Stopped => format!("Code run {id} stopped at {at}"),
         RunEndBy::Limit => format!("Code run {id} stopped at a limit at {at}"),
         RunEndBy::Jnana => format!("Jnana stopped code run {id} at {at}"),
         RunEndBy::Released => format!("Code run {id} ended at {at}: you released the connection"),

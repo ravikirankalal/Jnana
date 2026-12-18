@@ -17,7 +17,8 @@ fn header(c: usize) -> ElementId {
 /// not a click on the header itself). It shows while the header is hovered.
 fn sort_mark(ui: &Ui, cx: &mut TestAppContext, c: usize, column: &str) {
     ui.act(cx, |w, cx| w.hover(header(c), cx));
-    let mark = ElementId::NamedChild(std::sync::Arc::new(ElementId::Name(format!("th-{column}").into())), "sort".into());
+    // The header is keyed by index and name: a result can repeat a name.
+    let mark = ElementId::NamedChild(std::sync::Arc::new(ElementId::Name(format!("th-{c}-{column}").into())), "sort".into());
     ui.click(cx, mark);
 }
 

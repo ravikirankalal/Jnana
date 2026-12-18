@@ -97,7 +97,6 @@ async fn time_tables(engine: Engine, tables: &[&str], qualify: &str) -> Vec<Stri
     let (conn, connect) = timed("connect", Connection::open(profile(engine), ActivityLog::default())).await;
     let conn: Arc<Connection> = conn.expect("connect");
     conn.set_history(Some(history.clone()));
-    conn.set_keep_results(true);
     let (t, open) = timed("open terminal", conn.open_terminal(Borrower(9101), &ConsoleDefaults::native(engine))).await;
     let t = t.expect("open terminal");
     let mut console = Console::new(engine);

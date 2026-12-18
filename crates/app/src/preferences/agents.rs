@@ -35,7 +35,7 @@ pub fn connect_command() -> String {
 pub const WHAT_AGENTS_CAN_DO: &str = "What agents can do\n\
 ✓  See connection names, schemas and tables\n\
 ✓  Run statements in their own terminal tabs: reads run, each write asks\n\
-✓  Read results and Result history\n\
+✓  Read results and the list of recent runs\n\
 ✕  Never see passwords or change connections or preferences";
 
 pub fn render(agent_terminals: &gpui_kit::Entity<gpui_kit::component::input::InputState>, cx: &App) -> AnyElement {

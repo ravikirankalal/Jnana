@@ -165,12 +165,28 @@ pub enum StoppedBy {
     User,
     /// A limit (code time, whole run, memory, steps).
     Limit,
-    /// The agent left (its client disconnected).
-    Agent,
+    /// The agent left (its client disconnected). Stored as `agent_left`.
+    AgentLeft,
+    /// A run stored before [`StoppedBy::AgentStopped`] and
+    /// [`StoppedBy::AgentLeft`] existed (as `agent`): stopped from the
+    /// agent's side, but the record doesn't say whether the agent stopped
+    /// it or its client left. Shown as plain "Stopped". Read, never written
+    /// for a new stop.
+    #[serde(rename = "agent")]
+    AgentLegacy,
     /// Jnana quit while it ran.
     Jnana,
     /// The user released the connection.
     Released,
+    /// The agent stopped its own run (`stop { run }`), still connected.
+    AgentStopped,
+    /// A value a later build wrote that this one doesn't know: the run was
+    /// stopped, by someone this build can't name, so it says only that.
+    /// Read only, never written. Without it such a line would not parse,
+    /// be skipped, and the run's begin line would make it look unfinished,
+    /// then "stopped by Jnana" at the next start.
+    #[serde(other)]
+    Unknown,
 }
 
 /// How a run ended. `paused` is not an end: a paused run has no outcome yet.
@@ -815,6 +831,51 @@ mod tests {
         assert_eq!(json, r#"{"status":"stopped","by":"limit","detail":"Steps: 200"}"#);
         assert_eq!(serde_json::from_str::<RunOutcome>(&json).unwrap(), o);
         assert_eq!(serde_json::to_string(&RunOutcome::Completed).unwrap(), r#"{"status":"completed"}"#);
+    }
+
+    #[test]
+    fn who_stopped_a_run_survives_a_reopen_and_an_unknown_value_reads_as_stopped() {
+        let d = temp();
+        let s = CodeStore::open(&d.0).unwrap();
+        let mine = s.begin_run(new_run("return 1", "2026-12-11T10:00:00Z")).unwrap();
+        let left = s.begin_run(new_run("return 2", "2026-12-11T10:00:01Z")).unwrap();
+        let old = s.begin_run(new_run("return 3", "2026-12-11T10:00:02Z")).unwrap();
+        let later = s.begin_run(new_run("return 4", "2026-12-11T10:00:03Z")).unwrap();
+        let stopped = |by| RunOutcome::Stopped { by, detail: None };
+        s.end_run(mine.run, stopped(StoppedBy::AgentStopped), t("2026-12-11T10:00:05Z")).unwrap();
+        s.end_run(left.run, stopped(StoppedBy::AgentLeft), t("2026-12-11T10:00:06Z")).unwrap();
+        assert_eq!(serde_json::to_string(&StoppedBy::AgentStopped).unwrap(), r#""agent_stopped""#);
+        assert_eq!(serde_json::to_string(&StoppedBy::AgentLeft).unwrap(), r#""agent_left""#);
+
+        // Lines as an older build wrote them ("agent") and as a later build
+        // might ("teleported"), ending runs `old` and `later`.
+        let path = d.0.join(RUNS_INDEX);
+        let mut text = std::fs::read_to_string(&path).unwrap();
+        let left_line = text.lines().last().unwrap().to_string();
+        let as_run = |line: &str, run: RunId, by: &str| {
+            line.replace(&format!(r#""run":"{}""#, left.run), &format!(r#""run":"{run}""#))
+                .replace(r#""by":"agent_left""#, &format!(r#""by":"{by}""#))
+        };
+        for (run, by) in [(old.run, "agent"), (later.run, "teleported")] {
+            let line = as_run(&left_line, run, by);
+            assert!(line.contains(&format!(r#""by":"{by}""#)) && line.contains(&format!(r#""run":"{run}""#)), "{line}");
+            text.push_str(&line);
+            text.push('\n');
+        }
+        std::fs::write(&path, text).unwrap();
+
+        // Reopened: each reads back as itself, and none looks unfinished
+        // (so none is rewritten as Jnana's stop at start).
+        let s = CodeStore::open(&d.0).unwrap();
+        assert_eq!(s.run(mine.run).unwrap().outcome, Some(stopped(StoppedBy::AgentStopped)));
+        assert_eq!(s.run(left.run).unwrap().outcome, Some(stopped(StoppedBy::AgentLeft)));
+        assert_eq!(s.run(old.run).unwrap().outcome, Some(stopped(StoppedBy::AgentLegacy)), "old \"agent\": the legacy value");
+        assert_eq!(s.run(later.run).unwrap().outcome, Some(stopped(StoppedBy::Unknown)), "a later build's value");
+        assert!(s.end_unfinished(t("2026-12-11T11:00:00Z")).unwrap().is_empty(), "nothing looks unfinished");
+        let s = CodeStore::open(&d.0).unwrap();
+        assert_eq!(s.run(old.run).unwrap().outcome, Some(stopped(StoppedBy::AgentLegacy)), "not rewritten");
+        assert_eq!(s.run(later.run).unwrap().outcome, Some(stopped(StoppedBy::Unknown)), "not rewritten");
+        assert_eq!(serde_json::from_str::<StoppedBy>(r#""agent""#).unwrap(), StoppedBy::AgentLegacy);
     }
 
     #[test]

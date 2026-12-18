@@ -121,10 +121,14 @@ fn activity_reads_only_what_it_has_not_seen_and_only_when_shown(cx: &mut TestApp
     // Not drawn: three appends read nothing yet.
     log(cx, 3);
     assert_eq!(reads(cx), first, "a pane nobody shows reads nothing");
-    // The front tab shows its own Activity pane: drawn, it reads all three.
+    // Another pane being drawn changes nothing for this one. Phase 23: the
+    // front tab's own Activity is the docked panel its bottom line's toggle
+    // opens. It keeps only rows the tab's own runs logged, so these three
+    // (logged outside any run, no tab tag) are not among its rows; what
+    // matters here is that drawing it leaves the standalone pane unread.
     let tab = ui.front(cx);
-    ui.act(cx, move |_, cx| tab.update(cx, |t, cx| t.set_output_kind(jnana_query::OutputKind::Activity, cx)));
-    ui.look(cx, |w, _| assert!(shown(w, "activity")));
+    ui.act(cx, move |window, cx| tab.update(cx, |t, cx| t.toggle_docked(window, cx)));
+    ui.look(cx, |w, _| assert!(shown(w, "table-activity")));
     cx.run_until_parked();
     // The badge counts the log whether or not a pane was drawn.
     assert_eq!(cx.update(|cx| (pane.count)(cx)), 3);
@@ -182,10 +186,25 @@ fn session_ids_read_the_engines_noun(cx: &mut TestAppContext) {
 #[gpui_kit::test]
 fn an_activity_row_with_values_has_copy_as_literal_sql(cx: &mut TestAppContext) {
     let ui = boot(cx);
+    let tab = ui.front(cx);
+    // Phase 23: the tab's Activity keeps the rows its own runs logged, which
+    // carry its tag (a run's `RunRequest::tab`, its entity id). A Tracer
+    // outside a run tags nothing, so the rows are logged as the run would.
+    let tag = tab.entity_id().as_u64();
     cx.update(|cx| {
-        let tracer = jnana_db::Tracer::new(StatementLog::global(cx).read(cx).activity().clone(), "shop".into(), None)
-            .with_engine(jnana_db::Engine::Postgres);
-        tracer.record(jnana_db::Origin::User, "SELECT 1", Instant::now(), Ok("1 row".into()));
+        let log = StatementLog::global(cx).read(cx).activity().clone();
+        let row = |sql: &str, binds: Option<jnana_db::BoundStatement>| jnana_db::ActivityEntry {
+            at: chrono::Local::now(),
+            connection: "shop".into(),
+            origin: jnana_db::Origin::User,
+            sql: sql.into(),
+            status: Ok("1 row".into()),
+            binds: binds.map(std::sync::Arc::new),
+            engine: Some(jnana_db::Engine::Postgres),
+            tab: Some(tag),
+            ..Default::default()
+        };
+        log.push(row("SELECT 1", None));
         let stmt = jnana_db::BoundStatement {
             sql: "UPDATE public.orders SET status = $1 WHERE id = $2".into(),
             binds: vec![
@@ -193,21 +212,20 @@ fn an_activity_row_with_values_has_copy_as_literal_sql(cx: &mut TestAppContext) 
                 jnana_db::Bind::new("id", "int8", Some("10".into())),
             ],
         };
-        tracer.record_bound(jnana_db::Origin::User, &stmt, Instant::now(), Ok("1 row".into()));
+        log.push(row(&stmt.sql.clone(), Some(stmt)));
     });
     cx.executor().advance_clock(std::time::Duration::from_millis(16));
     cx.run_until_parked();
-    let tab = ui.front(cx);
-    ui.act(cx, move |_, cx| tab.update(cx, |t, cx| t.set_output_kind(jnana_query::OutputKind::Activity, cx)));
-    ui.look(cx, |w, _| assert!(shown(w, "activity")));
+    ui.act(cx, move |window, cx| tab.update(cx, |t, cx| t.toggle_docked(window, cx)));
+    ui.look(cx, |w, _| assert!(shown(w, "table-activity")));
     // Newest first: row 0 is the bound UPDATE, row 1 the plain SELECT. Each
     // query is a QueryRow; its ⋯ opens the row's menu (as right-click does).
     let more = |row: usize| gpui_kit::ElementId::from(("activity-more", row));
-    ui.act(cx, move |w, cx| w.within("activity").click(more(1), cx));
+    ui.act(cx, move |w, cx| w.within("table-activity").click(more(1), cx));
     ui.look(cx, |w, _| assert!(has_visible_label(w, "Copy SQL"), "the row's menu"));
     ui.look(cx, |w, _| assert!(!has_visible_label(w, "Copy as literal SQL"), "nothing literal on a row without values (C3)"));
     ui.press(cx, "escape");
-    ui.act(cx, move |w, cx| w.within("activity").click(more(0), cx));
+    ui.act(cx, move |w, cx| w.within("table-activity").click(more(0), cx));
     ui.look(cx, |w, _| assert!(has_visible_label(w, "Copy as literal SQL"), "the bound row's menu"));
     ui.click_label(cx, "Copy as literal SQL");
     assert_eq!(ui.clipboard(cx).as_deref(), Some("UPDATE public.orders SET status = 'cancelled' WHERE id = 10"));

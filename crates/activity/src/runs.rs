@@ -45,6 +45,12 @@ pub struct RunSummary {
     pub counts: Option<StepCounts>,
     /// What did not run, in the agent's answer's words.
     pub not_run: Vec<String>,
+    /// The code returned while statements it started still run (their
+    /// tabs): "statements still running in fix.sql". While this is `Some`
+    /// the head is live and never says "Completed" — QA 24 found a run head
+    /// claiming completion while its statements were still writing, which
+    /// tells the user there is nothing left to watch.
+    pub still_running: Option<String>,
     /// What the agent was told (its last answer about the run); `None`
     /// before one.
     pub told: Option<serde_json::Value>,
@@ -255,6 +261,19 @@ impl RunGroup {
             return (format!("Step {step}"), Tone::Muted);
         };
         let done = self.counts(Some(summary)).done;
+        // Before any outcome word: the code returning is not the work
+        // ending. While statements it started are still on a server, the
+        // head stays live and says so, whatever the stored outcome is —
+        // "Completed" here would tell the user there is nothing left to
+        // watch while their data is still being written (QA 24).
+        //
+        // "Code finished · statements still running in <file>" is the
+        // user's wording, approved in phase 23; `crates/app` says the same
+        // words on the agent's side. Change it only on their say-so, and
+        // change both together.
+        if let Some(where_) = summary.still_running.as_deref() {
+            return (format!("Code finished · {where_}"), Tone::Agent);
+        }
         match &summary.outcome {
             None if summary.waiting => (format!("Waiting for your OK · step {step}"), Tone::Warning),
             None => (format!("Running code · step {step}"), Tone::Agent),
@@ -280,7 +299,7 @@ impl RunGroup {
             // leaves the rest of the code unrun, unless the app's count
             // says nothing was left.
             Some(RunOutcome::Stopped { by, detail }) => {
-                let (words, tone) = stopped_words(*by, detail.as_deref());
+                let (words, tone) = stopped_words(*by, detail.as_deref(), &summary.agent);
                 let none_left = summary.not_run.is_empty() && summary.counts.is_some_and(|c| c.not_run == 0);
                 let rest = if none_left { "" } else { ", the rest not run" };
                 (format!("{words} · {done} done{rest}"), tone)
@@ -290,7 +309,11 @@ impl RunGroup {
 
     /// Whether the run still lives (no end yet).
     pub fn live(&self, summary: Option<&RunSummary>) -> bool {
-        summary.is_some_and(|s| s.outcome.is_none() && s.end.is_none())
+        // Still live while statements the code started are running, even
+        // though the code itself returned and an outcome is stored: the row
+        // has more to tell, and a settled row invites the user to stop
+        // watching (QA 24).
+        summary.is_some_and(|s| s.still_running.is_some() || (s.outcome.is_none() && s.end.is_none()))
     }
 
     /// The facts of the open run: Outcome, Ran, Steps, Not run, Changed.
@@ -336,7 +359,10 @@ impl RunGroup {
 
 /// How a stop reads, and its tone (a limit is a warning; the user's, the
 /// agent's or Jnana's stop is over and quiet).
-fn stopped_words(by: StoppedBy, detail: Option<&str>) -> (String, Tone) {
+/// `agent` is the run's agent by its **registered** name, so the head names
+/// whoever stopped it rather than saying "the agent" when several have been
+/// near this connection (QA 24).
+fn stopped_words(by: StoppedBy, detail: Option<&str>, agent: &str) -> (String, Tone) {
     match by {
         StoppedBy::User => ("Stopped by you".into(), Tone::Muted),
         StoppedBy::Limit => (
@@ -346,9 +372,18 @@ fn stopped_words(by: StoppedBy, detail: Option<&str>) -> (String, Tone) {
             },
             Tone::Warning,
         ),
-        StoppedBy::Agent => ("Stopped: the agent left".into(), Tone::Muted),
+        // The agent asked, and it is still there: a different event from
+        // its client vanishing, and saying "left" of it was false (QA 24).
+        StoppedBy::AgentStopped => (format!("Stopped by {agent}"), Tone::Muted),
+        StoppedBy::AgentLeft => (format!("Stopped: {agent} left"), Tone::Muted),
         StoppedBy::Jnana => ("Stopped: Jnana quit".into(), Tone::Muted),
         StoppedBy::Released => ("Stopped: you released the connection".into(), Tone::Muted),
+        // Two kinds of "nobody recorded it", said the same way because they
+        // are the same situation: a run stored before the two agent cases
+        // were told apart, and a value written by a later build. The head
+        // already names the agent, so "Stopped" is not anonymous — it just
+        // declines to guess which of the two it was.
+        StoppedBy::AgentLegacy | StoppedBy::Unknown => ("Stopped".into(), Tone::Muted),
     }
 }
 
@@ -413,6 +448,30 @@ mod tests {
         RunGroup { run: CodeRunId(4), entries: (1..=n).rev().map(|i| step(4, i, "select 1", Ok("1 row"))).collect() }
     }
 
+    /// One code-run step can send several statements (`run_file`), so
+    /// `steps()` gives several rows carrying the same `step` number. The
+    /// Activity row keyed them on `step` alone, so those rows — and every
+    /// Label inside them — shared one element id, which panicked as a
+    /// duplicate a11y node once the run was expanded with the accessibility
+    /// tree on (QA 24), and in a release build would silently send a click
+    /// to the wrong row. `(step, seq)` is what makes them distinct.
+    #[test]
+    fn steps_of_one_run_are_told_apart_by_more_than_their_step_number() {
+        // Three statements of one `run_file` step, as the log holds them:
+        // one step number, three entries.
+        let entries: Vec<_> = (1..=3).map(|seq| ActivityEntry { seq, ..step(4, 1, "select 1", Ok("1 row")) }).collect();
+        let g = RunGroup { run: CodeRunId(4), entries };
+        let steps = g.shown_steps(true).steps;
+        assert_eq!(steps.len(), 3, "three statements, three rows");
+        assert_eq!(steps.iter().map(|s| s.step).collect::<Vec<_>>(), [1, 1, 1], "sharing one step number");
+
+        let ids: std::collections::HashSet<String> = steps.iter().map(|s| format!("activity-run-4-step-{}-{}", s.step, s.entry.seq)).collect();
+        assert_eq!(ids.len(), 3, "but three distinct row ids: {ids:?}");
+        // The old key, for the record: it collapsed all three into one.
+        let old: std::collections::HashSet<String> = steps.iter().map(|s| format!("activity-run-4-step-{}", s.step)).collect();
+        assert_eq!(old.len(), 1, "which the step number alone did not");
+    }
+
     /// QA Run 12: a completed run whose steps failed, were refused or
     /// didn't run says so, in the words the agent was told; only a clean
     /// run is "Completed" in green.
@@ -470,6 +529,71 @@ mod tests {
         assert!(g.live(Some(&live)));
         let waiting = RunSummary { waiting: true, ..live };
         assert_eq!(g.outcome(Some(&waiting)).1, Tone::Warning);
+    }
+
+    /// An agent that stops its own run did not *leave* (QA 24): the head
+    /// said "the agent left" for both, which is a plain falsehood on the
+    /// user's side when the agent was there and asked. Each one also names
+    /// the agent, since "the agent" is ambiguous once more than one has
+    /// been near a connection.
+    #[test]
+    fn a_stopped_run_says_who_stopped_it_and_never_that_they_left() {
+        let g = group(8);
+        let stopped = |by| {
+            let summary = RunSummary {
+                agent: "RaviBot".into(),
+                outcome: Some(RunOutcome::Stopped { by, detail: None }),
+                counts: Some(StepCounts { done: 7, not_run: 1, ..Default::default() }),
+                ..Default::default()
+            };
+            g.outcome(Some(&summary)).0
+        };
+        assert_eq!(stopped(StoppedBy::AgentStopped), "Stopped by RaviBot · 7 done, the rest not run");
+        assert_eq!(stopped(StoppedBy::AgentLeft), "Stopped: RaviBot left · 7 done, the rest not run");
+        assert!(!stopped(StoppedBy::AgentStopped).contains("left"), "it was there and it asked");
+        // Neither a run stored before the two were told apart nor a value
+        // from a later build names anyone: the head already shows whose run
+        // it was, so there is nothing to gain by guessing which it was.
+        for unresolved in [StoppedBy::AgentLegacy, StoppedBy::Unknown] {
+            assert_eq!(stopped(unresolved), "Stopped · 7 done, the rest not run");
+            assert!(!stopped(unresolved).contains("RaviBot"), "nobody is named for a stop nobody recorded");
+        }
+    }
+
+    /// The code returning is not the work ending (QA 24): `wait_ms` ran
+    /// out inside a part, the head said "Completed", and the statements
+    /// then ran anyway. "Completed" is the worst of the round's false
+    /// claims — not because it is more wrong, but because it tells the
+    /// user there is nothing left to watch while their data is still
+    /// being written. So the stored outcome does not get the last word.
+    #[test]
+    fn a_run_whose_statements_still_run_never_says_completed() {
+        let g = group(8);
+        let finished = RunSummary {
+            agent: "RaviBot".into(),
+            outcome: Some(RunOutcome::Completed),
+            counts: Some(StepCounts { done: 8, ..Default::default() }),
+            ..Default::default()
+        };
+        assert_eq!(g.outcome(Some(&finished)).0, "Completed", "nothing outstanding: the stored outcome stands");
+        assert!(!g.live(Some(&finished)));
+
+        let still = RunSummary { still_running: Some("statements still running in fix.sql".into()), ..finished.clone() };
+        let (words, tone) = g.outcome(Some(&still));
+        assert_eq!(words, "Code finished · statements still running in fix.sql");
+        assert_eq!(tone, Tone::Agent, "live, not settled");
+        assert!(!words.contains("Completed"), "the one word it must not say while work is outstanding");
+        assert!(g.live(Some(&still)), "a settled row invites the user to stop watching");
+
+        // It outranks every stored outcome, not just Completed: a run that
+        // errored or was stopped can still have statements on a server.
+        for outcome in [
+            RunOutcome::Error { message: Some("boom".into()) },
+            RunOutcome::Stopped { by: StoppedBy::User, detail: None },
+        ] {
+            let s = RunSummary { outcome: Some(outcome), ..still.clone() };
+            assert_eq!(g.outcome(Some(&s)).0, "Code finished · statements still running in fix.sql");
+        }
     }
 
     #[test]

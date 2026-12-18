@@ -280,12 +280,16 @@ async fn run_tool_now(client: ClientId, tool: &str, args: &Value, t: &Target, cx
         }
         "stop" => {
             let tab = cx.update(|cx| own_terminal(client, args, cx))?;
+            // Phase 23: the stop is the agent's, by its registered name
+            // ("Stopped by LedgerBot"), never the user's and never the
+            // program's name. Unregistered, nothing is stopped.
+            let by = cx.update(|cx| Hub::global(cx).read(cx).cancelled_by(client)).ok_or_else(super::identity::needs_name)?;
             show_tab(&tab, t, cx)?;
             let (running, block) = cx.update(|cx| {
                 tab.update(cx, |t, cx| {
                     let running = t.is_running();
                     let block = running.then(|| t.blocks().last().map(|b| b.id)).flatten();
-                    t.cancel(cx);
+                    t.cancel_by(by, cx);
                     (running, block)
                 })
             });
@@ -911,6 +915,18 @@ fn terminal_answer(client: ClientId, tab: &Entity<TerminalTab>, profile: &Connec
         answer["message"] = json!("This terminal is closed or waits for the user's Connect; call open_terminal with new: true for a fresh one.");
     } else if !linked(t) && t.stopped_by_user() {
         stopped_by_user_answer(&mut answer, t.open_error());
+    } else if !linked(t)
+        && !waiting
+        && let Some(e) = t.open_error()
+    {
+        // QA run 24: a connect that failed read as an ordinary answer
+        // (connected false), while its step and the code run counted it
+        // failed. Said as what it is: failed, nothing can run here yet.
+        answer["status"] = json!("failed");
+        answer["message"] = json!(format!(
+            "The terminal opened, but Jnana couldn't connect it to {}: {e}. Nothing can run in it until it connects.",
+            profile.name
+        ));
     }
     with_open_wait(answer)
 }
@@ -2956,7 +2972,7 @@ pub(super) fn read_call(tab: &Entity<TerminalTab>, since: u64, step: Option<u32>
     })
 }
 
-/// The latest runs in Result history on connections the agent may see
+/// The latest runs History recorded on connections the agent may see
 /// (any author: the user's runs too), newest first.
 fn recent_runs(args: &Value, cx: &mut AsyncApp) -> Res {
     let limit = args.get("limit").and_then(Value::as_u64).unwrap_or(20).min(200) as usize;
@@ -2968,7 +2984,7 @@ fn recent_runs(args: &Value, cx: &mut AsyncApp) -> Res {
             None => None,
         };
         let Some(history) = StatementLog::global(cx).read(cx).history() else {
-            return Ok(json!({ "runs": [], "note": "Result history is off or not open" }));
+            return Ok(json!({ "runs": [], "note": "Jnana's run history isn't available (it couldn't be opened), so no runs can be listed" }));
         };
         let runs: Vec<Value> = history
             .recent(only, limit * 4)
@@ -3051,7 +3067,7 @@ pub fn tool_list() -> Vec<Value> {
         }),
         json!({
             "name": "recent_runs",
-            "description": "The latest runs kept in Result history (the user's and yours) on connections you may use, newest first: when, connection, SQL, outcome.",
+            "description": "The latest runs Jnana recorded (the user's and yours) on connections you may use, newest first: when, connection, SQL, outcome (ok, summary, elapsed_ms). Run records only: no result rows.",
             "inputSchema": {
                 "type": "object",
                 "properties": {

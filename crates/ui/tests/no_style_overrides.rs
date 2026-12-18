@@ -23,7 +23,8 @@ const COMPONENTS: &[(&str, &[&str])] = &[
     ("EmptyState::new", &["description", "action", "inline"]),
     ("Stamp::new", &["text"]),
     ("PointerRow::new", &["icon", "tone", "on_click"]),
-    ("AgentMark::new", &["xsmall", "small"]),
+    // `muted`: no agent is live here (board AG, AGL3, AGL8): meaning.
+    ("AgentMark::new", &["xsmall", "small", "muted"]),
     ("YouMark::new", &["xsmall", "small"]),
     ("StepRail::new", &["label", "hot", "picked", "on_pick", "run"]),
     ("ConfirmPopover::new", &["line", "strong_line", "confirm", "open", "on_open_change", "on_confirm"]),
@@ -35,10 +36,13 @@ const COMPONENTS: &[(&str, &[&str])] = &[
         &[
             "actor_tone", "time", "place", "sentence", "why", "quote", "stamp", "facts", "pointer", "answer", "answer_open", "on_answer", "mark", "compact", "quiet", "rail",
             "rail_end", "selected", "step", "on_click", "in_run", "diff", "told",
+            // Phase 23: the server's own words on a failed step (meaning,
+            // like ActivityRunRow's `server`).
+            "server",
         ],
     ),
     ("RailHead::new", &["meta", "why"]),
-    ("StatusHeader::new", &["status", "ring", "working", "sub", "sub_link", "action", "rail", "hold", "allow", "finished", "run", "rail_run", "agent"]),
+    ("StatusHeader::new", &["status", "ring", "working", "sub", "sub_toned", "sub_link", "action", "rail", "hold", "allow", "finished", "run", "rail_run", "agent"]),
     // Phase 17.
     ("RunMark::new", &["ended"]),
     ("RunHead::new", &["ended", "meta", "outcome", "pointer", "time", "told", "answer_open", "on_answer", "selected", "on_click"]),
@@ -71,6 +75,15 @@ const COMPONENTS: &[(&str, &[&str])] = &[
     ("ViewsFooter::new", &["previous", "next"]),
     ("ValueRow::new", &["state", "selected", "on_activate"]),
     ("ValueFooter::new", &["at"]),
+    // Phase 23: the query tab's lines, shared with the table tab and the
+    // Scripts panel.
+    ("BottomLine::new", &["count", "hint", "paging", "end", "text"]),
+    ("ActivityRunRow::new", &["server", "note", "ended", "selected", "on_select", "on_menu", "details", "shown_server", "not_sent_word", "is_loud"]),
+    ("ActivityRunRow::not_sent", &["statement", "sentence", "action", "not_run", "selected", "on_select", "on_menu", "details", "not_sent_word", "is_loud"]),
+    ("ActivityRunRow::transaction", &["sentence", "action", "time", "selected", "on_select", "on_menu", "details", "not_sent_word", "is_loud"]),
+    ("AgentStrip::new", &["chip", "allowed", "step", "more", "run"]),
+    ("AgentStrip::released", &[]),
+    ("FolderPicker::new", &["picked", "on_pick", "on_new_folder"]),
     // The kit's Separator, as Jnana draws it: nothing to chain.
     ("divider", &[]),
 ];

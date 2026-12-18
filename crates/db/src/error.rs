@@ -50,6 +50,72 @@ pub fn without_position(text: &str) -> std::borrow::Cow<'_, str> {
     }
 }
 
+/// psql's `LINE n: …` line and the caret under it, for the server's
+/// position `position` (a 0-based character offset, [`DbError::position`],
+/// [`crate::ActivityEntry::error_position`]) in `sql`, the statement as
+/// sent. The terminal and Activity both draw an error's excerpt with it.
+/// A long line is cut to psql's 60 characters around the position, with
+/// `...` where it was cut. Empty when `position` is past the end of `sql`.
+///
+/// Only for a position the server sent: PostgreSQL's P field. MySQL sends
+/// none and Jnana's Oracle driver keeps none, so their errors have no
+/// excerpt; that is the truth, not a gap to fill by guessing one from the
+/// message.
+pub fn error_excerpt(sql: &str, position: usize) -> Vec<String> {
+    const DISPLAY: usize = 60;
+    const RIGHT_CUT: usize = 10;
+    if position > sql.chars().count() {
+        return Vec::new();
+    }
+    // As psql shows it: the statement with its `;`.
+    let text = format!("{sql};");
+    let mut line_no = 1;
+    let mut line_start = 0;
+    for (i, c) in text.chars().enumerate() {
+        if i >= position {
+            break;
+        }
+        if c == '\n' {
+            line_no += 1;
+            line_start = i + 1;
+        }
+    }
+    let line: Vec<char> = text.chars().skip(line_start).take_while(|&c| c != '\n').collect();
+    let mut col = position - line_start;
+    let (mut begin, mut end) = (0, line.len());
+    let mut lead = "";
+    let mut trail = "";
+    if line.len() > DISPLAY {
+        if col + RIGHT_CUT < DISPLAY {
+            end = DISPLAY;
+            trail = "...";
+        } else {
+            end = (col + RIGHT_CUT).min(line.len());
+            begin = end.saturating_sub(DISPLAY);
+            if begin > 0 {
+                lead = "...";
+                col = col - begin + 3;
+            }
+            if end < line.len() {
+                trail = "...";
+            }
+        }
+    }
+    let shown: String = line[begin..end].iter().collect();
+    let prefix = format!("LINE {line_no}: ");
+    vec![format!("{prefix}{lead}{shown}{trail}"), format!("{}^", " ".repeat(prefix.len() + col))]
+}
+
+/// The server's `position` in `sent` (the statement as sent), moved into
+/// `sent.trim()`, the text Activity keeps
+/// ([`crate::ActivityEntry::error_position`]). `None` when it falls in the
+/// whitespace trimmed off either end, or past the end.
+pub(crate) fn trimmed_position(sent: &str, position: usize) -> Option<usize> {
+    let lead = sent.chars().take_while(|c| c.is_whitespace()).count();
+    let p = position.checked_sub(lead)?;
+    (p <= sent.trim().chars().count()).then_some(p)
+}
+
 /// `text` without its position line, and the position (0-based).
 fn split_position(text: &str) -> (String, Option<usize>) {
     let mut position = None;
@@ -186,6 +252,68 @@ mod tests {
 
     fn pg(text: &str) -> DbError {
         DbError::parse(Engine::Postgres, text)
+    }
+
+    /// The text the PostgreSQL driver writes (`describe_error`, through its
+    /// `error_text`) for a server error with these fields (`position`: the
+    /// P field, 1-based characters).
+    fn server_error(code: &str, message: &str, position: Option<usize>, hint: Option<&str>) -> String {
+        crate::engine::postgres::driver::error_text("ERROR", code, message, None, hint, position)
+    }
+
+    /// `select refund_at from orders` as PostgreSQL reports it (psql 17):
+    /// the message, and P 8. No HINT: no column is close to the name.
+    #[test]
+    fn the_servers_position_draws_psqls_line_and_caret() {
+        let sql = "select refund_at from orders";
+        let raw = server_error("42703", "column \"refund_at\" does not exist", Some(8), None);
+        let e = pg(&raw);
+        assert_eq!(e.position, Some(7));
+        assert_eq!(without_position(&raw), "ERROR 42703: column \"refund_at\" does not exist", "the status text");
+        assert_eq!(error_excerpt(sql, 7), ["LINE 1: select refund_at from orders;", "               ^"]);
+
+        // Leading whitespace sent with the statement: the row keeps it
+        // trimmed, and the caret stays under the same character.
+        let sent = "  \n  select refund_at from orders \n";
+        let raw = server_error("42703", "column \"refund_at\" does not exist", Some(13), None);
+        let p = trimmed_position(sent, pg(&raw).position.unwrap()).expect("inside the statement");
+        assert_eq!(p, 7);
+        assert_eq!(error_excerpt(sent.trim(), p), error_excerpt(sql, 7));
+        assert_eq!(trimmed_position(sent, 2), None, "inside the trimmed whitespace");
+        assert_eq!(trimmed_position(sent, 40), None, "past the end");
+
+        // Characters, not bytes: multi-byte text before the position.
+        let sql = "select 'ñandú → 北京' as x, refund_at from orders";
+        let at = sql[..sql.find("refund_at").unwrap()].chars().count();
+        assert_ne!(at, sql.find("refund_at").unwrap(), "the test needs multi-byte text before it");
+        let raw = server_error("42703", "column \"refund_at\" does not exist", Some(at + 1), None);
+        let lines = error_excerpt(sql, pg(&raw).position.unwrap());
+        assert_eq!(lines[0], format!("LINE 1: {sql};"));
+        assert_eq!(lines[1], format!("{}^", " ".repeat("LINE 1: ".len() + at)));
+
+        // A later line: its number, and only that line.
+        let sql = "select id,\n       refund_at\nfrom orders";
+        let raw = server_error("42703", "column \"refund_at\" does not exist", Some(19), None);
+        assert_eq!(error_excerpt(sql, pg(&raw).position.unwrap()), ["LINE 2:        refund_at", "               ^"]);
+
+        // HINT stays in the text; the position line does not.
+        let raw = server_error("42703", "column \"nte\" does not exist", Some(8), Some("Perhaps you meant to reference the column \"t.note\"."));
+        assert_eq!(
+            without_position(&raw),
+            "ERROR 42703: column \"nte\" does not exist\nHINT: Perhaps you meant to reference the column \"t.note\"."
+        );
+    }
+
+    /// No position from the server, no excerpt: never one guessed from the
+    /// message's quoted name.
+    #[test]
+    fn no_position_from_the_server_means_no_excerpt() {
+        let raw = server_error("42P01", "relation \"nope\" does not exist", None, None);
+        assert_eq!(raw, "ERROR 42P01: relation \"nope\" does not exist");
+        assert_eq!(pg(&raw).position, None);
+        assert_eq!(DbError::parse(Engine::MySql, "ERROR 1054 (42S22): Unknown column 'refund_at' in 'field list'").position, None);
+        assert!(error_excerpt("select 1", 9).is_empty(), "past the end");
+        assert_eq!(error_excerpt("select 1", 8).len(), 2, "at the end: the caret under the `;`");
     }
 
     #[test]

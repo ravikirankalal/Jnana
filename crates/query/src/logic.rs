@@ -404,66 +404,6 @@ pub fn format_sql(sql: &str) -> String {
     if sql.ends_with('\n') && !formatted.ends_with('\n') { formatted + "\n" } else { formatted }
 }
 
-/// How one statement of a run came out, for the status row over the output.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub enum StepMark {
-    /// Rows or a row count came back.
-    Ok,
-    /// It succeeded with something to look at: the row limit stopped its fetch.
-    Warning,
-    Failed,
-    /// Sent; no answer yet.
-    Pending,
-}
-
-/// What a run came to: statements answered, and how many warned or failed.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
-pub struct RunTally {
-    ran: usize,
-    /// Statements the run was asked to send; more than `ran` when a script
-    /// stopped at an error.
-    total: usize,
-    warnings: usize,
-    failed: usize,
-}
-
-impl RunTally {
-    pub fn new(marks: &[StepMark], total: usize) -> Self {
-        let count = |m: StepMark| marks.iter().filter(|x| **x == m).count();
-        Self { ran: marks.len(), total: total.max(marks.len()), warnings: count(StepMark::Warning), failed: count(StepMark::Failed) }
-    }
-
-    pub fn failed(&self) -> usize {
-        self.failed
-    }
-
-    /// The row is worth its height when a run sent more than one statement or
-    /// any of them warned; a single statement's receipt already says the rest.
-    pub fn is_worth_showing(&self) -> bool {
-        self.ran > 1 || self.warnings > 0
-    }
-
-    /// "Ran 3 statements", or "Ran 2 of 5 statements" when a script stopped.
-    pub fn headline(&self) -> String {
-        let noun = |n: usize| if n == 1 { "statement" } else { "statements" };
-        if self.ran < self.total {
-            format!("Ran {} of {} {}", self.ran, self.total, noun(self.total))
-        } else {
-            format!("Ran {} {}", self.ran, noun(self.ran))
-        }
-    }
-
-    /// "1 warning", "2 warnings"; `None` without any.
-    pub fn warnings_label(&self) -> Option<String> {
-        (self.warnings > 0).then(|| format!("{} warning{}", self.warnings, if self.warnings == 1 { "" } else { "s" }))
-    }
-
-    /// "1 failed"; `None` when nothing failed.
-    pub fn failed_label(&self) -> Option<String> {
-        (self.failed > 0).then(|| format!("{} failed", self.failed))
-    }
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -625,27 +565,6 @@ mod tests {
         assert_eq!(display_text("one\ntwo", 10).as_deref(), Some("one …"));
         assert_eq!(display_text("a\tb", 10).as_deref(), Some("a b"));
         assert_eq!(display_text("abcdefghijkl", 5).as_deref(), Some("abcde…"));
-    }
-
-    #[test]
-    fn run_tally_counts_and_words() {
-        use StepMark::*;
-        let one = RunTally::new(&[Ok], 1);
-        assert!(!one.is_worth_showing());
-        assert_eq!(one.headline(), "Ran 1 statement");
-        let warned = RunTally::new(&[Warning], 1);
-        assert!(warned.is_worth_showing());
-        assert_eq!(warned.warnings_label().as_deref(), Some("1 warning"));
-        let script = RunTally::new(&[Ok, Warning, Ok], 3);
-        assert!(script.is_worth_showing());
-        assert_eq!(script.headline(), "Ran 3 statements");
-        assert_eq!(script.failed_label(), None);
-        let stopped = RunTally::new(&[Ok, Failed], 5);
-        assert_eq!(stopped.headline(), "Ran 2 of 5 statements");
-        assert_eq!(stopped.failed_label().as_deref(), Some("1 failed"));
-        assert_eq!(RunTally::new(&[Warning, Warning], 2).warnings_label().as_deref(), Some("2 warnings"));
-        // A single failure is the receipt's to report.
-        assert!(!RunTally::new(&[Failed], 1).is_worth_showing());
     }
 
     #[test]

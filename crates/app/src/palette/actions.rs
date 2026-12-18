@@ -26,9 +26,6 @@ pub enum RowAction {
     Primary,
     Secondary,
     Copy,
-    /// A query's runs and kept results, in its Result history tab
-    /// (decision 8: no key): "Show all runs" (phase 12).
-    ShowResultHistory,
     /// Rename query… on its comment, where the query lives (phase 12).
     RenameQuery,
     ShowDetails,
@@ -145,10 +142,6 @@ pub fn actions_for(item: &Item) -> Vec<ActionEntry> {
             // Renaming edits the comment above it, so it needs a tab or file.
             if open_place(item) != OpenPlace::Scratch {
                 out.push(entry(A::RenameQuery, "Rename…", AppIcon::Write, None));
-            }
-            // Jnana's own reads are not in History: no runs to show there.
-            if !item.q.as_ref().is_some_and(|q| q.by_jnana) {
-                out.push(entry(A::ShowResultHistory, "Show all runs", AppIcon::ResultHistory, None));
             }
             out.push(entry(A::Copy, "Copy SQL", AppIcon::Copy, copy));
             out
@@ -277,10 +270,6 @@ pub fn perform(
                 _ => item.label.to_string(),
             };
             cx.write_to_clipboard(ClipboardItem::new_string(text));
-        }
-        (RowAction::ShowResultHistory, Target::Query { connection, key, sql, .. }) => {
-            let (connection, key, sql) = (*connection, *key, sql.to_string());
-            _ = ws.update(cx, |ws, cx| ws.show_history(connection, key, Some(sql), window, cx));
         }
         (RowAction::RenameQuery, target @ Target::Query { connection, sql, tab, .. }) => {
             let (connection, sql) = (*connection, sql.to_string());
@@ -759,7 +748,7 @@ mod tests {
         assert_eq!(open_place(&q), OpenPlace::Scratch);
         assert_eq!(
             labels(&q),
-            vec!["Open in scratch", "Run it", "Show all runs", "Copy SQL"],
+            vec!["Open in scratch", "Run it", "Copy SQL"],
             "board HistoryPaletteSearch: no comment to rename"
         );
         assert_eq!(actions_for(&q)[0].icon, AppIcon::Scratch);
@@ -771,7 +760,7 @@ mod tests {
     fn a_query_from_a_file_opens_and_runs_there_while_it_exists() {
         let path = std::path::PathBuf::from("reports").join("monthly.sql");
         let here = query(Some(QueryFile { path: path.clone(), exists: true }));
-        assert_eq!(labels(&here), vec!["Open in monthly.sql", "Run it", "Rename…", "Show all runs", "Copy SQL"]);
+        assert_eq!(labels(&here), vec!["Open in monthly.sql", "Run it", "Rename…", "Copy SQL"]);
         assert_eq!(here.target.live_file(), Some(path.as_path()));
         assert_eq!(actions_for(&here)[0].icon, AppIcon::Scripts);
 
@@ -786,10 +775,6 @@ mod tests {
         if let Target::Query { tab, .. } = &mut q.target {
             *tab = Some(crate::palette::index::InTab { id: EntityId::from(3u64), start: 0, line: 1, current: true, file: None });
         }
-        assert_eq!(labels(&q), vec!["Open in its tab", "Run it", "Rename…", "Show all runs", "Copy SQL"], "board Search");
-        let show = actions_for(&q).into_iter().find(|e| e.action == RowAction::ShowResultHistory).unwrap();
-        assert_eq!(show.key, None, "Result history has no keyboard shortcut");
-        // Only queries have runs to show.
-        assert!(!actions_for(&item(Kind::Table, "orders")).iter().any(|e| e.action == RowAction::ShowResultHistory));
+        assert_eq!(labels(&q), vec!["Open in its tab", "Run it", "Rename…", "Copy SQL"], "board Search");
     }
 }

@@ -329,20 +329,6 @@ impl ProfileStore {
         self.session_passwords.contains(&id)
     }
 
-    /// Turns History's Keep results on or off for connection `id` and saves
-    /// the list; an open connection follows from its next statement (the
-    /// registry applies it). Nothing when `id` is unknown or already so.
-    pub fn set_keep_results(&mut self, id: Uuid, on: bool, cx: &mut Context<Self>) {
-        let Some(profile) = self.profiles.iter_mut().find(|p| p.id == id) else { return };
-        if profile.keep_results == on {
-            return;
-        }
-        profile.keep_results = on;
-        self.persist(cx);
-        cx.emit(ProfileEvent::Changed);
-        cx.notify();
-    }
-
     /// Turns Confirm commits on or off for connection `id` and saves (the
     /// terminal prompt's Autocommit checkbox is its opposite, 13 Dec).
     /// Production always confirms, whatever this says. Nothing when `id` is
@@ -931,22 +917,22 @@ mod tests {
     }
 
     #[gpui_kit::test]
-    fn keep_results_and_user_deletes_announce_only_real_changes(cx: &mut TestAppContext) {
+    fn confirm_commits_and_user_deletes_announce_only_real_changes(cx: &mut TestAppContext) {
         let profiles = cx.update(|cx| install(cx, None));
         let seen: Rc<RefCell<Vec<ProfileEvent>>> = Rc::default();
         let log = seen.clone();
         cx.update(|cx| cx.subscribe(&profiles, move |_, e: &ProfileEvent, _| log.borrow_mut().push(*e)).detach());
         let p = named("shop", "db.internal", 5432);
-        let (id, keep) = (p.id, p.keep_results);
+        let (id, confirm) = (p.id, p.confirm_commits);
         cx.update(|cx| profiles.update(cx, |s, cx| s.save(p, cx)));
         seen.borrow_mut().clear();
         // Already so: nothing to say; unknown id: nothing either.
-        cx.update(|cx| profiles.update(cx, |s, cx| s.set_keep_results(id, keep, cx)));
-        cx.update(|cx| profiles.update(cx, |s, cx| s.set_keep_results(Uuid::new_v4(), !keep, cx)));
+        cx.update(|cx| profiles.update(cx, |s, cx| s.set_confirm_commits(id, confirm, cx)));
+        cx.update(|cx| profiles.update(cx, |s, cx| s.set_confirm_commits(Uuid::new_v4(), !confirm, cx)));
         assert!(seen.borrow().is_empty());
-        cx.update(|cx| profiles.update(cx, |s, cx| s.set_keep_results(id, !keep, cx)));
+        cx.update(|cx| profiles.update(cx, |s, cx| s.set_confirm_commits(id, !confirm, cx)));
         assert_eq!(*seen.borrow(), [ProfileEvent::Changed]);
-        cx.update(|cx| assert_eq!(profiles.read(cx).profile(id).map(|p| p.keep_results), Some(!keep)));
+        cx.update(|cx| assert_eq!(profiles.read(cx).profile(id).map(|p| p.confirm_commits), Some(!confirm)));
         seen.borrow_mut().clear();
         cx.update(|cx| profiles.update(cx, |s, cx| s.delete_by_user(id, true, cx)));
         assert_eq!(*seen.borrow(), [ProfileEvent::Changed, ProfileEvent::Deleted { id, keep_scratch: true }]);

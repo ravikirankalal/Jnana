@@ -18,11 +18,10 @@
 //! draft <connection id> <path>
 //! table <connection id> <schema>\t<name>
 //! terminal <connection id> <terminal id>[\t<open writes|->\t<agent name, escaped|->\t<agent session|->]
-//! history <connection id> <query key, hex>\t<statement, escaped>
 //! ```
 //!
-//! A history tab's statement is kept on one line: `\`, newlines and tabs
-//! are written `\\`, `\n`, `\r` and `\t`.
+//! A `history <connection id> …` line, written for a Result history tab
+//! before phase 23 removed it, is read and dropped.
 //!
 //! Phase 14l: a connection's tabs belong to the connection. `connection`
 //! lists the ones open now; `remembered` the ones closed (or open when
@@ -33,7 +32,6 @@
 use std::path::{Path, PathBuf};
 
 use gpui_kit::App;
-use jnana_db::QueryKey;
 use jnana_query::TableState;
 use jnana_terminal::LastAgent;
 use jnana_ui::AppPrefs;
@@ -52,9 +50,6 @@ pub enum SavedTab {
     /// agent last worked in it (14j), and the writes of a transaction it
     /// had open when it closed (rolled back with it).
     Terminal { id: Uuid, last_agent: Option<LastAgent>, open_writes: Option<usize> },
-    /// A history tab (phase 7): its query, and the statement it shows while
-    /// History has no run of it.
-    History { key: QueryKey, sql: String },
     /// An untitled query tab's text, kept as a draft file (14l).
     Draft(PathBuf),
 }
@@ -107,7 +102,8 @@ fn opt(field: Option<&str>) -> Option<&str> {
     field.map(str::trim).filter(|f| !f.is_empty() && *f != "-")
 }
 
-/// `sql` on one line (see the module notes).
+/// `sql` on one line: `\`, newlines and tabs are written `\\`, `\n`, `\r`
+/// and `\t` (an agent's name on a terminal line).
 fn escape(sql: &str) -> String {
     let mut out = String::with_capacity(sql.len());
     for c in sql.chars() {
@@ -249,7 +245,6 @@ fn tab_lines(out: &mut String, c: &SavedConnection) {
                 }
                 out.push('\n');
             }
-            SavedTab::History { key, sql } => out.push_str(&format!("history {} {}\t{}\n", c.id, key.to_hex(), escape(sql))),
         }
     }
 }
@@ -320,7 +315,34 @@ impl SessionFile {
                         r.front = Some(ix);
                     }
                 }
-                "file" | "draft" | "table" | "terminal" | "history" => {
+                // A Result history tab (phase 7, removed in phase 23 with
+                // the feature): read and dropped, so a session saved with
+                // one still restores. The front tab's index, counted with
+                // it, moves to stay on the same tab (or to none, when the
+                // history tab was in front).
+                "history" => {
+                    let Some((id, _)) = rest.split_once(' ') else { continue };
+                    let Ok(id) = id.parse::<Uuid>() else { continue };
+                    let shift = |front: Option<usize>, at: usize| match front {
+                        Some(ix) if ix == at => None,
+                        Some(ix) if ix > at => Some(ix - 1),
+                        other => other,
+                    };
+                    if let Some(conn) = file.session.connections.iter().find(|c| c.id == id) {
+                        let at = conn.tabs.len();
+                        if let Some(pos) = file.fronts.iter().position(|(f, _)| *f == id) {
+                            match shift(Some(file.fronts[pos].1), at) {
+                                Some(ix) => file.fronts[pos].1 = ix,
+                                None => {
+                                    file.fronts.remove(pos);
+                                }
+                            }
+                        }
+                    } else if let Some(r) = file.remembered.iter_mut().find(|r| r.saved.id == id) {
+                        r.front = shift(r.front, r.saved.tabs.len());
+                    }
+                }
+                "file" | "draft" | "table" | "terminal" => {
                     let Some((id, value)) = rest.split_once(' ') else { continue };
                     let Ok(id) = id.parse::<Uuid>() else { continue };
                     let Some(tab) = parse_tab(kind, value) else { continue };
@@ -413,10 +435,6 @@ fn parse_tab(kind: &str, value: &str) -> Option<SavedTab> {
             let display = opt(fields.next()).map(unescape);
             let last_agent = name.map(|name| LastAgent { name, session, display });
             SavedTab::Terminal { id, last_agent, open_writes }
-        }
-        "history" => {
-            let (key, sql) = value.split_once('\t').unwrap_or((value, ""));
-            SavedTab::History { key: QueryKey::from_hex(key.trim())?, sql: unescape(sql) }
         }
         _ => {
             let mut parts = value.splitn(3, '\t');
@@ -636,10 +654,6 @@ mod tests {
                         SavedTab::File("/home/me/Jnana/nfs prod/Query 1.sql".into()),
                         SavedTab::Table { schema: "public".into(), name: "orders".into(), state: None },
                         SavedTab::terminal(Uuid::new_v4()),
-                        SavedTab::History {
-                            key: QueryKey::of(a, jnana_db::Engine::Postgres, "select 1"),
-                            sql: "select status,\n\tcount(*) -- a \\ b\r\n  from orders".into(),
-                        },
                     ],
                 },
                 SavedConnection { id: b, tabs: vec![] },
@@ -658,11 +672,38 @@ mod tests {
     }
 
     #[test]
-    fn a_history_line_with_a_bad_key_is_skipped() {
-        let id = Uuid::new_v4();
-        let text = format!("connection {id}\nhistory {id} nothex\tselect 1\n");
-        assert_eq!(SavedSession::parse(&text).connections[0].tabs, vec![]);
+    fn an_escaped_backslash_n_stays_two_characters() {
         assert_eq!(unescape(&escape("a\\nb")), "a\\nb", "a literal backslash-n stays two characters");
+        assert_eq!(unescape(&escape("a\n\tb\\")), "a\n\tb\\");
+    }
+
+    /// Phase 23 removed Result history: a session saved with one of its
+    /// tabs still restores, every other tab where it was, and the front tab
+    /// still the same tab (its index counted the history tab).
+    #[test]
+    fn a_saved_result_history_tab_is_dropped_and_the_rest_restores() {
+        let (open, kept) = (Uuid::new_v4(), Uuid::new_v4());
+        let text = format!(
+            "front {open}\n\
+             connection {open}\n\
+             front_tab {open} 2\n\
+             file {open} /a/1.sql\n\
+             history {open} 00ff00ff00ff00ff\tselect status,\\n count(*) from orders\n\
+             file {open} /a/2.sql\n\
+             remembered {kept} quit\n\
+             front_tab {kept} 0\n\
+             history {kept} nothex\tselect 1\n\
+             file {kept} /b/1.sql\n"
+        );
+        let file = SessionFile::parse(&text);
+        assert_eq!(
+            file.session.connections,
+            vec![SavedConnection { id: open, tabs: vec![SavedTab::File("/a/1.sql".into()), SavedTab::File("/a/2.sql".into())] }]
+        );
+        assert_eq!(file.fronts, vec![(open, 1)], "the same tab in front, one place earlier");
+        assert_eq!(file.remembered[0].saved.tabs, vec![SavedTab::File("/b/1.sql".into())]);
+        assert_eq!(file.remembered[0].front, None, "the history tab was in front: no front tab, never the wrong one");
+        assert!(!file.to_text().contains("history"), "nothing is written for it");
     }
 
     /// 14l: remembered connections, the front tab, drafts and agent

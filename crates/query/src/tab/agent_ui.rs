@@ -9,10 +9,12 @@ use gpui_kit::component::menu::{DropdownMenu as _, PopupMenuItem};
 use gpui_kit::component::{ActiveTheme as _, Icon, Sizable as _, h_flex};
 use gpui_kit::prelude::FluentBuilder as _;
 use gpui_kit::{
-    AnyElement, Context, Focusable as _, FontWeight, InteractiveElement as _, IntoElement as _, ParentElement as _, SharedString,
-    StatefulInteractiveElement as _, Styled as _, Window, div, rems,
+    AnyElement, Context, Focusable as _, InteractiveElement as _, IntoElement as _, ParentElement as _, SharedString, Styled as _, Window, div, rems,
 };
 use jnana_ui::AppIcon;
+// The library's strip (phase 23); the tab's own `AgentStrip` below is what
+// it draws from.
+use jnana_ui::system::AgentStrip as StripUi;
 
 use gpui_kit::component::input::{RangeDecoration, RangeDecorationStyle};
 
@@ -48,11 +50,6 @@ fn lines_range(text: &str, start: usize, end: usize) -> std::ops::Range<usize> {
     let from = line_start(text, start);
     let to = if end < start { from } else { line_start(text, end + 1) };
     from..to.max(from)
-}
-
-/// The strip after a release (canvas Agent status, after).
-fn released_text(agent: &str, at: &str) -> String {
-    format!("{agent} released this file at {at}. Its edits stay; undo them with ⌘Z.")
 }
 
 impl QueryTab {
@@ -133,7 +130,7 @@ impl QueryTab {
     /// file at 15:20. Its edits stay; undo them with ⌘Z." until an agent
     /// works here again (or `None` clears it).
     pub fn set_released(&mut self, released: Option<(&str, &str)>, cx: &mut Context<Self>) {
-        let text = released.map(|(agent, at)| released_text(agent, at));
+        let text = released.map(|(agent, at)| (agent.to_string(), at.to_string()));
         if text.is_some() {
             self.agent_strip = None;
             self.agent_chip = None;
@@ -237,34 +234,13 @@ impl QueryTab {
         Ok(LineEdit { removed, added })
     }
 
-    /// After a release: "Yours · Claude Code released this file at 15:20…"
-    /// on the chrome, no chip, no ⋯ (canvas Agent status, after).
-    fn render_released(&self, text: &str, cx: &mut Context<Self>) -> AnyElement {
-        let theme = cx.theme();
-        h_flex()
-            .id("query-agent-released")
-            .test_support()
-            .flex_none()
-            .w_full()
-            .h(rems(2.1333))
-            .px_3()
-            .gap_2()
-            .items_center()
-            .text_size(rems(0.8667))
-            .text_color(theme.foreground)
-            .bg(theme.tab_bar)
-            .border_b_1()
-            .border_color(theme.border)
-            .child(div().flex_none().font_weight(FontWeight::MEDIUM).child("Yours"))
-            .child(div().flex_1().min_w_0().truncate().child(SharedString::from(text.to_string())))
-            .into_any_element()
-    }
-
     pub(super) fn render_agent_strip(&self, cx: &mut Context<Self>) -> Option<AnyElement> {
+        // After a release: "Yours · Claude Code released this file at
+        // 15:20…" on the chrome, no chip, no ⋯ (canvas Agent status, after).
         if self.agent_strip.is_none()
-            && let Some(text) = &self.released
+            && let Some((agent, at)) = &self.released
         {
-            return Some(self.render_released(text, cx));
+            return Some(StripUi::released("query-agent", agent, at).into_any_element());
         }
         let strip = self.agent_strip.as_ref()?;
         // Always allow: what the agent is always allowed (Jnana-wide); the
@@ -272,33 +248,9 @@ impl QueryTab {
         let connection = self.connection(cx);
         let agent_kinds = crate::allow::allowed_kinds(&strip.agent, cx);
         let step = strip.step;
-        let chip = |id: &'static str, text: String, agent: Option<String>, tinted: bool, cx: &mut Context<Self>| {
-            let theme = cx.theme();
-            div()
-                .id(id)
-                .test_support()
-                .flex_none()
-                .h(rems(1.4667))
-                .px_2()
-                .flex()
-                .items_center()
-                .rounded(theme.radius)
-                .border_1()
-                .text_size(rems(0.8))
-                .font_weight(FontWeight::MEDIUM)
-                .cursor_pointer()
-                .when(tinted, |d| d.border_color(jnana_ui::Tone::Agent.line(cx)).bg(jnana_ui::Tone::Agent.tint(cx)).text_color(jnana_ui::Tone::Agent.fg(cx)))
-                .when(!tinted, |d| d.border_color(theme.border).bg(theme.muted).text_color(theme.foreground))
-                .hover(|s| s.opacity(0.85))
-                .tooltip(|window, cx| gpui_kit::component::tooltip::Tooltip::new("Change what this agent is always allowed").build(window, cx))
-                .child(SharedString::from(text))
-                .when_some(connection, |d, connection| {
-                    d.on_click(cx.listener(move |_, _, _, cx| cx.emit(QueryTabEvent::OpenAllowances { connection, agent: agent.clone() })))
-                })
-                .into_any_element()
-        };
-        let agent_chip = agent_kinds.map(|kinds| chip("query-agent-allowed", format!("{}: {kinds}", strip.agent), Some(strip.agent.clone()), true, cx));
-        let state_chip = self.agent_chip.as_ref().map(|c| jnana_ui::agent_status::agent_chip(c, cx));
+        // "Claude Code: writes": what this agent is always allowed; the chip
+        // opens its switches (nothing to open without a connection).
+        let allowed = agent_kinds.map(|kinds| (format!("{}: {kinds}", strip.agent), strip.agent.clone()));
         // ⋯: Show on the Agent page, then Release connection…, which only
         // asks: the app opens the Agent page's confirmation and releases
         // there, never from the strip directly.
@@ -367,63 +319,34 @@ impl QueryTab {
                 }))
                 .child(stop)
         });
-        let agent = jnana_ui::Tone::Agent;
-        let (agent_fg, agent_faint) = (agent.fg(cx), agent.faint(cx));
-        let theme = cx.theme();
-        let first = h_flex()
-                .w_full()
-                .min_h(rems(2.2667))
-                .py_1()
-                .gap_2()
-                .items_center()
-                // The agent's mark opens its AgentDetails, as in Activity.
-                .child(jnana_ui::agent_details("query-agent-details", &strip.agent, cx).trigger(jnana_ui::AgentTrigger::Mark))
-                .child(div().flex_none().text_color(agent_fg).font_weight(FontWeight::SEMIBOLD).child(SharedString::from(strip.agent.clone())))
-                // The whole sentence: it wraps rather than cutting off what
-                // the user should know ("Its edits are undone with ⌘Z").
-                .child(div().id("query-agent-strip-text").test_support().flex_1().min_w_0().whitespace_normal().child(SharedString::from(text)))
-                .children(state_chip)
-                .children(agent_chip)
-                .children(step.map(|s| {
-                    // During a code run the chip names the run's step, as the
-                    // strip's text does ("Code run c17, step 7"); it still
-                    // opens the session's step on the Agent page.
-                    let shown = self.strip_step_label().unwrap_or(s);
-                    Button::new("query-agent-step")
-                        .outline()
-                        .xsmall()
-                        .label(format!("Step {shown}"))
-                        .on_click(cx.listener(move |_, _, _, cx| cx.emit(QueryTabEvent::ShowAgentStep(s))))
-                        .into_any_element()
-                }))
-                .child(more);
-        Some(
-            gpui_kit::component::v_flex()
-                .id("query-agent-strip")
-                .test_support()
-                .flex_none()
-                .w_full()
-                .px_3()
-                .text_size(rems(0.8))
-                .text_color(theme.foreground)
-                .bg(agent_faint)
-                .border_b_1()
-                .border_color(theme.border)
-                .child(first)
-                .children(run_row)
-                .into_any_element(),
-        )
+        // During a code run the chip names the run's step, as the strip's
+        // text does ("Code run c17, step 7"); it still opens the session's
+        // step on the Agent page.
+        let step_label = step.map(|s| (format!("Step {}", self.strip_step_label().unwrap_or(s)), s));
+        let mut ui = StripUi::new("query-agent", strip.agent.clone(), text)
+            .chip(self.agent_chip.clone())
+            .more(more)
+            .run(run_row.map(|r| r.into_any_element()));
+        if let Some((text, agent)) = allowed {
+            let me = cx.entity().downgrade();
+            ui = ui.allowed(text, move |_, _, cx| {
+                let Some(connection) = connection else { return };
+                _ = me.update(cx, |_, cx| cx.emit(QueryTabEvent::OpenAllowances { connection, agent: Some(agent.clone()) }));
+            });
+        }
+        if let Some((label, s)) = step_label {
+            let me = cx.entity().downgrade();
+            ui = ui.step(label, move |_, _, cx| {
+                _ = me.update(cx, |_, cx| cx.emit(QueryTabEvent::ShowAgentStep(s)));
+            });
+        }
+        Some(ui.into_any_element())
     }
 }
 
 #[cfg(test)]
 mod tests {
-    use super::{lines_range, released_text};
-
-    #[test]
-    fn the_released_strip_says_the_edits_stay() {
-        assert_eq!(released_text("Claude Code", "15:20"), "Claude Code released this file at 15:20. Its edits stay; undo them with ⌘Z.");
-    }
+    use super::lines_range;
 
     #[test]
     fn line_ranges_cover_whole_lines() {

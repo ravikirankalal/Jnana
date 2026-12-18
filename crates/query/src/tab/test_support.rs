@@ -24,6 +24,40 @@ use super::QueryTab;
 pub type SimulatedRuns = std::rc::Rc<dyn Fn(&str, Option<usize>, bool) -> Option<Gated<Vec<StreamEvent>>>>;
 
 impl QueryTab {
+    /// The statements (1-based) the panel lists as **not run**, in the
+    /// order it shows them. Summary rows are left out: the per-statement
+    /// sentence differs by reason while the statements do not, so a test
+    /// comparing this with the agent's own list matches on the statements.
+    pub fn not_run_numbers_for_test(&self) -> Vec<usize> {
+        self.not_sent.iter().filter(|r| r.not_run).map(|r| super::not_sent::statement_number(&r.key).1).collect()
+    }
+
+    /// How many cancels the tab has set going, counted as
+    /// [`QueryTab::cancel_by`] is entered. A headless test cannot see a
+    /// cancel reach the server — the request hops to a tokio thread,
+    /// outside gpui's deterministic scheduler — so this is what the Esc
+    /// tests assert on: whether the press started a cancel at all.
+    pub fn cancel_requests_for_test(&self) -> usize {
+        self.cancel_requests
+    }
+
+    /// The tab's own rows in its docked Activity, as title and sentence —
+    /// what Messages used to hold (phase 23).
+    pub fn not_sent_text_for_test(&self, _cx: &mut Context<Self>) -> Vec<String> {
+        self.not_sent.iter().map(|r| format!("{} {}", r.title, r.sentence)).collect()
+    }
+
+    /// Puts the tab in the state a file run is in **between** its
+    /// statements: nothing on the server, the rest about to start, started
+    /// by `agent` (`None`: by the user). The moment a code run ending in it
+    /// must still be able to stop (phase 23).
+    pub fn set_between_statements_for_test(&mut self, agent: Option<&str>, cx: &mut Context<Self>) {
+        self.append_outputs = true;
+        self.run_by = agent.map(str::to_string);
+        self.confirm_stop = Some(super::ConfirmStop { at: 0, rest: 2, prefix: false });
+        cx.notify();
+    }
+
     /// The tab's run waits for a query connection of `connection` (every
     /// one busy), statement `statement` (0-based); nothing is granted until
     /// Cancel ends the wait.
@@ -42,7 +76,7 @@ impl QueryTab {
     /// Puts `handle` in the tab as its running run (no server): closing the
     /// tab, or Cancel, reaches it. `cancel_off`: the connection can't cancel.
     pub fn simulate_running(&mut self, handle: jnana_db::RunHandle, cancel_off: bool, cx: &mut Context<Self>) {
-        self.begin_outputs(1);
+        self.begin_outputs();
         self.run_kind = Some(super::RunKind::Statement);
         self.run_base = Some(0);
         self.running = Some(super::Running {
@@ -67,7 +101,7 @@ impl QueryTab {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
-        self.begin_outputs(total);
+        self.begin_outputs();
         let row_limit = jnana_ui::AppPrefs::global(cx).row_limit();
         for event in events {
             self.apply_stream_event(engine, event, row_limit, window, cx);
@@ -81,7 +115,7 @@ impl QueryTab {
         // This is the run the tab's first load waited for (a test has no
         // connection to connect): it starts, as a real one takes `pending`.
         self.pending = None;
-        self.begin_outputs(1);
+        self.begin_outputs();
         self.run_kind = Some(super::RunKind::Table);
         let row_limit = jnana_ui::AppPrefs::global(cx).row_limit();
         for event in events {
@@ -95,7 +129,7 @@ impl QueryTab {
     /// gutter shows ✓ and ✗ until the next edit.
     pub fn replay_file_run(&mut self, engine: Engine, events: Vec<StreamEvent>, window: &mut Window, cx: &mut Context<Self>) {
         let total = self.statements.len();
-        self.begin_outputs(total);
+        self.begin_outputs();
         self.run_kind = Some(super::RunKind::Script);
         self.run_base = Some(0);
         self.file_marks = true;
@@ -111,7 +145,7 @@ impl QueryTab {
     /// a yes (the question opens; its yes is a no-op here, with no
     /// connection to send to).
     pub fn replay_gate(&mut self, gated: Gated<()>, total: usize, window: &mut Window, cx: &mut Context<Self>) {
-        self.begin_outputs(total);
+        self.begin_outputs();
         match gated {
             Gated::Ran(()) => self.complete_run(total, window, cx),
             Gated::Refused(refusal) => {
@@ -171,7 +205,7 @@ impl QueryTab {
         self.confirm_stop = Some(super::ConfirmStop { at, rest, prefix: at > 0 });
         let mut pending = Some((confirmation, then));
         let mut ask = move |this: &mut Self, window: &mut Window, cx: &mut Context<Self>| {
-            this.begin_outputs(1);
+            this.begin_outputs();
             this.run_kind = Some(super::RunKind::Numbered(at));
             this.run_base = Some(at);
             if let Some((c, then)) = pending.take() {
@@ -183,7 +217,7 @@ impl QueryTab {
             return;
         }
         self.test_continue = Some(Box::new(move |this, _, window, cx| ask(this, window, cx)));
-        self.begin_outputs(at);
+        self.begin_outputs();
         self.run_kind = Some(if at == 1 { super::RunKind::Numbered(0) } else { super::RunKind::Range(0, at - 1) });
         self.run_base = Some(0);
         self.file_marks = true;
@@ -203,7 +237,7 @@ impl QueryTab {
     /// One statement's run, played after its confirmation: its result adds
     /// to a stopped file run's (see `begin_outputs`).
     fn play_one(&mut self, engine: Engine, statement: Option<usize>, events: Vec<StreamEvent>, window: &mut Window, cx: &mut Context<Self>) {
-        self.begin_outputs(1);
+        self.begin_outputs();
         self.run_base = statement;
         let row_limit = jnana_ui::AppPrefs::global(cx).row_limit();
         for event in events {
@@ -249,6 +283,13 @@ impl QueryTab {
             let editor = self.editor.read(cx);
             let text = editor.value().to_string();
             if text.trim().is_empty() {
+                // The real path says "Nothing to run" here; returning in
+                // silence would let a test pass over a case the app
+                // reports, which is the one thing test support must not do.
+                self.next_run_source = None;
+                self.messages = vec![super::Message::new(super::Tone::Info, "Nothing to run", Some("The editor holds no statement at the cursor.".into()))];
+                self.push_not_sent(super::not_sent::nothing_to_run(), cx);
+                cx.notify();
                 return;
             }
             let selection = editor.selected_range();
@@ -266,7 +307,7 @@ impl QueryTab {
             if total == 0 {
                 self.next_run_source = None;
                 self.messages = vec![super::Message::new(super::Tone::Info, "Nothing to run", Some("The editor holds no statement at the cursor.".into()))];
-                self.output_kind = super::OutputKind::Messages;
+                self.push_not_sent(super::not_sent::nothing_to_run(), cx);
                 cx.notify();
                 return;
             }
@@ -293,7 +334,7 @@ impl QueryTab {
         self.last_script = Some(script.clone());
         self.run_notice = None;
         self.next_run_source = None;
-        self.begin_outputs(total);
+        self.begin_outputs();
         self.run_kind = Some(kind);
         self.run_base = base;
         self.file_marks = matches!(kind, super::RunKind::Script | super::RunKind::Range(..)) || (self.file_marks && self.stmt_offset > 0);
@@ -307,6 +348,13 @@ impl QueryTab {
             }
             Some(Gated::Refused(refusal)) => {
                 self.show_refusal(&refusal, cx);
+                // The same listing the real path does, so a test sees what
+                // the app does (phase 23): the statements behind the refused
+                // one never reached the server.
+                if let Some(run_base) = self.run_base {
+                    let ran = self.outputs.len();
+                    self.push_not_run_after(run_base + ran, total.saturating_sub(ran + 1), super::not_sent::Unsent::Refused, cx);
+                }
                 self.complete_run(total, window, cx);
             }
             Some(Gated::NeedsConfirmation(confirmation)) => {

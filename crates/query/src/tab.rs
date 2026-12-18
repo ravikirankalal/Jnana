@@ -1,5 +1,10 @@
-//! A query tab: the SQL editor over the output (results grid, messages,
-//! activity), running statements on the tab's connection.
+//! A query tab: the SQL editor over the output (the results grid, and the
+//! plan after an Explain), running statements on the tab's connection.
+//!
+//! Phase 23 took away the Messages and Activity destinations: this tab's
+//! Activity is the panel docked under the grid, in the table tab's corner,
+//! and everything that used to be a message is a row in it — under the run
+//! that produced it, or as one of the tab's own rows ([`not_sent`]).
 
 use gpui_kit::base::TestSupportExt as _;
 use std::cell::Cell;
@@ -11,7 +16,6 @@ use std::time::Duration;
 
 use gpui_kit::component::button::{Button, ButtonVariants as _};
 use gpui_kit::base::SelectableText;
-use gpui_kit::component::clipboard::Clipboard;
 use gpui_kit::component::input::{
     Editor, EditorState, Enter as InputEnter, Escape as InputEscape, GutterDecoration, GutterDecorationCollection, IndentInline,
     InputEvent, MoveDown, MoveEnd, MoveRight, MoveToNextWord, MoveUp, RangeDecoration, RangeDecorationCollection,
@@ -33,7 +37,7 @@ use gpui_kit::{
 };
 use jnana_connections::{ConnStatus, ConnectionRegistry, RegistryEvent, SessionKey};
 use jnana_db::{
-    AcquireError, CancelPath, CancelUnavailable, Engine, Epoch, ErrorKind, Gated, Plan, ResultSet, RunHandle, RunRequest, StreamEvent, StreamOutcome,
+    AcquireError, CancelPath, CancelUnavailable, CancelledBy, Engine, Epoch, ErrorKind, Gated, Plan, ResultSet, RunHandle, RunRequest, StreamEvent, StreamOutcome,
     Lease, TxnId, UserSession, fmt,
 };
 use jnana_ui::{AppIcon, AppPrefs, OutputDock, PaneLayout, Shortcut};
@@ -49,7 +53,7 @@ use crate::complete::SqlCompletions;
 use crate::export::ExportFormat;
 use crate::formats::{FormatOptions, ResultRows, TextFormat};
 use crate::plan::PlanGrid;
-use crate::logic::{RunTally, StepMark, derive_title, export_table_name, extra_keyword_ranges, format_sql, quoted_ident_ranges};
+use crate::logic::{derive_title, export_table_name, extra_keyword_ranges, format_sql, quoted_ident_ranges};
 use crate::messages::{self, Message, Tone};
 use crate::pins;
 use crate::file::ScriptFile;
@@ -66,7 +70,6 @@ pub use gate_ui::{confirmation_buttons, confirmation_question, CONFIRM_CANCEL};
 mod gutter;
 mod history_ui;
 use history_ui::editor_context_menu;
-pub use history_ui::ShowStatementHistory;
 mod session_ui;
 pub use gutter::GutterBadge;
 pub use session_ui::{LostStrip, NotRestored, Replay};
@@ -75,6 +78,7 @@ mod names_ui;
 pub use names_ui::AgentNameOutcome;
 mod statements_dialog;
 mod docked;
+pub(crate) mod not_sent;
 mod table_tab;
 mod waiting;
 #[cfg(test)]
@@ -110,12 +114,6 @@ const TABLE_TAB_CONTEXT: &str = jnana_ui::actions::TABLE_CONTEXT;
 
 /// How long the Copy button says what it copied.
 const COPIED_FOR: Duration = Duration::from_secs(2);
-
-/// Height of one statement row in the opened "Ran n statements" list (rem).
-const RUN_STEP_HEIGHT: f32 = 1.625;
-/// Statement rows the opened list shows before it scrolls, so the grid
-/// below keeps its room.
-const RUN_STEPS_VISIBLE: f32 = 8.;
 
 /// The SQL editor's rows: 20 px for the default 13 px font, in proportion
 /// for other sizes.
@@ -159,10 +157,6 @@ pub enum QueryTabEvent {
     /// A tab link in the waiting panel: the window brings that tab to the
     /// front.
     ShowTab(gpui_kit::EntityId),
-    /// "Show result history" ([`ShowStatementHistory`]): the window opens the run
-    /// history of `key` (the statement at the cursor, or the shown result's)
-    /// on `connection`; `sql` is that statement, for a history with no runs.
-    ShowHistory { connection: Uuid, key: jnana_db::history::QueryKey, sql: String },
     /// The agent strip's Step chip: the window shows that step on the
     /// Agent page.
     ShowAgentStep(u32),
@@ -195,11 +189,16 @@ pub enum QueryTabEvent {
 }
 
 /// Which output the lower pane shows.
+///
+/// Phase 23 emptied `Messages` and removed it, with `Activity`: what the
+/// server said sits under the run that produced it in this tab's docked
+/// Activity, what was never sent has its own rows there, and a
+/// transaction's end has a row of its own ([`not_sent`]). The docked panel
+/// *is* this tab's Activity, in the table tab's corner, so neither needs a
+/// destination any more.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum OutputKind {
     Results,
-    Messages,
-    Activity,
     /// Shown once a plan has been explained.
     Plan,
 }
@@ -493,10 +492,6 @@ pub struct QueryTab {
     /// Where the next run comes from instead of the tab (a palette run):
     /// kept while the run waits for a connection, cleared once it is sent.
     next_run_source: Option<jnana_db::history::RunSource>,
-    /// Runs History holds of the shown result's statement (the receipt's
-    /// History button), and the read of it under way.
-    history_count: Option<(jnana_db::history::QueryKey, u64)>,
-    history_count_task: Option<Task<()>>,
     /// The window the tab lives in, to reload text the watcher reports.
     window_handle: gpui_kit::AnyWindowHandle,
     /// What each run asked for (the SQL of a table query, else the kind), so
@@ -547,8 +542,18 @@ pub struct QueryTab {
     /// The log, so the tab draws again when its Activity count changes.
     _docked_log: Option<Subscription>,
     docked_seen: usize,
+    /// How each transaction this tab's runs wrote in ended, so the panel can
+    /// mark their rows (phase 23). Shared with the pane's own closure.
+    txn_endings: docked::TxnEndings,
     docked_open: bool,
     docked_focus: FocusHandle,
+    /// How many times a cancel has been asked for, counted the moment
+    /// [`Self::cancel_by`] is entered. The request itself hops to a tokio
+    /// thread (`jnana_ui::on_tokio`), which is outside gpui's deterministic
+    /// test scheduler, so a headless test cannot observe whether a cancel
+    /// reached the server — only whether the tab set one going. That is the
+    /// question Esc raises, so this counter is what the Esc tests assert on.
+    cancel_requests: usize,
     /// The running Explain's handle (dropping it cancels the Explain).
     explain_run: Option<RunHandle>,
     connection: Option<Uuid>,
@@ -561,7 +566,37 @@ pub struct QueryTab {
     panel: PanelSize,
     outputs: Vec<StatementOutput>,
     selected_output: usize,
+    /// The rows of the last run that returned any, kept while a later run
+    /// failed without rows of its own (phase 23, q23-run-failed). The grid
+    /// goes on showing them rather than throwing away what the user was
+    /// reading; `stale` says they are not this run's, and the bottom line
+    /// says when they are from so they can never pass for fresh ones.
+    kept: Option<StatementOutput>,
+    /// When the rows the grid shows landed ("15:18").
+    rows_at: Option<SharedString>,
+    /// The grid shows [`Self::kept`], not this run's output.
+    stale: bool,
+    /// The rows in the grid were read inside a transaction the server
+    /// rolled back (phase 23): what they showed never became true, and the
+    /// bottom line has to say so for as long as they are on screen.
+    rows_rolled_back: bool,
+    /// The rows were read inside a transaction whose COMMIT was on the wire
+    /// when the session ended (phase 23): they may be true and may not.
+    rows_commit_unknown: bool,
+    /// What this tab has to say, **for the agent**. Since phase 23 it is no
+    /// longer drawn anywhere: the user reads the docked panel instead. It
+    /// is not dead state — `agents/file_tools.rs` builds a tool's answer
+    /// from it and `automation/query.rs` exports it, so this is how an
+    /// agent is told what happened.
+    ///
+    /// That makes it a duty rather than a leftover: anything written to the
+    /// panel is written here too, and in the same words. If the two drift,
+    /// the agent is told something the user cannot see — which is the one
+    /// failure this whole phase exists to remove. Add to both, never one.
     messages: Vec<Message>,
+    /// The tab's own rows in its docked Activity: what this run never sent
+    /// (phase 23). Never written to the statement log; see [`not_sent`].
+    not_sent: Vec<not_sent::NotSentRow>,
     /// The Activity pane the shell registered (none in a bare test app).
     activity: Option<jnana_ui::panes::ActivityPane>,
     running: Option<Running>,
@@ -596,10 +631,6 @@ pub struct QueryTab {
     custom_title: Option<SharedString>,
     /// Long lines wrap in the editor.
     word_wrap: bool,
-    /// The status row over the output is open to its statements.
-    steps_open: bool,
-    /// Statements the last run was asked to send.
-    run_total: usize,
     /// The Results output shows the selected result as text.
     raw: bool,
     raw_format: TextFormat,
@@ -653,9 +684,10 @@ pub struct QueryTab {
     merge_note: Option<SharedString>,
     /// The merge note was shown once already.
     merge_note_told: bool,
-    /// After a release: "Claude Code released this file at 15:20. Its
-    /// edits stay; undo them with ⌘Z." in place of the agent's strip.
-    released: Option<String>,
+    /// After a release, the agent and the time it let go ("Claude Code",
+    /// "15:20"): the strip then says the file is the user's again, in
+    /// [`jnana_ui::system::released_text`]'s words.
+    released: Option<(String, String)>,
     /// The statement the last lost session had in flight, as it said.
     lost_in_flight: Option<jnana_db::InFlight>,
     /// Writes of the transaction the last lost session took with it.
@@ -803,8 +835,6 @@ impl QueryTab {
             file_detached: false,
             scratch: false,
             next_run_source: None,
-            history_count: None,
-            history_count_task: None,
             window_handle: window.window_handle(),
             #[cfg(any(test, feature = "test-support"))]
             run_requests: Vec::new(),
@@ -821,7 +851,13 @@ impl QueryTab {
             panel: PanelSize::Normal,
             outputs: Vec::new(),
             selected_output: 0,
+            kept: None,
+            rows_at: None,
+            stale: false,
+            rows_rolled_back: false,
+            rows_commit_unknown: false,
             messages: Vec::new(),
+            not_sent: Vec::new(),
             activity,
             running: None,
             pending: None,
@@ -848,7 +884,9 @@ impl QueryTab {
             docked: None,
             _docked_log: None,
             docked_seen: 0,
+            txn_endings: Default::default(),
             docked_open: false,
+            cancel_requests: 0,
             docked_focus: cx.focus_handle(),
             explain_run: None,
             last_script: None,
@@ -856,8 +894,6 @@ impl QueryTab {
             suggest: ghost::EditorSuggest::new(completions, strike),
             custom_title: None,
             word_wrap: false,
-            steps_open: false,
-            run_total: 0,
             raw: false,
             raw_format: TextFormat::TextTable,
             raw_wrap: false,
@@ -1088,6 +1124,24 @@ impl QueryTab {
         // Between a file run's first statements and the one it stopped
         // at, it is still running.
         self.running.is_some() || self.append_outputs
+    }
+
+    /// Whether a run an **agent** started is going here now (phase 23): a
+    /// code run that ends stops its own statements, and a run the user
+    /// started in the same tab is theirs and carries on.
+    ///
+    /// Both halves matter. `run_by` names who started the current *or last*
+    /// run, so it outlives the run that set it: without the first half this
+    /// would still say "the agent's" while the user's next run was going,
+    /// and stopping that would take the user's work for an agent's.
+    ///
+    /// It uses [`Self::is_running`], not `running.is_some()`, so a file run
+    /// between its statements still counts: nothing is on the server for
+    /// that moment, but the rest of the run is about to start, and a code
+    /// run ending in the gap would otherwise leave it to run on afterwards.
+    /// The gap cannot catch a user's run, which has no `run_by`.
+    pub fn is_agent_run(&self) -> bool {
+        self.is_running() && self.run_by.is_some()
     }
 
     /// The connection this tab runs on: its own, else the active one.
@@ -1336,6 +1390,42 @@ impl QueryTab {
         self.output_kind
     }
 
+    /// Why the rows the grid shows are not to be read as current (phase
+    /// 23); `None` when they are. A rollback outranks a failed run: rows
+    /// read inside a transaction the server undid never became true at all,
+    /// while kept rows were true once, at the time the line gives.
+    pub fn stale_rows(&self) -> Option<crate::table_query::StaleRows> {
+        // An unknown COMMIT outranks a rollback, which outranks a failed
+        // run: each is a stronger claim about the rows than the next, and
+        // the line may only make the one that is certain. "Rolled back"
+        // over an unknown COMMIT would be a guess presented as a fact.
+        if self.rows_commit_unknown {
+            return Some(crate::table_query::StaleRows::CommitUnknown);
+        }
+        if self.rows_rolled_back {
+            return Some(crate::table_query::StaleRows::RolledBack);
+        }
+        let at = self.rows_at.clone().filter(|_| self.stale)?;
+        Some(crate::table_query::StaleRows::LastRunFailed { at })
+    }
+
+    /// When the rows the grid shows landed, while they are an earlier run's
+    /// kept after a failure (phase 23, q23-run-failed); `None` when the grid
+    /// shows this run's own rows, or none.
+    pub fn stale_rows_at(&self) -> Option<&SharedString> {
+        if self.stale { self.rows_at.as_ref() } else { None }
+    }
+
+    /// Whether the grid area shows rows at all (this run's, or kept ones).
+    pub fn shows_rows(&self) -> bool {
+        self.selected_table().is_some()
+    }
+
+    /// Whether this tab's own Activity is docked open under the grid.
+    pub fn docked_open(&self) -> bool {
+        self.docked_open
+    }
+
     /// The Messages entries, oldest first.
     pub fn messages(&self) -> &[Message] {
         &self.messages
@@ -1464,7 +1554,7 @@ impl QueryTab {
                     }
                     Err(e) => {
                         let what = if analyze { "Explain analyze failed" } else { "Explain failed" };
-                        this.show_problem(what, Some(format!("{e:#}")), cx);
+                        this.show_driver_problem(what, format!("{e:#}"), None, cx);
                     }
                 }
                 cx.notify();
@@ -1572,7 +1662,7 @@ impl QueryTab {
 
     fn acquire_failed(&mut self, e: AcquireError, cx: &mut Context<Self>) {
         match e {
-            AcquireError::Open(e) => self.show_problem("Couldn’t open a connection", Some(e), cx),
+            AcquireError::Open(e) => self.show_driver_problem("Couldn’t open a connection", e, None, cx),
             AcquireError::Closed => self.show_problem("Not connected", Some("Connect, then run again.".into()), cx),
         }
     }
@@ -1594,6 +1684,25 @@ impl QueryTab {
     /// How long the tab's run has waited for a connection.
     pub fn waited(&self) -> Option<Duration> {
         self.waiting.as_ref().map(|w| w.since.elapsed())
+    }
+
+    /// True while a run of this tab is held waiting for its connection to
+    /// come up: the user asked to run, the connection was `Connecting`, and
+    /// the run is kept until it is `Connected` or `Failed`.
+    ///
+    /// Not the same wait as [`Self::waiting_for`], which is the queue for a
+    /// busy query connection. A run in either wait has sent nothing.
+    ///
+    /// `run_file` needs this because such a run is not
+    /// [`Self::is_running`] — nothing is on the server yet — so without it
+    /// a connect slower than its two seconds reads as a part that finished,
+    /// and the agent is told nothing went wrong while the connect is still
+    /// going (QA 24d). It reads false the moment the tab stops waiting,
+    /// whichever way: connected, failed, left ([`Self::leave_run`]) or
+    /// cancelled ([`Self::cancel_by`], which Esc reaches), so a run_file
+    /// never waits on a connection the user has already abandoned.
+    pub fn is_waiting_for_connection(&self) -> bool {
+        self.pending.is_some()
     }
 
     /// Drops the tab's run (cancelled, then it drains) and its wait for a
@@ -1871,12 +1980,39 @@ impl QueryTab {
         self.cursor_statement.map(|ix| ix + 1)
     }
 
-    /// Asks the server to cancel the running statement. The run ends when the
-    /// server answers the statement with its cancellation error.
+    /// The user asks to stop the running statement: Esc, the stop button,
+    /// the gutter's stop. The run ends when the server answers the statement
+    /// with its cancellation error.
     pub fn cancel(&mut self, cx: &mut Context<Self>) {
+        self.cancel_by(CancelledBy::User, cx);
+    }
+
+    /// [`Self::cancel`], saying who asked. Activity then says it on the
+    /// stopped statement's row ("Stopped by you", "Stopped by LedgerBot"),
+    /// so a stop is never credited to someone who did not ask for it
+    /// (phase 23). The agent's **registered** name, never an MCP client's.
+    pub fn cancel_by(&mut self, by: CancelledBy, cx: &mut Context<Self>) {
+        // Counted here, before any early return and before the hop to
+        // tokio: this is the moment the tab decided to cancel, and the only
+        // point a headless test can see.
+        self.cancel_requests += 1;
         self.pending = None;
         if self.waiting.is_some() {
             self.end_wait(cx);
+            return;
+        }
+        // A file run between its statements: nothing is on the server to
+        // cancel, but the rest is about to start, and letting it would be a
+        // statement running after the run that owns it has ended — an
+        // agent's work with no agent behind it and nothing on screen to
+        // explain it. Ending the continuation is the cancel, here.
+        if self.running.is_none() && std::mem::take(&mut self.append_outputs) {
+            if let Some(stop) = self.confirm_stop.take() {
+                // What it would have run is listed as not run, as always.
+                self.push_not_run_after(stop.at, stop.rest, not_sent::Unsent::Stopped, cx);
+            }
+            cx.emit(QueryTabEvent::RunningChanged);
+            cx.notify();
             return;
         }
         // Cancel unavailable: the button is off and Esc does nothing.
@@ -1889,7 +2025,7 @@ impl QueryTab {
         }
         let Some(canceller) = running.handle.as_ref().map(RunHandle::canceller) else { return };
         running.cancelling = true;
-        let request = jnana_ui::on_tokio(cx, async move { canceller.cancel().await });
+        let request = jnana_ui::on_tokio(cx, async move { canceller.cancel_by(by).await });
         cx.spawn(async move |this, cx| {
             let result = request.await;
             _ = this.update(cx, |this, cx| {
@@ -1968,15 +2104,45 @@ impl QueryTab {
             }
             ConnStatus::Failed(e) => {
                 self.pending = None;
-                self.show_problem("Couldn’t connect", Some(e), cx);
+                // Named, as board q23-not-sent shows: with several
+                // connections open, "Couldn't connect" alone doesn't say
+                // which one wouldn't (QA 24).
+                let title = match ConnectionRegistry::global(cx).read(cx).profile(*id).map(|p| p.display_name()) {
+                    Some(name) if !name.is_empty() => format!("Couldn’t connect to {name}"),
+                    _ => "Couldn’t connect".to_string(),
+                };
+                // The statement the run would have sent first, under the
+                // row: the summary row stands for statement 1, so without
+                // it the user is told a statement wasn't sent and never
+                // shown which (QA 24).
+                let sql = match kind {
+                    RunKind::Numbered(n) => self.statement_sql(n, cx),
+                    RunKind::Range(first, _) => self.statement_sql(first, cx),
+                    RunKind::Script => self.statement_sql(0, cx),
+                    RunKind::Statement | RunKind::Table => None,
+                };
+                self.show_driver_problem(&title, e, sql, cx);
             }
             _ => {}
         }
     }
 
+    /// Jnana itself stopped the run, in Jnana's own words ("Choose a
+    /// connection first"). Nothing was sent, so there is no run row to read
+    /// it under: the tab says it in its own Activity (phase 23).
     fn show_problem(&mut self, title: &str, body: Option<String>, cx: &mut Context<Self>) {
-        self.messages = vec![Message::new(Tone::Error, title, body).with_problem(messages::Problem::Connect)];
-        self.output_kind = OutputKind::Messages;
+        self.messages = vec![Message::new(Tone::Error, title, body.clone()).with_problem(messages::Problem::Connect)];
+        self.push_not_sent(not_sent::jnana_problem(title, body.as_deref()), cx);
+        cx.notify();
+    }
+
+    /// A connect that failed: the driver's own text, quoted as the
+    /// driver's, with Reconnect and run again (phase 23). `sql`: the
+    /// statement that never went, under the row as board `q23-not-sent`
+    /// shows and as a refusal's row already does (QA 24).
+    fn show_driver_problem(&mut self, title: &str, error: String, sql: Option<String>, cx: &mut Context<Self>) {
+        self.messages = vec![Message::new(Tone::Error, title, Some(error.clone())).with_problem(messages::Problem::Connect)];
+        self.push_not_sent(not_sent::from_driver(title, &error).statement(sql), cx);
         cx.notify();
     }
 
@@ -2136,7 +2302,10 @@ impl QueryTab {
                 ConnStatus::Connecting => self.pending = Some(kind),
                 ConnStatus::Failed(e) => {
                     self.pending = Some(kind);
-                    self.messages = vec![Message::new(Tone::Info, "Reconnecting…", Some(e))];
+                    self.messages = vec![Message::new(Tone::Info, "Reconnecting…", Some(e.clone()))];
+                    // One row for the connection's state: it becomes
+                    // "Reconnected", or the driver's failure (phase 23).
+                    self.push_not_sent(not_sent::reconnecting(&e), cx);
                     connections.update(cx, |c, cx| c.connect(id, cx));
                 }
                 _ => {
@@ -2195,7 +2364,8 @@ impl QueryTab {
         // The user's rule: a file run stops at the first statement the gate
         // asks about (no WHERE, one that commits by itself). The statements
         // before it run; it runs alone behind the question; nothing after
-        // it runs, whatever the answer, and Messages say so.
+        // it runs, whatever the answer, and each one that didn't gets its
+        // own "Not run" row (phase 23).
         let file_run = match kind {
             RunKind::Script => Some((0, self.statements.len().saturating_sub(1))),
             RunKind::Range(first, last) => Some((first, last)),
@@ -2286,7 +2456,7 @@ impl QueryTab {
         if total == 0 {
             self.next_run_source = None;
             self.messages = vec![Message::new(Tone::Info, "Nothing to run", Some("The editor holds no statement at the cursor.".into()))];
-            self.output_kind = OutputKind::Messages;
+            self.push_not_sent(not_sent::nothing_to_run(), cx);
             cx.notify();
             return;
         }
@@ -2358,7 +2528,7 @@ impl QueryTab {
                 }
             }
         });
-        self.begin_outputs(total);
+        self.begin_outputs();
         self.run_kind = Some(kind);
         self.run_base = base;
         self.file_marks = matches!(kind, RunKind::Script | RunKind::Range(..)) || (self.file_marks && self.stmt_offset > 0);
@@ -2377,24 +2547,31 @@ impl QueryTab {
         cx.notify();
     }
 
-    /// Clears the last run's output for a run of `total` statements.
-    fn begin_outputs(&mut self, total: usize) {
+    /// Clears the last run's output.
+    fn begin_outputs(&mut self) {
         // The statement a file run stopped at adds its result after the
         // ones before it.
         if std::mem::take(&mut self.append_outputs) {
             self.stmt_offset = self.outputs.len();
-            self.run_total = self.outputs.len() + total;
             self.table_subscription = None;
             return;
         }
         self.stmt_offset = 0;
+        // The last rows stay on screen if this run fails without rows of its
+        // own (phase 23); `complete_run` decides.
+        self.kept = self.outputs.iter().rposition(|o| matches!(o.body, OutputBody::Rows(_))).map(|ix| self.outputs.remove(ix)).or(self.kept.take());
+        self.stale = false;
+        // A new run reads again: whatever the rolled-back transaction held
+        // is no longer what the grid is about to show.
+        self.rows_rolled_back = false;
+        self.rows_commit_unknown = false;
         self.outputs.clear();
         self.run_sent = 0;
         self.selected_output = 0;
         self.table_subscription = None;
         self.messages.clear();
-        self.run_total = total;
-        self.steps_open = false;
+        // The tab's own rows belong to one run, as its messages do.
+        self.clear_not_sent();
         // A run's output is the next thing to read.
         if self.panel == PanelSize::Collapsed {
             self.panel = PanelSize::Normal;
@@ -2412,6 +2589,18 @@ impl QueryTab {
                     return;
                 }
                 self.show_refusal(&refusal, cx);
+                // A refusal partway through a file stops the rest, and
+                // `complete_run`'s "Not run" rows are only written when a
+                // statement *failed* — nothing here did, so without this the
+                // statements behind the refused one would be listed nowhere
+                // (phase 23: what didn't run is listed as not run). The
+                // refused statement has the refusal's own row; these are the
+                // ones that never got that far. Keyed by statement number,
+                // so they replace rather than repeat.
+                if let Some(base) = self.run_base {
+                    let ran = self.outputs.len();
+                    self.push_not_run_after(base + ran, relaunch.total.saturating_sub(ran + 1), not_sent::Unsent::Refused, cx);
+                }
                 self.complete_run(relaunch.total, window, cx);
             }
             Gated::NeedsConfirmation(confirmation) => {
@@ -2613,6 +2802,9 @@ impl QueryTab {
                 if !failed || stop.rest > 0 {
                     self.messages.push(messages::stopped_at_confirmation(stop.at + 1, stop.rest, true));
                 }
+                // The asked statement ran, so it has a run row of its own;
+                // the ones behind it never reached the server (phase 23).
+                self.push_not_run_after(stop.at, stop.rest, not_sent::Unsent::Confirmation, cx);
             }
             None => {}
         }
@@ -2626,11 +2818,44 @@ impl QueryTab {
         self.move_when_idle(cx);
         if failed && let Some(note) = messages::script_stopped(self.outputs.len(), total) {
             self.messages.push(note);
+            // The statements behind the one that stopped the run never
+            // reached the server: one "Not run" row each, so the user sees
+            // which they were and not only how many (phase 23,
+            // q23-agent-in-file).
+            if let Some(base) = self.run_base {
+                let ran = self.outputs.len();
+                self.push_not_run_after(base + ran.saturating_sub(1), total - ran, not_sent::Unsent::Failed, cx);
+            }
         }
         // Show the last result with rows: in a script that is usually the one asked for.
         let last_rows = self.outputs.iter().rposition(|o| matches!(o.body, OutputBody::Rows(_)));
+        // The grid keeps the last good rows when this run failed without
+        // any of its own (phase 23, q23-run-failed). It does not clear:
+        // what the user was reading survives an error that already has its
+        // own place, and the bottom line labels the rows with their time.
+        match last_rows {
+            Some(_) => {
+                self.kept = None;
+                self.stale = false;
+                self.rows_at = Some(SharedString::from(chrono::Local::now().format("%H:%M").to_string()));
+            }
+            // A table tab shows what its load ran into in place of the grid
+            // (TT12); keeping rows is the query tab's answer (q23-run-failed).
+            None if failed && self.kept.is_some() && !self.is_table_tab() => self.stale = true,
+            None => {
+                self.kept = None;
+                self.stale = false;
+                self.rows_at = None;
+            }
+        }
         self.select_output(last_rows.unwrap_or(self.outputs.len().saturating_sub(1)), window, cx);
-        self.output_kind = if failed || last_rows.is_none() { OutputKind::Messages } else { OutputKind::Results };
+        // A run's results are the next thing to read.
+        self.output_kind = OutputKind::Results;
+        // A failure opens this tab's Activity on its row (phase 23): the
+        // server's words live under the run that produced them.
+        if failed && !self.is_table_tab() {
+            self.open_docked(cx);
+        }
 
         self.after_run(cx);
         cx.emit(QueryTabEvent::RunningChanged);
@@ -2640,7 +2865,6 @@ impl QueryTab {
     fn select_output(&mut self, ix: usize, window: &mut Window, cx: &mut Context<Self>) {
         self.selected_output = ix;
         self.context_menu = None;
-        self.refresh_history_count(cx);
         self.table_subscription = self.selected_table().map(|table| {
             cx.subscribe_in(&table, window, |this, table, event: &TableEvent, window, cx| match event {
                 TableEvent::RightClickedCell(_, _) => this.open_cell_menu(table.clone(), window, cx),
@@ -2660,9 +2884,10 @@ impl QueryTab {
                 _ => cx.notify(),
             })
         });
-        // The controls around the grid follow the result shown.
+        // The controls around the grid follow the result shown (the kept
+        // rows of an earlier run, while this one failed without any).
         if let Some(table) = self.selected_table()
-            && let Some(output) = self.outputs.get(ix)
+            && let Some(output) = self.shown_output()
         {
             let from_table = self.results_from_table_query();
             let (statement, sql, engine) = (output.statement, output.sql.clone(), output.engine);
@@ -2672,8 +2897,15 @@ impl QueryTab {
         cx.notify();
     }
 
+    /// The result the grid area shows: this run's selected output, or the
+    /// rows kept from an earlier run while the last run failed without any
+    /// of its own (phase 23).
+    fn shown_output(&self) -> Option<&StatementOutput> {
+        if self.stale { self.kept.as_ref() } else { self.outputs.get(self.selected_output) }
+    }
+
     fn selected_table(&self) -> Option<Entity<TableState<ResultsGrid>>> {
-        match &self.outputs.get(self.selected_output)?.body {
+        match &self.shown_output()?.body {
             OutputBody::Rows(t) => Some(t.clone()),
             _ => None,
         }
@@ -3086,6 +3318,15 @@ impl QueryTab {
             } else {
                 cx.propagate();
             }
+        } else if self.docked_open {
+            // The panel's header promises "Esc closes", and until phase 23's
+            // QA that was true only with the keyboard inside it — which it
+            // usually is not, since every row the tab writes opens the panel
+            // without taking focus. So a user following the hint cancelled
+            // their run instead. Now the first Esc closes the panel from
+            // anywhere in the tab and starts no cancel; the second, with the
+            // panel closed, cancels as it always did (the user's decision).
+            self.toggle_docked(window, cx);
         } else if self.waiting.is_some() {
             self.end_wait(cx);
         } else if self.running.is_some() || self.pending.is_some() {
@@ -3101,14 +3342,12 @@ impl QueryTab {
 
     fn render_output_bar(&self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let theme = cx.theme().clone();
-        // A quiet count right after the label, part of the tab's text.
-        let count = |text: String| div().ml_1p5().text_xs().text_color(theme.muted_foreground).child(text);
-        let activity_count = self.activity.as_ref().map_or(0, |a| (a.count)(cx));
+        // The Messages and Activity badge counts are gone with their tabs
+        // (phase 23); the Activity count now rides on the bottom line's
+        // toggle, where the panel it counts actually is.
         let selected = match self.output_kind {
             OutputKind::Results => 0,
-            OutputKind::Messages => 1,
-            OutputKind::Activity => 2,
-            OutputKind::Plan => 3,
+            OutputKind::Plan => 1,
         };
         let entity = cx.entity().downgrade();
         let waiting = self.render_waiting_status(cx);
@@ -3127,14 +3366,14 @@ impl QueryTab {
             .w_full()
             .selected_index(selected)
             .child(Tab::new().label("Results"))
-            .child(Tab::new().label("Messages").when(!self.messages.is_empty(), |t| t.child(count(self.messages.len().to_string()))))
-            .child(Tab::new().label("Activity").when(activity_count > 0, |t| t.child(count(fmt::count(activity_count as u64)))))
+            // Messages and Activity are gone (phase 23): what the server
+            // said sits under its own run in the docked panel, and that
+            // panel is this tab's Activity. Plan still needs a tab of its
+            // own, so Results keeps one as the way back to it.
             .when(self.plan.is_some(), |bar| bar.child(Tab::new().label("Plan")))
             .on_click(move |ix, _, cx| {
                 let kind = match ix {
                     0 => OutputKind::Results,
-                    1 => OutputKind::Messages,
-                    2 => OutputKind::Activity,
                     _ => OutputKind::Plan,
                 };
                 _ = entity.update(cx, |this, cx| this.set_output_kind(kind, cx));
@@ -3144,9 +3383,6 @@ impl QueryTab {
                     .gap_1()
                     .px_1p5()
                     .items_center()
-                    // Docked beside the editor the row is narrow: the status row
-                    // lists the statements instead.
-                    .when(self.shows_output_picker() && !self.is_narrow(cx), |this| this.child(self.render_output_picker(cx)))
                     .when(self.output_kind == OutputKind::Results, |this| this.child(self.results_ui.read(cx).find_bar().clone()))
                     .children(status)
                     .child(self.render_panel_controls(cx)),
@@ -3234,60 +3470,6 @@ impl QueryTab {
         cx.notify();
     }
 
-    /// "Statement 3 of 5": the shown result's statement, numbered as in the
-    /// file when it is one of the file's statements, else within the run.
-    fn output_label(&self, ix: usize) -> (usize, usize) {
-        match self.outputs.get(ix).and_then(|o| o.statement) {
-            Some(statement) if self.statements.len() > statement => (statement + 1, self.statements.len()),
-            _ => (ix + 1, self.outputs.len()),
-        }
-    }
-
-    /// Whether the output row lists the run's results: a run of several, or
-    /// one statement of a file that has several.
-    fn shows_output_picker(&self) -> bool {
-        self.outputs.len() > 1
-            || (self.statements.len() > 1 && self.outputs.get(self.selected_output).is_some_and(|o| o.statement.is_some()))
-    }
-
-    fn render_output_picker(&self, cx: &mut Context<Self>) -> impl IntoElement {
-        let current = &self.outputs[self.selected_output];
-        let (number, total) = self.output_label(self.selected_output);
-        let label = format!("Statement {number} of {total}");
-        let items: Vec<(usize, String)> = self
-            .outputs
-            .iter()
-            .enumerate()
-            .map(|(i, o)| {
-                // A named statement reads by its name (phase 12, board FileScript).
-                let name = o.statement.and_then(|ix| self.statements.get(ix)).and_then(|s| s.name());
-                let summary = output_summary(o, cx);
-                let text = match name {
-                    Some(name) => format!("{}  {name} · {summary}", self.output_label(i).0),
-                    None => format!("{}  {summary}", self.output_label(i).0),
-                };
-                (i, text)
-            })
-            .collect();
-        let entity = cx.entity().downgrade();
-        Button::new("output-picker")
-            .small()
-            .ghost()
-            .label(label)
-            .dropdown_caret(true)
-            .tooltip(SharedString::from(single_line(&current.sql, 120)))
-            .dropdown_menu(move |mut menu, _, _| {
-                for (i, text) in &items {
-                    let i = *i;
-                    let entity = entity.clone();
-                    menu = menu.item(PopupMenuItem::new(text.clone()).on_click(move |_, window, cx| {
-                        _ = entity.update(cx, |this, cx| this.select_output(i, window, cx));
-                    }));
-                }
-                menu
-            })
-    }
-
     /// "Running statement 3…" while a statement of the file runs (else
     /// "Running…"), "Cancelling…" once cancel was asked. No row count or
     /// clock: the rows shown may be an earlier statement's, and the gutter's
@@ -3344,19 +3526,16 @@ impl QueryTab {
                             .tooltip_with_action("Show raw results", &ToggleRawResults, Some(QUERY_CONTEXT))
                             .on_click(cx.listener(|this, _, window, cx| this.toggle_raw(window, cx))),
                     )
-                    .child(self.render_copy_button(n, selected, cx))
-                    .children(self.render_history_button(cx));
+                    .child(self.render_copy_button(n, selected, cx));
                 row = row.when(!self.is_narrow(cx), |row| row.child(self.render_export_button(cx)));
             }
             OutputBody::Affected(n) => {
                 row = row.child(text(format!("{} {}", fmt::count(*n), if *n == 1 { "row affected" } else { "rows affected" }))).child(duration);
-                row = row.children(self.render_history_button(cx));
             }
             OutputBody::Error => {
                 row = row
                     .child(h_flex().px_1().gap_1().text_color(theme.danger).child(Icon::new(AppIcon::Error).xsmall()).child("Failed"))
                     .child(duration);
-                row = row.children(self.render_history_button(cx));
             }
             OutputBody::Pending => return None,
         }
@@ -3382,24 +3561,6 @@ impl QueryTab {
                 menu
             })
             .into_any_element()
-    }
-
-    /// "History 48" on the receipt: the run history of the shown result's
-    /// statement. Shown once History has counted at least one run.
-    fn render_history_button(&self, cx: &mut Context<Self>) -> Option<gpui_kit::AnyElement> {
-        let count = self.shown_history_count(cx).filter(|n| *n > 0)?;
-        let muted = cx.theme().muted_foreground;
-        Some(
-            Button::new("receipt-history")
-                .ghost()
-                .small()
-                .icon(AppIcon::ResultHistory)
-                .label("Result history")
-                .child(div().text_color(muted).child(SharedString::from(fmt::count(count))))
-                .tooltip("Show result history")
-                .on_click(cx.listener(|this, _, _, cx| this.show_output_history(cx)))
-                .into_any_element(),
-        )
     }
 
     /// "Copy ⌄" and its menu: which rows, the format (choosing one copies),
@@ -3633,7 +3794,7 @@ impl QueryTab {
 
     fn render_results(&self, cx: &mut Context<Self>) -> impl IntoElement {
         let theme = cx.theme().clone();
-        let Some(output) = self.outputs.get(self.selected_output) else {
+        let Some(output) = self.shown_output() else {
             if self.running.is_some() {
                 return empty_state("Waiting for the server…", cx).into_any_element();
             }
@@ -3690,7 +3851,7 @@ impl QueryTab {
             )
             .into_any_element(),
             OutputBody::Error => {
-                outcome_state(AppIcon::Error, theme.danger, "The statement failed. The error is in Messages.", cx)
+                outcome_state(AppIcon::Error, theme.danger, "The statement failed. The server’s words are on its row in Activity, below.", cx)
                     .into_any_element()
             }
             OutputBody::Pending => empty_state("Waiting for the server…", cx).into_any_element(),
@@ -3741,287 +3902,6 @@ impl QueryTab {
         )
     }
 
-    /// How each statement of the last run came out.
-    fn step_marks(&self, cx: &App) -> Vec<StepMark> {
-        self.outputs.iter().map(|o| step_mark(o, cx)).collect()
-    }
-
-    /// "✓ Ran 3 statements · 1 warning ›" between the output's tab row and the
-    /// grid, after a run of several statements or one that warned. It opens to
-    /// one line per statement; picking one shows its result.
-    fn render_status_row(&self, cx: &mut Context<Self>) -> Option<gpui_kit::AnyElement> {
-        if self.running.is_some() || self.output_kind != OutputKind::Results {
-            return None;
-        }
-        let marks = self.step_marks(cx);
-        let tally = RunTally::new(&marks, self.run_total);
-        if !tally.is_worth_showing() {
-            return None;
-        }
-        let theme = cx.theme().clone();
-        let open = self.steps_open;
-        let (icon, color) = if tally.failed() > 0 { (AppIcon::Error, theme.danger) } else { (AppIcon::Success, theme.success) };
-        let separator = || div().text_color(theme.muted_foreground).child("·");
-        let row = h_flex()
-            .id("run-status")
-            .test_support()
-            .aria_expanded(open)
-            .flex_none()
-            .w_full()
-            .h(rems(1.75))
-            .px_3()
-            .gap_1p5()
-            .items_center()
-            .text_xs()
-            .text_color(theme.muted_foreground)
-            .border_b_1()
-            .border_color(if open { theme.transparent } else { theme.border })
-            .when(open, |row| row.bg(theme.title_bar))
-            .hover(|style| style.bg(theme.accent))
-            .active(|style| style.bg(theme.secondary_active))
-            .cursor_default()
-            .child(Icon::new(icon).xsmall().text_color(color))
-            .child(tally.headline())
-            .when_some(tally.failed_label(), |row, text| row.child(separator()).child(div().text_color(theme.danger).child(text)))
-            .when_some(tally.warnings_label(), |row, text| row.child(separator()).child(div().text_color(theme.warning).child(text)))
-            .child(Icon::new(if open { IconName::ChevronDown } else { IconName::ChevronRight }).xsmall())
-            .on_click(cx.listener(|this, _, _, cx| {
-                this.steps_open = !this.steps_open;
-                cx.notify();
-            }));
-        let steps = open.then(|| {
-            // At most RUN_STEPS_VISIBLE rows, the rest scroll: a long script
-            // otherwise pushed the grid out of the output area.
-            let list = v_flex()
-                .id("run-steps")
-                .flex_none()
-                .max_h(rems(RUN_STEP_HEIGHT * RUN_STEPS_VISIBLE))
-                .overflow_y_scroll()
-                .children(self.outputs.iter().zip(marks.iter()).enumerate().map(|(ix, (output, mark))| {
-                    let (icon, color) = match mark {
-                        StepMark::Ok => (AppIcon::Success, theme.success),
-                        StepMark::Warning => (AppIcon::Warning, theme.warning),
-                        StepMark::Failed => (AppIcon::Error, theme.danger),
-                        StepMark::Pending => (AppIcon::Info, theme.muted_foreground),
-                    };
-                    let selected = ix == self.selected_output;
-                    h_flex()
-                        .id(("run-step", ix))
-                        .test_support()
-                        .flex_none()
-                        .h(rems(RUN_STEP_HEIGHT))
-                        .pl(rems(0.875))
-                        .pr_3()
-                        .gap_2p5()
-                        .items_center()
-                        .text_xs()
-                        .when(selected, |row| row.bg(theme.muted))
-                        .hover(|style| style.bg(theme.accent))
-                        .cursor_default()
-                        .child(Icon::new(icon).xsmall().flex_none().text_color(color))
-                        .child(
-                            div()
-                                .flex_1()
-                                .min_w_0()
-                                .truncate()
-                                .font_family(theme.mono_font_family.clone())
-                                .child(SharedString::from(single_line(&output.sql, 200))),
-                        )
-                        .child(
-                            div()
-                                .flex_none()
-                                .text_color(if *mark == StepMark::Ok { theme.muted_foreground } else { color })
-                                .child(SharedString::from(step_result(output, cx))),
-                        )
-                        .child(
-                            div()
-                                .flex_none()
-                                .w(rems(4.))
-                                .text_right()
-                                .text_color(theme.muted_foreground)
-                                .child(SharedString::from(fmt::duration(output.elapsed))),
-                        )
-                        .on_click(cx.listener(move |this, _, window, cx| this.select_output(ix, window, cx)))
-                }));
-            v_flex()
-                .flex_none()
-                .pt_1()
-                .pb_1p5()
-                .bg(theme.title_bar)
-                .border_b_1()
-                .border_color(theme.border)
-                .child(list)
-                .child(
-                    div()
-                        .pt_1()
-                        .pl(rems(2.375))
-                        .text_xs()
-                        .text_color(theme.muted_foreground)
-                        .child(SharedString::from(format!(
-                            "{} and what the server said about them are in Messages.",
-                            if self.outputs.len() == 1 { "The statement".to_string() } else { format!("All {} statements", self.outputs.len()) }
-                        ))),
-                )
-        });
-        Some(v_flex().flex_none().child(row).children(steps).into_any_element())
-    }
-
-    /// Under a message: an unknown outcome's block (title, body), the
-    /// statement (with Copy statement), and the note ("Nothing in this run
-    /// was sent.").
-    fn render_message_block(&self, i: usize, m: &Message, cx: &mut Context<Self>) -> Option<gpui_kit::AnyElement> {
-        if m.detail.is_none() && m.sql.is_none() && m.note.is_none() {
-            return None;
-        }
-        let theme = cx.theme().clone();
-        let sql = m.sql.clone().map(|sql| {
-            div()
-                .id(("message-sql", i))
-                .font_family(theme.mono_font_family.clone())
-                .text_xs()
-                .whitespace_normal()
-                .child(SelectableText::new(("message-sql-text", i), SharedString::from(sql)))
-        });
-        let copy = m.sql.clone().filter(|_| m.copy_sql).map(|sql| {
-            Button::new(("message-copy-sql", i))
-                .outline()
-                .xsmall()
-                .icon(AppIcon::Copy)
-                .label("Copy statement")
-                .on_click(move |_, _, cx| cx.write_to_clipboard(ClipboardItem::new_string(sql.clone())))
-        });
-        let block = match &m.detail {
-            Some(detail) => v_flex()
-                .gap_1p5()
-                .mt_1()
-                .px_3()
-                .py_2p5()
-                .rounded_md()
-                .text_xs()
-                .bg(theme.title_bar)
-                .border_1()
-                .border_color(theme.border)
-                .child(div().font_weight(FontWeight::SEMIBOLD).child(SharedString::from(detail.title.clone())))
-                .child(div().child(SharedString::from(detail.body.clone())))
-                .children(sql)
-                .children(copy.map(|b| h_flex().child(b)))
-                .into_any_element(),
-            None => v_flex()
-                .gap_1()
-                .children(sql.map(|sql| {
-                    sql.px_2().py_1p5().rounded_md().bg(theme.title_bar).border_1().border_color(theme.border)
-                }))
-                .children(copy.map(|b| h_flex().child(b)))
-                .into_any_element(),
-        };
-        Some(
-            v_flex()
-                .gap_1()
-                .child(block)
-                .children(m.note.clone().map(|note| {
-                    div().text_xs().text_color(theme.muted_foreground).child(SharedString::from(note))
-                }))
-                .into_any_element(),
-        )
-    }
-
-    fn render_messages(&self, cx: &mut Context<Self>) -> impl IntoElement {
-        let theme = cx.theme().clone();
-        if self.messages.is_empty() {
-            return empty_state("Each statement you run reports its outcome here.", cx).into_any_element();
-        }
-        let pending_note = self.render_pending_note(cx);
-        v_flex()
-            .id("messages")
-            .size_full()
-            .overflow_y_scroll()
-            .px_4()
-            .py_3()
-            .gap_3()
-            .text_sm()
-            .children(self.messages.iter().enumerate().map(|(i, m)| {
-                let (icon, color) = match m.tone {
-                    Tone::Success => (AppIcon::Success, theme.success),
-                    Tone::Error => (AppIcon::Error, theme.danger),
-                    Tone::Info | Tone::Muted => (AppIcon::Info, theme.muted_foreground),
-                    Tone::Warning | Tone::Unknown => (AppIcon::Warning, theme.warning),
-                };
-                let title_color = match m.tone {
-                    Tone::Unknown => theme.warning,
-                    Tone::Muted => theme.muted_foreground,
-                    _ => theme.foreground,
-                };
-                h_flex()
-                    .id(("message", i))
-                    .items_start()
-                    .gap_3()
-                    .child(div().pt_0p5().text_color(color).child(Icon::new(icon).small()))
-                    .child(
-                        v_flex()
-                            .flex_1()
-                            .min_w_0()
-                            .gap_1()
-                            .child(
-                                div()
-                                    .font_weight(FontWeight::MEDIUM)
-                                    .text_color(title_color)
-                                    .child(SelectableText::new(("message-title", i), SharedString::from(m.title.clone()))),
-                            )
-                            .children(m.body.as_ref().map(|body| {
-                                div()
-                                    .font_family(theme.mono_font_family.clone())
-                                    .text_xs()
-                                    .text_color(if m.tone == Tone::Error { theme.foreground } else { theme.muted_foreground })
-                                    .child(SelectableText::new(("message-body", i), SharedString::from(body.clone())))
-                            }))
-                            .children(self.render_message_block(i, m, cx)),
-                    )
-                    .when(m.session_lost, |row| {
-                        let busy = self.awaiting_reconnect.is_some();
-                        row.child(
-                            h_flex()
-                                .flex_none()
-                                .gap_2()
-                                .when(m.offers_run_again, |row| {
-                                    row.child(
-                                        Button::new(("reconnect-run", i))
-                                            .small()
-                                            .primary()
-                                            .label("Reconnect and run again")
-                                            .disabled(busy)
-                                            .on_click(cx.listener(|this, _, window, cx| this.reconnect(true, window, cx))),
-                                    )
-                                })
-                                .child(
-                                    Button::new(("reconnect", i))
-                                        .small()
-                                        .when(!m.offers_run_again, |b| b.primary())
-                                        .when(m.offers_run_again, |b| b.outline())
-                                        .label("Reconnect")
-                                        .disabled(busy)
-                                        .on_click(cx.listener(|this, _, window, cx| this.reconnect(false, window, cx))),
-                                ),
-                        )
-                    })
-                    .children((m.tone == Tone::Error).then(|| {
-                        let text = match &m.body {
-                            Some(body) => format!("{}\n{body}", m.title),
-                            None => m.title.clone(),
-                        };
-                        Clipboard::new(("copy-message", i)).value(SharedString::from(text)).accessibility_label("Copy message")
-                    }))
-                    .child(
-                        div()
-                            .flex_none()
-                            .font_family(theme.mono_font_family.clone())
-                            .text_xs()
-                            .text_color(theme.muted_foreground)
-                            .child(SharedString::from(m.at.format("%H:%M:%S").to_string())),
-                    )
-            }))
-            .children(pending_note)
-            .into_any_element()
-    }
 }
 
 /// The banner of a tab that a merge made read only (phase 15c), in the
@@ -4106,54 +3986,6 @@ fn split_duration(s: &str) -> (String, &'static str) {
     (s.to_string(), "")
 }
 
-fn single_line(s: &str, max: usize) -> String {
-    let joined = s.split_whitespace().collect::<Vec<_>>().join(" ");
-    if joined.chars().count() > max {
-        let mut t: String = joined.chars().take(max - 1).collect();
-        t.push('…');
-        t
-    } else {
-        joined
-    }
-}
-
-fn output_summary(o: &StatementOutput, cx: &App) -> String {
-    let what = match &o.body {
-        OutputBody::Rows(t) => {
-            let n = t.read(cx).delegate().row_count();
-            format!("{} row{}", fmt::count(n as u64), if n == 1 { "" } else { "s" })
-        }
-        OutputBody::Affected(n) => format!("{} affected", fmt::count(*n)),
-        OutputBody::Error => "failed".into(),
-        OutputBody::Pending => "running".into(),
-    };
-    format!("{} · {what}", single_line(&o.sql, 60))
-}
-
-fn step_mark(output: &StatementOutput, cx: &App) -> StepMark {
-    match &output.body {
-        OutputBody::Rows(t) if t.read(cx).delegate().truncated() => StepMark::Warning,
-        OutputBody::Rows(_) | OutputBody::Affected(_) => StepMark::Ok,
-        OutputBody::Error => StepMark::Failed,
-        OutputBody::Pending => StepMark::Pending,
-    }
-}
-
-/// "20 rows", "1 row affected", "1,000 rows · stopped at the limit", "failed".
-fn step_result(output: &StatementOutput, cx: &App) -> String {
-    match &output.body {
-        OutputBody::Rows(t) => {
-            let grid = t.read(cx).delegate();
-            let n = grid.row_count();
-            let rows = format!("{} row{}", fmt::count(n as u64), if n == 1 { "" } else { "s" });
-            if grid.truncated() { format!("{rows} · stopped at the row limit") } else { rows }
-        }
-        OutputBody::Affected(n) => format!("{} row{} affected", fmt::count(*n), if *n == 1 { "" } else { "s" }),
-        OutputBody::Error => "failed".into(),
-        OutputBody::Pending => "no answer".into(),
-    }
-}
-
 fn empty_state(content: impl IntoElement, cx: &App) -> impl IntoElement {
     h_flex()
         .size_full()
@@ -4220,14 +4052,23 @@ impl Render for QueryTab {
                 Some(raw) => raw,
                 None => {
                     let body = self.render_results(cx).into_any_element();
-                    let (above, below) = self.results_ui.update(cx, |c, cx| (c.render_above(cx), c.render_below(None, cx)));
-                    v_flex().size_full().child(above).child(div().flex_1().min_h_0().child(body)).child(below).into_any_element()
+                    // The same lower pane as a table tab (phase 23): the
+                    // bottom line ends with this tab's Activity toggle, and
+                    // the panel docks between the grid and the line.
+                    let toggle = self.render_docked_toggle(window, cx);
+                    let panel = self.docked_panel(window, cx);
+                    let stale = self.stale_rows();
+                    let (above, below) = self.results_ui.update(cx, |c, cx| {
+                        c.set_stale(stale);
+                        (c.render_above(cx), c.render_below(Some(toggle), cx))
+                    });
+                    v_flex()
+                        .size_full()
+                        .child(above)
+                        .child(div().flex_1().min_h_0().child(jnana_ui::docked_split("query-grid", body).panel(panel)))
+                        .child(below)
+                        .into_any_element()
                 }
-            },
-            OutputKind::Messages => self.render_messages(cx).into_any_element(),
-            OutputKind::Activity => match &self.activity {
-                Some(a) => a.view.clone().into_any_element(),
-                None => gpui_kit::div().into_any_element(),
             },
             OutputKind::Plan => match &self.plan {
                 Some(plan) if plan.show_raw => div()
@@ -4256,7 +4097,6 @@ impl Render for QueryTab {
         };
         let running = self.running.is_some();
         let panel = self.panel;
-        let status_row = self.render_status_row(cx);
         let commit_strip = self.render_commit_strip(cx);
         // Commit and Roll back stay reachable with the output collapsed:
         // the strip then sits right under the output bar.
@@ -4277,7 +4117,6 @@ impl Render for QueryTab {
                         .border_color(theme.border)
                         .children(lost_strip)
                         .children(commit_strip)
-                        .children(status_row)
                         .child(div().flex_1().min_h_0().child(output))
                         .when(running, |this| {
                             this.child(
@@ -4378,7 +4217,6 @@ impl Render for QueryTab {
                     this.rename_query_at(start, window, cx);
                 }
             }))
-            .on_action(cx.listener(Self::on_show_statement_history))
             .on_action(cx.listener(Self::on_cancel))
             .on_action(cx.listener(|this, _: &jnana_ui::actions::ToggleEditMode, window, cx| {
                 this.results_ui.update(cx, |c, cx| c.toggle_edit(window, cx));
@@ -4481,11 +4319,5 @@ mod tests {
         assert_eq!(running_label(false, Some(3)), "Running statement 3…");
         assert_eq!(running_label(false, None), "Running…");
         assert_eq!(running_label(true, Some(3)), "Cancelling…");
-    }
-
-    #[test]
-    fn summaries_fold_whitespace() {
-        assert_eq!(single_line("SELECT *\n  FROM t", 100), "SELECT * FROM t");
-        assert_eq!(single_line("abcdef", 4), "abc…");
     }
 }

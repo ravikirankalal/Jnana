@@ -38,6 +38,8 @@ pub(super) const ACTS: &[&str] = &[
     "open_file",
     "save_file",
     "release_file",
+    "move_file",
+    "rename_file",
     "table_read",
     "table_query",
     "table_edit",

@@ -1,6 +1,6 @@
 //! Headless UI tests of the bar's one order (the user, 16 Dec: "the
 //! terminal tabs are sticking to the right. Make them behave like regular
-//! tabs"): after the pinned scratch tab, query, terminal and history tabs
+//! tabs"): after the pinned scratch tab, query and terminal tabs
 //! sit in the order they opened; ⌘⇧[ ⌘⇧] and closes follow that order;
 //! the scratch tab stays first and never closes.
 //!
@@ -16,11 +16,9 @@ fn order(ui: &Ui, cx: &mut TestAppContext) -> Vec<EntityId> {
     ui.workspace.read_with(cx, |ws, _| ws.bar_order_ids())
 }
 
-/// The tab in front: a terminal, a history tab or a query tab.
+/// The tab in front: a terminal or a query tab.
 fn front(ui: &Ui, cx: &mut TestAppContext) -> Option<EntityId> {
-    ui.workspace.read_with(cx, |ws, _| {
-        ws.front_terminal().map(|t| t.entity_id()).or_else(|| ws.front_history().map(|h| h.entity_id())).or_else(|| ws.front_query().map(|q| q.entity_id()))
-    })
+    ui.workspace.read_with(cx, |ws, _| ws.front_terminal().map(|t| t.entity_id()).or_else(|| ws.front_query().map(|q| q.entity_id())))
 }
 
 fn run(ui: &Ui, cx: &mut TestAppContext, command: ShellCommand) {

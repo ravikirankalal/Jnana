@@ -18,3 +18,7 @@ jnana-connections = { path = "../connections" }
 
 [dev-dependencies]
 gpui-kit = { workspace = true, features = ["test-support"] }
+# A failed row's excerpt is tested against what the driver really writes
+# (`pg_error_for_test`, `ActivityEntry::failed_for_test`), never a
+# hand-written error string (QA 24d).
+jnana-db = { workspace = true, features = ["test-support"] }

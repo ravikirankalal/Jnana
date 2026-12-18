@@ -58,18 +58,16 @@ pub enum TabKind {
     File,
     Table,
     Terminal,
-    History,
 }
 
 impl TabKind {
     /// Its kind icon's colour: the kind's hue on the front tab, moved 18 %
-    /// toward the bar's colour on a back tab. Scratch and Result history
-    /// are ink.
+    /// toward the bar's colour on a back tab. Scratch is ink.
     pub fn hue(self, front: bool, cx: &App) -> Hsla {
         use gpui_kit::component::Colorize as _;
         let theme = cx.theme();
         let hue = match self {
-            TabKind::Scratch | TabKind::History => theme.foreground,
+            TabKind::Scratch => theme.foreground,
             TabKind::Query | TabKind::File => crate::Accent::TabQuery.color(cx),
             TabKind::Table => crate::Accent::TabTable.color(cx),
             TabKind::Terminal => crate::Accent::TabTerminal.color(cx),

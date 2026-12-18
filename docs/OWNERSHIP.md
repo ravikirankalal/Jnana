@@ -21,8 +21,9 @@ crates, reviews, integrates, commits and pushes. Code owners write the code.
 | **db-owner** | `crates/db/**` (incl. `vendor/oracle-rs`), `dev/**` | Engines, sessions, cancel, introspection, activity log, store, formatting, live tests |
 | **shell-owner** | `crates/ui/**` (except the design system below), `crates/connections/**`, `crates/app/**`, `crates/scripts/**`, `crates/shots/**`, `crates/codemode/**` (phase 17) | Theme, tokio bridge, actions + keymap, connection manager + dialog, window shell (title bar, sidebar slot, tabs, status bar), ⌘K palette, Preferences, script folders, headless screenshots, the code-mode sandbox |
 | **ds-owner** (phase 17; a shell-owner agent of its own) | `crates/ui/src/system/**`, `crates/ui/tests/no_style_overrides.rs` | The design system's components (`docs/PHASE16.md`, `docs/PHASE17.md` "Design system additions") |
-| **shell-owner** (mocks; from 18 Dec 2026) | `crates/mocks/**`, the `mocks` feature in `crates/app/**` | The Rust mock boards that replace the JS canvases: one board per screen a phase changes, built from `crates/ui/src/system`, rendered to PNG for the user's approval, and viewable in debug builds (palette: "Show mocks"). A board the app must match is the design; see CLAUDE.md "Mockups before product, in Rust" |
-| **query-owner** | `crates/query/**`, `crates/activity/**`, `crates/history/**` (phase 7) | Query tab (editor, run/cancel, results grid, messages), Activity view, history tab (timeline, filters, read-only grid, compare) |
+| **shell-owner** (mocks harness; from 18 Dec 2026) | `crates/mocks/src/lib.rs`, `crates/mocks/Cargo.toml`, `crates/mocks/tests/**`, the `mocks` feature in `crates/app/**` | The harness the boards run on: the `Board`/`EntryPoint` types, the PNG renderer, the Mocks window |
+| **design-owner** (boards; from 18 Dec 2026) | `crates/mocks/src/<phase>*.rs` and their entries in `boards()` | The boards themselves — one per screen a phase changes, built only from `crates/ui/src/system`, rendered to PNG for the user's approval. A board the app must match is the design; see CLAUDE.md "Mockups before product, in Rust". A board that needs a component the library lacks is blocked on shell-owner adding it: ask, never hand-roll a look-alike in the board |
+| **query-owner** | `crates/query/**`, `crates/activity/**` (`crates/history/**` was removed in phase 23) | Query tab (editor, run/cancel, results grid; its Activity is docked under the grid), Activity view |
 | **explorer-owner** | `crates/explorer/**`, `crates/app/src/palette.rs`, `crates/app/src/palette/**` | Sidebar: connection list + schema tree, filter, preview actions |
 | **terminal-owner** | `crates/terminal/**`; for phase 6 also the terminal's hooks in `crates/app/**` (tab kind, ⌃`, palette actions, pool strip entry) | Terminal tab: prompt, input editor, completion, history search, blocks, copy, status header, file commands' I/O |
 | **orchestrator** | `Cargo.toml`, `Cargo.lock`, `CLAUDE.md`, `docs/**` (except `docs/screenshots`), `.claude/**` | Contracts, integration, review, git |
@@ -173,26 +174,9 @@ pub async fn Connection::open_terminal(&self, borrower) -> Result<TerminalSessio
 Build discipline: owners never run cargo. `script/build-service.sh` is the single builder:
 request with `touch .build/queue/<owner>` (batched, 20 s debounce), read `.build/done/<owner>` and
 `.build/out/<crate>.txt`; `touch .build/queue/full` for a binary build.
-### `jnana-history` (query-owner, phase 7)
+### `jnana-history` (query-owner, phase 7; removed in phase 23)
 
-The read-only history tab. Reads only through `jnana_db::history` (calls that touch results or diffs run off the UI thread).
-
-```rust
-pub fn init(cx: &mut App);                       // key bindings inside the tab
-pub struct HistoryTab;                           // Entity, Focusable, EventEmitter<HistoryTabEvent>
-impl HistoryTab {
-    pub fn new(connection: Uuid, key: QueryKey, window: &mut Window, cx: &mut Context<Self>) -> Self;
-    pub fn connection(&self) -> Uuid;
-    pub fn key(&self) -> QueryKey;               // one history tab per (connection, key)
-    pub fn title(&self) -> SharedString;         // the query's first words, about 24 characters
-    pub fn tooltip(&self) -> SharedString;       // the full SQL
-    pub fn set_sql(&mut self, sql: String, cx: &mut Context<Self>);  // shown while the store has no text (never ran)
-}
-// Openers: QueryTabEvent::ShowHistory { connection, key, sql }, TerminalEvent::ShowHistory { connection, engine, sql }.
-pub enum HistoryTabEvent { TitleChanged, OpenInQueryTab { connection: Uuid, sql: String } }
-```
-
-The app (shell-owner) hosts it in the connection's tab strip. It opens it from `QueryTabEvent::ShowHistory`, `TerminalEvent::ShowHistory`, the palette and Recent, brings an existing tab for the same `(connection, key)` to the front, and restores it.
+The read-only Result history tab and its comparison of two runs were removed in phase 23, with the `crates/history` crate, the openers (`QueryTabEvent::ShowHistory`, `TerminalEvent::ShowHistory`, the palette, the editor menu, Activity's "Show runs"), the automation tool `history_read` and the kept-result preferences. Jnana no longer saves result sets; the run records, statement names, Recent queries (⌘Y) and the terminal's shared history stay in `jnana_db::history`. A saved session that has such a tab restores without it. The phase 7 contract is in git history.
 
 ## Phase 11b: found connections, the Connections palette scope, one start view
 

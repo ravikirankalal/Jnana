@@ -157,13 +157,6 @@ impl Workspace {
         }
     }
 
-    /// Show runs (Activity): the query's History tab.
-    pub fn show_query_runs(&mut self, connection: Uuid, sql: &str, window: &mut Window, cx: &mut Context<Self>) {
-        let Some(engine) = ConnectionRegistry::global(cx).read(cx).profile(connection).map(|p| p.engine) else { return };
-        let key = jnana_db::history::QueryKey::of(connection, engine, sql);
-        self.show_history(connection, key, Some(sql.to_string()), window, cx);
-    }
-
     /// ⌘O: picks `.sql` files and opens each on the connection in front.
     pub(super) fn open_script_dialog(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         let Some(connection) = self.conns.active_id() else { return };
@@ -637,7 +630,7 @@ impl Workspace {
     /// Brings the tab a failed save names to the front.
     pub(super) fn show_tab(&mut self, id: EntityId, window: &mut Window, cx: &mut Context<Self>) {
         // The pool popover links a terminal by its tab too.
-        if self.show_terminal(id, window, cx) || self.show_history_tab(id, window, cx) {
+        if self.show_terminal(id, window, cx) {
             return;
         }
         if let Some(tab) = self.find_query(id)

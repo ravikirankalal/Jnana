@@ -5,6 +5,10 @@
 //! Only a top-level `LIMIT` at the end of a query, outside strings and
 //! comments; the result says what ran (see [`oracle_limit`]).
 
+/// How a rewrite's note starts: it says how the statement was sent, not
+/// that anything drifted (Activity gives it a muted note, not a warning).
+pub(crate) const RAN_AS: &str = "Ran as: ";
+
 /// A statement rewritten for Oracle: what is sent, and the note for the
 /// result ("Ran as: … FETCH FIRST 10 ROWS ONLY (Oracle has no LIMIT)").
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -129,7 +133,7 @@ pub(crate) fn oracle_limit(sql: &str, major: Option<u32>) -> Option<Rewritten> {
     };
     let start = words[at].start;
     let sent_end = start + clause.len();
-    let note = format!("Ran as: … {clause} (Oracle has no LIMIT)");
+    let note = format!("{RAN_AS}… {clause} (Oracle has no LIMIT)");
     let sql = format!("{}{clause}{}", &sql[..start], &sql[end..]);
     Some(Rewritten { sql, note, start, typed_end: end, sent_end })
 }

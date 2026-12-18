@@ -1264,14 +1264,7 @@ impl ConnectionDialog {
                 if let Some(w) = was("Timeout") {
                     timeout = timeout.below(w);
                 }
-                // Phase 7: on by default everywhere, Production included.
-                let mut keep = SettingRow::new("safety-keep-results", logic::KEEP_RESULTS_LABEL)
-                    .hint(logic::KEEP_RESULTS_SHORT)
-                    .info(logic::KEEP_RESULTS_HINT)
-                    .control(switch("keep-results", logic::KEEP_RESULTS_LABEL, self.profile.keep_results, |this, on| this.profile.keep_results = on, cx));
-                if let Some(w) = was(logic::KEEP_RESULTS_LABEL) {
-                    keep = keep.below(w);
-                }
+                // Phase 23: Keep results went with Result history.
                 // Oracle's advice shows under Read-only, as before.
                 if let Some(advice) = logic::oracle_read_only_advice(&self.profile) {
                         let grant = advice.grant.join("\n");
@@ -1337,7 +1330,7 @@ impl ConnectionDialog {
                             .child(div().text_color(theme.muted_foreground).child(advice.foot)),
                         );
                 }
-                SettingGroup::new("safety-group").row(read_only).row(reconnect).row(row_limit).row(timeout).row(keep).into_any_element()
+                SettingGroup::new("safety-group").row(read_only).row(reconnect).row(row_limit).row(timeout).into_any_element()
             }
             SectionKey::Connections => {
                 let note = |icon: gpui_kit::assets::IconName, text: &'static str| {

@@ -278,12 +278,21 @@ fn press_node(nodes: &[UiNode], ix: usize) -> Result<Value, String> {
     #[cfg(target_os = "macos")]
     {
         let node = &nodes[ix];
-        // A Button with a toggled state is a checkbox to AppKit.
-        let role = if node.toggled.is_some() && node.role == "Button" { Some("AXCheckBox") } else { macos::ax_role(&node.role) };
-        let same = |n: &UiNode| macos::ax_role(&n.role) == role || (n.toggled.is_some() && n.role == "Button" && role == Some("AXCheckBox"));
-        let (title, nth) = match node.label.as_deref() {
-            Some(label) => (Some(label), nodes[..ix].iter().filter(|n| same(n) && n.label.as_deref() == Some(label)).count()),
-            None => (None, nodes[..ix].iter().filter(|n| same(n)).count()),
+        // A Button with a toggled state is a checkbox to AppKit, on both
+        // sides of the count: counting it as a button here (it isn't one
+        // there) moved the press onto a later button.
+        let ax = |n: &UiNode| if n.toggled.is_some() && n.role == "Button" { Some("AXCheckBox") } else { macos::ax_role(&n.role) };
+        let role = ax(node);
+        let same = |n: &UiNode| ax(n) == role;
+        fn titled(n: &UiNode) -> Option<&str> {
+            n.label.as_deref().filter(|l| !l.is_empty())
+        }
+        // An untitled element is counted among the untitled ones only, as
+        // `macos::press` counts them: AppKit's titled elements no longer
+        // shift the count.
+        let (title, nth) = match titled(node) {
+            Some(label) => (Some(label), nodes[..ix].iter().filter(|n| same(n) && titled(n) == Some(label)).count()),
+            None => (None, nodes[..ix].iter().filter(|n| same(n) && titled(n).is_none()).count()),
         };
         if role.is_none() && title.is_none() {
             return Err(format!("{} has no label and no role a press reaches; click its point instead", node.role));

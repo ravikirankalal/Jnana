@@ -27,6 +27,7 @@ use gpui_kit::{
 use jnana_connections::{ConnStatus, ConnectionRegistry, SessionKey, SessionNotice};
 use jnana_db::{Epoch, Gated, InFlight, Lease, Outcome, ReconnectMode, RollbackCause, RunRequest, StatementResult, TxnId};
 use jnana_ui::AppIcon;
+use jnana_ui::system::TxnEnding;
 
 use super::{Message, OutputBody, QueryTab, RunKind, Tone};
 use crate::messages;
@@ -263,7 +264,8 @@ impl QueryTab {
     ///   session (its transaction, rolled back by the server) and what
     ///   Jnana did; a Manual profile waits there for Reconnect. A statement
     ///   that was in flight reads "Rolled back with transaction 7" or
-    ///   "Outcome unknown" in Messages.
+    ///   "Outcome unknown" under its own row in Activity (phase 23): it
+    ///   *was* sent, so it keeps its run row and the note goes beneath it.
     /// - **Reconnected.** The strip says so; settings and temporary tables
     ///   the fresh session did not restore show above the editor, with
     ///   Replay settings. A run refused because the session was already
@@ -355,6 +357,10 @@ impl QueryTab {
                 let mut m = Message::new(Tone::Error, "Couldn’t reconnect", Some(message.clone()));
                 m.session_lost = true;
                 m.offers_run_again = self.run_sent == 0;
+                // The tab's own row says it too, in the driver's voice: a
+                // reconnect that failed on its own is news the user never
+                // asked for, so it must not be only in Messages (phase 23).
+                self.push_not_sent(super::not_sent::from_driver("Couldn’t reconnect", message), cx);
                 self.messages.push(m);
                 self.keep_one_reconnect();
             }
@@ -597,8 +603,8 @@ impl QueryTab {
     /// never asks to commit: the user allowed each of its writes, and that
     /// covers committing them. `None` when the connection doesn't confirm
     /// commits (it runs as it is); `Some(false)` when the open transaction
-    /// holds only its writes (it runs, and Messages says the agent
-    /// committed); `Some(true)` when anyone else's writes are in it too: it
+    /// holds only its writes (it runs, and the transaction's row says the
+    /// agent committed); `Some(true)` when anyone else's writes are in it too: it
     /// waits for the user's Commit.
     pub(super) fn agent_commit_held(&self, agent: &str, id: uuid::Uuid, cx: &Context<Self>) -> Option<bool> {
         let profile = ConnectionRegistry::global(cx).read(cx).profile(id).cloned()?;
@@ -623,8 +629,10 @@ impl QueryTab {
             .and_then(|id| ConnectionRegistry::global(cx).read(cx).profile(id).map(|p| p.display_name()))
             .unwrap_or_default();
         let (title, body) = crate::allow::held_commit_line(&agent, &sql, &connection, rest);
+        // The agent's COMMIT was held back, so it was never sent: its own
+        // row says so, with the statement under it (phase 23).
+        self.push_not_sent(super::not_sent::held_commit(&title, &body, &sql), cx);
         self.messages.push(Message::new(Tone::Info, title, Some(body)));
-        self.output_kind = super::OutputKind::Messages;
     }
 
     /// The connection's status changed: the user's Reconnect ended, or not yet.
@@ -641,6 +649,9 @@ impl QueryTab {
                     m.session_lost = false;
                 }
                 self.messages.push(Message::new(Tone::Success, "Reconnected", None));
+                // The same row the failure wrote, moved on rather than a
+                // second one that disagrees with it (phase 23).
+                self.push_not_sent(super::not_sent::reconnected(), cx);
                 if wait.run_again && self.is_table_tab() {
                     // A table tab's Retry: load the table query as the bar says now.
                     self.start(RunKind::Table, window, cx);
@@ -652,10 +663,11 @@ impl QueryTab {
             }
             ConnStatus::Failed(e) => {
                 self.awaiting_reconnect = None;
-                let mut message = Message::new(Tone::Error, "Couldn’t reconnect", Some(e));
+                let mut message = Message::new(Tone::Error, "Couldn’t reconnect", Some(e.clone()));
                 // The message's own Reconnect buttons stay for a manual retry.
                 message.session_lost = true;
                 self.messages.push(message);
+                self.push_not_sent(super::not_sent::from_driver("Couldn’t reconnect", &e), cx);
                 self.keep_one_reconnect();
                 cx.notify();
             }
@@ -683,18 +695,28 @@ impl QueryTab {
                 }
                 cx.notify();
             }
-            TxEvent::Committed { connection, tab } if mine(connection) && for_me(tab) => {
-                self.txn_writers.clear();
+            TxEvent::Committed { connection, txn, tab } if mine(connection) && for_me(tab) => {
+                // Its writes stuck, so its rows need no mark; the panel is
+                // told anyway, so the state is one thing and not two.
+                self.mark_txn_ended(*txn, TxnEnding::Committed, cx);
+                let writers = std::mem::take(&mut self.txn_writers);
                 self.commit_waiter = None;
                 let line = match self.commit_allowed_for.take() {
                     // The agent's own COMMIT (its allowed writes carry it).
                     Some(agent) => crate::allow::agent_committed_line(&agent),
                     None => "Committed".to_string(),
                 };
+                // The transaction's own row: committed, so nothing is
+                // listed as undone (phase 23). It does not open the panel —
+                // a commit is what the user asked for, not news that
+                // interrupts them.
+                let held = crate::txn::TxnHeld { writes: None, writers };
+                let row = super::not_sent::transaction_ended(TxnEnding::Committed, &line, &held);
+                self.add_not_sent(row, false, cx);
                 self.messages.push(Message::new(Tone::Success, line, None));
                 cx.notify();
             }
-            TxEvent::RolledBack { connection, cause, tab } if mine(connection) && for_me(tab) => {
+            TxEvent::RolledBack { connection, txn, cause, tab, held } if mine(connection) && for_me(tab) => {
                 self.commit_waiter = None;
                 let writers = std::mem::take(&mut self.txn_writers);
                 let title = match cause {
@@ -706,22 +728,78 @@ impl QueryTab {
                 // agent's writes in it are named, so nobody thinks they stuck.
                 let body = (*cause != RollbackCause::User).then(|| agents_rolled_back(&writers)).flatten();
                 self.messages.push(Message::new(Tone::Info, title, body));
+                // The transaction's own row, which is not a "not sent" one:
+                // its end is the one thing that certainly happened, and the
+                // writes it undid were sent (phase 23).
+                let ending = if *cause == RollbackCause::User { TxnEnding::RolledBackByYou } else { TxnEnding::RolledBack };
+                // Every row of this tab's panel that ran inside it is marked
+                // "· rolled back": matched by (connection, txn), never by
+                // SQL text or by time (phase 23).
+                self.mark_txn_ended(*txn, ending, cx);
+                let mut row_held = held.clone();
+                // The writers the tab saw, when the event carried none.
+                if row_held.writers.is_empty() {
+                    row_held.writers = writers.clone();
+                }
+                self.push_not_sent(super::not_sent::transaction_ended(ending, title, &row_held), cx);
+                // Anything the grid read inside it never became true, so the
+                // bottom line says so while those rows are on screen — the
+                // user's own Roll back included (phase 23).
+                self.rows_rolled_back = self.shows_rows();
                 if *cause != RollbackCause::User {
-                    self.output_kind = super::OutputKind::Messages;
+                    // A rollback the user didn't make: the panel opens on
+                    // it, as Messages is forced open today (phase 23). Their
+                    // own Roll back, and a commit, do not interrupt them.
+                    self.open_docked(cx);
                 }
                 cx.notify();
             }
             TxEvent::Gone(id) if mine(id) => {
                 self.messages.push(Message::new(Tone::Info, jnana_db::TxnError::Gone.to_string(), None));
+                // The commit itself was never sent (phase 23).
+                self.push_not_sent(super::not_sent::commit_gone(), cx);
                 cx.notify();
             }
             TxEvent::Lost { connection, txn, commit, writes, tab } if mine(connection) && for_me(tab) => {
                 let name = ConnectionRegistry::global(cx).read(cx).profile(connection.connection).map(|p| p.display_name()).unwrap_or_default();
-                self.messages.push(messages::for_lost_commit(*txn, &name, *commit, *writes));
-                self.output_kind = super::OutputKind::Messages;
+                let message = messages::for_lost_commit(*txn, &name, *commit, *writes);
+                // The commit never reached the server: the tab's own row
+                // says so, and it never enters the statement log (phase 23).
+                self.push_not_sent(super::not_sent::lost_commit(&message), cx);
+                self.messages.push(message);
+                cx.notify();
+            }
+            TxEvent::OutcomeUnknown { connection, txn, tab, held } if mine(connection) && for_me(tab) => {
+                self.commit_waiter = None;
+                let mut held = held.clone();
+                if held.writers.is_empty() {
+                    held.writers = std::mem::take(&mut self.txn_writers);
+                }
+                // Its writes carry "· outcome unknown" rather than nothing:
+                // beside rows on other transactions that do carry an ending,
+                // a bare "41 updated" would read as committed
+                // (q23-transaction-unknown).
+                self.mark_txn_ended(*txn, TxnEnding::Unknown, cx);
+                let title = "The connection dropped while your COMMIT ran.";
+                self.push_not_sent(super::not_sent::transaction_ended(TxnEnding::Unknown, title, &held), cx);
+                // Rows read inside it may be true and may not: the bottom
+                // line says exactly that while they are on screen.
+                self.rows_commit_unknown = self.shows_rows();
+                // News the user never asked for, so the panel opens on it,
+                // as it does on a rollback they didn't make.
+                self.open_docked(cx);
+                self.messages.push(Message::new(
+                    Tone::Unknown,
+                    title,
+                    Some("It may or may not have committed. Check the data before you run any of it again: if it did commit, running it again applies it twice.".into()),
+                ));
                 cx.notify();
             }
             TxEvent::Failed { connection, message } if mine(connection) => {
+                // The COMMIT or ROLLBACK itself failed: the transaction is
+                // still open and nothing is settled, which is the one thing
+                // the user must not miss (phase 23).
+                self.push_not_sent(super::not_sent::ending_failed("Couldn’t finish the transaction", message), cx);
                 self.messages.push(Message::new(Tone::Error, "Couldn’t finish the transaction", Some(message.clone())));
                 cx.notify();
             }
@@ -852,21 +930,10 @@ impl QueryTab {
         )
     }
 
-    /// The muted line under Messages while a commit is pending.
-    pub(super) fn render_pending_note(&self, cx: &mut Context<Self>) -> Option<AnyElement> {
-        let id = self.session_key_or_primary(cx)?;
-        let transactions = Transactions::try_global(cx)?;
-        transactions.read(cx).uncommitted(id)?;
-        Some(
-            div()
-                .pt_2()
-                .px_3()
-                .text_xs()
-                .text_color(cx.theme().muted_foreground)
-                .child("Transaction open. Nothing is committed until you choose Commit.")
-                .into_any_element(),
-        )
-    }
+    // The muted "Transaction open" line that sat under Messages is gone
+    // with it (phase 23). The commit strip above the output says the same
+    // thing while the transaction is open, with Commit and Roll back on it
+    // — a live surface, not a line behind a tab nobody opened.
 
     /// The strip under the output bar after a lost session (3.0a, 3.0d):
     /// what went with it and what Jnana did, with Reconnect (Manual),
@@ -920,7 +987,12 @@ impl QueryTab {
                                     .small()
                                     .label("Show in Activity")
                                     .on_click(cx.listener(|this, _, _, cx| {
-                                        this.output_kind = super::OutputKind::Activity;
+                                        // Activity is the docked panel now
+                                        // (phase 23), so the button opens it
+                                        // rather than a destination that is
+                                        // gone: the transaction's statements
+                                        // are the rows it was always after.
+                                        this.open_docked(cx);
                                         cx.notify();
                                     })),
                             )

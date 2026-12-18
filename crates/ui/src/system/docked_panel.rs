@@ -226,10 +226,18 @@ fn render_panel(panel: DockedPanel, state: &Entity<ResizableState>, window: &mut
             if let Some(close) = &close_key {
                 close(window, cx);
             }
+            // Esc here closes the panel and does nothing else: never also
+            // the tab's Cancel of a running statement (QA run 24). Said
+            // outright, not left to the default.
+            cx.stop_propagation();
         })
         .child(grip)
         .child(header)
-        .child(div().flex_1().min_h_0().children(panel.body))
+        // The body is clipped to the panel: a body that does not scroll on
+        // its own is cut at the panel's edge, never drawn over the paging
+        // line or the grid. A body that scrolls (the Activity list) gets the
+        // same bounded height and scrolls inside it as before.
+        .child(div().id(SharedString::from(format!("{id}-body"))).flex_1().min_h_0().overflow_hidden().children(panel.body))
         .into_any_element()
 }
 
@@ -286,5 +294,91 @@ mod tests {
         });
         harness::act(cx, window, |window, cx| window.click("activity-close", cx));
         assert_eq!(closed.get(), 1);
+    }
+
+    /// Esc with focus in the panel closes it and does nothing else: the
+    /// tab's Cancel (a running statement) is not reached. Back in the tab,
+    /// the next Esc is the tab's Cancel. One press must never close the
+    /// panel and lose a long statement (QA run 24).
+    #[gpui_kit::test]
+    fn esc_in_the_panel_closes_it_and_never_cancels_the_run(cx: &mut TestAppContext) {
+        use crate::actions::{CancelRun, QUERY_CONTEXT};
+        harness::setup(cx);
+        cx.update(crate::actions::bind_keys);
+        let (in_panel, in_tab) = cx.update(|cx| (cx.focus_handle(), cx.focus_handle()));
+        let open = Rc::new(Cell::new(true));
+        let cancelled = Rc::new(Cell::new(0));
+        let window = {
+            let (open, cancelled, in_panel, in_tab) = (open.clone(), cancelled.clone(), in_panel.clone(), in_tab.clone());
+            harness::mount(cx, move |_, _| {
+                let (shut, cancel) = (open.clone(), cancelled.clone());
+                // The tab: its context and its Cancel, as a query tab has.
+                div()
+                    .id("tab")
+                    .key_context(QUERY_CONTEXT)
+                    .track_focus(&in_tab)
+                    .on_action(move |_: &CancelRun, _, _| cancel.set(cancel.get() + 1))
+                    .h(px(500.))
+                    .child(
+                        docked_split("t", div().id("grid").size_full()).panel(open.get().then(|| {
+                            DockedPanel::new("activity", "Activity").focus(&in_panel).on_close(move |_, _| shut.set(false)).child(div().id("rows").size_full())
+                        })),
+                    )
+                    .into_any_element()
+            })
+        };
+        let esc = |cx: &mut TestAppContext| {
+            harness::act(cx, window, |window, cx| {
+                window.dispatch_keystroke(gpui_kit::Keystroke::parse("escape").expect("a keystroke"), cx);
+            })
+        };
+        harness::act(cx, window, |window, cx| {
+            window.render_frame(cx);
+            in_panel.focus(window, cx);
+        });
+        esc(cx);
+        assert!(!open.get(), "Esc in the panel closes it");
+        assert_eq!(cancelled.get(), 0, "and never reaches the tab's Cancel: the run goes on");
+        harness::act(cx, window, |window, cx| {
+            window.render_frame(cx);
+            in_tab.focus(window, cx);
+        });
+        esc(cx);
+        assert_eq!(cancelled.get(), 1, "back in the tab, Esc is the tab's Cancel");
+    }
+
+    /// A body taller than the panel that does not scroll on its own is
+    /// cut at the panel's edge: none of it shows over what lies below.
+    #[gpui_kit::test]
+    fn a_tall_body_stays_inside_the_panel(cx: &mut TestAppContext) {
+        const ROWS: usize = 30;
+        let window = harness::mount(cx, |_, _| {
+            let rows = (0..ROWS).map(|i| div().id(SharedString::from(format!("row-{i}"))).test_support().flex_none().h(px(24.)).w_full());
+            v_flex()
+                .size_full()
+                .child(
+                    div().h(px(360.)).flex_none().child(
+                        docked_split("t", div().id("grid").test_support().size_full())
+                            .panel(Some(DockedPanel::new("activity", "Activity").child(v_flex().children(rows)))),
+                    ),
+                )
+                .child(div().id("below").test_support().flex_1())
+                .into_any_element()
+        });
+        harness::look(cx, window, |window, _| {
+            let panel = window.find("activity").bounds();
+            assert!(window.find("below").bounds().top() >= panel.bottom() - px(1.), "the line below starts at the panel's edge");
+            assert!(window.find("row-0").visible(), "the body's first row shows");
+            let mut cut = 0;
+            for i in 0..ROWS {
+                let row = window.find(SharedString::from(format!("row-{i}")));
+                if row.visible() {
+                    assert!(row.bounds().top() < panel.bottom(), "row {i} shows below the panel's bottom edge");
+                } else {
+                    cut += 1;
+                }
+            }
+            assert!(cut > 0, "the body is taller than the panel, so some rows are cut");
+        });
     }
 }

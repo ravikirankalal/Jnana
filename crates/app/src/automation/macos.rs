@@ -128,9 +128,12 @@ pub struct AxElement {
 }
 
 /// Presses the `nth` (0-based) element whose AppKit role is `role` (any
-/// role when `None`) and whose title is `title` (any title when `None`),
-/// in tree order. Returns what it pressed, or what it saw when nothing
-/// matched or the element doesn't take a press.
+/// role when `None`) and whose title is `title`, in tree order. `None`
+/// means untitled, not any title: the caller counted `nth` among the
+/// untitled elements of its own tree, and counting the titled ones here
+/// too aimed the press at another element (QA: an untitled row menu
+/// button pressed the Connections pool button). Returns what it pressed,
+/// or what it saw when nothing matched or the element doesn't take a press.
 pub fn press(role: Option<&str>, title: Option<&str>, nth: usize) -> Result<AxElement, String> {
     let w = window().ok_or("no window")?;
     let mut seen = 0usize;
@@ -147,7 +150,10 @@ pub fn press(role: Option<&str>, title: Option<&str>, nth: usize) -> Result<AxEl
             }
             let element = AxElement { role: string(send_id(node, "accessibilityRole")).unwrap_or_default(), title: string(send_id(node, "accessibilityTitle")) };
             let role_ok = role.is_none_or(|r| r == element.role);
-            let title_ok = title.is_none_or(|t| element.title.as_deref() == Some(t));
+            let title_ok = match title {
+                Some(t) => element.title.as_deref() == Some(t),
+                None => element.title.as_deref().is_none_or(str::is_empty),
+            };
             if role_ok && title_ok {
                 if seen == nth {
                     found = Some((node, element));
@@ -161,7 +167,7 @@ pub fn press(role: Option<&str>, title: Option<&str>, nth: usize) -> Result<AxEl
             return Err(format!(
                 "no element {}{} (#{nth}); {seen} matched",
                 role.unwrap_or("of any role"),
-                title.map(|t| format!(" titled \"{t}\"")).unwrap_or_default()
+                title.map(|t| format!(" titled \"{t}\"")).unwrap_or_else(|| " without a title".into())
             ));
         };
         if !send_bool(node, "accessibilityPerformPress") {
