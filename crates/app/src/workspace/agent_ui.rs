@@ -23,7 +23,7 @@ use gpui_kit::{
 };
 use jnana_terminal::block::TxnSeg;
 use jnana_terminal::{RunBy, TerminalTab};
-use jnana_ui::{Accent, AgentMark, AppIcon, EmptyState, EntryKind, KindMark, MarkKind, Stamp, StateMark, YouMark, divider};
+use jnana_ui::{Accent, AgentMark, AppIcon, EmptyState, EntryKind, KindMark, MarkKind, StateMark, YouMark, divider};
 use uuid::Uuid;
 
 use super::{SidebarView, Workspace};
@@ -51,6 +51,17 @@ use crate::agents::code::RunHeadFacts;
 pub(super) enum Target {
     Terminal(Entity<TerminalTab>, Option<u64>),
     File(EntityId),
+}
+
+/// The entry shown selected: the one the user picked, else by default the
+/// last one with a place to go (the last statement that ran).
+fn selected_entry(record: &AgentSteps, connection: Uuid) -> Option<usize> {
+    record.selected.filter(|(c, _)| *c == connection).map(|(_, ix)| ix).or_else(|| {
+        let entries = record.entries(connection);
+        let places = |e: &Entry| e.tab.as_ref().is_some_and(|t| t.upgrade().is_some()) || e.file.as_ref().is_some_and(|f| f.upgrade().is_some());
+        // The last statement that ran; failing that, the last with a place.
+        entries.iter().rposition(|e| places(e) && (e.block.is_some() || e.title.starts_with("Ran "))).or_else(|| entries.iter().rposition(places))
+    })
 }
 
 /// The panel's list state: the long runs the user unfolded, and an entry
@@ -347,8 +358,19 @@ impl Workspace {
     /// terminal comes forward scrolled to the block, which flashes; a file
     /// step's file tab comes forward.
     pub(super) fn show_agent_entry_in_place(&mut self, connection: Uuid, ix: usize, window: &mut Window, cx: &mut Context<Self>) {
+        let statement = AgentSteps::try_global(cx).and_then(|s| s.read(cx).entries(connection).get(ix).and_then(|e| agent_log::statement_number(&e.title)));
         match self.agent_target(connection, ix, cx) {
-            Some(Target::File(id)) => self.show_tab(id, window, cx),
+            Some(Target::File(id)) => {
+                self.show_tab(id, window, cx);
+                // Its query, scrolled to, with the results stored for it
+                // (nothing runs again).
+                if let (Some(n), Some(file)) = (statement, self.all_query_tabs().into_iter().find(|f| f.entity_id() == id)) {
+                    file.update(cx, |f, cx| {
+                        f.reveal_statement(n, window, cx);
+                        f.show_statement_results(n, window, cx);
+                    });
+                }
+            }
             Some(Target::Terminal(tab, block)) => {
                 self.select_terminal(&tab, window, cx);
                 if let Some(block) = block {
@@ -380,7 +402,7 @@ impl Workspace {
         let Some(steps) = AgentSteps::try_global(cx) else { return ListView { lines: Vec::new(), items: Vec::new(), heads: HashMap::new(), extra: 0, run_n: HashMap::new(), strips: HashMap::new(), matched: 0 } };
         let (selected, entries) = {
             let record = steps.read(cx);
-            (record.selected.filter(|(c, _)| *c == connection).map(|(_, ix)| ix), record.entries(connection).to_vec())
+            (selected_entry(record, connection), record.entries(connection).to_vec())
         };
         let agent = super::agent_status_ui::connected_agent(connection, cx).unwrap_or_else(|| "Agent".to_string());
         let mut lines = self.agent_lines(connection, &agent, &entries, cx);
@@ -618,7 +640,7 @@ impl Workspace {
         if e.keystroke.modifiers.modified() {
             return;
         }
-        let selected = AgentSteps::try_global(cx).and_then(|s| s.read(cx).selected.filter(|(c, _)| *c == connection).map(|(_, ix)| ix));
+        let selected = AgentSteps::try_global(cx).and_then(|s| selected_entry(s.read(cx), connection));
         match key {
             "up" | "down" => {
                 let order = agent_log::entries(&self.agent_list(connection, cx).items);
@@ -645,7 +667,7 @@ impl Workspace {
         let steps = AgentSteps::global(cx);
         let (selected, size) = {
             let record = steps.read(cx);
-            (record.selected.filter(|(c, _)| *c == connection).map(|(_, ix)| ix), activity_size(record.entries(connection)))
+            (selected_entry(record, connection), activity_size(record.entries(connection)))
         };
         let name = jnana_connections::ConnectionRegistry::global(cx).read(cx).profile(connection).map(|p| p.display_name()).unwrap_or_default();
         let agent_name = super::agent_status_ui::connected_agent(connection, cx);
@@ -796,6 +818,7 @@ impl Workspace {
             Who::Jnana => Icon::new(AppIcon::Agent).xsmall().text_color(theme.muted_foreground).into_any_element(),
         };
         let number = in_run.then(|| div().id(format!("{id}-n")).test_support().aria_label(run_step.map(|s| format!("Step {s}")).unwrap_or_default()).flex_none().w(rems(1.0)).text_xs().text_color(theme.muted_foreground).child(run_step.map(|s| s.to_string()).unwrap_or_default()));
+        let goes = !matches!(row.entry, EntryKind::Connect | EntryKind::Reconnect | EntryKind::Disconnect | EntryKind::Left | EntryKind::Access | EntryKind::Deny);
         let written = row.bar.is_some() || matches!(row.entry, EntryKind::CreateFile | EntryKind::EditFile | EntryKind::MoveFile | EntryKind::Commit);
         // The text starts after the (step number and) glyph column.
         let indent = if in_run { WHO + 1.25 } else { WHO };
@@ -887,7 +910,6 @@ impl Workspace {
             });
             l.children(stop.map(|b| div().flex_1().flex().justify_end().child(b)))
         });
-        let detail = selected.then(|| self.render_detail(connection, line, cx));
         // ST23: the row's piece of its transaction's line, as the
         // terminal's: the steps of one transaction share one line.
         let place = jnana_terminal::txn_line::Place { first_mid: rems(if in_run { 0.9333 } else { 1.2 }), foot: rems(0.6) };
@@ -905,7 +927,7 @@ impl Workspace {
             .when(!in_run, |d| d.py_2())
             .when(selected, |d| d.bg(theme.muted))
             .when(!selected, |d| d.hover(|s| s.bg(theme.muted.opacity(0.5))))
-            .child(v_flex().w_full().min_w_0().gap_0p5().child(line1).children(line2).children(detail))
+            .child(v_flex().w_full().min_w_0().gap_0p5().child(line1).children(line2))
             .children(bar);
         div()
             .id(id.clone())
@@ -915,7 +937,7 @@ impl Workspace {
             .w_full()
             .when(in_run, |d| d.pl(rems(WHO)))
             .when(hairline, |d| d.border_t_1().border_color(theme.border))
-            .cursor_pointer()
+            .when(goes, |d| d.cursor_pointer())
             .child(fill)
             .on_hover(cx.listener(move |this, hovered: &bool, _, cx| {
                 let now = if *hovered { Some(ix) } else { this.agent_log.hover_row.filter(|r| *r != ix) };
@@ -925,67 +947,26 @@ impl Workspace {
                 }
             }))
             .on_click(cx.listener(move |this, e: &ClickEvent, window, cx| {
+                // A row does not open: a click takes you to where it
+                // happened (its terminal block, or its query with the
+                // results already stored for it).
+                let _ = e;
                 this.agent_list_focus.focus(window, cx);
-                if e.click_count() >= 2 {
+                // The selected row is where you already are: clicking it
+                // again does nothing.
+                if selected {
+                    return;
+                }
+                // Connecting, releasing, leaving and the user's own answers
+                // happened nowhere you can go: no click target.
+                this.select_agent_entry(connection, ix, cx);
+                if goes {
                     this.show_agent_entry_in_place(connection, ix, window, cx);
-                } else {
-                    this.select_agent_entry(connection, ix, cx);
                 }
             }))
             .into_any_element()
     }
 
-    /// The selected row's detail: its reason, the outcome in words, the
-    /// user's part, what the agent was told, and the one button.
-    fn render_detail(&self, connection: Uuid, line: &Line, cx: &mut Context<Self>) -> AnyElement {
-        let theme = cx.theme().clone();
-        let ix = line.ix;
-        let id = format!("agent-entry-{ix}");
-        let d = &line.row.detail;
-        let agent = match &line.who {
-            Who::Agent(name) => name.clone(),
-            // B2 (Run 7): its registered name, never "The agent".
-            _ => super::agent_status_ui::connected_agent(connection, cx).unwrap_or_else(|| "An agent".to_string()),
-        };
-        let go = d.go.clone().map(|go| {
-            let icon = if go.label().ends_with(".sql") { AppIcon::Query } else { AppIcon::Terminal };
-            h_flex()
-                .pt_1()
-                .gap_2()
-                .items_center()
-                .child(
-                    Button::new(format!("{id}-go"))
-                        .outline()
-                        .xsmall()
-                        .icon(Icon::new(icon))
-                        .label(go.label())
-                        .on_click(cx.listener(move |this, _, window, cx| this.show_agent_entry_in_place(connection, ix, window, cx))),
-                )
-                .child(div().text_xs().text_color(theme.muted_foreground).child("↵"))
-        });
-        v_flex()
-            .id(format!("{id}-detail"))
-            .test_support()
-            .pl(rems(WHO))
-            .pt_1()
-            .gap_1()
-            .text_xs()
-            .children(d.reason.clone().map(|r| div().id(format!("{id}-reason")).test_support().aria_label(r.clone()).text_color(theme.muted_foreground).child(r)))
-            .children(d.prose.iter().enumerate().map(|(n, (text, i))| div().id(format!("{id}-prose-{n}")).test_support().aria_label(text.clone()).text_color(ink(*i, cx)).child(text.clone())))
-            .children(d.stamp.clone().map(|s| Stamp::new(format!("{id}-stamp"), s)))
-            .children(d.told.clone().map(|t| {
-                h_flex()
-                    .id(format!("{id}-told"))
-                    .test_support()
-                    .aria_label(format!("{agent} was told: {t}"))
-                    .gap_1()
-                    .text_color(theme.muted_foreground)
-                    .child(div().font_weight(FontWeight::MEDIUM).child(format!("{agent} was told:")))
-                    .child(div().text_color(theme.foreground).child(t))
-            }))
-            .children(go)
-            .into_any_element()
-    }
 }
 
 impl Workspace {

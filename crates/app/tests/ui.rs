@@ -1506,18 +1506,13 @@ fn agent_list_filters_and_says_what_was_told(cx: &mut TestAppContext) {
         assert!(shown(w, "agent-entry-0") && shown(w, "agent-entry-2"), "every step again");
         assert!(shown(w, "agent-filter"), "folded back to its button");
     });
+    // A row does not open: a click selects it (and goes where it happened).
     ui.click(cx, "agent-entry-3");
-    // A waiting step's detail: nothing told yet, no answer to open.
-    ui.look(cx, |w, _| {
-        assert!(shown(w, "agent-entry-3-detail"), "the clicked row's detail");
-        assert!(w.try_find("agent-entry-3-told").is_none(), "a waiting step was told nothing yet");
-    });
-    // What the agent was told shows in the selected row's detail, in words.
+    ui.look(cx, |w, _| assert!(w.try_find("agent-entry-3-detail").is_none(), "nothing opens under the row"));
     ui.click(cx, "agent-entry-1");
     ui.look(cx, |w, _| {
         assert_eq!(w.find("agent-entry-1").selected(), Some(true), "selected");
-        assert!(shown(w, "agent-entry-1-told"), "what the agent was told shows under its entry");
-        assert_eq!(w.find("agent-entry-1-told").label(), Some("Claude Code was told: connected"), "in words");
+        assert!(w.try_find("agent-entry-1-told").is_none(), "no detail under an entry");
     });
 }
 
@@ -1665,15 +1660,13 @@ fn agent_header_links_stops_picks_and_confirms_release(cx: &mut TestAppContext) 
         assert!(!shown(w, "agent-stop-all"), "no Stop in the header");
     });
 
-    // Phase 20: selecting a row moves nothing (the query tab stays in
-    // front); Show in Terminal (↵, its button, a double-click) brings its
-    // terminal forward.
+    // The last statement that ran is selected by default, and clicking the
+    // selected row does nothing (a row opens nothing under itself).
+    ui.look(cx, |w, _| assert_eq!(w.find("agent-entry-0").selected(), Some(true), "selected by default"));
     ui.click(cx, "agent-entry-0");
-    ui.look(cx, |w, _| assert_eq!(w.find("agent-entry-0").selected(), Some(true), "selected"));
-    assert_eq!(ui.workspace.read_with(cx, |ws, _| ws.front_terminal()), None, "selecting moved nothing");
-    ui.look(cx, |w, _| assert!(shown(w, "agent-entry-0-detail"), "its detail opens"));
-    ui.click(cx, "agent-entry-0-go");
-    assert_eq!(ui.workspace.read_with(cx, |ws, _| ws.front_terminal()), Some(terminal.clone()), "Show in Terminal brings it forward");
+    ui.look(cx, |w, _| assert!(w.try_find("agent-entry-0-detail").is_none(), "no detail"));
+    assert_eq!(ui.workspace.read_with(cx, |ws, _| ws.front_terminal()), None, "clicking the selected row moves nothing");
+    let _ = &terminal;
 
     // Release from elsewhere: Cancel has the focus.
     cx.update(|cx| jnana::agents::hold_for_test("Claude Code", id, cx));
@@ -1727,8 +1720,7 @@ fn show_agent_activity_and_a_block_label_open_the_agent_page(cx: &mut TestAppCon
     assert_eq!(ui.workspace.read_with(cx, |ws, cx| ws.shown_sidebar_view(cx)), SidebarView::Agent);
     ui.look(cx, |w, _| {
         assert_eq!(w.find("agent-entry-0").selected(), Some(true), "its step selected");
-        // Phase 20: the detail says what the agent was told, in words.
-        assert!(shown(w, "agent-entry-0-told"), "what it was told");
+        assert!(w.try_find("agent-entry-0-told").is_none(), "nothing opens under a row");
     });
 }
 

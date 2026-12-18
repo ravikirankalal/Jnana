@@ -743,6 +743,12 @@ pub fn entry_kind(f: &Facts) -> EntryKind {
     }
 }
 
+/// The statement (1-based) a file step ran, from its title ("Ran statement
+/// 2 of retest.sql"); `None` for a step on the whole file.
+pub fn statement_number(title: &str) -> Option<usize> {
+    title.trim().strip_prefix("Ran statement ")?.split_whitespace().next()?.parse().ok()
+}
+
 /// Whether a statement deletes rows or objects, for its red glyph.
 fn deleting(sql: &str) -> bool {
     matches!(verb(sql).as_str(), "DELETE" | "TRUNCATE" | "DROP")

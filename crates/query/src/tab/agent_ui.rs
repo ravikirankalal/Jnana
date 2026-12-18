@@ -178,6 +178,17 @@ impl QueryTab {
         self.reveal_range(range, window, cx);
     }
 
+    /// Shows the results already stored for statement `number` (1-based),
+    /// without running anything: its result tab comes forward. `false` when
+    /// that statement has no stored output (it never ran, or the run was
+    /// cleared).
+    pub fn show_statement_results(&mut self, number: usize, window: &mut Window, cx: &mut Context<Self>) -> bool {
+        let Some(ix) = number.checked_sub(1).and_then(|n| self.outputs.iter().position(|o| o.statement == Some(n))) else { return false };
+        self.select_output(ix, window, cx);
+        cx.notify();
+        true
+    }
+
     /// The caret at the range's start (so its first line is in view), the
     /// range selected, the editor focused.
     fn reveal_range(&mut self, range: std::ops::Range<usize>, window: &mut Window, cx: &mut Context<Self>) {

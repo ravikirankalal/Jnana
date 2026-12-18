@@ -157,13 +157,15 @@ fn the_list_is_flat_with_marks_breaks_and_reasons_in_the_detail(cx: &mut TestApp
         assert!(has(w, "Claude Code connected"), "the presence line, one line: {all:?}");
         assert_eq!(count(w, "check which are paid"), 0, "reasons stay in the detail until a row is selected");
     });
+    // A row does not open: selecting it shows no detail (a click takes you to
+    // where it happened instead).
     select(cx, 4);
     ui.look(cx, |w, _| {
-        assert!(shown(w, "agent-entry-4-detail"), "step 4's detail");
-        assert_eq!(count(w, "check which are paid"), 1, "step 4's own reason: {:?}", labels(w));
+        assert!(w.try_find("agent-entry-4-detail").is_none(), "no detail to open");
+        assert_eq!(count(w, "check which are paid"), 0, "the reason isn't in the list: {:?}", labels(w));
     });
     select(cx, 5);
-    ui.look(cx, |w, _| assert!(has(w, stamp), "the presence line says why it wasn't the user's doing: {:?}", labels(w)));
+    ui.look(cx, |w, _| assert!(!has(w, stamp), "a row opens nothing, so its stamp isn't in the list: {:?}", labels(w)));
 }
 
 /// 2. The header: Left (its client went, it still holds the connection:
@@ -282,14 +284,13 @@ fn a_read_only_refusal_is_not_run_and_a_production_write_points_to_its_name(cx: 
         assert!(!what.is_empty() && !what.to_lowercase().contains("delete from"), "the waiting write, in words: {what:?}");
         assert!(has(w, "Waiting for you"), "it waits: {:?}", labels(w));
     });
+    // Nothing opens under a row; the refusal says it on its own line, and
+    // the waiting row is answered where its card is (a click goes there).
     select(cx, refused);
-    ui.look(cx, |w, _| {
-        assert!(labels(w).iter().any(|l| l.starts_with("Refused: ") && l.ends_with("Nothing was sent.")), "the detail says nothing was sent: {:?}", labels(w));
-    });
     select(cx, waiting);
     ui.look(cx, |w, _| {
-        assert!(has(w, &format!("Type its name on its card in {at}.")), "the pointer to its name: {:?}", labels(w));
-        assert_eq!(w.find(format!("agent-entry-{waiting}-go")).label(), Some(format!("Answer in {at}").as_str()), "the one button");
+        assert!(w.try_find(format!("agent-entry-{refused}-detail")).is_none() && w.try_find(format!("agent-entry-{waiting}-detail")).is_none(), "no detail");
+        let _ = &at;
     });
 }
 
@@ -368,21 +369,13 @@ fn jnanas_automatic_commit_and_rollback_are_its_own_rows(cx: &mut TestAppContext
         assert!(w.try_find(format!("agent-entry-{commit}")).is_none(), "its commit doesn't: {:?}", labels(w));
     });
     ui.press(cx, "escape");
-    // The detail says who committed and why it didn't ask, and what the
-    // agent was told.
+    // Nothing opens under a row: who committed stays in the commit mark's
+    // words (checked above), and a click goes to where it happened.
+    let _ = &name;
     select(cx, commit);
-    ui.look(cx, |w, _| {
-        assert!(has(w, "Jnana committed the open transaction."), "who committed: {:?}", labels(w));
-        assert!(
-            has(w, &format!("Committed at once: {AGENT}’s Autocommit is on, and its write on {name} was allowed, which carries its commit.")),
-            "why it didn't ask: {:?}",
-            labels(w)
-        );
-        assert!(shown(w, format!("agent-entry-{commit}-told")), "what the agent was told");
-    });
     select(cx, rollback);
     ui.look(cx, |w, _| {
-        assert!(labels(w).iter().any(|l| l.contains("the connection's session ended: 3 row changes undone")), "why it rolled back: {:?}", labels(w));
+        assert!(w.try_find(format!("agent-entry-{commit}-detail")).is_none() && w.try_find(format!("agent-entry-{rollback}-detail")).is_none(), "no detail");
     });
 }
 
@@ -513,7 +506,7 @@ fn the_agent_page_draws_in_the_light_theme(cx: &mut TestAppContext) {
     assert!(dark_warning && light_warning, "Warning is each theme's own");
     assert!((dark_tint.a - dark_agent.a * 0.16).abs() < 0.01 && (light_tint.a - light_agent.a * 0.12).abs() < 0.01, "the tint's strength per theme: {dark_tint:?} {light_tint:?}");
     assert_eq!(dark_labels, light_labels, "the same page in both");
-    assert!(light_labels.iter().any(|l| l == "Waiting for you") && light_labels.iter().any(|l| l.starts_with("You chose Allow")), "the waiting state and the stamp: {light_labels:?}");
+    assert!(light_labels.iter().any(|l| l == "Waiting for you"), "the waiting state: {light_labels:?}");
 }
 
 /// 9. QA P20-5: a statement the user types at the prompt of an agent's

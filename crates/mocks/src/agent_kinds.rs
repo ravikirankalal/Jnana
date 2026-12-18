@@ -59,6 +59,7 @@ pub const LIST: Board = Board {
            Violet (the user's rule): a terminal, the violet a terminal tab already has. \
            Green (the user's rule): a saved file, a connect and a reconnect, the same glyphs in green. Everything else is as below. \
            Read or write (the user's rule): the glyph never changes, only its ink. A read is muted; a write (a commit, the update, an edit, a save, a new file, a move, a delete waiting for your card) is the same glyph in the ochre the terminal's write bar already uses, so a statement that ran never looks like an edit. The ink is never the only signal: the mark's accessible name ends \"(write)\". The kind is muted otherwise, so the outcome keeps the other colours. \
+           Selected state: the last statement that ran is selected by default (the commit here). \
            Decisions for approval: (1) who moves beside the clock rather than staying left beside the kind; (2) the filter (⌘F) also matches a kind's name, so \"file\" finds every file operation. \
            Scaffold: the panel's header, the hold line and the run heads are not drawn; a code run's steps keep their step numbers in this column (unchanged).",
     entry_points: OPENS,
@@ -109,7 +110,7 @@ fn list(_: &mut Window, _: &mut App) -> AnyElement {
                 .pt_2()
                 .child(AgentLine::new("kinds-0", EntryKind::Disconnect, "Released the connection to shop", agent(), "15:25:12"))
                 .child(AgentLine::new("kinds-1", EntryKind::DeleteFile, "Wants to delete old_refunds.sql", agent(), "15:24:50").state(MarkKind::Waiting, "Waiting for you").also("your card is open").writes())
-                .child(AgentLine::new("kinds-2", EntryKind::Commit, "Committed “Fix refund totals”", LineWho::You, "15:24:31").state(MarkKind::Committed, "Committed").hairline().writes().rail(RailPart::Top, RailTone::Saved))
+                .child(AgentLine::new("kinds-2", EntryKind::Commit, "Committed “Fix refund totals”", LineWho::You, "15:24:31").state(MarkKind::Committed, "Committed").hairline().writes().selected().rail(RailPart::Top, RailTone::Saved))
                 .child(AgentLine::new("kinds-3", EntryKind::Run, "Fix refund totals", agent(), "15:24:20").run_time("9 ms").state(MarkKind::Uncommitted, "Uncommitted").hairline().writes().rail(RailPart::Middle, RailTone::Saved))
                 .child(AgentLine::new("kinds-4", EntryKind::Run, "Check refund totals", agent(), "15:24:02").run_time("12 ms").hairline().rail(RailPart::Bottom, RailTone::Saved))
                 .child(AgentLine::new("kinds-4a", EntryKind::Run, "Count open refunds", agent(), "15:24:40").run_time("7 ms").state(MarkKind::Committed, "Committed").hairline())
@@ -150,7 +151,7 @@ fn run(_: &mut Window, _: &mut App) -> AnyElement {
                 .pt_2()
                 .child(AgentLine::new("run-out-1", EntryKind::Disconnect, "Released the connection to shop", agent(), "15:25:12"))
                 .child(AgentLine::new("run-out-2", EntryKind::DeleteFile, "Wants to delete old_refunds.sql", agent(), "15:24:50").state(MarkKind::Waiting, "Waiting for you").also("your card is open").writes().hairline())
-                .child(AgentLine::new("run-out-3", EntryKind::Commit, "Committed “Fix refund totals”", LineWho::You, "15:24:31").state(MarkKind::Committed, "Committed").writes().hairline().rail(RailPart::Top, RailTone::Saved))
+                .child(AgentLine::new("run-out-3", EntryKind::Commit, "Committed “Fix refund totals”", LineWho::You, "15:24:31").state(MarkKind::Committed, "Committed").writes().hairline().selected().rail(RailPart::Top, RailTone::Saved))
                 .child(
                     AgentRun::new("agent-run-c85", "c85", "Fix refund totals", "15:22:05")
                         .hairline()
