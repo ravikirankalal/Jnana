@@ -43,11 +43,18 @@ pub struct AgentLine {
     also: Option<SharedString>,
     selected: bool,
     hairline: bool,
+    write: bool,
 }
 
 impl AgentLine {
     pub fn new(id: impl Into<SharedString>, kind: EntryKind, what: impl Into<SharedString>, who: LineWho, time: impl Into<SharedString>) -> Self {
-        Self { id: id.into(), kind, what: what.into(), who, time: time.into(), quiet: false, run_time: None, state: None, also: None, selected: false, hairline: false }
+        Self { id: id.into(), kind, what: what.into(), who, time: time.into(), quiet: false, run_time: None, state: None, also: None, selected: false, hairline: false, write: false }
+    }
+
+    /// It changes the database or a file: its kind glyph in the write ochre.
+    pub fn writes(mut self) -> Self {
+        self.write = true;
+        self
     }
 
     /// A hairline above it: every entry but the first of a list.
@@ -112,7 +119,7 @@ impl RenderOnce for AgentLine {
             .min_w_0()
             .items_center()
             .gap_1()
-            .child(KindMark::new(format!("{id}-kind"), self.kind))
+            .child(KindMark::new(format!("{id}-kind"), self.kind).write(self.write))
             .child(
                 div()
                     .id(format!("{id}-what"))

@@ -49,12 +49,13 @@ pub const LIST: Board = Board {
     id: "agent-kinds-list",
     phase: "24",
     title: "Agent panel: each entry's kind, by its own glyph",
-    note: "The Agent panel's list, newest first, as an agent (LedgerBot) and its user work on one connection: a statement waiting for you, a commit of yours, a failed file run, edits and saves, a delete that waits for your card, a rename, a new file, a catalog look-up, a connect, a terminal, an access decision. \
+    note: "The Agent panel's list, newest first, as an agent (LedgerBot) and its user work on one connection: a statement waiting for you, a commit of yours, a failed file run, edits and saves, a delete that waits for your card, a rename, a new file, a catalog look-up, a connect, a reconnect after a lost session, the agent releasing its connection (newest), a terminal, an access decision. \
            What changed: the left column used to hold the agent's bot on every row; it now holds the kind (a statement's play mark, a file's own glyph for open, create, edit, save, move, delete, run, give back), and who did it (the bot for LedgerBot, the person for you, the bot muted for Jnana) moves to the right, beside the clock. Nothing else moves: the column is still 1 rem, the second line still starts under the words, the outcome is still the mark and word under them, and the commits are still the ✓✓ alone. \
-           Decisions for approval: (1) who moves beside the clock rather than staying left beside the kind; (2) the kind glyph is muted, never coloured, so colour stays the outcome's; (3) the filter (⌘F) also matches a kind's name, so \"file\" finds every file operation. \
+           Read or write (the user's rule): the glyph never changes, only its ink. A read is muted; a write (a commit, the update, an edit, a save, a new file, a move, a delete waiting for your card) is the same glyph in the ochre the terminal's write bar already uses, so a statement that ran never looks like an edit. The ink is never the only signal: the mark's accessible name ends \"(write)\". The kind is muted otherwise, so the outcome keeps the other colours. \
+           Decisions for approval: (1) who moves beside the clock rather than staying left beside the kind; (2) the filter (⌘F) also matches a kind's name, so \"file\" finds every file operation. \
            Scaffold: the panel's header, the hold line and the run heads are not drawn; a code run's steps keep their step numbers in this column (unchanged).",
     entry_points: OPENS,
-    size: (370., 700.),
+    size: (370., 790.),
     root: "agent-kinds-list",
     render: list,
 };
@@ -85,16 +86,18 @@ fn list(_: &mut Window, _: &mut App) -> AnyElement {
             v_flex()
                 .w_full()
                 .pt_2()
-                .child(AgentLine::new("kinds-1", EntryKind::DeleteFile, "Wants to delete old_refunds.sql", agent(), "15:24:50").state(MarkKind::Waiting, "Waiting for you").also("your card is open"))
-                .child(AgentLine::new("kinds-2", EntryKind::Commit, "Committed “Fix refund totals”", LineWho::You, "15:24:31").state(MarkKind::Committed, "Committed").hairline())
-                .child(AgentLine::new("kinds-3", EntryKind::Run, "Fix refund totals", agent(), "15:24:20").run_time("9 ms").state(MarkKind::Uncommitted, "Uncommitted").hairline())
+                .child(AgentLine::new("kinds-0", EntryKind::Disconnect, "Released the connection to shop", agent(), "15:25:12"))
+                .child(AgentLine::new("kinds-1", EntryKind::DeleteFile, "Wants to delete old_refunds.sql", agent(), "15:24:50").state(MarkKind::Waiting, "Waiting for you").also("your card is open").writes())
+                .child(AgentLine::new("kinds-2", EntryKind::Commit, "Committed “Fix refund totals”", LineWho::You, "15:24:31").state(MarkKind::Committed, "Committed").hairline().writes())
+                .child(AgentLine::new("kinds-3", EntryKind::Run, "Fix refund totals", agent(), "15:24:20").run_time("9 ms").state(MarkKind::Uncommitted, "Uncommitted").hairline().writes())
                 .child(AgentLine::new("kinds-4", EntryKind::Run, "Check refund totals", agent(), "15:24:02").run_time("12 ms").hairline())
-                .child(AgentLine::new("kinds-5", EntryKind::EditFile, "Edited late_refunds.sql", agent(), "15:23:48").also("3 lines").hairline())
-                .child(AgentLine::new("kinds-6", EntryKind::SaveFile, "Saved late_refunds.sql", agent(), "15:23:30").hairline())
+                .child(AgentLine::new("kinds-5", EntryKind::EditFile, "Edited late_refunds.sql", agent(), "15:23:48").also("3 lines").hairline().writes())
+                .child(AgentLine::new("kinds-6", EntryKind::SaveFile, "Saved late_refunds.sql", agent(), "15:23:30").hairline().writes())
                 .child(AgentLine::new("kinds-7", EntryKind::RunFile, "Ran late_refunds.sql", agent(), "15:23:12").run_time("41 ms").state(MarkKind::Failed, "Failed").also("column does not exist").hairline())
-                .child(AgentLine::new("kinds-8", EntryKind::CreateFile, "Created late_refunds.sql", agent(), "15:22:58").hairline())
-                .child(AgentLine::new("kinds-9", EntryKind::MoveFile, "Moved refunds.sql to finance", agent(), "15:22:44").hairline())
+                .child(AgentLine::new("kinds-8", EntryKind::CreateFile, "Created late_refunds.sql", agent(), "15:22:58").hairline().writes())
+                .child(AgentLine::new("kinds-9", EntryKind::MoveFile, "Moved refunds.sql to finance", agent(), "15:22:44").hairline().writes())
                 .child(AgentLine::new("kinds-10", EntryKind::Catalog, "Looked up the refunds columns", agent(), "15:22:31").run_time("4 ms").hairline())
+                .child(AgentLine::new("kinds-10b", EntryKind::Reconnect, "Reconnected to shop", agent(), "15:22:18").state(MarkKind::Completed, "Connected").also("its session was lost").hairline())
                 .child(AgentLine::new("kinds-11", EntryKind::Connect, "Connected to shop", agent(), "15:22:05").state(MarkKind::Completed, "Connected").hairline())
                 .child(AgentLine::new("kinds-12", EntryKind::Terminal, "Opened Terminal 2", agent(), "15:22:01").quiet().hairline())
                 .child(AgentLine::new("kinds-13", EntryKind::Access, "You allowed LedgerBot to use Jnana", LineWho::You, "15:21:44").quiet().hairline()),

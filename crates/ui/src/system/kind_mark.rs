@@ -10,10 +10,10 @@
 //! future filter would; a family's kinds share their subject, not a glyph.
 
 use gpui_kit::base::TestSupportExt as _;
-use gpui_kit::component::{ActiveTheme as _, Icon, Sizable as _, h_flex, v_flex};
+use gpui_kit::component::{Icon, Sizable as _, h_flex, v_flex};
 use gpui_kit::{App, InteractiveElement as _, IntoElement, ParentElement as _, RenderOnce, Role, SharedString, StatefulInteractiveElement as _, Styled as _, Window, rems};
 
-use super::{SectionHeader, words};
+use super::{SectionHeader, Tone, words};
 use crate::AppIcon;
 
 /// What an entry is about, grouped by family.
@@ -193,27 +193,42 @@ impl EntryKind {
 pub struct KindMark {
     id: SharedString,
     kind: EntryKind,
+    write: bool,
 }
 
 impl KindMark {
     /// `id` is unique per mark (its row's id with a suffix).
     pub fn new(id: impl Into<SharedString>, kind: EntryKind) -> Self {
-        Self { id: id.into(), kind }
+        Self { id: id.into(), kind, write: false }
+    }
+
+    /// The entry changes the database or a file (a write): the same glyph in
+    /// the ochre the terminal's write bar uses. A read stays muted. The glyph
+    /// never changes, so a statement that ran never looks like an edit.
+    pub fn write(mut self, write: bool) -> Self {
+        self.write = write;
+        self
+    }
+
+    /// Its ink: muted for a read, ochre for a write.
+    pub fn ink(&self, cx: &App) -> gpui_kit::Hsla {
+        if self.write { Tone::Warning.fg(cx) } else { Tone::Muted.fg(cx) }
     }
 }
 
 impl RenderOnce for KindMark {
     fn render(self, _: &mut Window, cx: &mut App) -> impl IntoElement {
+        let ink = self.ink(cx);
         h_flex()
             .id(self.id)
             .role(Role::Image)
-            .aria_label(self.kind.label())
+            .aria_label(if self.write { format!("{} (write)", self.kind.label()) } else { self.kind.label().to_string() })
             .test_support()
             .flex_none()
             .w(rems(1.0))
             .justify_center()
             .items_center()
-            .child(Icon::new(self.kind.icon()).small().text_color(cx.theme().muted_foreground))
+            .child(Icon::new(self.kind.icon()).small().text_color(ink))
     }
 }
 
@@ -264,6 +279,7 @@ impl RenderOnce for KindLegend {
 mod tests {
     use std::collections::HashSet;
 
+    use gpui_kit::component::ActiveTheme as _;
     use gpui_kit::test::TestWindowExt as _;
     use gpui_kit::{TestAppContext, px};
 
@@ -305,6 +321,21 @@ mod tests {
                 assert_eq!(labels.iter().filter(|l| l.as_str() == family.name()).count(), 1, "{family:?}");
             }
         });
+    }
+
+    /// A write is the same glyph in ochre, a read in muted ink; and it says
+    /// so to assistive tech, since colour never carries it alone.
+    #[gpui_kit::test]
+    fn a_write_is_the_same_glyph_in_ochre(cx: &mut TestAppContext) {
+        harness::setup(cx);
+        cx.update(|cx| {
+            let read = KindMark::new("r", EntryKind::Run);
+            let write = KindMark::new("w", EntryKind::Run).write(true);
+            assert_eq!(read.ink(cx), cx.theme().muted_foreground);
+            assert_eq!(write.ink(cx), cx.theme().warning);
+        });
+        let window = harness::mount(cx, |_, _| KindMark::new("w", EntryKind::Run).write(true).into_any_element());
+        harness::look(cx, window, |window, _| assert_eq!(window.find("w").label(), Some("Ran a statement (write)")));
     }
 
     /// The mark is an image named for its kind, in the row's 1 rem column,
