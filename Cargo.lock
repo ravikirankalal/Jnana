@@ -4490,7 +4490,7 @@ dependencies = [
 
 [[package]]
 name = "jnana"
-version = "0.1.0-alpha.16"
+version = "0.1.0-alpha.17"
 dependencies = [
  "anyhow",
  "chrono",
@@ -4514,7 +4514,7 @@ dependencies = [
 
 [[package]]
 name = "jnana-activity"
-version = "0.1.0-alpha.16"
+version = "0.1.0-alpha.17"
 dependencies = [
  "anyhow",
  "chrono",
@@ -4528,7 +4528,7 @@ dependencies = [
 
 [[package]]
 name = "jnana-codemode"
-version = "0.1.0-alpha.16"
+version = "0.1.0-alpha.17"
 dependencies = [
  "futures",
  "rquickjs",
@@ -4539,7 +4539,7 @@ dependencies = [
 
 [[package]]
 name = "jnana-connections"
-version = "0.1.0-alpha.16"
+version = "0.1.0-alpha.17"
 dependencies = [
  "anyhow",
  "chrono",
@@ -4553,7 +4553,7 @@ dependencies = [
 
 [[package]]
 name = "jnana-db"
-version = "0.1.0-alpha.16"
+version = "0.1.0-alpha.17"
 dependencies = [
  "aes 0.8.4",
  "anyhow",
@@ -4583,7 +4583,7 @@ dependencies = [
 
 [[package]]
 name = "jnana-explorer"
-version = "0.1.0-alpha.16"
+version = "0.1.0-alpha.17"
 dependencies = [
  "anyhow",
  "gpui-kit",
@@ -4596,7 +4596,7 @@ dependencies = [
 
 [[package]]
 name = "jnana-mocks"
-version = "0.1.0-alpha.16"
+version = "0.1.0-alpha.17"
 dependencies = [
  "gpui-kit",
  "image",
@@ -4606,7 +4606,7 @@ dependencies = [
 
 [[package]]
 name = "jnana-query"
-version = "0.1.0-alpha.16"
+version = "0.1.0-alpha.17"
 dependencies = [
  "anyhow",
  "chrono",
@@ -4627,7 +4627,7 @@ dependencies = [
 
 [[package]]
 name = "jnana-scripts"
-version = "0.1.0-alpha.16"
+version = "0.1.0-alpha.17"
 dependencies = [
  "anyhow",
  "dirs 7.0.0",
@@ -4646,7 +4646,7 @@ dependencies = [
 
 [[package]]
 name = "jnana-shots"
-version = "0.1.0-alpha.16"
+version = "0.1.0-alpha.17"
 dependencies = [
  "chrono",
  "gpui-kit",
@@ -4664,7 +4664,7 @@ dependencies = [
 
 [[package]]
 name = "jnana-terminal"
-version = "0.1.0-alpha.16"
+version = "0.1.0-alpha.17"
 dependencies = [
  "anyhow",
  "chrono",
@@ -4682,7 +4682,7 @@ dependencies = [
 
 [[package]]
 name = "jnana-ui"
-version = "0.1.0-alpha.16"
+version = "0.1.0-alpha.17"
 dependencies = [
  "anyhow",
  "chrono",
