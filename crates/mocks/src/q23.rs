@@ -16,7 +16,9 @@ use gpui_kit::{
     AnyElement, App, InteractiveElement as _, IntoElement, ParentElement as _, SharedString, StatefulInteractiveElement as _, Styled as _,
     TestSupportExt as _, Window, div, rems,
 };
-use jnana_ui::system::{ActivityRunRow, AgentStrip, BottomLine, DockedPanel, EmptyState, FolderPicker, FolderRow, IconButton, docked_split};
+use jnana_ui::system::{
+    ActivityRunRow, AgentStrip, BottomLine, DockedPanel, EmptyState, FolderPicker, FolderRow, IconButton, NoteTone, TxnEnding, docked_split,
+};
 use jnana_ui::{AgentChip, AgentTone, AppIcon, QueryMark, QueryRow};
 
 use crate::{Board, EntryPoint};
@@ -128,6 +130,134 @@ pub const AGENT_RELEASED: Board = Board {
     size: (1180., 64.),
     root: "q23-agent-released",
     render: agent_released,
+};
+
+/// The not-sent rows' shared decisions, on both boards that show them.
+macro_rules! not_sent_note {
+    () => {
+        " The shape: what never reached a server is Jnana's own row in the same newest-first list, never a run. Its mark column holds the tone's icon instead of the read/write dot; it leads with a title in sans, not SQL; the statement that wasn't sent follows in muted mono; Jnana's sentence in muted sans (never the mono voice of the server's words, which the component refuses on such a row); the outcome column says \"Not sent\" (or \"Not run\" for a statement waiting its turn); no time, no row count, no run strip. These rows live only in this tab's panel, never in ⌘J's Activity, which lists only what was sent to a server."
+    };
+}
+
+pub const NOT_SENT: Board = Board {
+    id: "q23-not-sent",
+    phase: "23",
+    title: "Query tab: a run that was never sent",
+    note: concat!(
+        "What Messages carried that never reached a server now has its own rows in this tab's Activity. Newest first: \"Couldn't connect to shop-dev\" with Retry in sight, directly above a successful \"SELECT 128\" run (the test: a not-sent row next to a run must still read as not a run); then \"Nothing to run\", which scrolls.",
+        not_sent_note!(),
+        " Decision: a connect failure quotes its error as \"The driver said: …\" in sans. The error reaches the tab as plain text, so the server's words and the operating system's can't be told apart; \"the driver said\" is true whichever produced it, and the server's mono voice waits until the error is typed (a follow-up outside this phase). \
+         Retry opens the connection again; it does not run the statement (the user runs it once connected). While it retries the same row reads \"Reconnecting to shop-dev…\", then \"Reconnected at 15:24\"; it is never a second row. \
+         Lost sessions split by what was sent: the statement in flight stays a run row (\"Outcome unknown\", or \"Rolled back with transaction 7\") with Jnana's explanation as a note under it; a lost commit (\"Not committed. Transaction 7 was lost with shop-dev's session.\") is transaction news, never \"Not sent\" (see q23-transaction-news); drift and \"Ran as:\" are notes under their run. None of those is drawn here. \
+         Scaffold: the grid is unchanged and not drawn.",
+        height_note!()
+    ),
+    entry_points: &[
+        EntryPoint { place: "⌘↵ / ⌘⇧↵ while the connection can't be opened", opens: "the Couldn't connect row, its Retry", new: false },
+        EntryPoint { place: "⌘↵ with no statement at the cursor", opens: "the Nothing to run row", new: false },
+        EntryPoint { place: "a not-sent row's Retry", opens: "connects again (the existing Retry, in its new place)", new: true },
+        EntryPoint { place: "the bottom line's Activity toggle", opens: "this tab's Activity", new: true },
+    ],
+    size: (1180., 460.),
+    root: "q23-not-sent",
+    render: not_sent,
+};
+
+pub const STOPPED_AT_CONFIRMATION: Board = Board {
+    id: "q23-stopped-at-confirmation",
+    phase: "23",
+    title: "Query tab: a file run stopped at a confirmation",
+    note: concat!(
+        "A file run reached statement 4, which needs a confirmation; the user cancelled it. Newest first: \"Statement 4 wasn't run\" (its sentence: \"Its confirmation was cancelled, so the run stopped there: it and the 3 statements after it weren't run.\"), then one \"Not run\" row per statement after it (5, 6, 7), so what didn't run is listed, not just counted; the later ones scroll. \
+         A gate refusal is the same shape with the refusal's own reason as its title and \"Nothing in this run was sent.\" as its sentence (not drawn). \
+         Kept apart from q23-not-sent so both can be judged at the panel's real height.",
+        not_sent_note!(),
+        " Consistency for approval: q23-agent-in-file's \"Not run\" row was drawn as a run row with the outcome \"Not run\"; with this shape it becomes a not-sent row like these (icon, title, the statement in mono).",
+        height_note!()
+    ),
+    entry_points: &[
+        EntryPoint { place: "⌘⇧↵ on a file with a statement that needs a confirmation", opens: "the confirmation; Cancel or Esc gives these rows", new: false },
+        EntryPoint { place: "agent: run_file stopped at a confirmation", opens: "the same rows, tagged in the agent's terms", new: false },
+        EntryPoint { place: "a run the gate refuses", opens: "a refusal row of this shape", new: false },
+        EntryPoint { place: "the bottom line's Activity toggle", opens: "this tab's Activity", new: true },
+    ],
+    size: (1180., 460.),
+    root: "q23-stopped-at-confirmation",
+    render: stopped_at_confirmation,
+};
+
+/// The transaction rows' shared decisions, on both boards that show them.
+macro_rules! txn_note {
+    () => {
+        " The shape: what happened to a transaction (not to a statement) is a row of its own in this tab's Activity, never \"Not sent\" or \"Not run\". Its mark is the ending's icon (✓ Committed in Success; ↺ Rolled back, Muted when the user rolled back, Danger when they didn't ask for it); its title in sans says what happened in one line; the sentence and action run full width under it; the outcome column says the ending in the terminal's words; it has a time, because the ending really happened. Only a rollback the user didn't ask for is tinted: lost work is loud, the rest quiet (Committed and the user's own Roll back are plain rows). \
+          Every write row the transaction held carries its ending after its facts (\"41 updated · rolled back\"), as the terminal's margins do, so no row goes on claiming what the server undid; each keeps the time it really ran, so the span of lost work reads from true times (no \"since\" or \"first seen\" time is drawn: Jnana doesn't know when a transaction opened). \
+          The bottom line says the grid's rows were read in the rolled-back transaction (they may show writes that are now undone). The panel opens on a rollback the user didn't ask for, as Messages did. None of these enter ⌘J's Activity: no statement was sent. \
+          Where today's messages go: \"Committed\" and an agent's commit line: a ✓ Committed row. The user's Roll back: a quiet ↺ row. \"Rolled back: left open too long. Nothing was committed.\": a loud row with that title. \"The open transaction was rolled back by the server.\": a loud row, titled as drawn here. A lost commit (\"Not committed. Transaction 7 was lost with shop-dev's session.\"): a loud row. \"This transaction already ended.\" after Commit or Roll back: a not-sent row \"Commit wasn't sent\", since that Commit truly wasn't sent."
+    };
+}
+
+/// The transaction boards' entry points.
+const TXN: &[EntryPoint] = &[
+    EntryPoint { place: "the server rolls back an open transaction (idle timeout, a server-side abort, a lost session)", opens: "this tab's Activity, opened on the loud row", new: false },
+    EntryPoint { place: "the commit strip's Commit / Roll back", opens: "a quiet Committed or Rolled back row (the panel stays as it was)", new: false },
+    EntryPoint { place: "agent: its own COMMIT", opens: "a Committed row naming the agent", new: false },
+    EntryPoint { place: "the loud row's Copy action", opens: "the transaction's statements on the clipboard, to run again", new: true },
+    EntryPoint { place: "the bottom line's Activity toggle", opens: "this tab's Activity", new: true },
+];
+
+pub const TRANSACTION_NEWS: Board = Board {
+    id: "q23-transaction-news",
+    phase: "23",
+    title: "Query tab: the server rolled back the open transaction",
+    note: concat!(
+        "The worst case: the user committed nothing, and the server rolled back an hour of writes. Newest first: the tinted row, ↺ in Danger, 15:07, \"The server rolled back your open transaction. Nothing in it was committed.\", then \"Its 3 writes (54 rows) are undone; LedgerBot's writes in it were not committed.\" with \"Copy its 3 writes\"; under it the writes it held, each \"· rolled back\" (15:01, then 14:40 by LedgerBot and 14:12, which scroll).",
+        txn_note!(),
+        " When Jnana couldn't count the writes, see q23-transaction-news-uncounted. Scaffold: the grid is unchanged and not drawn.",
+        height_note!()
+    ),
+    entry_points: TXN,
+    size: (1180., 460.),
+    root: "q23-transaction-news",
+    render: transaction_news,
+};
+
+pub const TRANSACTION_NEWS_UNCOUNTED: Board = Board {
+    id: "q23-transaction-news-uncounted",
+    phase: "23",
+    title: "Query tab: a rollback whose writes Jnana couldn't count",
+    note: concat!(
+        "The same rollback on a connection where Jnana couldn't count the writes (the server says it wrote; Jnana can't tell how much). The title doesn't change: what happened is certain, only its size isn't. The sentence claims no number, never \"0 writes\" or \"0 rows\": \"Its writes are undone. Jnana couldn't count them; check the data before you run anything again. LedgerBot's writes in it were not committed.\" (after the commit strip's \"writes not counted\"). Decision for approval: the action is \"Copy the writes Jnana saw\". Uncounted means Jnana's own list of the transaction's writes is incomplete (dynamic SQL, a function behind a SELECT), and nothing knows how many are missing; the partial set is still a better start than nothing, and the button's own words say it is partial, so nobody who never hovers can take it for the whole transaction. Rejected: \"Copy its statements\", which would put a knowingly short set on the clipboard as if it were complete, to be pasted and believed to restore the work; and no action at all, which throws away what Jnana did see. The counted row keeps \"Copy its 3 writes\": there the list is complete. No number is shown here, and the type enforces it: the held writes are None when uncounted, so no caller can print \"0 writes\". The runs under it still carry \"· rolled back\" (those Jnana saw).",
+        txn_note!(),
+        " Scaffold: the grid is unchanged and not drawn.",
+        height_note!()
+    ),
+    entry_points: TXN,
+    size: (1180., 460.),
+    root: "q23-transaction-news-uncounted",
+    render: transaction_news_uncounted,
+};
+
+pub const TRANSACTION_UNKNOWN: Board = Board {
+    id: "q23-transaction-unknown",
+    phase: "23",
+    title: "Query tab: the connection dropped while COMMIT ran",
+    note: "The worst case to design for: the user reads this row, assumes the writes were lost, runs them again, and applies a transaction that did commit twice. Newest first: a plain (untinted) row, ⚠ in Warning, 15:07, \"The connection dropped while your COMMIT ran.\", then \"It may or may not have committed. Check the data before you run any of it again: if it did commit, running it again applies it twice. Its writes include LedgerBot's.\"; outcome \"Outcome unknown\"; under it the writes it held, each \"· outcome unknown\" in Warning. \
+           Decisions for approval: \
+           (1) The title is the event, as on the rollback row, and the outcome column carries the word: rejected \"Outcome unknown\" as the title too, which would say the same two words twice and leave out what happened. \
+           (2) The sentence names the danger (running it again applies it twice), the one thing that turns this row into a mistake; it echoes the single-statement \"Outcome unknown\" words the user already knows. No count of writes: a number beside an unknown outcome reads as writes lost (the component refuses one). \
+           (3) No action. Rejected: \"Copy its writes\", as the rollback row has, because on this row a copy is an invitation to the double apply. Checking the data is the user's next step, and the row says so. \
+           (4) The write rows carry a quiet \"· outcome unknown\". Rejected: saying nothing, because a bare \"41 updated\" under a transaction that ended reads as done, and on the rollback board the same rows carry their ending, so silence here would read as \"committed\". Never \"· rolled back\" or \"· committed\". \
+           (5) The bottom line: \"128 rows · read in a transaction whose COMMIT may not have landed\": the rows are true if it committed and false if it didn't. \
+           At a glance: ⚠ Warning, not ↺ Danger on a tint (rollback) and not ✓ Success (commit); \"Outcome unknown\" in the outcome column where they say \"Rolled back\" or \"Committed\". A not-sent Warning row also has ⚠, but says \"Not sent\" and has no time. Not tinted: nothing is known to be lost. The panel opens on it, as on a rollback the user didn't ask for. \
+           Scaffold: the grid is unchanged and not drawn. Height: the panel opens at the table tab's default, 172 px; the writes under the row scroll; the user's dragged height is remembered.",
+    entry_points: &[
+        EntryPoint { place: "the session is lost or closed while COMMIT is on the wire (the commit strip's Commit, or an agent's COMMIT)", opens: "this tab's Activity, opened on this row", new: false },
+        EntryPoint { place: "the bottom line's Activity toggle", opens: "this tab's Activity", new: true },
+        EntryPoint { place: "agent: its COMMIT when the session drops under it", opens: "the same row; the agent is told the outcome is unknown", new: false },
+    ],
+    size: (1180., 460.),
+    root: "q23-transaction-unknown",
+    render: transaction_unknown,
 };
 
 pub const MOVE_TO: Board = Board {
@@ -351,6 +481,187 @@ fn agent_in_file(_: &mut Window, _: &mut App) -> AnyElement {
 
 fn agent_released(_: &mut Window, _: &mut App) -> AnyElement {
     v_flex().id(AGENT_RELEASED.root).size_full().child(AgentStrip::released("q23-agent-after", AGENT, "15:20")).test_support().into_any_element()
+}
+
+fn not_sent(_: &mut Window, _: &mut App) -> AnyElement {
+    let rows = vec![
+        ActivityRunRow::not_sent(0, NoteTone::Error, "Couldn't connect to shop-dev")
+            .statement("update orders set status = 'shipped' where shipped_at is not null")
+            .sentence("The driver said: could not connect to server: Connection refused. Nothing was sent.")
+            .action("q23-not-sent-retry", AppIcon::Reconnect, "Retry", |_, _, _| {}),
+        ActivityRunRow::new(
+            1,
+            QueryRow::new(("q23-not-sent-run", 1usize), "select * from orders where status = 'open'")
+                .place(Some("orders".into()))
+                .mark(Some(QueryMark::Read))
+                .meta(vec!["128 rows".into()])
+                .time(Some("15:18".into()))
+                .columns(true),
+        )
+        .server(lines(&["SELECT 128"])),
+        ActivityRunRow::not_sent(2, NoteTone::Info, "Nothing to run").sentence("The editor holds no statement at the cursor."),
+    ];
+    v_flex()
+        .id(NOT_SENT.root)
+        .size_full()
+        .child(pane(
+            "q23-not-sent-grid",
+            grid("q23-not-sent-grid-scaffold", "The last good rows stay here; nothing new was sent."),
+            Some(panel("q23-not-sent-activity", rows)),
+            BottomLine::new().count(Some("128 rows".into())).end(Some(toggle("q23-not-sent-toggle", 3, true))),
+        ))
+        .test_support()
+        .into_any_element()
+}
+
+fn stopped_at_confirmation(_: &mut Window, _: &mut App) -> AnyElement {
+    let not_run = |ix: usize, n: usize, sql: &'static str| {
+        ActivityRunRow::not_sent(ix, NoteTone::Info, format!("Statement {n}")).statement(sql).not_run()
+    };
+    let rows = vec![
+        ActivityRunRow::not_sent(0, NoteTone::Info, "Statement 4 wasn't run")
+            .statement("delete from orders where status = 'cancelled'")
+            .sentence("Its confirmation was cancelled, so the run stopped there: it and the 3 statements after it weren't run.")
+            .not_run(),
+        not_run(1, 5, "delete from order_lines where order_id not in (select id from orders)"),
+        not_run(2, 6, "update stock set reserved = 0 where reserved < 0"),
+        not_run(3, 7, "select count(*) from orders"),
+    ];
+    v_flex()
+        .id(STOPPED_AT_CONFIRMATION.root)
+        .size_full()
+        .child(pane(
+            "q23-confirm-grid",
+            grid("q23-confirm-grid-scaffold", "The last good rows stay here; nothing new was sent."),
+            Some(panel("q23-confirm-activity", rows)),
+            BottomLine::new().count(Some("128 rows".into())).end(Some(toggle("q23-confirm-toggle", 4, true))),
+        ))
+        .test_support()
+        .into_any_element()
+}
+
+/// The writes the ended transaction held, newest first, from `ix`, each
+/// carrying `ending`.
+fn held_writes(prefix: &'static str, ix: usize, ending: TxnEnding) -> Vec<ActivityRunRow> {
+    let write = |n: usize, sql: &'static str, place: &'static str, facts: &'static str, at: &'static str, agent: bool| {
+        ActivityRunRow::new(
+            ix + n,
+            QueryRow::new((prefix, n), sql)
+                .tag(agent.then(|| SharedString::from(format!("by {AGENT}"))))
+                .place(Some(place.into()))
+                .mark(Some(QueryMark::Write))
+                .meta(vec![facts.into()])
+                .time(Some(at.into()))
+                .columns(true),
+        )
+        .ended(ending)
+    };
+    vec![
+        write(0, "delete from holds where released_at is not null", "holds", "1 deleted", "15:01", false).server(lines(&["DELETE 1"])),
+        write(1, "insert into ledger (order_id, amount) select id, total from orders where status = 'shipped'", "ledger", "12 inserted", "14:40", true)
+            .server(lines(&["INSERT 0 12"])),
+        write(2, "update orders set status = 'shipped' where shipped_at is not null", "orders", "41 updated", "14:12", false).server(lines(&["UPDATE 41"])),
+    ]
+}
+
+/// The ids of one rolled-back board's parts.
+struct Ids {
+    run: &'static str,
+    split: &'static str,
+    grid: &'static str,
+    panel: &'static str,
+    toggle: &'static str,
+}
+
+fn rolled_back_pane(ids: Ids, top: ActivityRunRow) -> AnyElement {
+    ended_pane(
+        ids,
+        top,
+        TxnEnding::RolledBack,
+        "The last rows read stay here; the bottom line says they came from the rolled-back transaction.",
+        "read in a transaction that was rolled back",
+    )
+}
+
+/// The lower pane after a transaction ended: its row, the writes it held,
+/// and the bottom line saying what the grid's rows were read in.
+fn ended_pane(ids: Ids, top: ActivityRunRow, ending: TxnEnding, scaffold: &'static str, hint: &'static str) -> AnyElement {
+    let mut rows = vec![top];
+    rows.extend(held_writes(ids.run, 1, ending));
+    pane(
+        ids.split,
+        grid(ids.grid, scaffold),
+        Some(panel(ids.panel, rows)),
+        BottomLine::new().count(Some("128 rows".into())).hint(Some(hint.into())).end(Some(toggle(ids.toggle, 4, true))),
+    )
+}
+
+fn transaction_unknown(_: &mut Window, _: &mut App) -> AnyElement {
+    let top = ActivityRunRow::transaction(0, TxnEnding::Unknown, "The connection dropped while your COMMIT ran.")
+        .sentence(format!(
+            "It may or may not have committed. Check the data before you run any of it again: if it did commit, running it again applies it twice. Its writes include {AGENT}'s."
+        ))
+        .time("15:07");
+    v_flex()
+        .id(TRANSACTION_UNKNOWN.root)
+        .size_full()
+        .child(ended_pane(
+            Ids {
+                run: "q23-txn-unknown-run",
+                split: "q23-txn-unknown-grid",
+                grid: "q23-txn-unknown-grid-scaffold",
+                panel: "q23-txn-unknown-activity",
+                toggle: "q23-txn-unknown-toggle",
+            },
+            top,
+            TxnEnding::Unknown,
+            "The last rows read stay here; the bottom line says their transaction's outcome is unknown.",
+            "read in a transaction whose COMMIT may not have landed",
+        ))
+        .test_support()
+        .into_any_element()
+}
+
+const SERVER_ROLLED_BACK: &str = "The server rolled back your open transaction. Nothing in it was committed.";
+
+fn transaction_news(_: &mut Window, _: &mut App) -> AnyElement {
+    let top = ActivityRunRow::transaction(0, TxnEnding::RolledBack, SERVER_ROLLED_BACK)
+        .sentence(format!("Its 3 writes (54 rows) are undone; {AGENT}'s writes in it were not committed."))
+        .action("q23-txn-copy", AppIcon::Copy, "Copy its 3 writes", |_, _, _| {})
+        .time("15:07");
+    v_flex()
+        .id(TRANSACTION_NEWS.root)
+        .size_full()
+        .child(rolled_back_pane(
+            Ids { run: "q23-txn-run", split: "q23-txn-grid", grid: "q23-txn-grid-scaffold", panel: "q23-txn-activity", toggle: "q23-txn-toggle" },
+            top,
+        ))
+        .test_support()
+        .into_any_element()
+}
+
+fn transaction_news_uncounted(_: &mut Window, _: &mut App) -> AnyElement {
+    let top = ActivityRunRow::transaction(0, TxnEnding::RolledBack, SERVER_ROLLED_BACK)
+        .sentence(format!(
+            "Its writes are undone. Jnana couldn't count them; check the data before you run anything again. {AGENT}'s writes in it were not committed."
+        ))
+        .action("q23-txn-uncounted-copy", AppIcon::Copy, "Copy the writes Jnana saw", |_, _, _| {})
+        .time("15:07");
+    v_flex()
+        .id(TRANSACTION_NEWS_UNCOUNTED.root)
+        .size_full()
+        .child(rolled_back_pane(
+            Ids {
+                run: "q23-txn-uncounted-run",
+                split: "q23-txn-uncounted-grid",
+                grid: "q23-txn-uncounted-grid-scaffold",
+                panel: "q23-txn-uncounted-activity",
+                toggle: "q23-txn-uncounted-toggle",
+            },
+            top,
+        ))
+        .test_support()
+        .into_any_element()
 }
 
 fn move_to(_: &mut Window, _: &mut App) -> AnyElement {
