@@ -42,7 +42,8 @@ fn setup(cx: &mut TestAppContext) {
 /// A drawn Activity view.
 fn open(cx: &mut TestAppContext) -> (Entity<ActivityView>, &mut VisualTestContext) {
     setup(cx);
-    let (view, cx) = cx.add_window_view(ActivityView::new);
+    // Every view is a tab's own; this one keeps every statement.
+    let (view, cx) = cx.add_window_view(|window, cx| ActivityView::scoped(std::rc::Rc::new(|_| true), window, cx));
     cx.run_until_parked();
     (view, cx)
 }
@@ -98,7 +99,6 @@ fn clear_empties_the_view_and_later_statements_still_show(cx: &mut TestAppContex
     t.record(Origin::User, "SELECT 2", Instant::now(), Ok("1 row".into()));
     settle(cx);
     assert_eq!(statements(&view, cx), ["SELECT 2"]);
-    assert_eq!(cx.update(|_, cx| ActivityView::logged_count(cx)), 1);
 }
 
 #[gpui_kit::test]

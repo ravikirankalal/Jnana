@@ -23,8 +23,7 @@ use gpui_kit::component::switch::Switch;
 use gpui_kit::component::{ActiveTheme as _, Icon, Sizable as _, h_flex, v_flex};
 use gpui_kit::{
     AnyElement, App, AppContext as _, ClipboardItem, Context, DismissEvent, Entity, FocusHandle, Focusable, InteractiveElement as _, IntoElement,
-    ListAlignment, ListState, MouseButton, ParentElement as _, Pixels, Point, Render, SharedString, StatefulInteractiveElement as _, Styled as _,
-    Subscription, Window, div, list, prelude::FluentBuilder as _, px, rems,
+    ListAlignment, ListState, ParentElement as _, Pixels, Point, Render, SharedString, Styled as _, Subscription, Window, div, list, prelude::FluentBuilder as _, px, rems,
 };
 use jnana_connections::{LogEvent, StatementLog};
 use jnana_db::{ActivityEntry, Lane, Origin};
@@ -34,10 +33,8 @@ use jnana_ui::{AppIcon, AppPrefs, QueryRow};
 use uuid::Uuid;
 
 pub mod groups;
-pub mod runs;
 
 use groups::Row;
-use runs::{ActivityRuns, RunGroup};
 
 /// Entries a view keeps (the ring's capacity).
 const KEPT: usize = 5_000;
@@ -145,25 +142,18 @@ pub struct ActivityView {
     focus_handle: FocusHandle,
     /// The last sequence number read.
     cursor: u64,
-    /// Drawn since the last read: an append reads at once.
-    painted: bool,
-    /// An append arrived while not drawn: read when next drawn.
-    behind: bool,
     /// Reads done (the headless tests' probe).
     reads: usize,
     /// The row menu shown, where it was asked for.
     menu: Option<(Entity<PopupMenu>, Point<Pixels>, Subscription)>,
-    /// Code runs whose every step shows (their "Show N more" was clicked).
-    unfolded: std::collections::HashSet<jnana_db::CodeRunId>,
     /// A tab's own Activity (phase 22, the docked panel): only what this
-    /// accepts is kept. `None`: everything.
-    scope: Option<ActivityScope>,
-    /// How the transaction a row ran in ended, if the tab that owns this
+    /// accepts is kept. There is no Activity of every tab at once.
+    scope: ActivityScope,
+    /// How the transaction a row ran in ended, as the tab that owns this
     /// view saw it end (phase 23): its writes are then marked "· rolled
-    /// back", or "· committed". `None`: no owner is watching transactions,
-    /// which is ⌘J's global Activity — it shows no marks, because
-    /// `Transactions` lives in `jnana-query`, which this crate must not
-    /// depend on. Recorded as a follow-up, not a bug to work around here.
+    /// back", or "· committed". `None`: not known here. It comes from the
+    /// tab because `Transactions` lives in `jnana-query`, which this crate
+    /// must not depend on.
     ended: Option<ActivityEnded>,
     _subscriptions: Vec<Subscription>,
 }
@@ -178,11 +168,7 @@ pub type ActivityEnded = jnana_ui::panes::ActivityEnded;
 impl ActivityView {
     /// A view of what `scope` accepts only: a tab's own Activity.
     pub fn scoped(scope: ActivityScope, window: &mut Window, cx: &mut Context<Self>) -> Self {
-        let mut this = Self::new(window, cx);
-        this.scope = Some(scope);
-        this.all.retain(|e| this.scope.as_ref().is_none_or(|s| s(e)));
-        this.refilter(cx);
-        this
+        Self::build(scope, window, cx)
     }
 
     /// Tells the view how to learn a transaction's fate (phase 23). The tab
@@ -193,30 +179,19 @@ impl ActivityView {
         self
     }
 
-    pub fn new(window: &mut Window, cx: &mut Context<Self>) -> Self {
+    fn build(scope: ActivityScope, window: &mut Window, cx: &mut Context<Self>) -> Self {
         let filter = cx.new(|cx| InputState::new(window, cx).placeholder("Filter by name, table or SQL"));
         let log = StatementLog::global(cx);
         let subscriptions = vec![
             cx.subscribe(&log, |this, _, event, cx| match event {
-                LogEvent::Appended { .. } => {
-                    // A scoped view (a table tab's) reads at once even while
-                    // not drawn: its count is the tab's Activity badge, and a
-                    // run that happened must be counted (QA 8).
-                    if this.painted || this.scope.is_some() {
-                        this.read_new(cx);
-                    } else {
-                        this.behind = true;
-                    }
-                }
+                // Read at once even while not drawn: the count is the tab's
+                // Activity badge, and a run that happened must be counted
+                // (QA 8).
+                LogEvent::Appended { .. } => this.read_new(cx),
                 LogEvent::Cleared => this.clear(cx),
             }),
             // Regrouped locally: no new read.
             cx.observe_global::<AppPrefs>(|this, cx| this.refilter(cx)),
-            // A run's reason, outcome and answer, as the app tells them.
-            cx.observe_global::<ActivityRuns>(|this, cx| {
-                this.list.reset(this.rows.len());
-                cx.notify();
-            }),
             cx.subscribe(&filter, |this, _, event: &InputEvent, cx| {
                 if matches!(event, InputEvent::Change) {
                     this.refilter(cx);
@@ -231,12 +206,9 @@ impl ActivityView {
             list: ListState::new(0, ListAlignment::Top, px(200.)),
             focus_handle: cx.focus_handle(),
             cursor: 0,
-            painted: false,
-            behind: false,
             reads: 0,
             menu: None,
-            unfolded: Default::default(),
-            scope: None,
+            scope,
             ended: None,
             _subscriptions: subscriptions,
         };
@@ -244,16 +216,9 @@ impl ActivityView {
         this
     }
 
-    /// Entries the log holds that this view shows (the Activity tab's
-    /// badge): from the log's counts, so a pane not drawn yet counts too.
-    pub fn logged_count(cx: &App) -> usize {
-        let (user, all) = StatementLog::global(cx).read(cx).counts();
-        if AppPrefs::global(cx).is_show_internal() { all } else { user }
-    }
-
-    /// Statements shown, folded or not (Jnana's hidden reads not counted).
+    /// Statements shown (Jnana's hidden reads not counted).
     pub fn count(&self, _: &App) -> usize {
-        self.rows.iter().filter(|r| matches!(r, Row::Query(_) | Row::Run(_))).map(|r| r.entries().len()).sum()
+        self.rows.iter().filter(|r| matches!(r, Row::Query(_))).map(|r| r.entries().len()).sum()
     }
 
     /// The rows shown (test support).
@@ -268,8 +233,6 @@ impl ActivityView {
 
     /// Reads what the log holds after the cursor.
     fn read_new(&mut self, cx: &mut Context<Self>) {
-        self.painted = false;
-        self.behind = false;
         self.reads += 1;
         let log = StatementLog::global(cx);
         loop {
@@ -278,7 +241,7 @@ impl ActivityView {
             let n = page.entries.len();
             self.cursor = page.entries.last().map_or(page.last_seq.max(self.cursor), |e| e.seq);
             for e in page.entries {
-                if self.scope.as_ref().is_none_or(|s| s(&e)) {
+                if (self.scope)(&e) {
                     self.all.push_front(e);
                 }
             }
@@ -302,8 +265,7 @@ impl ActivityView {
         let show_internal = AppPrefs::global(cx).is_show_internal();
         let filter = self.filter.read(cx).value().to_string();
         let entries: Vec<ActivityEntry> = self.all.iter().cloned().collect();
-        // A tab's own Activity lists statements only: no code-run rows.
-        self.rows = groups::build_with(&entries, show_internal, &filter, self.scope.is_none());
+        self.rows = groups::build(&entries, show_internal, &filter);
         if self.selected.as_ref().is_some_and(|k| !self.rows.iter().any(|r| &r.key() == k)) {
             self.selected = None;
         }
@@ -372,9 +334,6 @@ impl ActivityView {
     fn render_row(&mut self, ix: usize, _: &mut Window, cx: &mut Context<Self>) -> AnyElement {
         let Some(row) = self.rows.get(ix).cloned() else { return div().into_any_element() };
         let selected = self.selected.as_deref() == Some(row.key().as_str());
-        if let Row::Run(run) = &row {
-            return self.render_run(ix, run, selected, cx);
-        }
         let theme = cx.theme().clone();
         let latest = row.latest().clone();
         let query = match &row {
@@ -406,7 +365,6 @@ impl ActivityView {
                 .time(Some(SharedString::from(latest.at.format("%H:%M").to_string())))
                 .selected(selected)
                 .columns(true),
-            Row::Run(_) => unreachable!("drawn by render_run"),
         };
         let details = match (&row, selected) {
             (Row::Query(g), true) => Some(self.render_details(g, cx)),
@@ -463,129 +421,6 @@ impl ActivityView {
             .on_menu(move |at, window, cx| {
                 _ = menu.update(cx, |this, cx| this.open_row_menu(ix, at, window, cx));
             })
-            .into_any_element()
-    }
-
-    /// A code run's row (17e, board "Activity tab with code runs"): its
-    /// head (RunMark in its outcome's tone, reason, "code run c4 · 8
-    /// steps", outcome); selected, its steps on the run's line, folded to
-    /// the last five past ten, then its facts and what the agent was told.
-    fn render_run(&mut self, ix: usize, run: &RunGroup, selected: bool, cx: &mut Context<Self>) -> AnyElement {
-        let theme = cx.theme().clone();
-        let summary = ActivityRuns::get(cx, run.run);
-        let s = summary.as_ref();
-        let (outcome, tone) = run.outcome(s);
-        let live = run.live(s);
-        let agent = run.agent(s);
-        let key = run.run.to_string();
-        let head = div()
-            .id(("activity-run-head", ix))
-            .w_full()
-            .py_1()
-            .cursor_pointer()
-            .on_click(cx.listener(move |this, _, _, cx| this.select(ix, cx)))
-            .child(
-                jnana_ui::RunHead::new(format!("activity-run-{key}"), run.reason(s), tone)
-                    .ended(!live)
-                    .meta(format!("{agent} · {}", run.meta(s)))
-                    .outcome(outcome)
-                    .time(run.latest().at.format("%H:%M").to_string())
-                    .selected(selected),
-            );
-        let body = selected.then(|| {
-            let shown = run.shown_steps(self.unfolded.contains(&run.run));
-            let count = shown.steps.len();
-            let mut list = v_flex().w_full().pb_1();
-            if shown.hidden > 0 {
-                let id = run.run;
-                let n = shown.hidden;
-                list = list.child(
-                    div().pl(rems(2.4)).py_0p5().child(
-                        Button::new(("activity-run-more", ix))
-                            .link()
-                            .xsmall()
-                            .label(format!("Steps 1 to {n} · Show {n} more"))
-                            .on_click(cx.listener(move |this, _, _, cx| {
-                                this.unfolded.insert(id);
-                                this.list.reset(this.rows.len());
-                                cx.notify();
-                            })),
-                    ),
-                );
-            }
-            for (i, step) in shown.steps.iter().enumerate() {
-                let e = step.entry;
-                let part = if i + 1 == count { jnana_ui::RunPart::Last } else { jnana_ui::RunPart::Step };
-                let (icon, step_tone) = if groups::failed(e) {
-                    (AppIcon::Error, jnana_ui::Tone::Danger)
-                } else if groups::cancelled(e) {
-                    (AppIcon::Stop, jnana_ui::Tone::Muted)
-                } else {
-                    (AppIcon::Success, jnana_ui::Tone::Success)
-                };
-                let sentence = format!("{} · {}", groups::result_label(e), jnana_db::fmt::duration(e.elapsed));
-                // `seq` as well as `step`: a run_file step sends several
-                // statements, so `RunGroup::steps()` gives several rows with
-                // one `step.step`. Keyed on that alone they shared an
-                // element id, and the Labels inside them shared it too,
-                // which panicked as a duplicate once the row was expanded
-                // with the a11y tree on (QA 24). `seq` is unique per entry.
-                let row = jnana_ui::EventRow::new(format!("activity-run-{key}-step-{}-{}", step.step, e.seq), icon, step_tone, "", runs::step_text(e))
-                    .step(step.step)
-                    .time(e.at.format("%H:%M:%S").to_string())
-                    .in_run(part, live)
-                    .sentence(sentence)
-                    // A failed step's error in the server's own words, by
-                    // the same test the query row uses (QA 24, finding 4's
-                    // other half): without this the agent's failed
-                    // statement could be opened and still showed nothing of
-                    // why it failed.
-                    .server(notice_lines(e).into_iter().chain(error_lines(e)));
-                list = list.child(if runs::step_is_compact(e) { row.compact() } else { row });
-            }
-            // Its facts and what the agent was told: plain words, the JSON
-            // only behind Copy exact answer (17k).
-            let mut facts = jnana_ui::FactList::new(format!("activity-run-{key}-facts"));
-            for (label, value, tone) in run.facts(s) {
-                facts = match tone {
-                    Some(tone) => facts.fact_tone(label, value, tone),
-                    None => facts.fact(label, value),
-                };
-            }
-            let told = s.and_then(|s| s.told.as_ref()).map(|answer| {
-                let caption = if live { format!("What {agent} is told on its next call") } else { jnana_ui::AnswerFacts::caption_for(&agent) };
-                jnana_ui::AnswerFacts::new(format!("activity-run-{key}-told"), &agent, answer).caption(caption)
-            });
-            list.child(
-                v_flex()
-                    .pl(rems(2.4))
-                    .pr_3()
-                    .pt_1()
-                    .gap_2()
-                    .text_xs()
-                    .child(
-                        h_flex()
-                            .gap_1p5()
-                            .items_center()
-                            .text_color(theme.muted_foreground)
-                            .child(jnana_ui::agent_details(format!("activity-run-{key}-agent"), &agent, cx))
-                            .child(SharedString::from(format!("· code run {}", run.run))),
-                    )
-                    .child(facts)
-                    .children(told),
-            )
-        });
-        v_flex()
-            .id(("activity-row", ix))
-            .w_full()
-            .border_b_1()
-            .border_color(theme.border)
-            .on_mouse_down(
-                MouseButton::Right,
-                cx.listener(move |this, e: &gpui_kit::MouseDownEvent, window, cx| this.open_row_menu(ix, e.position, window, cx)),
-            )
-            .child(head)
-            .children(body)
             .into_any_element()
     }
 
@@ -654,15 +489,6 @@ impl Focusable for ActivityView {
 
 impl Render for ActivityView {
     fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
-        self.painted = true;
-        if self.behind {
-            // Behind since it was last drawn: read now, out of render.
-            self.behind = false;
-            let me = cx.entity().downgrade();
-            cx.defer(move |cx| {
-                _ = me.update(cx, |this, cx| this.read_new(cx));
-            });
-        }
         let theme = cx.theme().clone();
         let empty = self.rows.is_empty();
         let filtered = !self.filter.read(cx).value().trim().is_empty();

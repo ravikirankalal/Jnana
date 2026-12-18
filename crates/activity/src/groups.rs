@@ -9,8 +9,6 @@ use jnana_db::history::{normalize, tables_used};
 use jnana_db::{ActivityEntry, CancelledBy, Origin, StatementKind};
 use jnana_ui::{QueryMark, RunTick};
 
-use crate::runs::RunGroup;
-
 /// One query and its runs, newest first.
 #[derive(Debug, Clone)]
 pub struct QueryGroup {
@@ -26,8 +24,6 @@ pub enum Row {
     /// Jnana's own statements while they are hidden: "Jnana read the
     /// catalog", how many, newest first.
     JnanaReads(Vec<ActivityEntry>),
-    /// A code run's statements (phase 17e), one row for the run.
-    Run(RunGroup),
 }
 
 impl Row {
@@ -36,7 +32,6 @@ impl Row {
         match self {
             Row::Query(g) => &g.entries[0],
             Row::JnanaReads(e) => &e[0],
-            Row::Run(r) => &r.entries[0],
         }
     }
 
@@ -45,7 +40,6 @@ impl Row {
         match self {
             Row::Query(g) => &g.entries,
             Row::JnanaReads(e) => e,
-            Row::Run(r) => &r.entries,
         }
     }
 
@@ -54,7 +48,6 @@ impl Row {
         match self {
             Row::Query(g) => g.key.clone(),
             Row::JnanaReads(e) => format!("jnana-own-{:?}", Own::of_entry(&e[0])),
-            Row::Run(r) => format!("code-run-{}", r.run),
         }
     }
 }
@@ -152,40 +145,17 @@ impl Own {
     }
 }
 
+/// A query tab's Activity says what ran and who ran it (you, an agent by its
+/// name, Jnana) and nothing about how an agent was driven: a code run's
+/// statements are rows like any other. The run itself (its reason, steps,
+/// outcome, what the agent was told) is the Agent panel's.
 pub fn build(entries: &[ActivityEntry], show_internal: bool, filter: &str) -> Vec<Row> {
-    build_with(entries, show_internal, filter, true)
-}
-
-/// [`build`], with the choice of folding a code run's statements under one
-/// row for the run. A query tab's own Activity says what ran and who ran it
-/// (you, an agent by its name, Jnana) and nothing about how the agent was
-/// driven: there `fold_runs` is false, and each statement is a row of its
-/// own. The run (its reason, steps, outcome, what the agent was told) is the
-/// Agent panel's.
-pub fn build_with(entries: &[ActivityEntry], show_internal: bool, filter: &str, fold_runs: bool) -> Vec<Row> {
     let words: Vec<String> = filter.split_whitespace().map(str::to_lowercase).collect();
     let mut rows: Vec<Row> = Vec::new();
     let mut by_key: HashMap<String, usize> = HashMap::new();
     let mut folds: HashMap<Own, usize> = HashMap::new();
-    let mut by_run: HashMap<jnana_db::CodeRunId, usize> = HashMap::new();
     for e in entries {
         if !matches(e, &words) {
-            continue;
-        }
-        // A code run's statements fold under its one row (17e), placed by
-        // its newest statement.
-        if let Some(code) = e.agent.as_ref().and_then(|a| a.code.as_ref()).filter(|_| fold_runs) {
-            match by_run.get(&code.run) {
-                Some(&ix) => {
-                    if let Row::Run(r) = &mut rows[ix] {
-                        r.entries.push(e.clone());
-                    }
-                }
-                None => {
-                    by_run.insert(code.run, rows.len());
-                    rows.push(Row::Run(RunGroup { run: code.run, entries: vec![e.clone()] }));
-                }
-            }
             continue;
         }
         if e.origin == Origin::Internal && !show_internal {
@@ -616,10 +586,9 @@ mod tests {
         assert_eq!(g.agent().as_deref(), Some("RaviBot"));
     }
 
-    /// A tab's own Activity lists statements, not how an agent was driven:
-    /// the statements of a code run are plain rows, each by its agent (and
-    /// the user's own by nobody), and no row is a code run. ⌘J's Activity
-    /// still folds them.
+    /// Activity lists statements, not how an agent was driven: the
+    /// statements of a code run are plain rows, each by its agent (and the
+    /// user's own by nobody).
     #[test]
     fn a_tabs_activity_has_no_code_run_rows_and_still_says_who_ran_what() {
         use jnana_db::{CodeRunId, CodeStepRef};
@@ -636,10 +605,7 @@ mod tests {
         let mine = entry(1, Origin::User, "select 1", 1, true);
         let entries = vec![a, b, mine];
 
-        let global = build(&entries, false, "");
-        assert!(global.iter().any(|r| matches!(r, Row::Run(_))), "⌘J folds a code run: {global:?}");
-
-        let tab = build_with(&entries, false, "", false);
+        let tab = build(&entries, false, "");
         assert_eq!(tab.len(), 3, "one row per statement: {tab:?}");
         assert!(tab.iter().all(|r| matches!(r, Row::Query(_))), "no code run row: {tab:?}");
         let by: Vec<Option<String>> = tab.iter().map(|r| if let Row::Query(g) = r { g.agent() } else { None }).collect();

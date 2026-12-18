@@ -280,12 +280,12 @@ fn keys_do_nothing_behind_a_prompt_over_a_table_tab(cx: &mut TestAppContext) {
     ui.look(cx, |w, _| assert!(shown(w, "requery-keep"), "the Discard prompt is open"));
 
     let runs = ui.run_requests(cx, &tab).len();
-    let logged = cx.update(|cx| jnana_activity::ActivityView::logged_count(cx));
+    let logged = cx.update(|cx| jnana_connections::StatementLog::global(cx).read(cx).counts());
     ui.press(cx, "secondary-enter");
     ui.press(cx, "secondary-f");
     cx.run_until_parked();
     assert_eq!(ui.run_requests(cx, &tab).len(), runs, "⌘↵ runs nothing behind the prompt");
-    assert_eq!(cx.update(|cx| jnana_activity::ActivityView::logged_count(cx)), logged, "no new Activity entry");
+    assert_eq!(cx.update(|cx| jnana_connections::StatementLog::global(cx).read(cx).counts()), logged, "no new Activity entry");
     ui.look(cx, |w, _| {
         assert!(!shown(w, "find-in-results"), "⌘F opens no find bar behind it");
         assert!(shown(w, "requery-keep"), "the prompt is still open");

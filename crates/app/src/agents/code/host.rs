@@ -246,7 +246,6 @@ async fn one_step(client: ClientId, id: CodeRunId, n: u32, tool: &str, mut args:
         untag_files(id, cx);
         // A terminal it opened in this step joins the run.
         tag_tabs_quietly(client, id, cx);
-        super::push_summary(id, cx);
     });
     // Live QA (12 Dec): a Don't run came back to the code as a plain value
     // with no blocks (the code then failed on it); a refused or declined

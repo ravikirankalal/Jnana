@@ -293,7 +293,6 @@ async fn codemode(client: ClientId, args: &Value, t: &Target, cx: &mut AsyncApp)
             watching: Vec::new(),
         };
         CodeRuns::global(cx).update(cx, |r, cx| r.add(run, cx));
-        push_summary(id, cx);
         let pump_target = t.clone();
         cx.spawn(async move |cx| host::pump(client, id, rx, pump_target, cx).await).detach();
         let watch_target = t.clone();
@@ -742,7 +741,6 @@ fn finish(id: CodeRunId, f: Finished, _t: &Target, cx: &mut App) {
     {
         log::warn!("agents: code run {id}: {e}");
     }
-    push_summary(id, cx);
     cx.refresh_windows();
 }
 
@@ -772,7 +770,6 @@ fn statements_ended(id: CodeRunId, file: &gpui_kit::Entity<QueryTab>, cx: &mut A
         cx.emit(RunsEvent::Ended(id));
         cx.notify();
     });
-    push_summary(id, cx);
     cx.refresh_windows();
 }
 
@@ -1526,78 +1523,13 @@ fn run_head_state(run: &Run) -> (crate::agent_log::State, Option<String>) {
     }
 }
 
-/// The run's facts for the results' Activity (17e): at its start, after
-/// each step and at its end.
-pub(super) fn push_summary(id: CodeRunId, cx: &mut App) {
-    use jnana_activity::runs::{ActivityRuns, RunSummary, StepCounts};
-    let Some(runs) = CodeRuns::try_global(cx) else { return };
-    let summary = {
-        let r = runs.read(cx);
-        let Some(run) = r.get(id) else { return };
-        let c = run.counts();
-        let waited: Duration = run
-            .waits
-            .iter()
-            .map(|(a, b)| (b.unwrap_or_else(Local::now) - *a).to_std().unwrap_or_default())
-            .sum();
-        let not_run: Vec<String> = run
-            .ended
-            .as_ref()
-            .and_then(|e| e.answer.get("not_run").and_then(Value::as_array).cloned())
-            .unwrap_or_default()
-            .into_iter()
-            .filter_map(|v| v.as_str().map(str::to_string))
-            .collect();
-        let outcome = run.ended.as_ref().map(|e| match (&e.stopped_by, e.answer.get("status").and_then(Value::as_str)) {
-            (Some(by), _) => RunOutcome::Stopped { by: *by, detail: e.answer.get("message").and_then(Value::as_str).map(str::to_string).filter(|_| *by == StoppedBy::Limit) },
-            (None, Some("error")) => RunOutcome::Error { message: e.answer.pointer("/error/message").and_then(Value::as_str).map(str::to_string) },
-            _ => RunOutcome::Completed,
-        });
-        RunSummary {
-            agent: run.agent.clone(),
-            reason: run.reason.clone(),
-            start: Some(run.started),
-            end: run.ended.as_ref().map(|e| e.at),
-            outcome,
-            waiting: run.waiting(),
-            waited,
-            // Steps that didn't happen (cancelled, still waiting) are not
-            // run here; Activity has no waiting count of its own.
-            counts: Some(StepCounts {
-                done: c.done,
-                refused: c.refused,
-                declined: c.declined,
-                failed: c.failed,
-                // One count everywhere (QA pass 3): every step the run
-                // started; a step the end cut short is already not_run.
-                started: run.steps.len() as u32,
-                waiting: c.waiting,
-                not_run: c.not_run,
-                // The user's own cancels: "Completed · you stopped 1 step".
-                cancelled: c.cancelled,
-            }),
-            not_run,
-            told: run.ended.as_ref().map(|e| e.answer.clone()),
-            // QA pass 5 (A09): after a late answer, when its step ran.
-            last_ran: last_ran(run),
-            // QA run 24: the code returned while statements it started
-            // still run; the head says so over the stored outcome, never
-            // "Completed", until they end.
-            still_running: run.still_running_words(),
-            // A field added later starts empty rather than breaking this.
-            ..Default::default()
-        }
-    };
-    ActivityRuns::set(cx, id, summary);
-}
-
 /// The user answered what a run's step left waiting (the Agent page's step
 /// `page` on `connection`): the step ends as answered and the run's counts
 /// follow, live or ended (QA pass 2: c11 to c13 still said "1 waiting"
 /// after Don't run). What the agent was told stays as it was told.
 pub(crate) fn step_answered(connection: Uuid, page: u32, end: StepEnd, cx: &mut App) {
     let Some(runs) = CodeRuns::try_global(cx) else { return };
-    let changed = runs.update(cx, |r, cx| {
+    runs.update(cx, |r, cx| {
         let ids = mark_answered(r, connection, page, end);
         for id in &ids {
             cx.emit(RunsEvent::Step(*id));
@@ -1605,11 +1537,7 @@ pub(crate) fn step_answered(connection: Uuid, page: u32, end: StepEnd, cx: &mut 
         if !ids.is_empty() {
             cx.notify();
         }
-        ids
     });
-    for id in changed {
-        push_summary(id, cx);
-    }
 }
 
 /// Request `request` got its answer (the user chose on its card or
@@ -1619,7 +1547,7 @@ pub(crate) fn step_answered(connection: Uuid, page: u32, end: StepEnd, cx: &mut 
 pub(crate) fn request_answered(request: &str, answer: &Result<Value, AgentError>, cx: &mut App) {
     let Some(runs) = CodeRuns::try_global(cx) else { return };
     let (end, error, page) = host::request_end(answer);
-    let changed = runs.update(cx, |r, cx| {
+    runs.update(cx, |r, cx| {
         let ids = mark_request_answered(r, request, end, error, page);
         for id in &ids {
             cx.emit(RunsEvent::Step(*id));
@@ -1627,11 +1555,7 @@ pub(crate) fn request_answered(request: &str, answer: &Result<Value, AgentError>
         if !ids.is_empty() {
             cx.notify();
         }
-        ids
     });
-    for id in changed {
-        push_summary(id, cx);
-    }
 }
 
 /// A step answered after its run ended ends now: the time it ran (a late
