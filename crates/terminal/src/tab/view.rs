@@ -23,6 +23,7 @@ use gpui_kit::component::highlighter::SyntaxHighlighter;
 use gpui_kit::component::input::{Editor, Input, Rope};
 use gpui_kit::component::menu::{ContextMenuExt as _, DropdownMenu as _, PopupMenu, PopupMenuItem};
 use gpui_kit::base::InteractiveElementExt as _;
+use gpui_kit::base::ElementExt as _;
 use gpui_kit::component::scroll::{Scrollbar, ScrollbarMode};
 use gpui_kit::component::{ActiveTheme as _, Disableable as _, Icon, Sizable as _, Theme, h_flex, v_flex};
 use gpui_kit::{
@@ -1706,7 +1707,14 @@ impl TerminalTab {
     /// each had last frame: those wholly more than a viewport above or
     /// below what shows. Never the last block (it runs and grows), the
     /// selected one, one with its menu, the find bar's or a card's, nor
-    /// any while the find bar is open (it scrolls to matches).
+    /// any while the find bar is open (it scrolls to matches), nor one
+    /// found on screen as a spacer last frame.
+    ///
+    /// Run 10: the scroll container records each block's bounds before its
+    /// scroll offset applies, so they are shifted by the offset here before
+    /// they are compared with the viewport (unshifted, every block two
+    /// viewports below the top of the transcript was a spacer wherever it
+    /// was scrolled: the blank gap above the last block at the foot).
     pub(super) fn offscreen_spacers(&self) -> HashMap<u64, Pixels> {
         let mut out = HashMap::new();
         if self.draw_all_blocks || self.search.is_some() || self.blocks.len() < 2 {
@@ -1722,12 +1730,14 @@ impl TerminalTab {
         let menu = self.copy_menu.as_ref().and_then(|_| self.selected).and_then(|i| self.blocks.get(i)).map(|b| b.id);
         let pending = self.pending_confirm().map(|(id, ..)| id);
         let running = self.running.as_ref().map(|r| r.block);
+        let seen = self.spacers_seen.borrow();
+        let shift = self.scroll.offset().y;
         for (id, item) in &self.block_items {
-            if [last, selected, menu, pending, running].contains(&Some(*id)) {
+            if [last, selected, menu, pending, running].contains(&Some(*id)) || seen.contains(id) {
                 continue;
             }
             let Some(b) = self.scroll.bounds_for_item(*item) else { continue };
-            if b.size.height > gpui_kit::px(0.) && (b.bottom() < top || b.top() > bottom) {
+            if b.size.height > gpui_kit::px(0.) && (b.bottom() + shift < top || b.top() + shift > bottom) {
                 out.insert(*id, b.size.height);
             }
         }
@@ -2494,11 +2504,38 @@ impl Render for TerminalTab {
         // bounds last frame) is drawn as a spacer of the height it had, so
         // a long transcript costs a frame what the blocks in view cost.
         let spacers = self.offscreen_spacers();
+        // Run 10: those found on screen last frame are drawn in full now
+        // (offscreen_spacers skipped them); start the next frame's list.
+        self.spacers_seen.borrow_mut().clear();
         let mut items: Vec<(u64, usize)> = Vec::with_capacity(self.blocks.len());
         for (ix, b) in self.blocks.iter().enumerate() {
             items.push((b.id, transcript.len()));
             if let Some(h) = spacers.get(&b.id) {
-                transcript.push(div().id(("terminal-block-spacer", b.id)).test_support().w_full().h(*h).flex_none().into_any_element());
+                // Run 10: checked again where it is painted. A jump, a
+                // resize or a header that changed height since the bounds
+                // it was chosen from can bring it on screen: then it asks
+                // for one more frame, which draws it in full, so an idle
+                // terminal never keeps a blank where a block should be.
+                let (id, seen, scroll, tab) = (b.id, self.spacers_seen.clone(), self.scroll.clone(), cx.entity_id());
+                transcript.push(
+                    div()
+                        .id(("terminal-block-spacer", b.id))
+                        .test_support()
+                        .w_full()
+                        .h(*h)
+                        .flex_none()
+                        .on_prepaint(move |bounds, window, _| {
+                            let view = scroll.bounds();
+                            if bounds.bottom() > view.top() && bounds.top() < view.bottom() {
+                                let mut seen = seen.borrow_mut();
+                                if seen.is_empty() {
+                                    window.on_next_frame(move |_, cx| cx.notify(tab));
+                                }
+                                seen.insert(id);
+                            }
+                        })
+                        .into_any_element(),
+                );
                 transcript.extend(self.render_answers(Some(b.id), line_h, cx));
                 continue;
             }
@@ -3258,17 +3295,35 @@ mod ui_tests {
         }
     }
 
-    /// Average time of `n` frames, each a fresh render of the whole tab.
+    /// Average time of `n` frames, each a fresh render of the whole tab;
+    /// then the one frame the last render asked for, if it asked (the
+    /// platform delivers it right after: a spacer found on screen asks).
     fn frames(cx: &mut TestAppContext, window: gpui_kit::AnyWindowHandle, n: u32) -> std::time::Duration {
+        let took = cx
+            .update_window(window, |_, window, cx| {
+                let at = std::time::Instant::now();
+                for _ in 0..n {
+                    window.refresh();
+                    window.render_frame(cx);
+                }
+                at.elapsed() / n
+            })
+            .expect("the test window is open");
+        cx.run_until_parked();
         cx.update_window(window, |_, window, cx| {
-            let at = std::time::Instant::now();
-            for _ in 0..n {
-                window.refresh();
+            // At most one: never a loop of frames.
+            if window.simulate_next_frame(cx) > 0 {
                 window.render_frame(cx);
             }
-            at.elapsed() / n
         })
-        .expect("the test window is open")
+        .expect("the test window is open");
+        took
+    }
+
+    /// Run 10: whether the last frame asked for another (a spacer found on
+    /// screen): settled, it asks for none.
+    fn asks_for_a_frame(cx: &mut TestAppContext, tab: &gpui_kit::Entity<TerminalTab>) -> bool {
+        tab.read_with(cx, |t, _| !t.spacers_seen.borrow().is_empty())
     }
 
     /// Run 9: an agent's 7,000-row select pegged the app at 100% CPU (every
@@ -3311,11 +3366,24 @@ mod ui_tests {
             assert!(!t.ticking, "idle: the clock stopped");
             assert!(t.arrival_look().is_none_or(|(_, look)| !look.moving), "idle: nothing moving");
         });
+        // Run 10: never a spacer on screen, and settled, no frame asked
+        // for: at the foot, mid-scroll, at the top, after appends, after
+        // resizes and after a header that changes height.
+        let no_blank = |cx: &mut TestAppContext, at: &str| {
+            assert_eq!(spacers_in_view(cx, window, &tab), Vec::<u64>::new(), "no spacer on screen {at}");
+            assert!(!asks_for_a_frame(cx, &tab), "settled {at}: no frame asked for");
+        };
+        no_blank(cx, "at the foot");
+        let max = tab.read_with(cx, |t, _| t.scroll.max_offset().y);
+        tab.update(cx, |t, _| t.scroll.set_offset(gpui_kit::point(gpui_kit::px(0.), -max / 2.)));
+        took.push(("13 blocks, mid-scroll".into(), frames(cx, window, 5)));
+        no_blank(cx, "mid-scroll");
         // Scrolled to the top, the first block is drawn again, the last
-        // (now far below) is a spacer.
+        // but one (now far below) is a spacer.
         let (first, last) = tab.read_with(cx, |t, _| (t.blocks[0].id, t.blocks[11].id));
         tab.update(cx, |t, _| t.scroll.set_offset(gpui_kit::point(gpui_kit::px(0.), gpui_kit::px(0.))));
-        frames(cx, window, 3);
+        took.push(("13 blocks, at the top".into(), frames(cx, window, 5)));
+        no_blank(cx, "at the top");
         cx.update_window(window, |_, window, cx| {
             window.render_frame(cx);
             let spacer = |id: u64| window.try_find(ElementId::NamedInteger("terminal-block-spacer".into(), id)).is_some();
@@ -3323,6 +3391,40 @@ mod ui_tests {
             assert!(spacer(last), "far out of view: a spacer");
         })
         .expect("the test window is open");
+        // Straight back to the foot in one jump.
+        tab.update(cx, |t, _| t.reveal_foot());
+        frames(cx, window, 1);
+        no_blank(cx, "after a jump to the foot");
+        // Appends at the foot: small blocks, then a big one.
+        for rows in [3usize, 3, 3, 7000] {
+            tab.update(cx, |t, cx| {
+                push_result(t, rows, cx);
+                t.follow(cx);
+            });
+            frames(cx, window, 1);
+            no_blank(cx, &format!("after a {rows}-row append"));
+        }
+        // Resizes: much shorter, then much taller, then back.
+        for h in [300., 1800., 900.] {
+            cx.update_window(window, |_, window, _| window.resize(gpui_kit::size(gpui_kit::px(1440.), gpui_kit::px(h)))).expect("the test window is open");
+            frames(cx, window, 1);
+            no_blank(cx, &format!("after a resize to {h} px"));
+        }
+        // The header changes height: an agent's strip comes and its words
+        // change (the viewport shrinks), then it goes.
+        tab.update(cx, |t, cx| {
+            t.set_agent(jnana_db::AgentSession { name: "Claude Code".into(), read_only: false, ask_writes: false }, cx);
+            t.set_agent_connected(true, cx);
+        });
+        frames(cx, window, 1);
+        no_blank(cx, "after the agent's strip came");
+        tab.update(cx, |t, cx| t.set_agent_hold_words(Some("Qa26Bot is waiting for you to close Preferences".into()), cx));
+        frames(cx, window, 1);
+        no_blank(cx, "after the strip's words changed");
+        tab.update(cx, |t, cx| t.set_agent_connected(false, cx));
+        frames(cx, window, 1);
+        no_blank(cx, "after the agent's strip went");
+        took.push(("17 blocks at the foot, after it all".into(), frames(cx, window, 5)));
         // Measured 16 Dec (debug build, headless): one block of 50 / 7,000
         // / 50,000 rows 2.3 / 4.8 / 4.2 ms a frame; 13 big blocks all drawn
         // 52.3 ms, with the 11 out of view as spacers 8.4 ms. Debug bounds
@@ -3334,8 +3436,123 @@ mod ui_tests {
         for i in [1, 2] {
             assert!(ms(i) < budget && ms(i) < (small * 3).max(small + std::time::Duration::from_millis(10)), "a big block costs a frame about what a small one does: {words}");
         }
-        assert!(spacers >= 10, "the blocks out of view are spacers: {words}");
+        assert!(spacers >= 8, "the blocks out of view are spacers: {words}");
         assert!(ms(4) < budget && ms(4) < ms(3), "a long transcript fits a frame: {words}");
+        for i in 5..took.len() {
+            assert!(ms(i) < budget && ms(i) < ms(3), "every place in a long transcript fits a frame: {words}");
+        }
+        eprintln!("frame times: {words}");
+    }
+
+    /// The blocks drawn as spacers in the last frame that show in the
+    /// viewport (a blank where a block should be).
+    fn spacers_in_view(cx: &mut TestAppContext, window: gpui_kit::AnyWindowHandle, tab: &gpui_kit::Entity<TerminalTab>) -> Vec<u64> {
+        let ids: Vec<u64> = tab.read_with(cx, |t, _| t.blocks.iter().map(|b| b.id).collect());
+        let view = tab.read_with(cx, |t, _| t.scroll.bounds());
+        cx.update_window(window, |_, window, _| {
+            ids.into_iter()
+                .filter(|id| {
+                    window.try_find(ElementId::NamedInteger("terminal-block-spacer".into(), *id)).is_some_and(|s| {
+                        let b = s.bounds();
+                        b.bottom() > view.top() && b.top() < view.bottom()
+                    })
+                })
+                .collect()
+        })
+        .expect("the test window is open")
+    }
+
+    /// Adds finished agent blocks `ids` of `lines` output lines each.
+    fn add_agent_blocks(t: &mut TerminalTab, ids: std::ops::RangeInclusive<u64>, lines: usize) {
+        for id in ids {
+            let mut b = agent_block(id, None);
+            b.lines = (0..lines).map(|i| crate::block::Line::out(format!("row {i} of block {id}"))).collect();
+            t.blocks.push(b);
+            t.next_block = id + 1;
+        }
+    }
+
+    /// Run 10 repro (alpha.16, VisaFeeBot · Terminal 2): about 940 px of
+    /// blank above the last block at the foot. A block's recorded bounds
+    /// were compared with the viewport without the scroll offset, so at
+    /// the foot the blocks in view were spacers; and spacers chosen from
+    /// the previous frame's positions could show after a jump. Now the
+    /// bounds are shifted, and a spacer found on screen asks for a frame.
+    #[gpui_kit::test]
+    fn a_jump_to_the_foot_never_leaves_blank_blocks(cx: &mut TestAppContext) {
+        let (window, tab) = open_tab(cx);
+        tab.update(cx, |t, _| add_agent_blocks(t, 1..=21, 20));
+        // At the foot, idle: every block in view is drawn.
+        frames(cx, window, 3);
+        assert_eq!(spacers_in_view(cx, window, &tab), Vec::<u64>::new(), "settled at the foot");
+        // The user goes to the top (⌘↑, a scroll, a link to block 1).
+        tab.update(cx, |t, _| t.scroll.set_offset(gpui_kit::point(gpui_kit::px(0.), gpui_kit::px(0.))));
+        frames(cx, window, 2);
+        // Back to the foot in one step (⌘↓, typing at the prompt, the
+        // agent's next block, the tab brought forward): one frame, as an
+        // idle terminal draws.
+        tab.update(cx, |t, _| t.reveal_foot());
+        frames(cx, window, 1);
+        let blank = spacers_in_view(cx, window, &tab);
+        assert_eq!(blank, Vec::<u64>::new(), "blocks in view drawn as blanks after the jump");
+    }
+
+    /// The space between block `a`'s item and block `b`'s, last frame; None
+    /// when either has no item or no bounds (nothing was measured, which
+    /// must fail the caller, never pass as a small gap).
+    fn gap_between(cx: &mut TestAppContext, tab: &gpui_kit::Entity<TerminalTab>, a: u64, b: u64) -> Option<gpui_kit::Pixels> {
+        tab.read_with(cx, |t, _| {
+            let item = |id: u64| t.block_items.iter().find(|(i, _)| *i == id).and_then(|(_, ix)| t.scroll.bounds_for_item(*ix));
+            Some(item(b)?.top() - item(a)?.bottom())
+        })
+    }
+
+    /// Run 10 repro, the user's own steps: an agent appends small blocks
+    /// one by one while the terminal is at its foot, in front (a frame
+    /// after each), or behind another tab (no frames until it comes back).
+    /// Prints where it lands: spacers in view, the gap between the last two.
+    #[gpui_kit::test]
+    fn appends_at_the_foot_never_leave_a_gap(cx: &mut TestAppContext) {
+        let mut seen = Vec::new();
+        let (window, tab) = open_tab(cx);
+        for in_front in [true, false] {
+            tab.update(cx, |t, _| {
+                t.blocks.clear();
+                t.block_items.clear();
+                add_agent_blocks(t, 1..=15, 6);
+            });
+            frames(cx, window, 3);
+            for id in 16..=21 {
+                tab.update(cx, |t, cx| {
+                    add_agent_blocks(t, id..=id, 6);
+                    t.follow(cx);
+                });
+                if in_front {
+                    frames(cx, window, 1);
+                }
+            }
+            frames(cx, window, 1);
+            let blank = spacers_in_view(cx, window, &tab);
+            let gap = gap_between(cx, &tab, 20, 21);
+            seen.push(format!("{}: spacers in view {blank:?}, gap #20→#21 {gap:?}", if in_front { "in front" } else { "behind" }));
+            // None: blocks 20 and 21 have no bounds (the pre-append item
+            // map), the regression this test exists for.
+            assert!(blank.is_empty() && gap.is_some_and(|g| g < gpui_kit::px(60.)), "{}", seen.join(" | "));
+        }
+    }
+
+    /// Run 10 repro: the window grows a lot (or a banner above the
+    /// transcript goes): blocks a viewport away by the old size come into
+    /// view as spacers, until the frame they ask for draws them.
+    #[gpui_kit::test]
+    fn a_taller_window_never_leaves_blank_blocks(cx: &mut TestAppContext) {
+        let (window, tab) = open_tab(cx);
+        tab.update(cx, |t, _| add_agent_blocks(t, 1..=21, 20));
+        cx.update_window(window, |_, window, _| window.resize(gpui_kit::size(gpui_kit::px(1440.), gpui_kit::px(300.)))).expect("the test window is open");
+        frames(cx, window, 3);
+        cx.update_window(window, |_, window, _| window.resize(gpui_kit::size(gpui_kit::px(1440.), gpui_kit::px(1800.)))).expect("the test window is open");
+        frames(cx, window, 1);
+        assert_eq!(spacers_in_view(cx, window, &tab), Vec::<u64>::new(), "blocks in view drawn as blanks after the resize");
     }
 
     /// Run 9: while the app holds the agent, the strip says what it waits

@@ -412,6 +412,25 @@ Seen in Run 10:
 - Nit: right after the clean close the sidebar header read "Claude Code Active" and the old rows were renamed "Claude Code connected / Took over Qa30Bot · Terminal 1" (`r10-04-left-s.png`); the name comes back after the new session registers.
 - Store restored: `connections.json`, `preferences.json` (`always_allow` false, `agent_allow` empty) and the store file list match the baseline; instance pid 15378 and relay 15399/15401 stopped (checked JNANA_CONFIG_DIR), plus the second relay of this run.
 
+## Run 11: 17 Dec 2026, on-screen check of the alpha.16 blank-gap fix (cdeb120, binary 23:45 IST)
+
+Claude drove its own instance (pid 60760) on `fix/terminal-gap` cdeb120, 23:47 to 23:56 IST, 2x shots in `p21/shots11/`. "No blank" was checked by eye on representative shots and by a script that measures the longest run of uniform rows in the transcript (26 to 33 px between blocks is the normal gap; a missing block would show over 100 px). Local DBs only, read-only selects, 0 idle-in-transaction sessions at the end.
+
+| Item | Result |
+|---|---|
+| 1 22 small queries by hand, 6 more as an agent, at the foot | ✓ after each query the longest blank run was 26 to 33 px (the first two were short transcripts); the transcript was about 40 blocks, far over three windows; last shots `h22-s.png`, `a12-s.png`: last block directly above the input row. The first 6 agent runs (`a1`..`a6`) were taken after the view had been scrolled off the foot by someone touching the window, so they were redone as `a7`..`a12` |
+| 2 Top, middle, back to the foot | ✓ no keyboard key scrolls the page (`pageup` is handled but moved nothing), so I used block navigation (⌘↑ x40 to the first block, ⌘↓ x35 back, then Esc): 15 shots `s-up5`..`s-up40`, `s-dn5`..`s-dn35`, `s-end`; blank run 26 px in all; `s-up40-s.png` (top) and `s-end-s.png` (foot) viewed: no blank |
+| 3 Window shorter then taller at the foot | ✓ 1440x600, 1440x450, 1440x1000, 1440x700, 1440x901 (`w-short1`, `w-short2`, `w-tall1`, `w-mid`, `w-orig`): longest blank 33 px; the last block always sits right above the input row (`w-short2-s.png`, `w-tall1-s.png` viewed) |
+| 4 Big block + 2 small ones | ✓ `select * from lab.cart_lines;` 7,000 rows: 276 ms in the block (36 ms on the server, 168 ms fetching, 71 ms showing); the foot after the big block and after each small one has no blank (`g-big`, `g-small1`, `g-small2-s.png`); ⌘↑/⌘↓ through the big block and its neighbours (`g-sel-*`): no blank (largest 26 px, `g-sel-big-s.png` shows the big block from its top). CPU idle 4.1, 4.0, 4.6, then 3.3 and 1.8%; typing one character answered in 50 ms. Scrolling inside the big grid itself could not be driven (no scroll tool) |
+| 5 MariaDB, about 10 queries | ✓ 22 queries in a Maria terminal: no blank above the last block after each (only the empty area above the first blocks while the transcript is short, 665 px down to 41 px by query 7; `m05-s.png`); `m12-s.png` and `m22-s.png` viewed. The `lab` schema is not readable by `jnana@%` on MariaDB (ERROR 1142 "SELECT command denied ... `lab`.`payments`"), so queries 1 to 12 are error blocks; queries 13 to 22 use `shop.orders` and `shop.customers` and return rows |
+
+Seen in Run 11:
+- No blank gap in any state tried.
+- At about 23:49 to 23:50 the window changed from 1440x901 to 1800x1093, a "Find a tab on Shop" popup was open and the view was off the foot; only my process was on the automation socket, so likely the user touched the window. I noted it, redid the agent part at the foot and continued.
+- Nit: the lab tables are not available to the MariaDB test user (grants), so the lab cases the brief asked for cannot run there.
+- Nit: a second terminal on another connection is also titled "Terminal 3", so `focus_terminal` by title is ambiguous.
+- The app wrote `table-views.json` into the scratch store at launch (restored table tab); removed to match the baseline. `connections.json`, `layout.json` and `preferences.json` (`always_allow` false) unchanged. Instance pid 60760 and relay 60786/60788 stopped.
+
 ## Run 12: 18 Dec 2026, on-screen check of fix/agent-truth 9aa58e3 (full build 20:05Z = 01:35 IST), stopped early: the Mac's screen locked at about 01:43:40 IST
 
 Shots in `/private/tmp/claude-501/s/920338199206/scratchpad/p21/shots12/`. The screen was locked from about 01:43:40 (window greyed, no repaint), so every shot after `i9-hang-term1-s.png` is stale and was not used as evidence; app state read through the automation socket and MCP answers after that time are kept, marked "headless". Items 2, 7, 8, 10, 11 and 12 were not reached. Boards AG, CS and Errors were not compared (stopped before that step).
