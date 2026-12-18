@@ -45,8 +45,10 @@ pub use edit::{EditSession, ReviewEvent, ReviewOutcome, ReviewPanel, ReviewResul
 pub use table_query::{AgentFilter, EditAvailability, PendingChange, PendingKind, StaleRows, TableRows, filter_op, not_null_error};
 pub use table_state::TableState;
 pub use tab::{AgentTableOpened, CodeRunStep, DeleteAnswer, DeleteRefusal, TABLE_TAB_HAS_NO_EDITOR};
-/// Why a file's statements were never sent ([`QueryTab::list_unsent`]).
-pub use tab::not_sent::Unsent;
+/// Why a file's statements were never sent ([`QueryTab::list_unsent`]), and
+/// the tab's own panel rows as the agent is told them
+/// ([`QueryTab::not_sent_notes`]).
+pub use tab::not_sent::{NotSentNote, Unsent};
 pub use tab::{confirmation_buttons, confirmation_question, CONFIRM_CANCEL, AgentNameOutcome, ConfirmAnswer, ConfirmInfo, GutterBadge, HeldCommit, LineEdit, LostStrip, NotRestored, OutputKind, OutputReceipt, QueryTab, QueryTabEvent, Replay, ShowStatementHistory, TableTarget};
 /// Fixtures for headless UI tests: a run without a database. See
 /// [`QueryTab::replay_run`].

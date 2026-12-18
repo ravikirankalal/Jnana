@@ -2221,6 +2221,82 @@ mod query_results {
         assert!(!rows.iter().any(|r| r.starts_with("Statement 1 ")), "the refused one is not listed twice: {rows:?}");
     }
 
+    /// Esc with the docked panel open (QA 24). The header promises "Esc
+    /// closes", and a user who reads that will press it to dismiss the
+    /// panel — so what Esc does must not depend on something they can't see.
+    ///
+    /// This covers only the half a headless test can answer honestly:
+    /// whether Esc closes the panel, from inside it and from the editor.
+    /// Whether the same press also cancels a running statement is NOT
+    /// tested here and must not be inferred from it — `cancel_by` hops to a
+    /// real tokio thread (`jnana_ui::on_tokio`, tab.rs:2020), so a cancel
+    /// lands outside gpui's deterministic test scheduler. Asserting on it
+    /// made this test decide by coin toss, and then abort the suite with
+    /// "Your test is not deterministic". QA settles that half on screen.
+    #[gpui_kit::test]
+    fn esc_closes_the_docked_panel_only_from_inside_it(cx: &mut TestAppContext) {
+        let (tab, vcx) = open(cx, |window, cx| QueryTab::new(None, FILE.into(), false, window, cx));
+        // A row gives the panel something to show — and opens it: every row
+        // the tab writes does, so a self-opened panel is the common case,
+        // not the edge one.
+        tab.update_in(vcx, |t, _, cx| t.push_not_sent(crate::tab::not_sent::nothing_to_run(), cx));
+        vcx.run_until_parked();
+        assert!(tab.read_with(vcx, |t, _| t.docked_open()), "precondition: the panel is open");
+
+        // 1. The keyboard in the editor, where `open_docked` leaves it: the
+        //    panel's key context is not on the dispatch path, so Esc is not
+        //    the panel's close. The header promises otherwise.
+        focus_editor(&tab, vcx);
+        let editor = vcx.update(|_, cx| tab.read(cx).editor().focus_handle(cx));
+        assert!(vcx.update(|window, _| editor.is_focused(window)), "precondition: the keyboard is in the editor");
+        vcx.simulate_keystrokes("escape");
+        vcx.run_until_parked();
+        assert!(tab.read_with(vcx, |t, _| t.docked_open()), "Esc from the editor does not close the panel");
+
+        // 2. The keyboard inside the panel: Esc closes it, as promised.
+        let docked = tab.read_with(vcx, |t, _| t.docked_focus.clone());
+        vcx.update(|window, cx| docked.focus(window, cx));
+        vcx.run_until_parked();
+        assert!(
+            vcx.update(|window, _| docked.is_focused(window)),
+            "precondition: the keyboard is inside the panel (if this fails, the case below is untested, not disproved)"
+        );
+        vcx.simulate_keystrokes("escape");
+        vcx.run_until_parked();
+        assert!(!tab.read_with(vcx, |t, _| t.docked_open()), "Esc inside the panel closes it, as the header promises");
+    }
+
+    /// What the agent is told is read off the panel, not assembled
+    /// separately (QA 24): a connect failure left the agent with the
+    /// driver's line alone while the panel said what had not been sent.
+    #[gpui_kit::test]
+    fn the_agent_reads_the_same_rows_the_panel_shows(cx: &mut TestAppContext) {
+        use jnana_db::{Gated, Refusal, RefuseReason};
+
+        let (tab, mut vcx) = connected_tab(cx, "select 1;\nselect 2;\nselect 3;\n");
+        tab.update_in(&mut vcx, |t, window, cx| {
+            t.simulate(std::rc::Rc::new(|_: &str, _: Option<usize>, _: bool| {
+                Some(Gated::Refused(Refusal {
+                    reason: RefuseReason::ReadOnly,
+                    statement: "select 1".into(),
+                    message: "This connection is read only.".into(),
+                }))
+            }));
+            t.run_script(window, cx);
+        });
+        vcx.run_until_parked();
+
+        let (notes, shown) = tab.update_in(&mut vcx, |t, _, cx| (t.not_sent_notes(), t.not_sent_text_for_test(cx)));
+        assert_eq!(notes.len(), shown.len(), "one note per row, no more and no fewer");
+        for (note, row) in notes.iter().zip(&shown) {
+            assert_eq!(format!("{} {}", note.title, note.sentence), *row, "the agent's words are the row's words");
+        }
+        // The kinds are distinguishable without matching on a sentence the
+        // user may yet reword.
+        assert!(notes.iter().any(|n| n.key == "refused" && !n.not_run), "the refusal is there and is not a Not run row");
+        assert!(notes.iter().filter(|n| n.not_run).count() == 2, "and statements 2 and 3 are: {notes:?}");
+    }
+
     /// A row is marked by the transaction it ran in, never by its SQL or
     /// its time: a statement that ran in a different transaction, or in
     /// none, is left alone however alike it looks (phase 23).

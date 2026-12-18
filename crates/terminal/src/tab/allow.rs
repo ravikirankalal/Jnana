@@ -78,7 +78,10 @@ pub(crate) fn always_offer(dry_ask: bool, ask_writes: Option<bool>, kind: Option
     AlwaysOffer::Offer(kind)
 }
 
-/// The card's Always allow label and tooltip.
+/// The card's Always allow label and tooltip. QA run 24 (4b): the tooltip
+/// no longer sits on the plain Allow; where it goes on the ▾ (the kit's
+/// trigger takes no tooltip) waits for a board, so nothing draws it now.
+#[cfg_attr(not(test), allow(dead_code))]
 pub(crate) fn always_copy(agent: &str) -> (String, String) {
     // The user's call: one write card, so one Always allow for every write
     // (its words and its tooltip name no kind). Board AC: the grant is the

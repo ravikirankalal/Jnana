@@ -915,6 +915,18 @@ fn terminal_answer(client: ClientId, tab: &Entity<TerminalTab>, profile: &Connec
         answer["message"] = json!("This terminal is closed or waits for the user's Connect; call open_terminal with new: true for a fresh one.");
     } else if !linked(t) && t.stopped_by_user() {
         stopped_by_user_answer(&mut answer, t.open_error());
+    } else if !linked(t)
+        && !waiting
+        && let Some(e) = t.open_error()
+    {
+        // QA run 24: a connect that failed read as an ordinary answer
+        // (connected false), while its step and the code run counted it
+        // failed. Said as what it is: failed, nothing can run here yet.
+        answer["status"] = json!("failed");
+        answer["message"] = json!(format!(
+            "The terminal opened, but Jnana couldn't connect it to {}: {e}. Nothing can run in it until it connects.",
+            profile.name
+        ));
     }
     with_open_wait(answer)
 }

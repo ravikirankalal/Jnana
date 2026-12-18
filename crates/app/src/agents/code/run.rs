@@ -190,9 +190,28 @@ pub struct Run {
     /// The agent got the run's end (a `codemode`, `wait` or `stop` answer);
     /// until then `resume` tells it how the run ended.
     pub told: bool,
+    /// The code returned while statements it started still run in these
+    /// file tabs (their titles): the run's head says so, never "Completed",
+    /// until they end (QA run 24). Empty otherwise.
+    pub still_running: Vec<(WeakEntity<QueryTab>, String)>,
+    /// What the head says once they end ("Completed", …).
+    pub(super) final_words: Option<String>,
+    /// Watches those tabs for their statements ending.
+    pub(super) watching: Vec<gpui_kit::Subscription>,
 }
 
 impl Run {
+    /// The code returned but statements it started still run: "Code
+    /// finished · statements still running in fix.sql". `None` otherwise.
+    pub fn still_running_words(&self) -> Option<String> {
+        let names: Vec<&str> = self.still_running.iter().map(|(_, t)| t.as_str()).collect();
+        match names.as_slice() {
+            [] => None,
+            [one] => Some(format!("statements still running in {one}")),
+            more => Some(format!("statements still running in {}", more.join(", "))),
+        }
+    }
+
     pub fn is_live(&self) -> bool {
         self.ended.is_none()
     }
@@ -315,6 +334,9 @@ pub fn test_run(id: u64) -> Run {
         handle: None,
         saved: Vec::new(),
         told: false,
+        still_running: Vec::new(),
+        final_words: None,
+        watching: Vec::new(),
     }
 }
 

@@ -2001,7 +2001,7 @@ impl QueryTab {
         if self.running.is_none() && std::mem::take(&mut self.append_outputs) {
             if let Some(stop) = self.confirm_stop.take() {
                 // What it would have run is listed as not run, as always.
-                self.push_not_run_after(stop.at, stop.rest, cx);
+                self.push_not_run_after(stop.at, stop.rest, not_sent::Unsent::Stopped, cx);
             }
             cx.emit(QueryTabEvent::RunningChanged);
             cx.notify();
@@ -2575,7 +2575,7 @@ impl QueryTab {
                 // so they replace rather than repeat.
                 if let Some(base) = self.run_base {
                     let ran = self.outputs.len();
-                    self.push_not_run_after(base + ran, relaunch.total.saturating_sub(ran + 1), cx);
+                    self.push_not_run_after(base + ran, relaunch.total.saturating_sub(ran + 1), not_sent::Unsent::Refused, cx);
                 }
                 self.complete_run(relaunch.total, window, cx);
             }
@@ -2780,7 +2780,7 @@ impl QueryTab {
                 }
                 // The asked statement ran, so it has a run row of its own;
                 // the ones behind it never reached the server (phase 23).
-                self.push_not_run_after(stop.at, stop.rest, cx);
+                self.push_not_run_after(stop.at, stop.rest, not_sent::Unsent::Confirmation, cx);
             }
             None => {}
         }
@@ -2800,7 +2800,7 @@ impl QueryTab {
             // q23-agent-in-file).
             if let Some(base) = self.run_base {
                 let ran = self.outputs.len();
-                self.push_not_run_after(base + ran.saturating_sub(1), total - ran, cx);
+                self.push_not_run_after(base + ran.saturating_sub(1), total - ran, not_sent::Unsent::Failed, cx);
             }
         }
         // Show the last result with rows: in a script that is usually the one asked for.

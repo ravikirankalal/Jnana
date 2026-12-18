@@ -1615,13 +1615,50 @@ async fn run_file(client: ClientId, args: &Value, t: &Target, cx: &mut AsyncApp)
         out["confirmation"] = json!({ "statement": null, "sql": null, "answer": "not_asked", "note": NOT_ASKED });
         // A failure or the wait ending stops the run between its parts:
         // what was never sent is listed, never left out.
-        let unsent = unsent_json(&statements, &all);
+        let mut unsent = unsent_json(&statements, &all);
+        // Nothing ran and the tab says why (Couldn't connect, …): the agent
+        // is told what the user reads, in the panel's own words, and that
+        // nothing was sent (QA run 24: a connect failure answered with the
+        // driver's line alone, and no not_run).
+        if all.ran.is_empty() && all.error_text.is_some() {
+            let notes = cx.update(|cx| file.read(cx).not_sent_notes());
+            if let Some(n) = notes.iter().find(|n| !n.not_run) {
+                out["nothing_sent"] = json!(true);
+                out["not_sent"] = json!({ "title": n.title, "sentence": n.sentence });
+                out["message"] = json!(format!("{}. {}", n.title.trim_end_matches('.'), n.sentence));
+                // Not Jnana refusing a statement: nothing reached a server.
+                if n.key == "connect" {
+                    for u in unsent.iter_mut() {
+                        u["why"] = json!(CONNECT_WHY);
+                    }
+                }
+            }
+        }
         if !unsent.is_empty() {
             out["not_run"] = json!(unsent);
         }
         // The user is told the same in the tab's Activity, also for the
         // parts run_file never sent, which the tab never ran (phase 23).
         cx.update(|cx| list_unsent_in_tab(&file, &statements, &all, cx));
+    }
+    // wait_ms ended inside a part: the part goes on, so the statements
+    // after the slow one still run. Listed with the statements, never in
+    // not_run, and said (QA run 24: the answer named neither, then they
+    // ran).
+    let queued = still_to_run(&statements, &all);
+    if let (Some(first), Some(last)) = (queued.first(), queued.last()) {
+        let (a, b) = (first["statement"].clone(), last["statement"].clone());
+        if let Some(ss) = out["statements"].as_array_mut() {
+            ss.extend(queued.iter().cloned());
+        }
+        out["part_continues"] = json!({
+            "through": b,
+            "message": if a == b {
+                format!("Statement {a} is still to run: this part of the file continues after the running statement, so it runs without another call.")
+            } else {
+                format!("Statements {a} to {b} are still to run: this part of the file continues after the running statement, so they run without another call.")
+            },
+        });
     }
     out["naming"] = names_json(&answers, &jnana_named);
     // Confirm commits held the agent's COMMIT (never sent behind the
@@ -1823,6 +1860,33 @@ fn list_unsent_in_tab(file: &Entity<QueryTab>, statements: &[String], all: &File
     }
 }
 
+/// When wait_ms ended inside a part, the statements after the slow one in
+/// that part: never "not run" (they run once it finishes), each said as
+/// such. Empty when the wait didn't end inside a part.
+fn still_to_run(statements: &[String], all: &FileRun) -> Vec<Value> {
+    let Some(end) = all.part_end.filter(|_| all.timed_out) else { return Vec::new() };
+    // The slow one is the last the tab has a receipt for (running or done).
+    let Some(slow) = all.ran.iter().filter_map(|r| r.statement).max() else { return Vec::new() };
+    statements
+        .iter()
+        .enumerate()
+        .take(end)
+        .skip(slow + 1)
+        .map(|(ix, s)| {
+            json!({
+                "statement": ix + 1,
+                "sql": s,
+                "status": "queued",
+                "message": format!("Not sent yet: it runs when statement {} finishes (this part of the file continues).", slow + 1),
+            })
+        })
+        .collect()
+}
+
+/// Each statement's `why` in `not_run` when the file's connection
+/// couldn't be opened: nothing of the run reached a server.
+const CONNECT_WHY: &str = "not sent: Jnana couldn't connect, so nothing in this run was sent";
+
 /// The refused statement's own `why` in `not_run`.
 const REFUSED_WHY: &str = "not sent: Jnana refused this statement (see error and the messages array in this answer), so nothing of it reached the server";
 
@@ -1845,6 +1909,9 @@ struct FileRun {
     /// The first statement (1-based) of the parts never sent, when the run
     /// stopped between them.
     unsent: Option<usize>,
+    /// The last statement (1-based) of the part still running when wait_ms
+    /// ended: the statements after the slow one, up to here, still run.
+    part_end: Option<usize>,
 }
 
 impl FileRun {
@@ -2066,6 +2133,7 @@ async fn run_once(file: &Entity<QueryTab>, which: Which, reason: &str, confirm: 
             held,
             dialog: None,
             unsent: None,
+            part_end: None,
         }
     }))
 }
@@ -2139,7 +2207,17 @@ async fn run_segments(
             connection: None,
         });
         let start = first_of(&which);
+        let end = match &which {
+            Which::Script => statements.len(),
+            Which::One(n) | Which::Answered(n, _) => *n,
+            Which::Range(_, b) => *b,
+        };
         let one = run_once(file, which, reason, confirm, wait, window, cx).await?;
+        if one.timed_out {
+            // This part goes on after wait_ms: what follows the slow
+            // statement in it still runs (QA run 24).
+            all.part_end = Some(end);
+        }
         if let (Some(n), Some(a @ (Asked::Confirmed | Asked::Declined | Asked::Unanswered))) = (at, one.asked) {
             all.dialog = Some((n, a));
         }
@@ -3080,6 +3158,64 @@ mod tests {
             // (a stop, or the agent no longer waiting), the statements not.
             let panel = tab.read_with(vcx, |t, _| t.not_run_numbers_for_test());
             (agent, panel)
+        }
+
+        /// QA run 24: a code run whose code returned while a statement it
+        /// started in a file tab still runs. Its head never says
+        /// "Completed" while there is something to watch; once the
+        /// statement ends, it does.
+        #[gpui_kit::test]
+        fn a_code_runs_head_waits_for_the_statements_it_started(cx: &mut TestAppContext) {
+            use crate::agent_log::State;
+            use crate::agents::code;
+            let (tab, mut vcx, _sent, _window) = file_tab(cx);
+            tab.update(&mut vcx, |t, cx| t.set_between_statements_for_test(Some("RaviBot"), cx));
+            let file = tab.clone();
+            vcx.update(|_, cx| {
+                code::add_run_for_test(424, uuid::Uuid::new_v4(), "RaviBot", "Fix the totals", &[1], Some("completed"), cx);
+                code::code_returned_while_running_for_test(424, &file, cx);
+            });
+            let head = |vcx: &mut VisualTestContext| vcx.update(|_, cx| code::run_by_label("c424", cx).expect("the run"));
+            let h = head(&mut vcx);
+            assert!(matches!(h.state, State::Running(_)), "still something to watch, never Completed: {:?}", h.also);
+            assert!(h.also.as_deref().is_some_and(|a| a.starts_with("code finished · statements still running in")), "{:?}", h.also);
+            assert_eq!(h.tone, jnana_ui::Tone::Agent);
+            // The statement ends: now the head says how the code ended.
+            tab.update(&mut vcx, |t, cx| t.cancel_by(jnana_db::CancelledBy::User, cx));
+            vcx.run_until_parked();
+            let h = head(&mut vcx);
+            assert!(matches!(h.state, State::Completed), "the statements ended: Completed now");
+        }
+
+        /// wait_ms ending **inside** a part (QA run 24: `select 1; select
+        /// pg_sleep(14); select 3; select 4`, one part): the part goes on,
+        /// so 3 and 4 still run. Neither side lists them as not run (they
+        /// aren't), and the agent is told they're still to run, each
+        /// saying it runs when the slow one finishes.
+        #[gpui_kit::test]
+        fn a_wait_that_ended_inside_a_part_lists_nothing_as_not_run(cx: &mut TestAppContext) {
+            let (tab, mut vcx, _sent, _window) = file_tab(cx);
+            let ran = |ix: usize, body: &'static str| super::super::Ran {
+                statement: Some(ix),
+                sql: String::new(),
+                elapsed_ms: 0,
+                body,
+                rows: None,
+                affected: None,
+                error_text: None,
+                position: None,
+                result: None,
+                printed: None,
+            };
+            // Statement 1 done, 2 still running, the part runs to 4.
+            let all = FileRun { timed_out: true, part_end: Some(4), ran: vec![ran(0, "rows"), ran(1, "pending")], ..FileRun::default() };
+            assert_eq!(the_two_accounts(&tab, &mut vcx, &all), (vec![], vec![]), "nothing is not run: the part continues");
+            let queued = super::super::still_to_run(&statements(), &all);
+            assert_eq!(queued.iter().map(|q| q["statement"].as_u64().unwrap()).collect::<Vec<_>>(), [3, 4]);
+            for q in &queued {
+                assert_eq!(q["status"], "queued");
+                assert!(q["message"].as_str().unwrap().contains("runs when statement 2 finishes"), "{q}");
+            }
         }
 
         /// wait_ms ending: the part running goes on, so nothing of it is

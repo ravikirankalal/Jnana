@@ -344,7 +344,7 @@ impl QueryTab {
                 // one never reached the server.
                 if let Some(run_base) = self.run_base {
                     let ran = self.outputs.len();
-                    self.push_not_run_after(run_base + ran, total.saturating_sub(ran + 1), cx);
+                    self.push_not_run_after(run_base + ran, total.saturating_sub(ran + 1), super::not_sent::Unsent::Refused, cx);
                 }
                 self.complete_run(total, window, cx);
             }

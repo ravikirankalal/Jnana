@@ -124,6 +124,43 @@ Follow-ups found while building the phase, each left out on purpose:
   statement is recorded; when they asked is not, and it was not derived from
   the statement's start time. The tooltip shows the server's own cancel text
   until a request time is recorded beside `cancelled_by`.
+- **The Always-allow explanation is shown nowhere.** QA run 24 found it
+  attached as a tooltip to the write card's plain Allow button, so a screen
+  reader described a one-time Allow as a standing permission. The tooltip was
+  removed. The ▾ beside it cannot take a tooltip, and a description line under
+  the "Always allow writes" menu item is new UI that needs a board. The copy is
+  kept in `crates/terminal/src/tab/allow.rs` (`always_copy`).
+- **Code runs stored before this phase read plain "Stopped".** They recorded
+  `"agent"` both when the agent stopped its own run and when its client left,
+  and the stored record cannot tell which. They are read as a legacy value and
+  shown as "Stopped", naming nobody. New runs store `"agent_stopped"` or
+  `"agent_left"` and read "Stopped by {agent}" or "Stopped: {agent} left".
+- **A downgrade rewrites those new runs as stopped by Jnana.** A build older
+  than this phase cannot parse `"agent_stopped"` or `"agent_left"` in
+  `runs.jsonl`. It skips the line, sees the run as unfinished, and at startup
+  appends a "stopped by Jnana" line, which is newer and wins in every build
+  afterwards. Only runs stopped from the agent's side are affected. Say so in the
+  release notes. From this phase on, a stored `by` value a build does not know
+  reads as `Unknown` ("Stopped"). `RunOutcome`'s `status` has the same
+  skip-then-rewrite weakness and no catch-all yet.
+- **A code run that quit cut short is stored as "Completed".** When an agent's
+  code returns while a file statement it started is still running, the head
+  reads "Code finished · statements still running in {file}" until they end.
+  That is a live override; the stored outcome is `Completed` from the moment
+  the code returns. If Jnana quits while those statements run, the record reads
+  "Completed" on the next launch. The fix is a stored
+  `Completed { still_running }`, updated when the statements end or Jnana quits.
+- **A cancel cannot be observed in a headless test.** `QueryTab::cancel_by`
+  sends the cancel through `jnana_ui::on_tokio`, outside gpui's deterministic
+  scheduler, so a test that presses Esc and then reads `probe.cancels()` races
+  a real thread. `esc_closes_the_docked_panel_only_from_inside_it` therefore
+  covers the panel only. Two existing assertions are weaker than they read:
+  `crates/app/tests/sessions.rs:137` and `:139` expect zero cancels with
+  `cancel_off`, and would also pass if the cancel had merely not run yet.
+- **Keystroke tests that do not check focus.** Eight `simulate_keystrokes`
+  calls in `crates/query/src/tab/ui_tests.rs` (lines 126, 131, 182, 191, 263,
+  875, 878, 886) press a key without first asserting where focus is. A key
+  that lands nowhere reads as product behaviour.
 - **Narrow panels.** Below about 520 px every columned `QueryRow` gives its
   name and SQL no width. Older than this phase; the docked panel does not reach
   that width today.

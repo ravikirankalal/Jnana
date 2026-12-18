@@ -587,7 +587,18 @@ pub(crate) fn own_blocks(tool: &str, v: &Value) -> Value {
 /// first failed block (with the block's number), never the whole answer.
 pub(crate) fn failure_of(v: &Value) -> Value {
     if let Some(e) = v.get("error").filter(|e| !e.is_null()) {
-        return e.clone();
+        let mut e = e.clone();
+        // What didn't run, and that nothing was sent, go with the error:
+        // a step's error alone told the agent less than the panel told the
+        // user (QA run 24, run_file on a connection that failed).
+        if let Some(o) = e.as_object_mut() {
+            for key in ["not_run", "nothing_sent", "not_sent"] {
+                if let Some(x) = v.get(key).filter(|x| !x.is_null()) {
+                    o.entry(key).or_insert_with(|| x.clone());
+                }
+            }
+        }
+        return e;
     }
     let failed = |b: &&Value| b.get("error").is_some_and(|e| !e.is_null()) || matches!(b.get("status").and_then(Value::as_str), Some("failed" | "error" | "dry_run_failed" | "incomplete"));
     if let Some(b) = v.get("blocks").and_then(Value::as_array).and_then(|bs| bs.iter().find(failed)) {

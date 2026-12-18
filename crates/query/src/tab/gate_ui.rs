@@ -259,7 +259,7 @@ impl QueryTab {
             self.push_not_sent(super::not_sent::stopped_at_confirmation(stop.at + 1, stop.rest).statement(sql), cx);
             // Then one row per statement that was still waiting its turn, so
             // the user sees which they were, not only how many.
-            self.push_not_run_after(stop.at, stop.rest, cx);
+            self.push_not_run_after(stop.at, stop.rest, super::not_sent::Unsent::Confirmation, cx);
         }
         // An agent's COMMIT after it was held back too.
         self.tell_held_commit(cx);

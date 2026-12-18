@@ -226,6 +226,10 @@ fn render_panel(panel: DockedPanel, state: &Entity<ResizableState>, window: &mut
             if let Some(close) = &close_key {
                 close(window, cx);
             }
+            // Esc here closes the panel and does nothing else: never also
+            // the tab's Cancel of a running statement (QA run 24). Said
+            // outright, not left to the default.
+            cx.stop_propagation();
         })
         .child(grip)
         .child(header)
@@ -290,6 +294,57 @@ mod tests {
         });
         harness::act(cx, window, |window, cx| window.click("activity-close", cx));
         assert_eq!(closed.get(), 1);
+    }
+
+    /// Esc with focus in the panel closes it and does nothing else: the
+    /// tab's Cancel (a running statement) is not reached. Back in the tab,
+    /// the next Esc is the tab's Cancel. One press must never close the
+    /// panel and lose a long statement (QA run 24).
+    #[gpui_kit::test]
+    fn esc_in_the_panel_closes_it_and_never_cancels_the_run(cx: &mut TestAppContext) {
+        use crate::actions::{CancelRun, QUERY_CONTEXT};
+        harness::setup(cx);
+        cx.update(crate::actions::bind_keys);
+        let (in_panel, in_tab) = cx.update(|cx| (cx.focus_handle(), cx.focus_handle()));
+        let open = Rc::new(Cell::new(true));
+        let cancelled = Rc::new(Cell::new(0));
+        let window = {
+            let (open, cancelled, in_panel, in_tab) = (open.clone(), cancelled.clone(), in_panel.clone(), in_tab.clone());
+            harness::mount(cx, move |_, _| {
+                let (shut, cancel) = (open.clone(), cancelled.clone());
+                // The tab: its context and its Cancel, as a query tab has.
+                div()
+                    .id("tab")
+                    .key_context(QUERY_CONTEXT)
+                    .track_focus(&in_tab)
+                    .on_action(move |_: &CancelRun, _, _| cancel.set(cancel.get() + 1))
+                    .h(px(500.))
+                    .child(
+                        docked_split("t", div().id("grid").size_full()).panel(open.get().then(|| {
+                            DockedPanel::new("activity", "Activity").focus(&in_panel).on_close(move |_, _| shut.set(false)).child(div().id("rows").size_full())
+                        })),
+                    )
+                    .into_any_element()
+            })
+        };
+        let esc = |cx: &mut TestAppContext| {
+            harness::act(cx, window, |window, cx| {
+                window.dispatch_keystroke(gpui_kit::Keystroke::parse("escape").expect("a keystroke"), cx);
+            })
+        };
+        harness::act(cx, window, |window, cx| {
+            window.render_frame(cx);
+            in_panel.focus(window, cx);
+        });
+        esc(cx);
+        assert!(!open.get(), "Esc in the panel closes it");
+        assert_eq!(cancelled.get(), 0, "and never reaches the tab's Cancel: the run goes on");
+        harness::act(cx, window, |window, cx| {
+            window.render_frame(cx);
+            in_tab.focus(window, cx);
+        });
+        esc(cx);
+        assert_eq!(cancelled.get(), 1, "back in the tab, Esc is the tab's Cancel");
     }
 
     /// A body taller than the panel that does not scroll on its own is

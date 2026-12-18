@@ -53,13 +53,51 @@ impl Act {
 /// other a run still going that the agent stopped waiting for.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Unsent {
-    /// The run stopped — a failure, a refusal, a confirmation declined — so
-    /// the statements behind it never got their turn.
+    /// A statement failed, so the run stopped there.
+    Failed,
+    /// Jnana refused a statement, so the run stopped there.
+    Refused,
+    /// The run stopped at a confirmation nobody answered yes to.
+    Confirmation,
+    /// Someone stopped the run — the user, an agent, Jnana quitting.
     Stopped,
     /// `wait_ms` ran out. Nothing failed and nothing stopped: `running`
     /// (0-based) is still going on the server, and Jnana never sent the
     /// rest of the file.
     StoppedWaiting { running: usize },
+}
+
+impl Unsent {
+    /// Why each statement behind it never went. The panel says the same
+    /// thing the agent's `not_run` says, in the same words: QA 24 found the
+    /// two describing one event differently, which leaves whoever compares
+    /// them unable to tell whether they are about the same run.
+    fn sentence(self) -> &'static str {
+        match self {
+            Unsent::Failed => "Not sent: an earlier statement failed, so the run stopped there.",
+            Unsent::Refused => "Not sent: an earlier statement was refused, so the run stopped there.",
+            Unsent::Confirmation => "Not sent: the run stopped at a confirmation before its turn.",
+            Unsent::Stopped => "Not sent: the run was stopped before its turn.",
+            // The user's words, approved in phase 23.
+            Unsent::StoppedWaiting { .. } => "Not sent: the agent stopped waiting before its turn.",
+        }
+    }
+}
+
+/// One of the tab's panel rows, as the agent is told it (phase 23, QA 24).
+/// The agent reads what the user reads, in the same words: a reply built
+/// from anything else can drift from the screen, and then neither of them
+/// can tell whether they are talking about the same run.
+///
+/// `key` names the kind of row rather than its text, so a caller can tell a
+/// connect failure from a refusal without matching on a sentence that the
+/// user may yet reword.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct NotSentNote {
+    pub key: String,
+    pub title: String,
+    pub sentence: String,
+    pub not_run: bool,
 }
 
 /// What the row is: Jnana's words about something unsent, or a
@@ -186,33 +224,36 @@ impl QueryTab {
     ///
     /// `after` is the 0-based statement the list starts after; `rest` is how
     /// many follow it.
+    /// The tab's own panel rows, in the order the panel shows them, so an
+    /// agent's answer can carry what the user is looking at rather than a
+    /// second account assembled elsewhere (QA 24: a connect failure left
+    /// the agent with the driver's line alone while the panel said what had
+    /// not been sent).
+    pub fn not_sent_notes(&self) -> Vec<NotSentNote> {
+        self.not_sent
+            .iter()
+            .map(|r| NotSentNote {
+                key: r.key.to_string(),
+                title: r.title.to_string(),
+                sentence: r.sentence.to_string(),
+                not_run: r.not_run,
+            })
+            .collect()
+    }
+
     pub fn list_unsent(&mut self, after: usize, rest: usize, why: Unsent, cx: &mut Context<Self>) {
-        match why {
-            Unsent::Stopped => self.push_not_run_after(after, rest, cx),
-            Unsent::StoppedWaiting { running } => {
-                // Nothing failed and the run did not stop: the statement is
-                // still going and the agent gave up waiting. "It was waiting
-                // its turn when the run stopped" would be false twice over,
-                // so these rows get their own words.
-                self.push_not_sent(still_running(running + 1), cx);
-                self.push_not_run_waiting(after, rest, cx);
-            }
+        if let Unsent::StoppedWaiting { running } = why {
+            // Nothing failed and the run did not stop: the statement is
+            // still going and the agent gave up waiting.
+            self.push_not_sent(still_running(running + 1), cx);
         }
-    }
-
-    pub(super) fn push_not_run_after(&mut self, after: usize, rest: usize, cx: &mut Context<Self>) {
-        self.push_not_run_rows(after, rest, not_run, cx);
-    }
-
-    /// The same list, for a run the agent stopped waiting for.
-    fn push_not_run_waiting(&mut self, after: usize, rest: usize, cx: &mut Context<Self>) {
-        self.push_not_run_rows(after, rest, not_run_waiting, cx);
+        self.push_not_run_after(after, rest, why, cx);
     }
 
     /// Both lists are built and merged here, so a row written by `run_file`
     /// and one written by `complete_run` cannot differ in shape, and the
     /// user cannot tell which path wrote which.
-    fn push_not_run_rows(&mut self, after: usize, rest: usize, build: fn(usize, &str) -> NotSentRow, cx: &mut Context<Self>) {
+    pub(super) fn push_not_run_after(&mut self, after: usize, rest: usize, why: Unsent, cx: &mut Context<Self>) {
         if self.is_table_tab() || rest == 0 {
             return;
         }
@@ -221,7 +262,7 @@ impl QueryTab {
             .filter_map(|i| {
                 let ix = after + i;
                 let sql = self.statements.get(ix).and_then(|s| text.get(s.range().clone()))?;
-                Some(build(ix + 1, sql))
+                Some(not_run(ix + 1, sql, why))
             })
             .collect();
         for row in rows {
@@ -359,25 +400,10 @@ pub(crate) fn stopped_at_confirmation(statement: usize, rest: usize) -> NotSentR
 /// One row per statement that was waiting its turn when the run stopped:
 /// "Not run", with the statement itself, so the user can see exactly what
 /// did not happen rather than only a count.
-pub(crate) fn not_run(number: usize, sql: &str) -> NotSentRow {
-    NotSentRow::new(format!("not-run-{number}"), NoteTone::Warning, format!("Statement {number}"), "It was waiting its turn when the run stopped.")
+pub(crate) fn not_run(number: usize, sql: &str, why: Unsent) -> NotSentRow {
+    NotSentRow::new(format!("not-run-{number}"), NoteTone::Warning, format!("Statement {number}"), why.sentence())
         .statement(Some(sql.trim().to_string()))
         .not_run()
-}
-
-/// The same row for a run nobody stopped: the agent gave up waiting while a
-/// statement was still going, so Jnana never sent the rest. "It was waiting
-/// its turn when the run stopped" would be false twice over — nothing
-/// stopped it, and the run is still going.
-pub(crate) fn not_run_waiting(number: usize, sql: &str) -> NotSentRow {
-    NotSentRow::new(
-        format!("not-run-{number}"),
-        NoteTone::Warning,
-        format!("Statement {number}"),
-        "Not sent: the agent stopped waiting before its turn.",
-    )
-    .statement(Some(sql.trim().to_string()))
-    .not_run()
 }
 
 /// The summary over those rows: what is still going, and why the rest never
@@ -536,8 +562,6 @@ fn every_row() -> Vec<NotSentRow> {
         nothing_to_run(),
         stopped_at_confirmation(3, 4),
         stopped_at_confirmation(3, 0),
-        not_run(2, "delete from orders"),
-        not_run_waiting(2, "delete from orders"),
         still_running(1),
         for_refusal(
             &jnana_db::Refusal {
@@ -563,6 +587,17 @@ fn every_row() -> Vec<NotSentRow> {
         (TxnEnding::RolledBack, "The server rolled back your open transaction."),
         (TxnEnding::Unknown, "The connection dropped while your COMMIT ran."),
     ];
+    // Every way a run can stop, so each new sentence meets the polarity
+    // rules rather than only the one that happened to be written last.
+    for why in [
+        Unsent::Failed,
+        Unsent::Refused,
+        Unsent::Confirmation,
+        Unsent::Stopped,
+        Unsent::StoppedWaiting { running: 1 },
+    ] {
+        rows.push(not_run(2, "delete from orders", why));
+    }
     for (ending, title) in titles {
         for writes in [None, Some((1usize, 1u64)), Some((3usize, 54u64))] {
             for writers in [&[][..], &["LedgerBot"][..], &["LedgerBot", "Auditor"][..]] {
@@ -654,6 +689,28 @@ mod polarity {
                 let row = transaction_ended(ending, "Rolled back.", &held);
                 assert!(!row.sentence.chars().any(|c| c.is_ascii_digit()), "{}", row.sentence);
             }
+        }
+    }
+
+    /// Every "Not run" row says *why* the run stopped, and says it in the
+    /// agent's words. QA 24 found the panel saying "It was waiting its turn
+    /// when the run stopped" where the agent said "an earlier statement
+    /// failed": not false, but it left the user and the agent holding two
+    /// different accounts of one event with no way to tell they matched.
+    #[test]
+    fn every_not_run_row_says_why_the_run_stopped() {
+        let why_of = |why: Unsent| not_run(2, "delete from orders", why).sentence.to_string();
+        assert_eq!(why_of(Unsent::Failed), "Not sent: an earlier statement failed, so the run stopped there.");
+        assert_eq!(why_of(Unsent::Refused), "Not sent: an earlier statement was refused, so the run stopped there.");
+        assert_eq!(why_of(Unsent::Confirmation), "Not sent: the run stopped at a confirmation before its turn.");
+        assert_eq!(why_of(Unsent::Stopped), "Not sent: the run was stopped before its turn.");
+        // The user approved this one: it stays exactly as it was.
+        assert_eq!(why_of(Unsent::StoppedWaiting { running: 1 }), "Not sent: the agent stopped waiting before its turn.");
+        // Each one says it was not sent, and none of them says it ran.
+        for why in [Unsent::Failed, Unsent::Refused, Unsent::Confirmation, Unsent::Stopped, Unsent::StoppedWaiting { running: 1 }] {
+            let said = why_of(why);
+            assert!(said.starts_with("Not sent:"), "{said}");
+            assert!(!said.contains("rows") && !said.contains("updated"), "nothing of it ran: {said}");
         }
     }
 

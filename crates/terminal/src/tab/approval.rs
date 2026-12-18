@@ -1008,9 +1008,12 @@ impl TerminalTab {
         let allow: AnyElement = match always_kind {
             Some(_) => {
                 let focus = self.focus.clone();
-                let tip = super::allow::always_copy(&name).1;
+                // QA run 24 (4b): the plain Allow (↵) allows this once and
+                // carries no tooltip: the Always-allow copy described it to
+                // a screen reader as a standing permission. The ▾ is named
+                // "Always allow writes" (its accessibility label).
                 DropdownButton::new("approval-allow")
-                    .button(run.tooltip(tip))
+                    .button(run)
                     .small()
                     .disabled(!ok)
                     .menu_accessibility_label(ALWAYS_ALLOW_WRITES)
