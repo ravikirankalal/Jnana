@@ -158,6 +158,13 @@ impl EntryKind {
         }
     }
 
+    /// It takes something away (the user's rule: red): a file deleted, a
+    /// connection released. Its glyph says so too (the file with its ×, the
+    /// plug pulled out), and its words, so colour is never alone.
+    pub fn removes(self) -> bool {
+        matches!(self, Self::DeleteFile | Self::Disconnect)
+    }
+
     /// Its words: the legend's label and the mark's accessible name.
     pub fn label(self) -> &'static str {
         match self {
@@ -210,9 +217,16 @@ impl KindMark {
         self
     }
 
-    /// Its ink: muted for a read, ochre for a write.
+    /// Its ink: red for what takes something away (a file deleted, a
+    /// connection released), ochre for a write, muted for a read.
     pub fn ink(&self, cx: &App) -> gpui_kit::Hsla {
-        if self.write { Tone::Warning.fg(cx) } else { Tone::Muted.fg(cx) }
+        if self.kind.removes() {
+            Tone::Danger.fg(cx)
+        } else if self.write {
+            Tone::Warning.fg(cx)
+        } else {
+            Tone::Muted.fg(cx)
+        }
     }
 }
 
@@ -336,6 +350,22 @@ mod tests {
         });
         let window = harness::mount(cx, |_, _| KindMark::new("w", EntryKind::Run).write(true).into_any_element());
         harness::look(cx, window, |window, _| assert_eq!(window.find("w").label(), Some("Ran a statement (write)")));
+    }
+
+    /// What takes something away is red, whatever else it is.
+    #[gpui_kit::test]
+    fn a_deleted_file_and_a_released_connection_are_red(cx: &mut TestAppContext) {
+        harness::setup(cx);
+        cx.update(|cx| {
+            let red = cx.theme().danger;
+            for kind in [EntryKind::DeleteFile, EntryKind::Disconnect] {
+                assert!(kind.removes());
+                assert_eq!(KindMark::new("k", kind).ink(cx), red, "{kind:?}");
+                assert_eq!(KindMark::new("k", kind).write(true).ink(cx), red, "{kind:?} stays red when it also writes");
+            }
+            assert_eq!(EntryKind::ALL.iter().filter(|k| k.removes()).count(), 2);
+            assert_ne!(KindMark::new("k", EntryKind::EditFile).write(true).ink(cx), red);
+        });
     }
 
     /// The mark is an image named for its kind, in the row's 1 rem column,
