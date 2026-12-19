@@ -6,6 +6,7 @@
 use gpui_kit::component::button::{Button, ButtonVariants as _};
 use gpui_kit::component::{ActiveTheme as _, Sizable as _, h_flex, v_flex};
 use gpui_kit::prelude::FluentBuilder as _;
+use jnana_ui::system::SegmentedChoice;
 use gpui_kit::{AnyElement, ClipboardItem, Context, FontWeight, InteractiveElement as _, IntoElement as _, ParentElement as _, Pixels, SharedString, Styled as _, div, rems};
 
 use super::TerminalTab;
@@ -53,7 +54,7 @@ impl TerminalTab {
         let id = block.id;
         let tab = cx.weak_entity();
         let bar = h_flex()
-            .gap(rems(0.125))
+            .gap(rems(0.5))
             .px(rems(0.375))
             .py(rems(0.25))
             .border_b_1()
@@ -61,16 +62,19 @@ impl TerminalTab {
             .bg(theme.muted)
             .font_family(theme.font_family.clone())
             .text_size(theme.font_size * 0.92)
-            .children(ShowAs::ALL.into_iter().map(|f| {
+            .child({
                 let tab = tab.clone();
-                let on = f == block.show_as;
-                let b = Button::new(SharedString::from(format!("show-as-{id}-{}", f.label()))).xsmall().label(f.label());
-                let b = if on { b.outline() } else { b.ghost() };
-                b.on_click(move |_, _, cx| {
-                    _ = tab.update(cx, |t, cx| t.set_show_as(id, f, cx));
-                })
-                .into_any_element()
-            }))
+                let selected = ShowAs::ALL.iter().position(|f| *f == block.show_as).unwrap_or(0);
+                let mut choice = SegmentedChoice::new(SharedString::from(format!("show-as-choice-{id}")), selected, move |ix, _, cx| {
+                    if let Some(f) = ShowAs::ALL.get(ix).copied() {
+                        _ = tab.update(cx, |t, cx| t.set_show_as(id, f, cx));
+                    }
+                });
+                for f in ShowAs::ALL {
+                    choice = choice.option(f.label());
+                }
+                choice
+            })
             .child(div().flex_1())
             .child({
                 let tab = tab.clone();

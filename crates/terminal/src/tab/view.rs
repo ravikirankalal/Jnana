@@ -338,31 +338,31 @@ impl TerminalTab {
         // host and pid clip before the controls do.
         // Phase 18 (1): the same content, quieter: Inter 12 on the title
         // bar, 32 high.
-        h_flex()
-            .h(rems(2.1333))
+        // Board "bands-notes-segments": a plain header band (the panel's
+        // surface, not the title bar's fill); the quiet type is set here.
+        div()
             .flex_none()
-            .px_4()
-            .gap_3()
-            .bg(theme.title_bar)
-            .border_b_1()
-            .border_color(theme.border)
+            .w_full()
             .font_family(theme.font_family.clone())
             .text_size(rems(META_SIZE))
             .text_color(theme.muted_foreground)
             .child(
-                h_flex()
-                    .flex_none()
-                    .gap_1p5()
-                    .child(jnana_ui::status::StatusMark::new(shared))
-                    .child(div().whitespace_nowrap().text_color(word).font_weight(FontWeight::MEDIUM).child(status)),
+                jnana_ui::system::Band::header("terminal-header")
+                    .child(
+                        h_flex()
+                            .flex_none()
+                            .gap_1p5()
+                            .child(jnana_ui::status::StatusMark::new(shared))
+                            .child(div().whitespace_nowrap().text_color(word).font_weight(FontWeight::MEDIUM).child(status)),
+                    )
+                    .child(h_flex().flex_1().min_w_0().overflow_hidden().gap_3().children(items.into_iter().map(|i| div().flex_none().whitespace_nowrap().child(i))))
+                    .when(self.held, |d| {
+                        d.child(Button::new("terminal-connect").label("Connect").small().primary().on_click(cx.listener(|this, _, window, cx| this.connect(window, cx))))
+                    })
+                    .when_some(txn, |d, (text, color)| d.child(div().whitespace_nowrap().text_color(color).child(text)))
+                    .when(production, |d| d.child(jnana_ui::system::Tag::new("Production").tone(jnana_ui::Tone::Danger)))
+                    .child(self.render_settings_button(cx)),
             )
-            .child(h_flex().flex_1().min_w_0().overflow_hidden().gap_3().children(items.into_iter().map(|i| div().flex_none().whitespace_nowrap().child(i))))
-            .when(self.held, |d| {
-                d.child(Button::new("terminal-connect").label("Connect").small().primary().on_click(cx.listener(|this, _, window, cx| this.connect(window, cx))))
-            })
-            .when_some(txn, |d, (text, color)| d.child(div().whitespace_nowrap().text_color(color).child(text)))
-            .when(production, |d| d.child(jnana_ui::system::Tag::new("Production").tone(jnana_ui::Tone::Danger)))
-            .child(self.render_settings_button(cx))
     }
 
     /// A statement's colours, made once per text and theme.

@@ -7,6 +7,7 @@
 //! what the controls do when clicked (the parent, `edit`, `paging`).
 
 use super::*;
+use jnana_ui::system::SegmentedChoice;
 
 impl ResultsControls {
     /// The Edit toggle in the output bar, with its separator when `divider`
@@ -438,19 +439,7 @@ impl ResultsControls {
 
     /// Run, and the Pills / SQL switch.
     fn render_bar_end(&self, cx: &mut Context<Self>) -> AnyElement {
-        let theme = cx.theme().clone();
         let sql_mode = self.sql_mode;
-        let segment = |id: &'static str, label: &'static str, icon: gpui_kit::assets::IconName, on: bool| {
-            Button::new(id)
-                .ghost()
-                .xsmall()
-                .icon(icon)
-                .accessibility_label(label)
-                .tooltip(label)
-                .selected(on)
-                .when(on, |b| b.bg(theme.background).text_color(theme.foreground))
-                .when(!on, |b| b.text_color(theme.muted_foreground))
-        };
         h_flex()
             .flex_none()
             .gap_1()
@@ -465,27 +454,17 @@ impl ResultsControls {
                     .shortcut(Box::new(RunTableQuery), Some(jnana_ui::actions::TABLE_CONTEXT))
                     .on_click(cx.listener(|this, _, window, cx| this.run_table(window, cx))),
             )
-            .child(
-                h_flex()
-                    .id("table-query-view")
-                    .gap(px(2.))
-                    .p(px(2.))
-                    .rounded(theme.radius)
-                    .bg(theme.muted)
-                    .child(
-                        segment("table-query-pills", "Pills", gpui_kit::assets::IconName::Pill, !sql_mode)
-                            .on_click(cx.listener(|this, _, _, cx| {
-                                this.sql_mode = false;
-                                cx.notify();
-                            })),
-                    )
-                    .child(segment("table-query-as-sql", "SQL", gpui_kit::assets::IconName::Code, sql_mode).on_click(
-                        cx.listener(|this, _, _, cx| {
-                            this.sql_mode = true;
-                            cx.notify();
-                        }),
-                    )),
-            )
+            .child({
+                let entity = cx.entity().downgrade();
+                SegmentedChoice::new("table-query-view", usize::from(sql_mode), move |ix, _, cx| {
+                    _ = entity.update(cx, |this, cx| {
+                        this.sql_mode = ix == 1;
+                        cx.notify();
+                    });
+                })
+                .icon_option("Pills", gpui_kit::assets::IconName::Pill)
+                .icon_option("SQL", gpui_kit::assets::IconName::Code)
+            })
             .into_any_element()
     }
 

@@ -44,7 +44,7 @@ use jnana_connections::{CatalogEvent, ConnectionRegistry, SchemaCatalog};
 use jnana_db::{DetailsPart, History, MetaError, MetaRequest, MetaSlot, ObjectKind};
 use jnana_query::QueryTab;
 use jnana_ui::actions::QUERY_CONTEXT;
-use jnana_ui::system::Keycap;
+use jnana_ui::system::{Band, Keycap};
 use jnana_ui::{AppIcon, StatusDot, environment_color};
 use uuid::Uuid;
 
@@ -836,12 +836,9 @@ impl PaletteView {
                 )
                 .child(scope.label())
         });
-        h_flex()
-            .flex_none()
-            // 48px, as drawn.
-            .h(rems(3.2))
-            .px(rems(1.0667))
-            .gap_2()
+        // The header band owns the hairline under the row (the scope row
+        // below no longer draws its own top rule).
+        Band::header("palette-search")
             .child(Icon::new(AppIcon::Search).text_color(theme.muted_foreground))
             .children(chip)
             .child(div().flex_1().min_w_0().child(Input::new(&self.input).appearance(false).p_0().text_base()))
@@ -857,7 +854,6 @@ impl PaletteView {
             .pl(rems(0.6667))
             .pr(rems(0.9333))
             .gap(rems(0.1333))
-            .border_t_1()
             .border_b_1()
             .border_color(theme.border)
             .children(Scope::TABS.into_iter().map(|scope| {
@@ -937,20 +933,11 @@ impl PaletteView {
             .find(|e| e.action == RowAction::Secondary)
             .map(|e| e.short.map(SharedString::from).unwrap_or_else(|| e.label.clone()));
         let hint = |key: AnyElement, text: &'static str| h_flex().gap(rems(0.4)).child(key).child(text);
-        h_flex()
-            .flex_none()
-            // 38px, as drawn.
-            .h(rems(2.5333))
-            .justify_between()
-            .pl(rems(0.9333))
-            .pr(rems(0.4))
-            .text_xs()
-            .text_color(theme.muted_foreground)
-            .bg(theme.sidebar)
-            .border_t_1()
-            .border_color(theme.border)
+        Band::footer("palette-footer")
             .child(
                 h_flex()
+                    .text_xs()
+                    .text_color(theme.muted_foreground)
                     .gap(rems(0.9333))
                     .child(hint(Keycap::text("↑↓").into_any_element(), "Navigate"))
                     .child(hint(Keycap::chord("tab").into_any_element(), "Scope"))
@@ -962,6 +949,7 @@ impl PaletteView {
                     // (DESIGN prefers text key hints).
                     .child(hint(Keycap::text("esc").into_any_element(), "Close")),
             )
+            .child(div().flex_1())
             .child(
                 h_flex()
                     .gap(rems(0.2667))

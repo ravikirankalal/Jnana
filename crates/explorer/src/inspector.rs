@@ -36,7 +36,7 @@ use jnana_ui::intent::{Intent, TabTarget};
 use jnana_connections::{CatalogEvent, ConnStatus, ConnectionRegistry, ProfileEvent, ProfileStore, RegistryEvent, SchemaCatalog, SchemaSnapshot};
 use jnana_db::{DetailsPart, MetaError, MetaRequest, MetaSlot, ObjectKind, PartialDetails, TableDetails, fmt};
 use jnana_ui::AppIcon;
-use jnana_ui::system::LoadingRow;
+use jnana_ui::system::{Band, LoadingRow};
 use uuid::Uuid;
 
 /// The object the inspector shows: connection, schema, name.
@@ -567,15 +567,7 @@ impl Inspector {
             Some((_, schema, name)) => (name.clone(), SharedString::from(format!("{schema} · {}", self.kind.label()))),
             None => ("Details".into(), SharedString::default()),
         };
-        h_flex()
-            .flex_none()
-            .h(jnana_ui::BAR_HEIGHT)
-            .pl(rems(0.75))
-            .pr(rems(0.375))
-            .gap_2()
-            .justify_between()
-            .border_b_1()
-            .border_color(theme.border)
+        Band::header("inspector-header")
             .child(
                 h_flex()
                     .flex_1()
@@ -701,20 +693,8 @@ impl Inspector {
         let tab = self.from_tab.clone()?;
         let theme = cx.theme();
         Some(
-            h_flex()
-                .id("inspector-from-tab")
-                .test_support()
-                .flex_none()
-                .h(jnana_ui::BAR_HEIGHT)
-                .pl(rems(0.75))
-                .pr(rems(0.375))
-                .gap_2()
-                .justify_between()
-                .text_xs()
-                .text_color(theme.muted_foreground)
-                .bg(theme.sidebar_accent)
-                .border_b_1()
-                .border_color(theme.border)
+            Band::sub_header("inspector-from-tab")
+                .filled()
                 .child(
                     h_flex()
                         .min_w_0()
