@@ -65,10 +65,9 @@ pub fn init(cx: &mut App) {
     dbeaver::init(cx);
     scripts::init(cx);
     scratch::init(cx);
-    // Query tabs embed the Activity pane through the shell (they don't
-    // depend on the Activity crate).
-    jnana_ui::panes::register_activity(activity_pane, cx);
-    // Phase 22: a table tab's docked Activity, its own entries only.
+    // A tab's docked Activity, its own entries only (tabs embed it through
+    // the shell: they don't depend on the Activity crate). There is no
+    // Activity of every tab at once.
     jnana_ui::panes::register_activity_for(scoped_activity_pane, cx);
     cx.on_action(|_: &Quit, cx| cx.quit());
 }
@@ -85,12 +84,4 @@ fn scoped_activity_pane(
     let view = cx.new(|cx| jnana_activity::ActivityView::scoped(scope, window, cx).with_ended(ended));
     let counted = view.clone();
     jnana_ui::panes::ActivityPane { view: view.into(), count: std::rc::Rc::new(move |cx| counted.read(cx).count(cx)) }
-}
-
-/// A new Activity pane for a query tab.
-fn activity_pane(window: &mut gpui_kit::Window, cx: &mut App) -> jnana_ui::panes::ActivityPane {
-    use gpui_kit::AppContext as _;
-    let view = cx.new(|cx| jnana_activity::ActivityView::new(window, cx));
-    // The badge counts what the log holds, drawn or not.
-    jnana_ui::panes::ActivityPane { view: view.into(), count: std::rc::Rc::new(jnana_activity::ActivityView::logged_count) }
 }

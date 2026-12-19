@@ -6,8 +6,6 @@
 //! Run: `cargo test -p jnana --test app batch_c::`.
 
 
-use std::time::Instant;
-
 use crate::common::*;
 use gpui_kit::test::TestWindowExt as _;
 use gpui_kit::{AppContext as _, Entity, TestAppContext};
@@ -94,52 +92,6 @@ fn a_value_that_cant_be_bound_stops_review(cx: &mut TestAppContext) {
         assert!(p.plan().is_none(), "Apply has nothing to run");
         assert!(p.text(ReviewView::SqlAndValues).is_none(), "no SQL in place of the error");
     });
-}
-
-/// Logs `n` statements as the user's, as a session's tracer would.
-fn log(cx: &mut TestAppContext, n: usize) {
-    cx.update(|cx| {
-        let tracer = jnana_db::Tracer::new(StatementLog::global(cx).read(cx).activity().clone(), "shop".into(), None);
-        for i in 0..n {
-            tracer.record(jnana_db::Origin::User, &format!("SELECT {i}"), Instant::now(), Ok("1 row".into()));
-        }
-    });
-    cx.executor().advance_clock(std::time::Duration::from_millis(16));
-    cx.run_until_parked();
-}
-
-#[gpui_kit::test]
-fn activity_reads_only_what_it_has_not_seen_and_only_when_shown(cx: &mut TestAppContext) {
-    let ui = boot(cx);
-    let made = std::rc::Rc::new(std::cell::RefCell::new(None));
-    let slot = made.clone();
-    ui.act(cx, move |window, cx| *slot.borrow_mut() = jnana_ui::panes::activity(window, cx));
-    let pane = made.borrow_mut().take().expect("the app registers the Activity pane");
-    let view = pane.view.downcast::<jnana_activity::ActivityView>().expect("an Activity view");
-    let reads = |cx: &mut TestAppContext| view.read_with(cx, |v, _| v.reads());
-    let first = reads(cx);
-    // Not drawn: three appends read nothing yet.
-    log(cx, 3);
-    assert_eq!(reads(cx), first, "a pane nobody shows reads nothing");
-    // Another pane being drawn changes nothing for this one. Phase 23: the
-    // front tab's own Activity is the docked panel its bottom line's toggle
-    // opens. It keeps only rows the tab's own runs logged, so these three
-    // (logged outside any run, no tab tag) are not among its rows; what
-    // matters here is that drawing it leaves the standalone pane unread.
-    let tab = ui.front(cx);
-    ui.act(cx, move |window, cx| tab.update(cx, |t, cx| t.toggle_docked(window, cx)));
-    ui.look(cx, |w, _| assert!(shown(w, "table-activity")));
-    cx.run_until_parked();
-    // The badge counts the log whether or not a pane was drawn.
-    assert_eq!(cx.update(|cx| (pane.count)(cx)), 3);
-    // The standalone pane is still not drawn: more appends read nothing.
-    log(cx, 1);
-    assert_eq!(reads(cx), first, "never drawn: never read");
-    assert_eq!(cx.update(|cx| (pane.count)(cx)), 4);
-    // Clear resets every view.
-    cx.update(|cx| StatementLog::global(cx).update(cx, |l, cx| l.clear(cx)));
-    cx.run_until_parked();
-    assert_eq!(view.read_with(cx, |v, cx| v.count(cx)), 0);
 }
 
 #[gpui_kit::test]

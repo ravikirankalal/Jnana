@@ -26,6 +26,7 @@
 use gpui_kit::component::ActiveTheme as _;
 use gpui_kit::{AnyElement, App, InteractiveElement as _, IntoElement, ParentElement as _, Styled as _, Window, div, px};
 
+pub mod agent_kinds;
 pub mod example;
 pub mod q23;
 
@@ -66,7 +67,7 @@ pub struct Board {
 
 /// Every board, in review order.
 pub fn boards() -> &'static [Board] {
-    &[example::SESSIONS, q23::RESULTS_CLOSED, q23::ACTIVITY_OPEN, q23::RUN_FAILED, q23::AGENT_IN_FILE, q23::AGENT_RELEASED, q23::NOT_SENT, q23::STOPPED_AT_CONFIRMATION, q23::TRANSACTION_NEWS, q23::TRANSACTION_NEWS_UNCOUNTED, q23::TRANSACTION_UNKNOWN, q23::MOVE_TO]
+    &[example::SESSIONS, q23::RESULTS_CLOSED, q23::ACTIVITY_OPEN, q23::RUN_FAILED, q23::AGENT_IN_FILE, q23::AGENT_RELEASED, q23::NOT_SENT, q23::STOPPED_AT_CONFIRMATION, q23::TRANSACTION_NEWS, q23::TRANSACTION_NEWS_UNCOUNTED, q23::TRANSACTION_UNKNOWN, q23::MOVE_TO, agent_kinds::LIST, agent_kinds::RUN, agent_kinds::KEY]
 }
 
 /// The board by its id.

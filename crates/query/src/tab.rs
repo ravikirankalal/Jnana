@@ -597,8 +597,6 @@ pub struct QueryTab {
     /// The tab's own rows in its docked Activity: what this run never sent
     /// (phase 23). Never written to the statement log; see [`not_sent`].
     not_sent: Vec<not_sent::NotSentRow>,
-    /// The Activity pane the shell registered (none in a bare test app).
-    activity: Option<jnana_ui::panes::ActivityPane>,
     running: Option<Running>,
     /// A run asked for before the connection was open; starts once it is.
     pending: Option<RunKind>,
@@ -768,7 +766,6 @@ impl QueryTab {
                 editor.create_decorations_collection(Vec::new(), cx),
             )
         });
-        let activity = jnana_ui::panes::activity(window, cx);
         let connections = ConnectionRegistry::global(cx);
         let transactions = crate::txn::Transactions::ensure(cx);
         let subscriptions = vec![
@@ -795,12 +792,6 @@ impl QueryTab {
                 this.sync_cursor_statement(cx);
             }),
             cx.subscribe_in(&connections, window, Self::on_connections_event),
-            // The Activity tab's count reads the log: redrawn when it grows.
-            cx.subscribe(&jnana_connections::StatementLog::global(cx), |this, _, _: &jnana_connections::LogEvent, cx| {
-                if this.activity.is_some() {
-                    cx.notify();
-                }
-            }),
             // The editor keeps its completion list open across a blur (it
             // emits no Blur while a menu is open), so close it here: a dialog
             // or the palette taking focus must not have the list float above it.
@@ -858,7 +849,6 @@ impl QueryTab {
             rows_commit_unknown: false,
             messages: Vec::new(),
             not_sent: Vec::new(),
-            activity,
             running: None,
             pending: None,
             context_menu: None,

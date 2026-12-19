@@ -17,7 +17,7 @@ use std::time::Duration;
 use chrono::{DateTime, Local};
 use jnana_db::Engine;
 use jnana_terminal::{BlockFacts, MarginStatus, TxnState};
-use jnana_ui::MarkKind;
+use jnana_ui::{EntryKind, MarkKind};
 
 /// Quiet this long between two rows: a "12 min later" break.
 pub const BREAK_SECS: i64 = 10 * 60;
@@ -78,6 +78,10 @@ pub struct Facts {
     pub engine: Engine,
     /// The names of the statements a step on a file touched.
     pub queries: Vec<String>,
+    /// The same statements' SQL, to tell reads from writes (never shown).
+    pub statements: Vec<String>,
+    /// How many of a file run's statements failed.
+    pub failed: Option<u32>,
     /// How many times in a row (folded reads).
     pub repeat: u32,
     /// What the agent was told: the line under it, the exact answer (JSON
@@ -318,6 +322,15 @@ pub struct Row {
     /// Its block's piece of its transaction's line (ST23), with the place
     /// it ran in: rows of one transaction share one line.
     pub txn: Option<(String, jnana_terminal::block::TxnSeg)>,
+    /// What it is about, for its glyph in the left column.
+    pub entry: EntryKind,
+    /// A statement that deletes: its run glyph is red.
+    pub deletes: bool,
+    /// An edit's lines, added and removed (the diffstat).
+    pub diff: Option<(u32, u32)>,
+    /// A file run's statements: how many read, how many wrote, and how many
+    /// of them failed ("3 reads, 2 writes, 1 failed").
+    pub counts: Option<(u32, u32, u32)>,
 }
 
 /// One entry of the list: its index in the record, who, when, its row.
@@ -675,6 +688,89 @@ fn state_of_block(b: &BlockFacts, tag: &str) -> Option<State> {
     })
 }
 
+/// What an entry is about, for its glyph (board "agent-kinds"): judged from
+/// its tag, its title and its statement, never from how it ended.
+pub fn entry_kind(f: &Facts) -> EntryKind {
+    let tag = f.tag.as_deref().unwrap_or_default();
+    let title = f.title.trim();
+    let lower = title.to_lowercase();
+    let starts = |p: &str| lower.starts_with(p);
+    if tag == PRESENCE {
+        return if lower.contains("released") {
+            EntryKind::Disconnect
+        } else if lower.contains("reconnected") {
+            EntryKind::Reconnect
+        } else if lower.contains("left") {
+            EntryKind::Left
+        } else if lower.contains("allowed") || lower.contains("always allow") {
+            EntryKind::Access
+        } else {
+            EntryKind::Connect
+        };
+    }
+    if tag == READ {
+        return EntryKind::Read;
+    }
+    if title == WAITS_FOR_COMMIT || starts("waited ") {
+        return EntryKind::WaitForCommit;
+    }
+    if tag == ASKED && f.sql.trim().is_empty() {
+        return EntryKind::Ask;
+    }
+    match () {
+        _ if starts("asked:") => return EntryKind::Ask,
+        _ if starts("created ") => return EntryKind::CreateFile,
+        _ if starts("edited ") || starts("inserted at ") => return EntryKind::EditFile,
+        _ if starts("saved ") => return EntryKind::SaveFile,
+        _ if starts("moved ") || starts("renamed ") => return EntryKind::MoveFile,
+        _ if starts("deleted ") || starts("wants to delete") || starts("wanted to delete") => return EntryKind::DeleteFile,
+        _ if starts("released ") => return EntryKind::ReleaseFile,
+        _ if starts("ran statement ") || (starts("ran ") && !f.place.as_deref().unwrap_or_default().is_empty() && title.ends_with(".sql")) => return EntryKind::RunFile,
+        _ if starts("took over ") => return EntryKind::Terminal,
+        _ if starts("opened ") => return if title.contains('.') { EntryKind::OpenFile } else { EntryKind::Terminal },
+        _ if starts("turned autocommit") => return EntryKind::Commit,
+        _ if starts("rolled back the open") => return EntryKind::RollBack,
+        _ if starts("described") || starts("listed ") || starts("searched ") => return EntryKind::Catalog,
+        _ if starts("marked ") || starts("cleared the marks") => return EntryKind::Read,
+        _ => {}
+    }
+    let own = if !f.sql.trim().is_empty() { f.sql.as_str() } else { title };
+    match txn_control_words(own) {
+        Some("Commit") => return EntryKind::Commit,
+        Some("Roll back") => return EntryKind::RollBack,
+        _ => {}
+    }
+    if starts("committed") {
+        return EntryKind::Commit;
+    }
+    match tag {
+        "dry run" => EntryKind::DryRun,
+        "explain" => EntryKind::Explain,
+        _ => EntryKind::Run,
+    }
+}
+
+/// The statement (1-based) a file step ran, from its title ("Ran statement
+/// 2 of retest.sql"); `None` for a step on the whole file.
+pub fn statement_number(title: &str) -> Option<usize> {
+    title.trim().strip_prefix("Ran statement ")?.split_whitespace().next()?.parse().ok()
+}
+
+/// Whether a statement changes data or the schema (a write), rather than
+/// only reads: its verb, or a WITH that carries an INSERT, UPDATE or DELETE.
+pub fn writes_data(sql: &str) -> bool {
+    match verb(sql).as_str() {
+        "INSERT" | "UPDATE" | "DELETE" | "MERGE" | "CREATE" | "ALTER" | "DROP" | "TRUNCATE" | "GRANT" | "REVOKE" | "CALL" | "EXEC" | "EXECUTE" => true,
+        "WITH" => words(sql).iter().any(|w| matches!(w.trim_matches(|c: char| !c.is_alphanumeric()).to_uppercase().as_str(), "INSERT" | "UPDATE" | "DELETE")),
+        _ => false,
+    }
+}
+
+/// Whether a statement deletes rows or objects, for its red glyph.
+fn deleting(sql: &str) -> bool {
+    matches!(verb(sql).as_str(), "DELETE" | "TRUNCATE" | "DROP")
+}
+
 /// COMMIT and ROLLBACK say their state; BEGIN does not.
 fn is_txn_control(statements: &[String]) -> bool {
     statements.iter().any(|s| matches!(verb(s).as_str(), "COMMIT" | "END" | "ROLLBACK"))
@@ -811,7 +907,24 @@ pub fn row(f: &Facts) -> Row {
     // ST23: its block's piece of its transaction's line, keyed by place so
     // two terminals' transactions never join.
     let txn = f.block.as_ref().and_then(|b| b.txn.clone()).map(|s| (f.place.clone().unwrap_or_default(), s));
-    Row { what, quiet, ms, state: state.clone(), also, bar, faded: matches!(state, Some(State::RolledBack)) && writes, kind, detail, statement, state_label, running_for, txn }
+    let entry = entry_kind(f);
+    let deletes = matches!(entry, EntryKind::Run) && writes && deleting(&sql);
+    let diff = f
+        .told
+        .as_ref()
+        .filter(|t| !t.2)
+        .and_then(|t| serde_json::from_str::<serde_json::Value>(&t.1).ok())
+        .filter(|_| entry == EntryKind::EditFile)
+        .and_then(|v| Some((v.get("written")?.as_str()?.lines().count() as u32, v.get("replaced").and_then(serde_json::Value::as_str).unwrap_or_default().lines().count() as u32)));
+    // A whole-file run counts its statements: reads, writes, failures. The
+    // count of failures says "failed", so the state needn't say it again.
+    let counts = (entry == EntryKind::RunFile && !f.title.starts_with("Ran statement") && !f.statements.is_empty()).then(|| {
+        let writes = f.statements.iter().filter(|s| writes_data(s)).count() as u32;
+        (f.statements.len() as u32 - writes, writes, f.failed.unwrap_or(0))
+    });
+    // An edit's diffstat says its lines; "3 lines" would say it twice.
+    let also = also.filter(|_| diff.is_none());
+    Row { what, quiet, ms, state: state.clone(), also, bar, faded: matches!(state, Some(State::RolledBack)) && writes, kind, detail, statement, state_label, running_for, txn, entry, deletes, diff, counts }
 }
 
 /// A state as assistive tech hears it. The icon-only commits say who
@@ -1035,6 +1148,10 @@ pub fn waiting_row(what: String, sentence: Option<String>, place: &str, reason: 
         state_label: Some(State::Waiting.word()),
         running_for: None,
         txn: None,
+        entry: EntryKind::Run,
+        deletes: false,
+        diff: None,
+        counts: None,
     }
 }
 
@@ -1200,6 +1317,8 @@ mod tests {
             sql: String::new(),
             engine: Engine::Postgres,
             queries: Vec::new(),
+            statements: Vec::new(),
+            failed: None,
             repeat: 0,
             told: None,
             place: Some("Terminal 8".into()),
@@ -1208,6 +1327,49 @@ mod tests {
             agent: "RaviBot".into(),
             waited: None,
         }
+    }
+
+    /// An entry's glyph is judged from what it is about: files by their verb,
+    /// statements by their words, never by how they ended.
+    #[test]
+    fn an_entry_has_the_kind_of_what_it_is_about() {
+        let kind = |title: &str, sql: &str, tag: Option<&str>| {
+            let mut f = facts(Who::Agent("RaviBot".into()), None, title);
+            f.sql = sql.into();
+            f.tag = tag.map(str::to_string);
+            entry_kind(&f)
+        };
+        assert_eq!(kind("Created late_refunds.sql", "", None), EntryKind::CreateFile);
+        assert_eq!(kind("Edited line 3 of late_refunds.sql", "", None), EntryKind::EditFile);
+        assert_eq!(kind("Saved late_refunds.sql", "", None), EntryKind::SaveFile);
+        assert_eq!(kind("Moved a.sql to finance", "", None), EntryKind::MoveFile);
+        assert_eq!(kind("Ran statement 2 of retest.sql", "", None), EntryKind::RunFile);
+        assert_eq!(kind("Opened late_refunds.sql", "", None), EntryKind::OpenFile);
+        assert_eq!(kind("Opened Terminal 2", "", None), EntryKind::Terminal);
+        assert_eq!(kind("Rolled back the open transaction", "", None), EntryKind::RollBack);
+        assert_eq!(kind("", "COMMIT", None), EntryKind::Commit);
+        assert_eq!(kind("", "SELECT 1", None), EntryKind::Run);
+        assert_eq!(kind("", "SELECT 1", Some("dry run")), EntryKind::DryRun);
+        assert_eq!(kind("", "SELECT 1", Some("explain")), EntryKind::Explain);
+        assert_eq!(kind("Listed tables and views", "", None), EntryKind::Catalog);
+        assert!(deleting("-- x\nDELETE FROM t") && !deleting("SELECT 1"));
+    }
+
+    /// A whole-file run counts its statements: reads, writes, failures. A
+    /// single statement of a file, or a run with no statements, has none.
+    #[test]
+    fn a_file_run_counts_its_reads_and_writes() {
+        let counts = |title: &str, sqls: &[&str], failed: Option<u32>| {
+            let mut f = facts(Who::Agent("RaviBot".into()), None, title);
+            f.statements = sqls.iter().map(|s| s.to_string()).collect();
+            f.failed = failed;
+            row(&f).counts
+        };
+        let sqls = ["SELECT 1", "UPDATE t SET a = 1", "insert into t values (1)", "WITH x AS (DELETE FROM t RETURNING *) SELECT * FROM x", "-- c\nSELECT 2"];
+        assert_eq!(counts("Ran retest.sql", &sqls, Some(1)), Some((2, 3, 1)));
+        assert_eq!(counts("Ran retest.sql", &sqls, None), Some((2, 3, 0)));
+        assert_eq!(counts("Ran statement 2 of retest.sql", &sqls, None), None);
+        assert_eq!(counts("Ran retest.sql", &[], None), None);
     }
 
     /// The detail of an unanswered ask says the real wait (ask_to_run's
@@ -1521,7 +1683,8 @@ mod tests {
         edit.place = Some("late_refunds.sql".into());
         edit.told = Some((String::new(), r#"{"start_line":3,"replaced":"a","written":"b\nc"}"#.into(), false));
         let r = row(&edit);
-        assert_eq!((r.kind, r.also.as_deref()), (Kind::Change, Some("3 lines")));
+        // The diffstat (+2 −1) says the lines; the "3 lines" word is gone.
+        assert_eq!((r.kind, r.also.as_deref(), r.diff, r.entry), (Kind::Change, None, Some((2, 1)), EntryKind::EditFile));
         assert_eq!(r.detail.prose, [("Changed 3 lines in late_refunds.sql (2 added, 1 removed).".to_string(), Ink::Fg)]);
         assert_eq!(r.detail.go.as_ref().map(Go::label).as_deref(), Some("Show in late_refunds.sql"));
     }

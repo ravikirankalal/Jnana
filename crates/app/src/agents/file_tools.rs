@@ -1718,6 +1718,12 @@ async fn run_file(client: ClientId, args: &Value, t: &Target, cx: &mut AsyncApp)
     let log_mark = cx.update(|cx| jnana_connections::StatementLog::try_global(cx).map_or(0, |l| l.read(cx).activity().last_seq()));
     let all = run_segments(&file, segments, &statements, request, &name, &reason, wait, t.window, cx).await?;
     let timed_out = all.timed_out;
+    // The row says how many statements failed ("1 failed").
+    let failed = all.ran.iter().filter(|r| r.body == "error").count() as u32;
+    cx.update(|cx| {
+        let Some(connection) = file.read(cx).connection(cx) else { return };
+        AgentSteps::global(cx).update(cx, |s, cx| s.update(connection, ix, |e| e.failed_statements = Some(failed), cx));
+    });
     let out = cx.update(|cx| {
         let named_now = file.read(cx).sql(cx);
         run_file_answer(step, timed_out, &all.ran, all.shown_ix, all.result.clone(), all.error_text.as_deref(), all.messages.clone(), &named_now, engine)

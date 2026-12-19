@@ -14,20 +14,6 @@ pub struct ActivityPane {
     pub count: Rc<dyn Fn(&App) -> usize>,
 }
 
-struct ActivityFactory(fn(&mut Window, &mut App) -> ActivityPane);
-impl Global for ActivityFactory {}
-
-/// The shell registers how an Activity pane is made, once at startup.
-pub fn register_activity(factory: fn(&mut Window, &mut App) -> ActivityPane, cx: &mut App) {
-    cx.set_global(ActivityFactory(factory));
-}
-
-/// A new Activity pane, when the shell registered one.
-pub fn activity(window: &mut Window, cx: &mut App) -> Option<ActivityPane> {
-    let factory = cx.try_global::<ActivityFactory>()?.0;
-    Some(factory(window, cx))
-}
-
 /// Which log entries a scoped Activity pane keeps (phase 22: one table
 /// tab's own, for its docked panel).
 pub type ActivityScope = Rc<dyn Fn(&jnana_db::ActivityEntry) -> bool>;

@@ -23,7 +23,7 @@ use gpui_kit::{
 };
 use jnana_terminal::block::TxnSeg;
 use jnana_terminal::{RunBy, TerminalTab};
-use jnana_ui::{Accent, AgentMark, AppIcon, EmptyState, MarkKind, Stamp, StateMark, YouMark, divider};
+use jnana_ui::{Accent, AgentMark, AppIcon, EmptyState, EntryKind, KindMark, MarkKind, StateMark, YouMark, divider};
 use uuid::Uuid;
 
 use super::{SidebarView, Workspace};
@@ -51,6 +51,17 @@ use crate::agents::code::RunHeadFacts;
 pub(super) enum Target {
     Terminal(Entity<TerminalTab>, Option<u64>),
     File(EntityId),
+}
+
+/// The entry shown selected: the one the user picked, else by default the
+/// last one with a place to go (the last statement that ran).
+fn selected_entry(record: &AgentSteps, connection: Uuid) -> Option<usize> {
+    record.selected.filter(|(c, _)| *c == connection).map(|(_, ix)| ix).or_else(|| {
+        let entries = record.entries(connection);
+        let places = |e: &Entry| e.tab.as_ref().is_some_and(|t| t.upgrade().is_some()) || e.file.as_ref().is_some_and(|f| f.upgrade().is_some());
+        // The last statement that ran; failing that, the last with a place.
+        entries.iter().rposition(|e| places(e) && (e.block.is_some() || e.title.starts_with("Ran "))).or_else(|| entries.iter().rposition(places))
+    })
 }
 
 /// The panel's list state: the long runs the user unfolded, and an entry
@@ -347,8 +358,19 @@ impl Workspace {
     /// terminal comes forward scrolled to the block, which flashes; a file
     /// step's file tab comes forward.
     pub(super) fn show_agent_entry_in_place(&mut self, connection: Uuid, ix: usize, window: &mut Window, cx: &mut Context<Self>) {
+        let statement = AgentSteps::try_global(cx).and_then(|s| s.read(cx).entries(connection).get(ix).and_then(|e| agent_log::statement_number(&e.title)));
         match self.agent_target(connection, ix, cx) {
-            Some(Target::File(id)) => self.show_tab(id, window, cx),
+            Some(Target::File(id)) => {
+                self.show_tab(id, window, cx);
+                // Its query, scrolled to, with the results stored for it
+                // (nothing runs again).
+                if let (Some(n), Some(file)) = (statement, self.all_query_tabs().into_iter().find(|f| f.entity_id() == id)) {
+                    file.update(cx, |f, cx| {
+                        f.reveal_statement(n, window, cx);
+                        f.show_statement_results(n, window, cx);
+                    });
+                }
+            }
             Some(Target::Terminal(tab, block)) => {
                 self.select_terminal(&tab, window, cx);
                 if let Some(block) = block {
@@ -380,7 +402,7 @@ impl Workspace {
         let Some(steps) = AgentSteps::try_global(cx) else { return ListView { lines: Vec::new(), items: Vec::new(), heads: HashMap::new(), extra: 0, run_n: HashMap::new(), strips: HashMap::new(), matched: 0 } };
         let (selected, entries) = {
             let record = steps.read(cx);
-            (record.selected.filter(|(c, _)| *c == connection).map(|(_, ix)| ix), record.entries(connection).to_vec())
+            (selected_entry(record, connection), record.entries(connection).to_vec())
         };
         let agent = super::agent_status_ui::connected_agent(connection, cx).unwrap_or_else(|| "Agent".to_string());
         let mut lines = self.agent_lines(connection, &agent, &entries, cx);
@@ -520,6 +542,8 @@ impl Workspace {
                     sql: e.sql.clone().unwrap_or_default(),
                     engine,
                     queries: e.queries.iter().map(|(n, _)| n.clone()).collect(),
+                    statements: e.queries.iter().map(|(_, sql)| sql.clone()).collect(),
+                    failed: e.failed_statements,
                     repeat: e.repeat,
                     told,
                     place,
@@ -618,7 +642,7 @@ impl Workspace {
         if e.keystroke.modifiers.modified() {
             return;
         }
-        let selected = AgentSteps::try_global(cx).and_then(|s| s.read(cx).selected.filter(|(c, _)| *c == connection).map(|(_, ix)| ix));
+        let selected = AgentSteps::try_global(cx).and_then(|s| selected_entry(s.read(cx), connection));
         match key {
             "up" | "down" => {
                 let order = agent_log::entries(&self.agent_list(connection, cx).items);
@@ -645,7 +669,7 @@ impl Workspace {
         let steps = AgentSteps::global(cx);
         let (selected, size) = {
             let record = steps.read(cx);
-            (record.selected.filter(|(c, _)| *c == connection).map(|(_, ix)| ix), activity_size(record.entries(connection)))
+            (selected_entry(record, connection), activity_size(record.entries(connection)))
         };
         let name = jnana_connections::ConnectionRegistry::global(cx).read(cx).profile(connection).map(|p| p.display_name()).unwrap_or_default();
         let agent_name = super::agent_status_ui::connected_agent(connection, cx);
@@ -787,21 +811,29 @@ impl Workspace {
         let ix = line.ix;
         let id = format!("agent-entry-{ix}");
         let row = &line.row;
-        let who: AnyElement = match (&line.who, in_run) {
-            // Numbered from its run, as the head counts (QA P20-1).
-            (_, true) => div().id(format!("{id}-n")).test_support().aria_label(run_step.map(|s| format!("Step {s}")).unwrap_or_default()).text_xs().text_color(theme.muted_foreground).child(run_step.map(|s| s.to_string()).unwrap_or_default()).into_any_element(),
-            (Who::Agent(name), false) => AgentMark::new(format!("{id}-mark"), name.clone()).into_any_element(),
-            (Who::You, false) => YouMark::new(format!("{id}-mark")).into_any_element(),
-            (Who::Jnana, false) => Icon::new(AppIcon::Agent).xsmall().text_color(theme.muted_foreground).into_any_element(),
+        // Board "agent-kinds": the left column says what the entry is about
+        // (its kind's glyph); who did it moves beside the clock. A step keeps
+        // its number first, then the glyph.
+        let who: AnyElement = match &line.who {
+            Who::Agent(name) => AgentMark::new(format!("{id}-mark"), name.clone()).into_any_element(),
+            Who::You => YouMark::new(format!("{id}-mark")).into_any_element(),
+            Who::Jnana => Icon::new(AppIcon::Agent).xsmall().text_color(theme.muted_foreground).into_any_element(),
         };
+        let number = in_run.then(|| div().id(format!("{id}-n")).test_support().aria_label(run_step.map(|s| format!("Step {s}")).unwrap_or_default()).flex_none().w(rems(1.0)).text_xs().text_color(theme.muted_foreground).child(run_step.map(|s| s.to_string()).unwrap_or_default()));
+        let goes = !matches!(row.entry, EntryKind::Connect | EntryKind::Reconnect | EntryKind::Disconnect | EntryKind::Left | EntryKind::Access | EntryKind::Deny);
+        let written = row.bar.is_some() || matches!(row.entry, EntryKind::CreateFile | EntryKind::EditFile | EntryKind::MoveFile | EntryKind::Commit);
+        // The text starts after the (step number and) glyph column.
+        let indent = if in_run { WHO + 1.25 } else { WHO };
+        let not_run = matches!(row.state, Some(State::NotRun | State::Refused | State::Cancelled));
+        let kind_mark = KindMark::new(format!("{id}-kind"), row.entry).write(written).deletes(row.deletes).not_run(not_run);
         let what_ink = if row.quiet || row.faded { theme.muted_foreground } else { theme.foreground };
         let line1 = h_flex()
             .w_full()
             .min_w_0()
             .items_center()
             .gap_1()
-            // The mark's column; a step's number starts where the title does.
-            .child(div().flex_none().w(rems(1.0)).flex().when(!in_run, |d| d.justify_center()).child(who))
+            .children(number)
+            .child(kind_mark)
             .child(
                 div()
                     .id(format!("{id}-what"))
@@ -814,21 +846,53 @@ impl Workspace {
                     .when(!row.quiet, |d| d.font_weight(FontWeight::MEDIUM))
                     .child(row.what.clone()),
             )
+            // Who, beside the clock (a step's is its run's, in the head).
+            .children((!in_run).then(|| div().flex_none().child(who)))
             .child({
                 let clock = line.at.format("%H:%M:%S").to_string();
                 div().id(format!("{id}-at")).test_support().aria_label(clock.clone()).flex_none().text_xs().text_color(theme.muted_foreground).child(clock)
             });
-        let line2 = (row.ms.is_some() || row.state.is_some()).then(|| {
+        let line2 = (row.ms.is_some() || row.state.is_some() || row.diff.is_some() || row.counts.is_some()).then(|| {
             // Its words for assistive tech too ("3 ms · Failed · you chose
             // Deny"; a commit's in full): the row's own label is only what
             // happened.
             let said: Vec<String> = row.ms.iter().cloned().chain(row.state_label.clone().or_else(|| row.state.as_ref().map(State::word))).chain(row.also.iter().cloned()).collect();
-            let mut l = h_flex().id(format!("{id}-state")).test_support().aria_label(said.join(" · ")).w_full().min_w_0().pl(rems(WHO)).items_center().gap_1().text_xs();
+            let mut l = h_flex().id(format!("{id}-state")).test_support().aria_label(said.join(" · ")).w_full().min_w_0().pl(rems(indent)).items_center().gap_1().text_xs();
             if let Some(ms) = &row.ms {
                 l = l.child(div().flex_none().text_color(Accent::RunTime.color(cx)).child(format!("◷ {ms}")));
             }
-            if let Some(state) = &row.state {
+            // A file run says what it ran: "3 reads, 2 writes, 1 failed".
+            // When some failed, that count says so; no "Failed" mark too.
+            let counted_failure = row.counts.is_some_and(|(_, _, failed)| failed > 0);
+            if let Some((reads, writes, failed)) = row.counts {
+                let plural = |n: u32, one: &str, many: &str| format!("{n} {}", if n == 1 { one } else { many });
+                let mut parts: Vec<(String, Hsla)> = Vec::new();
+                if reads > 0 {
+                    parts.push((plural(reads, "read", "reads"), theme.info));
+                }
+                if writes > 0 {
+                    parts.push((plural(writes, "write", "writes"), theme.warning));
+                }
+                if failed > 0 {
+                    parts.push((format!("{failed} failed"), theme.danger));
+                }
+                let label = parts.iter().map(|(t, _)| t.clone()).collect::<Vec<_>>().join(", ");
+                let last = parts.len().saturating_sub(1);
                 if row.ms.is_some() {
+                    l = l.child(div().w_1());
+                }
+                l = l.child(
+                    h_flex()
+                        .id(format!("{id}-counts"))
+                        .test_support()
+                        .aria_label(label)
+                        .flex_none()
+                        .font_weight(FontWeight::MEDIUM)
+                        .children(parts.into_iter().enumerate().map(|(i, (t, ink))| div().text_color(ink).child(if i < last { format!("{t},\u{a0}") } else { t }))),
+                );
+            }
+            if let Some(state) = row.state.as_ref().filter(|_| !counted_failure) {
+                if row.ms.is_some() || row.counts.is_some() {
                     l = l.child(div().w_1());
                 }
                 if state.icon_only() {
@@ -845,6 +909,20 @@ impl Workspace {
                     // icon-only here, above).
                     l = l.child(div().flex_none().child(StateMark::new(state.icon()).with_word(state.word(), ink(state.inks().1, cx))));
                 }
+            }
+            if let Some((added, removed)) = row.diff {
+                // An edit's diffstat, as a code review shows it.
+                l = l.child(
+                    h_flex()
+                        .id(format!("{id}-diff"))
+                        .test_support()
+                        .aria_label(format!("{added} added, {removed} removed"))
+                        .flex_none()
+                        .gap_1()
+                        .font_weight(FontWeight::MEDIUM)
+                        .child(div().text_color(theme.success).child(format!("+{added}")))
+                        .child(div().text_color(theme.danger).child(format!("−{removed}"))),
+                );
             }
             if let Some(also) = &row.also {
                 // QA Run 12: a long why ends in "…" at the panel's edge,
@@ -864,7 +942,6 @@ impl Workspace {
             });
             l.children(stop.map(|b| div().flex_1().flex().justify_end().child(b)))
         });
-        let detail = selected.then(|| self.render_detail(connection, line, cx));
         // ST23: the row's piece of its transaction's line, as the
         // terminal's: the steps of one transaction share one line.
         let place = jnana_terminal::txn_line::Place { first_mid: rems(if in_run { 0.9333 } else { 1.2 }), foot: rems(0.6) };
@@ -882,7 +959,7 @@ impl Workspace {
             .when(!in_run, |d| d.py_2())
             .when(selected, |d| d.bg(theme.muted))
             .when(!selected, |d| d.hover(|s| s.bg(theme.muted.opacity(0.5))))
-            .child(v_flex().w_full().min_w_0().gap_0p5().child(line1).children(line2).children(detail))
+            .child(v_flex().w_full().min_w_0().gap_0p5().child(line1).children(line2))
             .children(bar);
         div()
             .id(id.clone())
@@ -892,7 +969,7 @@ impl Workspace {
             .w_full()
             .when(in_run, |d| d.pl(rems(WHO)))
             .when(hairline, |d| d.border_t_1().border_color(theme.border))
-            .cursor_pointer()
+            .when(goes, |d| d.cursor_pointer())
             .child(fill)
             .on_hover(cx.listener(move |this, hovered: &bool, _, cx| {
                 let now = if *hovered { Some(ix) } else { this.agent_log.hover_row.filter(|r| *r != ix) };
@@ -902,67 +979,26 @@ impl Workspace {
                 }
             }))
             .on_click(cx.listener(move |this, e: &ClickEvent, window, cx| {
+                // A row does not open: a click takes you to where it
+                // happened (its terminal block, or its query with the
+                // results already stored for it).
+                let _ = e;
                 this.agent_list_focus.focus(window, cx);
-                if e.click_count() >= 2 {
+                // The selected row is where you already are: clicking it
+                // again does nothing.
+                if selected {
+                    return;
+                }
+                // Connecting, releasing, leaving and the user's own answers
+                // happened nowhere you can go: no click target.
+                this.select_agent_entry(connection, ix, cx);
+                if goes {
                     this.show_agent_entry_in_place(connection, ix, window, cx);
-                } else {
-                    this.select_agent_entry(connection, ix, cx);
                 }
             }))
             .into_any_element()
     }
 
-    /// The selected row's detail: its reason, the outcome in words, the
-    /// user's part, what the agent was told, and the one button.
-    fn render_detail(&self, connection: Uuid, line: &Line, cx: &mut Context<Self>) -> AnyElement {
-        let theme = cx.theme().clone();
-        let ix = line.ix;
-        let id = format!("agent-entry-{ix}");
-        let d = &line.row.detail;
-        let agent = match &line.who {
-            Who::Agent(name) => name.clone(),
-            // B2 (Run 7): its registered name, never "The agent".
-            _ => super::agent_status_ui::connected_agent(connection, cx).unwrap_or_else(|| "An agent".to_string()),
-        };
-        let go = d.go.clone().map(|go| {
-            let icon = if go.label().ends_with(".sql") { AppIcon::Query } else { AppIcon::Terminal };
-            h_flex()
-                .pt_1()
-                .gap_2()
-                .items_center()
-                .child(
-                    Button::new(format!("{id}-go"))
-                        .outline()
-                        .xsmall()
-                        .icon(Icon::new(icon))
-                        .label(go.label())
-                        .on_click(cx.listener(move |this, _, window, cx| this.show_agent_entry_in_place(connection, ix, window, cx))),
-                )
-                .child(div().text_xs().text_color(theme.muted_foreground).child("↵"))
-        });
-        v_flex()
-            .id(format!("{id}-detail"))
-            .test_support()
-            .pl(rems(WHO))
-            .pt_1()
-            .gap_1()
-            .text_xs()
-            .children(d.reason.clone().map(|r| div().id(format!("{id}-reason")).test_support().aria_label(r.clone()).text_color(theme.muted_foreground).child(r)))
-            .children(d.prose.iter().enumerate().map(|(n, (text, i))| div().id(format!("{id}-prose-{n}")).test_support().aria_label(text.clone()).text_color(ink(*i, cx)).child(text.clone())))
-            .children(d.stamp.clone().map(|s| Stamp::new(format!("{id}-stamp"), s)))
-            .children(d.told.clone().map(|t| {
-                h_flex()
-                    .id(format!("{id}-told"))
-                    .test_support()
-                    .aria_label(format!("{agent} was told: {t}"))
-                    .gap_1()
-                    .text_color(theme.muted_foreground)
-                    .child(div().font_weight(FontWeight::MEDIUM).child(format!("{agent} was told:")))
-                    .child(div().text_color(theme.foreground).child(t))
-            }))
-            .children(go)
-            .into_any_element()
-    }
 }
 
 impl Workspace {
@@ -1367,6 +1403,16 @@ fn txn_pieces(items: &[Item], lines: &[Line]) -> (HashMap<usize, Piece>, HashMap
             }
         }
     }
+    // Board "agent-kinds": a transaction's line joins several entries. One
+    // statement on its own (an autocommitted write, a transaction of one row)
+    // has no line; a span that goes on in another run keeps its pieces.
+    let mut rows_of: HashMap<(String, usize), usize> = HashMap::new();
+    for p in out.values() {
+        if let Some(k) = &p.key {
+            *rows_of.entry(k.clone()).or_default() += 1;
+        }
+    }
+    out.retain(|_, p| p.carry_in || p.carry_out || p.key.as_ref().is_some_and(|k| rows_of.get(k).copied().unwrap_or(0) > 1));
     (out, runs)
 }
 

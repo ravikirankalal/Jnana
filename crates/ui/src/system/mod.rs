@@ -17,7 +17,9 @@
 
 mod activity_run_row;
 mod agent_details;
+mod agent_line;
 mod agent_mark;
+mod agent_run;
 mod agent_strip;
 mod allow_chip;
 mod answer_facts;
@@ -34,6 +36,7 @@ mod folder_picker;
 mod header_marks;
 mod hold_line;
 mod icon_button;
+mod kind_mark;
 mod legend;
 mod line_diff;
 mod link_button;
@@ -61,7 +64,10 @@ use gpui_kit::{App, ClickEvent, SharedString, Window};
 
 pub use activity_run_row::{ActivityRunRow, NOT_RUN, NOT_SENT, NoteTone, SERVER_FOLDED, TxnEnding};
 pub use agent_details::{AgentDetails, AgentTrigger, NAME_RULE};
+pub use agent_line::{AgentLine, LineWho, RailPart, RailTone};
+pub use agent_run::AgentRun;
 pub use agent_strip::{AgentStrip, released_text};
+pub use kind_mark::{EntryKind, KindFamily, KindLegend, KindMark};
 pub use bottom_line::{BottomLine, Paging};
 pub use folder_picker::{FolderPicker, FolderRow, open_folder_picker};
 pub use agent_mark::{AgentMark, YouMark};
