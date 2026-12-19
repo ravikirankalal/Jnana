@@ -633,6 +633,7 @@ async fn reconnect_connection(agent: &str, id: Uuid, why: &str, lost_before: Vec
 }
 
 /// [`reconnect_connection`], for the headless tests' hook.
+#[cfg(any(test, feature = "test-support"))]
 pub(super) async fn reconnect_connection_now(agent: &str, id: Uuid, why: &str, cx: &mut AsyncApp) -> Outcome {
     reconnect_connection(agent, id, why, Vec::new(), cx).await
 }

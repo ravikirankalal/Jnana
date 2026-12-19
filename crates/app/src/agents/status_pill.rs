@@ -8,8 +8,10 @@
 use gpui_kit::base::TestSupportExt as _;
 use gpui_kit::component::button::Button;
 use gpui_kit::component::{ActiveTheme as _, Sizable as _, h_flex};
+#[cfg(any(test, feature = "test-support"))]
+use gpui_kit::AppContext as _;
 use gpui_kit::{
-    AnyElement, App, AppContext as _, InteractiveElement as _, IntoElement as _, ParentElement as _, SharedString, StatefulInteractiveElement as _, Styled as _, div,
+    AnyElement, App, InteractiveElement as _, IntoElement as _, ParentElement as _, SharedString, StatefulInteractiveElement as _, Styled as _, div,
     prelude::FluentBuilder as _,
 };
 

@@ -30,7 +30,9 @@ use super::{ClientId, Hub, Target};
 use crate::Workspace;
 
 mod commit;
-pub(super) use commit::{note_jnana_commit, terminal_question};
+pub(super) use commit::terminal_question;
+#[cfg(any(test, feature = "test-support"))]
+pub(super) use commit::note_jnana_commit;
 #[cfg(test)]
 pub(super) use commit::{HeldCommit, agents_own_commit, commit_in_middle, commit_only_answer, held_commit_answer, hold_commit, holds_agents_commit};
 mod run_answer;

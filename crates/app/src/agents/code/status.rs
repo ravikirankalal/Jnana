@@ -10,7 +10,9 @@ use chrono::{DateTime, Local};
 use gpui_kit::App;
 use jnana_db::CodeRunId;
 use jnana_db::agents::code_runs::StoppedBy;
-use serde_json::{Value, json};
+use serde_json::Value;
+#[cfg(any(test, feature = "test-support"))]
+use serde_json::json;
 use uuid::Uuid;
 
 use super::run::{self, CodeRuns, Run, StepEnd};
