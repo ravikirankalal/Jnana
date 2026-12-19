@@ -1,0 +1,147 @@
+//! Hooks the headless tests use to drive the agents hub without a socket
+//! (compiled for tests and the `test-support` feature only).
+//!
+//! Not here: anything the product itself calls (the other agents modules).
+
+use gpui_kit::{App, AppContext as _, Entity, WeakEntity};
+use jnana_terminal::TerminalTab;
+use serde_json::Value;
+
+use super::errors::AgentError;
+use super::{ClientId, GlobalHub, Hub, reconnect, tools};
+
+/// For the headless tests (QA D-A): an agent session `name` holding
+/// `connection`, with the hub (made as `start` makes it, without the
+/// socket) following merges.
+#[doc(hidden)]
+pub fn hold_for_test(name: &str, connection: uuid::Uuid, cx: &mut App) {
+    let hub = match Hub::try_global(cx) {
+        Some(hub) => hub,
+        None => {
+            let hub = cx.new(|_| Hub::default());
+            cx.set_global(GlobalHub(hub.clone()));
+            super::service::follow_profile_merges(&hub, cx);
+            hub
+        }
+    };
+    hub.update(cx, |h, _| {
+        let now = chrono::Utc::now();
+        let token = h.sessions.issue(name, "/test", TEST_CLIENT, now);
+        h.sessions.hold(&token, connection, now);
+    });
+}
+
+/// The client id [`hold_for_test`]'s session is held by.
+const TEST_CLIENT: ClientId = 9_000;
+
+/// For the headless tests (QA round 2): terminal `tab` becomes the own
+/// terminal of [`hold_for_test`]'s agent, as `open_terminal` makes it (its
+/// session's, with the agent's name on it).
+#[doc(hidden)]
+pub fn give_terminal_for_test(tab: &Entity<TerminalTab>, cx: &mut App) {
+    let Some(hub) = Hub::try_global(cx) else { return };
+    let Some((name, token)) = hub.read(cx).sessions.of_client(TEST_CLIENT).map(|s| (s.name.clone(), s.token.clone())) else { return };
+    let agent = jnana_db::AgentSession { name: name.as_str().into(), read_only: false, ask_writes: false };
+    tab.update(cx, |t, cx| t.set_agent(agent, cx));
+    hub.update(cx, |h, cx| h.add_terminal(TEST_CLIENT, tab, cx));
+    tab.update(cx, |t, cx| t.set_last_agent(Some(jnana_terminal::LastAgent { name, session: Some(token), display: None }), cx));
+}
+
+/// For the headless tests (QA round 2): [`hold_for_test`]'s agent's client
+/// goes, as when its socket closes: what Jnana does then (its terminals
+/// say it left, the log says "left", the session waits for the grace).
+#[doc(hidden)]
+pub fn leave_for_test(cx: &mut App) {
+    let Some(hub) = Hub::try_global(cx) else { return };
+    hub.update(cx, |h, cx| {
+        let name = h.sessions.of_client(TEST_CLIENT).map(|s| s.name.clone()).unwrap_or_default();
+        h.client_left(TEST_CLIENT, &name, cx);
+    });
+}
+
+/// For the headless tests (QA Run 11b): [`hold_for_test`]'s agent says
+/// goodbye (a clean leave): its session ends at once unless a terminal of
+/// its own has its transaction open.
+#[doc(hidden)]
+pub fn goodbye_for_test(cx: &mut App) {
+    let Some(hub) = Hub::try_global(cx) else { return };
+    hub.update(cx, |h, cx| {
+        let Some((token, name)) = h.sessions.of_client(TEST_CLIENT).map(|s| (s.token.clone(), s.name.clone())) else { return };
+        let txn: Vec<uuid::Uuid> = h
+            .live
+            .get(&token)
+            .map(|l| l.terminals.iter().filter_map(WeakEntity::upgrade).filter(|t| t.read(cx).agent_own_txn().is_some()).map(|t| t.read(cx).connection()).collect())
+            .unwrap_or_default();
+        h.ending = Some(TEST_CLIENT);
+        h.client_left(TEST_CLIENT, &name, cx);
+        h.ending = None;
+        if let Some(s) = h.sessions.get_mut(&token) {
+            s.end_clean(chrono::Utc::now(), txn);
+        }
+        let gone = h.expire(cx);
+        drop(gone);
+    });
+}
+
+/// For the headless tests (Run 12d): [`hold_for_test`]'s agent registers
+/// `name` (17g), as `register` does.
+#[doc(hidden)]
+pub fn register_name_for_test(name: &str, cx: &mut App) {
+    let Some(hub) = Hub::try_global(cx) else { return };
+    hub.update(cx, |h, _| {
+        let Some(token) = h.sessions.of_client(TEST_CLIENT).map(|s| s.token.clone()) else { return };
+        if let Some(s) = h.sessions.get_mut(&token) {
+            s.identity.name = Some(name.to_string());
+        }
+    });
+}
+
+/// For the headless tests (the stuck-terminal fix): what a call that runs
+/// `sql` in `tab` answers at once on a lost or connecting terminal.
+#[doc(hidden)]
+pub fn not_connected_for_test(tab: &Entity<TerminalTab>, sql: &str, cx: &App) -> Option<Value> {
+    tools::not_connected_answer(tab, sql, cx)
+}
+
+/// For the headless tests (QA round 2, item 5): Jnana commits by itself
+/// after step `step` of the agent in its terminal `tab` (Always allow
+/// commits), answering `answer` (JSON text): Jnana's line on the agent's
+/// thread.
+#[doc(hidden)]
+pub fn note_commit_for_test(tab: &Entity<TerminalTab>, step: Option<u32>, answer: &str, cx: &mut App) {
+    let connection = tab.read(cx).connection();
+    let agent = tab.read(cx).agent_name().unwrap_or("Agent").to_string();
+    let answer: Value = serde_json::from_str(answer).unwrap_or(Value::Null);
+    tools::note_jnana_commit(tab, connection, &agent, step, &answer, cx);
+}
+
+/// For the headless tests (QA D-A2): the answer [`hold_for_test`]'s agent
+/// gets next for a call that ran to `result` with no connection argument
+/// (a terminal handle), as [`tools::run`] marks it.
+#[doc(hidden)]
+pub fn next_answer_for_test(result: Result<Value, AgentError>, cx: &mut App) -> Result<Value, AgentError> {
+    let since = Hub::try_global(cx).map(|h| h.update(cx, |h, _| h.take_merged_since(TEST_CLIENT))).unwrap_or_default();
+    tools::merged_since_note(result, &since, cx)
+}
+
+/// For the headless tests (QA D-A): the answer a tool call with `args`
+/// gives when it ran to `result`, as [`tools::run`] marks it for a
+/// merged-away connection id.
+#[doc(hidden)]
+pub fn answer_for_test(args: &Value, result: Result<Value, AgentError>, cx: &App) -> Result<Value, AgentError> {
+    match tools::merged_connection_arg(args, cx) {
+        Some((was, now, name)) => tools::mark_merged(result, was, now, &name),
+        None => result,
+    }
+}
+
+/// For the headless tests (canvas terminal-offline): `agent`'s reconnect
+/// of `connection` with `why`, answered as the tool answers it.
+#[doc(hidden)]
+pub async fn reconnect_connection_for_test(agent: &str, connection: uuid::Uuid, why: &str, cx: &mut gpui_kit::AsyncApp) -> Result<Value, AgentError> {
+    let name = cx.update(|cx| {
+        jnana_connections::ProfileStore::global(cx).read(cx).profile(connection).map(tools::agent_name).unwrap_or_default()
+    });
+    let outcome = reconnect::reconnect_connection_now(agent, connection, why, cx).await;
+    reconnect::answer(&outcome, &name)
+}

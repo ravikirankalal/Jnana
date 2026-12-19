@@ -1,0 +1,350 @@
+//! The grid's rows: the fetched cells and the view order over them (append,
+//! replace, sort, the local filter), reading a value or a row back out, find
+//! in the shown cells, and the rows picked with Shift and Ctrl/⌘ clicks.
+//!
+//! Not here: which columns show and how wide ([`super::columns`]), typing
+//! into cells (`editing`), drawing a row (`delegate`).
+
+use super::*;
+
+impl ResultsGrid {
+    /// The rows shown (fetched rows the local filter keeps).
+    pub fn row_count(&self) -> usize {
+        self.order.len()
+    }
+
+    /// Every fetched row, whatever the local filter shows.
+    pub fn fetched_rows(&self) -> usize {
+        self.cells.len() / self.columns.len().max(1)
+    }
+
+    pub fn truncated(&self) -> bool {
+        self.truncated
+    }
+
+    pub fn columns(&self) -> &[jnana_db::Column] {
+        &self.columns
+    }
+
+    pub fn column_names(&self) -> impl Iterator<Item = &str> {
+        self.columns.iter().map(|c| c.name.as_str())
+    }
+
+    /// The data column named `name`.
+    pub fn column_index(&self, name: &str) -> Option<usize> {
+        self.columns.iter().position(|c| c.name == name)
+    }
+
+    /// Appends rows fetched after the first batch (row-major, one cell per
+    /// column). The current sort and filter stay applied. Call `cx.notify()`
+    /// on the table afterwards, not `refresh`, so scroll position and
+    /// selection stay.
+    pub fn append_rows(&mut self, cells: Vec<Option<Box<str>>>, truncated: bool) {
+        let n = self.columns.len().max(1);
+        let first = self.cells.len() / n;
+        Arc::make_mut(&mut self.cells).extend(cells);
+        let last = self.cells.len() / n;
+        self.truncated = truncated;
+        if self.local.as_ref().is_some_and(|q| !q.filters.is_empty()) {
+            self.rebuild_order();
+            return;
+        }
+        Arc::make_mut(&mut self.order).extend(first..last);
+        self.revision += 1;
+        if let Some((col, sort)) = self.sort {
+            self.apply_sort(col, sort);
+        }
+        self.refresh_find();
+    }
+
+    /// Replaces every row (a statement fetched again with a larger row
+    /// limit); the sort, filter, pins and widths stay.
+    pub fn replace_rows(&mut self, cells: Vec<Option<Box<str>>>, truncated: bool) {
+        self.cells = Arc::new(cells);
+        self.truncated = truncated;
+        self.picked.clear();
+        self.rebuild_order();
+    }
+
+    pub fn set_truncated(&mut self, truncated: bool) {
+        self.truncated = truncated;
+    }
+
+    /// Re-fits column widths to the rows now present (after the first chunk
+    /// of a streamed result). Call `refresh` on the table to apply them.
+    pub fn fit_to_sample(&mut self, window: &mut Window, cx: &App) {
+        self.size_columns(window, cx);
+    }
+
+    /// Header click without a handler: ascending, then descending, then the
+    /// server's order.
+    pub fn cycle_sort(&mut self, c: usize) {
+        let next = match self.sort {
+            Some((s, ColumnSort::Ascending)) if s == c => ColumnSort::Descending,
+            Some((s, ColumnSort::Descending)) if s == c => ColumnSort::Default,
+            _ => ColumnSort::Ascending,
+        };
+        self.sort = (next != ColumnSort::Default).then_some((c, next));
+        self.apply_sort(c, next);
+        self.refresh_find();
+    }
+
+    /// The sort shown on data column `c`: `Some(true)` descending.
+    pub fn sort_of(&self, c: usize) -> Option<bool> {
+        if let Some((s, desc)) = self.server_sort {
+            return (s == c).then_some(desc);
+        }
+        match self.sort {
+            Some((s, ColumnSort::Ascending)) if s == c => Some(false),
+            Some((s, ColumnSort::Descending)) if s == c => Some(true),
+            _ => None,
+        }
+    }
+
+    /// Marks the sort the server applied (a table query's ORDER BY).
+    pub fn set_server_sort(&mut self, sort: Option<(usize, bool)>) {
+        self.server_sort = sort;
+    }
+
+    /// Filters and sorts the fetched rows locally (a regular tab's query
+    /// bar); `None` shows them all in the server's order.
+    pub fn set_local_query(&mut self, query: Option<TableQuery>) {
+        self.sort = query.as_ref().and_then(|q| q.sorts.first()).and_then(|(name, desc)| {
+            let c = self.column_index(name)?;
+            Some((c, if *desc { ColumnSort::Descending } else { ColumnSort::Ascending }))
+        });
+        self.local = query.filter(|q| q.is_refined());
+        self.rebuild_order();
+    }
+
+    fn rebuild_order(&mut self) {
+        let total = self.fetched_rows();
+        let filters: Vec<(usize, &jnana_db::sql::Filter)> = self
+            .local
+            .iter()
+            .flat_map(|q| q.filters.iter())
+            .filter_map(|f| Some((self.column_index(&f.column)?, f)))
+            .collect();
+        let any = self.local.as_ref().is_some_and(|q| q.any);
+        let n = self.columns.len();
+        let cells = &self.cells;
+        let keep = |r: usize| {
+            if filters.is_empty() {
+                return true;
+            }
+            let test = |(c, f): &(usize, &jnana_db::sql::Filter)| crate::table_query::local_match(f, cells[r * n + c].as_deref());
+            if any { filters.iter().any(test) } else { filters.iter().all(test) }
+        };
+        let order: Vec<usize> = (0..total).filter(|r| keep(*r)).collect();
+        self.order = Arc::new(order);
+        self.revision += 1;
+        if let Some((col, sort)) = self.sort {
+            self.apply_sort(col, sort);
+        }
+        self.refresh_find();
+    }
+
+    pub(super) fn apply_sort(&mut self, col: usize, sort: ColumnSort) {
+        self.revision += 1;
+        let n = self.columns.len();
+        let kind = self.columns[col].kind;
+        let cells = &self.cells;
+        let at = |row: usize| cells[row * n + col].as_deref();
+        let order = Arc::make_mut(&mut self.order);
+        match sort {
+            ColumnSort::Default => order.sort_unstable(),
+            ColumnSort::Ascending => order.sort_by(|a, b| compare_cells(at(*a), at(*b), kind)),
+            ColumnSort::Descending => order.sort_by(|a, b| compare_cells(at(*b), at(*a), kind)),
+        }
+    }
+
+    /// The value at a view row and a data column (not counting the leading
+    /// columns). New rows have no value here.
+    pub fn value(&self, row: usize, col: usize) -> Option<&str> {
+        let data_row = *self.order.get(row)?;
+        self.cell(data_row, col)
+    }
+
+    /// The fetched value at a data row and a data column.
+    pub fn cell(&self, data_row: usize, col: usize) -> Option<&str> {
+        self.cells.get(data_row * self.columns.len() + col).and_then(|c| c.as_deref())
+    }
+
+    /// The data row shown at view row `row`; `None` for a new row.
+    pub fn data_row(&self, row: usize) -> Option<usize> {
+        self.order.get(row).copied()
+    }
+
+    /// The view row a data row is shown at; `None` when the local filter
+    /// hides it.
+    pub fn view_row(&self, data_row: usize) -> Option<usize> {
+        self.order.iter().position(|r| *r == data_row)
+    }
+
+    /// The value at a view row and data column as the grid shows it: an
+    /// unsaved edit's value over the fetched one.
+    pub fn shown_value(&self, row: usize, col: usize) -> Option<String> {
+        let data_row = *self.order.get(row)?;
+        match self.edit.as_ref().and_then(|s| s.edited(data_row, col)) {
+            Some(v) => v.clone(),
+            None => self.cell(data_row, col).map(str::to_string),
+        }
+    }
+
+    /// The leading table columns: the row numbers, and the checkboxes in
+    /// edit mode.
+    pub fn lead(&self) -> usize {
+        if self.edit.is_some() { 2 } else { 1 }
+    }
+
+    /// The data column behind a table column, `None` for a leading column.
+    pub fn data_col(&self, table_col: usize) -> Option<usize> {
+        table_col.checked_sub(self.lead()).and_then(|ix| self.view.get(ix).copied())
+    }
+
+    /// The table column showing data column `c` (`None` while it is hidden).
+    pub fn table_col(&self, c: usize) -> Option<usize> {
+        self.view.iter().position(|v| *v == c).map(|ix| ix + self.lead())
+    }
+
+    /// A view row as tab-separated text, in the server's column order.
+    pub fn row_tsv(&self, row: usize) -> String {
+        tsv_row((0..self.columns.len()).map(|c| self.value(row, c)))
+    }
+
+    /// The column names as tab-separated text.
+    pub fn header_tsv(&self) -> String {
+        tsv_row(self.columns.iter().map(|c| Some(c.name.as_str())))
+    }
+
+    /// The rows in the order shown, shared rather than copied, so an export
+    /// can be written off the UI thread. A later sort or append copies on write.
+    pub fn export_rows(&self) -> ResultRows {
+        ResultRows::new(self.columns.clone(), self.cells.clone(), self.order.clone())
+    }
+
+    /// Changes whenever the rows or their order do.
+    pub fn revision(&self) -> u64 {
+        self.revision
+    }
+
+    /// A data column's values in the order shown, one per line (NULL as an
+    /// empty line), as "Copy column" puts them on the clipboard.
+    pub fn column_text(&self, c: usize) -> String {
+        (0..self.row_count()).map(|r| self.value(r, c).unwrap_or_default()).collect::<Vec<_>>().join("\n")
+    }
+
+    pub fn column_name(&self, c: usize) -> Option<&str> {
+        self.columns.get(c).map(|col| col.name.as_str())
+    }
+
+    // -- Find ------------------------------------------------------------------
+
+    /// Finds `query` in the shown cells (case-insensitive); `None` or an
+    /// empty query ends find.
+    pub fn set_find(&mut self, query: Option<&str>) {
+        self.find = query.filter(|q| !q.is_empty()).map(|q| {
+            let mut m = FindMatches::new(q);
+            if let Some(old) = &self.find
+                && old.needle() == m.needle()
+            {
+                m = old.clone();
+            }
+            m
+        });
+        self.refresh_find();
+    }
+
+    pub fn find_matches(&self) -> Option<&FindMatches> {
+        self.find.as_ref()
+    }
+
+    pub(super) fn refresh_find(&mut self) {
+        let Some(mut find) = self.find.take() else { return };
+        let mut hits = Vec::new();
+        for &r in self.order.iter() {
+            for &c in &self.view {
+                if find.matches(self.cell(r, c)) {
+                    hits.push((r, c));
+                }
+            }
+        }
+        find.set_hits(hits);
+        self.find = Some(find);
+    }
+
+    /// Moves to the next (or previous) match; returns its view row and table
+    /// column, to select and scroll to.
+    pub fn find_step(&mut self, forward: bool) -> Option<(usize, usize)> {
+        let (r, c) = self.find.as_mut()?.step(forward)?;
+        self.view_cell(r, c)
+    }
+
+    /// The current match's view row and table column.
+    pub fn find_current(&self) -> Option<(usize, usize)> {
+        let (r, c) = self.find.as_ref()?.current()?;
+        self.view_cell(r, c)
+    }
+
+    fn view_cell(&self, data_row: usize, c: usize) -> Option<(usize, usize)> {
+        Some((self.order.iter().position(|x| *x == data_row)?, self.table_col(c)?))
+    }
+
+    // -- Multi-row selection -------------------------------------------------
+
+    /// The view rows picked with Shift or Ctrl/⌘ clicks, in the order shown.
+    pub fn picked_rows(&self) -> Vec<usize> {
+        if self.picked.is_empty() {
+            return Vec::new();
+        }
+        self.order.iter().enumerate().filter(|(_, r)| self.picked.contains(r)).map(|(ix, _)| ix).collect()
+    }
+
+    pub fn has_picked_rows(&self) -> bool {
+        !self.picked.is_empty()
+    }
+
+    /// Whether view row `row` is one of the picked rows.
+    pub fn is_picked(&self, row: usize) -> bool {
+        self.order.get(row).is_some_and(|r| self.picked.contains(r))
+    }
+
+    pub fn clear_picked(&mut self) {
+        self.picked.clear();
+    }
+
+    /// A left click on view row `row`: a plain click starts over from it,
+    /// Shift extends from the last row clicked, Ctrl/⌘ adds or removes it.
+    pub fn click_row(&mut self, row: usize, extend: bool, toggle: bool) {
+        let Some(&data_row) = self.order.get(row) else { return };
+        if extend {
+            let from = self
+                .anchor
+                .and_then(|a| self.order.iter().position(|r| *r == a))
+                .unwrap_or(row);
+            let (lo, hi) = if from <= row { (from, row) } else { (row, from) };
+            if !toggle {
+                self.picked.clear();
+            }
+            self.picked.extend(self.order[lo..=hi].iter().copied());
+            if self.anchor.is_none() {
+                self.anchor = Some(data_row);
+            }
+        } else if toggle {
+            // The row clicked before counts as picked when Ctrl/⌘ adds to it.
+            if self.picked.is_empty()
+                && let Some(anchor) = self.anchor
+                && anchor != data_row
+            {
+                self.picked.insert(anchor);
+            }
+            if !self.picked.remove(&data_row) {
+                self.picked.insert(data_row);
+            }
+            self.anchor = Some(data_row);
+        } else {
+            self.picked.clear();
+            self.anchor = Some(data_row);
+        }
+    }
+}

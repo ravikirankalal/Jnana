@@ -1,0 +1,950 @@
+//! A live connection: what its sessions and lanes share ([`Shared`]), the
+//! [`Connection`] that owns them, and everything the app asks of it: connect,
+//! the query connection pool, sessions, events, close, and the metadata reads
+//! (through the scheduler).
+//!
+//! Not here: the session ids, backends and event types ([`crate::sessions`]),
+//! session setup, cancel detection and the lane openers ([`crate::setup`]),
+//! one session's state machine (`session.rs`), the pool's rules (`pool.rs`).
+
+use super::*;
+
+// ---------------------------------------------------------------------------
+// The connection
+// ---------------------------------------------------------------------------
+
+/// What every session and lane of a connection shares.
+pub(crate) struct Shared {
+    pub profile: ConnectionProfile,
+    /// The connection's tracer: the metadata and control lanes log with it
+    /// (`session: None`); sessions log with [`Tracer::for_session`] copies.
+    pub tracer: Tracer,
+    /// S1 when connected, for `info` of the lanes.
+    pub info: ServerInfo,
+    pub(crate) history: Mutex<Option<Arc<History>>>,
+    /// Confirm commits as set now ([`ConnectionProfile::confirm_commits`],
+    /// changed with [`Connection::set_confirm_commits`], e.g. by the
+    /// terminal's Autocommit checkbox): applies from the next statement.
+    pub(crate) confirm_commits: std::sync::atomic::AtomicBool,
+    pub transport: parking_lot::RwLock<connect::Transport>,
+    /// One reconnect (and transport re-establishment) at a time.
+    pub reconnecting: tokio::sync::Mutex<()>,
+    pub control: control::ControlLane,
+    pub(crate) capabilities: parking_lot::RwLock<Capabilities>,
+    pub ids: Arc<session::IdSource>,
+    pub fanout: Fanout,
+    pub clock: Arc<dyn Clock>,
+    pub meta: meta::MetaScheduler,
+    /// The open sessions, for lookups from inside (the connection owns them).
+    pub(crate) registry: parking_lot::RwLock<Vec<std::sync::Weak<UserSession>>>,
+    /// The query connection pool (see [`pool`]).
+    pub pool: Mutex<pool::PoolState>,
+    /// The UI connection as last published.
+    pub ui: Mutex<UiConnection>,
+    /// The UI connection's server id, for its Activity lines.
+    pub ui_pid: PidCell,
+    /// The connection, for the pool's opens and closes (set once it exists).
+    pub owner: OnceLock<std::sync::Weak<Connection>>,
+}
+
+impl Shared {
+    /// Whether commits wait for the user's Commit now: the live flag, or
+    /// Production (always).
+    pub(crate) fn confirms_commits(&self) -> bool {
+        self.confirm_commits.load(std::sync::atomic::Ordering::Relaxed) || self.profile.environment == Some(Environment::Production)
+    }
+
+    pub(crate) fn transport_alive(&self) -> bool {
+        self.transport.read().alive()
+    }
+
+    pub(crate) fn session(&self, id: SessionId) -> Option<Arc<UserSession>> {
+        self.registry.read().iter().filter_map(std::sync::Weak::upgrade).find(|s| s.id == id)
+    }
+
+    pub(crate) fn lane_target(&self) -> control::LaneTarget {
+        let t = self.transport.read();
+        control::LaneTarget { profile: t.resolved.clone(), endpoint: t.endpoint.clone() }
+    }
+
+    pub(crate) fn capabilities(&self) -> Capabilities {
+        self.capabilities.read().clone()
+    }
+
+    pub(crate) fn set_capabilities(&self, caps: Capabilities) {
+        // Published under the write lock: notifications keep the writes' order.
+        let mut c = self.capabilities.write();
+        if *c != caps {
+            *c = caps.clone();
+            self.fanout.publish(ConnectionEvent::Capabilities(caps));
+        }
+    }
+
+    /// One cancel request for `target` through the control lane; a lane
+    /// reopened on the way publishes the new capabilities.
+    pub(crate) async fn cancel_with(&self, target: &control::Target, tracer: &Tracer) -> Result<(), control::CancelError> {
+        let to = self.lane_target();
+        let r = self.control.cancel(target, &to, tracer).await;
+        let path = self.control.path();
+        let caps = Capabilities { engine: self.profile.engine.capabilities(), cancel: path, session_limit: self.pool_limit() };
+        self.set_capabilities(caps);
+        r.map(|_| ())
+    }
+
+    /// The pool's limit now.
+    pub(crate) fn pool_limit(&self) -> u8 {
+        self.pool.lock().core.limit()
+    }
+
+    /// Updates the UI connection's state with `f` and publishes it.
+    pub(crate) fn set_ui(&self, f: impl FnOnce(&mut UiConnection)) {
+        let mut ui = self.ui.lock();
+        let before = ui.clone();
+        f(&mut ui);
+        if *ui != before {
+            self.fanout.publish(ConnectionEvent::UiConnection(ui.clone()));
+        }
+    }
+
+    /// An early-stopped fetch's cancel (errors are logged by the lane).
+    pub(crate) async fn cancel_target(&self, target: &control::Target, tracer: &Tracer) {
+        let _ = self.cancel_with(target, tracer).await;
+    }
+
+    /// Records a user statement's run in History (queued; written in the
+    /// background): the run itself (what ran, its outcome, who ran and
+    /// named it), never its result's rows.
+    pub(crate) fn record_history(
+        self: &Arc<Self>,
+        stmt: &str,
+        class: StatementClass,
+        elapsed: Duration,
+        outcome: &StreamOutcome,
+        status: &Result<String, String>,
+        agent: Option<AgentNote>,
+    ) {
+        let history = self.history.lock().clone();
+        let Some(history) = history else { return };
+        let (ok, summary) = match status {
+            Ok(s) => (true, s.clone()),
+            Err(e) => (false, e.lines().next().unwrap_or_default().to_string()),
+        };
+        let rows = match outcome {
+            StreamOutcome::Rows { count, .. } => Some(*count as u64),
+            StreamOutcome::Affected(n) => Some(*n),
+            StreamOutcome::Error(_) | StreamOutcome::Unknown(_) => None,
+        };
+        let mut run = history::NewRun {
+            connection: self.profile.id,
+            engine: Some(self.profile.engine),
+            sql: stmt.trim().to_string(),
+            at: chrono::Local::now(),
+            source: RUN_SOURCE.try_with(Clone::clone).unwrap_or(history::RunSource::Unknown),
+            class: Some(class),
+            elapsed,
+            rows,
+            ok,
+            summary,
+            affected: match outcome {
+                StreamOutcome::Affected(n) => Some(*n),
+                _ => None,
+            },
+            error: status.as_ref().err().cloned(),
+            ..Default::default()
+        };
+        if let Some(n) = current_run_name() {
+            run.name = Some(n.name);
+            run.named_by = Some(n.by);
+            run.name_was = n.was;
+            run.reason = n.reason;
+        }
+        // The agent's run (phase 17): its registered name and its code step.
+        if let Some(a) = agent {
+            run.agent_name = a.agent_name.map(|n| n.to_string());
+            run.code = a.code;
+        }
+        // History is a convenience: queued, never failing the statement.
+        history.record_run(run);
+    }
+
+    /// The columns of one table or view, on the metadata lane.
+    pub(crate) fn list_columns(&self, schema: &str, table: &str, r: MetaRequest) -> MetaTicket<Arc<Vec<ColumnInfo>>> {
+        let (s, n) = (schema.to_string(), table.to_string());
+        let tracer = self.tracer.clone();
+        let work: meta::JobFn = Arc::new(move |b| {
+            let (s, n, t) = (s.clone(), n.clone(), tracer.clone());
+            Box::pin(async move {
+                let v = match &*b {
+                    meta::MetaBackend::Postgres(m) => m.list_columns(&s, &n, &t).await,
+                    meta::MetaBackend::MySql(m) => m.list_columns(&s, &n, &t).await,
+                    meta::MetaBackend::Oracle(m) => m.list_columns(&s, &n, &t).await,
+                    #[cfg(any(test, feature = "test-support"))]
+                    meta::MetaBackend::Fake => Ok(Vec::new()),
+                }?;
+                Ok(meta::MetaOutput::Columns(Arc::new(v)))
+            })
+        });
+        self.meta.submit(meta::MetaKey::Columns(schema.into(), table.into()), r, work, |o| match o {
+            meta::MetaOutput::Columns(v) => Some(v),
+            _ => None,
+        })
+    }
+
+    /// Re-establishes the transport when it is down (a dead tunnel), under
+    /// the caller's `reconnecting` lock. Direct connections run the Reach
+    /// and TLS stages again, as a reconnect always did; an additional session
+    /// (`reuse_direct`) keeps a direct transport as it is.
+    pub(crate) async fn ensure_transport(
+        &self,
+        reuse_direct: bool,
+        progress: &(dyn Fn(Stage, StageState) + Send + Sync),
+    ) -> Result<(), ConnectError> {
+        let has_tunnel = self.transport.read().tunnel.is_some();
+        if (has_tunnel || reuse_direct) && self.transport_alive() {
+            return Ok(());
+        }
+        let t = connect::establish_transport(&self.profile, progress).await?;
+        let old = std::mem::replace(&mut *self.transport.write(), t);
+        drop(old);
+        Ok(())
+    }
+
+    /// Oracle `EXPLAIN PLAN` on the metadata lane (a `Now` job, never shared).
+    /// `schema`: the tab session's current schema, so unqualified names
+    /// resolve as they would in the tab.
+    pub(crate) async fn oracle_explain(&self, stmt: &str, schema: Option<String>) -> Result<Arc<Plan>, meta::MetaError> {
+        let tracer = self.tracer.clone();
+        let stmt = stmt.to_string();
+        let work: meta::JobFn = Arc::new(move |b| {
+            let (tracer, stmt, schema) = (tracer.clone(), stmt.clone(), schema.clone());
+            Box::pin(async move {
+                match &*b {
+                    meta::MetaBackend::Oracle(m) => {
+                        m.explain(&stmt, schema.as_deref(), &tracer).await.map(|p| meta::MetaOutput::Plan(Arc::new(p)))
+                    }
+                    _ => anyhow::bail!("EXPLAIN PLAN is Oracle's"),
+                }
+            })
+        });
+        let map: fn(meta::MetaOutput) -> Option<Arc<Plan>> = |o| match o {
+            meta::MetaOutput::Plan(p) => Some(p),
+            _ => None,
+        };
+        self.meta.submit(meta::MetaKey::explain(), MetaRequest::now(None), work, map).await
+    }
+}
+
+/// A live connection: one transport (resolved profile, SSH tunnel, TLS),
+/// a control lane that carries only cancel, a metadata lane (one session
+/// behind a scheduler), and 1..=limit user sessions (S1 opened at connect).
+/// `Send + Sync`; share it as `Arc<Connection>`.
+pub struct Connection {
+    pub profile: ConnectionProfile,
+    /// S1's server details at connect.
+    pub info: ServerInfo,
+    pub tracer: Tracer,
+    pub(crate) shared: Arc<Shared>,
+    pub(crate) sessions: parking_lot::RwLock<Vec<Arc<UserSession>>>,
+    /// One `open_session` at a time; `true` once `close` began (it waits
+    /// for an open under way, so that session is closed with the others).
+    pub(crate) opening: tokio::sync::Mutex<bool>,
+    /// The lanes' keep-alive.
+    pub(crate) upkeep: Mutex<Option<tokio::task::JoinHandle<()>>>,
+    /// Closes idle query connections.
+    pub(crate) reaper: Mutex<Option<tokio::task::JoinHandle<()>>>,
+    /// Terminal tabs' own connections (outside the pool's limit).
+    pub(crate) terminals: parking_lot::RwLock<Vec<Arc<UserSession>>>,
+    /// Terminal ids taken by opens under way (not in `terminals` yet), so
+    /// two opens at once never pick the same id.
+    pub(crate) terminals_opening: parking_lot::Mutex<Vec<SessionId>>,
+}
+
+/// The session's link, for the status dot.
+pub type SessionStatus = Link;
+
+const _: () = {
+    const fn assert_send_sync<T: Send + Sync>() {}
+    assert_send_sync::<Connection>();
+    assert_send_sync::<ActivityLog>();
+};
+
+/// How long [`Connection::close`] lets runs drain before it closes sockets.
+pub(crate) const CLOSE_DRAIN: Duration = Duration::from_secs(5);
+
+impl Connection {
+    /// [`Connection::connect_staged`] without progress reports.
+    pub async fn open(profile: ConnectionProfile, log: ActivityLog) -> Result<Arc<Self>> {
+        Self::connect_staged(profile, log, |_, _| {}).await.map_err(|e| anyhow::anyhow!(e))
+    }
+
+    /// Connects stage by stage: `Reach(host:port) → Tunnel (per SSH hop, then
+    /// the forward) → TLS → SignIn(user) → Open(database)`, reporting each
+    /// stage through `progress`, for session S1 (with its setup, checks and
+    /// upkeep). Then opens the control lane and decides the cancel
+    /// capability, without stages; a lane failure is not fatal. The
+    /// metadata session opens at the first metadata read.
+    pub async fn connect_staged(
+        profile: ConnectionProfile,
+        log: ActivityLog,
+        progress: impl Fn(Stage, StageState) + Send + Sync,
+    ) -> Result<Arc<Self>, ConnectError> {
+        // The lanes' activity is announced through an open query connection
+        // (any: the pool may close any of them).
+        let owner: Arc<std::sync::OnceLock<std::sync::Weak<Shared>>> = Arc::default();
+        let hook = owner.clone();
+        let on_append: Arc<dyn Fn(u64) + Send + Sync> = Arc::new(move |seq| {
+            let Some(shared) = hook.get().and_then(std::sync::Weak::upgrade) else { return };
+            let any = shared.registry.read().iter().find_map(std::sync::Weak::upgrade);
+            if let Some(u) = any {
+                u.actor.apply(session::Input::LogAppended { seq });
+            }
+        });
+        let tracer = Tracer { on_append: Some(on_append), ..Tracer::new(log, profile.display_name(), Some(profile.id)).with_engine(profile.engine) };
+        // A failed connect is logged too (until 0.1.0-alpha.11 only a success
+        // was, so a debug log said nothing about why a connection failed).
+        let failed = |e: &ConnectError| {
+            log::warn!(
+                target: "jnana::db",
+                "connecting {} ({} {}) failed at {:?}: {} {} {}",
+                profile.display_name(),
+                profile.engine.label(),
+                connect::host_port(&profile.host, profile.port),
+                e.stage,
+                e.title,
+                e.hint,
+                e.message,
+            );
+        };
+        let transport = connect::establish_transport(&profile, &progress).await.inspect_err(&failed)?;
+        let dial = transport.dial();
+        let limit = profile.session_limit();
+        let s1_tracer = tracer.for_session(SessionId::FIRST, Arc::new(|_| {}));
+        let label = format!("-- connect {} {} (query connection 1 of {limit})", profile.engine.label(), profile.target());
+        let (backend, info) =
+            opening(Opening::First, connect::open_session(&dial, &s1_tracer, &label, &progress)).await.inspect_err(&failed)?;
+        let ui_pid: PidCell = Arc::default();
+        let ui_tracer = tracer.on_lane(Lane::Ui, ui_pid.clone());
+        let ui_label = format!("-- connect {} {} (UI connection)", profile.engine.label(), profile.target());
+        let shared = Arc::new_cyclic(|weak: &std::sync::Weak<Shared>| Shared {
+            info: info.clone(),
+            history: Mutex::new(None),
+            confirm_commits: std::sync::atomic::AtomicBool::new(profile.confirm_commits),
+            transport: parking_lot::RwLock::new(transport),
+            reconnecting: tokio::sync::Mutex::new(()),
+            control: control::ControlLane::new(profile.engine),
+            capabilities: parking_lot::RwLock::new(Capabilities {
+                engine: profile.engine.capabilities(),
+                cancel: control::CancelPath::Unavailable(control::CancelUnavailable::LaneFailed { message: "not opened".into() }),
+                session_limit: limit,
+            }),
+            ids: Arc::default(),
+            fanout: Fanout::default(),
+            clock: Arc::new(SystemClock),
+            meta: meta::MetaScheduler::new(meta_opener(weak.clone()), ui_tracer, ui_label, Some(ui_state(weak.clone()))),
+            registry: Default::default(),
+            pool: Mutex::new(pool::PoolState::new(pool::PoolCore::new(limit))),
+            ui: Mutex::new(UiConnection::default()),
+            ui_pid,
+            owner: OnceLock::new(),
+            tracer: tracer.clone(),
+            profile: profile.clone(),
+        });
+        let s1 = UserSession::new(SessionId::FIRST, shared.clone(), backend, info.clone(), Some(dial.reach));
+        let _ = owner.set(Arc::downgrade(&shared));
+        shared.registry.write().push(Arc::downgrade(&s1));
+        shared.pool.lock().core.add_idle(SessionId::FIRST, shared.clock.now());
+        // Best effort: a server that refuses the read leaves it unknown.
+        let _ = opening(Opening::First, as_own(OwnKind::ServerCheck, s1.refresh_current_schema())).await;
+        // Oracle: DBMS_OUTPUT on, so a block's PUT_LINE shows in the tab.
+        opening(Opening::First, as_own(OwnKind::RestoreSettings, s1.enable_tab_output())).await;
+        // The cancel connection opens here too (its `-- connect` row).
+        let cancel = opening(Opening::First, detect_cancel(&shared, &s1)).await;
+        *shared.capabilities.write() = Capabilities { engine: profile.engine.capabilities(), cancel, session_limit: limit };
+        session::start_upkeep(&s1);
+        let conn = Arc::new(Self {
+            profile,
+            info,
+            tracer,
+            shared,
+            sessions: parking_lot::RwLock::new(vec![s1]),
+            opening: tokio::sync::Mutex::new(false),
+            upkeep: Mutex::new(None),
+            reaper: Mutex::new(None),
+            terminals: parking_lot::RwLock::new(Vec::new()),
+            terminals_opening: parking_lot::Mutex::new(Vec::new()),
+        });
+        let _ = conn.shared.owner.set(Arc::downgrade(&conn));
+        // The snapshot with S1, published as the subscription's first `Pool`.
+        conn.shared.pool_step(|_| Vec::new());
+        conn.start_lane_upkeep();
+        conn.start_reaper();
+        Ok(conn)
+    }
+
+    /// Closes idle query connections after [`IDLE_CLOSE`], keeping one
+    /// (checked every 15 s; nothing is sent while none is due).
+    fn start_reaper(self: &Arc<Self>) {
+        let shared = Arc::downgrade(&self.shared);
+        let task = runtime().spawn(async move {
+            loop {
+                // Every 15 s, or sooner when idle connections close sooner
+                // (a timeout set for tests).
+                let every = shared
+                    .upgrade()
+                    .map(|s| s.pool.lock().core.idle_close() / 4)
+                    .map_or(Duration::from_secs(15), |d| d.clamp(Duration::from_millis(100), Duration::from_secs(15)));
+                tokio::time::sleep(every).await;
+                let Some(shared) = shared.upgrade() else { break };
+                let now = shared.clock.now();
+                if shared.pool.lock().core.next_reap().is_some_and(|due| due <= now) {
+                    shared.pool_step(|c| c.reap(now));
+                }
+            }
+        });
+        *self.reaper.lock() = Some(task);
+    }
+
+    /// Pings the control lane and the metadata session at the profile's
+    /// keep-alive interval.
+    fn start_lane_upkeep(self: &Arc<Self>) {
+        let Some(every) = self.profile.keep_alive else { return };
+        let weak = Arc::downgrade(self);
+        let task = runtime().spawn(async move {
+            let mut tick = tokio::time::interval(every);
+            tick.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Delay);
+            tick.tick().await;
+            loop {
+                tick.tick().await;
+                let Some(conn) = weak.upgrade() else { break };
+                conn.shared.control.ping().await;
+                if conn.shared.meta.is_open() {
+                    let work: meta::JobFn = Arc::new(|_| Box::pin(async { Ok(meta::MetaOutput::Ping(true)) }));
+                    let ticket = conn.shared.meta.submit(meta::MetaKey::Ping, MetaRequest::later(), work, |o| match o {
+                        meta::MetaOutput::Ping(alive) => Some(alive),
+                        _ => None,
+                    });
+                    drop(conn);
+                    let _ = ticket.await;
+                }
+            }
+        });
+        *self.upkeep.lock() = Some(task);
+    }
+
+    pub fn engine(&self) -> Engine {
+        self.profile.engine
+    }
+
+    /// What the connection can do (cancel path, session limit).
+    pub fn capabilities(&self) -> Capabilities {
+        self.shared.capabilities()
+    }
+
+    /// Query connections the pool may hold now (the profile's, or the last
+    /// [`Connection::set_pool_limit`]).
+    pub fn session_limit(&self) -> u8 {
+        self.shared.pool_limit()
+    }
+
+    /// The open query connections, by id.
+    pub fn sessions(&self) -> Vec<Arc<UserSession>> {
+        let mut v = self.sessions.read().clone();
+        v.sort_by_key(|s| s.id);
+        v
+    }
+
+    /// Which server sessions hold the locks server session `blocked` waits on
+    /// (an id from [`UserSession::server_session_id`]), asked on the
+    /// connection's control lane since the waiting session is busy. Cheap
+    /// enough to ask once a second while a statement runs. Never an error:
+    /// what can't be asked is [`BlockedBy::Unknown`].
+    pub async fn blockers(&self, blocked: i64) -> BlockedBy {
+        self.shared.control.blockers(blocked).await
+    }
+
+    /// [`Connection::blockers`] of `session` (any connection's session:
+    /// only its server id is used).
+    pub async fn blocked_by(&self, session: &UserSession) -> BlockedBy {
+        match session.server_session_id() {
+            Some(id) => self.blockers(id).await,
+            None => BlockedBy::Unknown("the session's server id is unknown".into()),
+        }
+    }
+
+    /// The open session `id`: a query connection, or a terminal's
+    /// (ids never collide: terminals are 101 and up).
+    pub fn session(&self, id: SessionId) -> Option<Arc<UserSession>> {
+        self.pool_session(id).or_else(|| self.terminals.read().iter().find(|s| s.id == id).cloned())
+    }
+
+    /// The open query connection `id` (not a terminal's).
+    fn pool_session(&self, id: SessionId) -> Option<Arc<UserSession>> {
+        self.sessions.read().iter().find(|s| s.id == id).cloned()
+    }
+
+    /// The open query connection with the lowest id (connection-wide reads:
+    /// the database name, the default schema). `None` while the pool has
+    /// none open (the last one is being replaced).
+    pub fn any_session(&self) -> Option<Arc<UserSession>> {
+        self.sessions().into_iter().next()
+    }
+
+    // -----------------------------------------------------------------------
+    // The pool
+    // -----------------------------------------------------------------------
+
+    /// The query connection pool as last published.
+    pub fn pool(&self) -> PoolSnapshot {
+        self.shared.pool.lock().published().clone()
+    }
+
+    /// A query connection for `who` now, without waiting or opening one:
+    /// the one it holds (pinned), else a free one when no run waits.
+    pub fn try_acquire(&self, who: Borrower) -> Option<Lease> {
+        self.shared.try_acquire(who)
+    }
+
+    /// A query connection for `who`'s next run: the one it holds, else the
+    /// one it used last when free, else any free one, else a new one under
+    /// the limit, else after waiting (first in, first out). Dropping the
+    /// future cancels the wait.
+    pub fn acquire(&self, who: Borrower) -> Acquire {
+        self.shared.acquire(who)
+    }
+
+    /// `who` (a tab) closed or moved to another connection: the connection
+    /// it holds goes back to the pool, or is closed when it holds a
+    /// transaction or session state; its waits end.
+    pub fn release(&self, who: Borrower) {
+        self.shared.pool_release(who);
+    }
+
+    /// A new limit for the pool, applied at once (Edit connection ›
+    /// Connections): free connections above it close; busy ones when freed.
+    /// How long a free query connection stays open unused before the pool
+    /// closes it (one always stays open); [`IDLE_CLOSE`] unless changed,
+    /// as the live tests do.
+    pub fn set_idle_close(&self, after: Duration) {
+        self.shared.pool.lock().core.set_idle_close(after);
+    }
+
+    pub fn set_pool_limit(&self, limit: u8) {
+        let now = self.shared.clock.now();
+        self.shared.pool_step(|c| c.set_limit(limit, now));
+        let mut caps = self.shared.capabilities();
+        caps.session_limit = self.shared.pool_limit();
+        self.shared.set_capabilities(caps);
+    }
+
+    /// Opens the next query connection (lowest free id): sign in, setup,
+    /// checks, upkeep. Logged "-- connect … (query connection 2 of 4)". The
+    /// pool decides when (it keeps the limit); called directly, it opens one
+    /// the pool does not hand out.
+    pub async fn open_session(&self) -> Result<Arc<UserSession>, OpenSessionError> {
+        let closing = self.opening.lock().await;
+        if *closing {
+            return Err(OpenSessionError::Closed);
+        }
+        let open: Vec<SessionId> = self.sessions.read().iter().map(|s| s.id).collect();
+        let id = next_session_id(&open, *MAX_SESSIONS_RANGE.end())?;
+        let dial = {
+            let _r = self.shared.reconnecting.lock().await;
+            self.shared.ensure_transport(true, &|_, _| {}).await.map_err(OpenSessionError::Connect)?;
+            self.shared.transport.read().dial()
+        };
+        let label = format!(
+            "-- connect {} {} (query connection {} of {})",
+            self.engine().label(),
+            self.profile.target(),
+            id.number(),
+            self.session_limit()
+        );
+        let s_tracer = self.tracer.for_session(id, Arc::new(|_| {}));
+        let (backend, info) =
+            opening(Opening::First, connect::open_session(&dial, &s_tracer, &label, &|_, _| {})).await.map_err(OpenSessionError::Connect)?;
+        let user = UserSession::new(id, self.shared.clone(), backend, info.clone(), Some(dial.reach));
+        // Bounded: this open holds the open lock, which terminals wait on.
+        let schema_read = opening(Opening::First, as_own(OwnKind::ServerCheck, user.refresh_current_schema()));
+        if tokio::time::timeout(Duration::from_secs(20), schema_read).await.is_err() {
+            log::warn!("open session {id}: the current schema read took longer than 20 s");
+            user.close(CLOSE_DRAIN, "-- disconnect: the new session did not answer").await;
+            return Err(OpenSessionError::Connect(ConnectError::new(
+                connect::Stage::Open { target: String::new() },
+                connect::ConnectErrorKind::Timeout,
+                "The new session didn’t answer.",
+                "Reading its current schema took longer than 20 s. Try again.",
+                "",
+            )));
+        }
+        // Oracle: DBMS_OUTPUT on (bounded like the schema read).
+        let output_on = opening(Opening::First, as_own(OwnKind::RestoreSettings, user.enable_tab_output()));
+        if tokio::time::timeout(Duration::from_secs(20), output_on).await.is_err() {
+            log::warn!("open session {id}: turning on DBMS_OUTPUT took longer than 20 s");
+            user.close(CLOSE_DRAIN, "-- disconnect: the new session did not answer").await;
+            return Err(OpenSessionError::Connect(ConnectError::new(
+                connect::Stage::Open { target: String::new() },
+                connect::ConnectErrorKind::Timeout,
+                "The new session didn’t answer.",
+                "Turning on DBMS_OUTPUT took longer than 20 s. Try again.",
+                "",
+            )));
+        }
+        {
+            // Opened, then its first State, ahead of any of its events.
+            let mut sessions = self.sessions.write();
+            user.actor.with_snapshot(|snap| {
+                self.shared.fanout.publish(ConnectionEvent::SessionOpened { session: id, info });
+                self.shared.fanout.session(id, &SessionEvent::State(snap.clone()));
+            });
+            sessions.push(user.clone());
+            self.shared.registry.write().push(Arc::downgrade(&user));
+        }
+        session::start_upkeep(&user);
+        Ok(user)
+    }
+
+    /// Rolls back an open transaction (Internal, cause SessionLost), logs
+    /// off, publishes `SessionClosed`.
+    pub async fn close_session(&self, id: SessionId) {
+        self.close_session_as(id, &format!("-- close session {id}")).await;
+    }
+
+    /// [`Connection::close_session`], logging `label` (why the pool closed it).
+    pub(crate) async fn close_session_as(&self, id: SessionId, label: &str) {
+        // A terminal closes with its tab (`close_terminal`), never here.
+        let Some(user) = self.pool_session(id) else { return };
+        user.close(CLOSE_DRAIN, label).await;
+        // Only this instance: a session opened meanwhile may reuse the id.
+        let removed = {
+            let mut sessions = self.sessions.write();
+            let before = sessions.len();
+            sessions.retain(|s| !Arc::ptr_eq(s, &user));
+            self.shared.registry.write().retain(|s| s.upgrade().is_some_and(|s| !Arc::ptr_eq(&s, &user)));
+            sessions.len() != before
+        };
+        if !removed {
+            return;
+        }
+        self.shared.fanout.publish(ConnectionEvent::SessionClosed { session: id });
+    }
+
+    /// Reconnects every lost session, terminals' included (the status bar's
+    /// Reconnect: an explicit user action).
+    pub async fn reconnect_lost(&self) -> Result<(), ConnectError> {
+        let mut first_err = None;
+        let all: Vec<Arc<UserSession>> = self.sessions().into_iter().chain(self.terminals.read().iter().cloned()).collect();
+        for s in all {
+            if matches!(s.snapshot().link, Link::Lost) {
+                if let Err(e) = s.reconnect_staged(|_, _| {}).await {
+                    first_err.get_or_insert(e);
+                }
+            }
+        }
+        first_err.map_or(Ok(()), Err)
+    }
+
+    /// Every change of the connection from now on (see [`ConnectionEvents`]).
+    pub fn events(&self) -> ConnectionEvents {
+        // Held to the registration: a session opening meanwhile publishes
+        // its SessionOpened either before (listed here) or after (received).
+        // Terminals' sessions are listed too (their transactions and links
+        // are projected like the pool's). Lock order: sessions, terminals.
+        let sessions = self.sessions.read();
+        let terminals = self.terminals.read();
+        let sessions: Vec<Arc<UserSession>> = sessions.iter().chain(terminals.iter()).cloned().collect();
+        // Every session's snapshot, the pool's and the registration happen
+        // under their locks, so no event of theirs falls in between (lock
+        // order: sessions, then the pool, then the fanout).
+        let mut first = vec![ConnectionEvent::Capabilities(self.capabilities())];
+        fn subscribe_under(
+            sessions: &[Arc<UserSession>],
+            first: &mut Vec<ConnectionEvent>,
+            shared: &Shared,
+        ) -> ConnectionEvents {
+            match sessions.split_first() {
+                None => {
+                    let pool = shared.pool.lock();
+                    let ui = shared.ui.lock();
+                    first.push(ConnectionEvent::Pool(pool.published().clone()));
+                    first.push(ConnectionEvent::UiConnection(ui.clone()));
+                    shared.fanout.subscribe(std::mem::take(first))
+                }
+                Some((s, rest)) => s.actor.with_snapshot(|snap| {
+                    first.push(ConnectionEvent::SessionOpened { session: s.id, info: s.server_info() });
+                    first.push(ConnectionEvent::Session { session: s.id, event: SessionEvent::State(snap.clone()) });
+                    subscribe_under(rest, first, shared)
+                }),
+            }
+        }
+        subscribe_under(&sessions, &mut first, &self.shared)
+    }
+
+    /// Records every user statement run on this connection in `history`.
+    pub fn set_history(&self, history: Option<Arc<History>>) {
+        *self.shared.history.lock() = history;
+    }
+
+    /// Confirm commits on or off without reconnecting (the terminal's
+    /// Autocommit checkbox, 13 Dec): from each session's next statement.
+    /// A transaction already open stays open. Production confirms anyway.
+    pub fn set_confirm_commits(&self, on: bool) {
+        self.shared.confirm_commits.store(on, std::sync::atomic::Ordering::Relaxed);
+    }
+
+    /// The flag [`Connection::set_confirm_commits`] last set (not counting
+    /// Production).
+    pub fn confirm_commits_flag(&self) -> bool {
+        self.shared.confirm_commits.load(std::sync::atomic::Ordering::Relaxed)
+    }
+
+    /// The server certificate seen while connecting, when TLS was used.
+    pub fn server_certificate(&self) -> Option<CertInfo> {
+        self.shared.transport.read().cert.clone()
+    }
+
+    /// Cancels every unfinished run and waits for the drains (at most 5 s),
+    /// then rolls back open transactions and logs off every session; closes
+    /// the lanes. Past the drain, the sockets are closed.
+    pub async fn close(&self) {
+        let started = Instant::now();
+        // After an open under way; none starts later.
+        let mut closing = self.opening.lock().await;
+        *closing = true;
+        self.shared.pool_close();
+        if let Some(t) = self.reaper.lock().take() {
+            t.abort();
+        }
+        let mut sessions = self.sessions();
+        sessions.extend(self.terminals.write().drain(..));
+        for s in &sessions {
+            s.abandon_runs();
+        }
+        let deadline = Instant::now() + CLOSE_DRAIN;
+        futures::future::join_all(
+            sessions.iter().map(|s| s.close(deadline.saturating_duration_since(Instant::now()), "-- disconnect")),
+        )
+        .await;
+        if let Some(t) = self.upkeep.lock().take() {
+            t.abort();
+        }
+        self.shared.meta.close().await;
+        self.shared.control.close().await;
+        self.shared.transport.write().tunnel.take();
+        for s in &sessions {
+            self.shared.fanout.publish(ConnectionEvent::SessionClosed { session: s.id });
+        }
+        self.tracer.record(Origin::Internal, "-- disconnect", started, Ok("closed".into()));
+        self.shared.fanout.close();
+    }
+
+    /// A ready-to-run preview query for a table, in this engine's dialect.
+    pub fn preview_sql(&self, obj: &DbObject, limit: usize) -> String {
+        preview_sql(self.engine(), obj, limit)
+    }
+
+    // -----------------------------------------------------------------------
+    // Metadata, through the scheduler
+    // -----------------------------------------------------------------------
+
+    fn submit<T>(
+        &self,
+        key: meta::MetaKey,
+        r: MetaRequest,
+        work: impl Fn(Arc<meta::MetaBackend>, Tracer) -> futures::future::BoxFuture<'static, Result<meta::MetaOutput>> + Send + Sync + 'static,
+        map: fn(meta::MetaOutput) -> Option<T>,
+    ) -> MetaTicket<T> {
+        let tracer = self.tracer.clone();
+        let work: meta::JobFn = Arc::new(move |b| work(b, tracer.clone()));
+        self.shared.meta.submit(key, r, work, map)
+    }
+
+    /// Tables, views and materialized views outside system schemas.
+    pub fn list_objects(&self, r: MetaRequest) -> MetaTicket<Arc<Vec<DbObject>>> {
+        self.submit(
+            meta::MetaKey::Objects,
+            r,
+            |b, t| {
+                Box::pin(async move {
+                    let v = match &*b {
+                        meta::MetaBackend::Postgres(m) => m.list_objects(&t).await,
+                        meta::MetaBackend::MySql(m) => m.list_objects(&t).await,
+                        meta::MetaBackend::Oracle(m) => m.list_objects(&t).await,
+                        #[cfg(any(test, feature = "test-support"))]
+                        meta::MetaBackend::Fake => Ok(Vec::new()),
+                    }?;
+                    Ok(meta::MetaOutput::Objects(Arc::new(v)))
+                })
+            },
+            |o| match o {
+                meta::MetaOutput::Objects(v) => Some(v),
+                _ => None,
+            },
+        )
+    }
+
+    /// The columns of one table or view.
+    pub fn list_columns(&self, schema: &str, table: &str, r: MetaRequest) -> MetaTicket<Arc<Vec<ColumnInfo>>> {
+        self.shared.list_columns(schema, table, r)
+    }
+
+    /// Every column of `schema`, or of every user schema (`None`), in one
+    /// dictionary query (phase 14f): `(schema, table, column)`, ordered by
+    /// schema, table and column position. System schemas are left out, as
+    /// in [`Connection::list_objects`]. On Oracle before 23ai the defaults
+    /// are not read (`None`).
+    pub fn all_columns(&self, schema: Option<&str>, r: MetaRequest) -> MetaTicket<Arc<Vec<CatalogColumn>>> {
+        let s = schema.map(str::to_string);
+        self.submit(
+            meta::MetaKey::AllColumns(s.clone()),
+            r,
+            move |b, t| {
+                let s = s.clone();
+                Box::pin(async move {
+                    let v = match &*b {
+                        meta::MetaBackend::Postgres(m) => m.all_columns(s.as_deref(), &t).await,
+                        meta::MetaBackend::MySql(m) => m.all_columns(s.as_deref(), &t).await,
+                        meta::MetaBackend::Oracle(m) => m.all_columns(s.as_deref(), &t).await,
+                        #[cfg(any(test, feature = "test-support"))]
+                        meta::MetaBackend::Fake => Ok(Vec::new()),
+                    }?;
+                    Ok(meta::MetaOutput::AllColumns(Arc::new(v)))
+                })
+            },
+            |o| match o {
+                meta::MetaOutput::AllColumns(v) => Some(v),
+                _ => None,
+            },
+        )
+    }
+
+    /// Every foreign key whose referencing table is in `schema`, or in any
+    /// user schema (`None`), in one dictionary query (phase 14f), so the
+    /// keys that point at a table come from one call too. Multi-column keys
+    /// keep their column order. Ordered by schema, table and key name.
+    pub fn foreign_keys(&self, schema: Option<&str>, r: MetaRequest) -> MetaTicket<Arc<Vec<ForeignKey>>> {
+        let s = schema.map(str::to_string);
+        self.submit(
+            meta::MetaKey::ForeignKeys(s.clone()),
+            r,
+            move |b, t| {
+                let s = s.clone();
+                Box::pin(async move {
+                    let v = match &*b {
+                        meta::MetaBackend::Postgres(m) => m.foreign_keys(s.as_deref(), &t).await,
+                        meta::MetaBackend::MySql(m) => m.foreign_keys(s.as_deref(), &t).await,
+                        meta::MetaBackend::Oracle(m) => m.foreign_keys(s.as_deref(), &t).await,
+                        #[cfg(any(test, feature = "test-support"))]
+                        meta::MetaBackend::Fake => Ok(Vec::new()),
+                    }?;
+                    Ok(meta::MetaOutput::ForeignKeys(Arc::new(v)))
+                })
+            },
+            |o| match o {
+                meta::MetaOutput::ForeignKeys(v) => Some(v),
+                _ => None,
+            },
+        )
+    }
+
+    /// One part of a table's details, for the inspector tab that shows it:
+    /// on Oracle each part is its own dictionary queries, so only what is
+    /// looked at is read. The other engines read everything at once and
+    /// return every part. A DDL that could not be read is `Ok` with `ddl: Err`.
+    pub fn table_details_part(
+        &self,
+        schema: &str,
+        name: &str,
+        kind: ObjectKind,
+        part: DetailsPart,
+        r: MetaRequest,
+    ) -> MetaTicket<Arc<PartialDetails>> {
+        let (s, n) = (schema.to_string(), name.to_string());
+        let key_part = if self.engine().capabilities().details_by_part { part } else { DetailsPart::Columns };
+        self.submit(
+            meta::MetaKey::Part(s.clone(), n.clone(), kind, key_part),
+            r,
+            move |b, t| {
+                let (s, n) = (s.clone(), n.clone());
+                Box::pin(async move {
+                    let partial = match &*b {
+                        meta::MetaBackend::Postgres(m) => {
+                            let details = m.table_details(&s, &n, &t).await?;
+                            PartialDetails { details, parts: DetailsPart::ALL.to_vec() }
+                        }
+                        meta::MetaBackend::MySql(m) => {
+                            let details = m.table_details(&s, &n, &t).await?;
+                            PartialDetails { details, parts: DetailsPart::ALL.to_vec() }
+                        }
+                        #[cfg(any(test, feature = "test-support"))]
+                        meta::MetaBackend::Fake => PartialDetails { details: TableDetails::empty(&s, &n, kind), parts: vec![part] },
+                        meta::MetaBackend::Oracle(m) => {
+                            let mut details = TableDetails::empty(&s, &n, kind);
+                            match part {
+                                DetailsPart::Columns => {
+                                    (details.columns, details.row_estimate) = m.columns_part(&s, &n, &t).await?;
+                                }
+                                DetailsPart::Indexes => {
+                                    (details.indexes, details.size_bytes) = m.indexes_part(&s, &n, &t).await?;
+                                }
+                                DetailsPart::Constraints => details.constraints = m.constraints_part(&s, &n, &t).await?,
+                                DetailsPart::Ddl => details.ddl = m.ddl(&s, &n, kind, &t).await.map_err(|e| format!("{e:#}")),
+                            }
+                            PartialDetails { details, parts: vec![part] }
+                        }
+                    };
+                    Ok(meta::MetaOutput::Part(Arc::new(partial)))
+                })
+            },
+            |o| match o {
+                meta::MetaOutput::Part(v) => Some(v),
+                _ => None,
+            },
+        )
+    }
+
+    /// Databases on the server, for the "pick database" step. MySQL: its
+    /// databases (schemas); Oracle: the current container.
+    pub fn list_databases(&self, r: MetaRequest) -> MetaTicket<Arc<Vec<DatabaseInfo>>> {
+        let current = self.any_session().map(|s| s.server_info().current_database).unwrap_or_else(|| self.info.current_database.clone());
+        self.submit(
+            meta::MetaKey::Databases,
+            r,
+            move |b, t| {
+                let current = current.clone();
+                Box::pin(async move { Ok(meta::MetaOutput::Databases(Arc::new(meta::databases(&b, &current, &t).await?))) })
+            },
+            |o| match o {
+                meta::MetaOutput::Databases(v) => Some(v),
+                _ => None,
+            },
+        )
+    }
+
+    /// Schemas of database `db` with their table and view counts, for the
+    /// "pick schema" step. PostgreSQL reads another database through a
+    /// short-lived connection to it (as a metadata job); MySQL's schema is
+    /// the database itself; Oracle lists the users that own objects.
+    pub fn list_schemas(&self, db: &str, r: MetaRequest) -> MetaTicket<Arc<Vec<SchemaInfo>>> {
+        let current_schema = self.any_session().and_then(|s| s.current_schema());
+        let current_db = self.any_session().map(|s| s.server_info().current_database).unwrap_or_else(|| self.info.current_database.clone());
+        let db = db.to_string();
+        let shared = Arc::downgrade(&self.shared);
+        self.submit(
+            meta::MetaKey::Schemas(db.clone()),
+            r,
+            move |b, t| {
+                let (db, current_schema, current_db, shared) = (db.clone(), current_schema.clone(), current_db.clone(), shared.clone());
+                Box::pin(async move {
+                    let Some(shared) = shared.upgrade() else { anyhow::bail!("The connection was closed.") };
+                    let dial = shared.transport.read().dial();
+                    let list = meta::schemas(&b, &db, &current_db, current_schema.as_deref(), &dial, &t).await?;
+                    Ok(meta::MetaOutput::Schemas(Arc::new(list)))
+                })
+            },
+            |o| match o {
+                meta::MetaOutput::Schemas(v) => Some(v),
+                _ => None,
+            },
+        )
+    }
+}

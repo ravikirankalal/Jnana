@@ -1,0 +1,497 @@
+//! What a tab does with the result it shows: choosing which output is shown
+//! (and wiring its grid), the receipts the automation driver reads, the
+//! cell's right-click menu, Copy (rows, a column, a cell), the Raw text view
+//! and Export.
+//!
+//! Not here: how any of it is drawn (output bar, receipt, Copy and Export
+//! buttons, the Raw view's chrome: [`super::output_ui`]), the run that
+//! produced the output ([`super::run`]).
+
+use super::*;
+
+/// Which rows a copy takes.
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub(super) enum CopyScope {
+    /// The Copy menu's choice: the selected rows when there are any, unless
+    /// "All fetched rows" was picked.
+    Remembered,
+    Selected,
+}
+
+/// What the Raw view last showed, to know when to make its text again.
+#[derive(Clone, PartialEq, Eq)]
+pub(super) struct RawKey {
+    table: gpui_kit::EntityId,
+    revision: u64,
+    rows: usize,
+    format: TextFormat,
+    options: FormatOptions,
+}
+
+impl QueryTab {
+    pub(super) fn select_output(&mut self, ix: usize, window: &mut Window, cx: &mut Context<Self>) {
+        self.selected_output = ix;
+        self.context_menu = None;
+        self.table_subscription = self.selected_table().map(|table| {
+            cx.subscribe_in(&table, window, |this, table, event: &TableEvent, window, cx| match event {
+                TableEvent::RightClickedCell(_, _) => this.open_cell_menu(table.clone(), window, cx),
+                // Edit mode: a double click types into the cell.
+                TableEvent::DoubleClickedCell(row, col) => {
+                    let (row, col) = (*row, *col);
+                    this.results_ui.update(cx, |c, cx| c.on_double_click(row, col, window, cx));
+                }
+                // Esc in the grid clears the picked rows with the selection.
+                TableEvent::ClearSelection => {
+                    table.update(cx, |t, cx| {
+                        t.delegate_mut().clear_picked();
+                        cx.notify();
+                    });
+                    cx.notify();
+                }
+                _ => cx.notify(),
+            })
+        });
+        // The controls around the grid follow the result shown (the kept
+        // rows of an earlier run, while this one failed without any).
+        if let Some(table) = self.selected_table()
+            && let Some(output) = self.shown_output()
+        {
+            let from_table = self.results_from_table_query();
+            let (statement, sql, engine) = (output.statement, output.sql.clone(), output.engine);
+            let connection = self.connection(cx);
+            self.results_ui.update(cx, |c, cx| c.attach(&table, from_table, statement, sql, engine, connection, window, cx));
+        }
+        cx.notify();
+    }
+
+    /// The result the grid area shows: this run's selected output, or the
+    /// rows kept from an earlier run while the last run failed without any
+    /// of its own (phase 23).
+    pub(super) fn shown_output(&self) -> Option<&StatementOutput> {
+        if self.stale { self.kept.as_ref() } else { self.outputs.get(self.selected_output) }
+    }
+
+    pub(super) fn selected_table(&self) -> Option<Entity<TableState<ResultsGrid>>> {
+        match &self.shown_output()?.body {
+            OutputBody::Rows(t) => Some(t.clone()),
+            _ => None,
+        }
+    }
+
+    /// The grid of the result shown, if it has rows (read by the automation
+    /// driver).
+    pub fn shown_results(&self) -> Option<Entity<TableState<ResultsGrid>>> {
+        self.selected_table()
+    }
+
+    /// Each statement's output of the last run, as its receipt tells it, and
+    /// which one is shown (read by the automation driver).
+    pub fn output_receipts(&self, cx: &App) -> (Vec<OutputReceipt>, usize) {
+        let receipts = self
+            .outputs
+            .iter()
+            .map(|o| {
+                let (body, rows, affected) = match &o.body {
+                    OutputBody::Pending => ("pending", None, None),
+                    OutputBody::Rows(t) => ("rows", Some(t.read(cx).delegate().row_count()), None),
+                    OutputBody::Affected(n) => ("affected", None, Some(*n)),
+                    OutputBody::Error => ("error", None, None),
+                };
+                let error = o.error.as_deref().map(|e| jnana_db::error::DbError::parse(o.engine, e));
+                let error_text = o.error.as_deref().map(|e| jnana_db::error::without_position(e).into_owned());
+                let grid = match &o.body {
+                    OutputBody::Rows(t) => Some(t.clone()),
+                    _ => None,
+                };
+                let output = o.notices.iter().filter(|n| n.severity == messages::OUTPUT_SEVERITY).map(|n| n.message.clone()).collect();
+                OutputReceipt { sql: o.sql.clone(), statement: o.statement, elapsed: o.elapsed, body, rows, affected, error, error_text, grid, notices: o.notices.clone(), output }
+            })
+            .collect();
+        (receipts, self.selected_output)
+    }
+
+    fn open_cell_menu(&mut self, table: Entity<TableState<ResultsGrid>>, window: &mut Window, cx: &mut Context<Self>) {
+        let focus = table.focus_handle(cx);
+        // The column right-clicked, unless it is the row-number column.
+        let column = {
+            let state = table.read(cx);
+            let grid = state.delegate();
+            state
+                .right_clicked_cell()
+                .and_then(|(_, col)| grid.data_col(col))
+                .map(|c| (c, grid.is_pinned(c), grid.column_name(c).unwrap_or_default().to_string()))
+        };
+        // Filter by / Exclude the right-clicked value (a fetched cell only),
+        // read before the selection moves (that clears the right-click),
+        // and in edit mode Set to NULL.
+        let (filter_column, filter_value, null_cell) = {
+            let state = table.read(cx);
+            let grid = state.delegate();
+            match state.right_clicked_cell().and_then(|(row, col)| Some((row, col, grid.data_col(col)?))) {
+                Some((row, col, c)) => (
+                    grid.data_row(row).and_then(|_| grid.columns().get(c).cloned()),
+                    grid.value(row, c).map(str::to_string),
+                    grid.is_editing().then_some((row, col, grid.data_row(row).is_some() && grid.columns().get(c).is_some_and(|column| self.results_ui.read(cx).is_not_null(&column.name)))),
+                ),
+                None => (None, None, None),
+            }
+        };
+        // The grid selects what was right-clicked, so the copy actions act on
+        // it; a click inside the picked rows keeps them for "Copy N rows".
+        if let Some((row, col)) = table.read(cx).right_clicked_cell() {
+            table.update(cx, |t, cx| {
+                if !t.delegate().is_picked(row) {
+                    t.delegate_mut().clear_picked();
+                }
+                t.set_selected_cell(row, col, cx);
+            });
+        }
+        let rows = selected_rows(table.read(cx), true).len().max(1);
+        let rows_label = if rows == 1 { "row".to_string() } else { format!("{} rows", fmt::count(rows as u64)) };
+        let remembered = self.copy_format;
+        let this = cx.entity().downgrade();
+        let controls = self.results_ui.downgrade();
+        let menu = PopupMenu::build(window, cx, move |menu, window, cx| {
+            let copy_rows = this.clone();
+            let mut menu = crate::table_query::ResultsControls::cell_menu(
+                controls.clone(),
+                menu.action_context(focus.clone()),
+                filter_column.clone(),
+                filter_value.clone(),
+            );
+            if let Some((row, col, not_null)) = null_cell {
+                let controls = controls.clone();
+                // A NOT NULL column of a fetched row: offered, but off (the
+                // server would refuse it at Apply).
+                menu = menu
+                    .item(PopupMenuItem::new("Set to NULL").disabled(not_null).on_click(move |_, _, cx| {
+                        _ = controls.update(cx, |c, cx| c.set_null(row, col, cx));
+                    }))
+                    .separator();
+            }
+            let mut menu = menu
+                .menu("Copy value", Box::new(CopyCell))
+                .item(
+                    PopupMenuItem::new(format!("Copy {rows_label}")).action(Box::new(CopyResults)).on_click(move |_, window, cx| {
+                        _ = copy_rows.update(cx, |this, cx| this.copy_results(None, CopyScope::Selected, window, cx));
+                    }),
+                );
+            if let Some((c, _, name)) = &column {
+                let this = this.clone();
+                let c = *c;
+                menu = menu.item(PopupMenuItem::new(format!("Copy column \u{201c}{name}\u{201d}")).on_click(move |_, _, cx| {
+                    _ = this.update(cx, |this, cx| this.copy_column(c, cx));
+                }));
+            }
+            let formats = this.clone();
+            menu = menu.submenu(format!("Copy {rows_label} as"), window, cx, move |mut menu, _, _| {
+                for format in TextFormat::COPY_ORDER {
+                    let this = formats.clone();
+                    let item = PopupMenuItem::new(format.label())
+                        .when(format == remembered, |item| item.action(Box::new(CopyResults)))
+                        .on_click(move |_, window, cx| {
+                            _ = this.update(cx, |this, cx| this.copy_results(Some(format), CopyScope::Selected, window, cx));
+                        });
+                    menu = menu.item(item);
+                }
+                menu
+            });
+            menu = menu.separator();
+            if let Some((_, pinned, _)) = &column {
+                menu = menu.menu(crate::grid::pin_label(*pinned), Box::new(TogglePinColumn));
+            }
+            menu.menu("Show raw results", Box::new(ToggleRawResults))
+        });
+        menu.focus_handle(cx).focus(window, cx);
+        let subscription = cx.subscribe_in(&menu, window, |this, _, _: &DismissEvent, _, cx| {
+            this.context_menu = None;
+            cx.notify();
+        });
+        self.context_menu = Some(OpenMenu { menu, position: self.right_click_at.get(), _subscription: subscription });
+        cx.notify();
+    }
+
+    // -----------------------------------------------------------------------
+    // Copy and the Raw view
+    // -----------------------------------------------------------------------
+
+    fn copy_options(&self) -> FormatOptions {
+        FormatOptions { header: self.copy_header, null_as_empty: self.copy_null_as_empty, ..FormatOptions::default() }
+    }
+
+    /// The shown result's rows (with its source table for INSERTs) and the
+    /// selected view rows.
+    fn shown_rows(&self, with_cell: bool, cx: &App) -> Option<(ResultRows, Vec<usize>)> {
+        let table = self.selected_table()?;
+        let output = self.outputs.get(self.selected_output)?;
+        let state = table.read(cx);
+        let rows = state.delegate().export_rows().with_source(export_table_name(&output.sql, output.engine), output.engine);
+        Some((rows, selected_rows(state, with_cell)))
+    }
+
+    /// Copies the shown result as `format` (else the format last chosen,
+    /// which `format` then becomes) and says so on the Copy button.
+    pub(super) fn copy_results(&mut self, format: Option<TextFormat>, scope: CopyScope, window: &mut Window, cx: &mut Context<Self>) {
+        let _ = window;
+        if let Some(format) = format {
+            self.copy_format = format;
+        }
+        let format = self.copy_format;
+        let Some((rows, selected)) = self.shown_rows(scope == CopyScope::Selected, cx) else { return };
+        let use_selected = match scope {
+            CopyScope::Selected => true,
+            CopyScope::Remembered => self.copy_selected && !selected.is_empty(),
+        };
+        let rows = if use_selected {
+            if selected.is_empty() {
+                return;
+            }
+            rows.only(&selected)
+        } else {
+            rows
+        };
+        let text = rows.render(format, &self.copy_options());
+        cx.write_to_clipboard(ClipboardItem::new_string(text));
+        self.show_copied(rows.len(), format, cx);
+    }
+
+    fn show_copied(&mut self, rows: usize, format: TextFormat, cx: &mut Context<Self>) {
+        let label = format!(
+            "Copied {} row{} as {}",
+            fmt::count(rows as u64),
+            if rows == 1 { "" } else { "s" },
+            format.short_label()
+        );
+        let reset = cx.spawn(async move |this, cx| {
+            cx.background_executor().timer(COPIED_FOR).await;
+            _ = this.update(cx, |this, cx| {
+                this.copied = None;
+                cx.notify();
+            });
+        });
+        self.copied = Some((label.into(), reset));
+        cx.notify();
+    }
+
+    /// One column's values in the order shown, one per line.
+    fn copy_column(&mut self, c: usize, cx: &mut Context<Self>) {
+        let Some(table) = self.selected_table() else { return };
+        let text = table.read(cx).delegate().column_text(c);
+        cx.write_to_clipboard(ClipboardItem::new_string(text));
+    }
+
+    pub(super) fn on_copy_results(&mut self, _: &CopyResults, window: &mut Window, cx: &mut Context<Self>) {
+        if self.selected_table().is_none() {
+            cx.propagate();
+            return;
+        }
+        self.copy_results(None, CopyScope::Remembered, window, cx);
+    }
+
+    pub fn is_raw(&self) -> bool {
+        self.raw
+    }
+
+    /// Shows the selected result as text (in the format last chosen for this
+    /// tab), or the grid again.
+    pub fn toggle_raw(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        self.raw = !self.raw;
+        if self.raw {
+            self.output_kind = OutputKind::Results;
+            if self.panel == PanelSize::Collapsed {
+                self.panel = PanelSize::Normal;
+            }
+            if self.raw_editor.is_none() {
+                let wrap = self.raw_wrap;
+                self.raw_editor = Some(cx.new(|cx| {
+                    let mut editor = EditorState::new(window, cx).line_number(false).soft_wrap(wrap).folding(false);
+                    editor.set_scroll_beyond_last_line(None, window, cx);
+                    editor
+                }));
+            }
+        }
+        self.context_menu = None;
+        cx.notify();
+    }
+
+    pub(super) fn set_raw_format(&mut self, format: TextFormat, cx: &mut Context<Self>) {
+        self.raw_format = format;
+        cx.notify();
+    }
+
+    pub(super) fn toggle_raw_wrap(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        self.raw_wrap = !self.raw_wrap;
+        let wrap = self.raw_wrap;
+        if let Some(editor) = &self.raw_editor {
+            editor.update(cx, |editor, cx| editor.set_soft_wrap(wrap, window, cx));
+        }
+        cx.notify();
+    }
+
+    /// Makes the Raw view's text again when the result, its order, the format
+    /// or the copy options changed since it was last made.
+    pub(super) fn sync_raw(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let (Some(editor), Some(table)) = (self.raw_editor.clone(), self.selected_table()) else { return };
+        let grid = table.read(cx).delegate();
+        let key = RawKey {
+            table: table.entity_id(),
+            revision: grid.revision(),
+            rows: grid.row_count(),
+            format: self.raw_format,
+            options: self.copy_options(),
+        };
+        if self.raw_key.as_ref() == Some(&key) {
+            return;
+        }
+        let Some((rows, _)) = self.shown_rows(false, cx) else { return };
+        let text = rows.render(self.raw_format, &key.options);
+        self.raw_bytes = text.len();
+        editor.update(cx, |editor, cx| editor.set_value(text, window, cx));
+        self.raw_key = Some(key);
+    }
+
+    /// Copy all in the Raw view: the text shown.
+    pub(super) fn copy_raw(&mut self, cx: &mut Context<Self>) {
+        let Some((rows, _)) = self.shown_rows(false, cx) else { return };
+        let format = self.raw_format;
+        cx.write_to_clipboard(ClipboardItem::new_string(rows.render(format, &self.copy_options())));
+        self.show_copied(rows.len(), format, cx);
+    }
+
+    /// Asks where to save, then formats and writes the shown result off the
+    /// UI thread. The rows are shared with the grid, not copied.
+    pub fn export(&mut self, format: ExportFormat, window: &mut Window, cx: &mut Context<Self>) {
+        let Some(table) = self.selected_table() else { return };
+        if self.exporting {
+            return;
+        }
+        let Some(output) = self.outputs.get(self.selected_output) else { return };
+        let rows = table.read(cx).delegate().export_rows().with_source(export_table_name(&output.sql, output.engine), output.engine);
+        let directory = std::env::var_os("HOME").map(PathBuf::from).or_else(|| std::env::current_dir().ok()).unwrap_or_default();
+        let name = format!("{}.{}", file_stem(&self.title), format.extension());
+        let path = cx.prompt_for_new_path(&directory, Some(&name));
+        self.exporting = true;
+        cx.spawn_in(window, async move |this, cx| {
+            let outcome = match path.await {
+                Ok(Ok(Some(path))) => {
+                    let count = rows.len();
+                    let written = cx
+                        .background_spawn(async move {
+                            std::fs::write(&path, format.render(&rows)).map(|()| path)
+                        })
+                        .await;
+                    let rows = count;
+                    Some(match written {
+                        Ok(path) => Notification::success(format!(
+                            "Exported {} row{} to {}",
+                            fmt::count(rows as u64),
+                            if rows == 1 { "" } else { "s" },
+                            path.display()
+                        )),
+                        Err(e) => Notification::error(format!("Couldn’t export: {e}")),
+                    })
+                }
+                // No save dialog on this system (e.g. Linux without a desktop
+                // portal): save next to the user's other downloads instead.
+                Ok(Err(_)) => {
+                    let count = rows.len();
+                    let written = cx
+                        .background_spawn(async move {
+                            let path = fallback_export_path(&directory, &name);
+                            std::fs::write(&path, format.render(&rows)).map(|()| path)
+                        })
+                        .await;
+                    Some(match written {
+                        Ok(path) => Notification::success(format!(
+                            "Exported {} row{} to {}",
+                            fmt::count(count as u64),
+                            if count == 1 { "" } else { "s" },
+                            path.display()
+                        )),
+                        Err(e) => Notification::error(format!("Couldn’t export: {e}")),
+                    })
+                }
+                _ => None, // cancelled
+            };
+            _ = this.update_in(cx, |this, window, cx| {
+                this.exporting = false;
+                if let Some(note) = outcome {
+                    window.push_notification(note, cx);
+                }
+                cx.notify();
+            });
+        })
+        .detach();
+        cx.notify();
+    }
+
+    pub(super) fn copy_cell(&mut self, _: &CopyCell, _: &mut Window, cx: &mut Context<Self>) {
+        let Some(table) = self.selected_table() else { return };
+        let state = table.read(cx);
+        let grid = state.delegate();
+        let text = match state.selected_cell() {
+            Some((row, col)) => match grid.data_col(col) {
+                Some(c) => grid.value(row, c).unwrap_or_default().to_string(),
+                None => grid.row_tsv(row),
+            },
+            None => match state.selected_row() {
+                Some(row) => grid.row_tsv(row),
+                None => return,
+            },
+        };
+        cx.write_to_clipboard(ClipboardItem::new_string(text));
+    }
+
+    /// ⇧⌘C in the grid (bound to Copy row there, as in Activity): copies like
+    /// Copy results.
+    pub(super) fn copy_row(&mut self, _: &CopyRow, window: &mut Window, cx: &mut Context<Self>) {
+        self.copy_results(None, CopyScope::Remembered, window, cx);
+    }
+
+    /// Pins the selected cell's column, or unpins it.
+    pub(super) fn toggle_pin_column(&mut self, _: &TogglePinColumn, _: &mut Window, cx: &mut Context<Self>) {
+        let Some(table) = self.selected_table() else { return };
+        table.update(cx, |state, cx| {
+            let Some(c) = state.selected_cell().and_then(|(_, col)| state.delegate().data_col(col)) else { return };
+            ResultsGrid::change_pins(state, cx, |grid| grid.toggle_pin(c));
+        });
+    }
+}
+
+/// The selected view rows, in the order shown: the rows picked with Shift or
+/// Ctrl/⌘ clicks, else the table's selected row. A single selected cell is
+/// not a row selection unless `with_cell` (the cell menu's "Copy row").
+pub(super) fn selected_rows(state: &TableState<ResultsGrid>, with_cell: bool) -> Vec<usize> {
+    let picked = state.delegate().picked_rows();
+    if !picked.is_empty() {
+        return picked;
+    }
+    let cell_row = with_cell.then(|| state.selected_cell().map(|(row, _)| row)).flatten();
+    state.selected_row().or(cell_row).into_iter().collect()
+}
+
+/// Where an export goes when no save dialog can be shown: `Downloads` in the
+/// home folder when it exists, else the home folder, never over a file.
+fn fallback_export_path(home: &std::path::Path, name: &str) -> PathBuf {
+    let downloads = home.join("Downloads");
+    let dir = if downloads.is_dir() { downloads } else { home.to_path_buf() };
+    let path = dir.join(name);
+    if !path.exists() {
+        return path;
+    }
+    let (stem, ext) = name.rsplit_once('.').unwrap_or((name, ""));
+    (2..)
+        .map(|n| dir.join(if ext.is_empty() { format!("{stem} ({n})") } else { format!("{stem} ({n}).{ext}") }))
+        .find(|p| !p.exists())
+        .unwrap_or(path)
+}
+
+/// A file name from a tab title: characters file systems reject become "-".
+pub(super) fn file_stem(title: &str) -> String {
+    let stem: String = title
+        .chars()
+        .map(|c| if matches!(c, '/' | '\\' | ':' | '*' | '?' | '"' | '<' | '>' | '|') || c.is_control() { '-' } else { c })
+        .collect();
+    let stem = stem.trim().trim_matches('.').to_string();
+    if stem.is_empty() { "results".into() } else { stem }
+}

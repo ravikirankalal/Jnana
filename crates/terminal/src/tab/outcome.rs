@@ -1,0 +1,333 @@
+//! What a run leaves in its block: result lines taken from a statement,
+//! refusal and gate lines, a block's end (marks, times, the spool file) and
+//! the debounced save of the transcript.
+//!
+//! Not here: starting or cancelling a run (`launch.rs`), the async steps
+//! (`run.rs`), the confirmation card's answers (`tab.rs`), the per-block
+//! transaction state (`block/transaction.rs`) and the saved-file format
+//! (`store.rs`).
+
+use super::*;
+
+impl TerminalTab {
+    pub(super) fn push_lines(&mut self, id: u64, lines: Vec<Line>, outcome: Mark, cx: &mut Context<Self>) {
+        if let Some(r) = self.running.as_mut().filter(|r| r.block == id) {
+            r.outcome = worse(r.outcome, outcome);
+        }
+        if let Some(b) = self.block_mut(id) {
+            b.lines.extend(lines);
+        }
+        self.follow(cx);
+        cx.notify();
+    }
+
+    pub(super) fn finish(&mut self, id: u64, window: &mut Window, cx: &mut Context<Self>) {
+        let Some(running) = self.running.take_if(|r| r.block == id) else { return };
+        let mark = if running.cancelling {
+            Mark::Cancelled
+        } else if self.confirm.as_ref().is_some_and(|c| c.block == id) {
+            Mark::Refused
+        } else {
+            running.outcome
+        };
+        // Run 8: what the user waited, the server's time kept beside it.
+        self.stamp_times(&running);
+        self.end_block(id, mark, cx);
+        // Canvas P12–P14: your one-write transaction's end joins its block.
+        let by_bar = self.end_by_bar.take();
+        if mark == Mark::Ok {
+            self.join_txn_end(id, by_bar, cx);
+        }
+        // The gate sits under the block that opened the transaction.
+        match self.txn(cx) {
+            // (The block's own id, unless it just joined another.)
+            Some(_) if self.txn_block.is_none() => self.txn_block = Some(if self.blocks.iter().any(|b| b.id == id) { id } else { self.blocks.last().map_or(id, |b| b.id) }),
+            Some(_) => {}
+            None => self.txn_block = None,
+        }
+        if let Some(text) = self.put_back.take() {
+            self.set_input(&text, window, cx);
+        }
+        // A block stopped at Jnana's question stops the input: the split
+        // input's later statements never run (they're kept as not run).
+        if let Some(c) = self.confirm.as_mut().filter(|c| c.block == id)
+            && !self.rest.is_empty()
+        {
+            c.not_run.extend(self.rest.drain(..).map(|p| p.input));
+        }
+        // The next statement of a split input (not after Esc or a stop:
+        // those cleared it).
+        if mark != Mark::Cancelled
+            && let Some(next) = self.rest.pop_front()
+        {
+            self.launch_pending(next, window, cx);
+            return;
+        }
+        // The sheet's next command (Reset runs one block per command).
+        if let Some(command) = self.settings_queue.pop_front() {
+            self.launch_as(command, true, window, cx);
+            return;
+        }
+        // An automatic COMMIT ended (its line goes up), or one waited for
+        // this run (e.g. a statement the user said Run anyway to).
+        let waited = self.auto_commit.is_some();
+        if waited {
+            self.auto_commit_after(id, mark == Mark::Ok, window, cx);
+        }
+        // 13 Dec: "Always allow my commits" is gone from the terminal; the
+        // prompt's Autocommit checkbox (Confirm commits off) is the switch.
+        if self.focus.contains_focused(window, cx) {
+            self.focus_prompt(window, cx);
+        }
+    }
+
+    /// Adds one statement's send-to-answer time, and the rows it returned,
+    /// to block `id`'s run.
+    pub(super) fn add_answered(&mut self, id: u64, spent: Duration, answer: Option<&Gated<StatementResult>>) {
+        if let Some(r) = self.running.as_mut().filter(|r| r.block == id) {
+            r.answered += spent;
+            if let Some(Gated::Ran(StatementResult { outcome: jnana_db::Outcome::Rows(rows), .. })) = answer {
+                r.rows += rows.row_count();
+            }
+        }
+    }
+
+    /// Run 8: the time a run's block shows is what the user waited, from
+    /// ↵ (an agent's: from when it was sent) to its last line on screen;
+    /// the server's own time stays as data (`Block::server`) and, with
+    /// where the rest went, in the time's tooltip.
+    pub(super) fn stamp_times(&mut self, running: &Running) {
+        let held = running.held.as_ref().map(|(d, _)| *d);
+        let waited = running.started.elapsed() + held.unwrap_or_default();
+        let timing = block::RunTiming {
+            server: running.server,
+            before_send: running.sent.map(|s| s.saturating_duration_since(running.started)).unwrap_or_default(),
+            answered: running.answered,
+            rows: running.rows,
+            held: running.held.as_ref().map(|(d, why)| (*d, why.to_string())),
+        };
+        if let Some(b) = self.block_mut(running.block) {
+            b.elapsed = waited;
+            b.server = running.server;
+            b.held = held;
+            b.took = timing.words(waited);
+        }
+    }
+
+    /// Adds a statement's server time to block `id`'s run.
+    pub(super) fn add_server_time(&mut self, id: u64, spent: Duration) {
+        if let Some(r) = self.running.as_mut().filter(|r| r.block == id) {
+            r.server = Some(r.server.unwrap_or_default() + spent);
+        }
+    }
+
+    pub(super) fn end_block(&mut self, id: u64, mark: Mark, cx: &mut Context<Self>) {
+        let spool = self.spool.clone();
+        let echoes = self.console.spool_echoes();
+        let by_code_run = self.collab.code_run_stopped.take_if(|b| *b == id).is_some();
+        let Some(b) = self.block_mut(id) else { return };
+        b.mark = mark;
+        if mark == Mark::Cancelled {
+            b.lines.push(Line::muted(if by_code_run { code_run::STOPPED_LINE } else { "Cancelled." }));
+        }
+        let now = chrono::Local::now();
+        b.finished = Some(now);
+        // The output file gets what the block shows: mysql's tee and
+        // SQL*Plus's SPOOL put the prompt and input first; psql's `\o`
+        // writes the output alone (nothing when there is none). `\o`
+        // itself isn't written.
+        let (elapsed, text) = (b.elapsed, spool_text(&b.prompt, &b.input, &b.output_text(), echoes));
+        let writes_spool = text.is_some() && !b.files().iter().any(|f| Some(f) == spool.as_ref());
+        let text = text.unwrap_or_default();
+        if let Some(path) = spool.filter(|_| writes_spool)
+            && let Err(e) = files::append_output(&path, &text)
+        {
+            self.push_lines(id, vec![Line::new(LineKind::Error, format!("Could not write to {}: {e}", path.display()))], Mark::Ok, cx);
+        }
+        self.last_run = Some((mark, elapsed, now));
+        // Once, at the end: its end state and its time (ER5).
+        let end = match mark {
+            Mark::Ok => self.block_index(id).and_then(|ix| self.block_txn(ix, &self.blocks[ix], cx).0).map_or("Done", |s| s.words()),
+            Mark::Error => "Failed",
+            Mark::Cancelled => "Cancelled",
+            Mark::Refused => "Refused",
+            Mark::Running => "Running",
+        };
+        self.announced.push(format!("{end} · {}", prompt::duration(elapsed)));
+        self.save(cx);
+        cx.emit(TerminalEvent::RunningChanged);
+        cx.emit(TerminalEvent::StateChanged);
+        cx.notify();
+    }
+
+    /// Saves the terminal (Run 8: debounced and off the UI thread). Saves
+    /// within `SAVE_AFTER` of the first become one write, taken when it
+    /// is due; close and quit write at once ([`Self::write_saved`]).
+    pub(super) fn save(&mut self, cx: &mut Context<Self>) {
+        if self.save_due.is_some() {
+            return;
+        }
+        self.save_due = Some(cx.spawn(async move |this, cx| {
+            cx.background_executor().timer(SAVE_AFTER).await;
+            _ = this.update(cx, |t, cx| t.write_saved(false, cx));
+        }));
+    }
+
+    /// Writes the saved terminal now: copied here, then written in the
+    /// background (`wait` false), or before returning (close, quit). A
+    /// pending debounced save is folded in.
+    pub fn write_saved(&mut self, wait: bool, cx: &mut Context<Self>) {
+        self.save_due = None;
+        // An agent's terminal comes back with its connection too (14l).
+        let ticket = self.writer.ticket();
+        let (path, saved) = store::snapshot(self.id, &self.blocks, &self.recall, Some(&self.cwd), Some(self.console.snapshot()), store::Display { colour_results: self.colour_results }, cx);
+        let writer = self.writer.clone();
+        if wait {
+            writer.write(ticket, &path, &saved);
+        } else {
+            cx.background_spawn(async move {
+                writer.write(ticket, &path, &saved);
+            })
+            .detach();
+        }
+    }
+
+    /// Forgets the saved blocks (the tab was closed, not the app): a save
+    /// still due, or being written, never brings the file back.
+    pub fn forget(&mut self, cx: &mut Context<Self>) {
+        self.save_due = None;
+        self.writer.forget(&store::file(self.id, cx));
+    }
+
+    pub fn last_run(&self) -> Option<(Mark, Duration, chrono::DateTime<chrono::Local>)> {
+        self.last_run
+    }
+
+    /// What the engine's client prints for `sql` ending well with no rows
+    /// ("ROLLBACK" in psql, "Rollback complete." in SQL*Plus): the lines of
+    /// a statement Jnana sent outside a block (QA Run 3, B9: its automatic
+    /// rollback).
+    pub(super) fn client_lines_for(&self, sql: &str) -> Vec<Line> {
+        let r = StatementResult {
+            sql: sql.to_string(),
+            outcome: Outcome::Affected(0),
+            elapsed: std::time::Duration::ZERO,
+            error_kind: None,
+            note: None,
+            kind: jnana_db::StatementKind::Write,
+            warnings: 0,
+            sent: None,
+        };
+        let mut prev = None;
+        self.console
+            .format_lines(&r, false)
+            .into_iter()
+            .map(|l| {
+                let role = l.role;
+                let line = messages::result_line(l, false, prev);
+                prev = Some(role);
+                line
+            })
+            .collect()
+    }
+
+    /// Writes a statement's result into block `id`, with what follows it
+    /// (DBMS_OUTPUT before, mysql warnings after); the table, the mark and
+    /// what to do next.
+    pub(super) fn take_result(&mut self, id: u64, r: &StatementResult, expanded: bool, in_txn: bool, cx: &mut Context<Self>) -> (Vec<Line>, Mark, OnError) {
+        let failed = matches!(r.outcome, Outcome::Error(_) | Outcome::Unknown(_));
+        let on_error = self.console.observe(r, in_txn);
+        let formatted = self.console.format_lines(r, expanded);
+        // "Ran as: …" (Oracle's LIMIT rewrite) says what was sent, so it
+        // comes first, muted italic; the other notes follow the result, one
+        // line each, labelled.
+        let notes: Vec<&str> = r.note.as_deref().map(|n| n.lines().collect()).unwrap_or_default();
+        let (ran_as, notes): (Vec<&str>, Vec<&str>) = notes.into_iter().partition(|n| n.starts_with("Ran as"));
+        let mut lines: Vec<Line> = ran_as.into_iter().map(|n| Line::new(LineKind::Muted, n).with_look(Look::RanAs)).collect();
+        let empty = formatted.iter().all(|l| l.text.is_empty());
+        if !empty {
+            // Substitution's "Ran as: …" (`:var`, `&var`) is muted italic,
+            // as the LIMIT note is; the result follows, each part as the
+            // console says it is.
+            let texts: Vec<&str> = formatted.iter().map(|l| l.text.as_str()).collect();
+            let shown = ran_as_lines(&texts);
+            let mut prev = None;
+            for (i, l) in formatted.into_iter().enumerate() {
+                let role = l.role;
+                lines.push(if i < shown { Line::new(LineKind::Muted, l.text).with_look(Look::RanAs) } else { messages::result_line(l, failed, prev) });
+                prev = Some(role);
+            }
+            if failed {
+                messages::mark_error(&mut lines);
+                // MariaDB / MySQL print no statement or caret: drawn here
+                // from "near '…'", not written to files.
+                if self.engine == Engine::MySql
+                    && let Some(message) = lines.iter().find(|l| l.text.contains(" near '")).map(|l| l.text.clone())
+                {
+                    lines.extend(messages::near_lines(&message, &r.sql));
+                }
+            }
+        }
+        lines.extend(notes.into_iter().map(messages::note_line));
+        let engine = self.engine;
+        if let Some(b) = self.block_mut(id) {
+            b.statements.push(r.sql.clone());
+            b.record_sent(r);
+            if failed {
+                b.record_error(r, engine);
+            }
+            if let Outcome::Rows(rows) = &r.outcome {
+                b.table = Some(Table::from_result(rows));
+            }
+            if let Some(n) = crate::block::rows_changed_by(&r.outcome, &r.sql, engine) {
+                b.affected.push(crate::block::Affected { statement: r.sql.clone(), rows: n });
+            }
+        }
+        let _ = cx;
+        (lines, if failed { Mark::Error } else { Mark::Ok }, on_error)
+    }
+
+    /// Refused: "Not run: {why}", then the alternative, else that nothing
+    /// was sent.
+    pub(super) fn refusal_lines(&self, why: &str, instead: &str, cx: &App) -> Vec<Line> {
+        let mut out = vec![Line::new(LineKind::Refused, format!("Not run: {why}"))];
+        out.push(if instead.is_empty() {
+            Line::muted(format!("Nothing was sent to {}.", self.connection_name(cx)))
+        } else {
+            Line::muted(instead.to_string())
+        });
+        out
+    }
+
+    pub(super) fn gate_lines(&mut self, id: u64, queued: &Queued, c: jnana_db::Confirmation, cx: &mut Context<Self>) -> Vec<Line> {
+        let name = self.connection_name(cx);
+        let engine = self.engine;
+        let open = match self.txn_shown(cx) {
+            TxnShown::Open { writes, uncounted } => Some((writes, uncounted)),
+            TxnShown::Idle | TxnShown::Failed => None,
+        };
+        let truncates = c.reasons.iter().any(|r| matches!(r, jnana_db::Reason::UnboundedWrite { verb, .. } if is_truncate(verb)));
+        let mut lines: Vec<Line> = c
+            .reasons
+            .iter()
+            // TRUNCATE's own line already says whether it can be rolled back.
+            // (With a transaction open, the question about committing it
+            // stays.)
+            .filter(|r| !(truncates && open.is_none() && matches!(r, jnana_db::Reason::ImplicitCommit { verb, .. } if is_truncate(verb))))
+            .map(|r| {
+                Line::new(
+                    LineKind::Note,
+                    match r {
+                        jnana_db::Reason::UnboundedWrite { verb, table } => unbounded_text(verb, table.as_deref(), engine),
+                        jnana_db::Reason::ImplicitCommit { verb, .. } => implicit_commit_text(verb, &name, open),
+                        jnana_db::Reason::AnalyzeRuns { verb } => format!("EXPLAIN ANALYZE runs the {verb}."),
+                    },
+                )
+            })
+            .collect();
+        lines.push(Line::muted(RUN_ANYWAY_HINT));
+        self.confirm = Some(PendingConfirm { block: id, queued: queued.clone(), token: c.token, left: 0, rest: VecDeque::new(), not_run: Vec::new() });
+        self.last_confirm = None;
+        lines
+    }
+}

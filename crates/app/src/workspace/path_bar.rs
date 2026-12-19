@@ -1,0 +1,314 @@
+//! What is under the query tab row: the path bar (connection / database /
+//! schema, the editor tools, Open as query) and the document body with the
+//! inspector at its right edge.
+//!
+//! Not here: the title bar and the tab row (tab_chrome.rs), the tab's own
+//! editor and output (jnana-query), the inspector's content (jnana-explorer).
+
+use super::*;
+
+impl Workspace {
+    /// Where the tab in front runs its statements, read like a file path:
+    /// connection / database / schema, and a table tab's table, the last
+    /// part brightest; the schema opens a menu that switches the session's
+    /// schema. The editor's tools (Format SQL, Word wrap, Find), then
+    /// Cancel, Explain and Run sit at the row's right end.
+    fn render_location(&self, window: &mut Window, cx: &mut Context<Self>) -> Option<AnyElement> {
+        let tab = self.active_tab()?.clone();
+        let id = tab.read(cx).connection(cx)?;
+        let connections = ConnectionRegistry::global(cx).read(cx);
+        let profile = connections.profile(id)?;
+        let connected = connections.connection(id).is_some();
+        let read_only: Option<SharedString> =
+            profile.read_only.then(|| format!("{} is read-only: statements that write are refused.", profile.display_name()).into());
+        // The tab's own query connection (the first open one until it runs).
+        let key = tab.read(cx).session_key_or_primary(cx).unwrap_or(SessionKey::first(id));
+        let current = connections.current_schema(key);
+        let choices = SchemaMenu::choices(id, current.as_ref(), cx);
+        // Run 8: a table or view tab shows the table's own location
+        // ("Shop / shop / lab / cart_lines"), never its session's schema
+        // (that session may be shared until the tab runs; it isn't switched).
+        let target = tab.read(cx).table_target().map(|t| (t.schema().clone(), t.name().clone()));
+        let shown_schema = target.as_ref().map(|(s, _)| s.clone()).or_else(|| current.clone());
+        let mut parts: Vec<SharedString> = vec![profile.display_name().into()];
+        let database_is_schema = shown_schema.as_ref().is_some_and(|s| s.eq_ignore_ascii_case(&profile.database));
+        if !profile.database.is_empty() && profile.database != profile.display_name() && !database_is_schema {
+            parts.push(profile.database.clone().into());
+        }
+        let theme = cx.theme().clone();
+        let show_schema = target.is_none() && connected && (current.is_some() || !choices.is_empty());
+        let table: Option<SharedString> = target.as_ref().map(|(_, name)| name.clone());
+        let last = parts.len() - 1;
+        let named = tab.read(cx).location_name().is_some();
+        let mut path = h_flex().flex_1().min_w_0().gap_1().items_center();
+        for (ix, part) in parts.into_iter().enumerate() {
+            if ix > 0 {
+                path = path.child("/");
+            }
+            let brightest = ix == last && !show_schema && table.is_none() && !named;
+            path = path.child(div().truncate().when(brightest, |d| d.text_color(theme.foreground)).child(part));
+        }
+        if show_schema {
+            let label: SharedString = current.clone().unwrap_or_else(|| "Schema".into());
+            let workspace = cx.entity().downgrade();
+            let hover = self.schema_hover.clone();
+            path = path.child("/").child(
+                Button::new("session-schema")
+                    .ghost()
+                    .xsmall()
+                    .label(label)
+                    .dropdown_caret(true)
+                    .accessibility_label("Schema for this session")
+                    .dropdown_menu(move |menu, window, cx| {
+                        let menu = menu.min_w(rems(16.25).to_pixels(window.rem_size()));
+                        // On the front tab's own session: a tab without one
+                        // attaches first, so another tab's session never changes.
+                        let ws = workspace.clone();
+                        let pick = Rc::new(move |name: SharedString, window: &mut Window, cx: &mut App| {
+                            let front = ws.upgrade().and_then(|ws| ws.read(cx).front_query());
+                            match front {
+                                Some(tab) if tab.read(cx).connection(cx) == Some(key.connection) => {
+                                    tab.update(cx, |tab, cx| tab.set_schema(name, window, cx));
+                                }
+                                _ => ConnectionRegistry::global(cx).update(cx, |c, cx| c.set_current_schema(key, name, cx)),
+                            }
+                            _ = ws.update(cx, |_, cx| cx.notify());
+                        });
+                        let menu = SchemaMenu::build(menu, key, current.clone(), &choices, &hover, pick);
+                        // "Make this the default" (phase 11f): sets Opens in.
+                        jnana_query::default_schema::menu_item(menu, key.connection, current.clone(), cx)
+                    })
+                    .on_open_change(jnana_ui::menu_open_tracker("the schema menu")),
+            );
+        }
+        if let Some(table) = table {
+            if let Some((schema, _)) = &target {
+                // Not a button: a table tab's schema is its table's own.
+                path = path.child("/").child(div().id("path-schema").test_support().aria_label(schema.clone()).truncate().child(schema.clone()));
+            }
+            path = path
+                .child("/")
+                .child(div().id("path-table").test_support().min_w_0().truncate().text_color(theme.foreground).child(table));
+        } else if let Some(name) = tab.read(cx).location_name() {
+            // Phase 12: a query or scratch tab's query name (its only
+            // statement's, else the one at the cursor), last and brightest.
+            path = path.child("/").child(
+                div().id("path-query").test_support().aria_label(name.clone()).min_w_0().truncate().text_color(theme.foreground).child(name),
+            );
+        } else if let Some(file) = scripts::tab_file(&tab, cx).filter(|_| !self.is_scratch_tab(&tab)) {
+            // A script: its file name, the whole path on hover. Not a scratch
+            // tab: its file is named by an id, and the row stays
+            // `connection / database` (DESIGN.md, module sweep).
+            let name: SharedString = file.file_name().map(|n| n.to_string_lossy().to_string()).unwrap_or_default().into();
+            let full: SharedString = file.display().to_string().into();
+            path = path.child("/").child(
+                div()
+                    .id("path-file")
+                    .test_support()
+                    .aria_label(name.clone())
+                    .min_w_0()
+                    .truncate()
+                    .text_color(theme.foreground)
+                    .tooltip(move |window, cx| Tooltip::new(full.clone()).build(window, cx))
+                    .child(name),
+            );
+        }
+        let (wrap, finding) = {
+            let tab = tab.read(cx);
+            (tab.is_word_wrap(), tab.is_find_open(cx))
+        };
+        // Phase 22 (TT3): a table tab has no editor, so no editor tools or
+        // Run file; its row ends with the tab's own actions (run time, Edit,
+        // Raw, Copy ▾, Export…), a divider, then Open as query.
+        let tools = if tab.read(cx).is_table_tab() {
+            let actions = tab.update(cx, |tab, cx| tab.render_path_actions(window, cx));
+            let has_actions = actions.is_some();
+            h_flex()
+                .flex_none()
+                .gap_1()
+                .items_center()
+                .children(actions)
+                // 1px: the hairline between the tab's actions and Open as query.
+                .when(has_actions, |row| row.child(div().flex_none().w(px(1.)).h(rems(1.)).mx_1().bg(theme.border)))
+                .child(
+                    IconButton::in_bar("open-as-query", AppIcon::Query, "Open as query")
+                        .hue(jnana_ui::Accent::TabQuery)
+                        .tooltip("Open as query · the table query in a new query tab, not run")
+                        .on_click(cx.listener(|this, _, window, cx| this.open_as_query(window, cx))),
+                )
+        } else {
+            self.render_editor_tools(wrap, finding, &theme, cx)
+        };
+        Some(
+            h_flex()
+                .flex_none()
+                .h(jnana_ui::BAR_HEIGHT)
+                .pl_3()
+                .pr_1p5()
+                .gap_3()
+                .items_center()
+                .text_sm()
+                .text_color(theme.muted_foreground)
+                .border_b_1()
+                .border_color(theme.border)
+                .child(path)
+                // A quiet word for a read-only connection, the reason on hover.
+                .children(read_only.map(|reason| {
+                    div()
+                        .id("path-read-only")
+                        .test_support()
+                        .aria_label("Read-only")
+                        .flex_none()
+                        .text_xs()
+                        .text_color(theme.muted_foreground)
+                        .child("Read-only")
+                        .tooltip(move |window, cx| Tooltip::new(reason.clone()).build(window, cx))
+                }))
+                .child(tools)
+                .into_any_element(),
+        )
+    }
+
+    /// Open as query (phase 22): the table tab in front's table query in a
+    /// new query tab on its connection, not run. A no-op unless a table tab
+    /// is in front.
+    pub fn open_as_query(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let Some(tab) = self.active_tab().cloned() else { return };
+        let (sql, connection) = {
+            let tab = tab.read(cx);
+            (tab.table_query_sql(), tab.connection(cx))
+        };
+        let (Some(sql), Some(connection)) = (sql, connection) else { return };
+        self.open_sql_on(connection, sql.to_string(), false, window, cx);
+    }
+
+    /// A query tab's editor tools in the path row: Format SQL, Word wrap,
+    /// Find, then the run commands.
+    fn render_editor_tools(&self, wrap: bool, finding: bool, theme: &gpui_kit::component::Theme, cx: &mut Context<Self>) -> gpui_kit::Div {
+        h_flex()
+            .flex_none()
+            .gap_0p5()
+            .child(
+                Button::new("format-sql")
+                    .ghost()
+                    .xsmall()
+                    .icon(AppIcon::Format)
+                    .accessibility_label("Format SQL")
+                    .tooltip_with_action("Format SQL", &FormatSql, Some(QUERY_CONTEXT))
+                    .on_click(self.listener_for(ShellCommand::FormatSql, cx)),
+            )
+            .child(
+                Button::new("word-wrap")
+                    .ghost()
+                    .xsmall()
+                    .icon(AppIcon::WordWrap)
+                    .accessibility_label("Word wrap")
+                    .selected(wrap)
+                    .toggled(wrap)
+                    .tooltip(if wrap { "Stop wrapping long lines" } else { "Wrap long lines" })
+                    .on_click(self.listener_for(ShellCommand::ToggleWordWrap, cx)),
+            )
+            .child(
+                Button::new("find-in-sql")
+                    .ghost()
+                    .xsmall()
+                    .icon(AppIcon::Find)
+                    .accessibility_label("Find")
+                    .selected(finding)
+                    .tooltip_with_action("Find in SQL", &Search, Some("Input"))
+                    .on_click(self.listener_for(ShellCommand::Find, cx)),
+            )
+            // 1px: the hairline divider between the editor's tools and the run commands.
+            .child(div().flex_none().w(px(1.)).h(rems(1.)).mx_1().bg(theme.border))
+            .child(self.render_run_commands(cx))
+    }
+
+    pub(super) fn render_documents(&self, window: &mut Window, cx: &mut Context<Self>) -> AnyElement {
+        let terminal = self.front_terminal();
+        let body: AnyElement = match (self.conns.active(), self.active_tab()) {
+            // No connection tab open (the first run too): the start view.
+            (None, _) => div().id("no-connection").test_support().size_full().child(self.start_view.clone()).into_any_element(),
+            // A terminal draws its own status header: no path bar above it.
+            (Some(_), None) if terminal.is_some() => div().size_full().children(terminal).into_any_element(),
+            (Some(_), Some(tab)) => div().size_full().child(tab.clone()).into_any_element(),
+            (Some(_), None) => v_flex()
+                .size_full()
+                .items_center()
+                .justify_center()
+                .gap_3()
+                .text_color(cx.theme().muted_foreground)
+                .child("No open query tabs.")
+                .child(
+                    h_flex()
+                        .gap_2()
+                        .child(
+                            Button::new("empty-new-tab")
+                                .small()
+                                .label("New query tab")
+                                .children(Kbd::binding_for_action(&NewTab, None, window).map(Kbd::outline))
+                                .on_click(self.listener_for(ShellCommand::NewTab, cx)),
+                        )
+                        .child(
+                            Button::new("empty-new-terminal")
+                                .small()
+                                .label("New terminal")
+                                .children(Kbd::binding_for_action(&jnana_terminal::OpenTerminal, None, window).map(Kbd::outline))
+                                .on_click(self.listener_for(ShellCommand::NewTerminal, cx)),
+                        ),
+                )
+                .into_any_element(),
+        };
+        // Phase 21: the tabs are in the title bar (one bar).
+        let Some(_) = self.conns.active() else {
+            return v_flex().size_full().min_w_0().child(div().flex_1().min_h_0().child(body)).into_any_element();
+        };
+        // Under the query tab bar, all of it the front tab's: the path bar,
+        // editor and output on the left, the inspector at the right edge
+        // (its header in line with the path bar).
+        let theme = cx.theme().clone();
+        let rem = window.rem_size();
+        let layout = PaneLayout::global(cx);
+        let inspector_width = layout.inspector_width().unwrap_or(rems(21.25).to_pixels(rem));
+        let inspector_min = rems(17.5).to_pixels(rem);
+        let inspector_max = rems(37.5).to_pixels(rem);
+        let restore_card = self.render_restore_card(window, cx);
+        let main = v_flex()
+            .relative()
+            .size_full()
+            .min_w_0()
+            .children(self.render_location(window, cx))
+            .children(self.render_apply_notice(cx))
+            .child(div().flex_1().min_h_0().child(body))
+            .children(restore_card);
+        v_flex()
+            .size_full()
+            .min_w_0()
+            .child(
+                div().flex_1().min_h_0().child(
+                    h_resizable("tab-split")
+                        // Remember the width the user gives the inspector.
+                        .on_resize(|state, _, cx| {
+                            if let Some(width) = state.read(cx).sizes().get(1).copied() {
+                                PaneLayout::update(cx, |layout| layout.set_inspector_width(width));
+                            }
+                        })
+                        .child(resizable_panel().child(main))
+                        .child(
+                            resizable_panel()
+                                .visible(self.show_inspector)
+                                .size(inspector_width)
+                                .size_range(inspector_min..inspector_max)
+                                .fixed()
+                                .child(
+                                    v_flex()
+                                        .size_full()
+                                        .bg(theme.sidebar)
+                                        .text_color(theme.sidebar_foreground)
+                                        .child(self.inspector.clone()),
+                                ),
+                        ),
+                ),
+            )
+            .into_any_element()
+    }
+}

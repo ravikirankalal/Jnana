@@ -1,0 +1,235 @@
+//! The tab's query connection: which one it holds (the session key), taking
+//! one for a run or waiting in line when every one is busy, leaving the run
+//! and the line, sending a run again, the tab's schema, Cancel's
+//! availability and Reconnect.
+//!
+//! Not here: how the wait looks ([`super::waiting`]), the lost-session strip
+//! ([`super::session_ui`]), the run itself ([`super::run`]), which
+//! connection the tab is tied to (tab.rs).
+
+use super::*;
+
+impl QueryTab {
+    /// The query connection the tab holds on its connection (running on it,
+    /// or pinned to it by a transaction or session state), if any.
+    pub fn session_key(&self, cx: &App) -> Option<SessionKey> {
+        let id = self.connection(cx)?;
+        ConnectionRegistry::global(cx).read(cx).session_of(self.me).filter(|k| k.connection == id)
+    }
+
+    /// The query connection whose state the tab shows: the one it holds,
+    /// else the one its last run went to (while open), else its
+    /// connection's first open one.
+    pub fn session_key_or_primary(&self, cx: &App) -> Option<SessionKey> {
+        let id = self.connection(cx)?;
+        let connections = ConnectionRegistry::global(cx).read(cx);
+        self.session_key(cx)
+            .or_else(|| self.last_session.filter(|k| k.connection == id && connections.user_session(*k).is_some()))
+            .or_else(|| connections.primary(id))
+    }
+
+    /// A query connection of `id` for the tab's next run: the one it holds,
+    /// else a free one (the one it used last when free). When every one is
+    /// busy the run waits in line: this returns `None`, and `then` runs once
+    /// a connection is granted (this then hands it that one). Cancel (Esc)
+    /// leaves the line. `statement` (0-based) names the run in the panel.
+    pub(super) fn lease_or_wait(
+        &mut self,
+        id: Uuid,
+        statement: Option<usize>,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+        then: impl FnOnce(&mut Self, &mut Window, &mut Context<Self>) + 'static,
+    ) -> Option<Lease> {
+        if let Some((granted, lease)) = self.granted.take()
+            && granted == id
+        {
+            return Some(lease);
+        }
+        if self.waiting.is_some() {
+            return None;
+        }
+        let me = self.me;
+        let title = self.title();
+        let connections = ConnectionRegistry::global(cx);
+        if let Some(lease) = connections.update(cx, |c, _| c.try_acquire(me, id, title.clone())) {
+            return Some(lease);
+        }
+        let acquire = match connections.update(cx, |c, _| c.acquire(me, id, title)) {
+            Ok(acquire) => acquire,
+            Err(e) => {
+                self.acquire_failed(e, cx);
+                return None;
+            }
+        };
+        let task = cx.spawn_in(window, async move |this, cx| {
+            let granted = acquire.await;
+            _ = this.update_in(cx, |this, window, cx| {
+                this.waiting = None;
+                cx.emit(QueryTabEvent::WaitingChanged);
+                cx.notify();
+                // The tab moved to another connection meanwhile: the
+                // connection goes back unused.
+                if this.connection(cx) != Some(id) {
+                    return;
+                }
+                match granted {
+                    Ok(lease) => {
+                        this.granted = Some((id, lease));
+                        then(this, window, cx);
+                        // Not taken (nothing to run after all): it goes back.
+                        this.granted = None;
+                    }
+                    Err(e) => this.acquire_failed(e, cx),
+                }
+            });
+        });
+        // The panel's elapsed time.
+        let ticker = cx.spawn(async move |this, cx| {
+            loop {
+                cx.background_executor().timer(Duration::from_secs(1)).await;
+                let waiting = this.update(cx, |this, cx| {
+                    cx.notify();
+                    this.waiting.is_some()
+                });
+                if !matches!(waiting, Ok(true)) {
+                    break;
+                }
+            }
+        });
+        self.waiting = Some(Waiting { connection: id, since: std::time::Instant::now(), statement, _task: task, _ticker: ticker });
+        // The wait is the next thing to read.
+        if self.panel == PanelSize::Collapsed {
+            self.panel = PanelSize::Normal;
+        }
+        cx.emit(QueryTabEvent::WaitingChanged);
+        cx.notify();
+        None
+    }
+
+    fn acquire_failed(&mut self, e: AcquireError, cx: &mut Context<Self>) {
+        match e {
+            AcquireError::Open(e) => self.show_driver_problem("Couldn’t open a connection", e, None, cx),
+            AcquireError::Closed => self.show_problem("Not connected", Some("Connect, then run again.".into()), cx),
+        }
+    }
+
+    /// Cancel while the run waits for a connection: it leaves the line and
+    /// nothing runs.
+    pub fn end_wait(&mut self, cx: &mut Context<Self>) {
+        if self.waiting.take().is_some() {
+            cx.emit(QueryTabEvent::WaitingChanged);
+            cx.notify();
+        }
+    }
+
+    /// The connection the tab's run waits for a query connection of.
+    pub fn waiting_for(&self) -> Option<Uuid> {
+        self.waiting.as_ref().map(|w| w.connection)
+    }
+
+    /// How long the tab's run has waited for a connection.
+    pub fn waited(&self) -> Option<Duration> {
+        self.waiting.as_ref().map(|w| w.since.elapsed())
+    }
+
+    /// True while a run of this tab is held waiting for its connection to
+    /// come up: the user asked to run, the connection was `Connecting`, and
+    /// the run is kept until it is `Connected` or `Failed`.
+    ///
+    /// Not the same wait as [`Self::waiting_for`], which is the queue for a
+    /// busy query connection. A run in either wait has sent nothing.
+    ///
+    /// `run_file` needs this because such a run is not
+    /// [`Self::is_running`] — nothing is on the server yet — so without it
+    /// a connect slower than its two seconds reads as a part that finished,
+    /// and the agent is told nothing went wrong while the connect is still
+    /// going (QA 24d). It reads false the moment the tab stops waiting,
+    /// whichever way: connected, failed, left ([`Self::leave_run`]) or
+    /// cancelled ([`Self::cancel_by`], which Esc reaches), so a run_file
+    /// never waits on a connection the user has already abandoned.
+    pub fn is_waiting_for_connection(&self) -> bool {
+        self.pending.is_some()
+    }
+
+    /// Drops the tab's run (cancelled, then it drains) and its wait for a
+    /// connection: a run never continues on a connection the tab left.
+    pub fn leave_run(&mut self, cx: &mut Context<Self>) {
+        self.pending = None;
+        self.explain_run = None;
+        self.end_wait(cx);
+        if self.running.take().is_some() {
+            cx.emit(QueryTabEvent::RunningChanged);
+            cx.notify();
+        }
+    }
+
+    /// Sends `script` again as run `kind` (Run again; Reconnect and run
+    /// again) on a query connection, waiting in line when all are busy.
+    pub(super) fn launch_again(&mut self, script: String, kind: RunKind, window: &mut Window, cx: &mut Context<Self>) {
+        let Some(id) = self.connection(cx) else { return };
+        if ConnectionRegistry::global(cx).read(cx).connection(id).is_none() {
+            return;
+        }
+        let again = script.clone();
+        let base = self.run_base;
+        let Some(lease) = self.lease_or_wait(id, base, window, cx, move |this, window, cx| this.launch_again(again, kind, window, cx)) else {
+            return;
+        };
+        let connection: Arc<UserSession> = (*lease).clone();
+        self.last_session = Some(SessionKey::new(id, connection.id));
+        let row_limit = ConnectionRegistry::global(cx).read(cx).row_limit(cx);
+        let total = jnana_db::sql::split_statements(&script, connection.engine()).len();
+        let req = RunRequest { names: self.last_run_names.clone(), ..self.run_request(cx) };
+        self.launch(script, total, kind, base, connection, Some(lease), row_limit, req, window, cx);
+    }
+
+    /// Switches the schema of the tab's own query connection to `schema`
+    /// (borrowing one first): the connection then stays with the tab, so
+    /// its next runs use the schema and no other tab's connection changes.
+    pub fn set_schema(&mut self, schema: SharedString, window: &mut Window, cx: &mut Context<Self>) {
+        let Some(id) = self.connection(cx) else { return };
+        if ConnectionRegistry::global(cx).read(cx).connection(id).is_none() {
+            return;
+        }
+        let again = schema.clone();
+        let Some(lease) = self.lease_or_wait(id, None, window, cx, move |this, window, cx| this.set_schema(again, window, cx)) else {
+            return;
+        };
+        self.last_session = Some(SessionKey::new(id, lease.id));
+        ConnectionRegistry::global(cx).update(cx, |c, cx| c.set_schema_on(lease, id, schema, cx));
+    }
+
+    /// A query connection of the tab's connection for work the tab starts
+    /// on its own (paging, applying grid edits): resolves once one is free.
+    pub(crate) fn acquire_for(tab: &Entity<Self>, cx: &mut App) -> Result<jnana_db::Acquire, AcquireError> {
+        let this = tab.read(cx);
+        let id = this.connection(cx).ok_or(AcquireError::Closed)?;
+        let (me, title) = (this.me, this.title());
+        ConnectionRegistry::global(cx).update(cx, |c, _| c.acquire(me, id, title))
+    }
+
+    /// Why Cancel can't stop this tab's statements (from the connection's
+    /// published capabilities); `None` when it can.
+    pub fn cancel_unavailable(&self, cx: &App) -> Option<CancelUnavailable> {
+        let id = self.connection(cx)?;
+        match &ConnectionRegistry::global(cx).read(cx).capabilities(id)?.cancel {
+            CancelPath::Unavailable(CancelUnavailable::LaneFailed { .. }) => None,
+            CancelPath::Unavailable(u) => Some(u.clone()),
+            _ => None,
+        }
+    }
+
+    /// Reopens the session after it was lost (through Connections, which
+    /// owns sessions); with `run_again`, then sends the statements of the
+    /// failed run again. Nothing re-runs without this click.
+    pub(super) fn reconnect(&mut self, run_again: bool, _window: &mut Window, cx: &mut Context<Self>) {
+        if self.awaiting_reconnect.is_some() || self.running.is_some() {
+            return;
+        }
+        let Some(id) = self.connection(cx) else { return };
+        self.awaiting_reconnect = Some(session_ui::AwaitReconnect { run_again });
+        ConnectionRegistry::global(cx).update(cx, |c, cx| c.reconnect(id, cx));
+        cx.notify();
+    }
+}

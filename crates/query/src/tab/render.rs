@@ -1,0 +1,318 @@
+//! The query tab's own composition: the keyboard actions it answers (run,
+//! cancel, and the focus rule for Esc) and `Render` / `Focusable`, which
+//! lay the editor, its strips and the output panel out and wire the key
+//! context.
+//!
+//! Not here: what each part draws (the `*_ui.rs` and `gutter` / `ghost`
+//! siblings), a table tab's own layout ([`super::table_tab`]).
+
+use super::*;
+
+impl QueryTab {
+    fn on_run_statement(&mut self, _: &RunStatement, window: &mut Window, cx: &mut Context<Self>) {
+        // A run closes the suggestions: the list must not sit over results.
+        self.clear_suggestions(cx);
+        self.run_statement(window, cx);
+    }
+
+    fn on_run_script(&mut self, _: &RunScript, window: &mut Window, cx: &mut Context<Self>) {
+        self.clear_suggestions(cx);
+        self.run_script(window, cx);
+    }
+
+    pub(super) fn on_cancel(&mut self, _: &CancelRun, window: &mut Window, cx: &mut Context<Self>) {
+        self.dismiss_completions(cx);
+        // Esc on an agent's delete card is Don't delete, but only when the
+        // keyboard is on the card or in the tab's editor: an Esc that
+        // closes a popover or another overlay (AgentDetails) never answers
+        // the user's question for them.
+        if self.delete_ask.is_some() {
+            if self.delete_esc_answers(window, cx) {
+                self.answer_delete(false, cx);
+            } else {
+                cx.propagate();
+            }
+        } else if self.docked_open {
+            // The panel's header promises "Esc closes", and until phase 23's
+            // QA that was true only with the keyboard inside it — which it
+            // usually is not, since every row the tab writes opens the panel
+            // without taking focus. So a user following the hint cancelled
+            // their run instead. Now the first Esc closes the panel from
+            // anywhere in the tab and starts no cancel; the second, with the
+            // panel closed, cancels as it always did (the user's decision).
+            self.toggle_docked(window, cx);
+        } else if self.waiting.is_some() {
+            self.end_wait(cx);
+        } else if self.running.is_some() || self.pending.is_some() {
+            self.cancel(cx);
+        } else {
+            cx.propagate();
+        }
+    }
+}
+
+impl Focusable for QueryTab {
+    /// The editor, or the tab itself while the output hides the editor and
+    /// in a table tab, which has none.
+    fn focus_handle(&self, cx: &App) -> FocusHandle {
+        if self.panel == PanelSize::Maximized || self.is_table_tab() { self.focus_handle.clone() } else { self.editor.focus_handle(cx) }
+    }
+}
+
+impl Render for QueryTab {
+    fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        // A table tab is its result section (phase 22): no editor at all.
+        if self.is_table_tab() {
+            return self.render_table_tab(window, cx).into_any_element();
+        }
+        // Maximizing the output removes the editor; focus must not go with it,
+        // or every shortcut stops until the next click. And back again.
+        let editor_focus = self.editor.focus_handle(cx);
+        if self.panel == PanelSize::Maximized && editor_focus.is_focused(window) {
+            let tab_focus = self.focus_handle.clone();
+            cx.defer_in(window, move |_, window, cx| tab_focus.focus(window, cx));
+        } else if self.panel != PanelSize::Maximized && self.focus_handle.is_focused(window) {
+            cx.defer_in(window, move |_, window, cx| editor_focus.focus(window, cx));
+        }
+        // Safety net for the focus listener: a completion list never stays
+        // open while focus is elsewhere (a dialog, the palette, a sheet).
+        if self.editor.read(cx).completion_menu_state().open
+            && !self.editor.focus_handle(cx).contains_focused(window, cx)
+        {
+            cx.defer_in(window, |this, _, cx| this.dismiss_completions(cx));
+        }
+        // Only the tab in front is drawn: a restored table tab runs its table
+        // query now, the first time it is shown.
+        if std::mem::take(&mut self.run_when_shown) {
+            self.queue_table_run(window, cx);
+        }
+        let theme = cx.theme().clone();
+        let rem = window.rem_size();
+        let raw = if self.output_kind == OutputKind::Results && self.raw { self.render_raw(window, cx) } else { None };
+        let output = match self.output_kind {
+            OutputKind::Results => match raw {
+                Some(raw) => raw,
+                None => {
+                    let body = self.render_results(cx).into_any_element();
+                    // The same lower pane as a table tab (phase 23): the
+                    // bottom line ends with this tab's Activity toggle, and
+                    // the panel docks between the grid and the line.
+                    let toggle = self.render_docked_toggle(window, cx);
+                    let panel = self.docked_panel(window, cx);
+                    let stale = self.stale_rows();
+                    let (above, below) = self.results_ui.update(cx, |c, cx| {
+                        c.set_stale(stale);
+                        (c.render_above(cx), c.render_below(Some(toggle), cx))
+                    });
+                    v_flex()
+                        .size_full()
+                        .child(above)
+                        .child(div().flex_1().min_h_0().child(jnana_ui::docked_split("query-grid", body).panel(panel)))
+                        .child(below)
+                        .into_any_element()
+                }
+            },
+            OutputKind::Plan => match &self.plan {
+                Some(plan) if plan.show_raw => div()
+                    .id("plan-raw")
+                    .size_full()
+                    .overflow_scroll()
+                    .px_4()
+                    .py_3()
+                    .font_family(theme.mono_font_family.clone())
+                    .text_xs()
+                    .child(SelectableText::new("plan-raw-text", plan.raw.clone()))
+                    .into_any_element(),
+                Some(plan) => DataTable::new(&plan.table)
+                    .small()
+                    .stripe(true)
+                    .bordered(false)
+                    .accessibility_label("Execution plan")
+                    .into_any_element(),
+                None => empty_state("Explain a statement to see its plan here.", cx).into_any_element(),
+            },
+        };
+        // A run waiting for a connection: the panel takes the output area.
+        let output = match self.render_waiting(cx) {
+            Some(panel) => v_flex().size_full().child(panel).into_any_element(),
+            None => output,
+        };
+        let running = self.running.is_some();
+        let panel = self.panel;
+        let commit_strip = self.render_commit_strip(cx);
+        // Commit and Roll back stay reachable with the output collapsed:
+        // the strip then sits right under the output bar.
+        let (commit_strip, commit_strip_collapsed) = if panel == PanelSize::Collapsed { (None, commit_strip) } else { (commit_strip, None) };
+        let lost_strip = self.render_lost_strip(cx);
+        let lower = v_flex()
+            .size_full()
+            .bg(theme.background)
+            .child(self.render_output_bar(window, cx))
+            .children(commit_strip_collapsed)
+            .when(panel != PanelSize::Collapsed, |this| {
+                this.child(
+                    v_flex()
+                        .relative()
+                        .flex_1()
+                        .min_h_0()
+                        .border_t_1()
+                        .border_color(theme.border)
+                        .children(lost_strip)
+                        .children(commit_strip)
+                        .child(div().flex_1().min_h_0().child(output))
+                        .when(running, |this| {
+                            this.child(
+                                div()
+                                    .absolute()
+                                    .top_0()
+                                    .left_0()
+                                    .right_0()
+                                    .child(Progress::new("run-progress").loading(true).xsmall().accessibility_label("Running")),
+                            )
+                        }),
+                )
+            });
+        // The font size is the user's preference, in points (13 by default).
+        let font_size = px(AppPrefs::global(cx).prefs().editor_font_size);
+        let gutter = self.render_gutter(window, cx);
+        let ghost = self.render_ghost(window, cx);
+        let suggestion_list = self.render_suggestion_list(window, cx);
+        let editor = v_flex()
+            .size_full()
+            .children(self.render_merge_note(cx))
+            .children(self.render_session_notice(cx))
+            .children(self.render_not_restored(cx))
+            .children(self.render_agent_strip(cx))
+            .children(self.render_delete_card(cx))
+            .children(self.render_file_bars(cx))
+            .child(
+            div()
+                .relative()
+                .flex_1()
+                .min_h_0()
+                .child(
+                    Editor::new(&self.editor)
+                        .bordered(false)
+                        .h(relative(1.))
+                        .text_size(font_size)
+                        .line_height(relative(EDITOR_LINE_HEIGHT))
+                        .context_menu(editor_context_menu(cx.entity().downgrade())),
+                )
+                // After the editor: its layout of this frame is known when
+                // the badges are placed.
+                .children(gutter)
+                // The agent's 2 px bar beside the lines it changed (17l).
+                .children(self.render_agent_bars(cx))
+                // Grey text at the caret (phase 13).
+                .children(ghost)
+                .children(suggestion_list)
+                // The note after a run floats over the editor's top right.
+                .children(self.render_name_note(cx)),
+            );
+        let layout = PaneLayout::global(cx);
+        let dock = layout.output_dock();
+        let editor_height = layout.editor_height().unwrap_or(rems(15.5).to_pixels(rem));
+        let output_width = layout.output_width().unwrap_or(rems(32.5).to_pixels(rem));
+
+        v_flex()
+            .key_context(QUERY_CONTEXT)
+            .track_focus(&self.focus_handle)
+            // Suggestions (13b) see the editor's keys first; a key they do
+            // not take goes on to the editor.
+            .capture_action(cx.listener(|this, _: &IndentInline, window, cx| this.suggest_capture(Key::Tab, window, cx)))
+            .capture_action(cx.listener(|this, _: &MoveRight, window, cx| this.suggest_capture(Key::RightAtEnd, window, cx)))
+            .capture_action(cx.listener(|this, _: &MoveEnd, window, cx| this.suggest_capture(Key::TakeAll, window, cx)))
+            .capture_action(cx.listener(|this, _: &MoveToNextWord, window, cx| {
+                // ⌥→ on macOS moves a word; Ctrl+→ elsewhere takes all.
+                if !cfg!(target_os = "macos") {
+                    this.suggest_capture(Key::TakeAll, window, cx);
+                }
+            }))
+            .capture_action(cx.listener(|this, action: &InputEnter, window, cx| {
+                if !action.secondary && !action.shift {
+                    this.suggest_capture(Key::Enter, window, cx);
+                }
+            }))
+            .capture_action(cx.listener(|this, _: &InputEscape, window, cx| this.suggest_capture(Key::Escape, window, cx)))
+            .capture_action(cx.listener(|this, _: &MoveUp, window, cx| this.suggest_capture(Key::Up, window, cx)))
+            .capture_action(cx.listener(|this, _: &MoveDown, window, cx| this.suggest_capture(Key::Down, window, cx)))
+            .on_action(cx.listener(|this, _: &ShowSuggestions, window, cx| {
+                this.editor.focus_handle(cx).focus(window, cx);
+                this.suggest_key(Key::Open, window, cx);
+            }))
+            .on_action(cx.listener(Self::on_run_statement))
+            .on_action(cx.listener(Self::on_run_script))
+            .on_action(cx.listener(|this, _: &RunTableQuery, window, cx| {
+                if this.is_table_tab() {
+                    this.run_table_query(window, cx);
+                } else {
+                    cx.propagate();
+                }
+            }))
+            .on_action(cx.listener(|this, action: &RunStatementN, window, cx| this.run_statement_number(action.0, window, cx)))
+            .on_action(cx.listener(|this, _: &OpenStatements, window, cx| this.open_statements(window, cx)))
+            // Query names (phase 12): the palette and menus dispatch these.
+            .on_action(cx.listener(|this, _: &jnana_ui::actions::NameQueriesInFile, window, cx| this.name_queries_in_file(window, cx)))
+            .on_action(cx.listener(|this, _: &jnana_ui::actions::RenameQuery, window, cx| {
+                let start = this.cursor_statement.and_then(|ix| this.statements.get(ix)).map(|s| s.range().start);
+                if let Some(start) = start {
+                    this.rename_query_at(start, window, cx);
+                }
+            }))
+            .on_action(cx.listener(Self::on_cancel))
+            .on_action(cx.listener(|this, _: &jnana_ui::actions::ToggleEditMode, window, cx| {
+                this.results_ui.update(cx, |c, cx| c.toggle_edit(window, cx));
+            }))
+            .on_action(cx.listener(Self::on_explain))
+            .on_action(cx.listener(Self::on_explain_analyze))
+            .on_action(cx.listener(|this, _: &FormatSql, window, cx| this.format_sql(window, cx)))
+            .on_action(cx.listener(Self::on_copy_results))
+            .on_action(cx.listener(|this, _: &ToggleRawResults, window, cx| this.toggle_raw(window, cx)))
+            .size_full()
+            .bg(theme.background)
+            .map(|this| match (panel, dock) {
+                (PanelSize::Normal, OutputDock::Bottom) => this.child(
+                    v_resizable("query-split")
+                        .on_resize(|state, _, cx| {
+                            if let Some(height) = state.read(cx).sizes().first().copied() {
+                                PaneLayout::update(cx, |layout| layout.set_editor_height(height));
+                            }
+                        })
+                        .child(
+                            resizable_panel()
+                                .size(editor_height)
+                                .size_range(rems(4.).to_pixels(rem)..Pixels::MAX)
+                                .child(editor),
+                        )
+                        .child(resizable_panel().size_range(rems(6.).to_pixels(rem)..Pixels::MAX).child(lower)),
+                ),
+                // Beside the editor: the output keeps its width as the window resizes.
+                (PanelSize::Normal, OutputDock::Right) => this.child(
+                    h_resizable("query-split-right")
+                        .on_resize(|state, _, cx| {
+                            if let Some(width) = state.read(cx).sizes().get(1).copied() {
+                                PaneLayout::update(cx, |layout| layout.set_output_width(width));
+                            }
+                        })
+                        .child(resizable_panel().size_range(rems(12.).to_pixels(rem)..Pixels::MAX).child(editor))
+                        .child(
+                            resizable_panel()
+                                .size(output_width)
+                                .size_range(rems(16.).to_pixels(rem)..Pixels::MAX)
+                                .fixed()
+                                .child(lower),
+                        ),
+                ),
+                // The output takes the whole tab; the editor waits behind it.
+                (PanelSize::Maximized, _) => this.child(div().flex_1().min_h_0().child(lower)),
+                // Only the panel's tab row stays, docked at the bottom.
+                (PanelSize::Collapsed, _) => this
+                    .child(div().flex_1().min_h_0().child(editor))
+                    .child(div().flex_none().child(lower)),
+            })
+            .children(self.context_menu.as_ref().map(|m| {
+                deferred(anchored().position(m.position).child(m.menu.clone())).with_priority(1)
+            }))
+            .into_any_element()
+    }
+}

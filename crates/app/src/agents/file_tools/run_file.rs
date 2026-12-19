@@ -1,0 +1,421 @@
+//! The `run_file` tool: runs a file (or one statement of it) in its tab as
+//! the user's ⌘⇧↵ would, after the gates (keychain, connection, read only,
+//! the write card), names the statements it runs, and puts the run's answer
+//! together: what ran, what did not run and why, the commit held for the
+//! user, how the writes were approved, and the open transaction.
+//!
+//! Not here: starting and watching the run (`segments.rs`), the answer's
+//! parts (`answer.rs`, `unsent.rs`), what is asked of the user
+//! (`confirm.rs`), settling the step later (`settle.rs`).
+
+use std::time::Duration;
+
+use gpui_kit::{AppContext as _, AsyncApp};
+use serde_json::{Value, json};
+
+use super::answer::{file_transaction, run_file_answer};
+use super::confirm::{FileApproval, NOT_ASKED, approve_file_writes, file_confirm_outcome, file_stopped, statement_json};
+use super::naming::{name_statements, names_json, names_landed};
+use super::segments::{plan_segments, run_segments};
+use super::settle::settle_when_ended;
+use super::unsent::{WAITING_OUTCOME, connecting_answer, list_unsent_in_tab, still_to_run, unsent_cause, unsent_json};
+use super::{LOOK, RUN_WAIT, begin_step, calm_strip, engine_of, file_connection_gone, finish, name_of, own_file, set_queries, show};
+use crate::agent_steps::{AgentState, AgentSteps};
+use crate::agents::access::AgentAccess;
+use crate::agents::errors::{Code, bad_args, busy, client_gone, err, window_gone};
+use crate::agents::tools::{Res, sleep, str_arg};
+use crate::agents::{ClientId, Hub, Target};
+
+/// Runs the file (or statement `statement`, 1-based) in its tab, like
+/// ⌘⇧↵; not on a read-only connection.
+pub(super) async fn run_file(client: ClientId, args: &Value, t: &Target, cx: &mut AsyncApp) -> Res {
+    let file = own_file(client, args, cx)?;
+    let reason = str_arg(args, "reason").ok_or_else(|| bad_args("reason", "\"reason\" is required: one sentence the user reads in Activity"))?.to_string();
+    // The connection waits for the macOS keychain: nothing can run, so no
+    // card is shown and the answer says so at once, as run does (live
+    // MariaDB retest: a card waited 10 minutes and never said why).
+    let keychain = cx.update(|cx| {
+        let connection = file.read(cx).connection(cx)?;
+        let registry = jnana_connections::ConnectionRegistry::global(cx).read(cx);
+        registry.waits_for_keychain(connection).then(|| registry.profile(connection).map(|p| p.display_name()).unwrap_or_default())
+    });
+    if let Some(name) = keychain {
+        return Err(crate::agents::tools::keychain_wait_on(&name));
+    }
+    // Stuck fix: a lost or connecting connection answers at once, the
+    // file's statements as not run.
+    if let Some(answer) = cx.update(|cx| {
+        let connection = file.read(cx).connection(cx)?;
+        let text = file.read(cx).sql(cx);
+        crate::agents::tools::connection_not_connected(connection, json!([{ "sql": text, "why": "not connected: nothing was sent" }]), cx)
+    }) {
+        return Ok(answer);
+    }
+    let access = cx.update(|cx| {
+        let connection = file.read(cx).connection(cx)?;
+        let profile = jnana_connections::ConnectionRegistry::global(cx).read(cx).profile(connection)?.clone();
+        Some((crate::agents::access::access_of(&profile), profile.engine))
+    });
+    let statement = args.get("statement").and_then(Value::as_u64).map(|n| n as usize);
+    // The file session's open transaction before the run, for what a
+    // ROLLBACK in it undid (explore-pg trace: it said "0 rows changed").
+    let open_before = cx.update(|cx| {
+        let key = file.read(cx).session_key(cx)?;
+        let registry = jnana_connections::ConnectionRegistry::global(cx).read(cx);
+        registry.txn(key).map(|t| ((!t.uncounted()).then(|| t.writes.len()), t.rows_changed))
+    });
+    // The user's Always allow for these writes, said in the answer.
+    let mut always_allowed: Option<(jnana_db::AllowKind, String)> = None;
+    // Approved on the card: the writes' kind and the card's Always allow.
+    let mut on_card: Option<(Option<jnana_db::AllowKind>, Option<String>)> = None;
+    // The statements the card covered.
+    let covered: Vec<Value>;
+    match access {
+        // Reads run as they are. A write never runs unchecked: files can't
+        // be dry-run yet, so like procedural code it waits for the user's
+        // Run it on the approval card in the agent's terminal there.
+        Some((AgentAccess::AskWrites, engine)) => {
+            let text = cx.update(|cx| file.read(cx).sql(cx));
+            let all = jnana_db::sql::split_statements(&text, engine);
+            let chosen: Vec<&String> = match statement {
+                Some(n) => all.get(n.saturating_sub(1)).into_iter().collect(),
+                None => all.iter().collect(),
+            };
+            // Each chosen statement with its number (1-based) in the file.
+            let numbered: Vec<(usize, &String)> = match statement {
+                Some(n) => all.get(n.saturating_sub(1)).map(|s| (n, s)).into_iter().collect(),
+                None => all.iter().enumerate().map(|(i, s)| (i + 1, s)).collect(),
+            };
+            // A statement no server can parse (`SELEC 1`) is no write to
+            // ask about: the server's error comes back (live MariaDB retest).
+            // Nor is ROLLBACK / COMMIT (transaction control; COMMIT still
+            // waits under Confirm commits, by the tab's rules).
+            let asks = |s: &str| !jnana_db::gate::is_plain_read(s, engine) && !crate::agents::approval::unparsable(s, engine) && !crate::agents::approval::transaction_control(s, engine);
+            // Jnana's own questions (no WHERE, TRUNCATE, one that commits by
+            // itself) never apply to an agent's statement: the one card
+            // covers every write chosen, and the file runs to its end.
+            let writes: Vec<&str> = chosen.iter().filter(|s| asks(s)).map(|s| s.as_str()).collect();
+            // The statements the one card covers (the writes together).
+            covered = numbered.iter().filter(|(_, s)| asks(s)).map(|(n, s)| statement_json(*n, s, engine)).collect();
+            if !writes.is_empty() {
+                let reason = str_arg(args, "reason").unwrap_or("").to_string();
+                match approve_file_writes(client, &file, &writes, engine, &reason, args, t, cx).await? {
+                    FileApproval::Stopped(reply) => {
+                        // Every statement, each with why it didn't run.
+                        let all_chosen: Vec<Value> = numbered
+                            .iter()
+                            .map(|(n, s)| {
+                                let mut v = statement_json(*n, s, engine);
+                                v["why"] = json!(if asks(s) { "on the card the user answered" } else { "the card comes before anything in the file runs" });
+                                v
+                            })
+                            .collect();
+                        return Ok(file_stopped(client, args, &file, reply, &covered, all_chosen, &reason, cx));
+                    }
+                    FileApproval::Approved { kind, always_since, .. } => {
+                        on_card = Some((kind, always_since));
+                    }
+                    FileApproval::AlwaysAllowed { kind, since } => always_allowed = Some((kind, since)),
+                    FileApproval::NoCard => {}
+                }
+            }
+        }
+        _ => {
+            return Err(err(
+                Code::ReadOnly,
+                "this connection is read only, so a file's writes can't run here. Run its reads in your terminal with run, or hand a write to the user with ask_to_run.",
+            ));
+        }
+    }
+    let wait = Duration::from_millis(args.get("wait_ms").and_then(Value::as_u64).unwrap_or(RUN_WAIT.as_millis() as u64));
+    let (running, count, name, before) = cx.update(|cx| {
+        let f = file.read(cx);
+        (f.is_running(), f.statement_count(), name_of(&file, cx), f.messages().len())
+    });
+    if running {
+        return Err(busy("the file is running; wait for it"));
+    }
+    if let Some(n) = statement
+        && (n == 0 || n > count)
+    {
+        return Err(bad_args("statement", format!("the file has {count} statements; \"statement\" is 1-based")));
+    }
+    // Phase 12: one name per statement that runs (one already named in the
+    // file needs none), written above it before the run.
+    let engine = engine_of(&file, cx).ok_or_else(file_connection_gone)?;
+    // Shown as "by X" / "Named by X": the registered name (QA).
+    let agent = cx.update(|cx| Hub::global(cx).read(cx).agent_label(client)).ok_or_else(client_gone)?;
+    let text_now = cx.update(|cx| file.read(cx).sql(cx));
+    let all = jnana_db::sql::split_with_ranges(&text_now, engine);
+    let chosen: Vec<usize> = match statement {
+        Some(n) => vec![n],
+        None => (1..=all.len()).collect(),
+    };
+    let nameable: Vec<std::ops::Range<usize>> = chosen
+        .iter()
+        .filter_map(|n| all.get(n - 1).cloned())
+        // The terminal's rule, as `names::nameable`: a statement Jnana
+        // can't name still takes one; commands take none.
+        .filter(|r| text_now.get(r.clone()).is_some_and(|s| !s.trim().is_empty() && !jnana_terminal::names::is_command(s)))
+        .collect();
+    let sent = crate::agents::names::sent(args);
+    if !nameable.is_empty() && sent.len() > nameable.len() {
+        let chosen_text: String = chosen.iter().filter_map(|n| all.get(n - 1)).filter_map(|r| text_now.get(r.clone())).collect::<Vec<_>>().join(";\n");
+        return Err(crate::agents::names::extra(nameable.len(), sent.len(), &crate::agents::names::commands_in(&chosen_text, engine)));
+    }
+    // 14c: the names sent, in order; a statement with its own `-- jnana:`
+    // name keeps it; the rest get Jnana's.
+    let mut starts: Vec<(usize, String)> = Vec::new();
+    let mut jnana_named: Vec<String> = Vec::new();
+    for (i, r) in nameable.iter().enumerate() {
+        let given = sent.get(i).filter(|s| !s.is_empty());
+        match (given, jnana_db::names::above(&text_now, r.start, engine).0) {
+            (Some(n), _) => starts.push((r.start, n.clone())),
+            (None, jnana_db::names::Above::Jnana(_)) => {}
+            (None, _) => {
+                let taken: Vec<String> = starts.iter().map(|(_, n)| n.clone()).collect();
+                let n = crate::agents::names::distinct(crate::agents::names::generated(text_now.get(r.clone()).unwrap_or_default(), engine, i), &taken);
+                jnana_named.push(n.clone());
+                starts.push((r.start, n));
+            }
+        }
+    }
+    let answers = name_statements(&file, &starts, &agent, &jnana_named, t, cx)?;
+    // Phase 23 (QA Run 23, defect 4): the run reads who named each statement
+    // from History, where those names are still queued: wait for them, or
+    // one run is stored under three authors.
+    names_landed(cx).await;
+    show(&file, t, cx)?;
+    let title = match statement {
+        Some(n) => format!("Ran statement {n} of {name}"),
+        None => format!("Ran {name}"),
+    };
+    let (step, ix) = begin_step(client, &file, &title, &reason, "is running this file. Results show below, and what didn't run shows in the tab's Activity.", AgentState::Working("Running a file".into()), cx)?;
+    crate::agents::record::claim_file(args, &file, ix, cx);
+    let named_text = cx.update(|cx| file.read(cx).sql(cx));
+    set_queries(&file, ix, crate::agents::names::listed(&named_text, engine, Some(&chosen)), cx);
+    cx.update_window(t.window, |_, window, cx| {
+        file.update(cx, |f, cx| match statement {
+            Some(n) => f.reveal_statement(n, window, cx),
+            None => {
+                let lines = f.sql(cx).lines().count().max(1);
+                f.reveal_lines(1, lines, window, cx)
+            }
+        })
+    })
+    .map_err(window_gone)?;
+    sleep(cx, LOOK).await;
+    let _ = before;
+    // The user's rule: Jnana's own questions (no WHERE, TRUNCATE, one that
+    // commits by itself) never apply to an agent's statement, files
+    // included; the write card or Always allow writes decides. Each
+    // statement the tab could ask about is sent already answered, alone;
+    // the rest run in one go between them, and the file runs to its end.
+    let named_text = cx.update(|cx| file.read(cx).sql(cx));
+    let statements = jnana_db::sql::split_statements(&named_text, engine);
+    let segments = plan_segments(statement, &statements, engine);
+    let request = args.get("_request").and_then(Value::as_str).map(str::to_string);
+    // Where Activity's log stood before this run: its step's last word is
+    // read from what the run logged after it (settle_when_ended).
+    let log_mark = cx.update(|cx| jnana_connections::StatementLog::try_global(cx).map_or(0, |l| l.read(cx).activity().last_seq()));
+    let all = run_segments(&file, segments, &statements, request, &name, &reason, wait, t.window, cx).await?;
+    let timed_out = all.timed_out;
+    // The row says how many statements failed ("1 failed").
+    let failed = all.ran.iter().filter(|r| r.body == "error").count() as u32;
+    cx.update(|cx| {
+        let Some(connection) = file.read(cx).connection(cx) else { return };
+        AgentSteps::global(cx).update(cx, |s, cx| s.update(connection, ix, |e| e.failed_statements = Some(failed), cx));
+    });
+    let out = cx.update(|cx| {
+        let named_now = file.read(cx).sql(cx);
+        run_file_answer(step, timed_out, &all.ran, all.shown_ix, all.result.clone(), all.error_text.as_deref(), all.messages.clone(), &named_now, engine)
+    });
+    let mut out = out;
+    let ran_ix = |ix: usize| all.ran.iter().any(|r| r.statement == Some(ix) && r.body != "pending");
+    if let Some((k, asked)) = all.dialog {
+        // The tab asked after all (its state changed under the run): what
+        // the user answered, said as it happened.
+        let not_run: Vec<String> = if statement.is_some() { Vec::new() } else { statements.iter().enumerate().skip(k).filter(|(ix, _)| !ran_ix(*ix)).map(|(_, s)| s.clone()).collect() };
+        file_confirm_outcome(&mut out, k, statements.get(k - 1).map_or("", String::as_str), Some(asked), ran_ix(k - 1), not_run);
+    } else {
+        // Never left out (live MariaDB retest: no confirmation at all).
+        out["confirmation"] = json!({ "statement": null, "sql": null, "answer": "not_asked", "note": NOT_ASKED });
+        // A failure or the wait ending stops the run between its parts:
+        // what was never sent is listed, never left out.
+        // Why the rest wasn't sent, as the tab's rows will say it.
+        let notes = cx.update(|cx| file.read(cx).not_sent_notes());
+        let unsent = unsent_json(&statements, &all, unsent_cause(&all, &notes));
+        // Nothing ran and the tab says why (Couldn't connect, …): the agent
+        // is told what the user reads, in the panel's own words, and that
+        // nothing was sent (QA run 24: a connect failure answered with the
+        // driver's line alone, and no not_run).
+        if all.ran.is_empty() && all.error_text.is_some()
+            && let Some(n) = notes.iter().find(|n| !n.not_run)
+        {
+            out["nothing_sent"] = json!(true);
+            out["not_sent"] = json!({ "title": n.title, "sentence": n.sentence });
+            out["message"] = json!(format!("{}. {}", n.title.trim_end_matches('.'), n.sentence));
+        }
+        if !unsent.is_empty() {
+            out["not_run"] = json!(unsent);
+        }
+        // The user is told the same in the tab's Activity, also for the
+        // parts run_file never sent, which the tab never ran (phase 23).
+        cx.update(|cx| list_unsent_in_tab(&file, &statements, &all, cx));
+    }
+    // wait_ms ended inside a part: the part goes on, so the statements
+    // after the slow one still run. Listed with the statements, never in
+    // not_run, and said (QA run 24: the answer named neither, then they
+    // ran).
+    let queued = still_to_run(&statements, &all);
+    if let (Some(first), Some(last)) = (queued.first(), queued.last()) {
+        let (a, b) = (first["statement"].clone(), last["statement"].clone());
+        if let Some(ss) = out["statements"].as_array_mut() {
+            ss.extend(queued.iter().cloned());
+        }
+        out["part_continues"] = json!({
+            "through": b,
+            "message": if a == b {
+                format!("Statement {a} is still to run: this part of the file continues after the running statement, so it runs without another call.")
+            } else {
+                format!("Statements {a} to {b} are still to run: this part of the file continues after the running statement, so they run without another call.")
+            },
+        });
+    }
+    // wait_ms ended while a part still waited for its connection: nothing
+    // of it started, so it is neither running nor not run. Said as it is,
+    // with each of its statements, and never "running".
+    if let Some((first, last)) = all.connecting {
+        connecting_answer(&mut out, &statements, &all, first, last);
+    }
+    out["naming"] = names_json(&answers, &jnana_named);
+    // Confirm commits held the agent's COMMIT (never sent behind the
+    // user's back): it and the statements after it are listed as not run.
+    if let Some(h) = &all.held {
+        let mut not_run: Vec<Value> = vec![json!({ "statement": h.statement + 1, "sql": h.sql, "why": "Confirm commits held this COMMIT for the user's Commit bar" })];
+        not_run.extend(
+            statements
+                .iter()
+                .enumerate()
+                .skip(h.statement + 1)
+                .take(h.rest)
+                .map(|(ix, s)| json!({ "statement": ix + 1, "sql": s, "why": "after the held COMMIT: the file run stopped there" })),
+        );
+        if let Some(earlier) = out.get("not_run").and_then(Value::as_array) {
+            for e in earlier {
+                if !not_run.iter().any(|n| n["sql"] == e["sql"]) {
+                    not_run.push(e.clone());
+                }
+            }
+        }
+        out["not_run"] = json!(not_run);
+        out["commit"] = json!({
+            "statement": h.statement + 1,
+            "sql": h.sql,
+            "held": true,
+            "status": "waits_for_user",
+            "message": "Confirm commits is on for this connection, so your COMMIT wasn't run (nor anything after it): its transaction waits for the user's Commit. Call wait_transaction with this file.",
+            "next": "wait_transaction",
+        });
+    }
+    if let Some((kind, since)) = &always_allowed {
+        out["by"] = json!("always_allow");
+        out["always_allowed"] = json!({
+            "kind": kind.word(),
+            "since": since,
+            "message": format!("Its writes ran without the approval card: the user chose Always allow your {} on this connection ({}).", kind.word(), crate::agents::tools::since_word(since)),
+            // What it covered, as a card would have (explore-pg trace).
+            "covered": covered,
+        });
+        out["kind"] = json!(kind.word());
+    }
+    // Every kind the writes are, not null while card_covered has kinds
+    // (explore-pg trace).
+    let kinds: Vec<Value> = {
+        let mut k: Vec<Value> = covered.iter().map(|c| c["kind"].clone()).filter(|k| !k.is_null()).collect();
+        k.dedup();
+        k
+    };
+    if !kinds.is_empty() {
+        out["kinds"] = json!(kinds);
+        // Said, not left out (explore-pg trace): files have no dry run.
+        out["dry_run"] = json!({ "status": "not_possible", "why": "files can't be dry-run yet", "message": "Jnana didn't dry-run these writes: files can't be dry-run yet, so the user approved them on the card (or their Always allow covered them) instead." });
+    }
+    // Shown on the card and approved there (live Oracle retest: run_file
+    // never said so), with the statements the one card covered.
+    if let Some((kind, always_since)) = &on_card {
+        out["by"] = json!("user_on_card");
+        out["approved_on_card"] = json!(true);
+        // The card's kind, else the first write's (never null while
+        // card_covered names kinds).
+        out["kind"] = kind.map(|k| json!(k.word())).or_else(|| covered.iter().map(|c| c["kind"].clone()).find(|k| !k.is_null())).unwrap_or(Value::Null);
+        out["card_covered"] = json!(covered);
+        if let (Some(kind), Some(since)) = (kind, always_since) {
+            out["always_allow"] = json!({
+                "on": true,
+                "kind": kind.word(),
+                "since": since,
+                "message": format!("The user approved these on the card and chose Always allow your {} on this connection ({}): from now on they run without asking. They can revoke it at any time.", kind.word(), crate::agents::tools::since_word(since)),
+            });
+        }
+    } else if always_allowed.is_none() && !covered.is_empty() {
+        out["approved_on_card"] = json!(false);
+    }
+    let outcome = if all.connecting.is_some() {
+        WAITING_OUTCOME.to_string()
+    } else if timed_out {
+        "still running".to_string()
+    } else if out["status"] == json!("declined") {
+        "cancelled at the confirmation".to_string()
+    } else if out["status"] == json!("no_answer") {
+        "waits for the user".to_string()
+    } else if out["failed"].as_u64().unwrap_or(0) > 0 {
+        "failed".to_string()
+    } else {
+        "done".to_string()
+    };
+    // Writes that wait for Commit in the file's session aren't saved yet.
+    let mut out = out;
+    if !timed_out {
+        let txn = cx.update(|cx| {
+            let key = file.read(cx).session_key(cx);
+            if let Some(key) = key {
+                crate::agents::wait_tools::note_file_session(file.entity_id(), key, cx);
+            }
+            let f = file.read(cx);
+            crate::agents::tools::transaction_of(key, f.connection(cx)?, cx)
+        });
+        let id = file.entity_id().as_u64();
+        out["transaction"] = file_transaction(txn, id);
+        // Writes that ran and left nothing open: saved at once (autocommit).
+        let wrote = out["statements"].as_array().is_some_and(|ss| {
+            ss.iter().any(|s| s["status"] == "done" && s["sql"].as_str().is_some_and(|q| jnana_db::safety::is_write(q, engine)))
+        });
+        crate::agents::tools::say_autocommit(&mut out, wrote, engine);
+        // A ROLLBACK that ran says what it undid, not its "0 rows".
+        if let Some((writes, rows)) = open_before
+            && let Some(ss) = out["statements"].as_array_mut()
+        {
+            for s in ss.iter_mut().filter(|s| s["status"] == "done" && s["sql"].as_str().is_some_and(|q| q.trim_start().to_ascii_uppercase().starts_with("ROLLBACK") && !q.to_ascii_uppercase().contains(" TO "))) {
+                s["rolled_back"] = json!({ "writes": writes, "rows_changed": rows });
+                s["note"] = json!(match writes {
+                    Some(0) => "Rolled back the open transaction: it held no writes, so nothing was undone.".to_string(),
+                    Some(n) => format!("Rolled back {n} write{} ({} changed): none of it is saved.", if n == 1 { "" } else { "s" }, jnana_terminal::write_report::rows_word(rows)),
+                    None => "Rolled back the open transaction and the writes Jnana couldn't count in it: none of it is saved.".to_string(),
+                });
+            }
+        }
+    }
+    finish(&file, ix, Some(outcome), cx);
+    if timed_out {
+        // The statement the step's last word waits on: the one running, or
+        // the first of the part still waiting for its connection.
+        let slow = match all.connecting {
+            Some((first, _)) => statements.get(first - 1).cloned(),
+            None => all.ran.iter().find(|r| r.body == "pending").and_then(|r| r.statement).and_then(|i| statements.get(i).cloned()),
+        };
+        settle_when_ended(&file, ix, log_mark, slow, cx);
+    }
+    calm_strip(client, &file, step, cx);
+    Ok(out)
+}

@@ -1,0 +1,369 @@
+//! The tab's plain accessors and switches for the rest of the app: its
+//! title, whether and who is running, its connection (and the merge of
+//! duplicate connections), the editor and its wrap / find / format, the
+//! output panel's size and dock, and the output it shows.
+//!
+//! Not here: a table tab's own surface ([`super::table_api`]), running and
+//! cancelling ([`super::run_commands`]), the connection held for a run
+//! ([`super::lease`]).
+
+use super::*;
+
+impl QueryTab {
+    pub fn title(&self) -> SharedString {
+        self.title.clone()
+    }
+
+    /// Puts `text` into the editor at its cursor (replacing a selection) and
+    /// gives the editor the keyboard back.
+    /// Nothing in a table tab, which has no editor (phase 22).
+    pub fn insert_at_cursor(&mut self, text: &str, window: &mut Window, cx: &mut Context<Self>) {
+        if self.is_table_tab() {
+            return;
+        }
+        let text = text.to_string();
+        self.editor.update(cx, |editor, cx| {
+            editor.replace(text, window, cx);
+            editor.focus(window, cx);
+        });
+        self.on_text_edited(window, cx);
+        cx.notify();
+    }
+
+    pub fn is_running(&self) -> bool {
+        // Between a file run's first statements and the one it stopped
+        // at, it is still running.
+        self.running.is_some() || self.append_outputs
+    }
+
+    /// Whether a run an **agent** started is going here now (phase 23): a
+    /// code run that ends stops its own statements, and a run the user
+    /// started in the same tab is theirs and carries on.
+    ///
+    /// Both halves matter. `run_by` names who started the current *or last*
+    /// run, so it outlives the run that set it: without the first half this
+    /// would still say "the agent's" while the user's next run was going,
+    /// and stopping that would take the user's work for an agent's.
+    ///
+    /// It uses [`Self::is_running`], not `running.is_some()`, so a file run
+    /// between its statements still counts: nothing is on the server for
+    /// that moment, but the rest of the run is about to start, and a code
+    /// run ending in the gap would otherwise leave it to run on afterwards.
+    /// The gap cannot catch a user's run, which has no `run_by`.
+    pub fn is_agent_run(&self) -> bool {
+        self.is_running() && self.run_by.is_some()
+    }
+
+    /// The connection this tab runs on: its own, else the active one.
+    pub fn connection(&self, cx: &App) -> Option<Uuid> {
+        self.connection.or_else(|| ConnectionRegistry::global(cx).read(cx).active())
+    }
+
+    /// Binds the tab to a connection (`None` follows the active connection).
+    pub fn set_connection(&mut self, connection: Option<Uuid>, cx: &mut Context<Self>) {
+        let before = self.connection(cx);
+        let after = connection.or_else(|| ConnectionRegistry::global(cx).read(cx).active());
+        if before != after {
+            // What the tab holds on the old connection goes back to its pool
+            // (closed when a transaction or session state is on it).
+            self.end_wait(cx);
+            self.granted = None;
+            self.confirm_lease = None;
+            self.last_session = None;
+            let me = self.me;
+            ConnectionRegistry::global(cx).update(cx, |c, cx| c.release(me, cx));
+        }
+        if connection != self.connection {
+            // A Reconnect (and run again) of the old connection stays with it:
+            // its statements must never run on the new one.
+            self.awaiting_reconnect = None;
+            // A run on the old connection is dropped: cancelled, then drains.
+            if self.running.take().is_some() {
+                cx.emit(QueryTabEvent::RunningChanged);
+            }
+            self.explain_run = None;
+        }
+        self.connection = connection;
+        self.refresh_text_marks(cx);
+        cx.notify();
+    }
+
+    /// Phase 15g: connection `from` was merged into `to`. A tab on `from`
+    /// moves to `to` keeping its text, cursor, results and file; a tab
+    /// that is running (or asking, or between the parts of a stopped file
+    /// run) stays on `from` until that ends, then moves. False for a tab
+    /// on another connection (or on none chosen).
+    pub fn move_connection(&mut self, from: Uuid, to: Uuid, cx: &mut Context<Self>) -> bool {
+        if self.connection != Some(from) || from == to {
+            return false;
+        }
+        self.moving_to = Some((from, to));
+        self.move_when_idle(cx);
+        true
+    }
+
+    /// Phase 15g: the dropped connection's scratch tab, kept beside the
+    /// kept connection's own scratch: no longer a scratch tab (History
+    /// records its runs as a draft's), titled "Scratch (from {name})". Its
+    /// text, cursor and results stay. The app moves it into the strip.
+    pub fn keep_as_merged_scratch(&mut self, dropped_name: &str, cx: &mut Context<Self>) {
+        self.scratch = false;
+        self.set_custom_title(Some(SharedString::from(merged_scratch_title(dropped_name))), cx);
+    }
+
+    /// Phase 15c: the tab moved to a stricter (read only) copy in a merge.
+    /// Its banner says so once ("Now on Ledger, which is read only: the
+    /// two saved copies were merged."), until dismissed; later calls do
+    /// nothing.
+    pub fn note_read_only_after_merge(&mut self, cx: &mut Context<Self>) {
+        if self.merge_note_told {
+            return;
+        }
+        let name = self
+            .connection(cx)
+            .and_then(|id| ConnectionRegistry::global(cx).read(cx).profile(id).map(|p| p.display_name()))
+            .unwrap_or_else(|| "the kept connection".to_string());
+        self.merge_note_told = true;
+        self.merge_note = Some(SharedString::from(merge_read_only_text(&name)));
+        cx.notify();
+    }
+
+    /// The merge note, while it shows ([`Self::note_read_only_after_merge`]).
+    pub fn merge_note(&self) -> Option<&SharedString> {
+        self.merge_note.as_ref()
+    }
+
+    /// Whether a merge waits for this tab's run to end ([`Self::move_connection`]).
+    pub fn is_moving(&self) -> bool {
+        self.moving_to.is_some()
+    }
+
+    /// Moves the tab for a waiting merge once nothing of its run is left.
+    pub(super) fn move_when_idle(&mut self, cx: &mut Context<Self>) {
+        if self.moving_to.is_none() {
+            return;
+        }
+        let tab = cx.entity().downgrade();
+        cx.defer(move |cx| {
+            _ = tab.update(cx, |this, cx| {
+                if this.running.is_some() || this.confirming.is_some() || this.append_outputs {
+                    return;
+                }
+                let Some((from, to)) = this.moving_to.take() else { return };
+                if this.connection != Some(from) {
+                    return;
+                }
+                // Later pin changes on the results shown go to the kept one.
+                for output in &this.outputs {
+                    if let OutputBody::Rows(table) = &output.body {
+                        table.update(cx, |t, _| t.delegate_mut().move_pin_connection(from, to));
+                    }
+                }
+                this.set_connection(Some(to), cx);
+                cx.emit(QueryTabEvent::TitleChanged);
+            });
+        });
+    }
+
+    pub fn editor(&self) -> &Entity<EditorState> {
+        &self.editor
+    }
+
+    /// The SQL in the editor.
+    pub fn sql(&self, cx: &App) -> String {
+        self.editor.read(cx).value().to_string()
+    }
+
+    /// The reason an agent gave for the next run (run_statement_number,
+    /// run_script): History keeps it with the run's names ("Why"). The run
+    /// clears it.
+    pub fn set_next_run_reason(&mut self, reason: Option<String>) {
+        self.next_run_reason = reason;
+    }
+
+    /// The name the user gave the tab, if any.
+    pub fn custom_title(&self) -> Option<&SharedString> {
+        self.custom_title.as_ref()
+    }
+
+    /// Names the tab; `None` or a blank name goes back to the title derived
+    /// from its SQL.
+    pub fn set_custom_title(&mut self, title: Option<SharedString>, cx: &mut Context<Self>) {
+        self.custom_title = title.map(|t| SharedString::from(t.trim().to_string())).filter(|t| !t.is_empty());
+        self.update_title(cx);
+        cx.notify();
+    }
+
+    /// Marks the tab as its connection's scratch tab, so History records its
+    /// runs as scratch runs, not file runs. The workspace calls it when it
+    /// makes the scratch tab.
+    pub fn set_scratch(&mut self, scratch: bool) {
+        self.scratch = scratch;
+    }
+
+    /// Whether the tab is its connection's scratch tab ([`Self::set_scratch`]).
+    pub fn is_scratch(&self) -> bool {
+        self.scratch
+    }
+
+    /// Lays out the selection, else the whole editor, with `sqlformat`. The
+    /// change is one undo step.
+    pub fn format_sql(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        if self.is_table_tab() {
+            return;
+        }
+        let editor = self.editor.read(cx);
+        let text = editor.value().to_string();
+        let selection = editor.selected_range();
+        if selection.is_empty() {
+            if text.trim().is_empty() {
+                return;
+            }
+            let formatted = format_sql(&text);
+            if formatted == text {
+                return;
+            }
+            self.editor.update(cx, |editor, cx| editor.replace_all(formatted, window, cx));
+        } else {
+            let Some(part) = text.get(selection) else { return };
+            let formatted = format_sql(part);
+            self.editor.update(cx, |editor, cx| editor.replace(formatted, window, cx));
+        }
+        self.on_text_edited(window, cx);
+        cx.notify();
+    }
+
+    pub fn is_word_wrap(&self) -> bool {
+        self.word_wrap
+    }
+
+    /// Wraps long lines in the editor, or stops wrapping them.
+    pub fn toggle_word_wrap(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        self.word_wrap = !self.word_wrap;
+        let wrap = self.word_wrap;
+        self.editor.update(cx, |editor, cx| editor.set_soft_wrap(wrap, window, cx));
+        cx.notify();
+    }
+
+    /// Opens the editor's find bar (⌘F in the editor does the same); in a
+    /// table tab, find in results.
+    pub fn open_find(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        if self.is_table_tab() {
+            self.results_ui.update(cx, |c, cx| c.open_find(window, cx));
+            return;
+        }
+        self.editor.focus_handle(cx).focus(window, cx);
+        self.editor.update(cx, |editor, cx| editor.open_search(false, cx));
+        cx.notify();
+    }
+
+    pub fn is_find_open(&self, cx: &App) -> bool {
+        self.editor.read(cx).search_session().open
+    }
+
+    /// Only the output panel's tab row shows.
+    pub fn is_output_hidden(&self) -> bool {
+        self.panel == PanelSize::Collapsed
+    }
+
+    pub fn is_output_maximized(&self) -> bool {
+        self.panel == PanelSize::Maximized
+    }
+
+    /// Hides the output panel down to its tab row, or shows it again (⇧⌘J).
+    pub fn toggle_output(&mut self, cx: &mut Context<Self>) {
+        let next = if self.panel == PanelSize::Collapsed { PanelSize::Normal } else { PanelSize::Collapsed };
+        self.set_panel(next, cx);
+    }
+
+    /// Gives the output panel the whole tab, or gives the editor back (⇧⌘M).
+    pub fn toggle_maximize_output(&mut self, cx: &mut Context<Self>) {
+        let next = if self.panel == PanelSize::Maximized { PanelSize::Normal } else { PanelSize::Maximized };
+        self.set_panel(next, cx);
+    }
+
+    /// Docks the output panel under the editor or beside it, for every tab;
+    /// the panel shows at its normal size there.
+    pub fn dock_output(&mut self, dock: OutputDock, window: &mut Window, cx: &mut Context<Self>) {
+        PaneLayout::update(cx, |layout| layout.set_output_dock(dock));
+        self.set_panel(PanelSize::Normal, cx);
+        window.refresh();
+    }
+
+    /// Moves the output panel to the other side (⇧⌘\).
+    pub fn toggle_dock(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let dock = PaneLayout::global(cx).output_dock().toggled();
+        self.dock_output(dock, window, cx);
+    }
+
+    pub fn output_kind(&self) -> OutputKind {
+        self.output_kind
+    }
+
+    /// Why the rows the grid shows are not to be read as current (phase
+    /// 23); `None` when they are. A rollback outranks a failed run: rows
+    /// read inside a transaction the server undid never became true at all,
+    /// while kept rows were true once, at the time the line gives.
+    pub fn stale_rows(&self) -> Option<crate::table_query::StaleRows> {
+        // An unknown COMMIT outranks a rollback, which outranks a failed
+        // run: each is a stronger claim about the rows than the next, and
+        // the line may only make the one that is certain. "Rolled back"
+        // over an unknown COMMIT would be a guess presented as a fact.
+        if self.rows_commit_unknown {
+            return Some(crate::table_query::StaleRows::CommitUnknown);
+        }
+        if self.rows_rolled_back {
+            return Some(crate::table_query::StaleRows::RolledBack);
+        }
+        let at = self.rows_at.clone().filter(|_| self.stale)?;
+        Some(crate::table_query::StaleRows::LastRunFailed { at })
+    }
+
+    /// When the rows the grid shows landed, while they are an earlier run's
+    /// kept after a failure (phase 23, q23-run-failed); `None` when the grid
+    /// shows this run's own rows, or none.
+    pub fn stale_rows_at(&self) -> Option<&SharedString> {
+        if self.stale { self.rows_at.as_ref() } else { None }
+    }
+
+    /// Whether the grid area shows rows at all (this run's, or kept ones).
+    pub fn shows_rows(&self) -> bool {
+        self.selected_table().is_some()
+    }
+
+    /// Whether this tab's own Activity is docked open under the grid.
+    pub fn docked_open(&self) -> bool {
+        self.docked_open
+    }
+
+    /// The Messages entries, oldest first.
+    pub fn messages(&self) -> &[Message] {
+        &self.messages
+    }
+
+    /// Shows one of the outputs (the shell's ⌘J shows Activity).
+    pub fn set_output_kind(&mut self, kind: OutputKind, cx: &mut Context<Self>) {
+        self.output_kind = kind;
+        // Asking for an output shows it.
+        if self.panel == PanelSize::Collapsed {
+            self.panel = PanelSize::Normal;
+        }
+        cx.notify();
+    }
+
+    /// An Explain is under way.
+    pub fn is_explaining(&self) -> bool {
+        self.explaining.is_some()
+    }
+}
+
+/// The banner of a tab that a merge made read only (phase 15c), in the
+/// terminal's words ("Now on {kept}: the two saved copies were merged.").
+fn merge_read_only_text(kept: &str) -> String {
+    format!("Now on {kept}, which is read only: the two saved copies were merged.")
+}
+
+/// The title of a merged-away connection's scratch tab (phase 15c/15g).
+fn merged_scratch_title(dropped_name: &str) -> String {
+    format!("Scratch (from {dropped_name})")
+}
