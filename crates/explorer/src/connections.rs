@@ -32,6 +32,7 @@ use jnana_connections::{
     open_connection_dialog,
 };
 use jnana_db::{ConnectionProfile, EngineMark, Environment};
+use jnana_ui::system::ListRow;
 use jnana_ui::{AppIcon, PanelBar, PanelFilter, StatusDot, Tone, actions::{FocusPanelFilter, key_binding}};
 use uuid::Uuid;
 
@@ -836,20 +837,26 @@ impl ConnectionsPage {
         let weak = cx.weak_entity();
         let (click_path, drop_path, menu_path) = (path.to_string(), path.to_string(), path.to_string());
         let focus = self.focus.clone();
-        let label: AnyElement = match renaming {
-            Some(input) => div().w(rems(9.)).child(Input::new(&input).xsmall()).into_any_element(),
-            None => div().min_w_0().truncate().child(group_label(path)).into_any_element(),
-        };
-        h_flex()
-            .id(ElementId::Name(format!("connections-page-group-{path}").into()))
-            .h(rems(1.625))
-            .pl(rems(0.375))
-            .pr(rems(0.375))
+        let marks = h_flex()
+            .flex_none()
             .gap_1p5()
+            .child(Icon::new(if folded { IconName::ChevronRight } else { IconName::ChevronDown }).xsmall().text_color(theme.muted_foreground))
+            .child(Icon::new(AppIcon::Schema).small().text_color(theme.muted_foreground));
+        let line = ListRow::new(format!("connections-page-group-line-{path}"), group_label(path))
+            .selected(selected)
+            .leading(marks)
+            .trailing(div().flex_none().text_xs().text_color(theme.muted_foreground).child(count.to_string()));
+        let line = match renaming {
+            Some(input) => line.editing(Input::new(&input).xsmall()),
+            None => line,
+        };
+        // The row's drops, clicks and menu are on the box around it.
+        div()
+            .id(ElementId::Name(format!("connections-page-group-{path}").into()))
+            .w_full()
+            .h(ListRow::HEIGHT)
             .rounded(theme.radius)
-            .text_sm()
-            .when(selected, |s| s.bg(theme.list_active))
-            .when(!selected, |s| s.hover(|s| s.bg(theme.list_hover)))
+            .cursor_pointer()
             .drag_over::<Dragged>(|s, _, _, cx| s.bg(cx.theme().drop_target).border_1().border_color(cx.theme().ring))
             .on_drop(cx.listener(move |this, d: &Dragged, _, cx| this.move_to_group(d.id, Some(drop_path.clone()), cx)))
             .on_mouse_down(MouseButton::Right, cx.listener({
@@ -867,14 +874,7 @@ impl ConnectionsPage {
                 let folded = ProfileStore::global(cx).read(cx).is_folded(&click_path);
                 this.set_folded(&click_path, !folded, cx);
             }))
-            .child(
-                Icon::new(if folded { IconName::ChevronRight } else { IconName::ChevronDown })
-                    .xsmall()
-                    .text_color(theme.muted_foreground),
-            )
-            .child(Icon::new(AppIcon::Schema).small().text_color(theme.muted_foreground))
-            .child(label)
-            .child(div().flex_none().text_xs().text_color(theme.muted_foreground).child(count.to_string()))
+            .child(line)
             .context_menu(move |menu, window, cx| group_menu(&weak, &menu_path, &focus, menu, window, cx))
             .into_any_element()
     }
@@ -940,10 +940,10 @@ impl ConnectionsPage {
             Place::Open { .. } => format!("connections-page-open-{id}"),
             Place::List { .. } => format!("connections-page-conn-{id}"),
         };
-        let (indent, group) = match &place {
-            Place::List { grouped: true, group } => (rems(1.5), group.clone()),
-            Place::List { group, .. } => (rems(0.375), group.clone()),
-            Place::Open { .. } => (rems(0.375), None),
+        let (depth, group) = match &place {
+            Place::List { grouped: true, group } => (1u8, group.clone()),
+            Place::List { group, .. } => (0u8, group.clone()),
+            Place::Open { .. } => (0u8, None),
         };
         let right: Option<AnyElement> = match place {
             Place::Open { tabs, current } => Some(
@@ -960,16 +960,33 @@ impl ConnectionsPage {
             // width (QA 11e). Not answering is an ochre dot.
             Place::List { .. } => warning_el,
         };
-        let label: AnyElement = match renaming {
-            Some(input) => div().flex_1().min_w_0().child(Input::new(&input).xsmall()).into_any_element(),
-            None => h_flex()
-                .flex_1()
-                .min_w_0()
-                .gap_1p5()
-                // The name first; the environment gives way.
-                .child(div().flex_shrink_0().max_w_full().truncate().child(name.clone()))
-                .children(env.map(|e| div().min_w_0().truncate().text_xs().text_color(env_color(e, theme)).child(e.label())))
-                .into_any_element(),
+        // The name first, the environment in its own colour after it.
+        let line = ListRow::new(format!("{element_id}-line"), name.clone())
+            .selected(selected)
+            .depth(depth)
+            .leading(
+                h_flex()
+                    .flex_none()
+                    .gap_1p5()
+                    .child(
+                        div()
+                            .flex_none()
+                            .w(rems(0.5))
+                            .flex()
+                            .justify_center()
+                            .when(live, |s| s.child(StatusDot::new(Tone::Success).id(ElementId::Name(format!("connections-page-live-{id}").into())))),
+                    )
+                    // Its brand colour in every state: open, selected or closed.
+                    .child(jnana_ui::engine_icon(mark, cx).small()),
+            );
+        let line = match (renaming, env) {
+            (Some(input), _) => line.editing(Input::new(&input).xsmall()),
+            (None, Some(e)) => line.after_title(div().min_w_0().truncate().text_xs().text_color(env_color(e, theme)).child(e.label())),
+            (None, None) => line,
+        };
+        let line = match right {
+            Some(right) => line.trailing(right),
+            None => line,
         };
         // ⧉ at the row's right end when the same database and user is
         // saved twice with different safety (phase 15f, board 2a); its
@@ -994,16 +1011,18 @@ impl ConnectionsPage {
         let sel_right = sel.clone();
         let drop_group = group.clone();
         let in_open = matches!(place, Place::Open { .. });
-        h_flex()
+        let line = match twin_marker {
+            Some(marker) => line.trailing(marker),
+            None => line,
+        };
+        // The row's drag, drops, clicks, tooltip and menu are on the box
+        // around it.
+        div()
             .id(ElementId::Name(element_id.into()))
-            .h(rems(1.625))
-            .pl(indent)
-            .pr(rems(0.375))
-            .gap_1p5()
+            .w_full()
+            .h(ListRow::HEIGHT)
             .rounded(theme.radius)
-            .text_sm()
-            .when(selected, |s| s.bg(theme.list_active))
-            .when(!selected, |s| s.hover(|s| s.bg(theme.list_hover)))
+            .cursor_pointer()
             // Not while its menu is open: it would cover the first item.
             .when(self.menu_row != Some(id), |row| {
                 let address = address(&profile);
@@ -1027,19 +1046,7 @@ impl ConnectionsPage {
                 this.menu_row = None;
                 this.open_connection(id, cx);
             }))
-            .child(
-                div()
-                    .flex_none()
-                    .w(rems(0.5))
-                    .flex()
-                    .justify_center()
-                    .when(live, |s| s.child(StatusDot::new(Tone::Success).id(ElementId::Name(format!("connections-page-live-{id}").into())))),
-            )
-            // Its brand colour in every state: open, selected or closed.
-            .child(jnana_ui::engine_icon(mark, cx).small())
-            .child(label)
-            .children(right)
-            .children(twin_marker)
+            .child(line)
             .context_menu(move |menu, window, cx| conn_menu(&weak, id, open, needs_password, &twins, &focus, menu, window, cx))
             .into_any_element()
     }

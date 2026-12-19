@@ -36,7 +36,7 @@ use jnana_ui::intent::{Intent, TabTarget};
 use jnana_connections::{CatalogEvent, ConnStatus, ConnectionRegistry, ProfileEvent, ProfileStore, RegistryEvent, SchemaCatalog, SchemaSnapshot};
 use jnana_db::{DetailsPart, MetaError, MetaRequest, MetaSlot, ObjectKind, PartialDetails, TableDetails, fmt};
 use jnana_ui::AppIcon;
-use jnana_ui::system::{Band, LoadingRow};
+use jnana_ui::system::{Band, LoadingRow, MetaLine};
 use uuid::Uuid;
 
 /// The object the inspector shows: connection, schema, name.
@@ -563,9 +563,9 @@ impl Inspector {
     fn render_header(&self, cx: &mut Context<Self>) -> impl IntoElement {
         let theme = cx.theme();
         let muted = theme.muted_foreground;
-        let (name, meta) = match &self.object {
-            Some((_, schema, name)) => (name.clone(), SharedString::from(format!("{schema} · {}", self.kind.label()))),
-            None => ("Details".into(), SharedString::default()),
+        let (name, meta): (SharedString, Vec<SharedString>) = match &self.object {
+            Some((_, schema, name)) => (name.clone(), vec![schema.clone(), self.kind.label().into()]),
+            None => ("Details".into(), Vec::new()),
         };
         Band::header("inspector-header")
             .child(
@@ -577,7 +577,7 @@ impl Inspector {
                         this.child(Icon::new(AppIcon::for_object(self.kind)).small().text_color(muted))
                     })
                     .child(div().flex_none().max_w(relative(0.7)).truncate().text_sm().font_weight(gpui_kit::FontWeight::SEMIBOLD).child(name))
-                    .child(div().min_w_0().truncate().text_xs().text_color(muted).child(meta)),
+                    .child(MetaLine::new("inspector-header-meta").items(meta).truncate()),
             )
             .child(
                 h_flex()
@@ -1034,7 +1034,7 @@ impl Inspector {
             .text_color(theme.muted_foreground)
             .border_t_1()
             .border_color(theme.border)
-            .when(!first.is_empty(), |this| this.child(first.join(" · ")))
+            .when(!first.is_empty(), |this| this.child(MetaLine::new("inspector-footer-facts").items(first)))
             .when(!refs.is_empty(), |this| this.child(div().truncate().child(format!("References {}", refs.join(", ")))))
     }
 }

@@ -19,7 +19,7 @@ use jnana_connections::{ConnectionRegistry, Discovery};
 use jnana_ui::{AppIcon, StatusDot, Tone as DotTone, environment_color};
 use uuid::Uuid;
 
-use jnana_ui::system::{Keycap, LoadingRow, SectionHeader};
+use jnana_ui::system::{Keycap, ListRow, LoadingRow, SectionHeader};
 
 use super::{NewConnectionHere, PaletteView, ScanAgain};
 use crate::palette::actions::{RowAction, actions_for};
@@ -233,29 +233,21 @@ impl PaletteView {
         selected: bool,
         cx: &mut Context<Self>,
     ) -> AnyElement {
-        let theme = cx.theme().clone();
-        h_flex()
-            .id(ElementId::Name(format!("palette-folder-{path}").into()))
-            .test_support()
-            .aria_label(SharedString::from(conns::folder_label(path)))
+        let muted = cx.theme().muted_foreground;
+        let marks = h_flex()
             .flex_none()
-            .h(rems(1.6))
-            .px(rems(0.5333))
-            .gap(rems(0.4))
-            .rounded(theme.radius)
-            .text_sm()
-            .text_color(theme.foreground)
-            .when(selected, |this| this.bg(jnana_ui::tokens::primary_tint(cx)))
-            .when(!selected, |this| this.hover(|s| s.bg(theme.list_hover)))
-            .on_click(self.on_row_click(ix, cx))
+            .gap_1p5()
             .child(
                 Icon::new(if folded { gpui_kit::component::IconName::ChevronRight } else { gpui_kit::component::IconName::ChevronDown })
                     .xsmall()
-                    .text_color(theme.muted_foreground),
+                    .text_color(muted),
             )
-            .child(Icon::new(AppIcon::Schema).small().text_color(theme.muted_foreground))
-            .child(div().min_w_0().truncate().child(conns::folder_label(path)))
-            .child(div().flex_none().text_xs().text_color(theme.muted_foreground).child(count.to_string()))
+            .child(Icon::new(AppIcon::Schema).small().text_color(muted));
+        ListRow::new(format!("palette-folder-{path}"), conns::folder_label(path))
+            .selected(selected)
+            .leading(marks)
+            .trailing(div().flex_none().text_xs().text_color(muted).child(count.to_string()))
+            .on_click(self.on_row_click(ix, cx))
             .into_any_element()
     }
 

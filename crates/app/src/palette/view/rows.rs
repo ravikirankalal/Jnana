@@ -7,7 +7,7 @@
 //! preview pane and the footer (the parent `view.rs`), building the rows
 //! (`index.rs`).
 
-use jnana_ui::system::EmptyState;
+use jnana_ui::system::{EmptyState, MetaLine};
 
 use super::*;
 
@@ -290,7 +290,12 @@ impl PaletteView {
             .when(!detail.is_empty(), |this| {
                 this.child(div().flex_shrink_1().min_w_0().truncate().text_xs().text_color(theme.muted_foreground).child(detail))
             });
-        let sub = item.sub_text(with_conn);
+        // A bad row's words are the error's (danger); otherwise quiet parts.
+        let sub: AnyElement = if item.bad {
+            div().min_w_0().truncate().text_xs().text_color(theme.danger).child(item.sub_text(with_conn)).into_any_element()
+        } else {
+            MetaLine::new(format!("palette-sub-{ix}")).items(item.sub_parts(with_conn)).truncate().into_any_element()
+        };
         h_flex()
             .id(Self::row_id(item))
             .test_support()
@@ -323,16 +328,7 @@ impl PaletteView {
                     .min_w_0()
                     .gap(rems(0.1333))
                     .child(line1)
-                    .when(two_lines, |this| {
-                        this.child(
-                            div()
-                                .min_w_0()
-                                .truncate()
-                                .text_xs()
-                                .text_color(if item.bad { theme.danger } else { theme.muted_foreground })
-                                .child(sub),
-                        )
-                    }),
+                    .when(two_lines, |this| this.child(sub)),
             )
             .child(div().flex_1())
             .when(!meta.is_empty(), |this| {
