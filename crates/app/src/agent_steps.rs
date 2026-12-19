@@ -75,6 +75,8 @@ pub struct Entry {
     /// card's wait, or ask_to_run's wait_ms (5 minutes by default). The
     /// detail says this real time.
     pub waited: Option<std::time::Duration>,
+    /// How many of a file run's statements failed (its row says "1 failed").
+    pub failed_statements: Option<u32>,
     /// Run 10: the name the user knew its agent by when it was written
     /// (its session's registered name, else its program's). Kept, so a
     /// later session of the same program never renames old rows.

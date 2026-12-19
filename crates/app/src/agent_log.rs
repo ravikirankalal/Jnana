@@ -78,6 +78,10 @@ pub struct Facts {
     pub engine: Engine,
     /// The names of the statements a step on a file touched.
     pub queries: Vec<String>,
+    /// The same statements' SQL, to tell reads from writes (never shown).
+    pub statements: Vec<String>,
+    /// How many of a file run's statements failed.
+    pub failed: Option<u32>,
     /// How many times in a row (folded reads).
     pub repeat: u32,
     /// What the agent was told: the line under it, the exact answer (JSON
@@ -324,6 +328,9 @@ pub struct Row {
     pub deletes: bool,
     /// An edit's lines, added and removed (the diffstat).
     pub diff: Option<(u32, u32)>,
+    /// A file run's statements: how many read, how many wrote, and how many
+    /// of them failed ("3 reads, 2 writes, 1 failed").
+    pub counts: Option<(u32, u32, u32)>,
 }
 
 /// One entry of the list: its index in the record, who, when, its row.
@@ -749,6 +756,16 @@ pub fn statement_number(title: &str) -> Option<usize> {
     title.trim().strip_prefix("Ran statement ")?.split_whitespace().next()?.parse().ok()
 }
 
+/// Whether a statement changes data or the schema (a write), rather than
+/// only reads: its verb, or a WITH that carries an INSERT, UPDATE or DELETE.
+pub fn writes_data(sql: &str) -> bool {
+    match verb(sql).as_str() {
+        "INSERT" | "UPDATE" | "DELETE" | "MERGE" | "CREATE" | "ALTER" | "DROP" | "TRUNCATE" | "GRANT" | "REVOKE" | "CALL" | "EXEC" | "EXECUTE" => true,
+        "WITH" => words(sql).iter().any(|w| matches!(w.trim_matches(|c: char| !c.is_alphanumeric()).to_uppercase().as_str(), "INSERT" | "UPDATE" | "DELETE")),
+        _ => false,
+    }
+}
+
 /// Whether a statement deletes rows or objects, for its red glyph.
 fn deleting(sql: &str) -> bool {
     matches!(verb(sql).as_str(), "DELETE" | "TRUNCATE" | "DROP")
@@ -899,9 +916,15 @@ pub fn row(f: &Facts) -> Row {
         .and_then(|t| serde_json::from_str::<serde_json::Value>(&t.1).ok())
         .filter(|_| entry == EntryKind::EditFile)
         .and_then(|v| Some((v.get("written")?.as_str()?.lines().count() as u32, v.get("replaced").and_then(serde_json::Value::as_str).unwrap_or_default().lines().count() as u32)));
+    // A whole-file run counts its statements: reads, writes, failures. The
+    // count of failures says "failed", so the state needn't say it again.
+    let counts = (entry == EntryKind::RunFile && !f.title.starts_with("Ran statement") && !f.statements.is_empty()).then(|| {
+        let writes = f.statements.iter().filter(|s| writes_data(s)).count() as u32;
+        (f.statements.len() as u32 - writes, writes, f.failed.unwrap_or(0))
+    });
     // An edit's diffstat says its lines; "3 lines" would say it twice.
     let also = also.filter(|_| diff.is_none());
-    Row { what, quiet, ms, state: state.clone(), also, bar, faded: matches!(state, Some(State::RolledBack)) && writes, kind, detail, statement, state_label, running_for, txn, entry, deletes, diff }
+    Row { what, quiet, ms, state: state.clone(), also, bar, faded: matches!(state, Some(State::RolledBack)) && writes, kind, detail, statement, state_label, running_for, txn, entry, deletes, diff, counts }
 }
 
 /// A state as assistive tech hears it. The icon-only commits say who
@@ -1128,6 +1151,7 @@ pub fn waiting_row(what: String, sentence: Option<String>, place: &str, reason: 
         entry: EntryKind::Run,
         deletes: false,
         diff: None,
+        counts: None,
     }
 }
 
@@ -1293,6 +1317,8 @@ mod tests {
             sql: String::new(),
             engine: Engine::Postgres,
             queries: Vec::new(),
+            statements: Vec::new(),
+            failed: None,
             repeat: 0,
             told: None,
             place: Some("Terminal 8".into()),
@@ -1327,6 +1353,23 @@ mod tests {
         assert_eq!(kind("", "SELECT 1", Some("explain")), EntryKind::Explain);
         assert_eq!(kind("Listed tables and views", "", None), EntryKind::Catalog);
         assert!(deleting("-- x\nDELETE FROM t") && !deleting("SELECT 1"));
+    }
+
+    /// A whole-file run counts its statements: reads, writes, failures. A
+    /// single statement of a file, or a run with no statements, has none.
+    #[test]
+    fn a_file_run_counts_its_reads_and_writes() {
+        let counts = |title: &str, sqls: &[&str], failed: Option<u32>| {
+            let mut f = facts(Who::Agent("RaviBot".into()), None, title);
+            f.statements = sqls.iter().map(|s| s.to_string()).collect();
+            f.failed = failed;
+            row(&f).counts
+        };
+        let sqls = ["SELECT 1", "UPDATE t SET a = 1", "insert into t values (1)", "WITH x AS (DELETE FROM t RETURNING *) SELECT * FROM x", "-- c\nSELECT 2"];
+        assert_eq!(counts("Ran retest.sql", &sqls, Some(1)), Some((2, 3, 1)));
+        assert_eq!(counts("Ran retest.sql", &sqls, None), Some((2, 3, 0)));
+        assert_eq!(counts("Ran statement 2 of retest.sql", &sqls, None), None);
+        assert_eq!(counts("Ran retest.sql", &[], None), None);
     }
 
     /// The detail of an unanswered ask says the real wait (ask_to_run's

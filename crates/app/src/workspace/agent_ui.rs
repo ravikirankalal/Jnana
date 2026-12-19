@@ -542,6 +542,8 @@ impl Workspace {
                     sql: e.sql.clone().unwrap_or_default(),
                     engine,
                     queries: e.queries.iter().map(|(n, _)| n.clone()).collect(),
+                    statements: e.queries.iter().map(|(_, sql)| sql.clone()).collect(),
+                    failed: e.failed_statements,
                     repeat: e.repeat,
                     told,
                     place,
@@ -850,7 +852,7 @@ impl Workspace {
                 let clock = line.at.format("%H:%M:%S").to_string();
                 div().id(format!("{id}-at")).test_support().aria_label(clock.clone()).flex_none().text_xs().text_color(theme.muted_foreground).child(clock)
             });
-        let line2 = (row.ms.is_some() || row.state.is_some() || row.diff.is_some()).then(|| {
+        let line2 = (row.ms.is_some() || row.state.is_some() || row.diff.is_some() || row.counts.is_some()).then(|| {
             // Its words for assistive tech too ("3 ms · Failed · you chose
             // Deny"; a commit's in full): the row's own label is only what
             // happened.
@@ -859,8 +861,38 @@ impl Workspace {
             if let Some(ms) = &row.ms {
                 l = l.child(div().flex_none().text_color(Accent::RunTime.color(cx)).child(format!("◷ {ms}")));
             }
-            if let Some(state) = &row.state {
+            // A file run says what it ran: "3 reads, 2 writes, 1 failed".
+            // When some failed, that count says so; no "Failed" mark too.
+            let counted_failure = row.counts.is_some_and(|(_, _, failed)| failed > 0);
+            if let Some((reads, writes, failed)) = row.counts {
+                let plural = |n: u32, one: &str, many: &str| format!("{n} {}", if n == 1 { one } else { many });
+                let mut parts: Vec<(String, Hsla)> = Vec::new();
+                if reads > 0 {
+                    parts.push((plural(reads, "read", "reads"), theme.info));
+                }
+                if writes > 0 {
+                    parts.push((plural(writes, "write", "writes"), theme.warning));
+                }
+                if failed > 0 {
+                    parts.push((format!("{failed} failed"), theme.danger));
+                }
+                let label = parts.iter().map(|(t, _)| t.clone()).collect::<Vec<_>>().join(", ");
+                let last = parts.len().saturating_sub(1);
                 if row.ms.is_some() {
+                    l = l.child(div().w_1());
+                }
+                l = l.child(
+                    h_flex()
+                        .id(format!("{id}-counts"))
+                        .test_support()
+                        .aria_label(label)
+                        .flex_none()
+                        .font_weight(FontWeight::MEDIUM)
+                        .children(parts.into_iter().enumerate().map(|(i, (t, ink))| div().text_color(ink).child(if i < last { format!("{t},\u{a0}") } else { t }))),
+                );
+            }
+            if let Some(state) = row.state.as_ref().filter(|_| !counted_failure) {
+                if row.ms.is_some() || row.counts.is_some() {
                     l = l.child(div().w_1());
                 }
                 if state.icon_only() {
@@ -1371,6 +1403,16 @@ fn txn_pieces(items: &[Item], lines: &[Line]) -> (HashMap<usize, Piece>, HashMap
             }
         }
     }
+    // Board "agent-kinds": a transaction's line joins several entries. One
+    // statement on its own (an autocommitted write, a transaction of one row)
+    // has no line; a span that goes on in another run keeps its pieces.
+    let mut rows_of: HashMap<(String, usize), usize> = HashMap::new();
+    for p in out.values() {
+        if let Some(k) = &p.key {
+            *rows_of.entry(k.clone()).or_default() += 1;
+        }
+    }
+    out.retain(|_, p| p.carry_in || p.carry_out || p.key.as_ref().is_some_and(|k| rows_of.get(k).copied().unwrap_or(0) > 1));
     (out, runs)
 }
 
