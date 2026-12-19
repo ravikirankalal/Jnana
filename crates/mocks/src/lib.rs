@@ -31,6 +31,7 @@ pub mod bands_notes_segments;
 pub mod example;
 pub mod list_rows_meta;
 pub mod marks;
+pub mod menu_rows_scan;
 pub mod q23;
 pub mod rows_headers;
 
@@ -71,7 +72,7 @@ pub struct Board {
 
 /// Every board, in review order.
 pub fn boards() -> &'static [Board] {
-    &[example::SESSIONS, q23::RESULTS_CLOSED, q23::ACTIVITY_OPEN, q23::RUN_FAILED, q23::AGENT_IN_FILE, q23::AGENT_RELEASED, q23::NOT_SENT, q23::STOPPED_AT_CONFIRMATION, q23::TRANSACTION_NEWS, q23::TRANSACTION_NEWS_UNCOUNTED, q23::TRANSACTION_UNKNOWN, q23::MOVE_TO, agent_kinds::LIST, agent_kinds::RUN, agent_kinds::KEY, marks::MARKS, rows_headers::ROWS_HEADERS, bands_notes_segments::BANDS_NOTES_SEGMENTS, list_rows_meta::LIST_ROWS_META]
+    &[example::SESSIONS, q23::RESULTS_CLOSED, q23::ACTIVITY_OPEN, q23::RUN_FAILED, q23::AGENT_IN_FILE, q23::AGENT_RELEASED, q23::NOT_SENT, q23::STOPPED_AT_CONFIRMATION, q23::TRANSACTION_NEWS, q23::TRANSACTION_NEWS_UNCOUNTED, q23::TRANSACTION_UNKNOWN, q23::MOVE_TO, agent_kinds::LIST, agent_kinds::RUN, agent_kinds::KEY, marks::MARKS, rows_headers::ROWS_HEADERS, bands_notes_segments::BANDS_NOTES_SEGMENTS, list_rows_meta::LIST_ROWS_META, menu_rows_scan::MENU_ROWS_SCAN]
 }
 
 /// The board by its id.

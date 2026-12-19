@@ -104,6 +104,10 @@ const COMPONENTS: &[(&str, &[&str])] = &[
     ("Caption::new", &[]),
     ("ListRow::new", &["selected", "quiet_selection", "leading", "meta", "trailing", "depth", "on_click", "tone", "mono", "after_title", "editing", "tooltip"]),
     ("MetaLine::new", &["item", "items", "truncate"]),
+    // Board "menu-rows-scan-strip": the menu item the kit cannot draw, and
+    // the scan's progress strip.
+    ("MenuRow::new", &["danger", "icon", "checked", "disabled", "hint", "keys", "note", "highlighted", "on_click", "into_item"]),
+    ("ScanStrip::new", &["detail", "count", "progress", "compact", "on_stop"]),
     ("SegmentedChoice::new", &["option", "icon_option", "fill"]),
 ];
 
