@@ -46,7 +46,6 @@ use gpui_kit::component::input::{
 };
 use gpui_kit::component::menu::{DropdownMenu as _, PopupMenu, PopupMenuItem};
 use gpui_kit::component::notification::Notification;
-use gpui_kit::component::progress::Progress;
 use gpui_kit::component::resizable::{h_resizable, resizable_panel, v_resizable};
 use gpui_kit::component::tab::{Tab, TabBar};
 use gpui_kit::component::table::{DataTable, TableEvent, TableState};
@@ -63,7 +62,7 @@ use jnana_db::{
     AcquireError, CancelPath, CancelUnavailable, CancelledBy, Engine, Epoch, ErrorKind, Gated, Plan, ResultSet, RunHandle, RunRequest, StreamEvent, StreamOutcome,
     Lease, TxnId, UserSession, fmt,
 };
-use jnana_ui::{AppIcon, AppPrefs, OutputDock, PaneLayout, Shortcut};
+use jnana_ui::{AppIcon, AppPrefs, OutputDock, PaneLayout, ProgressBar, Shortcut};
 use jnana_ui::actions::{
     CancelRun, CopyCell, CopyResults, CopyRow, DockOutput, ExplainAnalyze, ExplainStatement, FormatSql, MaximizeOutput,
     NewConnection, OpenPalette, OpenStatements, QUERY_CONTEXT, RESULTS_CONTEXT, RunScript, RunStatement, RunStatementN, RunTableQuery,

@@ -1,6 +1,10 @@
 //! Shared presentation for the dialog: canvas geometry on the rem scale,
 //! derived tints, and the small compositions every step repeats (a labelled
 //! field, a hint, an inline error, a segmented choice).
+//!
+//! Not here: a plain labelled field with its hints and message
+//! (`jnana_ui::FormField`), or what a step lays out (`render.rs`,
+//! `start.rs`).
 
 use gpui_kit::component::{
     Theme, h_flex,
@@ -47,6 +51,11 @@ pub fn selection_tint(theme: &Theme) -> Hsla {
 pub fn faint(theme: &Theme) -> Hsla {
     theme.muted_foreground.opacity(0.6)
 }
+
+// A plain labelled field is `jnana_ui::FormField`. The helpers below stay
+// for the shapes it doesn't take (19 Dec 2026): an inline error with
+// actions under the control, a row of controls under one label, a label
+// over a list or a section, and a hint outside a field.
 
 /// A field's label: 12 px, medium.
 pub fn label(text: impl Into<SharedString>) -> Div {

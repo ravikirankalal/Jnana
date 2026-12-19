@@ -5,7 +5,6 @@
 //! row, which the shell draws with [`QueryTab::render_path_actions`].
 
 use gpui_kit::base::TestSupportExt as _;
-use gpui_kit::component::progress::Progress;
 use gpui_kit::component::{ActiveTheme as _, Icon, Sizable as _, h_flex, v_flex};
 use gpui_kit::{
     AnyElement, ClipboardItem, Context, Focusable as _, FontWeight, InteractiveElement as _, IntoElement, ParentElement as _, SharedString,
@@ -13,7 +12,7 @@ use gpui_kit::{
 };
 use jnana_connections::ConnectionRegistry;
 use jnana_db::fmt;
-use jnana_ui::{AppIcon, IconButton};
+use jnana_ui::{AppIcon, IconButton, ProgressBar};
 use jnana_ui::actions::{FindInResults, OpenStatements, RunScript, RunStatement, RunTableQuery, ToggleRawResults};
 
 use super::{OutputBody, QueryTab, TABLE_TAB_CONTEXT, empty_state, selected_rows};
@@ -196,7 +195,7 @@ impl QueryTab {
                                         .top_0()
                                         .left_0()
                                         .right_0()
-                                        .child(Progress::new("run-progress").loading(true).xsmall().accessibility_label("Running")),
+                                        .child(ProgressBar::new("run-progress", "Running")),
                                 )
                             }),
                     ),

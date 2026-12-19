@@ -17,11 +17,13 @@
 //!
 //! Where a component lives, by what it is for (one concern per folder):
 //! - `agent/`: what an agent did and is doing (Agent panel, log, runs, strip).
-//! - `rows/`: rows and lists that hold content (facts, settings, headings,
-//!   menu rows, a result grid's column header, empty states).
+//! - `rows/`: rows and lists that hold content (facts, settings, a form's
+//!   labelled field, headings, menu rows, a result grid's column header,
+//!   empty states).
 //! - `chrome/`: controls and frames around content (icon and link buttons,
 //!   bars, docked panels, popovers, the folder picker).
-//! - `marks/`: small marks that carry a meaning (a state, a dot, a count).
+//! - `marks/`: small marks that carry a meaning (a state, a dot, a count,
+//!   a progress bar).
 //! - `tone.rs`: the one list of meanings a component may colour by.
 //! - this file: the shared helpers (`OnClick`, `words`, the test `harness`)
 //!   and the re-exports. No component is written here.

@@ -167,7 +167,7 @@ impl Render for QueryTab {
                                     .top_0()
                                     .left_0()
                                     .right_0()
-                                    .child(Progress::new("run-progress").loading(true).xsmall().accessibility_label("Running")),
+                                    .child(ProgressBar::new("run-progress", "Running")),
                             )
                         }),
                 )

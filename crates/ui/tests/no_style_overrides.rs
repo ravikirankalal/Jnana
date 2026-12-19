@@ -86,6 +86,10 @@ const COMPONENTS: &[(&str, &[&str])] = &[
     ("FolderPicker::new", &["picked", "on_pick", "on_new_folder"]),
     // The kit's Separator, as Jnana draws it: nothing to chain.
     ("divider", &[]),
+    // The UI refactor (19 Dec 2026): the dialog's labelled field and the
+    // tabs' Running bar.
+    ("FormField::new", &["suffix", "hint", "message", "child"]),
+    ("ProgressBar::new", &["value"]),
 ];
 
 /// Chaining these is always fine: they turn the component into an element.

@@ -15,6 +15,7 @@ use gpui_kit::{
     IntoElement, ParentElement as _, Render, Styled as _, Subscription, Task, Window, div, prelude::FluentBuilder as _,
 };
 use jnana_db::Engine;
+use jnana_ui::{FormField, Tone};
 
 use super::style::{cv, field, hint, label, panel};
 use super::{CONTEXT, PasteConnectionString};
@@ -358,9 +359,13 @@ impl Focusable for StartPanel {
 impl Render for StartPanel {
     fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let theme = cx.theme().clone();
-        let paste_hint = match &self.paste_error {
-            Some(e) => div().text_xs().text_color(theme.danger).child(e.clone()),
-            None => hint("A URL, JDBC string, psql or mysql command, or a .env line. Pasting anywhere in this window lands here.", &theme),
+        // Under the box: why the paste didn't read, else what it takes.
+        let paste = FormField::new("Paste a connection string").child(
+            Input::new(&self.paste).id("paste").h(cv(64.)).font_family(theme.mono_font_family.clone()).aria_label("Paste a connection string"),
+        );
+        let paste = match &self.paste_error {
+            Some(e) => paste.message(Tone::Danger, e.clone()),
+            None => paste.hint("A URL, JDBC string, psql or mysql command, or a .env line. Pasting anywhere in this window lands here."),
         };
         v_flex()
             .id("start")
@@ -368,17 +373,7 @@ impl Render for StartPanel {
             .on_action(cx.listener(Self::paste_clipboard))
             .w_full()
             .gap(cv(20.))
-            .child(
-                field(
-                    label("Paste a connection string"),
-                    Input::new(&self.paste)
-                        .id("paste")
-                        .h(cv(64.))
-                        .font_family(theme.mono_font_family.clone())
-                        .aria_label("Paste a connection string"),
-                )
-                .child(paste_hint),
-            )
+            .child(paste)
             .child(self.render_engines(cx))
             .child(self.render_actions(cx))
             .children(self.render_scan(cx))
