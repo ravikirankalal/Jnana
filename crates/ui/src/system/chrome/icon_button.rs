@@ -1,12 +1,23 @@
-//! IconButton: an icon-only command whose label is required (its tooltip
-//! and accessible name), canvas component IconButton. Wraps the kit's
-//! Button. Where it sits decides its look, here and nowhere else:
+//! IconButton: an icon command whose label is required (its tooltip and
+//! accessible name; drawn beside the icon in the labelled role), canvas
+//! component IconButton. Wraps the kit's Button. Where it sits decides its
+//! look, here and nowhere else. Not here: a button of words alone
+//! (`LinkButton`), a form's Save and Cancel, or the kit's `Button` restyled
+//! by a screen.
 //!
 //! | Role | Where | Look |
 //! | --- | --- | --- |
 //! | [`IconButton::new`] | inside an entry or a line of text (the answer `{ }`) | ghost, xsmall (20 px) |
 //! | [`IconButton::in_header`] | a page or header command on its own (Release) | outline, small (26 px) |
 //! | [`IconButton::in_bar`] | a table tab's bars (phase 22, DS22 part 1) | ghost or primary, 24 px; the label slides out on hover or focus |
+//! | [`IconButton::labelled`] | a toolbar or panel command that shows its words (Copy all, Add row, Explain) | ghost or primary, 24 px tall, icon and label always shown (phase 24, toolbar board) |
+//! | [`IconButton::in_rail`] | the activity rail | ghost, 36 px square, 18 px icon |
+//!
+//! Every role takes the same meanings: `tone`, `pressed` (selected or
+//! toggled), `disabled_because`, `tooltip`, `shortcut`, a menu with
+//! `dropdown_menu` and `on_menu_open_change`, and, for the inline role,
+//! `reveal_on_hover` (the button shows only while its row is hovered or
+//! while it is pressed, e.g. its menu is open).
 
 use std::cell::Cell;
 use std::rc::Rc;
@@ -29,6 +40,10 @@ enum Role {
     Inline,
     Header,
     Bar,
+    /// Icon and words, always shown.
+    Labelled,
+    /// The activity rail's 36 px square.
+    Rail,
     /// The narrow ▾ beside a bar button (Copy's "Copy as…").
     MenuPart,
 }
@@ -74,6 +89,8 @@ pub struct IconButton {
     tip: Option<SharedString>,
     menu: Option<(Anchor, MenuItems)>,
     hue: Option<crate::Accent>,
+    reveal: Option<SharedString>,
+    on_menu_open_change: Option<Rc<dyn Fn(bool, &mut Window, &mut App)>>,
 }
 
 impl IconButton {
@@ -98,7 +115,37 @@ impl IconButton {
             tip: None,
             menu: None,
             hue: None,
+            reveal: None,
+            on_menu_open_change: None,
         }
+    }
+
+    /// A command that shows its words beside the icon (Copy all, Add row,
+    /// Explain): 24 px tall, the label always drawn. `tooltip` is optional
+    /// here, since the label already says what it does.
+    pub fn labelled(id: impl Into<SharedString>, icon: AppIcon, label: impl Into<SharedString>) -> Self {
+        Self { role: Role::Labelled, ..Self::new(id, icon, label) }
+    }
+
+    /// A button of the activity rail: a 36 px square with an 18 px icon.
+    /// `pressed` marks the view that is shown.
+    pub fn in_rail(id: impl Into<SharedString>, icon: AppIcon, label: impl Into<SharedString>) -> Self {
+        Self { role: Role::Rail, ..Self::new(id, icon, label) }
+    }
+
+    /// Shown only while the row that holds it is hovered (the row's
+    /// `group` name), or while it is pressed (its menu is open). For the
+    /// inline role.
+    pub fn reveal_on_hover(mut self, group: impl Into<SharedString>) -> Self {
+        self.reveal = Some(group.into());
+        self
+    }
+
+    /// Called when this button's menu opens or closes, with the new state:
+    /// the owner keeps it to show the button pressed while the menu is open.
+    pub fn on_menu_open_change(mut self, handler: impl Fn(bool, &mut Window, &mut App) + 'static) -> Self {
+        self.on_menu_open_change = Some(Rc::new(handler));
+        self
     }
 
     /// A bar button whose icon carries a kind hue (Open as query: the query
@@ -360,20 +407,54 @@ impl RenderOnce for IconButton {
         if matches!(self.role, Role::Bar | Role::MenuPart) {
             return self.render_bar(window, cx);
         }
-        let button = Button::new(self.id)
-            .icon(Icon::new(self.icon).text_color(self.tone.fg(cx)))
-            .tooltip(self.label.clone())
-            .accessibility_label(self.label)
-            .selected(self.pressed);
-        let button = match self.role {
+        let enabled = self.disabled.is_none();
+        let (pressed, primary, role) = (self.pressed, self.primary, self.role);
+        // Words: "Edit · a view can't be edited" as the tooltip, "Edit, a
+        // view can't be edited" as the name.
+        let tip: Option<SharedString> = match (&self.disabled, &self.tip) {
+            (Some(why), _) => Some(format!("{} · {why}", self.label).into()),
+            (None, Some(tip)) => Some(tip.clone()),
+            (None, None) if role == Role::Labelled => None,
+            (None, None) => Some(self.label.clone()),
+        };
+        let name: SharedString = tip.as_ref().map(|t| t.replace(" · ", ", ").into()).unwrap_or_else(|| self.label.clone());
+        // Inline and header keep the tone on the icon always; the others
+        // only when it means something (the kit's own ink otherwise).
+        let tinted = matches!(role, Role::Inline | Role::Header) || self.tone != Tone::Normal;
+        let icon = Icon::new(self.icon).when(tinted, |i| i.text_color(self.tone.fg(cx))).when(role == Role::Rail, |i| i.size(crate::RAIL_ICON));
+        let button = Button::new(self.id).icon(icon).accessibility_label(name).selected(pressed).disabled(!enabled);
+        let button = match role {
             Role::Header => button.outline().small(),
+            Role::Labelled => {
+                // The label is the kit's own; a tone colours the words too.
+                let tone = self.tone;
+                let b = button.small().h(rems(24. / 15.)).label(self.label.clone());
+                let b = if primary { b.primary() } else { b.ghost() };
+                if tone != Tone::Normal { b.text_color(tone.fg(cx)) } else { b }
+            }
+            Role::Rail => button.ghost().w(crate::RAIL_BUTTON).h(crate::RAIL_BUTTON),
             Role::Inline | Role::Bar | Role::MenuPart => button.ghost().xsmall(),
         };
-        button
+        let button = match (tip, self.shortcut) {
+            (Some(tip), Some((action, context))) if enabled => button.tooltip_with_action(tip, action.as_ref(), context),
+            (Some(tip), _) => button.tooltip(tip),
+            (None, _) => button,
+        };
+        let button = button
             .when_some(self.focus, |b, focus| b.track_focus(&focus))
             .when_some(self.expanded, |b, open| b.aria_expanded(open))
             .when_some(self.on_click, |b, f| b.on_click(move |e, w, cx| f(e, w, cx)))
-            .into_any_element()
+            .when_some(self.reveal.filter(|_| !pressed), |b, group| b.opacity(0.).group_hover(group, |s| s.opacity(1.)));
+        match self.menu {
+            Some((anchor, items)) => {
+                let popover = button.dropdown_menu_with_anchor(anchor, move |menu, window, cx| items(menu, window, cx));
+                match self.on_menu_open_change {
+                    Some(f) => popover.on_open_change(move |open, w, cx| f(*open, w, cx)).into_any_element(),
+                    None => popover.into_any_element(),
+                }
+            }
+            None => button.into_any_element(),
+        }
     }
 }
 
@@ -498,6 +579,54 @@ mod tests {
             use gpui_kit::test::TestQueryExt as _;
             assert!(window.try_find_by_label("As CSV").is_some() || harness::labels(window).iter().any(|l| l == "As CSV"), "the menu is open");
         });
+    }
+
+    /// The toolbar roles: a labelled button is 24 px tall and says its
+    /// words, a rail button is a 36 px square, a disabled one says why, a
+    /// revealed one is drawn, and a click on a live one reaches its owner.
+    #[gpui_kit::test]
+    fn labelled_and_rail_buttons_have_one_size_each(cx: &mut TestAppContext) {
+        let clicks = Rc::new(Cell::new(0));
+        let seen = clicks.clone();
+        let window = harness::mount(cx, move |_, _| {
+            let seen = seen.clone();
+            gpui_kit::div()
+                .child(IconButton::labelled("copy-all", AppIcon::Copy, "Copy all").on_click(move |_, _, _| seen.set(seen.get() + 1)))
+                .child(IconButton::labelled("add-row", AppIcon::Add, "Add row").disabled_because("a view can't be edited"))
+                .child(IconButton::in_rail("rail-query", AppIcon::Query, "Query").pressed(true))
+                .child(IconButton::new("shown", AppIcon::Refresh, "Refresh").reveal_on_hover("row").pressed(true))
+                .into_any_element()
+        });
+        harness::look(cx, window, |window, _| {
+            assert_eq!(window.find("copy-all").bounds().size.height, gpui_kit::px(24.));
+            assert_eq!(window.find("add-row").bounds().size.height, gpui_kit::px(24.));
+            assert_eq!(window.find("add-row").label(), Some("Add row, a view can't be edited"));
+            let rail = window.find("rail-query").bounds().size;
+            assert_eq!((rail.width, rail.height), (gpui_kit::px(36.), gpui_kit::px(36.)));
+            assert!(harness::labels(window).iter().any(|l| l == "Copy all"), "its words are drawn");
+            assert!(window.find("shown").bounds().size.width > gpui_kit::px(0.), "a pressed hover-reveal button is drawn");
+        });
+        harness::act(cx, window, |window, cx| {
+            window.click("add-row", cx);
+            window.click("copy-all", cx);
+        });
+        assert_eq!(clicks.get(), 1);
+    }
+
+    /// An inline button can open a menu and tell its owner when it opens.
+    #[gpui_kit::test]
+    fn an_inline_button_opens_its_menu_and_says_so(cx: &mut TestAppContext) {
+        let open = Rc::new(Cell::new(false));
+        let seen = open.clone();
+        let window = harness::mount(cx, move |_, _| {
+            let seen = seen.clone();
+            IconButton::new("row-more", AppIcon::More, "More actions")
+                .dropdown_menu(|menu, _, _| menu.label("Open in a tab"))
+                .on_menu_open_change(move |now, _, _| seen.set(now))
+                .into_any_element()
+        });
+        harness::act(cx, window, |window, cx| window.click("row-more", cx));
+        assert!(open.get(), "the owner is told the menu opened");
     }
 
     /// The role decides the size: inline fits a 20 px line, a header

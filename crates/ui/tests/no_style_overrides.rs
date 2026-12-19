@@ -22,8 +22,11 @@ const COMPONENTS: &[(&str, &[&str])] = &[
     ("SectionHeader::new", &["meta", "foldable", "band"]),
     ("LoadingRow::new", &["id", "detail", "elapsed"]),
     ("LinkButton::new", &["detail", "on_click"]),
-    ("IconButton::new", &["tone", "pressed", "expanded", "on_click", "selected"]),
-    ("IconButton::in_header", &["tone", "pressed", "expanded", "on_click", "selected"]),
+    (
+        "IconButton::new",
+        &["tone", "pressed", "expanded", "on_click", "selected", "disabled_because", "tooltip", "shortcut", "reveal_on_hover", "dropdown_menu", "dropdown_menu_with_anchor", "on_menu_open_change"],
+    ),
+    ("IconButton::in_header", &["tone", "pressed", "expanded", "on_click", "selected", "disabled_because", "tooltip"]),
     ("FactList::new", &["fact", "fact_tone", "fact_mono"]),
     ("Disclosure::new", &["open", "lines", "external_trigger", "on_toggle", "told"]),
     ("EmptyState::new", &["tone", "description", "rich_description", "action", "inline"]),
@@ -71,6 +74,13 @@ const COMPONENTS: &[(&str, &[&str])] = &[
         &["primary", "dot", "shortcut", "disabled_because", "count", "tooltip", "pressed", "expanded", "on_click", "selected", "dropdown_menu", "dropdown_menu_with_anchor", "hue"],
     ),
     ("IconButton::menu_part", &["disabled_because", "tooltip"]),
+    // Phase 24 (toolbar buttons): the labelled and rail roles, and what any
+    // role may mean.
+    (
+        "IconButton::labelled",
+        &["primary", "tone", "pressed", "selected", "expanded", "disabled_because", "tooltip", "shortcut", "on_click", "dropdown_menu", "dropdown_menu_with_anchor", "on_menu_open_change"],
+    ),
+    ("IconButton::in_rail", &["tone", "pressed", "selected", "disabled_because", "tooltip", "shortcut", "on_click"]),
     ("CountBadge::new", &[]),
     ("RevealLabel::new", &["out", "strong", "hue"]),
     ("ColumnHeader::new", &["pin", "sort", "filter", "menu", "grouped", "revealed", "menu_open", "focus"]),
