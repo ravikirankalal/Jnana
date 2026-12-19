@@ -40,10 +40,10 @@ A write the user allows (Allow or Always allow) carries permission to commit it:
 PL/SQL blocks, DO blocks and procedure calls are writes too: the same card, and Always allow writes covers them. \
 The card's Autocommit tick starts at your mode; what it shows when the user allows decides whether that write commits at once, and the answer's card_autocommit says which applied. \
 Only when you want the user to run a statement themselves (it waits in their terminal's prompt, the run is theirs, under their rules, not your access; if they don't run it before the wait ends you hear not_run, no_answer), use ask_to_run; \
-annotate to point at rows (block \"last\"), and batch to script several steps in one call: it is the fastest way to work. \
+annotate to point at rows (block \"last\"), and codemode to script several steps in one call: it is the fastest way to work. \
 Before writing SQL, describe (up to 20 objects at once), search_objects, search_columns and relations read the catalog, and check says what each statement would need (nothing, or approval on the write card) without running it; terminals and files have short handles (t1, f1) you can pass. explain shows a plan. \
 For longer scripts, open_file makes a .sql file the user edits with you: edit_file changes lines (read_file first; the user may type), run_file runs it. \
-Name your queries: give name on run, batch steps, ask_to_run, explain, open_file, edit_file and run_file (one per statement, a list for several): \
+Name your queries: give name on run, ask_to_run, explain, open_file, edit_file and run_file (one per statement, a list for several): \
 a short, sentence-case name that says what the query finds or changes, like \"Failed payments this week\". Jnana writes it above the query as a -- jnana: comment, \
 so the user finds your queries by name. A statement you leave unnamed gets Jnana's own name (named_by: jnana); more names than statements are refused (names_extra). A name the user gave a query is kept (\"kept the user's name\"), as is any other comment above it (\"kept the existing comment\"). \
 read_file and read_terminal return each query's name. \

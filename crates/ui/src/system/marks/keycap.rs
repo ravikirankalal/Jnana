@@ -25,6 +25,9 @@ use crate::system::words;
 pub struct Keycap {
     text: SharedString,
     plain: bool,
+    /// Where the keycap was built: part of its label's id, so one keycap in
+    /// a button and another in an overlay never share an accessibility id.
+    at: &'static std::panic::Location<'static>,
 }
 
 impl Keycap {
@@ -32,6 +35,7 @@ impl Keycap {
     /// `secondary` is the platform's command key: ⌘ on macOS, Ctrl elsewhere,
     /// as the app's bindings resolve it. Text GPUI can't parse is drawn as
     /// it is, so a typo never draws nothing.
+    #[track_caller]
     pub fn chord(chord: &'static str) -> Self {
         let (secondary, rest) = match chord.strip_prefix("secondary-") {
             Some(rest) => (true, rest),
@@ -53,12 +57,14 @@ impl Keycap {
     }
 
     /// Literal text on the cap: "↑↓", "esc", a prefix.
+    #[track_caller]
     pub fn text(text: impl Into<SharedString>) -> Self {
-        Self { text: text.into(), plain: false }
+        Self { text: text.into(), plain: false, at: std::panic::Location::caller() }
     }
 
     /// The first key binding the window holds for an action (in a key
     /// context, if given), or `None` while it is unbound.
+    #[track_caller]
     pub fn for_action(action: &dyn Action, context: Option<&str>, window: &Window) -> Option<Self> {
         let binding = match context.and_then(|c| KeyContext::parse(c).ok()) {
             Some(context) => window.highest_precedence_binding_for_action_in_context(action, context),
@@ -88,7 +94,7 @@ impl RenderOnce for Keycap {
             .when(!plain, |cap| {
                 cap.px_1().py_0p5().min_w_5().text_center().rounded(theme.radius * 0.5).border_1().border_color(theme.border).bg(theme.background)
             })
-        .child(words(self.text))
+            .child(words(self.text.clone()).id(SharedString::from(format!("keycap-{}-{}:{}", self.text, self.at.file(), self.at.line()))))
     }
 }
 
