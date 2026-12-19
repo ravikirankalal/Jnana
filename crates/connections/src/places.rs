@@ -9,7 +9,7 @@ use gpui_kit::component::{
     ActiveTheme as _, Disableable as _, Sizable as _, Theme, WindowExt as _,
     button::{Button, ButtonVariants as _},
     h_flex,
-    progress::Progress as ProgressBar,
+    progress::Progress as KitProgress,
     v_flex,
 };
 use gpui_kit::{
@@ -100,7 +100,7 @@ pub fn header(progress: &Progress, discovery: &Entity<Discovery>, theme: &Theme,
                 .child(div().text_sm().font_weight(FontWeight::MEDIUM).child(title))
                 .child(right),
         )
-        .child(ProgressBar::new("places-progress").xsmall().value(value).accessibility_label("Places read"))
+        .child(KitProgress::new("places-progress").xsmall().value(value).accessibility_label("Places read"))
 }
 
 /// The places header while looking is switched off for this run

@@ -7,7 +7,7 @@ use gpui_kit::component::{
     ActiveTheme as _, Icon, Sizable as _,
     button::{Button, ButtonVariants as _},
     h_flex,
-    progress::Progress as ProgressBar,
+    progress::Progress as KitProgress,
     spinner::Spinner,
     v_flex,
 };
@@ -160,7 +160,7 @@ impl PaletteView {
                         ),
                 )
                 .child(
-                    ProgressBar::new("palette-scan-progress")
+                    KitProgress::new("palette-scan-progress")
                         .xsmall()
                         .value(fraction * 100.)
                         .accessibility_label("Places looked in"),
