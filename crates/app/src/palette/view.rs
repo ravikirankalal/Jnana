@@ -840,7 +840,7 @@ impl PaletteView {
         // below no longer draws its own top rule).
         Band::header("palette-search")
             .child(Icon::new(AppIcon::Search).text_color(theme.muted_foreground))
-            .children(chip)
+            .child(chip)
             .child(div().flex_1().min_w_0().child(Input::new(&self.input).appearance(false).p_0().text_base()))
     }
 

@@ -102,6 +102,8 @@ const COMPONENTS: &[(&str, &[&str])] = &[
     ("Band::sub_header", &["filled", "tone", "child"]),
     ("Band::footer", &["filled", "tone", "child"]),
     ("Caption::new", &[]),
+    ("ListRow::new", &["selected", "quiet_selection", "leading", "meta", "trailing", "depth", "on_click"]),
+    ("MetaLine::new", &["item", "items", "truncate"]),
     ("SegmentedChoice::new", &["option", "icon_option", "fill"]),
 ];
 

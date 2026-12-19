@@ -3,7 +3,7 @@
 //! summary. The user switches it with Show as; the agent's `show_as` tool
 //! sets it. Forms other than the table come from the block's rows.
 
-use gpui_kit::component::button::{Button, ButtonVariants as _};
+use gpui_kit::component::button::Button;
 use gpui_kit::component::{ActiveTheme as _, Sizable as _, h_flex, v_flex};
 use gpui_kit::prelude::FluentBuilder as _;
 use jnana_ui::system::SegmentedChoice;
