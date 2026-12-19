@@ -5,8 +5,8 @@
 //! the spec; the screen that implements it is the same code driven by real
 //! state.
 //!
-//! The process (replaces the JS canvases from here on; `docs/prototype`
-//! keeps what is already there):
+//! The process (it replaced the old JS canvases, which are gone from the
+//! repository; git keeps them):
 //! 1. A component the feature needs that `jnana_ui::system` lacks (or one
 //!    that must change) is added or changed there first, with its test.
 //! 2. The feature's boards go here: one module per feature, each board a

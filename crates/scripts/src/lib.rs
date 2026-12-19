@@ -140,11 +140,6 @@ impl Scripts {
         cx.try_global::<GlobalScripts>().map(|g| g.0.clone())
     }
 
-    /// Why the settings could not be read or saved, if they could not.
-    pub fn settings_error(&self) -> Option<&str> {
-        self.save_error.as_deref()
-    }
-
     fn save(&mut self) {
         let Some(dir) = &self.dir else { return };
         self.save_error = self.settings.save(dir).err().map(|e| {
@@ -247,22 +242,6 @@ impl Scripts {
             .map(|p| p.display_name())
             .unwrap_or_else(|| self.connection_name(conn));
         paths::jnana_folder_in(&self.settings.root(), &name)
-    }
-
-    /// `<jnana folder>/<db>/<schema>/<table>.sql`.
-    pub fn table_script_path(&self, conn: Uuid, db: &str, schema: &str, table: &str, cx: &App) -> PathBuf {
-        paths::table_script_path_in(&self.jnana_folder(conn, cx), db, schema, table)
-    }
-
-    /// The header of a table tab's script on this connection.
-    pub fn table_header(&self, conn: Uuid, db: &str, schema: &str, table: &str, cx: &App) -> ScriptHeader {
-        let name = ProfileStore::global(cx)
-            .read(cx)
-            .profile(conn)
-            .map(|p| p.display_name())
-            .unwrap_or_else(|| self.connection_name(conn));
-        let table = if schema.is_empty() { table.to_string() } else { format!("{schema}.{table}") };
-        ScriptHeader::new(name, db, table)
     }
 
     /// A new script in the connection's Jnana folder named after the tab:

@@ -316,14 +316,6 @@ impl Sessions {
         out
     }
 
-    /// Ends session `token`'s hold on `connection`.
-    pub fn release_by(&mut self, token: &str, connection: Uuid) -> bool {
-        let Some(s) = self.get_mut(token) else { return false };
-        let before = s.holds.len();
-        s.holds.retain(|(c, _)| *c != connection);
-        s.holds.len() != before
-    }
-
     /// A tab on `connection` closed: every session holding it that has no
     /// terminal or file left there (`has_tabs` says) lets it go. Whether
     /// any did.
@@ -767,10 +759,5 @@ mod tests {
         assert!(s.check_hold(&second, other, "c", at(3)).is_err(), "other connections stay held");
         // Its own session is never refused.
         assert!(s.check_hold(&first, other, "c", at(3)).is_ok());
-    }
-
-    #[test]
-    fn times_read_in_ist() {
-        assert_eq!(ist(at(0)), "16:30 IST");
     }
 }

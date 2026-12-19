@@ -229,7 +229,6 @@ pub const CANCEL_NOTE: &str = "Cancel requests use one more short connection of 
 pub const UI_ROW: &str = "Schema and completion";
 /// A terminal tab's own connection in the popover.
 pub const TERMINAL_ROW: &str = "Terminal";
-pub const SEGMENT_TITLE_UI: &str = "The app’s own connection for schema browsing and completion, not counted.";
 
 // ---------------------------------------------------------------------------
 // The pin on a tab

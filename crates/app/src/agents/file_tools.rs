@@ -1266,19 +1266,6 @@ fn unterminated_above(text: &str, prefix: usize, engine: jnana_db::Engine) -> Op
     (!ended).then(|| text[..last.end].matches('\n').count() + 1)
 }
 
-/// `naming` (what happened to each name sent) as the file has it: a name
-/// found above a new statement reads "written", whatever the tab said
-/// (it may call a statement it doesn't know, like `SELEC 1`, a command).
-#[cfg_attr(not(test), allow(dead_code))]
-fn reconcile_naming(naming: &mut [Value], found: &[Value]) {
-    for n in naming.iter_mut() {
-        let there = found.iter().any(|f| f["name"] == n["name"]);
-        if there && n["result"] == json!("not named (a command)") {
-            n["result"] = json!("written");
-        }
-    }
-}
-
 /// The statements of `text` that start in `span` (the edit's bytes), each
 /// with the name written above it in the file (null: none): what the edit
 /// left there, read back.
@@ -3012,7 +2999,7 @@ mod tests {
         assert_eq!(edit_args(&json!({ "start_line": 2, "text": "" })).unwrap(), (2, 2, String::new()));
     }
 
-    use super::{Ran, file_transaction, names_in, reconcile_naming, run_file_answer, save_answer, unterminated_above};
+    use super::{Ran, file_transaction, names_in, run_file_answer, save_answer, unterminated_above};
     use jnana_db::Engine;
 
     /// SQL appended under a statement without ; would run into it.
@@ -3029,15 +3016,12 @@ mod tests {
         assert_eq!(unterminated_above(plsql, plsql.len(), Engine::Oracle), None);
     }
 
-    /// The names report reads the file back: a name written is "written".
+    /// The names report reads the file back: a name written is found.
     #[test]
     fn the_naming_report_matches_the_file() {
         let text = "SELECT 1;\n\n-- jnana: Typo\nSELEC 1;\n";
         let found = names_in(text, 10..text.len(), Engine::Postgres);
         assert_eq!(found, vec![json!({ "line": 4, "name": "Typo" })]);
-        let mut naming = vec![json!({ "name": "Typo", "result": "not named (a command)" })];
-        reconcile_naming(&mut naming, &found);
-        assert_eq!(naming[0]["result"], "written");
     }
 
     /// A failed file statement: status failed and run's error shape.

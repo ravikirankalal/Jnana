@@ -3904,8 +3904,4 @@ mod tests {
         assert_eq!(fit_middle("nfs_pre_arbitration_acceptance", px(70.), &width), "nfs_p…ance");
         assert_eq!(fit_middle("orders", px(70.), &width), "orders");
     }
-
-    #[test]
-    fn object_counts_read_as_words() {
-    }
 }

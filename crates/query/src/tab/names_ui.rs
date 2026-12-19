@@ -473,13 +473,4 @@ impl QueryTab {
                 .into_any_element(),
         )
     }
-
-    /// The note, for tests and automation.
-    pub fn name_note_text(&self) -> Option<String> {
-        let note = &self.name_note.as_ref()?.note;
-        Some(match note.was() {
-            Some(was) => format!("{} · {was}", note.headline()),
-            None => note.headline(),
-        })
-    }
 }

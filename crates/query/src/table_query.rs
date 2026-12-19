@@ -1199,19 +1199,6 @@ impl ResultsControls {
         self.shown.as_ref().is_some_and(|s| s.has_more && (s.from_table || jnana_db::gate::is_plain_read(&s.sql, s.engine)))
     }
 
-    /// Fetch more (or all) for an agent's step: the runs log under `note`.
-    /// Not when a fetch is already under way or there is nothing more.
-    pub fn agent_fetch_more(&mut self, all: bool, note: jnana_db::AgentNote, window: &mut Window, cx: &mut Context<Self>) -> Result<(), String> {
-        if self.paging.is_some() {
-            return Err("rows are being fetched already".into());
-        }
-        if !self.shows_paging() {
-            return Err("there are no more rows to fetch".into());
-        }
-        self.load_more(all, Some(note), window, cx);
-        Ok(())
-    }
-
     fn load_more(&mut self, all: bool, agent: Option<jnana_db::AgentNote>, window: &mut Window, cx: &mut Context<Self>) {
         if self.paging.is_some() {
             return;

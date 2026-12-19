@@ -357,12 +357,6 @@ impl ResultsGrid {
         }
     }
 
-    /// A regular tab's local filters and sort, when they narrow or order
-    /// the rows.
-    pub fn local_query(&self) -> Option<&TableQuery> {
-        self.local.as_ref()
-    }
-
     fn request(&self, request: GridRequest, window: &mut Window, cx: &mut App) -> bool {
         match &self.on_request {
             Some(handler) => {
@@ -979,12 +973,6 @@ impl ResultsGrid {
             self.agent_cells.insert((r, c));
         }
         true
-    }
-
-    /// Whether the pending value of shown row `row`, data column `c`, is
-    /// the agent's (17l).
-    pub fn is_agent_cell(&self, row: usize, c: usize) -> bool {
-        self.order.get(row).is_some_and(|r| self.agent_cells.contains(&(*r, c)))
     }
 
     /// Whether shown row `row` is one an agent marked.

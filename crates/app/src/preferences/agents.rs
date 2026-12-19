@@ -199,12 +199,6 @@ mod tests {
     use super::*;
 
     #[test]
-    fn the_command_runs_this_program_with_mcp() {
-        let c = connect_command();
-        assert!(c.starts_with("claude mcp add jnana -- ") && c.ends_with(" --mcp"), "{c}");
-    }
-
-    #[test]
     fn saved_code_is_counted_in_one_line() {
         assert_eq!(saved_words(0), "Nothing kept");
         assert_eq!(saved_words(1), "1 piece kept for reuse");

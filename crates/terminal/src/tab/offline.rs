@@ -248,13 +248,6 @@ impl TerminalTab {
         self.offline.failed_at
     }
 
-    /// The app saved a new password for this connection (Enter password…):
-    /// an agent's reconnect may run again.
-    pub fn note_password_changed(&mut self, cx: &mut Context<Self>) {
-        self.offline.password_changed = true;
-        cx.notify();
-    }
-
     /// Whether the saved password changed since the last refusal.
     pub fn password_changed_since_refusal(&self) -> bool {
         self.offline.password_changed
@@ -475,11 +468,6 @@ impl TerminalTab {
         self.offline.agent = state;
         cx.emit(TerminalEvent::StateChanged);
         cx.notify();
-    }
-
-    /// The agent's reconnect, while it runs.
-    pub fn agent_reconnect(&self) -> Option<&AgentReconnect> {
-        self.offline.agent.as_ref()
     }
 
     /// A connection line after the opening lines (an agent's attempt, its

@@ -529,14 +529,6 @@ impl Discovery {
         cx.notify();
     }
 
-    /// Imports one connection found outside a scan (Find DBeaver… on a
-    /// folder the user chose), as a scan would.
-    pub fn add_found(&mut self, candidate: Candidate, cx: &mut Context<Self>) {
-        self.import(candidate, cx);
-        cx.emit(DiscoveryEvent::Changed);
-        cx.notify();
-    }
-
     /// Tests: starts a run without the scanner, so [`Self::apply`] can play
     /// its events.
     #[doc(hidden)]
@@ -991,11 +983,6 @@ fn no_password_needed(id: Uuid, cx: &mut App) {
     }
     p.password_source = jnana_db::PasswordSource::Keychain;
     store.update(cx, |s, cx| s.save(p, cx));
-}
-
-/// The profiles found on this computer (with an origin), in store order.
-pub fn found_profiles(cx: &App) -> Vec<ConnectionProfile> {
-    ProfileStore::global(cx).read(cx).profiles().iter().filter(|p| p.origin.is_some()).cloned().collect()
 }
 
 #[cfg(test)]

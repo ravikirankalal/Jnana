@@ -621,12 +621,6 @@ impl Workspace {
         cx.notify();
     }
 
-    /// The status bar's note, for the headless tests.
-    #[doc(hidden)]
-    pub fn status_note(&self) -> Option<String> {
-        self.save_status.as_ref().and_then(|s| s.note.clone())
-    }
-
     /// Brings the tab a failed save names to the front.
     pub(super) fn show_tab(&mut self, id: EntityId, window: &mut Window, cx: &mut Context<Self>) {
         // The pool popover links a terminal by its tab too.

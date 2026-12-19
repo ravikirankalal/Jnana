@@ -194,14 +194,6 @@ impl Engine {
         }
     }
 
-    /// What the "database" field means for this engine.
-    pub fn database_label(self) -> &'static str {
-        match self {
-            Engine::Oracle => "Service name",
-            _ => "Database",
-        }
-    }
-
     pub fn default_database(self) -> &'static str {
         match self {
             Engine::Postgres => "postgres",
@@ -2312,11 +2304,6 @@ impl Connection {
     /// The server certificate seen while connecting, when TLS was used.
     pub fn server_certificate(&self) -> Option<CertInfo> {
         self.shared.transport.read().cert.clone()
-    }
-
-    /// The profile as connected: a TNS alias resolved to host, port and service.
-    pub fn resolved_profile(&self) -> ConnectionProfile {
-        self.shared.transport.read().resolved.clone()
     }
 
     /// Cancels every unfinished run and waits for the drains (at most 5 s),

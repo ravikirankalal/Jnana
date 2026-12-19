@@ -1060,15 +1060,6 @@ pub(super) fn connection_released(connection: Uuid, cx: &mut App) {
     }
 }
 
-/// Stop code run (the strip, the Agent page's header): the user stops the
-/// live runs on `connection`.
-pub fn stop_on_connection(connection: Uuid, cx: &mut App) {
-    let ids: Vec<CodeRunId> = CodeRuns::try_global(cx).map(|r| r.read(cx).live_on(connection).iter().map(|r| r.id).collect()).unwrap_or_default();
-    for id in ids {
-        stop_run(id, StoppedBy::User, cx);
-    }
-}
-
 /// Jnana quits: every live run ends `stopped`, `by: "jnana"` (decision 13).
 pub fn quit(cx: &mut App) {
     let ids: Vec<CodeRunId> = CodeRuns::try_global(cx).map(|r| r.read(cx).live().map(|r| r.id).collect()).unwrap_or_default();
@@ -1219,15 +1210,6 @@ pub fn run_on(connection: Uuid, cx: &App) -> Option<(crate::agent_status::RunFac
         ended_warns: run.ended.as_ref().is_some_and(|e| e.stopped_by.is_none()) && run_had_trouble(run),
     };
     Some((facts, run.band()))
-}
-
-/// The run the status shows on `connection` and the newest of its steps on
-/// the Agent page (the header's "Code run c14: …" link opens it there).
-pub fn run_page_step(connection: Uuid, cx: &App) -> Option<(CodeRunId, Option<u32>)> {
-    let runs = CodeRuns::try_global(cx)?;
-    let r = runs.read(cx);
-    let run = r.latest_on(connection)?;
-    Some((run.id, run.steps.iter().rev().find_map(|s| s.page_step_on(connection))))
 }
 
 /// A run's head in Agent activity (17c): its id, reason, tone, whether it

@@ -356,12 +356,6 @@ impl ProfileStore {
             self.store_error = Some(format!("Couldn’t save connection links: {e}").into());
         }
     }
-
-    /// For tests: sets the links as a file would have them.
-    #[cfg(any(test, feature = "test-support"))]
-    pub fn set_links_for_test(&mut self, links: jnana_db::store::ConnectionLinks) {
-        self.links = links;
-    }
 }
 
 #[cfg(test)]
