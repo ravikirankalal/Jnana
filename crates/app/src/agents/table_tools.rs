@@ -255,7 +255,49 @@ fn cells_arg(args: &Value) -> Result<Vec<(usize, String, Option<String>)>, Agent
     Ok(cells)
 }
 
+/// The real argument an unknown name probably meant, if it is a near miss.
+fn table_query_near_miss(name: &str) -> Option<&'static str> {
+    let key: String = name.to_lowercase().chars().filter(|c| c.is_alphanumeric()).collect();
+    Some(match key.as_str() {
+        "where" | "filter" | "filters" | "whereclause" |"condition" | "conditions" | "criteria" => "filters",
+        "orderby" | "order" | "sortby" | "sorts" | "sorting" | "ordering" => "sort",
+        "limits" | "rowlimit" | "limitrows" | "limitto" | "top" | "rows" | "numrows" | "maxlimit" => "limit",
+        "maxrows" | "pagesize" | "maxresults" | "returnrows" => "max_rows",
+        "or" | "anyof" | "matchany" | "joinor" => "any",
+        "tab" | "table" | "tabid" | "handle" => "file",
+        _ => return None,
+    })
+}
+
+/// An argument that isn't one of `table_query`'s answers `bad_args` naming
+/// it and the valid ones, before anything runs: a dropped filter must never
+/// come back as unfiltered rows that look filtered.
+fn table_query_unknown_args(args: &Value) -> Result<(), AgentError> {
+    let Some(given) = args.as_object() else { return Ok(()) };
+    let valid: Vec<String> = tool_list()
+        .iter()
+        .find(|t| t["name"] == "table_query")
+        .and_then(|t| t.pointer("/inputSchema/properties").and_then(Value::as_object).map(|p| p.keys().cloned().collect()))
+        .unwrap_or_default();
+    // Keys starting with "_" are Jnana's own (code steps, requests), never the agent's.
+    let unknown: Vec<&String> = given.keys().filter(|k| !k.starts_with('_') && !valid.contains(k)).collect();
+    let Some(first) = unknown.first() else { return Ok(()) };
+    let names = unknown.iter().map(|k| format!("\"{k}\"")).collect::<Vec<_>>().join(", ");
+    let mut message = if unknown.len() == 1 {
+        format!("table_query has no argument {names}.")
+    } else {
+        format!("table_query has no arguments {names}.")
+    };
+    let meant: Vec<String> = unknown.iter().filter_map(|k| table_query_near_miss(k).map(|real| format!("\"{k}\" probably meant \"{real}\""))).collect();
+    if !meant.is_empty() {
+        message.push_str(&format!(" {}.", meant.join("; ")));
+    }
+    message.push_str(&format!(" Valid arguments: {}. Nothing was run: no query was sent and the table is unchanged.", valid.join(", ")));
+    Err(bad_args(first, message))
+}
+
 async fn table_query(client: ClientId, args: &Value, t: &Target, cx: &mut AsyncApp) -> Res {
+    table_query_unknown_args(args)?;
     let tab = table_tab_to_read(client, args, t, cx)?;
     let filters = filters_arg(args)?;
     let sorts = sorts_arg(args)?;
@@ -541,6 +583,33 @@ mod tests {
         assert_eq!(rows_arg(&json!({ "rows": [0, 2] })).unwrap(), vec![0, 2]);
         assert_eq!(cells_arg(&json!({ "cells": [{ "row": 1, "column": "a", "value": null }] })).unwrap(), vec![(1, "a".to_string(), None)]);
         assert!(filters_arg(&json!({ "filters": [{ "column": "a", "op": "=", "value": 1 }] })).unwrap().is_some());
+    }
+
+    /// An argument that isn't table_query's (the tester's where and order_by)
+    /// answers bad_args naming it, the valid ones and that nothing ran, before
+    /// any tab is touched; valid arguments pass.
+    #[test]
+    fn table_query_refuses_unknown_arguments() {
+        let e = table_query_unknown_args(&json!({ "file": "orders", "where": "status = 1", "order_by": "id" })).unwrap_err();
+        assert_eq!(e.code, Code::BadArgs);
+        assert_eq!(e.hint.as_deref(), Some("argument: where"));
+        for want in [
+            "table_query has no arguments \"where\", \"order_by\".",
+            "\"where\" probably meant \"filters\"",
+            "\"order_by\" probably meant \"sort\"",
+            "Valid arguments: ",
+            "filters",
+            "Nothing was run: no query was sent and the table is unchanged.",
+        ] {
+            assert!(e.message.contains(want), "{want}: {}", e.message);
+        }
+        let one = table_query_unknown_args(&json!({ "file": "orders", "colour": "red" })).unwrap_err();
+        assert!(one.message.starts_with("table_query has no argument \"colour\"."), "{}", one.message);
+        assert!(!one.message.contains("probably meant"), "{}", one.message);
+        // Every valid argument, and Jnana's own underscore keys, pass.
+        let valid = json!({ "file": "orders", "filters": [], "any": true, "sort": [], "limit": null, "max_rows": 5, "reason": "x", "_code_step": {} });
+        assert!(table_query_unknown_args(&valid).is_ok());
+        assert!(table_query_unknown_args(&json!({ "file": "orders" })).is_ok());
     }
 
     /// table_read and table_edit echo each unsaved change, old → new.
