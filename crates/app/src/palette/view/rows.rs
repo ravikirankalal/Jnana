@@ -237,7 +237,7 @@ impl PaletteView {
             .child(div().min_w_0().truncate().text_xs().text_color(theme.muted_foreground).child(detail))
             .child(div().flex_1())
             .child(div().flex_none().text_xs().text_color(theme.muted_foreground).child(action))
-            .child(keycap_for("enter", cx))
+            .child(Keycap::chord("enter"))
             .into_any_element()
     }
 
@@ -405,12 +405,12 @@ impl PaletteView {
             h_flex()
                 .gap(rems(0.4))
                 .child("Press")
-                .child(keycap_for("backspace", cx))
+                .child(Keycap::chord("backspace"))
                 .child("to search everything, or start with")
-                .child(keycap(other.to_string(), cx))
+                .child(Keycap::text(other.to_string()))
                 .child(format!("to search {other_words}."))
         } else {
-            h_flex().gap(rems(0.4)).child("Start with").child(keycap("?", cx)).child("to see the prefixes.")
+            h_flex().gap(rems(0.4)).child("Start with").child(Keycap::text("?")).child("to see the prefixes.")
         };
         v_flex()
             .id("palette-no-results")

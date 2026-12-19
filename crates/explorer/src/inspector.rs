@@ -909,20 +909,6 @@ impl Inspector {
             .into_any_element()
     }
 
-    /// The small uppercase tag of an index or constraint kind.
-    fn pill(text: &'static str, cx: &App) -> impl IntoElement {
-        let theme = cx.theme();
-        div()
-            .flex_none()
-            .px(rems(0.375))
-            .rounded(theme.radius)
-            .bg(theme.muted)
-            .text_color(theme.foreground)
-            .text_size(rems(0.625))
-            .font_weight(gpui_kit::FontWeight::SEMIBOLD)
-            .child(text)
-    }
-
     fn block(id: String, cx: &App) -> gpui_kit::Stateful<gpui_kit::Div> {
         v_flex()
             .id(ElementId::Name(id.into()))
@@ -954,7 +940,7 @@ impl Inspector {
                             .gap_2()
                             .text_xs()
                             .text_color(muted)
-                            .child(Self::pill(ix.kind_label(), cx))
+                            .child(jnana_ui::system::Tag::new(ix.kind_label()).tone(jnana_ui::Tone::Normal))
                             .children(ix.method.clone().map(|m| div().flex_none().child(m)))
                             .child(
                                 div()
@@ -986,7 +972,7 @@ impl Inspector {
                     .child(
                         h_flex()
                             .gap_2()
-                            .child(Self::pill(c.kind.label(), cx))
+                            .child(jnana_ui::system::Tag::new(c.kind.label()).tone(jnana_ui::Tone::Normal))
                             .child(div().flex_1().min_w_0().truncate().font_family(mono.clone()).text_xs().child(c.name.clone())),
                     )
                     .child(

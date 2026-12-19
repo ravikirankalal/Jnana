@@ -30,14 +30,13 @@ use gpui_kit::component::{
     button::{Button, ButtonVariants as _},
     h_flex,
     input::{Input, InputEvent, InputState},
-    kbd::Kbd,
     scroll::ScrollableElement as _,
     switch::Switch,
     v_flex,
 };
 use gpui_kit::{
     AnyElement, App, AppContext as _, Context, ElementId, Entity, EntityId, FocusHandle, Focusable as _, FontWeight,
-    InteractiveElement as _, IntoElement, Keystroke, ParentElement as _, Render, ScrollHandle, SharedString,
+    InteractiveElement as _, IntoElement, ParentElement as _, Render, ScrollHandle, SharedString,
     StatefulInteractiveElement as _, Styled as _, StyledText, HighlightStyle, Subscription, Task, WeakEntity, Window,
     actions, div, prelude::FluentBuilder as _, rems,
 };
@@ -45,6 +44,7 @@ use jnana_connections::{CatalogEvent, ConnectionRegistry, SchemaCatalog};
 use jnana_db::{DetailsPart, History, MetaError, MetaRequest, MetaSlot, ObjectKind};
 use jnana_query::QueryTab;
 use jnana_ui::actions::QUERY_CONTEXT;
+use jnana_ui::system::Keycap;
 use jnana_ui::{AppIcon, StatusDot, environment_color};
 use uuid::Uuid;
 
@@ -952,15 +952,15 @@ impl PaletteView {
             .child(
                 h_flex()
                     .gap(rems(0.9333))
-                    .child(hint(keycap("↑↓", cx), "Navigate"))
-                    .child(hint(keycap_for("tab", cx), "Scope"))
+                    .child(hint(Keycap::text("↑↓").into_any_element(), "Navigate"))
+                    .child(hint(Keycap::chord("tab").into_any_element(), "Scope"))
                     // Board ConnGroups: ← → fold the group under the cursor.
                     .when(self.scope == Scope::Connections && self.rows.iter().any(|r| matches!(r, Row::Folder { .. })), |this| {
-                        this.child(hint(keycap("←→", cx), "Fold a group"))
+                        this.child(hint(Keycap::text("←→").into_any_element(), "Fold a group"))
                     })
                     // As text: the ⎋ glyph reads like the history icon
                     // (DESIGN prefers text key hints).
-                    .child(hint(keycap("esc", cx), "Close")),
+                    .child(hint(Keycap::text("esc").into_any_element(), "Close")),
             )
             .child(
                 h_flex()
@@ -973,7 +973,7 @@ impl PaletteView {
                                 .tab_stop(false)
                                 .font_weight(FontWeight::MEDIUM)
                                 .label(label)
-                                .child(keycap_for("enter", cx))
+                                .child(Keycap::chord("enter"))
                                 .on_click(cx.listener(|this, _, window, cx| this.run(RowAction::Primary, window, cx))),
                         )
                     })
@@ -984,7 +984,7 @@ impl PaletteView {
                                 .xsmall()
                                 .tab_stop(false)
                                 .label(label)
-                                .child(keycap_for("secondary-enter", cx))
+                                .child(Keycap::chord("secondary-enter"))
                                 .on_click(cx.listener(|this, _, window, cx| this.run(RowAction::Secondary, window, cx))),
                         )
                     })
@@ -996,7 +996,7 @@ impl PaletteView {
                                 .tab_stop(false)
                                 .selected(self.panel.is_some())
                                 .label("Actions")
-                                .child(keycap_for("secondary-k", cx))
+                                .child(Keycap::chord("secondary-k"))
                                 .on_click(cx.listener(|this, _, window, cx| {
                                     this.on_toggle_actions(&ToggleActions, window, cx);
                                     this.input.update(cx, |input, cx| input.focus(window, cx));
@@ -1059,7 +1059,7 @@ impl PaletteView {
                         .on_click(cx.listener(move |this, _, window, cx| this.run(action, window, cx)))
                         .child(Icon::new(e.icon).small().text_color(theme.muted_foreground))
                         .child(div().flex_1().child(e.label.clone()))
-                        .children(e.key.map(|k| keycap_for(k, cx)))
+                        .children(e.key.map(Keycap::chord))
                         .into_any_element();
                     divider.into_iter().chain([row])
                 }))
@@ -1244,58 +1244,14 @@ fn join_or(names: &[String]) -> String {
 }
 
 
-/// One keycap for a chord GPUI parses (`secondary-enter` is ⌘↵ on macOS,
-/// Ctrl+Enter elsewhere).
-fn keycap_for(keystroke: &'static str, cx: &App) -> AnyElement {
-    // `Keystroke::parse` keeps `secondary` as a key name; bindings resolve
-    // it per platform, so the keycap does too.
-    let (secondary, rest) = match keystroke.strip_prefix("secondary-") {
-        Some(rest) => (true, rest),
-        None => (false, keystroke),
-    };
-    match Keystroke::parse(rest) {
-        Ok(mut k) => {
-            if secondary {
-                if cfg!(target_os = "macos") {
-                    k.modifiers.platform = true;
-                } else {
-                    k.modifiers.control = true;
-                }
-            }
-            Kbd::new(k).outline().into_any_element()
-        }
-        Err(_) => keycap(keystroke, cx),
-    }
-}
-
-/// One keycap with literal text (`↑↓`, a prefix), drawn like the kit's
-/// outline `Kbd`.
-fn keycap(text: impl Into<SharedString>, cx: &App) -> AnyElement {
-    let theme = cx.theme();
-    div()
-        .flex_none()
-        .px_1()
-        .py_0p5()
-        .rounded(theme.radius * 0.5)
-        .border_1()
-        .border_color(theme.border)
-        .bg(theme.background)
-        .text_xs()
-        .text_color(theme.muted_foreground)
-        .font_family(theme.mono_font_family.clone())
-        .line_height(gpui_kit::relative(1.))
-        .child(text.into())
-        .into_any_element()
-}
-
 /// An action's shortcut keycap, if it is bound.
 fn shortcut(command: &PaletteCommand, window: &Window) -> Option<AnyElement> {
     let action = command.action.as_ref()?;
     // Run commands are bound in the query tab's context.
-    Kbd::binding_for_action(action.as_ref(), command.context, window)
-        .or_else(|| Kbd::binding_for_action(action.as_ref(), None, window))
-        .or_else(|| Kbd::binding_for_action(action.as_ref(), Some(QUERY_CONTEXT), window))
-        .map(|k| k.outline().into_any_element())
+    Keycap::for_action(action.as_ref(), command.context, window)
+        .or_else(|| Keycap::for_action(action.as_ref(), None, window))
+        .or_else(|| Keycap::for_action(action.as_ref(), Some(QUERY_CONTEXT), window))
+        .map(|k| k.into_any_element())
 }
 
 #[cfg(test)]

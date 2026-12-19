@@ -20,7 +20,9 @@ use jnana_connections::{ConnectionRegistry, Discovery};
 use jnana_ui::{AppIcon, StatusDot, Tone as DotTone, environment_color};
 use uuid::Uuid;
 
-use super::{NewConnectionHere, PaletteView, ScanAgain, keycap_for};
+use jnana_ui::system::Keycap;
+
+use super::{NewConnectionHere, PaletteView, ScanAgain};
 use crate::palette::actions::{RowAction, actions_for};
 use crate::palette::conns::{self, ConnGroup, ConnInfo, ConnState, Details, OpenFacts, ProfileFacts, Status, Strip, Tone};
 use crate::palette::index::{self, Item, Scope, Target};
@@ -185,7 +187,7 @@ impl PaletteView {
                         )
                         .child(div().flex_1())
                         .child(scan_button("Scan again", cx))
-                        .child(keycap_for("secondary-r", cx)),
+                        .child(Keycap::chord("secondary-r")),
                 )
                 .into_any_element(),
             Strip::Never => base
@@ -195,7 +197,7 @@ impl PaletteView {
                         .child(div().min_w_0().truncate().text_color(theme.muted_foreground).child(lead))
                         .child(div().flex_1())
                         .child(scan_button("Scan", cx))
-                        .child(keycap_for("secondary-r", cx)),
+                        .child(Keycap::chord("secondary-r")),
                 )
                 .into_any_element(),
         }

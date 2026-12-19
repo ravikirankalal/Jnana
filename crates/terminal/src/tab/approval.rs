@@ -943,9 +943,9 @@ impl TerminalTab {
         // the row's end (not on Production or read-only).
         let title = if dry_ask { format!("{name} wants to try a write first on {connection}") } else { write_title(&name, &connection) };
         let tag = if dry_ask {
-            super::view::tag("Dry run", color, None, true, theme)
+            jnana_ui::system::Tag::new("Dry run").dashed().into_any_element()
         } else {
-            super::view::tag(kind.word(), color, Some(color.opacity(if theme.is_dark() { 0.16 } else { 0.12 })), false, theme)
+            jnana_ui::system::Tag::new(kind.word()).tone(jnana_ui::Tone::Warning).into_any_element()
         };
         let tick = a.tick.map(|on| {
             Checkbox::new("approval-autocommit")
@@ -1052,7 +1052,7 @@ impl TerminalTab {
         let theme = cx.theme();
         let color = PromptKind::Write.color(cx);
         let line = color.opacity(0.5);
-        let tag = super::view::tag("Run", color, Some(color.opacity(if theme.is_dark() { 0.16 } else { 0.12 })), false, theme);
+        let tag = jnana_ui::system::Tag::new("Run").tone(jnana_ui::Tone::Warning).into_any_element();
         let header = card_header(tag, run_title(&name), self.render_autocommit(cx), theme);
         let run = Button::new("ask-run")
             .small()

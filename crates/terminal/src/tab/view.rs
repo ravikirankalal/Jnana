@@ -91,8 +91,6 @@ const META_LEADING: f32 = 1.2;
 /// Prose (Jnana's sentences, titles): Inter 13/20.
 const PROSE_SIZE: f32 = 0.8667;
 const PROSE_LEADING: f32 = 1.3333;
-/// Tags (Dry run, Ran after your OK): Inter 11, weight 500.
-const TAG_SIZE: f32 = 0.7333;
 /// The margin column (the ledger): 132 px.
 const MARGIN_WIDTH: f32 = 8.8;
 /// The margin and its gap, in result characters (for the right-edge fade).
@@ -143,28 +141,6 @@ fn fold_margin(lines: Vec<AnyElement>, theme: &Theme) -> Option<AnyElement> {
         parts.push(m);
     }
     Some(meta_text(h_flex(), theme).flex_wrap().gap(rems(0.5)).items_center().text_color(theme.muted_foreground).children(parts).into_any_element())
-}
-
-/// A tag (Inter 11, 500, 18 high): outlined, dashed for a dry run, or
-/// filled with its tone's tint.
-pub(super) fn tag(text: impl Into<SharedString>, color: Hsla, fill: Option<Hsla>, dashed: bool, theme: &Theme) -> AnyElement {
-    let text: SharedString = text.into();
-    let t = h_flex()
-        .flex_none()
-        .h(rems(1.2))
-        .px(rems(0.4))
-        .items_center()
-        .rounded(theme.radius)
-        .font_family(theme.font_family.clone())
-        .text_size(rems(TAG_SIZE))
-        .font_weight(FontWeight::MEDIUM)
-        .text_color(color)
-        .child(text);
-    match fill {
-        Some(bg) => t.bg(bg),
-        None => t.border_1().border_color(color.opacity(0.5)).when(dashed, |d| d.border_dashed()),
-    }
-    .into_any_element()
 }
 
 /// Waiting for you (ER5, ST22): two still ochre bars, never a ring, so it
@@ -391,7 +367,7 @@ impl TerminalTab {
                 d.child(Button::new("terminal-connect").label("Connect").small().primary().on_click(cx.listener(|this, _, window, cx| this.connect(window, cx))))
             })
             .when_some(txn, |d, (text, color)| d.child(div().whitespace_nowrap().text_color(color).child(text)))
-            .when(production, |d| d.child(tag("Production", theme.danger, Some(jnana_ui::Tone::Danger.tint(cx)), false, theme)))
+            .when(production, |d| d.child(jnana_ui::system::Tag::new("Production").tone(jnana_ui::Tone::Danger)))
             .child(self.render_settings_button(cx))
     }
 
@@ -977,20 +953,7 @@ impl TerminalTab {
         };
         // The terminal's own keys, which the key-hint bar used to show, as
         // keycaps (phase 18, 11).
-        let keycap = |k: String| {
-            div()
-                .flex_none()
-                .h(rems(1.0667))
-                .px(rems(0.2667))
-                .flex()
-                .items_center()
-                .rounded(theme.radius)
-                .border_1()
-                .border_color(theme.border)
-                .text_size(rems(TAG_SIZE))
-                .font_weight(FontWeight::MEDIUM)
-                .child(k)
-        };
+        let keycap = |k: String| jnana_ui::system::Keycap::text(k);
         let keys = [
             ("↵".to_string(), "runs a complete statement"),
             (key("⌃R", "Ctrl+R"), "history"),
@@ -1315,10 +1278,9 @@ impl TerminalTab {
             .filter_map(|p| match p.kind {
                 PillKind::Txn => {
                     let tone = if p.tone == Tone::Failed { jnana_ui::Tone::Danger } else { jnana_ui::Tone::Warning };
-                    let color = if p.tone == Tone::Failed { theme.danger } else { theme.warning };
-                    Some(tag(p.text.clone(), color, Some(tone.tint(cx)), false, theme))
+                    Some(jnana_ui::system::Tag::new(p.text.clone()).tone(tone).into_any_element())
                 }
-                PillKind::Production => Some(tag("prod", theme.danger, Some(jnana_ui::Tone::Danger.tint(cx)), false, theme)),
+                PillKind::Production => Some(jnana_ui::system::Tag::new("prod").tone(jnana_ui::Tone::Danger).into_any_element()),
                 _ => None,
             })
             .collect();
