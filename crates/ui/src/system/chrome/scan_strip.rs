@@ -114,8 +114,8 @@ impl RenderOnce for ScanStrip {
             let bar = self.bar();
             return h_flex()
                 .id(self.id.clone())
-                .test_support()
                 .aria_label(spoken)
+                .test_support()
                 .gap_2()
                 .items_center()
                 .text_xs()
@@ -137,8 +137,8 @@ impl RenderOnce for ScanStrip {
         let on_stop = self.on_stop;
         v_flex()
             .id(self.id.clone())
-            .test_support()
             .aria_label(spoken)
+            .test_support()
             .w_full()
             .gap_1()
             .child(
