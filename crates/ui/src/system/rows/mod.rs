@@ -1,0 +1,26 @@
+//! Rows and lists that hold content: facts, section headings, the settings
+//! row system, menu rows that compute a value, the Views menu's parts, a
+//! result grid's column header, dividers and the empty state.
+//!
+//! Not here: anything that is about an agent (`agent/`), commands and bars
+//! (`chrome/`), or a small mark (`marks/`).
+
+mod divider;
+mod empty_state;
+mod fact_list;
+mod header_marks;
+mod number_setting;
+mod section_header;
+mod setting_row;
+mod value_row;
+mod view_row;
+
+pub use divider::divider;
+pub use empty_state::EmptyState;
+pub use fact_list::FactList;
+pub use header_marks::{ColumnHeader, MarkWords, SortMark, mark_words};
+pub use number_setting::NumberSetting;
+pub use section_header::SectionHeader;
+pub use setting_row::{InfoMark, SettingGroup, SettingRow};
+pub use value_row::{ValueFooter, ValueRow, ValueState};
+pub use view_row::{NO_OTHER_VIEWS, ViewRow, ViewsFooter, ViewsHeading};

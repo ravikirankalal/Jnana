@@ -1,0 +1,26 @@
+//! The controls and frames around content: buttons that carry an icon or a
+//! link, the bars above and below a list or results, docked panels, the
+//! folder picker, a confirmation popover and text kept on demand.
+//!
+//! Not here: what a bar or panel shows (`rows/`, `agent/`), or a mark drawn
+//! on a control (`marks/`).
+
+mod bottom_line;
+mod confirm_popover;
+mod disclosure;
+mod docked_panel;
+mod folder_picker;
+mod icon_button;
+mod link_button;
+mod panel_bar;
+mod reveal_label;
+
+pub use bottom_line::{BottomLine, Paging};
+pub use confirm_popover::ConfirmPopover;
+pub use disclosure::Disclosure;
+pub use docked_panel::{DOCKED_CONTEXT, DOCKED_DEFAULT, DOCKED_MIN, DockedPanel, DockedSplit, docked_split};
+pub use folder_picker::{FolderPicker, FolderRow, open_folder_picker};
+pub use icon_button::{IconButton, REVEAL_INTENT};
+pub use link_button::LinkButton;
+pub use panel_bar::{PANEL_FILTER_CONTEXT, PanelBar, PanelFilter, PanelFilterField, panel_filter_button};
+pub use reveal_label::{REVEAL_IN, REVEAL_OUT, RevealLabel};
