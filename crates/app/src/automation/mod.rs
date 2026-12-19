@@ -43,7 +43,7 @@ pub fn terminal_read_for_test(tab: &Entity<jnana_terminal::TerminalTab>, cx: &Ap
 pub const ENV: &str = "JNANA_AUTOMATION";
 
 /// The tools the driver answers, in the order `tools/list` gives them.
-pub const TOOLS: [&str; 32] = [
+pub const TOOLS: [&str; 33] = [
     "app_state",
     "add_connection",
     "connect",
@@ -74,7 +74,9 @@ pub const TOOLS: [&str; 32] = [
     "preferences_read",
     "preferences_set",
     "activity_read",
-    // Generic: what the window draws, clicks, typing, menus, pictures.
+    // Generic: what the window draws, clicks, typing, menus, pictures
+    // (`windows` lists the windows; the generic tools take `window`).
+    "windows",
     "ui_read",
     "click",
     "type_text",
@@ -287,7 +289,7 @@ mod tests {
             "terminal_read", "terminal_settings", "press", "dispatch_action", "wait_idle", "new_query_tab", "editor_set",
             "run", "query_read", "grid_action", "explorer_read", "explorer_open", "inspector_read", "palette_open",
             "palette_read", "palette_pick", "preferences_read", "preferences_set", "activity_read",
-            "ui_read", "click", "type_text", "menu_read", "menu_pick", "screenshot",
+            "windows", "ui_read", "click", "type_text", "menu_read", "menu_pick", "screenshot",
         ];
         assert_eq!(TOOLS, documented);
         for tool in documented {
