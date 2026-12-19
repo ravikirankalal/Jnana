@@ -1,0 +1,180 @@
+//! The session's link to the server: cancelling its running statement,
+//! pinging it, and replacing it with a fresh server session (reconnect,
+//! Jnana's own recovery).
+//!
+//! Not here: the link state machine ([`crate::session`]), the upkeep task
+//! that calls `ping` ([`crate::session`]), the shared transport and its
+//! tunnel (`connection.rs`).
+
+use super::*;
+
+impl UserSession {
+    // -----------------------------------------------------------------------
+    // Cancel
+    // -----------------------------------------------------------------------
+
+    /// Whether a dropped run sends a cancel (a failed lane is retried).
+    pub(crate) fn cancel_available(&self) -> bool {
+        self.cancel_unavailable().is_none()
+    }
+
+    /// Why this session cannot cancel, unless a retry might (a failed lane).
+    pub(crate) fn cancel_unavailable(&self) -> Option<CancelUnavailable> {
+        match self.shared.control.path() {
+            CancelPath::Unavailable(CancelUnavailable::LaneFailed { .. }) => None,
+            CancelPath::Unavailable(u) => Some(u),
+            _ => {
+                if let Target::OracleSidSerial(s) = &*self.address.read()
+                    && s.is_empty()
+                    && self.shared.control.path() == CancelPath::ControlSession
+                {
+                    return Some(CancelUnavailable::SessionIdUnknown { user: self.server_info().current_user });
+                }
+                None
+            }
+        }
+    }
+
+    /// Cancels `run` when it is the statement running on this session now
+    /// (checked under the session's lock, so a cancel never reaches another
+    /// run). Through the control lane, or Oracle's break.
+    pub(crate) async fn cancel_running(&self, run: session::RunId) -> Result<(), CancelError> {
+        if let Some(u) = self.cancel_unavailable() {
+            return Err(CancelError::Unavailable(u));
+        }
+        if !self.actor.is_running(run) {
+            return Err(CancelError::NotRunning);
+        }
+        if self.shared.control.path() == CancelPath::Break {
+            let started = Instant::now();
+            let r = control::interrupt(&self.backend()).map_err(|e| e.to_string());
+            self.tracer.record(Origin::Internal, "-- cancel (break)", started, r.clone().map(|_| "cancel requested".into()));
+            return r.map_err(CancelError::Failed);
+        }
+        let target = self.address.read().clone();
+        self.shared.cancel_with(&target, &self.tracer).await
+    }
+
+    pub(super) fn canceller(&self) -> Canceller {
+        // The cancel runs on the control lane, its own server session: it is
+        // logged as the lane's (`session: None`), like every lane statement.
+        Canceller { lane: self.shared.clone(), target: self.address.read().clone(), tracer: self.shared.tracer.clone() }
+    }
+
+    // -----------------------------------------------------------------------
+    // Liveness
+    // -----------------------------------------------------------------------
+
+    /// Pings the session and reports the result (a dead one is lost).
+    pub async fn check_alive(&self) -> bool {
+        let (epoch, backend) = self.actor.current(|| self.backend());
+        let alive = backend.ping().await;
+        self.actor.apply(session::Input::Ping { alive, rtt: None, epoch });
+        alive
+    }
+
+    /// Pings the session now, reporting liveness and latency. Never reconnects.
+    pub async fn ping(&self) -> Option<Duration> {
+        let started = Instant::now();
+        let (epoch, backend) = self.actor.current(|| self.backend());
+        let alive = tokio::time::timeout(Duration::from_secs(10), backend.ping()).await.unwrap_or(false);
+        let rtt = alive.then(|| started.elapsed());
+        self.actor.apply(session::Input::Ping { alive, rtt, epoch });
+        rtt
+    }
+
+    // -----------------------------------------------------------------------
+    // Reconnect
+    // -----------------------------------------------------------------------
+
+    /// Opens a fresh server session for this one and swaps it in (a new
+    /// epoch); its transaction, if any, is gone. Re-establishes the shared
+    /// transport first when it is down (a dead tunnel), once.
+    pub async fn reconnect_staged(&self, progress: impl Fn(Stage, StageState) + Send + Sync) -> Result<(), ConnectError> {
+        self.replace_session(progress, false).await
+    }
+
+    /// See [`UserSession::reconnect_staged`]. `announce`: Jnana's own
+    /// recovery after a loss, so a failure is published as `ReconnectFailed`.
+    pub(crate) async fn replace_session(
+        &self,
+        progress: impl Fn(Stage, StageState) + Send + Sync,
+        announce: bool,
+    ) -> Result<(), ConnectError> {
+        // Jnana's own rows say what each step was for (reconnect, settings
+        // restored, server checked), not "read the catalog".
+        crate::opening(crate::Opening::Again, self.replace_session_now(progress, announce)).await
+    }
+
+    async fn replace_session_now(
+        &self,
+        progress: impl Fn(Stage, StageState) + Send + Sync,
+        announce: bool,
+    ) -> Result<(), ConnectError> {
+        use crate::OwnKind;
+        let _one_at_a_time = self.shared.reconnecting.lock().await;
+        self.actor.apply(session::Input::ReconnectStarted);
+        let label = format!("-- reconnect {} {} {}", self.engine().label(), self.profile().target(), self.id);
+        let opened = async {
+            self.shared.ensure_transport(false, &progress).await?;
+            let t = self.shared.transport.read().dial();
+            crate::connect::open_session(&t, &self.tracer, &label, &progress).await.map(|r| (r, t.reach))
+        }
+        .await;
+        let ((backend, info), reach) = match opened {
+            Ok(v) => v,
+            Err(e) => {
+                self.actor.apply(session::Input::ReconnectFailed { message: e.to_string(), announce });
+                return Err(e);
+            }
+        };
+        if self.closing.load(Ordering::SeqCst) {
+            // Closed meanwhile: the new session is not installed or announced.
+            let _ = tokio::time::timeout(Duration::from_secs(2), backend.close()).await;
+            return Ok(());
+        }
+        // A terminal's Oracle session gets DBMS_OUTPUT before it is swapped
+        // in, as when the terminal opened: no statement runs on it with
+        // DBMS_OUTPUT off, so no output is lost after a reconnect.
+        if self.id.is_terminal() && self.engine() == Engine::Oracle {
+            crate::as_own(OwnKind::RestoreSettings, crate::console::terminal_setup_on(self, &backend)).await;
+        }
+        // A query tab's Oracle session gets it back too (unless the user
+        // turned it off), before any statement runs on it.
+        let output_on = crate::as_own(OwnKind::RestoreSettings, self.enable_tab_output_on(&backend)).await;
+        let address = backend.target();
+        let mut old = None;
+        // The swap and the new epoch go together (see `Session::apply_with`).
+        self.actor.apply_with(session::Input::Reconnected { latency: Some(reach) }, || {
+            old = Some(std::mem::replace(&mut *self.backend.write(), Arc::new(backend)));
+        });
+        let old = old.expect("swapped");
+        *self.info.write() = info.clone();
+        *self.pid.write() = Some(info.session_id.clone()).filter(|s| !s.is_empty());
+        // The new server details (pid / thread / SID) for the projection.
+        self.shared.fanout.publish(crate::ConnectionEvent::SessionOpened { session: self.id, info });
+        *self.address.write() = address;
+        // A fresh session starts from the server's default schema again,
+        // and with the profile's autocommit.
+        *self.session_schema.write() = SessionSchema::default();
+        *self.autocommit_on.lock() = None;
+        // Reconnecting ran the profile's safety statements again.
+        let p = &self.shared.profile;
+        self.confirm_applied.store(p.engine == Engine::MySql && p.engine.capabilities().confirm_commits_turns_autocommit_off && p.confirms_commits(), Ordering::Relaxed);
+        self.output_enabled.store(output_on, Ordering::Relaxed);
+        self.server_read_only.store(false, Ordering::Relaxed);
+        let _ = crate::as_own(OwnKind::ServerCheck, self.refresh_current_schema()).await;
+        let _ = tokio::time::timeout(Duration::from_secs(2), old.close()).await;
+        Ok(())
+    }
+
+    /// The session was lost before a statement was sent: reconnect once
+    /// (published as `Reconnected` / `ReconnectFailed`) and say so.
+    pub(super) async fn recover(&self) -> String {
+        let name = self.profile().display_name();
+        match Box::pin(self.replace_session(|_, _| {}, true)).await {
+            Ok(()) => format!("Reconnected to {name}. Your last statement did not run; run it again."),
+            Err(e) => format!("{SESSION_LOST}\nReconnecting failed: {e}"),
+        }
+    }
+}

@@ -16,6 +16,8 @@
 #
 # Build right now, skipping the quiet period and the minimum gap (the same
 # plain check, with whatever else is queued): touch .build/queue/now
+# Quick check without the test targets (libraries and binaries only), when
+# nothing else is queued: touch .build/queue/lib  (add `now` to skip the waits)
 # A full `cargo build` (binary) runs only on request: touch .build/queue/full
 # Unit tests: touch .build/queue/tests (whole workspace; step ends only),
 # .build/queue/test-<crate> (one crate, per ticket). Live DB tests: touch .build/queue/live
@@ -70,6 +72,11 @@ while true; do
   # crates that don't depend on it (scheduling only; fingerprints are unchanged).
   if echo "$owners" | grep -qw full; then
     cmd=(cargo build --workspace --keep-going --message-format=short)
+  elif echo "$owners" | grep -qw lib && [ "$(echo "$owners" | tr ' ' '\n' | grep -vxE 'lib|now|' | wc -l)" -eq 0 ]; then
+    # `lib`: a quick check of libraries and binaries only, with no test
+    # targets (touch .build/queue/lib). Used alone; any other request in the
+    # same round gets the full --all-targets check below.
+    cmd=(cargo check --workspace --keep-going --message-format=short)
   else
     cmd=(cargo check --workspace --all-targets --keep-going --message-format=short)
   fi

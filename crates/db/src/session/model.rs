@@ -1,0 +1,464 @@
+//! The session's vocabulary: the ids, the state a snapshot shows (link,
+//! open transaction, writes), and what the session publishes (events and
+//! transaction errors).
+//!
+//! Not here: how the state changes ([`super::SessionCore`]), the policy and
+//! the transaction steps ([`super::policy`]), the lock, fan-out and upkeep
+//! ([`super::handle`]).
+
+use super::*;
+
+// ---------------------------------------------------------------------------
+// Ids
+// ---------------------------------------------------------------------------
+
+/// The `TxnId` and `RunId` counters of one connection, shared by all its
+/// sessions, so an id never appears in two sessions.
+#[derive(Debug, Default)]
+pub struct IdSource {
+    txn: AtomicU64,
+    run: AtomicU64,
+}
+
+impl IdSource {
+    pub(crate) fn next_txn(&self) -> TxnId {
+        TxnId(self.txn.fetch_add(1, Ordering::Relaxed) + 1)
+    }
+
+    pub(crate) fn next_run(&self) -> RunId {
+        RunId(self.run.fetch_add(1, Ordering::Relaxed) + 1)
+    }
+}
+
+/// One transaction of a connection: unique per `Connection`, never reused.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, PartialOrd, Ord)]
+pub struct TxnId(pub(super) u64);
+
+impl TxnId {
+    pub fn get(self) -> u64 {
+        self.0
+    }
+}
+
+impl fmt::Display for TxnId {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        write!(f, "{}", self.0)
+    }
+}
+
+/// One statement sent on the session: unique per `Connection`.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, PartialOrd, Ord)]
+pub struct RunId(pub(super) u64);
+
+impl RunId {
+    pub fn get(self) -> u64 {
+        self.0
+    }
+}
+
+/// One session of a connection: 1 at connect, +1 every time a reconnect
+/// (the user's or Jnana's) replaces it. A transaction, a confirmation or a
+/// question about the session belongs to one epoch.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, PartialOrd, Ord)]
+pub struct Epoch(pub(super) u64);
+
+impl Epoch {
+    /// The session opened at connect.
+    pub const FIRST: Epoch = Epoch(1);
+
+    pub fn get(self) -> u64 {
+        self.0
+    }
+
+    pub(super) fn next(self) -> Epoch {
+        Epoch(self.0 + 1)
+    }
+}
+
+impl fmt::Display for Epoch {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        write!(f, "{}", self.0)
+    }
+}
+
+#[cfg(any(test, feature = "test-support"))]
+impl Epoch {
+    /// Test-only: an `Epoch` with value `n`, for tests that stand in for a session.
+    pub fn for_test(n: u64) -> Self {
+        Self(n)
+    }
+}
+
+#[cfg(any(test, feature = "test-support"))]
+impl TxnId {
+    /// Test-only: a `TxnId` with value `n`, for tests that stand in for a session.
+    pub fn for_test(n: u64) -> Self {
+        Self(n)
+    }
+}
+
+#[cfg(any(test, feature = "test-support"))]
+impl RunId {
+    /// Test-only: a `RunId` with value `n`, for tests that stand in for a session.
+    pub fn for_test(n: u64) -> Self {
+        Self(n)
+    }
+}
+
+// ---------------------------------------------------------------------------
+// State
+// ---------------------------------------------------------------------------
+
+/// The session's link to the server.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Link {
+    Connected,
+    /// Opening a fresh session (after a loss, or when asked).
+    Reconnecting,
+    /// Found dead (by keep-alive or a failed statement); the next use reconnects.
+    Lost,
+    Closed,
+}
+
+/// Who opened a transaction.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum TxnOrigin {
+    /// Jnana's own BEGIN before a run with writes on a confirm-commits connection.
+    Confirming,
+    /// The user's BEGIN / START TRANSACTION (also the BEGIN of grid edits).
+    User,
+    /// A statement that opens one by itself (Oracle DML).
+    Implicit,
+}
+
+/// The statements that changed data in a transaction, in order.
+///
+/// Append-only while the transaction lasts, so a snapshot shares the list
+/// with the session and sees exactly the writes made when it was taken:
+/// cloning is O(1), however many statements a script ran.
+#[derive(Clone, Default)]
+pub struct Writes {
+    list: Arc<Mutex<Vec<String>>>,
+    len: usize,
+    /// The server has writes in this transaction that the parser could not
+    /// see (dynamic SQL, a function behind a SELECT; phase 14n).
+    pub(super) uncounted: bool,
+    /// PostgreSQL: a statement failed in this transaction block, so the
+    /// server ignores everything until it ends; only ROLLBACK (or ROLLBACK
+    /// TO a savepoint) works, and COMMIT rolls back (protocol status `E`).
+    pub(super) aborted: bool,
+}
+
+impl Writes {
+    /// PostgreSQL: the transaction is aborted (a statement failed in it).
+    /// Only ROLLBACK, or ROLLBACK TO a savepoint, works; COMMIT would roll
+    /// it back.
+    pub fn aborted(&self) -> bool {
+        self.aborted
+    }
+
+    /// The statements counted. With [`Writes::uncounted`], the server holds
+    /// more than these.
+    pub fn len(&self) -> usize {
+        self.len
+    }
+
+    /// The server says this transaction has writes that were not counted
+    /// (phase 14n): show "writes not counted" instead of a number.
+    pub fn uncounted(&self) -> bool {
+        self.uncounted
+    }
+
+    pub fn is_empty(&self) -> bool {
+        self.len == 0
+    }
+
+    /// The statement at `i`.
+    pub fn get(&self, i: usize) -> Option<String> {
+        if i < self.len { self.list.lock().get(i).cloned() } else { None }
+    }
+
+    /// All of them, in order.
+    pub fn to_vec(&self) -> Vec<String> {
+        self.list.lock()[..self.len].to_vec()
+    }
+
+    pub(super) fn push(&mut self, stmt: String) {
+        let mut list = self.list.lock();
+        // A snapshot never pushes, so the list holds exactly `len` entries.
+        list.truncate(self.len);
+        list.push(stmt);
+        self.len = list.len();
+    }
+
+    /// Back to the first `len` writes (a `ROLLBACK TO SAVEPOINT`). The list
+    /// is copied, not truncated in place: snapshots taken before still hold
+    /// the longer one.
+    pub(super) fn rewind(&mut self, len: usize) {
+        if len < self.len {
+            let kept = self.list.lock()[..len].to_vec();
+            self.list = Arc::new(Mutex::new(kept));
+            self.len = len;
+        }
+    }
+}
+
+/// What the open transaction had counted when a savepoint was set, to
+/// restore on `ROLLBACK TO SAVEPOINT` (phase 14e: a dry run's writes never
+/// count).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(super) struct SavepointMark {
+    pub(super) txn: TxnId,
+    /// Upper-cased, as the statement's words read it.
+    pub(super) name: String,
+    pub(super) writes: usize,
+    pub(super) rows_changed: u64,
+    pub(super) pending_ddl: usize,
+}
+
+/// What a successful savepoint statement does to the counts.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(super) enum SavepointOp {
+    Set(String),
+    RollbackTo(String),
+    Release(String),
+}
+
+impl SavepointOp {
+    /// `SAVEPOINT x`, `ROLLBACK [WORK | TRANSACTION] TO [SAVEPOINT] x`,
+    /// `RELEASE [SAVEPOINT] x`; `None` for any other statement.
+    pub(super) fn of(stmt: &str) -> Option<Self> {
+        let w = crate::safety::words_by(stmt, &crate::sql::LexRules::STANDARD);
+        let mut it = w.into_iter().peekable();
+        let first = it.next()?;
+        fn skip(it: &mut std::iter::Peekable<std::vec::IntoIter<String>>, words: &[&str]) {
+            while it.peek().is_some_and(|x| words.contains(&x.as_str())) {
+                it.next();
+            }
+        }
+        match first.as_str() {
+            "SAVEPOINT" => {}
+            "ROLLBACK" => {
+                skip(&mut it, &["WORK", "TRANSACTION"]);
+                if it.next()? != "TO" {
+                    return None;
+                }
+                skip(&mut it, &["SAVEPOINT"]);
+            }
+            "RELEASE" => skip(&mut it, &["SAVEPOINT"]),
+            _ => return None,
+        }
+        let name = it.next()?;
+        Some(match first.as_str() {
+            "SAVEPOINT" => SavepointOp::Set(name),
+            "ROLLBACK" => SavepointOp::RollbackTo(name),
+            _ => SavepointOp::Release(name),
+        })
+    }
+}
+
+#[cfg(any(test, feature = "test-support"))]
+impl Writes {
+    /// Test-only: writes holding `stmts`, for tests that stand in for a session.
+    pub fn for_test(stmts: Vec<String>) -> Self {
+        let len = stmts.len();
+        Self { list: Arc::new(Mutex::new(stmts)), len, uncounted: false, aborted: false }
+    }
+
+    /// Test-only: the same writes, in an aborted transaction (PostgreSQL).
+    pub fn with_aborted(mut self) -> Self {
+        self.aborted = true;
+        self
+    }
+
+    /// Test-only: the same writes, with the server's uncounted writes.
+    pub fn with_uncounted(mut self) -> Self {
+        self.uncounted = true;
+        self
+    }
+}
+
+impl PartialEq for Writes {
+    fn eq(&self, other: &Self) -> bool {
+        self.len == other.len
+            && self.uncounted == other.uncounted
+            && self.aborted == other.aborted
+            && (Arc::ptr_eq(&self.list, &other.list) || self.to_vec() == other.to_vec())
+    }
+}
+
+impl Eq for Writes {}
+
+impl fmt::Debug for Writes {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.debug_list().entries(self.to_vec()).finish()
+    }
+}
+
+/// The open transaction.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct TxnInfo {
+    pub id: TxnId,
+    /// The session it runs in.
+    pub epoch: Epoch,
+    pub opened_by: TxnOrigin,
+    pub opened_at: Instant,
+    /// The last statement that ran in it (or its opening).
+    pub last_activity: Instant,
+    /// When it rolls back by itself, if nothing runs before; `None` when the
+    /// profile has no auto-rollback.
+    pub deadline: Option<Instant>,
+    /// Statements that changed data, in order.
+    pub writes: Writes,
+    /// Rows those statements reported changed.
+    pub rows_changed: u64,
+}
+
+impl TxnInfo {
+    /// The server holds writes the parser could not count (phase 14n); see
+    /// [`Writes::uncounted`].
+    pub fn uncounted(&self) -> bool {
+        self.writes.uncounted()
+    }
+
+    /// PostgreSQL: a statement failed in the transaction, so only ROLLBACK
+    /// (or ROLLBACK TO a savepoint) works and COMMIT would roll it back;
+    /// see [`Writes::aborted`].
+    pub fn aborted(&self) -> bool {
+        self.writes.aborted()
+    }
+
+    /// Time left before the automatic rollback, from `now`.
+    pub fn remaining(&self, now: Instant) -> Option<Duration> {
+        self.deadline.map(|d| d.saturating_duration_since(now))
+    }
+}
+
+/// The session's complete state; cheap to clone.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct SessionSnapshot {
+    /// +1 on every change.
+    pub rev: u64,
+    pub link: Link,
+    pub txn: Option<TxnInfo>,
+    /// The statement running on the session, if any.
+    pub running: Option<RunId>,
+    /// Round-trip time of the last keep-alive ping (or of reaching the host
+    /// when connecting), for "Connected · 12 ms".
+    pub latency: Option<Duration>,
+    /// The current session.
+    pub epoch: Epoch,
+    /// The user's session settings (`SET …`, `USE …`, `ALTER SESSION …`)
+    /// the last reconnect did not restore, until replayed or dismissed.
+    pub not_restored: Vec<String>,
+}
+
+/// A transaction a lost session took with it (the server rolled it back).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct LostTxn {
+    pub id: TxnId,
+    pub statements: usize,
+    pub rows_changed: u64,
+    pub writes: Writes,
+}
+
+impl LostTxn {
+    pub(super) fn of(t: &TxnInfo) -> Self {
+        Self { id: t.id, statements: t.writes.len(), rows_changed: t.rows_changed, writes: t.writes.clone() }
+    }
+}
+
+/// The statement that was running when the link dropped.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum InFlight {
+    /// In autocommit, or the COMMIT itself: it may or may not have taken effect.
+    Unknown { statement: String },
+    /// Inside an open transaction (not the statement ending it): undone with it.
+    RolledBack { statement: String, txn: TxnId },
+}
+
+/// Why a transaction ended without a commit.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum RollbackCause {
+    /// The user's Roll back, or their own ROLLBACK statement.
+    User,
+    /// The profile's auto-rollback time ran out.
+    Timeout,
+    /// The server rolled it back (a MySQL deadlock).
+    Server,
+    /// The session ended (lost, replaced by a reconnect, or closed); the
+    /// server rolled it back.
+    SessionLost,
+    /// Grid edits failed and were rolled back.
+    Failed,
+}
+
+/// What the session publishes. Each change's typed events come first, then
+/// one `State` with the new snapshot.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum SessionEvent {
+    /// After every change; always first on a new stream.
+    State(SessionSnapshot),
+    TxnOpened(TxnId),
+    TxnCommitted(TxnId),
+    TxnRolledBack { txn: TxnId, cause: RollbackCause, statements: usize, rows_changed: u64 },
+    /// The session ended (lost or closed) while `statement` was committing
+    /// `txn`: it may or may not be committed. Published instead of
+    /// `TxnRolledBack` / `TxnCommitted`, never with either; before
+    /// `SessionLost` when the session was lost. Nothing in `txn` should be
+    /// shown as committed or as rolled back.
+    TxnOutcomeUnknown { txn: LostTxn, statement: String },
+    /// User DDL that succeeded, from its classification at execution.
+    DdlExecuted { statement: String },
+    /// A statement of this connection entered the `ActivityLog`.
+    LogAppended { seq: u64 },
+    /// The session was found lost; published once, when the loss is found,
+    /// after the lost transaction's `TxnRolledBack { SessionLost }` (or its
+    /// `TxnOutcomeUnknown`). `epoch`: the session that was lost. When
+    /// `in_flight` is [`InFlight::Unknown`] and `txn` is set, the in-flight
+    /// statement was committing `txn`: it may or may not be committed (no
+    /// rollback is published for it). `settings`: the user's session
+    /// settings it held; `temp_objects`: its temporary tables.
+    SessionLost {
+        epoch: Epoch,
+        txn: Option<LostTxn>,
+        in_flight: Option<InFlight>,
+        settings: Vec<String>,
+        temp_objects: Vec<String>,
+    },
+    /// A fresh session replaced the old one (Jnana's recovery or the user's
+    /// Reconnect). `not_restored`: the user's settings the old session held,
+    /// which the reconnect did not run again (see
+    /// [`crate::Connection::replay_settings`]).
+    Reconnected { epoch: Epoch, not_restored: Vec<String> },
+    /// Reconnecting after a loss failed; the session stays lost.
+    ReconnectFailed { message: String },
+}
+
+/// Why [`crate::Connection::commit`] / [`crate::Connection::rollback`] failed.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum TxnError {
+    /// The transaction is no longer the open one (it ended, or is ending);
+    /// nothing was sent.
+    Gone,
+    /// The session `epoch` was lost or replaced with the transaction open:
+    /// the server rolled it back; nothing was sent.
+    Lost { txn: TxnId, epoch: Epoch },
+    /// The server refused the COMMIT / ROLLBACK.
+    Failed(String),
+}
+
+impl fmt::Display for TxnError {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        match self {
+            TxnError::Gone => f.write_str("This transaction already ended."),
+            // TODO(mockup 3.0): copy to approve (decision D11).
+            TxnError::Lost { .. } => f.write_str(
+                "This transaction was lost with its session, and the server rolled it back. Nothing was committed.",
+            ),
+            TxnError::Failed(e) => f.write_str(e),
+        }
+    }
+}
+
+impl std::error::Error for TxnError {}

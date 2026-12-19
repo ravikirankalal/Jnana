@@ -1,0 +1,197 @@
+//! A result as text cells and what Copy makes of it: the `Table` kept for
+//! copy and Open in grid (TSV, CSV, raw, JSON, Markdown, INSERT, column
+//! summary), the `CopyFormat`s the copy menu offers and what `CopyPart`
+//! puts on the clipboard.
+//!
+//! Not here: the block that holds a table (`block.rs`), drawing the copy
+//! menu (`tab/view.rs`), the copy actions (`tab.rs`).
+
+use super::*;
+
+/// A result as text cells, kept for copy and Open in grid.
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Table {
+    pub columns: Vec<String>,
+    /// Row-major; `None` is NULL.
+    pub rows: Vec<Vec<Option<String>>>,
+}
+
+impl Table {
+    pub fn from_result(r: &jnana_db::ResultSet) -> Self {
+        let columns = r.columns.iter().map(|c| c.name.clone()).collect();
+        let rows = (0..r.row_count()).map(|i| r.row(i).iter().map(|c| c.as_deref().map(str::to_string)).collect()).collect();
+        Self { columns, rows }
+    }
+
+    pub fn is_empty(&self) -> bool {
+        self.columns.is_empty()
+    }
+
+    /// Tab-separated, a header line first.
+    pub fn to_tsv(&self) -> String {
+        let clean = |s: &str| s.replace(['\t', '\n', '\r'], " ");
+        let mut out = self.columns.iter().map(|c| clean(c)).collect::<Vec<_>>().join("\t");
+        for row in &self.rows {
+            out.push('\n');
+            out.push_str(&row.iter().map(|c| c.as_deref().map(clean).unwrap_or_default()).collect::<Vec<_>>().join("\t"));
+        }
+        out
+    }
+
+    /// RFC 4180 CSV, a header line first.
+    pub fn to_csv(&self) -> String {
+        let field = |s: &str| {
+            if s.contains([',', '"', '\n', '\r']) { format!("\"{}\"", s.replace('"', "\"\"")) } else { s.to_string() }
+        };
+        let mut out = self.columns.iter().map(|c| field(c)).collect::<Vec<_>>().join(",");
+        for row in &self.rows {
+            out.push('\n');
+            out.push_str(&row.iter().map(|c| c.as_deref().map(field).unwrap_or_default()).collect::<Vec<_>>().join(","));
+        }
+        out
+    }
+
+    /// A Markdown table.
+    /// Values separated by `|`, a header line first, NULL empty (psql `\a`).
+    pub fn to_raw(&self) -> String {
+        let clean = |s: &str| s.replace('\n', " ");
+        let mut out = self.columns.join("|");
+        for row in &self.rows {
+            out.push('\n');
+            out.push_str(&row.iter().map(|c| c.as_deref().map(clean).unwrap_or_default()).collect::<Vec<_>>().join("|"));
+        }
+        out
+    }
+
+    /// An array of objects, one per row, keyed by column; NULL is `null`.
+    /// Values stay strings: the client's text is all a terminal has.
+    pub fn to_json(&self) -> String {
+        let rows: Vec<serde_json::Value> = self
+            .rows
+            .iter()
+            .map(|row| {
+                let mut o = serde_json::Map::new();
+                for (c, v) in self.columns.iter().zip(row) {
+                    o.insert(c.clone(), v.as_ref().map_or(serde_json::Value::Null, |v| serde_json::Value::String(v.clone())));
+                }
+                serde_json::Value::Object(o)
+            })
+            .collect();
+        serde_json::to_string_pretty(&rows).unwrap_or_default()
+    }
+
+    /// Distinct values and NULLs per column, over the rows it holds.
+    pub fn summary(&self) -> Vec<ColumnSummary> {
+        self.columns
+            .iter()
+            .enumerate()
+            .map(|(i, name)| {
+                let mut seen = std::collections::HashSet::new();
+                let mut nulls = 0;
+                for row in &self.rows {
+                    match row.get(i).and_then(|v| v.as_deref()) {
+                        Some(v) => {
+                            seen.insert(v);
+                        }
+                        None => nulls += 1,
+                    }
+                }
+                ColumnSummary { name: name.clone(), distinct: seen.len(), nulls }
+            })
+            .collect()
+    }
+
+    /// `text` (TSV or CSV) without its first line, the header.
+    pub fn without_header(text: String) -> String {
+        match text.split_once('\n') {
+            Some((_, rest)) => rest.to_string(),
+            None => String::new(),
+        }
+    }
+
+    /// One INSERT per row into `table`; NULL stays NULL, values are quoted
+    /// strings (the client's text is all a terminal has).
+    pub fn to_insert(&self, table: &str) -> String {
+        let ident = |c: &str| if c.chars().all(|ch| ch.is_ascii_alphanumeric() || ch == '_') && !c.is_empty() { c.to_string() } else { format!("\"{}\"", c.replace('"', "\"\"")) };
+        let cols = self.columns.iter().map(|c| ident(c)).collect::<Vec<_>>().join(", ");
+        self.rows
+            .iter()
+            .map(|row| {
+                let vals = row.iter().map(|v| v.as_deref().map_or_else(|| "NULL".to_string(), |v| format!("'{}'", v.replace('\'', "''")))).collect::<Vec<_>>().join(", ");
+                format!("INSERT INTO {table} ({cols}) VALUES ({vals});")
+            })
+            .collect::<Vec<_>>()
+            .join("\n")
+    }
+
+    pub fn to_markdown(&self) -> String {
+        let cell = |s: &str| s.replace('|', "\\|").replace('\n', " ");
+        let mut out = format!("| {} |\n", self.columns.iter().map(|c| cell(c)).collect::<Vec<_>>().join(" | "));
+        out.push_str(&format!("|{}|", self.columns.iter().map(|_| " --- ").collect::<Vec<_>>().join("|")));
+        for row in &self.rows {
+            out.push_str(&format!(
+                "\n| {} |",
+                row.iter().map(|c| c.as_deref().map(cell).unwrap_or_else(|| "NULL".into())).collect::<Vec<_>>().join(" | ")
+            ));
+        }
+        out
+    }
+}
+
+/// How Copy result writes a result (phase 19, the result's copy menu).
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize)]
+pub enum CopyFormat {
+    /// The text as the block shows it.
+    Text,
+    /// Tab-separated: pastes into a sheet's cells. The default.
+    #[default]
+    Tsv,
+    Csv,
+    Markdown,
+    /// An array of rows.
+    Json,
+    /// INSERT statements into the query's table.
+    SqlInsert,
+}
+
+impl CopyFormat {
+    /// In the menu's order.
+    pub const ALL: [CopyFormat; 6] = [CopyFormat::Tsv, CopyFormat::Csv, CopyFormat::Markdown, CopyFormat::Json, CopyFormat::SqlInsert, CopyFormat::Text];
+
+    pub fn label(self) -> &'static str {
+        match self {
+            CopyFormat::Text => "Plain text",
+            CopyFormat::Tsv => "TSV",
+            CopyFormat::Csv => "CSV",
+            CopyFormat::Markdown => "Markdown table",
+            CopyFormat::Json => "JSON",
+            CopyFormat::SqlInsert => "SQL INSERT",
+        }
+    }
+
+    /// The menu's note beside the label.
+    pub fn note(self) -> &'static str {
+        match self {
+            CopyFormat::Text => "as shown",
+            CopyFormat::Tsv => "for sheets",
+            CopyFormat::Csv => "",
+            CopyFormat::Markdown => "",
+            CopyFormat::Json => "array of rows",
+            CopyFormat::SqlInsert => "into the query\u{2019}s table",
+        }
+    }
+
+    /// Whether Include header row changes it (Markdown, JSON and INSERT
+    /// always name their columns; plain text is as shown).
+    pub fn takes_header(self) -> bool {
+        matches!(self, CopyFormat::Tsv | CopyFormat::Csv)
+    }
+}
+
+/// What Copy puts on the clipboard.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum CopyPart {
+    Statement,
+    Result(CopyFormat),
+    Both(CopyFormat),
+}
