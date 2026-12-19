@@ -96,6 +96,13 @@ const COMPONENTS: &[(&str, &[&str])] = &[
     // tabs' Running bar.
     ("FormField::new", &["suffix", "hint", "message", "child"]),
     ("ProgressBar::new", &["value"]),
+    // Board "bands-notes-segments": the hairline bands, the muted note and
+    // the segmented choice.
+    ("Band::header", &["filled", "tone", "child"]),
+    ("Band::sub_header", &["filled", "tone", "child"]),
+    ("Band::footer", &["filled", "tone", "child"]),
+    ("Caption::new", &[]),
+    ("SegmentedChoice::new", &["option", "icon_option", "fill"]),
 ];
 
 /// Chaining these is always fine: they turn the component into an element.

@@ -1,11 +1,12 @@
 //! Rows and lists that hold content: facts, section headings, the settings
 //! row system, a form's labelled field, menu rows that compute a value, the
 //! Views menu's parts, a result grid's column header, dividers, the empty
-//! state and the loading row.
+//! state, the loading row and a muted note (`Caption`).
 //!
 //! Not here: anything that is about an agent (`agent/`), commands and bars
 //! (`chrome/`), or a small mark (`marks/`).
 
+mod caption;
 mod divider;
 mod empty_state;
 mod fact_list;
@@ -18,6 +19,7 @@ mod setting_row;
 mod value_row;
 mod view_row;
 
+pub use caption::Caption;
 pub use divider::divider;
 pub use empty_state::EmptyState;
 pub use fact_list::FactList;

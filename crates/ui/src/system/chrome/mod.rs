@@ -1,10 +1,13 @@
 //! The controls and frames around content: buttons that carry an icon or a
 //! link, the bars above and below a list or results, docked panels, the
-//! folder picker, a confirmation popover and text kept on demand.
+//! folder picker, a confirmation popover and text kept on demand; the
+//! hairline bands inside a panel (`Band`) and the one-of-a-few choice
+//! (`SegmentedChoice`).
 //!
 //! Not here: what a bar or panel shows (`rows/`, `agent/`), or a mark drawn
 //! on a control (`marks/`).
 
+mod band;
 mod bottom_line;
 mod confirm_popover;
 mod disclosure;
@@ -14,7 +17,9 @@ mod icon_button;
 mod link_button;
 mod panel_bar;
 mod reveal_label;
+mod segmented_choice;
 
+pub use band::Band;
 pub use bottom_line::{BottomLine, Paging};
 pub use confirm_popover::ConfirmPopover;
 pub use disclosure::Disclosure;
@@ -24,3 +29,4 @@ pub use icon_button::{IconButton, REVEAL_INTENT};
 pub use link_button::LinkButton;
 pub use panel_bar::{PANEL_FILTER_CONTEXT, PanelBar, PanelFilter, PanelFilterField, panel_filter_button};
 pub use reveal_label::{REVEAL_IN, REVEAL_OUT, RevealLabel};
+pub use segmented_choice::SegmentedChoice;
