@@ -451,14 +451,6 @@ fn status(sign_in: &SignIn, asks: bool, needs_you: Option<&str>, host: &str, ssh
     }
 }
 
-fn env_color(env: Environment, theme: &Theme) -> Hsla {
-    match env {
-        Environment::Production => theme.danger,
-        Environment::Staging => theme.warning,
-        _ => theme.muted_foreground,
-    }
-}
-
 /// Step 2's order: folders as DBeaver lists them (connections outside one
 /// last), then by name ignoring case (QA 4, canvas order).
 fn sort_rows<R: std::borrow::Borrow<PlanRow>>(plan: &mut [R]) {
@@ -819,7 +811,7 @@ impl ImportDialog {
                         div()
                             .w(rems(5.5))
                             .flex_none()
-                            .text_color(if quiet { theme.muted_foreground } else { env_color(row.environment, &theme) })
+                            .text_color(if quiet { theme.muted_foreground } else { jnana_ui::environment_color(row.environment, &theme) })
                             .child(row.environment.label()),
                     )
                     .child(
@@ -980,7 +972,7 @@ impl ImportDialog {
                         .w(rems(10.))
                         .flex_none()
                         .child(div().truncate().child(r.name.clone()))
-                        .children(r.environment.map(|e| div().text_xs().text_color(env_color(e, &theme)).child(e.label())))
+                        .children(r.environment.map(|e| div().text_xs().text_color(jnana_ui::environment_color(e, &theme)).child(e.label())))
                         .child(h_flex().gap_1().text_xs().text_color(color).child(mark).child(words)),
                 })
                 .child(
@@ -1179,6 +1171,7 @@ pub fn open(window: &mut Window, cx: &mut App) {
 /// as read (it is sorted as shown), over the window; nothing is looked
 /// for on this computer.
 #[doc(hidden)]
+#[cfg(any(test, feature = "test-support"))]
 pub fn open_plan_for_test(plan: Vec<PlanRow>, window: &mut Window, cx: &mut App) -> Entity<ImportDialog> {
     let view = cx.new(|_| {
         let mut d = ImportDialog::bare(None);
@@ -1199,6 +1192,7 @@ pub fn open_plan_for_test(plan: Vec<PlanRow>, window: &mut Window, cx: &mut App)
 /// without saving anything: each ticked row as a new connection, each
 /// saved one under its saved id.
 #[doc(hidden)]
+#[cfg(any(test, feature = "test-support"))]
 pub fn show_done_for_test(view: &Entity<ImportDialog>, cx: &mut App) {
     view.update(cx, |d, cx| {
         let imported = d

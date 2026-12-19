@@ -33,10 +33,10 @@ use gpui_kit::{
     actions, div, prelude::FluentBuilder as _, rems,
 };
 use jnana_connections::{CatalogEvent, ConnectionRegistry, SchemaCatalog};
-use jnana_db::{DetailsPart, Environment, History, MetaError, MetaRequest, MetaSlot, ObjectKind};
+use jnana_db::{DetailsPart, History, MetaError, MetaRequest, MetaSlot, ObjectKind};
 use jnana_query::QueryTab;
-use jnana_ui::AppIcon;
 use jnana_ui::actions::QUERY_CONTEXT;
+use jnana_ui::{AppIcon, environment_color};
 use uuid::Uuid;
 
 use super::actions::{self, RowAction, actions_for};
@@ -1177,7 +1177,7 @@ impl PaletteView {
                     .child(self.row_name(item, hits, selected, cx)),
             )
             .when_some(env, |this, env| {
-                let color = env_color(env, &theme);
+                let color = environment_color(env, &theme);
                 this.child(env_dot(color, &theme)).child(div().flex_none().text_xs().text_color(color).child(env.label()))
             })
             .when(item.open, |this| this.child(open_dot(&theme)))
@@ -1501,7 +1501,7 @@ impl PaletteView {
                     .text_xs()
                     .text_color(theme.muted_foreground)
                     .when_some(p.conn.clone(), |this, (name, env)| {
-                        let color = env.map(|e| env_color(e, &theme));
+                        let color = env.map(|e| environment_color(e, &theme));
                         this.when_some(color, |this, c| this.child(env_dot(c, &theme)))
                             .child(div().flex_none().text_color(theme.foreground).child(name))
                             .when_some(env.zip(color), |this, (e, c)| this.child(div().flex_none().text_color(c).child(e.label())))
@@ -1996,14 +1996,6 @@ fn join_or(names: &[String]) -> String {
     }
 }
 
-
-fn env_color(env: Environment, theme: &gpui_kit::component::Theme) -> Hsla {
-    match env {
-        Environment::Production => theme.danger,
-        Environment::Staging => theme.warning,
-        Environment::Development | Environment::Local => theme.muted_foreground,
-    }
-}
 
 /// The environment dot (7px, as drawn).
 fn env_dot(color: Hsla, _theme: &gpui_kit::component::Theme) -> impl IntoElement {

@@ -62,8 +62,12 @@ jnana-mocks = { path = "../mocks", optional = true }
 # `--no-default-features` to leave out the crate as well).
 default = ["mocks"]
 mocks = ["dep:jnana-mocks"]
+# The `*_for_test` hooks the headless tests (tests/*.rs) call; on only for
+# them (the self dev-dependency below), never in a built app.
+test-support = []
 
 [dev-dependencies]
+jnana = { path = ".", features = ["test-support"] }
 # Headless UI integration tests (tests/*.rs): the same gpui-kit as above with
 # its test platform, the query tab's no-database run fixture, and sessions
 # without a server (ConnectionRegistry::simulate_session, TxnId::for_test).
