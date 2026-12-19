@@ -812,6 +812,36 @@ fn answer_at_once(ui: &Ui, cx: &mut TestAppContext, tab: &Entity<TerminalTab>) {
     });
 }
 
+/// A code-mode step that sends no SQL (a saved-code save, get, run, list
+/// or remove) leaves the terminal without a block, blank or otherwise: it is
+/// on the Agent page only. A step that sends SQL adds exactly one block,
+/// holding that SQL as its input.
+#[cfg(unix)]
+#[gpui_kit::test]
+fn a_code_step_without_sql_adds_no_terminal_block_and_one_with_sql_adds_one(cx: &mut TestAppContext) {
+    let ui = boot(cx);
+    let terminal = agent_with_terminal(&ui, cx);
+    answer_at_once(&ui, cx, &terminal);
+    let id = profile().id;
+    let blocks = |cx: &mut TestAppContext| terminal.read_with(cx, |t, _| t.blocks().iter().map(|b| b.input.clone()).collect::<Vec<_>>());
+    let entries = |cx: &mut TestAppContext| cx.update(|cx| AgentSteps::global(cx).read(cx).entries(id).len());
+
+    let (blocks_before, entries_before) = (blocks(cx), entries(cx));
+    for tool in ["codemode.save", "codemode.get", "codemode.run", "codemode.list", "codemode.remove"] {
+        let step = cx.update(|cx| jnana::agents::saved_step_for_test(tool, "Table sizes", cx));
+        assert!(step.is_some(), "{tool} is recorded as a step");
+    }
+    assert_eq!(blocks(cx), blocks_before, "steps that send no SQL add no terminal block");
+    assert_eq!(entries(cx), entries_before + 5, "each is on the Agent page");
+
+    ui.act(cx, |window, cx| terminal.update(cx, |t, cx| _ = t.run_for_agent("select 1;", "Look at one row", Some(9), window, cx)));
+    cx.run_until_parked();
+    let after = blocks(cx);
+    assert_eq!(after.len(), blocks_before.len() + 1, "a step that sends SQL adds exactly one block");
+    assert_eq!(after.last().map(|s| s.trim()), Some("select 1;"), "with the SQL as its input");
+    assert!(after.iter().all(|s| !s.trim().is_empty()), "no block has an empty input: {after:?}");
+}
+
 /// In `AGENT`'s terminal, you type a named one-row write at the prompt,
 /// which leaves a transaction open: its block's id.
 fn your_named_write(ui: &Ui, cx: &mut TestAppContext, tab: &Entity<TerminalTab>) -> u64 {

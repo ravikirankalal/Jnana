@@ -28,6 +28,8 @@ pub mod export;
 mod host;
 pub mod run;
 pub(crate) use host::join_run;
+#[cfg(any(test, feature = "test-support"))]
+pub(crate) use host::record_saved_step;
 
 mod ending;
 mod status;
@@ -880,16 +882,33 @@ mod tests {
         assert!(host::thrown_for(StepEnd::Failed, "run", &refused).is_none());
     }
 
-    /// Live QA (12 Dec): saved code saving itself while run through
-    /// codemode.run replaced itself with the caller's code.
+    /// Tester report: codemode.save(name, {code, description}) stored the
+    /// calling run's own source. The code given is what is stored, and the
+    /// answer says name, size and whether it replaced.
     #[test]
-    fn a_run_never_saves_over_saved_code_it_ran() {
-        let ran = vec![("Table count".to_string(), "abc".to_string())];
-        let e = host::save_over_running("Table count", &ran).expect("refused");
-        assert_eq!(e.code, super::super::errors::Code::BadArgs);
-        assert!(e.message.contains("would replace it"), "{}", e.message);
-        assert!(host::save_over_running("Other name", &ran).is_none());
-        assert!(host::save_over_running("Table count", &[]).is_none());
+    fn save_stores_the_code_given_and_says_so() {
+        use serde_json::json;
+        let src = "async () => {\n  return 1;\n}";
+        let args = json!({ "name": "row count", "code": src, "description": "d" });
+        assert_eq!(host::saved_source(&args).unwrap(), src, "exactly the code given");
+        let a = host::saved_answer("row count", src, false);
+        assert_eq!((a["status"].as_str(), a["replaced"].as_bool()), (Some("saved"), Some(false)));
+        assert_eq!((a["name"].as_str(), a["bytes"].as_u64(), a["lines"].as_u64()), (Some("row count"), Some(src.len() as u64), Some(3)));
+        assert_eq!(host::saved_answer("row count", src, true)["status"], "replaced");
+    }
+
+    /// A save without code, or with something that is not a string, fails
+    /// naming `code`; nothing else is stored in its place.
+    #[test]
+    fn save_without_code_says_which_argument_is_missing() {
+        use serde_json::json;
+        for args in [json!({ "name": "n" }), json!({ "name": "n", "code": null }), json!({ "name": "n", "code": "  " })] {
+            let e = host::saved_source(&args).unwrap_err();
+            assert_eq!(e.code, super::super::errors::Code::BadArgs);
+            assert!(e.message.contains("code is required") && e.message.contains("Nothing was saved"), "{}", e.message);
+        }
+        let e = host::saved_source(&json!({ "code": { "a": 1 } })).unwrap_err();
+        assert!(e.message.contains("code must be a string, not an object"), "{}", e.message);
     }
 
     /// QA pass 2: codemode.save({..}) saved "[object Object]".

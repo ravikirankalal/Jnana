@@ -264,7 +264,10 @@ pub struct Block {
     pub txn_end: Option<TxnEnd>,
     /// A note line of the agent's, not a run (17, saved-code steps such as
     /// "Saved code 'Table sizes' for reuse"): no input, nothing sent. Its
-    /// text is the agent's reason; drawn as the agent line alone.
+    /// text is the agent's reason; drawn as the agent line alone. Nothing
+    /// creates one any more (a block means a statement was sent; such steps
+    /// live on the Agent page and Activity); this stays to draw the notes
+    /// already saved in older terminal state.
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub agent_note: bool,
     /// An agent's statement the user denied on its card (live QA, 13 Dec):

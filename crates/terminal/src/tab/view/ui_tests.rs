@@ -1229,8 +1229,22 @@ fn steps_test(cx: &mut TestAppContext, window: gpui_kit::AnyWindowHandle, tab: g
     })
     .expect("the test window is open");
 
-    // A note line of the agent's (a saved-code step), kept with the blocks.
-    let note = tab.update(cx, |t, cx| t.push_agent_note("Saved code 'Table sizes' for reuse", None, Some(CodeRunStep::new("c4", 9)), cx)).expect("an agent's terminal");
+    // A note line of the agent's (a saved-code step) kept in older saved
+    // state still draws; nothing creates new ones (a block means SQL sent).
+    let before = tab.update(cx, |t, _| t.blocks.len());
+    let note = tab.update(cx, |t, cx| {
+        let id = t.next_block;
+        t.next_block += 1;
+        let mut b = Block::new(id, String::new(), String::new());
+        b.agent_note = true;
+        b.mark = Mark::Ok;
+        b.run_by = RunBy::Agent;
+        b.agent = Some(BlockAgent { name: "Claude Code".into(), reason: "Saved code 'Table sizes' for reuse".into(), step: None, from_history: false, dry_run: false, approved: None, added: Vec::new(), always_allowed: None, sent_by: None, code_run: Some(CodeRunStep::new("c4", 9)), display: Some("RaviBot".into()), autocommit: None });
+        t.blocks.push(b);
+        cx.notify();
+        id
+    });
+    assert_eq!(tab.update(cx, |t, _| t.blocks.len()), before + 1);
     tab.update(cx, |t, _| {
         let b = t.blocks.iter().find(|b| b.id == note).unwrap();
         assert!(b.agent_note && b.input.is_empty() && b.statements.is_empty(), "a note, nothing sent");

@@ -115,6 +115,26 @@ pub fn note_commit_for_test(tab: &Entity<TerminalTab>, step: Option<u32>, answer
     tools::note_jnana_commit(tab, connection, &agent, step, &answer, cx);
 }
 
+/// For the headless tests: a saved-code step (`tool` is `codemode.save`,
+/// `codemode.get`, ...) of [`hold_for_test`]'s agent, named `name`, as the
+/// code run's host records it; its step number on the Agent page.
+#[doc(hidden)]
+pub fn saved_step_for_test(tool: &str, name: &str, cx: &mut App) -> Option<u32> {
+    // The step is recorded for a connected client: give the test agent one.
+    let hub = Hub::try_global(cx)?;
+    hub.update(cx, |h, _| {
+        if h.client_name(TEST_CLIENT).is_none()
+            && let Ok((stream, _other)) = std::os::unix::net::UnixStream::pair()
+        {
+            let agent = h.sessions.of_client(TEST_CLIENT).map(|s| s.name.clone()).unwrap_or_default();
+            h.clients.push(super::Client { id: TEST_CLIENT, name: agent, path: "/test".into(), stream });
+        }
+    });
+    let args = serde_json::json!({ "name": name, "reason": "test" });
+    let result = Ok(serde_json::json!({ "status": "ok" }));
+    super::code::record_saved_step(TEST_CLIENT, jnana_terminal::CodeRunStep::new("c1", 1), tool, &args, &result, cx)
+}
+
 /// For the headless tests (QA D-A2): the answer [`hold_for_test`]'s agent
 /// gets next for a call that ran to `result` with no connection argument
 /// (a terminal handle), as [`tools::run`] marks it.

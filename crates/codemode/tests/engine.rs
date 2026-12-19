@@ -16,6 +16,7 @@ use serde_json::{json, Value};
 struct MockHost {
     calls: Arc<Mutex<Vec<(u32, String, Value)>>>,
     logs: Arc<Mutex<Vec<String>>>,
+    saved: Arc<Mutex<Vec<(String, String)>>>,
 }
 
 impl Host for MockHost {
@@ -23,6 +24,20 @@ impl Host for MockHost {
         self.calls.lock().unwrap().push((step, tool.to_string(), args.clone()));
         match tool {
             "echo" => async move { Ok(args) }.boxed_local(),
+            // Saved code: `codemode.run` answers the code its name was given
+            // in `saved`; `codemode.save` answers like Jnana does.
+            "codemode.save" => async { Ok(json!({"status": "saved"})) }.boxed_local(),
+            "codemode.run" => {
+                let name = args["name"].as_str().unwrap_or_default().to_string();
+                let code = self.saved.lock().unwrap().iter().find(|(n, _)| *n == name).map(|(_, c)| c.clone());
+                async move {
+                    match code {
+                        Some(code) => Ok(json!({"name": name, "code": code})),
+                        None => Err(HostError::new("no_file", "not saved")),
+                    }
+                }
+                .boxed_local()
+            }
             "fail" => async {
                 Err(HostError::new("connection_busy", "RaviBot holds shop-dev")
                     .hint("wait, or use another connection")
@@ -375,4 +390,57 @@ fn jnana_api_is_frozen_and_only_has_the_tools() {
         }
         other => panic!("{other:?}"),
     }
+}
+
+fn run_with_saved(code: &str, saved: &[(&str, &str)]) -> (jnana_codemode::Finished, MockHost) {
+    let host = MockHost::default();
+    *host.saved.lock().unwrap() = saved.iter().map(|(n, c)| (n.to_string(), c.to_string())).collect();
+    let finished = Engine::new(api(), Limits::default()).run_blocking(code, &host, &Interrupt::new());
+    (finished, host)
+}
+
+/// Tester report: save sent only the description, so the host stored the
+/// run's own source. The `code` argument now goes to the host as given.
+#[test]
+fn codemode_save_sends_the_code_it_was_given() {
+    let (f, host) = run(
+        r#"async () => {
+            await codemode.save("row count", { code: "async () => 7", description: "counts" });
+            await codemode.save("no code", { description: "x" });
+        }"#,
+    );
+    assert!(matches!(f.outcome, RunOutcome::Completed { .. }), "{:?}", f.outcome);
+    let calls = host.calls.lock().unwrap();
+    assert_eq!(calls[0].2, json!({"name": "row count", "code": "async () => 7", "description": "counts"}));
+    assert!(calls[1].2.get("code").is_none(), "a missing code is not replaced by anything: {}", calls[1].2);
+}
+
+/// Saved code that runs its own name, or a cycle, stops with an error
+/// naming the chain, and runs nothing more.
+#[test]
+fn saved_code_running_a_name_on_its_chain_is_refused() {
+    let own = r#"async () => { return await codemode.run("loop"); }"#;
+    let (f, host) = run_with_saved(r#"async () => await codemode.run("loop")"#, &[("loop", own)]);
+    match &f.outcome {
+        RunOutcome::Error { error, .. } => {
+            assert_eq!(error.code, "recursion");
+            assert!(error.message.contains(r#""loop" -> "loop""#) && error.message.contains("Nothing was run"), "{}", error.message);
+        }
+        other => panic!("{other:?}"),
+    }
+    assert_eq!(host.calls.lock().unwrap().len(), 1, "the second run never reached the host");
+
+    let (a, b) = (r#"async () => await codemode.run("b")"#, r#"async () => await codemode.run("a")"#);
+    let (f, _) = run_with_saved(r#"async () => await codemode.run("a")"#, &[("a", a), ("b", b)]);
+    match &f.outcome {
+        RunOutcome::Error { error, .. } => {
+            assert_eq!(error.code, "recursion");
+            assert!(error.message.contains(r#""a" -> "b" -> "a""#), "{}", error.message);
+        }
+        other => panic!("{other:?}"),
+    }
+
+    // The same name run twice in a row (not nested) is fine.
+    let (f, _) = run_with_saved(r#"async () => [await codemode.run("one"), await codemode.run("one")]"#, &[("one", "async () => 1")]);
+    assert!(matches!(f.outcome, RunOutcome::Completed { result, .. } if result == json!([1, 1])));
 }
