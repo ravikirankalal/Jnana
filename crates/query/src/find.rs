@@ -66,11 +66,6 @@ impl FindMatches {
         self.hits.is_empty()
     }
 
-    /// 0-based index of the current match.
-    pub fn current_index(&self) -> Option<usize> {
-        self.current
-    }
-
     /// Data row and column of the current match.
     pub fn current(&self) -> Option<(usize, usize)> {
         self.current.and_then(|i| self.hits.get(i).copied())

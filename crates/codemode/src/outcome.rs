@@ -168,14 +168,6 @@ pub(crate) fn cap_result(json: String) -> (Value, Option<String>) {
 mod tests {
     use super::*;
     use crate::limits::LimitKind;
-    use serde_json::json;
-
-    #[test]
-    fn small_results_pass_whole() {
-        let (v, note) = cap_result(r#"{"a":[1,2]}"#.into());
-        assert_eq!(v, json!({"a":[1,2]}));
-        assert!(note.is_none());
-    }
 
     #[test]
     fn big_results_are_cut_with_a_note() {

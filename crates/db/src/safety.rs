@@ -237,13 +237,6 @@ pub fn implicit_commit(stmt: &str, engine: Engine) -> bool {
     engine.dialect().implicit_commit(stmt)
 }
 
-/// The statements of `script` that would commit implicitly, to confirm
-/// before the run (the ImplicitCommit dialog).
-#[allow(dead_code)]
-pub(crate) fn implicit_commits(script: &str, engine: Engine) -> Vec<String> {
-    sql::split_statements(script, engine).into_iter().filter(|s| implicit_commit(s, engine)).collect()
-}
-
 /// Whether any statement of `script` writes.
 pub fn script_writes(script: &str, engine: Engine) -> bool {
     sql::split_statements(script, engine).iter().any(|s| is_write(s, engine))
@@ -573,7 +566,6 @@ mod tests {
         assert!(implicit_commit("LOCK TABLES t WRITE", Engine::MySql));
         assert!(!implicit_commit("INSERT INTO t VALUES (1)", Engine::MySql));
         let script = "INSERT INTO t VALUES (1);\nALTER TABLE t ADD c INT;\nDELETE FROM t;";
-        assert_eq!(implicit_commits(script, Engine::MySql), ["ALTER TABLE t ADD c INT"]);
         assert!(script_writes(script, Engine::MySql));
         assert!(!script_writes("SELECT 1; SHOW TABLES", Engine::MySql));
     }

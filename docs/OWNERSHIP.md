@@ -180,7 +180,7 @@ The read-only Result history tab and its comparison of two runs were removed in 
 
 ## Phase 11b: found connections, the Connections palette scope, one start view
 
-Boards (canvas "Jnana v2 phase 1", files in `docs/prototype/phase9/`):
+Boards (canvas "Jnana v2 phase 1"; the JS canvases were removed in phase 24):
 `ConnStartScanning`, `ConnStartLater`, `ConnStartNothing` (start view),
 `ConnPlusMenu`, `ConnPlusSwitch`, `ConnPlusScanning` (palette scope),
 `ConnFindSources` (where Jnana looks), `ConnEditRefused` (sign-in strip),
@@ -300,7 +300,7 @@ databases".
 
 ## Phase 11d: import from DBeaver, the imported context, 11b gaps
 
-Boards (canvas "Jnana v2 phase 1", `docs/prototype/phase9/`): `ConnImportFind`,
+Boards (canvas "Jnana v2 phase 1", since removed): `ConnImportFind`,
 `ConnImport1`, `ConnImport2`, `ConnImport3` (the import, when the scan could not
 read DBeaver or the user asks for it), `ConnImported` (Often used tables,
 History "From DBeaver"), `ConnFindSources` (the full Where Jnana looks).
@@ -395,7 +395,7 @@ ConnectionProfile gains `last_used: Option<SystemTime>` (serde default) and
 
 ## Phase 11f: the Connections page, groups, Opens in, no source labels, QA fixes
 
-Boards (connections canvas, `docs/prototype/phase9/`): `ConnPage`, `ConnPageManage`,
+Boards (connections canvas, since removed): `ConnPage`, `ConnPageManage`,
 `ConnGroups`, `ConnEditGroupSchema`, `ConnOpensIn`, `ConnGroupsEntry`, `ConnNoSource`.
 Approved by the user. Rules:
 - Imported and found connections are plain Jnana connections. Where one came

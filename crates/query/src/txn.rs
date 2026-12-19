@@ -144,15 +144,6 @@ impl<T: TxnView> OpenTxn<T> {
         &self.writers
     }
 
-    /// The one writer of all its writes, when there is exactly one: the
-    /// user (`Some(None)`) or one agent. `None` with both, or none known.
-    pub fn sole_writer(&self) -> Option<Option<&str>> {
-        match self.writers.as_slice() {
-            [one] => Some(one.as_deref()),
-            _ => None,
-        }
-    }
-
     /// The transaction, for Commit and Roll back.
     pub fn id(&self) -> T::Id {
         self.info.id()
@@ -1143,35 +1134,6 @@ pub fn pending_sessions(id: uuid::Uuid, cx: &App) -> Vec<SessionKey> {
 pub fn pending_tab(key: SessionKey, cx: &App) -> Option<Option<gpui_kit::EntityId>> {
     Transactions::try_global(cx).and_then(|t| t.read(cx).pending(key).map(|p| p.tab()))
 }
-
-/// The Uncommitted pill on a connection tab: warning text on its tint.
-/// The connection tab's "Uncommitted" mark (moved from the shell, copy
-/// unchanged).
-pub fn pending_badge(id: uuid::Uuid, cx: &App) -> impl gpui_kit::IntoElement {
-    use gpui_kit::component::tooltip::Tooltip;
-    let theme = cx.theme();
-    div()
-        .id(gpui_kit::ElementId::Name(format!("uncommitted-{id}").into()))
-        .test_support()
-        .aria_label("Uncommitted")
-        .ml_1p5()
-        .flex_none()
-        .flex()
-        .items_center()
-        // 16px tall, 4px corners, as drawn.
-        .h(rems(1.0667))
-        .px_1p5()
-        .rounded(rems(0.2667))
-        .text_xs()
-        .font_weight(gpui_kit::FontWeight::MEDIUM)
-        .text_color(theme.warning)
-        .bg(jnana_ui::tokens::warning_tint(cx))
-        .child("Uncommitted")
-        .tooltip(|window, cx| {
-            Tooltip::new("A transaction in this connection is waiting for Commit or Roll back").build(window, cx)
-        })
-}
-
 
 /// Why closing a connection needs a yes, or `None` when nothing would be lost.
 pub fn closing_question(running: &[SharedString], in_transaction: bool) -> Option<String> {

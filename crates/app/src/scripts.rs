@@ -77,37 +77,6 @@ pub fn display_path(path: &Path) -> String {
     jnana_scripts::display_path(path)
 }
 
-/// Every `.sql` file of the connection's folders, for the palette; hidden
-/// folders are skipped and the walk stops after a few thousand files.
-pub fn script_files(connection: Uuid, cx: &App) -> Vec<PathBuf> {
-    const CAP: usize = 5_000;
-    let mut out = Vec::new();
-    for folder in folders(connection, cx) {
-        let mut stack = vec![folder];
-        while let Some(dir) = stack.pop() {
-            let Ok(entries) = std::fs::read_dir(&dir) else { continue };
-            for entry in entries.flatten() {
-                let path = entry.path();
-                let hidden = path.file_name().and_then(|n| n.to_str()).is_some_and(|n| n.starts_with('.'));
-                if hidden {
-                    continue;
-                }
-                if path.is_dir() {
-                    stack.push(path);
-                } else if path.extension().is_some_and(|e| e.eq_ignore_ascii_case("sql")) {
-                    out.push(path);
-                }
-                if out.len() >= CAP {
-                    out.sort();
-                    return out;
-                }
-            }
-        }
-    }
-    out.sort();
-    out
-}
-
 // ---------------------------------------------------------------------------
 // File-backed query tabs (the editor's QueryTab file API)
 // ---------------------------------------------------------------------------

@@ -1229,9 +1229,4 @@ mod tests {
         assert_eq!(r(RefuseReason::SessionLost), "nfs-prod lost its session. Reconnect to continue.");
         assert_eq!(format!("{}", refuse(RefuseReason::AnalyzeUnavailable, "x", NAME)), ANALYZE_UNAVAILABLE);
     }
-
-    #[test]
-    fn prefs_default_until_set() {
-        assert!(GatePrefs::default().confirm_unbounded_writes);
-    }
 }

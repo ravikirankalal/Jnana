@@ -324,11 +324,6 @@ impl ProfileStore {
         self.password_changed.get(&id).copied()
     }
 
-    /// Whether `id`'s password is for this run only.
-    pub fn password_is_for_this_session(&self, id: Uuid) -> bool {
-        self.session_passwords.contains(&id)
-    }
-
     /// Turns Confirm commits on or off for connection `id` and saves (the
     /// terminal prompt's Autocommit checkbox is its opposite, 13 Dec).
     /// Production always confirms, whatever this says. Nothing when `id` is

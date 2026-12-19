@@ -588,12 +588,6 @@ impl TerminalTab {
         Some((sql, self.collab.held_write_name.clone(), self.collab.held_write_run.clone()))
     }
 
-    /// Whether block `id` (a dry run) still runs: the agent's wait ended
-    /// first, so the answer is `running` (with stop), not a failure.
-    pub fn dry_run_running(&self, id: u64) -> bool {
-        self.blocks.iter().any(|b| b.id == id && b.mark == crate::Mark::Running)
-    }
-
     /// How the dry run in block `id` of the agent's `sql` went.
     pub fn dry_run_outcome(&self, id: u64, sql: &str) -> DryRun {
         let Some(b) = self.blocks.iter().find(|b| b.id == id) else { return DryRun::Failed("The dry run didn't finish.".into()) };
@@ -1093,7 +1087,7 @@ impl TerminalTab {
 
 #[cfg(test)]
 mod tests {
-    use super::{dry_run_short, engine_name, failure_line, held_title, statement_count};
+    use super::{dry_run_short, failure_line, held_title, statement_count};
     use crate::block::{Block, BlockAgent};
     use jnana_db::Engine;
 
@@ -1202,11 +1196,6 @@ mod tests {
         // Boards WC, AN7: the crisp titles.
         assert_eq!(write_title("Qa21Bot", "Shop"), "Qa21Bot wants to write in Shop");
         assert_eq!(run_title("Qa21Bot"), "Qa21Bot asks you to run this");
-    }
-
-    #[test]
-    fn engine_names() {
-        assert_eq!(engine_name(Engine::MySql), "MySQL");
     }
 
     #[test]

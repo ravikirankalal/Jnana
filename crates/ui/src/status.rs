@@ -72,11 +72,6 @@ impl ConnState {
         }
     }
 
-    /// Whether the state offers Reconnect (lost, or a failed connect).
-    pub fn is_down(&self) -> bool {
-        matches!(self, ConnState::Lost | ConnState::Failed(_))
-    }
-
     /// Whether a session is being opened.
     pub fn is_busy(&self) -> bool {
         matches!(self, ConnState::Connecting | ConnState::Reconnecting)
@@ -287,11 +282,6 @@ impl ConnWord {
             ConnWord::Connected => theme.foreground,
             _ => theme.muted_foreground,
         }
-    }
-
-    /// Whether it is an error the user should act on (red or ochre).
-    pub fn is_trouble(&self) -> bool {
-        matches!(self, ConnWord::SessionLost { .. } | ConnWord::NotAnswering { .. } | ConnWord::PasswordRefused | ConnWord::CantConnect(_))
     }
 }
 

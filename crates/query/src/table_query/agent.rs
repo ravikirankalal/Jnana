@@ -158,13 +158,6 @@ impl ResultsControls {
         self.agent_set.as_ref().is_some_and(|q| *q == self.query && q.is_refined())
     }
 
-    /// Rows (view rows) an agent marked, for its tint (17l).
-    pub fn agent_marked_rows(&self, cx: &App) -> Vec<usize> {
-        let Some(grid) = self.grid() else { return Vec::new() };
-        let g = grid.read(cx).delegate();
-        (0..g.row_count()).filter(|r| g.is_marked(*r)).collect()
-    }
-
     /// Whether the grid shows the table query's rows (not the user's own
     /// statement's), so the agent can filter, mark and edit them.
     pub fn agent_ready(&self) -> bool {

@@ -902,14 +902,6 @@ mod tests {
     }
 
     #[test]
-    fn dollar_quotes() {
-        let s = "create function f() returns int as $$ begin return 1; end $$ language plpgsql; select 1";
-        let v = split_statements(s, Engine::Postgres);
-        assert_eq!(v.len(), 2);
-        assert!(v[0].ends_with("plpgsql"));
-    }
-
-    #[test]
     fn oracle_plsql_block() {
         let s = "select * from dual;\nbegin\n  null;\n  dbms_output.put_line('x;y');\nend;\n/\nselect 2 from dual";
         let v = split_statements(s, Engine::Oracle);

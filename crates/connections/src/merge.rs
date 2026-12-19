@@ -150,18 +150,6 @@ impl MergeUndo {
         self.dropped.id
     }
 
-    /// The dropped copy, as the toast describes it ("APP@localhost/FREEPDB1,
-    /// found in SQL Developer").
-    pub fn dropped_description(&self) -> String {
-        let p = &self.dropped;
-        let target = format!("{}@{}/{}", p.user, if p.host.is_empty() { "localhost" } else { &p.host }, p.database);
-        match &p.origin {
-            Some(o) if !o.sources.is_empty() => format!("{}, found in {}", if p.name.is_empty() { &target } else { &p.name }, o.sources[0].label),
-            _ if p.name.is_empty() => target,
-            _ => format!("{} ({target})", p.name),
-        }
-    }
-
     /// The dropped copy in words beside the kept one's `kept_name` (QA D5):
     /// its own name when it had a different one, else where it came from
     /// ("the copy found in DBeaver (APP@localhost/FREEPDB1)") or "the

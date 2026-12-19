@@ -210,11 +210,6 @@ impl Workspace {
         }
     }
 
-    /// The open connections edited since their session opened.
-    pub fn needs_reconnect_to_apply(&self, id: Uuid) -> bool {
-        self.apply_pending.contains(&id)
-    }
-
     /// The bar over the front tab after its connection was edited:
     /// "Changes to nfs-prod are saved. Reconnect to apply them." with
     /// Reconnect and Dismiss (the tab keeps its "Reconnect to apply" note).

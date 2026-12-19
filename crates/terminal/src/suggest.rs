@@ -453,10 +453,6 @@ impl Suggest {
         self.below = below;
     }
 
-    pub fn is_below(&self) -> bool {
-        self.below
-    }
-
     /// The footer's keys for the list drawn `below` the prompt or above it.
     pub fn footer_keys(&self, below: bool) -> FooterKeys {
         match (self.chosen.is_some(), self.replaces().is_some(), below) {

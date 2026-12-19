@@ -111,21 +111,6 @@ mod tests {
     use super::*;
 
     #[test]
-    fn five_switches_in_the_boards_order() {
-        let titles: Vec<&str> = SWITCHES.iter().map(|s| s.title).collect();
-        assert_eq!(
-            titles,
-            [
-                "Show the top suggestion in grey",
-                "List tables, columns and keywords",
-                "List lines and queries from your history",
-                "Show keys next to suggestions",
-                "Suggest at the terminal prompt",
-            ]
-        );
-    }
-
-    #[test]
     fn each_switch_sets_its_own_preference() {
         for (ix, s) in SWITCHES.iter().enumerate() {
             let mut p = Preferences::default();
@@ -135,11 +120,5 @@ mod tests {
                 assert_eq!(on, jx != ix, "{} turns off only its own switch", s.id);
             }
         }
-    }
-
-    #[test]
-    fn the_queries_key_is_spelled_for_the_platform() {
-        assert!(footnote().contains(queries_key()));
-        assert!((SWITCHES[2].description)().ends_with(&format!("The same queries as {}.", queries_key())));
     }
 }

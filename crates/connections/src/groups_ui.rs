@@ -24,8 +24,6 @@ use crate::profiles::{ProfileStore, group_label, normalize_group};
 enum Ask {
     /// Move connection `id` to the group typed or chosen (empty: no group).
     Move(Uuid),
-    /// A new group inside `parent` (none: at the top).
-    New(Option<String>),
     /// Rename group `path`.
     Rename(String),
 }
@@ -45,17 +43,6 @@ impl GroupPrompt {
         let store = ProfileStore::global(cx);
         match &self.ask {
             Ask::Move(id) => store.update(cx, |s, cx| s.set_group(*id, normalize_group(&typed), cx)),
-            Ask::New(parent) => {
-                if let Some(name) = normalize_group(&typed) {
-                    let path = match parent {
-                        Some(p) => format!("{p}/{name}"),
-                        None => name,
-                    };
-                    store.update(cx, |s, cx| {
-                        s.add_group(&path, cx);
-                    });
-                }
-            }
             Ask::Rename(from) => {
                 if normalize_group(&typed).is_some() {
                     // A name typed without its parents stays where it was.
@@ -84,7 +71,6 @@ impl Render for GroupPrompt {
         }
         let hint = match &self.ask {
             Ask::Move(_) => "Choose a group, type a new name, or No group. “/” nests one: prod / finance.",
-            Ask::New(_) => "“/” nests one: prod / finance.",
             Ask::Rename(_) => "Its connections and the groups inside it keep everything else.",
         };
         v_flex().gap_2().child(input).child(div().text_xs().text_color(theme.muted_foreground).child(hint))
@@ -100,8 +86,6 @@ fn open(ask: Ask, window: &mut Window, cx: &mut App) {
             let group = p.and_then(|p| p.group.clone()).map(|g| group_label(&g)).unwrap_or_default();
             (format!("Move {name} to group").into(), "Move", group)
         }
-        Ask::New(Some(parent)) => (format!("New group inside {}", group_label(parent)).into(), "Make group", String::new()),
-        Ask::New(None) => ("New group".into(), "Make group", String::new()),
         Ask::Rename(path) => {
             let last = path.rsplit('/').next().unwrap_or(path).to_string();
             (format!("Rename group {}", group_label(path)).into(), "Rename", last)
@@ -149,11 +133,6 @@ fn open(ask: Ask, window: &mut Window, cx: &mut App) {
 /// Move to group…: connection `id` into a group chosen or typed.
 pub fn open_move_to_group(id: Uuid, window: &mut Window, cx: &mut App) {
     open(Ask::Move(id), window, cx);
-}
-
-/// New group (inside `parent` when given).
-pub fn open_new_group(parent: Option<String>, window: &mut Window, cx: &mut App) {
-    open(Ask::New(parent), window, cx);
 }
 
 /// Rename group `path`; nested groups follow.

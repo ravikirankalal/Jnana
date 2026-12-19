@@ -355,7 +355,7 @@ Sidebar workspace + document tabs (a "document workspace" shell).
 
 ## Panel headers (phase 21b)
 
-Approved by the user on 14 Dec 2026 on the canvas "Jnana phase 21b: panel headers" (`docs/prototype/phase21b-panel-headers/`); the contract is in `docs/PHASE21.md` (21b). Built on 14 Dec (QA still to come).
+Approved by the user on 14 Dec 2026 on the canvas "Jnana phase 21b: panel headers" (the JS canvases were removed in phase 24; git keeps them); the contract is in `docs/PHASE21.md` (21b). Built on 14 Dec (QA still to come).
 
 **The rule: the connection header is the only place naming the current connection and its state.** A left panel's top says only what is the panel's own: its name, its filter, its actions and counts; the Agent panel also says the agent it is about. Nothing a panel drops is lost; the entry-points board lists where each action went.
 
@@ -374,7 +374,7 @@ Approved by the user on 14 Dec 2026 on the canvas "Jnana phase 21b: panel header
 
 ### Settings rows (16 Dec, board AC)
 
-Approved by the user on 16 Dec on the canvas boards AC, AN and WC (`docs/prototype/phase21b-panel-headers/`). Settings pages (Preferences › Agents, the connection dialog's Safety page) are built from three design-system pieces in `crates/ui/src/system/setting_row.rs` (D25), not from one-off rows:
+Approved by the user on 16 Dec on the canvas boards AC, AN and WC (removed with the JS canvases in phase 24). Settings pages (Preferences › Agents, the connection dialog's Safety page) are built from three design-system pieces in `crates/ui/src/system/setting_row.rs` (D25), not from one-off rows:
 - **SettingGroup** (`SettingGroup::new(id).title(..).lead(..).row(..)`): a titled group of rows with an optional one-line lead.
 - **SettingRow** (`SettingRow::new(id, label).hint(..).control(..)`): the label and a one-line hint at the left, the control at the right, one spine for the whole column. Longer explanations are not hint text; they sit behind an InfoMark.
 - **InfoMark** (`InfoMark::new(id, text)`): the ⓘ that holds the longer explanation (for example "What agents can do" in the Agents header).

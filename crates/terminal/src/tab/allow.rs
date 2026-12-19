@@ -78,21 +78,6 @@ pub(crate) fn always_offer(dry_ask: bool, ask_writes: Option<bool>, kind: Option
     AlwaysOffer::Offer(kind)
 }
 
-/// The card's Always allow label and tooltip. QA run 24 (4b): the tooltip
-/// no longer sits on the plain Allow; where it goes on the ▾ (the kit's
-/// trigger takes no tooltip) waits for a board, so nothing draws it now.
-#[cfg_attr(not(test), allow(dead_code))]
-pub(crate) fn always_copy(agent: &str) -> (String, String) {
-    // The user's call: one write card, so one Always allow for every write
-    // (its words and its tooltip name no kind). Board AC: the grant is the
-    // agent's in Jnana, on every connection.
-    let label = "Always allow writes".to_string();
-    let tip = format!(
-        "Allow this, and let {agent} write on every connection without asking. Each write commits with {agent}'s Autocommit, or when it sends COMMIT. Revoke it from the strip or Preferences › Agents."
-    );
-    (label, tip)
-}
-
 /// The agent chip's text: "Claude Code: edits, commits".
 pub(crate) fn agent_chip_text(allow: &AgentAllowance) -> Option<String> {
     let words: Vec<&str> = AllowKind::ALL.iter().filter(|k| allow.since(**k).is_some()).map(|k| k.word()).collect();
@@ -307,18 +292,6 @@ mod tests {
         assert_eq!(always_offer(true, Some(true), e), AlwaysOffer::Hidden, "never on the dry-run question");
         assert_eq!(always_offer(false, Some(false), e), AlwaysOffer::Hidden, "already read and write");
         assert_eq!(always_offer(false, None, e), AlwaysOffer::Offer(AllowKind::Writes), "a guest run: the app decides");
-    }
-
-    #[test]
-    fn always_allow_names_the_owner_and_the_kind() {
-        let (label, tip) = always_copy("Claude Code");
-        // One write card: "Always allow writes", no kind in its words.
-        assert_eq!(label, "Always allow writes");
-        // Board AC: the grant is the agent's, on every connection.
-        assert!(tip.starts_with("Allow this, and let Claude Code write on every connection without asking. Each write commits with Claude Code's Autocommit, or when it sends COMMIT."), "{tip}");
-        assert!(!tip.contains("commits as it runs"), "Always allow is permission to write, never to commit");
-        // Live QA 13 Dec: no automatic dry run, so none is promised.
-        assert!(!tip.contains("dry-run"), "{tip}");
     }
 
     #[test]

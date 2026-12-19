@@ -1108,11 +1108,6 @@ impl Inspector {
     pub fn has_read(&self, part: DetailsPart) -> bool {
         self.has(part)
     }
-
-    /// Whether the shown object's `part` is being read.
-    pub fn is_reading(&self, part: DetailsPart) -> bool {
-        self.entry().is_some_and(|e| e.loading[part.index()].is_some())
-    }
 }
 
 impl Render for Inspector {

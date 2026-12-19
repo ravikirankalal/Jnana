@@ -195,18 +195,3 @@ impl QueryTab {
         )
     }
 }
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-
-    /// Only the rows a run of this tab logged: another tab's, or an
-    /// untagged one (the sidebar's reads), stay out.
-    #[test]
-    fn own_rows_are_those_tagged_with_the_tab() {
-        let row = |tab| ActivityEntry { tab, ..ActivityEntry::default() };
-        assert!(is_own(7, &row(Some(7))));
-        assert!(!is_own(7, &row(Some(8))));
-        assert!(!is_own(7, &row(None)));
-    }
-}

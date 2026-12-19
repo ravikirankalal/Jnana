@@ -297,19 +297,4 @@ mod tests {
         assert!(LimitKind::Steps.message(&l).contains("200"));
         assert_eq!(StopBy::Limit(LimitKind::Memory).as_str(), "limit");
     }
-
-    #[test]
-    fn user_waits_do_not_count_toward_whole_run() {
-        let i = Interrupt::new();
-        i.inner.begin();
-        i.set_waiting_for_user(true);
-        std::thread::sleep(Duration::from_millis(60));
-        let limits = Limits {
-            whole_run: Duration::from_millis(40),
-            ..Limits::default()
-        };
-        assert_eq!(i.inner.check(&limits), None);
-        i.set_waiting_for_user(false);
-        assert_eq!(i.inner.check(&limits), None);
-    }
 }

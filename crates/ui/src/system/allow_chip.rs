@@ -63,13 +63,6 @@ impl AllowChip {
         format!("Always allowed: {}", self.kinds)
     }
 
-    /// A menu item's words: "Commits without asking · COMMIT · since 16:38"
-    /// (its Label's kind and muted detail, read as one).
-    #[cfg(test)]
-    fn item_words(item: &Item) -> String {
-        format!("{} · {}", item.label, item.detail)
-    }
-
     /// The Revoke button's id ("{id}-revoke").
     pub fn revoke_id(id: &str) -> SharedString {
         format!("{id}-revoke").into()
@@ -168,11 +161,5 @@ mod tests {
                 assert!(labels.iter().any(|l| l == words), "{words} in the menu: {labels:?}");
             }
         });
-    }
-
-    #[test]
-    fn a_menu_item_says_the_kind_and_since_when() {
-        let item = Item { label: "Commits without asking".into(), detail: "COMMIT · since 16:38".into(), on: true, toggle: Rc::new(|_, _| {}) };
-        assert_eq!(AllowChip::item_words(&item), "Commits without asking · COMMIT · since 16:38");
     }
 }

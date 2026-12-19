@@ -761,10 +761,6 @@ impl TerminalTab {
         &self.blocks
     }
 
-    pub fn selected_block(&self) -> Option<usize> {
-        self.selected
-    }
-
     pub fn is_running(&self) -> bool {
         self.running.is_some()
     }
@@ -2028,10 +2024,6 @@ impl TerminalTab {
         self.copy_format
     }
 
-    pub fn copy_menu_open(&self) -> bool {
-        self.copy_menu.is_some()
-    }
-
     /// Open in grid: the block's last statement in a query tab.
     pub fn open_in_grid(&mut self, ix: usize, cx: &mut Context<Self>) {
         let Some(sql) = self.blocks.get(ix).and_then(|b| b.statements.last().cloned()) else { return };
@@ -2250,11 +2242,6 @@ impl TerminalTab {
     /// anything else ends one: an agent's `BEGIN; …; COMMIT;` is its own.
     pub fn input_begins_txn(sql: &str, engine: jnana_db::Engine) -> bool {
         engine != jnana_db::Engine::Oracle && jnana_db::sql::split_statements(sql, engine).iter().any(|s| begins_txn(s.trim()))
-    }
-
-    /// Run anyway, after the gate asked (as the button's click).
-    pub fn confirm_run(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        self.confirm_run_by(ConfirmBy::Click, window, cx);
     }
 
     /// Run anyway, given `by` (the bar's button is the only way: clicked,
@@ -4154,11 +4141,6 @@ mod tests {
         assert_ne!(ConfirmAnswer::RunAnyway, ConfirmAnswer::Esc);
     }
 
-    #[test]
-    fn a_merged_tab_says_once_where_it_now_is() {
-        assert_eq!(moved_connection_text("Local Postgres"), "Now on Local Postgres: the two saved copies were merged.");
-    }
-
     /// MariaDB retest: the block says how its question was answered, so a
     /// later look tells a click from a key, and Esc from another run.
     #[test]
@@ -4302,12 +4284,5 @@ mod tests {
         assert_eq!(worse(Mark::Ok, Mark::Refused), Mark::Refused);
         assert_eq!(worse(Mark::Error, Mark::Refused), Mark::Error);
         assert_eq!(worse(Mark::Error, Mark::Cancelled), Mark::Cancelled);
-    }
-
-    #[test]
-    fn placeholders_name_each_clients_help() {
-        assert!(placeholder(Engine::Postgres).contains("\\?"));
-        assert!(placeholder(Engine::MySql).contains("help"));
-        assert!(placeholder(Engine::Oracle).contains("HELP"));
     }
 }

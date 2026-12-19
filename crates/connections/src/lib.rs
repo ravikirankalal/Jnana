@@ -5,9 +5,6 @@
 //! sequence number). Also owns the New / Edit / Duplicate connection dialog,
 //! the first-run start screen, the session list and the schema menu.
 
-// The adapter mirrors the whole phase 3 contract; parts the dialog doesn't
-// call yet stay for the swap to `jnana-db`.
-#[allow(dead_code)]
 mod core_api;
 pub mod catalog;
 mod dialog;

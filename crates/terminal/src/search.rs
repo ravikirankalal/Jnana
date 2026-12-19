@@ -119,11 +119,6 @@ impl HistorySearch {
         self.results.get(self.selected)
     }
 
-    pub fn set_query(&mut self, query: &str, window: &mut Window, cx: &mut Context<Self>) {
-        self.input.update(cx, |i, cx| i.set_value(query.to_string(), window, cx));
-        self.refresh(cx);
-    }
-
     pub fn set_scope(&mut self, scope: Scope, cx: &mut Context<Self>) {
         self.scope = scope;
         self.refresh(cx);

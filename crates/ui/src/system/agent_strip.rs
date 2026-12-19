@@ -180,11 +180,6 @@ mod tests {
     use super::*;
     use crate::system::harness;
 
-    #[test]
-    fn the_released_strip_says_the_edits_stay() {
-        assert_eq!(released_text("Claude Code", "15:20"), "Claude Code released this file at 15:20. Its edits stay; undo them with ⌘Z.");
-    }
-
     #[gpui_kit::test]
     fn it_names_the_agent_and_its_step(cx: &mut TestAppContext) {
         let steps = Rc::new(Cell::new(0));

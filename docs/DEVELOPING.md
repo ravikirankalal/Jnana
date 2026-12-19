@@ -147,7 +147,7 @@ pre-releases included, and relies on the asset names above, so keep them.
 - [DESIGN.md](DESIGN.md): the design plan (transparency principles, tokens, layout).
 - [HLD.html](HLD.html): the high-level design, with architecture diagrams.
 - [OWNERSHIP.md](OWNERSHIP.md): crate ownership and the contracts between crates.
-- [testing/](testing/): the visual regression suite.
+- [testing/](testing/): the test layers (unit, headless UI, live databases).
 
 ## License
 

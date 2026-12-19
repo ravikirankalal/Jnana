@@ -1470,17 +1470,6 @@ pub fn not_connected_for_test(tab: &Entity<TerminalTab>, sql: &str, cx: &App) ->
     tools::not_connected_answer(tab, sql, cx)
 }
 
-/// For the headless tests (QA round 2, item 6): [`hold_for_test`]'s agent
-/// calls `wait` on request `id` (no waiting): its answer, or its error as
-/// the agent gets it.
-#[doc(hidden)]
-pub async fn wait_for_test(id: &str, cx: &mut gpui_kit::AsyncApp) -> Value {
-    match wait_tools::wait(TEST_CLIENT, &json!({ "request": id, "wait_ms": 0 }), cx).await {
-        Ok(v) => v,
-        Err(e) => e.to_json(),
-    }
-}
-
 /// For the headless tests (QA round 2, item 5): Jnana commits by itself
 /// after step `step` of the agent in its terminal `tab` (Always allow
 /// commits), answering `answer` (JSON text): Jnana's line on the agent's

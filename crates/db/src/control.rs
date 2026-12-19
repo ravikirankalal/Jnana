@@ -40,12 +40,6 @@ pub enum CancelPath {
     Unavailable(CancelUnavailable),
 }
 
-impl CancelPath {
-    pub fn is_available(&self) -> bool {
-        !matches!(self, CancelPath::Unavailable(_))
-    }
-}
-
 /// Why a connection cannot stop a running statement.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum CancelUnavailable {

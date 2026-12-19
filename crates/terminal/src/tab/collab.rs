@@ -683,19 +683,6 @@ impl TerminalTab {
         }
     }
 
-    /// The agent was stopped (Disconnect, Remove, Let agents connect off):
-    /// an open ask counts as declined and an open card as Deny, so the
-    /// agent's waiting call returns; the card goes and the prompt is back.
-    pub fn withdraw_requests(&mut self, cx: &mut Context<Self>) {
-        self.end_ask(AskOutcome::Declined);
-        if self.collab.approval.take().is_some() {
-            self.collab.approval_answer = Some(super::approval::ApprovalAnswer::DontRun);
-            self.collab.line = None;
-            self.collab.refocus_prompt = true;
-        }
-        cx.notify();
-    }
-
     /// The agent's wait for its ask of `sql` ended with no answer (board
     /// AN9): the Run box goes, the statement leaves the prompt (↑ brings it
     /// back), the agent's block for it says "⊘ Not run · no answer", and

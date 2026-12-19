@@ -1049,14 +1049,6 @@ impl ConnectionRegistry {
         })
     }
 
-    /// The query connection `tab` used last on `id`, while it is open.
-    pub fn last_session_of(&self, tab: EntityId, id: Uuid) -> Option<SessionKey> {
-        let who = borrower(tab);
-        let pool = self.pool(id)?;
-        let conn = pool.held_by(who).or_else(|| pool.conns.iter().find(|c| c.last_holder == Some(who)))?;
-        Some(SessionKey::new(id, conn.session))
-    }
-
     /// The tab holding query connection `key`, if any.
     pub fn holder_of(&self, key: SessionKey) -> Option<EntityId> {
         self.pool(key.connection)?.conn(key.session)?.holder.map(|b| EntityId::from(b.0))
@@ -1107,13 +1099,6 @@ impl ConnectionRegistry {
             }
         }
         cx.notify();
-    }
-
-    /// [`Self::release`] on connection `id` only (a tab moved off it).
-    pub fn release_on(&mut self, tab: EntityId, id: Uuid) {
-        if let Some(conn) = self.connection(id) {
-            conn.release(borrower(tab));
-        }
     }
 
     /// Switches the schema of the connection `lease` holds for its tab (the
