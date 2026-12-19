@@ -15,12 +15,16 @@ use jnana_terminal::{Block, TerminalTab};
 use serde_json::{Value, json};
 use uuid::Uuid;
 
-use super::errors::{AgentError, Code, bad_args, busy, client_gone, err, still_opening, window_gone};
+use super::errors::{AgentError, Code, bad_args, client_gone, err, still_opening, window_gone};
 use super::{ClientId, Hub, Target};
 use crate::Workspace;
 
 mod commit;
-pub(super) use commit::{HeldCommit, agents_own_commit, commit_in_middle, commit_now, commit_only_answer, held_commit_answer, hold_commit, holds_agents_commit, note_jnana_commit, terminal_question};
+pub(super) use commit::{note_jnana_commit, terminal_question};
+#[cfg(test)]
+pub(super) use commit::{HeldCommit, agents_own_commit, commit_in_middle, commit_only_answer, held_commit_answer, hold_commit, holds_agents_commit};
+mod run_answer;
+mod run_stages;
 mod block_json;
 pub(super) use block_json::{add_error_parts, block_json, db_error_of, line_column, run_blocked, run_by_word, step_name};
 mod open;
@@ -851,110 +855,18 @@ pub(super) async fn run_input(client: ClientId, args: &Value, t: &Target, cx: &m
     if let Some(program) = &guest {
         cx.update(|cx| super::name_guest(client, &tab, program, cx));
     }
-    let connection = cx.update(|cx| tab.read(cx).connection());
-    // 16 Dec (the user): an agent never asks to commit. A write the user
-    // allowed (once or always) carries permission to commit it, so the
-    // agent's COMMIT of its own writes runs, with no card, wait or
-    // question. Only a COMMIT that would end the user's own transaction
-    // (open in this terminal, not the agent's) is never sent behind their
-    // back: at the end it waits for the user's Commit; in the middle it
-    // refuses the run. `commits_allowed` stays `None`: there is no commits
-    // grant any more.
-    let (sql, held_commit, commits_allowed) = {
-        let engine = cx.update(|cx| tab.read(cx).engine());
-        let rule = cx.update(|cx| {
-            let agent = Hub::global(cx).read(cx).client_name(client)?;
-            // The user's decision (13 Dec, C8): a transaction the agent
-            // began itself (open now, or begun by this same input) is its
-            // own to end.
-            let tab = tab.read(cx);
-            let users_open = tab.txn(cx).is_some() && tab.agent_own_txn().is_none();
-            let own = agents_own_commit(tab.agent_own_txn().is_some(), tab.txn(cx).is_some(), &sql, engine);
-            Some((holds_agents_commit(users_open, own), agent, None::<String>))
-        });
-        // Held either way: when its commits are always allowed, the tab
-        // sends it after the run (commit_for_agent), tagged and with its
-        // visible line ("Committed · Always allow for …"), even after the
-        // agent's own BEGIN; otherwise it waits for the user's Commit.
-        match rule {
-            Some((true, agent, since)) => {
-                let allowed = since.map(|s| (agent.clone(), s));
-                match hold_commit(&sql, engine) {
-                    HeldCommit::None => (sql, None, allowed),
-                    HeldCommit::AtEnd { rest, commit } => (rest, Some(commit), allowed),
-                    HeldCommit::InMiddle(commit) => return Err(commit_in_middle(&commit, &agent)),
-                }
-            }
-            _ => (sql, None, None),
-        }
-    };
+    // 16 Dec (the user): an agent never asks to commit; see `split_held_commit`.
+    let (sql, held_commit, commits_allowed) = commit::split_held_commit(client, &tab, sql, cx)?;
     let commit_allowed = held_commit.as_ref().and(commits_allowed.clone());
     if sql.trim().is_empty()
         && let Some(commit) = &held_commit
     {
-        // A step of its own, so the answer and Activity say which (live
-        // retest: the held COMMIT's answer had none).
-        let reason = str_arg(args, "reason").unwrap_or("").to_string();
-        let (step, entry) = super::collab_tools::begin_step(&tab, jnana_terminal::RunBy::Agent, commit, &reason, crate::agent_steps::AgentState::Idle, cx);
-        super::record::claim_tab(args, &tab, entry, cx);
-        let before = cx.update(|cx| tab.read(cx).blocks().last().map(|b| b.id));
-        let out = if let Some((agent, since)) = &commit_allowed {
-            commit_now(&tab, commit, agent, since, Some(step), true, t, cx).await
-        } else {
-            let txn = cx.update(|cx| transaction_of(tab.read(cx).session_key(), connection, cx));
-            held_commit_answer(commit, txn)
-        };
-        // Live QA C8: this answer had no `blocks` (the agent's code threw
-        // on `blocks.map`) and no status, so codemode counted the held
-        // COMMIT "done". Now shaped like every run answer: the blocks it
-        // sent (none when held) and, when it didn't run, why.
-        let sent = cx.update(|cx| {
-            let t = tab.read(cx);
-            t.blocks().iter().filter(|b| before.is_none_or(|id| b.since(id))).map(|b| tab_block_json(tab.entity_id(), b, cx)).collect::<Vec<_>>()
-        });
-        let mut out = commit_only_answer(out, sent);
-        let outcome = match out["commit"]["status"].as_str() {
-            Some("committed_automatically") => "committed automatically",
-            Some("committed") => "committed · Always allow",
-            Some("waits_for_user") => "waits for your Commit",
-            // Not sent (build 6): a not-run step, with why.
-            Some("nothing_to_commit") => "not run: nothing to commit",
-            _ => "not committed",
-        };
-        cx.update(|cx| crate::agent_steps::AgentSteps::global(cx).update(cx, |s, cx| s.update(connection, entry, |e| e.outcome = Some(outcome.into()), cx)));
-        out["step"] = json!(step);
-        return Ok(out);
+        return Ok(commit::run_held_commit_only(args, &tab, commit, &commit_allowed, t, cx).await);
     }
-    // Phase 12: one name per statement (board AgentNames); 14c: Jnana's
-    // for those left out. explain and dry_run named theirs on the
-    // statement itself and pass `_names` (and `_named_by`).
-    let named: Vec<(String, super::names::NamedBy)> = match args.get("_names").and_then(Value::as_array) {
-        Some(given) => {
-            let by: Vec<&str> = args.get("_named_by").and_then(Value::as_array).map(|a| a.iter().filter_map(Value::as_str).collect()).unwrap_or_default();
-            given
-                .iter()
-                .filter_map(|n| n.as_str().map(super::names::clean))
-                .enumerate()
-                .map(|(i, n)| (n, if by.get(i) == Some(&"jnana") { super::names::NamedBy::Jnana } else { super::names::NamedBy::Agent }))
-                .collect()
-        }
-        None => {
-            let engine = cx.update(|cx| tab.read(cx).engine());
-            super::names::fill(args, &sql, engine)?
-        }
-    };
+    let named = run_stages::name_statements(args, &tab, &sql, cx)?;
     let names = super::names::only_names(&named);
-    // The user's terminal may not be open yet (restored ones open when
-    // shown): bring it forward and wait for its connection.
-    if guest.is_some() && cx.update(|cx| tab.read(cx).session().is_none()) {
-        show_tab(&tab, t, cx)?;
-        cx.update(|cx| tab.update(cx, |tab, cx| tab.open_now(cx)));
-        let begun = Instant::now();
-        // Stuck fix: a connect is waited on up to the terminal's own 25 s
-        // deadline, never longer.
-        while begun.elapsed() < OPEN_TIMEOUT.min(TERMINAL_CONNECT) && cx.update(|cx| tab.read(cx).session().is_none() && tab.read(cx).open_error().is_none()) {
-            sleep(cx, Duration::from_millis(100)).await;
-        }
+    if guest.is_some() {
+        run_stages::open_guest_terminal(&tab, t, cx).await?;
     }
     // Stuck fix: a lost session or a connect in flight answers at once,
     // with the statement as not run (a lost one starts a new session, so
@@ -968,26 +880,7 @@ pub(super) async fn run_input(client: ClientId, args: &Value, t: &Target, cx: &m
         answer["step"] = json!(not_run_step(&tab, args, str_arg(args, "_title").unwrap_or(&sql), &reason, &answer, cx));
         return Ok(answer);
     }
-    let (running, confirming, connected, last) = cx.update(|cx| {
-        let t = tab.read(cx);
-        (t.is_running(), t.confirming(), linked(t), t.blocks().last().map_or(0, |b| b.id))
-    });
-    if running {
-        return Err(busy("the terminal is still running; wait for it, or call stop"));
-    }
-    // A run waiting for the user's Run anyway / Esc: nothing is stacked on
-    // it (a new run would drop that question and what it left open).
-    if confirming {
-        return Err(busy("the terminal waits for the user to answer Jnana's question about your last statement (Run anyway, or Esc); call again once they have"));
-    }
-    if !connected {
-        let (connection, open_error) = cx.update(|cx| (tab.read(cx).connection(), tab.read(cx).open_error().map(str::to_string)));
-        if cx.update(|cx| ConnectionRegistry::global(cx).read(cx).waits_for_keychain(connection)) {
-            return Err(keychain_wait());
-        }
-        let message = open_error.unwrap_or_else(|| "the terminal isn't connected yet".into());
-        return Err(err(Code::Disconnected, message));
-    }
+    let last = run_stages::free_and_connected(&tab, cx)?;
     // Ask before writes (#85): a write shows its dry run and waits for the
     // user's OK in the agent's own terminal.
     let mut approved = false;
@@ -1067,40 +960,7 @@ pub(super) async fn run_input(client: ClientId, args: &Value, t: &Target, cx: &m
                     mark.added.push("COMMIT;".into());
                 }
             }
-            super::approval::Approval::Stopped(mut reply) => {
-                // Asked on the card and not run (Don't run, or no answer):
-                // a step of its own, so the log keeps what was asked and
-                // what the user chose (QA D8: the entry vanished).
-                let outcome = match reply["status"].as_str() {
-                    Some("declined") => Some("declined"),
-                    Some("no_answer") => Some("not run: no answer"),
-                    _ => None,
-                };
-                if let Some(outcome) = outcome {
-                    let (step, entry) = super::collab_tools::begin_step(&tab, jnana_terminal::RunBy::Agent, str_arg(args, "_title").unwrap_or(&sql), &reason, crate::agent_steps::AgentState::Idle, cx);
-                    super::record::claim_tab(args, &tab, entry, cx);
-                    let shown_sql = str_arg(args, "_sql").unwrap_or(&sql).to_string();
-                    super::collab_tools::name_step(&tab, entry, step_name(&names), Some(shown_sql), Some(crate::agent_log::ASKED), cx);
-                    cx.update(|cx| {
-                        let connection = tab.read(cx).connection();
-                        let waited = (outcome == "not run: no answer").then(|| super::approval::card_wait(args));
-                        crate::agent_steps::AgentSteps::global(cx).update(cx, |s, cx| {
-                            s.update(
-                                connection,
-                                entry,
-                                |e| {
-                                    e.outcome = Some(outcome.into());
-                                    e.waited = waited;
-                                },
-                                cx,
-                            )
-                        });
-                    });
-                    // Its own step: the dry run's stays under dry_run.
-                    reply["step"] = json!(step);
-                }
-                return Ok(reply);
-            }
+            super::approval::Approval::Stopped(reply) => return Ok(run_stages::record_unrun_write(args, &tab, &sql, &reason, &names, reply, cx)),
         }
     }
     let last = if approved || dry_ran { cx.update(|cx| tab.read(cx).blocks().last().map_or(0, |b| b.id)) } else { last };
@@ -1228,31 +1088,7 @@ pub(super) async fn run_input(client: ClientId, args: &Value, t: &Target, cx: &m
             return Err(not_open_yet(open_error.as_deref()));
         }
     }
-    // P0: a dry run never leaves its BEGIN or savepoint behind. Stopped at
-    // Jnana's question (no WHERE…), refused or failed with its own BEGIN
-    // still open, it is undone here and the question goes: a dry run is
-    // never "Run anyway".
-    let mut dry_undone = None;
-    if mark.dry_run && !timed_out {
-        let (confirming, txn_open) = cx.update(|cx| (tab.read(cx).confirming(), tab.read(cx).txn(cx).is_some()));
-        if let Some(undo) = dry_run_leftover(&mark.added, confirming, txn_open) {
-            let text = undo.join("\n");
-            let started = cx
-                .update_window(t.window, |_, window, cx| {
-                    tab.update(cx, |tab, cx| {
-                        tab.dismiss_confirm(cx);
-                        tab.mark_next_run(jnana_terminal::RunMark { added: undo.clone(), ..Default::default() });
-                        tab.run_as_agent(&text, "Undo the dry run: it never keeps a change", Some(step), guest.as_deref(), window, cx)
-                    })
-                })
-                .map_err(window_gone)?;
-            let begun = Instant::now();
-            while started && cx.update(|cx| tab.read(cx).is_running()) && begun.elapsed() < OPEN_TIMEOUT {
-                sleep(cx, POLL).await;
-            }
-            dry_undone = Some(confirming);
-        }
-    }
+    let dry_undone = if mark.dry_run && !timed_out { run_stages::undo_dry_run(&tab, &mark.added, step, guest.as_deref(), t, cx).await? } else { None };
     // QA Run 11b A: only this call's blocks, never one the user typed.
     let mut out = cx.update(|cx| read_call(&tab, last, Some(step), cx));
     // The user's rule: the run stopped at Jnana's question (Run anyway, or
@@ -1294,39 +1130,7 @@ pub(super) async fn run_input(client: ClientId, args: &Value, t: &Target, cx: &m
     // A write that waits for Commit isn't saved: say so, or "approved"
     // reads as done.
     if !timed_out {
-        match cx.update(|cx| transaction_in(tab.read(cx), cx)) {
-            Some(txn) => out["transaction"] = txn,
-            // The run ended the one open before (COMMIT, ROLLBACK, DDL
-            // that commits): say how, so the agent knows.
-            None => {
-                let after = cx.update(|cx| tab.read(cx).session_key().and_then(|k| super::wait_tools::last_ended_of(k, cx)));
-                if let Some(txn) = ended_in_run(txn_before.map(|(_, id)| id), ended_before, after.as_ref().map(|(id, s)| (*id, *s)), &sql) {
-                    out["transaction"] = txn;
-                }
-            }
-        }
-        // Every write's answer says where its transaction stands, a
-        // failed one too: none open.
-        if (approved || dry_ran) && out.get("transaction").is_none_or(Value::is_null) {
-            out["transaction"] = no_open_transaction();
-        }
-        // A COMMIT or ROLLBACK with nothing open (live retest 3: "there is
-        // no transaction in progress", and no transaction field): it
-        // ended nothing, and the answer says so.
-        if out.get("transaction").is_none_or(Value::is_null)
-            && let Some(ending) = last_ending(&sql)
-        {
-            out["transaction"] = nothing_to_end(ending);
-        }
-        // Writes that ran with no transaction left open: autocommit.
-        let engine = cx.update(|cx| tab.read(cx).engine());
-        let wrote = out["blocks"].as_array().is_some_and(|bs| {
-            bs.iter().any(|b| b["status"] == "ok" && b["statements"].as_array().is_some_and(|ss| ss.iter().filter_map(Value::as_str).any(|s| jnana_db::safety::is_write(s, engine))))
-        });
-        if wrote && out.get("transaction").is_none_or(Value::is_null) {
-            out["transaction"] = no_open_transaction();
-        }
-        say_autocommit(&mut out, wrote, engine);
+        run_answer::say_transaction(&mut out, &tab, &sql, txn_before.map(|(_, id)| id), ended_before, approved || dry_ran, cx);
     }
     if !timed_out {
         super::collab_tools::set_state(&tab, crate::agent_steps::AgentState::Idle, cx);
@@ -1334,131 +1138,21 @@ pub(super) async fn run_input(client: ClientId, args: &Value, t: &Target, cx: &m
     if cx.update(|cx| tab.read(cx).confirming()) && out.get("confirmation").is_none() {
         out["waiting_for_user"] = json!("The user is asked to confirm this in Jnana. Call read_terminal later to see what they chose.");
     }
-    if let Some((kind, since)) = &always_allowed {
-        out["by"] = json!("always_allow");
-        out["always_allowed"] = json!({
-            "kind": kind.word(),
-            "since": since,
-            "message": format!("It ran without asking: the user chose Always allow your {} on this connection ({}). They can revoke it at any time.", kind.word(), since_word(since)),
-        });
+    if let Some(allowed) = &always_allowed {
+        run_answer::say_always_allowed(&mut out, allowed);
     }
-    // Approved on the card (live retest 5: no by or kind), and the card's
-    // Always allow when the user chose it there, as its notice says it.
     if let Some((kind, always_since)) = &on_card {
-        out["by"] = json!("user_on_card");
-        out["kind"] = json!(kind.map(jnana_db::AllowKind::word));
-        // Board WC/AN5: the card's Autocommit tick decided this write.
-        if let Some(on) = card_tick {
-            out["card_autocommit"] = json!({
-                "autocommit": on,
-                "message": if on {
-                    "The user left the card's Autocommit ticked: this write commits as it runs (see transaction for what happened)."
-                } else {
-                    "The user unticked the card's Autocommit: this write is in your open transaction; end it with COMMIT or ROLLBACK."
-                },
-            });
-        }
-        // What the card covered, each with its kind, and why there was a
-        // card when the input has no one kind (explore-pg trace: kind null,
-        // no card_covered).
-        {
-            let engine = cx.update(|cx| tab.read(cx).engine());
-            let covered: Vec<Value> = jnana_db::sql::split_statements(&sql, engine)
-                .iter()
-                .enumerate()
-                .filter(|(_, s)| !jnana_db::gate::is_plain_read(s, engine) && !super::approval::transaction_control(s, engine))
-                .map(|(i, s)| json!({ "statement": i + 1, "sql": s, "kind": jnana_db::AllowKind::of_script(s, engine).map(jnana_db::AllowKind::word) }))
-                .collect();
-            // One kind of write since 16 Dec: no kind means something
-            // Always allow never covers.
-            if kind.is_none() {
-                out["card_why"] = json!("Some of it is a statement Jnana can't classify, which Always allow never covers, so the user is always asked.");
-            }
-            out["card_covered"] = json!(covered);
-        }
-        if let (Some(kind), Some(since)) = (kind, always_since) {
-            out["always_allow"] = json!({
-                "on": true,
-                "kind": kind.word(),
-                "since": since,
-                "message": format!("The user approved this one on the card and chose Always allow your {} on this connection ({}): from now on they run without asking. They can revoke it at any time.", kind.word(), since_word(since)),
-            });
-        }
+        run_answer::say_approved_on_card(&mut out, *kind, always_since.as_deref(), card_tick, &sql, &tab, cx);
     }
     // The COMMIT that Confirm commits held: with the agent's commits always
     // allowed (and the run done, nothing asked), the tab commits by
     // itself; otherwise not run, and the transaction waits for the user.
     if let Some(commit) = held_commit.as_ref().filter(|_| !ended_by_jnana) {
-        let settled = !timed_out && !cx.update(|cx| tab.read(cx).confirming() || tab.read(cx).is_running()) && out.get("confirmation").is_none();
-        match &commit_allowed {
-            Some((agent, since)) if settled => {
-                // The agent's own COMMIT (held while the run went): goes
-                // through even after its own BEGIN.
-                let done = commit_now(&tab, commit, agent, since, Some(step), true, t, cx).await;
-                out["commit"] = done["commit"].clone();
-                if let Some(txn) = done.get("transaction") {
-                    out["transaction"] = txn.clone();
-                }
-                if let Some(not_run) = done.get("not_run") {
-                    out["not_run"] = not_run.clone();
-                }
-            }
-            _ => {
-                let held = held_commit_answer(commit, out.get("transaction").cloned());
-                out["commit"] = held["commit"].clone();
-                out["not_run"] = held["not_run"].clone();
-            }
-        }
+        commit::settle_held_commit(&mut out, commit, &commit_allowed, timed_out, step, &tab, t, cx).await;
     } else if let Some((agent, since)) = &commits_allowed {
-        // Live retest: the agent's commits are always allowed here, so its
-        // write's transaction commits now, before the answer, and the
-        // answer says so (it used to say waits_for_user and then Jnana
-        // committed). Not one it began on purpose (BEGIN), nor one still
-        // asking, running, or holding the user's writes: commit_now says.
-        let settled = !timed_out && !cx.update(|cx| tab.read(cx).confirming() || tab.read(cx).is_running());
-        let open = out["transaction"]["open"] == json!(true) && out["transaction"]["writes"] != json!(0);
-        // Phase 19: a transaction the agent's write opened with its
-        // Autocommit off is its own too: Jnana never commits it.
-        let began = cx.update(|cx| tab.read(cx).began_txn() || tab.read(cx).agent_own_txn().is_some());
-        if settled && open && !began && out["status"] != json!("declined") && out["status"] != json!("no_answer") {
-            let done = commit_now(&tab, "COMMIT", agent, since, Some(step), false, t, cx).await;
-            if done["commit"]["status"] == json!("committed_automatically") {
-                out["commit"] = done["commit"].clone();
-                out["transaction"] = done["transaction"].clone();
-                // The prompt as it is after the COMMIT (live retest: it
-                // still showed `*` from before).
-                let prompt = cx.update(|cx| read(&tab, Some(last), cx))["prompt"].clone();
-                if !prompt.is_null() {
-                    out["prompt"] = prompt;
-                }
-            }
-        } else if open && began {
-            // Live retest 2: the agent began this one (BEGIN), so Jnana
-            // doesn't commit it by itself; its own COMMIT runs (always
-            // allowed), or the user commits with the Commit bar.
-            out["transaction"]["waits_for_user"] = json!(false);
-            out["transaction"]["auto_commit"] = json!({ "on": false, "why": "began_by_you" });
-            out["transaction"]["message"] = json!(format!(
-                "This transaction is yours (you began it, or your write opened it with your Autocommit off), so Jnana won't commit it by itself even though the user always allows your writes here ({}). Send COMMIT when you're done (it runs without asking) or ROLLBACK.",
-                since_word(since)
-            ));
-            out["transaction"]["next"] = json!("COMMIT");
-        }
+        commit::commit_allowed_write(&mut out, agent, since, timed_out, step, last, &tab, t, cx).await;
     }
-    // Phase 19: an agent's write runs in its own transaction. When it failed
-    // before Jnana's COMMIT and left that transaction open (PostgreSQL
-    // aborts it), Jnana rolls it back, so it never becomes the user's to end.
-    if ended_by_jnana && !timed_out && out["transaction"]["open"] == json!(true) {
-        let sent = cx.update_window(t.window, |_, window, cx| tab.update(cx, |tab, cx| tab.end_transaction(false, window, cx))).is_ok();
-        let begun = Instant::now();
-        while sent && cx.update(|cx| tab.read(cx).is_running()) && begun.elapsed() < Duration::from_secs(10) {
-            sleep(cx, Duration::from_millis(40)).await;
-        }
-        let still = cx.update(|cx| transaction_of(tab.read(cx).session_key(), connection, cx));
-        out["transaction"] = still.unwrap_or_else(|| json!({ "open": false }));
-        out["transaction"]["ended"] = json!("rolled_back");
-        out["transaction"]["message"] = json!("Your write failed before it committed, so Jnana rolled back its transaction: nothing from it was saved.");
-    }
+    commit::roll_back_failed_write(&mut out, ended_by_jnana, timed_out, &tab, t, cx).await;
     // What didn't run is always listed, as [] when everything ran (live
     // retest: a run with nothing left out had no not_run).
     if out.get("not_run").is_none_or(Value::is_null) && !timed_out {

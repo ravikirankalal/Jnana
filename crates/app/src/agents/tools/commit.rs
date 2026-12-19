@@ -1,7 +1,7 @@
 //! The agent's COMMIT: held for the user under Confirm commits, or sent by
 //! Jnana under the agent's Always allow, and what the agent is told either way.
 
-use std::time::Instant;
+use std::time::{Duration, Instant};
 
 use gpui_kit::{App, AppContext as _, AsyncApp, Entity};
 use jnana_connections::ConnectionRegistry;
@@ -10,7 +10,7 @@ use serde_json::{Value, json};
 use uuid::Uuid;
 
 use super::{OPEN_TIMEOUT, POLL, since_word, sleep, transaction_of};
-use crate::agents::Target;
+use crate::agents::{ClientId, Hub, Target};
 use crate::agents::errors::{AgentError, Code, err};
 
 /// The agent's held COMMIT under its commits' Always allow: the tab's own
@@ -69,6 +69,169 @@ pub(in crate::agents) async fn commit_now(tab: &Entity<TerminalTab>, commit: &st
         cx.update(|cx| note_jnana_commit(tab, connection, agent, step, &v, cx));
     }
     v
+}
+
+/// What a run does with the agent's COMMIT in its input, by the user's rule
+/// (16 Dec): an agent never asks to commit. A write the user allowed (once
+/// or always) carries permission to commit it, so the agent's COMMIT of its
+/// own writes runs, with no card, wait or question. Only a COMMIT that
+/// would end the user's own transaction (open in this terminal, not the
+/// agent's) is never sent behind their back: at the end it waits for the
+/// user's Commit; in the middle it refuses the run. Returns the input
+/// without that COMMIT, the COMMIT held, and the agent's commits grant
+/// (always `None`: there is no commits grant any more).
+pub(in crate::agents) fn split_held_commit(
+    client: ClientId,
+    tab: &Entity<TerminalTab>,
+    sql: String,
+    cx: &mut AsyncApp,
+) -> Result<(String, Option<String>, Option<(String, String)>), AgentError> {
+    let engine = cx.update(|cx| tab.read(cx).engine());
+    let rule = cx.update(|cx| {
+        let agent = Hub::global(cx).read(cx).client_name(client)?;
+        // The user's decision (13 Dec, C8): a transaction the agent
+        // began itself (open now, or begun by this same input) is its
+        // own to end.
+        let tab = tab.read(cx);
+        let users_open = tab.txn(cx).is_some() && tab.agent_own_txn().is_none();
+        let own = agents_own_commit(tab.agent_own_txn().is_some(), tab.txn(cx).is_some(), &sql, engine);
+        Some((holds_agents_commit(users_open, own), agent, None::<String>))
+    });
+    // Held either way: when its commits are always allowed, the tab
+    // sends it after the run (commit_for_agent), tagged and with its
+    // visible line ("Committed · Always allow for …"), even after the
+    // agent's own BEGIN; otherwise it waits for the user's Commit.
+    Ok(match rule {
+        Some((true, agent, since)) => {
+            let allowed = since.map(|s| (agent.clone(), s));
+            match hold_commit(&sql, engine) {
+                HeldCommit::None => (sql, None, allowed),
+                HeldCommit::AtEnd { rest, commit } => (rest, Some(commit), allowed),
+                HeldCommit::InMiddle(commit) => return Err(commit_in_middle(&commit, &agent)),
+            }
+        }
+        _ => (sql, None, None),
+    })
+}
+
+/// A run whose whole input was the agent's COMMIT, held by Confirm commits
+/// or sent under its Always allow: a step of its own, so the answer and
+/// Activity say which (live retest: the held COMMIT's answer had none).
+pub(in crate::agents) async fn run_held_commit_only(args: &Value, tab: &Entity<TerminalTab>, commit: &str, allowed: &Option<(String, String)>, t: &Target, cx: &mut AsyncApp) -> Value {
+    let connection = cx.update(|cx| tab.read(cx).connection());
+    let reason = super::str_arg(args, "reason").unwrap_or("").to_string();
+    let (step, entry) = crate::agents::collab_tools::begin_step(tab, jnana_terminal::RunBy::Agent, commit, &reason, crate::agent_steps::AgentState::Idle, cx);
+    crate::agents::record::claim_tab(args, tab, entry, cx);
+    let before = cx.update(|cx| tab.read(cx).blocks().last().map(|b| b.id));
+    let out = if let Some((agent, since)) = allowed {
+        commit_now(tab, commit, agent, since, Some(step), true, t, cx).await
+    } else {
+        let txn = cx.update(|cx| transaction_of(tab.read(cx).session_key(), connection, cx));
+        held_commit_answer(commit, txn)
+    };
+    // Live QA C8: this answer had no `blocks` (the agent's code threw
+    // on `blocks.map`) and no status, so codemode counted the held
+    // COMMIT "done". Now shaped like every run answer: the blocks it
+    // sent (none when held) and, when it didn't run, why.
+    let sent = cx.update(|cx| {
+        let t = tab.read(cx);
+        t.blocks().iter().filter(|b| before.is_none_or(|id| b.since(id))).map(|b| super::tab_block_json(tab.entity_id(), b, cx)).collect::<Vec<_>>()
+    });
+    let mut out = commit_only_answer(out, sent);
+    let outcome = match out["commit"]["status"].as_str() {
+        Some("committed_automatically") => "committed automatically",
+        Some("committed") => "committed · Always allow",
+        Some("waits_for_user") => "waits for your Commit",
+        // Not sent (build 6): a not-run step, with why.
+        Some("nothing_to_commit") => "not run: nothing to commit",
+        _ => "not committed",
+    };
+    cx.update(|cx| crate::agent_steps::AgentSteps::global(cx).update(cx, |s, cx| s.update(connection, entry, |e| e.outcome = Some(outcome.into()), cx)));
+    out["step"] = json!(step);
+    out
+}
+
+/// The COMMIT that Confirm commits held, said in the run's answer: with the
+/// agent's commits always allowed (and the run done, nothing asked), the tab
+/// commits by itself; otherwise not run, and the transaction waits for the
+/// user.
+pub(in crate::agents) async fn settle_held_commit(out: &mut Value, commit: &str, allowed: &Option<(String, String)>, timed_out: bool, step: u32, tab: &Entity<TerminalTab>, t: &Target, cx: &mut AsyncApp) {
+    let settled = !timed_out && !cx.update(|cx| tab.read(cx).confirming() || tab.read(cx).is_running()) && out.get("confirmation").is_none();
+    match allowed {
+        Some((agent, since)) if settled => {
+            // The agent's own COMMIT (held while the run went): goes
+            // through even after its own BEGIN.
+            let done = commit_now(tab, commit, agent, since, Some(step), true, t, cx).await;
+            out["commit"] = done["commit"].clone();
+            if let Some(txn) = done.get("transaction") {
+                out["transaction"] = txn.clone();
+            }
+            if let Some(not_run) = done.get("not_run") {
+                out["not_run"] = not_run.clone();
+            }
+        }
+        _ => {
+            let held = held_commit_answer(commit, out.get("transaction").cloned());
+            out["commit"] = held["commit"].clone();
+            out["not_run"] = held["not_run"].clone();
+        }
+    }
+}
+
+/// Live retest: the agent's commits are always allowed here, so its write's
+/// transaction commits now, before the answer, and the answer says so (it
+/// used to say waits_for_user and then Jnana committed). Not one it began
+/// on purpose (BEGIN), nor one still asking, running, or holding the user's
+/// writes: commit_now says.
+pub(in crate::agents) async fn commit_allowed_write(out: &mut Value, agent: &str, since: &str, timed_out: bool, step: u32, last: u64, tab: &Entity<TerminalTab>, t: &Target, cx: &mut AsyncApp) {
+    let settled = !timed_out && !cx.update(|cx| tab.read(cx).confirming() || tab.read(cx).is_running());
+    let open = out["transaction"]["open"] == json!(true) && out["transaction"]["writes"] != json!(0);
+    // Phase 19: a transaction the agent's write opened with its
+    // Autocommit off is its own too: Jnana never commits it.
+    let began = cx.update(|cx| tab.read(cx).began_txn() || tab.read(cx).agent_own_txn().is_some());
+    if settled && open && !began && out["status"] != json!("declined") && out["status"] != json!("no_answer") {
+        let done = commit_now(tab, "COMMIT", agent, since, Some(step), false, t, cx).await;
+        if done["commit"]["status"] == json!("committed_automatically") {
+            out["commit"] = done["commit"].clone();
+            out["transaction"] = done["transaction"].clone();
+            // The prompt as it is after the COMMIT (live retest: it
+            // still showed `*` from before).
+            let prompt = cx.update(|cx| super::read(tab, Some(last), cx))["prompt"].clone();
+            if !prompt.is_null() {
+                out["prompt"] = prompt;
+            }
+        }
+    } else if open && began {
+        // Live retest 2: the agent began this one (BEGIN), so Jnana
+        // doesn't commit it by itself; its own COMMIT runs (always
+        // allowed), or the user commits with the Commit bar.
+        out["transaction"]["waits_for_user"] = json!(false);
+        out["transaction"]["auto_commit"] = json!({ "on": false, "why": "began_by_you" });
+        out["transaction"]["message"] = json!(format!(
+            "This transaction is yours (you began it, or your write opened it with your Autocommit off), so Jnana won't commit it by itself even though the user always allows your writes here ({}). Send COMMIT when you're done (it runs without asking) or ROLLBACK.",
+            since_word(since)
+        ));
+        out["transaction"]["next"] = json!("COMMIT");
+    }
+}
+
+/// Phase 19: an agent's write runs in its own transaction. When it failed
+/// before Jnana's COMMIT and left that transaction open (PostgreSQL aborts
+/// it), Jnana rolls it back, so it never becomes the user's to end.
+pub(in crate::agents) async fn roll_back_failed_write(out: &mut Value, ended_by_jnana: bool, timed_out: bool, tab: &Entity<TerminalTab>, t: &Target, cx: &mut AsyncApp) {
+    if !(ended_by_jnana && !timed_out && out["transaction"]["open"] == json!(true)) {
+        return;
+    }
+    let connection = cx.update(|cx| tab.read(cx).connection());
+    let sent = cx.update_window(t.window, |_, window, cx| tab.update(cx, |tab, cx| tab.end_transaction(false, window, cx))).is_ok();
+    let begun = Instant::now();
+    while sent && cx.update(|cx| tab.read(cx).is_running()) && begun.elapsed() < Duration::from_secs(10) {
+        sleep(cx, Duration::from_millis(40)).await;
+    }
+    let still = cx.update(|cx| transaction_of(tab.read(cx).session_key(), connection, cx));
+    out["transaction"] = still.unwrap_or_else(|| json!({ "open": false }));
+    out["transaction"]["ended"] = json!("rolled_back");
+    out["transaction"]["message"] = json!("Your write failed before it committed, so Jnana rolled back its transaction: nothing from it was saved.");
 }
 
 /// Jnana's automatic COMMIT, on the agent's thread in the log (canvas
