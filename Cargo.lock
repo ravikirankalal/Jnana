@@ -4601,6 +4601,7 @@ version = "0.1.0-alpha.17"
 dependencies = [
  "gpui-kit",
  "image",
+ "jnana-db",
  "jnana-ui",
  "uuid",
 ]

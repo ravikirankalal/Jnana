@@ -13,7 +13,12 @@ use std::path::{Path, PathBuf};
 /// method outside its list is a style override (or an API the canvas
 /// doesn't have): add it to the component first, then here.
 const COMPONENTS: &[(&str, &[&str])] = &[
-    ("StatusDot::new", &["ring"]),
+    ("StatusDot::new", &["ring", "label", "id"]),
+    ("StatusDot::accent", &["ring", "label", "id"]),
+    ("StatusDot::environment", &["ring", "label", "id"]),
+    ("Tag::new", &["tone", "outlined", "dashed", "mono"]),
+    ("Keycap::chord", &["plain"]),
+    ("Keycap::text", &["plain"]),
     ("SectionHeader::new", &["meta"]),
     ("LinkButton::new", &["detail", "on_click"]),
     ("IconButton::new", &["tone", "pressed", "expanded", "on_click", "selected"]),
