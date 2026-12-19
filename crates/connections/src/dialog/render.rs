@@ -29,6 +29,7 @@ use super::{Attempt, CONTEXT, ConnectionDialog, Entry, Kind, Loading, Origin, Ss
 use super::RowState;
 use gpui_kit::base::TestSupportExt as _;
 use crate::core_api::Fix;
+use jnana_ui::system::{Band, Caption};
 use jnana_ui::{FormField, SettingGroup, SettingRow, Tone};
 
 /// The title at the top left: what the dialog is for.
@@ -88,8 +89,8 @@ pub(crate) fn header(view: &Entity<ConnectionDialog>, _: &mut Window, cx: &mut A
                 .child(text)
                 .into_any_element()
         }
-        Kind::Duplicate { source, .. } => muted_note(format!("A copy of {source}. The password isn’t copied."), &theme),
-        Kind::New => muted_note(step_note(this), &theme),
+        Kind::Duplicate { source, .. } => Caption::new("dialog-header-note", format!("A copy of {source}. The password isn’t copied.")).into_any_element(),
+        Kind::New => Caption::new("dialog-header-note", step_note(this)).into_any_element(),
     };
     let more = (this.step == Step::Form).then(|| {
         let v = view.clone();
@@ -117,33 +118,24 @@ pub(crate) fn header(view: &Entity<ConnectionDialog>, _: &mut Window, cx: &mut A
             }
         })
     });
-    h_flex()
-        .id("dialog-header")
-        .key_context(CONTEXT)
-        .items_center()
-        .gap_3()
-        .h(cv(56.))
-        .pl(cv(20.))
-        .pr_3()
-        .border_b_1()
-        .border_color(theme.border)
+    let mut band = Band::header("dialog-header")
         .child(div().id("dialog-title").font_weight(FontWeight::SEMIBOLD).child(title(this)))
         .child(note)
-        .child(div().flex_1())
-        .children(more)
-        .child(
+        .child(div().flex_1());
+    if let Some(more) = more {
+        band = band.child(more);
+    }
+    div()
+        .key_context(CONTEXT)
+        .child(band.child(
             Button::new("close")
                 .ghost()
                 .small()
                 .icon(IconName::Close)
                 .accessibility_label("Close")
                 .on_click(|_, window, cx| window.close_dialog(cx)),
-        )
+        ))
         .into_any_element()
-}
-
-fn muted_note(text: String, theme: &Theme) -> AnyElement {
-    div().text_sm().font_weight(FontWeight::NORMAL).text_color(theme.muted_foreground).child(text).into_any_element()
 }
 
 /// The footer: what saving or connecting will do, at the left; the step's
@@ -186,7 +178,7 @@ pub(crate) fn footer(view: &Entity<ConnectionDialog>, _: &mut Window, cx: &mut A
     // problem or a connect in progress speaks first.
     let twin = if running || !this.problems(cx).is_empty() { None } else { this.twin(cx) };
     let (status, buttons): (Option<AnyElement>, Vec<AnyElement>) = match (this.step, &this.kind) {
-        (Step::Start, _) => (Some(muted_note("Enter to connect · Esc to close".into(), &theme)), vec![cancel.into_any_element()]),
+        (Step::Start, _) => (Some(Caption::new("footer-note-start", "Enter to connect · Esc to close").into_any_element()), vec![cancel.into_any_element()]),
         (Step::Engine, _) => (None, vec![link("back", "Back", |this, window, cx| this.back(window, cx)).into_any_element(), cancel.into_any_element()]),
         // Phase 15d: Edit whose form matches another saved connection.
         (Step::Form, Kind::Edit { .. }) if twin.is_some() => {
@@ -246,12 +238,12 @@ pub(crate) fn footer(view: &Entity<ConnectionDialog>, _: &mut Window, cx: &mut A
         }
         (Step::Form, _) => {
             let status = match (this.problems(cx).into_iter().next(), &this.attempt) {
-                (_, Attempt::Running { .. }) => muted_note("Connecting… Esc stops.".into(), &theme),
+                (_, Attempt::Running { .. }) => Caption::new("footer-note-running", "Connecting… Esc stops.").into_any_element(),
                 (Some(p), _) => two_tone(&p.long, "", theme.danger, &theme),
                 (None, Attempt::Tested { summary, .. }) => two_tone(summary, "", theme.success, &theme),
                 (None, _) if twin.is_some() => twin_status(twin.as_ref().expect("checked"), &theme),
-                (None, _) if matches!(this.kind, Kind::Duplicate { .. }) => muted_note("Connect saves the copy.".into(), &theme),
-                (None, _) => muted_note("Save without connecting is in ⋯.".into(), &theme),
+                (None, _) if matches!(this.kind, Kind::Duplicate { .. }) => Caption::new("footer-note-copy", "Connect saves the copy.").into_any_element(),
+                (None, _) => Caption::new("footer-note-save", "Save without connecting is in ⋯.").into_any_element(),
             };
             let offer_save = this.attempt.error().is_some_and(|e| e.offer_save);
             let mut buttons = Vec::new();
@@ -296,19 +288,11 @@ pub(crate) fn footer(view: &Entity<ConnectionDialog>, _: &mut Window, cx: &mut A
             )
         }
     };
-    h_flex()
-        .id("dialog-footer")
-        .key_context(CONTEXT)
-        .items_center()
-        .gap_2()
-        .min_h(cv(60.))
-        .px(cv(20.))
-        .py(cv(10.))
-        .border_t_1()
-        .border_color(theme.border)
-        .child(div().id("footer-status").test_support().flex_1().min_w_0().text_xs().children(status))
-        .children(buttons)
-        .into_any_element()
+    let mut band = Band::footer("dialog-footer").child(div().id("footer-status").test_support().flex_1().min_w_0().text_xs().children(status));
+    for button in buttons {
+        band = band.child(button);
+    }
+    div().key_context(CONTEXT).child(band).into_any_element()
 }
 
 /// Phase 15d: "⧉ Already saved as {name}. Same database and user." The
@@ -439,7 +423,7 @@ impl ConnectionDialog {
                                 .items_start()
                                 .gap(cv(2.))
                                 .child(div().font_weight(FontWeight::MEDIUM).child(name))
-                                .child(hint(note, &theme)),
+                                .child(Caption::new(format!("engine-note-{}", engine.short()), note)),
                         )
                         .child(Icon::new(IconName::ChevronRight).small().text_color(theme.muted_foreground)),
                 )
@@ -1064,7 +1048,7 @@ impl ConnectionDialog {
                                 .flex_1()
                                 .gap(cv(2.))
                                 .child("Connect through an SSH tunnel")
-                                .child(hint("Jnana opens the tunnel, then reaches the host on the Connection page through it.", &theme)),
+                                .child(Caption::new("ssh-tunnel-note", "Jnana opens the tunnel, then reaches the host on the Connection page through it.")),
                         )
                         .child(
                             Switch::new("ssh-on")
@@ -1086,7 +1070,7 @@ impl ConnectionDialog {
                                 .into_any_element()
                         }
                         SshKind::Password => FormField::new("SSH password").child(Input::new(&i.ssh_secret).id("ssh-password")).into_any_element(),
-                        SshKind::Agent => hint("Uses the keys your SSH agent holds (SSH_AUTH_SOCK).", &theme).into_any_element(),
+                        SshKind::Agent => Caption::new("ssh-agent-note", "Uses the keys your SSH agent holds (SSH_AUTH_SOCK).").into_any_element(),
                     };
                     let jumps = self.jumps.iter().enumerate().map(|(ix, hop)| {
                         hop_row(ix, hop.label(), &theme).child(
@@ -1381,7 +1365,7 @@ impl ConnectionDialog {
                             .child(note(gpui_kit::assets::IconName::ListEnd, logic::POOL_NOTE_UI))
                             .child(note(gpui_kit::assets::IconName::Clock, logic::POOL_NOTE_IDLE)),
                     )
-                    .child(hint(logic::POOL_SERVER_HINT, &theme))
+                    .child(Caption::new("pool-server-note", logic::POOL_SERVER_HINT))
                     .into_any_element()
             }
             SectionKey::PgSettings => v_flex()
@@ -1424,7 +1408,7 @@ impl ConnectionDialog {
                     .child(Input::new(&i.ora_wallet).id("wallet").font_family(mono.clone()).flex_1())
                     .child(choose("wallet-choose", i.ora_wallet.clone(), true, cx)),
             )
-            .child(hint("The folder with ewallet.pem, for TLS with a wallet.", &theme))
+            .child(Caption::new("wallet-note", "The folder with ewallet.pem, for TLS with a wallet."))
             .into_any_element(),
             SectionKey::OraTns => {
                 let path = crate::core_api::tnsnames_label();
@@ -1432,7 +1416,7 @@ impl ConnectionDialog {
                     0 => format!("No tnsnames.ora found at {path}. Set TNS_ADMIN to its folder."),
                     n => format!("{n} aliases from {path}. Choose one under Connect by, TNS alias."),
                 };
-                hint(text, &theme).into_any_element()
+                Caption::new("tns-note", text).into_any_element()
             }
             SectionKey::OraNls => v_flex()
                 .gap(cv(14.))
@@ -1485,7 +1469,7 @@ impl ConnectionDialog {
         let list = |id: &'static str, items: &Loading<Vec<crate::core_api::Listed>>, picked: &Option<String>, on_pick: fn(&mut ConnectionDialog, String, &mut Context<ConnectionDialog>), cx: &mut Context<Self>| -> AnyElement {
             let body: AnyElement = match items {
                 Loading::Idle => div().into_any_element(),
-                Loading::Busy => h_flex().h(cv(30.)).px_2().gap_2().child(Spinner::new().xsmall()).child(hint("Loading…", &theme)).into_any_element(),
+                Loading::Busy => h_flex().h(cv(30.)).px_2().gap_2().child(Spinner::new().xsmall()).child(Caption::new(format!("{id}-loading"), "Loading…")).into_any_element(),
                 Loading::Failed(e) => div().p_2().text_xs().text_color(theme.danger).child(e.clone()).into_any_element(),
                 Loading::Ready(items) => {
                     let rows: Vec<AnyElement> = items
@@ -1544,7 +1528,7 @@ impl ConnectionDialog {
                 )
             })
             .child(h_flex().gap(cv(18.)).items_start().children(db_list).children(schema_list))
-            .child(hint("You can switch later from the path bar.", &theme))
+            .child(Caption::new("switch-later-note", "You can switch later from the path bar."))
             .children(checklist)
     }
 }

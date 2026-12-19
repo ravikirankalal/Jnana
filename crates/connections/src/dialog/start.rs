@@ -15,10 +15,10 @@ use gpui_kit::{
     IntoElement, ParentElement as _, Render, Styled as _, Subscription, Task, Window, div, prelude::FluentBuilder as _,
 };
 use jnana_db::Engine;
-use jnana_ui::system::LoadingRow;
+use jnana_ui::system::{Caption, LoadingRow};
 use jnana_ui::{FormField, Tone};
 
-use super::style::{cv, field, hint, label, panel};
+use super::style::{cv, field, label, panel};
 use super::{CONTEXT, PasteConnectionString};
 use crate::core_api::{self, Found, ParsedConnection};
 
@@ -203,7 +203,7 @@ impl StartPanel {
                 .p_3()
                 .text_sm()
                 .child(div().font_weight(FontWeight::MEDIUM).child(nothing_title(false)))
-                .child(hint("Is the database running in Docker or on another port?", &theme))
+                .child(Caption::new("local-none-note", "Is the database running in Docker or on another port?"))
                 .child(
                     h_flex()
                         .gap_2()
@@ -225,7 +225,7 @@ impl StartPanel {
                 .p_3()
                 .text_sm()
                 .child(div().font_weight(FontWeight::MEDIUM).child(nothing_title(true)))
-                .child(hint(crate::start_view::MAKE_ONE, &theme))
+                .child(Caption::new("local-off-note", crate::start_view::MAKE_ONE))
                 .child(
                     h_flex().pt_1().child(
                         Button::new("off-manual")
