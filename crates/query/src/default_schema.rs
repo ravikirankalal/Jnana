@@ -8,10 +8,10 @@
 //! Database field there), so the item is not offered for them.
 
 use gpui_kit::component::menu::{PopupMenu, PopupMenuItem};
-use gpui_kit::component::{ActiveTheme as _, v_flex};
-use gpui_kit::{App, ParentElement as _, SharedString, Styled as _, div, rems};
+use gpui_kit::{App, SharedString};
 use jnana_connections::ProfileStore;
 use jnana_db::{ConnectionProfile, Engine};
+use jnana_ui::system::MenuRow;
 use uuid::Uuid;
 
 /// What the menu offers for `schema` on a connection.
@@ -60,15 +60,11 @@ pub fn menu_item(menu: PopupMenu, connection: Uuid, schema: Option<SharedString>
         DefaultChoice::NotOffered => menu,
         DefaultChoice::IsDefault(text) => menu.separator().item(PopupMenuItem::label(text)),
         DefaultChoice::Make { note } => {
-            let note = SharedString::from(note);
             menu.separator().item(
-                PopupMenuItem::element(move |_, cx| {
-                    v_flex()
-                        .w(rems(15.))
-                        .child(div().child("Make this the default"))
-                        .child(div().text_xs().text_color(cx.theme().muted_foreground).child(note.clone()))
-                })
-                .on_click(move |_, _, cx| make_default(connection, &schema, cx)),
+                MenuRow::new("default-schema-make", "Make this the default")
+                    .note(note)
+                    .on_click(move |_, _, cx| make_default(connection, &schema, cx))
+                    .into_item(cx),
             )
         }
     }

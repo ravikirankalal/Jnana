@@ -1535,17 +1535,13 @@ fn open_in_item(explorer: &Entity<Explorer>, node: &SharedString, cx: &App) -> O
         None => "New tabs and the sidebar start in this schema. Was the server’s default.".to_string(),
     };
     Some(
-        PopupMenuItem::element(move |_, cx| {
-            v_flex()
-                .max_w(rems(15.))
-                .gap_0p5()
-                .child(label.clone())
-                .child(div().text_xs().text_color(cx.theme().muted_foreground).child(note.clone()))
-        })
-        .on_click(move |_, _, cx| {
-            let schema = schema.clone();
-            ProfileStore::global(cx).update(cx, |s, cx| s.set_opens_in(id, Some(schema), cx));
-        }),
+        jnana_ui::system::MenuRow::new("explorer-menu-open-in", label)
+            .note(note)
+            .on_click(move |_, _, cx| {
+                let schema = schema.clone();
+                ProfileStore::global(cx).update(cx, |s, cx| s.set_opens_in(id, Some(schema), cx));
+            })
+            .into_item(cx),
     )
 }
 

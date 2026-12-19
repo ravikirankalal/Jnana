@@ -331,8 +331,8 @@ fn more_button(view: &WeakEntity<ScriptsView>, id: &SharedString, target: Target
         .icon(AppIcon::More)
         .tooltip("More actions")
         .selected(open)
-        .dropdown_menu_with_anchor(Anchor::TopRight, move |menu, window, _| {
-            target_menu(&menu_view, target.clone(), menu, window)
+        .dropdown_menu_with_anchor(Anchor::TopRight, move |menu, window, cx| {
+            target_menu(&menu_view, target.clone(), menu, window, cx)
         })
         .on_open_change(move |open, window, cx| {
             jnana_ui::menu_open_tracker("the Scripts menu")(open, window, cx);
@@ -347,7 +347,7 @@ fn more_button(view: &WeakEntity<ScriptsView>, id: &SharedString, target: Target
 }
 
 /// The commands for a connection folder, a subfolder or a script.
-pub(super) fn target_menu(view: &WeakEntity<ScriptsView>, target: Target, menu: PopupMenu, window: &Window) -> PopupMenu {
+pub(super) fn target_menu(view: &WeakEntity<ScriptsView>, target: Target, menu: PopupMenu, window: &Window, cx: &App) -> PopupMenu {
     let menu = menu.min_w(rems(MENU_WIDTH).to_pixels(window.rem_size())).max_w(rems(MENU_WIDTH).to_pixels(window.rem_size()));
     let item = |label: &'static str, f: fn(&mut ScriptsView, &Target, &mut Window, &mut Context<ScriptsView>)| {
         let view = view.clone();
@@ -365,30 +365,24 @@ pub(super) fn target_menu(view: &WeakEntity<ScriptsView>, target: Target, menu: 
     let trash = {
         let view = view.clone();
         let path = target.path().to_path_buf();
-        PopupMenuItem::element(|_, cx| div().text_color(cx.theme().danger).child("Move to Trash"))
+        MenuRow::new("scripts-menu-trash", "Move to Trash")
+            .danger()
             .on_click(move |_, window, cx| {
                 _ = view.update(cx, |this, cx| this.trash(&path, window, cx));
             })
+            .into_item(cx)
     };
     // F2 works while the tree has focus; the menu shows it as on the board.
     let rename = {
         let view = view.clone();
         let path = target.path().to_path_buf();
-        PopupMenuItem::element(|_, cx| {
-            h_flex()
-                .id("scripts-menu-rename")
-                .test_support()
-                .aria_label("Rename")
-                .w_full()
-                .justify_between()
-                .gap_4()
-                .child("Rename")
-                .child(div().text_xs().text_color(cx.theme().muted_foreground).child("F2"))
-        })
-        .on_click(move |_, window, cx| {
-            let path = path.clone();
-            _ = view.update(cx, |this, cx| this.ask_name(NameAction::Rename(path), window, cx));
-        })
+        MenuRow::new("scripts-menu-rename", "Rename")
+            .keys("f2")
+            .on_click(move |_, window, cx| {
+                let path = path.clone();
+                _ = view.update(cx, |this, cx| this.ask_name(NameAction::Rename(path), window, cx));
+            })
+            .into_item(cx)
     };
     match &target {
         Target::Root { jnana, .. } => {

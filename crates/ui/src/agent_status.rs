@@ -14,7 +14,7 @@
 //! | Left but holding | ring | warning |
 
 use gpui_kit::component::menu::PopupMenuItem;
-use gpui_kit::component::{ActiveTheme as _, Icon, Sizable as _, h_flex};
+use gpui_kit::component::{ActiveTheme as _, h_flex};
 use gpui_kit::{AnyElement, App, ClickEvent, Hsla, IntoElement, ParentElement as _, SharedString, Styled as _, Window, div, rems};
 
 /// Release's one icon, everywhere it appears (hold line, confirmation, ⋯
@@ -96,19 +96,11 @@ pub fn agent_chip(chip: &AgentChip, cx: &App) -> AnyElement {
 }
 
 /// The ⋯ menu's "Release connection…" row (after a separator): the Unplug
-/// icon and the words in the danger colour. The kit's menu has no danger
-/// item, so it is a custom element row. `on_click` asks for the
-/// confirmation; it never releases by itself.
-pub fn release_menu_item(on_click: impl Fn(&ClickEvent, &mut Window, &mut App) + 'static) -> PopupMenuItem {
-    PopupMenuItem::element(|_, cx| {
-        let danger = cx.theme().danger;
-        h_flex()
-            .gap_2()
-            .text_color(danger)
-            .child(Icon::new(RELEASE_ICON).small().text_color(danger))
-            .child(RELEASE_MENU_LABEL)
-    })
-    .on_click(on_click)
+/// icon (in the kit's icon column) and the words in the danger colour: a
+/// `MenuRow`. `on_click` asks for the confirmation; it never releases by
+/// itself.
+pub fn release_menu_item(on_click: impl Fn(&ClickEvent, &mut Window, &mut App) + 'static, cx: &App) -> PopupMenuItem {
+    crate::system::MenuRow::new("agent-menu-release", RELEASE_MENU_LABEL).icon(RELEASE_ICON).danger().on_click(on_click).into_item(cx)
 }
 
 /// The hold line's tooltip and the confirmation's title:

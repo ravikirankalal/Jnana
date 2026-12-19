@@ -93,7 +93,7 @@ impl ScriptsView {
                                     cx.notify();
                                 });
                                 match node.as_ref().and_then(ScriptsView::target_of) {
-                                    Some(target) => target_menu(&menu_weak, target, menu, window),
+                                    Some(target) => target_menu(&menu_weak, target, menu, window, cx),
                                     None => menu,
                                 }
                             })

@@ -5,9 +5,11 @@
 use gpui_kit::SharedString;
 use gpui_kit::component::separator::Separator;
 
-/// A horizontal rule with `label` on it.
+/// A horizontal rule with `label` on it; an empty label gives the bare rule
+/// (the kit would draw an empty chip on it).
 pub fn divider(label: impl Into<SharedString>) -> Separator {
-    Separator::horizontal().label(label)
+    let label = label.into();
+    if label.is_empty() { Separator::horizontal() } else { Separator::horizontal().label(label) }
 }
 
 #[cfg(test)]

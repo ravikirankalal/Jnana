@@ -50,7 +50,7 @@ use gpui_kit::{
     StatefulInteractiveElement as _, Styled as _, Subscription, WeakEntity, Window, actions, div,
     prelude::FluentBuilder as _, rems,
 };
-use jnana_ui::system::{FolderPicker, FolderRow, ListRow, Tone, open_folder_picker};
+use jnana_ui::system::{FolderPicker, FolderRow, ListRow, MenuRow, Tone, open_folder_picker};
 use jnana_ui::{AppIcon, actions::key_binding};
 use uuid::Uuid;
 

@@ -308,17 +308,14 @@ impl QueryTab {
         let current = self.copy_format;
         let use_selected = self.copy_selected && selected > 0;
         let (header, null_empty) = (self.copy_header, self.copy_null_as_empty);
-        let muted = cx.theme().muted_foreground;
-        let hinted = move |label: SharedString, hint: Option<SharedString>| {
-            PopupMenuItem::element(move |_, _| {
-                h_flex()
-                    .w_full()
-                    .gap_2()
-                    .child(div().flex_1().child(label.clone()))
-                    .children(hint.clone().map(|hint| div().text_xs().text_color(muted).child(hint)))
-            })
+        let hinted = |id: String, label: SharedString, hint: Option<SharedString>| {
+            let row = jnana_ui::system::MenuRow::new(id, label);
+            match hint {
+                Some(hint) => row.hint(hint),
+                None => row,
+            }
         };
-        move |menu, window, _| {
+        move |menu, window, cx| {
                 let on = |f: fn(&mut QueryTab, &mut Window, &mut Context<QueryTab>)| {
                     let entity = entity.clone();
                     move |_: &gpui_kit::ClickEvent, window: &mut Window, cx: &mut App| {
@@ -333,29 +330,36 @@ impl QueryTab {
                 let mut menu = menu
                     .min_w(rems(18.75).to_pixels(window.rem_size()))
                     .label("Rows")
-                    .item(hinted(all_label, None).checked(!use_selected).on_click(on(|this, _, cx| {
-                        this.copy_selected = false;
-                        cx.notify();
-                    })))
                     .item(
-                        hinted("Selected rows".into(), Some(rows_hint.unwrap_or_else(|| "select rows first".into())))
+                        hinted("copy-menu-all".into(), all_label, None)
+                            .checked(!use_selected)
+                            .on_click(on(|this, _, cx| {
+                                this.copy_selected = false;
+                                cx.notify();
+                            }))
+                            .into_item(cx),
+                    )
+                    .item(
+                        hinted("copy-menu-selected".into(), "Selected rows".into(), Some(rows_hint.unwrap_or_else(|| "select rows first".into())))
                             .checked(use_selected)
                             .disabled(selected == 0)
                             .on_click(on(|this, _, cx| {
                                 this.copy_selected = true;
                                 cx.notify();
-                            })),
+                            }))
+                            .into_item(cx),
                     )
                     .separator()
                     .label("Copy as");
                 for format in TextFormat::COPY_ORDER {
                     let entity = entity.clone();
                     menu = menu.item(
-                        hinted(format.label().into(), format.copy_hint().map(SharedString::from))
+                        hinted(format!("copy-menu-{}", format.label()), format.label().into(), format.copy_hint().map(SharedString::from))
                             .checked(format == current)
                             .on_click(move |_, window, cx| {
                                 _ = entity.update(cx, |this, cx| this.copy_results(Some(format), CopyScope::Remembered, window, cx));
-                            }),
+                            })
+                            .into_item(cx),
                     );
                 }
                 menu.separator()

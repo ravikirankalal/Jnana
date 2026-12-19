@@ -7,7 +7,6 @@ use gpui_kit::component::{
     ActiveTheme as _, Icon, Sizable as _,
     button::{Button, ButtonVariants as _},
     h_flex,
-    progress::Progress as KitProgress,
     v_flex,
 };
 use gpui_kit::{
@@ -19,7 +18,7 @@ use jnana_connections::{ConnectionRegistry, Discovery};
 use jnana_ui::{AppIcon, StatusDot, Tone as DotTone, environment_color};
 use uuid::Uuid;
 
-use jnana_ui::system::{Keycap, ListRow, LoadingRow, SectionHeader};
+use jnana_ui::system::{Keycap, ListRow, ScanStrip, SectionHeader};
 
 use super::{NewConnectionHere, PaletteView, ScanAgain};
 use crate::palette::actions::{RowAction, actions_for};
@@ -142,26 +141,11 @@ impl PaletteView {
         match strip {
             Strip::Scanning { fraction, .. } => base
                 .child(
-                    h_flex()
-                        .gap(rems(0.4))
-                        .items_center()
-                        .child(div().flex_1().min_w_0().child(LoadingRow::new("Finding and importing").id("palette-scan").detail(lead).elapsed(rest)))
-                        .child(
-                            Button::new("palette-scan-stop")
-                                .ghost()
-                                .xsmall()
-                                .compact()
-                                .tab_stop(false)
-                                .text_color(theme.primary)
-                                .label("Stop")
-                                .on_click(cx.listener(|this, _, _, cx| this.stop_scan(cx))),
-                        ),
-                )
-                .child(
-                    KitProgress::new("palette-scan-progress")
-                        .xsmall()
-                        .value(fraction * 100.)
-                        .accessibility_label("Places looked in"),
+                    ScanStrip::new("palette-scan", "Finding and importing")
+                        .detail(lead)
+                        .count(rest)
+                        .progress(fraction)
+                        .on_stop(cx.listener(|this, _, _, cx| this.stop_scan(cx))),
                 )
                 .into_any_element(),
             Strip::Done { .. } => base

@@ -29,7 +29,7 @@ use super::{Attempt, CONTEXT, ConnectionDialog, Entry, Kind, Loading, Origin, Ss
 use super::RowState;
 use gpui_kit::base::TestSupportExt as _;
 use crate::core_api::Fix;
-use jnana_ui::system::{Band, Caption};
+use jnana_ui::system::{Band, Caption, MenuRow};
 use jnana_ui::{FormField, SettingGroup, SettingRow, Tone};
 
 /// The title at the top left: what the dialog is for.
@@ -96,7 +96,6 @@ pub(crate) fn header(view: &Entity<ConnectionDialog>, _: &mut Window, cx: &mut A
         let v = view.clone();
         let edit = matches!(this.kind, Kind::Edit { .. });
         Button::new("more").ghost().small().icon(IconName::Ellipsis).accessibility_label("More").dropdown_menu(move |menu, _, cx| {
-            let danger = cx.theme().danger;
             let (a, b, c) = (v.clone(), v.clone(), v.clone());
             if edit {
                 menu.item(
@@ -106,8 +105,10 @@ pub(crate) fn header(view: &Entity<ConnectionDialog>, _: &mut Window, cx: &mut A
                 .item(PopupMenuItem::new("Copy connection string").on_click(move |_, _, cx| b.update(cx, |this, cx| this.copy_connection_string(cx))))
                 .separator()
                 .item(
-                    PopupMenuItem::element(move |_, _| div().text_color(danger).child("Delete connection…"))
-                        .on_click(move |_, window, cx| c.update(cx, |this, cx| this.delete(window, cx))),
+                    MenuRow::new("dialog-menu-delete", "Delete connection…")
+                        .danger()
+                        .on_click(move |_, window, cx| c.update(cx, |this, cx| this.delete(window, cx)))
+                        .into_item(cx),
                 )
             } else {
                 menu.item(

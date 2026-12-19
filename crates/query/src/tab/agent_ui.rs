@@ -273,7 +273,7 @@ impl QueryTab {
                 .xsmall()
                 .icon(Icon::new(AppIcon::More))
                 .accessibility_label(format!("More for {}", strip.agent))
-                .dropdown_menu(move |menu, _, _| {
+                .dropdown_menu(move |menu, _, cx| {
                     let (show, release) = (show.clone(), release.clone());
                     menu.item(PopupMenuItem::new("Show on the Agent page").on_click(move |_, _, cx| {
                         _ = show.update(cx, |_, cx| {
@@ -284,9 +284,12 @@ impl QueryTab {
                         });
                     }))
                     .when_some(connection, |menu, connection| {
-                        menu.separator().item(jnana_ui::agent_status::release_menu_item(move |_, _, cx| {
-                            _ = release.update(cx, |_, cx| cx.emit(QueryTabEvent::RequestRelease { connection }));
-                        }))
+                        menu.separator().item(jnana_ui::agent_status::release_menu_item(
+                            move |_, _, cx| {
+                                _ = release.update(cx, |_, cx| cx.emit(QueryTabEvent::RequestRelease { connection }));
+                            },
+                            cx,
+                        ))
                     })
                 })
         };

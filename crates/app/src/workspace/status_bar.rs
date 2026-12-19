@@ -45,8 +45,8 @@ impl Workspace {
         )
     }
 
-    /// While Jnana looks for databases: "◌ Finding databases · 9 of 17 ·
-    /// 19 found" and a small bar (board ConnPlusScanning); a click opens
+    /// While Jnana looks for databases: a spinner, "Finding databases · 9 of
+    /// 17 · 19 found" and a small bar (`ScanStrip`, compact); a click opens
     /// the palette at Connections, the progress at its top.
     fn render_scan_status(&self, cx: &mut Context<Self>) -> Option<AnyElement> {
         let discovery = jnana_connections::Discovery::try_global(cx)?;
@@ -54,26 +54,16 @@ impl Workspace {
         if !progress.running {
             return None;
         }
-        let text = format!("Finding databases · {} of {} · {} found", progress.done, progress.total, progress.found);
-        let value = progress.fraction() * 100.;
-        let muted = cx.theme().muted_foreground;
+        let count = format!("{} of {} · {} found", progress.done, progress.total, progress.found);
+        let text = format!("Finding databases · {count}");
         Some(
             h_flex()
                 .id("status-scan")
                 .test_support()
-                .aria_label(SharedString::from(text.clone()))
+                .aria_label(SharedString::from(text))
                 .px_2()
-                .gap_2()
-                .text_xs()
-                .text_color(muted)
                 .cursor_default()
-                .child("◌")
-                .child(text)
-                .child(
-                    div()
-                        .w(rems(4.375))
-                        .child(gpui_kit::component::progress::Progress::new("status-scan-progress").xsmall().value(value)),
-                )
+                .child(jnana_ui::system::ScanStrip::new("status-scan-strip", "Finding databases").count(count).progress(progress.fraction()).compact())
                 .on_click(cx.listener(|this, _, window, cx| this.open_connections_palette(window, cx)))
                 .into_any_element(),
         )

@@ -298,15 +298,18 @@ impl TerminalTab {
                         .xsmall()
                         .icon(Icon::new(AppIcon::More))
                         .accessibility_label(format!("More for {name}"))
-                        .dropdown_menu(move |menu, _, _| {
+                        .dropdown_menu(move |menu, _, cx| {
                             let (show, release) = (show.clone(), release.clone());
                             menu.item(PopupMenuItem::new("Show on the Agent page").on_click(move |_, _, cx| {
                                 _ = show.update(cx, |_, cx| cx.emit(TerminalEvent::ShowOnAgentPage));
                             }))
                             .when(holds, |menu| {
-                                menu.separator().item(jnana_ui::agent_status::release_menu_item(move |_, _, cx| {
-                                    _ = release.update(cx, |_, cx| cx.emit(TerminalEvent::RequestRelease));
-                                }))
+                                menu.separator().item(jnana_ui::agent_status::release_menu_item(
+                                    move |_, _, cx| {
+                                        _ = release.update(cx, |_, cx| cx.emit(TerminalEvent::RequestRelease));
+                                    },
+                                    cx,
+                                ))
                             })
                         })
                 })

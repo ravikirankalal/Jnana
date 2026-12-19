@@ -32,7 +32,7 @@ use jnana_connections::{
     open_connection_dialog,
 };
 use jnana_db::{ConnectionProfile, EngineMark, Environment};
-use jnana_ui::system::ListRow;
+use jnana_ui::system::{ListRow, MenuRow};
 use jnana_ui::{AppIcon, PanelBar, PanelFilter, StatusDot, Tone, actions::{FocusPanelFilter, key_binding}};
 use uuid::Uuid;
 
@@ -1110,10 +1110,6 @@ impl Render for ConnectionsPage {
 // Menus
 // ---------------------------------------------------------------------------
 
-fn danger_item(label: &'static str) -> PopupMenuItem {
-    PopupMenuItem::element(move |_, cx| div().text_color(cx.theme().danger).child(label))
-}
-
 /// A connection's menu (board `ConnPageManage`, left).
 fn conn_menu(
     page: &gpui_kit::WeakEntity<ConnectionsPage>,
@@ -1206,7 +1202,9 @@ fn conn_menu(
         .separator();
     let menu = if open { menu.item(emit("Disconnect", ConnectionsPageEvent::Disconnect)) } else { menu };
     menu.item(
-        danger_item("Delete…")
+        MenuRow::new("conn-menu-delete", "Delete…")
+            .danger()
+            .into_item(cx)
             .action(Box::new(DeleteSelected))
             .on_click(move |_, window, cx| jnana_connections::confirm_delete_connection(id, window, cx)),
     )
@@ -1276,7 +1274,7 @@ fn group_menu(
     focus: &FocusHandle,
     menu: PopupMenu,
     _: &mut Window,
-    _: &mut Context<PopupMenu>,
+    cx: &mut Context<PopupMenu>,
 ) -> PopupMenu {
     let label = group_label(path);
     let item = |text: String, f: fn(&mut ConnectionsPage, &str, &mut Window, &mut Context<ConnectionsPage>)| {
@@ -1302,21 +1300,20 @@ fn group_menu(
         .item(item("Fold all groups".into(), |this, _, _, cx| this.fold_all(cx)))
         .separator()
         .item(
-            PopupMenuItem::element(|_, cx| {
-                h_flex()
-                    .w_full()
-                    .gap_4()
-                    .child(div().flex_1().child("Ungroup"))
-                    .child(div().text_xs().text_color(cx.theme().muted_foreground).child("keeps its connections"))
-            })
-            .on_click(move |_, _, cx| ProfileStore::global(cx).update(cx, |s, cx| s.ungroup(&ungroup_path, cx))),
+            MenuRow::new("group-menu-ungroup", "Ungroup")
+                .hint("keeps its connections")
+                .on_click(move |_, _, cx| ProfileStore::global(cx).update(cx, |s, cx| s.ungroup(&ungroup_path, cx)))
+                .into_item(cx),
         )
         .item({
             let page = page.clone();
             let path = path.to_string();
-            danger_item("Delete group…").on_click(move |_, window, cx| {
-                _ = page.update(cx, |this, cx| this.ask_delete_group(path.clone(), window, cx));
-            })
+            MenuRow::new("group-menu-delete", "Delete group…")
+                .danger()
+                .on_click(move |_, window, cx| {
+                    _ = page.update(cx, |this, cx| this.ask_delete_group(path.clone(), window, cx));
+                })
+                .into_item(cx)
         })
 }
 
