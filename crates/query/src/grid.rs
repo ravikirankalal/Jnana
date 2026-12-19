@@ -53,6 +53,7 @@ use gpui_kit::component::{Icon, IconName, Sizable as _, h_flex, v_flex};
 use jnana_db::sql::{RowChange, TableQuery};
 use jnana_db::{ResultSet, ValueKind};
 use jnana_ui::actions::TogglePinColumn;
+use jnana_ui::system::EmptyState;
 use jnana_ui::{AppIcon, Tone};
 
 /// The 2 px Agent bar down the left of what an agent changed or marked

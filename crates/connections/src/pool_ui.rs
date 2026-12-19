@@ -16,6 +16,8 @@ use gpui_kit::{
 use jnana_db::{Engine, Link, Pin, PoolSnapshot, PooledConn, TerminalConn};
 use uuid::Uuid;
 
+use jnana_ui::system::SectionHeader;
+
 use crate::{ConnectionRegistry, SessionKey, SessionView, session_id_label};
 
 /// What the shell knows of a tab, for the popover's tab links.
@@ -362,17 +364,8 @@ pub struct PopoverActions {
     pub dismiss: Rc<dyn Fn(&mut Window, &mut App)>,
 }
 
-fn section_head(left: &'static str, right: String, theme: &Theme) -> impl IntoElement {
-    h_flex()
-        .justify_between()
-        .px(rems(0.4))
-        .pt(rems(0.4))
-        .pb(rems(0.1333))
-        .text_xs()
-        .font_weight(FontWeight::MEDIUM)
-        .text_color(theme.muted_foreground)
-        .child(left)
-        .child(right)
+fn section_head(id: &'static str, left: &'static str, right: String) -> impl IntoElement {
+    SectionHeader::new(id, left).meta(right)
 }
 
 fn tab_link(id: ElementId, tab: EntityId, title: SharedString, act: Rc<dyn Fn(EntityId, &mut Window, &mut App)>, theme: &Theme) -> impl IntoElement {
@@ -561,10 +554,10 @@ pub fn popover(id: Uuid, tabs: &[TabInfo], actions: PopoverActions, cx: &App) ->
                 .child(div().font_weight(FontWeight::SEMIBOLD).child(label))
                 .child(div().text_xs().text_color(theme.muted_foreground).child(popover_count(&pool))),
         )
-        .child(section_head("For queries", format!("Up to {}", pool.limit), &theme))
+        .child(section_head("pool-head-queries", "For queries", format!("Up to {}", pool.limit)))
         .children(rows)
         .child(div().my_1().h(gpui_kit::px(1.)).bg(theme.border))
-        .child(section_head("For the app", "Not counted".into(), &theme))
+        .child(section_head("pool-head-app", "For the app", "Not counted".into()))
         .child(
             h_flex()
                 .id("pool-ui-row")
@@ -592,7 +585,7 @@ pub fn popover(id: Uuid, tabs: &[TabInfo], actions: PopoverActions, cx: &App) ->
         .child(div().px(rems(0.4)).py(rems(0.1333)).text_xs().text_color(theme.muted_foreground).child(CANCEL_NOTE))
         .when(!terminal_rows.is_empty(), |p| {
             p.child(div().my_1().h(gpui_kit::px(1.)).bg(theme.border))
-                .child(section_head("Terminals", "Not counted".into(), &theme))
+                .child(section_head("pool-head-terminals", "Terminals", "Not counted".into()))
                 .children(terminal_rows)
         })
         .child(div().my_1().h(gpui_kit::px(1.)).bg(theme.border))

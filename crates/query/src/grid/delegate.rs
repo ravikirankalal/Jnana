@@ -20,30 +20,16 @@ impl TableDelegate for ResultsGrid {
 
     /// No rows: what happened, in a title and one line (canvas "Empty
     /// results say what happened"); filters offer Clear filters.
-    fn render_empty(&mut self, _: &mut Window, cx: &mut Context<TableState<Self>>) -> impl IntoElement {
+    fn render_empty(&mut self, _: &mut Window, _cx: &mut Context<TableState<Self>>) -> impl IntoElement {
         let text = self.empty_text();
-        let theme = cx.theme();
-        let icon = if text.clear_filters { Icon::new(AppIcon::Filter) } else { Icon::new(IconName::Inbox) };
+        let icon = if text.clear_filters { AppIcon::Filter } else { AppIcon::Table };
         let handler = self.on_request.clone();
-        v_flex()
-            .size_full()
-            .items_center()
-            .justify_center()
-            .gap_1p5()
-            .px_4()
-            .text_sm()
-            .child(icon.size_5().text_color(theme.muted_foreground))
-            .child(div().font_weight(FontWeight::SEMIBOLD).text_color(theme.foreground).child(text.title))
-            .child(div().max_w(rems(26.)).text_center().text_color(theme.muted_foreground).child(text.line))
-            .when(text.clear_filters && handler.is_some(), |d| {
-                d.child(div().mt_1().child(Button::new("empty-clear-filters").outline().small().label("Clear filters").on_click(
-                    move |_, window, cx| {
-                        if let Some(handler) = &handler {
-                            handler(GridRequest::ClearFilters, window, cx);
-                        }
-                    },
-                )))
-            })
+        let state = EmptyState::new("grid-empty", icon, text.title).description(text.line);
+        let state = match handler {
+            Some(handler) if text.clear_filters => state.action("empty-clear-filters", "Clear filters", move |_, window, cx| handler(GridRequest::ClearFilters, window, cx)),
+            _ => state,
+        };
+        v_flex().size_full().items_center().justify_center().child(state)
     }
 
     fn column(&self, col_ix: usize, _: &App) -> Column {

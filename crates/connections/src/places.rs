@@ -17,6 +17,8 @@ use gpui_kit::{
     StatefulInteractiveElement as _, Styled as _, Subscription, Window, div, prelude::FluentBuilder as _, rems,
 };
 
+use jnana_ui::system::SectionHeader;
+
 use crate::discovery::{Discovery, PlaceState, PlaceStatus, Progress};
 
 /// "just now", "4 min ago", "3 hours ago", "yesterday", "3 days ago".
@@ -263,18 +265,7 @@ impl Render for WhereJnanaLooks {
         for place in &progress.places {
             if group != Some(place.group) {
                 group = Some(place.group);
-                table.push(
-                    div()
-                        .px_3()
-                        .py_1()
-                        .bg(theme.muted)
-                        .border_t_1()
-                        .border_color(theme.border)
-                        .text_xs()
-                        .text_color(theme.muted_foreground)
-                        .child(place.group.label())
-                        .into_any_element(),
-                );
+                table.push(SectionHeader::new(format!("where-group-{}", place.group.label()), place.group.label()).band().into_any_element());
             }
             let full: SharedString = place.paths.iter().take(2).map(|p| tilde(p)).collect::<Vec<_>>().join(", ").into();
             // Long paths lose their middle, never the file name; the full

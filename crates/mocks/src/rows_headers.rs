@@ -62,7 +62,7 @@ pub const ROWS_HEADERS: Board = Board {
            Empty states: grid no-results, 20 px icon above a title and a line, now the library's centred state (kit icon tile, same words; the plain no-rows icon changes from the inbox to the table). Output pane's \"nothing to show\" text, one muted 13 px line, to the centred state with an icon above a semibold title. Outcome line (icon then sentence side by side, status-coloured icon), to the centred state with the icon above the sentence and the same tone. Palette no-matches, a left-aligned text block with keycaps, to the inline state with a search icon and the same text and keycaps. \
            Loading: explorer tree, inspector and tree-search rows, 13 px muted words beside an extra small spinner at 0.5 rem and 0.75 rem padding, to the same words with 0.5 rem padding (inspector 0.75 to 0.5). Start page scan, a small spinner and a medium 13 px title with a muted hint, to the same, as the row inside the panel (the progress bar stays the panel's). Waiting card, a primary-colour spinner and a 13 px semibold title with the time in the code face, to a muted spinner, a medium ink title and the time on the right. Palette scan strip, a medium 12 px title with muted \"· lead\" on the same line, to a 13 px headline with the lead beneath it and the count on the right as the time.",
     entry_points: OPENS,
-    size: (760., 1280.),
+    size: (760., 2500.),
     root: "rows-headers-empty-loading",
     render: rows_headers,
 };

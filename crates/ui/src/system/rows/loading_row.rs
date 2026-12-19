@@ -20,6 +20,7 @@ use crate::system::{tabular_figures, words};
 
 #[derive(IntoElement)]
 pub struct LoadingRow {
+    id: SharedString,
     words: SharedString,
     detail: Option<SharedString>,
     elapsed: Option<SharedString>,
@@ -28,7 +29,15 @@ pub struct LoadingRow {
 impl LoadingRow {
     /// What is being waited for: "Loading tables…".
     pub fn new(words: impl Into<SharedString>) -> Self {
-        Self { words: words.into(), detail: None, elapsed: None }
+        Self { id: "loading".into(), words: words.into(), detail: None, elapsed: None }
+    }
+
+    /// Tells this row from another on the same screen; its words, detail
+    /// and time derive their ids from it (`{id}-words`, `{id}-detail`,
+    /// `{id}-elapsed`). Defaults to "loading".
+    pub fn id(mut self, id: impl Into<SharedString>) -> Self {
+        self.id = id.into();
+        self
     }
 
     /// A line beneath the words: what is being looked at or why it takes
@@ -51,12 +60,14 @@ impl RenderOnce for LoadingRow {
         let muted = theme.muted_foreground;
         let mono = theme.mono_font_family.clone();
         let headline = self.detail.is_some();
+        let id = self.id;
+        let part = |suffix: &str| SharedString::from(format!("{id}-{suffix}"));
         let spinner = Spinner::new().color(muted);
         let spinner = if headline { spinner.small() } else { spinner.xsmall() };
         let main = if headline {
-            words(self.words).id("loading-words").text_sm().font_weight(FontWeight::MEDIUM)
+            words(self.words).id(part("words")).text_sm().font_weight(FontWeight::MEDIUM)
         } else {
-            words(self.words).id("loading-words").text_sm().text_color(muted)
+            words(self.words).id(part("words")).text_sm().text_color(muted)
         };
         h_flex()
             .w_full()
@@ -65,8 +76,8 @@ impl RenderOnce for LoadingRow {
             .px_2()
             .py_2()
             .child(spinner)
-            .child(v_flex().flex_1().min_w_0().gap_0p5().child(main).children(self.detail.map(|d| words(d).id("loading-detail").text_xs().text_color(muted))))
-            .children(self.elapsed.map(|e| words(e).id("loading-elapsed").flex_none().font_family(mono).font_features(tabular_figures()).text_xs().text_color(muted)))
+            .child(v_flex().flex_1().min_w_0().gap_0p5().child(main).children(self.detail.map(|d| words(d).id(part("detail")).text_xs().text_color(muted))))
+            .children(self.elapsed.map(|e| words(e).id(part("elapsed")).flex_none().font_family(mono).font_features(tabular_figures()).text_xs().text_color(muted)))
     }
 }
 
@@ -81,6 +92,24 @@ mod tests {
     fn it_says_what_it_waits_for(cx: &mut TestAppContext) {
         let window = harness::mount(cx, |_, _| LoadingRow::new("Loading tables…").into_any_element());
         harness::look(cx, window, |window, _| assert_eq!(harness::labels(window), ["Loading tables…"]));
+    }
+
+    #[gpui_kit::test]
+    fn two_rows_on_one_screen_keep_their_own_ids(cx: &mut TestAppContext) {
+        let window = harness::mount(cx, |_, _| {
+            gpui_kit::component::v_flex()
+                .child(LoadingRow::new("Loading tables…").id("tables"))
+                .child(LoadingRow::new("Loading columns…").id("columns").detail("of orders"))
+                .into_any_element()
+        });
+        harness::look(cx, window, |window, _| {
+            use gpui_kit::test::TestWindowExt as _;
+            // Each id finds its own line: the first row's words sit above the second's.
+            let tables = window.find("tables-words").bounds();
+            let columns = window.find("columns-words").bounds();
+            assert!(tables.origin.y < columns.origin.y, "{tables:?} {columns:?}");
+            assert!(window.find("columns-detail").bounds().origin.y > columns.origin.y);
+        });
     }
 
     #[gpui_kit::test]

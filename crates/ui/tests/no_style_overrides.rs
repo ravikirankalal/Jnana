@@ -20,7 +20,7 @@ const COMPONENTS: &[(&str, &[&str])] = &[
     ("Keycap::chord", &["plain"]),
     ("Keycap::text", &["plain"]),
     ("SectionHeader::new", &["meta", "foldable", "band"]),
-    ("LoadingRow::new", &["detail", "elapsed"]),
+    ("LoadingRow::new", &["id", "detail", "elapsed"]),
     ("LinkButton::new", &["detail", "on_click"]),
     ("IconButton::new", &["tone", "pressed", "expanded", "on_click", "selected"]),
     ("IconButton::in_header", &["tone", "pressed", "expanded", "on_click", "selected"]),

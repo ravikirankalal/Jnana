@@ -15,7 +15,7 @@ use jnana_db::fmt;
 use jnana_ui::{AppIcon, IconButton, ProgressBar};
 use jnana_ui::actions::{FindInResults, OpenStatements, RunScript, RunStatement, RunTableQuery, ToggleRawResults};
 
-use super::{OutputBody, QueryTab, TABLE_TAB_CONTEXT, empty_state, selected_rows};
+use super::{OutputBody, QueryTab, TABLE_TAB_CONTEXT, loading_state, selected_rows};
 use crate::table_load::{LoadProblem, LoadProblemKind, load_problem};
 
 impl QueryTab {
@@ -221,7 +221,7 @@ impl QueryTab {
                     Some(m) if self.running.is_none() => m.title.clone(),
                     _ => format!("Loading {name}…"),
                 };
-                empty_state(SharedString::from(text), cx).into_any_element()
+                loading_state("table-loading", text).into_any_element()
             }
         }
     }

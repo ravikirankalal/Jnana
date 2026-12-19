@@ -465,7 +465,7 @@ impl QueryTab {
         let theme = cx.theme().clone();
         let Some(output) = self.shown_output() else {
             if self.running.is_some() {
-                return empty_state("Waiting for the server…", cx).into_any_element();
+                return loading_state("output-waiting", "Waiting for the server…").into_any_element();
             }
             return self.render_start_commands(cx).into_any_element();
         };
@@ -508,22 +508,25 @@ impl QueryTab {
                     )
                     .into_any_element()
             }
-            OutputBody::Affected(n) => outcome_state(
+            OutputBody::Affected(n) => empty_state(
+                "output-outcome",
                 AppIcon::Success,
-                theme.success,
-                SharedString::from(format!(
+                jnana_ui::system::Tone::Success,
+                format!(
                     "{} {}. It returned no rows.",
                     messages::verb(&output.sql),
                     if *n == 0 { "completed".to_string() } else { format!("affected {} row{}", fmt::count(*n), if *n == 1 { "" } else { "s" }) },
-                )),
-                cx,
+                ),
             )
             .into_any_element(),
-            OutputBody::Error => {
-                outcome_state(AppIcon::Error, theme.danger, "The statement failed. The server’s words are on its row in Activity, below.", cx)
-                    .into_any_element()
-            }
-            OutputBody::Pending => empty_state("Waiting for the server…", cx).into_any_element(),
+            OutputBody::Error => empty_state(
+                "output-outcome",
+                AppIcon::Error,
+                jnana_ui::system::Tone::Danger,
+                "The statement failed. The server’s words are on its row in Activity, below.",
+            )
+            .into_any_element(),
+            OutputBody::Pending => loading_state("output-waiting", "Waiting for the server…").into_any_element(),
         }
     }
 
@@ -605,25 +608,16 @@ pub(super) fn split_duration(s: &str) -> (String, &'static str) {
     (s.to_string(), "")
 }
 
-pub(super) fn empty_state(content: impl IntoElement, cx: &App) -> impl IntoElement {
-    h_flex()
-        .size_full()
-        .justify_center()
-        .px_4()
-        .text_sm()
-        .text_color(cx.theme().muted_foreground)
-        .child(content)
+/// The output area while it waits for something ("Waiting for the server…",
+/// "Loading orders…"): a loading row at the top of the pane. `id` tells it
+/// from the other loading rows on screen.
+pub(super) fn loading_state(id: &'static str, words: impl Into<SharedString>) -> impl IntoElement {
+    div().size_full().child(LoadingRow::new(words).id(id))
 }
 
-/// What a statement without a grid came to: its status icon, then the sentence.
-fn outcome_state(icon: AppIcon, color: Hsla, content: impl IntoElement, cx: &App) -> impl IntoElement {
-    h_flex()
-        .size_full()
-        .justify_center()
-        .gap_2()
-        .px_4()
-        .text_sm()
-        .text_color(cx.theme().muted_foreground)
-        .child(Icon::new(icon).small().flex_none().text_color(color))
-        .child(content)
+/// What the output area shows when there is nothing to show, and why: the
+/// state's icon says what the emptiness means (`tone`), its title says what
+/// happened.
+pub(super) fn empty_state(id: &'static str, icon: AppIcon, tone: jnana_ui::system::Tone, title: impl Into<SharedString>) -> impl IntoElement {
+    v_flex().size_full().items_center().justify_center().child(EmptyState::new(id, icon, title).tone(tone))
 }

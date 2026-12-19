@@ -12,6 +12,7 @@ use gpui_kit::{
     prelude::FluentBuilder as _,
 };
 use jnana_db::RecentHost;
+use jnana_ui::system::SectionHeader;
 
 use crate::core_api::TnsAlias;
 
@@ -58,11 +59,9 @@ impl ListDelegate for RecentHostsDelegate {
         &mut self,
         _: usize,
         _: &mut Window,
-        cx: &mut Context<ListState<Self>>,
+        _cx: &mut Context<ListState<Self>>,
     ) -> Option<impl IntoElement> {
-        (!self.matches.is_empty()).then(|| {
-            div().px_2().pt_1().pb(gpui_kit::rems(0.125)).text_xs().text_color(cx.theme().muted_foreground).child("Recent hosts")
-        })
+        (!self.matches.is_empty()).then(|| SectionHeader::new("recent-hosts-header", "Recent hosts"))
     }
 
     fn render_item(&mut self, ix: IndexPath, _: &mut Window, cx: &mut Context<ListState<Self>>) -> Option<ListItem> {

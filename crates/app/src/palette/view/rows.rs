@@ -7,6 +7,8 @@
 //! preview pane and the footer (the parent `view.rs`), building the rows
 //! (`index.rs`).
 
+use jnana_ui::system::EmptyState;
+
 use super::*;
 
 impl PaletteView {
@@ -383,7 +385,6 @@ impl PaletteView {
 
     /// One line of help when nothing matches, pointing to another scope.
     pub(super) fn render_empty(&self, cx: &mut Context<Self>) -> AnyElement {
-        let theme = cx.theme().clone();
         let query = self.query(cx).trim().to_string();
         let names: Vec<String> = {
             let all = sources::connection_names(cx);
@@ -403,25 +404,23 @@ impl PaletteView {
         let (other, other_words) = if self.scope == Scope::Queries { ('#', "tables") } else { ('!', "queries") };
         let help = if self.chip().is_some() {
             h_flex()
-                .gap(rems(0.4))
+                .gap_1()
+                .items_center()
+                .flex_wrap()
                 .child("Press")
                 .child(Keycap::chord("backspace"))
                 .child("to search everything, or start with")
                 .child(Keycap::text(other.to_string()))
                 .child(format!("to search {other_words}."))
         } else {
-            h_flex().gap(rems(0.4)).child("Start with").child(Keycap::text("?")).child("to see the prefixes.")
+            h_flex().gap_1().items_center().flex_wrap().child("Start with").child(Keycap::text("?")).child("to see the prefixes.")
         };
-        v_flex()
+        div()
             .id("palette-no-results")
             .test_support()
             .aria_label(SharedString::from(what.clone()))
-            .gap(rems(0.5333))
-            .px(rems(0.6667))
-            .py(rems(1.2))
-            .text_sm()
-            .child(div().text_color(theme.foreground).child(what))
-            .child(div().text_xs().text_color(theme.muted_foreground).child(help))
+            .w_full()
+            .child(EmptyState::new("palette-no-results-state", AppIcon::Search, what).inline().rich_description(help))
             .into_any_element()
     }
 }

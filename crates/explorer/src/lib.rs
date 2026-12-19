@@ -31,7 +31,6 @@ use gpui_kit::component::{
     input::{InputEvent, InputState},
     list::ListItem,
     menu::{DropdownMenu as _, PopupMenu, PopupMenuItem},
-    spinner::Spinner,
     tooltip::Tooltip,
     tree::{Tree, TreeEntry, TreeEvent, TreeItem, TreeState},
 };
@@ -43,6 +42,7 @@ use gpui_kit::{
 };
 use jnana_connections::{CatalogEvent, CatalogState, ConnStatus, ConnectionRegistry, ProfileEvent, ProfileStore, RegistryEvent, SchemaCatalog};
 use jnana_db::{DbObject, Engine, ObjectKind, ServerInfo, SidebarGroup, SidebarPrefs, SidebarSort, fmt, sql::quote_ident};
+use jnana_ui::system::LoadingRow;
 use jnana_ui::{AppIcon, AppPrefs, PanelBar, PanelFilter, Shortcut, StatusDot, actions::{FocusPanelFilter, OpenPalette, RefreshSidebar, ToggleDetails, key_binding}};
 use jnana_connections::SessionKey;
 use uuid::Uuid;
@@ -1029,13 +1029,7 @@ impl Explorer {
                 .into_any_element();
         }
         if view.is_none_or(|v| v.snapshot.is_none()) {
-            return h_flex()
-                .px_2()
-                .py_2()
-                .gap_2()
-                .child(Spinner::new().xsmall())
-                .child(div().text_sm().text_color(muted).child("Loading tables…"))
-                .into_any_element();
+            return LoadingRow::new("Loading tables…").id("explorer-loading").into_any_element();
         }
         if self.shown_objects == 0 {
             let text = if self.query.is_empty() {

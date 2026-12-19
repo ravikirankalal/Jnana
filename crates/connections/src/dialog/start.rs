@@ -15,6 +15,7 @@ use gpui_kit::{
     IntoElement, ParentElement as _, Render, Styled as _, Subscription, Task, Window, div, prelude::FluentBuilder as _,
 };
 use jnana_db::Engine;
+use jnana_ui::system::LoadingRow;
 use jnana_ui::{FormField, Tone};
 
 use super::style::{cv, field, hint, label, panel};
@@ -189,14 +190,10 @@ impl StartPanel {
                 .items_center()
                 .gap_3()
                 .p_3()
-                .child(gpui_kit::component::spinner::Spinner::new().small())
                 .child(
-                    v_flex()
-                        .flex_1()
-                        .gap(cv(2.))
-                        .text_sm()
-                        .child(div().font_weight(FontWeight::MEDIUM).child("Checking localhost and Docker…"))
-                        .child(hint("Ports 5432, 3306 and 1521, and running containers", &theme)),
+                    div().flex_1().min_w_0().child(
+                        LoadingRow::new("Checking localhost and Docker…").id("local-scan").detail("Ports 5432, 3306 and 1521, and running containers"),
+                    ),
                 )
                 .child(div().w(cv(96.)).flex_none().child(Progress::new("local-progress").loading(true).accessibility_label("Scanning")))
                 .into_any_element(),

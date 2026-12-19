@@ -8,7 +8,6 @@ use gpui_kit::component::{
     button::{Button, ButtonVariants as _},
     h_flex,
     progress::Progress as KitProgress,
-    spinner::Spinner,
     v_flex,
 };
 use gpui_kit::{
@@ -20,7 +19,7 @@ use jnana_connections::{ConnectionRegistry, Discovery};
 use jnana_ui::{AppIcon, StatusDot, Tone as DotTone, environment_color};
 use uuid::Uuid;
 
-use jnana_ui::system::Keycap;
+use jnana_ui::system::{Keycap, LoadingRow, SectionHeader};
 
 use super::{NewConnectionHere, PaletteView, ScanAgain};
 use crate::palette::actions::{RowAction, actions_for};
@@ -145,11 +144,8 @@ impl PaletteView {
                 .child(
                     h_flex()
                         .gap(rems(0.4))
-                        .child(Spinner::new().xsmall().color(theme.muted_foreground))
-                        .child(div().flex_none().font_weight(FontWeight::MEDIUM).text_color(theme.foreground).child("Finding and importing"))
-                        .child(div().min_w_0().truncate().text_color(theme.muted_foreground).child(format!("· {lead}")))
-                        .child(div().flex_1())
-                        .child(div().flex_none().text_color(theme.muted_foreground).child(format!("{rest} ·")))
+                        .items_center()
+                        .child(div().flex_1().min_w_0().child(LoadingRow::new("Finding and importing").id("palette-scan").detail(lead).elapsed(rest)))
                         .child(
                             Button::new("palette-scan-stop")
                                 .ghost()
@@ -263,20 +259,8 @@ impl PaletteView {
             .into_any_element()
     }
 
-    pub(super) fn render_group(&self, label: &SharedString, meta: &SharedString, cx: &mut Context<Self>) -> AnyElement {
-        let theme = cx.theme().clone();
-        h_flex()
-            .flex_none()
-            // 24px, the label on the bottom edge, as the other headers.
-            .h(rems(1.6))
-            .items_end()
-            .justify_between()
-            .px(rems(0.5333))
-            .pb(rems(0.2667))
-            .text_xs()
-            .child(div().font_weight(FontWeight::SEMIBOLD).text_color(theme.foreground).child(label.clone()))
-            .child(div().text_color(theme.muted_foreground).child(meta.clone()))
-            .into_any_element()
+    pub(super) fn render_group(&self, label: &SharedString, meta: &SharedString, _cx: &mut Context<Self>) -> AnyElement {
+        SectionHeader::new(format!("palette-group-{label}"), label.clone()).meta(meta.clone()).into_any_element()
     }
 
     /// One connection on one line: engine, the open dot, name, environment,

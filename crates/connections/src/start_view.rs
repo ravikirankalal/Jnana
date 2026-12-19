@@ -29,6 +29,7 @@ use jnana_db::{ConnectionProfile, Engine};
 use jnana_ui::actions::NewConnection;
 use jnana_ui::Shortcut;
 use jnana_ui::intent::Intent;
+use jnana_ui::system::SectionHeader;
 use uuid::Uuid;
 
 use crate::dialog::{Entry, Mode, open_connection_dialog, open_with};
@@ -902,38 +903,20 @@ impl StartView {
 
     /// A group's heading: fold mark, name, count; right-click for Rename,
     /// Ungroup, Delete. Click folds and unfolds.
-    fn render_group_header(&self, section: &GroupSection, cx: &mut Context<Self>) -> AnyElement {
-        let theme = cx.theme().clone();
+    fn render_group_header(&self, section: &GroupSection, _cx: &mut Context<Self>) -> AnyElement {
         let label = section.group.as_deref().map(group_label).unwrap_or_else(|| "No group".into());
         let id_text = section.group.clone().unwrap_or_else(|| "none".into());
         let path = section.group.clone();
         let fold_path = path.clone();
-        let folded = section.folded;
-        let header = h_flex()
-            .id(ElementId::Name(format!("start-group-{id_text}").into()))
-            .test_support()
-            .gap_1p5()
-            .px_2p5()
-            .pt_2()
-            .pb_1()
-            .text_xs()
-            .when(path.is_some(), |h| {
-                h.cursor_pointer()
-                    .hover(|s| s.bg(theme.list_hover))
-                    .on_click(move |_, _, cx| {
-                        if let Some(g) = &fold_path {
-                            ProfileStore::global(cx).update(cx, |s, cx| s.set_folded(g, !folded, cx));
-                        }
-                    })
-            })
-            .child(
-                div()
-                    .w(rems(0.75))
-                    .text_color(theme.muted_foreground)
-                    .child(if path.is_none() { "" } else if folded { "▸" } else { "▾" }),
-            )
-            .child(div().font_weight(FontWeight::MEDIUM).child(label))
-            .child(div().text_color(theme.muted_foreground).child(section.total.to_string()));
+        let header_id = format!("start-group-{id_text}");
+        // "No group" is not a group: no chevron, nothing to fold.
+        let title = SectionHeader::new(format!("{header_id}-title"), label).meta(section.total.to_string());
+        let title = match fold_path {
+            Some(g) => title.foldable(section.folded, move |to_folded, _, cx| ProfileStore::global(cx).update(cx, |s, cx| s.set_folded(&g, to_folded, cx))),
+            None => title,
+        };
+        // The wrapper carries the id and the right-click menu; the header is the fold target.
+        let header = div().id(ElementId::Name(header_id.into())).test_support().w_full().child(title);
         match path {
             Some(g) => header
                 .context_menu(move |menu, _, _| {

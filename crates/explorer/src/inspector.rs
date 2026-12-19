@@ -23,7 +23,6 @@ use gpui_kit::component::{
     button::{Button, ButtonVariants as _},
     menu::{ContextMenuExt as _, PopupMenuItem},
     input::{Editor, EditorState},
-    spinner::Spinner,
     tab::{Tab, TabBar},
 };
 use std::collections::HashMap;
@@ -37,6 +36,7 @@ use jnana_ui::intent::{Intent, TabTarget};
 use jnana_connections::{CatalogEvent, ConnStatus, ConnectionRegistry, ProfileEvent, ProfileStore, RegistryEvent, SchemaCatalog, SchemaSnapshot};
 use jnana_db::{DetailsPart, MetaError, MetaRequest, MetaSlot, ObjectKind, PartialDetails, TableDetails, fmt};
 use jnana_ui::AppIcon;
+use jnana_ui::system::LoadingRow;
 use uuid::Uuid;
 
 /// The object the inspector shows: connection, schema, name.
@@ -692,14 +692,7 @@ impl Inspector {
         if self.has(part) || part == DetailsPart::Ddl {
             return None;
         }
-        Some(
-            h_flex()
-                .p_3()
-                .gap_2()
-                .child(Spinner::new().xsmall())
-                .child(div().text_sm().text_color(muted).child(format!("Loading {}…", self.tab.noun())))
-                .into_any_element(),
-        )
+        Some(LoadingRow::new(format!("Loading {}…", self.tab.noun())).id("inspector-loading").into_any_element())
     }
 
     /// "From tab orders, the last table tab you used" and Go to tab, under
@@ -1030,14 +1023,7 @@ impl Inspector {
                     .on_click(cx.listener(|this, _, _, cx| this.open_ddl(cx))),
             );
         let body = match &d.ddl {
-            _ if reading => h_flex()
-                .p_3()
-                .gap_2()
-                .text_xs()
-                .text_color(muted)
-                .child(Spinner::new().xsmall())
-                .child("Loading DDL…")
-                .into_any_element(),
+            _ if reading => LoadingRow::new("Loading DDL…").id("inspector-ddl-loading").into_any_element(),
             Ok(_) => div()
                 .flex_1()
                 .min_h_0()

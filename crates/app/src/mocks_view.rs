@@ -43,8 +43,11 @@ impl MocksView {
     }
 }
 
-fn plain(text: impl Into<SharedString>) -> gpui_kit::component::label::Label {
-    gpui_kit::component::label::Label::new(text)
+/// Words with an id of their own: a Label takes its id from the line that
+/// built it, so one helper called many times would give every label the same
+/// id and the accessibility tree would hold duplicates (a panic in debug).
+fn plain(id: impl Into<SharedString>, text: impl Into<SharedString>) -> gpui_kit::component::label::Label {
+    gpui_kit::component::label::Label::new(text).id(id.into())
 }
 
 impl Render for MocksView {
@@ -66,16 +69,20 @@ impl Render for MocksView {
         });
         let board: Option<&Board> = all.get(self.selected);
         let detail = board.map(|b| {
-            let points = b.entry_points.iter().fold(v_flex().gap_0p5(), |v, p| {
-                v.child(plain(format!("{} → {}{}", p.place, p.opens, if p.new { " (new)" } else { "" })).text_xs().text_color(theme.muted_foreground))
+            let points = b.entry_points.iter().enumerate().fold(v_flex().gap_0p5(), |v, (i, p)| {
+                v.child(
+                    plain(format!("mocks-entry-{i}"), format!("{} → {}{}", p.place, p.opens, if p.new { " (new)" } else { "" }))
+                        .text_xs()
+                        .text_color(theme.muted_foreground),
+                )
             });
             v_flex()
                 .gap_3()
                 .child(
                     h_flex()
                         .gap_2()
-                        .child(plain(b.title).font_weight(FontWeight::SEMIBOLD))
-                        .child(plain(format!("phase {} · {}", b.phase, b.id)).text_xs().text_color(theme.muted_foreground))
+                        .child(plain("mocks-title", b.title).font_weight(FontWeight::SEMIBOLD))
+                        .child(plain("mocks-phase", format!("phase {} · {}", b.phase, b.id)).text_xs().text_color(theme.muted_foreground))
                         .child(div().flex_1())
                         .child(
                             Button::new("mocks-theme")
@@ -85,8 +92,8 @@ impl Render for MocksView {
                                 .on_click(cx.listener(|this, _, window, cx| this.set_dark(!this.dark, window, cx))),
                         ),
                 )
-                .child(plain(b.note).text_sm())
-                .child(v_flex().gap_1().child(plain("Entry points").text_xs().font_weight(FontWeight::SEMIBOLD)).child(points))
+                .child(plain("mocks-note", b.note).text_sm())
+                .child(v_flex().gap_1().child(plain("mocks-entry-heading", "Entry points").text_xs().font_weight(FontWeight::SEMIBOLD)).child(points))
                 .child(div().border_1().border_color(theme.border).child(frame(b, window, cx)))
         });
         h_flex()
