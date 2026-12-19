@@ -2,6 +2,9 @@
 //! wait for its session to open. Reuses, adopts or opens (`terminals.rs`
 //! chooses), then answers with what the terminal is and whether it is
 //! connected.
+//!
+//! Not here: which terminal to pick (`terminals.rs`), or running anything
+//! in it (`run_stages.rs`, `tools.rs`).
 
 use std::time::{Duration, Instant};
 

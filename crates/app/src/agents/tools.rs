@@ -4,6 +4,16 @@
 //! rules (board AN: no agent mode); it never clicks, reads passwords or
 //! changes settings. It types into the user's prompt only to ask them to
 //! run something (`collab_tools`).
+//!
+//! This file is the entry: tool dispatch, the shared constants and helpers,
+//! `run_input`'s orchestration, and the read/stop/recent_runs tools. Each
+//! other responsibility has its own child; add to the child that owns it
+//! (or a new one), never here:
+//! - `block_json`: a terminal block as the agent is told it.
+//! - `commit`: the agent's COMMIT, held or sent.
+//! - `open`: `open_terminal`. `terminals`: which terminal a call uses.
+//! - `run_stages`: the steps around a run. `run_answer`: what its answer says.
+//! - `transaction`: what the agent is told about a transaction.
 
 use std::time::{Duration, Instant};
 

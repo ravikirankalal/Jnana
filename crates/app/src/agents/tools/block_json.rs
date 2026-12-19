@@ -1,6 +1,9 @@
 //! A terminal block as the agent is told it (JSON), and the error parts
 //! read from a failed block's lines. Pure: nothing here touches the app,
 //! a window or a database.
+//!
+//! Not here: choosing a terminal (`terminals.rs`), the transaction the run
+//! left (`transaction.rs`), or anything that runs a statement (`run_stages.rs`).
 
 use jnana_db::Engine;
 use jnana_terminal::Block;

@@ -1,6 +1,9 @@
 //! The stages of `run` that happen around the terminal's own run: naming the
 //! statements, bringing the terminal up, checking it is free, recording a
 //! write the user declined, and undoing a dry run.
+//!
+//! Not here: what the answer says afterwards (`run_answer.rs`), the COMMIT
+//! (`commit.rs`), or the approval itself (`agents/approval.rs`).
 
 use std::time::{Duration, Instant};
 

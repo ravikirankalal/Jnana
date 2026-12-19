@@ -1,5 +1,8 @@
 //! The agent's COMMIT: held for the user under Confirm commits, or sent by
 //! Jnana under the agent's Always allow, and what the agent is told either way.
+//!
+//! Not here: the transaction's own answers (`transaction.rs`), the rest of
+//! the run answer (`run_answer.rs`), or the approval card (`agents/approval.rs`).
 
 use std::time::{Duration, Instant};
 

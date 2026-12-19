@@ -2,6 +2,8 @@
 //! earlier session of the same client left, open a new one, or too many),
 //! the terminals an agent may read and run in, and how they are found by
 //! id, title or handle.
+//!
+//! Not here: opening one and waiting for it (`open.rs`), or what runs in it.
 
 use gpui_kit::{App, AsyncApp, Entity};
 use jnana_connections::ConnectionRegistry;

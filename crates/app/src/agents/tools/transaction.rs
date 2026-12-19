@@ -1,6 +1,9 @@
 //! What an agent is told about a transaction: open, ended, its own, the
 //! user's, aborted. The answers are built from the registry's view of the
 //! session and from the terminal's record of who wrote in it.
+//!
+//! Not here: sending a COMMIT (`commit.rs`), or the rest of a run answer
+//! (`run_answer.rs`).
 
 use gpui_kit::App;
 use jnana_connections::ConnectionRegistry;

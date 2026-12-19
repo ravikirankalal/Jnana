@@ -1,0 +1,269 @@
+//! What the database hands back: the result model (columns, cells, outcomes
+//! of a statement), the failure classification, and the schema model (the
+//! objects, columns and server details a connection reads).
+//!
+//! Not here: the activity log of what was sent ([`crate::activity`]), the
+//! streaming of rows (`stream.rs`), the catalog queries (`catalog.rs`).
+
+use super::*;
+
+// ---------------------------------------------------------------------------
+// Result model
+// ---------------------------------------------------------------------------
+
+/// Coarse classification of a column's type, used for alignment and colouring.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum ValueKind {
+    Text,
+    Number,
+    Bool,
+    Temporal,
+    Json,
+    Binary,
+    Uuid,
+    Other,
+}
+
+impl ValueKind {
+    pub fn from_type_name(name: &str) -> Self {
+        let n = name.to_ascii_uppercase();
+        let n = n.as_str();
+        if n.contains("INT") || n.contains("NUMERIC") || n.contains("DECIMAL") || n.contains("NUMBER")
+            || n.contains("FLOAT") || n.contains("DOUBLE") || n.contains("REAL") || n == "MONEY"
+            || n.contains("SERIAL") || n == "OID" || n == "YEAR" || n.starts_with("BINARY_")
+        {
+            ValueKind::Number
+        } else if n.starts_with("BOOL") || n == "BIT" {
+            ValueKind::Bool
+        } else if n.contains("TIME") || n.contains("DATE") || n == "INTERVAL" {
+            ValueKind::Temporal
+        } else if n.contains("JSON") {
+            ValueKind::Json
+        } else if n.contains("BLOB") || n == "BYTEA" || n.contains("BINARY") || n == "RAW" || n == "LONG RAW" {
+            ValueKind::Binary
+        } else if n == "UUID" {
+            ValueKind::Uuid
+        } else if n.contains("CHAR") || n.contains("TEXT") || n.contains("CLOB") || n == "NAME"
+            || n == "ENUM" || n == "SET" || n == "CITEXT"
+        {
+            ValueKind::Text
+        } else {
+            ValueKind::Other
+        }
+    }
+
+    pub fn right_aligned(self) -> bool {
+        matches!(self, ValueKind::Number)
+    }
+}
+
+#[derive(Debug, Clone)]
+pub struct Column {
+    pub name: String,
+    pub type_name: String,
+    pub kind: ValueKind,
+}
+
+impl Column {
+    pub fn new(name: impl Into<String>, type_name: impl Into<String>) -> Self {
+        let type_name = type_name.into();
+        Self { name: name.into(), kind: ValueKind::from_type_name(&type_name), type_name }
+    }
+}
+
+/// A tabular result. Cells are stored row-major in a single flat vector for cache
+/// locality; `None` is SQL NULL.
+#[derive(Debug, Default)]
+pub struct ResultSet {
+    pub columns: Vec<Column>,
+    pub cells: Vec<Option<Box<str>>>,
+    /// True when the row limit stopped the fetch before the server ran out of rows.
+    pub truncated: bool,
+}
+
+impl ResultSet {
+    pub fn row_count(&self) -> usize {
+        if self.columns.is_empty() { 0 } else { self.cells.len() / self.columns.len() }
+    }
+
+    pub fn cell(&self, row: usize, col: usize) -> Option<&str> {
+        self.cells.get(row * self.columns.len() + col).and_then(|c| c.as_deref())
+    }
+
+    pub fn row(&self, row: usize) -> &[Option<Box<str>>] {
+        let n = self.columns.len();
+        &self.cells[row * n..row * n + n]
+    }
+}
+
+/// What a backend's `execute` produced; rows went to the [`stream::Sink`].
+pub(crate) enum Exec {
+    Rows,
+    Affected(u64),
+    Error(String),
+}
+
+#[derive(Debug)]
+pub enum Outcome {
+    Rows(ResultSet),
+    Affected(u64),
+    Error(String),
+    /// The link dropped while the statement ran: it may or may not have
+    /// taken effect (the driver's error; see the session's `SessionLost`).
+    Unknown(String),
+}
+
+/// A statement not sent because its run's handle was dropped.
+pub(crate) const RUN_STOPPED: &str = "Not run: the run was stopped.";
+/// A statement sent to a session already closed.
+pub(crate) const SESSION_CLOSED: &str = "Not run: the session was closed.";
+
+/// What [`UserSession::apply_edits`] committed (the plan Review showed is
+/// what ran).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct AppliedEdits {
+    /// Statements run between BEGIN and COMMIT.
+    pub statements: usize,
+}
+
+/// The result of one statement of a script.
+#[derive(Debug)]
+pub struct StatementResult {
+    pub sql: String,
+    pub outcome: Outcome,
+    /// Server round-trip time, including fetching the rows.
+    pub elapsed: Duration,
+    /// Why the statement failed, when `outcome` is an error.
+    pub error_kind: Option<ErrorKind>,
+    /// Something to say about a statement that ran (the read-only drift
+    /// it caused was restored).
+    pub note: Option<String>,
+    /// Read, write or DDL, by the session's dialect (for presentation).
+    pub kind: engine::StatementKind,
+    /// MySQL: the warnings the server counted for the statement (the
+    /// client's "1 row in set, 1 warning"); 0 elsewhere.
+    pub warnings: u32,
+    /// The SQL actually sent when Jnana rewrote the statement (Oracle's
+    /// LIMIT as FETCH FIRST, a terminal's bind-variable block); `None`
+    /// when it was sent as typed.
+    pub sent: Option<String>,
+}
+
+/// The outcome of a COMMIT the link dropped under (the approved "Outcome
+/// unknown" copy).
+pub(crate) const COMMIT_UNKNOWN: &str =
+    "Outcome unknown. The connection dropped while COMMIT ran: the transaction may or may not be committed. Check the data before you redo any of it.";
+
+pub(crate) const SESSION_LOST: &str = "The connection to the server was lost. Reconnect to continue; the statement was not retried.";
+
+/// Classification of a failed statement.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum ErrorKind {
+    /// The server rejected or aborted the statement; the session is fine.
+    Server,
+    /// The session was already lost, so nothing was sent; Jnana never
+    /// retries it. Offer [`Connection::reconnect`] and let the user run it
+    /// again.
+    SessionLost,
+    /// The link dropped while the statement ran: it may or may not have
+    /// taken effect ([`Outcome::Unknown`]).
+    OutcomeUnknown,
+    /// The gate refused it right before it was sent (the session changed
+    /// since the run was checked); nothing was sent.
+    Refused,
+}
+
+// ---------------------------------------------------------------------------
+// Schema model
+// ---------------------------------------------------------------------------
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum ObjectKind {
+    Table,
+    View,
+    MaterializedView,
+}
+
+impl ObjectKind {
+    pub fn label(self) -> &'static str {
+        match self {
+            ObjectKind::Table => "table",
+            ObjectKind::View => "view",
+            ObjectKind::MaterializedView => "materialized view",
+        }
+    }
+}
+
+#[derive(Debug, Clone)]
+pub struct DbObject {
+    pub schema: String,
+    pub name: String,
+    pub kind: ObjectKind,
+    /// Planner/statistics estimate, not an exact count.
+    pub row_estimate: Option<i64>,
+    pub size_bytes: Option<i64>,
+}
+
+/// The objects of one connection as loaded at a point in time, for sharing
+/// between the sidebar, completion and the command palette.
+#[derive(Debug, Clone)]
+pub struct SchemaSnapshot {
+    pub objects: Vec<DbObject>,
+    pub loaded_at: chrono::DateTime<chrono::Local>,
+}
+
+impl SchemaSnapshot {
+    pub fn new(objects: Vec<DbObject>) -> Self {
+        Self { objects, loaded_at: chrono::Local::now() }
+    }
+
+    /// Case-insensitive lookup by schema and name.
+    pub fn find(&self, schema: &str, name: &str) -> Option<&DbObject> {
+        self.objects.iter().find(|o| o.schema.eq_ignore_ascii_case(schema) && o.name.eq_ignore_ascii_case(name))
+    }
+
+    /// Distinct schema names, in object order (objects are sorted by schema).
+    pub fn schemas(&self) -> Vec<&str> {
+        let mut out: Vec<&str> = Vec::new();
+        for o in &self.objects {
+            if out.last() != Some(&o.schema.as_str()) {
+                out.push(&o.schema);
+            }
+        }
+        out
+    }
+}
+
+#[derive(Debug, Clone)]
+pub struct ColumnInfo {
+    pub name: String,
+    pub data_type: String,
+    pub nullable: bool,
+    pub primary_key: bool,
+    /// Part of a foreign key, where the engine reads it with the columns
+    /// (Oracle); elsewhere false, and the constraints tell.
+    pub foreign_key: bool,
+    pub default: Option<String>,
+    /// The base type a bound value is cast to, without modifiers
+    /// (PostgreSQL: `format_type(atttypid, NULL)`); `None` elsewhere.
+    pub bind_type: Option<String>,
+}
+
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct ServerInfo {
+    pub version: String,
+    /// The session's database: PostgreSQL `current_database()`, Oracle the
+    /// service, MySQL `DATABASE()` (empty when none; updated after `USE`).
+    pub current_database: String,
+    /// The session's current schema: PostgreSQL `current_schema()`, Oracle
+    /// `SYS_CONTEXT('USERENV','CURRENT_SCHEMA')`; empty on MySQL (a
+    /// database is its schema) or when there is none. Read when the session
+    /// opens or reconnects and after a statement that can change it (`SET
+    /// search_path`, `ALTER SESSION SET CURRENT_SCHEMA`, `USE`, …).
+    pub current_schema: String,
+    pub current_user: String,
+    /// Backend process / session id on the server, shown for transparency and
+    /// used to cancel running statements.
+    pub session_id: String,
+}

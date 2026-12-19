@@ -1,6 +1,9 @@
 //! What a `run` answer says once the statement has run: where the
 //! transaction stands, and by whose permission a write ran. Each part is
 //! told truthfully, never as done when it is waiting for the user.
+//!
+//! Not here: running the statement or any step before it (`run_stages.rs`),
+//! the agent's COMMIT (`commit.rs`), or the shape of a block (`block_json.rs`).
 
 use gpui_kit::{AsyncApp, Entity};
 use jnana_terminal::TerminalTab;

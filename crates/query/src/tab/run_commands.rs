@@ -1,0 +1,219 @@
+//! The commands that start or stop a tab's run and what the tab says about
+//! one in flight: run the statement / file / numbered statements, the
+//! confirmation's state, the Commit bar's entry, the held agent COMMIT and
+//! its waiter, the first statement the gate would ask about, and Cancel.
+//!
+//! Not here: the run itself ([`super::run`]), the gate's question card
+//! ([`super::gate_ui`]), the connection and the wait for one
+//! ([`super::lease`]).
+
+use super::*;
+
+impl QueryTab {
+    /// Runs the selection when there is one, else the statement at the
+    /// cursor (⌘↵).
+    /// In a table tab, ⌘↵ runs the table query, like ⌘0 (phase 22, TT15).
+    pub fn run_statement(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        if self.is_table_tab() {
+            self.run_table_query(window, cx);
+            return;
+        }
+        self.start(RunKind::Statement, window, cx);
+    }
+
+    /// Runs statement `number` (1-based) of the file: ⌘1–⌘9, the gutter's
+    /// badges and the Statements dialog. Nothing when there is no such
+    /// statement.
+    pub fn run_statement_number(&mut self, number: usize, window: &mut Window, cx: &mut Context<Self>) {
+        if number >= 1 && number <= self.statements.len() {
+            self.start(RunKind::Numbered(number - 1), window, cx);
+        }
+    }
+
+    /// Runs the whole file (⌘⇧↵); nothing in a table tab, which has none.
+    pub fn run_script(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        if self.is_table_tab() {
+            return;
+        }
+        self.start(RunKind::Script, window, cx);
+    }
+
+    /// Runs file statements `numbers` (1-based, inclusive) in one run, as
+    /// Run file does for the whole file: it stops at the first statement
+    /// the gate asks about (see [`Self::confirming`]). Nothing when the
+    /// range is empty or past the file.
+    pub fn run_statements(&mut self, numbers: std::ops::RangeInclusive<usize>, window: &mut Window, cx: &mut Context<Self>) {
+        let (first, last) = (*numbers.start(), *numbers.end());
+        if first >= 1 && first <= last && last <= self.statements.len() {
+            let kind = if first == last { RunKind::Numbered(first - 1) } else { RunKind::Range(first - 1, last - 1) };
+            self.start(kind, window, cx);
+        }
+    }
+
+    /// Runs statement `number` (1-based) with `answered`, the questions the
+    /// user already answered yes for it elsewhere (an agent's approval
+    /// card): when the gate asks only those, the tab doesn't ask again and
+    /// sends it with the gate's token (the audit line still says it was
+    /// confirmed). Anything else it asks as usual. The answer is used once.
+    pub fn run_statement_confirmed(&mut self, number: usize, answered: Vec<jnana_db::Reason>, window: &mut Window, cx: &mut Context<Self>) {
+        if number >= 1 && number <= self.statements.len() {
+            self.preconfirmed = Some((number - 1, answered));
+            self.start(RunKind::Numbered(number - 1), window, cx);
+        }
+    }
+
+    /// The tab's confirmation while it is open: the statement and the
+    /// reasons it asks about. A window with one open blocks agents.
+    pub fn confirming(&self) -> Option<&ConfirmInfo> {
+        self.confirming.as_ref()
+    }
+
+    /// How the user answered the tab's last confirmation (cleared when a
+    /// new run starts).
+    pub fn confirm_answer(&self) -> Option<ConfirmAnswer> {
+        self.confirm_answer
+    }
+
+    /// The status bar's "Transaction open": brings the Commit bar (Commit,
+    /// Roll back, what changed) into view, opening the output panel when
+    /// it is collapsed. False when this tab's session has no open
+    /// transaction (with writes or not, aborted or not).
+    pub fn show_commit_bar(&mut self, cx: &mut Context<Self>) -> bool {
+        let Some(key) = self.session_key_or_primary(cx) else { return false };
+        if !crate::txn::Transactions::try_global(cx).is_some_and(|t| t.read(cx).open(key).is_some()) {
+            return false;
+        }
+        if self.panel == PanelSize::Collapsed {
+            self.panel = PanelSize::Normal;
+        }
+        cx.notify();
+        true
+    }
+
+    /// The agent's own COMMIT (or END) the current (or last) run held
+    /// back under Confirm commits: not sent, nor anything after it; its
+    /// transaction waits for the user's Commit. Cleared when a new run
+    /// starts.
+    pub fn held_commit(&self) -> Option<&HeldCommit> {
+        self.held_commit.as_ref()
+    }
+
+    /// The agent waiting for the user's Commit or Roll back on this tab's
+    /// transaction, and the step it is on (the app sets it from the
+    /// agent's lock wait and clears it with `None`; a commit or rollback
+    /// clears it too). The Commit bar then reads "{agent} is waiting for
+    /// your Commit or Roll back · {step}" and offers no Always allow.
+    pub fn set_commit_waiter(&mut self, agent: Option<SharedString>, step: Option<SharedString>, cx: &mut Context<Self>) {
+        let waiter = agent.map(|a| (a, step));
+        if self.commit_waiter != waiter {
+            self.commit_waiter = waiter;
+            cx.notify();
+        }
+    }
+
+    /// The agent (and its step) the Commit bar says is waiting, if any.
+    pub fn commit_waiter(&self) -> Option<(&SharedString, Option<&SharedString>)> {
+        self.commit_waiter.as_ref().map(|(a, s)| (a, s.as_ref()))
+    }
+
+    /// What the gate would ask about first among `statements` on this
+    /// tab's connection now (index), folding the transaction through them,
+    /// as the session's gate does.
+    pub(super) fn first_confirming(&self, statements: &[String], engine: Engine, cx: &App) -> Option<usize> {
+        use jnana_db::gate;
+        let registry = ConnectionRegistry::global(cx).read(cx);
+        let mode = gate::Mode::of(registry.profile(self.connection(cx)?)?);
+        let state = match self.session_key(cx).and_then(|k| registry.txn(k)) {
+            Some(t) => gate::GateState { epoch: t.epoch, txn: Some(t.id), open: Some((t.writes.len(), t.uncounted())) },
+            None => gate::GateState::idle(jnana_db::Epoch::FIRST),
+        };
+        let prefs = gate::prefs();
+        (0..statements.len()).find(|&i| matches!(gate::evaluate(mode, engine, prefs, state, gate::Source::Typed, &statements[..=i], ""), gate::Verdict::Confirm(_)))
+    }
+
+    /// Whether the whole file is running: the path bar's "Run file" is
+    /// "Cancel" meanwhile.
+    pub fn is_running_file(&self) -> bool {
+        self.running.is_some() && self.run_kind == Some(RunKind::Script)
+    }
+
+    /// How many statements the editor holds.
+    pub fn statement_count(&self) -> usize {
+        self.statements.len()
+    }
+
+    /// The statement at the cursor (1-based), the one ⌘↵ runs.
+    pub fn cursor_statement_number(&self) -> Option<usize> {
+        self.cursor_statement.map(|ix| ix + 1)
+    }
+
+    /// The user asks to stop the running statement: Esc, the stop button,
+    /// the gutter's stop. The run ends when the server answers the statement
+    /// with its cancellation error.
+    pub fn cancel(&mut self, cx: &mut Context<Self>) {
+        self.cancel_by(CancelledBy::User, cx);
+    }
+
+    /// [`Self::cancel`], saying who asked. Activity then says it on the
+    /// stopped statement's row ("Stopped by you", "Stopped by LedgerBot"),
+    /// so a stop is never credited to someone who did not ask for it
+    /// (phase 23). The agent's **registered** name, never an MCP client's.
+    pub fn cancel_by(&mut self, by: CancelledBy, cx: &mut Context<Self>) {
+        // Counted here, before any early return and before the hop to
+        // tokio: this is the moment the tab decided to cancel, and the only
+        // point a headless test can see.
+        self.cancel_requests += 1;
+        self.pending = None;
+        if self.waiting.is_some() {
+            self.end_wait(cx);
+            return;
+        }
+        // A file run between its statements: nothing is on the server to
+        // cancel, but the rest is about to start, and letting it would be a
+        // statement running after the run that owns it has ended — an
+        // agent's work with no agent behind it and nothing on screen to
+        // explain it. Ending the continuation is the cancel, here.
+        if self.running.is_none() && std::mem::take(&mut self.append_outputs) {
+            if let Some(stop) = self.confirm_stop.take() {
+                // What it would have run is listed as not run, as always.
+                self.push_not_run_after(stop.at, stop.rest, not_sent::Unsent::Stopped, cx);
+            }
+            cx.emit(QueryTabEvent::RunningChanged);
+            cx.notify();
+            return;
+        }
+        // Cancel unavailable: the button is off and Esc does nothing.
+        if self.cancel_unavailable(cx).is_some() {
+            return;
+        }
+        let Some(running) = self.running.as_mut() else { return };
+        if running.cancelling {
+            return;
+        }
+        let Some(canceller) = running.handle.as_ref().map(RunHandle::canceller) else { return };
+        running.cancelling = true;
+        let request = jnana_ui::on_tokio(cx, async move { canceller.cancel_by(by).await });
+        cx.spawn(async move |this, cx| {
+            let result = request.await;
+            _ = this.update(cx, |this, cx| {
+                match result {
+                    Ok(()) => this
+                        .messages
+                        .push(Message::new(Tone::Info, "Cancel requested", None).with_problem(messages::Problem::CancelRequested)),
+                    Err(e) => {
+                        if let Some(r) = this.running.as_mut() {
+                            r.cancelling = false;
+                        }
+                        this.messages.push(
+                            Message::new(Tone::Error, "Couldn’t cancel the statement", Some(format!("{e:#}")))
+                                .with_problem(messages::Problem::CancelFailed),
+                        );
+                    }
+                }
+                cx.notify();
+            });
+        })
+        .detach();
+        cx.notify();
+    }
+}
