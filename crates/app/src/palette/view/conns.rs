@@ -17,10 +17,10 @@ use gpui_kit::{
 };
 use gpui_kit::base::TestSupportExt as _;
 use jnana_connections::{ConnectionRegistry, Discovery};
-use jnana_ui::AppIcon;
+use jnana_ui::{AppIcon, environment_color};
 use uuid::Uuid;
 
-use super::{NewConnectionHere, PaletteView, ScanAgain, env_color, keycap_for, open_dot};
+use super::{NewConnectionHere, PaletteView, ScanAgain, keycap_for, open_dot};
 use crate::palette::actions::{RowAction, actions_for};
 use crate::palette::conns::{self, ConnGroup, ConnInfo, ConnState, Details, OpenFacts, ProfileFacts, Status, Strip, Tone};
 use crate::palette::index::{self, Item, Scope, Target};
@@ -320,7 +320,7 @@ impl PaletteView {
                     .text_color(if selected { theme.primary } else { theme.foreground })
                     .child(self.name_text(&item.label, hits, cx)),
             )
-            .when_some(env, |this, env| this.child(div().flex_none().text_sm().text_color(env_color(env, &theme)).child(env.label())))
+            .when_some(env, |this, env| this.child(div().flex_none().text_sm().text_color(environment_color(env, &theme)).child(env.label())))
             .child(
                 div()
                     .flex_shrink_1()

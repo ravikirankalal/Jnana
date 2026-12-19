@@ -10,6 +10,17 @@ const THEMES: &str = include_str!("themes/jnana.json");
 /// status bar's 32px (QA D-H).
 pub const NOTIFICATION_BOTTOM: gpui_kit::Pixels = gpui_kit::px(48.);
 
+/// The colour of a connection's environment label or dot: red on Production,
+/// yellow on Staging, muted text on Development and Local.
+pub fn environment_color(env: jnana_db::Environment, theme: &Theme) -> gpui_kit::Hsla {
+    use jnana_db::Environment;
+    match env {
+        Environment::Production => theme.danger,
+        Environment::Staging => theme.warning,
+        Environment::Development | Environment::Local => theme.muted_foreground,
+    }
+}
+
 /// The approved type: Inter for the interface, JetBrains Mono for SQL, data,
 /// identifiers and timings. Embedded so every platform draws the same letters
 /// (both under the SIL Open Font License; texts beside the files).

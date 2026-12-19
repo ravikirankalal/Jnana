@@ -25,7 +25,7 @@ use jnana_db::found::reach::Reach;
 use gpui_kit::base::TestSupportExt as _;
 use gpui_kit::component::menu::{ContextMenuExt as _, PopupMenuItem};
 use crate::profiles::group_label;
-use jnana_db::{ConnectionProfile, Engine, Environment};
+use jnana_db::{ConnectionProfile, Engine};
 use jnana_ui::actions::NewConnection;
 use jnana_ui::Shortcut;
 use jnana_ui::intent::Intent;
@@ -413,15 +413,6 @@ fn not_answering_summary(rows: &[&Row]) -> Option<String> {
     Some(text)
 }
 
-fn env_color(env: Environment, theme: &Theme) -> Hsla {
-    match env {
-        Environment::Production => theme.danger,
-        Environment::Staging => theme.warning,
-        // QA D6 (canvas board 2a): Development and Local in muted text.
-        _ => theme.muted_foreground,
-    }
-}
-
 /// QA D6 (canvas board 2a): "⧉ Same as Ledger dev" on a row whose
 /// connection has a twin (same database and user, not kept both).
 fn twin_note(id: Uuid, cx: &App) -> Option<String> {
@@ -699,7 +690,7 @@ impl StartView {
                             .gap_2()
                             .min_w_0()
                             .child(div().min_w_0().truncate().text_sm().font_weight(FontWeight::MEDIUM).child(p.display_name()))
-                            .children(environment.map(|e| div().flex_none().text_sm().text_color(env_color(e, &theme)).child(e.label())))
+                            .children(environment.map(|e| div().flex_none().text_sm().text_color(jnana_ui::environment_color(e, &theme)).child(e.label())))
                             .when(row.fresh, |line| {
                                 line.child(
                                     div()
@@ -1239,6 +1230,8 @@ impl Render for StartView {
 #[cfg(test)]
 mod tests {
     use std::time::SystemTime;
+
+    use jnana_db::Environment;
 
     use super::*;
 
