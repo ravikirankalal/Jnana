@@ -35,6 +35,9 @@ use jnana_connections::ConnectionRegistry;
 use jnana_db::Engine;
 use jnana_ui::{AgentTrigger, AppIcon};
 
+use super::words::{
+    CommitBar, autocommit_tip, autocommit_word, commit_bar, failed_txn_what, pid_word, rollback_countdown, rollback_label, rollback_tip, short_version_line, txn_count_line,
+};
 use super::{TerminalEvent, TerminalTab};
 use crate::block::{self, Block, CodeRunStep, CopyFormat, CopyPart, Faint, LabelTone, Line, LineKind, Look, Mark, RunBy, SpanKind, faint_ranges};
 use crate::highlight;
@@ -1405,128 +1408,6 @@ fn rule_color(theme: &gpui_kit::component::Theme) -> Hsla {
     theme.highlight_theme.style.editor_line_number.unwrap_or(theme.muted_foreground)
 }
 
-/// "1 row", "2 rows".
-fn rows_word(n: u64) -> String {
-    format!("{n} {}", if n == 1 { "row" } else { "rows" })
-}
-
-/// What a failed transaction can't commit: "its UPDATE of 3 rows" when its
-/// first write is known, else "it".
-fn failed_txn_what(write: Option<(String, u64)>) -> String {
-    match write {
-        Some((verb, rows)) => format!("its {verb} of {}", rows_word(rows)),
-        None => "it".into(),
-    }
-}
-
-/// The Autocommit checkbox's tooltip. Board AC: it is the one control for
-/// your commits (Confirm commits left the connection dialog), so it names
-/// no other setting.
-fn autocommit_tip(on: bool) -> &'static str {
-    if on {
-        "Each write commits as it runs. Untick to keep writes open until you Commit. BEGIN still opens a transaction you end."
-    } else {
-        "Writes wait for your Commit. Tick to commit each write as it runs, from your next statement."
-    }
-}
-
-/// Roll back's label with the time left before Jnana rolls the transaction
-/// back by itself ("Roll back · 4:12"), and whether it is the last minute.
-/// No timer when Auto-rollback is off.
-fn rollback_label(left: Option<std::time::Duration>) -> (String, bool) {
-    match left {
-        None => ("Roll back".into(), false),
-        Some(d) => {
-            // Round up, so it reads 0:01 until the rollback, never 0:00.
-            let s = d.as_secs() + u64::from(d.subsec_nanos() > 0);
-            (format!("Roll back · {}:{:02}", s / 60, s % 60), s <= 60)
-        }
-    }
-}
-
-/// Which Commit bar shows under the transaction, if any.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-enum CommitBar {
-    /// Commit and Roll back, naming the agent that waits.
-    Open,
-    /// Only Roll back is left (the transaction failed).
-    Failed,
-}
-
-/// Canvas P1, P3, P9, TX1: the Commit bar shows only while an agent waits
-/// on your transaction (`waiting`); never for your own alone, open or
-/// failed.
-fn commit_bar(waiting: bool, failed: bool, open: bool) -> Option<CommitBar> {
-    match (waiting, failed, open) {
-        (false, ..) => None,
-        (true, true, _) => Some(CommitBar::Failed),
-        (true, false, true) => Some(CommitBar::Open),
-        (true, false, false) => None,
-    }
-}
-
-/// The agent's Autocommit mode on its strip: "Autocommit", "Manual commit".
-fn autocommit_word(on: bool) -> &'static str {
-    if on { "Autocommit" } else { "Manual commit" }
-}
-
-/// Canvas P1, P3, TX1: the margin's count line under the transaction tag:
-/// "2 writes · 3 rows", "writes not counted"; aborted (PostgreSQL), "1 write
-/// · can’t commit" (drawn red).
-fn txn_count_line(writes: usize, uncounted: bool, rows: u64, failed: bool) -> String {
-    let w = prompt::writes_text(writes, uncounted);
-    match (failed, uncounted) {
-        (true, _) => format!("{w} · can’t commit"),
-        (false, true) => w,
-        (false, false) => format!("{w} · {}", crate::write_report::rows_word(rows)),
-    }
-}
-
-/// Canvas TX3: the rose margin line in the automatic rollback's last
-/// minute, "rolls back in 0:42"; none before it, or with Auto-rollback off.
-fn rollback_countdown(left: Option<std::time::Duration>) -> Option<String> {
-    let d = left?;
-    // Round up, so it reads 0:01 until the rollback, never 0:00.
-    let s = d.as_secs() + u64::from(d.subsec_nanos() > 0);
-    (s <= 60).then(|| format!("rolls back in {}:{:02}", s / 60, s % 60))
-}
-
-/// Roll back's tooltip while the countdown shows.
-fn rollback_tip(left: Option<std::time::Duration>) -> String {
-    let (label, _) = rollback_label(left);
-    let at = label.trim_start_matches("Roll back · ");
-    format!("Jnana rolls this transaction back in {at} if it stays open (Auto-rollback, in Edit connection). Any statement you run restarts it.")
-}
-
-/// What each engine calls a session's server id.
-fn pid_word(engine: Engine) -> &'static str {
-    match engine {
-        Engine::Postgres => "pid",
-        Engine::MySql => "id",
-        Engine::Oracle => "sid",
-    }
-}
-
-/// "PostgreSQL 16.15", "MariaDB 11.4.4", "Oracle Database 23ai".
-fn short_version_line(engine: Engine, version: &str) -> String {
-    match engine {
-        // `version()`: "PostgreSQL 16.4 (Debian 16.4-1.pgdg120+2) on x86_64…": the name and number.
-        Engine::Postgres => version.split(" on ").next().unwrap_or(version).split(',').next().unwrap_or(version).split_whitespace().take(2).collect::<Vec<_>>().join(" "),
-        Engine::MySql => {
-            let v = version.split_whitespace().next().unwrap_or(version);
-            match v.split_once("-MariaDB") {
-                Some((n, _)) => format!("MariaDB {n}"),
-                None => format!("MySQL {v}"),
-            }
-        }
-        // "Oracle 23.0.0.0.0" (the driver) or "Oracle Database 23ai Free …": the release's name.
-        Engine::Oracle => match crate::prompt::dialect_label(engine, version).strip_prefix("ora ") {
-            Some(release) => format!("Oracle Database {release}"),
-            None => "Oracle Database".into(),
-        },
-    }
-}
-
 /// The block's menu (⋯, right-click, ⌘C): Copy statement / result (in a
 /// format) / both, then Rename query…, Open in grid and Show as.
 #[allow(clippy::too_many_arguments)]
@@ -2649,7 +2530,8 @@ pub(super) const FIRST_BLOCK_ITEM: usize = 1;
 
 #[cfg(test)]
 mod tests {
-    use super::{failed_txn_what, pid_word, rows_word, short_version_line};
+    use super::{failed_txn_what, pid_word, short_version_line};
+    use crate::tab::words::rows_word;
     use jnana_db::Engine;
 
     #[test]

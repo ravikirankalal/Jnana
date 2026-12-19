@@ -26,6 +26,7 @@ mod suggest_view;
 mod settings_ui;
 mod show_as;
 mod view;
+mod words;
 
 pub use approval::{ApprovalAnswer, ApprovalKind, ApprovalSummary, DRY_RUN_RUNNING, DryRun, WriteCheck};
 pub use code_run::{CodeRunEnded, CODE_RUN_ENDED, CODE_RUN_STOPPED};
