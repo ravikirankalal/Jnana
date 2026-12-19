@@ -12,7 +12,7 @@
 //! and words built for a tooltip or an accessible name (plain strings).
 
 use gpui_kit::component::ActiveTheme as _;
-use gpui_kit::{AnyElement, App, IntoElement, ParentElement as _, RenderOnce, SharedString, Styled as _, Window, div};
+use gpui_kit::{App, IntoElement, ParentElement as _, RenderOnce, SharedString, Styled as _, Window, div};
 
 use crate::system::words;
 

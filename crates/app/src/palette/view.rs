@@ -838,10 +838,11 @@ impl PaletteView {
         });
         // The header band owns the hairline under the row (the scope row
         // below no longer draws its own top rule).
-        Band::header("palette-search")
-            .child(Icon::new(AppIcon::Search).text_color(theme.muted_foreground))
-            .child(chip)
-            .child(div().flex_1().min_w_0().child(Input::new(&self.input).appearance(false).p_0().text_base()))
+        let mut band = Band::header("palette-search").child(Icon::new(AppIcon::Search).text_color(theme.muted_foreground));
+        if let Some(chip) = chip {
+            band = band.child(chip);
+        }
+        band.child(div().flex_1().min_w_0().child(Input::new(&self.input).appearance(false).p_0().text_base()))
     }
 
     fn render_scopes(&self, cx: &mut Context<Self>) -> impl IntoElement {
