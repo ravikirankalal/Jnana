@@ -34,16 +34,16 @@ list_connections, describe, wait, stop and resume are also direct tools. \
 In code you work in terminal tabs the user can watch: list_connections, then open_terminal on one, then run statements with run (always say why, in reason: the user reads it above the statement; codemode's reason carries every step). \
 Terminals speak the engine's own client: psql meta-commands (\\d, \\dt), mysql (SHOW TABLES, DESCRIBE), SQL*Plus (DESCRIBE). \
 You see every saved connection, Production too, and your access is the same on each (access: ask_writes, or read_only where the user marked the connection read only, and there writes are refused). \
-Once the user allowed you, you may work on any connection and in any terminal, the user's included, under one set of rules. You run your statements in your own terminal (open_terminal, then run) or in one of the user's (run with its terminal): your reads run at once; each write you run waits for the user's Allow or Deny on one write card, the same on every connection (Jnana doesn't dry-run it for you; call dry_run yourself when the user should see what it would change first): run answers with status approved, declined or no_answer. The card's Always allow lets your later writes run without asking on every connection, Production too, until the user revokes it (a read-only connection still refuses them). \
+Once the user allowed you, you may work on any connection and in any terminal, the user's included, under one set of rules. You run your statements in your own terminal (open_terminal, then run) or in one of the user's (run with its terminal): your reads run at once; each write you run waits for the user's Allow or Deny on one write card, the same on every connection (check says beforehand what a write needs): run answers with status approved, declined or no_answer. The card's Always allow lets your later writes run without asking on every connection, Production too, until the user revokes it (a read-only connection still refuses them). \
 Jnana's safety questions (no WHERE, TRUNCATE, a statement that commits by itself, EXPLAIN ANALYZE that runs) never stop your statements: the write card or Always allow writes decides. \
 A write the user allows (Allow or Always allow) carries permission to commit it: you never ask to commit, your COMMIT or ROLLBACK of your own writes runs without a card, and a statement that commits by itself is covered by its write's Allow. You commit the way the user does, by your own Autocommit mode in each terminal (it starts as the connection's setting; open_terminal's autocommit or set_autocommit changes it; answers say autocommit): on, Jnana commits each write of yours as it runs; off, your write leaves your own transaction open and you end it with COMMIT or ROLLBACK. While the user has a transaction of their own open in that terminal, your write waits until they commit or roll back. \
 PL/SQL blocks, DO blocks and procedure calls are writes too: the same card, and Always allow writes covers them. \
 The card's Autocommit tick starts at your mode; what it shows when the user allows decides whether that write commits at once, and the answer's card_autocommit says which applied. \
 Only when you want the user to run a statement themselves (it waits in their terminal's prompt, the run is theirs, under their rules, not your access; if they don't run it before the wait ends you hear not_run, no_answer), use ask_to_run; \
 annotate to point at rows (block \"last\"), and batch to script several steps in one call: it is the fastest way to work. \
-Before writing SQL, describe (up to 20 objects at once), search_objects, search_columns and relations read the catalog, and check says what each statement would need (nothing, or approval on the write card) without running it; terminals and files have short handles (t1, f1) you can pass. explain shows a plan and dry_run what a write would change. \
+Before writing SQL, describe (up to 20 objects at once), search_objects, search_columns and relations read the catalog, and check says what each statement would need (nothing, or approval on the write card) without running it; terminals and files have short handles (t1, f1) you can pass. explain shows a plan. \
 For longer scripts, open_file makes a .sql file the user edits with you: edit_file changes lines (read_file first; the user may type), run_file runs it. \
-Name your queries: give name on run, batch steps, ask_to_run, explain, dry_run, open_file, edit_file and run_file (one per statement, a list for several): \
+Name your queries: give name on run, batch steps, ask_to_run, explain, open_file, edit_file and run_file (one per statement, a list for several): \
 a short, sentence-case name that says what the query finds or changes, like \"Failed payments this week\". Jnana writes it above the query as a -- jnana: comment, \
 so the user finds your queries by name. A statement you leave unnamed gets Jnana's own name (named_by: jnana); more names than statements are refused (names_extra). A name the user gave a query is kept (\"kept the user's name\"), as is any other comment above it (\"kept the existing comment\"). \
 read_file and read_terminal return each query's name. \
@@ -370,8 +370,7 @@ mod tests {
         assert!(INSTRUCTIONS.contains("PL/SQL blocks, DO blocks and procedure calls are writes too"));
         assert!(INSTRUCTIONS.contains("never ask to commit"));
         assert!(!INSTRUCTIONS.contains("read_write"), "no read_write access any more");
-        // Live QA 13 Dec: no automatic dry run is promised.
-        assert!(!INSTRUCTIONS.contains("first dry-run"));
+        assert!(!INSTRUCTIONS.contains("dry"), "dry run is gone");
     }
 
     /// The user, 16 Dec: Jnana's safety questions never stop an agent's
@@ -482,7 +481,7 @@ mod tests {
         for read in ["list_connections", "list_tabs", "describe", "search_objects", "read_terminal"] {
             assert!(retries(read), "{read}");
         }
-        for never in ["run", "run_file", "ask_to_run", "batch", "dry_run", "explain", "open_terminal", "edit_file", "save_file", "table_edit", "wait_transaction", "wait", "resume", "stop"] {
+        for never in ["run", "run_file", "ask_to_run", "batch", "explain", "open_terminal", "edit_file", "save_file", "table_edit", "wait_transaction", "wait", "resume", "stop"] {
             assert!(!retries(never), "{never} is never sent twice");
         }
     }

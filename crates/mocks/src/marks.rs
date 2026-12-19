@@ -39,7 +39,7 @@ const OPENS: &[EntryPoint] = &[
     EntryPoint { place: "the tab bar: a script with an unsaved edit, a query that finished while you were elsewhere", opens: "the tab, with its dot and its tooltip", new: false },
     EntryPoint { place: "the Database tree: a table open in a tab", opens: "the row's open dot", new: false },
     EntryPoint { place: "the Connections list and page: a live connection, one that is not answering", opens: "the row's green or ochre dot", new: false },
-    EntryPoint { place: "a terminal tab: an agent's write card, its dry-run question, the Production banner, its key row", opens: "the card's tag and the key row's keycaps", new: false },
+    EntryPoint { place: "a terminal tab: an agent's write card, the Production banner, its key row", opens: "the card's tag and the key row's keycaps", new: false },
     EntryPoint { place: "the terminal's agent strip while a session is lost", opens: "the strip's hollow reconnecting ring", new: false },
     EntryPoint { place: "the Database tree's inspector: an index or a constraint", opens: "the row's kind tag", new: false },
     EntryPoint { place: "any row that names a connection's engine", opens: "the engine badge, long or short", new: false },
@@ -53,11 +53,11 @@ pub const MARKS: Board = Board {
     title: "Marks: status dots, tags and keycaps, one each",
     note: "Three families the screens hand-built, each now one library component: the status dot (ten sites at six diameters), the tag (five sites at three looks) and the keycap (four sites at three looks). Each section shows every variant, then the real use beside it. \
            Dot: one diameter, 7.5 px, whatever it marks. By tone (success, warning, danger, info, agent, muted, plain), by the accent (what is open or new here) or by a connection's environment; filled, or a ring for what is not live; with a label it is also the tooltip and the accessible name. \
-           Tag: one height (1.2 rem), 11 px medium; filled with its tone's tint (the default), outlined, or dashed (a dry run). \"PG\" and the like are in the code face. The engine badge is a neutral tag. \
+           Tag: one height (1.2 rem), 11 px medium; filled with its tone's tint (the default), outlined, or dashed (a draft). \"PG\" and the like are in the code face. The engine badge is a neutral tag. \
            Keycap: one look, outlined, small muted text, for a chord (the secondary key is ⌘ on macOS, Ctrl elsewhere) or literal text; bare text inside a button. The palette, the terminal, Preferences and Shortcut all draw the same one. \
            Left out on purpose: (1) the removable chips of the table bar (a sort, a filter, a grouping): a body that acts plus a close button is a control, not a mark, and it comes as its own component when that bar is next touched; (2) the count badge: it is round, accent-filled, placed on a corner by its owner and hidden at zero, which a Tag does none of, so folding it in would need a placement flag, not a meaning. \
            What shifts visibly (old to new): dots: the palette's environment dot 7 to 7.5 px, its open dot 6 to 7.5, the tab's finished-query dot 5.6 to 7.5 and its unsaved dot 6.6 to 7.5, the Database tree's open dot 5.6 to 7.5, Connections' live dot 5.6 to 7.5 (warning dot stays 7.5), the palette connection row's state dot 7 to 7.5, the terminal's two hollow rings 7 and 9.4 to 7.5. \
-           Tags: the terminal's outline goes from half-strength ink to the tone's 35 % line, and its dry-run dashes from a grey at half strength to the plain border grey; its tinted fills keep 16 % dark and 12 % light but from the tone, not a typed sum. The inspector's kind tag goes from 10 px semibold plain ink to 11 px medium. The engine badge goes from 11 px regular, about 15 px high, 4 px side padding, to 11 px medium, 18 px high, 6 px side padding. \
+           Tags: the terminal's outline goes from half-strength ink to the tone's 35 % line, and its dashes from a grey at half strength to the plain border grey; its tinted fills keep 16 % dark and 12 % light but from the tone, not a typed sum. The inspector's kind tag goes from 10 px semibold plain ink to 11 px medium. The engine badge goes from 11 px regular, about 15 px high, 4 px side padding, to 11 px medium, 18 px high, 6 px side padding. \
            Keycaps: the palette's literal keys (↑↓) go from the code face to the same face as its chords; the terminal's key row goes from plain-ink 11 px medium to the muted 11 px of the other keycaps (same size within a pixel); Preferences' keys go from the kit's filled muted cap to the outlined cap.",
     entry_points: OPENS,
     size: (760., 820.),
@@ -131,8 +131,8 @@ fn tag_forms() -> Vec<AnyElement> {
     vec![
         cell("form-filled", "Filled", Tag::new("Write").tone(Tone::Warning)),
         cell("form-outlined", "Outlined", Tag::new("Write").tone(Tone::Warning).outlined()),
-        cell("form-dashed", "Dashed", Tag::new("Dry run").dashed()),
-        cell("form-dashed-warning", "Dashed, tone", Tag::new("Dry run").tone(Tone::Warning).dashed()),
+        cell("form-dashed", "Dashed", Tag::new("Draft").dashed()),
+        cell("form-dashed-warning", "Dashed, tone", Tag::new("Draft").tone(Tone::Warning).dashed()),
     ]
 }
 
@@ -172,9 +172,6 @@ fn marks(_: &mut Window, _: &mut App) -> AnyElement {
         .child(SectionHeader::new("marks-tags-header", "Tag").meta("1.2 rem, 11 px medium"))
         .child(line(tags()))
         .child(line(tag_forms()))
-        .child(used(
-            h_flex().gap_2().items_center().child(Tag::new("Dry run").dashed()).child(Label::new("LedgerBot wants to try a write first on shop").id("used-dry-run")),
-        ))
         .child(used(
             h_flex().gap_2().items_center().child(Tag::new("Write").tone(Tone::Warning)).child(Label::new("LedgerBot wants to write on shop").id("used-write")),
         ))

@@ -51,7 +51,7 @@ pub enum TxnState {
     /// ✓ It committed by itself: outside a transaction, or an agent's write
     /// on Allow (its own transaction).
     Autocommitted,
-    /// ↺ Its transaction rolled back, or it was a dry run (rose).
+    /// ↺ Its transaction rolled back (rose).
     RolledBack,
     /// × It failed.
     Failed,
@@ -129,7 +129,6 @@ pub fn txn_state(b: &Block, writes: bool, after: TxnShown) -> (Option<TxnState>,
     };
     let state = match b.mark {
         Mark::Error => Some(TxnState::Failed),
-        Mark::Ok if b.agent.as_ref().is_some_and(|a| a.dry_run) => Some(TxnState::RolledBack),
         Mark::Ok if b.statements.is_empty() => None,
         Mark::Ok => match &b.txn_end {
             Some(end) if !writes => {
@@ -162,7 +161,7 @@ pub fn txn_state(b: &Block, writes: bool, after: TxnShown) -> (Option<TxnState>,
         },
         Mark::Running | Mark::Refused | Mark::Cancelled => None,
     };
-    let span = if writes || b.agent.as_ref().is_some_and(|a| a.dry_run) || !matches!(b.mark, Mark::Ok | Mark::Error) || b.statements.is_empty() {
+    let span = if writes || !matches!(b.mark, Mark::Ok | Mark::Error) || b.statements.is_empty() {
         None
     } else {
         match (&b.txn_end, after) {
@@ -207,7 +206,7 @@ pub enum LineTone {
     Saved,
     /// Can't commit, or a write failed: red.
     Failed,
-    /// Rolled back (or a dry run): rose at 70 %.
+    /// Rolled back: rose at 70 %.
     RolledBack,
 }
 
@@ -229,7 +228,7 @@ pub struct TxnSeg {
     /// the line runs on into the prompt.
     pub open: bool,
     /// Its number in the tab ("transaction 1"); `None` for a write that is
-    /// its own transaction (autocommitted, a dry run, a failed write).
+    /// its own transaction (autocommitted, a failed write).
     pub txn: Option<usize>,
     /// Which span: the index of its first block, unique in the tab.
     pub span: usize,
@@ -402,7 +401,7 @@ enum Owner {
 }
 
 /// A finished block that can be part of a joined one-write transaction,
-/// and whose it is: never a failure, a dry run, a denied or note block,
+/// and whose it is: never a failure, a denied or note block,
 /// one Jnana added to or sent, the settings sheet's, or one already joined.
 fn owner(b: &Block) -> Option<Owner> {
     if b.mark != Mark::Ok || b.from_settings || b.denied || b.agent_note || !b.joined.is_empty() {
@@ -410,7 +409,7 @@ fn owner(b: &Block) -> Option<Owner> {
     }
     match (b.run_by, b.agent.as_ref()) {
         (RunBy::You | RunBy::Assisted, None) => Some(Owner::You),
-        (RunBy::Agent, Some(a)) if !a.dry_run && a.added.is_empty() && a.sent_by.is_none() => Some(Owner::Agent(a.shown_name().to_string())),
+        (RunBy::Agent, Some(a)) if a.added.is_empty() && a.sent_by.is_none() => Some(Owner::Agent(a.shown_name().to_string())),
         _ => None,
     }
 }

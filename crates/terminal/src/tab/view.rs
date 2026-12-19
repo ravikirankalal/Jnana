@@ -165,13 +165,7 @@ fn txn_mark(state: block::TxnState) -> jnana_ui::MarkKind {
 /// The row the Commit bar sits under: the transaction's last block (the one
 /// that opened it, `from`, or any after it), else the last block.
 pub(crate) fn txn_last_block(from: Option<u64>, blocks: &[Block]) -> Option<u64> {
-    // Live QA (13 Dec, option 3): an agent's dry run inside the user's
-    // transaction is rolled back to its savepoint, so it is no row of the
-    // transaction: the bar stays under the user's own last block.
-    let dry = |x: &Block| x.agent.as_ref().is_some_and(|a| a.dry_run);
-    from.and_then(|b| blocks.iter().rev().find(|x| x.id >= b && !dry(x)).or_else(|| blocks.iter().rev().find(|x| x.id >= b)))
-        .or(blocks.last())
-        .map(|b| b.id)
+    from.and_then(|b| blocks.iter().rev().find(|x| x.id >= b)).or(blocks.last()).map(|b| b.id)
 }
 
 fn cursor_mark(color: Hsla, strong: bool) -> gpui_kit::Div {
@@ -530,7 +524,6 @@ impl TerminalTab {
         let theme = cx.theme();
         let selected = self.selected == Some(ix);
         let by = block.by();
-        let dry_run = block.agent.as_ref().is_some_and(|a| a.dry_run);
         let narrow = self.narrow();
         let margin = self.block_margin(ix, block, by, kinds, gate.is_some(), cx);
         // Phase 19: every write keeps a side bar at the margin's edge.
@@ -543,12 +536,11 @@ impl TerminalTab {
         let (query_size, query_h) = query_type(theme);
         // Canvas P8, P12–P14, P25, TX4, WR4: a line that isn't one of the
         // statements as typed (a joined BEGIN or end, a line Jnana added for
-        // an agent: the COMMIT after an allowed write, a dry run's BEGIN,
-        // preview SELECT and ROLLBACK, its savepoint lines) ends with a
+        // an agent: the COMMIT after an allowed write) ends with a
         // `-- who · when` comment. Sent on purpose (typed, the Commit bar,
         // the agent's own): highlighted SQL, the comment italic. Sent by
         // Jnana on its own: the whole line faded.
-        let notes: Vec<Option<block::LineNote>> = block.input.split('\n').enumerate().map(|(li, text)| block.line_note(li, text)).collect();
+        let notes: Vec<Option<block::LineNote>> = block.input.split('\n').map(|text| block.line_note(text)).collect();
         let shown = block.input_with_notes();
         let lines: Vec<&str> = shown.split('\n').collect();
         let styles = self.sql_styles(&shown, theme);
@@ -754,7 +746,7 @@ impl TerminalTab {
         // title bar's surface with a hairline, radius 6, 12 px in; the row
         // count, Show more and Time: inside it. Errors on a danger tint
         // (mono kept, so the caret lines up), refusals ochre, a cancelled
-        // or dry run dashed. A wide result scrolls sideways on its own, with
+        // run dashed. A wide result scrolls sideways on its own, with
         // the kit's scrollbar and a fade at the right edge.
         let has_output = shaped.is_some() || !lines.is_empty() || hidden > 0;
         let surface = has_output.then(|| {
@@ -767,7 +759,7 @@ impl TerminalTab {
                 Some(t) => (t.faint(cx), t.line(cx)),
                 None => (theme.title_bar, theme.border),
             };
-            let dashed = dry_run || block.mark == Mark::Cancelled;
+            let dashed = block.mark == Mark::Cancelled;
             // Wider than the body (the margin aside): fade the right edge.
             let room = self.columns.saturating_sub(if narrow { 6 } else { MARGIN_COLUMNS });
             let wide = self.columns > 0 && widest > room;
@@ -1631,7 +1623,7 @@ impl TerminalTab {
     ///   carries a status.
     /// - State: the glyph and words ([`Self::block_status`]).
     ///
-    /// The step line and the Dry run, Ran after your OK and Always allowed
+    /// The step line and the Ran after your OK and Always allowed
     /// tags are gone: the line under the result says them.
     ///
     /// - Waiting (phase 18, 13 Dec, the user's call): a block with a

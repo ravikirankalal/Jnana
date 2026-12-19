@@ -54,13 +54,6 @@ fn the_commit_bar_sits_under_the_transactions_last_row() {
     assert_eq!(super::txn_last_block(Some(5), &blocks), Some(5));
     assert_eq!(super::txn_last_block(None, &blocks), Some(5), "no opening row known: the last");
     assert_eq!(super::txn_last_block(Some(4), &[]), None);
-    // Live QA (13 Dec): an agent's dry run in the user's transaction is
-    // no row of it; the bar stays under the user's UPDATE.
-    let mut with_dry = blocks.clone();
-    let mut dry = agent_block(6, Some(4));
-    dry.agent.as_mut().expect("agent").dry_run = true;
-    with_dry.push(dry);
-    assert_eq!(super::txn_last_block(Some(4), &with_dry), Some(5));
 }
 
 fn agent_block(id: u64, step: Option<u32>) -> Block {
@@ -73,7 +66,6 @@ fn agent_block(id: u64, step: Option<u32>) -> Block {
         reason: "Check the server answers".into(),
         step,
         from_history: false,
-        dry_run: false,
         approved: None,
         added: Vec::new(),
         always_allowed: None,
@@ -864,7 +856,7 @@ fn a_held_agent_says_so_and_its_run_counts_the_hold(cx: &mut TestAppContext) {
 fn an_edited_ask_says_edited_and_run_by_you() {
     let mut b = Block::new(1, "shop=#".into(), "update t set n = 2 where id = 1;".into());
     b.run_by = RunBy::Assisted;
-    b.agent = Some(BlockAgent { name: "Claude Code".into(), reason: "r".into(), step: None, from_history: false, dry_run: false, approved: None, added: Vec::new(), always_allowed: None, sent_by: None, code_run: None, display: Some("Qa23Bot".into()), autocommit: None });
+    b.agent = Some(BlockAgent { name: "Claude Code".into(), reason: "r".into(), step: None, from_history: false, approved: None, added: Vec::new(), always_allowed: None, sent_by: None, code_run: None, display: Some("Qa23Bot".into()), autocommit: None });
     b.finished = None;
     assert_eq!(b.assisted_note().as_deref(), Some("-- written by Qa23Bot · run by you"));
     b.edited = true;
@@ -1186,7 +1178,6 @@ fn steps_test(cx: &mut TestAppContext, window: gpui_kit::AnyWindowHandle, tab: g
             step: Some(300),
             from_history: false,
             guest: None,
-            dry_run: false,
             approved: None,
             added: Vec::new(),
             names: Vec::new(),
@@ -1239,7 +1230,7 @@ fn steps_test(cx: &mut TestAppContext, window: gpui_kit::AnyWindowHandle, tab: g
         b.agent_note = true;
         b.mark = Mark::Ok;
         b.run_by = RunBy::Agent;
-        b.agent = Some(BlockAgent { name: "Claude Code".into(), reason: "Saved code 'Table sizes' for reuse".into(), step: None, from_history: false, dry_run: false, approved: None, added: Vec::new(), always_allowed: None, sent_by: None, code_run: Some(CodeRunStep::new("c4", 9)), display: Some("RaviBot".into()), autocommit: None });
+        b.agent = Some(BlockAgent { name: "Claude Code".into(), reason: "Saved code 'Table sizes' for reuse".into(), step: None, from_history: false, approved: None, added: Vec::new(), always_allowed: None, sent_by: None, code_run: Some(CodeRunStep::new("c4", 9)), display: Some("RaviBot".into()), autocommit: None });
         t.blocks.push(b);
         cx.notify();
         id

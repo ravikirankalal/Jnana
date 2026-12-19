@@ -185,8 +185,6 @@ pub enum AppIcon {
     Merged,
     /// Refused or not run: Lucide ban.
     Refused,
-    /// A dry run (rolled back by Jnana): Lucide flask.
-    DryRun,
     /// An agent left (its session ended): Lucide log-out.
     Left,
     /// A transaction rolled back: Lucide undo.
@@ -224,7 +222,7 @@ pub enum AppIcon {
 }
 
 impl AppIcon {
-    pub const ALL: [AppIcon; 101] = [
+    pub const ALL: [AppIcon; 100] = [
         Self::Brand,
         Self::Connections,
         Self::Release,
@@ -310,7 +308,6 @@ impl AppIcon {
         Self::Told,
         Self::Merged,
         Self::Refused,
-        Self::DryRun,
         Self::Left,
         Self::RolledBack,
         Self::Compute,
@@ -487,7 +484,6 @@ impl IconNamed for AppIcon {
             Self::Told => Lucide::MessageSquareText,
             Self::Merged => Lucide::GitMerge,
             Self::Refused => Lucide::Ban,
-            Self::DryRun => Lucide::FlaskConical,
             Self::Left => Lucide::LogOut,
             Self::RolledBack => Lucide::Undo,
             Self::Compute => Lucide::Sigma,

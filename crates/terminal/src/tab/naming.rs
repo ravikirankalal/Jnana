@@ -33,8 +33,8 @@ impl TerminalTab {
         let next = self.collab.next.as_mut();
         let agent_name = self.agent.as_ref().map(|a| a.name.to_string()).or_else(|| next.as_ref().and_then(|n| n.guest.clone())).unwrap_or_else(|| "Agent".into());
         let by_agent = next.as_ref().is_some_and(|n| n.by == RunBy::Agent);
-        let (sent, added, dry_run, ask_name) = match next {
-            Some(n) => (std::mem::take(&mut n.names), n.added.clone(), n.dry_run, n.ask_name.take()),
+        let (sent, added, ask_name) = match next {
+            Some(n) => (std::mem::take(&mut n.names), n.added.clone(), n.ask_name.take()),
             None => Default::default(),
         };
         let who = Who {
@@ -42,10 +42,8 @@ impl TerminalTab {
             agent: by_agent.then_some((agent_name.as_str(), sent.as_slice())),
             ask: ask_name.as_deref().map(|n| (n, agent_name.as_str())),
             added: &added,
-            // A dry run names itself; the real run after it takes its name.
-            dry_named: (!dry_run).then_some(&self.collab.dry_named),
         };
-        let mut plan = names::plan(input, &sql, self.engine, &who, !dry_run);
+        let mut plan = names::plan(input, &sql, self.engine, &who);
         // A name someone gave this query elsewhere (a rename in History)
         // stays: Jnana's own name never replaces it. QA Run 11b: an
         // agent's name stays the agent's; a statement the user types never
@@ -56,19 +54,6 @@ impl TerminalTab {
                 && let Some(kept) = api::kept_name(self.connection, self.engine, sql, cx).filter(|k| keeps_name(k, by_agent))
             {
                 *n = kept;
-            }
-        }
-        // A dry run's name serves the one real run after it: any agent run
-        // uses up the names kept so far (taken, or abandoned when its real
-        // run never came), and a dry run keeps its own for the next.
-        if by_agent {
-            self.collab.dry_named.clear();
-        }
-        if dry_run {
-            for (name, sql) in plan.names.iter().zip(&sql) {
-                if let (Some(n), Some(sql)) = (name, sql) {
-                    self.collab.dry_named.insert(sql_key(sql), n.clone());
-                }
             }
         }
         plan
@@ -135,7 +120,7 @@ impl TerminalTab {
     /// Renames block `block`'s query: `Some(name)` is the user's from now
     /// on; `None` (Let Jnana name it) hands it back to Jnana's name from
     /// the SQL. The block updates in place, History keeps the new name
-    /// (and so every list), and a dry run's real run takes it.
+    /// (and so every list).
     pub fn rename_block(&mut self, block: u64, name: Option<&str>, cx: &mut Context<Self>) -> Option<BlockName> {
         let engine = self.engine;
         let b = self.block_by_id_mut(block)?;
@@ -148,10 +133,6 @@ impl TerminalTab {
             None => BlockName { was: old.as_ref().map(|o| o.text.clone()), ..BlockName::new(api::generate(&sql, engine)?, NameBy::Jnana) },
         };
         b.name = Some(new.clone());
-        let dry_run = b.agent.as_ref().is_some_and(|a| a.dry_run);
-        if dry_run {
-            self.collab.dry_named.insert(sql_key(&sql), new.clone());
-        }
         api::record_rename(self.connection, engine, &sql, &new, cx);
         self.save(cx);
         cx.notify();

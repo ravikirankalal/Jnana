@@ -1,8 +1,11 @@
 //! What the agent learns about a database before it changes anything
 //! (phase 9b, docs/PHASE9.md): `describe` and `search_objects` read the
-//! catalog the sidebar and palette read; `explain` and `dry_run` run in the
-//! agent's terminal, so the user sees them like any other run. Each is a
-//! step on the Agent page.
+//! catalog the sidebar and palette read; `explain` runs in the agent's
+//! terminal, so the user sees it like any other run. Each is a step on the
+//! Agent page.
+//!
+//! Not here: running a write or its approval (`tools`, `approval`); what a
+//! statement needs (`check_tools`).
 
 use std::sync::Arc;
 
@@ -21,14 +24,13 @@ use crate::agent_steps::{AgentState, AgentSteps};
 /// Matches `search_objects` returns at most.
 const MAX_MATCHES: usize = 50;
 
-pub const TOOLS: [&str; 4] = ["describe", "search_objects", "explain", "dry_run"];
+pub const TOOLS: [&str; 3] = ["describe", "search_objects", "explain"];
 
 pub(super) async fn run(client: ClientId, tool: &str, args: &Value, t: &Target, cx: &mut AsyncApp) -> Option<Res> {
     Some(match tool {
         "describe" => describe(client, args, cx).await,
         "search_objects" => search_objects(client, args, cx).await,
         "explain" => explain(client, args, t, cx).await,
-        "dry_run" => dry_run(client, args, t, cx).await,
         _ => return None,
     })
 }
@@ -237,88 +239,6 @@ async fn explain(client: ClientId, args: &Value, t: &Target, cx: &mut AsyncApp) 
     Ok(out)
 }
 
-/// The statement inside a transaction that is rolled back: what it would
-/// change, with nothing changed. Not on a read-only connection. With a
-/// transaction open (14e) it runs under a savepoint instead, and what a
-/// savepoint can't undo is refused (`transaction_open`).
-async fn dry_run(client: ClientId, args: &Value, t: &Target, cx: &mut AsyncApp) -> Res {
-    let sql = statement(args)?;
-    let tab = cx.update(|cx| own_terminal(client, args, cx))?;
-    let (engine, open, read_only) = cx.update(|cx| {
-        let t = tab.read(cx);
-        (t.engine(), t.txn(cx).is_some(), t.agent().is_some_and(|a| a.read_only))
-    });
-    let (name, by) = super::names::fill_one(args, &sql, engine)?;
-    if read_only {
-        return Err(err(Code::ReadOnly, "this connection is read only, so even a dry run's write is refused; use explain (ask_to_run only if you want the user to run it)"));
-    }
-    if open && let Some(refusal) = in_transaction_refusal(&sql, engine) {
-        return Err(refusal);
-    }
-    if let Some(refusal) = procedural_refusal(&sql, engine) {
-        return Err(refusal);
-    }
-    let (input, added) = dry_run_input(engine, &sql, open);
-    let reason = str_arg(args, "reason").map(|r| format!("Dry run, rolled back: {r}")).unwrap_or_else(|| "Dry run, rolled back".into());
-    let mut a = with(args, &input, &reason);
-    // Activity names the statement, not the BEGIN around it.
-    a["_title"] = json!(format!("Dry run: {sql}"));
-    a["_dry_run"] = json!(true);
-    a["_names"] = json!([name]);
-    a["_named_by"] = json!([by.word()]);
-    a["_sql"] = json!(sql);
-    a["_added"] = json!(added);
-    let mut out = super::tools::run_input(client, &a, t, cx).await?;
-    if open {
-        out["savepoint"] = json!(jnana_db::DRY_RUN_SAVEPOINT);
-    }
-    Ok(out)
-}
-
-/// 14e: why `sql` can't be dry-run inside the open transaction, if it
-/// can't: it commits by itself (DDL on Oracle and MySQL…), it is
-/// transaction control, or (PostgreSQL) it can't run in a transaction.
-pub(super) fn in_transaction_refusal(sql: &str, engine: Engine) -> Option<AgentError> {
-    // None of these has a dry run outside a transaction either (check says
-    // so): the hint says run, not dry_run.
-    let refuse = |why: String, no_dry_run: &str| {
-        Some(
-            err(Code::TransactionOpen, format!("A transaction is open here, and {why}, so a dry run would end or break it."))
-                .hint(format!("commit or roll back first (or wait_transaction for the user); then run it (it can't be dry-run: {no_dry_run})")),
-        )
-    };
-    if jnana_db::commits_implicitly(sql, engine) {
-        let engine_name = match engine {
-            Engine::Oracle => "Oracle",
-            Engine::MySql => "MySQL",
-            Engine::Postgres => "PostgreSQL",
-        };
-        return refuse(format!("{} commits it on {engine_name}", jnana_db::gate::implicit_commit_verb(sql)), "it commits by itself");
-    }
-    if jnana_db::safety::classify(sql, engine) == jnana_db::StatementClass::Transaction {
-        return refuse("this statement starts, ends or marks a transaction itself".into(), "it is transaction control");
-    }
-    if let Some(verb) = jnana_db::safety::outside_transaction_verb(sql, engine) {
-        return refuse(format!("{verb} can't run inside a transaction on PostgreSQL"), "it can't run inside a transaction");
-    }
-    None
-}
-
-/// `sql` inside a transaction that is rolled back, after the SELECT of the
-/// rows it changes when it is a single-table UPDATE or DELETE (phase 10):
-/// the input, and the lines Jnana added (drawn faded, "dry run by Jnana").
-/// `in_transaction` (14e): under the savepoint `jnana_dry` instead, undone
-/// with ROLLBACK TO SAVEPOINT and released where the engine has RELEASE.
-/// `dry_run` of procedural code (a PL/SQL or DO block, a procedure call):
-/// refused, as its dry run would run it for real; `run` asks the user.
-fn procedural_refusal(sql: &str, engine: Engine) -> Option<AgentError> {
-    let what = super::check_tools::procedural_kind(sql, engine)?;
-    Some(
-        err(Code::NeedsUser, format!("{what} can't be dry-run: running it twice could repeat its side effects or commit inside it"))
-            .hint("call run: the user is asked to Run it, or Esc, with no dry run"),
-    )
-}
-
 /// The agent's `sql` ended so what follows it is a statement of its own:
 /// kept as it is after a PL/SQL block's `/` line (a `;` there would make
 /// `/;`, which runs nothing) or a `;`, else with `;` added.
@@ -326,31 +246,6 @@ pub(super) fn terminated(sql: &str) -> String {
     let s = sql.trim_end();
     let slash = s.lines().last().is_some_and(|l| l.trim() == "/");
     if slash || s.ends_with(';') { s.to_string() } else { format!("{s};") }
-}
-
-pub(super) fn dry_run_input(engine: Engine, sql: &str, in_transaction: bool) -> (String, Vec<String>) {
-    let (open, undo, release) = if in_transaction {
-        let (open, undo) = jnana_db::savepoint_wrap(engine, jnana_db::DRY_RUN_SAVEPOINT);
-        (Some(format!("{open};")), format!("{undo};"), jnana_db::savepoint_release(engine, jnana_db::DRY_RUN_SAVEPOINT).map(|r| format!("{r};")))
-    } else {
-        let begin = match engine {
-            Engine::Oracle => None,
-            Engine::MySql => Some("START TRANSACTION;".to_string()),
-            _ => Some("BEGIN;".to_string()),
-        };
-        (begin, "ROLLBACK;".to_string(), None)
-    };
-    // Live QA (13 Dec, the user's call): no preview SELECT before the write;
-    // the dry run is the write itself, undone. Its count is what the card
-    // and the agent are told.
-    let mut added: Vec<String> = open.iter().cloned().collect();
-    added.push(undo.clone());
-    added.extend(release.iter().cloned());
-    let mut lines: Vec<String> = open.into_iter().collect();
-    lines.push(terminated(sql));
-    lines.push(undo);
-    lines.extend(release);
-    (lines.join("\n"), added)
 }
 
 /// The schemas `tools/list` gives, after phase 8's and the collab tools.
@@ -385,13 +280,6 @@ pub fn tool_list() -> Vec<Value> {
                 "file": { "type": ["integer", "string"], "description": "Instead of sql: a file tab (handle f1, id, path or title); with statement, plans that statement of it." },
                 "statement": { "type": "integer", "description": "With file: which statement (1-based)." },
             } },
-        }),
-        json!({
-            "name": "dry_run",
-            "description": "Runs one write and undoes it, in your terminal: the user sees what it would change (rows affected, RETURNING output), and nothing changes. Outside a transaction it runs inside BEGIN and ROLLBACK; while the terminal has a transaction open, under the savepoint jnana_dry (ROLLBACK TO SAVEPOINT, and RELEASE where the engine has it), so the open transaction keeps its earlier writes and loses nothing of the dry run. A statement a savepoint can't undo is refused there with transaction_open: DDL that commits implicitly (Oracle, MySQL), COMMIT, ROLLBACK or SAVEPOINT, and on PostgreSQL VACUUM and the like. name is the write's name, as for run (optional: Jnana names it when you leave it out); the real run takes the same name. Refused on a read-only connection. Returns the block like run.",
-            "inputSchema": { "type": "object", "properties": {
-                "sql": { "type": "string" }, "name": super::names::schema(), "terminal": terminal, "reason": reason,
-            }, "required": ["sql"] },
         }),
     ]
 }
@@ -434,76 +322,16 @@ mod tests {
         assert_eq!(default_json(Some("0")), Some(json!("0")));
     }
 
-    /// P0: a PL/SQL block ends with its / line, never "/;" (which ran
-    /// nothing and skipped the dry run); ROLLBACK follows on its own line.
-    /// SAFETY: dry_run never runs procedural code (its dry run is a real
-    /// run); it says to call run, which asks the user.
+    /// A PL/SQL block ends with its / line, never "/;" (which ran nothing).
     #[test]
-    fn dry_run_refuses_procedural_code() {
-        let e = procedural_refusal("BEGIN\n  UPDATE orders SET note = 'x' WHERE id = 1;\n  COMMIT;\nEND;\n/", Engine::Oracle).expect("refused");
-        assert_eq!(e.code, Code::NeedsUser);
-        assert!(e.message.starts_with("A PL/SQL block can't be dry-run"), "{}", e.message);
-        assert!(e.hint.as_deref().is_some_and(|h| h.contains("call run")));
-        assert!(procedural_refusal("DO $$ BEGIN PERFORM 1; END $$", Engine::Postgres).is_some());
-        assert!(procedural_refusal("CALL archive_orders(2024)", Engine::MySql).is_some());
-        assert!(procedural_refusal("UPDATE orders SET note = 'x' WHERE id = 1", Engine::Oracle).is_none());
-    }
-
-    #[test]
-    fn a_plsql_dry_run_keeps_its_slash_and_rolls_back() {
-        let block = "BEGIN\n  UPDATE orders SET note = 'x' WHERE id = 1;\nEND;\n/";
-        let (input, added) = dry_run_input(Engine::Oracle, block, false);
-        assert!(input.ends_with("END;\n/\nROLLBACK;"), "{input}");
-        assert!(!input.contains("/;"), "{input}");
-        assert_eq!(added, vec!["ROLLBACK;".to_string()]);
-        // As approval passes it: the agent's text with a trailing ; trimmed.
-        let body = format!("{block}\n").trim().trim_end_matches(';').trim().to_string();
-        assert!(dry_run_input(Engine::Oracle, &body, false).0.ends_with("END;\n/\nROLLBACK;"));
+    fn a_plsql_block_keeps_its_slash() {
         assert_eq!(terminated("UPDATE t SET a = 1"), "UPDATE t SET a = 1;");
         assert_eq!(terminated("UPDATE t SET a = 1;  "), "UPDATE t SET a = 1;");
         assert_eq!(terminated("BEGIN NULL; END;\n  /  "), "BEGIN NULL; END;\n  /");
-        let (pg, _) = dry_run_input(Engine::Postgres, "UPDATE t SET a = 1 WHERE id = 2", false);
-        assert!(pg.starts_with("BEGIN;") && pg.ends_with("UPDATE t SET a = 1 WHERE id = 2;\nROLLBACK;"), "{pg}");
-        // Live QA (13 Dec): no preview SELECT is added before the write.
-        assert_eq!(pg, "BEGIN;\nUPDATE t SET a = 1 WHERE id = 2;\nROLLBACK;");
-        let (in_txn, added) = dry_run_input(Engine::Postgres, "DELETE FROM t WHERE id = 2", true);
-        assert!(!in_txn.contains("SELECT"), "{in_txn}");
-        assert!(added.iter().all(|l| !l.starts_with("SELECT")), "{added:?}");
-    }
-
-    /// 14e: inside an open transaction, a dry run refuses what a savepoint
-    /// can't undo, with transaction_open.
-    #[test]
-    fn a_dry_run_in_a_transaction_refuses_what_ends_it() {
-        let refused = [
-            ("CREATE TABLE t (id int)", Engine::Oracle, "commits it on Oracle"),
-            ("ALTER TABLE orders ADD note varchar(20)", Engine::MySql, "commits it on MySQL"),
-            ("COMMIT", Engine::Postgres, "starts, ends or marks a transaction"),
-            ("ROLLBACK", Engine::Oracle, ""),
-            ("START TRANSACTION", Engine::MySql, ""),
-            ("VACUUM orders", Engine::Postgres, "can't run inside a transaction on PostgreSQL"),
-        ];
-        for (sql, engine, why) in refused {
-            let e = in_transaction_refusal(sql, engine).unwrap_or_else(|| panic!("{sql} on {engine:?} is refused"));
-            assert_eq!(e.code, Code::TransactionOpen, "{sql}");
-            assert!(e.message.contains(why), "{sql}: {}", e.message);
-            assert!(e.hint.as_deref().is_some_and(|h| h.contains("wait_transaction")), "{sql}");
-            // check says it has no dry run: the hint never says dry_run it.
-            let hint = e.hint.as_deref().unwrap();
-            assert!(hint.contains("then run it (it can't be dry-run") && !hint.contains("dry_run it"), "{sql}: {hint}");
-        }
-        for (sql, engine) in [
-            ("UPDATE orders SET status = 'x' WHERE id = 1", Engine::Postgres),
-            ("CREATE TABLE t (id int)", Engine::Postgres),
-            ("DELETE FROM orders WHERE id = 1", Engine::Oracle),
-            ("INSERT INTO orders (id) VALUES (1)", Engine::MySql),
-        ] {
-            assert!(in_transaction_refusal(sql, engine).is_none(), "{sql} on {engine:?} runs under the savepoint");
-        }
     }
 
     #[test]
-    fn explain_and_dry_run_need_one_statement() {
+    fn explain_needs_one_statement() {
         for args in [json!({}), json!({ "sql": "  " }), json!({ "sql": " ; " })] {
             let e = statement(&args).unwrap_err();
             assert_eq!((e.code, e.hint.as_deref()), (Code::BadArgs, Some("argument: sql")), "{args}");

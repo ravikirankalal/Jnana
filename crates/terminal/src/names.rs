@@ -10,13 +10,11 @@
 //!   as is; any other comment above: no name; nothing above: Jnana's name
 //!   from the SQL (when Preferences › Name queries in the terminal is on).
 //! - Commands (`\d`, SET, SHOW, settings) and BEGIN / COMMIT / ROLLBACK: no
-//!   name; nor Jnana's own lines around a dry run.
-//! - A dry run, then the real run: the same name on both.
+//!   name; nor the lines Jnana adds around an agent's statement.
 //!
 //! The pure planning here is tested on its own; [`api`] is the one place
 //! that reaches other owners' Phase 12 APIs.
 
-use std::collections::HashMap;
 use std::ops::Range;
 
 use jnana_db::Engine;
@@ -39,11 +37,8 @@ pub struct Who<'a> {
     /// An ask to run waits: the name the agent put in the prompt, and the
     /// agent's name. Running it unchanged keeps the agent's name.
     pub ask: Option<(&'a str, &'a str)>,
-    /// Lines Jnana added around a dry run (never named).
+    /// Lines Jnana added around the agent's statement (never named).
     pub added: &'a [String],
-    /// Names of earlier dry runs, by statement (the real run takes the
-    /// same name).
-    pub dry_named: Option<&'a HashMap<String, BlockName>>,
 }
 
 /// What an input's statements are called, and whether it splits into one
@@ -58,9 +53,9 @@ pub struct Plan {
 }
 
 /// Plans names for `input`, parsed into steps whose SQL is `sql` (`None`
-/// for a step that isn't SQL). `split`: whether several statements may
-/// become several blocks (not for a dry run or the settings sheet).
-pub fn plan(input: &str, sql: &[Option<&str>], engine: Engine, who: &Who, split: bool) -> Plan {
+/// for a step that isn't SQL). Several statements of the sender's own become
+/// one block each (not for the settings sheet, which the caller leaves out).
+pub fn plan(input: &str, sql: &[Option<&str>], engine: Engine, who: &Who) -> Plan {
     let ranges = jnana_db::sql::split_with_ranges(input, engine);
     let sql_steps = sql.iter().filter(|s| s.is_some()).count();
     // The statements' places in the input, when the splitter and the
@@ -88,17 +83,11 @@ pub fn plan(input: &str, sql: &[Option<&str>], engine: Engine, who: &Who, split:
     // stay in the block of the statement they serve; only the sender's own
     // statements split it.
     let own = sql.iter().flatten().filter(|t| !who.added.iter().any(|a| sql_key(a) == sql_key(t))).count();
-    let pieces = (split && own >= 2 && sql_steps == sql.len() && ranges.len() == sql_steps).then(|| pieces(input, &ranges, engine));
+    let pieces = (own >= 2 && sql_steps == sql.len() && ranges.len() == sql_steps).then(|| pieces(input, &ranges, engine));
     Plan { names, pieces }
 }
 
 fn name_one(input: &str, start: Option<usize>, sql: &str, engine: Engine, who: &Who, i: usize) -> Option<BlockName> {
-    // The real run after a dry run: the user's rename of the dry run (made
-    // before answering) wins; otherwise the agent's own name for this run
-    // does, as any other run.
-    if let Some(n) = who.dry_named.and_then(|m| m.get(&sql_key(sql))).filter(|n| n.by == NameBy::User || who.agent.is_none()) {
-        return Some(n.clone());
-    }
     if let Some((agent, sent)) = who.agent {
         let sent = sent.get(i).or(if sent.len() == 1 { sent.first() } else { None });
         return match sent.map(|s| clean(s)).filter(|s| !s.is_empty()) {
@@ -346,11 +335,11 @@ mod ask_name_tests {
         let who = Who { names_on: true, ask: Some(("Mark 1042 shipped", "Qa26Bot")), ..Who::default() };
         let agent = Some(BlockName::new("Mark 1042 shipped", NameBy::Agent("Qa26Bot".into())));
         let as_asked = "-- jnana: Mark 1042 shipped\nupdate orders set value = 1 where id = 1042;";
-        assert_eq!(plan(as_asked, &[Some("update orders set value = 1 where id = 1042")], Engine::Postgres, &who, true).names, vec![agent.clone()]);
+        assert_eq!(plan(as_asked, &[Some("update orders set value = 1 where id = 1042")], Engine::Postgres, &who).names, vec![agent.clone()]);
         let edited = "update orders set value = 2 where id = 1042;";
-        assert_eq!(plan(edited, &[Some("update orders set value = 2 where id = 1042")], Engine::Postgres, &who, true).names, vec![agent], "not \"Value\"");
+        assert_eq!(plan(edited, &[Some("update orders set value = 2 where id = 1042")], Engine::Postgres, &who).names, vec![agent], "not \"Value\"");
         let renamed = "-- jnana: My fix\nupdate orders set value = 2 where id = 1042;";
-        assert_eq!(plan(renamed, &[Some("update orders set value = 2 where id = 1042")], Engine::Postgres, &who, true).names, vec![Some(BlockName::new("My fix", NameBy::User))]);
+        assert_eq!(plan(renamed, &[Some("update orders set value = 2 where id = 1042")], Engine::Postgres, &who).names, vec![Some(BlockName::new("My fix", NameBy::User))]);
     }
 }
 
@@ -395,39 +384,22 @@ mod tests {
     fn plans_split_only_plain_statements() {
         let who = Who { names_on: false, ..Who::default() };
         let input = "select 1;\nselect 2;";
-        let p = plan(input, &[Some("select 1"), Some("select 2")], Engine::Postgres, &who, true);
+        let p = plan(input, &[Some("select 1"), Some("select 2")], Engine::Postgres, &who);
         assert_eq!(p.pieces.as_ref().map(Vec::len), Some(2));
         assert_eq!(p.names, vec![None, None], "naming off: no names for typed statements");
-        // Not split: a dry run, or a client command among them.
-        assert_eq!(plan(input, &[Some("select 1"), Some("select 2")], Engine::Postgres, &who, false).pieces, None);
-        assert_eq!(plan("select 1;\n\\x", &[Some("select 1"), None], Engine::Postgres, &who, true).pieces, None);
+        // Not split: a client command among them.
+        assert_eq!(plan("select 1;\n\\x", &[Some("select 1"), None], Engine::Postgres, &who).pieces, None);
     }
 
     #[test]
     fn agents_name_theirs_and_commands_and_added_lines_are_skipped() {
         let sent = vec!["Put customer 4410’s pending orders on hold".to_string()];
-        let added = vec!["BEGIN;".to_string(), "ROLLBACK;".to_string()];
+        let added = vec!["COMMIT;".to_string()];
         let who = Who { names_on: false, agent: Some(("Claude Code", &sent)), added: &added, ..Who::default() };
-        let input = "BEGIN;\nupdate orders set status = 'on_hold' where customer_id = 4410;\nROLLBACK;";
-        let p = plan(input, &[Some("BEGIN"), Some("update orders set status = 'on_hold' where customer_id = 4410"), Some("ROLLBACK")], Engine::Postgres, &who, false);
-        assert_eq!(p.names[0], None);
-        assert_eq!(p.names[1], Some(BlockName::new(sent[0].clone(), NameBy::Agent("Claude Code".into()))));
-        assert_eq!(p.names[2], None);
-        // The real run after it takes the dry run's name, even one the user changed.
-        let mut dry = HashMap::new();
-        dry.insert(sql_key("update orders set status = 'on_hold' where customer_id = 4410"), BlockName::new("Hold 4410", NameBy::User));
-        let other = vec!["Something else".to_string()];
-        let who = Who { agent: Some(("Claude Code", &other)), dry_named: Some(&dry), ..Who::default() };
-        let p = plan("update orders set status = 'on_hold' where customer_id = 4410;", &[Some("update orders set status = 'on_hold' where customer_id = 4410")], Engine::Postgres, &who, true);
-        assert_eq!(p.names, vec![Some(BlockName::new("Hold 4410", NameBy::User))]);
-        // A stale dry-run name the agent gave never overrides the name it
-        // sends now (retest 3: "Final rows…" over "All rows…").
-        let sql = "SELECT * FROM jnana_b ORDER BY id";
-        let mut stale = HashMap::new();
-        stale.insert(sql_key(sql), BlockName::new("Final rows of jnana_b", NameBy::Agent("Claude Code".into())));
-        let now = vec!["All rows of jnana_b".to_string()];
-        let who = Who { agent: Some(("Claude Code", &now)), dry_named: Some(&stale), ..Who::default() };
-        let p = plan(&format!("{sql};"), &[Some(sql)], Engine::Postgres, &who, true);
-        assert_eq!(p.names, vec![Some(BlockName::new("All rows of jnana_b", NameBy::Agent("Claude Code".into())))]);
+        let input = "update orders set status = 'on_hold' where customer_id = 4410;\nCOMMIT;";
+        let p = plan(input, &[Some("update orders set status = 'on_hold' where customer_id = 4410"), Some("COMMIT")], Engine::Postgres, &who);
+        assert_eq!(p.names[0], Some(BlockName::new(sent[0].clone(), NameBy::Agent("Claude Code".into()))));
+        assert_eq!(p.names[1], None);
+        assert_eq!(p.pieces, None, "Jnana's COMMIT stays in the statement's block");
     }
 }

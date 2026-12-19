@@ -144,17 +144,7 @@ pub(super) fn on_registry(event: &RegistryEvent, t: &Target, cx: &mut App) {
                             && jnana_db::AllowKind::is_commit(&b.input, engine)
                     })
                 });
-            // A dry run's own BEGIN … ROLLBACK is no transaction of the
-            // agent's: never `last` (live retest 3: the dry run's rollback
-            // read as how the agent's last transaction ended).
-            let dry_run = agent_running
-                && terminal_of(*key, t, cx).is_some_and(|tab| {
-                    tab.read(cx).blocks().last().is_some_and(|b| b.agent.as_ref().is_some_and(|a| a.dry_run || a.reason.starts_with("Undo the dry run")))
-                });
             let seen = cx.default_global::<Txns>().open.remove(key);
-            if dry_run {
-                return;
-            }
             // Only the counts of the transaction that ended.
             let seen = seen.filter(|s| s.txn == ending.txn());
             let at = chrono::Local::now();
@@ -715,13 +705,11 @@ fn no_transaction(last: Option<Ended>, saved_since: usize, since: Option<chrono:
 }
 
 /// The writes in `tab` that finished after `after` (all of them when
-/// `None`), not dry runs: with no transaction open now, each was saved as
-/// it ran.
+/// `None`): with no transaction open now, each was saved as it ran.
 fn writes_after(tab: &Entity<TerminalTab>, after: Option<chrono::DateTime<chrono::Local>>, cx: &App) -> usize {
     tab.read(cx)
         .blocks()
         .iter()
-        .filter(|b| b.agent.as_ref().is_none_or(|a| !a.dry_run))
         .filter(|b| b.rows_changed().is_some())
         .filter(|b| match (b.finished, after) {
             (Some(f), Some(a)) => f > a,

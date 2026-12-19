@@ -617,7 +617,7 @@ pub(crate) fn failure_of(v: &Value) -> Value {
         }
         return e;
     }
-    let failed = |b: &&Value| b.get("error").is_some_and(|e| !e.is_null()) || matches!(b.get("status").and_then(Value::as_str), Some("failed" | "error" | "dry_run_failed" | "incomplete"));
+    let failed = |b: &&Value| b.get("error").is_some_and(|e| !e.is_null()) || matches!(b.get("status").and_then(Value::as_str), Some("failed" | "error" | "incomplete"));
     if let Some(b) = v.get("blocks").and_then(Value::as_array).and_then(|bs| bs.iter().find(failed)) {
         let mut e = b.get("error").filter(|e| !e.is_null()).cloned().unwrap_or_else(|| json!({ "status": b.get("status") }));
         if let (Some(o), Some(n)) = (e.as_object_mut(), b.get("block")) {
@@ -664,7 +664,7 @@ pub(crate) fn request_end(answer: &Result<Value, AgentError>) -> (StepEnd, Optio
 /// terminator", an `error` in the answer or one of its blocks); else done.
 pub(crate) fn step_end_of(v: &Value, stopping: bool) -> StepEnd {
     let status = v.get("status").and_then(Value::as_str).unwrap_or_default();
-    let has_error = |x: &Value| x.get("error").is_some_and(|e| !e.is_null()) || matches!(x.get("status").and_then(Value::as_str), Some("failed" | "error" | "dry_run_failed" | "incomplete" | "refused" | "cancelled"));
+    let has_error = |x: &Value| x.get("error").is_some_and(|e| !e.is_null()) || matches!(x.get("status").and_then(Value::as_str), Some("failed" | "error" | "incomplete" | "refused" | "cancelled"));
     let blocks: &[Value] = v.get("blocks").and_then(Value::as_array).map(Vec::as_slice).unwrap_or_default();
     let failed: Vec<&Value> = std::iter::once(v).chain(blocks.iter()).filter(|x| has_error(x)).collect();
     if waits_for_user(v) && !stopping {

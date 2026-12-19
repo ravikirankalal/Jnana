@@ -1200,14 +1200,14 @@ mod tests {
     }
 
     #[test]
-    fn a_dry_run_rewound_to_nothing_is_not_uncounted() {
+    fn a_write_rewound_to_nothing_is_not_uncounted() {
         let engine = Engine::Postgres;
         let mut h = Harness::new();
         h.checked("BEGIN", engine, true, 0, ServerTxn::None);
-        h.checked("SAVEPOINT jnana_dry", engine, true, 0, ServerTxn::None);
+        h.checked("SAVEPOINT sp_user", engine, true, 0, ServerTxn::None);
         h.checked("INSERT INTO t VALUES (1)", engine, true, 1, ServerTxn::Open { wrote: true });
-        h.checked("ROLLBACK TO SAVEPOINT jnana_dry", engine, true, 0, ServerTxn::Open { wrote: true });
-        h.checked("RELEASE SAVEPOINT jnana_dry", engine, true, 0, ServerTxn::Open { wrote: true });
+        h.checked("ROLLBACK TO SAVEPOINT sp_user", engine, true, 0, ServerTxn::Open { wrote: true });
+        h.checked("RELEASE SAVEPOINT sp_user", engine, true, 0, ServerTxn::Open { wrote: true });
         h.checked("SELECT 1", engine, true, 0, ServerTxn::Open { wrote: true });
         let t = h.txn();
         assert_eq!((t.writes.len(), t.uncounted()), (0, false), "the server's id comes from the undone write");
@@ -1258,13 +1258,13 @@ mod tests {
             let t = h.txn();
             let a = t.writes.clone();
             assert_eq!((t.writes.len(), t.rows_changed), (1, 1), "{engine:?}");
-            // The dry run: savepoint, writes, back to it, release.
-            h.user("SAVEPOINT jnana_dry", engine, 0);
+            // Savepoint, writes, back to it, release.
+            h.user("SAVEPOINT jnana_sp", engine, 0);
             h.run("UPDATE t SET a = 2", engine, Origin::Internal, true, 5);
             h.user("DELETE FROM t", engine, 3);
             let during = h.txn();
             assert_eq!((during.writes.len(), during.rows_changed), (3, 9), "{engine:?}");
-            h.user("ROLLBACK TO SAVEPOINT jnana_dry", engine, 0);
+            h.user("ROLLBACK TO SAVEPOINT jnana_sp", engine, 0);
             let after = h.txn();
             assert_eq!(after.id, t.id, "{engine:?}: still the same transaction");
             assert_eq!((after.writes.len(), after.rows_changed), (1, 1), "{engine:?}");
@@ -1273,7 +1273,7 @@ mod tests {
             assert_eq!(during.writes.to_vec().len(), 3, "{engine:?}");
             assert_eq!(a.to_vec().len(), 1);
             if engine != Engine::Oracle {
-                h.user("RELEASE SAVEPOINT jnana_dry", engine, 0);
+                h.user("RELEASE SAVEPOINT jnana_sp", engine, 0);
             }
             // A write after the rollback counts, and old snapshots still read.
             h.user("INSERT INTO t VALUES (2)", engine, 1);
@@ -1282,7 +1282,7 @@ mod tests {
             // Released: rolling back to it again changes nothing (the
             // server refuses it; a successful one has no mark to go to).
             if engine != Engine::Oracle {
-                h.user("ROLLBACK TO SAVEPOINT jnana_dry", engine, 0);
+                h.user("ROLLBACK TO SAVEPOINT jnana_sp", engine, 0);
                 assert_eq!(h.txn().writes.len(), 2, "{engine:?}");
             }
         }
@@ -1332,10 +1332,10 @@ mod tests {
         let mut h = Harness::new();
         h.user("BEGIN", engine, 0);
         h.user("CREATE TABLE kept (id int)", engine, 0);
-        h.user("SAVEPOINT jnana_dry", engine, 0);
-        h.user("CREATE TABLE dry (id int)", engine, 0);
-        h.user("ROLLBACK TO SAVEPOINT jnana_dry", engine, 0);
-        h.user("RELEASE SAVEPOINT jnana_dry", engine, 0);
+        h.user("SAVEPOINT jnana_sp", engine, 0);
+        h.user("CREATE TABLE undone (id int)", engine, 0);
+        h.user("ROLLBACK TO SAVEPOINT jnana_sp", engine, 0);
+        h.user("RELEASE SAVEPOINT jnana_sp", engine, 0);
         let e = h.user("COMMIT", engine, 0);
         let ddl: Vec<_> = e.iter().filter_map(|e| match e {
             SessionEvent::DdlExecuted { statement } => Some(statement.as_str()),
@@ -1347,8 +1347,8 @@ mod tests {
     #[test]
     fn savepoint_statements_are_read() {
         use SavepointOp::*;
-        assert_eq!(SavepointOp::of("SAVEPOINT jnana_dry"), Some(Set("JNANA_DRY".into())));
-        assert_eq!(SavepointOp::of("rollback to savepoint jnana_dry"), Some(RollbackTo("JNANA_DRY".into())));
+        assert_eq!(SavepointOp::of("SAVEPOINT jnana_sp"), Some(Set("JNANA_SP".into())));
+        assert_eq!(SavepointOp::of("rollback to savepoint jnana_sp"), Some(RollbackTo("JNANA_SP".into())));
         assert_eq!(SavepointOp::of("ROLLBACK WORK TO x"), Some(RollbackTo("X".into())));
         assert_eq!(SavepointOp::of("ROLLBACK TRANSACTION TO SAVEPOINT x"), Some(RollbackTo("X".into())));
         assert_eq!(SavepointOp::of("RELEASE SAVEPOINT x"), Some(Release("X".into())));

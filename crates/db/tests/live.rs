@@ -2804,11 +2804,15 @@ fn live_oracle_tab_dbms_output() {
     });
 }
 
-/// Phase 14e: a dry run inside an open transaction. Write A, open the
+/// The user's own savepoint inside an open transaction. Write A, open the
 /// savepoint, write B, roll back to it: A is still there (in the same
-/// transaction, which stays open) and B is gone. Each statement is sent as
-/// the dry run sends it, one at a time, with Jnana's savepoint text.
-async fn savepoint_dry_run(engine: Engine) {
+/// transaction, which stays open) and B is gone, and the session's counts
+/// follow. Each statement is sent one at a time.
+async fn user_savepoint(engine: Engine) {
+    let open = "SAVEPOINT sp_user".to_string();
+    let undo = "ROLLBACK TO SAVEPOINT sp_user".to_string();
+    // Oracle has no RELEASE.
+    let release: Option<String> = (engine != Engine::Oracle).then(|| "RELEASE SAVEPOINT sp_user".to_string());
     let what = engine.label();
     let admin = step("connect", Connection::open(profile(engine), ActivityLog::default())).await.expect("connect");
     scratch(&admin, engine, "jnana_sp").await;
@@ -2826,16 +2830,15 @@ async fn savepoint_dry_run(engine: Engine) {
     let counts = |c: &Connection| c.snapshot().txn.map(|t| (t.writes.len(), t.rows_changed)).expect("a transaction is open");
     assert_eq!(counts(&conn), (1, 1), "{what}: A counted");
 
-    // The dry run: savepoint, B, back to the savepoint.
-    let (open, undo) = jnana_db::savepoint_wrap(engine, jnana_db::DRY_RUN_SAVEPOINT);
+    // Savepoint, B, back to the savepoint.
     one(&conn, &open, 0).await;
     assert_eq!(affected(&one(&conn, "INSERT INTO jnana_sp (id, v) VALUES (11, 11)", 0).await), 1, "{what}: B");
     assert_eq!(affected(&one(&conn, "UPDATE jnana_sp SET v = -1 WHERE id IN (1, 10)", 0).await), 2, "{what}: B updates");
     assert_eq!(count(&conn, &count_of(11)).await, "1", "{what}: B is visible before the undo");
     assert_eq!(counts(&conn), (3, 4), "{what}: B counted while it lasts");
     one(&conn, &undo, 0).await;
-    if let Some(release) = jnana_db::savepoint_release(engine, jnana_db::DRY_RUN_SAVEPOINT) {
-        one(&conn, &release, 0).await;
+    if let Some(release) = &release {
+        one(&conn, release, 0).await;
     }
 
     // A is still there, B and its update are gone, the transaction is open.
@@ -2846,42 +2849,42 @@ async fn savepoint_dry_run(engine: Engine) {
     assert_eq!(count(&conn, "SELECT count(*) FROM jnana_sp WHERE v = -1").await, "0", "{what}: B's update is gone");
     assert_eq!(count(&admin, &count_of(10)).await, "0", "{what}: A is not committed yet");
 
-    // A second dry run with the same name works (nothing lingers in the way).
+    // A second savepoint of the same name works (nothing lingers in the way).
     one(&conn, &open, 0).await;
     one(&conn, "DELETE FROM jnana_sp WHERE id = 10", 0).await;
     one(&conn, &undo, 0).await;
-    if let Some(release) = jnana_db::savepoint_release(engine, jnana_db::DRY_RUN_SAVEPOINT) {
-        one(&conn, &release, 0).await;
+    if let Some(release) = &release {
+        one(&conn, release, 0).await;
     }
-    assert_eq!(count(&conn, &count_of(10)).await, "1", "{what}: A survives a second dry run");
-    assert_eq!(counts(&conn), (1, 1), "{what}: the second dry run did not count");
+    assert_eq!(count(&conn, &count_of(10)).await, "1", "{what}: A survives a second rollback-to");
+    assert_eq!(counts(&conn), (1, 1), "{what}: the second rollback-to did not count");
 
     // PostgreSQL's DDL is transactional: a table created under the savepoint
-    // goes with it. (On MySQL and Oracle it would commit A: refused there.)
+    // goes with it. (On MySQL and Oracle it would commit A.)
     if engine == Engine::Postgres {
         assert!(!jnana_db::commits_implicitly("CREATE TABLE jnana_sp_ddl (id int)", engine));
         one(&conn, &open, 0).await;
         one(&conn, "CREATE TABLE jnana_sp_ddl (id int)", 0).await;
         one(&conn, &undo, 0).await;
-        one(&conn, "RELEASE SAVEPOINT jnana_dry", 0).await;
+        one(&conn, "RELEASE SAVEPOINT sp_user", 0).await;
         assert_eq!(count(&conn, "SELECT count(*) FROM pg_tables WHERE tablename = 'jnana_sp_ddl'").await, "0", "{what}: DDL undone");
-        assert_eq!(count(&conn, &count_of(10)).await, "1", "{what}: A survives the DDL dry run");
-        assert_eq!(counts(&conn), (1, 1), "{what}: the DDL dry run did not count");
+        assert_eq!(count(&conn, &count_of(10)).await, "1", "{what}: A survives the DDL rollback-to");
+        assert_eq!(counts(&conn), (1, 1), "{what}: the DDL rollback-to did not count");
     } else {
-        assert!(jnana_db::commits_implicitly("CREATE TABLE jnana_sp_ddl (id int)", engine), "{what}: DDL is refused here");
+        assert!(jnana_db::commits_implicitly("CREATE TABLE jnana_sp_ddl (id int)", engine), "{what}: DDL commits here");
     }
 
-    // A failed statement under the savepoint: the undo recovers the
+    // A failed statement under the savepoint: the rollback-to recovers the
     // transaction (PostgreSQL marks it aborted until then).
     one(&conn, &open, 0).await;
     let r = one(&conn, "INSERT INTO jnana_sp (id, v) VALUES (1, 1)", 0).await;
     assert!(!error(&r).is_empty(), "{what}: the duplicate key fails");
     one(&conn, &undo, 0).await;
-    if let Some(release) = jnana_db::savepoint_release(engine, jnana_db::DRY_RUN_SAVEPOINT) {
-        one(&conn, &release, 0).await;
+    if let Some(release) = &release {
+        one(&conn, release, 0).await;
     }
-    assert_eq!(count(&conn, &count_of(10)).await, "1", "{what}: A survives a failed dry run");
-    assert_eq!(counts(&conn), (1, 1), "{what}: the failed dry run did not count");
+    assert_eq!(count(&conn, &count_of(10)).await, "1", "{what}: A survives a failed statement");
+    assert_eq!(counts(&conn), (1, 1), "{what}: the failed statement did not count");
 
     if let Some(t) = conn.snapshot().txn {
         step("rollback", conn.rollback(t.id)).await.expect("rollback");
@@ -2892,15 +2895,15 @@ async fn savepoint_dry_run(engine: Engine) {
 }
 
 #[test]
-fn live_savepoint_dry_run() {
+fn live_user_savepoint() {
     if !enabled() {
         return;
     }
     block_on(async {
-        savepoint_dry_run(Engine::Postgres).await;
-        savepoint_dry_run(Engine::MySql).await;
+        user_savepoint(Engine::Postgres).await;
+        user_savepoint(Engine::MySql).await;
         if oracle_up() {
-            savepoint_dry_run(Engine::Oracle).await;
+            user_savepoint(Engine::Oracle).await;
         }
     });
 }

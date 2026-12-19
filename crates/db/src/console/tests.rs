@@ -389,13 +389,6 @@ fn sqlplus_splits_statements_on_one_line() {
 }
 
 #[test]
-fn sqlplus_dry_run_wrap_around_a_one_line_script() {
-    let (open, undo) = crate::savepoint_wrap(Engine::Oracle, crate::DRY_RUN_SAVEPOINT);
-    let wrapped = format!("{open};\nUPDATE t SET a = 1 WHERE id = 1; UPDATE t SET a = 2 WHERE id = 2;\n{undo};");
-    assert_eq!(ora_sql(&wrapped), [open.as_str(), "UPDATE t SET a = 1 WHERE id = 1", "UPDATE t SET a = 2 WHERE id = 2", undo.as_str()]);
-}
-
-#[test]
 fn sqlplus_keeps_semicolons_of_blocks_strings_comments_and_commands() {
     // PL/SQL: one block, its inner `;` kept, run at `/`.
     assert_eq!(ora_sql("BEGIN x := 1; y := 2; END;\n/"), ["BEGIN x := 1; y := 2; END;"]);

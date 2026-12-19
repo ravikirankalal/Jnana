@@ -65,14 +65,13 @@ pub(crate) enum AlwaysOffer {
 }
 
 /// Whether the real-run card offers Always allow for its statement of
-/// `kind` (`None`: nothing it writes). Never on the dry-run question, nor
-/// where the agent already writes without asking (`ask_writes` false;
-/// `None`: a guest run, where the app decides). The same on every
-/// connection, Production included (the user's call: agent access is
-/// uniform).
-pub(crate) fn always_offer(dry_ask: bool, ask_writes: Option<bool>, kind: Option<AllowKind>) -> AlwaysOffer {
+/// `kind` (`None`: nothing it writes). Never where the agent already writes
+/// without asking (`ask_writes` false; `None`: a guest run, where the app
+/// decides). The same on every connection, Production included (the user's
+/// call: agent access is uniform).
+pub(crate) fn always_offer(ask_writes: Option<bool>, kind: Option<AllowKind>) -> AlwaysOffer {
     let Some(kind) = kind else { return AlwaysOffer::Hidden };
-    if dry_ask || ask_writes == Some(false) {
+    if ask_writes == Some(false) {
         return AlwaysOffer::Hidden;
     }
     AlwaysOffer::Offer(kind)
@@ -287,11 +286,10 @@ mod tests {
     fn the_card_offers_always_allow_only_for_one_kind() {
         let e = Some(AllowKind::Writes);
         // The same on every connection, Production included.
-        assert_eq!(always_offer(false, Some(true), e), AlwaysOffer::Offer(AllowKind::Writes));
-        assert_eq!(always_offer(false, Some(true), None), AlwaysOffer::Hidden, "nothing it writes");
-        assert_eq!(always_offer(true, Some(true), e), AlwaysOffer::Hidden, "never on the dry-run question");
-        assert_eq!(always_offer(false, Some(false), e), AlwaysOffer::Hidden, "already read and write");
-        assert_eq!(always_offer(false, None, e), AlwaysOffer::Offer(AllowKind::Writes), "a guest run: the app decides");
+        assert_eq!(always_offer(Some(true), e), AlwaysOffer::Offer(AllowKind::Writes));
+        assert_eq!(always_offer(Some(true), None), AlwaysOffer::Hidden, "nothing it writes");
+        assert_eq!(always_offer(Some(false), e), AlwaysOffer::Hidden, "already read and write");
+        assert_eq!(always_offer(None, e), AlwaysOffer::Offer(AllowKind::Writes), "a guest run: the app decides");
     }
 
     #[test]

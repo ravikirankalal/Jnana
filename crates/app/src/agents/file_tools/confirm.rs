@@ -3,7 +3,7 @@
 //! statement that commits by itself: which statement the gate would ask
 //! about, the reasons sent with a statement as already answered, what
 //! `run_file` says of a statement that needed a confirmation), and the one
-//! approval card that covers a file's writes (no dry run for files; the
+//! approval card that covers a file's writes (the
 //! agent's reply when it ended without running anything). The agent never
 //! applies what the user is asked to decide.
 //!
@@ -22,13 +22,9 @@ use crate::agent_steps::AgentState;
 use crate::agents::errors::{AgentError, Code, err};
 use crate::agents::{ClientId, Hub, Target};
 
-/// Why a file's writes go without a dry run, on the approval card.
-pub(in crate::agents) const FILE_NO_DRY_RUN: &str = "files can't be dry-run yet";
-
 /// The writes of a file run wait for the user's Run it on the approval
-/// card in the agent's terminal on the file's connection (no dry run:
-/// [`FILE_NO_DRY_RUN`]): approved, no card shown, or stopped with the
-/// answer (declined, no answer, cancelled; nothing ran).
+/// card in the agent's terminal on the file's connection: approved, no
+/// card shown, or stopped with the answer (declined, no answer, cancelled; nothing ran).
 #[allow(clippy::too_many_arguments)]
 pub(super) async fn approve_file_writes(
     client: ClientId,
@@ -48,7 +44,7 @@ pub(super) async fn approve_file_writes(
     };
     let sql = writes.iter().map(|w| terminated_for(w, engine)).collect::<Vec<_>>().join("\n");
     let mut a = args.clone();
-    a["_no_dry_run"] = json!(FILE_NO_DRY_RUN);
+    a["_file_writes"] = json!(true);
     // The card answers the writes alone: Jnana's own questions never apply
     // to an agent's statement, so the file tab asks none.
     Ok(match crate::agents::approval::approve(client, &a, &terminal, &sql, reason, t, cx).await? {

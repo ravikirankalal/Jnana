@@ -53,8 +53,6 @@ pub enum MarkKind {
     Refused,
     /// ↺ rose.
     RolledBack,
-    /// ↺ muted: a dry run's rollback.
-    DryRolledBack,
     /// A statement that ran with nothing to report: a small muted dot.
     Ran,
 }
@@ -85,7 +83,6 @@ impl MarkKind {
             MarkKind::NotRun => MarkShape::Glyph("⊘", theme.muted_foreground),
             MarkKind::Refused => MarkShape::Glyph("⊘", theme.warning),
             MarkKind::RolledBack => MarkShape::Glyph("↺", Accent::RolledBack.color(cx)),
-            MarkKind::DryRolledBack => MarkShape::Glyph("↺", theme.muted_foreground),
             MarkKind::Ran => MarkShape::Dot(theme.muted_foreground),
         }
     }
@@ -104,7 +101,6 @@ impl MarkKind {
             MarkKind::NotRun => "state-mark-not-run",
             MarkKind::Refused => "state-mark-refused",
             MarkKind::RolledBack => "state-mark-rolled-back",
-            MarkKind::DryRolledBack => "state-mark-dry-rolled-back",
             MarkKind::Ran => "state-mark-ran",
         }
     }

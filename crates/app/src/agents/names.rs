@@ -1,7 +1,6 @@
 //! Every query an agent adds, edits or runs has a name (Phase 12, board
 //! AgentNames; phase 14c): the agent's `name` on any tool that takes SQL
-//! (run, batch, ask_to_run, explain, dry_run, open_file, edit_file and
-//! run_file), one per statement; a statement it leaves unnamed gets Jnana's
+//! (run, batch, ask_to_run, explain, open_file, edit_file and run_file), one per statement; a statement it leaves unnamed gets Jnana's
 //! generated one (`named_by: jnana`). Jnana writes it as the query's
 //! `-- jnana:` comment (files) or keeps it with the run in History
 //! (terminals). More names than statements are refused (`names_extra`).
@@ -131,7 +130,7 @@ pub(super) fn require(args: &Value, sql: &str, engine: Engine) -> Result<Vec<Str
     fill(args, sql, engine).map(|named| only_names(&named))
 }
 
-/// The name of a call that takes one statement (`explain`, `dry_run`):
+/// The name of a call that takes one statement (`explain`):
 /// the first sent, or Jnana's for `sql`.
 pub(super) fn fill_one(args: &Value, sql: &str, engine: Engine) -> Result<(String, NamedBy), AgentError> {
     let sent = sent(args);

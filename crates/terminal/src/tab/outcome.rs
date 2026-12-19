@@ -326,7 +326,7 @@ impl TerminalTab {
             })
             .collect();
         lines.push(Line::muted(RUN_ANYWAY_HINT));
-        self.confirm = Some(PendingConfirm { block: id, queued: queued.clone(), token: c.token, left: 0, rest: VecDeque::new(), not_run: Vec::new() });
+        self.confirm = Some(PendingConfirm { block: id, queued: queued.clone(), token: c.token, left: 0, not_run: Vec::new() });
         self.last_confirm = None;
         lines
     }

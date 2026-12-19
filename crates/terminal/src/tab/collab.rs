@@ -130,7 +130,7 @@ pub(crate) struct Collab {
     /// The code-run step the held write belongs to (live QA D7): the run's
     /// stop withdraws it, so it never runs or gets a card afterwards.
     pub held_write_run: Option<CodeRunStep>,
-    /// What the agent's next run is: a dry run, or approved.
+    /// What the agent's next run is beyond its reason (approved, added lines).
     pub mark: RunMark,
     /// The user's answers, each drawn as one line after block `.0`
     /// (`None`: before the first block).
@@ -158,14 +158,6 @@ pub(crate) struct Collab {
     /// number: its run keeps the "cN · step M" tag even when the code run
     /// ended while the card waited (QA pass 2).
     pub approved_code_run: Option<(Option<u32>, CodeRunStep)>,
-    /// The last dry run's outcome, for the real run's card.
-    pub last_dry: Option<super::approval::DryRun>,
-    /// The real run's card shows the rows its dry run read.
-    pub show_rows: bool,
-    /// Names of the agent's dry runs, by statement ([`crate::tab::sql_key`]):
-    /// the real run takes the same name (phase 12d). A rename on the dry
-    /// run's block changes it here too, so the user's name wins.
-    pub dry_named: HashMap<String, BlockName>,
     /// The code-run step the agent's calls belong to now (17d,
     /// `code_run.rs`): stamped on its blocks, asks and cards.
     pub code_run: Option<CodeRunStep>,
@@ -311,8 +303,7 @@ pub(crate) struct NextRun {
     pub from_history: bool,
     /// The agent running in the user's own terminal (phase 9c): its name.
     pub guest: Option<String>,
-    /// A dry run, or a write the user approved (see [`BlockAgent`]).
-    pub dry_run: bool,
+    /// A write the user approved (see [`BlockAgent`]).
     pub approved: Option<String>,
     pub added: Vec<String>,
     /// The agent's names, one per nameable statement (phase 12d).
@@ -331,7 +322,6 @@ pub(crate) struct NextRun {
 /// What the agent's next run is, beyond its reason (issue #85).
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub struct RunMark {
-    pub dry_run: bool,
     pub approved: Option<String>,
     /// Input lines Jnana added (see [`BlockAgent::added`]).
     pub added: Vec<String>,
@@ -341,7 +331,7 @@ pub struct RunMark {
     pub names: Vec<String>,
     /// It runs without asking, because the user always allows it: the
     /// block head's Always allowed tag and its line ("Always allowed ·
-    /// Claude Code's edits since 16:58"). Never on a dry run.
+    /// Claude Code's edits since 16:58").
     pub always_allowed: Option<String>,
     /// Jnana sends it for the agent (see [`BlockAgent::sent_by`]).
     pub sent_by: Option<String>,
@@ -502,7 +492,8 @@ impl TerminalTab {
         self.collab.line.as_ref().map_or(Duration::ZERO, |l| l.typing_left(now))
     }
 
-    /// Marks the agent's next run: a dry run, or a write the user approved.
+    /// Marks the agent's next run: a write the user approved, the lines
+    /// Jnana adds, its names.
     pub fn mark_next_run(&mut self, mark: RunMark) {
         self.collab.mark = mark;
     }
@@ -530,22 +521,18 @@ impl TerminalTab {
         let mark = std::mem::take(&mut self.collab.mark);
         let approved_run = self.collab.approved_code_run.take().filter(|(s, _)| *s == step).map(|(_, run)| run);
         let code_run = self.collab.code_run.clone().or(approved_run);
-        // Phase 19: the agent's own Autocommit mode here (a dry run is
-        // rolled back whatever it is).
+        // Phase 19: the agent's own Autocommit mode here.
         let who = self.agent.as_ref().map(|a| a.name.to_string()).or_else(|| guest.clone()).unwrap_or_default();
-        if !who.is_empty() && !mark.dry_run {
+        if !who.is_empty() {
             self.pin_agent_autocommit(&who, cx);
         }
-        // Run 9: the app's hold before this call belongs to its real run
-        // (a dry run doesn't take it; it waits for the run after).
-        if !mark.dry_run {
-            self.collab.held_launch = self.collab.held_next.take();
-        }
+        // Run 9: the app's hold before this call belongs to this run.
+        self.collab.held_launch = self.collab.held_next.take();
         // WC: the write card's tick, as it showed when the user allowed this
         // statement, decides whether it commits at once; else the agent's mode.
-        let ticked = if mark.dry_run { None } else { self.collab.tick_for_next_run.take() };
-        let autocommit = (!mark.dry_run).then(|| ticked.unwrap_or_else(|| self.agent_autocommit(&who, cx)));
-        self.collab.next = Some(NextRun { by: RunBy::Agent, reason: reason.trim().to_string(), step, from_history, guest, dry_run: mark.dry_run, approved: mark.approved, added: mark.added, names: mark.names, ask_name: None, always_allowed: mark.always_allowed.filter(|_| !mark.dry_run), sent_by: mark.sent_by, autocommit, code_run });
+        let ticked = self.collab.tick_for_next_run.take();
+        let autocommit = Some(ticked.unwrap_or_else(|| self.agent_autocommit(&who, cx)));
+        self.collab.next = Some(NextRun { by: RunBy::Agent, reason: reason.trim().to_string(), step, from_history, guest, approved: mark.approved, added: mark.added, names: mark.names, ask_name: None, always_allowed: mark.always_allowed, sent_by: mark.sent_by, autocommit, code_run });
         self.launch(text.trim_end().to_string(), window, cx);
         true
     }
@@ -579,7 +566,7 @@ impl TerminalTab {
             format.null = String::new();
         }
         self.collab.line = None;
-        self.collab.next = Some(NextRun { by: RunBy::Agent, reason: reason.trim().to_string(), step, from_history: false, guest: None, dry_run: false, approved: None, added: Vec::new(), names: Vec::new(), ask_name: None, always_allowed: None, sent_by: None, autocommit: None, code_run: self.collab.code_run.clone() });
+        self.collab.next = Some(NextRun { by: RunBy::Agent, reason: reason.trim().to_string(), step, from_history: false, guest: None, approved: None, added: Vec::new(), names: Vec::new(), ask_name: None, always_allowed: None, sent_by: None, autocommit: None, code_run: self.collab.code_run.clone() });
         let query = query.trim().trim_end_matches(';').trim().to_string();
         let shown = path.parent().and_then(|d| d.file_name()).zip(path.file_name()).map_or_else(|| path.display().to_string(), |(d, f)| format!("{}/{}", d.to_string_lossy(), f.to_string_lossy()));
         let input = format!("-- Export every row to {shown}\n{query};");
@@ -709,7 +696,7 @@ impl TerminalTab {
         if let Some(ask) = self.collab.ran_ask(text, self.next_block) {
             let ask_name = (!ask.name.is_empty()).then_some(ask.name);
             // A guest's ask keeps its name for the attribution (AN8).
-            self.collab.next = Some(NextRun { by: RunBy::Assisted, reason: ask.reason, step: ask.step, from_history: false, guest: ask.guest, dry_run: false, approved: None, added: Vec::new(), names: Vec::new(), ask_name, always_allowed: None, sent_by: None, autocommit: None, code_run: ask.code_run });
+            self.collab.next = Some(NextRun { by: RunBy::Assisted, reason: ask.reason, step: ask.step, from_history: false, guest: ask.guest, approved: None, added: Vec::new(), names: Vec::new(), ask_name, always_allowed: None, sent_by: None, autocommit: None, code_run: ask.code_run });
         }
     }
 
@@ -728,10 +715,8 @@ impl TerminalTab {
         if by == RunBy::Agent {
             self.place_pending_answer(block.id);
             // WC5: what the card decided, in the margin of the run it let
-            // through (a dry run isn't that run).
-            if !next.as_ref().is_some_and(|n| n.dry_run) {
-                block.decided = self.collab.pending_decided.take();
-            }
+            // through.
+            block.decided = self.collab.pending_decided.take();
         }
         let name = self.agent.as_ref().map(|a| a.name.to_string()).or_else(|| next.as_ref().and_then(|n| n.guest.clone()));
         // Its own agent's registered name (17i); a guest's name is the one
@@ -748,7 +733,6 @@ impl TerminalTab {
                 reason: n.reason.clone(),
                 step: n.step,
                 from_history: n.from_history,
-                dry_run: n.dry_run,
                 approved: n.approved.clone(),
                 added: n.added.clone(),
                 always_allowed: n.always_allowed.clone(),

@@ -540,10 +540,10 @@ fn close_answer(title: &str, rolled_back: bool, cancelled: Option<Vec<String>>) 
     out
 }
 
-/// The answers of a step that never ran its statement: its dry run
-/// failed or is still running, the user declined or didn't answer, or its
-/// approval was cancelled (terminal closed, stop, the agent left).
-const NOT_RUN: [&str; 6] = ["dry_run_failed", "running", "declined", "no_answer", "cancelled", "not_run"];
+/// The answers of a step that never ran its statement: it is still
+/// running, the user declined or didn't answer, or its approval was
+/// cancelled (terminal closed, stop, the agent left).
+const NOT_RUN: [&str; 5] = ["running", "declined", "no_answer", "cancelled", "not_run"];
 
 /// Whether a step's answer `v` never ran its statement.
 fn not_run(v: &Value) -> bool {
@@ -1061,12 +1061,12 @@ mod close_tests {
         assert_eq!(plain["rolled_back"], true);
     }
 
-    /// A batch step whose dry run failed (or that the user declined) never
-    /// ran: it fails the batch, marked not_run.
+    /// A batch step that the user declined (or that never ran) fails the
+    /// batch, marked not_run.
     #[test]
     fn a_step_that_never_ran_fails_the_batch() {
-        let dry_failed = json!({ "status": "dry_run_failed", "message": "The dry run failed, so nothing was run: ORA-00942" });
-        assert!(super::step_failed(&dry_failed) && super::not_run(&dry_failed));
+        let declined = json!({ "status": "declined", "message": "The user chose Deny" });
+        assert!(super::step_failed(&declined) && super::not_run(&declined));
         for status in ["running", "declined", "no_answer"] {
             assert!(super::step_failed(&json!({ "status": status })), "{status}");
         }

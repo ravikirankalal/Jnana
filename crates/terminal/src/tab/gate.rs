@@ -65,7 +65,7 @@ impl TerminalTab {
         self.selected = None;
     }
 
-    /// The agent's stop (or its dry run's undo) leaves the question: not run.
+    /// The agent's stop leaves the question: not run.
     pub fn dismiss_confirm(&mut self, cx: &mut Context<Self>) {
         self.dismiss_confirm_by(ConfirmBy::Agent, cx);
     }
@@ -128,8 +128,7 @@ impl TerminalTab {
     }
 
     /// Whose writes the open transaction holds, from the blocks since it
-    /// opened: (the agent's, by its name; yours). Dry runs (rolled back)
-    /// don't count.
+    /// opened: (the agent's, by its name; yours).
     pub fn txn_writers(&self) -> (Option<String>, bool) {
         let Some(from) = self.txn_block else { return (None, false) };
         writers(self.blocks.iter().filter(|b| b.id >= from), self.engine)
@@ -186,23 +185,16 @@ impl TerminalTab {
         }
         let Some(c) = self.confirm.take() else { return };
         self.last_confirm = Some((c.block, ConfirmAnswer::RunAnyway, by));
-        let engine = self.engine;
         let Some(block) = self.block_mut(c.block) else { return };
         block.mark = Mark::Running;
         block.finished = None;
         // Answered: the hint goes; the question's notes stay above the run.
         block.lines.retain(|l| !(l.kind == LineKind::Muted && l.text == RUN_ANYWAY_HINT));
         block.lines.push(Line::muted(by.line(ConfirmAnswer::RunAnyway)));
-        // A dry run's block carries on with the rest, its ROLLBACK included
-        // (it shouldn't hold a question at all; see `run_queue`).
-        let dry = block.agent.as_ref().filter(|a| a.dry_run).map(|a| dry_undo::DryRunGuard::resumed(engine, &a.added));
         let id = c.block;
-        let task = cx.spawn_in(window, async move |this, cx| match dry {
-            Some(guard) => run_queue(&this, id, c.rest, guard, Some((c.queued, c.token)), cx).await,
-            None => {
-                let _ = run_step(&this, id, c.queued, Some(c.token), cx).await;
-                _ = this.update_in(cx, |this, window, cx| this.finish(id, window, cx));
-            }
+        let task = cx.spawn_in(window, async move |this, cx| {
+            let _ = run_step(&this, id, c.queued, Some(c.token), cx).await;
+            _ = this.update_in(cx, |this, window, cx| this.finish(id, window, cx));
         });
         self.start_running(id, task, cx);
     }

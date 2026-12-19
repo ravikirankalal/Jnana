@@ -296,8 +296,7 @@ impl Workspace {
                 let entry = w.step.and_then(|s| steps.as_ref()?.read(cx).step_entry(connection, s));
                 let named = entry.and_then(|ix| steps.as_ref()?.read(cx).entries(connection).get(ix)?.name.clone());
                 let what = named.unwrap_or_else(|| crate::agent_log::kind_words(&w.sql, engine));
-                let dry = matches!(w.kind, jnana_terminal::ApprovalKind::DryRun);
-                let (title, body) = wait_notify::ok_words(&agent, &what, w.step, dry, &conn, &place);
+                let (title, body) = wait_notify::ok_words(&agent, &what, w.step, &conn, &place);
                 let step = w.step.map(|s| s.to_string()).unwrap_or_else(|| what.clone());
                 out.push(Wait { key: format!("ok:{}:{step}@{since}", tab.entity_id()), connection, entry, title, body, kind: WaitKind::Ok, agent: Some(agent.clone()) });
             }

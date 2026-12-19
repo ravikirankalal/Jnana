@@ -22,8 +22,6 @@ pub enum EntryKind {
     // Statements.
     /// A statement sent to the server.
     Run,
-    /// A write run and rolled back by Jnana.
-    DryRun,
     /// A statement's plan.
     Explain,
     // Files.
@@ -94,9 +92,8 @@ impl KindFamily {
 }
 
 impl EntryKind {
-    pub const ALL: [EntryKind; 24] = [
+    pub const ALL: [EntryKind; 23] = [
         Self::Run,
-        Self::DryRun,
         Self::Explain,
         Self::OpenFile,
         Self::CreateFile,
@@ -123,7 +120,7 @@ impl EntryKind {
 
     pub fn family(self) -> KindFamily {
         match self {
-            Self::Run | Self::DryRun | Self::Explain => KindFamily::Statements,
+            Self::Run | Self::Explain => KindFamily::Statements,
             Self::OpenFile | Self::CreateFile | Self::EditFile | Self::SaveFile | Self::MoveFile | Self::DeleteFile | Self::RunFile | Self::ReleaseFile => KindFamily::Files,
             Self::Connect | Self::Reconnect | Self::Disconnect | Self::Terminal => KindFamily::Connections,
             Self::Commit | Self::RollBack | Self::WaitForCommit => KindFamily::Transactions,
@@ -137,7 +134,6 @@ impl EntryKind {
     pub fn icon(self) -> AppIcon {
         match self {
             Self::Run => AppIcon::Run,
-            Self::DryRun => AppIcon::DryRun,
             Self::Explain => AppIcon::Explain,
             Self::OpenFile => AppIcon::Scripts,
             Self::CreateFile => AppIcon::FileCreate,
@@ -174,7 +170,6 @@ impl EntryKind {
     pub fn label(self) -> &'static str {
         match self {
             Self::Run => "Ran a statement",
-            Self::DryRun => "Dry run",
             Self::Explain => "Explained a statement",
             Self::OpenFile => "Opened a file",
             Self::CreateFile => "Created a file",

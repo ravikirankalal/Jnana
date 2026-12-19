@@ -204,7 +204,7 @@ impl Writes {
 }
 
 /// What the open transaction had counted when a savepoint was set, to
-/// restore on `ROLLBACK TO SAVEPOINT` (phase 14e: a dry run's writes never
+/// restore on `ROLLBACK TO SAVEPOINT` (the writes undone back to it never
 /// count).
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub(super) struct SavepointMark {

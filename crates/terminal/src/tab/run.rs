@@ -3,21 +3,16 @@
 //! commands) does on the tab's own session.
 //!
 //! Not here: the tab's state and the methods these steps call back into
-//! (`tab.rs`, `TerminalTab`), the dry-run undo bookkeeping (`dry_undo.rs`),
-//! drawing (`view.rs`).
+//! (`tab.rs`, `TerminalTab`), drawing (`view.rs`).
 
 use super::*;
 
 /// Runs block `id`'s steps in order (`first`: a confirmed step, with its
-/// token, before them), then finishes the block. A dry run's undo is sent
-/// however it stops (an error under ON_ERROR_STOP or WHENEVER SQLERROR, a
-/// refusal, Esc, a question), while a transaction is open: a dry run never
-/// keeps a change or its own transaction, and never waits on a question.
+/// token, before them), then finishes the block.
 pub(super) async fn run_queue(
     this: &WeakEntity<TerminalTab>,
     id: u64,
     mut queue: VecDeque<Queued>,
-    mut guard: dry_undo::DryRunGuard,
     first: Option<(Queued, ConfirmToken)>,
     cx: &mut AsyncWindowContext,
 ) {
@@ -30,16 +25,7 @@ pub(super) async fn run_queue(
                 None => break,
             },
         };
-        let sql = match &q.step {
-            Step::Sql { text, .. } => Some(text.clone()),
-            _ => None,
-        };
         let flow = run_step(this, id, q, token, cx).await;
-        if let Some(sql) = &sql {
-            let ok = flow.as_ref().is_some_and(|f| matches!(f, Flow::Next(_)))
-                && this.read_with(cx, |t, _| t.running.as_ref().is_none_or(|r| r.outcome == Mark::Ok)).unwrap_or(false);
-            guard.ran(sql, ok);
-        }
         match flow {
             None => return,
             Some(Flow::Next(more)) => {
@@ -48,23 +34,13 @@ pub(super) async fn run_queue(
                 }
             }
             Some(Flow::Stop) => {
-                // The dry run's undo, which is sent below, doesn't count as
-                // not run.
-                let mine: Vec<&Queued> = queue.iter().filter(|q| !matches!(&q.step, Step::Sql { text, .. } if guard.is_undo(text))).collect();
-                let mut not_run: Vec<String> = mine.iter().filter_map(|q| if let Step::Sql { text, .. } = &q.step { Some(text.clone()) } else { None }).collect();
+                let mut not_run: Vec<String> = queue.iter().filter_map(|q| if let Step::Sql { text, .. } = &q.step { Some(text.clone()) } else { None }).collect();
                 // A split input's later statements stop too.
                 let dropped = this.update(cx, |t, _| t.drop_rest()).unwrap_or_default();
-                let left = mine.len() + dropped.len();
+                let left = queue.len() + dropped.len();
                 not_run.extend(dropped);
                 let count = not_run.len();
-                let confirming = if guard.active() {
-                    // A dry run never waits on a question (it shouldn't get
-                    // one: run_sql runs past it or refuses).
-                    _ = this.update(cx, |t, cx| t.drop_confirm(id, cx));
-                    false
-                } else {
-                    this.update(cx, |t, _| t.note_left(id, left, &queue, not_run)).unwrap_or(false)
-                };
+                let confirming = this.update(cx, |t, _| t.note_left(id, left, not_run)).unwrap_or(false);
                 // A question stops the input: nothing after it runs, also
                 // after the answer (phase 14 rule).
                 let line = if confirming && count > 0 {
@@ -82,16 +58,6 @@ pub(super) async fn run_queue(
         }
         if this.read_with(cx, |t, _| t.running.as_ref().is_none_or(|r| r.cancelling)).unwrap_or(true) {
             break;
-        }
-    }
-    let undo = guard.pending_undo();
-    if !undo.is_empty() && this.read_with(cx, |t, _| t.session_txn_open()).unwrap_or(false) {
-        let line = Line::muted(guard.undo_line());
-        _ = this.update(cx, |t, cx| t.push_lines(id, vec![line], Mark::Ok, cx));
-        for text in undo {
-            if run_step(this, id, Queued::typed(Step::Sql { text, expanded: false, output: None }), None, cx).await.is_none() {
-                return;
-            }
         }
     }
     _ = this.update_in(cx, |this, window, cx| this.finish(id, window, cx));
@@ -235,18 +201,7 @@ async fn run_sql(
             (t.engine, t.is_production(cx), t.title(), ConnectionRegistry::global(cx).read(cx).row_limit(cx), t.console.typed_for(text).map(str::to_string))
         })
         .ok()?;
-    // A dry run never runs what commits by itself (DDL on MySQL and Oracle,
-    // …): it couldn't be rolled back. Refused before it is sent.
-    let dry_added = this
-        .read_with(cx, |t, _| t.blocks.iter().find(|b| b.id == id).and_then(|b| b.agent.as_ref()).filter(|a| a.dry_run).map(|a| a.added.clone()))
-        .ok()?;
-    if let Some(added) = &dry_added
-        && let Some(why) = dry_undo::dry_run_refusal(text, engine, added)
-    {
-        push(this, id, vec![Line::new(LineKind::Refused, why)], Mark::Refused, cx)?;
-        return Some(Flow::Stop);
-    }
-    // For a dry run's second try past the gate's question.
+    // For the second try past the gate's question.
     let (output_again, had_token) = (output.clone(), token.is_some());
     if production && let Some(w) = console::server_side_file(engine, text) {
         push(this, id, vec![Line::new(LineKind::Note, w)], Mark::Ok, cx)?;
@@ -365,16 +320,6 @@ async fn run_sql(
                 }
             }
         }
-        // A dry run is rolled back: it runs past "no WHERE" and EXPLAIN
-        // ANALYZE as the token would, and is refused what commits by itself.
-        // It never stops at a question (phase 14 QA).
-        Gated::NeedsConfirmation(c) if dry_added.is_some() && !had_token =>match dry_undo::dry_run_question(&c.reasons) {
-            dry_undo::DryQuestion::RunPast => Box::pin(run_sql(this, id, q, text, expanded, output_again, Some(c.token), cx)).await,
-            dry_undo::DryQuestion::Refuse(why) => {
-                push(this, id, vec![Line::new(LineKind::Refused, why)], Mark::Refused, cx)?;
-                Some(Flow::Stop)
-            }
-        },
         // An agent's statement is never asked Jnana's question (the user's
         // call, 16 Dec): its write card or Always allow writes decided. It
         // simply runs, with nothing extra (the user: "drop the note").

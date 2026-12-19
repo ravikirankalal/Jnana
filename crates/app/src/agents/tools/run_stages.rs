@@ -1,24 +1,24 @@
 //! The stages of `run` that happen around the terminal's own run: naming the
 //! statements, bringing the terminal up, checking it is free, recording a
-//! write the user declined, and undoing a dry run.
+//! write the user declined.
 //!
 //! Not here: what the answer says afterwards (`run_answer.rs`), the COMMIT
 //! (`commit.rs`), or the approval itself (`agents/approval.rs`).
 
 use std::time::{Duration, Instant};
 
-use gpui_kit::{AppContext as _, AsyncApp, Entity};
+use gpui_kit::{AsyncApp, Entity};
 use jnana_connections::ConnectionRegistry;
 use jnana_terminal::TerminalTab;
 use serde_json::{Value, json};
 
-use super::{OPEN_TIMEOUT, POLL, TERMINAL_CONNECT, dry_run_leftover, keychain_wait, linked, show_tab, sleep, step_name, str_arg};
+use super::{OPEN_TIMEOUT, TERMINAL_CONNECT, keychain_wait, linked, show_tab, sleep, step_name, str_arg};
 use crate::agents::Target;
-use crate::agents::errors::{AgentError, Code, busy, err, window_gone};
+use crate::agents::errors::{AgentError, Code, busy, err};
 
 /// Phase 12: one name per statement (board AgentNames); 14c: Jnana's for
-/// those left out. explain and dry_run named theirs on the statement itself
-/// and pass `_names` (and `_named_by`).
+/// those left out. explain named its own on the statement itself and
+/// passes `_names` (and `_named_by`).
 pub(in crate::agents) fn name_statements(args: &Value, tab: &Entity<TerminalTab>, sql: &str, cx: &mut AsyncApp) -> Result<Vec<(String, crate::agents::names::NamedBy)>, AgentError> {
     use crate::agents::names::{NamedBy, clean, fill};
     Ok(match args.get("_names").and_then(Value::as_array) {
@@ -110,32 +110,7 @@ pub(in crate::agents) fn record_unrun_write(args: &Value, tab: &Entity<TerminalT
             )
         });
     });
-    // Its own step: the dry run's stays under dry_run.
+    // Its own step on the Agent page.
     reply["step"] = json!(step);
     reply
-}
-
-/// P0: a dry run never leaves its BEGIN or savepoint behind. Stopped at
-/// Jnana's question (no WHERE…), refused or failed with its own BEGIN still
-/// open, it is undone here and the question goes: a dry run is never "Run
-/// anyway". Returns whether it had stopped at Jnana's question, when it was
-/// undone.
-pub(in crate::agents) async fn undo_dry_run(tab: &Entity<TerminalTab>, added: &[String], step: u32, guest: Option<&str>, t: &Target, cx: &mut AsyncApp) -> Result<Option<bool>, AgentError> {
-    let (confirming, txn_open) = cx.update(|cx| (tab.read(cx).confirming(), tab.read(cx).txn(cx).is_some()));
-    let Some(undo) = dry_run_leftover(added, confirming, txn_open) else { return Ok(None) };
-    let text = undo.join("\n");
-    let started = cx
-        .update_window(t.window, |_, window, cx| {
-            tab.update(cx, |tab, cx| {
-                tab.dismiss_confirm(cx);
-                tab.mark_next_run(jnana_terminal::RunMark { added: undo.clone(), ..Default::default() });
-                tab.run_as_agent(&text, "Undo the dry run: it never keeps a change", Some(step), guest, window, cx)
-            })
-        })
-        .map_err(window_gone)?;
-    let begun = Instant::now();
-    while started && cx.update(|cx| tab.read(cx).is_running()) && begun.elapsed() < OPEN_TIMEOUT {
-        sleep(cx, POLL).await;
-    }
-    Ok(Some(confirming))
 }

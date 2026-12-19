@@ -195,7 +195,7 @@ fn tone_of(key: &str, value: &Value) -> Option<Tone> {
     match (key, value) {
         ("status", Value::String(s)) => match s.as_str() {
             "completed" | "done" | "ok" | "registered" | "resumed" | "saved" | "committed" => Some(Tone::Success),
-            "error" | "refused" | "failed" | "dry_run_failed" | "completed_with_errors" => Some(Tone::Danger),
+            "error" | "refused" | "failed" | "completed_with_errors" => Some(Tone::Danger),
             _ => None,
         },
         ("ok", Value::Bool(false)) => Some(Tone::Warning),
@@ -472,7 +472,7 @@ mod tests {
     #[test]
     fn status_takes_its_tone_and_codes_read_in_words() {
         assert_eq!(rows(json!({"status": "completed"})), [toned("Status", "Completed", Tone::Success)]);
-        assert_eq!(rows(json!({"status": "dry_run_failed"})), [toned("Status", "Dry run failed", Tone::Danger)]);
+        assert_eq!(rows(json!({"status": "failed"})), [toned("Status", "Failed", Tone::Danger)]);
         assert_eq!(rows(json!({"status": "paused"})), [plain("Status", "Paused")]);
         assert_eq!(
             rows(json!({"code": "connection_busy", "message": "shop is held by OrdersBot", "hint": "wait for it, or ask the user to release it"})),

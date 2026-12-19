@@ -326,7 +326,8 @@ Sidebar workspace + document tabs (a "document workspace" shell).
      "success" for something that failed, didn't run, or still waits for the
      user; what didn't run is listed as `not_run`.
    - The user can always see, stop or take back what an agent is doing: the
-     agent strip, Release, the Commit bar, the dry run rolled back first.
+     agent strip, Release, the Commit bar, and the write card that decides
+     before any write runs.
 
    The mechanics are in HLD §2 and D16, D17, D21 and D23, and in
    `docs/AGENTS.md`.

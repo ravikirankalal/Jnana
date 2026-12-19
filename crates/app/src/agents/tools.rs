@@ -63,9 +63,28 @@ use block_json::{INCOMPLETE_NEXT, cast_hint, error_line, error_position, is_posi
 /// [`super::collab_tools::TOOLS`]).
 pub const TOOLS: [&str; 6] = ["list_connections", "open_terminal", "run", "read_terminal", "stop", "recent_runs"];
 
-/// Whether `name` is one of the agents' tools (phase 8's or phase 9's).
+/// The tool Jnana removed (19 Dec 2026, the user's decision: there is no
+/// dry run). A call to it, or a `dry_run` argument on any tool, is answered
+/// with this, never ignored and never a success.
+pub(super) const DRY_RUN_REMOVED: &str = "dry_run no longer exists in Jnana; run the write, and the user decides on the approval card (check says what a write needs). Nothing was run.";
+
+/// The refusal for a call that uses the removed `dry_run`: the tool itself,
+/// or a `dry_run` argument on the call or on one of a batch's steps.
+pub(super) fn removed_dry_run(tool: &str, args: &Value) -> Option<AgentError> {
+    let in_steps = args.get("steps").and_then(Value::as_array).is_some_and(|s| s.iter().any(|s| s.get("dry_run").is_some_and(|v| !v.is_null())));
+    if tool == "dry_run" {
+        Some(bad_args("tool", DRY_RUN_REMOVED))
+    } else if args.get("dry_run").is_some_and(|v| !v.is_null()) || in_steps {
+        Some(bad_args("dry_run", DRY_RUN_REMOVED))
+    } else {
+        None
+    }
+}
+
+/// Whether `name` is one of the agents' tools (phase 8's or phase 9's), or
+/// the removed `dry_run`, which still answers why it is gone.
 pub fn is_tool(name: &str) -> bool {
-    TOOLS.contains(&name) || super::code::TOOLS.contains(&name) || super::identity::TOOLS.contains(&name) || super::collab_tools::TOOLS.contains(&name) || super::object_tools::TOOLS.contains(&name) || super::file_tools::TOOLS.contains(&name) || super::result_tools::TOOLS.contains(&name) || super::table_tools::TOOLS.contains(&name) || super::wait_tools::TOOLS.contains(&name) || super::check_tools::TOOLS.contains(&name) || super::catalog_tools::TOOLS.contains(&name) || super::reconnect::TOOLS.contains(&name)
+    name == "dry_run" || TOOLS.contains(&name) || super::code::TOOLS.contains(&name) || super::identity::TOOLS.contains(&name) || super::collab_tools::TOOLS.contains(&name) || super::object_tools::TOOLS.contains(&name) || super::file_tools::TOOLS.contains(&name) || super::result_tools::TOOLS.contains(&name) || super::table_tools::TOOLS.contains(&name) || super::wait_tools::TOOLS.contains(&name) || super::check_tools::TOOLS.contains(&name) || super::catalog_tools::TOOLS.contains(&name) || super::reconnect::TOOLS.contains(&name)
 }
 
 const OPEN_TIMEOUT: Duration = Duration::from_secs(30);
@@ -186,6 +205,10 @@ pub(super) fn connection_merged_json(was: Uuid, now: Uuid, name: &str) -> Value 
 }
 
 async fn run_tool(client: ClientId, tool: &str, args: &Value, t: &Target, cx: &mut AsyncApp) -> Res {
+    // The removed dry run: told so before anything else happens.
+    if let Some(removed) = removed_dry_run(tool, args) {
+        return Err(removed);
+    }
     // The user's rule (16 Dec): no agent action starts while the user is
     // deciding (Preferences, any dialog, sheet or popover, a waiting
     // prompt). The call holds until they are done, then goes on.
@@ -222,7 +245,7 @@ pub(crate) fn say_failures(v: &mut Value) {
         (None, Some(b)) => vec![b.clone()],
         _ => return,
     };
-    let failed =|b: &Value| matches!(b.get("status").and_then(Value::as_str), Some("error" | "failed" | "dry_run_failed"));
+    let failed =|b: &Value| matches!(b.get("status").and_then(Value::as_str), Some("error" | "failed"));
     let statements = |b: &Value| b.get("statements").and_then(Value::as_array).map_or(1, |s| s.len().max(1));
     let bad: Vec<&Value> = blocks.iter().filter(|b| failed(b)).collect();
     let Some(first) = bad.first() else { return };
@@ -840,23 +863,6 @@ fn sql_and_reason(args: &Value) -> Result<(String, String), AgentError> {
     Ok((sql, reason))
 }
 
-/// What a dry run left behind, as the statements that undo it (`added`:
-/// the lines Jnana put around it, ending in its ROLLBACK, or ROLLBACK TO
-/// SAVEPOINT and RELEASE). Inside the user's transaction (a savepoint) the
-/// terminal undoes errors and refusals itself; only a question still
-/// waiting (`confirming`) needs it here. Its own BEGIN: whenever the
-/// question waits or a transaction is still open (`txn_open`) after it.
-pub(super) fn dry_run_leftover(added: &[String], confirming: bool, txn_open: bool) -> Option<Vec<String>> {
-    let upper = |l: &String| l.trim_start().to_ascii_uppercase();
-    let savepoint = added.iter().any(|l| upper(l).starts_with("SAVEPOINT"));
-    let needed = if savepoint { confirming } else { confirming || txn_open };
-    if !needed {
-        return None;
-    }
-    let undo: Vec<String> = added.iter().filter(|l| upper(l).starts_with("ROLLBACK") || upper(l).starts_with("RELEASE")).cloned().collect();
-    Some(if undo.is_empty() { vec!["ROLLBACK;".to_string()] } else { undo })
-}
-
 
 pub(super) async fn run_input(client: ClientId, args: &Value, t: &Target, cx: &mut AsyncApp) -> Res {
     let (sql, reason) = sql_and_reason(args)?;
@@ -893,12 +899,9 @@ pub(super) async fn run_input(client: ClientId, args: &Value, t: &Target, cx: &m
         return Ok(answer);
     }
     let last = run_stages::free_and_connected(&tab, cx)?;
-    // Ask before writes (#85): a write shows its dry run and waits for the
-    // user's OK in the agent's own terminal.
+    // Ask before writes (#85): a write waits for the user's OK in the
+    // agent's own terminal.
     let mut approved = false;
-    let mut dry_ran = false;
-    // What the dry run before it showed (its own step and block).
-    let mut dry_said: Option<Value> = None;
     let mut always_allowed: Option<(jnana_db::AllowKind, String)> = None;
     // Approved on the card: the write's kind, and since when when the card's
     // Always allow was chosen.
@@ -906,9 +909,7 @@ pub(super) async fn run_input(client: ClientId, args: &Value, t: &Target, cx: &m
     // The card's Autocommit tick as the user allowed (board WC).
     let mut card_tick: Option<bool> = None;
     let mut mark = jnana_terminal::RunMark {
-        dry_run: args.get("_dry_run").and_then(Value::as_bool).unwrap_or(false),
         approved: args.get("_said").and_then(Value::as_str).map(str::to_string),
-        added: args.get("_added").and_then(Value::as_array).map(|a| a.iter().filter_map(|l| l.as_str().map(str::to_string)).collect()).unwrap_or_default(),
         names: names.clone(),
         ..Default::default()
     };
@@ -944,9 +945,7 @@ pub(super) async fn run_input(client: ClientId, args: &Value, t: &Target, cx: &m
             super::approval::Approval::NotNeeded => {}
             // The user's Always allow: the block says so, and so does the
             // answer (`by: "always_allow"`), never silent.
-            super::approval::Approval::AlwaysAllowed { how, kind, since, dry } => {
-                dry_ran = true;
-                dry_said = dry;
+            super::approval::Approval::AlwaysAllowed { how, kind, since } => {
                 mark.always_allowed = Some(how);
                 always_allowed = Some((kind, since));
                 if let Some(ended) = commit_after(&sql, cx) {
@@ -955,11 +954,9 @@ pub(super) async fn run_input(client: ClientId, args: &Value, t: &Target, cx: &m
                     mark.added.push("COMMIT;".into());
                 }
             }
-            super::approval::Approval::Approved { how, commit, kind, dry, always_since, autocommit } => {
+            super::approval::Approval::Approved { how, commit, kind, always_since, autocommit } => {
                 approved = true;
                 card_tick = autocommit;
-                dry_ran = dry.is_some();
-                dry_said = dry;
                 on_card = Some((kind, always_since));
                 mark.approved = Some(how);
                 if commit {
@@ -975,7 +972,7 @@ pub(super) async fn run_input(client: ClientId, args: &Value, t: &Target, cx: &m
             super::approval::Approval::Stopped(reply) => return Ok(run_stages::record_unrun_write(args, &tab, &sql, &reason, &names, reply, cx)),
         }
     }
-    let last = if approved || dry_ran { cx.update(|cx| tab.read(cx).blocks().last().map_or(0, |b| b.id)) } else { last };
+    let last = if approved || always_allowed.is_some() { cx.update(|cx| tab.read(cx).blocks().last().map_or(0, |b| b.id)) } else { last };
     let preview = Duration::from_millis(args.get("preview_ms").and_then(Value::as_u64).unwrap_or(PREVIEW_MS).min(MAX_PREVIEW_MS));
     // Recalled from the shared history (↑ / ⌃R): the line says whose it was.
     let from_history = match args.get("from_history").and_then(Value::as_u64) {
@@ -994,11 +991,9 @@ pub(super) async fn run_input(client: ClientId, args: &Value, t: &Target, cx: &m
         cx,
     );
     super::record::claim_tab(args, &tab, entry, cx);
-    // The step's header is the query's name (board AgentActivity); a dry
-    // run or an approved write says so after it.
-    let tag = if mark.dry_run {
-        Some("dry run")
-    } else if always_allowed.is_some() {
+    // The step's header is the query's name (board AgentActivity); an
+    // approved write says so after it.
+    let tag = if always_allowed.is_some() {
         // Canvas agent-allow: Activity says it ran by the user's choice.
         Some("Always allowed by you")
     } else if approved {
@@ -1100,7 +1095,6 @@ pub(super) async fn run_input(client: ClientId, args: &Value, t: &Target, cx: &m
             return Err(not_open_yet(open_error.as_deref()));
         }
     }
-    let dry_undone = if mark.dry_run && !timed_out { run_stages::undo_dry_run(&tab, &mark.added, step, guest.as_deref(), t, cx).await? } else { None };
     // QA Run 11b A: only this call's blocks, never one the user typed.
     let mut out = cx.update(|cx| read_call(&tab, last, Some(step), cx));
     // The user's rule: the run stopped at Jnana's question (Run anyway, or
@@ -1109,16 +1103,7 @@ pub(super) async fn run_input(client: ClientId, args: &Value, t: &Target, cx: &m
     if !timed_out && cx.update(|cx| tab.read(cx).confirming()) {
         out = super::prompts::wait_for_confirm(&tab, args, out, cx).await;
     }
-    if let Some(asked) = dry_undone {
-        out["dry_run_undone"] = json!(true);
-        if asked {
-            out["note"] = json!("The dry run stopped at Jnana's question for this statement (no WHERE, or one that commits by itself), so it was undone and nothing changed. The real run asks the user the same question.");
-        }
-    }
     out["step"] = json!(step);
-    if let Some(dry) = dry_said.filter(|d| !d.is_null()) {
-        out["dry_run"] = dry;
-    }
     out["names"] = json!(names);
     split_names(&mut out);
     out["named_by"] = super::names::named_by_json(&named);
@@ -1142,7 +1127,7 @@ pub(super) async fn run_input(client: ClientId, args: &Value, t: &Target, cx: &m
     // A write that waits for Commit isn't saved: say so, or "approved"
     // reads as done.
     if !timed_out {
-        run_answer::say_transaction(&mut out, &tab, &sql, txn_before.map(|(_, id)| id), ended_before, approved || dry_ran, cx);
+        run_answer::say_transaction(&mut out, &tab, &sql, txn_before.map(|(_, id)| id), ended_before, approved || always_allowed.is_some(), cx);
     }
     if !timed_out {
         super::collab_tools::set_state(&tab, crate::agent_steps::AgentState::Idle, cx);
@@ -1387,16 +1372,6 @@ fn needs_user(id: &str, asking: bool) -> Value {
     })
 }
 
-/// Why a dry run counted no rows: the server gives no row count for
-/// TRUNCATE or for DDL (DROP, ALTER, CREATE); otherwise it wasn't reported.
-pub(super) fn not_counted_why(statements: &[String]) -> &'static str {
-    let verb = statements.iter().map(|s| jnana_db::sql::first_keyword(s)).find(|w| !matches!(w.as_str(), "BEGIN" | "ROLLBACK" | "SAVEPOINT" | "START" | ""));
-    match verb.as_deref() {
-        Some("TRUNCATE") => "TRUNCATE reports no row count: it empties the table without counting rows (run SELECT count(*) first to know how many)",
-        Some("DROP" | "ALTER" | "CREATE" | "RENAME" | "COMMENT" | "GRANT" | "REVOKE") => "a schema change (DDL) changes no rows the server counts",
-        _ => "the server reported no row count for it",
-    }
-}
 
 /// `names` apart by what ran (live MariaDB retest: `names` listed the name
 /// of a statement that never ran): `names_written`, those of the blocks
@@ -1593,7 +1568,7 @@ pub fn tool_list() -> Vec<Value> {
         }),
         json!({
             "name": "run",
-            "description": "Runs input in a terminal, your own (open_terminal first; the default) or one of the user's (pass terminal; see list_tabs), under the same rules in both, as typed at its prompt: SQL statements or the client's commands. name: one per SQL statement (commands such as \\d or SET take none); History keeps it with the run. Leave it out (or give fewer) and Jnana names the rest: each block says named_by agent or jnana. Waits until it ends and returns the blocks it made with their output; when a statement failed, the top says so too: status failed (every statement failed) or completed_with_errors (some did), failed (how many) and message (\"1 of 1 statement failed: …\"), each block keeping its own error (a long result keeps its footer, values over 500 characters are cut; truncated and output_note say what was cut and how to get the rest, e.g. with LIMIT/OFFSET). While the connection waits for the user to answer the system keychain prompt, it answers code connecting with retry_after_ms: call again then. reason is required: one sentence on why, shown to the user above the input and in Activity. Writes on a read-only connection are refused. Elsewhere, Production too, a write waits for the user's Allow on one write card (up to 10 minutes; Jnana doesn't dry-run it for you: call dry_run first when the user should see what it would change): status \"approved\" (it ran), \"declined\" or \"no_answer\" (nothing ran). The card's Always allow lets your later writes there run without asking (by: always_allow). The card carries an Autocommit tick that starts at your mode: what it shows when the user allows decides whether that write commits at once (card_autocommit in the answer says which applied). A write the user allows (Allow or Always allow) carries permission to commit it: your COMMIT or ROLLBACK of your own writes never asks, and a statement that commits by itself is covered by its write's Allow. You commit the way the user does, by your own Autocommit mode in the terminal (open_terminal's autocommit, set_autocommit; it starts as the connection's setting, and every answer says autocommit): on, Jnana commits each write of yours as it runs (a write that fails is rolled back); off, the write leaves your own transaction open and you end it with COMMIT or ROLLBACK. You never get a Commit bar. While the user's own transaction is open in the terminal, your write waits on its card until the user commits or rolls back, then allows it; your reads still run. PL/SQL blocks, DO blocks and procedure calls are writes too: the same card, and Always allow writes covers them. If you open a transaction yourself (BEGIN), it is yours to end with COMMIT or ROLLBACK. async: true returns a request at once while it waits for the user's OK; collect it with wait.",
+            "description": "Runs input in a terminal, your own (open_terminal first; the default) or one of the user's (pass terminal; see list_tabs), under the same rules in both, as typed at its prompt: SQL statements or the client's commands. name: one per SQL statement (commands such as \\d or SET take none); History keeps it with the run. Leave it out (or give fewer) and Jnana names the rest: each block says named_by agent or jnana. Waits until it ends and returns the blocks it made with their output; when a statement failed, the top says so too: status failed (every statement failed) or completed_with_errors (some did), failed (how many) and message (\"1 of 1 statement failed: …\"), each block keeping its own error (a long result keeps its footer, values over 500 characters are cut; truncated and output_note say what was cut and how to get the rest, e.g. with LIMIT/OFFSET). While the connection waits for the user to answer the system keychain prompt, it answers code connecting with retry_after_ms: call again then. reason is required: one sentence on why, shown to the user above the input and in Activity. Writes on a read-only connection are refused. Elsewhere, Production too, a write waits for the user's Allow on one write card (up to 10 minutes; check says beforehand what a write needs): status \"approved\" (it ran), \"declined\" or \"no_answer\" (nothing ran). The card's Always allow lets your later writes there run without asking (by: always_allow). The card carries an Autocommit tick that starts at your mode: what it shows when the user allows decides whether that write commits at once (card_autocommit in the answer says which applied). A write the user allows (Allow or Always allow) carries permission to commit it: your COMMIT or ROLLBACK of your own writes never asks, and a statement that commits by itself is covered by its write's Allow. You commit the way the user does, by your own Autocommit mode in the terminal (open_terminal's autocommit, set_autocommit; it starts as the connection's setting, and every answer says autocommit): on, Jnana commits each write of yours as it runs (a write that fails is rolled back); off, the write leaves your own transaction open and you end it with COMMIT or ROLLBACK. You never get a Commit bar. While the user's own transaction is open in the terminal, your write waits on its card until the user commits or rolls back, then allows it; your reads still run. PL/SQL blocks, DO blocks and procedure calls are writes too: the same card, and Always allow writes covers them. If you open a transaction yourself (BEGIN), it is yours to end with COMMIT or ROLLBACK. async: true returns a request at once while it waits for the user's OK; collect it with wait.",
             "inputSchema": {
                 "type": "object",
                 "properties": {
@@ -2073,7 +2048,7 @@ mod tests {
         let run = list.iter().find(|t| t["name"] == "run").unwrap();
         assert_eq!(run["inputSchema"]["required"], json!(["sql", "reason"]));
         // 14c: every tool that takes SQL takes a name, but none requires it.
-        for tool in ["run", "ask_to_run", "explain", "dry_run", "run_file"] {
+        for tool in ["run", "ask_to_run", "explain", "run_file"] {
             let t = list.iter().find(|t| t["name"] == tool).unwrap();
             assert!(t["inputSchema"]["properties"].get("name").is_some(), "{tool}");
             // explain takes sql or file, so it requires nothing.
@@ -2153,20 +2128,14 @@ mod tests {
         assert!(v["message"].as_str().unwrap().starts_with("No transaction was open, so your COMMIT ended nothing"));
     }
 
+    /// The removed dry_run is no tool an agent is offered, but a call to it
+    /// still reaches the dispatcher, which says why it is gone.
     #[test]
-    fn a_dry_run_left_waiting_or_open_is_undone() {
-        let begin = vec!["BEGIN;".to_string(), "ROLLBACK;".to_string()];
-        // Refused at the question (no WHERE), or stopped with BEGIN open.
-        assert_eq!(dry_run_leftover(&begin, true, true), Some(vec!["ROLLBACK;".to_string()]));
-        assert_eq!(dry_run_leftover(&begin, false, true), Some(vec!["ROLLBACK;".to_string()]));
-        // Finished: its ROLLBACK ran, nothing is left.
-        assert_eq!(dry_run_leftover(&begin, false, false), None);
-        let savepoint = vec!["SAVEPOINT jnana_dry;".to_string(), "ROLLBACK TO SAVEPOINT jnana_dry;".to_string(), "RELEASE SAVEPOINT jnana_dry;".to_string()];
-        assert_eq!(dry_run_leftover(&savepoint, true, true), Some(vec!["ROLLBACK TO SAVEPOINT jnana_dry;".to_string(), "RELEASE SAVEPOINT jnana_dry;".to_string()]));
-        // The user's own transaction stays open: not the dry run's to end.
-        assert_eq!(dry_run_leftover(&savepoint, false, true), None);
-        // Oracle: no BEGIN added, still rolled back when it waits.
-        assert_eq!(dry_run_leftover(&["ROLLBACK;".to_string()], true, false), Some(vec!["ROLLBACK;".to_string()]));
+    fn dry_run_is_gone_but_still_answers() {
+        assert!(tool_list().iter().all(|t| t["name"] != "dry_run"), "not offered");
+        assert!(is_tool("dry_run"), "a call still gets an answer");
+        assert!(DRY_RUN_REMOVED.starts_with("dry_run no longer exists in Jnana; run the write, and the user decides on the approval card"));
+        assert!(DRY_RUN_REMOVED.ends_with("Nothing was run."));
     }
 
     #[test]
@@ -2358,7 +2327,7 @@ mod tests {
         // same on Production; the agent never asks to commit.
         assert!(desc.contains("PL/SQL blocks, DO blocks and procedure calls are writes too"));
         assert!(desc.contains("never asks") && !desc.contains("types the connection's name"));
-        assert!(!desc.contains("dry-run first") && !desc.contains("dry_run_failed"), "no automatic dry run (live QA 13 Dec)");
+        assert!(!desc.contains("dry"), "dry run is gone: {desc}");
         let list = tools.iter().find(|t| t["name"] == "list_connections").unwrap();
         let list = list["description"].as_str().unwrap();
         assert!(list.contains("Production too") && !list.contains("read_write"), "{list}");

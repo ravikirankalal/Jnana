@@ -1,5 +1,5 @@
 //! Tag: a small label that names a kind, a mode or an engine (a terminal
-//! card's "Dry run", "Write" or "Production", an index's "UNIQUE", a
+//! card's "Write" or "Production", an index's "UNIQUE", a
 //! connection's "PG"). One look, 11 px medium, 1.2 rem tall, in three
 //! forms: filled with its tone's tint (the default), outlined with its
 //! tone's line, and dashed (an outline that says "only a trial"). Used by
@@ -51,7 +51,7 @@ impl Tag {
         self
     }
 
-    /// A dashed outline: a trial, a dry run, something not yet real.
+    /// A dashed outline: a trial, a draft, something not yet real.
     pub fn dashed(mut self) -> Self {
         self.form = Form::Dashed;
         self
@@ -113,12 +113,12 @@ mod tests {
                 .child(boxed("tag-prod", Tag::new("Production").tone(Tone::Danger)))
                 .child(boxed("tag-agent", Tag::new("Agent").tone(Tone::Agent)))
                 .child(boxed("tag-outlined", Tag::new("Read").tone(Tone::Info).outlined()))
-                .child(boxed("tag-dashed", Tag::new("Dry run").dashed()))
+                .child(boxed("tag-dashed", Tag::new("Draft").dashed()))
                 .into_any_element()
         });
         harness::look(cx, window, |window, _| {
             let words = harness::labels(window);
-            for text in ["UNIQUE", "PG", "Write", "Production", "Agent", "Read", "Dry run"] {
+            for text in ["UNIQUE", "PG", "Write", "Production", "Agent", "Read", "Draft"] {
                 assert!(words.contains(&text.to_string()), "{text} is drawn: {words:?}");
             }
             let height = window.find("tag-filled").bounds().size.height;

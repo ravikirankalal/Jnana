@@ -157,7 +157,7 @@ pub fn offered_tools() -> Vec<Value> {
 fn api() -> &'static Api {
     static API: OnceLock<Api> = OnceLock::new();
     API.get_or_init(|| {
-        let specs = super::tools::tool_list()
+        let mut specs: Vec<ToolSpec> = super::tools::tool_list()
             .into_iter()
             .filter_map(|t| {
                 let name = t.get("name")?.as_str()?.to_string();
@@ -169,6 +169,9 @@ fn api() -> &'static Api {
                 Some(ToolSpec::new(name, description, schema))
             })
             .collect();
+        // Code written for the removed dry_run gets its answer from the tool
+        // dispatcher, not a "not a function" error that hides why.
+        specs.push(ToolSpec::new("dry_run", format!("Removed. {}", super::tools::DRY_RUN_REMOVED), json!({ "type": "object" })));
         Api::new(specs)
     })
 }

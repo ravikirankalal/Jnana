@@ -26,7 +26,7 @@ fn the_transcript_follows_only_from_its_foot() {
 #[test]
 fn whose_writes_a_transaction_holds_comes_from_its_blocks() {
     let pg = Engine::Postgres;
-    let block = |id: u64, sql: &str, by: block::RunBy, dry: bool| {
+    let block = |id: u64, sql: &str, by: block::RunBy| {
         let mut b = crate::Block::new(id, "shop=>".into(), sql.into());
         b.statements = vec![sql.into()];
         b.run_by = by;
@@ -36,7 +36,6 @@ fn whose_writes_a_transaction_holds_comes_from_its_blocks() {
                 reason: "r".into(),
                 step: None,
                 from_history: false,
-                dry_run: dry,
                 approved: None,
                 added: Vec::new(),
                 always_allowed: None,
@@ -48,17 +47,16 @@ fn whose_writes_a_transaction_holds_comes_from_its_blocks() {
         }
         b
     };
-    let agent = block(1, "UPDATE t SET a = 1 WHERE id = 1", block::RunBy::Agent, false);
-    let dry = block(2, "UPDATE t SET a = 2 WHERE id = 1", block::RunBy::Agent, true);
-    let read = block(3, "SELECT 1", block::RunBy::You, false);
-    let mine = block(4, "DELETE FROM t WHERE id = 9", block::RunBy::You, false);
+    let agent = block(1, "UPDATE t SET a = 1 WHERE id = 1", block::RunBy::Agent);
+    let read = block(3, "SELECT 1", block::RunBy::You);
+    let mine = block(4, "DELETE FROM t WHERE id = 9", block::RunBy::You);
     assert_eq!(writers([&agent, &read].into_iter(), pg), (Some("Claude Code".into()), false));
-    assert_eq!(writers([&dry, &mine].into_iter(), pg), (None, true), "a dry run never counts");
+    assert_eq!(writers([&read, &mine].into_iter(), pg), (None, true));
     assert_eq!(writers([&agent, &mine].into_iter(), pg), (Some("Claude Code".into()), true));
     // The user's decision (13 Dec, C8): a transaction the agent began
     // with its own BEGIN is the agent's to end, unless you wrote in it.
-    let begin = block(5, "begin", block::RunBy::Agent, false);
-    let your_begin = block(6, "BEGIN", block::RunBy::You, false);
+    let begin = block(5, "begin", block::RunBy::Agent);
+    let your_begin = block(6, "BEGIN", block::RunBy::You);
     assert_eq!(agent_began([&begin, &agent, &read].into_iter(), pg), Some("Claude Code".into()));
     assert_eq!(agent_began([&begin, &agent, &mine].into_iter(), pg), None, "your write makes it shared: yours to end");
     assert_eq!(agent_began([&your_begin, &agent].into_iter(), pg), None, "you began it");
@@ -70,7 +68,7 @@ fn whose_writes_a_transaction_holds_comes_from_its_blocks() {
 
     // Phase 19: a write with the agent's Autocommit off opens its own
     // transaction (no Commit bar, its COMMIT ends it), on Oracle too.
-    let mut manual = block(7, "UPDATE t SET a = 3 WHERE id = 1", block::RunBy::Agent, false);
+    let mut manual = block(7, "UPDATE t SET a = 3 WHERE id = 1", block::RunBy::Agent);
     manual.agent.as_mut().unwrap().autocommit = Some(false);
     assert_eq!(agent_began([&manual, &read].into_iter(), pg), Some("Claude Code".into()));
     assert_eq!(agent_began([&manual].into_iter(), Engine::Oracle), Some("Claude Code".into()));
