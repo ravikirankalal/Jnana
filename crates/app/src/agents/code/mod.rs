@@ -776,6 +776,7 @@ fn statements_ended(id: CodeRunId, file: &gpui_kit::Entity<QueryTab>, cx: &mut A
 /// For the headless tests (QA run 24): run `id`'s code returned while
 /// statements it started in `file` still run, as `finish` records it.
 #[doc(hidden)]
+#[cfg(any(test, feature = "test-support"))]
 pub fn code_returned_while_running_for_test(id: u64, file: &gpui_kit::Entity<QueryTab>, cx: &mut App) {
     let title = file.read(cx).title().to_string();
     let watch = {
@@ -1361,6 +1362,7 @@ pub fn run_by_label(label: &str, cx: &App) -> Option<RunHeadFacts> {
 /// live (`ended`: `None`), or ended: "completed", "deny" (its last step
 /// declined) or "stopped" (by you).
 #[doc(hidden)]
+#[cfg(any(test, feature = "test-support"))]
 pub fn add_run_for_test(id: u64, connection: Uuid, agent: &str, reason: &str, page_steps: &[u32], ended: Option<&str>, cx: &mut App) {
     let mut run = run::test_run(id);
     run.agent = agent.into();
@@ -1398,6 +1400,7 @@ pub fn add_run_for_test(id: u64, connection: Uuid, agent: &str, reason: &str, pa
 /// `run`), still running: no end and, as in the app until its entry is
 /// claimed, no page step.
 #[doc(hidden)]
+#[cfg(any(test, feature = "test-support"))]
 pub fn begin_step_for_test(id: u64, n: u32, cx: &mut App) {
     CodeRuns::global(cx).update(cx, |r, cx| {
         if let Some(run) = r.runs.iter_mut().find(|run| run.id.0 == id) {

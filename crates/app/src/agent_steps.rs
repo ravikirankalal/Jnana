@@ -424,6 +424,7 @@ impl AgentSteps {
     /// For the headless tests: entry `ix` was added at `at` (the log's
     /// times and its 10-minute breaks).
     #[doc(hidden)]
+    #[cfg(any(test, feature = "test-support"))]
     pub fn set_time_for_test(&mut self, connection: Uuid, ix: usize, at: DateTime<Local>, cx: &mut Context<Self>) {
         if let Some(t) = self.conn(connection).times.get_mut(ix) {
             *t = at;
@@ -435,6 +436,7 @@ impl AgentSteps {
     /// `seconds_ago[ix]` seconds ago (entries past the list keep theirs);
     /// the step rail and "Last step … ago" follow the steps' new times.
     #[doc(hidden)]
+    #[cfg(any(test, feature = "test-support"))]
     pub fn set_times_ago_for_test(&mut self, connection: Uuid, seconds_ago: &[i64], cx: &mut Context<Self>) {
         let now = Local::now();
         let c = self.conn(connection);
@@ -448,6 +450,7 @@ impl AgentSteps {
     /// For the headless screenshots: everything on `connection` happened
     /// `by` earlier (Idle after a quiet minute, how long it has waited).
     #[doc(hidden)]
+    #[cfg(any(test, feature = "test-support"))]
     pub fn age_for_test(&mut self, connection: Uuid, by: chrono::Duration, cx: &mut Context<Self>) {
         let c = self.conn(connection);
         for t in c.step_times.iter_mut().chain(c.times.iter_mut()) {

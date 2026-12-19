@@ -1179,6 +1179,7 @@ pub fn open(window: &mut Window, cx: &mut App) {
 /// as read (it is sorted as shown), over the window; nothing is looked
 /// for on this computer.
 #[doc(hidden)]
+#[cfg(any(test, feature = "test-support"))]
 pub fn open_plan_for_test(plan: Vec<PlanRow>, window: &mut Window, cx: &mut App) -> Entity<ImportDialog> {
     let view = cx.new(|_| {
         let mut d = ImportDialog::bare(None);
@@ -1199,6 +1200,7 @@ pub fn open_plan_for_test(plan: Vec<PlanRow>, window: &mut Window, cx: &mut App)
 /// without saving anything: each ticked row as a new connection, each
 /// saved one under its saved id.
 #[doc(hidden)]
+#[cfg(any(test, feature = "test-support"))]
 pub fn show_done_for_test(view: &Entity<ImportDialog>, cx: &mut App) {
     view.update(cx, |d, cx| {
         let imported = d
