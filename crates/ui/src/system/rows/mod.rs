@@ -1,7 +1,7 @@
 //! Rows and lists that hold content: facts, section headings, the settings
 //! row system, a form's labelled field, menu rows that compute a value, the
-//! Views menu's parts, a result grid's column header, dividers and the
-//! empty state.
+//! Views menu's parts, a result grid's column header, dividers, the empty
+//! state and the loading row.
 //!
 //! Not here: anything that is about an agent (`agent/`), commands and bars
 //! (`chrome/`), or a small mark (`marks/`).
@@ -11,6 +11,7 @@ mod empty_state;
 mod fact_list;
 mod form_field;
 mod header_marks;
+mod loading_row;
 mod number_setting;
 mod section_header;
 mod setting_row;
@@ -22,6 +23,7 @@ pub use empty_state::EmptyState;
 pub use fact_list::FactList;
 pub use form_field::FormField;
 pub use header_marks::{ColumnHeader, MarkWords, SortMark, mark_words};
+pub use loading_row::LoadingRow;
 pub use number_setting::NumberSetting;
 pub use section_header::SectionHeader;
 pub use setting_row::{InfoMark, SettingGroup, SettingRow};
