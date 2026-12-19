@@ -6,6 +6,8 @@
 //! (path_bar.rs), the terminal tabs' own tab (terminal_ui.rs), the order of
 //! the row's tabs (bar_order.rs), the tab actions themselves (tabs.rs).
 
+use jnana_ui::{StatusDot, Tone};
+
 use super::*;
 
 impl Workspace {
@@ -312,9 +314,11 @@ impl Workspace {
                 } else if pin.is_some() {
                     pin
                 } else if unsaved {
-                    Some(unsaved_dot(ElementId::Name(format!("unsaved-tab-{}", tab.entity_id()).into()), &theme).into_any_element())
+                    let id = ElementId::Name(format!("unsaved-tab-{}", tab.entity_id()).into());
+                    Some(div().ml_1p5().child(StatusDot::new(Tone::Normal).label("Unsaved changes").id(id)).into_any_element())
                 } else if unseen {
-                    Some(new_results_dot(ElementId::Name(format!("unseen-tab-{}", tab.entity_id()).into()), &theme).into_any_element())
+                    let id = ElementId::Name(format!("unseen-tab-{}", tab.entity_id()).into());
+                    Some(div().ml_1p5().child(StatusDot::accent().label("A query finished here").id(id)).into_any_element())
                 } else {
                     None
                 };
@@ -546,33 +550,6 @@ fn fit_middle(name: &str, max: Pixels, width: &impl Fn(&str) -> Pixels) -> Strin
     }
     let count = name.chars().count();
     (1..count).rev().map(|n| middle_ellipsis(name, n)).find(|label| width(label) <= max).unwrap_or_else(|| "…".into())
-}
-
-/// The small dot on a tab whose run finished while you were elsewhere.
-fn new_results_dot(id: ElementId, theme: &gpui_kit::component::Theme) -> impl IntoElement {
-    div()
-        .id(id)
-        .test_support()
-        .ml_1p5()
-        .flex_none()
-        .size_1p5()
-        .rounded_full()
-        .bg(theme.primary)
-        .tooltip(|window, cx| Tooltip::new("A query finished here").build(window, cx))
-}
-
-/// The dot on a tab whose script has an edit not yet on disk (pending or failed).
-fn unsaved_dot(id: ElementId, theme: &gpui_kit::component::Theme) -> impl IntoElement {
-    div()
-        .id(id)
-        .test_support()
-        .aria_label("Unsaved changes")
-        .ml_1p5()
-        .flex_none()
-        .size(rems(0.4375))
-        .rounded_full()
-        .bg(theme.foreground)
-        .tooltip(|window, cx| Tooltip::new("Unsaved changes").build(window, cx))
 }
 
 /// The menu of the query tab in front (its chevron): Rename…, Duplicate, Move

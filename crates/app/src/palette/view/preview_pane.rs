@@ -191,7 +191,7 @@ impl PaletteView {
                     .text_color(theme.muted_foreground)
                     .when_some(p.conn.clone(), |this, (name, env)| {
                         let color = env.map(|e| environment_color(e, &theme));
-                        this.when_some(color, |this, c| this.child(env_dot(c, &theme)))
+                        this.when_some(env, |this, e| this.child(StatusDot::environment(e)))
                             .child(div().flex_none().text_color(theme.foreground).child(name))
                             .when_some(env.zip(color), |this, (e, c)| this.child(div().flex_none().text_color(c).child(e.label())))
                             .when(!p.place.is_empty(), |this| this.child("·"))

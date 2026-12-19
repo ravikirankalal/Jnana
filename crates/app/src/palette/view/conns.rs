@@ -17,10 +17,10 @@ use gpui_kit::{
 };
 use gpui_kit::base::TestSupportExt as _;
 use jnana_connections::{ConnectionRegistry, Discovery};
-use jnana_ui::{AppIcon, environment_color};
+use jnana_ui::{AppIcon, StatusDot, Tone as DotTone, environment_color};
 use uuid::Uuid;
 
-use super::{NewConnectionHere, PaletteView, ScanAgain, keycap_for, open_dot};
+use super::{NewConnectionHere, PaletteView, ScanAgain, keycap_for};
 use crate::palette::actions::{RowAction, actions_for};
 use crate::palette::conns::{self, ConnGroup, ConnInfo, ConnState, Details, OpenFacts, ProfileFacts, Status, Strip, Tone};
 use crate::palette::index::{self, Item, Scope, Target};
@@ -306,12 +306,12 @@ impl PaletteView {
             .on_click(self.on_row_click(ix, cx))
             .child(mark_el(info.mark, selected || info.group == ConnGroup::Open, cx))
             .when(info.group == ConnGroup::Open, |this| {
-                let color = match info.state {
-                    ConnState::Connected => theme.success,
-                    ConnState::Failed(_) => theme.danger,
-                    _ => theme.muted_foreground,
+                let tone = match info.state {
+                    ConnState::Connected => DotTone::Success,
+                    ConnState::Failed(_) => DotTone::Danger,
+                    _ => DotTone::Muted,
                 };
-                this.child(div().flex_none().size(rems(0.4667)).rounded_full().bg(color))
+                this.child(StatusDot::new(tone).id("palette-conn-state-dot"))
             })
             .child(
                 div()
@@ -399,7 +399,7 @@ impl PaletteView {
                     .gap_2()
                     .child(mark_el(info.mark, true, cx))
                     .child(div().min_w_0().truncate().text_base().font_weight(FontWeight::SEMIBOLD).child(item.label.clone()))
-                    .when(item.open, |this| this.child(open_dot(&theme))),
+                    .when(item.open, |this| this.child(StatusDot::accent().label("Open in a tab").id("palette-open-dot"))),
             )
             .children(details.status.as_ref().map(|s| status_el(s, cx)));
         let facts = v_flex()

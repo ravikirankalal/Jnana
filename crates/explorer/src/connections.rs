@@ -32,7 +32,7 @@ use jnana_connections::{
     open_connection_dialog,
 };
 use jnana_db::{ConnectionProfile, EngineMark, Environment};
-use jnana_ui::{AppIcon, PanelBar, PanelFilter, actions::{FocusPanelFilter, key_binding}};
+use jnana_ui::{AppIcon, PanelBar, PanelFilter, StatusDot, Tone, actions::{FocusPanelFilter, key_binding}};
 use uuid::Uuid;
 
 actions!(
@@ -911,13 +911,18 @@ impl ConnectionsPage {
         // A refused or missing password: the menu offers Enter password….
         let needs_password = matches!(warning, Some(Warning::Refused | Warning::NoPassword));
         let warning_el = warning.map(|w| {
-            let mark = div()
-                .id(ElementId::Name(warning_id.into()))
-                .flex_none()
-                .tooltip(move |window, cx| Tooltip::new(w.words()).build(window, cx));
+            let id = ElementId::Name(warning_id.into());
             match w {
-                Warning::NotAnswering => mark.size(rems(0.5)).rounded_full().bg(w.color(theme)).into_any_element(),
-                _ => mark.text_xs().font_weight(FontWeight::SEMIBOLD).text_color(w.color(theme)).child(w.mark()).into_any_element(),
+                Warning::NotAnswering => StatusDot::new(Tone::Warning).label(w.words()).id(id).into_any_element(),
+                _ => div()
+                    .id(id)
+                    .flex_none()
+                    .tooltip(move |window, cx| Tooltip::new(w.words()).build(window, cx))
+                    .text_xs()
+                    .font_weight(FontWeight::SEMIBOLD)
+                    .text_color(w.color(theme))
+                    .child(w.mark())
+                    .into_any_element(),
             }
         });
         let renaming = match &self.renaming {
@@ -1028,7 +1033,7 @@ impl ConnectionsPage {
                     .w(rems(0.5))
                     .flex()
                     .justify_center()
-                    .when(live, |s| s.child(div().size(rems(0.375)).rounded_full().bg(theme.success))),
+                    .when(live, |s| s.child(StatusDot::new(Tone::Success).id(ElementId::Name(format!("connections-page-live-{id}").into())))),
             )
             // Its brand colour in every state: open, selected or closed.
             .child(jnana_ui::engine_icon(mark, cx).small())

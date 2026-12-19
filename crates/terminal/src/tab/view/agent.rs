@@ -236,7 +236,7 @@ impl TerminalTab {
                 .bg(theme.title_bar)
                 .font_family(theme.font_family.clone())
                 .text_size(rems(META_SIZE))
-                .when(copy.gone, |d| d.child(hollow_ring(theme).border_color(theme.muted_foreground)))
+                .when(copy.gone, |d| d.child(jnana_ui::StatusDot::new(jnana_ui::Tone::Muted).ring()))
                 .children(mark.map(|m| div().flex_none().child(m)))
                 // Phase 19 (canvas P8, WR1): the agent's own Autocommit mode
                 // here, a quiet word next to its name.

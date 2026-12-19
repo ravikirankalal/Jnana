@@ -27,6 +27,7 @@ use gpui_kit::component::{ActiveTheme as _, Sizable as _, h_flex, v_flex};
 use gpui_kit::{AnyElement, App, Context, FontWeight, Hsla, IntoElement as _, ParentElement as _, SharedString, Styled as _, Task, Window, div, rems};
 use jnana_connections::{ConnStatus, ConnectionRegistry};
 
+use jnana_ui::StatusDot;
 use jnana_ui::status::{ConnAction, ConnState, StatusMark};
 
 use super::{Link, LinkState, TerminalEvent, TerminalTab};
@@ -793,7 +794,7 @@ impl TerminalTab {
                 .border_color(theme.border)
                 .bg(theme.primary.opacity(0.07))
                 .text_sm()
-                .child(div().flex_none().size(rems(0.625)).rounded_full().border_1().border_color(theme.primary))
+                .child(StatusDot::accent().ring().id("terminal-agent-reconnect-ring"))
                 .child(div().flex_none().font_weight(FontWeight::MEDIUM).text_color(theme.primary).child(format!("{} is reconnecting…", a.agent)))
                 .child(div().flex_1().min_w_0().truncate().text_color(theme.foreground).child(agent_strip_text(a, &name)))
                 .child(stop_button("terminal-agent-reconnect-stop-strip", cx).outline())

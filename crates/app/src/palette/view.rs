@@ -37,7 +37,7 @@ use gpui_kit::component::{
 };
 use gpui_kit::{
     AnyElement, App, AppContext as _, Context, ElementId, Entity, EntityId, FocusHandle, Focusable as _, FontWeight,
-    Hsla, InteractiveElement as _, IntoElement, Keystroke, ParentElement as _, Render, ScrollHandle, SharedString,
+    InteractiveElement as _, IntoElement, Keystroke, ParentElement as _, Render, ScrollHandle, SharedString,
     StatefulInteractiveElement as _, Styled as _, StyledText, HighlightStyle, Subscription, Task, WeakEntity, Window,
     actions, div, prelude::FluentBuilder as _, rems,
 };
@@ -45,7 +45,7 @@ use jnana_connections::{CatalogEvent, ConnectionRegistry, SchemaCatalog};
 use jnana_db::{DetailsPart, History, MetaError, MetaRequest, MetaSlot, ObjectKind};
 use jnana_query::QueryTab;
 use jnana_ui::actions::QUERY_CONTEXT;
-use jnana_ui::{AppIcon, environment_color};
+use jnana_ui::{AppIcon, StatusDot, environment_color};
 use uuid::Uuid;
 
 use super::actions::{self, RowAction, actions_for};
@@ -1243,23 +1243,6 @@ fn join_or(names: &[String]) -> String {
     }
 }
 
-
-/// The environment dot (7px, as drawn).
-fn env_dot(color: Hsla, _theme: &gpui_kit::component::Theme) -> impl IntoElement {
-    div().flex_none().size(rems(0.4667)).rounded_full().bg(color)
-}
-
-/// The dot after a table that is open in a tab (6px, as drawn).
-fn open_dot(theme: &gpui_kit::component::Theme) -> impl IntoElement {
-    div()
-        .id("palette-open-dot")
-        .test_support()
-        .aria_label(SharedString::from("Open in a tab"))
-        .flex_none()
-        .size(rems(0.4))
-        .rounded_full()
-        .bg(theme.primary)
-}
 
 /// One keycap for a chord GPUI parses (`secondary-enter` is ⌘↵ on macOS,
 /// Ctrl+Enter elsewhere).

@@ -167,12 +167,6 @@ pub(super) fn tag(text: impl Into<SharedString>, color: Hsla, fill: Option<Hsla>
     .into_any_element()
 }
 
-/// A hollow ring: the strip's agent-gone mark, recoloured muted (waiting
-/// is two bars now, [`waiting_mark`]).
-fn hollow_ring(theme: &Theme) -> gpui_kit::Div {
-    div().flex_none().size(rems(0.4667)).rounded_full().border_1().border_color(theme.warning)
-}
-
 /// Waiting for you (ER5, ST22): two still ochre bars, never a ring, so it
 /// never reads as Uncommitted's ○ or the spinner.
 fn waiting_mark() -> jnana_ui::StateMark {

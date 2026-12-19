@@ -233,7 +233,7 @@ impl PaletteView {
                     .when(item.mono, |d| d.font_family(theme.mono_font_family.clone()).text_sm())
                     .child(self.row_name(item, hits, selected, cx)),
             )
-            .when(item.open, |this| this.child(open_dot(&theme)))
+            .when(item.open, |this| this.child(StatusDot::accent().label("Open in a tab").id("palette-open-dot")))
             .child(div().min_w_0().truncate().text_xs().text_color(theme.muted_foreground).child(detail))
             .child(div().flex_1())
             .child(div().flex_none().text_xs().text_color(theme.muted_foreground).child(action))
@@ -282,9 +282,9 @@ impl PaletteView {
             )
             .when_some(env, |this, env| {
                 let color = environment_color(env, &theme);
-                this.child(env_dot(color, &theme)).child(div().flex_none().text_xs().text_color(color).child(env.label()))
+                this.child(StatusDot::environment(env)).child(div().flex_none().text_xs().text_color(color).child(env.label()))
             })
-            .when(item.open, |this| this.child(open_dot(&theme)))
+            .when(item.open, |this| this.child(StatusDot::accent().label("Open in a tab").id("palette-open-dot")))
             .when(!detail.is_empty(), |this| {
                 this.child(div().flex_shrink_1().min_w_0().truncate().text_xs().text_color(theme.muted_foreground).child(detail))
             });

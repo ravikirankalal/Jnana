@@ -43,7 +43,7 @@ use gpui_kit::{
 };
 use jnana_connections::{CatalogEvent, CatalogState, ConnStatus, ConnectionRegistry, ProfileEvent, ProfileStore, RegistryEvent, SchemaCatalog};
 use jnana_db::{DbObject, Engine, ObjectKind, ServerInfo, SidebarGroup, SidebarPrefs, SidebarSort, fmt, sql::quote_ident};
-use jnana_ui::{AppIcon, AppPrefs, PanelBar, PanelFilter, Shortcut, actions::{FocusPanelFilter, OpenPalette, RefreshSidebar, ToggleDetails, key_binding}};
+use jnana_ui::{AppIcon, AppPrefs, PanelBar, PanelFilter, Shortcut, StatusDot, actions::{FocusPanelFilter, OpenPalette, RefreshSidebar, ToggleDetails, key_binding}};
 use jnana_connections::SessionKey;
 use uuid::Uuid;
 
@@ -1492,7 +1492,7 @@ fn render_row(
                 // A table with a query tab open, as the Claude app marks a
                 // live session in its sidebar.
                 .when(open_in_tab, |this| {
-                    this.child(div().flex_none().size_1p5().rounded_full().bg(theme.primary))
+                    this.child(StatusDot::accent().id(ElementId::Name(format!("explorer-open-dot-{}", item.id).into())))
                 }),
         )
         .when(is_object || is_absent, |this| {
