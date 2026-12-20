@@ -15,7 +15,7 @@
 
 use gpui_kit::base::TestSupportExt as _;
 use gpui_kit::component::{ActiveTheme as _, Icon, Sizable as _, h_flex, v_flex};
-use gpui_kit::{App, FontWeight, InteractiveElement as _, IntoElement, ParentElement as _, RenderOnce, SharedString, StatefulInteractiveElement as _, Styled as _, Window, div, prelude::FluentBuilder as _, rems};
+use gpui_kit::{App, FontWeight, InteractiveElement as _, IntoElement, ParentElement as _, RenderOnce, Role, SharedString, StatefulInteractiveElement as _, Styled as _, Window, div, prelude::FluentBuilder as _, rems};
 
 use crate::system::{AgentMark, EntryKind, KindMark, MarkKind, StateMark, YouMark, tabular_figures};
 use crate::{Accent, AppIcon};
@@ -219,7 +219,7 @@ impl RenderOnce for AgentLine {
             // The clock is not drawn (the list's order says when); the time
             // taken stands in its place, and the clock is still announced.
             .children(self.run_time.as_ref().map(|ms| {
-                div().id(format!("{id}-ms")).test_support().aria_label(format!("took {ms}")).flex_none().text_xs().font_features(tabular_figures()).text_color(Accent::RunTime.color(cx)).child(ms.clone())
+                div().id(format!("{id}-ms")).test_support().role(Role::Label).aria_label(format!("took {ms}")).flex_none().text_xs().font_features(tabular_figures()).text_color(Accent::RunTime.color(cx)).child(ms.clone())
             }))
             // The outcome's mark, icon only, after the time taken; its word
             // opens on hover (and is what is announced).
@@ -228,6 +228,7 @@ impl RenderOnce for AgentLine {
                 div()
                     .id(format!("{id}-outcome"))
                     .test_support()
+                    .role(Role::Image)
                     .aria_label(word.clone())
                     .flex_none()
                     .tooltip(move |window, cx| gpui_kit::component::tooltip::Tooltip::new(tip.clone()).build(window, cx))
