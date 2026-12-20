@@ -137,6 +137,7 @@ fn panel_bar(id: &'static str, name: &'static str, buttons: &[(AppIcon, &'static
             div()
                 .id(SharedString::from(format!("{id}-name")))
                 .test_support()
+                .role(Role::Label)
                 .aria_label(name)
                 .flex_1()
                 .min_w_0()
