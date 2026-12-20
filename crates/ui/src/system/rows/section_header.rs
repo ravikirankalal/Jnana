@@ -83,7 +83,9 @@ impl RenderOnce for SectionHeader {
             .w_full()
             .items_center()
             .gap_1p5()
-            .when(!self.large, |d| d.px(rems(0.875)))
+            // The same inset as a list row, so a title (or the fold mark's
+            // column) starts on the rows' left line.
+            .when(!self.large, |d| d.px(rems(0.5)))
             .when(self.band, |d| d.py_1().bg(band_fill).border_t_1().border_color(rule))
             .when(!self.band && !self.large, |d| d.pt_2().pb_1())
             .when(!self.band && self.large, |d| d.pb_1())
@@ -92,7 +94,15 @@ impl RenderOnce for SectionHeader {
                     .hover(move |s| s.bg(hover))
                     .aria_label(self.label.clone())
                     .on_click(move |_, window, cx| on_toggle(!folded, window, cx))
-                    .child(Icon::new(if folded { AppIcon::Collapsed } else { AppIcon::Expanded }).xsmall().text_color(muted))
+                    // A 1 rem centred column, like a row's mark column, so the
+                    // chevron sits on the left line and the title on the text line.
+                    .child(
+                        h_flex()
+                            .w(rems(1.0))
+                            .flex_none()
+                            .justify_center()
+                            .child(Icon::new(if folded { AppIcon::Collapsed } else { AppIcon::Expanded }).xsmall().text_color(muted)),
+                    )
             })
             .child({
                 let title = words(self.label).id(SharedString::from(format!("{id}-label"))).font_weight(FontWeight::SEMIBOLD);
