@@ -22,13 +22,13 @@ use jnana_db::{Engine, Environment, OracleConnectAs, OracleConnectBy, PasswordSo
 use super::logic::{self, ErrorPlace, Page, SectionKey};
 use super::start::glyph;
 use super::style::{
-    BODY_HEIGHT, NAV_WIDTH, cv, faint, hint, inline_error, label, panel, segmented, segmented_fit, success_tint, warning_tint,
+    BODY_HEIGHT, NAV_WIDTH, cv, faint, hint, label, panel, segmented, segmented_fit, success_tint, warning_tint,
 };
 use super::{Attempt, CONTEXT, ConnectionDialog, Entry, Kind, Loading, Origin, SshKind, Step};
 use super::RowState;
 use gpui_kit::base::TestSupportExt as _;
 use crate::core_api::Fix;
-use jnana_ui::system::{Band, Caption, IconButton, ListRow, MenuRow, StatusDot};
+use jnana_ui::system::{Band, Caption, ErrorNote, IconButton, ListRow, MenuRow, StatusDot};
 use jnana_ui::{AppIcon, FormField, SettingGroup, SettingRow, Tone};
 
 /// The title at the top left: what the dialog is for.
@@ -430,32 +430,6 @@ impl ConnectionDialog {
         self.profile.engine == Engine::Oracle && matches!(self.profile.engine_settings.oracle.connect_by, OracleConnectBy::Tns(_))
     }
 
-    fn error_actions(&self, fix: Option<(Fix, String)>, cx: &mut Context<Self>) -> AnyElement {
-        let copied = self.copied_at.is_some_and(|t| t.elapsed() < std::time::Duration::from_secs(2));
-        let theme = cx.theme().clone();
-        h_flex()
-            .gap(cv(10.))
-            .pt(cv(2.))
-            .when_some(fix, |row, (fix, text)| {
-                row.child(
-                    Button::new("fix-and-retry")
-                        .outline()
-                        .xsmall()
-                        .label(text)
-                        .on_click(cx.listener(move |this, _, window, cx| this.apply_fix(fix, window, cx))),
-                )
-            })
-            .child(
-                Button::new("copy-details")
-                    .ghost()
-                    .xsmall()
-                    .label(if copied { "Copied" } else { "Copy details" })
-                    .text_color(theme.primary)
-                    .on_click(cx.listener(|this, _, _, cx| this.copy_details_and_flash(cx))),
-            )
-            .into_any_element()
-    }
-
     /// Copy details, then redraw in two seconds so "Copied" goes back to
     /// "Copy details".
     fn copy_details_and_flash(&mut self, cx: &mut Context<Self>) {
@@ -492,9 +466,13 @@ impl ConnectionDialog {
     /// failed there (a field's error is `with_error_at`).
     fn error_at(&self, place: ErrorPlace, cx: &mut Context<Self>) -> Option<AnyElement> {
         let copy = self.attempt.error().filter(|e| e.place == place)?.clone();
-        let theme = cx.theme().clone();
-        let actions = self.error_actions(copy.fix.clone(), cx);
-        Some(inline_error(&copy.title, &copy.body, actions, &theme).id(ElementId::Name(format!("error-{place:?}").into())).test_support().into_any_element())
+        let copied = self.copied_at.is_some_and(|t| t.elapsed() < std::time::Duration::from_secs(2));
+        let mut note = ErrorNote::new(format!("{place:?}").to_lowercase(), copy.title).body(copy.body);
+        if let Some((fix, text)) = copy.fix {
+            note = note.fix(text, cx.listener(move |this, _, window, cx| this.apply_fix(fix, window, cx)));
+        }
+        note = note.quiet_action(if copied { "Copied" } else { "Copy details" }, cx.listener(|this, _, _, cx| this.copy_details_and_flash(cx)));
+        Some(note.into_any_element())
     }
 
     /// What is wrong with the value at `focus`, if anything (drawn as the

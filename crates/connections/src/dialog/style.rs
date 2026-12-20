@@ -1,7 +1,7 @@
 //! Shared presentation for the dialog: canvas geometry on the rem scale,
 //! derived tints, and the small compositions every step repeats (a label
-//! and a hint outside a field, the checklist's inline error, a segmented
-//! choice).
+//! and a hint outside a field, a segmented choice; the checklist's error is
+//! `ErrorNote`).
 //!
 //! Not here: a labelled field with its suffix, hints, message, or error and
 //! fix (`jnana_ui::FormField`), a page-list row (`jnana_ui::system::ListRow`),
@@ -13,7 +13,7 @@ use gpui_kit::component::{
     v_flex,
 };
 use gpui_kit::{
-    AnyElement, App, Div, ElementId, FontWeight, Hsla, ParentElement as _, Rems, SharedString, Styled as _,
+    App, Div, ElementId, FontWeight, Hsla, ParentElement as _, Rems, SharedString, Styled as _,
     Window, div, rems,
 };
 
@@ -96,28 +96,6 @@ pub fn segmented_fit(
             .on_click(on_change)
             .children(options.iter().map(|o| Tab::new().label(*o).flex_shrink_0())),
     )
-}
-
-/// The error under the checklist (not under a field; a field's error is
-/// `FormField::error`): the title in danger, what to do in the body colour,
-/// then the actions (fix and retry, Copy details).
-pub fn inline_error(title: &str, body: &str, actions: AnyElement, theme: &Theme) -> Div {
-    v_flex()
-        .gap(cv(2.))
-        .text_xs()
-        .child(div().font_weight(FontWeight::MEDIUM).text_color(theme.danger).child(title.to_string()))
-        .when_body(body, theme)
-        .child(actions)
-}
-
-trait WhenBody {
-    fn when_body(self, body: &str, theme: &Theme) -> Self;
-}
-
-impl WhenBody for Div {
-    fn when_body(self, body: &str, theme: &Theme) -> Self {
-        if body.is_empty() { self } else { self.child(div().text_color(theme.foreground).child(body.to_string())) }
-    }
 }
 
 /// The rounded box the found rows, lists and checklist sit in.
