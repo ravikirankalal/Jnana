@@ -76,6 +76,33 @@ fn spans(text: &str, tokens: &[(&str, HighlightStyle)]) -> Vec<(std::ops::Range<
     out
 }
 
+/// One component's face: a family and a size. UI text sizes are in rem; code
+/// sizes are a multiple of the theme's mono size.
+#[derive(Clone)]
+pub(crate) struct Face {
+    pub family: SharedString,
+    pub size: f32,
+}
+
+/// The fonts of a block's parts. `today` is what the Terminal tab uses.
+#[derive(Clone)]
+pub(crate) struct Faces {
+    pub name: Face,
+    pub reason: Face,
+    pub time: Face,
+    pub query: Face,
+    pub result: Face,
+}
+
+impl Faces {
+    pub(crate) fn today(cx: &App) -> Self {
+        let ui = cx.theme().font_family.clone();
+        let mono = cx.theme().mono_font_family.clone();
+        let face = |family: &SharedString, size: f32| Face { family: family.clone(), size };
+        Self { name: face(&ui, 0.8667), reason: face(&ui, 0.8667), time: face(&ui, 0.75), query: face(&mono, 14. / 13.), result: face(&mono, 1.) }
+    }
+}
+
 /// Who ran a block.
 #[derive(Clone, Copy)]
 enum By {
@@ -125,7 +152,7 @@ const THEIRS: Block = Block {
 
 /// The first line: who, name and reason, then packed right the time it
 /// finished, the time taken and the outcome icon.
-fn first_line(b: &Block, cx: &App) -> AnyElement {
+fn first_line(b: &Block, f: &Faces, cx: &App) -> AnyElement {
     let theme = cx.theme();
     let who = match b.by {
         By::You => YouMark::new(format!("{}-who", b.id)).small().into_any_element(),
@@ -141,8 +168,6 @@ fn first_line(b: &Block, cx: &App) -> AnyElement {
         .min_w_0()
         .items_center()
         .gap_1()
-        .font_family(theme.font_family.clone())
-        .text_size(rems(0.8667))
         .line_height(rems(1.3333))
         .child(div().flex_none().w(rems(1.)).flex().justify_center().child(who))
         .child(
@@ -152,8 +177,8 @@ fn first_line(b: &Block, cx: &App) -> AnyElement {
                 .overflow_hidden()
                 .gap(rems(0.8))
                 .whitespace_nowrap()
-                .child(div().flex_none().max_w_full().truncate().text_color(theme.foreground).font_weight(FontWeight::SEMIBOLD).child(b.name))
-                .children(b.reason.map(|r| div().min_w_0().truncate().text_color(theme.muted_foreground).child(r))),
+                .child(div().flex_none().max_w_full().truncate().font_family(f.name.family.clone()).text_size(rems(f.name.size)).text_color(theme.foreground).font_weight(FontWeight::SEMIBOLD).child(b.name))
+                .children(b.reason.map(|r| div().min_w_0().truncate().font_family(f.reason.family.clone()).text_size(rems(f.reason.size)).text_color(theme.muted_foreground).child(r))),
         )
         .child(
             div()
@@ -162,7 +187,8 @@ fn first_line(b: &Block, cx: &App) -> AnyElement {
                 .role(Role::Label)
                 .aria_label(format!("finished at {}", b.finished))
                 .flex_none()
-                .text_xs()
+                .font_family(f.time.family.clone())
+                .text_size(rems(f.time.size))
                 .font_features(tabular_figures())
                 .text_color(theme.muted_foreground)
                 .child(b.finished),
@@ -174,7 +200,8 @@ fn first_line(b: &Block, cx: &App) -> AnyElement {
                 .role(Role::Label)
                 .aria_label(format!("took {}", b.took))
                 .flex_none()
-                .text_xs()
+                .font_family(f.time.family.clone())
+                .text_size(rems(f.time.size))
                 .font_features(tabular_figures())
                 .text_color(Accent::RunTime.color(cx))
                 .child(b.took),
@@ -192,9 +219,9 @@ fn first_line(b: &Block, cx: &App) -> AnyElement {
         .into_any_element()
 }
 
-fn query(b: &Block, cx: &App) -> AnyElement {
+fn query(b: &Block, f: &Faces, cx: &App) -> AnyElement {
     let theme = cx.theme();
-    let size = theme.mono_font_size * (14. / 13.);
+    let size = theme.mono_font_size * f.query.size;
     let height = size * (22. / 14.);
     let keyword = HighlightStyle { color: Some(syntax(cx, "keyword", theme.primary)), ..Default::default() };
     let string = HighlightStyle { color: Some(syntax(cx, "string", theme.success)), ..Default::default() };
@@ -206,7 +233,7 @@ fn query(b: &Block, cx: &App) -> AnyElement {
         .role(Role::Label)
         .aria_label(b.sql.join(" "))
         .w_full()
-        .font_family(theme.mono_font_family.clone())
+        .font_family(f.query.family.clone())
         .text_size(size)
         .line_height(height)
         .children(b.sql.iter().enumerate().map(|(i, text)| {
@@ -231,13 +258,13 @@ fn query(b: &Block, cx: &App) -> AnyElement {
         .into_any_element()
 }
 
-fn result(b: &Block, cx: &App) -> AnyElement {
+fn result(b: &Block, f: &Faces, cx: &App) -> AnyElement {
     let theme = cx.theme();
     let faint = HighlightStyle { color: Some(rule(cx)), ..Default::default() };
     let head = HighlightStyle { color: Some(theme.foreground), font_weight: Some(FontWeight::SEMIBOLD), ..Default::default() };
     let number = HighlightStyle { color: Some(syntax(cx, "number", theme.warning)), ..Default::default() };
     let string = HighlightStyle { color: Some(syntax(cx, "string", theme.success)), ..Default::default() };
-    let line_h = theme.mono_font_size * (20. / 13.);
+    let line_h = theme.mono_font_size * f.result.size * (20. / 13.);
     let lines: Vec<(String, Vec<(std::ops::Range<usize>, HighlightStyle)>)> = b
         .result
         .iter()
@@ -287,8 +314,8 @@ fn result(b: &Block, cx: &App) -> AnyElement {
                 .pl(rems(1.1833))
                 .pr_3()
                 .py(rems(0.4))
-                .font_family(theme.mono_font_family.clone())
-                .text_size(theme.mono_font_size)
+                .font_family(f.result.family.clone())
+                .text_size(theme.mono_font_size * f.result.size)
                 .line_height(line_h)
                 .text_color(theme.foreground)
                 .whitespace_nowrap()
@@ -297,7 +324,7 @@ fn result(b: &Block, cx: &App) -> AnyElement {
         .into_any_element()
 }
 
-fn block(b: &Block, cx: &App) -> AnyElement {
+fn block(b: &Block, f: &Faces, cx: &App) -> AnyElement {
     let theme = cx.theme();
     v_flex()
         .id(SharedString::from(b.id))
@@ -309,9 +336,9 @@ fn block(b: &Block, cx: &App) -> AnyElement {
         .gap(rems(0.2667))
         .border_t_1()
         .border_color(theme.border)
-        .child(first_line(b, cx))
-        .child(query(b, cx))
-        .child(result(b, cx))
+        .child(first_line(b, f, cx))
+        .child(query(b, f, cx))
+        .child(result(b, f, cx))
         .into_any_element()
 }
 
@@ -352,13 +379,21 @@ fn guided(root: &'static str, blocks: Vec<AnyElement>, window: &mut Window, cx: 
         .into_any_element()
 }
 
+/// The agent's block of the board, drawn in the given fonts (used by the
+/// font-options board).
+pub(crate) fn agent_block(id: &'static str, f: &Faces, cx: &App) -> AnyElement {
+    block(&Block { id, ..THEIRS }, f, cx)
+}
+
 fn narrow(window: &mut Window, cx: &mut App) -> AnyElement {
     // Ids carry their own prefix, so both boards can be open in one session.
     const MINE_N: Block = Block { id: "tln-you", name: "Close small refunds from before the new year", ..MINE };
     const THEIRS_N: Block = Block { id: "tln-agent", ..THEIRS };
-    guided(NARROW.root, vec![block(&MINE_N, cx), block(&THEIRS_N, cx)], window, cx)
+    let f = Faces::today(cx);
+    guided(NARROW.root, vec![block(&MINE_N, &f, cx), block(&THEIRS_N, &f, cx)], window, cx)
 }
 
 fn line(window: &mut Window, cx: &mut App) -> AnyElement {
-    guided(LINE.root, vec![block(&MINE, cx), block(&THEIRS, cx)], window, cx)
+    let f = Faces::today(cx);
+    guided(LINE.root, vec![block(&MINE, &f, cx), block(&THEIRS, &f, cx)], window, cx)
 }
