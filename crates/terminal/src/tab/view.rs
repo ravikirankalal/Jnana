@@ -9,11 +9,16 @@
 //! Production) and one `❯`, then the input in its own column, soft-wrapped
 //! under itself; status and timing at the line's right end. Past blocks show
 //! the same prompt dim and compact, the statement in SQL colours, and the
-//! transaction's rail in the gutter.
+//! transaction's rail in the gutter. A block has no margin column (phase 25,
+//! board `terminal-line`): its head, one line, says who ran it, its name,
+//! when it finished, how long it took and how it ended (an icon, its word on
+//! hover), and the body uses the full width. The prompt, the cards and the
+//! agent's input line keep their 132 px margin.
 //!
 //! Single responsibility: how a `TerminalTab` is drawn (its `Render` impl and
 //! the render helpers it needs). Children: `view/agent.rs` draws the agent
-//! (its note, input line, strip and rolled-back line); `view/ui_tests.rs`
+//! (its note, input line, strip and rolled-back line); `view/block_head.rs`
+//! draws a block's head (who, name, times, outcome); `view/ui_tests.rs`
 //! owns the headless UI tests of this drawing.
 //!
 //! Not here: the tab's state and run logic (`tab.rs` and its children such as
@@ -26,6 +31,7 @@
 //! its own sibling module under `tab/`, not in here.
 
 mod agent;
+mod block_head;
 
 use std::collections::HashMap;
 use std::ops::Range;
@@ -94,8 +100,9 @@ const PROSE_SIZE: f32 = 0.8667;
 const PROSE_LEADING: f32 = 1.3333;
 /// The margin column (the ledger): 132 px.
 const MARGIN_WIDTH: f32 = 8.8;
-/// The margin and its gap, in result characters (for the right-edge fade).
-const MARGIN_COLUMNS: usize = 19;
+/// The result surface's own padding and border, in result characters (for
+/// the right-edge fade: a line wider than the transcript less this scrolls).
+const RESULT_INSET_COLUMNS: usize = 2;
 /// The query: one step above the code font (14 on 13), leading 22.
 const QUERY_SCALE: f32 = 14. / 13.;
 const QUERY_LEADING: f32 = 22. / 14.;
@@ -118,7 +125,8 @@ fn prose_text<E: Styled>(e: E, theme: &Theme) -> E {
     e.font_family(theme.font_family.clone()).text_size(rems(PROSE_SIZE)).line_height(rems(PROSE_LEADING))
 }
 
-/// The margin column: 132 px of muted Inter 12 lines.
+/// The margin column: 132 px of muted Inter 12 lines (the prompt's, the
+/// cards' and the agent's line's; a block has none, its head says it all).
 pub(super) fn margin_column(theme: &Theme) -> gpui_kit::Div {
     meta_text(v_flex(), theme).flex_none().w(rems(MARGIN_WIDTH)).pt(rems(0.0667)).overflow_hidden().text_color(theme.muted_foreground)
 }
@@ -128,8 +136,8 @@ fn margin_line(theme: &Theme) -> gpui_kit::Div {
     meta_text(h_flex(), theme).h(rems(META_LEADING)).gap(rems(0.4)).items_center().whitespace_nowrap().overflow_hidden()
 }
 
-/// Under 90 columns: the margin's lines as one meta line above the body,
-/// `·` between them.
+/// Under 90 columns: the prompt's margin lines as one meta line above its
+/// body, `·` between them (a block has no margin, its head says it all).
 fn fold_margin(lines: Vec<AnyElement>, theme: &Theme) -> Option<AnyElement> {
     if lines.is_empty() {
         return None;
@@ -512,22 +520,19 @@ impl TerminalTab {
         }
     }
 
-    /// Phase 18 (3–7, canvas Anatomy): a past block as a ledger row. The
-    /// margin (132 px, Inter 12 muted) says who ran it once an agent has
-    /// worked here, the code run's step as a quiet button (ShowStep), the
-    /// clock, and the status glyph with the duration. The body: the title ·
-    /// reason line, the query (the hero: mono 14/22, a faint `❯` on its first
-    /// line), then the client's output on its own surface. One hairline
-    /// between blocks; under 90 columns the margin folds into a meta line.
-    /// The welcome lines always sit above the first block, so every block
-    /// has its hairline.
+    /// Phase 25 (board `terminal-line`): a past block, full width. Its head
+    /// (`block_head.rs`) says who ran it once an agent has worked here, its
+    /// name and reason, when it finished, how long it took and how it ended
+    /// (an icon, its word on hover). Under it the query (the hero: mono
+    /// 14/22, a faint `❯` on its first line), then the client's output on
+    /// its own surface. One hairline between blocks. The welcome lines
+    /// always sit above the first block, so every block has its hairline.
     fn render_block(&self, ix: usize, block: &Block, gate: Option<AnyElement>, kinds: bool, seg: Option<block::TxnSeg>, cx: &Context<Self>) -> AnyElement {
         let theme = cx.theme();
         let selected = self.selected == Some(ix);
         let by = block.by();
-        let narrow = self.narrow();
-        let margin = self.block_margin(ix, block, by, kinds, gate.is_some(), cx);
-        // Phase 19: every write keeps a side bar at the margin's edge.
+        let head = self.block_head(ix, block, by, kinds, gate.is_some(), cx);
+        // Phase 19: every write keeps a side bar in the left gutter.
         let (txn, write_bar) = self.block_txn(ix, block, cx);
         // Canvas P11: every block of a rolled-back transaction fades, not
         // only its writes (BEGIN, reads, the ROLLBACK itself).
@@ -546,14 +551,17 @@ impl TerminalTab {
         let lines: Vec<&str> = shown.split('\n').collect();
         let styles = self.sql_styles(&shown, theme);
         let mut offset = 0;
-        let lead = |li: usize| div().flex_none().whitespace_nowrap().text_color(rule_color(theme)).child(if li == 0 { format!("{} ", prompt::CURSOR) } else { "  ".to_string() });
+        // The ❯ is centred in the same 1 rem column as the head's who mark
+        // (the icon line); continuation lines keep an empty box, so every
+        // statement line's text starts on the text line.
+        let lead = |li: usize| div().flex_none().w(rems(1.)).flex().justify_center().whitespace_nowrap().text_color(rule_color(theme)).child(if li == 0 { prompt::CURSOR.to_string() } else { String::new() });
         let comment = HighlightStyle { color: Some(syntax(theme, "comment", theme.muted_foreground)), font_style: Some(FontStyle::Italic), ..Default::default() };
         let statement = v_flex().flex_none().text_size(query_size).line_height(query_h).children(lines.iter().enumerate().map(|(li, text)| {
             let range = offset..offset + text.len();
             offset = range.end + 1;
             let note = notes.get(li).cloned().flatten();
             if note.as_ref().is_some_and(block::LineNote::faded) {
-                return h_flex().h(query_h).whitespace_nowrap().text_color(rule_color(theme)).child(lead(li)).child(text.to_string()).into_any_element();
+                return h_flex().h(query_h).gap_1().whitespace_nowrap().text_color(rule_color(theme)).child(lead(li)).child(text.to_string()).into_any_element();
             }
             let text = if text.is_empty() { " ".to_string() } else { text.to_string() };
             // A denied statement (never sent): struck through, muted.
@@ -561,6 +569,7 @@ impl TerminalTab {
                 return h_flex()
                     .w_full()
                     .items_start()
+                    .gap_1()
                     .text_color(theme.muted_foreground)
                     .child(lead(li))
                     .child(div().flex_1().min_w_0().whitespace_normal().line_through().child(text))
@@ -577,6 +586,7 @@ impl TerminalTab {
             h_flex()
                 .w_full()
                 .items_start()
+                .gap_1()
                 .text_color(theme.foreground)
                 .child(lead(li))
                 .child(div().flex_1().min_w_0().whitespace_normal().child(StyledText::new(text).with_highlights(highlights)))
@@ -590,6 +600,7 @@ impl TerminalTab {
                 .id(("terminal-autocommit-note", block.id as usize))
                 .test_support()
                 .h(query_h)
+                .gap_1()
                 .whitespace_nowrap()
                 .text_color(rule_color(theme))
                 .child(lead(lines.len()))
@@ -603,6 +614,7 @@ impl TerminalTab {
                 .test_support()
                 .aria_label(note.clone())
                 .h(query_h)
+                .gap_1()
                 .whitespace_nowrap()
                 .text_color(rule_color(theme))
                 .child(lead(lines.len()))
@@ -611,7 +623,7 @@ impl TerminalTab {
         let statement = statement.children(assisted).children(autocommitted).w_full();
         let input_rows = div().w_full().font_family(theme.mono_font_family.clone()).child(statement);
         // Past 1 s a running block adds one quiet line under the query: how
-        // to stop it (ER5). The motion stays in the margin: no second
+        // to stop it (ER5). The motion stays in the head: no second
         // spinner here.
         let ran_for = self.running.as_ref().filter(|r| r.block == block.id).map(|r| r.started.elapsed()).unwrap_or_default();
         // Blocked by your open transaction: it says so (it isn't working,
@@ -699,8 +711,8 @@ impl TerminalTab {
         });
         // Phase 19 (the user, live QA 13 Dec): no outcome lines under the
         // result ("Changed 1 row …", "Saved · committed … by …", "Ran in …
-        // and committed.", "Rolled back. Nothing changed …"): the margin's
-        // status says it, and the result shows the count.
+        // and committed.", "Rolled back. Nothing changed …"): the head's
+        // outcome icon says it, and the result shows the count.
         let block_id = block.id;
         let (format, has_table, has_sql) = (self.copy_format, block.table.is_some(), !block.statements.is_empty());
         let menu_block = (Some(block.id), Some(block.show_as));
@@ -757,8 +769,8 @@ impl TerminalTab {
                 None => (theme.title_bar, theme.border),
             };
             let dashed = block.mark == Mark::Cancelled;
-            // Wider than the body (the margin aside): fade the right edge.
-            let room = self.columns.saturating_sub(if narrow { 6 } else { MARGIN_COLUMNS });
+            // Wider than the body: fade the right edge.
+            let room = self.columns.saturating_sub(RESULT_INSET_COLUMNS);
             let wide = self.columns > 0 && widest > room;
             let show_more = (hidden > 0).then(|| {
                 div().pt(rems(0.2667)).child(
@@ -786,7 +798,11 @@ impl TerminalTab {
                 .id(("terminal-block-x-content", block_id as usize))
                 .map(|d| if prose { d.flex_1().min_w_0().w_full() } else { d.flex_none().w_auto().min_w_full() })
                 .items_start()
-                .px_3()
+                // The result's text starts on the text line (the name's and
+                // the statement's): the 1 rem column and its gap, less the
+                // surface's 1 px border.
+                .pl(rems(1.1833))
+                .pr_3()
                 .py(rems(0.4))
                 // A wide result's scrollbar gets its own lane below the
                 // row count, never over it (QA build 5, width check).
@@ -853,16 +869,12 @@ impl TerminalTab {
                     )
                 })
         });
-        // Under 90 columns the margin's lines become one meta line.
-        let (margin, folded) = if narrow { (None, Some(fold_margin(margin, theme))) } else { (Some(margin), None) };
         // The transaction line (TL1–TL14): this block's piece of its
         // transaction's one left line, replacing the per-block write bar.
         let side_bar = seg.map(|s| crate::txn_line::piece(format!("terminal-txn-{block_id}"), &s, crate::txn_line::Place::BLOCK, cx));
         let shown = v_flex()
             // Rolled back: the statement and its result greyed.
             .when(rolled_back, |d| d.opacity(0.6))
-            .children(folded.flatten())
-            .children(self.title_line(block, by, cx))
             .child(input_rows)
             .children(running)
             .children(surface)
@@ -870,6 +882,9 @@ impl TerminalTab {
         let body = v_flex()
             .flex_1()
             .min_w_0()
+            // The head stays at full strength on a rolled-back block: its
+            // outcome icon says so.
+            .child(div().pb(rems(0.2667)).child(head))
             .child(shown)
             // The commit gate, under the transaction's last block (board
             // 6.2), never greyed with a rolled-back block (live QA 13 Dec).
@@ -902,7 +917,6 @@ impl TerminalTab {
             .on_click(cx.listener(move |this, _, _, cx| this.select_block(Some(ix), cx)))
             .children(arrival)
             .children(side_bar)
-            .children(margin.map(|m| margin_column(theme).children(m)))
             .child(body)
             .children(bar)
             .context_menu(move |menu, window, cx| copy_menu(menu, menu_tab.clone(), ix, format, has_table, has_sql, menu_block, rename, window, cx))
@@ -1454,7 +1468,8 @@ fn copy_items(
 }
 
 impl TerminalTab {
-    /// Under 90 columns the margin folds into a meta line (phase 18, 3).
+    /// Under 90 columns the prompt's margin folds into a meta line (phase
+    /// 18, 3) and the card margins go. A block has no margin at any width.
     pub(super) fn narrow(&self) -> bool {
         self.columns != 0 && self.columns < NARROW_COLUMNS
     }
@@ -1598,151 +1613,6 @@ impl TerminalTab {
         block::txn_lines(&self.blocks, &states, self.line_now(cx), self.engine)
     }
 
-    /// Phase 19 (board "Query statuses"): a block's margin holds only who,
-    /// when and state, one 18 px line each.
-    /// - Who, once an agent worked here (Jnana's own always): the You badge,
-    ///   or the agent's bot badge (it opens AgentDetails) and its name, which
-    ///   shows its step on the Agent page (ShowStep, dotted underline).
-    /// - When: the clock, then ◷ and the run time in steel blue, which never
-    ///   carries a status.
-    /// - State: the glyph and words ([`Self::block_status`]).
-    ///
-    /// The step line and the Ran after your OK and Always allowed
-    /// tags are gone: the line under the result says them.
-    ///
-    /// - Waiting (phase 18, 13 Dec, the user's call): a block with a
-    ///   pending card under it (`pending`: Run anyway, the Commit bar while
-    ///   an agent waits on your transaction) adds the two still ochre bars
-    ///   and "Waiting for you" after any status it has ("○ Uncommitted",
-    ///   then "Waiting for you"); never twice.
-    fn block_margin(&self, ix: usize, block: &Block, by: RunBy, kinds: bool, pending: bool, cx: &Context<Self>) -> Vec<AnyElement> {
-        let theme = cx.theme();
-        let mut out: Vec<AnyElement> = Vec::new();
-        // 17i: the registered name the block was made under ("RaviBot").
-        // Run 7 (B2): the registered name, a guest's included (the block's
-        // own, else the one the app gave for its program), never the
-        // program's while a name is known.
-        let name = block
-            .agent
-            .as_ref()
-            .map(|a| self.block_agent_shown(a))
-            .or_else(|| self.agent_display_name())
-            .unwrap_or_else(|| self.held_write_agent());
-        let ink = |t: &'static str| div().flex_none().text_color(theme.foreground).font_weight(FontWeight::MEDIUM).child(t);
-        let you = || margin_line(theme).child(jnana_ui::YouMark::new(format!("terminal-you-{}", block.id))).child(ink("You"));
-        if kinds || by == RunBy::Jnana {
-            match by {
-                RunBy::You => out.push(you().into_any_element()),
-                RunBy::Agent => out.push(margin_line(theme).child(self.agent_who(block, &name, cx)).into_any_element()),
-                RunBy::Assisted => {
-                    out.push(you().into_any_element());
-                    out.push(margin_line(theme).child("with").child(self.agent_who(block, &name, cx)).into_any_element());
-                }
-                RunBy::Jnana => out.push(margin_line(theme).child(div().font_weight(FontWeight::MEDIUM).child("Jnana")).into_any_element()),
-            }
-        }
-        // When: the clock, and the run time beside it.
-        let ran = (block.mark != Mark::Running && !block.statements.is_empty()).then(|| {
-            h_flex()
-                .flex_none()
-                .gap(rems(0.2667))
-                .text_color(jnana_ui::Accent::RunTime.color(cx))
-                .child(div().flex_none().child("◷"))
-                .child(div().flex_none().child(prompt::duration(block.elapsed)))
-        });
-        if block.finished.is_some() || ran.is_some() {
-            // Run 8: the time is what you waited; the server's own time
-            // (and where the rest went) is in its tooltip.
-            let tip = block.took.clone().or_else(|| block.server.map(|s| format!("{} on the server", prompt::duration(s))));
-            let line = margin_line(theme)
-                .children(block.finished.map(|at| div().flex_none().child(at.format("%H:%M:%S").to_string())))
-                .children(ran);
-            out.push(match tip {
-                Some(tip) => line
-                    .id(("terminal-block-time", block.id))
-                    .test_support()
-                    .aria_label(tip.clone())
-                    .tooltip(move |window, cx| gpui_kit::component::tooltip::Tooltip::new(tip.clone()).build(window, cx))
-                    .into_any_element(),
-                None => line.into_any_element(),
-            });
-        }
-        if let Some(status) = self.block_status(ix, block, cx) {
-            out.push(status);
-        }
-        // A run your open transaction holds: its ticking clock under
-        // "Waiting for you", where the margin has room for it (Run 7).
-        if block.mark == Mark::Running && self.run_blocked(block.id) {
-            let elapsed = self.running.as_ref().filter(|r| r.block == block.id).map(|r| r.started.elapsed()).unwrap_or_default();
-            out.push(
-                margin_line(theme)
-                    .id(("terminal-block-wait-clock", block.id))
-                    .test_support()
-                    .aria_label(format!("Waiting {}", prompt::clock(elapsed)))
-                    .text_color(jnana_ui::Accent::RunTime.color(cx))
-                    .child(div().flex_none().child("◷"))
-                    .child(div().flex_none().font_features(jnana_ui::tabular_figures()).child(prompt::clock(elapsed)))
-                    .into_any_element(),
-            );
-        }
-        // Board WC5: under a run's own state, what was decided on its card
-        // ("Allowed · 18:40", "Always allowed · 18:41"); a block that never
-        // ran says it as its state (block_status).
-        if block.mark != Mark::Cancelled
-            && let Some(decided) = block.decided.clone()
-        {
-            out.push(
-                margin_line(theme)
-                    .id(("terminal-block-decided", block.id))
-                    .test_support()
-                    .aria_label(decided.clone())
-                    .child(div().flex_none().text_color(theme.muted_foreground).font_weight(FontWeight::MEDIUM).child(decided))
-                    .into_any_element(),
-            );
-        }
-        // Its status already is Waiting for you when the card asks about
-        // this very statement (it hasn't run): never the line twice.
-        let status_waits = self.pending_confirm().is_some_and(|(id, ..)| id == block.id);
-        if pending && !status_waits {
-            out.push(
-                margin_line(theme)
-                    .id(("terminal-block-waiting", block.id))
-                    .test_support()
-                    .aria_label("Waiting for you")
-                    .child(jnana_ui::StateMark::new(jnana_ui::MarkKind::Waiting).with_word("Waiting for you", theme.warning))
-                    .into_any_element(),
-            );
-        }
-        out
-    }
-
-    /// The agent in a margin: its bot badge opens AgentDetails; its name
-    /// shows its step on the Agent page (ShowStep), underlined dotted, with
-    /// the step in its accessible label ("code run c4, step 6"). A block
-    /// with no page step names the agent the same way, without the link.
-    fn agent_who(&self, block: &Block, name: &str, cx: &Context<Self>) -> AnyElement {
-        let theme = cx.theme();
-        let mark = self.agent_details(format!("terminal-agent-{}", block.id), name, AgentTrigger::Mark, cx);
-        let words = |d: gpui_kit::Div| d.flex_none().text_color(theme.foreground).font_weight(FontWeight::MEDIUM).child(name.to_string());
-        let step = block.agent.as_ref().and_then(|a| a.step.map(|s| (s, CodeRunStep::step_label(a.code_run.as_ref(), Some(s)).unwrap_or_default())));
-        let name_el = match step {
-            Some((step, label)) => Button::new(("terminal-step", block.id as usize))
-                .text()
-                .xsmall()
-                .accessibility_label(format!("{name}, {label}"))
-                // The canvas draws it dotted; GPUI's underline is solid or
-                // wavy, so it is solid in the faint rule colour.
-                .child(words(meta_text(div(), theme)).underline().text_decoration_color(rule_color(theme)))
-                .on_click(cx.listener(move |_, _, _, cx| {
-                    cx.stop_propagation();
-                    cx.emit(TerminalEvent::ShowStep(step));
-                }))
-                .into_any_element(),
-            None => words(div()).into_any_element(),
-        };
-        h_flex().flex_none().gap(rems(0.4)).items_center().child(mark).child(name_el).into_any_element()
-    }
-
     /// A scroll event over block `block`'s wide result, after its own
     /// sideways scroller took the horizontal part (QA P20-10). Each gesture
     /// keeps the axis it started on: a sideways one (|dx| > |dy|, or
@@ -1776,148 +1646,6 @@ impl TerminalTab {
         if sideways {
             cx.stop_propagation();
         }
-    }
-
-    /// The state line (phase 19, ER5/ER6): the spinner and ticking time
-    /// while it runs, two ochre bars while it waits on you, ⊘ when refused,
-    /// cancelled or not run; otherwise its transaction state
-    /// ([`block::txn_state`]): ○ Uncommitted ochre, ✓✓ Committed or
-    /// Autocommitted, ↺ Rolled back rose, × Failed and × Can't commit red,
-    /// ○ In transaction with muted words. Marks from the shared
-    /// [`jnana_ui::StateMark`] map, each with its word.
-    fn block_status(&self, ix: usize, block: &Block, cx: &Context<Self>) -> Option<AnyElement> {
-        use block::TxnState;
-        use jnana_ui::{MarkKind, StateMark};
-        let theme = cx.theme();
-        let waits = self.pending_confirm().is_some_and(|(id, ..)| id == block.id);
-        let line = margin_line(theme).id(("terminal-block-state", block.id)).test_support();
-        let line = match block.mark {
-            _ if waits => line.aria_label("Waiting for you").child(StateMark::new(MarkKind::Waiting).with_word("Waiting for you", theme.warning)),
-            // Your open transaction holds what it needs (a row lock): the
-            // waiting mark, as a held write's; its clock still runs, on its
-            // own line under it (block_margin; Run 7: beside the words it
-            // was clipped by the margin column).
-            Mark::Running if self.run_blocked(block.id) => line.aria_label("Waiting for you").child(StateMark::new(MarkKind::Waiting).with_word("Waiting for you", theme.warning)),
-            Mark::Running => {
-                // ER5: the one spinner and the ticking clock, steel blue,
-                // tabular; it becomes the end state's mark the frame it ends.
-                let elapsed = self.running.as_ref().filter(|r| r.block == block.id).map(|r| r.started.elapsed()).unwrap_or_default();
-                let time = jnana_ui::Accent::RunTime.color(cx);
-                line.aria_label(format!("Running · {}", prompt::clock(elapsed)))
-                    .child(StateMark::new(MarkKind::Running))
-                    .child(div().flex_none().text_color(time).font_features(jnana_ui::tabular_figures()).child(prompt::clock(elapsed)))
-            }
-            Mark::Refused => line.aria_label("Refused").child(StateMark::new(MarkKind::Refused).with_word("Refused", theme.warning)),
-            // Boards WC, AN: a card's outcome is the block's own state
-            // ("⊘ Denied · 18:42" in red, "⊘ Not run · no answer").
-            Mark::Cancelled if let Some(decided) = block.decided.clone() => {
-                let ink = if decided.starts_with(super::approval::DENIED_WORD) { theme.danger } else { theme.muted_foreground };
-                line.aria_label(decided.clone()).child(StateMark::new(MarkKind::NotRun).with_word(decided, ink))
-            }
-            Mark::Cancelled => {
-                let not_run = block.denied || block.lines.first().is_some_and(|l| l.text.starts_with("Not run"));
-                let word = if not_run { "Not run" } else { "Cancelled" };
-                line.aria_label(word).child(StateMark::new(MarkKind::NotRun).with_word(word, theme.muted_foreground))
-            }
-            Mark::Ok | Mark::Error => {
-                let state = self.block_txn(ix, block, cx).0?;
-                let ink = match state {
-                    TxnState::Uncommitted => theme.warning,
-                    TxnState::Committed | TxnState::Autocommitted => theme.success,
-                    TxnState::RolledBack => jnana_ui::Accent::RolledBack.color(cx),
-                    TxnState::Failed | TxnState::CantCommit => theme.danger,
-                    TxnState::InTransaction => theme.muted_foreground,
-                };
-                // The terminal names every state (the user's call, ER5/ER6):
-                // the commits are the shared ✓✓ pair and their word, always,
-                // no hover reveal. Heard with its time: "Committed · 3.4 s".
-                let said = match state {
-                    TxnState::Committed | TxnState::Autocommitted => format!("{} · {}", state.words(), prompt::duration(block.elapsed)),
-                    _ => state.words().to_string(),
-                };
-                line.aria_label(said).child(StateMark::new(txn_mark(state)).with_word(state.words(), ink))
-            }
-        };
-        Some(line.into_any_element())
-    }
-
-    /// The title · reason line (4): the query's name in Inter 13 semibold,
-    /// the agent's reason after it, muted and regular, one line with an
-    /// ellipsis. The user's own named statement has Rename at the right
-    /// (phase 12d), and a field in its place while renaming.
-    fn title_line(&self, block: &Block, by: RunBy, cx: &Context<Self>) -> Option<AnyElement> {
-        let theme = cx.theme();
-        let id = block.id;
-        if let Some((_, field, _)) = self.renaming.as_ref().filter(|(b, ..)| *b == id) {
-            return Some(
-                h_flex()
-                    .gap_2()
-                    .items_center()
-                    .pb(rems(0.2667))
-                    .font_family(theme.font_family.clone())
-                    .child(div().w(rems(20.)).child(Input::new(field).xsmall()))
-                    .child(
-                        Button::new(("terminal-name-jnana", id as usize))
-                            .ghost()
-                            .xsmall()
-                            .label("Let Jnana name it")
-                            .on_click(cx.listener(move |this, _, window, cx| {
-                                this.renaming = None;
-                                this.rename_block(id, None, cx);
-                                this.focus_prompt(window, cx);
-                            })),
-                    )
-                    .into_any_element(),
-            );
-        }
-        let agent = block.agent.as_ref().filter(|_| matches!(by, RunBy::Agent | RunBy::Assisted));
-        // Phase 19: your statements show their name too, Jnana's generated
-        // one unless you gave one; BEGIN, COMMIT and ROLLBACK are never named.
-        let control = !block.statements.is_empty() && block.statements.iter().all(|s| crate::names::is_command(s));
-        // Jnana's COMMIT alone on its block (a read sat between it and the
-        // write) is named "Commit", as the Agent panel names it.
-        let title = if block.jnanas_commit() {
-            Some("Commit".to_string())
-        } else {
-            block.name.as_ref().filter(|_| !control).map(|n| n.text.clone()).filter(|_| agent.is_some() || !block.is_running())
-        };
-        // The reason, unless it says the same as the name (board
-        // TerminalRules); ran without asking, whose allowance it was.
-        let mut reason = agent.map(|a| a.reason.clone()).filter(|r| !r.is_empty());
-        if let (Some(t), Some(r)) = (title.as_ref(), reason.as_ref())
-            && crate::names::reason_repeats_name(t, r)
-        {
-            reason = None;
-        }
-        let allowance = agent.and_then(|a| a.always_allowed.clone()).map(|how| how.strip_prefix("Always allowed").map(|r| r.trim_start_matches([' ', '·']).to_string()).unwrap_or(how)).filter(|r| !r.is_empty());
-        let reason = reason.or(allowance).or_else(|| (by == RunBy::Jnana).then(|| "From your change in Terminal settings".to_string()));
-        if title.is_none() && reason.is_none() {
-            return None;
-        }
-        let rename = (by == RunBy::You && title.is_some()).then(|| {
-            Button::new(("terminal-name-rename", id as usize)).ghost().xsmall().text_color(theme.muted_foreground).child("Rename").on_click(cx.listener(move |this, _, window, cx| {
-                cx.stop_propagation();
-                this.start_rename(id, window, cx);
-            }))
-        });
-        Some(
-            prose_text(h_flex(), theme)
-                .w_full()
-                .gap(rems(0.8))
-                .items_center()
-                .whitespace_nowrap()
-                .child(
-                    h_flex()
-                        .flex_1()
-                        .min_w_0()
-                        .gap(rems(0.8))
-                        .overflow_hidden()
-                        .children(title.map(|t| div().flex_none().max_w_full().truncate().text_color(theme.foreground).font_weight(FontWeight::SEMIBOLD).child(t)))
-                        .children(reason.map(|r| div().min_w_0().truncate().text_color(theme.muted_foreground).child(r))),
-                )
-                .children(rename)
-                .into_any_element(),
-        )
     }
 
     /// The margin beside a card or the agent's line (phase 18, 8, 10): the
@@ -2058,9 +1786,9 @@ impl Render for TerminalTab {
             }
             let here = if gate_block == Some(b.id) { gate.take() } else { None };
             if b.agent_note {
-                // The agent's note (a saved-code step): its margin, and
+                // The agent's note (a saved-code step): its mark, and
                 // "✓ Saved code …" in prose (one item, as every block).
-                transcript.push(self.render_agent_note(ix, b, cx));
+                transcript.push(self.render_agent_note(b, cx));
                 transcript.extend(self.render_answers(Some(b.id), line_h, cx));
                 continue;
             }

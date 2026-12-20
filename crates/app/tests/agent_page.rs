@@ -794,7 +794,7 @@ fn the_terminal_margin_draws_commits_as_ticks_with_their_word(cx: &mut TestAppCo
     ui.look(cx, |w, _| {
         assert!(w.find(state.clone()).label().is_some_and(|l| l.starts_with("Autocommitted · ")), "heard in full: {:?}", w.find(state.clone()).label());
         assert!(w.try_find("state-mark-autocommitted").is_some(), "the ✓✓ pair");
-        assert_eq!(w.find("state-mark-word").label(), Some("Autocommitted"), "and its word, at rest");
+        assert!(w.try_find("state-mark-word").is_none(), "no state word is drawn: it opens on hover");
     });
 }
 
