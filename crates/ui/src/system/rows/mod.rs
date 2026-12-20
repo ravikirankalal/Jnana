@@ -2,7 +2,7 @@
 //! row system, a form's labelled field, menu rows that compute a value, the
 //! Views menu's parts, a result grid's column header, dividers, the empty
 //! state, the loading row, a muted note (`Caption`), the selectable list row
-//! (`ListRow`), the muted " · " line of facts (`MetaLine`) and the menu item
+//! (`ListRow`), a group's or folder's line (`GroupRow`), the muted " · " line of facts (`MetaLine`) and the menu item
 //! the kit's popup cannot draw (`MenuRow`: danger, a hint, a note).
 //!
 //! Not here: anything that is about an agent (`agent/`), commands and bars
@@ -14,6 +14,7 @@ mod empty_state;
 mod error_note;
 mod fact_list;
 mod form_field;
+mod group_row;
 mod header_marks;
 mod list_row;
 mod loading_row;
@@ -31,6 +32,7 @@ pub use empty_state::EmptyState;
 pub use error_note::ErrorNote;
 pub use fact_list::FactList;
 pub use form_field::FormField;
+pub use group_row::GroupRow;
 pub use header_marks::{ColumnHeader, MarkWords, SortMark, mark_words};
 pub use list_row::ListRow;
 pub use loading_row::LoadingRow;

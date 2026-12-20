@@ -3,6 +3,7 @@
 //! tag that names a kind, a keycap that shows a key. Each child owns:
 //! - `count_badge`: a count on a control's corner;
 //! - `keycap`: one key or chord as a keycap;
+//! - `mark_column`: the 1 rem column a mark stands in, at a line's left or right edge;
 //! - `progress_bar`: work under way;
 //! - `state_mark`: a statement's or transaction's state glyph;
 //! - `status_dot`: the one small round dot (tone, accent or environment);
@@ -14,6 +15,7 @@
 
 mod count_badge;
 mod keycap;
+mod mark_column;
 mod progress_bar;
 mod state_mark;
 mod status_dot;
@@ -21,6 +23,7 @@ mod tag;
 
 pub use count_badge::CountBadge;
 pub use keycap::Keycap;
+pub use mark_column::MarkColumn;
 pub use progress_bar::ProgressBar;
 pub use state_mark::{MarkKind, MarkShape, StateMark, tabular_figures};
 pub use status_dot::StatusDot;

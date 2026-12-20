@@ -3,9 +3,13 @@
 //! of the left panel, above every panel's view, and the switcher under its
 //! ▾.
 //!
-//! - Line 1: the engine mark, the connection's name, its environment word
-//!   (Production in red, Staging in ochre) and ▾, which opens the switcher.
-//! - Line 2: what the user should know about the current connection, one
+//! - Line 1: the engine mark (in the 1 rem mark column), the connection's
+//!   name, its environment word (Production in red, Staging in ochre) and ▾
+//!   (in the right-edge column), which opens the switcher.
+//! - Line 2 (board "connections-rows"): starts on the text line; the state
+//!   dot stands in the right-edge column under the ▾. While connected it
+//!   gives the URL (user, host, port, database) and no word: the green dot
+//!   says it. Otherwise: what the user should know about the current connection, one
 //!   thing at a time (waiting for you, then an open transaction, then the
 //!   agent holding it with Release, then the session's state with Retry or
 //!   Connect), and at its end "1 other needs you" when another connection
@@ -39,6 +43,7 @@ use jnana_db::Environment;
 use jnana_query::txn;
 use jnana_ui::actions::{NewConnection, ShowConnectionsView};
 use jnana_ui::status::{ConnAction, ConnWord, StatusMark};
+use jnana_ui::system::MarkColumn;
 
 use super::conn_line::{Extra, Facts, SHORT_PANEL, SwitcherLine, Target, switcher_line};
 use jnana_ui::{AgentMark, AppIcon, MarkKind, StateMark};
@@ -520,8 +525,9 @@ impl Workspace {
                 h_flex()
                     .flex_1()
                     .min_w_0()
-                    .gap(rems(0.5))
-                    .child(jnana_ui::engine_mark(mark).size(rems(16. / 15.)).flex_none().text_color(jnana_ui::engine_color(mark, theme.is_dark())))
+                    .gap_1p5()
+                    // The mark in the 1 rem column every row's mark stands in.
+                    .child(MarkColumn::new(jnana_ui::engine_icon(mark, cx).small()))
                     .child(div().id("connection-header-name").test_support().aria_label(SharedString::from(p.display_name())).min_w_0().truncate().text_size(rems(13. / 15.)).font_weight(FontWeight::SEMIBOLD).text_color(theme.foreground).child(p.display_name()))
                     .children(env.map(|e| {
                         let color = if e == Environment::Production { theme.danger } else { theme.warning };
@@ -531,8 +537,8 @@ impl Workspace {
             None => h_flex()
                 .flex_1()
                 .min_w_0()
-                .gap(rems(0.5))
-                .child(Icon::new(AppIcon::Connections).size(rems(16. / 15.)).text_color(theme.muted_foreground))
+                .gap_1p5()
+                .child(MarkColumn::new(Icon::new(AppIcon::Connections).small().text_color(theme.muted_foreground)))
                 .child(div().id("connection-header-name").test_support().aria_label("No connection").text_size(rems(13. / 15.)).font_weight(FontWeight::SEMIBOLD).text_color(theme.foreground).child("No connection")),
         };
         let trigger = Button::new("connection-switcher")
@@ -552,7 +558,8 @@ impl Workspace {
                     }
                 }
             })
-            .child(h_flex().w_full().min_w_0().gap(rems(0.375)).child(title).child(Icon::new(IconName::ChevronDown).xsmall().text_color(theme.muted_foreground)));
+            // The ▾ in the right-edge column, where line 2's state dot stands.
+            .child(h_flex().w_full().min_w_0().gap_1p5().child(title).child(MarkColumn::new(Icon::new(IconName::ChevronDown).xsmall().text_color(theme.muted_foreground))));
         let menu = self.switcher.as_ref().map(|(m, _)| m.clone());
         let open = menu.is_some();
         let switcher = Popover::new("connection-switcher-popover")
@@ -591,12 +598,24 @@ impl Workspace {
                     .into_any_element()
             }
         };
+        // Line 2 on the rows' three lines (board "connections-rows"): an
+        // empty first mark column, the words on the text line, and the state
+        // dot in the right-edge column, under the ▾. The connected state is
+        // the green dot alone; it has no word.
+        let dot = match (current, &profile) {
+            (Some(id), Some(p)) => {
+                let word = self.switcher_state_line(id, p, false, cx).word;
+                let label = SharedString::from(word.label());
+                Some(MarkColumn::new(div().id("connection-header-dot").test_support().aria_label(label).child(word.mark())))
+            }
+            _ => None,
+        };
         v_flex()
             .id("connection-header")
             .test_support()
             .flex_none()
             .w_full()
-            .px(rems(0.375))
+            .px(rems(0.5))
             .pt(rems(0.375))
             .pb(rems(0.5))
             .gap(rems(0.125))
@@ -604,7 +623,17 @@ impl Workspace {
             .border_color(theme.border)
             .bg(theme.sidebar)
             .child(switcher)
-            .child(h_flex().w_full().min_w_0().pl(rems(0.5)).pr(rems(0.25)).child(line2))
+            .child(
+                h_flex()
+                    .w_full()
+                    .min_w_0()
+                    .items_center()
+                    .gap_1p5()
+                    .px(rems(0.5))
+                    .child(MarkColumn::new(div()))
+                    .child(div().flex_1().min_w_0().child(line2))
+                    .children(dot),
+            )
             .into_any_element()
     }
 
@@ -709,7 +738,14 @@ impl Workspace {
             // Board CS: the connection's own state in ConnWord's words,
             // mark and actions; the terminal in front, or a lost session
             // of another tab, said in place.
-            let line = self.switcher_state_line(id, profile, hold.is_some() || !others.is_empty(), cx);
+            // Never "Connected" in words: the dot at the right edge says it,
+            // and the line gives the URL (user, host, port, database).
+            let line = self.switcher_state_line(id, profile, false, cx);
+            let text = if line.word == ConnWord::Connected && (line.text == "Connected" || line.text == profile.target()) {
+                connection_url(profile)
+            } else {
+                line.text.clone()
+            };
             let color = match &line.word {
                 ConnWord::Connected => theme.muted_foreground,
                 w => w.color(cx),
@@ -768,8 +804,8 @@ impl Workspace {
                     let full = line.full.clone();
                     move |window, cx| gpui_kit::component::tooltip::Tooltip::new(full.clone()).build(window, cx)
                 })
-                .child(line.word.mark())
-                .child(words(line.text.clone(), color))
+                // The state's mark is the dot at the header's right edge.
+                .child(words(text, color))
                 .children(extra)
                 .children(buttons)
                 .into_any_element();
@@ -832,6 +868,11 @@ impl Workspace {
             .children(others_button)
             .into_any_element()
     }
+}
+
+/// The URL line 2 gives while connected: `user@host:port/database`.
+fn connection_url(profile: &jnana_db::ConnectionProfile) -> String {
+    if profile.user.is_empty() { profile.target() } else { format!("{}@{}", profile.user, profile.target()) }
 }
 
 type Activate = Rc<dyn Fn(&mut Window, &mut App)>;

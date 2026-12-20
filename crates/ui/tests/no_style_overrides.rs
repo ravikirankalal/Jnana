@@ -125,7 +125,10 @@ const COMPONENTS: &[(&str, &[&str])] = &[
     ("Band::sub_header", &["filled", "tone", "child"]),
     ("Band::footer", &["filled", "tone", "child"]),
     ("Caption::new", &[]),
-    ("ListRow::new", &["selected", "quiet_selection", "leading", "meta", "trailing", "depth", "on_click", "tone", "mono", "after_title", "editing", "tooltip", "summary"]),
+    ("ListRow::new", &["selected", "quiet_selection", "leading", "meta", "trailing", "depth", "on_click", "tone", "mono", "after_title", "editing", "tooltip", "summary", "heading"]),
+    // Board "connections-rows": the 1 rem column of a mark, and a group's or folder's line.
+    ("MarkColumn::new", &[]),
+    ("GroupRow::new", &["count", "meta", "folded", "depth", "selected", "quiet_selection", "editing", "tooltip", "trailing"]),
     ("MetaLine::new", &["item", "items", "truncate"]),
     // Board "menu-rows-scan-strip": the menu item the kit cannot draw, and
     // the scan's progress strip.

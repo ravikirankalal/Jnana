@@ -2,7 +2,9 @@
 //! 21b: panel headers", approved 14 Dec 2026, Plan item 1 and the H1
 //! header treatment). A 32 px row on the chrome surface (`title_bar`) with
 //! a hairline under it: the panel's name (14 px semibold, foreground),
-//! then at the row's end a Filter button and the panel's own buttons.
+//! then at the row's end a Filter button and the panel's own buttons. The
+//! name starts on the rows' left line (1 rem in) and the last button's glyph
+//! is centred on the right-edge line (board "connections-rows").
 //!
 //! The filter field shows only when asked for: Filter, or ⌘F with focus in
 //! the panel ([`FocusPanelFilter`]), opens a kit Input (small, cleanable,
@@ -182,8 +184,12 @@ impl RenderOnce for PanelBar {
             .h(crate::BAR_HEIGHT)
             .items_center()
             .gap(rems(0.25))
-            .pl(rems(0.5))
-            .pr(rems(0.25))
+            // The panel's three lines (board "connections-rows"): the name
+            // starts on the left line (the marks' column, 1 rem in); the last
+            // button's glyph is centred on the right line (the edge column,
+            // its centre 1.5 rem in: a 1.6 rem button, so 0.7 rem of padding).
+            .pl(rems(1.))
+            .pr(rems(0.7))
             .bg(chrome)
             .border_b_1()
             .border_color(border)
@@ -216,7 +222,6 @@ impl RenderOnce for PanelBar {
                                     .aria_label(name.clone())
                                     .flex_initial()
                                     .min_w_0()
-                                    .mx(rems(0.25))
                                     .truncate()
                                     .text_size(rems(14. / 15.))
                                     .font_weight(FontWeight::SEMIBOLD)

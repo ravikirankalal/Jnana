@@ -37,12 +37,13 @@ use gpui_kit::component::{
 use gpui_kit::{
     Anchor, AnyElement, App, AppContext as _, ClickEvent, ClipboardItem, Context, ElementId, Entity,
     EventEmitter, Global, InteractiveElement as _, IntoElement, ParentElement as _,
-    Render, SharedString, StatefulInteractiveElement as _, Styled as _, Subscription, Task,
+    Render, Role, SharedString, StatefulInteractiveElement as _, Styled as _, Subscription, Task,
     WeakEntity, Window, WindowId, actions, div, prelude::FluentBuilder as _, rems,
 };
 use jnana_connections::{CatalogEvent, CatalogState, ConnStatus, ConnectionRegistry, ProfileEvent, ProfileStore, RegistryEvent, SchemaCatalog};
 use jnana_db::{DbObject, Engine, ObjectKind, ServerInfo, SidebarGroup, SidebarPrefs, SidebarSort, fmt, sql::quote_ident};
-use jnana_ui::system::{IconButton, ListRow, LoadingRow, Tone};
+use gpui_kit::base::TestSupportExt as _;
+use jnana_ui::system::{IconButton, ListRow, LoadingRow, MarkColumn, Tone};
 use jnana_ui::{AppIcon, AppPrefs, PanelBar, PanelFilter, Shortcut, StatusDot, actions::{FocusPanelFilter, OpenPalette, RefreshSidebar, ToggleDetails, key_binding}};
 use jnana_connections::SessionKey;
 use uuid::Uuid;
@@ -1149,7 +1150,8 @@ impl Render for Explorer {
             .text_color(theme.sidebar_foreground)
             .child(bar)
             .children(notice)
-            .child(div().flex_1().min_h_0().pt(rems(0.375)).px(rems(0.375)).child(body))
+            // 0.5 + a row's 0.5 inset: the marks' column starts 1 rem in.
+            .child(div().flex_1().min_h_0().pt(rems(0.375)).px(rems(0.5)).child(body))
     }
 }
 
@@ -1269,10 +1271,17 @@ fn render_section(
             )
         })
         .children(refresh.map(|button| div().absolute().top_0().bottom_0().right_0().flex().items_center().child(button)));
-    let chevron = Icon::new(if entry.is_expanded() { IconName::ChevronDown } else { IconName::ChevronRight }).xsmall().text_color(muted);
-    let line = ListRow::new(format!("explorer-line-{}", item.id), item.label.clone()).selected(selected).leading(chevron).trailing(slot);
+    // Board "connections-rows": the fold chevron in the first mark column,
+    // the title as a section heading (12 px semibold), the count at the right.
+    let chevron = MarkColumn::new(Icon::new(if entry.is_expanded() { IconName::ChevronDown } else { IconName::ChevronRight }).xsmall().text_color(muted));
+    let words: SharedString = match node {
+        Node::Schema { meta } | Node::KindGroup { meta } if !meta.is_empty() => format!("{}, {meta}", item.label).into(),
+        _ => item.label.clone(),
+    };
+    let line = ListRow::new(format!("explorer-line-{}", item.id), item.label.clone()).heading().selected(selected).leading(chevron).trailing(slot);
     let line = if opens_here { line.after_title(div().flex_none().text_xs().text_color(link).child("opens here")) } else { line };
-    ListRow::shell(ElementId::Name(format!("explorer-row-{}", item.id).into()), cx).group(group).child(line)
+    let labelled = div().id(ElementId::Name(format!("explorer-section-label-{}", item.id).into())).test_support().role(Role::Label).aria_label(words).w_full().child(line);
+    ListRow::shell(ElementId::Name(format!("explorer-row-{}", item.id).into()), cx).group(group).child(labelled)
 }
 
 /// One row of the tree: a section header, or a table or view (a leaf, with
@@ -1317,15 +1326,6 @@ fn render_row(
         && (model::is_favorite_node(&item.id)
             || model::is_often_node(&item.id)
             || Explorer::sidebar_prefs(cx).group_by == SidebarGroup::ObjectType);
-    // The caret's column: a chevron on a folder, left empty on a leaf (a
-    // table or view, phase 21b), so the icons keep their place.
-    let caret = div().flex_none().w(rems(0.75)).flex().items_center().justify_center().when(entry.is_folder(), |this| {
-        this.child(
-            Icon::new(if entry.is_expanded() { IconName::ChevronDown } else { IconName::ChevronRight })
-                .xsmall()
-                .text_color(muted),
-        )
-    });
     let meta = match &node {
         Some(
             Node::Schema { meta } | Node::KindGroup { meta } | Node::Favorites { meta } | Node::Often { meta } | Node::Object { meta, .. },
@@ -1340,12 +1340,10 @@ fn render_row(
         Some(Node::Object { kind, .. } | Node::Absent { kind, .. }) => Some(AppIcon::for_object(*kind)),
         _ => None,
     };
-    // A fixed slot the width of the icon: names stay on one spine per level
-    // whether or not the row has an icon.
-    let kind_slot = div().flex_none().w(rems(0.875)).flex().items_center().justify_center().when_some(
-        kind_icon,
-        |this, icon| this.child(Icon::new(icon).small().text_color(muted)),
-    );
+    // The mark in the 1 rem column every list's marks stand in (board
+    // "connections-rows"): names stay on one text line whether or not the row
+    // has an icon.
+    let kind_slot = MarkColumn::new(div().when_some(kind_icon, |this, icon| this.child(Icon::new(icon).small().text_color(muted))));
     // Names are often cut off at sidebar width: the tooltip has the full name
     // and what the row's trailing text abbreviates.
     let label = item.label.clone();
@@ -1392,7 +1390,7 @@ fn render_row(
     let id = item.id.clone();
     let open = explorer.clone();
     let tree = tree.clone();
-    let leading = h_flex().gap(rems(0.375)).flex_none().child(caret).child(kind_slot);
+    let leading = kind_slot;
     // Under Favorites (or grouped by type) a table names its schema, in the
     // meta words after its name, when there are several.
     let schema: Vec<String> = if schema_hint { model::object_of(&item.id).map(|(schema, _)| schema).into_iter().collect() } else { Vec::new() };
@@ -1412,8 +1410,11 @@ fn render_row(
     };
     // A table with a query tab open, as the Claude app marks a live session
     // in its sidebar.
-    let line = if open_in_tab {
-        line.trailing(StatusDot::accent().id(ElementId::Name(format!("explorer-open-dot-{}", item.id).into())))
+    // The dot stands in the right-edge column, which a table or view row
+    // always has so the dots line up.
+    let line = if is_object || is_absent {
+        let dot = open_in_tab.then(|| StatusDot::accent().label("Open in a tab").id(ElementId::Name(format!("explorer-open-dot-{}", item.id).into())));
+        line.trailing(MarkColumn::new(div().children(dot)))
     } else {
         line
     };
