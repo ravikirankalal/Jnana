@@ -28,6 +28,13 @@ use jnana_ui::{Accent, MarkKind, StateMark, YouMark, tabular_figures};
 
 use super::*;
 
+/// Font option B (approved 20 Dec 2026), as the board's `Faces::chosen`: the
+/// name Inter 0.875 rem semibold, the reason Inter 0.8125 rem, the times
+/// JetBrains Mono 0.6875 rem.
+const NAME_SIZE: f32 = 0.875;
+const REASON_SIZE: f32 = 0.8125;
+const TIME_SIZE: f32 = 0.6875;
+
 /// The outcome icon, its word (hover) and what assistive tech hears.
 struct Outcome {
     kind: MarkKind,
@@ -86,6 +93,8 @@ impl TerminalTab {
                         .max_w_full()
                         .truncate()
                         .text_color(theme.foreground)
+                        .font_family(UI_FACE)
+                        .text_size(rems(NAME_SIZE))
                         .font_weight(FontWeight::SEMIBOLD)
                         .child(t)
                 });
@@ -96,7 +105,7 @@ impl TerminalTab {
                     .gap(rems(0.8))
                     .whitespace_nowrap()
                     .children(name)
-                    .children(reason.map(|r| div().min_w_0().truncate().text_color(theme.muted_foreground).child(r)))
+                    .children(reason.map(|r| div().min_w_0().truncate().font_family(UI_FACE).text_size(rems(REASON_SIZE)).text_color(theme.muted_foreground).child(r)))
             }
         };
         // Rename stays beside the right edge for your own named statements.
@@ -114,7 +123,8 @@ impl TerminalTab {
                 .role(Role::Label)
                 .aria_label(format!("finished at {said}"))
                 .flex_none()
-                .text_xs()
+                .font_family(MONO_FACE)
+                .text_size(rems(TIME_SIZE))
                 .font_features(tabular_figures())
                 .text_color(theme.muted_foreground)
                 .child(said)
@@ -278,7 +288,7 @@ impl TerminalTab {
     fn time_taken(&self, block: &Block, cx: &Context<Self>) -> Option<AnyElement> {
         let time = Accent::RunTime.color(cx);
         let text = |id: &'static str, said: String, tip: Option<String>, shown: String| {
-            let d = div().id((id, block.id)).test_support().role(Role::Label).aria_label(said).flex_none().text_xs().font_features(tabular_figures()).text_color(time).child(shown);
+            let d = div().id((id, block.id)).test_support().role(Role::Label).aria_label(said).flex_none().font_family(MONO_FACE).text_size(rems(TIME_SIZE)).font_features(tabular_figures()).text_color(time).child(shown);
             match tip {
                 Some(tip) => d.tooltip(move |window, cx| gpui_kit::component::tooltip::Tooltip::new(tip.clone()).build(window, cx)).into_any_element(),
                 None => d.into_any_element(),

@@ -106,8 +106,20 @@ const RESULT_INSET_COLUMNS: usize = 2;
 /// The query: one step above the code font (14 on 13), leading 22.
 const QUERY_SCALE: f32 = 14. / 13.;
 const QUERY_LEADING: f32 = 22. / 14.;
-/// Result rows: the code font, leading 20 on 13.
+/// Result rows (font option B, approved 20 Dec 2026): JetBrains Mono at
+/// 12.5 on the code font's 13, leading 20 on 13 of its own size.
+const RESULT_SCALE: f32 = 12.5 / 13.;
 const RESULT_LEADING: f32 = 20. / 13.;
+/// The two faces of a block's head and result (both bundled): Inter for the
+/// name and reason, JetBrains Mono for the times and the result.
+pub(super) const UI_FACE: &str = "Inter";
+pub(super) const MONO_FACE: &str = "JetBrains Mono";
+
+/// The result's size and line height (they scale with each other).
+pub(super) fn result_type(theme: &Theme) -> (Pixels, Pixels) {
+    let size = theme.mono_font_size * RESULT_SCALE;
+    (size, size * RESULT_LEADING)
+}
 
 /// The query's size and line height.
 pub(super) fn query_type(theme: &Theme) -> (Pixels, Pixels) {
@@ -392,7 +404,7 @@ impl TerminalTab {
     /// A line drawn by its look (variant D), or `None` for the plain way.
     fn render_look(&self, l: &Line, text: &str, line_h: Pixels, cx: &Context<Self>) -> Option<AnyElement> {
         let theme = cx.theme();
-        let ch = theme.mono_font_size * CHAR_WIDTH;
+        let ch = result_type(theme).0 * CHAR_WIDTH;
         let style = |color: Hsla| HighlightStyle { color: Some(color), ..Default::default() };
         let strong = |color: Hsla| HighlightStyle { color: Some(color), font_weight: Some(FontWeight::SEMIBOLD), ..Default::default() };
         let row = || div().flex_none().whitespace_nowrap();
@@ -643,7 +655,7 @@ impl TerminalTab {
         let tab = cx.weak_entity();
         // NULLs and the table's rules in the line-number grey (6).
         let faint = |_: Faint| HighlightStyle { color: Some(rule_color(theme)), ..Default::default() };
-        let result_h = theme.mono_font_size * RESULT_LEADING;
+        let (result_size, result_h) = result_type(theme);
         // Rows the agent highlighted (phase 9), as indices into `lines`:
         // an ochre wash with ink, semibold text (6).
         // Run 9: the rows are found only when some are highlighted (they
@@ -770,7 +782,8 @@ impl TerminalTab {
             };
             let dashed = block.mark == Mark::Cancelled;
             // Wider than the body: fade the right edge.
-            let room = self.columns.saturating_sub(RESULT_INSET_COLUMNS);
+            // `columns` counts code-font characters; the result's are smaller.
+            let room = ((self.columns as f32 / RESULT_SCALE) as usize).saturating_sub(RESULT_INSET_COLUMNS);
             let wide = self.columns > 0 && widest > room;
             let show_more = (hidden > 0).then(|| {
                 div().pt(rems(0.2667)).child(
@@ -807,8 +820,8 @@ impl TerminalTab {
                 // A wide result's scrollbar gets its own lane below the
                 // row count, never over it (QA build 5, width check).
                 .when(wide, |d| d.pb(rems(1.2)))
-                .font_family(theme.mono_font_family.clone())
-                .text_size(theme.mono_font_size)
+                .font_family(MONO_FACE)
+                .text_size(result_size)
                 .line_height(result_h)
                 .map(|d| match shaped {
                     Some(panel) => d.child(panel),
