@@ -610,9 +610,17 @@ impl Workspace {
             }
             _ => None,
         };
+        // The header as one group that names all it shows: the connection,
+        // its URL and its state (the dot has no word of its own).
+        let group_label: SharedString = match (current, &profile) {
+            (Some(id), Some(p)) => format!("{}, {}, {}", p.display_name(), connection_url(p), self.switcher_state_line(id, p, false, cx).word.label()).into(),
+            _ => "Connection header".into(),
+        };
         v_flex()
             .id("connection-header")
             .test_support()
+            .role(gpui_kit::Role::Group)
+            .aria_label(group_label)
             .flex_none()
             .w_full()
             .px(rems(0.5))
@@ -800,7 +808,8 @@ impl Workspace {
                 .id("connection-header-state")
                 .test_support()
                 .role(gpui_kit::Role::Label)
-                .aria_label(spoken)
+                .aria_label(spoken.clone())
+                .aria_value(spoken)
                 .tooltip({
                     let full = line.full.clone();
                     move |window, cx| gpui_kit::component::tooltip::Tooltip::new(full.clone()).build(window, cx)

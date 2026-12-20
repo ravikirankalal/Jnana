@@ -433,14 +433,7 @@ impl Workspace {
     /// happens.
     pub fn handle_intent(&mut self, intent: &Intent, window: &mut Window, cx: &mut Context<Self>) {
         match intent {
-            Intent::OpenTable { connection, schema, name } => {
-                // Frequently opened counts each open (the sidebar, the palette).
-                if let Some(history) = jnana_connections::StatementLog::global(cx).read(cx).history() {
-                    history.record_table_open(*connection, schema, name);
-                    self.explorer.update(cx, |explorer, cx| explorer.table_opened(cx));
-                }
-                self.open_table_tab(*connection, schema.clone(), name.clone(), window, cx)
-            }
+            Intent::OpenTable { connection, schema, name } => self.open_table(*connection, schema.clone(), name.clone(), window, cx),
             Intent::OpenSql { connection, sql, run } => self.open_sql_on(*connection, sql.clone(), *run, window, cx),
             Intent::OpenFile { path, connection } => {
                 if let Some(connection) = connection.or(self.conns.active_id()) {
@@ -998,6 +991,19 @@ impl Workspace {
     fn add_query_tab(&mut self, connection: Uuid, sql: String, run: bool, window: &mut Window, cx: &mut Context<Self>) {
         let tab = cx.new(|cx| QueryTab::new(Some(connection), sql, run, window, cx));
         self.add_tab(connection, tab, window, cx);
+    }
+
+    /// The user opening a table or view (a click in the sidebar, the palette,
+    /// a reopened tab, the automation driver): counted once for Frequently
+    /// opened, then its tab. The tab's own table query is not in History
+    /// (Jnana wrote it), so an open is never also counted as a run. An
+    /// agent's open is not the user's and uses [`Self::open_table_tab`].
+    pub fn open_table(&mut self, connection: Uuid, schema: SharedString, name: SharedString, window: &mut Window, cx: &mut Context<Self>) {
+        if let Some(history) = jnana_connections::StatementLog::global(cx).read(cx).history() {
+            history.record_table_open(connection, &schema, &name);
+            self.explorer.update(cx, |explorer, cx| explorer.table_opened(cx));
+        }
+        self.open_table_tab(connection, schema, name, window, cx);
     }
 
     /// Brings the table tab of `schema.name` on `connection` to the front,

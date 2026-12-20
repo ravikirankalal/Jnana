@@ -28,7 +28,10 @@ fn folder_spoken(name: &str, count: Option<usize>, expanded: bool) -> SharedStri
     match count {
         Some(1) => format!("Folder {name}, 1 item, {state}"),
         Some(n) => format!("Folder {name}, {n} items, {state}"),
-        None => format!("Folder {name}, {state}"),
+        // A folder is listed when it is first opened: before that its items
+        // are not known, and the row says so.
+        None if expanded => format!("Folder {name}, {state}, items not read yet"),
+        None => format!("Folder {name}, {state}, not opened yet"),
     }
     .into()
 }
@@ -74,7 +77,11 @@ fn render_root(view: &WeakEntity<ScriptsView>, entry: &TreeEntry, node: &Node, s
     } else {
         line
     };
-    let spoken = folder_spoken(&item.label, None, entry.is_expanded());
+    let count = view.upgrade().and_then(|v| match v.read(cx).listings.get(target.path()) {
+        Some(Listing::Entries(entries)) => Some(entries.len()),
+        _ => None,
+    });
+    let spoken = folder_spoken(&item.label, count, entry.is_expanded());
     ListRow::shell(ElementId::Name(format!("scripts-row-{}", item.id).into()), cx)
         .group(group)
         .map(|row| drop_target(row, view, target.path()))

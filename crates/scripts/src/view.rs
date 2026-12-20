@@ -562,9 +562,9 @@ mod tests {
             window.render_frame(cx);
             let label = |id: &SharedString| window.find(format!("scripts-row-label-{id}")).label().map(str::to_string);
             let root_label = label(&root).unwrap_or_default();
-            assert!(root_label.starts_with("Folder ") && root_label.ends_with(", open"), "the connection folder reads as an open group: {root_label}");
+            assert!(root_label.starts_with("Folder ") && root_label.contains(" items, open"), "the connection folder reads as an open group with its count: {root_label}");
             let shop_label = label(&shop).unwrap_or_default();
-            assert!(shop_label.starts_with("Folder shop") && shop_label.ends_with(", folded"), "a closed folder says so: {shop_label}");
+            assert_eq!(shop_label, "Folder shop, folded, not opened yet", "a closed folder says it was not read");
             assert_eq!(label(&script).as_deref(), Some("a.sql"), "a script reads as its file name");
         })
         .unwrap();

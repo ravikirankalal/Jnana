@@ -17,6 +17,7 @@ mod clear_history;
 mod cli;
 mod connections;
 mod dialog_focus;
+mod frequently_opened;
 mod grid;
 mod import;
 mod layout_memory;

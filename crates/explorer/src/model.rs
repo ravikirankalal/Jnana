@@ -286,6 +286,9 @@ pub(crate) fn object_spoken(label: &str, kind: ObjectKind, meta: &str, frequent:
     match (frequent, kind) {
         (true, _) if !meta.is_empty() => format!("{label}, {meta} {}", if one { "open or run" } else { "opens and runs" }),
         (false, ObjectKind::Table) if !meta.is_empty() => format!("{label}, {meta} {}", if one { "row" } else { "rows" }),
+        // The server gave no estimate (a table never analysed): said so,
+        // never a bare "table" beside its neighbours' numbers.
+        (false, ObjectKind::Table) => format!("{label}, table, no row estimate"),
         (_, kind) => format!("{label}, {}", kind.label()),
     }
 }
@@ -301,6 +304,7 @@ mod tests {
         assert_eq!(object_spoken("refunds", ObjectKind::Table, "1", true), "refunds, 1 open or run");
         assert_eq!(object_spoken("orders", ObjectKind::Table, "≈ 12k", false), "orders, ≈ 12k rows");
         assert_eq!(object_spoken("orders", ObjectKind::View, "view", false), "orders, view");
+        assert_eq!(object_spoken("jt_customers", ObjectKind::Table, "", false), "jt_customers, table, no row estimate");
     }
 
     #[test]
