@@ -75,9 +75,10 @@ pub const RUN: Board = Board {
     note: "The same work as agent-kinds-list, but done by one code run (c85) instead of separate calls: twelve steps, from connecting to the uncommitted update. \
            What makes them one piece: the run's head (the code mark in code cyan, its reason, when it began, and \"Run c85\" with one outcome mark per step, as the panel draws it today) and a thin cyan rule down the left of its steps, which hang from the head, numbered 1 to 12 in the column where who used to be. A step has no who mark: the head says who. Each step keeps its kind glyph (read muted, write ochre) and its own outcome line, so the run reads as one block and still shows what each step did: the connect and a terminal, the catalog look-up, the move, the new file, the edits and saves, the file run that failed, then the check and the update. \
            Outside the run, newest first: the agent releasing its connection, the delete waiting for your card, your commit, and below the run your two access decisions (the first Always allow for writes on shop, and letting LedgerBot use Jnana). They are separate entries, so they keep their who mark and no rule. Step 12's write ran with nothing asked, because the Always allow above covers it: no waiting line, no allowed line. \
+           New: each run's head ends in a chevron, in the right-edge icon column, that folds its steps: down while they show (c85), right when folded (c84, three steps, only its head and strip remain; the strip still shows how each step went). \
            Decision for approval: the rule is the one new thing (everything else is today's head, strip and numbers). Rejected: a tinted background behind the whole run (a second block fill competing with the selected row's) and indenting the steps further (the column is already one who-width in).",
     entry_points: OPENS,
-    size: (370., 1030.),
+    size: (370., 1100.),
     root: "agent-kinds-run",
     render: run,
 };
@@ -184,6 +185,17 @@ fn run(_: &mut Window, _: &mut App) -> AnyElement {
                             step(10, EntryKind::SaveFile, "Saved late_refunds.sql", "15:23:52").writes(),
                             step(11, EntryKind::Run, "Check refund totals", "15:24:02").run_time("12 ms").state(MarkKind::Read, "Read").rail(RailPart::Begin, RailTone::Open),
                             step(12, EntryKind::Run, "Fix refund totals", "15:24:20").run_time("9 ms").state(MarkKind::Uncommitted, "Uncommitted").writes().rail(RailPart::Middle, RailTone::Open),
+                        ]),
+                )
+                .child(
+                    AgentRun::new("agent-run-c84", "c84", "Count open refunds", "15:20:10")
+                        .hairline()
+                        .collapsed()
+                        .strip([MarkKind::Completed, MarkKind::Ran, MarkKind::Ran])
+                        .steps([
+                            step(101, EntryKind::Connect, "Connected to shop", "15:20:10").state(MarkKind::Completed, "Connected"),
+                            step(102, EntryKind::Run, "Count open refunds", "15:20:14").run_time("7 ms").state(MarkKind::Read, "Read"),
+                            step(103, EntryKind::Run, "Count late refunds", "15:20:19").run_time("6 ms").state(MarkKind::Read, "Read"),
                         ]),
                 )
                 .child(AgentLine::new("run-out-3a", EntryKind::DeleteFile, "Wanted to delete archive_2023.sql", agent(), "15:21:58").state(MarkKind::NotRun, "Not run").also("you chose Deny").hairline())

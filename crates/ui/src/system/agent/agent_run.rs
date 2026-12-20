@@ -7,8 +7,16 @@
 //! unrelated ones. The rule is the only new thing: the head, the strip and
 //! the step numbers are the panel's own.
 //!
-//! The steps are [`AgentLine`]s with `.step(n)`; the run owns the rule and
-//! the indent, never the rows.
+//! The head ends in a chevron (down when the steps show, right when
+//! `.collapsed()`), in the column of the other right-edge icons; collapsed,
+//! only the head and its strip are drawn. Whether it is collapsed is the
+//! caller's state; this draws it.
+//!
+//! The steps are [`AgentLine`]s with `.step(n)`; the run owns the head and
+//! the fold, never the rows.
+//!
+//! Not here: the click and the remembered state (the panel), the rows
+//! (`AgentLine`).
 
 use gpui_kit::base::TestSupportExt as _;
 use gpui_kit::component::{ActiveTheme as _, Icon, h_flex, v_flex};
@@ -27,12 +35,13 @@ pub struct AgentRun {
     end: Option<SharedString>,
     steps: Vec<AgentLine>,
     hairline: bool,
+    collapsed: bool,
 }
 
 impl AgentRun {
     /// `run` is the run's own name ("c85"); `reason` is the agent's.
     pub fn new(id: impl Into<SharedString>, run: impl Into<SharedString>, reason: impl Into<SharedString>, started: impl Into<SharedString>) -> Self {
-        Self { id: id.into(), run: run.into(), reason: reason.into(), started: started.into(), strip: Vec::new(), end: None, steps: Vec::new(), hairline: false }
+        Self { id: id.into(), run: run.into(), reason: reason.into(), started: started.into(), strip: Vec::new(), end: None, steps: Vec::new(), hairline: false, collapsed: false }
     }
 
     /// One outcome mark per step, in order.
@@ -56,12 +65,20 @@ impl AgentRun {
         self.hairline = true;
         self
     }
+
+    /// The steps are folded away; the head's chevron points right.
+    pub fn collapsed(mut self) -> Self {
+        self.collapsed = true;
+        self
+    }
 }
 
 impl RenderOnce for AgentRun {
     fn render(self, _: &mut Window, cx: &mut App) -> impl IntoElement {
         let theme = cx.theme().clone();
         let id = self.id;
+        let steps = self.steps.len();
+        let noun = if steps == 1 { "step" } else { "steps" };
         let head = v_flex()
             .id(format!("{id}-head"))
             .test_support()
@@ -90,7 +107,19 @@ impl RenderOnce for AgentRun {
                             .child(Icon::new(AppIcon::CodeRun).size(rems(0.875)).text_color(Accent::CodeBlock.color(cx))),
                     )
                     .child(div().flex_1().min_w_0().truncate().text_xs().font_weight(FontWeight::SEMIBOLD).child(self.reason.clone()))
-                    .child(div().flex_none().text_xs().text_color(theme.muted_foreground).child(self.started.clone())),
+                    .child(div().flex_none().text_xs().text_color(theme.muted_foreground).child(self.started.clone()))
+                    .child(
+                        div()
+                            .id(format!("{id}-toggle"))
+                            .role(Role::Image)
+                            .test_support()
+                            .aria_label(if self.collapsed { format!("Expand {steps} {noun}") } else { format!("Collapse {steps} {noun}") })
+                            .flex_none()
+                            .w(rems(0.875))
+                            .flex()
+                            .justify_center()
+                            .child(Icon::new(if self.collapsed { AppIcon::Collapsed } else { AppIcon::Expanded }).size(rems(0.875)).text_color(theme.muted_foreground)),
+                    ),
             )
             .child(
                 h_flex()
@@ -115,7 +144,9 @@ impl RenderOnce for AgentRun {
             // The steps are not indented and have no rule: they share the
             // head's columns (mark, words, right edge), and the head's
             // weight and the strip say they belong to it.
-            .child(div().id(format!("{id}-steps")).test_support().w_full().children(self.steps))
+            // Collapsed, the head and its strip stand alone: the strip still
+            // says how each step went.
+            .children((!self.collapsed).then(|| div().id(format!("{id}-steps")).test_support().w_full().children(self.steps)))
     }
 }
 
@@ -135,6 +166,28 @@ mod tests {
                 AgentLine::new("s2", EntryKind::Run, "Fix refund totals", LineWho::Agent("LedgerBot".into()), "15:22:40").step(2).writes(),
             ])
             .into_any_element()
+    }
+
+    /// Expanded, the head ends in a chevron offering to collapse and the steps
+    /// show; collapsed, it offers to expand and only the head remains.
+    #[gpui_kit::test]
+    fn the_head_ends_in_a_chevron_and_a_collapsed_run_hides_its_steps(cx: &mut TestAppContext) {
+        let open = harness::mount(cx, |_, _| run());
+        harness::look(cx, open, |window, _| {
+            assert_eq!(window.find("run-toggle").label(), Some("Collapse 2 steps"));
+            assert!(window.try_find("s1").is_some() && window.try_find("run-steps").is_some());
+        });
+        let shut = harness::mount(cx, |_, _| {
+            AgentRun::new("run", "c85", "Fix refund totals", "15:22:05")
+                .collapsed()
+                .steps([AgentLine::new("s1", EntryKind::Catalog, "Looked up the refunds columns", LineWho::Agent("LedgerBot".into()), "15:22:31").step(1)])
+                .into_any_element()
+        });
+        harness::look(cx, shut, |window, _| {
+            assert_eq!(window.find("run-toggle").label(), Some("Expand 1 step"));
+            assert!(window.try_find("s1").is_none() && window.try_find("run-steps").is_none(), "the steps are folded away");
+            assert!(window.try_find("run-head").is_some());
+        });
     }
 
     /// The steps follow the head in order, on its own columns (not indented),
