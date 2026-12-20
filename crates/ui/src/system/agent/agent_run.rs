@@ -89,7 +89,7 @@ impl RenderOnce for AgentRun {
                             .justify_center()
                             .child(Icon::new(AppIcon::CodeRun).size(rems(0.875)).text_color(Accent::CodeBlock.color(cx))),
                     )
-                    .child(div().flex_1().min_w_0().truncate().text_sm().font_weight(FontWeight::SEMIBOLD).child(self.reason.clone()))
+                    .child(div().flex_1().min_w_0().truncate().text_xs().font_weight(FontWeight::SEMIBOLD).child(self.reason.clone()))
                     .child(div().flex_none().text_xs().text_color(theme.muted_foreground).child(self.started.clone())),
             )
             .child(
