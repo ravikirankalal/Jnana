@@ -17,13 +17,12 @@
 //! produced the error (the dialog's), or a row of several controls under one
 //! label (the owner composes it).
 
-use gpui_kit::component::button::{Button, ButtonVariants as _};
-use gpui_kit::component::{ActiveTheme as _, Sizable as _, h_flex, v_flex};
+use gpui_kit::component::{ActiveTheme as _, h_flex, v_flex};
 use gpui_kit::{
-    AnyElement, App, ClickEvent, FontWeight, IntoElement, ParentElement as _, RenderOnce, SharedString, Styled as _, Window, phi, prelude::FluentBuilder as _, rems,
+    AnyElement, App, ClickEvent, FontWeight, IntoElement, ParentElement as _, RenderOnce, SharedString, Styled as _, Window, phi, rems,
 };
 
-use crate::system::{OnClick, Tone, words};
+use crate::system::{ErrorNote, OnClick, Tone, words};
 
 /// One labelled control.
 #[derive(IntoElement)]
@@ -123,20 +122,14 @@ impl RenderOnce for FormField {
             .enumerate()
             .map(|(n, hint)| words(hint).id(part(&format!("hint-{n}"))).text_xs().line_height(phi()).text_color(muted));
         let error = self.error.map(|(title, body)| {
-            let (fix, quiet) = (self.fix, self.quiet);
-            let has_actions = fix.is_some() || !quiet.is_empty();
-            let link = Tone::Agent.fg(cx);
-            let fix = fix.map(|(text, on_click)| {
-                Button::new(part("fix")).outline().xsmall().label(text).on_click(move |e, w, cx| on_click(e, w, cx))
-            });
-            let quiet = quiet.into_iter().enumerate().map(|(n, (text, on_click))| {
-                Button::new(part(&format!("action-{n}"))).ghost().xsmall().label(text).text_color(link).on_click(move |e, w, cx| on_click(e, w, cx))
-            });
-            v_flex()
-                .gap(rems(2. / 15.))
-                .child(words(title).id(part("error")).text_xs().line_height(phi()).font_weight(FontWeight::MEDIUM).text_color(Tone::Danger.fg(cx)))
-                .when(!body.is_empty(), |col| col.child(words(body).id(part("error-body")).text_xs().line_height(phi()).text_color(Tone::Normal.fg(cx))))
-                .when(has_actions, |col| col.child(h_flex().gap(rems(10. / 15.)).pt(rems(2. / 15.)).children(fix).children(quiet)))
+            let mut note = ErrorNote::new(key.clone(), title).body(body);
+            if let Some((text, on_click)) = self.fix {
+                note = note.fix(text, move |e, w, cx| on_click(e, w, cx));
+            }
+            for (text, on_click) in self.quiet {
+                note = note.quiet_action(text, move |e, w, cx| on_click(e, w, cx));
+            }
+            note
         });
         v_flex().gap(rems(6. / 15.)).min_w_0().child(head).children(self.control).children(message).children(error).children(hints)
     }

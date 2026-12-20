@@ -74,7 +74,7 @@ const COMPONENTS: &[(&str, &[&str])] = &[
     // Phase 22 (DS22): the table tab's bars, headers and docked panel.
     (
         "IconButton::in_bar",
-        &["primary", "dot", "shortcut", "disabled_because", "count", "tooltip", "pressed", "expanded", "on_click", "selected", "dropdown_menu", "dropdown_menu_with_anchor", "hue", "named"],
+        &["primary", "dot", "shortcut", "disabled_because", "count", "tooltip", "pressed", "expanded", "on_click", "selected", "dropdown_menu", "dropdown_menu_with_anchor", "hue", "named", "loading", "on_menu_open_change"],
     ),
     ("IconButton::menu_part", &["disabled_because", "tooltip"]),
     // Phase 24 (toolbar buttons): the labelled and rail roles, and what any
@@ -111,6 +111,7 @@ const COMPONENTS: &[(&str, &[&str])] = &[
     // The UI refactor (19 Dec 2026): the dialog's labelled field and the
     // tabs' Running bar.
     ("FormField::new", &["suffix", "hint", "message", "error", "fix", "quiet_action", "child"]),
+    ("ErrorNote::new", &["body", "fix", "quiet_action"]),
     ("ProgressBar::new", &["value"]),
     // Board "bands-notes-segments": the hairline bands, the muted note and
     // the segmented choice.

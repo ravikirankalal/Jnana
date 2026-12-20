@@ -11,6 +11,7 @@
 mod caption;
 mod divider;
 mod empty_state;
+mod error_note;
 mod fact_list;
 mod form_field;
 mod header_marks;
@@ -27,6 +28,7 @@ mod view_row;
 pub use caption::Caption;
 pub use divider::divider;
 pub use empty_state::EmptyState;
+pub use error_note::ErrorNote;
 pub use fact_list::FactList;
 pub use form_field::FormField;
 pub use header_marks::{ColumnHeader, MarkWords, SortMark, mark_words};
