@@ -221,6 +221,16 @@ fn table() -> Table {
     }
 }
 
+/// The terminal's grid gets only the first rows until "Show all".
+#[test]
+fn a_limited_grid_gets_only_its_first_rows() {
+    let t = table();
+    assert_eq!(t.first_rows_result_set(1).row_count(), 1);
+    assert_eq!(t.first_rows_result_set(1).cell(0, 0), Some("1"));
+    assert_eq!(t.first_rows_result_set(usize::MAX).row_count(), 2);
+    assert_eq!(t.to_result_set().row_count(), 2);
+}
+
 #[test]
 fn nulls_and_rules_are_faint() {
     let text = |s: &str| faint_ranges(s).into_iter().map(|(r, f)| (s[r].to_string(), f)).collect::<Vec<_>>();

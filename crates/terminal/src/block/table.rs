@@ -30,8 +30,14 @@ impl Table {
 
     /// The rows as the grid's own result set (columns with their types).
     pub fn to_result_set(&self) -> jnana_db::ResultSet {
+        self.first_rows_result_set(usize::MAX)
+    }
+
+    /// [`Table::to_result_set`] with only the first `limit` rows (the
+    /// terminal's grid shows ten until "Show all").
+    pub fn first_rows_result_set(&self, limit: usize) -> jnana_db::ResultSet {
         let columns = self.columns.iter().enumerate().map(|(i, n)| jnana_db::Column::new(n.clone(), self.types.get(i).cloned().unwrap_or_default())).collect();
-        let cells = self.rows.iter().flat_map(|r| r.iter().map(|c| c.as_deref().map(Box::<str>::from))).collect();
+        let cells = self.rows.iter().take(limit).flat_map(|r| r.iter().map(|c| c.as_deref().map(Box::<str>::from))).collect();
         jnana_db::ResultSet { columns, cells, truncated: false }
     }
 

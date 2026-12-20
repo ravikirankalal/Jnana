@@ -655,6 +655,14 @@ impl TerminalTab {
                 .child(words)
         });
         let (visible, hidden) = block.visible();
+        // A limited result under the bar (phase 25): Raw shows its first ten
+        // lines, then the "Show all" line stands for the rest.
+        let more_hidden = self.rows_hidden(block, cx);
+        let (visible, hidden) = if more_hidden.is_some() && self.result_view(block) == block::ShowAs::Table {
+            (&visible[..visible.len().min(result_grid::RESULT_ROWS)], 0)
+        } else {
+            (visible, hidden)
+        };
         let tab = cx.weak_entity();
         // NULLs and the table's rules in the line-number grey (6).
         let faint = |_: Faint| HighlightStyle { color: Some(rule_color(theme)), ..Default::default() };
@@ -901,6 +909,7 @@ impl TerminalTab {
             .children(result_bar)
             .children(grid)
             .children(surface)
+            .children(more_hidden.map(|hidden| self.result_more(block, hidden, cx)))
             .children(note);
         let body = v_flex()
             .flex_1()

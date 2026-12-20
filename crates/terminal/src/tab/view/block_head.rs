@@ -4,7 +4,8 @@
 //!
 //! First line, left to right: the who mark in its 1 rem column (the person,
 //! the agent's bot which opens AgentDetails, both for an assisted run,
-//! Jnana's own muted bot), the query's name in semibold with the agent's
+//! Jnana's own muted bot; drawn on every block, also in a terminal no agent
+//! has worked in, so the column never sits empty), the query's name in semibold with the agent's
 //! reason after it (the reason gives way first), then packed right: the time
 //! it finished, the time taken (the ticking clock while it runs or waits),
 //! and the outcome as an icon alone, its word on hover and in its accessible
@@ -195,12 +196,15 @@ impl TerminalTab {
 
     /// Who ran it, as a bare mark: the person's, the agent's (it opens
     /// AgentDetails), both for a run you asked for, or Jnana's own muted
-    /// bot. Only once an agent has worked here (`kinds`); Jnana's own
-    /// blocks always say so.
-    pub(super) fn who_mark(&self, block: &Block, by: RunBy, kinds: bool, cx: &Context<Self>) -> Option<AnyElement> {
-        if !(kinds || by == RunBy::Jnana) {
-            return None;
-        }
+    /// bot. On every block, whether or not an agent has worked in this
+    /// terminal (board `terminal-line`): the 1 rem column the icon line, the
+    /// ❯ and the text line are measured from is never left without its mark.
+    /// The bare You and Agent marks sit in a wrapper the tree reads
+    /// (`terminal-block-who-<id>`, an image named "You" / the agent).
+    pub(super) fn who_mark(&self, block: &Block, by: RunBy, _kinds: bool, cx: &Context<Self>) -> Option<AnyElement> {
+        let named = |label: String, mark: AnyElement| {
+            div().id(("terminal-block-who", block.id)).test_support().role(Role::Image).aria_label(label).flex_none().child(mark).into_any_element()
+        };
         // 17i, Run 7 (B2): the registered name the block was made under
         // ("RaviBot"), a guest's included, never the program's.
         let name = block
@@ -211,8 +215,8 @@ impl TerminalTab {
             .unwrap_or_else(|| self.held_write_agent());
         let you = || YouMark::new(format!("terminal-you-{}", block.id)).small();
         Some(match by {
-            RunBy::You => you().into_any_element(),
-            RunBy::Agent => self.agent_details(format!("terminal-agent-{}", block.id), &name, AgentTrigger::Mark, cx),
+            RunBy::You => named("You".to_string(), you().into_any_element()),
+            RunBy::Agent => named(name.clone(), self.agent_details(format!("terminal-agent-{}", block.id), &name, AgentTrigger::Mark, cx)),
             RunBy::Assisted => h_flex()
                 .id(("terminal-block-who", block.id))
                 .test_support()

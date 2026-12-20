@@ -404,7 +404,13 @@ pub struct TerminalTab {
     /// `JNANA_TIMING`: the last frame's `sync_quoted_ink` and
     /// `mount_grids` times (zero when the log is off).
     build_parts: std::cell::Cell<(Duration, Duration)>,
-    raw_results: bool,
+    /// The blocks whose own Grid | Raw switch is on Raw. Per result, in
+    /// memory only (never saved): every new result starts as Grid, and
+    /// switching one changes no other.
+    raw_blocks: std::collections::HashSet<u64>,
+    /// The blocks whose "Show all N rows" line was clicked (every row shows
+    /// in place). Per result, in memory only.
+    expanded_blocks: std::collections::HashSet<u64>,
     recall: Recall,
     editor: Entity<EditorState>,
     /// Not connected: the failure, the connection lines, an agent's
@@ -681,7 +687,8 @@ impl TerminalTab {
             frame_began: std::cell::Cell::new(None),
             finished_at: std::cell::Cell::new(None),
             build_parts: std::cell::Cell::new((Duration::ZERO, Duration::ZERO)),
-            raw_results: false,
+            raw_blocks: std::collections::HashSet::new(),
+            expanded_blocks: std::collections::HashSet::new(),
             recall: saved.recall,
             editor,
             offline: Default::default(),
