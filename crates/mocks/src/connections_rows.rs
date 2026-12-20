@@ -291,6 +291,9 @@ fn panel(cx: &App) -> AnyElement {
 /// line (semibold), the number of connections, and its fold mark (▾ open, ▸
 /// folded) on the right line; the whole line is where a connection is dropped.
 fn group(id: &'static str, path: &'static str, count: usize, folded: bool, cx: &App) -> AnyElement {
+    // The Scripts panel's folders hold scripts; the Connections panel's groups, connections.
+    let (kind, noun) = if id.starts_with("cr-sc-") { ("Folder", "script") } else { ("Group", "connection") };
+    let count_words = if count == 1 { format!("1 {noun}") } else { format!("{count} {noun}s") };
     let theme = cx.theme();
     let fold = if folded { AppIcon::Collapsed } else { AppIcon::Expanded };
     let line = ListRow::new(id, path)
@@ -298,7 +301,7 @@ fn group(id: &'static str, path: &'static str, count: usize, folded: bool, cx: &
         .meta([count.to_string()])
         .trailing(edge(Icon::new(fold).small().text_color(theme.muted_foreground)));
     let state = if folded { "folded" } else { "open" };
-    div().id(SharedString::from(format!("{id}-row"))).test_support().role(Role::Label).aria_label(format!("Group {path}, {count} connections, {state}")).child(line).into_any_element()
+    div().id(SharedString::from(format!("{id}-row"))).test_support().role(Role::Label).aria_label(format!("{kind} {path}, {count_words}, {state}")).child(line).into_any_element()
 }
 
 fn rows(_: &mut Window, cx: &mut App) -> AnyElement {
