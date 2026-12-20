@@ -38,12 +38,16 @@ impl TerminalTab {
         if block.show_as == ShowAs::Grid && self.raw_blocks.contains(&block.id) { ShowAs::Table } else { block.show_as }
     }
 
-    /// How many rows the result bar's block keeps behind its "Show all"
-    /// line: `Some` only for a result that shows under the bar, has more
-    /// than [`RESULT_ROWS`] rows and was not expanded.
-    pub(super) fn rows_hidden(&self, block: &Block, cx: &App) -> Option<usize> {
+    /// How many rows a finished Grid or Raw result keeps behind its "Show
+    /// all" line: `Some` for every such result of more than [`RESULT_ROWS`]
+    /// rows that was not expanded. It does not depend on whether the grid is
+    /// mounted (not during a run, not as a spacer, not in a tab without a
+    /// grid factory): the printed lines stand in then, capped the same way,
+    /// so no result of over ten rows is drawn whole without the button.
+    pub(super) fn rows_hidden(&self, block: &Block) -> Option<usize> {
         let rows = block.table.as_ref()?.rows.len();
-        (rows > RESULT_ROWS && !self.expanded_blocks.contains(&block.id) && self.result_bar_shown(block, cx)).then(|| rows - RESULT_ROWS)
+        let shows_rows = matches!(self.result_view(block), ShowAs::Grid | ShowAs::Table);
+        (rows > RESULT_ROWS && shows_rows && !block.is_running() && !self.expanded_blocks.contains(&block.id)).then(|| rows - RESULT_ROWS)
     }
 
     /// The last line of a limited result, on the text line and across the

@@ -661,8 +661,8 @@ impl TerminalTab {
         let (visible, hidden) = block.visible();
         // A limited result under the bar (phase 25): Raw shows its first ten
         // lines, then the "Show all" line stands for the rest.
-        let more_hidden = self.rows_hidden(block, cx);
-        let (visible, hidden) = if more_hidden.is_some() && self.result_view(block) == block::ShowAs::Table {
+        let more_hidden = self.rows_hidden(block);
+        let (visible, hidden) = if more_hidden.is_some() {
             (&visible[..visible.len().min(result_grid::RESULT_ROWS)], 0)
         } else {
             (visible, hidden)

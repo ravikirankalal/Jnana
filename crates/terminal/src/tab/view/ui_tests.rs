@@ -550,6 +550,53 @@ fn push_result(t: &mut TerminalTab, rows: usize, cx: &mut gpui_kit::Context<Term
     }
 }
 
+/// Board `terminal-result-grid`: a finished result of more than ten rows
+/// (Grid is the default view) keeps only its first ten behind the "Show all"
+/// button, whether or not a grid is mounted (this harness has no grid
+/// factory, so the printed lines stand in); expanding drops the button.
+/// A result of ten rows or fewer never has the button. Written, not run.
+#[gpui_kit::test]
+fn a_result_of_over_ten_rows_always_has_its_show_all_button(cx: &mut TestAppContext) {
+    let (window, tab) = open_tab(cx);
+    let (long, short) = tab.update(cx, |t, cx| {
+        t.blocks.clear();
+        push_result(t, 25, cx);
+        let long = t.blocks[0].id;
+        push_result(t, 10, cx);
+        (long, t.blocks[1].id)
+    });
+    let button = |cx: &mut TestAppContext, id: u64| {
+        let name = format!("terminal-block-show-all-{id}");
+        cx.update_window(window, |_, window, cx| {
+            window.render_frame(cx);
+            window.try_find(ElementId::from(gpui_kit::SharedString::from(name))).is_some()
+        })
+        .expect("the test window is open")
+    };
+    assert!(button(cx, long), "25 rows in Grid: the button is drawn");
+    assert!(!button(cx, short), "10 rows: no button");
+    tab.read_with(cx, |t, _| {
+        assert_eq!(t.rows_hidden(&t.blocks[0]), Some(15));
+        assert_eq!(t.rows_hidden(&t.blocks[1]), None);
+        assert_eq!(t.rows_drawn(long), super::result_grid::RESULT_ROWS, "the grid is mounted with the first ten");
+    });
+    // Raw is limited the same way.
+    tab.update(cx, |t, _| {
+        t.raw_blocks.insert(long);
+    });
+    assert!(button(cx, long), "25 rows in Raw: the button is drawn");
+    // Expanded: every row, no button, and no way to lose the rows.
+    tab.update(cx, |t, cx| {
+        t.expanded_blocks.insert(long);
+        cx.notify();
+    });
+    assert!(!button(cx, long), "expanded: the button is gone");
+    tab.read_with(cx, |t, _| {
+        assert_eq!(t.rows_hidden(&t.blocks[0]), None);
+        assert!(t.rows_drawn(long) >= 25, "expanded: all 25 rows are drawn");
+    });
+}
+
 /// Average time of `n` frames, each a fresh render of the whole tab;
 /// then the one frame the last render asked for, if it asked (the
 /// platform delivers it right after: a spacer found on screen asks).
