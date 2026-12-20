@@ -236,7 +236,7 @@ pub struct Block {
     pub note_by: Option<String>,
     /// How its result shows (phase 9b, board "Results in the form that
     /// fits"): the client's table, or the rows as CSV, JSON, a summary…
-    #[serde(default, skip_serializing_if = "ShowAs::is_table")]
+    #[serde(default, skip_serializing_if = "ShowAs::is_grid")]
     pub show_as: ShowAs,
     /// Rows each write statement changed, in order (phase 10): the card's
     /// "Would update 3 rows" and the run's "Changed 3 rows".
@@ -473,13 +473,18 @@ impl Block {
     }
 }
 
-/// How a block's result shows. Every form but `Table` is drawn from the
-/// result's rows ([`Table`]), so it needs a block that returned rows.
+/// How a block's result shows. `Grid` (the default, phase 25) and `Table`
+/// are drawn for any block; every other form is drawn from the result's rows
+/// ([`Table`]), so it needs a block that returned rows.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub enum ShowAs {
-    /// As the engine's client prints it.
+    /// The query tab's grid, edge to edge, for a block that returned rows;
+    /// one without rows keeps its text.
     #[default]
+    Grid,
+    /// As the engine's client prints it (the bar's "Raw"). Saved sessions
+    /// from before the grid, where this was the default, read `table`.
     Table,
     Csv,
     Tsv,
@@ -492,26 +497,41 @@ pub enum ShowAs {
 
 impl ShowAs {
     /// The order of the Show as bar.
-    pub const ALL: [ShowAs; 6] = [ShowAs::Table, ShowAs::Csv, ShowAs::Tsv, ShowAs::Raw, ShowAs::Json, ShowAs::Summary];
+    pub const ALL: [ShowAs; 7] = [ShowAs::Grid, ShowAs::Table, ShowAs::Csv, ShowAs::Tsv, ShowAs::Raw, ShowAs::Json, ShowAs::Summary];
 
-    pub fn is_table(&self) -> bool {
-        *self == ShowAs::Table
+    /// The default, which a saved block leaves out.
+    pub fn is_grid(&self) -> bool {
+        *self == ShowAs::Grid
+    }
+
+    /// Drawn by the result bar's Grid | Raw choice (or as its text),
+    /// whatever rows the block has.
+    pub fn is_grid_or_table(&self) -> bool {
+        matches!(self, ShowAs::Grid | ShowAs::Table)
     }
 
     pub fn label(self) -> &'static str {
         match self {
-            ShowAs::Table => "Table",
+            ShowAs::Grid => "Grid",
+            // The printed result is called Raw in the bar.
+            ShowAs::Table => "Raw",
             ShowAs::Csv => "CSV",
             ShowAs::Tsv => "TSV",
-            ShowAs::Raw => "Raw",
+            ShowAs::Raw => "Unaligned",
             ShowAs::Json => "JSON",
             ShowAs::Summary => "Summary",
         }
     }
 
-    /// From a word, any case ("csv", "Summary").
+    /// From a word, any case ("csv", "Summary"). "table" is the printed
+    /// result; "raw" stays the `|`-separated form the agent's tool has
+    /// always meant by it ("unaligned" is its label).
     pub fn parse(word: &str) -> Option<ShowAs> {
-        Self::ALL.into_iter().find(|f| f.label().eq_ignore_ascii_case(word.trim()))
+        match word.trim().to_ascii_lowercase().as_str() {
+            "table" => Some(ShowAs::Table),
+            "raw" => Some(ShowAs::Raw),
+            other => Self::ALL.into_iter().find(|f| f.label().eq_ignore_ascii_case(other)),
+        }
     }
 }
 
@@ -819,7 +839,7 @@ impl Block {
             highlight: Vec::new(),
             note: None,
             note_by: None,
-            show_as: ShowAs::Table,
+            show_as: ShowAs::Grid,
             affected: Vec::new(),
             name: None,
             db_error: None,
@@ -976,7 +996,7 @@ impl Block {
             ShowAs::Tsv => t.to_tsv(),
             ShowAs::Raw => t.to_raw(),
             ShowAs::Json => t.to_json(),
-            ShowAs::Table | ShowAs::Summary => return None,
+            ShowAs::Grid | ShowAs::Table | ShowAs::Summary => return None,
         })
     }
 

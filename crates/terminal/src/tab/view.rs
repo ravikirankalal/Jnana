@@ -18,7 +18,9 @@
 //! Single responsibility: how a `TerminalTab` is drawn (its `Render` impl and
 //! the render helpers it needs). Children: `view/agent.rs` draws the agent
 //! (its note, input line, strip and rolled-back line); `view/block_head.rs`
-//! draws a block's head (who, name, times, outcome); `view/ui_tests.rs`
+//! draws a block's head (who, name, times, outcome); `view/result_grid.rs`
+//! draws a result's bar and the app's grid, edge to edge (the printed
+//! result, "Raw", stays on its surface here); `view/ui_tests.rs`
 //! owns the headless UI tests of this drawing.
 //!
 //! Not here: the tab's state and run logic (`tab.rs` and its children such as
@@ -32,6 +34,7 @@
 
 mod agent;
 mod block_head;
+mod result_grid;
 
 use std::collections::HashMap;
 use std::ops::Range;
@@ -769,7 +772,12 @@ impl TerminalTab {
         // (mono kept, so the caret lines up), refusals ochre, a cancelled
         // run dashed. A wide result scrolls sideways on its own, with
         // the kit's scrollbar and a fade at the right edge.
-        let has_output = shaped.is_some() || !lines.is_empty() || hidden > 0;
+        // Phase 25: a result that returned rows shows under the result bar,
+        // as the query tab's grid (edge to edge) or, as Raw, on its surface.
+        let result_bar = self.result_bar_shown(block, cx).then(|| self.result_bar(block, cx));
+        let mounted = self.grids.get(&block.id).filter(|_| result_bar.is_some() && self.result_view(block) == block::ShowAs::Grid);
+        let grid = mounted.map(|g| self.result_grid(block, g));
+        let has_output = mounted.is_none() && (shaped.is_some() || !lines.is_empty() || hidden > 0);
         let surface = has_output.then(|| {
             let tone = match block.mark {
                 Mark::Error => Some(jnana_ui::Tone::Danger),
@@ -890,6 +898,8 @@ impl TerminalTab {
             .when(rolled_back, |d| d.opacity(0.6))
             .child(input_rows)
             .children(running)
+            .children(result_bar)
+            .children(grid)
             .children(surface)
             .children(note);
         let body = v_flex()
@@ -1727,6 +1737,7 @@ impl Render for TerminalTab {
             window.request_animation_frame();
         }
         self.sync_quoted_ink(cx);
+        self.mount_grids(window, cx);
         self.keep_at_foot(rem);
         let area = window.viewport_size().width - rem * 3.;
         self.set_columns((area / (theme.mono_font_size * CHAR_WIDTH)).max(0.) as usize);

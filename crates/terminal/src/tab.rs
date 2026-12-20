@@ -383,6 +383,11 @@ pub struct TerminalTab {
     /// last event, and whether it is sideways (the grid takes all of it;
     /// the transcript doesn't move up or down until it ends).
     x_gesture: Option<(u64, Instant, bool)>,
+    /// Phase 25: the grid mounted for each block drawn as one (built at
+    /// render from the app's factory), and whether the result bar's Raw is
+    /// the terminal's choice for blocks left on the default.
+    grids: HashMap<u64, crate::grid_host::MountedGrid>,
+    raw_results: bool,
     recall: Recall,
     editor: Entity<EditorState>,
     /// Not connected: the failure, the connection lines, an agent's
@@ -655,6 +660,8 @@ impl TerminalTab {
             selected: None,
             announced: Vec::new(),
             x_gesture: None,
+            grids: HashMap::new(),
+            raw_results: false,
             recall: saved.recall,
             editor,
             offline: Default::default(),

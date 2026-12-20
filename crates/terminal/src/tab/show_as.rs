@@ -1,7 +1,9 @@
 //! How a block's result shows (phase 9b, board "Results in the form that
-//! fits"): the client's table, or the rows as CSV, TSV, Raw, JSON or a
-//! summary. The user switches it with Show as; the agent's `show_as` tool
-//! sets it. Forms other than the table come from the block's rows.
+//! fits"; phase 25, board `terminal-result-grid`): the grid (the default),
+//! the client's printed table (the bar's "Raw"), or the rows as CSV, TSV,
+//! unaligned, JSON or a summary. The user switches it with Show as and the
+//! result bar; the agent's `show_as` tool sets it. Forms other than the grid
+//! and the table come from the block's rows.
 
 use gpui_kit::component::button::Button;
 use gpui_kit::component::{ActiveTheme as _, Sizable as _, h_flex, v_flex};
@@ -17,7 +19,7 @@ impl TerminalTab {
     /// table needs a block that returned rows.
     pub fn set_show_as(&mut self, block: u64, show_as: ShowAs, cx: &mut Context<Self>) -> Result<(), String> {
         let b = self.block_by_id_mut(block).ok_or_else(|| format!("no block {block} in this terminal"))?;
-        if !show_as.is_table() && b.table.is_none() {
+        if !show_as.is_grid_or_table() && b.table.is_none() {
             return Err(format!("block {block} returned no rows to show as {}", show_as.label()));
         }
         b.show_as = show_as;
@@ -38,7 +40,7 @@ impl TerminalTab {
                 }
                 out
             }),
-            ShowAs::Table => Some(b.output_text()),
+            ShowAs::Grid | ShowAs::Table => Some(b.output_text()),
             _ => b.shown_text(),
         }
     }
@@ -46,7 +48,7 @@ impl TerminalTab {
     /// The Show as panel in place of the block's output: the bar, then the
     /// rows in the form chosen. `None` while it shows as the table.
     pub(super) fn render_show_as(&self, block: &Block, line_h: Pixels, cx: &Context<Self>) -> Option<AnyElement> {
-        if block.show_as.is_table() {
+        if block.show_as.is_grid_or_table() {
             return None;
         }
         let table = block.table.as_ref()?;
@@ -113,7 +115,7 @@ impl TerminalTab {
                     .child({
                         let tab = tab.clone();
                         Button::new(SharedString::from(format!("show-rows-{id}"))).outline().xsmall().label("Show rows").on_click(move |_, _, cx| {
-                            _ = tab.update(cx, |t, cx| t.set_show_as(id, ShowAs::Table, cx));
+                            _ = tab.update(cx, |t, cx| t.set_show_as(id, ShowAs::Grid, cx));
                         })
                     });
                 v_flex()

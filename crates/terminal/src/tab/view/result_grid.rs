@@ -1,0 +1,141 @@
+//! A block's result as the query tab's grid (phase 25, board
+//! `terminal-result-grid`): the thin result bar under the statement (the row
+//! count at the left, Grid | Raw at the right) and the grid edge to edge
+//! across the block, no inset and no surface. Raw is the printed result as
+//! before. The grid is the app's (`grid_host`), mounted here once per block.
+//!
+//! Not here: the grid's own behaviour (`jnana-query`), the printed result's
+//! surface and the other Show as forms (`view.rs`, `tab/show_as.rs`), the
+//! block's head and statement.
+
+use gpui_kit::Role;
+use jnana_ui::system::SegmentedChoice;
+
+use super::*;
+use crate::block::ShowAs;
+use crate::grid_host::{MountedGrid, ResultGridFactory};
+
+/// Rows the grid shows before it scrolls inside itself.
+const GRID_ROWS: usize = 12;
+/// The grid's header and one row, in rems (the kit's small table).
+const GRID_HEADER_REMS: f32 = 2.75;
+const GRID_ROW_REMS: f32 = 1.75;
+
+impl TerminalTab {
+    /// How the block's result shows now: a block left on the default Grid
+    /// follows the terminal's Raw choice.
+    pub(super) fn result_view(&self, block: &Block) -> ShowAs {
+        if block.show_as == ShowAs::Grid && self.raw_results { ShowAs::Table } else { block.show_as }
+    }
+
+    /// Whether the block draws its result bar: it returned rows, it has
+    /// ended, it shows as the grid or the printed table, and the app gave
+    /// the tab a grid (without one the printed table stands alone).
+    pub(super) fn result_bar_shown(&self, block: &Block, cx: &App) -> bool {
+        cx.has_global::<ResultGridFactory>()
+            && !block.is_running()
+            && block.table.as_ref().is_some_and(|t| !t.is_empty())
+            && match self.result_view(block) {
+                ShowAs::Grid => self.grids.contains_key(&block.id),
+                ShowAs::Table => true,
+                _ => false,
+            }
+    }
+
+    /// Mounts a grid for every block that shows as one and has none yet, and
+    /// drops the ones no block wants. Blocks drawn as spacers wait.
+    pub(super) fn mount_grids(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let Some(factory) = cx.try_global::<ResultGridFactory>().cloned() else { return };
+        let spacers = self.offscreen_spacers();
+        let wanted: Vec<u64> = self
+            .blocks
+            .iter()
+            .filter(|b| self.result_view(b) == ShowAs::Grid && !b.is_running() && b.table.as_ref().is_some_and(|t| !t.is_empty()))
+            .map(|b| b.id)
+            .collect();
+        self.grids.retain(|id, _| wanted.contains(id));
+        let missing: Vec<(u64, jnana_db::ResultSet)> = self
+            .blocks
+            .iter()
+            .filter(|b| wanted.contains(&b.id) && !self.grids.contains_key(&b.id) && !spacers.contains_key(&b.id))
+            .filter_map(|b| b.table.as_ref().map(|t| (b.id, t.to_result_set())))
+            .collect();
+        for (id, rows) in missing {
+            let grid = factory.mount(rows, window, cx);
+            self.grids.insert(id, grid);
+        }
+    }
+
+    /// The bar's choice: Grid or Raw, for this terminal (a block that was set
+    /// to the printed table by name moves with it).
+    fn choose_result_view(&mut self, block: u64, grid: bool, cx: &mut Context<Self>) {
+        self.raw_results = !grid;
+        if let Some(b) = self.block_by_id_mut(block)
+            && grid
+            && b.show_as == ShowAs::Table
+        {
+            b.show_as = ShowAs::Grid;
+        }
+        self.save(cx);
+        cx.notify();
+    }
+
+    /// The thin bar under the statement, across the block: the row count and
+    /// Grid | Raw.
+    pub(super) fn result_bar(&self, block: &Block, cx: &Context<Self>) -> AnyElement {
+        let theme = cx.theme();
+        let id = block.id;
+        let grid = self.result_view(block) == ShowAs::Grid;
+        let rows = block.table.as_ref().map_or(0, |t| t.rows.len());
+        let count = format!("{rows} row{}", if rows == 1 { "" } else { "s" });
+        let tab = cx.weak_entity();
+        h_flex()
+            .id(("terminal-block-result-bar", id))
+            .test_support()
+            .role(Role::Label)
+            .aria_label(format!("Result bar: {count}, shown as {}", if grid { "Grid" } else { "Raw" }))
+            .ml(rems(-1.))
+            .mr(rems(-1.))
+            .mt(rems(0.4))
+            .px_4()
+            .py_1()
+            .items_center()
+            .justify_between()
+            .child(
+                div()
+                    .id(("terminal-block-result-count", id))
+                    .test_support()
+                    .role(Role::Label)
+                    .aria_label(count.clone())
+                    .text_xs()
+                    .text_color(theme.muted_foreground)
+                    .child(count),
+            )
+            .child(SegmentedChoice::new(SharedString::from(format!("terminal-block-result-view-{id}")), if grid { 0 } else { 1 }, move |ix, _, cx| {
+                _ = tab.update(cx, |t, cx| t.choose_result_view(id, ix == 0, cx));
+            }).option("Grid").option("Raw"))
+            .into_any_element()
+    }
+
+    /// The grid across the block's full width, as tall as its rows up to
+    /// [`GRID_ROWS`] and then scrolling inside itself.
+    pub(super) fn result_grid(&self, block: &Block, grid: &MountedGrid) -> AnyElement {
+        let id = block.id;
+        let table = block.table.as_ref();
+        let rows = table.map_or(0, |t| t.rows.len());
+        let names = table.map(|t| t.columns.join(", ")).unwrap_or_default();
+        let height = GRID_HEADER_REMS + GRID_ROW_REMS * rows.min(GRID_ROWS) as f32;
+        div()
+            .id(("terminal-block-grid", id))
+            .test_support()
+            .role(Role::Label)
+            .aria_label(format!("Result grid, {rows} row{}, columns {names}", if rows == 1 { "" } else { "s" }))
+            .relative()
+            .ml(rems(-1.))
+            .mr(rems(-1.))
+            .h(rems(height))
+            .overflow_hidden()
+            .child(grid.element())
+            .into_any_element()
+    }
+}

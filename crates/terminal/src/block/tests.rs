@@ -216,6 +216,7 @@ fn names_are_kept_and_old_blocks_have_none() {
 fn table() -> Table {
     Table {
         columns: vec!["id".into(), "name".into()],
+        types: Vec::new(),
         rows: vec![vec![Some("1".into()), Some("a, \"b\"".into())], vec![Some("2".into()), None]],
     }
 }
@@ -388,7 +389,7 @@ fn the_copy_formats_and_the_header_toggle() {
     // Phase 19: the result's copy split button.
     let mut b = Block::new(1, String::new(), "select id, note from orders where id < 3;".into());
     b.statements = vec![b.input.clone()];
-    b.table = Some(Table { columns: vec!["id".into(), "note".into()], rows: vec![vec![Some("1".into()), Some("it's".into())], vec![Some("2".into()), None]] });
+    b.table = Some(Table { columns: vec!["id".into(), "note".into()], types: Vec::new(), rows: vec![vec![Some("1".into()), Some("it's".into())], vec![Some("2".into()), None]] });
     let r = |f| CopyPart::Result(f);
     assert_eq!(CopyFormat::default(), CopyFormat::Tsv, "TSV is the default");
     assert_eq!(b.copy_with(r(CopyFormat::Tsv), true), "id\tnote\n1\tit's\n2\t");
@@ -422,7 +423,7 @@ fn block_navigation() {
 }
 
 fn show_as_table() -> Table {
-    Table { columns: vec!["id".into(), "c".into()], rows: vec![vec![Some("1".into()), None], vec![Some("2".into()), Some("DE".into())], vec![Some("2".into()), None]] }
+    Table { columns: vec!["id".into(), "c".into()], types: Vec::new(), rows: vec![vec![Some("1".into()), None], vec![Some("2".into()), Some("DE".into())], vec![Some("2".into()), None]] }
 }
 
 #[test]

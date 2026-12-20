@@ -8,6 +8,7 @@ pub mod agent_text;
 pub mod block;
 mod complete;
 pub mod files;
+pub mod grid_host;
 mod highlight;
 pub mod history;
 pub mod names;

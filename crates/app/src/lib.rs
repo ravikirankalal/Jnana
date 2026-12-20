@@ -39,6 +39,7 @@ pub mod restore;
 pub mod scratch;
 mod session;
 mod startup;
+mod terminal_grid;
 pub mod workspace;
 
 /// For crates/shots: draws SQL once so the first capture is highlighted.
@@ -59,6 +60,7 @@ pub fn init(cx: &mut App) {
     jnana_explorer::init(cx);
     // Terminal tabs: their key bindings (⌃` opens one) and blocks folder.
     jnana_terminal::init(cx);
+    terminal_grid::init(cx);
     palette::init(cx);
     merge::bind_keys(cx);
     // Phase 11d: DBeaver's scripts and statements come with its connections.
