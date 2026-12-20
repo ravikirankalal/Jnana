@@ -2,14 +2,16 @@
 //! link, the bars above and below a list or results, docked panels, the
 //! folder picker, a confirmation popover and text kept on demand; the
 //! hairline bands inside a panel (`Band`) and the one-of-a-few choice
-//! (`SegmentedChoice`), and the strip that shows a scan's progress
-//! (`ScanStrip`).
+//! (`SegmentedChoice`), the strip that shows a scan's progress
+//! (`ScanStrip`) and the pill that states a condition on a view, with its
+//! close button (`Chip`).
 //!
 //! Not here: what a bar or panel shows (`rows/`, `agent/`), or a mark drawn
 //! on a control (`marks/`).
 
 mod band;
 mod bottom_line;
+mod chip;
 mod confirm_popover;
 mod disclosure;
 mod docked_panel;
@@ -23,6 +25,7 @@ mod segmented_choice;
 
 pub use band::Band;
 pub use bottom_line::{BottomLine, Paging};
+pub use chip::Chip;
 pub use confirm_popover::ConfirmPopover;
 pub use disclosure::Disclosure;
 pub use docked_panel::{DOCKED_CONTEXT, DOCKED_DEFAULT, DOCKED_MIN, DockedPanel, DockedSplit, docked_split};

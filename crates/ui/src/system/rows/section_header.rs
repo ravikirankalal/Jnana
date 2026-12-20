@@ -3,6 +3,10 @@
 //! with a fold mark that folds the group, or as a muted band across a table
 //! (canvas component SectionHeader; board "rows-headers-empty-loading").
 //!
+//! `large` is the heading of a whole pane or page (Preferences' "History",
+//! "Agents", "About"): the title at 15 px with no inset of its own, since the
+//! pane's padding already insets it, and a quiet gap below.
+//!
 //! Not here: a group that is a drag target, renames in place or is the
 //! selected row (the Connections list's group row): that is a screen's
 //! row, which may hold this header's words but owns its own states.
@@ -28,12 +32,21 @@ pub struct SectionHeader {
     meta: Option<SharedString>,
     fold: Option<(bool, OnToggle)>,
     band: bool,
+    large: bool,
 }
 
 impl SectionHeader {
     /// `id` is unique per header; its words derive theirs from it.
     pub fn new(id: impl Into<SharedString>, label: impl Into<SharedString>) -> Self {
-        Self { id: id.into(), label: label.into(), meta: None, fold: None, band: false }
+        Self { id: id.into(), label: label.into(), meta: None, fold: None, band: false, large: false }
+    }
+
+    /// The heading of a whole pane or page rather than a section in a panel:
+    /// the title at 15 px, flush with the pane's own padding. Not with
+    /// `band` or `foldable` (a pane's title neither folds nor bands).
+    pub fn large(mut self) -> Self {
+        self.large = true;
+        self
     }
 
     /// Quiet words on the right ("since 16:39", a count).
@@ -70,9 +83,10 @@ impl RenderOnce for SectionHeader {
             .w_full()
             .items_center()
             .gap_1p5()
-            .px(rems(0.875))
+            .when(!self.large, |d| d.px(rems(0.875)))
             .when(self.band, |d| d.py_1().bg(band_fill).border_t_1().border_color(rule))
-            .when(!self.band, |d| d.pt_2().pb_1())
+            .when(!self.band && !self.large, |d| d.pt_2().pb_1())
+            .when(!self.band && self.large, |d| d.pb_1())
             .when_some(fold, |d, (folded, on_toggle)| {
                 d.cursor_pointer()
                     .hover(move |s| s.bg(hover))
@@ -80,7 +94,10 @@ impl RenderOnce for SectionHeader {
                     .on_click(move |_, window, cx| on_toggle(!folded, window, cx))
                     .child(Icon::new(if folded { AppIcon::Collapsed } else { AppIcon::Expanded }).xsmall().text_color(muted))
             })
-            .child(words(self.label).id(SharedString::from(format!("{id}-label"))).text_xs().font_weight(FontWeight::SEMIBOLD))
+            .child({
+                let title = words(self.label).id(SharedString::from(format!("{id}-label"))).font_weight(FontWeight::SEMIBOLD);
+                if self.large { title.text_base() } else { title.text_xs() }
+            })
             .children(self.meta.map(|m| words(m).id(SharedString::from(format!("{id}-meta"))).ml_auto().text_xs().text_color(muted)))
     }
 }
@@ -101,6 +118,24 @@ mod tests {
         harness::look(cx, window, |window, _| assert_eq!(harness::labels(window), ["Agent activity", "since 16:39"]));
         let window = harness::mount(cx, |_, _| SectionHeader::new("section", "Agent activity").into_any_element());
         harness::look(cx, window, |window, _| assert_eq!(harness::labels(window), ["Agent activity"]));
+    }
+
+    /// A pane's heading says the same words, is bigger than a section's, and
+    /// starts at the left edge (no inset of its own).
+    #[gpui_kit::test]
+    fn a_large_heading_is_bigger_and_flush_left(cx: &mut TestAppContext) {
+        let window = harness::mount(cx, |_, _| {
+            gpui_kit::component::v_flex()
+                .child(SectionHeader::new("small", "History"))
+                .child(SectionHeader::new("large", "History").large().meta("since 16:39"))
+                .into_any_element()
+        });
+        harness::look(cx, window, |window, _| {
+            assert_eq!(harness::labels(window), ["History", "History", "since 16:39"]);
+            let (small, large) = (window.find("small-label").bounds(), window.find("large-label").bounds());
+            assert!(large.size.height > small.size.height, "15 px words are taller than 12 px words");
+            assert!(large.origin.x < small.origin.x, "the large title keeps no inset of its own");
+        });
     }
 
     #[gpui_kit::test]

@@ -19,7 +19,7 @@ const COMPONENTS: &[(&str, &[&str])] = &[
     ("Tag::new", &["tone", "outlined", "dashed", "mono"]),
     ("Keycap::chord", &["plain"]),
     ("Keycap::text", &["plain"]),
-    ("SectionHeader::new", &["meta", "foldable", "band"]),
+    ("SectionHeader::new", &["meta", "foldable", "band", "large"]),
     ("LoadingRow::new", &["id", "detail", "elapsed"]),
     ("LinkButton::new", &["detail", "on_click"]),
     (
@@ -118,6 +118,8 @@ const COMPONENTS: &[(&str, &[&str])] = &[
     // the scan's progress strip.
     ("MenuRow::new", &["danger", "icon", "checked", "disabled", "hint", "keys", "note", "highlighted", "on_click", "into_item"]),
     ("ScanStrip::new", &["detail", "count", "progress", "compact", "on_stop"]),
+    // Board "chips-facts-headings": the removable condition pill.
+    ("Chip::new", &["lead", "detail", "value", "icon", "mono", "tone", "selected", "tooltip", "on_click", "removable", "remove_label"]),
     ("SegmentedChoice::new", &["option", "icon_option", "fill"]),
 ];
 
