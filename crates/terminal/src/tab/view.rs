@@ -1940,8 +1940,36 @@ impl TerminalTab {
     // line: `agent.rs`.
 }
 
+/// Instrumentation for a slow first result (no behaviour change): with
+/// `JNANA_TIMING` set, logs a warning when one render of a terminal began
+/// more than 300 ms after the previous one while a run was live or its
+/// result had just arrived. The tab repaints every 100 ms during a run's
+/// first second, so a longer gap means the frame between them (layout,
+/// text shaping, font loading, painting) held the UI thread that long; the
+/// log line names the gap, the last block's line count and whether a run
+/// was live, which tells a first-draw stall from a slow answer.
+fn frame_gap(last_block_lines: usize, running: bool) {
+    use std::cell::Cell;
+    use std::time::Instant;
+    thread_local! {
+        static LAST: Cell<Option<Instant>> = const { Cell::new(None) };
+    }
+    static ON: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
+    if !*ON.get_or_init(|| std::env::var_os("JNANA_TIMING").is_some_and(|v| !v.is_empty())) {
+        return;
+    }
+    let now = Instant::now();
+    if let Some(gap) = LAST.with(|l| l.replace(Some(now))).map(|t| now.duration_since(t))
+        && gap.as_millis() > 300
+        && gap.as_secs() < 120
+    {
+        log::warn!("terminal render gap {} ms (last block {last_block_lines} lines, run live: {running})", gap.as_millis());
+    }
+}
+
 impl Render for TerminalTab {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        frame_gap(self.blocks.last().map_or(0, |b| b.lines.len()), self.running.is_some());
         let theme = cx.theme().clone();
         let line_h = theme.mono_font_size * LINE_HEIGHT;
         // psql `\x auto` and the right prompt follow the transcript's width
