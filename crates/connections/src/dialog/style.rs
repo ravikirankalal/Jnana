@@ -1,10 +1,11 @@
 //! Shared presentation for the dialog: canvas geometry on the rem scale,
-//! derived tints, and the small compositions every step repeats (a labelled
-//! field, a hint, an inline error, a segmented choice).
+//! derived tints, and the small compositions every step repeats (a label
+//! and a hint outside a field, the checklist's inline error, a segmented
+//! choice).
 //!
-//! Not here: a plain labelled field with its hints and message
-//! (`jnana_ui::FormField`), or what a step lays out (`render.rs`,
-//! `start.rs`).
+//! Not here: a labelled field with its suffix, hints, message, or error and
+//! fix (`jnana_ui::FormField`), a page-list row (`jnana_ui::system::ListRow`),
+//! or what a step lays out (`render.rs`, `start.rs`).
 
 use gpui_kit::component::{
     Theme, h_flex,
@@ -12,7 +13,7 @@ use gpui_kit::component::{
     v_flex,
 };
 use gpui_kit::{
-    AnyElement, App, Div, ElementId, FontWeight, Hsla, IntoElement, ParentElement as _, Rems, SharedString, Styled as _,
+    AnyElement, App, Div, ElementId, FontWeight, Hsla, ParentElement as _, Rems, SharedString, Styled as _,
     Window, div, rems,
 };
 
@@ -42,44 +43,25 @@ pub fn warning_tint(theme: &Theme) -> Hsla {
     theme.warning.opacity(if theme.is_dark() { 0.16 } else { 0.12 })
 }
 
-/// The selection tint (the Edit banner, a picked row).
-pub fn selection_tint(theme: &Theme) -> Hsla {
-    theme.list_active
-}
-
 /// Text quieter than muted (placeholders, a waiting step's ring).
 pub fn faint(theme: &Theme) -> Hsla {
     theme.muted_foreground.opacity(0.6)
 }
 
-// A plain labelled field is `jnana_ui::FormField`. The helpers below stay
-// for the shapes it doesn't take (19 Dec 2026): an inline error with
-// actions under the control, a row of controls under one label, a label
-// over a list or a section, and a hint outside a field.
+// A labelled field, with its suffix, hints, message or error and its fix, is
+// `jnana_ui::FormField` (board "dialog-fields-pages", 20 Dec 2026). The
+// helpers below stay for what it is not: the checklist's error (under the
+// checklist, not under a field), a label with a button beside it (Route),
+// and a hint outside a field.
 
-/// A field's label: 12 px, medium.
+/// A label that is not a field's: 12 px, medium (Route's, with its button).
 pub fn label(text: impl Into<SharedString>) -> Div {
     div().text_xs().font_weight(FontWeight::MEDIUM).child(text.into())
 }
 
-/// A label with a muted suffix, e.g. "Database (optional)".
-pub fn label_with(text: impl Into<SharedString>, muted: impl Into<SharedString>, theme: &Theme) -> Div {
-    h_flex()
-        .gap_1()
-        .text_xs()
-        .font_weight(FontWeight::MEDIUM)
-        .child(text.into())
-        .child(div().font_weight(FontWeight::NORMAL).text_color(theme.muted_foreground).child(muted.into()))
-}
-
-/// Help under a control: 12 px, muted.
+/// Help outside a field: 12 px, muted (an Edit's "Was: ..." on Safety).
 pub fn hint(text: impl Into<SharedString>, theme: &Theme) -> Div {
     div().text_xs().text_color(theme.muted_foreground).child(text.into())
-}
-
-/// A label above its control, with an optional hint below (6 px apart).
-pub fn field(label: impl IntoElement, control: impl IntoElement) -> Div {
-    v_flex().gap(cv(6.)).min_w_0().child(label).child(control)
 }
 
 /// A segmented choice: the kit's segmented tab bar. Each option keeps its
@@ -116,8 +98,9 @@ pub fn segmented_fit(
     )
 }
 
-/// An inline error under a field: the title in danger, what to do in the
-/// body colour, then the actions (fix and retry, Copy details).
+/// The error under the checklist (not under a field; a field's error is
+/// `FormField::error`): the title in danger, what to do in the body colour,
+/// then the actions (fix and retry, Copy details).
 pub fn inline_error(title: &str, body: &str, actions: AnyElement, theme: &Theme) -> Div {
     v_flex()
         .gap(cv(2.))

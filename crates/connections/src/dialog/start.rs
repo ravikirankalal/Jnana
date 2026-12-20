@@ -18,7 +18,7 @@ use jnana_db::Engine;
 use jnana_ui::system::{Caption, IconButton, LoadingRow};
 use jnana_ui::{AppIcon, FormField, Tone};
 
-use super::style::{cv, field, label, panel};
+use super::style::{cv, panel};
 use super::{CONTEXT, PasteConnectionString};
 use crate::core_api::{self, Found, ParsedConnection};
 
@@ -160,7 +160,7 @@ impl StartPanel {
                 )
                 .on_click(cx.listener(move |_, _, _, cx| cx.emit(StartEvent::Engine(engine))))
         });
-        field(label("Or start with an engine"), h_flex().gap_2().children(tiles))
+        FormField::new("Or start with an engine").child(h_flex().gap_2().children(tiles))
     }
 
     fn render_actions(&self, cx: &mut Context<Self>) -> impl IntoElement + use<> {
