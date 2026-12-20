@@ -465,7 +465,12 @@ impl Workspace {
                             // no slot is held for it while idle.
                             .when(scratch && running, |row| {
                                 row.child(
+                                    // In the tree only while it runs, named.
                                     div()
+                                        .id("scratch-running")
+                                        .test_support()
+                                        .role(gpui_kit::Role::Label)
+                                        .aria_label("Running")
                                         .absolute()
                                         .top_0()
                                         .bottom_0()
@@ -516,7 +521,10 @@ impl Workspace {
         }
         let pinned_scratch = pinned_scratch.map(|tab| {
             let ws = cx.entity().downgrade();
-            div().id("scratch-tab").flex_none().h_full().child(tab.large().selected(scratch_front).on_click(move |_, window, cx| {
+            // Named, so it is in the accessibility tree: the kit gives the
+            // tab itself the id of its position (0, as the first numbered
+            // tab has), so this wrapper is how it is addressed.
+            div().id("scratch-tab").test_support().role(gpui_kit::Role::Label).aria_label("Scratch tab").flex_none().h_full().child(tab.large().selected(scratch_front).on_click(move |_, window, cx| {
                 _ = ws.update(cx, |this, cx| this.select_query_tab(0, window, cx));
             }))
         });
