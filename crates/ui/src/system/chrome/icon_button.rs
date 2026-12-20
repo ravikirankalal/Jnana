@@ -249,6 +249,13 @@ impl IconButton {
         self
     }
 
+    /// As [`Self::disabled_because`] when there is a reason, nothing when
+    /// there is none: for a button that is only sometimes unavailable.
+    pub fn maybe_disabled_because(mut self, why: Option<impl Into<SharedString>>) -> Self {
+        self.disabled = why.map(Into::into);
+        self
+    }
+
     /// A count on its corner ([`CountBadge`]): none at 0, "99+" from 100.
     pub fn count(mut self, count: usize) -> Self {
         self.count = Some(count);
