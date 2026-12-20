@@ -33,9 +33,9 @@ fn a_joined_commit_copies_with_its_comment() {
     let mut blocks = ended(vec![blk(1, "update t set a = 1 where id = 1;", false, "UPDATE 1"), blk(2, "commit;", true, "COMMIT")], true);
     join_txn_end(&mut blocks, 1, "your Commit · 16:12:40", PG).expect("joined");
     let b = &blocks[0];
-    let n = b.line_note(1, "commit;").expect("noted");
+    let n = b.line_note("commit;").expect("noted");
     assert_eq!((n.by, n.faded()), (LineBy::User, false));
-    assert!(b.line_note(0, "update t set a = 1 where id = 1;").is_none());
+    assert!(b.line_note("update t set a = 1 where id = 1;").is_none());
     assert_eq!(b.copy(CopyPart::Statement), "update t set a = 1 where id = 1;\ncommit;  -- your Commit · 16:12:40");
     assert!(b.copy(CopyPart::Both(CopyFormat::Text)).starts_with("update t set a = 1 where id = 1;\ncommit;  -- your Commit · 16:12:40\n\n"));
 }
@@ -45,24 +45,20 @@ fn a_joined_commit_copies_with_its_comment() {
 fn jnanas_lines_for_an_agent_say_what_it_did() {
     let mut b = agent(blk(1, "update t set a = 1 where id = 1;\nCOMMIT;", false, "UPDATE 1"), "Qa19Bot");
     b.agent.as_mut().unwrap().added = vec!["COMMIT;".into()];
-    let n = b.line_note(1, "COMMIT;").expect("noted");
+    let n = b.line_note("COMMIT;").expect("noted");
     assert_eq!((n.note.as_str(), n.by, n.faded()), ("committed by Jnana", LineBy::Jnana, true));
     assert_eq!(b.copy(CopyPart::Statement), "update t set a = 1 where id = 1;\nCOMMIT;  -- committed by Jnana");
     // Under the agent's Autocommit: the reason and when.
     b.finished = Some(chrono::Local::now());
     let at = b.finished.unwrap().format("%H:%M:%S").to_string();
     b.agent.as_mut().unwrap().autocommit = Some(true);
-    assert_eq!(b.line_note(1, "COMMIT;").unwrap().note, format!("committed by Jnana · Autocommit · {at}"));
+    assert_eq!(b.line_note("COMMIT;").unwrap().note, format!("committed by Jnana · Autocommit · {at}"));
     assert_eq!(b.copy(CopyPart::Statement), format!("update t set a = 1 where id = 1;\nCOMMIT;  -- committed by Jnana · Autocommit · {at}"));
     assert_eq!(autocommit_end_by("Qa19Bot"), "Jnana, on Qa19Bot's Autocommit");
     assert!(!b.agent.as_ref().unwrap().manual_commit());
 
-    let mut dry = agent(blk(2, "BEGIN;\ndelete from t where id = 2;\nROLLBACK;", false, "DELETE 1"), "Qa19Bot");
-    dry.agent.as_mut().unwrap().dry_run = true;
-    assert_eq!(dry.input_with_notes(), "BEGIN;  -- dry run by Jnana\ndelete from t where id = 2;\nROLLBACK;  -- rolled back by Jnana");
-    assert!(dry.line_note(1, "delete from t where id = 2;").is_none(), "the agent's own statement has no comment");
-    assert_eq!(jnana_line_note("SELECT * FROM t WHERE id = 2;", true), "dry run by Jnana");
-    assert_eq!(jnana_line_note("ROLLBACK TO SAVEPOINT jnana_dry;", true), "rolled back by Jnana");
+    assert_eq!(jnana_line_note("SELECT * FROM t WHERE id = 2;"), "sent by Jnana");
+    assert_eq!(jnana_line_note("ROLLBACK;"), "rolled back by Jnana");
 }
 
 /// Phase 19: with its Autocommit off, the agent's write left its own
@@ -77,7 +73,7 @@ fn a_manual_commit_agents_commit_joins_its_write() {
     let mut blocks = ended(vec![write, commit], true);
     assert_eq!(join_txn_end(&mut blocks, 1, "sent by Qa19Bot · 16:31:00", PG), Some((1, vec![2])));
     let b = &blocks[0];
-    let n = b.line_note(1, "COMMIT;").expect("noted");
+    let n = b.line_note("COMMIT;").expect("noted");
     assert_eq!((n.by, n.faded()), (LineBy::Agent, false));
     assert_eq!(b.copy(CopyPart::Statement), "update t set a = 1 where id = 1;\nCOMMIT;  -- sent by Qa19Bot · 16:31:00");
     assert!(b.agent.as_ref().unwrap().manual_commit());
@@ -120,7 +116,7 @@ fn the_bars_roll_back_joins_the_one_write() {
     assert_eq!(blocks.len(), 1);
     let b = &blocks[0];
     assert_eq!(b.copy(CopyPart::Statement), "update t set a = 4 where id = 4;\nROLLBACK;  -- your Roll back · 19:05:58");
-    assert!(b.line_note(1, "ROLLBACK;").is_some_and(|n| n.by == LineBy::User && !n.faded()));
+    assert!(b.line_note("ROLLBACK;").is_some_and(|n| n.by == LineBy::User && !n.faded()));
     assert_eq!(txn_state(b, b.writes(PG), TxnShown::Idle).0, Some(TxnState::RolledBack));
 }
 
@@ -170,7 +166,7 @@ fn jnanas_auto_rollback_joins_the_one_write() {
     assert_eq!(b.lines.iter().map(|l| l.text.as_str()).collect::<Vec<_>>(), ["UPDATE 1", "ROLLBACK"]);
     assert_eq!(b.statements.len(), 1, "the user didn't send it");
     assert!(b.joined_line("ROLLBACK;").is_some_and(|j| j.by == LineBy::Jnana && j.note == note));
-    assert!(b.line_note(1, "ROLLBACK;").is_some_and(|n| n.faded()), "Jnana's own: faded");
+    assert!(b.line_note("ROLLBACK;").is_some_and(|n| n.faded()), "Jnana's own: faded");
     assert_eq!(b.copy(CopyPart::Statement), "update t set a = 3 where id = 1;\nROLLBACK;  -- rolled back by Jnana · left open 5 minutes · 17:47:00");
     assert_eq!(txn_state(b, b.writes(PG), TxnShown::Idle).0, Some(TxnState::RolledBack));
     // With a typed BEGIN before it, that joins too.
@@ -236,7 +232,6 @@ fn agent(mut b: Block, name: &str) -> Block {
         reason: "r".into(),
         step: None,
         from_history: false,
-        dry_run: false,
         approved: None,
         added: Vec::new(),
         always_allowed: None,
@@ -305,8 +300,8 @@ fn an_agents_begin_write_rollback_join_and_fade() {
 }
 
 /// An agent's end joins its own last write (P20-9: whatever came
-/// before); your block in between, or your end of its transaction, or a
-/// dry run: separate blocks.
+/// before); your block in between, or your end of its transaction:
+/// separate blocks.
 #[test]
 fn an_agents_end_joins_only_its_own_last_write() {
     let mut two = vec![
@@ -320,9 +315,6 @@ fn an_agents_end_joins_only_its_own_last_write() {
     assert_eq!(join_txn_end(&mut yours_between, 2, "x", PG), None, "your write in its transaction");
     let mut you_end = vec![agent(blk(1, "begin;", false, "BEGIN"), "Qa19Bot"), agent(blk(2, "update t set a = 1 where id = 1;", true, "UPDATE 1"), "Qa19Bot"), blk(3, "commit;", true, "COMMIT")];
     assert_eq!(join_txn_end(&mut you_end, 2, "x", PG), None, "you ended the agent's transaction");
-    let mut dry = vec![agent(blk(1, "update t set a = 1 where id = 1;", false, "UPDATE 1"), "Qa19Bot"), agent(blk(2, "rollback;", true, "ROLLBACK"), "Qa19Bot")];
-    dry[0].agent.as_mut().unwrap().dry_run = true;
-    assert_eq!(join_txn_end(&mut dry, 1, "x", PG), None, "a dry run");
 }
 
 /// QA build 5 (c136): the COMMIT Jnana added after an agent's write,
@@ -355,7 +347,7 @@ fn jnanas_auto_rollback_joins_an_agents_one_write() {
     assert!(out.contains(&"UPDATE 1"), "{out:?}");
     assert!(b.joined[0].note.starts_with("sent by Qa19Bot"));
     assert_eq!(b.joined[0].by, LineBy::Agent);
-    assert!(!b.line_note(0, "begin;").unwrap().faded(), "the agent's own BEGIN: highlighted");
+    assert!(!b.line_note("begin;").unwrap().faded(), "the agent's own BEGIN: highlighted");
     assert_eq!(b.joined[1].by, LineBy::Jnana);
     assert_eq!(txn_state(b, true, TxnShown::Idle).0, Some(TxnState::RolledBack));
 }

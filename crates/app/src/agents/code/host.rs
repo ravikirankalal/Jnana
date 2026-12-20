@@ -162,9 +162,8 @@ async fn one_step(client: ClientId, id: CodeRunId, n: u32, tool: &str, mut args:
     let result = match tool {
         "codemode.save" | "codemode.list" | "codemode.get" | "codemode.remove" | "codemode.run" => cx.update(|cx| {
             let result = saved_code(client, id, tool, &args, cx);
-            // A step like any other (decision 4): its note line in the
-            // agent's terminal, and its entry on the Agent page with what
-            // it was told.
+            // A step like any other (decision 4): its entry on the Agent
+            // page with what it was told (no terminal block: no SQL sent).
             let step = record_saved_step(client, jnana_terminal::CodeRunStep::new(id.to_string(), n), tool, &args, &result, cx);
             result.map(|mut v| {
                 if let (Some(step), Some(o)) = (step, v.as_object_mut()) {
@@ -502,24 +501,19 @@ fn saved_code(client: ClientId, id: CodeRunId, tool: &str, args: &Value, cx: &mu
     };
     match tool {
         "codemode.save" => {
-            let (code, saved_by) = {
+            // What is saved is the `code` argument, exactly (a tester saw the
+            // calling run's own source stored instead, and a recursion).
+            let code = saved_source(args)?;
+            let saved_by = {
                 let runs = CodeRuns::global(cx);
                 let r = runs.read(cx);
-                let run = r.get(id).ok_or_else(|| super::super::errors::err(Code::Internal, "The run is gone"))?;
-                // Live QA (12 Dec): saved code that saves itself, run through
-                // codemode.run, replaced itself with the calling run's code.
-                // A name this run has run is never overwritten by it.
-                if let Some(refused) = save_over_running(&name, &run.saved) {
-                    return Err(refused);
-                }
-                let code = CodeSha::parse(&run.sha).and_then(|sha| store.code(&sha)).unwrap_or_default();
-                (code, run.client_name.clone())
+                r.get(id).ok_or_else(|| super::super::errors::err(Code::Internal, "The run is gone"))?.client_name.clone()
             };
             let description = super::super::tools::str_arg(args, "description").unwrap_or("");
             let _ = client;
             match store.save(&name, description, &code, &saved_by, chrono::Utc::now()) {
-                Ok(how) => Ok(json!({ "status": if how == Saved::Replaced { "replaced" } else { "saved" }, "name": name })),
-                Err(e) => Err(super::super::errors::err(Code::BadArgs, e.to_string())),
+                Ok(how) => Ok(saved_answer(&name, &code, how == Saved::Replaced)),
+                Err(e) => Err(super::super::errors::err(Code::BadArgs, format!("Not saved: {e}"))),
             }
         }
         "codemode.list" => Ok(Value::Array(
@@ -545,12 +539,36 @@ fn saved_code(client: ClientId, id: CodeRunId, tool: &str, args: &Value, cx: &mu
     }
 }
 
-/// `codemode.save(name)` in a run that ran saved code `name`: refused, since
-/// the run's own code (not `name`'s) is what would be saved.
-pub(crate) fn save_over_running(name: &str, ran: &[(String, String)]) -> Option<AgentError> {
-    ran.iter().any(|(n, _)| n == name).then(|| {
-        super::super::errors::err(Code::BadArgs, format!("Saved code {name:?} ran in this run: saving under its name would replace it with this run's code"))
-            .hint("save under another name, or codemode.remove it first")
+/// The `code` of a `codemode.save`: a non-empty string, kept exactly as
+/// given; anything else is `bad_args` naming `code`, never a substitute.
+pub(crate) fn saved_source(args: &Value) -> Result<String, AgentError> {
+    let hint = "codemode.save(\"Table sizes\", { code: \"async () => { … }\", description: \"…\" })";
+    match args.get("code") {
+        Some(Value::String(s)) if !s.trim().is_empty() => Ok(s.clone()),
+        Some(Value::String(_)) | None | Some(Value::Null) => {
+            Err(super::super::errors::bad_args("code", "code is required: the source of the function to save, as a string. Nothing was saved.").hint(hint))
+        }
+        Some(other) => {
+            let kind = match other {
+                Value::Bool(_) => "a boolean",
+                Value::Number(_) => "a number",
+                Value::Array(_) => "an array",
+                _ => "an object",
+            };
+            Err(super::super::errors::bad_args("code", format!("code must be a string, not {kind}. Nothing was saved.")).hint(hint))
+        }
+    }
+}
+
+/// What `codemode.save` tells the agent: the name, how much was stored, and
+/// whether it replaced a routine of that name.
+pub(crate) fn saved_answer(name: &str, code: &str, replaced: bool) -> Value {
+    json!({
+        "status": if replaced { "replaced" } else { "saved" },
+        "name": name,
+        "replaced": replaced,
+        "bytes": code.len(),
+        "lines": code.lines().count(),
     })
 }
 
@@ -599,7 +617,7 @@ pub(crate) fn failure_of(v: &Value) -> Value {
         }
         return e;
     }
-    let failed = |b: &&Value| b.get("error").is_some_and(|e| !e.is_null()) || matches!(b.get("status").and_then(Value::as_str), Some("failed" | "error" | "dry_run_failed" | "incomplete"));
+    let failed = |b: &&Value| b.get("error").is_some_and(|e| !e.is_null()) || matches!(b.get("status").and_then(Value::as_str), Some("failed" | "error" | "incomplete"));
     if let Some(b) = v.get("blocks").and_then(Value::as_array).and_then(|bs| bs.iter().find(failed)) {
         let mut e = b.get("error").filter(|e| !e.is_null()).cloned().unwrap_or_else(|| json!({ "status": b.get("status") }));
         if let (Some(o), Some(n)) = (e.as_object_mut(), b.get("block")) {
@@ -646,7 +664,7 @@ pub(crate) fn request_end(answer: &Result<Value, AgentError>) -> (StepEnd, Optio
 /// terminator", an `error` in the answer or one of its blocks); else done.
 pub(crate) fn step_end_of(v: &Value, stopping: bool) -> StepEnd {
     let status = v.get("status").and_then(Value::as_str).unwrap_or_default();
-    let has_error = |x: &Value| x.get("error").is_some_and(|e| !e.is_null()) || matches!(x.get("status").and_then(Value::as_str), Some("failed" | "error" | "dry_run_failed" | "incomplete" | "refused" | "cancelled"));
+    let has_error = |x: &Value| x.get("error").is_some_and(|e| !e.is_null()) || matches!(x.get("status").and_then(Value::as_str), Some("failed" | "error" | "incomplete" | "refused" | "cancelled"));
     let blocks: &[Value] = v.get("blocks").and_then(Value::as_array).map(Vec::as_slice).unwrap_or_default();
     let failed: Vec<&Value> = std::iter::once(v).chain(blocks.iter()).filter(|x| has_error(x)).collect();
     if waits_for_user(v) && !stopping {
@@ -743,9 +761,9 @@ pub(crate) fn saved_step_title(tool: &str, name: &str) -> String {
 }
 
 /// Records a saved-code step on the agent's terminal's connection (its
-/// latest terminal), with what the agent was told, and prints its note
-/// line in that terminal; its step number there.
-fn record_saved_step(client: ClientId, code_run: jnana_terminal::CodeRunStep, tool: &str, args: &Value, result: &Result<Value, AgentError>, cx: &mut gpui_kit::App) -> Option<u32> {
+/// latest terminal), with what the agent was told; its step number there.
+/// It sends no SQL, so it adds nothing to the terminal.
+pub(crate) fn record_saved_step(client: ClientId, _code_run: jnana_terminal::CodeRunStep, tool: &str, args: &Value, result: &Result<Value, AgentError>, cx: &mut gpui_kit::App) -> Option<u32> {
     use crate::agent_steps::{AgentSteps, Entry, Told};
     let hub = Hub::try_global(cx)?;
     let (agent, tab) = {
@@ -762,9 +780,9 @@ fn record_saved_step(client: ClientId, code_run: jnana_terminal::CodeRunStep, to
     let title = saved_step_title(tool, &name);
     let steps = AgentSteps::global(cx);
     let step = steps.update(cx, |s, _| s.next_step(connection));
-    // Its line in the terminal, like any step's head (a failed one says so).
-    let text = if failed { format!("{title}: failed") } else { title.clone() };
-    let block = tab.update(cx, |t, cx| t.push_agent_note(&text, Some(step), Some(code_run), cx));
+    // No block in the terminal: the step sent no SQL, and a terminal block
+    // means a statement was sent. It lives on the Agent page and Activity.
+    let block: Option<u64> = None;
     Some(steps.update(cx, |s, cx| {
         let entry = Entry {
             step: Some(step),

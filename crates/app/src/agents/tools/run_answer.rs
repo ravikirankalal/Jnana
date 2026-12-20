@@ -15,7 +15,7 @@ use super::{last_ending, no_open_transaction, nothing_to_end, say_autocommit, si
 /// done. `open_before` is the transaction open before the run, and
 /// `ended_before` the last one that ended, so a run that began and ended one
 /// (INSERT …; COMMIT;) is told from an older one. `approved_write`: the
-/// write was approved or dry run first.
+/// write was approved on the card or always allowed.
 pub(in crate::agents) fn say_transaction(out: &mut Value, tab: &Entity<TerminalTab>, sql: &str, open_before: Option<jnana_db::TxnId>, ended_before: Option<jnana_db::TxnId>, approved_write: bool, cx: &mut AsyncApp) {
     match cx.update(|cx| transaction_in(tab.read(cx), cx)) {
         Some(txn) => out["transaction"] = txn,

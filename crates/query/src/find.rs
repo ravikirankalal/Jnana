@@ -9,9 +9,8 @@ use std::collections::HashSet;
 
 use gpui_kit::base::TestSupportExt as _;
 
-use gpui_kit::component::button::{Button, ButtonVariants as _};
 use gpui_kit::component::input::{Input, InputEvent, InputState};
-use gpui_kit::component::{ActiveTheme as _, Icon, IconName, Sizable as _, h_flex};
+use gpui_kit::component::{ActiveTheme as _, Icon, Sizable as _, h_flex};
 use gpui_kit::{
     App, AppContext as _, Context, Entity, EventEmitter, FocusHandle, Focusable, InteractiveElement as _, IntoElement,
     KeyDownEvent, ParentElement as _, Render, SharedString, StatefulInteractiveElement as _, Styled as _, Subscription, Window, div,
@@ -19,6 +18,7 @@ use gpui_kit::{
     rems,
 };
 use jnana_ui::AppIcon;
+use jnana_ui::system::IconButton;
 
 /// The matches of one query over a grid: data row and data column of each
 /// matching cell, in the order shown (rows, then columns left to right).
@@ -219,30 +219,18 @@ impl Render for FindBar {
                 ),
             )
             .child(
-                Button::new("find-previous")
-                    .ghost()
-                    .xsmall()
-                    .icon(IconName::ChevronUp)
-                    .accessibility_label("Previous match")
-                    .tooltip("Previous  Shift+Enter")
+                IconButton::new("find-previous", AppIcon::Up, "Previous match")
+                    .tooltip("Previous match · Shift+Enter")
                     .on_click(cx.listener(|_, _, _, cx| cx.emit(FindEvent::Previous))),
             )
             .child(
-                Button::new("find-next")
-                    .ghost()
-                    .xsmall()
-                    .icon(IconName::ChevronDown)
-                    .accessibility_label("Next match")
-                    .tooltip("Next  Enter")
+                IconButton::new("find-next", AppIcon::Expanded, "Next match")
+                    .tooltip("Next match · Enter")
                     .on_click(cx.listener(|_, _, _, cx| cx.emit(FindEvent::Next))),
             )
             .child(
-                Button::new("find-close")
-                    .ghost()
-                    .xsmall()
-                    .icon(IconName::Close)
-                    .accessibility_label("Close find")
-                    .tooltip("Close  Esc")
+                IconButton::new("find-close", AppIcon::Close, "Close find")
+                    .tooltip("Close find · Esc")
                     .on_click(cx.listener(|this, _, _, cx| this.close(cx))),
             )
             .into_any_element()

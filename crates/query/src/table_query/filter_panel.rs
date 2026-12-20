@@ -6,6 +6,7 @@
 //! or what applying does to the query (`ResultsControls::query_changed`).
 
 use super::*;
+use jnana_ui::system::SegmentedChoice;
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum FilterPanelEvent {
@@ -118,15 +119,6 @@ impl Render for FilterPanel {
     fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let theme = cx.theme().clone();
         let any = self.any;
-        let segment = |id: &'static str, label: &'static str, on: bool| {
-            Button::new(id)
-                .ghost()
-                .xsmall()
-                .label(label)
-                .selected(on)
-                .when(on, |b| b.bg(theme.background).text_color(theme.foreground).font_weight(FontWeight::MEDIUM))
-                .when(!on, |b| b.text_color(theme.muted_foreground))
-        };
         let mut rows = v_flex().gap_2();
         for (ix, cond) in self.conditions.iter().enumerate() {
             let kind = self.kind(cond.column);
@@ -251,11 +243,7 @@ impl Render for FilterPanel {
                     })
                     .when(!cond.op.takes_value(), |this| this.child(div().flex_1()))
                     .child(
-                        Button::new(("remove-condition", cond.id))
-                            .ghost()
-                            .xsmall()
-                            .icon(IconName::Close)
-                            .accessibility_label("Remove condition")
+                        jnana_ui::IconButton::new(format!("remove-condition-{}", cond.id), AppIcon::Close, "Remove condition")
                             .on_click(cx.listener(move |this, _, _, cx| {
                                 if ix < this.conditions.len() {
                                     this.conditions.remove(ix);
@@ -278,22 +266,17 @@ impl Render for FilterPanel {
                     .text_xs()
                     .text_color(theme.muted_foreground)
                     .child("Where")
-                    .child(
-                        h_flex()
-                            .id("filter-match")
-                            .gap(px(2.))
-                            .p(px(2.))
-                            .rounded(theme.radius)
-                            .bg(theme.muted)
-                            .child(segment("filter-all", "All of", !any).on_click(cx.listener(|this, _, _, cx| {
-                                this.any = false;
+                    .child({
+                        let entity = cx.entity().downgrade();
+                        SegmentedChoice::new("filter-match", usize::from(any), move |ix, _, cx| {
+                            _ = entity.update(cx, |this, cx| {
+                                this.any = ix == 1;
                                 cx.notify();
-                            })))
-                            .child(segment("filter-any", "Any of", any).on_click(cx.listener(|this, _, _, cx| {
-                                this.any = true;
-                                cx.notify();
-                            }))),
-                    )
+                            });
+                        })
+                        .option("All of")
+                        .option("Any of")
+                    })
                     .child("these conditions"),
             )
             .child(rows)
@@ -306,11 +289,7 @@ impl Render for FilterPanel {
                     .justify_between()
                     .items_center()
                     .child(
-                        Button::new("add-condition")
-                            .ghost()
-                            .xsmall()
-                            .icon(AppIcon::Add)
-                            .label("Add condition")
+                        jnana_ui::IconButton::labelled("add-condition", AppIcon::Add, "Add condition")
                             .on_click(cx.listener(|this, _, window, cx| {
                                 this.add_condition(0, window, cx);
                                 cx.notify();

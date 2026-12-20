@@ -189,33 +189,21 @@ impl Workspace {
             .flex_none()
             .gap_0p5()
             .child(
-                Button::new("format-sql")
-                    .ghost()
-                    .xsmall()
-                    .icon(AppIcon::Format)
-                    .accessibility_label("Format SQL")
-                    .tooltip_with_action("Format SQL", &FormatSql, Some(QUERY_CONTEXT))
+                IconButton::new("format-sql", AppIcon::Format, "Format SQL")
+                    .shortcut(Box::new(FormatSql), Some(QUERY_CONTEXT))
                     .on_click(self.listener_for(ShellCommand::FormatSql, cx)),
             )
             .child(
-                Button::new("word-wrap")
-                    .ghost()
-                    .xsmall()
-                    .icon(AppIcon::WordWrap)
-                    .accessibility_label("Word wrap")
-                    .selected(wrap)
-                    .toggled(wrap)
+                IconButton::new("word-wrap", AppIcon::WordWrap, "Word wrap")
+                    .pressed(wrap)
                     .tooltip(if wrap { "Stop wrapping long lines" } else { "Wrap long lines" })
+                    .named("Word wrap")
                     .on_click(self.listener_for(ShellCommand::ToggleWordWrap, cx)),
             )
             .child(
-                Button::new("find-in-sql")
-                    .ghost()
-                    .xsmall()
-                    .icon(AppIcon::Find)
-                    .accessibility_label("Find")
-                    .selected(finding)
-                    .tooltip_with_action("Find in SQL", &Search, Some("Input"))
+                IconButton::new("find-in-sql", AppIcon::Find, "Find in SQL")
+                    .pressed(finding)
+                    .shortcut(Box::new(Search), Some("Input"))
                     .on_click(self.listener_for(ShellCommand::Find, cx)),
             )
             // 1px: the hairline divider between the editor's tools and the run commands.

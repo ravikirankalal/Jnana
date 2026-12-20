@@ -26,24 +26,24 @@ use std::collections::{HashMap, HashSet};
 use std::sync::Arc;
 
 use gpui_kit::component::{
-    ActiveTheme as _, Disableable as _, Icon, IconName, Selectable as _, Sizable as _, h_flex, v_flex,
+    ActiveTheme as _, Icon, IconName, Sizable as _, h_flex, v_flex,
     button::{Button, ButtonVariants as _},
     input::{InputEvent, InputState},
     list::ListItem,
-    menu::{DropdownMenu as _, PopupMenu, PopupMenuItem},
-    spinner::Spinner,
+    menu::{PopupMenu, PopupMenuItem},
     tooltip::Tooltip,
     tree::{Tree, TreeEntry, TreeEvent, TreeItem, TreeState},
 };
 use gpui_kit::{
     Anchor, AnyElement, App, AppContext as _, ClickEvent, ClipboardItem, Context, ElementId, Entity,
-    EventEmitter, Global, HighlightStyle, InteractiveElement as _, IntoElement, ParentElement as _,
-    Render, SharedString, StyledText, StatefulInteractiveElement as _, Styled as _, Subscription, Task,
+    EventEmitter, Global, InteractiveElement as _, IntoElement, ParentElement as _,
+    Render, SharedString, StatefulInteractiveElement as _, Styled as _, Subscription, Task,
     WeakEntity, Window, WindowId, actions, div, prelude::FluentBuilder as _, rems,
 };
 use jnana_connections::{CatalogEvent, CatalogState, ConnStatus, ConnectionRegistry, ProfileEvent, ProfileStore, RegistryEvent, SchemaCatalog};
 use jnana_db::{DbObject, Engine, ObjectKind, ServerInfo, SidebarGroup, SidebarPrefs, SidebarSort, fmt, sql::quote_ident};
-use jnana_ui::{AppIcon, AppPrefs, PanelBar, PanelFilter, Shortcut, actions::{FocusPanelFilter, OpenPalette, RefreshSidebar, ToggleDetails, key_binding}};
+use jnana_ui::system::{IconButton, ListRow, LoadingRow, Tone};
+use jnana_ui::{AppIcon, AppPrefs, PanelBar, PanelFilter, Shortcut, StatusDot, actions::{FocusPanelFilter, OpenPalette, RefreshSidebar, ToggleDetails, key_binding}};
 use jnana_connections::SessionKey;
 use uuid::Uuid;
 
@@ -1029,13 +1029,7 @@ impl Explorer {
                 .into_any_element();
         }
         if view.is_none_or(|v| v.snapshot.is_none()) {
-            return h_flex()
-                .px_2()
-                .py_2()
-                .gap_2()
-                .child(Spinner::new().xsmall())
-                .child(div().text_sm().text_color(muted).child("Loading tables…"))
-                .into_any_element();
+            return LoadingRow::new("Loading tables…").id("explorer-loading").into_any_element();
         }
         if self.shown_objects == 0 {
             let text = if self.query.is_empty() {
@@ -1098,10 +1092,8 @@ impl Explorer {
         let prefs = Self::sidebar_prefs(cx);
         let weak = cx.weak_entity();
         let level = self.container_level(cx);
-        jnana_ui::bar_icon_button("explorer-group-sort", AppIcon::GroupSort)
-            .tooltip("Group and sort")
-            .accessibility_label("Group and sort")
-            .disabled(disabled)
+        IconButton::in_bar("explorer-group-sort", AppIcon::GroupSort, "Group and sort")
+            .when(disabled, |b| b.disabled_because("not connected"))
             .dropdown_menu_with_anchor(Anchor::TopRight, move |menu, _, _| {
                 let choice = |label: &'static str, checked: bool, edit: fn(&mut SidebarPrefs)| {
                     let weak = weak.clone();
@@ -1143,9 +1135,8 @@ impl Render for Explorer {
         if connected {
             let refreshing = self.is_refreshing(cx);
             bar = bar.action(
-                jnana_ui::bar_icon_button("sidebar-refresh", AppIcon::Refresh)
-                    .tooltip_with_action("Refresh", &RefreshSidebar, None)
-                    .accessibility_label("Refresh")
+                IconButton::in_bar("sidebar-refresh", AppIcon::Refresh, "Refresh")
+                    .shortcut(Box::new(RefreshSidebar), None)
                     .loading(refreshing)
                     .on_click(|_, window, cx| window.dispatch_action(Box::new(RefreshSidebar), cx)),
             );
@@ -1249,85 +1240,39 @@ fn render_section(
     let refresh = matches!(node, Node::Schema { .. }).then(|| {
         let weak = explorer.clone();
         let schema = item.label.clone();
-        let tip_schema = schema.clone();
-        div()
-            .id(ElementId::Name(format!("explorer-refresh-schema-tip-{}", item.id).into()))
-            .opacity(0.)
-            .group_hover(group.clone(), |s| s.opacity(1.))
-            .tooltip(move |window, cx| {
-                let schema = tip_schema.clone();
-                Tooltip::element(move |_, cx| {
-                    v_flex().gap_0p5().child(format!("Refresh {noun}")).child(
-                        div()
-                            .text_xs()
-                            .text_color(cx.theme().muted_foreground)
-                            .child(format!("Reloads {schema} tables and row estimates")),
-                    )
-                })
-                .build(window, cx)
+        IconButton::new(format!("explorer-refresh-schema-{}", item.id), AppIcon::Refresh, format!("Refresh {noun} {schema}"))
+            .tooltip(format!("Refresh {noun} {schema} · reloads {schema} tables and row estimates"))
+            .named(format!("Refresh {noun} {schema}"))
+            .reveal_on_hover(group.clone())
+            .on_click(move |_, _, cx| {
+                cx.stop_propagation();
+                _ = weak.update(cx, |this, cx| this.refresh(cx));
             })
-            .child(
-                Button::new(ElementId::Name(format!("explorer-refresh-schema-{}", item.id).into()))
-                    .ghost()
-                    .xsmall()
-                    .icon(AppIcon::Refresh)
-                    .accessibility_label(SharedString::from(format!("Refresh {noun} {schema}")))
-                    .on_click(move |_, _, cx| {
-                        cx.stop_propagation();
-                        _ = weak.update(cx, |this, cx| this.refresh(cx));
-                    }),
-            )
     });
     let has_refresh = refresh.is_some();
-    ListItem::new(ElementId::Name(format!("explorer-row-{}", item.id).into()))
-        .selected(selected)
-        .group(group)
-        .h(rems(1.625))
-        .py_0()
-        .pl(rems(0.5))
-        .pr(rems(0.375))
-        .rounded(theme.radius)
-        .text_xs()
-        .font_weight(gpui_kit::FontWeight::MEDIUM)
-        .text_color(muted)
-        .child(
-            h_flex()
-                .w_full()
-                .min_w_0()
-                .gap_1()
-                .child(div().min_w_0().truncate().child(item.label.clone()))
-                .child(
-                    Icon::new(if entry.is_expanded() { IconName::ChevronDown } else { IconName::ChevronRight })
-                        .xsmall()
-                        .text_color(muted),
-                )
-                .when(opens_here, |row| {
-                    row.child(div().flex_none().font_weight(gpui_kit::FontWeight::NORMAL).text_color(link).child("opens here"))
-                })
-                .child(div().flex_1())
-                // The count and the refresh button share one slot: the button
-                // takes the count's place while the row is hovered.
-                .child(
-                    div()
-                        .flex_none()
-                        .relative()
-                        .min_w(rems(1.25))
-                        .flex()
-                        .items_center()
-                        .justify_end()
-                        .when(!meta.is_empty(), |this| {
-                            this.child(
-                                div()
-                                    .font_weight(gpui_kit::FontWeight::NORMAL)
-                                    .when(has_refresh, |this| this.group_hover(group_hover.clone(), |s| s.opacity(0.)))
-                                    .child(meta),
-                            )
-                        })
-                        .children(refresh.map(|button| {
-                            div().absolute().top_0().bottom_0().right_0().flex().items_center().child(button)
-                        })),
-                ),
-        )
+    // The count and the refresh button share one slot: the button takes the
+    // count's place while the row is hovered.
+    let slot = div()
+        .flex_none()
+        .relative()
+        .min_w(rems(1.25))
+        .flex()
+        .items_center()
+        .justify_end()
+        .when(!meta.is_empty(), |this| {
+            this.child(
+                div()
+                    .text_xs()
+                    .text_color(muted)
+                    .when(has_refresh, |this| this.group_hover(group_hover.clone(), |s| s.opacity(0.)))
+                    .child(meta),
+            )
+        })
+        .children(refresh.map(|button| div().absolute().top_0().bottom_0().right_0().flex().items_center().child(button)));
+    let chevron = Icon::new(if entry.is_expanded() { IconName::ChevronDown } else { IconName::ChevronRight }).xsmall().text_color(muted);
+    let line = ListRow::new(format!("explorer-line-{}", item.id), item.label.clone()).selected(selected).leading(chevron).trailing(slot);
+    let line = if opens_here { line.after_title(div().flex_none().text_xs().text_color(link).child("opens here")) } else { line };
+    ListRow::shell(ElementId::Name(format!("explorer-row-{}", item.id).into()), cx).group(group).child(line)
 }
 
 /// One row of the tree: a section header, or a table or view (a leaf, with
@@ -1360,7 +1305,7 @@ fn render_row(
     let theme = cx.theme();
     let muted = theme.muted_foreground;
     // Rows sit under their section header.
-    let depth = entry.depth().saturating_sub(1) as f32;
+    let depth = entry.depth().saturating_sub(1) as u8;
     let is_object = matches!(node, Some(Node::Object { .. }));
     // A favorite the loaded schema lacks: selectable, but nothing to open.
     let is_absent = matches!(node, Some(Node::Absent { .. }));
@@ -1447,54 +1392,34 @@ fn render_row(
     let id = item.id.clone();
     let open = explorer.clone();
     let tree = tree.clone();
-    ListItem::new(ElementId::Name(format!("explorer-row-{}", item.id).into()))
+    let leading = h_flex().gap(rems(0.375)).flex_none().child(caret).child(kind_slot);
+    // Under Favorites (or grouped by type) a table names its schema, in the
+    // meta words after its name, when there are several.
+    let schema: Vec<String> = if schema_hint { model::object_of(&item.id).map(|(schema, _)| schema).into_iter().collect() } else { Vec::new() };
+    let line = ListRow::new(format!("explorer-line-{}", item.id), item.label.clone())
         .selected(selected)
+        .depth(depth)
+        .leading(leading)
+        .tone(if missing { Tone::Muted } else { Tone::Normal })
+        .meta(schema);
+    let line = match tip {
+        Some(tip) => line.tooltip(move |window, cx| Tooltip::new(tip.clone()).build(window, cx)),
+        None => line,
+    };
+    let line = match trailing {
+        Some(trailing) => line.trailing(trailing),
+        None => line,
+    };
+    // A table with a query tab open, as the Claude app marks a live session
+    // in its sidebar.
+    let line = if open_in_tab {
+        line.trailing(StatusDot::accent().id(ElementId::Name(format!("explorer-open-dot-{}", item.id).into())))
+    } else {
+        line
+    };
+    ListRow::shell(ElementId::Name(format!("explorer-row-{}", item.id).into()), cx)
         .group(group)
-        .h(rems(1.75))
-        .py_0()
-        .pl(rems(0.5 + depth * 0.875))
-        .pr(rems(0.375))
-        .rounded(theme.radius)
-        .text_sm()
-        .child(
-            h_flex()
-                .gap(rems(0.375))
-                .w_full()
-                .h_full()
-                .min_w_0()
-                .child(caret)
-                .child(kind_slot)
-                .child(
-                    div()
-                        .id(ElementId::Name(format!("explorer-label-{}", item.id).into()))
-                        .when_some(tip, |this, tip| {
-                            this.tooltip(move |window, cx| Tooltip::new(tip.clone()).build(window, cx))
-                        })
-                        .min_w_0()
-                        .truncate()
-                        .flex_1()
-                        .when(missing, |this| this.text_color(muted))
-                        .map(|this| {
-                            if schema_hint {
-                                // One run of text, so a narrow sidebar cuts the
-                                // schema before the name.
-                                let schema = model::object_of(&item.id).map(|(schema, _)| schema).unwrap_or_default();
-                                let text = format!("{}  {schema}", item.label);
-                                let muted_from = item.label.len();
-                                let style = HighlightStyle { color: Some(muted), ..Default::default() };
-                                this.child(StyledText::new(text.clone()).with_highlights([(muted_from..text.len(), style)]))
-                            } else {
-                                this.child(item.label.clone())
-                            }
-                        }),
-                )
-                .children(trailing)
-                // A table with a query tab open, as the Claude app marks a
-                // live session in its sidebar.
-                .when(open_in_tab, |this| {
-                    this.child(div().flex_none().size_1p5().rounded_full().bg(theme.primary))
-                }),
-        )
+        .child(line)
         .when(is_object || is_absent, |this| {
             this.on_click(move |event: &ClickEvent, window, cx| {
                 // Handled here instead of by the tree, which would toggle on
@@ -1518,20 +1443,15 @@ fn row_more_button(explorer: &WeakEntity<Explorer>, node: &SharedString, group: 
     let menu_node = node.clone();
     let open_weak = explorer.clone();
     let open_node = node.clone();
-    Button::new(ElementId::Name(format!("explorer-more-{node}").into()))
-        .ghost()
-        .xsmall()
-        .icon(IconName::Ellipsis)
-        .tooltip("More actions")
-        .selected(open)
-        .when(!open, |this| this.opacity(0.).group_hover(group, |s| s.opacity(1.)))
+    IconButton::new(format!("explorer-more-{node}"), AppIcon::More, "More actions")
+        .pressed(open)
+        .reveal_on_hover(group)
         .dropdown_menu_with_anchor(Anchor::TopRight, move |menu, _, cx| {
             let Some(this) = weak.upgrade() else { return menu };
             object_menu(&this, &menu_node, menu, cx)
         })
-        .on_open_change(move |open, _, cx| {
+        .on_menu_open_change(move |open, _, cx| {
             let node = open_node.clone();
-            let open = *open;
             _ = open_weak.update(cx, |this, cx| {
                 this.menu_open = open.then_some(node);
                 cx.notify();
@@ -1587,17 +1507,13 @@ fn open_in_item(explorer: &Entity<Explorer>, node: &SharedString, cx: &App) -> O
         None => "New tabs and the sidebar start in this schema. Was the server’s default.".to_string(),
     };
     Some(
-        PopupMenuItem::element(move |_, cx| {
-            v_flex()
-                .max_w(rems(15.))
-                .gap_0p5()
-                .child(label.clone())
-                .child(div().text_xs().text_color(cx.theme().muted_foreground).child(note.clone()))
-        })
-        .on_click(move |_, _, cx| {
-            let schema = schema.clone();
-            ProfileStore::global(cx).update(cx, |s, cx| s.set_opens_in(id, Some(schema), cx));
-        }),
+        jnana_ui::system::MenuRow::new("explorer-menu-open-in", label)
+            .note(note)
+            .on_click(move |_, _, cx| {
+                let schema = schema.clone();
+                ProfileStore::global(cx).update(cx, |s, cx| s.set_opens_in(id, Some(schema), cx));
+            })
+            .into_item(cx),
     )
 }
 

@@ -9,13 +9,15 @@ use gpui_kit::component::{
     ActiveTheme as _, Disableable as _, Sizable as _, Theme, WindowExt as _,
     button::{Button, ButtonVariants as _},
     h_flex,
-    progress::Progress as ProgressBar,
+    progress::Progress as KitProgress,
     v_flex,
 };
 use gpui_kit::{
     AnyElement, App, AppContext as _, Context, Entity, FontWeight, InteractiveElement as _, IntoElement, ParentElement as _, Render, SharedString,
     StatefulInteractiveElement as _, Styled as _, Subscription, Window, div, prelude::FluentBuilder as _, rems,
 };
+
+use jnana_ui::system::SectionHeader;
 
 use crate::discovery::{Discovery, PlaceState, PlaceStatus, Progress};
 
@@ -100,7 +102,7 @@ pub fn header(progress: &Progress, discovery: &Entity<Discovery>, theme: &Theme,
                 .child(div().text_sm().font_weight(FontWeight::MEDIUM).child(title))
                 .child(right),
         )
-        .child(ProgressBar::new("places-progress").xsmall().value(value).accessibility_label("Places read"))
+        .child(KitProgress::new("places-progress").xsmall().value(value).accessibility_label("Places read"))
 }
 
 /// The places header while looking is switched off for this run
@@ -263,18 +265,7 @@ impl Render for WhereJnanaLooks {
         for place in &progress.places {
             if group != Some(place.group) {
                 group = Some(place.group);
-                table.push(
-                    div()
-                        .px_3()
-                        .py_1()
-                        .bg(theme.muted)
-                        .border_t_1()
-                        .border_color(theme.border)
-                        .text_xs()
-                        .text_color(theme.muted_foreground)
-                        .child(place.group.label())
-                        .into_any_element(),
-                );
+                table.push(SectionHeader::new(format!("where-group-{}", place.group.label()), place.group.label()).band().into_any_element());
             }
             let full: SharedString = place.paths.iter().take(2).map(|p| tilde(p)).collect::<Vec<_>>().join(", ").into();
             // Long paths lose their middle, never the file name; the full

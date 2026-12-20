@@ -11,8 +11,7 @@
 
 use super::*;
 
-/// A block's name: its one named statement's (a dry run's BEGIN and
-/// ROLLBACK aren't named); none when it holds several.
+/// A block's name: its one named statement's; none when it holds several.
 pub(super) fn block_name(queued: &VecDeque<Queued>) -> Option<BlockName> {
     let mut named = queued.iter().filter_map(|q| q.name.clone());
     let first = named.next()?;
@@ -112,12 +111,12 @@ pub(super) fn begins_txn(stmt: &str) -> bool {
 
 
 /// Who wrote in `blocks`: (the agent, by name, and whether you did). A
-/// block counts when one of its statements writes; the agent's dry runs
-/// never do. A statement you ran from the agent's ask (assisted) is yours.
+/// block counts when one of its statements writes. A statement you ran from
+/// the agent's ask (assisted) is yours.
 pub(super) fn writers<'a>(blocks: impl Iterator<Item = &'a crate::Block>, engine: jnana_db::Engine) -> (Option<String>, bool) {
     let (mut agent, mut you) = (None, false);
     for b in blocks {
-        if b.agent.as_ref().is_some_and(|a| a.dry_run) || !b.statements.iter().any(|s| jnana_db::safety::is_write(s, engine)) {
+        if !b.statements.iter().any(|s| jnana_db::safety::is_write(s, engine)) {
             continue;
         }
         match b.run_by {
@@ -166,8 +165,8 @@ pub(super) fn autocommit_refusal(own: Option<&str>, agent: &str) -> Option<Strin
 
 /// [`TerminalTab::agent_own_txn`] over the blocks since the transaction
 /// opened: the first one that begins it on purpose, or that wrote in it
-/// with the agent's Autocommit off (phase 19), is an agent's (not a dry
-/// run), and none of yours wrote in it.
+/// with the agent's Autocommit off (phase 19), is an agent's, and none of
+/// yours wrote in it.
 pub(super) fn agent_began<'a>(blocks: impl Iterator<Item = &'a crate::Block> + Clone, engine: jnana_db::Engine) -> Option<String> {
     if writers(blocks.clone(), engine).1 {
         return None;
@@ -176,7 +175,7 @@ pub(super) fn agent_began<'a>(blocks: impl Iterator<Item = &'a crate::Block> + C
     let manual = |b: &crate::Block| b.agent.as_ref().is_some_and(|a| a.manual_commit()) && b.statements.iter().any(|s| jnana_db::safety::is_write(s, engine));
     let mut blocks = blocks;
     let opener = blocks.find(|b| begins(b) || manual(b))?;
-    let agent = opener.agent.as_ref().filter(|a| !a.dry_run)?;
+    let agent = opener.agent.as_ref()?;
     (opener.run_by == block::RunBy::Agent).then(|| agent.name.clone())
 }
 

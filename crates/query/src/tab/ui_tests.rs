@@ -799,7 +799,7 @@ fn the_column_menu_offers_the_pin_and_pins_its_own_column(cx: &mut TestAppContex
     // The ⌄ of the name column (data column 1).
     cx.update(|window, cx| {
         window.render_frame(cx);
-        window.within("results-grid").click(("column-menu", 1usize), cx);
+        window.within("results-grid").click("column-menu-1", cx);
     });
     cx.run_until_parked();
     let items = menu_items(cx);

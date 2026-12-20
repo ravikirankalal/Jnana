@@ -25,8 +25,8 @@
 //! - `input`: the prompt's input, keys, block stepping and ⌃R search;
 //! - `run`: the async queue of steps a block works through (SQL, `\watch`,
 //!   catalog and file commands) on the tab's session;
-//! - `approval`, `allow`, `last_agent`, `identity`, `collab`, `code_run`,
-//!   `dry_undo`: what an agent's run asks, is allowed and leaves behind;
+//! - `approval`, `allow`, `last_agent`, `identity`, `collab`, `code_run`:
+//!   what an agent's run asks, is allowed and leaves behind;
 //! - `offline`, `naming`, `show_as`, `words`: connection loss, block names,
 //!   result presentation, prompt words;
 //! - `suggest_ui`, `suggest_view`, `settings_ui`, `view`: drawing and the
@@ -41,7 +41,6 @@ mod allow;
 mod approval;
 mod code_run;
 mod collab;
-pub(crate) mod dry_undo;
 mod gate;
 mod identity;
 mod input;
@@ -66,7 +65,7 @@ mod show_as;
 mod view;
 mod words;
 
-pub use approval::{ApprovalAnswer, ApprovalKind, ApprovalSummary, DRY_RUN_RUNNING, DryRun, WriteCheck};
+pub use approval::{ApprovalAnswer, ApprovalKind, ApprovalSummary, WriteCheck};
 pub use code_run::{CodeRunEnded, CODE_RUN_ENDED, CODE_RUN_STOPPED};
 pub use identity::AgentIdentity;
 pub use collab::{AgentLine, Ask, AskOutcome, BlockFacts, HistoryHit, MarginStatus, RunMark};
@@ -267,9 +266,6 @@ struct PendingConfirm {
     token: ConfirmToken,
     /// Steps of the input that were left (they are not run).
     left: usize,
-    /// Those steps: Run anyway on a dry run's block carries on with them,
-    /// its undo included.
-    rest: VecDeque<Queued>,
     /// The statements after the question that were not run (the rest of
     /// the block's input and of a split input). Neither answer runs them:
     /// a question stops the input (phase 14 rule).
@@ -298,7 +294,7 @@ pub enum ConfirmBy {
     /// The user ran something else (typed at the prompt, ⌃R's run, Commit
     /// or Roll back) while the question was open: it was left.
     OtherRun,
-    /// The agent's stop (or its dry run's undo) left it.
+    /// The agent's stop left it.
     Agent,
 }
 

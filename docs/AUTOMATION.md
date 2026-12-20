@@ -103,7 +103,8 @@ The Result history tab and its `history_read` tool are gone (phase 23): Jnana no
 
 | Tool | Args | Does | Returns |
 |---|---|---|---|
-| `ui_read` | role?, id?, label?, view?, within?, limit? (default 400) | Reads what the window draws from its accessibility tree | Nodes in tree order: ix, depth, `id` (the element id, debug builds), view, role, label, value, placeholder, selected, expanded, toggled, actions, focused |
+| `windows` | none | Lists the open windows: `window` (number) and `title`. `ui_read`, `click`, `type_text`, `menu_read` and `menu_pick` take `window` to act on a window other than the main one | `windows`: [{window, title}] |
+| `ui_read` | role?, id?, label?, view?, within?, limit? (default 400), window? | Reads what the window draws from its accessibility tree | Nodes in tree order: ix, depth, `id` (the element id, debug builds), view, role, label, value, placeholder, selected, expanded, toggled, actions, focused |
 | `click` | id / label / role / view / within, nth?; or x, y, button?, count?, modifiers? | An element: pressed through the accessibility tree (AppKit's press, which GPUI turns into a click at its centre). A point: mouse move, down and up at window coordinates (logical pixels; a 2x screenshot's pixels / 2) | What was pressed |
 | `type_text` | text, secret? | Types into the focused element, a keystroke per character (`\n` is Enter). `secret: true` keeps the text out of the log | Characters typed |
 | `menu_read` | — | Reads the open menus (context menus, dropdowns, the editor's drawn menu, the column menu) | Menus, topmost last, with items: index, label, id, selected, checked, disabled |

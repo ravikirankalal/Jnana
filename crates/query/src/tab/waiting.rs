@@ -6,15 +6,15 @@
 
 use gpui_kit::base::TestSupportExt as _;
 use gpui_kit::component::button::{Button, ButtonVariants as _};
-use gpui_kit::component::spinner::Spinner;
 use gpui_kit::component::{ActiveTheme as _, Sizable as _, h_flex, v_flex};
 use gpui_kit::{
-    AnyElement, Context, FontWeight, InteractiveElement as _, IntoElement, ParentElement as _, SharedString,
+    AnyElement, Context, InteractiveElement as _, IntoElement, ParentElement as _, SharedString,
     StatefulInteractiveElement as _, Styled as _, div, rems,
 };
 use jnana_connections::ConnectionRegistry;
 use jnana_connections::pool_ui::{self, BusyRow};
 use jnana_ui::Shortcut;
+use jnana_ui::system::LoadingRow;
 use jnana_ui::actions::{CancelRun, QUERY_CONTEXT};
 
 use super::{QueryTab, QueryTabEvent};
@@ -97,14 +97,7 @@ impl QueryTab {
                 .bg(theme.title_bar)
                 .border_1()
                 .border_color(theme.border)
-                .child(
-                    h_flex()
-                        .items_center()
-                        .gap(rems(0.6667))
-                        .child(Spinner::new().small().color(theme.primary))
-                        .child(div().text_sm().font_weight(FontWeight::SEMIBOLD).child(title))
-                        .child(div().text_xs().font_family(mono).text_color(theme.muted_foreground).child(elapsed)),
-                )
+                .child(LoadingRow::new(title).id("waiting").elapsed(elapsed))
                 .child(div().text_xs().text_color(theme.muted_foreground).child(hint))
                 .child(list)
                 .child(

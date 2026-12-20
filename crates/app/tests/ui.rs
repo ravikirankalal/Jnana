@@ -1596,7 +1596,7 @@ fn the_users_lines_between_an_agents_threads_draw(cx: &mut TestAppContext) {
             s.push(id, Entry::presence(jnana_terminal::RunBy::Agent, Some("Claude Code"), "Claude Code stopped".into(), ""), cx);
             s.push(id, Entry::presence(jnana_terminal::RunBy::Agent, Some("Claude Code"), "Claude Code connected".into(), ""), cx);
             s.push(id, step(1, "select count(*) from orders", None, Some("1 row")), cx);
-            s.push(id, step(2, "update orders set status = status", Some("dry run"), Some("UPDATE 3")), cx);
+            s.push(id, step(2, "update orders set status = status", None, Some("UPDATE 3")), cx);
             // 4: the user's Always allow, then the approved run and a
             // statement handed over that still waits (17-0: no questions).
             s.push(id, yours("You always allow Claude Code’s edits on Shop"), cx);

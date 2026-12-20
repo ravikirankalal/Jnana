@@ -16,7 +16,7 @@ use gpui_kit::{
     AnyElement, App, AvailableSpace, Bounds, Context, ContentMask, Entity, IntoElement, ParentElement as _, Pixels, SharedString,
     Size, Styled as _, Window, canvas, deferred, div, point, rems,
 };
-use jnana_ui::{HintLabel, Keycap, QueryRow, SuggestKey, SuggestionFooter, SuggestionList, SuggestionRow, SuggestionRule, ghost_colors};
+use jnana_ui::{GhostKey, HintLabel, QueryRow, SuggestKey, SuggestionFooter, SuggestionList, SuggestionRow, SuggestionRule, ghost_colors};
 
 use super::TerminalTab;
 use crate::suggest::{FooterKeys, Grey, HintKey, RowKind, rest_of_word};
@@ -74,7 +74,7 @@ impl TerminalTab {
                     HintKey::Tab => SuggestKey::Tab,
                     HintKey::TakeAll => SuggestKey::TakeAll,
                 };
-                line = line.child(Keycap::new(key).shortened(h.shortened));
+                line = line.child(GhostKey::new(key).shortened(h.shortened));
                 if let Some(label) = h.label {
                     line = line.child(HintLabel::new(label));
                 }

@@ -23,7 +23,6 @@ use gpui_kit::component::{
     button::{Button, ButtonVariants as _},
     menu::{ContextMenuExt as _, PopupMenuItem},
     input::{Editor, EditorState},
-    spinner::Spinner,
     tab::{Tab, TabBar},
 };
 use std::collections::HashMap;
@@ -37,6 +36,7 @@ use jnana_ui::intent::{Intent, TabTarget};
 use jnana_connections::{CatalogEvent, ConnStatus, ConnectionRegistry, ProfileEvent, ProfileStore, RegistryEvent, SchemaCatalog, SchemaSnapshot};
 use jnana_db::{DetailsPart, MetaError, MetaRequest, MetaSlot, ObjectKind, PartialDetails, TableDetails, fmt};
 use jnana_ui::AppIcon;
+use jnana_ui::system::{Band, IconButton, LoadingRow, MetaLine};
 use uuid::Uuid;
 
 /// The object the inspector shows: connection, schema, name.
@@ -563,19 +563,11 @@ impl Inspector {
     fn render_header(&self, cx: &mut Context<Self>) -> impl IntoElement {
         let theme = cx.theme();
         let muted = theme.muted_foreground;
-        let (name, meta) = match &self.object {
-            Some((_, schema, name)) => (name.clone(), SharedString::from(format!("{schema} · {}", self.kind.label()))),
-            None => ("Details".into(), SharedString::default()),
+        let (name, meta): (SharedString, Vec<SharedString>) = match &self.object {
+            Some((_, schema, name)) => (name.clone(), vec![schema.clone(), self.kind.label().into()]),
+            None => ("Details".into(), Vec::new()),
         };
-        h_flex()
-            .flex_none()
-            .h(jnana_ui::BAR_HEIGHT)
-            .pl(rems(0.75))
-            .pr(rems(0.375))
-            .gap_2()
-            .justify_between()
-            .border_b_1()
-            .border_color(theme.border)
+        Band::header("inspector-header")
             .child(
                 h_flex()
                     .flex_1()
@@ -585,7 +577,7 @@ impl Inspector {
                         this.child(Icon::new(AppIcon::for_object(self.kind)).small().text_color(muted))
                     })
                     .child(div().flex_none().max_w(relative(0.7)).truncate().text_sm().font_weight(gpui_kit::FontWeight::SEMIBOLD).child(name))
-                    .child(div().min_w_0().truncate().text_xs().text_color(muted).child(meta)),
+                    .child(MetaLine::new("inspector-header-meta").items(meta).truncate()),
             )
             .child(
                 h_flex()
@@ -593,21 +585,13 @@ impl Inspector {
                     .when(self.object.is_some(), |this| {
                         let reading = self.entry().is_some_and(|e| e.loading[self.tab.part().index()].is_some());
                         this.child(
-                            Button::new("inspector-refresh")
-                                .ghost()
-                                .xsmall()
-                                .icon(AppIcon::Refresh)
+                            IconButton::new("inspector-refresh", AppIcon::Refresh, "Read the details again from the server")
                                 .loading(reading)
-                                .tooltip("Read the details again from the server")
                                 .on_click(cx.listener(|this, _, _, cx| this.refresh(cx))),
                         )
                     })
                     .child(
-                        Button::new("inspector-close")
-                            .ghost()
-                            .xsmall()
-                            .icon(AppIcon::Close)
-                            .tooltip("Close details")
+                        IconButton::new("inspector-close", AppIcon::Close, "Close details")
                             .on_click(cx.listener(|_, _, _, cx| cx.emit(Intent::HideDetails))),
                     ),
             )
@@ -692,14 +676,7 @@ impl Inspector {
         if self.has(part) || part == DetailsPart::Ddl {
             return None;
         }
-        Some(
-            h_flex()
-                .p_3()
-                .gap_2()
-                .child(Spinner::new().xsmall())
-                .child(div().text_sm().text_color(muted).child(format!("Loading {}…", self.tab.noun())))
-                .into_any_element(),
-        )
+        Some(LoadingRow::new(format!("Loading {}…", self.tab.noun())).id("inspector-loading").into_any_element())
     }
 
     /// "From tab orders, the last table tab you used" and Go to tab, under
@@ -708,20 +685,8 @@ impl Inspector {
         let tab = self.from_tab.clone()?;
         let theme = cx.theme();
         Some(
-            h_flex()
-                .id("inspector-from-tab")
-                .test_support()
-                .flex_none()
-                .h(jnana_ui::BAR_HEIGHT)
-                .pl(rems(0.75))
-                .pr(rems(0.375))
-                .gap_2()
-                .justify_between()
-                .text_xs()
-                .text_color(theme.muted_foreground)
-                .bg(theme.sidebar_accent)
-                .border_b_1()
-                .border_color(theme.border)
+            Band::sub_header("inspector-from-tab")
+                .filled()
                 .child(
                     h_flex()
                         .min_w_0()
@@ -761,13 +726,9 @@ impl Inspector {
                 .child(Icon::new(AppIcon::Copied).xsmall())
                 .child(format!("Copied {} name{}", fmt::count(*copied as u64), if *copied == 1 { "" } else { "s" }))
                 .into_any_element(),
-            None => Button::new("inspector-copy-names")
-                .ghost()
-                .xsmall()
-                .icon(AppIcon::Copy)
-                .label("Copy all names")
+            None => IconButton::labelled("inspector-copy-names", AppIcon::Copy, "Copy all names")
                 .tooltip("Copy all column names, comma-separated")
-                .disabled(n == 0)
+                .when(n == 0, |b| b.disabled_because("no columns"))
                 .on_click(cx.listener(|this, _, _, cx| this.copy_all_names(cx)))
                 .into_any_element(),
         };
@@ -864,11 +825,7 @@ impl Inspector {
                             .invisible()
                             .group_hover(group.clone(), |style| style.visible())
                             .child(
-                                Button::new(ElementId::Name(format!("inspector-copy-name-{}", c.name).into()))
-                                    .ghost()
-                                    .xsmall()
-                                    .icon(AppIcon::Copy)
-                                    .accessibility_label(format!("Copy name {}", c.name))
+                                IconButton::new(format!("inspector-copy-name-{}", c.name), AppIcon::Copy, format!("Copy name {}", c.name))
                                     .tooltip("Copy name")
                                     .on_click(move |_, _, cx| {
                                         cx.write_to_clipboard(ClipboardItem::new_string(copy_name.clone()));
@@ -876,11 +833,7 @@ impl Inspector {
                             )
                             .when(can_insert, |row| {
                                 row.child(
-                                    Button::new(ElementId::Name(format!("inspector-insert-{}", c.name).into()))
-                                        .ghost()
-                                        .xsmall()
-                                        .icon(AppIcon::Insert)
-                                        .accessibility_label(format!("Insert {} at the cursor", c.name))
+                                    IconButton::new(format!("inspector-insert-{}", c.name), AppIcon::Insert, format!("Insert {} at the cursor", c.name))
                                         .tooltip("Insert at cursor\nor double-click the name")
                                         .on_click(move |_, _, cx| {
                                             _ = insert_entity.update(cx, |this, cx| this.insert_name(&insert_name, cx));
@@ -907,20 +860,6 @@ impl Inspector {
                     })
             }))
             .into_any_element()
-    }
-
-    /// The small uppercase tag of an index or constraint kind.
-    fn pill(text: &'static str, cx: &App) -> impl IntoElement {
-        let theme = cx.theme();
-        div()
-            .flex_none()
-            .px(rems(0.375))
-            .rounded(theme.radius)
-            .bg(theme.muted)
-            .text_color(theme.foreground)
-            .text_size(rems(0.625))
-            .font_weight(gpui_kit::FontWeight::SEMIBOLD)
-            .child(text)
     }
 
     fn block(id: String, cx: &App) -> gpui_kit::Stateful<gpui_kit::Div> {
@@ -954,7 +893,7 @@ impl Inspector {
                             .gap_2()
                             .text_xs()
                             .text_color(muted)
-                            .child(Self::pill(ix.kind_label(), cx))
+                            .child(jnana_ui::system::Tag::new(ix.kind_label()).tone(jnana_ui::Tone::Normal))
                             .children(ix.method.clone().map(|m| div().flex_none().child(m)))
                             .child(
                                 div()
@@ -986,7 +925,7 @@ impl Inspector {
                     .child(
                         h_flex()
                             .gap_2()
-                            .child(Self::pill(c.kind.label(), cx))
+                            .child(jnana_ui::system::Tag::new(c.kind.label()).tone(jnana_ui::Tone::Normal))
                             .child(div().flex_1().min_w_0().truncate().font_family(mono.clone()).text_xs().child(c.name.clone())),
                     )
                     .child(
@@ -1044,14 +983,7 @@ impl Inspector {
                     .on_click(cx.listener(|this, _, _, cx| this.open_ddl(cx))),
             );
         let body = match &d.ddl {
-            _ if reading => h_flex()
-                .p_3()
-                .gap_2()
-                .text_xs()
-                .text_color(muted)
-                .child(Spinner::new().xsmall())
-                .child("Loading DDL…")
-                .into_any_element(),
+            _ if reading => LoadingRow::new("Loading DDL…").id("inspector-ddl-loading").into_any_element(),
             Ok(_) => div()
                 .flex_1()
                 .min_h_0()
@@ -1082,7 +1014,7 @@ impl Inspector {
             .text_color(theme.muted_foreground)
             .border_t_1()
             .border_color(theme.border)
-            .when(!first.is_empty(), |this| this.child(first.join(" · ")))
+            .when(!first.is_empty(), |this| this.child(MetaLine::new("inspector-footer-facts").items(first)))
             .when(!refs.is_empty(), |this| this.child(div().truncate().child(format!("References {}", refs.join(", ")))))
     }
 }

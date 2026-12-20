@@ -326,19 +326,24 @@ impl Item {
     /// The second line, starting with the connection unless the group
     /// header names it.
     pub fn sub_text(&self, with_conn: bool) -> SharedString {
+        self.sub_parts(with_conn).join(" · ").into()
+    }
+
+    /// [`sub_text`](Self::sub_text) as its parts, for the meta line.
+    pub fn sub_parts(&self, with_conn: bool) -> Vec<SharedString> {
         if self.sub.is_empty() {
-            return self.sub.clone();
+            return Vec::new();
         }
         let conn = with_conn && !self.conn_name.is_empty() && self.connection.is_some();
-        let mut parts: Vec<&str> = Vec::with_capacity(3);
+        let mut parts: Vec<SharedString> = Vec::with_capacity(3);
         if !self.file_note.is_empty() {
-            parts.push(&self.file_note);
+            parts.push(self.file_note.clone());
         }
         if conn {
-            parts.push(&self.conn_name);
+            parts.push(self.conn_name.clone());
         }
-        parts.push(&self.sub);
-        parts.join(" · ").into()
+        parts.push(self.sub.clone());
+        parts
     }
 
     /// The query matched against this item, `None` when it doesn't match.

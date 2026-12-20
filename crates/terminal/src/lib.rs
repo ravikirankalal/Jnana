@@ -36,7 +36,6 @@ pub use search::HistorySearch;
 pub use tab::ReplaceShown;
 pub use tab::{AgentReconnect, CancelOpen, CONNECT_TIMEOUT, LinkState, Offline, StatusTone};
 pub use store::set_dir;
-pub use write_report::{Change, WriteReport};
 pub use agent_text::AgentOutput;
 /// Phase 17d: an agent's code run in the terminal.
 pub use tab::{CodeRunEnded, CODE_RUN_ENDED, CODE_RUN_STOPPED};
@@ -45,7 +44,7 @@ pub use tab::AgentIdentity;
 /// Phase 20: a block as the Agent panel reads it.
 pub use tab::{BlockFacts, MarginStatus};
 pub use block::{TxnEnd, TxnState};
-pub use tab::{no_terminator_text, ConfirmAnswer, ConfirmBy,DRY_RUN_RUNNING, AgentLine, ApprovalAnswer, ApprovalKind, ApprovalSummary, RunMark, Ask, AskOutcome, DryRun, HistoryHit, LastAgent, RolledBack, RolledBackWhen, AgentAllowance, AutoCommit, TabAllowances, WriteCheck, TerminalEvent, TerminalTab, TxnSummary};
+pub use tab::{no_terminator_text, ConfirmAnswer, ConfirmBy, AgentLine, ApprovalAnswer, ApprovalKind, ApprovalSummary, RunMark, Ask, AskOutcome, HistoryHit, LastAgent, RolledBack, RolledBackWhen, AgentAllowance, AutoCommit, TabAllowances, WriteCheck, TerminalEvent, TerminalTab, TxnSummary};
 
 actions!(
     jnana_terminal,

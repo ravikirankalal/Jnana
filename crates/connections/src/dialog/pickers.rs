@@ -9,9 +9,9 @@ use gpui_kit::component::{
 };
 use gpui_kit::{
     App, Context, ElementId, Entity, IntoElement, ParentElement as _, SharedString, Styled as _, Task, Window, div,
-    prelude::FluentBuilder as _,
 };
 use jnana_db::RecentHost;
+use jnana_ui::system::{ListRow, SectionHeader, Tone};
 
 use crate::core_api::TnsAlias;
 
@@ -58,26 +58,16 @@ impl ListDelegate for RecentHostsDelegate {
         &mut self,
         _: usize,
         _: &mut Window,
-        cx: &mut Context<ListState<Self>>,
+        _cx: &mut Context<ListState<Self>>,
     ) -> Option<impl IntoElement> {
-        (!self.matches.is_empty()).then(|| {
-            div().px_2().pt_1().pb(gpui_kit::rems(0.125)).text_xs().text_color(cx.theme().muted_foreground).child("Recent hosts")
-        })
+        (!self.matches.is_empty()).then(|| SectionHeader::new("recent-hosts-header", "Recent hosts"))
     }
 
     fn render_item(&mut self, ix: IndexPath, _: &mut Window, cx: &mut Context<ListState<Self>>) -> Option<ListItem> {
         let host = self.host(ix)?.clone();
-        let theme = cx.theme();
-        let id = ElementId::Name(format!("recent-host-{}", host.host).into());
-        Some(
-            ListItem::new(id).selected(self.selected == Some(ix)).child(
-                h_flex()
-                    .w_full()
-                    .gap_2()
-                    .child(div().flex_1().min_w_0().truncate().font_family(theme.mono_font_family.clone()).child(host.host.clone()))
-                    .child(div().text_xs().text_color(theme.muted_foreground).child(host.connections.join(", "))),
-            ),
-        )
+        let id = format!("recent-host-{}", host.host);
+        let row = ListRow::new(format!("{id}-row"), host.host.clone()).selected(self.selected == Some(ix)).mono().meta([host.connections.join(", ")]);
+        Some(ListRow::shell(ElementId::Name(id.into()), cx).child(row))
     }
 
     fn set_selected_index(&mut self, ix: Option<IndexPath>, _: &mut Window, cx: &mut Context<ListState<Self>>) {
@@ -190,8 +180,6 @@ impl ListDelegate for GroupsDelegate {
 
     fn render_item(&mut self, ix: IndexPath, _: &mut Window, cx: &mut Context<ListState<Self>>) -> Option<ListItem> {
         let row = self.rows.get(ix.row)?.clone();
-        let theme = cx.theme();
-        let muted = theme.muted_foreground;
         let (id, title, meta): (String, String, Option<String>) = match &row {
             GroupRow::Group(g, n) => {
                 let meta = if *n == 1 { "1 connection".to_string() } else { format!("{n} connections") };
@@ -200,23 +188,10 @@ impl ListDelegate for GroupsDelegate {
             GroupRow::NoGroup => ("group-none".into(), "No group".into(), None),
             GroupRow::New(name) => ("group-new".into(), format!("New group “{}”", crate::group_label(name)), Some("↵".into())),
         };
-        Some(
-            ListItem::new(ElementId::Name(id.into())).selected(self.selected == Some(ix)).child(
-                h_flex()
-                    .w_full()
-                    .gap_2()
-                    .child(
-                        div()
-                            .flex_1()
-                            .min_w_0()
-                            .truncate()
-                            .when(row == GroupRow::NoGroup, |d| d.text_color(muted))
-                            .when(matches!(row, GroupRow::New(_)), |d| d.text_color(theme.primary))
-                            .child(title),
-                    )
-                    .children(meta.map(|m| div().text_xs().text_color(muted).child(m))),
-            ),
-        )
+        // "No group" is a quiet choice; the new group's "↵" says what it does.
+        let tone = if row == GroupRow::NoGroup { Tone::Muted } else { Tone::Normal };
+        let line = ListRow::new(format!("{id}-row"), title).selected(self.selected == Some(ix)).tone(tone).meta(meta);
+        Some(ListRow::shell(ElementId::Name(id.into()), cx).child(line))
     }
 
     fn set_selected_index(&mut self, ix: Option<IndexPath>, _: &mut Window, cx: &mut Context<ListState<Self>>) {
@@ -286,28 +261,14 @@ impl ListDelegate for SchemasDelegate {
 
     fn render_item(&mut self, ix: IndexPath, _: &mut Window, cx: &mut Context<ListState<Self>>) -> Option<ListItem> {
         let row = self.row(ix)?;
-        let theme = cx.theme();
         let (id, title, meta) = match row {
             None => ("schema-default".to_string(), "Server default".to_string(), String::new()),
             Some((name, meta)) => (format!("schema-{name}"), name.clone(), meta.clone()),
         };
-        Some(
-            ListItem::new(ElementId::Name(id.into())).selected(self.selected == Some(ix)).child(
-                h_flex()
-                    .w_full()
-                    .gap_2()
-                    .child(
-                        div()
-                            .flex_1()
-                            .min_w_0()
-                            .truncate()
-                            .when(row.is_some(), |d| d.font_family(theme.mono_font_family.clone()))
-                            .when(row.is_none(), |d| d.text_color(theme.muted_foreground))
-                            .child(title),
-                    )
-                    .child(div().text_xs().text_color(theme.muted_foreground).child(meta)),
-            ),
-        )
+        let line = ListRow::new(format!("{id}-row"), title).selected(self.selected == Some(ix)).meta([meta]);
+        // A schema is an identifier, in the code face; "Server default" is a quiet choice.
+        let line = if row.is_some() { line.mono() } else { line.tone(Tone::Muted) };
+        Some(ListRow::shell(ElementId::Name(id.into()), cx).child(line))
     }
 
     fn set_selected_index(&mut self, ix: Option<IndexPath>, _: &mut Window, cx: &mut Context<ListState<Self>>) {

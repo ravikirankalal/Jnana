@@ -667,7 +667,7 @@ mod shots {
             let at = window.find(ElementId::from(("sort-header", 1usize))).bounds().center();
             window.pointer_move(at, None, cx);
         });
-        shot.click(ElementId::from(("column-menu", 1usize)));
+        shot.click(ElementId::from("column-menu-1"));
         shot.look(|w, _| {
             assert!(w.find_all_by_label("Pin column").iter().any(|e| e.visible()), "the header menu has Pin column")
         });
@@ -1061,8 +1061,8 @@ mod shots {
 
             // Presence: one actor per line.
             self.steps(move |s, cx| s.arrive(shop, cx));
-            // The first thread: open its terminal, reads (folded), a run, a
-            // dry run, an allowed write and Jnana's COMMIT.
+            // The first thread: open its terminal, reads (folded), a run, an
+            // allowed write and Jnana's COMMIT.
             let opened = Entry { step: Some(0), title: format!("Opened {at}"), tab: Some(tab.downgrade()), ..agent_entry("check today’s paid orders") };
             self.push(opened, Some(told_ok(&format!(r#"{{"terminal":"t2","title":"{at}"}}"#))));
             let t = tab.clone();
@@ -1072,15 +1072,6 @@ mod shots {
                 }
             });
             self.agent_step(&tab, "First customers", "select id, name, email from customers order by id limit 4;", "check today’s paid orders", told_ok(r#"{"step":2,"status":"done","rows":4,"columns":["id","name","email"]}"#));
-            let dry = Entry {
-                step: Some(0),
-                name: Some("Ship order 1041".into()),
-                sql: Some("update orders set status = 'shipped' where id = 1041;".into()),
-                tag: Some("dry run".into()),
-                tab: Some(tab.downgrade()),
-                ..agent_entry("ship the paid order")
-            };
-            self.push(dry, Some(Told { sub: "Dry run: 1 row would change; Jnana rolled it back.".into(), answer: r#"{"step":3,"dry_run":{"rows_affected":1,"rolled_back":true}}"#.into(), at: Local::now(), failed: false }));
             let write = self.agent_step(&tab, "Ship order 1041", "update orders set status = 'shipped' where id = 1041;", "ship the paid order", told_ok(r#"{"step":4,"status":"done","rows_affected":1,"approved":"you"}"#));
             self.steps(move |s, cx| s.update(shop, write, |e| e.tag = Some("approved".into()), cx));
             let t = tab.clone();
@@ -1148,8 +1139,8 @@ mod shots {
         Told { sub: String::new(), answer: answer.into(), at: Local::now(), failed: false }
     }
 
-    /// The session board: presence, a thread with a run, folded reads, a
-    /// dry run, an allowed write with its stamp, Jnana's COMMIT on the
+    /// The session board: presence, a thread with a run, folded reads, an
+    /// allowed write with its stamp, Jnana's COMMIT on the
     /// thread, Codex's refusal on its own, a 12 min break, a second thread
     /// with a merge note, a reconnect, the error selected (its block in
     /// Terminal 2) and the question waiting there; then the log's end.

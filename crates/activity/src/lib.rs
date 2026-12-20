@@ -28,7 +28,7 @@ use gpui_kit::{
 use jnana_connections::{LogEvent, StatementLog};
 use jnana_db::{ActivityEntry, Lane, Origin};
 use jnana_ui::actions::{CopyCell, CopyRow, RESULTS_CONTEXT};
-use jnana_ui::system::{ActivityRunRow, NoteTone};
+use jnana_ui::system::{ActivityRunRow, MetaLine, NoteTone};
 use jnana_ui::{AppIcon, AppPrefs, QueryRow};
 use uuid::Uuid;
 
@@ -430,10 +430,10 @@ impl ActivityView {
         let theme = cx.theme().clone();
         let latest = g.latest();
         let (pid, tag, _) = pid_cell(latest);
-        let place = match (pid.is_empty(), tag) {
-            (true, _) => latest.connection.clone(),
-            (false, Some(tag)) => format!("{} · {pid} {tag}", latest.connection),
-            (false, None) => format!("{} · {pid}", latest.connection),
+        let place: Vec<String> = match (pid.is_empty(), tag) {
+            (true, _) => vec![latest.connection.to_string()],
+            (false, Some(tag)) => vec![latest.connection.to_string(), format!("{pid} {tag}")],
+            (false, None) => vec![latest.connection.to_string(), pid.to_string()],
         };
         // Who ran it (17i): its name opens AgentDetails, then its reason.
         let reason = latest.agent.as_ref().map(|a| {
@@ -457,7 +457,7 @@ impl ActivityView {
                     .gap_3()
                     .text_color(theme.muted_foreground)
                     .child(SharedString::from(g.timing()))
-                    .child(SharedString::from(place)),
+                    .child(MetaLine::new(format!("activity-details-place-{}", latest.seq)).items(place)),
             )
             .children(g.failure().map(|(count, line)| {
                 h_flex()

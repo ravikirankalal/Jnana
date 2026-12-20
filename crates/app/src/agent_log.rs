@@ -112,7 +112,7 @@ pub fn edit_words(answer: &serde_json::Value, file: Option<&str>) -> Option<Stri
 }
 
 /// The state of an entry with no block to read, from its own outcome word.
-fn state_of_outcome(outcome: &str, tag: &str) -> Option<State> {
+fn state_of_outcome(outcome: &str) -> Option<State> {
     let o = outcome.trim().to_lowercase();
     Some(match o.as_str() {
         "" | "done" | "released" | "turned on" | "merged" | "answered" | "connected" => return None,
@@ -123,7 +123,6 @@ fn state_of_outcome(outcome: &str, tag: &str) -> Option<State> {
         "stopped" | "cancelled" => State::Cancelled,
         "committed automatically" => State::Autocommitted,
         "committed" => State::Committed,
-        o if o.starts_with("rolled back") && tag == "dry run" => State::DryRolledBack,
         o if o.starts_with("rolled back") => State::RolledBack,
         o if o.starts_with("not run · you chose") || o.starts_with("not run: the user chose") || o.starts_with("not run: no answer") => State::NotRun,
         // Run 10: held while the user decided until its wait ended.
@@ -140,7 +139,7 @@ fn state_of_outcome(outcome: &str, tag: &str) -> Option<State> {
 }
 
 /// A block's margin status as a row state; a read that simply ran has none.
-fn state_of_block(b: &BlockFacts, tag: &str) -> Option<State> {
+fn state_of_block(b: &BlockFacts) -> Option<State> {
     Some(match b.status {
         // The running clock, as the terminal ticks it (ST22).
         MarginStatus::Running(d) => State::Running(jnana_terminal::prompt::clock(d)),
@@ -150,7 +149,6 @@ fn state_of_block(b: &BlockFacts, tag: &str) -> Option<State> {
         MarginStatus::Cancelled => State::Cancelled,
         MarginStatus::Done => return None,
         MarginStatus::Txn(t) => match t {
-            TxnState::RolledBack if tag == "dry run" => State::DryRolledBack,
             TxnState::RolledBack => State::RolledBack,
             TxnState::Failed => State::Failed,
             TxnState::CantCommit => State::CantCommit,
@@ -220,7 +218,6 @@ pub fn entry_kind(f: &Facts) -> EntryKind {
         return EntryKind::Commit;
     }
     match tag {
-        "dry run" => EntryKind::DryRun,
         "explain" => EntryKind::Explain,
         _ => EntryKind::Run,
     }
@@ -291,8 +288,8 @@ pub fn row(f: &Facts) -> Row {
     } else {
         // The entry's own word wins where the block can't say it (declined
         // on the card, refused before a block); else the block's margin.
-        let own = state_of_outcome(&outcome, tag);
-        match (own, block.and_then(|b| state_of_block(b, tag))) {
+        let own = state_of_outcome(&outcome);
+        match (own, block.and_then(state_of_block)) {
             (Some(s @ (State::NotRun | State::Refused)), _) => Some(s),
             (_, Some(b)) => Some(b),
             (Some(s), None) => Some(s),
@@ -304,7 +301,7 @@ pub fn row(f: &Facts) -> Row {
     // the write's block (QA: c143's Begin and Roll back drew thick).
     // Only a standalone one: "begin; update …; commit;" sent as one run
     // still is the write it carries.
-    let writes = block.is_some_and(|b| b.writes) && tag != "dry run" && tag != "explain" && !standalone_txn_control(&f.sql);
+    let writes = block.is_some_and(|b| b.writes) && tag != "explain" && !standalone_txn_control(&f.sql);
     let bar = match &state {
         Some(State::RolledBack) if writes => Some(Bar::Back),
         Some(State::Failed | State::CantCommit) if writes => Some(Bar::Fail),
@@ -498,13 +495,6 @@ fn detail(f: &Facts, state: &Option<State>, sql: &str, edit: Option<String>, wai
             Ink::Muted,
         )),
         Some(State::Running(_)) => prose.push(("Still running.".into(), Ink::Muted)),
-        Some(State::DryRolledBack) => prose.push((
-            match &did {
-                Some(d) => format!("Dry run: {} and rolled back. Nothing changed.", d.to_lowercase()),
-                None => "Dry run: rolled back. Nothing changed.".into(),
-            },
-            Ink::Muted,
-        )),
         Some(State::RolledBack) => prose.push((format!("{}; {}, so the change is undone.", did.clone().unwrap_or_else(|| "It ran".into()), end_by("rolled back")), Ink::Muted)),
         Some(State::Committed) => prose.push((format!("{}; {}.", did.clone().unwrap_or_else(|| "It ran".into()), if ended.is_some() { end_by("committed") } else { "committed".into() }), Ink::Fg)),
         // Jnana's automatic COMMIT (Always allow commits) didn't commit by
@@ -658,7 +648,6 @@ mod tests {
         assert_eq!(kind("Rolled back the open transaction", "", None), EntryKind::RollBack);
         assert_eq!(kind("", "COMMIT", None), EntryKind::Commit);
         assert_eq!(kind("", "SELECT 1", None), EntryKind::Run);
-        assert_eq!(kind("", "SELECT 1", Some("dry run")), EntryKind::DryRun);
         assert_eq!(kind("", "SELECT 1", Some("explain")), EntryKind::Explain);
         assert_eq!(kind("Listed tables and views", "", None), EntryKind::Catalog);
         assert!(deleting("-- x\nDELETE FROM t") && !deleting("SELECT 1"));

@@ -326,7 +326,8 @@ Sidebar workspace + document tabs (a "document workspace" shell).
      "success" for something that failed, didn't run, or still waits for the
      user; what didn't run is listed as `not_run`.
    - The user can always see, stop or take back what an agent is doing: the
-     agent strip, Release, the Commit bar, the dry run rolled back first.
+     agent strip, Release, the Commit bar, and the write card that decides
+     before any write runs.
 
    The mechanics are in HLD §2 and D16, D17, D21 and D23, and in
    `docs/AGENTS.md`.
@@ -359,7 +360,7 @@ Approved by the user on 14 Dec 2026 on the canvas "Jnana phase 21b: panel header
 
 **The rule: the connection header is the only place naming the current connection and its state.** A left panel's top says only what is the panel's own: its name, its filter, its actions and counts; the Agent panel also says the agent it is about. Nothing a panel drops is lost; the entry-points board lists where each action went.
 
-- **PanelBar** (`crates/ui/src/system/panel_bar.rs`, in the design system, D25): the top row of the Connections, Database and Scripts panels, built once. `PanelBar::new(id, name, &filter)` takes a `PanelFilter`, which wraps the panel's own `InputState` and holds whether the field shows.
+- **PanelBar** (`crates/ui/src/system/chrome/panel_bar.rs`, in the design system, D25): the top row of the Connections, Database and Scripts panels, built once. `PanelBar::new(id, name, &filter)` takes a `PanelFilter`, which wraps the panel's own `InputState` and holds whether the field shows.
   - 32 px high with its hairline (33 px in all), on the chrome surface (`title_bar`), the panel's name at the start in 14 px 600 `foreground` with no icon before it, and kit ghost small icon buttons (16 px icons) at the end, Filter first, then the panel's own (Connections: New connection, New group, Look for databases; Database: Group and sort, Refresh; Scripts: Add folder…, Refresh).
   - Props: name, placeholder, actions, open (with its text). Tokens only; a screen passes meaning, never a style.
   - The panel is named in words, not only by the rail's selected icon.
@@ -374,7 +375,7 @@ Approved by the user on 14 Dec 2026 on the canvas "Jnana phase 21b: panel header
 
 ### Settings rows (16 Dec, board AC)
 
-Approved by the user on 16 Dec on the canvas boards AC, AN and WC (removed with the JS canvases in phase 24). Settings pages (Preferences › Agents, the connection dialog's Safety page) are built from three design-system pieces in `crates/ui/src/system/setting_row.rs` (D25), not from one-off rows:
+Approved by the user on 16 Dec on the canvas boards AC, AN and WC (removed with the JS canvases in phase 24). Settings pages (Preferences › Agents, the connection dialog's Safety page) are built from three design-system pieces in `crates/ui/src/system/rows/setting_row.rs` (D25), not from one-off rows:
 - **SettingGroup** (`SettingGroup::new(id).title(..).lead(..).row(..)`): a titled group of rows with an optional one-line lead.
 - **SettingRow** (`SettingRow::new(id, label).hint(..).control(..)`): the label and a one-line hint at the left, the control at the right, one spine for the whole column. Longer explanations are not hint text; they sit behind an InfoMark.
 - **InfoMark** (`InfoMark::new(id, text)`): the ⓘ that holds the longer explanation (for example "What agents can do" in the Agents header).

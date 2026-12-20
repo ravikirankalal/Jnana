@@ -28,6 +28,7 @@ use gpui_kit::{
 use jnana_db::{ThemeMode, fmt, store::PasswordStorage};
 use gpui_kit::AsKeystroke as _;
 use gpui_kit::base::TestSupportExt as _;
+use jnana_ui::system::{Keycap, SectionHeader};
 use jnana_ui::{AppPrefs, actions::shortcut_reference};
 
 #[derive(Clone, Copy, PartialEq, Eq)]
@@ -214,7 +215,7 @@ impl PreferencesView {
     }
 
     fn heading(text: &'static str) -> impl IntoElement {
-        div().text_base().font_weight(gpui_kit::FontWeight::SEMIBOLD).child(text)
+        SectionHeader::new(format!("prefs-{}", text.to_lowercase().replace(' ', "-")), text).large()
     }
 
     fn render_general(&self, cx: &mut Context<Self>) -> AnyElement {
@@ -520,7 +521,7 @@ impl PreferencesView {
             .child(
                 v_flex()
                     .gap_3()
-                    .child(div().text_base().font_weight(gpui_kit::FontWeight::SEMIBOLD).child("Where your data lives"))
+                    .child(SectionHeader::new("prefs-data-lives", "Where your data lives").large())
                     .child(mono_row(
                         "Settings and connections",
                         dir.as_ref().map(|d| d.display().to_string()).unwrap_or_else(|| "Unavailable".into()),
@@ -602,10 +603,6 @@ impl Render for PreferencesView {
     }
 }
 
-/// Every key binding of `action` visible in `context`, as Kbd hints.
-///
-/// Resolved against `context` alone, not the dialog's own focus path, so a
-/// binding scoped to a query tab still shows while Preferences has focus.
 /// Keyboard shortcuts as Preferences lists them: [`shortcut_reference`],
 /// with New terminal (⌃`) after New query tab. Its action lives in the
 /// terminal crate, which `jnana_ui` can't name (terminal discovery, A).
@@ -616,13 +613,17 @@ fn shortcuts() -> Vec<(&'static str, Box<dyn gpui_kit::Action>, Option<&'static 
     all
 }
 
-fn all_bindings(action: &dyn gpui_kit::Action, context: Option<&str>, window: &Window) -> Vec<Kbd> {
+/// Every key binding of `action` visible in `context`, as keycaps.
+///
+/// Resolved against `context` alone, not the dialog's own focus path, so a
+/// binding scoped to a query tab still shows while Preferences has focus.
+fn all_bindings(action: &dyn gpui_kit::Action, context: Option<&str>, window: &Window) -> Vec<Keycap> {
     let context = context.and_then(|c| gpui_kit::KeyContext::parse(c).ok()).unwrap_or_default();
     window
         .bindings_for_action_in_context(action, context)
         .iter()
         .rev()
-        .filter_map(|binding| binding.keystrokes().first().map(|k| Kbd::new(k.as_keystroke().clone())))
+        .filter_map(|binding| binding.keystrokes().first().map(|k| Keycap::text(Kbd::format(k.as_keystroke()))))
         .collect()
 }
 

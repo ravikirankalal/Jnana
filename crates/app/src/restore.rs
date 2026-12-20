@@ -532,7 +532,7 @@ pub mod drafts {
     }
 
     /// The drafts on disk that `keep` doesn't name, without removing
-    /// anything (the dry run): absolute paths in connections' drafts
+    /// anything (a listing only): absolute paths in connections' drafts
     /// folders only.
     pub fn unreferenced(keep: &[PathBuf], cx: &App) -> Vec<PathBuf> {
         let root = root(cx);

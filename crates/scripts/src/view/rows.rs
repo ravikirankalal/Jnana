@@ -39,84 +39,28 @@ fn render_root(view: &WeakEntity<ScriptsView>, entry: &TreeEntry, node: &Node, s
     let refresh = {
         let view = view.clone();
         let path = target.path().to_path_buf();
-        Button::new(ElementId::Name(format!("scripts-refresh-{}", item.id).into()))
-            .ghost()
-            .xsmall()
-            .icon(AppIcon::Refresh)
-            .tooltip("Refresh folder")
+        IconButton::new(format!("scripts-refresh-{}", item.id), AppIcon::Refresh, "Refresh folder")
+            .reveal_on_hover(group.clone())
             .on_click(move |_, _, cx| {
                 cx.stop_propagation();
                 _ = view.update(cx, |this, cx| this.refresh_folder(&path, cx));
             })
     };
-    let actions = h_flex()
-        .absolute()
-        .top_0()
-        .bottom_0()
-        .right_0()
-        .gap(rems(0.125))
-        .when(!menu_open, |this| this.opacity(0.).group_hover(group.clone(), |s| s.opacity(1.)))
-        .child(refresh)
-        .child(more_button(view, &item.id, target.clone(), menu_open));
-    ListItem::new(ElementId::Name(format!("scripts-row-{}", item.id).into()))
-        .selected(selected)
-        .group(group.clone())
+    // The two buttons appear on hover (or, the ⋯, while its menu is open) in
+    // a slot of their own at the row's end.
+    let actions = h_flex().gap(rems(0.125)).child(refresh).child(more_button(view, &item.id, target.clone(), menu_open, group.clone()));
+    let chevron = Icon::new(if entry.is_expanded() { IconName::ChevronDown } else { IconName::ChevronRight }).xsmall().text_color(muted);
+    // The location (already middle-ellipsized) follows the name.
+    let line = ListRow::new(format!("scripts-line-{}", item.id), item.label.clone()).selected(selected).leading(chevron).meta([meta]).trailing(actions);
+    let line = if jnana_root {
+        line.tooltip(|window, cx| Tooltip::new("Jnana’s scripts for this connection").build(window, cx))
+    } else {
+        line
+    };
+    ListRow::shell(ElementId::Name(format!("scripts-row-{}", item.id).into()), cx)
+        .group(group)
         .map(|row| drop_target(row, view, target.path()))
-        .h(rems(1.625))
-        .py_0()
-        .pl(rems(0.5))
-        .pr(rems(0.375))
-        .rounded(theme.radius)
-        .text_xs()
-        .font_weight(gpui_kit::FontWeight::MEDIUM)
-        .text_color(muted)
-        .child(
-            h_flex()
-                .w_full()
-                .h_full()
-                .min_w_0()
-                .gap_1()
-                // The name keeps at most two thirds of the row and truncates;
-                // the chevron follows it.
-                .child(
-                    div()
-                        .id(ElementId::Name(format!("scripts-root-name-{}", item.id).into()))
-                        .flex_none()
-                        .max_w(relative(0.66))
-                        .truncate()
-                        .when(jnana_root, |this| {
-                            this.tooltip(|window, cx| Tooltip::new("Jnana’s scripts for this connection").build(window, cx))
-                        })
-                        .child(item.label.clone()),
-                )
-                .child(
-                    Icon::new(if entry.is_expanded() { IconName::ChevronDown } else { IconName::ChevronRight })
-                        .xsmall()
-                        .text_color(muted),
-                )
-                // The location takes the rest (already middle-ellipsized), and
-                // the two buttons sit over it on hover, so they always fit.
-                .child(
-                    div()
-                        .relative()
-                        .flex_1()
-                        .min_w(rems(2.75))
-                        .h_full()
-                        .flex()
-                        .items_center()
-                        .justify_end()
-                        .child(
-                            div()
-                                .min_w_0()
-                                .truncate()
-                                .font_weight(gpui_kit::FontWeight::NORMAL)
-                                .when(menu_open, |this| this.opacity(0.))
-                                .group_hover(group, |s| s.opacity(0.))
-                                .child(meta),
-                        )
-                        .child(actions),
-                ),
-        )
+        .child(line)
 }
 
 /// One row: a connection folder, a subfolder, a script, or a note.
@@ -149,7 +93,7 @@ pub(super) fn render_row(
     }
     let theme = cx.theme();
     let muted = theme.muted_foreground;
-    let depth = entry.depth().saturating_sub(1) as f32;
+    let depth = entry.depth().saturating_sub(1) as u8;
     let (icon, error, target): (Option<AppIcon>, bool, Option<Target>) = match &node {
         Some(Node::Folder { path }) => (Some(AppIcon::Schema), false, Some(Target::Folder(path.clone()))),
         Some(Node::Script { path, header, .. }) => (
@@ -212,40 +156,14 @@ pub(super) fn render_row(
         _ => None,
     };
     let group = SharedString::from(format!("scripts-row-{}", item.id));
-    let more = target.map(|t| more_button(view, &item.id, t, menu_open));
+    let more = target.map(|t| more_button(view, &item.id, t, menu_open, group.clone()));
+    // A query's line number sits at its row's end; a script's location
+    // follows its name as meta words.
     let query_line = meta.clone().filter(|_| query_at.is_some()).map(|line| div().flex_none().text_xs().text_color(muted).child(line));
-    let trailing = more.map(|more| {
-        div()
-            .flex_none()
-            .relative()
-            .min_w(rems(1.25))
-            .h_full()
-            .flex()
-            .items_center()
-            .justify_end()
-            .when_some(meta, |this, meta| {
-                this.child(
-                    div()
-                        .flex_none()
-                        .text_xs()
-                        .text_color(muted)
-                        .when(menu_open, |this| this.opacity(0.))
-                        .group_hover(group.clone(), |s| s.opacity(0.))
-                        .child(meta),
-                )
-            })
-            .child(
-                div()
-                    .absolute()
-                    .top_0()
-                    .bottom_0()
-                    .right_0()
-                    .flex()
-                    .items_center()
-                    .when(!menu_open, |this| this.opacity(0.).group_hover(group.clone(), |s| s.opacity(1.)))
-                    .child(more),
-            )
-    });
+    let location: Vec<SharedString> = meta.filter(|_| query_at.is_none()).into_iter().collect();
+    // The "⋯" button has a slot of its own (it shows on hover, or while its
+    // menu is open).
+    let trailing = more.map(|more| div().flex_none().min_w(rems(1.25)).flex().items_center().justify_end().child(more));
     // Phase 23: a script (not a table tab's) drags onto a folder row to move
     // there; a folder row takes it.
     let dragged = match &node {
@@ -258,78 +176,66 @@ pub(super) fn render_row(
     };
     let tree = tree.clone();
     let open_view = view.clone();
-    ListItem::new(ElementId::Name(format!("scripts-row-{}", item.id).into()))
-        .selected(selected)
+    let leading = h_flex().gap(rems(0.375)).flex_none().child(caret).child(kind_slot);
+    let tone = if error {
+        Tone::Danger
+    } else if is_note {
+        Tone::Muted
+    } else {
+        Tone::Normal
+    };
+    let line = ListRow::new(format!("scripts-line-{}", item.id), item.label.clone()).selected(selected).depth(depth).leading(leading).tone(tone).meta(location);
+    let line = match tip.filter(|_| !quiet) {
+        Some((text, tip_line)) => line.tooltip(move |window, cx| script_tooltip(text.clone(), tip_line.clone()).build(window, cx)),
+        None => line,
+    };
+    // Unsaved, then open in a tab, as on the canvas.
+    let line = if dirty {
+        line.trailing(
+            jnana_ui::system::StatusDot::new(Tone::Normal)
+                .id(ElementId::Name(format!("scripts-dirty-{}", item.id).into()))
+                .label("Unsaved changes"),
+        )
+    } else {
+        line
+    };
+    let line = if open {
+        line.trailing(
+            jnana_ui::system::StatusDot::accent()
+                .id(ElementId::Name(format!("scripts-open-{}", item.id).into()))
+                .label("Open in a tab"),
+        )
+    } else {
+        line
+    };
+    let line = match trailing {
+        Some(trailing) => line.trailing(trailing),
+        None => line,
+    };
+    let line = match query_line {
+        Some(query_line) => line.trailing(query_line),
+        None => line,
+    };
+    ListRow::shell(ElementId::Name(format!("scripts-row-{}", item.id).into()), cx)
         .group(group)
         .when_some(dragged, |row, dragged| row.on_drag(dragged, |d, _, _, cx| cx.new(|_| DragGhost(d.clone()))))
         .when_some(folder_path, |row, path| drop_target(row, view, &path))
-        .h(rems(1.75))
-        .py_0()
-        .pl(rems(0.5 + depth * 0.875))
-        .pr(rems(0.375))
-        .rounded(theme.radius)
-        .text_sm()
-        .child(
-            h_flex()
-                .gap(rems(0.375))
-                .w_full()
-                .h_full()
-                .min_w_0()
-                .child(caret)
-                .child(kind_slot)
-                .child(
-                    div()
-                        .id(ElementId::Name(format!("scripts-label-{}", item.id).into()))
-                        .flex_1()
-                        .min_w_0()
-                        .truncate()
-                        .when(is_note, |this| this.text_xs().text_color(muted))
-                        .when(error, |this| this.text_color(theme.danger))
-                        .when_some(tip.filter(|_| !quiet), |this, (text, line)| {
-                            this.tooltip(move |window, cx| script_tooltip(text.clone(), line.clone()).build(window, cx))
-                        })
-                        .when(quiet, |this| {
-                            let view = view.clone();
-                            let id = item.id.clone();
-                            this.on_hover(move |hovered, _, cx| {
-                                if !*hovered {
-                                    _ = view.update(cx, |this, cx| {
-                                        if this.context_menu_row.as_ref() == Some(&id) {
-                                            this.context_menu_row = None;
-                                            cx.notify();
-                                        }
-                                    });
-                                }
-                            })
-                        })
-                        .child(item.label.clone()),
-                )
-                // Unsaved, then open in a tab, as on the canvas.
-                .when(dirty, |this| {
-                    this.child(
-                        div()
-                            .id(ElementId::Name(format!("scripts-dirty-{}", item.id).into()))
-                            .flex_none()
-                            .size(rems(0.4375))
-                            .rounded_full()
-                            .bg(theme.foreground)
-                            .tooltip(|window, cx| Tooltip::new("Unsaved changes").build(window, cx)),
-                    )
-                })
-                .when(open, |this| {
-                    this.child(
-                        div()
-                            .id(ElementId::Name(format!("scripts-open-{}", item.id).into()))
-                            .flex_none()
-                            .size_1p5()
-                            .rounded_full()
-                            .bg(theme.primary)
-                            .tooltip(|window, cx| Tooltip::new("Open in a tab").build(window, cx)),
-                    )
-                })
-                .children(trailing)
-                .children(query_line),
-        )
+        // A row whose menu is open lets go of it once the pointer leaves.
+        .when(quiet, |this| {
+            let view = view.clone();
+            let id = item.id.clone();
+            this.on_hover(move |hovered, _, cx| {
+                if !*hovered {
+                    _ = view.update(cx, |this, cx| {
+                        if this.context_menu_row.as_ref() == Some(&id) {
+                            this.context_menu_row = None;
+                            cx.notify();
+                        }
+                    });
+                }
+            })
+        })
+        .child(line)
         .when_some(query_at, |this, (path, line)| {
             let tree = tree.clone();
             let open_view = open_view.clone();
@@ -391,23 +297,20 @@ fn script_tooltip(text: SharedString, line: Option<SharedString>) -> Tooltip {
 }
 
 /// The "⋯" button of a row and its menu (the same as the context menu).
-fn more_button(view: &WeakEntity<ScriptsView>, id: &SharedString, target: Target, open: bool) -> AnyElement {
+/// It shows while the row (`group`) is hovered, or while its menu is open.
+fn more_button(view: &WeakEntity<ScriptsView>, id: &SharedString, target: Target, open: bool, group: SharedString) -> AnyElement {
     let menu_view = view.clone();
     let open_view = view.clone();
     let open_id = id.clone();
-    Button::new(ElementId::Name(format!("scripts-more-{id}").into()))
-        .ghost()
-        .xsmall()
-        .icon(AppIcon::More)
-        .tooltip("More actions")
-        .selected(open)
-        .dropdown_menu_with_anchor(Anchor::TopRight, move |menu, window, _| {
-            target_menu(&menu_view, target.clone(), menu, window)
+    IconButton::new(format!("scripts-more-{id}"), AppIcon::More, "More actions")
+        .pressed(open)
+        .reveal_on_hover(group)
+        .dropdown_menu_with_anchor(Anchor::TopRight, move |menu, window, cx| {
+            target_menu(&menu_view, target.clone(), menu, window, cx)
         })
-        .on_open_change(move |open, window, cx| {
-            jnana_ui::menu_open_tracker("the Scripts menu")(open, window, cx);
+        .on_menu_open_change(move |open, window, cx| {
+            jnana_ui::menu_open_tracker("the Scripts menu")(&open, window, cx);
             let id = open_id.clone();
-            let open = *open;
             _ = open_view.update(cx, |this, cx| {
                 this.menu_open = open.then_some(id);
                 cx.notify();
@@ -417,7 +320,7 @@ fn more_button(view: &WeakEntity<ScriptsView>, id: &SharedString, target: Target
 }
 
 /// The commands for a connection folder, a subfolder or a script.
-pub(super) fn target_menu(view: &WeakEntity<ScriptsView>, target: Target, menu: PopupMenu, window: &Window) -> PopupMenu {
+pub(super) fn target_menu(view: &WeakEntity<ScriptsView>, target: Target, menu: PopupMenu, window: &Window, cx: &App) -> PopupMenu {
     let menu = menu.min_w(rems(MENU_WIDTH).to_pixels(window.rem_size())).max_w(rems(MENU_WIDTH).to_pixels(window.rem_size()));
     let item = |label: &'static str, f: fn(&mut ScriptsView, &Target, &mut Window, &mut Context<ScriptsView>)| {
         let view = view.clone();
@@ -435,30 +338,24 @@ pub(super) fn target_menu(view: &WeakEntity<ScriptsView>, target: Target, menu: 
     let trash = {
         let view = view.clone();
         let path = target.path().to_path_buf();
-        PopupMenuItem::element(|_, cx| div().text_color(cx.theme().danger).child("Move to Trash"))
+        MenuRow::new("scripts-menu-trash", "Move to Trash")
+            .danger()
             .on_click(move |_, window, cx| {
                 _ = view.update(cx, |this, cx| this.trash(&path, window, cx));
             })
+            .into_item(cx)
     };
     // F2 works while the tree has focus; the menu shows it as on the board.
     let rename = {
         let view = view.clone();
         let path = target.path().to_path_buf();
-        PopupMenuItem::element(|_, cx| {
-            h_flex()
-                .id("scripts-menu-rename")
-                .test_support()
-                .aria_label("Rename")
-                .w_full()
-                .justify_between()
-                .gap_4()
-                .child("Rename")
-                .child(div().text_xs().text_color(cx.theme().muted_foreground).child("F2"))
-        })
-        .on_click(move |_, window, cx| {
-            let path = path.clone();
-            _ = view.update(cx, |this, cx| this.ask_name(NameAction::Rename(path), window, cx));
-        })
+        MenuRow::new("scripts-menu-rename", "Rename")
+            .keys("f2")
+            .on_click(move |_, window, cx| {
+                let path = path.clone();
+                _ = view.update(cx, |this, cx| this.ask_name(NameAction::Rename(path), window, cx));
+            })
+            .into_item(cx)
     };
     match &target {
         Target::Root { jnana, .. } => {

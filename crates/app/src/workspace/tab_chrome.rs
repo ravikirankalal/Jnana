@@ -6,6 +6,8 @@
 //! (path_bar.rs), the terminal tabs' own tab (terminal_ui.rs), the order of
 //! the row's tabs (bar_order.rs), the tab actions themselves (tabs.rs).
 
+use jnana_ui::{StatusDot, Tone};
+
 use super::*;
 
 impl Workspace {
@@ -18,10 +20,9 @@ impl Workspace {
         // bar's inset goes (see render) and the sidebar toggle centres on
         // the rail's axis; Back, Forward and the tabs follow it.
         let full_screen = window.is_fullscreen();
-        let toggle = jnana_ui::bar_icon_button("toggle-sidebar", AppIcon::Sidebar)
-            .accessibility_label(sidebar_label)
-            .toggled(self.show_sidebar)
-            .tooltip_with_action(sidebar_label, &ToggleSidebar, None)
+        let toggle = IconButton::in_bar("toggle-sidebar", AppIcon::Sidebar, sidebar_label)
+            .pressed(self.show_sidebar)
+            .shortcut(Box::new(ToggleSidebar), None)
             .on_click(self.listener_for(ShellCommand::ToggleSidebar, cx));
         let controls = h_flex()
             .flex_none()
@@ -37,17 +38,19 @@ impl Workspace {
                 }
             })
             .child(
-                jnana_ui::bar_icon_button("navigate-back", AppIcon::Back)
-                    .accessibility_label("Back")
-                    .tooltip_with_action("Back to the previous tab", &NavigateBack, None)
-                    .disabled(!self.nav.can_go_back())
+                IconButton::in_bar("navigate-back", AppIcon::Back, "Back")
+                    .tooltip("Back to the previous tab")
+                    .named("Back")
+                    .shortcut(Box::new(NavigateBack), None)
+                    .when(!self.nav.can_go_back(), |b| b.disabled_because("nothing to go back to"))
                     .on_click(self.listener_for(ShellCommand::NavigateBack, cx)),
             )
             .child(
-                jnana_ui::bar_icon_button("navigate-forward", AppIcon::Forward)
-                    .accessibility_label("Forward")
-                    .tooltip_with_action("Forward to the next tab", &NavigateForward, None)
-                    .disabled(!self.nav.can_go_forward())
+                IconButton::in_bar("navigate-forward", AppIcon::Forward, "Forward")
+                    .tooltip("Forward to the next tab")
+                    .named("Forward")
+                    .shortcut(Box::new(NavigateForward), None)
+                    .when(!self.nav.can_go_forward(), |b| b.disabled_because("nothing to go forward to"))
                     .on_click(self.listener_for(ShellCommand::NavigateForward, cx)),
             );
         // Phase 21 (decision 13): About Jnana moved to the rail's foot; the
@@ -89,24 +92,19 @@ impl Workspace {
             .children(self.render_bar_end(cx))
             .child(self.render_tab_bar_commands(cx))
             .child(
-                jnana_ui::bar_icon_button("preferences", AppIcon::Preferences)
-                    .flex_none()
-                    .accessibility_label("Preferences")
-                    .tooltip_with_action("Preferences…", &OpenPreferences, None)
+                IconButton::in_bar("preferences", AppIcon::Preferences, "Preferences")
+                    .tooltip("Preferences…")
+                    .shortcut(Box::new(OpenPreferences), None)
                     .on_click(self.listener_for(ShellCommand::Preferences, cx)),
             )
             .into_any_element()
     }
 
-    fn render_explain_button(&self, enabled: bool, cx: &mut Context<Self>) -> AnyElement {
+    /// Explain and its menu; `off` says why it is not available now, if so.
+    fn render_explain_button(&self, off: Option<&'static str>, cx: &mut Context<Self>) -> AnyElement {
         let workspace = cx.entity().downgrade();
-        Button::new("explain")
-            .ghost()
-            .small()
-            .icon(AppIcon::Explain)
-            .label("Explain")
-            .dropdown_caret(true)
-            .disabled(!enabled)
+        IconButton::labelled("explain", AppIcon::Explain, "Explain")
+            .when_some(off, |b, why| b.disabled_because(why))
             .dropdown_menu(move |menu, _, _| {
                 let explain = workspace.clone();
                 let analyze = workspace.clone();
@@ -122,7 +120,7 @@ impl Workspace {
                     },
                 ))
             })
-            .on_open_change(jnana_ui::menu_open_tracker("the Explain menu"))
+            .on_menu_open_change(|open, _, cx| jnana_ui::set_menu_open("the Explain menu".into(), open, cx))
             .into_any_element()
     }
 
@@ -132,9 +130,16 @@ impl Workspace {
     pub(super) fn render_run_commands(&self, cx: &mut Context<Self>) -> AnyElement {
         let running = self.active_tab().is_some_and(|t| t.read(cx).is_running());
         let running_file = self.active_tab().is_some_and(|t| t.read(cx).is_running_file());
-        let can_run = !running
-            && self.active_tab().is_some()
-            && ConnectionRegistry::global(cx).read(cx).active_connection().is_some();
+        // Why nothing can start now, in words for the disabled buttons' tooltips.
+        let off = if running {
+            Some("a statement is running")
+        } else if self.active_tab().is_none() {
+            Some("no query tab is open")
+        } else if ConnectionRegistry::global(cx).read(cx).active_connection().is_none() {
+            Some("not connected")
+        } else {
+            None
+        };
         // The connection can't stop statements: Cancel is drawn off, and
         // its tooltip says why (approved `CancelUnavailable`).
         let cancel_off = self.active_tab().and_then(|t| {
@@ -145,57 +150,30 @@ impl Workspace {
         });
         let off_button = |id: &'static str| {
             let (title, lines) = cancel_off.clone().unwrap_or_default();
-            let width = rems(24.);
-            div()
-                .id(id)
-                .test_support()
-                .aria_label(SharedString::from(format!("Cancel, unavailable. {title}. {}", lines.join(" "))))
-                .child(
-                    Button::new(ElementId::Name(format!("{id}-button").into()))
-                        .ghost()
-                        .small()
-                        .icon(AppIcon::Stop)
-                        .label("Cancel")
-                        .disabled(true),
-                )
-                .tooltip(move |window, cx| {
-                    let (title, lines) = (title.clone(), lines.clone());
-                    gpui_kit::component::tooltip::Tooltip::element(move |_, _| {
-                        v_flex()
-                            .w(width)
-                            .gap_1()
-                            .text_xs()
-                            .child(div().font_weight(gpui_kit::FontWeight::SEMIBOLD).child(title.clone()))
-                            .children(lines.iter().map(|l| div().child(l.clone())))
-                    })
-                    .build(window, cx)
-                })
+            // The name carries what the tooltip says, in plain words.
+            let name = SharedString::from(format!("Cancel, unavailable. {title}. {}", lines.join(" ")));
+            IconButton::labelled(id, AppIcon::Stop, "Cancel")
+                .disabled_because("unavailable")
+                .tooltip_lines(title, lines.into_iter().map(SharedString::from))
+                .named(name)
                 .into_any_element()
         };
         let big = if running_file && cancel_off.is_some() {
             off_button("cancel-run-off")
         } else if running_file {
             // Secondary while it runs: the blue belongs to starting a run.
-            Button::new("cancel-run")
-                .outline()
-                .small()
-                .bg(cx.theme().muted)
-                .icon(AppIcon::StopFile)
-                .label("Cancel")
+            IconButton::labelled("cancel-run", AppIcon::StopFile, "Cancel")
                 .tooltip("Cancel the file run")
-                .child(div().ml_1().opacity(0.7).child(Shortcut::new(Box::new(CancelRun), Some(QUERY_CONTEXT)).plain()))
+                .shortcut(Box::new(CancelRun), Some(QUERY_CONTEXT))
                 .on_click(cx.listener(|this, _, _, cx| this.cancel_run(cx)))
                 .into_any_element()
         } else {
-            Button::new("run-file")
+            // The keys are in the tooltip, not on the blue.
+            IconButton::labelled("run-file", AppIcon::Run, "Run file")
                 .primary()
-                .small()
-                .icon(AppIcon::Run)
-                .label("Run file")
                 .tooltip("Run all statements in this file")
-                // The keys as quiet text, not a key cap on the blue.
-                .child(div().ml_1().opacity(0.7).child(Shortcut::new(Box::new(RunScript), Some(QUERY_CONTEXT)).plain()))
-                .disabled(!can_run)
+                .shortcut(Box::new(RunScript), Some(QUERY_CONTEXT))
+                .when_some(off, |b, why| b.disabled_because(why))
                 .on_click(self.listener_for(ShellCommand::RunScript, cx))
                 .into_any_element()
         };
@@ -205,7 +183,7 @@ impl Workspace {
             .flex_none()
             .gap_1()
             .children(statement_off)
-            .child(self.render_explain_button(can_run, cx))
+            .child(self.render_explain_button(off, cx))
             .child(big)
             .into_any_element()
     }
@@ -218,11 +196,9 @@ impl Workspace {
             .gap_0p5()
             .px_2()
             .child(
-                jnana_ui::bar_icon_button("toggle-details", AppIcon::Inspector)
-                    .accessibility_label("Table details")
-                    .selected(self.show_inspector)
-                    .toggled(self.show_inspector)
-                    .tooltip_with_action("Table details", &ToggleDetails, None)
+                IconButton::in_bar("toggle-details", AppIcon::Inspector, "Table details")
+                    .pressed(self.show_inspector)
+                    .shortcut(Box::new(ToggleDetails), None)
                     .on_click(self.listener_for(ShellCommand::ToggleDetails, cx)),
             )
             .into_any_element()
@@ -243,10 +219,8 @@ impl Workspace {
                 .items_center()
                 .px_1()
                 .child(
-                    jnana_ui::bar_icon_button("new-tab", AppIcon::Add)
-                        .size_5()
-                        .accessibility_label("Pick a connection")
-                        .tooltip_with_action("Pick a connection", &NewConnection, None)
+                    IconButton::in_bar("new-tab", AppIcon::Add, "Pick a connection")
+                        .shortcut(Box::new(NewConnection), None)
                         .on_click(cx.listener(|this, _, window, cx| this.open_connections_palette(window, cx))),
                 )
                 .into_any_element();
@@ -312,9 +286,11 @@ impl Workspace {
                 } else if pin.is_some() {
                     pin
                 } else if unsaved {
-                    Some(unsaved_dot(ElementId::Name(format!("unsaved-tab-{}", tab.entity_id()).into()), &theme).into_any_element())
+                    let id = ElementId::Name(format!("unsaved-tab-{}", tab.entity_id()).into());
+                    Some(div().ml_1p5().child(StatusDot::new(Tone::Normal).label("Unsaved changes").id(id)).into_any_element())
                 } else if unseen {
-                    Some(new_results_dot(ElementId::Name(format!("unseen-tab-{}", tab.entity_id()).into()), &theme).into_any_element())
+                    let id = ElementId::Name(format!("unseen-tab-{}", tab.entity_id()).into());
+                    Some(div().ml_1p5().child(StatusDot::accent().label("A query finished here").id(id)).into_any_element())
                 } else {
                     None
                 };
@@ -429,10 +405,8 @@ impl Workspace {
             .ml_2()
             .px_1()
             .child(
-                jnana_ui::bar_icon_button("new-tab", AppIcon::Add)
-                    .size_5()
-                    .accessibility_label("New query tab")
-                    .tooltip_with_action("New query tab", &NewTab, None)
+                IconButton::in_bar("new-tab", AppIcon::Add, "New query tab")
+                    .shortcut(Box::new(NewTab), None)
                     .on_click(self.listener_for(ShellCommand::NewTab, cx)),
             )
             .child(self.new_tab_menu_button(cx));
@@ -546,33 +520,6 @@ fn fit_middle(name: &str, max: Pixels, width: &impl Fn(&str) -> Pixels) -> Strin
     }
     let count = name.chars().count();
     (1..count).rev().map(|n| middle_ellipsis(name, n)).find(|label| width(label) <= max).unwrap_or_else(|| "…".into())
-}
-
-/// The small dot on a tab whose run finished while you were elsewhere.
-fn new_results_dot(id: ElementId, theme: &gpui_kit::component::Theme) -> impl IntoElement {
-    div()
-        .id(id)
-        .test_support()
-        .ml_1p5()
-        .flex_none()
-        .size_1p5()
-        .rounded_full()
-        .bg(theme.primary)
-        .tooltip(|window, cx| Tooltip::new("A query finished here").build(window, cx))
-}
-
-/// The dot on a tab whose script has an edit not yet on disk (pending or failed).
-fn unsaved_dot(id: ElementId, theme: &gpui_kit::component::Theme) -> impl IntoElement {
-    div()
-        .id(id)
-        .test_support()
-        .aria_label("Unsaved changes")
-        .ml_1p5()
-        .flex_none()
-        .size(rems(0.4375))
-        .rounded_full()
-        .bg(theme.foreground)
-        .tooltip(|window, cx| Tooltip::new("Unsaved changes").build(window, cx))
 }
 
 /// The menu of the query tab in front (its chevron): Rename…, Duplicate, Move

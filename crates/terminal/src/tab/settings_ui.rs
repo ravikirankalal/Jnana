@@ -17,8 +17,7 @@ use gpui_kit::component::checkbox::Checkbox;
 use gpui_kit::component::input::{Input, InputEvent, InputState};
 use gpui_kit::component::menu::{DropdownMenu as _, PopupMenuItem};
 use gpui_kit::component::switch::Switch;
-use gpui_kit::component::tooltip::Tooltip;
-use gpui_kit::component::{ActiveTheme as _, Disableable as _, Icon, Selectable as _, Sizable as _, h_flex, v_flex};
+use gpui_kit::component::{ActiveTheme as _, Disableable as _, Icon, Sizable as _, h_flex, v_flex};
 use gpui_kit::{
     AnyElement, AppContext as _, Context, Entity, Focusable as _, FontWeight, InteractiveElement as _, IntoElement,
     ParentElement as _, SharedString, StatefulInteractiveElement as _, Styled as _, Subscription, Window, div,
@@ -26,6 +25,7 @@ use gpui_kit::{
 };
 
 use jnana_ui::AppIcon;
+use jnana_ui::system::IconButton;
 
 use super::{TerminalEvent, TerminalTab};
 use crate::settings::{self, Control, Row, SettingValue};
@@ -218,37 +218,21 @@ impl TerminalTab {
     /// The status header's Settings button: "Settings" and the ochre
     /// "2 changed", with its tooltip (boards 6.1, 6.8).
     pub(super) fn render_settings_button(&self, cx: &Context<Self>) -> AnyElement {
-        let theme = cx.theme();
         let (short, _) = settings::changed_words(self.changed_settings());
         let tip_title: SharedString = format!("Terminal settings for {}", self.title).into();
         // QA pass 2: narrow, the icon alone (its tooltip names it).
-        let narrow = self.narrow();
-        div()
-            .id("terminal-settings-tip")
-            .flex()
-            .flex_none()
-            .child(
-                Button::new("terminal-settings")
-                    .ghost()
-                    .xsmall()
-                    .icon(Icon::new(AppIcon::Settings))
-                    .when(!narrow, |b| b.label("Settings"))
-                    .selected(self.sheet.is_some())
-                    .accessibility_label(tip_title.clone())
-                    .when(!short.is_empty(), |b| b.child(div().text_xs().text_color(theme.warning).child(short)))
-                    .on_click(cx.listener(|this, _, window, cx| this.toggle_settings(window, cx))),
-            )
-            .tooltip(move |window, cx| {
-                let title = tip_title.clone();
-                Tooltip::element(move |_, cx| {
-                    v_flex()
-                        .gap(rems(0.1333))
-                        .child(div().child(title.clone()))
-                        .child(div().text_xs().text_color(cx.theme().muted_foreground).child("also ⌘K → Terminal settings"))
-                })
-                .build(window, cx)
-            })
-            .into_any_element()
+        let button = if self.narrow() {
+            IconButton::new("terminal-settings", AppIcon::Settings, "Settings")
+        } else {
+            IconButton::labelled("terminal-settings", AppIcon::Settings, "Settings")
+        };
+        let button = button
+            .pressed(self.sheet.is_some())
+            .tooltip_lines(tip_title.clone(), [SharedString::from("also ⌘K → Terminal settings")])
+            .named(tip_title)
+            .on_click(cx.listener(|this, _, window, cx| this.toggle_settings(window, cx)));
+        let button = if short.is_empty() { button } else { button.badge(short) };
+        button.into_any_element()
     }
 
     /// The sheet, when open.
@@ -293,11 +277,7 @@ impl TerminalTab {
                                 .when_some(add, |d, (label, template)| {
                                     d.child(
                                         div().mt_1().child(
-                                            Button::new(SharedString::from(format!("settings-add-{}", settings::group_label(*g))))
-                                                .ghost()
-                                                .xsmall()
-                                                .icon(Icon::new(AppIcon::Add))
-                                                .label(label)
+                                            IconButton::labelled(format!("settings-add-{}", settings::group_label(*g)), AppIcon::Add, label)
                                                 .on_click(cx.listener(move |this, _, window, cx| {
                                                     // Its command goes to the prompt to finish and run.
                                                     this.set_input(template, window, cx);
@@ -341,11 +321,7 @@ impl TerminalTab {
                                 .child(div().text_xs().text_color(theme.muted_foreground).child(format!("{} on {connection} · {client}", self.title))),
                         )
                         .child(
-                            Button::new("terminal-settings-close")
-                                .ghost()
-                                .xsmall()
-                                .icon(Icon::new(AppIcon::Close))
-                                .accessibility_label("Close terminal settings")
+                            IconButton::new("terminal-settings-close", AppIcon::Close, "Close terminal settings")
                                 .on_click(cx.listener(|this, _, window, cx| this.close_settings(window, cx))),
                         ),
                 )
@@ -432,12 +408,7 @@ impl TerminalTab {
         let reset = row.can_reset().then(|| {
             let (key, default) = (key.clone(), row.default.clone());
             let label: SharedString = format!("Back to the default, {}", settings::word(&row.default, self.engine)).into();
-            Button::new(id("reset"))
-                .ghost()
-                .xsmall()
-                .icon(Icon::new(AppIcon::Reset))
-                .accessibility_label(label.clone())
-                .tooltip(label)
+            IconButton::new(id("reset"), AppIcon::Reset, label)
                 .on_click(cx.listener(move |this, _, window, cx| this.set_setting(&key, &default, window, cx)))
                 .into_any_element()
         });
@@ -492,12 +463,7 @@ impl TerminalTab {
                     .when_some(remove, |d, command| {
                         let label: SharedString = format!("Remove: runs {command}").into();
                         d.child(
-                            Button::new(id("remove"))
-                                .ghost()
-                                .xsmall()
-                                .icon(Icon::new(AppIcon::Close))
-                                .accessibility_label(label.clone())
-                                .tooltip(label)
+                            IconButton::new(id("remove"), AppIcon::Close, label)
                                 .on_click(cx.listener(move |this, _, window, cx| this.run_setting(command.clone(), window, cx))),
                         )
                     })

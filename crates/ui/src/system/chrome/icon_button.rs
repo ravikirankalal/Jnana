@@ -1,0 +1,924 @@
+//! IconButton: an icon command whose label is required (its tooltip and
+//! accessible name; drawn beside the icon in the labelled role), canvas
+//! component IconButton. Wraps the kit's Button. Where it sits decides its
+//! look, here and nowhere else. Not here: a button of words alone
+//! (`LinkButton`), a form's Save and Cancel, or the kit's `Button` restyled
+//! by a screen.
+//!
+//! | Role | Where | Look |
+//! | --- | --- | --- |
+//! | [`IconButton::new`] | inside an entry or a line of text (the answer `{ }`) | ghost, xsmall (20 px) |
+//! | [`IconButton::in_header`] | a page or header command on its own (Release) | outline, small (26 px) |
+//! | [`IconButton::in_bar`] | a table tab's bars (phase 22, DS22 part 1) | ghost or primary, 24 px; the label slides out on hover or focus |
+//! | [`IconButton::labelled`] | a toolbar or panel command that shows its words (Copy all, Add row, Explain) | ghost or primary, 24 px tall, icon and label always shown (phase 24, toolbar board) |
+//! | [`IconButton::in_rail`] | the activity rail | ghost, 36 px square, 18 px icon |
+//!
+//! Every role takes the same meanings: `tone`, `pressed` (selected or
+//! toggled), `disabled_because`, `tooltip`, `shortcut`, a menu with
+//! `dropdown_menu` and `on_menu_open_change`, and, for the inline role,
+//! `reveal_on_hover` (the button shows only while its row is hovered or
+//! while it is pressed, e.g. its menu is open).
+//!
+//! More meanings (phase 24, board "toolbar-buttons-more"):
+//! - `loading`: a spinner takes the icon's place and the button ignores clicks
+//!   until it is false again (a refresh that is reading);
+//! - `tooltip_lines`: a tooltip with a title and lines under it, drawn here;
+//!   the accessible name stays plain words (`named`, or the label);
+//! - `named`: what a screen reader says, when it is not the tooltip;
+//! - `keep_focus_in_place`: the Tab key passes it by (a button inside a list
+//!   that holds the keyboard focus);
+//! - `outline`: the labelled role as a bordered command rather than a ghost
+//!   one (Find local databases on a first run);
+//! - `badge`: a short word of news after the label ("2 changed"), in the
+//!   warning tone;
+//! - `pressed` also tells assistive technology that the button is a toggle
+//!   (Word wrap on or off), unless the button opens a menu or reports
+//!   `expanded`, where pressed only means "open".
+
+use std::cell::Cell;
+use std::rc::Rc;
+use std::time::{Duration, Instant};
+
+use gpui_kit::component::button::{Button, ButtonVariants as _};
+use gpui_kit::component::menu::{DropdownMenu as _, PopupMenu};
+use gpui_kit::component::tooltip::Tooltip;
+use gpui_kit::component::{ActiveTheme as _, Disableable as _, Icon, Selectable as _, Sizable as _, v_flex};
+use gpui_kit::{
+    Action, Anchor, AnyElement, App, ClickEvent, Context, ElementId, InteractiveElement as _, IntoElement, ParentElement as _, RenderOnce,
+    SharedString, StatefulInteractiveElement as _, Styled as _, Task, Window, div, prelude::FluentBuilder as _, rems,
+};
+
+use crate::system::{CountBadge, OnClick, RevealLabel, Tone, words};
+use crate::AppIcon;
+
+/// Where the button sits; each fixes its variant and size.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum Role {
+    Inline,
+    Header,
+    Bar,
+    /// Icon and words, always shown.
+    Labelled,
+    /// The activity rail's 36 px square.
+    Rail,
+    /// The narrow ▾ beside a bar button (Copy's "Copy as…").
+    MenuPart,
+}
+
+/// What a bar button's menu holds, built when it opens.
+type MenuItems = Rc<dyn Fn(PopupMenu, &mut Window, &mut Context<PopupMenu>) -> PopupMenu>;
+
+/// How long the pointer rests on a bar button before its label slides out
+/// (DS22 decision 2), so sweeping along a bar doesn't ripple.
+pub const REVEAL_INTENT: Duration = Duration::from_millis(120);
+
+thread_local! {
+    /// When a bar button's label was last out: a neighbour reached within
+    /// the intent comes out at once.
+    static LAST_OUT: Cell<Option<Instant>> = const { Cell::new(None) };
+}
+
+/// A bar button's hover state: the pointer is on it, its label is out, and
+/// the pending intent.
+#[derive(Default)]
+struct Hover {
+    on: bool,
+    out: bool,
+    intent: Option<Task<()>>,
+}
+
+#[derive(IntoElement)]
+pub struct IconButton {
+    id: SharedString,
+    icon: AppIcon,
+    label: SharedString,
+    role: Role,
+    tone: Tone,
+    pressed: bool,
+    expanded: Option<bool>,
+    on_click: Option<OnClick>,
+    focus: Option<gpui_kit::FocusHandle>,
+    primary: bool,
+    dot: bool,
+    shortcut: Option<(Box<dyn Action>, Option<&'static str>)>,
+    disabled: Option<SharedString>,
+    count: Option<usize>,
+    tip: Option<SharedString>,
+    menu: Option<(Anchor, MenuItems)>,
+    hue: Option<crate::Accent>,
+    reveal: Option<SharedString>,
+    on_menu_open_change: Option<Rc<dyn Fn(bool, &mut Window, &mut App)>>,
+    loading: bool,
+    named: Option<SharedString>,
+    tip_lines: Option<(SharedString, Vec<SharedString>)>,
+    keep_focus: bool,
+    outlined: bool,
+    badge: Option<SharedString>,
+    /// `pressed` was called (not the popover's `selected`): the button is a
+    /// toggle and says so.
+    toggle: bool,
+}
+
+impl IconButton {
+    /// A command inside an entry or a line of text. `label` names what it
+    /// does ("Exact answer"): the tooltip and what a screen reader says.
+    pub fn new(id: impl Into<SharedString>, icon: AppIcon, label: impl Into<SharedString>) -> Self {
+        Self {
+            id: id.into(),
+            icon,
+            label: label.into(),
+            role: Role::Inline,
+            tone: Tone::Normal,
+            pressed: false,
+            expanded: None,
+            on_click: None,
+            focus: None,
+            primary: false,
+            dot: false,
+            shortcut: None,
+            disabled: None,
+            count: None,
+            tip: None,
+            menu: None,
+            hue: None,
+            reveal: None,
+            on_menu_open_change: None,
+            loading: false,
+            named: None,
+            tip_lines: None,
+            keep_focus: false,
+            outlined: false,
+            badge: None,
+            toggle: false,
+        }
+    }
+
+    /// A command that shows its words beside the icon (Copy all, Add row,
+    /// Explain): 24 px tall, the label always drawn. `tooltip` is optional
+    /// here, since the label already says what it does.
+    pub fn labelled(id: impl Into<SharedString>, icon: AppIcon, label: impl Into<SharedString>) -> Self {
+        Self { role: Role::Labelled, ..Self::new(id, icon, label) }
+    }
+
+    /// A button of the activity rail: a 36 px square with an 18 px icon.
+    /// `pressed` marks the view that is shown.
+    pub fn in_rail(id: impl Into<SharedString>, icon: AppIcon, label: impl Into<SharedString>) -> Self {
+        Self { role: Role::Rail, ..Self::new(id, icon, label) }
+    }
+
+    /// Shown only while the row that holds it is hovered (the row's
+    /// `group` name), or while it is pressed (its menu is open). For the
+    /// inline role.
+    pub fn reveal_on_hover(mut self, group: impl Into<SharedString>) -> Self {
+        self.reveal = Some(group.into());
+        self
+    }
+
+    /// Called when this button's menu opens or closes, with the new state:
+    /// the owner keeps it to show the button pressed while the menu is open.
+    pub fn on_menu_open_change(mut self, handler: impl Fn(bool, &mut Window, &mut App) + 'static) -> Self {
+        self.on_menu_open_change = Some(Rc::new(handler));
+        self
+    }
+
+    /// A bar button whose icon carries a kind hue (Open as query: the query
+    /// tab's magenta), the same cue as the tab's own icon.
+    pub fn hue(mut self, hue: crate::Accent) -> Self {
+        self.hue = Some(hue);
+        self
+    }
+
+    /// The narrow ▾ that sits hard against a bar button and opens its other
+    /// forms (Copy's "Copy as…"): 16 × 24, a 12 px chevron, drawn 4 px
+    /// into the bar's gap. Place it as the next item after its button.
+    pub fn menu_part(
+        id: impl Into<SharedString>,
+        label: impl Into<SharedString>,
+        items: impl Fn(PopupMenu, &mut Window, &mut Context<PopupMenu>) -> PopupMenu + 'static,
+    ) -> Self {
+        Self { role: Role::MenuPart, ..Self::new(id, AppIcon::Expanded, label) }.dropdown_menu_with_anchor(Anchor::TopLeft, items)
+    }
+
+    /// A bar button that opens a menu (Export…), under its left edge; it
+    /// reads as expanded while the menu is open.
+    pub fn dropdown_menu(self, items: impl Fn(PopupMenu, &mut Window, &mut Context<PopupMenu>) -> PopupMenu + 'static) -> Self {
+        self.dropdown_menu_with_anchor(Anchor::TopLeft, items)
+    }
+
+    /// As [`Self::dropdown_menu`], at the given corner (the kit Button's
+    /// signature).
+    pub fn dropdown_menu_with_anchor(
+        mut self,
+        anchor: impl Into<Anchor>,
+        items: impl Fn(PopupMenu, &mut Window, &mut Context<PopupMenu>) -> PopupMenu + 'static,
+    ) -> Self {
+        self.menu = Some((anchor.into(), Rc::new(items)));
+        self
+    }
+
+    /// A command in one of a table tab's bars (path row, query bar, paging
+    /// line): a 24 px ghost square with a 14 px icon; its label ("Raw")
+    /// slides out after the pointer rests on it, or with keyboard focus.
+    pub fn in_bar(id: impl Into<SharedString>, icon: AppIcon, label: impl Into<SharedString>) -> Self {
+        Self { role: Role::Bar, ..Self::new(id, icon, label) }
+    }
+
+    /// The bar's primary action (Run): the accent fill.
+    pub fn primary(mut self) -> Self {
+        self.primary = true;
+        self
+    }
+
+    /// The "not yet run" dot on the corner: the bar differs from what the
+    /// grid shows. Its accessible name says so.
+    pub fn dot(mut self, dot: bool) -> Self {
+        self.dot = dot;
+        self
+    }
+
+    /// The command's key, shown in the tooltip from its binding.
+    pub fn shortcut(mut self, action: Box<dyn Action>, context: Option<&'static str>) -> Self {
+        self.shortcut = Some((action, context));
+        self
+    }
+
+    /// Not available, and why ("a view can't be edited"): faint, no label
+    /// on hover; the tooltip says "Edit · a view can't be edited".
+    pub fn disabled_because(mut self, why: impl Into<SharedString>) -> Self {
+        self.disabled = Some(why.into());
+        self
+    }
+
+    /// A count on its corner ([`CountBadge`]): none at 0, "99+" from 100.
+    pub fn count(mut self, count: usize) -> Self {
+        self.count = Some(count);
+        self
+    }
+
+    /// The tooltip, when it says more than the label ("Activity for this
+    /// tab · 3 rows"); also what a screen reader says.
+    pub fn tooltip(mut self, tip: impl Into<SharedString>) -> Self {
+        self.tip = Some(tip.into());
+        self
+    }
+
+    /// A composite that shows the button only on hover or focus (EventRow)
+    /// tracks its focus.
+    pub(crate) fn track_focus(mut self, focus: &gpui_kit::FocusHandle) -> Self {
+        self.focus = Some(focus.clone());
+        self
+    }
+
+    /// A page or header command that stands on its own ("Release Shop from
+    /// Claude Code").
+    pub fn in_header(id: impl Into<SharedString>, icon: AppIcon, label: impl Into<SharedString>) -> Self {
+        Self { role: Role::Header, ..Self::new(id, icon, label) }
+    }
+
+    /// What the icon means (Danger for Release).
+    pub fn tone(mut self, tone: Tone) -> Self {
+        self.tone = tone;
+        self
+    }
+
+    /// Shown pressed: what it opens is open, or the toggle is on. A button
+    /// without a menu or `expanded` also tells assistive technology that it
+    /// is a toggle, and whether it is on.
+    pub fn pressed(mut self, pressed: bool) -> Self {
+        self.pressed = pressed;
+        self.toggle = true;
+        self
+    }
+
+    /// Working: a spinner takes the icon's place and a click does nothing
+    /// until it is false again (Refresh while the details are read).
+    pub fn loading(mut self, loading: bool) -> Self {
+        self.loading = loading;
+        self
+    }
+
+    /// What assistive technology says, when that is not the tooltip ("Word
+    /// wrap" while the tooltip says "Stop wrapping long lines").
+    pub fn named(mut self, name: impl Into<SharedString>) -> Self {
+        self.named = Some(name.into());
+        self
+    }
+
+    /// A tooltip with a title and lines under it (why a command is off, and
+    /// what to do). Drawn here; it replaces `tooltip` and, in the non-bar
+    /// roles, the key line of `shortcut`. The name stays plain words:
+    /// [`Self::named`], or the label.
+    pub fn tooltip_lines(mut self, title: impl Into<SharedString>, lines: impl IntoIterator<Item = SharedString>) -> Self {
+        self.tip_lines = Some((title.into(), lines.into_iter().collect()));
+        self
+    }
+
+    /// Tab passes it by: the keyboard stays where it was (a command inside a
+    /// list or an input's row that holds the focus). A click still works.
+    pub fn keep_focus_in_place(mut self) -> Self {
+        self.keep_focus = true;
+        self
+    }
+
+    /// The labelled role as a bordered command rather than a quiet one
+    /// (Find local databases when it is the first thing to do). The other
+    /// roles ignore it; the header role is already outlined.
+    pub fn outline(mut self) -> Self {
+        self.outlined = true;
+        self
+    }
+
+    /// A short word of news after the label ("2 changed"), in the warning
+    /// tone. For the inline and labelled roles.
+    pub fn badge(mut self, text: impl Into<SharedString>) -> Self {
+        self.badge = Some(text.into());
+        self
+    }
+
+    /// It opens and closes something: whether that is open (aria-expanded).
+    pub fn expanded(mut self, expanded: bool) -> Self {
+        self.expanded = Some(expanded);
+        self
+    }
+
+    pub fn on_click(mut self, handler: impl Fn(&ClickEvent, &mut Window, &mut App) + 'static) -> Self {
+        self.on_click = Some(Rc::new(handler));
+        self
+    }
+}
+
+/// A popover's trigger (ConfirmPopover): open shows it pressed.
+impl gpui_kit::component::Selectable for IconButton {
+    fn selected(mut self, selected: bool) -> Self {
+        // Open, not on: the popover's trigger is no toggle.
+        self.pressed = selected;
+        self
+    }
+
+    fn is_selected(&self) -> bool {
+        self.pressed
+    }
+}
+
+impl IconButton {
+    /// The bar role: the button with its sliding label, the dot and the
+    /// count laid over its corner.
+    fn render_bar(self, window: &mut Window, cx: &mut App) -> AnyElement {
+        let id = self.id.clone();
+        let hover = window.use_keyed_state(ElementId::NamedChild(std::sync::Arc::new(id.clone().into()), "hover".into()), cx, |_, _| Hover::default());
+        let focus = self.focus.clone().unwrap_or_else(|| {
+            window
+                .use_keyed_state(ElementId::NamedChild(std::sync::Arc::new(id.clone().into()), "focus".into()), cx, |_, cx| cx.focus_handle())
+                .read(cx)
+                .clone()
+        });
+        let enabled = self.disabled.is_none();
+        let out = enabled && self.role == Role::Bar && (hover.read(cx).out || focus.is_focused(window));
+        if out {
+            LAST_OUT.with(|last| last.set(Some(Instant::now())));
+        }
+        // Words: "Run, not yet run"; "Edit · a view can't be edited".
+        let tip: SharedString = match (&self.disabled, &self.tip) {
+            (Some(why), _) => format!("{} · {why}", self.label).into(),
+            (None, Some(tip)) => tip.clone(),
+            (None, None) => self.label.clone(),
+        };
+        let name: SharedString = {
+            let base = self.named.as_ref().map_or_else(|| tip.replace(" · ", ", "), |n| n.to_string());
+            if self.dot { format!("{base}, not yet run").into() } else { base.into() }
+        };
+        let part = self.role == Role::MenuPart;
+        // Sizes in rems of Jnana's 15 px: 24 px tall, 24 px square at rest.
+        let button = Button::new(id.clone()).small().p_0().h(rems(24. / 15.));
+        let button = if part {
+            // The narrow ▾ (16 × 24, a 12 px chevron, 4 px into the gap): no
+            // label slides out of it.
+            let muted = cx.theme().muted_foreground;
+            button
+                .w(rems(16. / 15.))
+                .min_w(rems(16. / 15.))
+                .ml(rems(-4. / 15.))
+                .child(Icon::new(self.icon).text_color(muted).with_size(rems(12. / 15.).to_pixels(window.rem_size())))
+        } else {
+            if self.loading {
+                // Working: the kit's spinner takes the icon's place, the
+                // button is dimmed and ignores clicks; no label slides out.
+                button.min_w(rems(24. / 15.)).loading(true)
+            } else {
+                let reveal = RevealLabel::new(ElementId::Name(id.clone()), self.icon, self.label.clone()).out(out).strong(self.primary).hue(self.hue);
+                button.min_w(rems(24. / 15.)).child(reveal)
+            }
+        };
+        let button = button
+            .accessibility_label(name)
+            .track_focus(&focus)
+            .selected(self.pressed)
+            .disabled(!enabled)
+            .when(self.count.is_some() || (self.toggle && self.menu.is_none() && self.expanded.is_none()), |b| b.toggled(self.pressed))
+            .when_some(self.expanded, |b, open| b.aria_expanded(open));
+        let button = if self.primary { button.primary() } else { button.ghost() };
+        let button = match self.shortcut {
+            Some((action, context)) if enabled => button.tooltip_with_action(tip, action.as_ref(), context),
+            _ => button.tooltip(tip),
+        };
+        // The hover intent listens on the wrapper, not the Button: the kit's
+        // tooltip already holds the Button's one on_hover (GPUI allows one
+        // per element).
+        let hovered = hover.clone();
+        let on_hover = move |on: &bool, window: &mut Window, cx: &mut App| {
+            let on = *on;
+            hovered.update(cx, |h, _| {
+                h.on = on;
+                if !on {
+                    h.out = false;
+                    h.intent = None;
+                }
+            });
+            if on {
+                // A neighbour's label was just out: this one comes at once.
+                let recent = LAST_OUT.with(|last| last.get()).is_some_and(|at| at.elapsed() < REVEAL_INTENT);
+                if recent {
+                    hovered.update(cx, |h, _| h.out = true);
+                } else {
+                    let state = hovered.clone();
+                    let wait = window.spawn(cx, async move |cx| {
+                        cx.background_executor().timer(REVEAL_INTENT).await;
+                        _ = cx.update(|window, cx| {
+                            state.update(cx, |h, _| h.out = h.on);
+                            window.refresh();
+                        });
+                    });
+                    hovered.update(cx, |h, _| h.intent = Some(wait));
+                }
+            }
+            window.refresh();
+        };
+        let button = match self.on_click {
+            Some(f) => button.on_click(move |e, w, cx| f(e, w, cx)),
+            None => button,
+        };
+        let button = match self.menu {
+            Some((anchor, items)) => {
+                let popover = button.dropdown_menu_with_anchor(anchor, move |menu, window, cx| items(menu, window, cx));
+                match self.on_menu_open_change {
+                    Some(f) => popover.on_open_change(move |open, w, cx| f(*open, w, cx)).into_any_element(),
+                    None => popover.into_any_element(),
+                }
+            }
+            None => button.into_any_element(),
+        };
+        let theme = cx.theme();
+        div()
+            .id(SharedString::from(format!("{id}-hover")))
+            .relative()
+            .flex_none()
+            // A flex row, so the button keeps its own size in any parent
+            // (a block parent would stretch it).
+            .flex()
+            .items_center()
+            .on_hover(on_hover)
+            .child(button)
+            .when(self.dot, |wrap| {
+                // 7 px ochre, ringed in the bar's colour, 2 px past the corner.
+                wrap.child(
+                    div()
+                        .absolute()
+                        .top(rems(-2. / 15.))
+                        .right(rems(-2. / 15.))
+                        .size(rems(7. / 15.))
+                        .rounded_full()
+                        .bg(theme.warning)
+                        .border_1()
+                        .border_color(theme.background),
+                )
+            })
+            .when_some(self.count.filter(|n| *n > 0), |wrap, n| wrap.child(CountBadge::new(n).owned_by(&id)))
+            .into_any_element()
+    }
+}
+
+impl RenderOnce for IconButton {
+    fn render(self, window: &mut Window, cx: &mut App) -> impl IntoElement {
+        if matches!(self.role, Role::Bar | Role::MenuPart) {
+            return self.render_bar(window, cx);
+        }
+        let enabled = self.disabled.is_none();
+        let (pressed, primary, role) = (self.pressed, self.primary, self.role);
+        // Words: "Edit · a view can't be edited" as the tooltip, "Edit, a
+        // view can't be edited" as the name.
+        let tip: Option<SharedString> = match (&self.disabled, &self.tip) {
+            (Some(why), _) => Some(format!("{} · {why}", self.label).into()),
+            (None, Some(tip)) => Some(tip.clone()),
+            // The words already say what it does; a key still needs its tooltip.
+            (None, None) if role == Role::Labelled && self.shortcut.is_none() => None,
+            (None, None) => Some(self.label.clone()),
+        };
+        let id = self.id.clone();
+        // A title-and-lines tooltip is drawn by a wrapper below, so the
+        // button carries none of its own; its name is plain words.
+        let rich = self.tip_lines.clone();
+        let derived = match &rich {
+            Some(_) => match &self.disabled {
+                Some(why) => format!("{}, {why}", self.label).into(),
+                None => self.label.clone(),
+            },
+            None => tip.as_ref().map(|t| t.replace(" · ", ", ").into()).unwrap_or_else(|| self.label.clone()),
+        };
+        let name: SharedString = self.named.clone().unwrap_or(derived);
+        let tip = if rich.is_some() { None } else { tip };
+        // Inline and header keep the tone on the icon always; the others
+        // only when it means something (the kit's own ink otherwise).
+        let tinted = matches!(role, Role::Inline | Role::Header) || self.tone != Tone::Normal;
+        let icon = Icon::new(self.icon).when(tinted, |i| i.text_color(self.tone.fg(cx))).when(role == Role::Rail, |i| i.size(crate::RAIL_ICON));
+        let button = Button::new(id.clone())
+            .icon(icon)
+            .accessibility_label(name)
+            .selected(pressed)
+            .disabled(!enabled)
+            .loading(self.loading)
+            .tab_stop(!self.keep_focus);
+        let announce = self.toggle && self.expanded.is_none() && self.menu.is_none();
+        let button = button.when(announce, |b| b.toggled(pressed));
+        let button = match role {
+            Role::Header => button.outline().small(),
+            Role::Labelled => {
+                // The label is the kit's own; a tone colours the words too.
+                let tone = self.tone;
+                let b = button.small().h(rems(24. / 15.)).label(self.label.clone());
+                let b = if primary {
+                    b.primary()
+                } else if self.outlined {
+                    b.outline()
+                } else {
+                    b.ghost()
+                };
+                if tone != Tone::Normal { b.text_color(tone.fg(cx)) } else { b }
+            }
+            Role::Rail => button.ghost().w(crate::RAIL_BUTTON).h(crate::RAIL_BUTTON),
+            Role::Inline | Role::Bar | Role::MenuPart => button.ghost().xsmall(),
+        };
+        let button = match (tip, self.shortcut) {
+            (Some(tip), Some((action, context))) if enabled => button.tooltip_with_action(tip, action.as_ref(), context),
+            (Some(tip), _) => button.tooltip(tip),
+            (None, _) => button,
+        };
+        let button = button
+            .when_some(self.focus, |b, focus| b.track_focus(&focus))
+            .when_some(self.expanded, |b, open| b.aria_expanded(open))
+            .when_some(self.on_click, |b, f| b.on_click(move |e, w, cx| f(e, w, cx)))
+            .when_some(self.reveal.filter(|_| !pressed), |b, group| b.opacity(0.).group_hover(group, |s| s.opacity(1.)));
+        let button = match self.badge {
+            Some(text) => {
+                let news = words(text).id(SharedString::from(format!("{id}-badge"))).text_xs().text_color(Tone::Warning.fg(cx));
+                button.child(news)
+            }
+            None => button,
+        };
+        let element = match self.menu {
+            Some((anchor, items)) => {
+                let popover = button.dropdown_menu_with_anchor(anchor, move |menu, window, cx| items(menu, window, cx));
+                match self.on_menu_open_change {
+                    Some(f) => popover.on_open_change(move |open, w, cx| f(*open, w, cx)).into_any_element(),
+                    None => popover.into_any_element(),
+                }
+            }
+            None => button.into_any_element(),
+        };
+        match rich {
+            Some((title, lines)) => div()
+                .id(SharedString::from(format!("{id}-tip")))
+                .flex()
+                .flex_none()
+                .child(element)
+                .tooltip(move |window, cx| {
+                    let (title, lines, id) = (title.clone(), lines.clone(), id.clone());
+                    Tooltip::element(move |_, cx| {
+                        let muted = cx.theme().muted_foreground;
+                        v_flex()
+                            .w(rems(24.))
+                            .gap_1()
+                            .text_xs()
+                            .child(words(title.clone()).id(SharedString::from(format!("{id}-tip-title"))).font_weight(gpui_kit::FontWeight::SEMIBOLD))
+                            .children(lines.iter().enumerate().map(|(n, line)| {
+                                words(line.clone()).id(SharedString::from(format!("{id}-tip-line-{n}"))).text_color(muted)
+                            }))
+                    })
+                    .build(window, cx)
+                })
+                .into_any_element(),
+            None => element,
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use gpui_kit::TestAppContext;
+    use gpui_kit::test::TestWindowExt as _;
+
+    use super::*;
+    use crate::system::harness;
+
+    #[gpui_kit::test]
+    fn its_label_names_it_and_a_click_reaches_it(cx: &mut TestAppContext) {
+        let clicks = Rc::new(Cell::new(0));
+        let seen = clicks.clone();
+        let window = harness::mount(cx, move |_, _| {
+            let seen = seen.clone();
+            IconButton::in_header("release", AppIcon::Release, "Release Shop from Claude Code")
+                .tone(Tone::Danger)
+                .on_click(move |_, _, _| seen.set(seen.get() + 1))
+                .into_any_element()
+        });
+        harness::look(cx, window, |window, _| {
+            let b = window.find("release");
+            assert_eq!(b.label(), Some("Release Shop from Claude Code"));
+            assert_eq!(b.expanded(), None, "it opens nothing");
+        });
+        harness::act(cx, window, |window, cx| window.click("release", cx));
+        assert_eq!(clicks.get(), 1);
+    }
+
+    #[gpui_kit::test]
+    fn a_toggle_says_whether_it_is_open(cx: &mut TestAppContext) {
+        let window = harness::mount(cx, |_, _| {
+            gpui_kit::div()
+                .child(IconButton::new("answer-open", AppIcon::Answer, "Exact answer").pressed(true).expanded(true))
+                .child(IconButton::new("answer-shut", AppIcon::Answer, "Exact answer").expanded(false))
+                .into_any_element()
+        });
+        harness::look(cx, window, |window, _| {
+            let (open, shut) = (window.find("answer-open"), window.find("answer-shut"));
+            // Pressed is the look of an open toggle; assistive technology
+            // hears it as expanded (the kit's selected style isn't announced).
+            assert_eq!((open.expanded(), shut.expanded()), (Some(true), Some(false)));
+        });
+    }
+
+    /// DS22 part 1: a bar button is a 24 px square at rest; its name is the
+    /// label, with what the dot means or why it is off; a click reaches it.
+    #[gpui_kit::test]
+    fn a_bar_button_is_a_square_that_names_itself(cx: &mut TestAppContext) {
+        let clicks = Rc::new(Cell::new(0));
+        let seen = clicks.clone();
+        let window = harness::mount(cx, move |_, _| {
+            let seen = seen.clone();
+            gpui_kit::div()
+                .child(IconButton::in_bar("raw", AppIcon::RawText, "Raw").on_click(move |_, _, _| seen.set(seen.get() + 1)))
+                .child(IconButton::in_bar("run", AppIcon::Run, "Run").primary().dot(true))
+                .child(IconButton::in_bar("edit", AppIcon::Write, "Edit").disabled_because("a view can't be edited"))
+                .child(IconButton::in_bar("activity", AppIcon::Activity, "Activity").tooltip("Activity for this tab · 3 rows").count(3).pressed(true))
+                .into_any_element()
+        });
+        harness::look(cx, window, |window, _| {
+            let raw = window.find("raw");
+            assert_eq!(raw.bounds().size.width, raw.bounds().size.height, "a square at rest");
+            assert_eq!(raw.bounds().size.height, gpui_kit::px(24.));
+            assert_eq!(raw.label(), Some("Raw"));
+            assert_eq!(window.find("run").label(), Some("Run, not yet run"));
+            assert_eq!(window.find("edit").label(), Some("Edit, a view can't be edited"));
+            assert_eq!(window.find("activity").label(), Some("Activity for this tab, 3 rows"));
+        });
+        harness::act(cx, window, |window, cx| window.click("raw", cx));
+        assert_eq!(clicks.get(), 1);
+    }
+
+    /// A count stays inside its button (phase 23 boards: on the 28 px line
+    /// under a table tab's rows, a badge hung above the corner crossed the
+    /// line's top border and was cut). One figure, two, and "99+".
+    #[gpui_kit::test]
+    fn a_count_stays_inside_its_button(cx: &mut TestAppContext) {
+        let window = harness::mount(cx, |_, _| {
+            gpui_kit::component::h_flex()
+                .gap(rems(8. / 15.))
+                .child(IconButton::in_bar("one", AppIcon::Activity, "Activity").count(3))
+                .child(IconButton::in_bar("two", AppIcon::Activity, "Activity").count(42))
+                .child(IconButton::in_bar("many", AppIcon::Activity, "Activity").count(120).pressed(true))
+                .into_any_element()
+        });
+        harness::look(cx, window, |window, _| {
+            for id in ["one", "two", "many"] {
+                let button = window.find(id).bounds();
+                let badge = window.find(SharedString::from(format!("{id}-count"))).bounds();
+                assert!(badge.size.width > gpui_kit::px(0.) && badge.size.height > gpui_kit::px(0.), "{id}: the badge is drawn");
+                assert!(
+                    badge.top() >= button.top() && badge.right() <= button.right() && badge.left() >= button.left() && badge.bottom() <= button.bottom(),
+                    "{id}: the badge {badge:?} stays inside its button {button:?}"
+                );
+            }
+        });
+    }
+
+    /// Copy and its ▾: the ▾ is the narrow 16 × 24 part drawn 4 px into
+    /// the bar's gap, named for what it opens; a click opens its menu.
+    #[gpui_kit::test]
+    fn the_menu_part_is_narrow_and_opens_its_menu(cx: &mut TestAppContext) {
+        let window = harness::mount(cx, |_, _| {
+            gpui_kit::component::h_flex()
+                .gap(rems(8. / 15.))
+                .child(IconButton::in_bar("copy", AppIcon::Copy, "Copy"))
+                .child(IconButton::menu_part("copy-as", "Copy as…", |menu, _, _| menu.label("As CSV")))
+                .child(IconButton::in_bar("export", AppIcon::Export, "Export…").dropdown_menu(|menu, _, _| menu.label("CSV file")))
+                .into_any_element()
+        });
+        harness::look(cx, window, |window, _| {
+            let (copy, part) = (window.find("copy").bounds(), window.find("copy-as").bounds());
+            assert_eq!((part.size.width, part.size.height), (gpui_kit::px(16.), gpui_kit::px(24.)));
+            assert_eq!(part.origin.x - (copy.origin.x + copy.size.width), gpui_kit::px(4.), "4 px closer than the 8 px gap");
+            assert_eq!(window.find("copy-as").label(), Some("Copy as…"));
+        });
+        harness::act(cx, window, |window, cx| window.click("copy-as", cx));
+        harness::look(cx, window, |window, _| {
+            use gpui_kit::test::TestQueryExt as _;
+            assert!(window.try_find_by_label("As CSV").is_some() || harness::labels(window).iter().any(|l| l == "As CSV"), "the menu is open");
+        });
+    }
+
+    /// The toolbar roles: a labelled button is 24 px tall and says its
+    /// words, a rail button is a 36 px square, a disabled one says why, a
+    /// revealed one is drawn, and a click on a live one reaches its owner.
+    #[gpui_kit::test]
+    fn labelled_and_rail_buttons_have_one_size_each(cx: &mut TestAppContext) {
+        let clicks = Rc::new(Cell::new(0));
+        let seen = clicks.clone();
+        let window = harness::mount(cx, move |_, _| {
+            let seen = seen.clone();
+            gpui_kit::div()
+                .child(IconButton::labelled("copy-all", AppIcon::Copy, "Copy all").on_click(move |_, _, _| seen.set(seen.get() + 1)))
+                .child(IconButton::labelled("add-row", AppIcon::Add, "Add row").disabled_because("a view can't be edited"))
+                .child(IconButton::in_rail("rail-query", AppIcon::Query, "Query").pressed(true))
+                .child(IconButton::new("shown", AppIcon::Refresh, "Refresh").reveal_on_hover("row").pressed(true))
+                .into_any_element()
+        });
+        harness::look(cx, window, |window, _| {
+            assert_eq!(window.find("copy-all").bounds().size.height, gpui_kit::px(24.));
+            assert_eq!(window.find("add-row").bounds().size.height, gpui_kit::px(24.));
+            assert_eq!(window.find("add-row").label(), Some("Add row, a view can't be edited"));
+            let rail = window.find("rail-query").bounds().size;
+            assert_eq!((rail.width, rail.height), (gpui_kit::px(36.), gpui_kit::px(36.)));
+            assert!(harness::labels(window).iter().any(|l| l == "Copy all"), "its words are drawn");
+            assert!(window.find("shown").bounds().size.width > gpui_kit::px(0.), "a pressed hover-reveal button is drawn");
+        });
+        harness::act(cx, window, |window, cx| {
+            window.click("add-row", cx);
+            window.click("copy-all", cx);
+        });
+        assert_eq!(clicks.get(), 1);
+    }
+
+    /// An inline button can open a menu and tell its owner when it opens.
+    #[gpui_kit::test]
+    fn an_inline_button_opens_its_menu_and_says_so(cx: &mut TestAppContext) {
+        let open = Rc::new(Cell::new(false));
+        let seen = open.clone();
+        let window = harness::mount(cx, move |_, _| {
+            let seen = seen.clone();
+            IconButton::new("row-more", AppIcon::More, "More actions")
+                .dropdown_menu(|menu, _, _| menu.label("Open in a tab"))
+                .on_menu_open_change(move |now, _, _| seen.set(now))
+                .into_any_element()
+        });
+        harness::act(cx, window, |window, cx| window.click("row-more", cx));
+        assert!(open.get(), "the owner is told the menu opened");
+    }
+
+    /// The role decides the size: inline fits a 20 px line, a header
+    /// command is the 26 px control.
+    #[gpui_kit::test]
+    fn where_it_sits_decides_its_size(cx: &mut TestAppContext) {
+        let window = harness::mount(cx, |_, _| {
+            gpui_kit::div()
+                .child(IconButton::new("inline", AppIcon::Answer, "Exact answer"))
+                .child(IconButton::in_header("header", AppIcon::Release, "Release"))
+                .into_any_element()
+        });
+        harness::look(cx, window, |window, _| {
+            let (inline, header) = (window.find("inline").bounds().size, window.find("header").bounds().size);
+            assert!(inline.height < header.height, "inline {inline:?} is smaller than header {header:?}");
+            assert_eq!(inline.width, inline.height, "square");
+            assert_eq!(header.width, header.height, "square");
+        });
+    }
+
+    /// A reading button ignores clicks until it is done; the same button
+    /// not loading passes them on.
+    #[gpui_kit::test]
+    fn a_loading_button_ignores_clicks(cx: &mut TestAppContext) {
+        let clicks = Rc::new(Cell::new(0));
+        let seen = clicks.clone();
+        let window = harness::mount(cx, move |_, _| {
+            let (a, b) = (seen.clone(), seen.clone());
+            gpui_kit::div()
+                .child(IconButton::new("reading", AppIcon::Refresh, "Refresh").loading(true).on_click(move |_, _, _| a.set(a.get() + 10)))
+                .child(IconButton::new("idle", AppIcon::Refresh, "Refresh").loading(false).on_click(move |_, _, _| b.set(b.get() + 1)))
+                .into_any_element()
+        });
+        harness::act(cx, window, |window, cx| {
+            window.click("reading", cx);
+            window.click("idle", cx);
+        });
+        assert_eq!(clicks.get(), 1, "only the idle button was clicked through");
+    }
+
+    /// The bar role works the same: a reading bar button ignores clicks.
+    #[gpui_kit::test]
+    fn a_loading_bar_button_ignores_clicks(cx: &mut TestAppContext) {
+        let clicks = Rc::new(Cell::new(0));
+        let seen = clicks.clone();
+        let window = harness::mount(cx, move |_, _| {
+            let (a, b) = (seen.clone(), seen.clone());
+            gpui_kit::div()
+                .child(IconButton::in_bar("bar-reading", AppIcon::Refresh, "Refresh").loading(true).on_click(move |_, _, _| a.set(a.get() + 10)))
+                .child(IconButton::in_bar("bar-idle", AppIcon::Refresh, "Refresh").on_click(move |_, _, _| b.set(b.get() + 1)))
+                .into_any_element()
+        });
+        harness::act(cx, window, |window, cx| {
+            window.click("bar-reading", cx);
+            window.click("bar-idle", cx);
+        });
+        assert_eq!(clicks.get(), 1, "only the idle bar button was clicked through");
+    }
+
+    /// The name is plain words whatever the tooltip says: `named` wins, a
+    /// title-and-lines tooltip leaves the label (or why it is off) as the
+    /// name, and the bar role follows the same rule.
+    #[gpui_kit::test]
+    fn the_name_is_plain_words_apart_from_the_tooltip(cx: &mut TestAppContext) {
+        let window = harness::mount(cx, |_, _| {
+            gpui_kit::div()
+                .child(IconButton::new("wrap", AppIcon::WordWrap, "Word wrap").tooltip("Stop wrapping long lines").named("Word wrap"))
+                .child(IconButton::new("unnamed", AppIcon::WordWrap, "Word wrap").tooltip("Stop wrapping long lines"))
+                .child(IconButton::labelled("cancel-off", AppIcon::Stop, "Cancel").tooltip_lines("Cancel isn't available", [SharedString::from("Shop can't stop statements.")]).disabled_because("unavailable"))
+                .child(IconButton::labelled("settings", AppIcon::Settings, "Settings").tooltip_lines("Terminal settings for zsh", []).named("Terminal settings for zsh"))
+                .child(IconButton::in_bar("raw", AppIcon::RawText, "Raw").tooltip("Show the raw text").named("Raw results"))
+                .into_any_element()
+        });
+        harness::look(cx, window, |window, _| {
+            assert_eq!(window.find("wrap").label(), Some("Word wrap"));
+            assert_eq!(window.find("unnamed").label(), Some("Stop wrapping long lines"), "without `named` the tooltip is the name, as before");
+            assert_eq!(window.find("cancel-off").label(), Some("Cancel, unavailable"));
+            assert_eq!(window.find("settings").label(), Some("Terminal settings for zsh"));
+            assert_eq!(window.find("raw").label(), Some("Raw results"));
+        });
+    }
+
+    /// A pressed toggle tells assistive technology whether it is on; a button
+    /// that opens a menu, reports `expanded` or is a popover's trigger is not
+    /// a toggle, so pressed there says nothing extra.
+    #[gpui_kit::test]
+    fn pressed_says_whether_a_toggle_is_on(cx: &mut TestAppContext) {
+        use gpui_kit::component::Selectable as _;
+        let window = harness::mount(cx, |_, _| {
+            gpui_kit::div()
+                .child(IconButton::new("wrap-on", AppIcon::WordWrap, "Word wrap").pressed(true))
+                .child(IconButton::new("wrap-off", AppIcon::WordWrap, "Word wrap").pressed(false))
+                .child(IconButton::labelled("raw-on", AppIcon::RawText, "Raw").pressed(true))
+                .child(IconButton::in_rail("rail-on", AppIcon::Sidebar, "Sidebar").pressed(true))
+                .child(IconButton::new("menu-open", AppIcon::More, "More actions").pressed(true).dropdown_menu(|menu, _, _| menu.label("Open")))
+                .child(IconButton::new("disclosure", AppIcon::Answer, "Exact answer").pressed(true).expanded(true))
+                .child(IconButton::new("popover", AppIcon::Close, "Remove").selected(true))
+                .child(IconButton::new("plain", AppIcon::Close, "Close"))
+                .into_any_element()
+        });
+        harness::look(cx, window, |window, _| {
+            let on = |id: &'static str| window.find(id).checked();
+            assert_eq!((on("wrap-on"), on("wrap-off")), (Some(true), Some(false)));
+            assert_eq!((on("raw-on"), on("rail-on")), (Some(true), Some(true)));
+            assert_eq!(on("menu-open"), None, "open is not on");
+            assert_eq!(on("disclosure"), None, "it says expanded instead");
+            assert_eq!(on("popover"), None);
+            assert_eq!(on("plain"), None);
+        });
+    }
+
+    /// The labelled role's extras: a badge after the words stays inside the
+    /// button, an outlined one and one the Tab key passes by are still
+    /// clickable, and the badge's words are in the tree.
+    #[gpui_kit::test]
+    fn a_labelled_button_can_carry_a_badge_and_be_outlined(cx: &mut TestAppContext) {
+        let clicks = Rc::new(Cell::new(0));
+        let seen = clicks.clone();
+        let window = harness::mount_sized(cx, 520., 200., move |_, _| {
+            let seen = seen.clone();
+            gpui_kit::component::h_flex()
+                .gap(rems(8. / 15.))
+                .child(IconButton::labelled("settings", AppIcon::Settings, "Settings").badge("2 changed").pressed(false))
+                .child(IconButton::new("settings-narrow", AppIcon::Settings, "Settings").badge("2 changed"))
+                .child(IconButton::labelled("find-local", AppIcon::Search, "Find local databases").outline().on_click(move |_, _, _| seen.set(seen.get() + 1)))
+                .child(IconButton::labelled("scan-again", AppIcon::Refresh, "Scan again").outline().keep_focus_in_place())
+                .into_any_element()
+        });
+        harness::look(cx, window, |window, _| {
+            let button = window.find("settings").bounds();
+            let badge = window.find("settings-badge").bounds();
+            assert!(badge.size.width > gpui_kit::px(0.), "the badge is drawn");
+            assert!(badge.left() >= button.left() && badge.right() <= button.right(), "the badge {badge:?} is inside {button:?}");
+            assert!(window.find("settings-narrow-badge").bounds().size.width > gpui_kit::px(0.), "the icon-only form draws its badge too");
+            assert_eq!(window.find("find-local").bounds().size.height, gpui_kit::px(24.));
+            assert_eq!(window.find("scan-again").bounds().size.height, gpui_kit::px(24.));
+            assert!(harness::labels(window).iter().any(|l| l == "2 changed"), "the badge's words are drawn");
+        });
+        harness::act(cx, window, |window, cx| window.click("find-local", cx));
+        assert_eq!(clicks.get(), 1);
+    }
+}

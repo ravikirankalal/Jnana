@@ -37,7 +37,7 @@ use gpui_kit::component::button::{Button, ButtonCustomVariant, ButtonVariants as
 use gpui_kit::component::checkbox::Checkbox;
 use gpui_kit::component::highlighter::SyntaxHighlighter;
 use gpui_kit::component::input::{Editor, Input, Rope};
-use gpui_kit::component::menu::{ContextMenuExt as _, DropdownMenu as _, PopupMenu, PopupMenuItem};
+use gpui_kit::component::menu::{ContextMenuExt as _, PopupMenu, PopupMenuItem};
 use gpui_kit::base::InteractiveElementExt as _;
 use gpui_kit::base::ElementExt as _;
 use gpui_kit::component::scroll::{Scrollbar, ScrollbarMode};
@@ -49,6 +49,7 @@ use gpui_kit::{
 };
 use jnana_connections::ConnectionRegistry;
 use jnana_db::Engine;
+use jnana_ui::system::IconButton;
 use jnana_ui::{AgentTrigger, AppIcon};
 
 use super::words::{
@@ -91,8 +92,6 @@ const META_LEADING: f32 = 1.2;
 /// Prose (Jnana's sentences, titles): Inter 13/20.
 const PROSE_SIZE: f32 = 0.8667;
 const PROSE_LEADING: f32 = 1.3333;
-/// Tags (Dry run, Ran after your OK): Inter 11, weight 500.
-const TAG_SIZE: f32 = 0.7333;
 /// The margin column (the ledger): 132 px.
 const MARGIN_WIDTH: f32 = 8.8;
 /// The margin and its gap, in result characters (for the right-edge fade).
@@ -145,34 +144,6 @@ fn fold_margin(lines: Vec<AnyElement>, theme: &Theme) -> Option<AnyElement> {
     Some(meta_text(h_flex(), theme).flex_wrap().gap(rems(0.5)).items_center().text_color(theme.muted_foreground).children(parts).into_any_element())
 }
 
-/// A tag (Inter 11, 500, 18 high): outlined, dashed for a dry run, or
-/// filled with its tone's tint.
-pub(super) fn tag(text: impl Into<SharedString>, color: Hsla, fill: Option<Hsla>, dashed: bool, theme: &Theme) -> AnyElement {
-    let text: SharedString = text.into();
-    let t = h_flex()
-        .flex_none()
-        .h(rems(1.2))
-        .px(rems(0.4))
-        .items_center()
-        .rounded(theme.radius)
-        .font_family(theme.font_family.clone())
-        .text_size(rems(TAG_SIZE))
-        .font_weight(FontWeight::MEDIUM)
-        .text_color(color)
-        .child(text);
-    match fill {
-        Some(bg) => t.bg(bg),
-        None => t.border_1().border_color(color.opacity(0.5)).when(dashed, |d| d.border_dashed()),
-    }
-    .into_any_element()
-}
-
-/// A hollow ring: the strip's agent-gone mark, recoloured muted (waiting
-/// is two bars now, [`waiting_mark`]).
-fn hollow_ring(theme: &Theme) -> gpui_kit::Div {
-    div().flex_none().size(rems(0.4667)).rounded_full().border_1().border_color(theme.warning)
-}
-
 /// Waiting for you (ER5, ST22): two still ochre bars, never a ring, so it
 /// never reads as Uncommitted's ○ or the spinner.
 fn waiting_mark() -> jnana_ui::StateMark {
@@ -195,13 +166,7 @@ fn txn_mark(state: block::TxnState) -> jnana_ui::MarkKind {
 /// The row the Commit bar sits under: the transaction's last block (the one
 /// that opened it, `from`, or any after it), else the last block.
 pub(crate) fn txn_last_block(from: Option<u64>, blocks: &[Block]) -> Option<u64> {
-    // Live QA (13 Dec, option 3): an agent's dry run inside the user's
-    // transaction is rolled back to its savepoint, so it is no row of the
-    // transaction: the bar stays under the user's own last block.
-    let dry = |x: &Block| x.agent.as_ref().is_some_and(|a| a.dry_run);
-    from.and_then(|b| blocks.iter().rev().find(|x| x.id >= b && !dry(x)).or_else(|| blocks.iter().rev().find(|x| x.id >= b)))
-        .or(blocks.last())
-        .map(|b| b.id)
+    from.and_then(|b| blocks.iter().rev().find(|x| x.id >= b)).or(blocks.last()).map(|b| b.id)
 }
 
 fn cursor_mark(color: Hsla, strong: bool) -> gpui_kit::Div {
@@ -374,31 +339,31 @@ impl TerminalTab {
         // host and pid clip before the controls do.
         // Phase 18 (1): the same content, quieter: Inter 12 on the title
         // bar, 32 high.
-        h_flex()
-            .h(rems(2.1333))
+        // Board "bands-notes-segments": a plain header band (the panel's
+        // surface, not the title bar's fill); the quiet type is set here.
+        div()
             .flex_none()
-            .px_4()
-            .gap_3()
-            .bg(theme.title_bar)
-            .border_b_1()
-            .border_color(theme.border)
+            .w_full()
             .font_family(theme.font_family.clone())
             .text_size(rems(META_SIZE))
             .text_color(theme.muted_foreground)
             .child(
-                h_flex()
-                    .flex_none()
-                    .gap_1p5()
-                    .child(jnana_ui::status::StatusMark::new(shared))
-                    .child(div().whitespace_nowrap().text_color(word).font_weight(FontWeight::MEDIUM).child(status)),
+                jnana_ui::system::Band::header("terminal-header")
+                    .child(
+                        h_flex()
+                            .flex_none()
+                            .gap_1p5()
+                            .child(jnana_ui::status::StatusMark::new(shared))
+                            .child(div().whitespace_nowrap().text_color(word).font_weight(FontWeight::MEDIUM).child(status)),
+                    )
+                    .child(h_flex().flex_1().min_w_0().overflow_hidden().gap_3().children(items.into_iter().map(|i| div().flex_none().whitespace_nowrap().child(i))))
+                    .when(self.held, |d| {
+                        d.child(Button::new("terminal-connect").label("Connect").small().primary().on_click(cx.listener(|this, _, window, cx| this.connect(window, cx))))
+                    })
+                    .when_some(txn, |d, (text, color)| d.child(div().whitespace_nowrap().text_color(color).child(text)))
+                    .when(production, |d| d.child(jnana_ui::system::Tag::new("Production").tone(jnana_ui::Tone::Danger)))
+                    .child(self.render_settings_button(cx)),
             )
-            .child(h_flex().flex_1().min_w_0().overflow_hidden().gap_3().children(items.into_iter().map(|i| div().flex_none().whitespace_nowrap().child(i))))
-            .when(self.held, |d| {
-                d.child(Button::new("terminal-connect").label("Connect").small().primary().on_click(cx.listener(|this, _, window, cx| this.connect(window, cx))))
-            })
-            .when_some(txn, |d, (text, color)| d.child(div().whitespace_nowrap().text_color(color).child(text)))
-            .when(production, |d| d.child(tag("Production", theme.danger, Some(jnana_ui::Tone::Danger.tint(cx)), false, theme)))
-            .child(self.render_settings_button(cx))
     }
 
     /// A statement's colours, made once per text and theme.
@@ -560,7 +525,6 @@ impl TerminalTab {
         let theme = cx.theme();
         let selected = self.selected == Some(ix);
         let by = block.by();
-        let dry_run = block.agent.as_ref().is_some_and(|a| a.dry_run);
         let narrow = self.narrow();
         let margin = self.block_margin(ix, block, by, kinds, gate.is_some(), cx);
         // Phase 19: every write keeps a side bar at the margin's edge.
@@ -573,12 +537,11 @@ impl TerminalTab {
         let (query_size, query_h) = query_type(theme);
         // Canvas P8, P12–P14, P25, TX4, WR4: a line that isn't one of the
         // statements as typed (a joined BEGIN or end, a line Jnana added for
-        // an agent: the COMMIT after an allowed write, a dry run's BEGIN,
-        // preview SELECT and ROLLBACK, its savepoint lines) ends with a
+        // an agent: the COMMIT after an allowed write) ends with a
         // `-- who · when` comment. Sent on purpose (typed, the Commit bar,
         // the agent's own): highlighted SQL, the comment italic. Sent by
         // Jnana on its own: the whole line faded.
-        let notes: Vec<Option<block::LineNote>> = block.input.split('\n').enumerate().map(|(li, text)| block.line_note(li, text)).collect();
+        let notes: Vec<Option<block::LineNote>> = block.input.split('\n').map(|text| block.line_note(text)).collect();
         let shown = block.input_with_notes();
         let lines: Vec<&str> = shown.split('\n').collect();
         let styles = self.sql_styles(&shown, theme);
@@ -772,11 +735,7 @@ impl TerminalTab {
                         }),
                 )
                 .child(
-                    Button::new(("terminal-block-more", block_id as usize))
-                        .ghost()
-                        .xsmall()
-                        .icon(Icon::new(AppIcon::More))
-                        .accessibility_label("More")
+                    IconButton::new(format!("terminal-block-more-{block_id}"), AppIcon::More, "More")
                         .dropdown_menu(move |menu, window, cx| copy_menu(menu, more_tab.clone(), ix, format, has_table, has_sql, menu_block, rename, window, cx)),
                 )
         });
@@ -784,7 +743,7 @@ impl TerminalTab {
         // title bar's surface with a hairline, radius 6, 12 px in; the row
         // count, Show more and Time: inside it. Errors on a danger tint
         // (mono kept, so the caret lines up), refusals ochre, a cancelled
-        // or dry run dashed. A wide result scrolls sideways on its own, with
+        // run dashed. A wide result scrolls sideways on its own, with
         // the kit's scrollbar and a fade at the right edge.
         let has_output = shaped.is_some() || !lines.is_empty() || hidden > 0;
         let surface = has_output.then(|| {
@@ -797,7 +756,7 @@ impl TerminalTab {
                 Some(t) => (t.faint(cx), t.line(cx)),
                 None => (theme.title_bar, theme.border),
             };
-            let dashed = dry_run || block.mark == Mark::Cancelled;
+            let dashed = block.mark == Mark::Cancelled;
             // Wider than the body (the margin aside): fade the right edge.
             let room = self.columns.saturating_sub(if narrow { 6 } else { MARGIN_COLUMNS });
             let wide = self.columns > 0 && widest > room;
@@ -983,20 +942,7 @@ impl TerminalTab {
         };
         // The terminal's own keys, which the key-hint bar used to show, as
         // keycaps (phase 18, 11).
-        let keycap = |k: String| {
-            div()
-                .flex_none()
-                .h(rems(1.0667))
-                .px(rems(0.2667))
-                .flex()
-                .items_center()
-                .rounded(theme.radius)
-                .border_1()
-                .border_color(theme.border)
-                .text_size(rems(TAG_SIZE))
-                .font_weight(FontWeight::MEDIUM)
-                .child(k)
-        };
+        let keycap = |k: String| jnana_ui::system::Keycap::text(k);
         let keys = [
             ("↵".to_string(), "runs a complete statement"),
             (key("⌃R", "Ctrl+R"), "history"),
@@ -1321,10 +1267,9 @@ impl TerminalTab {
             .filter_map(|p| match p.kind {
                 PillKind::Txn => {
                     let tone = if p.tone == Tone::Failed { jnana_ui::Tone::Danger } else { jnana_ui::Tone::Warning };
-                    let color = if p.tone == Tone::Failed { theme.danger } else { theme.warning };
-                    Some(tag(p.text.clone(), color, Some(tone.tint(cx)), false, theme))
+                    Some(jnana_ui::system::Tag::new(p.text.clone()).tone(tone).into_any_element())
                 }
-                PillKind::Production => Some(tag("prod", theme.danger, Some(jnana_ui::Tone::Danger.tint(cx)), false, theme)),
+                PillKind::Production => Some(jnana_ui::system::Tag::new("prod").tone(jnana_ui::Tone::Danger).into_any_element()),
                 _ => None,
             })
             .collect();
@@ -1530,17 +1475,8 @@ impl TerminalTab {
         let has_table = block.table.is_some();
         let copied = self.just_copied(block.id);
         let main = match copied {
-            Some(f) => Button::new(("terminal-result-copy", id))
-                .ghost()
-                .xsmall()
-                .icon(Icon::new(AppIcon::Copied).text_color(theme.success))
-                .child(div().text_color(theme.success).child(format!("Copied as {}", f.label())))
-                .accessibility_label(format!("Copied as {}", f.label())),
-            None => Button::new(("terminal-result-copy", id))
-                .ghost()
-                .xsmall()
-                .icon(Icon::new(AppIcon::Copy))
-                .accessibility_label(format!("Copy result as {}", format.label()))
+            Some(f) => IconButton::labelled(format!("terminal-result-copy-{id}"), AppIcon::Copied, format!("Copied as {}", f.label())).tone(jnana_ui::Tone::Success),
+            None => IconButton::new(format!("terminal-result-copy-{id}"), AppIcon::Copy, format!("Copy result as {}", format.label()))
                 .tooltip(format!("Copy as {} · {}", format.label(), key("⌘C", "Ctrl+C"))),
         }
         .on_click(cx.listener(move |this, _, _, cx| {
@@ -1548,11 +1484,7 @@ impl TerminalTab {
             this.copy_result(ix, cx);
         }));
         let menu_tab = cx.weak_entity();
-        let caret = Button::new(("terminal-result-copy-format", id))
-            .ghost()
-            .xsmall()
-            .icon(Icon::new(AppIcon::Expanded))
-            .accessibility_label("Copy format")
+        let caret = IconButton::new(format!("terminal-result-copy-format-{id}"), AppIcon::Expanded, "Copy format")
             .dropdown_menu(move |mut menu, _, _| {
                 for f in CopyFormat::ALL {
                     let tab = menu_tab.clone();
@@ -1675,7 +1607,7 @@ impl TerminalTab {
     ///   carries a status.
     /// - State: the glyph and words ([`Self::block_status`]).
     ///
-    /// The step line and the Dry run, Ran after your OK and Always allowed
+    /// The step line and the Ran after your OK and Always allowed
     /// tags are gone: the line under the result says them.
     ///
     /// - Waiting (phase 18, 13 Dec, the user's call): a block with a

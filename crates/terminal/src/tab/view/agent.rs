@@ -236,7 +236,7 @@ impl TerminalTab {
                 .bg(theme.title_bar)
                 .font_family(theme.font_family.clone())
                 .text_size(rems(META_SIZE))
-                .when(copy.gone, |d| d.child(hollow_ring(theme).border_color(theme.muted_foreground)))
+                .when(copy.gone, |d| d.child(jnana_ui::StatusDot::new(jnana_ui::Tone::Muted).ring()))
                 .children(mark.map(|m| div().flex_none().child(m)))
                 // Phase 19 (canvas P8, WR1): the agent's own Autocommit mode
                 // here, a quiet word next to its name.
@@ -293,20 +293,19 @@ impl TerminalTab {
                 .child({
                     let (show, release) = (cx.entity().downgrade(), cx.entity().downgrade());
                     let holds = self.memory.holds;
-                    Button::new("agent-strip-more")
-                        .ghost()
-                        .xsmall()
-                        .icon(Icon::new(AppIcon::More))
-                        .accessibility_label(format!("More for {name}"))
-                        .dropdown_menu(move |menu, _, _| {
+                    IconButton::new("agent-strip-more", AppIcon::More, format!("More for {name}"))
+                        .dropdown_menu(move |menu, _, cx| {
                             let (show, release) = (show.clone(), release.clone());
                             menu.item(PopupMenuItem::new("Show on the Agent page").on_click(move |_, _, cx| {
                                 _ = show.update(cx, |_, cx| cx.emit(TerminalEvent::ShowOnAgentPage));
                             }))
                             .when(holds, |menu| {
-                                menu.separator().item(jnana_ui::agent_status::release_menu_item(move |_, _, cx| {
-                                    _ = release.update(cx, |_, cx| cx.emit(TerminalEvent::RequestRelease));
-                                }))
+                                menu.separator().item(jnana_ui::agent_status::release_menu_item(
+                                    move |_, _, cx| {
+                                        _ = release.update(cx, |_, cx| cx.emit(TerminalEvent::RequestRelease));
+                                    },
+                                    cx,
+                                ))
                             })
                         })
                 })

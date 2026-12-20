@@ -175,4 +175,22 @@ mod tests {
         console.restore(back.console.unwrap());
         assert_eq!(console.changed_count(), 0);
     }
+
+    /// A block saved while dry runs existed carries `"dry_run": true` on its
+    /// agent. It still loads, and draws as an ordinary statement with
+    /// Jnana's added lines noted, with no dry-run flag left to show.
+    #[test]
+    fn an_old_dry_run_block_loads_as_a_plain_statement() {
+        let mut block = Block::new(1, "UPDATE t SET a = 1;".into(), "BEGIN;\nUPDATE t SET a = 1;\nROLLBACK;".into());
+        block.agent = Some(serde_json::from_str(r#"{"name":"Claude","reason":"try it","added":["BEGIN;","ROLLBACK;"]}"#).unwrap());
+        let mut json = serde_json::to_value(Saved { blocks: vec![block], ..Saved::default() }).unwrap();
+        json["blocks"][0]["agent"]["dry_run"] = serde_json::Value::Bool(true);
+        let saved: Saved = serde_json::from_slice(&serde_json::to_vec(&json).unwrap()).expect("an old file loads");
+        let block = &saved.blocks[0];
+        assert_eq!(block.agent.as_ref().map(|a| a.name.as_str()), Some("Claude"));
+        let drawn = block.input_with_notes();
+        assert!(drawn.contains("BEGIN;  -- sent by Jnana"), "{drawn}");
+        assert!(drawn.contains("ROLLBACK;  -- rolled back by Jnana"), "{drawn}");
+        assert!(!drawn.to_lowercase().contains("dry"), "{drawn}");
+    }
 }

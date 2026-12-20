@@ -27,8 +27,9 @@ use gpui_kit::component::menu::{ContextMenuExt as _, PopupMenuItem};
 use crate::profiles::group_label;
 use jnana_db::{ConnectionProfile, Engine};
 use jnana_ui::actions::NewConnection;
-use jnana_ui::Shortcut;
+use jnana_ui::{AppIcon, Shortcut};
 use jnana_ui::intent::Intent;
+use jnana_ui::system::{IconButton, SectionHeader, StatusDot, Tone};
 use uuid::Uuid;
 
 use crate::dialog::{Entry, Mode, open_connection_dialog, open_with};
@@ -595,11 +596,7 @@ impl StartView {
                         .on_click(cx.listener(move |_, _, _, cx| cx.emit(Intent::CompareConnections { a, b }))),
                 )
                 .child(
-                    Button::new("start-twin-dismiss")
-                        .ghost()
-                        .xsmall()
-                        .icon(IconName::Close)
-                        .accessibility_label("Dismiss")
+                    IconButton::new("start-twin-dismiss", AppIcon::Close, "Dismiss")
                         .on_click(cx.listener(|this, _, _, cx| {
                             this.notice_hidden = true;
                             cx.notify();
@@ -624,7 +621,7 @@ impl StartView {
                 .rounded(theme.radius)
                 .bg(theme.warning.opacity(0.1))
                 .text_sm()
-                .child(div().flex_none().size(rems(0.5)).rounded_full().bg(theme.warning))
+                .child(StatusDot::new(Tone::Warning))
                 .child(div().flex_1().min_w_0().child(text))
                 .child(
                     Button::new("start-check-again")
@@ -902,38 +899,20 @@ impl StartView {
 
     /// A group's heading: fold mark, name, count; right-click for Rename,
     /// Ungroup, Delete. Click folds and unfolds.
-    fn render_group_header(&self, section: &GroupSection, cx: &mut Context<Self>) -> AnyElement {
-        let theme = cx.theme().clone();
+    fn render_group_header(&self, section: &GroupSection, _cx: &mut Context<Self>) -> AnyElement {
         let label = section.group.as_deref().map(group_label).unwrap_or_else(|| "No group".into());
         let id_text = section.group.clone().unwrap_or_else(|| "none".into());
         let path = section.group.clone();
         let fold_path = path.clone();
-        let folded = section.folded;
-        let header = h_flex()
-            .id(ElementId::Name(format!("start-group-{id_text}").into()))
-            .test_support()
-            .gap_1p5()
-            .px_2p5()
-            .pt_2()
-            .pb_1()
-            .text_xs()
-            .when(path.is_some(), |h| {
-                h.cursor_pointer()
-                    .hover(|s| s.bg(theme.list_hover))
-                    .on_click(move |_, _, cx| {
-                        if let Some(g) = &fold_path {
-                            ProfileStore::global(cx).update(cx, |s, cx| s.set_folded(g, !folded, cx));
-                        }
-                    })
-            })
-            .child(
-                div()
-                    .w(rems(0.75))
-                    .text_color(theme.muted_foreground)
-                    .child(if path.is_none() { "" } else if folded { "▸" } else { "▾" }),
-            )
-            .child(div().font_weight(FontWeight::MEDIUM).child(label))
-            .child(div().text_color(theme.muted_foreground).child(section.total.to_string()));
+        let header_id = format!("start-group-{id_text}");
+        // "No group" is not a group: no chevron, nothing to fold.
+        let title = SectionHeader::new(format!("{header_id}-title"), label).meta(section.total.to_string());
+        let title = match fold_path {
+            Some(g) => title.foldable(section.folded, move |to_folded, _, cx| ProfileStore::global(cx).update(cx, |s, cx| s.set_folded(&g, to_folded, cx))),
+            None => title,
+        };
+        // The wrapper carries the id and the right-click menu; the header is the fold target.
+        let header = div().id(ElementId::Name(header_id.into())).test_support().w_full().child(title);
         match path {
             Some(g) => header
                 .context_menu(move |menu, _, _| {

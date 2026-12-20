@@ -27,7 +27,7 @@ use gpui_kit::{
 use jnana_connections::{ConnStatus, ConnectionRegistry, SessionKey, SessionNotice};
 use jnana_db::{Epoch, Gated, InFlight, Lease, Outcome, ReconnectMode, RollbackCause, RunRequest, StatementResult, TxnId};
 use jnana_ui::AppIcon;
-use jnana_ui::system::TxnEnding;
+use jnana_ui::system::{Band, TxnEnding};
 
 use super::{Message, OutputBody, QueryTab, RunKind, Tone};
 use crate::messages;
@@ -864,21 +864,15 @@ impl QueryTab {
         let rollback = transactions.clone();
         let commit = transactions.clone();
         Some(
-            h_flex()
+            div()
                 .id("commit-strip")
                 .test_support()
                 .role(gpui_kit::Role::Alert)
                 .aria_label(SharedString::from(line.clone()))
                 .flex_none()
-                // 40px as drawn, on the 15px base.
-                .h(rems(2.6667))
-                .px_3()
-                .gap_3()
-                .text_xs()
+                .w_full()
                 .text_color(theme.foreground)
-                .bg(jnana_ui::tokens::warning_tint(cx))
-                .border_b_1()
-                .border_color(theme.border)
+                .child(Band::sub_header("commit-strip-band").tone(jnana_ui::Tone::Warning)
                 .child(
                     h_flex()
                         .min_w_0()
@@ -925,7 +919,7 @@ impl QueryTab {
                         .flex_none()
                         .text_color(theme.muted_foreground)
                         .children(remaining.map(|left| SharedString::from(txn::countdown_label(left)))),
-                )
+                ))
                 .into_any_element(),
         )
     }
@@ -947,24 +941,15 @@ impl QueryTab {
         let has_txn = matches!(strip, LostStrip::Lost { txn: Some(_), .. });
         let dismissable = !matches!(strip.action(), Some(_));
         Some(
-            h_flex()
+            div()
                 .id("lost-strip")
                 .test_support()
                 .role(if info { gpui_kit::Role::Status } else { gpui_kit::Role::Alert })
                 .aria_label(SharedString::from(format!("{bold} {text}")))
                 .flex_none()
-                .items_center()
-                .gap(rems(0.6667))
-                // At least 40px as drawn, growing with the text.
-                .min_h(rems(2.6667))
-                .py_2()
-                .pl_3()
-                .pr_2()
-                .text_xs()
+                .w_full()
                 .text_color(theme.foreground)
-                .bg(if info { jnana_ui::tokens::primary_tint(cx) } else { jnana_ui::tokens::danger_tint(cx) })
-                .border_b_1()
-                .border_color(theme.border)
+                .child(Band::sub_header("lost-strip-band").tone(if info { jnana_ui::Tone::Info } else { jnana_ui::Tone::Danger })
                 .child(
                     Icon::new(if info { AppIcon::Info } else { AppIcon::Error })
                         .small()
@@ -1007,15 +992,11 @@ impl QueryTab {
                         }))
                         .when(dismissable, |row| {
                             row.child(
-                                Button::new("lost-strip-dismiss")
-                                    .ghost()
-                                    .xsmall()
-                                    .icon(AppIcon::Close)
-                                    .accessibility_label("Dismiss")
+                                jnana_ui::IconButton::new("lost-strip-dismiss", AppIcon::Close, "Dismiss")
                                     .on_click(cx.listener(|this, _, _, cx| this.dismiss_lost_strip(cx))),
                             )
                         }),
-                )
+                ))
                 .into_any_element(),
         )
     }
@@ -1172,33 +1153,25 @@ impl QueryTab {
         let text = self.merge_note.clone()?;
         let theme = cx.theme().clone();
         Some(
-            h_flex()
+            div()
                 .id("merge-notice")
                 .test_support()
                 .role(gpui_kit::Role::Status)
                 .aria_label(text.clone())
                 .flex_none()
-                .justify_between()
-                .gap_2()
-                .h(rems(2.2667))
-                .pl_3()
-                .pr_1p5()
-                .text_xs()
+                .w_full()
                 .text_color(theme.foreground)
-                .bg(jnana_ui::tokens::primary_tint(cx))
-                .border_b_1()
-                .border_color(theme.border)
-                .child(div().min_w_0().truncate().child(text))
                 .child(
-                    Button::new("merge-notice-dismiss")
-                        .ghost()
-                        .xsmall()
-                        .icon(AppIcon::Close)
-                        .accessibility_label("Dismiss")
-                        .on_click(cx.listener(|this, _, _, cx| {
-                            this.merge_note = None;
-                            cx.notify();
-                        })),
+                    Band::sub_header("merge-notice-band")
+                        .tone(jnana_ui::Tone::Info)
+                        .child(div().flex_1().min_w_0().truncate().child(text))
+                        .child(
+                            jnana_ui::IconButton::new("merge-notice-dismiss", AppIcon::Close, "Dismiss")
+                                .on_click(cx.listener(|this, _, _, cx| {
+                                    this.merge_note = None;
+                                    cx.notify();
+                                })),
+                        ),
                 )
                 .into_any_element(),
         )
@@ -1210,25 +1183,18 @@ impl QueryTab {
         let text = self.notice.clone()?;
         let theme = cx.theme().clone();
         Some(
-            h_flex()
+            div()
                 .id("session-notice")
                 .test_support()
                 .role(gpui_kit::Role::Status)
                 .aria_label(text.clone())
                 .flex_none()
-                .justify_between()
-                .gap_2()
-                // 34px as drawn.
-                .h(rems(2.2667))
-                .pl_3()
-                .pr_1p5()
-                .text_xs()
+                .w_full()
                 .text_color(theme.foreground)
-                .bg(jnana_ui::tokens::primary_tint(cx))
-                .border_b_1()
-                .border_color(theme.border)
+                .child(Band::sub_header("session-notice-band").tone(jnana_ui::Tone::Info)
                 .child(
                     h_flex()
+                        .flex_1()
                         .min_w_0()
                         .gap_2()
                         .child(Icon::new(AppIcon::Reconnect).small().text_color(theme.primary))
@@ -1246,14 +1212,10 @@ impl QueryTab {
                                 .on_click(cx.listener(|this, _, window, cx| this.run_again(window, cx))),
                         )
                         .child(
-                            Button::new("session-notice-dismiss")
-                                .ghost()
-                                .xsmall()
-                                .icon(AppIcon::Close)
-                                .accessibility_label("Dismiss")
+                            jnana_ui::IconButton::new("session-notice-dismiss", AppIcon::Close, "Dismiss")
                                 .on_click(cx.listener(|this, _, _, cx| this.dismiss_session_notice(cx))),
                         ),
-                )
+                ))
                 .into_any_element(),
         )
     }

@@ -24,6 +24,7 @@
 pub mod agents;
 pub mod bind;
 pub mod catalog;
+pub mod commits;
 pub mod connect;
 pub mod console;
 pub mod engine;
@@ -41,7 +42,6 @@ pub mod parse;
 pub mod meta;
 pub mod names;
 pub mod plan;
-pub mod preview;
 pub mod pool;
 mod activity;
 mod connection;
@@ -59,7 +59,6 @@ pub mod stream;
 pub mod tns;
 pub mod tls;
 pub mod safety;
-pub mod savepoint;
 pub mod session;
 pub mod ssh;
 mod url;
@@ -94,7 +93,7 @@ pub use store::{
 };
 pub use connect::{ConnectError, ConnectErrorKind, DatabaseInfo, Fix, SchemaInfo, Stage, StageState};
 pub use safety::{CheckKind, StatementClass, check_kind};
-pub use savepoint::{DRY_RUN_SAVEPOINT, commits_implicitly, savepoint_release, savepoint_wrap};
+pub use commits::commits_implicitly;
 pub use session::{
     Clock, Epoch, InFlight, Link, LostTxn, RollbackCause, RunId, SessionEvent, SessionEvents, SessionSnapshot,
     SystemClock, TxnError, TxnId, TxnInfo, TxnOrigin, Writes,

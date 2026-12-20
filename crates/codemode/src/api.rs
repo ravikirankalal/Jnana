@@ -57,8 +57,8 @@ const CODEMODE_FNS: &[(&str, &str, &str)] = &[
     ),
     (
         "save",
-        "save(name: string, a: { description: string }): Promise<{ status: \"saved\" | \"replaced\"; name: string }>",
-        "Saves this run's code under a name, for any agent to run again with codemode.run. Saving under an existing name replaces it. At most 64 KB each and 200 pieces.",
+        "save(name: string, a: { code: string; description: string }): Promise<{ status: \"saved\" | \"replaced\"; name: string; replaced: boolean; bytes: number; lines: number }>",
+        "Saves `code` (the source of an async arrow function, as a string; never this run's own code) under a name, for any agent to run again with codemode.run. Saving under an existing name replaces it, and the answer says so. At most 64 KB each and 200 pieces.",
     ),
     (
         "run",

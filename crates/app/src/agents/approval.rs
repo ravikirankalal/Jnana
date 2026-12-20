@@ -1,7 +1,10 @@
 //! Ask before writes (issue #85; phase 19): on a connection whose access is
 //! Ask before writes, the agent's `run` of a write waits in the agent's
-//! terminal for Allow or Deny. Reads run at once. No automatic dry
-//! run (live QA 13 Dec, the user's call): the agent may call dry_run itself.
+//! terminal for Allow or Deny. Reads run at once. Nothing of the agent's
+//! runs before the user's answer: the card is the only decision.
+//!
+//! Not here: how the write then runs and what the agent is told of it
+//! (`tools`), or a file's own questions (`file_tools::confirm`).
 
 use std::collections::HashMap;
 use std::time::{Duration, Instant};
@@ -32,18 +35,17 @@ pub(super) enum Approval {
     /// "you typed shop-pg"); `commit`: add a COMMIT (Production that
     /// confirms commits: one step, no Commit bar after).
     /// `kind`: the write's kind, for the answer's `by: "user_on_card"`;
-    /// `dry`: its dry run (step, block, rows), as Allowed; `always_since`:
-    /// the card's Always allow was chosen, since then (live retest 5: card
-    /// answers said neither). The card never carries Jnana's safety
-    /// question: those never ask on an agent's statement (the user, 16 Dec).
-    /// `autocommit`: the card's Autocommit tick as the user left it (board
-    /// WC): it decided `commit`; `None` when the card had none.
-    Approved { how: String, commit: bool, kind: Option<jnana_db::AllowKind>, dry: Option<Value>, always_since: Option<String>, autocommit: Option<bool> },
+    /// `always_since`: the card's Always allow was chosen, since then (live
+    /// retest 5: card answers said neither). The card never carries Jnana's
+    /// safety question: those never ask on an agent's statement (the user,
+    /// 16 Dec). `autocommit`: the card's Autocommit tick as the user left
+    /// it (board WC): it decided `commit`; `None` when the card had none.
+    Approved { how: String, commit: bool, kind: Option<jnana_db::AllowKind>, always_since: Option<String>, autocommit: Option<bool> },
     /// The user's Always allow for this agent's `kind` here (canvas
-    /// agent-allow): its dry run passed (none for a file) and it runs
-    /// without a question, marked "Always allowed" (`how`), and its answer
-    /// says `by: "always_allow"`. `since`: when the user chose it.
-    AlwaysAllowed { how: String, kind: jnana_db::AllowKind, since: String, dry: Option<Value> },
+    /// agent-allow): it runs without a question, marked "Always allowed"
+    /// (`how`), and its answer says `by: "always_allow"`. `since`: when the
+    /// user chose it.
+    AlwaysAllowed { how: String, kind: jnana_db::AllowKind, since: String },
     /// Declined or not answered: the agent's reply, nothing ran.
     Stopped(Value),
 }
@@ -230,11 +232,10 @@ pub(super) fn jnana_commits(sql: &str, engine: jnana_db::Engine, confirms_commit
 }
 
 /// What the agent asked for, for a card that ended without running it:
-/// the write, its kind, and its dry run when there was one.
+/// the write and its kind.
 struct Asked<'a> {
     sql: &'a str,
     kind: Option<jnana_db::AllowKind>,
-    dry: Option<&'a Value>,
 }
 
 fn stopped(tab: &Entity<TerminalTab>, answer: Option<ApprovalAnswer>, what: &str, asked: Asked<'_>, cx: &mut AsyncApp) -> Approval {
@@ -246,15 +247,12 @@ fn stopped(tab: &Entity<TerminalTab>, answer: Option<ApprovalAnswer>, what: &str
     // 5: Don't run said only "declined").
     let transaction = cx.update(|cx| super::tools::transaction_in(tab.read(cx), cx)).unwrap_or_else(|| json!({ "open": false }));
     let mut out = match answer {
-        Some(_) => {
-            let after = if asked.dry.is_some() { " after a dry run" } else { "" };
-            json!({
-                "status": "declined",
-                "by": "user_on_card",
-                "card": what,
-                "message": format!("You were asked on the card{after}; the user chose Deny on it. Nothing was written."),
-            })
-        }
+        Some(_) => json!({
+            "status": "declined",
+            "by": "user_on_card",
+            "card": what,
+            "message": "You were asked on the card; the user chose Deny on it. Nothing was written.",
+        }),
         None => {
             cx.update(|cx| tab.update(cx, |tab, cx| tab.withdraw_approval(cx)));
             json!({ "status": "no_answer", "card": what, "message": "The user didn't answer in 10 minutes. Nothing ran." })
@@ -263,23 +261,7 @@ fn stopped(tab: &Entity<TerminalTab>, answer: Option<ApprovalAnswer>, what: &str
     // Master query list C6 (13 Dec): a denied code block said kind null.
     // 16 Dec (the user): a code block is a write like any other.
     out["kind"] = json!(asked.kind.unwrap_or(jnana_db::AllowKind::Writes).word());
-    // The dry run happened (its own step and block, rolled back); null when
-    // the user said no before it.
-    out["dry_run"] = asked.dry.cloned().map_or(Value::Null, |mut d| {
-        if d["status"] != "rolled_back" {
-            return d;
-        }
-        d["message"] = json!(format!(
-            "Jnana dry-ran it first in its own step and block ({}); it was rolled back, so it changed nothing.",
-            match (d["step"].as_u64(), d["block"].as_u64()) {
-                (Some(s), Some(b)) => format!("step {s}, block {b}"),
-                (None, Some(b)) => format!("block {b}"),
-                _ => "before the card".into(),
-            }
-        ));
-        d
-    });
-    out["step"] = asked.dry.and_then(|d| d.get("step").cloned()).unwrap_or(Value::Null);
+    out["step"] = Value::Null;
     out["transaction"] = transaction;
     out["not_run"] = json!([asked.sql.trim()]);
     Approval::Stopped(out)
@@ -316,16 +298,15 @@ pub(super) async fn approve(
     // holds nothing back: its writes go in it, asked as usual.
     let (check, txn_open, engine) =
         cx.update(|cx| (tab.read(cx).check_writes(sql, cx), tab.read(cx).txn(cx).is_some() && tab.read(cx).agent_own_txn().is_none(), tab.read(cx).engine()));
-    // A caller that can't dry-run what it runs (a file's writes) says why:
-    // asked always, like procedural code.
-    let forced = args.get("_no_dry_run").and_then(Value::as_str).map(str::to_string);
+    // A file's writes are asked always, like procedural code.
+    let file_writes = args.get("_file_writes").and_then(Value::as_bool).unwrap_or(false);
     // Procedural code may write whatever its statements say: asked always.
-    if !check.writes && forced.is_none() && procedural_reason(sql, engine).is_none() {
+    if !check.writes && !file_writes && !holds_procedural_code(sql, engine) {
         return Ok(Approval::NotNeeded);
     }
     // Its only "writes" are statements no server can parse: no card, the
     // server's syntax error comes back.
-    if forced.is_none() && procedural_reason(sql, engine).is_none() {
+    if !file_writes && !holds_procedural_code(sql, engine) {
         let statements = jnana_db::sql::split_statements(sql, engine);
         let writes: Vec<&String> = statements.iter().filter(|s| jnana_db::safety::is_write(s, engine)).collect();
         if !writes.is_empty() && writes.iter().all(|s| unparsable(s, engine) || transaction_control(s, engine)) {
@@ -339,16 +320,14 @@ pub(super) async fn approve(
         let title = cx.update(|cx| tab.read(cx).title().to_string());
         return Err(second_held_write(&title));
     }
-    // Live QA (13 Dec, the user's call): no automatic dry run, anywhere. The
-    // card asks only who, what kind and where; the agent may still call
-    // dry_run itself, which the user sees as its own step.
+    // The card asks only who, what kind and where; nothing runs before it.
     // Always allow (canvas agent-allow): the user's choice for this agent's
     // writes here, Production too, code blocks too (16 Dec: a code block
     // is a write, no type of its own).
     let always = cx.update(|cx| {
         let agent = who.clone()?;
-        // A file's writes (`_no_dry_run`) and code blocks are writes too.
-        let kind = jnana_db::AllowKind::of_script(sql, engine).or_else(|| (forced.is_some() || procedural_reason(sql, engine).is_some()).then_some(jnana_db::AllowKind::Writes))?;
+        // A file's writes (`_file_writes`) and code blocks are writes too.
+        let kind = jnana_db::AllowKind::of_script(sql, engine).or_else(|| (file_writes || holds_procedural_code(sql, engine)).then_some(jnana_db::AllowKind::Writes))?;
         // Board AC: the agent's grant, the same on every connection.
         let since = AppPrefs::global(cx).prefs().agents.allowed(&agent, kind)?.to_string();
         Some((agent, kind, since))
@@ -363,7 +342,7 @@ pub(super) async fn approve(
         && !held
     {
         let how = format!("Always allowed · {} {}", super::allow::owned_kind(Some(&agent), kind), super::tools::since_word(&since));
-        return Ok(Approval::AlwaysAllowed { how, kind, since, dry: None });
+        return Ok(Approval::AlwaysAllowed { how, kind, since });
     }
     // The write's kind ("writes"), said in the card's answer.
     let write_kind = jnana_db::AllowKind::of_script(sql, engine).or(Some(jnana_db::AllowKind::Writes));
@@ -393,10 +372,7 @@ pub(super) async fn approve(
         }
         return Box::pin(approve(_client, args, tab, sql, reason, t, cx)).await;
     }
-    // No dry run before the card (live QA 13 Dec): nothing of the agent's
-    // runs until the user's Allow.
-    let dry_said: Option<Value> = None;
-    cx.update(|cx| tab.update(cx, |tab, _| tab.set_last_dry_run(None)));
+    // Nothing of the agent's runs until the user's Allow.
     // The real run (phase 19): Allow is permission to write, never to
     // commit. Jnana commits it only under the agent's own Autocommit (where
     // the session would leave it open); with its Autocommit off the write
@@ -441,14 +417,13 @@ pub(super) async fn approve(
             how: "approved by you".into(),
             commit: commits,
             kind: write_kind,
-            dry: dry_said,
             always_since: None,
             autocommit: tick,
         }),
         // Canvas agent-allow: Always allow <agent>'s <kind> here (the card
         // offers it on every connection, never with Jnana's question): this
-        // one runs, and from now on that kind runs without asking (after a
-        // dry run). Stored per agent, Jnana-wide (board AC).
+        // one runs, and from now on that kind runs without asking. Stored
+        // per agent, Jnana-wide (board AC).
         Some(ApprovalAnswer::RunAlways(kind)) => {
             let id = cx.update(|cx| tab.read(cx).connection());
             let agent_name = agent.clone();
@@ -459,12 +434,11 @@ pub(super) async fn approve(
                 how: format!("approved by you · Always allow {} from now on", super::allow::owned_kind(Some(&agent), kind)),
                 commit: commits,
                 kind: Some(kind),
-                dry: dry_said,
                 always_since: Some(since.unwrap_or_else(|| chrono::Utc::now().to_rfc3339_opts(chrono::SecondsFormat::Secs, true))),
                 autocommit: tick,
             })
         }
-        other => Ok(stopped(tab, other, "allow", Asked { sql, kind: write_kind, dry: dry_said.as_ref() }, cx)),
+        other => Ok(stopped(tab, other, "allow", Asked { sql, kind: write_kind }, cx)),
     }
 }
 
@@ -504,7 +478,7 @@ async fn hold_for_user_txn(
     loop {
         if cancelled(cx) {
             cx.update(|cx| tab.update(cx, |tab, cx| tab.release_held_write(cx)));
-            return Some(stopped(tab, None, "held write", Asked { sql, kind, dry: None }, cx));
+            return Some(stopped(tab, None, "held write", Asked { sql, kind }, cx));
         }
         // Live QA D7: the terminal withdrew it (its code run was stopped):
         // it is cancelled for good, never evaluated again, so no card
@@ -522,7 +496,7 @@ async fn hold_for_user_txn(
         if begun.elapsed() > wait {
             // stopped() withdraws it with "No answer in 10 minutes".
             cx.update(|cx| cx.default_global::<Waits>().0.remove(&id));
-            return Some(stopped(tab, None, "held write", Asked { sql, kind, dry: None }, cx));
+            return Some(stopped(tab, None, "held write", Asked { sql, kind }, cx));
         }
         sleep(cx, POLL).await;
     }
@@ -549,14 +523,13 @@ fn second_held_write(title: &str) -> AgentError {
 /// Why a held write the terminal withdrew didn't run.
 const HELD_WITHDRAWN: &str = "the agent's code run ended while the write waited for the user's Commit or Roll back";
 
-/// Why `sql` is never dry-run because it holds procedural code (a PL/SQL
-/// or DO block, a procedure call), shown on the approval card.
-fn procedural_reason(sql: &str, engine: jnana_db::Engine) -> Option<String> {
+/// Whether `sql` holds procedural code (a PL/SQL or DO block, a procedure
+/// call): it may write whatever its statements say, so it is always asked.
+fn holds_procedural_code(sql: &str, engine: jnana_db::Engine) -> bool {
     jnana_db::sql::split_with_ranges(sql, engine)
         .into_iter()
         .filter_map(|r| sql.get(r))
-        .find_map(|stmt| super::check_tools::procedural_kind(stmt, engine))
-        .map(|what| format!("{what} can't be dry-run: running it twice could repeat its side effects or commit inside it"))
+        .any(|stmt| super::check_tools::procedural_kind(stmt, engine).is_some())
 }
 
 #[cfg(test)]
@@ -588,21 +561,6 @@ mod tests {
         assert!(!unparsable("SELECT 1", MySql), "a read");
         assert!(!unparsable("DELETE FROM t", Postgres), "a known write");
         assert!(!unparsable("DROP TABLE t", Oracle), "DDL");
-    }
-
-    /// 14e: the agent's own dry_run, inside an open transaction, uses a
-    /// savepoint.
-    #[test]
-    fn inside_a_transaction_the_dry_run_uses_a_savepoint() {
-        let (input, _) = super::super::object_tools::dry_run_input(Postgres, "UPDATE orders SET status = 'paid' WHERE id = 2", true);
-        assert!(input.starts_with("SAVEPOINT jnana_dry;"), "{input}");
-        assert!(input.ends_with("ROLLBACK TO SAVEPOINT jnana_dry;\nRELEASE SAVEPOINT jnana_dry;"), "{input}");
-        assert!(!input.contains("BEGIN"), "{input}");
-        let (oracle, added) = super::super::object_tools::dry_run_input(Oracle, "DELETE FROM t WHERE id = 1", true);
-        assert!(oracle.ends_with("ROLLBACK TO SAVEPOINT jnana_dry;"), "no RELEASE on Oracle: {oracle}");
-        assert!(added.contains(&"SAVEPOINT jnana_dry;".to_string()));
-        let (outside, _) = super::super::object_tools::dry_run_input(MySql, "DELETE FROM t WHERE id = 1", false);
-        assert!(outside.starts_with("START TRANSACTION;") && outside.ends_with("ROLLBACK;"), "{outside}");
     }
 
     /// A cancelled approval answers cancelled: nothing ran, nothing will.

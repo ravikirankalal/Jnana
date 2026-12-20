@@ -107,10 +107,9 @@ impl Notices {
 
 /// "RaviBot is waiting for your OK" / "Hold orders past due (step 16), a
 /// write on postgres on localhost. Allow or Deny in Terminal 2." (EP5).
-pub fn ok_words(agent: &str, what: &str, step: Option<u32>, dry: bool, connection: &str, place: &str) -> (String, String) {
+pub fn ok_words(agent: &str, what: &str, step: Option<u32>, connection: &str, place: &str) -> (String, String) {
     let step = step.map(|s| format!(" (step {s})")).unwrap_or_default();
-    let kind = if dry { "a dry run" } else { "a write" };
-    (format!("{agent} is waiting for your OK"), format!("{what}{step}, {kind} on {connection}. Allow or Deny in {place}."))
+    (format!("{agent} is waiting for your OK"), format!("{what}{step}, a write on {connection}. Allow or Deny in {place}."))
 }
 
 /// "RaviBot is waiting for your Commit" / "Its transaction on postgres on
@@ -185,7 +184,7 @@ mod tests {
     #[test]
     fn the_words_are_the_canvas() {
         assert_eq!(
-            ok_words("RaviBot", "Hold orders past due", Some(16), false, "postgres on localhost", "Terminal 2"),
+            ok_words("RaviBot", "Hold orders past due", Some(16), "postgres on localhost", "Terminal 2"),
             ("RaviBot is waiting for your OK".to_string(), "Hold orders past due (step 16), a write on postgres on localhost. Allow or Deny in Terminal 2.".to_string())
         );
         assert_eq!(

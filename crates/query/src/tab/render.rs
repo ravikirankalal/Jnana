@@ -129,7 +129,7 @@ impl Render for QueryTab {
                     .bordered(false)
                     .accessibility_label("Execution plan")
                     .into_any_element(),
-                None => empty_state("Explain a statement to see its plan here.", cx).into_any_element(),
+                None => empty_state("plan-empty", AppIcon::Explain, jnana_ui::system::Tone::Muted, "Explain a statement to see its plan here.").into_any_element(),
             },
         };
         // A run waiting for a connection: the panel takes the output area.
@@ -167,7 +167,7 @@ impl Render for QueryTab {
                                     .top_0()
                                     .left_0()
                                     .right_0()
-                                    .child(Progress::new("run-progress").loading(true).xsmall().accessibility_label("Running")),
+                                    .child(ProgressBar::new("run-progress", "Running")),
                             )
                         }),
                 )

@@ -13,14 +13,26 @@ use std::path::{Path, PathBuf};
 /// method outside its list is a style override (or an API the canvas
 /// doesn't have): add it to the component first, then here.
 const COMPONENTS: &[(&str, &[&str])] = &[
-    ("StatusDot::new", &["ring"]),
-    ("SectionHeader::new", &["meta"]),
+    ("StatusDot::new", &["ring", "label", "id"]),
+    ("StatusDot::accent", &["ring", "label", "id"]),
+    ("StatusDot::environment", &["ring", "label", "id"]),
+    ("Tag::new", &["tone", "outlined", "dashed", "mono"]),
+    ("Keycap::chord", &["plain"]),
+    ("Keycap::text", &["plain"]),
+    ("SectionHeader::new", &["meta", "foldable", "band", "large"]),
+    ("LoadingRow::new", &["id", "detail", "elapsed"]),
     ("LinkButton::new", &["detail", "on_click"]),
-    ("IconButton::new", &["tone", "pressed", "expanded", "on_click", "selected"]),
-    ("IconButton::in_header", &["tone", "pressed", "expanded", "on_click", "selected"]),
+    (
+        "IconButton::new",
+        &[
+            "tone", "pressed", "expanded", "on_click", "selected", "disabled_because", "tooltip", "shortcut", "reveal_on_hover", "dropdown_menu", "dropdown_menu_with_anchor",
+            "on_menu_open_change", "loading", "named", "tooltip_lines", "keep_focus_in_place", "badge",
+        ],
+    ),
+    ("IconButton::in_header", &["tone", "pressed", "expanded", "on_click", "selected", "disabled_because", "tooltip"]),
     ("FactList::new", &["fact", "fact_tone", "fact_mono"]),
     ("Disclosure::new", &["open", "lines", "external_trigger", "on_toggle", "told"]),
-    ("EmptyState::new", &["description", "action", "inline"]),
+    ("EmptyState::new", &["tone", "description", "rich_description", "action", "inline"]),
     ("Stamp::new", &["text"]),
     ("PointerRow::new", &["icon", "tone", "on_click"]),
     // `muted`: no agent is live here (board AG, AGL3, AGL8): meaning.
@@ -62,9 +74,19 @@ const COMPONENTS: &[(&str, &[&str])] = &[
     // Phase 22 (DS22): the table tab's bars, headers and docked panel.
     (
         "IconButton::in_bar",
-        &["primary", "dot", "shortcut", "disabled_because", "count", "tooltip", "pressed", "expanded", "on_click", "selected", "dropdown_menu", "dropdown_menu_with_anchor", "hue"],
+        &["primary", "dot", "shortcut", "disabled_because", "count", "tooltip", "pressed", "expanded", "on_click", "selected", "dropdown_menu", "dropdown_menu_with_anchor", "hue", "named", "loading", "on_menu_open_change"],
     ),
     ("IconButton::menu_part", &["disabled_because", "tooltip"]),
+    // Phase 24 (toolbar buttons): the labelled and rail roles, and what any
+    // role may mean.
+    (
+        "IconButton::labelled",
+        &[
+            "primary", "tone", "pressed", "selected", "expanded", "disabled_because", "tooltip", "shortcut", "on_click", "dropdown_menu", "dropdown_menu_with_anchor",
+            "on_menu_open_change", "loading", "named", "tooltip_lines", "keep_focus_in_place", "outline", "badge",
+        ],
+    ),
+    ("IconButton::in_rail", &["tone", "pressed", "selected", "disabled_because", "tooltip", "shortcut", "on_click", "named"]),
     ("CountBadge::new", &[]),
     ("RevealLabel::new", &["out", "strong", "hue"]),
     ("ColumnHeader::new", &["pin", "sort", "filter", "menu", "grouped", "revealed", "menu_open", "focus"]),
@@ -86,6 +108,26 @@ const COMPONENTS: &[(&str, &[&str])] = &[
     ("FolderPicker::new", &["picked", "on_pick", "on_new_folder"]),
     // The kit's Separator, as Jnana draws it: nothing to chain.
     ("divider", &[]),
+    // The UI refactor (19 Dec 2026): the dialog's labelled field and the
+    // tabs' Running bar.
+    ("FormField::new", &["suffix", "hint", "message", "error", "fix", "quiet_action", "child"]),
+    ("ErrorNote::new", &["body", "fix", "quiet_action"]),
+    ("ProgressBar::new", &["value"]),
+    // Board "bands-notes-segments": the hairline bands, the muted note and
+    // the segmented choice.
+    ("Band::header", &["filled", "tone", "child"]),
+    ("Band::sub_header", &["filled", "tone", "child"]),
+    ("Band::footer", &["filled", "tone", "child"]),
+    ("Caption::new", &[]),
+    ("ListRow::new", &["selected", "quiet_selection", "leading", "meta", "trailing", "depth", "on_click", "tone", "mono", "after_title", "editing", "tooltip", "summary"]),
+    ("MetaLine::new", &["item", "items", "truncate"]),
+    // Board "menu-rows-scan-strip": the menu item the kit cannot draw, and
+    // the scan's progress strip.
+    ("MenuRow::new", &["danger", "icon", "checked", "disabled", "hint", "keys", "note", "highlighted", "on_click", "into_item"]),
+    ("ScanStrip::new", &["detail", "count", "progress", "compact", "on_stop"]),
+    // Board "chips-facts-headings": the removable condition pill.
+    ("Chip::new", &["lead", "detail", "value", "icon", "mono", "tone", "selected", "tooltip", "on_click", "removable", "remove_label"]),
+    ("SegmentedChoice::new", &["option", "icon_option", "fill"]),
 ];
 
 /// Chaining these is always fine: they turn the component into an element.

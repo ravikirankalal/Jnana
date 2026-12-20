@@ -177,52 +177,21 @@ impl TerminalTab {
     }
 
     pub(super) fn run_queued(&mut self, id: u64, steps: VecDeque<Queued>, window: &mut Window, cx: &mut Context<Self>) {
-        // A dry run always sends its undo (14e, phase 14 QA).
-        let guard = dry_undo::DryRunGuard::new(self.is_dry_run(id), self.engine);
         let task = cx.spawn_in(window, async move |this, cx| {
-            run_queue(&this, id, steps, guard, None, cx).await;
+            run_queue(&this, id, steps, None, cx).await;
         });
         self.start_running(id, task, cx);
     }
 
-    /// Whether block `id` is an agent's dry run (`RunMark.dry_run`).
-    pub(super) fn is_dry_run(&self, id: u64) -> bool {
-        self.blocks.iter().find(|b| b.id == id).and_then(|b| b.agent.as_ref()).is_some_and(|a| a.dry_run)
-    }
-
-    /// Whether the terminal's own session has a transaction open now (the
-    /// session's view, not the registry's, which can lag). A simulated
-    /// terminal (headless tests) counts as open.
-    pub(super) fn session_txn_open(&self) -> bool {
-        #[cfg(feature = "test-support")]
-        if self.simulated.is_some() {
-            return true;
-        }
-        self.session().is_some_and(|s| s.snapshot().txn.is_some())
-    }
-
     /// Records how many steps a confirmation left behind; whether one waits.
-    pub(super) fn note_left(&mut self, block: u64, left: usize, rest: &VecDeque<Queued>, not_run: Vec<String>) -> bool {
+    pub(super) fn note_left(&mut self, block: u64, left: usize, not_run: Vec<String>) -> bool {
         match self.confirm.as_mut().filter(|c| c.block == block) {
             Some(c) => {
                 c.left = left;
-                c.rest = rest.clone();
                 c.not_run = not_run;
                 true
             }
             None => false,
-        }
-    }
-
-    /// A dry run never waits on a question: one on block `id` goes, "Not
-    /// run." under it.
-    pub(super) fn drop_confirm(&mut self, id: u64, cx: &mut Context<Self>) {
-        if self.confirm.as_ref().is_some_and(|c| c.block == id) {
-            self.confirm = None;
-            if let Some(b) = self.block_mut(id) {
-                b.lines.push(Line::muted("Not run: a dry run never runs past Jnana's question; the real run asks it."));
-            }
-            cx.notify();
         }
     }
 

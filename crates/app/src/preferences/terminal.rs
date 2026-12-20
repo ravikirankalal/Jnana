@@ -350,7 +350,7 @@ impl Render for TerminalPane {
             .child(
                 v_flex()
                     .gap_1()
-                    .child(div().text_base().font_weight(gpui_kit::FontWeight::SEMIBOLD).child("Terminal"))
+                    .child(jnana_ui::system::SectionHeader::new("prefs-terminal", "Terminal").large())
                     // Decision 14: timing is off by default (each block shows
                     // its time), so the canvas's "timing on" is left out.
                     .child(div().text_xs().text_color(muted).child(

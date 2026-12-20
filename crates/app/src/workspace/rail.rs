@@ -19,17 +19,11 @@ impl Workspace {
         let connection_mark = if self.show_sidebar { None } else { self.render_rail_connection(cx) };
         // Phase 21 (decision 12): 18px icons in 36px buttons, on the rail's
         // centre line.
-        let rail_icon = |icon: AppIcon| Icon::new(icon).size(jnana_ui::RAIL_ICON);
         let button = |id: &'static str, icon: AppIcon, label: &'static str, view: SidebarView, action: Box<dyn gpui_kit::Action>| {
             let selected = self.show_sidebar && shown == view;
-            Button::new(id)
-                .ghost()
-                .w(jnana_ui::RAIL_BUTTON)
-                .h(jnana_ui::RAIL_BUTTON)
-                .icon(rail_icon(icon))
-                .accessibility_label(label)
-                .selected(selected)
-                .tooltip_with_action(label, action.as_ref(), None)
+            IconButton::in_rail(id, icon, label)
+                .pressed(selected)
+                .shortcut(action, None)
                 .on_click(cx.listener(move |this, _, _, cx| this.rail_click(view, cx)))
         };
         // About Jnana at the rail's foot (decision 13): the bare brand glyph
@@ -79,16 +73,10 @@ impl Workspace {
                 let selected = self.show_sidebar && shown == SidebarView::Agent;
                 // Blue while an agent is connected, like the status bar's line.
                 let connected = crate::agents::any_connected(cx);
-                let icon = rail_icon(AppIcon::Agent).when(connected, |i| i.text_color(theme.primary));
                 d.child(
-                    Button::new("rail-agent")
-                        .ghost()
-                        .w(jnana_ui::RAIL_BUTTON)
-                        .h(jnana_ui::RAIL_BUTTON)
-                        .icon(icon)
-                        .accessibility_label("Agent")
-                        .selected(selected)
-                        .tooltip("Agent")
+                    IconButton::in_rail("rail-agent", AppIcon::Agent, "Agent")
+                        .when(connected, |b| b.tone(jnana_ui::Tone::Agent))
+                        .pressed(selected)
                         .on_click(cx.listener(|this, _, _, cx| this.rail_click(SidebarView::Agent, cx))),
                 )
             })

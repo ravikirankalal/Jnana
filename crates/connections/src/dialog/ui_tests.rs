@@ -302,7 +302,8 @@ fn unreachable_keeps_the_details_and_offers_save_without_connecting(cx: &mut Tes
     });
     look(cx, window, |window, _| {
         assert!(window.try_find("checklist").is_some());
-        assert!(window.try_find("error-Host").is_some(), "the error sits under Host");
+        assert!(window.try_find("Host-error").is_some(), "the error sits under Host");
+        assert!(window.try_find("Host-action-0").is_some(), "with Copy details under it");
         assert!(window.try_find("save-without-connecting").is_some());
         assert_eq!(window.find("host").value(), Some("db.prod.internal"), "details are kept");
     });
@@ -428,7 +429,7 @@ fn the_connections_page_shows_its_hint_and_applies_at_once(cx: &mut TestAppConte
     act(cx, window, |_, cx| view.update(cx, |d, _| d.profile.max_sessions = 6));
     look(cx, window, |window, _| {
         assert!(window.try_find("sessions-hint").is_none(), "Safety no longer sets the sessions");
-        let hint = window.find("pool-hint");
+        let hint = window.find("Query connections-hint-0");
         let footer = window.find("footer-status");
         assert!(hint.visible(), "the hint is in view");
         assert!(hint.bounds().bottom() <= footer.bounds().top(), "{:?} ends above {:?}", hint.bounds(), footer.bounds());

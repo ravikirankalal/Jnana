@@ -7,8 +7,6 @@ use gpui_kit::component::{
     ActiveTheme as _, Icon, Sizable as _,
     button::{Button, ButtonVariants as _},
     h_flex,
-    progress::Progress as ProgressBar,
-    spinner::Spinner,
     v_flex,
 };
 use gpui_kit::{
@@ -17,10 +15,12 @@ use gpui_kit::{
 };
 use gpui_kit::base::TestSupportExt as _;
 use jnana_connections::{ConnectionRegistry, Discovery};
-use jnana_ui::{AppIcon, environment_color};
+use jnana_ui::{AppIcon, StatusDot, Tone as DotTone, environment_color};
 use uuid::Uuid;
 
-use super::{NewConnectionHere, PaletteView, ScanAgain, keycap_for, open_dot};
+use jnana_ui::system::{FactList, IconButton, Keycap, ListRow, ScanStrip, SectionHeader};
+
+use super::{NewConnectionHere, PaletteView, ScanAgain};
 use crate::palette::actions::{RowAction, actions_for};
 use crate::palette::conns::{self, ConnGroup, ConnInfo, ConnState, Details, OpenFacts, ProfileFacts, Status, Strip, Tone};
 use crate::palette::index::{self, Item, Scope, Target};
@@ -141,29 +141,11 @@ impl PaletteView {
         match strip {
             Strip::Scanning { fraction, .. } => base
                 .child(
-                    h_flex()
-                        .gap(rems(0.4))
-                        .child(Spinner::new().xsmall().color(theme.muted_foreground))
-                        .child(div().flex_none().font_weight(FontWeight::MEDIUM).text_color(theme.foreground).child("Finding and importing"))
-                        .child(div().min_w_0().truncate().text_color(theme.muted_foreground).child(format!("· {lead}")))
-                        .child(div().flex_1())
-                        .child(div().flex_none().text_color(theme.muted_foreground).child(format!("{rest} ·")))
-                        .child(
-                            Button::new("palette-scan-stop")
-                                .ghost()
-                                .xsmall()
-                                .compact()
-                                .tab_stop(false)
-                                .text_color(theme.primary)
-                                .label("Stop")
-                                .on_click(cx.listener(|this, _, _, cx| this.stop_scan(cx))),
-                        ),
-                )
-                .child(
-                    ProgressBar::new("palette-scan-progress")
-                        .xsmall()
-                        .value(fraction * 100.)
-                        .accessibility_label("Places looked in"),
+                    ScanStrip::new("palette-scan", "Finding and importing")
+                        .detail(lead)
+                        .count(rest)
+                        .progress(fraction)
+                        .on_stop(cx.listener(|this, _, _, cx| this.stop_scan(cx))),
                 )
                 .into_any_element(),
             Strip::Done { .. } => base
@@ -185,7 +167,7 @@ impl PaletteView {
                         )
                         .child(div().flex_1())
                         .child(scan_button("Scan again", cx))
-                        .child(keycap_for("secondary-r", cx)),
+                        .child(Keycap::chord("secondary-r")),
                 )
                 .into_any_element(),
             Strip::Never => base
@@ -195,7 +177,7 @@ impl PaletteView {
                         .child(div().min_w_0().truncate().text_color(theme.muted_foreground).child(lead))
                         .child(div().flex_1())
                         .child(scan_button("Scan", cx))
-                        .child(keycap_for("secondary-r", cx)),
+                        .child(Keycap::chord("secondary-r")),
                 )
                 .into_any_element(),
         }
@@ -235,46 +217,26 @@ impl PaletteView {
         selected: bool,
         cx: &mut Context<Self>,
     ) -> AnyElement {
-        let theme = cx.theme().clone();
-        h_flex()
-            .id(ElementId::Name(format!("palette-folder-{path}").into()))
-            .test_support()
-            .aria_label(SharedString::from(conns::folder_label(path)))
+        let muted = cx.theme().muted_foreground;
+        let marks = h_flex()
             .flex_none()
-            .h(rems(1.6))
-            .px(rems(0.5333))
-            .gap(rems(0.4))
-            .rounded(theme.radius)
-            .text_sm()
-            .text_color(theme.foreground)
-            .when(selected, |this| this.bg(jnana_ui::tokens::primary_tint(cx)))
-            .when(!selected, |this| this.hover(|s| s.bg(theme.list_hover)))
-            .on_click(self.on_row_click(ix, cx))
+            .gap_1p5()
             .child(
                 Icon::new(if folded { gpui_kit::component::IconName::ChevronRight } else { gpui_kit::component::IconName::ChevronDown })
                     .xsmall()
-                    .text_color(theme.muted_foreground),
+                    .text_color(muted),
             )
-            .child(Icon::new(AppIcon::Schema).small().text_color(theme.muted_foreground))
-            .child(div().min_w_0().truncate().child(conns::folder_label(path)))
-            .child(div().flex_none().text_xs().text_color(theme.muted_foreground).child(count.to_string()))
+            .child(Icon::new(AppIcon::Schema).small().text_color(muted));
+        ListRow::new(format!("palette-folder-{path}"), conns::folder_label(path))
+            .selected(selected)
+            .leading(marks)
+            .trailing(div().flex_none().text_xs().text_color(muted).child(count.to_string()))
+            .on_click(self.on_row_click(ix, cx))
             .into_any_element()
     }
 
-    pub(super) fn render_group(&self, label: &SharedString, meta: &SharedString, cx: &mut Context<Self>) -> AnyElement {
-        let theme = cx.theme().clone();
-        h_flex()
-            .flex_none()
-            // 24px, the label on the bottom edge, as the other headers.
-            .h(rems(1.6))
-            .items_end()
-            .justify_between()
-            .px(rems(0.5333))
-            .pb(rems(0.2667))
-            .text_xs()
-            .child(div().font_weight(FontWeight::SEMIBOLD).text_color(theme.foreground).child(label.clone()))
-            .child(div().text_color(theme.muted_foreground).child(meta.clone()))
-            .into_any_element()
+    pub(super) fn render_group(&self, label: &SharedString, meta: &SharedString, _cx: &mut Context<Self>) -> AnyElement {
+        SectionHeader::new(format!("palette-group-{label}"), label.clone()).meta(meta.clone()).into_any_element()
     }
 
     /// One connection on one line: engine, the open dot, name, environment,
@@ -306,12 +268,12 @@ impl PaletteView {
             .on_click(self.on_row_click(ix, cx))
             .child(mark_el(info.mark, selected || info.group == ConnGroup::Open, cx))
             .when(info.group == ConnGroup::Open, |this| {
-                let color = match info.state {
-                    ConnState::Connected => theme.success,
-                    ConnState::Failed(_) => theme.danger,
-                    _ => theme.muted_foreground,
+                let tone = match info.state {
+                    ConnState::Connected => DotTone::Success,
+                    ConnState::Failed(_) => DotTone::Danger,
+                    _ => DotTone::Muted,
                 };
-                this.child(div().flex_none().size(rems(0.4667)).rounded_full().bg(color))
+                this.child(StatusDot::new(tone).id("palette-conn-state-dot"))
             })
             .child(
                 div()
@@ -399,7 +361,7 @@ impl PaletteView {
                     .gap_2()
                     .child(mark_el(info.mark, true, cx))
                     .child(div().min_w_0().truncate().text_base().font_weight(FontWeight::SEMIBOLD).child(item.label.clone()))
-                    .when(item.open, |this| this.child(open_dot(&theme))),
+                    .when(item.open, |this| this.child(StatusDot::accent().label("Open in a tab").id("palette-open-dot"))),
             )
             .children(details.status.as_ref().map(|s| status_el(s, cx)));
         let facts = v_flex()
@@ -410,13 +372,8 @@ impl PaletteView {
             .border_t_1()
             .border_color(theme.border)
             .text_sm()
-            .children(details.facts.iter().map(|(k, v)| {
-                h_flex()
-                    .gap(rems(0.8))
-                    .items_start()
-                    // 120px label column, as drawn.
-                    .child(div().w(rems(8.)).flex_none().text_color(theme.muted_foreground).child(k.clone()))
-                    .child(div().flex_1().min_w_0().text_color(theme.foreground).child(v.clone()))
+            .child(details.facts.iter().fold(FactList::new("palette-conn-facts"), |list, (k, v)| {
+                if k.as_ref() == "Host" { list.fact_mono(k.clone(), v.clone()) } else { list.fact(k.clone(), v.clone()) }
             }))
             .when_some(details.note.clone(), |this, note| {
                 this.child(
@@ -535,13 +492,10 @@ impl PaletteView {
 }
 
 /// Scan again, the strip's button.
-fn scan_button(label: &'static str, cx: &mut Context<PaletteView>) -> Button {
-    Button::new("palette-scan-again")
+fn scan_button(label: &'static str, cx: &mut Context<PaletteView>) -> IconButton {
+    IconButton::labelled("palette-scan-again", AppIcon::Refresh, label)
         .outline()
-        .xsmall()
-        .tab_stop(false)
-        .icon(AppIcon::Refresh)
-        .label(label)
+        .keep_focus_in_place()
         .on_click(cx.listener(|this, _, _, cx| this.scan_again(cx)))
 }
 

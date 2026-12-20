@@ -65,11 +65,11 @@ pub fn verdict(sql: &str, rules: Rules) -> Verdict {
     {
         return refuse(Code::TransactionOpen, format!("{verb} can't run inside a transaction, and Confirm commits keeps one open here"));
     }
-    // A procedural block or a procedure call is never dry-run: its dry run
-    // would run it for real (a COMMIT inside, autonomous transactions,
-    // sequences, packages' side effects), and then again.
+    // A procedural block or a procedure call may write whatever its
+    // statements say (a COMMIT inside, autonomous transactions, sequences,
+    // packages' side effects), so it is a write for the user to decide.
     if let Some(what) = procedural_kind(sql, rules.engine) {
-        let why = format!("{what} can't be dry-run: running it twice could repeat its side effects or commit inside it");
+        let why = format!("{what} may write or commit inside it, whatever its statements say");
         return match rules.access {
             AgentAccess::ReadOnly => refuse(Code::ReadOnly, "this connection is read only: your writes are refused here (ask_to_run only if you want the user to run it)".into()),
             // 16 Dec (the user): a code block is a write: Always allow
@@ -86,11 +86,10 @@ pub fn verdict(sql: &str, rules: Rules) -> Verdict {
             rules.confirms_commits.then(|| "Your COMMIT or ROLLBACK ends a transaction of your own (your BEGIN, or a write with your Autocommit off); one holding the user's writes waits for their Commit bar: call wait_transaction".to_string()),
         ),
         CheckKind::Write | CheckKind::Ddl => {
-            // A statement that commits by itself can't be dry-run (the
-            // terminal refuses to): never say it is.
+            // A statement that commits by itself can't be rolled back: say so.
             let commits = kind == CheckKind::Ddl && jnana_db::commits_implicitly(sql, rules.engine);
             let implicit = commits.then(|| {
-                format!("{} can't be dry-run on {}: it commits by itself and can't be rolled back", jnana_db::gate::implicit_commit_verb(sql), engine_name(rules.mark))
+                format!("{} commits by itself on {} and can't be rolled back", jnana_db::gate::implicit_commit_verb(sql), engine_name(rules.mark))
             });
             let v = match rules.access {
                 AgentAccess::ReadOnly => refuse(Code::ReadOnly, "this connection is read only: your writes are refused here (ask_to_run only if you want the user to run it)".into()),
@@ -122,8 +121,8 @@ pub fn verdict(sql: &str, rules: Rules) -> Verdict {
     }
 }
 
-/// What `stmt` is when it is procedural code that a dry run would run for
-/// real: an anonymous PL/SQL block (Oracle BEGIN / DECLARE), a PostgreSQL
+/// What `stmt` is when it is procedural code that may write whatever its
+/// statements say: an anonymous PL/SQL block (Oracle BEGIN / DECLARE), a PostgreSQL
 /// DO block, or a procedure call (CALL anywhere, EXEC / EXECUTE on
 /// Oracle). `None` for anything else (BEGIN starts a transaction on
 /// PostgreSQL and MySQL).
@@ -302,19 +301,16 @@ fn check(client: ClientId, args: &Value, t: &Target, cx: &mut gpui_kit::AsyncApp
 }
 
 /// A statement's verdict when run_file runs it: a write that is allowed
-/// can't be dry-run (files can't be yet), so the user's Run it on the
-/// approval card in the agent's terminal (the same card on Production).
-/// Reads and refusals stay as they are.
+/// waits for the user's Run it on the approval card in the agent's
+/// terminal (the same card on Production). Reads and refusals stay as
+/// they are.
 fn in_file_verdict(s: &mut Value) {
     let writes = matches!(s["kind"].as_str(), Some("write" | "ddl"));
     if !writes || s["allowed"] != json!(true) {
         return;
     }
     s["needs"] = json!("approval");
-    s["why"] = json!(format!(
-        "{}: run_file asks the user to Run it (or Esc) on the approval card in your terminal on this connection",
-        super::file_tools::FILE_NO_DRY_RUN,
-    ));
+    s["why"] = json!("a write from a file: run_file asks the user to Run it (or Esc) on the approval card in your terminal on this connection");
 }
 
 /// `batch`'s look ahead (14h): the run steps' statements that would be
@@ -352,7 +348,7 @@ pub(super) fn batch_refusal(refused: &[Value]) -> AgentError {
 pub fn tool_list() -> Vec<Value> {
     vec![json!({
         "name": "check",
-        "description": "Says what each statement of sql would need before it runs, without running anything: kind (read, write, ddl, command, transaction), allowed, needs (nothing: it runs at once in your terminal; approval: the user's Allow on the write card (every write, on every connection, Production too, unless the user always allows your writes; PL/SQL, DO blocks and procedure calls are writes too); or ask_to_run: the connection is read only, so you can't write there. Jnana's own safety questions (no WHERE, TRUNCATE, a statement that commits by itself) never ask about your statements, in your terminal or a file: the write card or Always allow writes decides), the name it would get (name, named_by) and why. Use it before a run or a batch to plan around approvals and refusals. Give connection (name or id) or terminal (default: your latest). With file, it checks them as run_file would run them there: files can't be dry-run yet, so every write in a file needs approval (the user's Allow on the card in your terminal).",
+        "description": "Says what each statement of sql would need before it runs, without running anything: kind (read, write, ddl, command, transaction), allowed, needs (nothing: it runs at once in your terminal; approval: the user's Allow on the write card (every write, on every connection, Production too, unless the user always allows your writes; PL/SQL, DO blocks and procedure calls are writes too); or ask_to_run: the connection is read only, so you can't write there. Jnana's own safety questions (no WHERE, TRUNCATE, a statement that commits by itself) never ask about your statements, in your terminal or a file: the write card or Always allow writes decides), the name it would get (name, named_by) and why. Use it before a run or a batch to plan around approvals and refusals. Give connection (name or id) or terminal (default: your latest). With file, it checks them as run_file would run them there: every write in a file needs approval (the user's Allow on the card in your terminal).",
         "inputSchema": { "type": "object", "properties": {
             "sql": { "type": "string" },
             "connection": { "type": "string", "description": "A connection's name or id from list_connections." },
@@ -367,14 +363,14 @@ pub fn tool_list() -> Vec<Value> {
 mod tests {
     use super::*;
 
-    /// A write in a file can't be dry-run yet: approval, under Always
-    /// allow too, and the same on Production (16 Dec: no typed name).
+    /// A write in a file needs approval, under Always allow too, and the
+    /// same on Production (16 Dec: no typed name).
     #[test]
     fn a_file_s_writes_need_approval() {
         let mut w = json!({ "kind": "write", "allowed": true, "needs": "nothing" });
         in_file_verdict(&mut w);
         assert_eq!(w["needs"], "approval");
-        assert!(w["why"].as_str().unwrap().starts_with("files can't be dry-run yet"));
+        assert!(w["why"].as_str().unwrap().starts_with("a write from a file"));
         let mut ddl = json!({ "kind": "ddl", "allowed": true, "needs": "nothing" });
         in_file_verdict(&mut ddl);
         assert_eq!(ddl["needs"], "approval");
@@ -429,9 +425,8 @@ mod tests {
             assert_eq!((ask.allowed, ask.needs), (true, "approval"), "Production {production}");
             let rw = verdict(update, always(production, false));
             assert_eq!((rw.allowed, rw.needs), (true, "nothing"), "Production {production}");
-            // Live QA 13 Dec: no automatic dry run.
             let why = rw.why.unwrap();
-            assert!(why.contains("without asking") && !why.contains("dry-run first"), "{why}");
+            assert!(why.contains("without asking"), "{why}");
         }
     }
 
@@ -446,8 +441,7 @@ mod tests {
         let v = verdict("create table t (id int)", Rules { engine: Engine::Oracle, mark: jnana_db::EngineMark::Oracle, ..always(false, false) });
         assert_eq!(v.kind, CheckKind::Ddl);
         let why = v.why.unwrap();
-        assert!(why.contains("can't be dry-run on Oracle: it commits by itself"), "{why}");
-        assert!(!why.contains("dry-run first"), "the terminal refuses to dry-run it: {why}");
+        assert!(why.contains("commits by itself on Oracle and can't be rolled back"), "{why}");
     }
 
     /// An UPDATE is uncommitted and the agent checks an ALTER TABLE: Jnana's
@@ -468,20 +462,18 @@ mod tests {
         assert_eq!(verdict("update orders set note = 'x' where id = 1", oracle(open(1, false))).needs, "nothing");
     }
 
-    /// A PL/SQL block, DO block or procedure call is never dry-run: check
-    /// says so; it is a write (16 Dec): the card asks, and Always allow
-    /// writes covers it.
+    /// A PL/SQL block, DO block or procedure call is a write (16 Dec): the
+    /// card asks, and Always allow writes covers it.
     #[test]
-    fn procedural_code_is_never_dry_run() {
+    fn procedural_code_is_a_write_for_the_card() {
         let ora = |access| Rules { engine: Engine::Oracle, mark: jnana_db::EngineMark::Oracle, ..rules(access, false, false) };
         let block = "BEGIN\n  UPDATE orders SET note = 'x' WHERE id = 1;\n  COMMIT;\nEND;\n/";
         let always = verdict(block, Rules { always_writes: true, ..ora(AgentAccess::AskWrites) });
         assert_eq!((always.allowed, always.needs), (true, "nothing"), "Always allow writes covers a code block");
         let v = verdict(block, ora(AgentAccess::AskWrites));
         let why = v.why.unwrap();
-        assert!(why.starts_with("A PL/SQL block can't be dry-run: running it twice could repeat its side effects or commit inside it."), "{why}");
+        assert!(why.starts_with("A PL/SQL block may write or commit inside it, whatever its statements say."), "{why}");
         assert!(why.contains("The run asks the user to Run it, or Esc"), "{why}");
-        assert!(!why.contains("dry-run first"), "{why}");
         assert_eq!(verdict(block, ora(AgentAccess::AskWrites)).needs, "approval");
         assert_eq!(verdict(block, Rules { production: true, ..ora(AgentAccess::AskWrites) }).needs, "approval", "the same card on Production");
         assert!(!verdict(block, ora(AgentAccess::ReadOnly)).allowed);
@@ -563,20 +555,19 @@ mod tests {
             let r = Rules { engine, mark, ..always(false, false) };
             let v = verdict("truncate table orders", r);
             assert_eq!(v.needs, "nothing", "{engine:?}");
-            assert!(!v.why.unwrap_or_default().contains("dry-run first"), "{engine:?}");
         }
     }
 
-    /// TRUNCATE on MariaDB commits by itself: never "dry-run first", the
-    /// server named as MariaDB, and Confirm commits makes it need confirm.
+    /// TRUNCATE on MariaDB commits by itself: said so, the server named as
+    /// MariaDB, and Confirm commits makes it need confirm.
     #[test]
-    fn a_statement_that_commits_by_itself_is_never_said_to_dry_run() {
+    fn a_statement_that_commits_by_itself_says_so() {
         let maria = |always_writes, confirms_commits| Rules { engine: Engine::MySql, mark: jnana_db::EngineMark::MariaDb, always_writes, ..rules(AgentAccess::AskWrites, false, confirms_commits) };
         for sql in ["truncate table orders", "alter table orders add column note text"] {
             let v = verdict(sql, maria(true, false));
             let why = v.why.clone().unwrap();
-            assert!(why.contains("can't be dry-run on MariaDB: it commits by itself"), "{sql}: {why}");
-            assert!(!why.contains("dry-run first") && !why.contains("MySQL"), "{sql}: {why}");
+            assert!(why.contains("commits by itself on MariaDB and can't be rolled back"), "{sql}: {why}");
+            assert!(!why.contains("MySQL"), "{sql}: {why}");
             assert_eq!(verdict(sql, maria(true, true)).needs, "nothing", "{sql}: the agent's terminal never asks Run anyway (16 Dec)");
             let ask = verdict(sql, maria(false, false));
             assert_eq!(ask.needs, "approval");

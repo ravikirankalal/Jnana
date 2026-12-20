@@ -4,7 +4,7 @@
 //! Jnana found on this computer, is `crate::start_view`.)
 
 use gpui_kit::component::{
-    ActiveTheme as _, Disableable as _, Icon, IconName, Sizable as _, h_flex,
+    ActiveTheme as _, Icon, IconName, Sizable as _, h_flex,
     button::{Button, ButtonVariants as _},
     input::{Input, InputEvent, InputState},
     progress::Progress,
@@ -15,8 +15,10 @@ use gpui_kit::{
     IntoElement, ParentElement as _, Render, Styled as _, Subscription, Task, Window, div, prelude::FluentBuilder as _,
 };
 use jnana_db::Engine;
+use jnana_ui::system::{Caption, IconButton, LoadingRow};
+use jnana_ui::{AppIcon, FormField, Tone};
 
-use super::style::{cv, field, hint, label, panel};
+use super::style::{cv, panel};
 use super::{CONTEXT, PasteConnectionString};
 use crate::core_api::{self, Found, ParsedConnection};
 
@@ -158,22 +160,17 @@ impl StartPanel {
                 )
                 .on_click(cx.listener(move |_, _, _, cx| cx.emit(StartEvent::Engine(engine))))
         });
-        field(label("Or start with an engine"), h_flex().gap_2().children(tiles))
+        FormField::new("Or start with an engine").child(h_flex().gap_2().children(tiles))
     }
 
     fn render_actions(&self, cx: &mut Context<Self>) -> impl IntoElement + use<> {
         let scanning = matches!(self.scan, Scan::Scanning);
-        let find = Button::new("find-local")
-            .icon(IconName::Search)
-            .label("Find local databases")
-            .disabled(scanning)
+        let find = IconButton::labelled("find-local", AppIcon::Search, "Find local databases")
+            .when(scanning, |b| b.disabled_because("a scan is running"))
             .on_click(cx.listener(|this, _, _, cx| this.scan(cx)));
-        let find = if self.first_run { find.outline() } else { find.ghost() };
+        let find = if self.first_run { find.outline() } else { find };
         h_flex().gap_2().child(find).child(
-            Button::new("enter-manually")
-                .ghost()
-                .icon(Icon::new(gpui_kit::assets::IconName::Pencil))
-                .label("Enter details manually")
+            IconButton::labelled("enter-manually", AppIcon::Write, "Enter details manually")
                 .on_click(cx.listener(|_, _, _, cx| cx.emit(StartEvent::Manual))),
         )
     }
@@ -188,14 +185,10 @@ impl StartPanel {
                 .items_center()
                 .gap_3()
                 .p_3()
-                .child(gpui_kit::component::spinner::Spinner::new().small())
                 .child(
-                    v_flex()
-                        .flex_1()
-                        .gap(cv(2.))
-                        .text_sm()
-                        .child(div().font_weight(FontWeight::MEDIUM).child("Checking localhost and Docker…"))
-                        .child(hint("Ports 5432, 3306 and 1521, and running containers", &theme)),
+                    div().flex_1().min_w_0().child(
+                        LoadingRow::new("Checking localhost and Docker…").id("local-scan").detail("Ports 5432, 3306 and 1521, and running containers"),
+                    ),
                 )
                 .child(div().w(cv(96.)).flex_none().child(Progress::new("local-progress").loading(true).accessibility_label("Scanning")))
                 .into_any_element(),
@@ -205,7 +198,7 @@ impl StartPanel {
                 .p_3()
                 .text_sm()
                 .child(div().font_weight(FontWeight::MEDIUM).child(nothing_title(false)))
-                .child(hint("Is the database running in Docker or on another port?", &theme))
+                .child(Caption::new("local-none-note", "Is the database running in Docker or on another port?"))
                 .child(
                     h_flex()
                         .gap_2()
@@ -227,7 +220,7 @@ impl StartPanel {
                 .p_3()
                 .text_sm()
                 .child(div().font_weight(FontWeight::MEDIUM).child(nothing_title(true)))
-                .child(hint(crate::start_view::MAKE_ONE, &theme))
+                .child(Caption::new("local-off-note", crate::start_view::MAKE_ONE))
                 .child(
                     h_flex().pt_1().child(
                         Button::new("off-manual")
@@ -298,12 +291,7 @@ impl StartPanel {
                             .border_color(theme.border)
                             .child(div().font_weight(FontWeight::MEDIUM).child(format!("Found {count} on this computer")))
                             .child(
-                                Button::new("rescan")
-                                    .ghost()
-                                    .xsmall()
-                                    .icon(IconName::RefreshCw)
-                                    .tooltip("Scan again")
-                                    .accessibility_label("Scan again")
+                                IconButton::new("rescan", AppIcon::Refresh, "Scan again")
                                     .on_click(cx.listener(|this, _, _, cx| this.scan(cx))),
                             ),
                     )
@@ -358,9 +346,13 @@ impl Focusable for StartPanel {
 impl Render for StartPanel {
     fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let theme = cx.theme().clone();
-        let paste_hint = match &self.paste_error {
-            Some(e) => div().text_xs().text_color(theme.danger).child(e.clone()),
-            None => hint("A URL, JDBC string, psql or mysql command, or a .env line. Pasting anywhere in this window lands here.", &theme),
+        // Under the box: why the paste didn't read, else what it takes.
+        let paste = FormField::new("Paste a connection string").child(
+            Input::new(&self.paste).id("paste").h(cv(64.)).font_family(theme.mono_font_family.clone()).aria_label("Paste a connection string"),
+        );
+        let paste = match &self.paste_error {
+            Some(e) => paste.message(Tone::Danger, e.clone()),
+            None => paste.hint("A URL, JDBC string, psql or mysql command, or a .env line. Pasting anywhere in this window lands here."),
         };
         v_flex()
             .id("start")
@@ -368,17 +360,7 @@ impl Render for StartPanel {
             .on_action(cx.listener(Self::paste_clipboard))
             .w_full()
             .gap(cv(20.))
-            .child(
-                field(
-                    label("Paste a connection string"),
-                    Input::new(&self.paste)
-                        .id("paste")
-                        .h(cv(64.))
-                        .font_family(theme.mono_font_family.clone())
-                        .aria_label("Paste a connection string"),
-                )
-                .child(paste_hint),
-            )
+            .child(paste)
             .child(self.render_engines(cx))
             .child(self.render_actions(cx))
             .children(self.render_scan(cx))

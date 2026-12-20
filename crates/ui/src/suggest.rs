@@ -124,15 +124,15 @@ impl GhostColors {
 /// same stop.
 ///
 /// ```ignore
-/// line.child(Keycap::new(SuggestKey::Tab).shortened(uses.shortened(HintKey::Tab)))
+/// line.child(GhostKey::new(SuggestKey::Tab).shortened(uses.shortened(HintKey::Tab)))
 /// ```
 #[derive(IntoElement)]
-pub struct Keycap {
+pub struct GhostKey {
     label: SharedString,
     shortened: bool,
 }
 
-impl Keycap {
+impl GhostKey {
     pub fn new(key: SuggestKey) -> Self {
         Self::text(key.label())
     }
@@ -149,7 +149,7 @@ impl Keycap {
     }
 }
 
-impl RenderOnce for Keycap {
+impl RenderOnce for GhostKey {
     fn render(self, _: &mut Window, cx: &mut App) -> impl IntoElement {
         if self.shortened {
             return HintMark.into_any_element();

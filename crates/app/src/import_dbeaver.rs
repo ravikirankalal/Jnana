@@ -26,6 +26,7 @@ use jnana_db::found::{SignIn, SignInKind};
 use jnana_db::import::dbeaver::{self, Found, Looked, PlanRow, Workspace as DbWorkspace};
 use jnana_db::{Environment, PasswordSource};
 use jnana_ui::intent::Intent;
+use jnana_ui::system::MetaLine;
 use uuid::Uuid;
 
 use crate::dbeaver::ImportRecord;
@@ -751,19 +752,20 @@ impl ImportDialog {
             // differs says so in ochre (the scripts still go to it).
             let saved = row.existing.and_then(|id| ProfileStore::global(cx).read(cx).profile(id).cloned());
             let warn = saved.as_ref().is_some_and(|s| saved_safety_differs(s, row));
-            let comes = if let Some(s) = &saved {
+            // What it comes with, in parts: one sentence when it says more.
+            let comes: Vec<String> = if let Some(s) = &saved {
                 let name = s.display_name();
                 if warn {
-                    safety_line(s, p, row.environment)
+                    vec![safety_line(s, p, row.environment)]
                 } else {
-                    format!("Already in Jnana as {name}: adds {}", plural(row.scripts, "script"))
+                    vec![format!("Already in Jnana as {name}: adds {}", plural(row.scripts, "script"))]
                 }
             } else if existing {
-                format!("Already in Jnana: adds {}", plural(row.scripts, "script"))
+                vec![format!("Already in Jnana: adds {}", plural(row.scripts, "script"))]
             } else if !row.imported.needs_you.is_empty() && p.password.is_empty() {
-                "You’ll set a password".into()
+                vec!["You’ll set a password".to_string()]
             } else {
-                comes.join(" · ")
+                comes
             };
             let quiet = existing && !ticked;
             rows.push(
@@ -833,7 +835,9 @@ impl ImportDialog {
                             .min_w_0()
                             .text_xs()
                             .text_color(if warn { theme.warning } else { theme.muted_foreground })
-                            .child(comes),
+                            // In ochre when the safety differs (one sentence);
+                            // otherwise quiet parts.
+                            .map(|d| if warn { d.child(comes.join(" · ")) } else { d.child(MetaLine::new(format!("import-comes-line-{ix}")).items(comes)) }),
                     )
                     .into_any_element(),
             );
@@ -981,7 +985,7 @@ impl ImportDialog {
                         .min_w_0()
                         .gap_0p5()
                         .text_xs()
-                        .child(div().text_color(theme.muted_foreground).child(line.join(" · ")))
+                        .child(MetaLine::new(format!("import-done-line-{ix}")).items(line))
                         .when(!r.often.is_empty(), |c| {
                             c.child(
                                 h_flex()

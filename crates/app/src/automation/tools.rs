@@ -29,7 +29,17 @@ const POLL: Duration = Duration::from_millis(50);
 pub(super) type Res = Result<Value, String>;
 
 pub(super) async fn run(tool: &str, args: &Value, t: &Target, cx: &mut AsyncApp) -> Res {
+    // The generic tools can aim at another window (the Mocks window, a
+    // dialog window): `window` is its number in `windows`.
+    let aimed;
+    let t = if matches!(tool, "ui_read" | "click" | "type_text" | "menu_read" | "menu_pick") && args.get("window").is_some() {
+        aimed = aim_at_window(args, t, cx)?;
+        &aimed
+    } else {
+        t
+    };
     match tool {
+        "windows" => windows(cx),
         "app_state" => app_state(t, cx),
         "add_connection" => add_connection(args, cx),
         "connect" => connect(args, t, cx).await,
@@ -75,6 +85,27 @@ pub(super) async fn run(tool: &str, args: &Value, t: &Target, cx: &mut AsyncApp)
 
 pub(super) fn workspace(t: &Target, cx: &mut AsyncApp) -> Result<Entity<Workspace>, String> {
     cx.update(|cx| t.startup.read(cx).workspace()).ok_or_else(|| "the window is still opening; try again".to_string())
+}
+
+/// The open windows, numbered as the `window` argument takes them.
+fn windows(cx: &mut AsyncApp) -> Res {
+    let handles = cx.update(|cx| cx.windows());
+    let list: Vec<Value> = handles
+        .iter()
+        .enumerate()
+        .map(|(ix, handle)| {
+            let title = cx.update_window(*handle, |_, window, _| window.window_title()).unwrap_or_default();
+            json!({ "window": ix, "title": title })
+        })
+        .collect();
+    Ok(json!({ "windows": list }))
+}
+
+/// The same target with another window: `window` is a number from `windows`.
+fn aim_at_window(args: &Value, t: &Target, cx: &mut AsyncApp) -> Result<Target, String> {
+    let ix = args.get("window").and_then(Value::as_u64).ok_or("\"window\" is a number from the windows tool")? as usize;
+    let handle = cx.update(|cx| cx.windows().get(ix).copied()).ok_or_else(|| format!("no window {ix}; the windows tool lists them"))?;
+    Ok(Target { window: handle, startup: t.startup.clone() })
 }
 
 /// Runs `f` with the window (actions that focus or edit need it).

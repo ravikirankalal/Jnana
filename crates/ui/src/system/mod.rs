@@ -14,96 +14,61 @@
 //!
 //! Text is drawn with the kit's `Label`, so every word is in the
 //! accessibility tree (and in UI tests' queries).
+//!
+//! Where a component lives, by what it is for (one concern per folder):
+//! - `agent/`: what an agent did and is doing (Agent panel, log, runs, strip).
+//! - `rows/`: rows and lists that hold content (facts, settings, a form's
+//!   labelled field, headings, menu rows, a result grid's column header,
+//!   empty states).
+//! - `chrome/`: controls and frames around content (icon and link buttons,
+//!   bars, docked panels, popovers, the folder picker).
+//! - `marks/`: small marks that carry a meaning (a state, a dot, a count,
+//!   a progress bar).
+//! - `tone.rs`: the one list of meanings a component may colour by.
+//! - this file: the shared helpers (`OnClick`, `words`, the test `harness`)
+//!   and the re-exports. No component is written here.
+//!
+//! Rules for adding a component (the user's standing instruction, 19 Dec
+//! 2026; the library grows only as a phase touches it, never by extracting
+//! finished work):
+//! 1. A board in `crates/mocks` needs it, or an existing component needs a
+//!    change for one: the library changes first, then the board, then the
+//!    screen. Never a component for a screen that has no approved board.
+//! 2. Put it in the folder whose concern it has; if none fits, ask before
+//!    creating a fifth. One component (with its small parts) per file, named
+//!    for the component in snake case.
+//! 3. Start the file with a `//!` header: what the component is, where it is
+//!    used (board or phase), and a `Not here:` line for what belongs
+//!    elsewhere.
+//! 4. Keep the rules above: look only from `cx.theme()` and [`Tone`]; the API
+//!    takes meaning and content, never a colour, size, padding or style; no
+//!    `Styled`; text through [`words`].
+//! 5. Add a headless test in the file (through its public builders and the
+//!    drawn tree, never a private function), and an entry with its allowed
+//!    builders in `tests/no_style_overrides.rs`.
+//! 6. Re-export every public name from its folder's `mod.rs`, and use siblings
+//!    through `crate::system::{...}`, never `super::` (a component's folder
+//!    can change; the paths don't).
+//! 7. Extend an existing component before adding a near-duplicate: if two
+//!    would differ only by a flag or a tone, they are one component.
 
-mod activity_run_row;
-mod agent_details;
-mod agent_line;
-mod agent_mark;
-mod agent_run;
-mod agent_strip;
-mod allow_chip;
-mod answer_facts;
-mod bottom_line;
-mod confirm_popover;
-mod count_badge;
-mod disclosure;
-mod divider;
-mod docked_panel;
-mod empty_state;
-mod event_row;
-mod fact_list;
-mod folder_picker;
-mod header_marks;
-mod hold_line;
-mod icon_button;
-mod kind_mark;
-mod legend;
-mod line_diff;
-mod link_button;
-mod number_setting;
-mod panel_bar;
-mod pointer_row;
-mod rail_head;
-mod reveal_label;
-mod run_head;
-mod run_mark;
-mod section_header;
-mod setting_row;
-mod stamp;
-mod state_mark;
-mod status_dot;
-mod status_header;
-mod step_rail;
+mod agent;
+mod chrome;
+mod marks;
+mod rows;
 mod tone;
-mod value_row;
-mod view_row;
 
 use std::rc::Rc;
 
 use gpui_kit::{App, ClickEvent, SharedString, Window};
 
-pub use activity_run_row::{ActivityRunRow, NOT_RUN, NOT_SENT, NoteTone, SERVER_FOLDED, TxnEnding};
-pub use agent_details::{AgentDetails, AgentTrigger, NAME_RULE};
-pub use agent_line::{AgentLine, LineWho, RailPart, RailTone};
-pub use agent_run::AgentRun;
-pub use agent_strip::{AgentStrip, released_text};
-pub use kind_mark::{EntryKind, KindFamily, KindLegend, KindMark};
-pub use bottom_line::{BottomLine, Paging};
-pub use folder_picker::{FolderPicker, FolderRow, open_folder_picker};
-pub use agent_mark::{AgentMark, YouMark};
-pub use allow_chip::AllowChip;
-pub use answer_facts::{AnswerFacts, AnswerText, Fact, FactLook};
-pub use confirm_popover::ConfirmPopover;
-pub use disclosure::Disclosure;
-pub use hold_line::HoldLine;
-pub use legend::Legend;
-pub use line_diff::{DiffLine, DiffSign, LineDiff};
-pub use number_setting::NumberSetting;
-pub use panel_bar::{PANEL_FILTER_CONTEXT, PanelBar, PanelFilter, PanelFilterField, panel_filter_button};
-pub use run_head::RunHead;
-pub use run_mark::RunMark;
-pub use step_rail::{RAIL_SLOTS, RunBand, SLOT_SECS, StepRail};
-pub use divider::divider;
-pub use docked_panel::{DOCKED_CONTEXT, DOCKED_DEFAULT, DOCKED_MIN, DockedPanel, DockedSplit, docked_split};
-pub use empty_state::EmptyState;
-pub use event_row::{EventRow, RunPart};
-pub use fact_list::FactList;
-pub use count_badge::CountBadge;
-pub use header_marks::{ColumnHeader, MarkWords, SortMark, mark_words};
-pub use icon_button::{IconButton, REVEAL_INTENT};
-pub use reveal_label::{REVEAL_IN, REVEAL_OUT, RevealLabel};
-pub use link_button::LinkButton;
-pub use pointer_row::PointerRow;
-pub use rail_head::RailHead;
-pub use section_header::SectionHeader;
-pub use setting_row::{InfoMark, SettingGroup, SettingRow};
-pub use stamp::Stamp;
-pub use state_mark::{MarkKind, MarkShape, StateMark, tabular_figures};
-pub use status_dot::StatusDot;
-pub use status_header::StatusHeader;
+// Every component is re-exported here: a call site names `crate::system::X`
+// (or `jnana_ui::system::X`), never the group it lives in.
+pub use agent::*;
+pub use chrome::*;
+pub use marks::*;
+pub use rows::*;
 pub use tone::Tone;
-pub use value_row::{ValueFooter, ValueRow, ValueState};
-pub use view_row::{NO_OTHER_VIEWS, ViewRow, ViewsFooter, ViewsHeading};
 
 /// A click handler as the components keep it.
 pub(crate) type OnClick = Rc<dyn Fn(&ClickEvent, &mut Window, &mut App)>;

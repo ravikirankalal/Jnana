@@ -46,15 +46,14 @@ use gpui_kit::component::input::{
 };
 use gpui_kit::component::menu::{DropdownMenu as _, PopupMenu, PopupMenuItem};
 use gpui_kit::component::notification::Notification;
-use gpui_kit::component::progress::Progress;
 use gpui_kit::component::resizable::{h_resizable, resizable_panel, v_resizable};
 use gpui_kit::component::tab::{Tab, TabBar};
 use gpui_kit::component::table::{DataTable, TableEvent, TableState};
-use gpui_kit::component::{ActiveTheme as _, WindowExt as _, Disableable as _, Icon, IconName, Selectable as _, Sizable as _, h_flex, v_flex};
+use gpui_kit::component::{ActiveTheme as _, WindowExt as _, Icon, Sizable as _, h_flex, v_flex};
 use gpui_kit::{
-    Anchor, FontWeight,
+    Anchor,
     App, AppContext as _, ClipboardItem, Context, DismissEvent, Entity, EventEmitter, FocusHandle,
-    Focusable, Hsla, InteractiveElement as _, IntoElement, ParentElement as _, Pixels, Point, Render,
+    Focusable, InteractiveElement as _, IntoElement, ParentElement as _, Pixels, Point, Render,
     SharedString, StatefulInteractiveElement as _, Styled as _, Subscription, Task, Window, anchored,
     deferred, div, prelude::FluentBuilder as _, px, relative, rems,
 };
@@ -63,7 +62,8 @@ use jnana_db::{
     AcquireError, CancelPath, CancelUnavailable, CancelledBy, Engine, Epoch, ErrorKind, Gated, Plan, ResultSet, RunHandle, RunRequest, StreamEvent, StreamOutcome,
     Lease, TxnId, UserSession, fmt,
 };
-use jnana_ui::{AppIcon, AppPrefs, OutputDock, PaneLayout, Shortcut};
+use jnana_ui::{AppIcon, AppPrefs, OutputDock, PaneLayout, ProgressBar, Shortcut};
+use jnana_ui::system::{EmptyState, LoadingRow};
 use jnana_ui::actions::{
     CancelRun, CopyCell, CopyResults, CopyRow, DockOutput, ExplainAnalyze, ExplainStatement, FormatSql, MaximizeOutput,
     NewConnection, OpenPalette, OpenStatements, QUERY_CONTEXT, RESULTS_CONTEXT, RunScript, RunStatement, RunStatementN, RunTableQuery,
@@ -108,7 +108,7 @@ mod editor_sync;
 mod explain;
 mod lease;
 mod output_ui;
-use output_ui::{empty_state, split_duration};
+use output_ui::{empty_state, loading_state, split_duration};
 #[cfg(test)]
 use output_ui::running_label;
 mod render;

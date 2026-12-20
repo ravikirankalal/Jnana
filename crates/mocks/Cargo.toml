@@ -20,6 +20,8 @@ harness = false
 
 [dependencies]
 gpui-kit.workspace = true
+# Engine and Environment, the data a board's badges and dots are given.
+jnana-db.workspace = true
 jnana-ui = { path = "../ui" }
 
 [dev-dependencies]

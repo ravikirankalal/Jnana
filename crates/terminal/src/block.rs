@@ -264,7 +264,10 @@ pub struct Block {
     pub txn_end: Option<TxnEnd>,
     /// A note line of the agent's, not a run (17, saved-code steps such as
     /// "Saved code 'Table sizes' for reuse"): no input, nothing sent. Its
-    /// text is the agent's reason; drawn as the agent line alone.
+    /// text is the agent's reason; drawn as the agent line alone. Nothing
+    /// creates one any more (a block means a statement was sent; such steps
+    /// live on the Agent page and Activity); this stays to draw the notes
+    /// already saved in older terminal state.
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub agent_note: bool,
     /// An agent's statement the user denied on its card (live QA, 13 Dec):
@@ -356,22 +359,14 @@ pub fn line_comment(note: &str) -> String {
 
 /// What Jnana did with a line it sent for an agent, as its comment says:
 /// "committed by Jnana" (its COMMIT after an allowed write), "rolled back
-/// by Jnana" (a dry run's ROLLBACK, or ROLLBACK TO its savepoint), "dry
-/// run by Jnana" (a dry run's BEGIN, preview SELECT, savepoint), else
-/// "sent by Jnana".
-pub fn jnana_line_note(text: &str, dry_run: bool) -> &'static str {
+/// by Jnana" (a ROLLBACK it sent), else "sent by Jnana".
+pub fn jnana_line_note(text: &str) -> &'static str {
     let first = text.trim().trim_end_matches(';').split_whitespace().next().unwrap_or_default().to_ascii_uppercase();
     match first.as_str() {
         "COMMIT" => "committed by Jnana",
         "ROLLBACK" => "rolled back by Jnana",
-        _ if dry_run => "dry run by Jnana",
         _ => "sent by Jnana",
     }
-}
-
-/// A line Jnana adds around a dry run: BEGIN, START TRANSACTION, ROLLBACK.
-pub(crate) fn is_dry_run_wrapper(line: &str) -> bool {
-    matches!(line.trim().trim_end_matches(';').to_uppercase().as_str(), "BEGIN" | "START TRANSACTION" | "ROLLBACK")
 }
 
 /// A block's query name and who gave it.
@@ -586,17 +581,12 @@ pub struct BlockAgent {
     /// The agent recalled the input from history (⌃R).
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub from_history: bool,
-    /// A dry run: Jnana's transaction around the agent's write, rolled
-    /// back (issue #85). Drawn dashed and grey, never like a run.
-    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
-    pub dry_run: bool,
     /// A write the user approved: how ("approved by you", "you typed
     /// shop-pg"). Drawn with the Ran tag.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub approved: Option<String>,
-    /// Input lines Jnana added around the agent's statement (the dry run's
-    /// BEGIN, preview SELECT and ROLLBACK, the COMMIT after an allowed
-    /// write): drawn faded, with what Jnana did ([`jnana_line_note`]).
+    /// Input lines Jnana added around the agent's statement (the COMMIT
+    /// after an allowed write): drawn faded, with what Jnana did ([`jnana_line_note`]).
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub added: Vec<String>,
     /// A write that ran without asking because the user always allows it
@@ -876,23 +866,20 @@ impl Block {
         self.joined.iter().find(|j| j.sql.trim() == t)
     }
 
-    /// The `-- who · when` note on input line `li` (`text`), when it isn't
+    /// The `-- who · when` note on an input line (`text`), when it isn't
     /// one of the statements sent as typed: a joined BEGIN or end (its
     /// note, by whoever sent it), a line Jnana added for an agent (the
-    /// COMMIT after an allowed write, a dry run's BEGIN, preview SELECT and
-    /// ROLLBACK, and inside a transaction its savepoint lines).
-    pub fn line_note(&self, li: usize, text: &str) -> Option<LineNote> {
+    /// COMMIT after an allowed write).
+    pub fn line_note(&self, text: &str) -> Option<LineNote> {
         if let Some(j) = self.joined_line(text) {
             return Some(LineNote { note: j.note.clone(), by: j.by });
         }
         let agent = self.agent.as_ref()?;
-        let last = self.input.split('\n').count().saturating_sub(1);
         let added = !text.trim().is_empty() && agent.added.iter().any(|l| l.trim() == text.trim());
-        let wraps = agent.dry_run && (((li == 0 || li == last) && is_dry_run_wrapper(text)) || crate::tab::dry_undo::is_savepoint_line(text));
-        if !(added || wraps) {
+        if !added {
             return None;
         }
-        let what = jnana_line_note(text, agent.dry_run);
+        let what = jnana_line_note(text);
         // Its COMMIT after the agent's write: why and when, like its
         // rollback ("committed by Jnana · Autocommit · 15:12:31").
         let note = match (what, agent.autocommit) {
@@ -912,10 +899,10 @@ impl Block {
     /// writes and an agent's alike; never part of its SQL (Copy, the
     /// agent's answers). `state` and `writes` as the margin has them
     /// ([`txn_state`], [`Block::writes`]). None for reads, failures, a
-    /// transaction someone ended (its own end line), a dry run, and blocks
-    /// saved before the flag.
+    /// transaction someone ended (its own end line), and blocks saved before
+    /// the flag.
     pub fn autocommit_note(&self, state: Option<TxnState>, writes: bool) -> Option<String> {
-        let jnana_lines = self.agent.as_ref().is_some_and(|a| a.dry_run || !a.added.is_empty());
+        let jnana_lines = self.agent.as_ref().is_some_and(|a| !a.added.is_empty());
         let shows = self.autocommit
             && writes
             && self.mark == Mark::Ok
@@ -938,8 +925,7 @@ impl Block {
     pub fn input_with_notes(&self) -> String {
         self.input
             .split('\n')
-            .enumerate()
-            .map(|(li, text)| match self.line_note(li, text) {
+            .map(|text| match self.line_note(text) {
                 Some(n) => format!("{}{}", text.trim_end(), line_comment(&n.note)),
                 None => text.to_string(),
             })
@@ -957,7 +943,7 @@ impl Block {
     /// Keeps the database's error when the statement failed. The block's
     /// first failure stays: after it PostgreSQL fails every statement of
     /// the aborted transaction with 25P02, which would hide the cause (a
-    /// dry run's duplicate key, 23505).
+    /// duplicate key, 23505).
     pub fn record_error(&mut self, r: &jnana_db::StatementResult, engine: jnana_db::Engine) {
         if self.db_error.is_none() {
             self.db_error = r.db_error(engine);

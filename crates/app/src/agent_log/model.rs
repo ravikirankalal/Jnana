@@ -63,7 +63,7 @@ pub struct Facts {
     pub title: String,
     /// The query's name, for a step that runs or hands over SQL.
     pub name: Option<String>,
-    /// "dry run", "explain", "waiting", "approved", [`ASKED`], [`PRESENCE`], [`READ`].
+    /// "explain", "waiting", "approved", [`ASKED`], [`PRESENCE`], [`READ`].
     pub tag: Option<String>,
     /// The entry's own outcome word ("declined", "not run: read only"…);
     /// empty when only its block says.
@@ -148,8 +148,6 @@ pub enum State {
     Committed,
     Autocommitted,
     RolledBack,
-    /// A dry run's rollback: muted.
-    DryRolledBack,
     InTransaction,
     CantCommit,
     /// A code run's own ends.
@@ -179,7 +177,6 @@ impl State {
             State::NotRun | State::Cancelled | State::Stopped | State::Ended => MarkKind::NotRun,
             State::Refused => MarkKind::Refused,
             State::RolledBack => MarkKind::RolledBack,
-            State::DryRolledBack => MarkKind::DryRolledBack,
         }
     }
 
@@ -197,7 +194,7 @@ impl State {
             State::Failed | State::CantCommit | State::CompletedWithErrors => Some("×"),
             State::NotRun | State::Cancelled | State::Refused | State::Stopped | State::Ended => Some("⊘"),
             State::Committed | State::Autocommitted | State::Completed => Some("✓"),
-            State::RolledBack | State::DryRolledBack => Some("↺"),
+            State::RolledBack => Some("↺"),
         }
     }
 
@@ -212,7 +209,7 @@ impl State {
             State::Uncommitted => "Uncommitted".into(),
             State::Committed => "Committed".into(),
             State::Autocommitted => "Autocommitted".into(),
-            State::RolledBack | State::DryRolledBack => "Rolled back".into(),
+            State::RolledBack => "Rolled back".into(),
             State::InTransaction => "In transaction".into(),
             State::CantCommit => "Can’t commit".into(),
             State::Completed => "Completed".into(),
@@ -230,7 +227,7 @@ impl State {
             State::Refused => (Ink::Warning, Ink::Warning),
             State::InTransaction => (Ink::Warning, Ink::Muted),
             State::Failed | State::CantCommit | State::CompletedWithErrors => (Ink::Danger, Ink::Danger),
-            State::NotRun | State::Cancelled | State::Stopped | State::Ended | State::DryRolledBack => (Ink::Muted, Ink::Muted),
+            State::NotRun | State::Cancelled | State::Stopped | State::Ended => (Ink::Muted, Ink::Muted),
             State::Committed | State::Autocommitted | State::Completed => (Ink::Success, Ink::Success),
             State::RolledBack => (Ink::Rose, Ink::Rose),
         }

@@ -71,9 +71,9 @@ pub(super) async fn run_file(client: ClientId, args: &Value, t: &Target, cx: &mu
     // The statements the card covered.
     let covered: Vec<Value>;
     match access {
-        // Reads run as they are. A write never runs unchecked: files can't
-        // be dry-run yet, so like procedural code it waits for the user's
-        // Run it on the approval card in the agent's terminal there.
+        // Reads run as they are. A write never runs unchecked: like
+        // procedural code it waits for the user's Run it on the approval
+        // card in the agent's terminal there.
         Some((AgentAccess::AskWrites, engine)) => {
             let text = cx.update(|cx| file.read(cx).sql(cx));
             let all = jnana_db::sql::split_statements(&text, engine);
@@ -338,8 +338,6 @@ pub(super) async fn run_file(client: ClientId, args: &Value, t: &Target, cx: &mu
     };
     if !kinds.is_empty() {
         out["kinds"] = json!(kinds);
-        // Said, not left out (explore-pg trace): files have no dry run.
-        out["dry_run"] = json!({ "status": "not_possible", "why": "files can't be dry-run yet", "message": "Jnana didn't dry-run these writes: files can't be dry-run yet, so the user approved them on the card (or their Always allow covered them) instead." });
     }
     // Shown on the card and approved there (live Oracle retest: run_file
     // never said so), with the statements the one card covered.

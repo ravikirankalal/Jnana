@@ -14,7 +14,7 @@
 use std::rc::Rc;
 
 use gpui_kit::base::TestSupportExt as _;
-use gpui_kit::component::menu::{DropdownMenu as _, PopupMenu, PopupMenuItem};
+use gpui_kit::component::menu::{PopupMenu, PopupMenuItem};
 use gpui_kit::component::{ActiveTheme as _, Icon, h_flex};
 use gpui_kit::{
     Anchor, AnyElement, App, Context, Entity, InteractiveElement as _, IntoElement as _, ParentElement as _, SharedString,
@@ -23,7 +23,7 @@ use gpui_kit::{
 use jnana_connections::ConnectionRegistry;
 use jnana_query::QueryTab;
 use jnana_ui::actions::{CloseTab, ReopenClosedTab};
-use jnana_ui::{AppIcon, MarkKind, StateMark, TabKind};
+use jnana_ui::{AppIcon, IconButton, MarkKind, StateMark, TabKind};
 use uuid::Uuid;
 
 use super::bar_order::BarTab;
@@ -161,9 +161,7 @@ impl Workspace {
         let list = {
             let ws = ws.clone();
             let placeholder: SharedString = format!("Find a tab on {name}").into();
-            jnana_ui::bar_icon_button("tab-list", AppIcon::TabList)
-                .accessibility_label("Tab list")
-                .tooltip("Tab list")
+            IconButton::in_bar("tab-list", AppIcon::TabList, "Tab list")
                 .dropdown_menu_with_anchor(Anchor::TopRight, move |menu, window, cx| {
                     let rem = window.rem_size();
                     let menu = menu.min_w(rem * 20.).max_h(rem * 30.).scrollable(true);
@@ -171,13 +169,17 @@ impl Workspace {
                     let fill: menu_search::Fill = Rc::new(move |menu, search, query, _, cx| tab_list_menu(menu, search, query, &ws, cx));
                     menu_search::searchable(menu, placeholder.clone(), fill, window, cx)
                 })
-                .on_open_change(jnana_ui::menu_open_tracker("the tab list"))
+                .on_menu_open_change({
+                    let track = jnana_ui::menu_open_tracker("the tab list");
+                    move |open, window, cx| track(&open, window, cx)
+                })
         };
-        let more = jnana_ui::bar_icon_button("tab-more", AppIcon::More)
-            .accessibility_label("More")
-            .tooltip("More")
+        let more = IconButton::in_bar("tab-more", AppIcon::More, "More")
             .dropdown_menu_with_anchor(Anchor::TopRight, move |menu, _, cx| pane_menu(menu, &ws, cx))
-            .on_open_change(jnana_ui::menu_open_tracker("the tab bar's More menu"));
+            .on_menu_open_change({
+                let track = jnana_ui::menu_open_tracker("the tab bar's More menu");
+                move |open, window, cx| track(&open, window, cx)
+            });
         Some(
             h_flex()
                 .id("bar-end")

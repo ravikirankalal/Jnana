@@ -9,7 +9,7 @@ use jnana_db::Engine;
 use jnana_terminal::Block;
 use serde_json::{Value, json};
 
-use super::{MAX_LINES, not_counted_why};
+use super::MAX_LINES;
 use crate::agents::errors::{AgentError, busy};
 
 /// A step's header from its queries' names: the name, or the first and
@@ -209,16 +209,6 @@ pub(in crate::agents) fn block_json(b: &Block) -> Value {
         "took": b.took,
         "rows_changed": b.rows_changed(),
     });
-    // A dry run was rolled back: nothing changed. What it would change is
-    // said as rows_would_change, never as rows_changed (live retest).
-    if b.agent.as_ref().is_some_and(|a| a.dry_run) {
-        out["rows_would_change"] = out["rows_changed"].clone();
-        out["rows_changed"] = json!(0);
-        // Not counted (TRUNCATE, DROP, other DDL): said why (explore-pg).
-        if out["rows_would_change"].is_null() {
-            out["rows_would_change_why"] = json!(not_counted_why(&b.statements));
-        }
-    }
     // Canvas agent-allow: run without asking by the user's Always allow,
     // never silent. (Jnana's safety questions never ask on an agent's
     // statement, 16 Dec: nothing to say about them.)

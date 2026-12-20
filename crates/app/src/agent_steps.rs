@@ -61,7 +61,7 @@ pub struct Entry {
     /// takes its query's name as header, with the SQL under it.
     pub name: Option<String>,
     pub sql: Option<String>,
-    /// A word after the name: "dry run", "explain", "waiting", "approved";
+    /// A word after the name: "explain", "waiting", "approved";
     /// [`PRESENCE`] and [`READ`] mark those lines.
     pub tag: Option<String>,
     /// A step on a file or tab keeps its action as header and lists the

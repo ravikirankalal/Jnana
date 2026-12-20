@@ -33,6 +33,9 @@ pub(super) struct UiNode {
     pub parent: Option<usize>,
     pub element_id: Option<String>,
     pub view: Option<String>,
+    /// The file and line that built the element (debug builds only), to
+    /// trace an element id back to the helper that made it.
+    pub source: Option<String>,
     pub role: String,
     pub label: Option<String>,
     pub value: Option<String>,
@@ -56,6 +59,7 @@ impl UiNode {
         };
         put("id", json!(self.element_id));
         put("view", json!(self.view));
+        put("source", json!(self.source));
         put("label", json!(self.label));
         put("value", json!(self.value));
         put("description", json!(self.description));
@@ -98,6 +102,7 @@ pub(super) fn flatten(dump: &Value) -> Vec<UiNode> {
             parent,
             element_id: s(node, "element_id"),
             view: s(node, "view"),
+            source: s(node, "source_location"),
             role: s(&aria, "role").unwrap_or_default(),
             label: s(&aria, "label"),
             value: s(&aria, "value"),

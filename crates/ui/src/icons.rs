@@ -160,6 +160,9 @@ pub enum AppIcon {
     Expanded,
     /// A disclosure that is closed; the same chevron as [`AppIcon::Forward`].
     Collapsed,
+    /// A chevron pointing up: the previous match in find, and a folded panel
+    /// that opens upward ("Show panel"). The opposite of [`AppIcon::Expanded`].
+    Up,
     /// Results not kept (Keep results off).
     ResultsOff,
     /// A statement that writes (DML or DDL).
@@ -185,8 +188,6 @@ pub enum AppIcon {
     Merged,
     /// Refused or not run: Lucide ban.
     Refused,
-    /// A dry run (rolled back by Jnana): Lucide flask.
-    DryRun,
     /// An agent left (its session ended): Lucide log-out.
     Left,
     /// A transaction rolled back: Lucide undo.
@@ -300,6 +301,7 @@ impl AppIcon {
         Self::Palette,
         Self::Expanded,
         Self::Collapsed,
+        Self::Up,
         Self::ResultsOff,
         Self::Write,
         Self::You,
@@ -310,7 +312,6 @@ impl AppIcon {
         Self::Told,
         Self::Merged,
         Self::Refused,
-        Self::DryRun,
         Self::Left,
         Self::RolledBack,
         Self::Compute,
@@ -477,6 +478,7 @@ impl IconNamed for AppIcon {
             Self::Palette => Lucide::Command,
             Self::Expanded => Lucide::ChevronDown,
             Self::Collapsed => Lucide::ChevronRight,
+            Self::Up => Lucide::ChevronUp,
             Self::ResultsOff => Lucide::EyeOff,
             Self::Write => Lucide::Pencil,
             Self::You => Lucide::User,
@@ -487,7 +489,6 @@ impl IconNamed for AppIcon {
             Self::Told => Lucide::MessageSquareText,
             Self::Merged => Lucide::GitMerge,
             Self::Refused => Lucide::Ban,
-            Self::DryRun => Lucide::FlaskConical,
             Self::Left => Lucide::LogOut,
             Self::RolledBack => Lucide::Undo,
             Self::Compute => Lucide::Sigma,

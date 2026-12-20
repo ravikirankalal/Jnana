@@ -36,13 +36,13 @@ fn a_rewritten_statement_keeps_what_was_sent_for_the_agent() {
 }
 
 #[test]
-fn a_dry_run_keeps_the_duplicate_key_not_the_aborted_transaction() {
+fn a_savepoint_run_keeps_the_duplicate_key_not_the_aborted_transaction() {
     let pg = jnana_db::Engine::Postgres;
-    let mut b = Block::new(1, "shop=#".into(), "dry run".into());
+    let mut b = Block::new(1, "shop=#".into(), "savepoint run".into());
     let ok = |sql: &str| result(sql, jnana_db::Outcome::Affected(1));
     let aborted = "ERROR 25P02: current transaction is aborted, commands ignored until end of transaction block";
     for r in [
-        ok("SAVEPOINT jnana_dry"),
+        ok("SAVEPOINT sp_user"),
         ok("INSERT INTO t VALUES (1)"),
         result(
             "INSERT INTO t VALUES (1)",
@@ -50,7 +50,7 @@ fn a_dry_run_keeps_the_duplicate_key_not_the_aborted_transaction() {
         ),
         result("INSERT INTO t VALUES (2)", jnana_db::Outcome::Error(aborted.into())),
         result("UPDATE t SET id = 3", jnana_db::Outcome::Error(aborted.into())),
-        ok("ROLLBACK TO SAVEPOINT jnana_dry"),
+        ok("ROLLBACK TO SAVEPOINT sp_user"),
     ] {
         b.record_error(&r, pg);
     }
@@ -162,7 +162,7 @@ fn old_blocks_read_their_kind() {
     assert_eq!(b.by(), RunBy::You);
     b.from_settings = true;
     assert_eq!(b.by(), RunBy::Jnana);
-    b.agent = Some(BlockAgent { name: "Claude Code".into(), reason: "r".into(), step: None, from_history: false, dry_run: false, approved: None, added: Vec::new(), always_allowed: None, sent_by: None, code_run: None, display: None, autocommit: None });
+    b.agent = Some(BlockAgent { name: "Claude Code".into(), reason: "r".into(), step: None, from_history: false, approved: None, added: Vec::new(), always_allowed: None, sent_by: None, code_run: None, display: None, autocommit: None });
     assert_eq!(b.by(), RunBy::Agent);
     assert_eq!(b.agent.as_ref().unwrap().shown_name(), "Claude Code", "a block from before 17i shows the program");
     b.agent.as_mut().unwrap().display = Some("RaviBot".into());
@@ -189,7 +189,7 @@ fn a_code_run_step_says_its_run_s_numbers_and_is_kept_with_its_block() {
     assert_eq!(super::CodeRunStep::step_label(None, Some(263)).as_deref(), Some("Step 263"));
     assert_eq!(super::CodeRunStep::step_label(None, None), None);
     let mut b = Block::new(3, "p".into(), "select 1;".into());
-    b.agent = Some(BlockAgent { name: "RaviBot".into(), reason: "r".into(), step: Some(263), from_history: false, dry_run: false, approved: None, added: Vec::new(), always_allowed: None, sent_by: None, code_run: Some(tag.clone()), display: None, autocommit: None });
+    b.agent = Some(BlockAgent { name: "RaviBot".into(), reason: "r".into(), step: Some(263), from_history: false, approved: None, added: Vec::new(), always_allowed: None, sent_by: None, code_run: Some(tag.clone()), display: None, autocommit: None });
     let back: Block = serde_json::from_str(&serde_json::to_string(&b).unwrap()).unwrap();
     assert_eq!(back.agent.and_then(|a| a.code_run), Some(tag));
     // Blocks saved before 17d read with no run.
@@ -307,7 +307,7 @@ fn an_autocommitted_write_ends_with_its_comment_line() {
     assert_eq!(update.autocommit_note(state(&update), update.writes(PG)), Some(line.clone()), "your write");
     let mut agent = update.clone();
     agent.run_by = RunBy::Agent;
-    agent.agent = Some(BlockAgent { name: "Qa21Bot".into(), reason: "r".into(), step: None, from_history: false, dry_run: false, approved: None, added: Vec::new(), always_allowed: None, sent_by: None, code_run: None, display: None, autocommit: None });
+    agent.agent = Some(BlockAgent { name: "Qa21Bot".into(), reason: "r".into(), step: None, from_history: false, approved: None, added: Vec::new(), always_allowed: None, sent_by: None, code_run: None, display: None, autocommit: None });
     assert_eq!(agent.autocommit_note(state(&agent), agent.writes(PG)), Some(line.clone()), "the agent's write alike");
     let several = mk("select 1; update t set a = 2; select 2;", Mark::Ok);
     assert_eq!(several.autocommit_note(state(&several), several.writes(PG)), Some(line.clone()), "one line for an entry with a write");

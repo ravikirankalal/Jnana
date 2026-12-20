@@ -68,20 +68,15 @@ impl QueryTab {
             _ => (AppIcon::Maximize, "Maximize panel"),
         };
         let (fold_icon, fold_label) = match panel {
-            PanelSize::Collapsed => (IconName::ChevronUp, "Show panel"),
-            _ => (IconName::ChevronDown, "Hide panel"),
+            PanelSize::Collapsed => (AppIcon::Up, "Show panel"),
+            _ => (AppIcon::Expanded, "Hide panel"),
         };
         let dock = PaneLayout::global(cx).output_dock();
         let entity = cx.entity().downgrade();
         h_flex()
             .gap_0p5()
             .child(
-                Button::new("panel-options")
-                    .ghost()
-                    .xsmall()
-                    .icon(AppIcon::More)
-                    .accessibility_label("Panel options")
-                    .tooltip("Panel options")
+                jnana_ui::IconButton::new("panel-options", AppIcon::More, "Panel options")
                     .dropdown_menu(move |menu, _, _| {
                         let maximized = panel == PanelSize::Maximized;
                         let (bottom, right, fill) = (entity.clone(), entity.clone(), entity.clone());
@@ -110,21 +105,13 @@ impl QueryTab {
                     }),
             )
             .child(
-                Button::new("panel-size")
-                    .ghost()
-                    .xsmall()
-                    .icon(size_icon)
-                    .accessibility_label(size_label)
-                    .tooltip_with_action(size_label, &MaximizeOutput, None)
+                jnana_ui::IconButton::new("panel-size", size_icon, size_label)
+                    .shortcut(Box::new(MaximizeOutput), None)
                     .on_click(cx.listener(|this, _, _, cx| this.toggle_maximize_output(cx))),
             )
             .child(
-                Button::new("panel-fold")
-                    .ghost()
-                    .xsmall()
-                    .icon(fold_icon)
-                    .accessibility_label(fold_label)
-                    .tooltip_with_action(fold_label, &ToggleOutput, None)
+                jnana_ui::IconButton::new("panel-fold", fold_icon, fold_label)
+                    .shortcut(Box::new(ToggleOutput), None)
                     .on_click(cx.listener(|this, _, _, cx| this.toggle_output(cx))),
             )
     }
@@ -185,14 +172,10 @@ impl QueryTab {
                     .child(div().mx_1().w(px(1.)).h(rems(1.0667)).bg(theme.border))
                     .children(self.results_ui.update(cx, |c, cx| c.render_edit_toggle(true, cx)))
                     .child(
-                        Button::new("raw-results")
-                            .ghost()
-                            .small()
-                            .icon(AppIcon::RawText)
-                            .label("Raw")
-                            .selected(self.raw)
-                            .toggled(self.raw)
-                            .tooltip_with_action("Show raw results", &ToggleRawResults, Some(QUERY_CONTEXT))
+                        jnana_ui::IconButton::labelled("raw-results", AppIcon::RawText, "Raw")
+                            .pressed(self.raw)
+                            .tooltip("Show raw results")
+                            .shortcut(Box::new(ToggleRawResults), Some(QUERY_CONTEXT))
                             .on_click(cx.listener(|this, _, window, cx| this.toggle_raw(window, cx))),
                     )
                     .child(self.render_copy_button(n, selected, cx));
@@ -214,12 +197,8 @@ impl QueryTab {
     /// "Export…" and its formats.
     fn render_export_button(&self, cx: &mut Context<Self>) -> gpui_kit::AnyElement {
         let entity = cx.entity().downgrade();
-        Button::new("export")
-            .small()
-            .ghost()
-            .icon(AppIcon::Export)
-            .label("Export…")
-            .disabled(self.exporting)
+        jnana_ui::IconButton::labelled("export", AppIcon::Export, "Export…")
+            .when(self.exporting, |b| b.disabled_because("exporting"))
             .dropdown_menu_with_anchor(Anchor::TopRight, move |mut menu, _, _| {
                 for format in ExportFormat::ALL {
                     let entity = entity.clone();
@@ -235,28 +214,17 @@ impl QueryTab {
     /// "Copy ⌄" and its menu: which rows, the format (choosing one copies),
     /// column names and NULLs. After a copy it says what it copied.
     fn render_copy_button(&self, total: usize, selected: usize, cx: &mut Context<Self>) -> gpui_kit::AnyElement {
-        let theme = cx.theme().clone();
         if let Some((label, _)) = &self.copied {
-            return Button::new("copy-results")
-                .ghost()
-                .small()
-                .icon(IconName::Check)
-                .label(label.clone())
-                .text_color(theme.success)
-                .font_weight(FontWeight::MEDIUM)
+            return jnana_ui::IconButton::labelled("copy-results", AppIcon::Copied, label.clone())
+                .tone(jnana_ui::Tone::Success)
                 .on_click(cx.listener(|this, _, _, cx| {
                     this.copied = None;
                     cx.notify();
                 }))
                 .into_any_element();
         }
-        Button::new("copy-results")
-            .ghost()
-            .small()
-            .icon(AppIcon::Copy)
-            .label("Copy")
-            .dropdown_caret(true)
-            .tooltip_with_action("Copy results", &CopyResults, Some(QUERY_CONTEXT))
+        jnana_ui::IconButton::labelled("copy-results", AppIcon::Copy, "Copy")
+            .shortcut(Box::new(CopyResults), Some(QUERY_CONTEXT))
             .dropdown_menu_with_anchor(Anchor::TopRight, self.copy_menu(total, selected, cx))
             .into_any_element()
     }
@@ -308,17 +276,14 @@ impl QueryTab {
         let current = self.copy_format;
         let use_selected = self.copy_selected && selected > 0;
         let (header, null_empty) = (self.copy_header, self.copy_null_as_empty);
-        let muted = cx.theme().muted_foreground;
-        let hinted = move |label: SharedString, hint: Option<SharedString>| {
-            PopupMenuItem::element(move |_, _| {
-                h_flex()
-                    .w_full()
-                    .gap_2()
-                    .child(div().flex_1().child(label.clone()))
-                    .children(hint.clone().map(|hint| div().text_xs().text_color(muted).child(hint)))
-            })
+        let hinted = |id: String, label: SharedString, hint: Option<SharedString>| {
+            let row = jnana_ui::system::MenuRow::new(id, label);
+            match hint {
+                Some(hint) => row.hint(hint),
+                None => row,
+            }
         };
-        move |menu, window, _| {
+        move |menu, window, cx| {
                 let on = |f: fn(&mut QueryTab, &mut Window, &mut Context<QueryTab>)| {
                     let entity = entity.clone();
                     move |_: &gpui_kit::ClickEvent, window: &mut Window, cx: &mut App| {
@@ -333,29 +298,36 @@ impl QueryTab {
                 let mut menu = menu
                     .min_w(rems(18.75).to_pixels(window.rem_size()))
                     .label("Rows")
-                    .item(hinted(all_label, None).checked(!use_selected).on_click(on(|this, _, cx| {
-                        this.copy_selected = false;
-                        cx.notify();
-                    })))
                     .item(
-                        hinted("Selected rows".into(), Some(rows_hint.unwrap_or_else(|| "select rows first".into())))
+                        hinted("copy-menu-all".into(), all_label, None)
+                            .checked(!use_selected)
+                            .on_click(on(|this, _, cx| {
+                                this.copy_selected = false;
+                                cx.notify();
+                            }))
+                            .into_item(cx),
+                    )
+                    .item(
+                        hinted("copy-menu-selected".into(), "Selected rows".into(), Some(rows_hint.unwrap_or_else(|| "select rows first".into())))
                             .checked(use_selected)
                             .disabled(selected == 0)
                             .on_click(on(|this, _, cx| {
                                 this.copy_selected = true;
                                 cx.notify();
-                            })),
+                            }))
+                            .into_item(cx),
                     )
                     .separator()
                     .label("Copy as");
                 for format in TextFormat::COPY_ORDER {
                     let entity = entity.clone();
                     menu = menu.item(
-                        hinted(format.label().into(), format.copy_hint().map(SharedString::from))
+                        hinted(format!("copy-menu-{}", format.label()), format.label().into(), format.copy_hint().map(SharedString::from))
                             .checked(format == current)
                             .on_click(move |_, window, cx| {
                                 _ = entity.update(cx, |this, cx| this.copy_results(Some(format), CopyScope::Remembered, window, cx));
-                            }),
+                            })
+                            .into_item(cx),
                     );
                 }
                 menu.separator()
@@ -426,20 +398,12 @@ impl QueryTab {
                             ))),
                     )
                     .child(
-                        Button::new("raw-wrap")
-                            .ghost()
-                            .xsmall()
-                            .label("Wrap lines")
-                            .selected(self.raw_wrap)
-                            .toggled(self.raw_wrap)
+                        jnana_ui::IconButton::labelled("raw-wrap", AppIcon::WordWrap, "Wrap lines")
+                            .pressed(self.raw_wrap)
                             .on_click(cx.listener(|this, _, window, cx| this.toggle_raw_wrap(window, cx))),
                     )
                     .child(
-                        Button::new("raw-copy-all")
-                            .ghost()
-                            .xsmall()
-                            .icon(AppIcon::Copy)
-                            .label("Copy all")
+                        jnana_ui::IconButton::labelled("raw-copy-all", AppIcon::Copy, "Copy all")
                             .on_click(cx.listener(|this, _, _, cx| this.copy_raw(cx))),
                     ),
             );
@@ -465,7 +429,7 @@ impl QueryTab {
         let theme = cx.theme().clone();
         let Some(output) = self.shown_output() else {
             if self.running.is_some() {
-                return empty_state("Waiting for the server…", cx).into_any_element();
+                return loading_state("output-waiting", "Waiting for the server…").into_any_element();
             }
             return self.render_start_commands(cx).into_any_element();
         };
@@ -508,22 +472,25 @@ impl QueryTab {
                     )
                     .into_any_element()
             }
-            OutputBody::Affected(n) => outcome_state(
+            OutputBody::Affected(n) => empty_state(
+                "output-outcome",
                 AppIcon::Success,
-                theme.success,
-                SharedString::from(format!(
+                jnana_ui::system::Tone::Success,
+                format!(
                     "{} {}. It returned no rows.",
                     messages::verb(&output.sql),
                     if *n == 0 { "completed".to_string() } else { format!("affected {} row{}", fmt::count(*n), if *n == 1 { "" } else { "s" }) },
-                )),
-                cx,
+                ),
             )
             .into_any_element(),
-            OutputBody::Error => {
-                outcome_state(AppIcon::Error, theme.danger, "The statement failed. The server’s words are on its row in Activity, below.", cx)
-                    .into_any_element()
-            }
-            OutputBody::Pending => empty_state("Waiting for the server…", cx).into_any_element(),
+            OutputBody::Error => empty_state(
+                "output-outcome",
+                AppIcon::Error,
+                jnana_ui::system::Tone::Danger,
+                "The statement failed. The server’s words are on its row in Activity, below.",
+            )
+            .into_any_element(),
+            OutputBody::Pending => loading_state("output-waiting", "Waiting for the server…").into_any_element(),
         }
     }
 
@@ -605,25 +572,16 @@ pub(super) fn split_duration(s: &str) -> (String, &'static str) {
     (s.to_string(), "")
 }
 
-pub(super) fn empty_state(content: impl IntoElement, cx: &App) -> impl IntoElement {
-    h_flex()
-        .size_full()
-        .justify_center()
-        .px_4()
-        .text_sm()
-        .text_color(cx.theme().muted_foreground)
-        .child(content)
+/// The output area while it waits for something ("Waiting for the server…",
+/// "Loading orders…"): a loading row at the top of the pane. `id` tells it
+/// from the other loading rows on screen.
+pub(super) fn loading_state(id: &'static str, words: impl Into<SharedString>) -> impl IntoElement {
+    div().size_full().child(LoadingRow::new(words).id(id))
 }
 
-/// What a statement without a grid came to: its status icon, then the sentence.
-fn outcome_state(icon: AppIcon, color: Hsla, content: impl IntoElement, cx: &App) -> impl IntoElement {
-    h_flex()
-        .size_full()
-        .justify_center()
-        .gap_2()
-        .px_4()
-        .text_sm()
-        .text_color(cx.theme().muted_foreground)
-        .child(Icon::new(icon).small().flex_none().text_color(color))
-        .child(content)
+/// What the output area shows when there is nothing to show, and why: the
+/// state's icon says what the emptiness means (`tone`), its title says what
+/// happened.
+pub(super) fn empty_state(id: &'static str, icon: AppIcon, tone: jnana_ui::system::Tone, title: impl Into<SharedString>) -> impl IntoElement {
+    v_flex().size_full().items_center().justify_center().child(EmptyState::new(id, icon, title).tone(tone))
 }

@@ -1,10 +1,19 @@
-use gpui_kit::component::{ActiveTheme as _, kbd::Kbd};
+//! The two small components that name something by data: [`EngineBadge`]
+//! (which database engine) and [`Shortcut`] (which keys an action has). Each
+//! is a thin wrapper that decides what to say and leaves the look to the
+//! library's [`Tag`] and [`Keycap`].
+//!
+//! Not here: any look of their own (`system/marks/tag.rs`, `keycap.rs`).
+
 use gpui_kit::{Action, App, IntoElement, ParentElement as _, RenderOnce, Styled as _, Window, div};
 use jnana_db::Engine;
+
+use crate::system::{Keycap, Tag}; // `system::Keycap`; the ghost-text hint is `crate::GhostKey`
 
 /// A neutral badge naming a database engine. Engine identity is never
 /// colour-coded and never drawn: the vendors' marks are theirs, and an invented
 /// pictogram would have to be learned, so the engine is told apart by its name.
+/// It is a [`Tag`] in the neutral tone.
 #[derive(IntoElement)]
 pub struct EngineBadge {
     engine: Engine,
@@ -24,31 +33,12 @@ impl EngineBadge {
 }
 
 impl RenderOnce for EngineBadge {
-    fn render(self, _: &mut Window, cx: &mut App) -> impl IntoElement {
-        let label = if self.short { self.engine.short() } else { self.engine.label() };
-        div()
-            .flex_none()
-            .px_1()
-            .rounded(cx.theme().radius)
-            .bg(cx.theme().muted)
-            .text_xs()
-            .text_color(cx.theme().muted_foreground)
-            .when_short(self.short, cx)
-            .child(label)
+    fn render(self, _: &mut Window, _: &mut App) -> impl IntoElement {
+        if self.short { Tag::new(self.engine.short()).mono() } else { Tag::new(self.engine.label()) }
     }
 }
 
-trait ShortFont {
-    fn when_short(self, short: bool, cx: &App) -> Self;
-}
-
-impl ShortFont for gpui_kit::Div {
-    fn when_short(self, short: bool, cx: &App) -> Self {
-        if short { self.font_family(cx.theme().mono_font_family.clone()) } else { self }
-    }
-}
-
-/// The key binding of an action, as Kbd keys; renders nothing when the action is unbound.
+/// The key binding of an action, as a [`Keycap`]; renders nothing when the action is unbound.
 #[derive(IntoElement)]
 pub struct Shortcut {
     action: Box<dyn Action>,
@@ -71,8 +61,7 @@ impl Shortcut {
 impl RenderOnce for Shortcut {
     fn render(self, window: &mut Window, _: &mut App) -> impl IntoElement {
         let plain = self.plain;
-        div().flex_none().children(
-            Kbd::binding_for_action(self.action.as_ref(), self.context, window).map(|kbd| kbd.appearance(!plain)),
-        )
+        let cap = Keycap::for_action(self.action.as_ref(), self.context, window).map(|cap| if plain { cap.plain() } else { cap });
+        div().flex_none().children(cap)
     }
 }

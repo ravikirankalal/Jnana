@@ -578,12 +578,11 @@ impl Workspace {
                 *waiting_run = run.map(|s| (ix, s));
                 return Some(Line { ix, who: Who::Agent(agent.to_string()), step: None, reason: String::new(), at, row });
             };
-            let dry = matches!(w.kind, jnana_terminal::ApprovalKind::DryRun);
             let sentence = w.line.clone();
             // On Production the card waits for the connection's name typed,
             // not for Allow: the row says so (as the old page's pointer did).
             let row = |what: String, reason: String| {
-                let mut row = agent_log::waiting_row(what, Some(sentence.clone()), &place, reason, !dry);
+                let mut row = agent_log::waiting_row(what, Some(sentence.clone()), &place, reason, true);
                 if w.needs_name
                     && let Some(last) = row.detail.prose.last_mut()
                 {

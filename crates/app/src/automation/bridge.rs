@@ -405,11 +405,17 @@ pub fn tool_list() -> Vec<Value> {
         }),
         // Generic.
         json!({
+            "name": "windows",
+            "description": "The open windows, each with its number (window) and title. ui_read, click, type_text, menu_read and menu_pick take that number as `window` to act on a window other than the main one (the Mocks window, for instance).",
+            "inputSchema": { "type": "object", "properties": {} },
+        }),
+        json!({
             "name": "ui_read",
-            "description": "What the window draws, from its accessibility tree (turned on at first use): nodes in tree order with ix, depth, id (the element id), view, role, label, value, placeholder, selected, expanded, toggled, actions, focused. Filters: role, id, label (part of label or value), view, within (under the element with that id); limit (default 400).",
+            "description": "What the window draws, from its accessibility tree (turned on at first use): nodes in tree order with ix, depth, id (the element id), view, source (the file:line that built it, debug builds), role, label, value, placeholder, selected, expanded, toggled, actions, focused. Filters: role, id, label (part of label or value), view, within (under the element with that id); limit (default 400); window (a number from the windows tool; default the main window).",
             "inputSchema": {
                 "type": "object",
                 "properties": {
+                    "window": { "type": "integer" },
                     "role": { "type": "string" },
                     "id": { "type": "string" },
                     "label": { "type": "string" },

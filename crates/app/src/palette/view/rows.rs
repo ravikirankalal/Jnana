@@ -7,6 +7,8 @@
 //! preview pane and the footer (the parent `view.rs`), building the rows
 //! (`index.rs`).
 
+use jnana_ui::system::{EmptyState, MetaLine};
+
 use super::*;
 
 impl PaletteView {
@@ -233,11 +235,11 @@ impl PaletteView {
                     .when(item.mono, |d| d.font_family(theme.mono_font_family.clone()).text_sm())
                     .child(self.row_name(item, hits, selected, cx)),
             )
-            .when(item.open, |this| this.child(open_dot(&theme)))
+            .when(item.open, |this| this.child(StatusDot::accent().label("Open in a tab").id("palette-open-dot")))
             .child(div().min_w_0().truncate().text_xs().text_color(theme.muted_foreground).child(detail))
             .child(div().flex_1())
             .child(div().flex_none().text_xs().text_color(theme.muted_foreground).child(action))
-            .child(keycap_for("enter", cx))
+            .child(Keycap::chord("enter"))
             .into_any_element()
     }
 
@@ -282,13 +284,18 @@ impl PaletteView {
             )
             .when_some(env, |this, env| {
                 let color = environment_color(env, &theme);
-                this.child(env_dot(color, &theme)).child(div().flex_none().text_xs().text_color(color).child(env.label()))
+                this.child(StatusDot::environment(env)).child(div().flex_none().text_xs().text_color(color).child(env.label()))
             })
-            .when(item.open, |this| this.child(open_dot(&theme)))
+            .when(item.open, |this| this.child(StatusDot::accent().label("Open in a tab").id("palette-open-dot")))
             .when(!detail.is_empty(), |this| {
                 this.child(div().flex_shrink_1().min_w_0().truncate().text_xs().text_color(theme.muted_foreground).child(detail))
             });
-        let sub = item.sub_text(with_conn);
+        // A bad row's words are the error's (danger); otherwise quiet parts.
+        let sub: AnyElement = if item.bad {
+            div().min_w_0().truncate().text_xs().text_color(theme.danger).child(item.sub_text(with_conn)).into_any_element()
+        } else {
+            MetaLine::new(format!("palette-sub-{ix}")).items(item.sub_parts(with_conn)).truncate().into_any_element()
+        };
         h_flex()
             .id(Self::row_id(item))
             .test_support()
@@ -321,16 +328,7 @@ impl PaletteView {
                     .min_w_0()
                     .gap(rems(0.1333))
                     .child(line1)
-                    .when(two_lines, |this| {
-                        this.child(
-                            div()
-                                .min_w_0()
-                                .truncate()
-                                .text_xs()
-                                .text_color(if item.bad { theme.danger } else { theme.muted_foreground })
-                                .child(sub),
-                        )
-                    }),
+                    .when(two_lines, |this| this.child(sub)),
             )
             .child(div().flex_1())
             .when(!meta.is_empty(), |this| {
@@ -383,7 +381,6 @@ impl PaletteView {
 
     /// One line of help when nothing matches, pointing to another scope.
     pub(super) fn render_empty(&self, cx: &mut Context<Self>) -> AnyElement {
-        let theme = cx.theme().clone();
         let query = self.query(cx).trim().to_string();
         let names: Vec<String> = {
             let all = sources::connection_names(cx);
@@ -403,25 +400,23 @@ impl PaletteView {
         let (other, other_words) = if self.scope == Scope::Queries { ('#', "tables") } else { ('!', "queries") };
         let help = if self.chip().is_some() {
             h_flex()
-                .gap(rems(0.4))
+                .gap_1()
+                .items_center()
+                .flex_wrap()
                 .child("Press")
-                .child(keycap_for("backspace", cx))
+                .child(Keycap::chord("backspace"))
                 .child("to search everything, or start with")
-                .child(keycap(other.to_string(), cx))
+                .child(Keycap::text(other.to_string()))
                 .child(format!("to search {other_words}."))
         } else {
-            h_flex().gap(rems(0.4)).child("Start with").child(keycap("?", cx)).child("to see the prefixes.")
+            h_flex().gap_1().items_center().flex_wrap().child("Start with").child(Keycap::text("?")).child("to see the prefixes.")
         };
-        v_flex()
+        div()
             .id("palette-no-results")
             .test_support()
             .aria_label(SharedString::from(what.clone()))
-            .gap(rems(0.5333))
-            .px(rems(0.6667))
-            .py(rems(1.2))
-            .text_sm()
-            .child(div().text_color(theme.foreground).child(what))
-            .child(div().text_xs().text_color(theme.muted_foreground).child(help))
+            .w_full()
+            .child(EmptyState::new("palette-no-results-state", AppIcon::Search, what).inline().rich_description(help))
             .into_any_element()
     }
 }

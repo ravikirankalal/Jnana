@@ -22,14 +22,14 @@ use jnana_db::{Engine, Environment, OracleConnectAs, OracleConnectBy, PasswordSo
 use super::logic::{self, ErrorPlace, Page, SectionKey};
 use super::start::glyph;
 use super::style::{
-    BODY_HEIGHT, NAV_WIDTH, cv, faint, field, hint, inline_error, label, label_with, panel, segmented, segmented_fit, selection_tint,
-    success_tint, warning_tint,
+    BODY_HEIGHT, NAV_WIDTH, cv, faint, hint, label, panel, segmented, segmented_fit, success_tint, warning_tint,
 };
 use super::{Attempt, CONTEXT, ConnectionDialog, Entry, Kind, Loading, Origin, SshKind, Step};
 use super::RowState;
 use gpui_kit::base::TestSupportExt as _;
 use crate::core_api::Fix;
-use jnana_ui::{SettingGroup, SettingRow, Tone};
+use jnana_ui::system::{Band, Caption, ErrorNote, IconButton, ListRow, MenuRow, StatusDot};
+use jnana_ui::{AppIcon, FormField, SettingGroup, SettingRow, Tone};
 
 /// The title at the top left: what the dialog is for.
 fn title(this: &ConnectionDialog) -> &'static str {
@@ -67,7 +67,7 @@ pub(crate) fn header(view: &Entity<ConnectionDialog>, _: &mut Window, cx: &mut A
     let theme = cx.theme().clone();
     let note: AnyElement = match &this.kind {
         Kind::Edit { open, .. } => {
-            let (text, color) = if *open { ("Open", theme.success) } else { ("Not open", theme.muted_foreground) };
+            let text = if *open { "Open" } else { "Not open" };
             h_flex()
                 .id("open-chip")
                 .test_support()
@@ -79,23 +79,17 @@ pub(crate) fn header(view: &Entity<ConnectionDialog>, _: &mut Window, cx: &mut A
                 .font_weight(FontWeight::NORMAL)
                 .text_color(if *open { theme.foreground } else { theme.muted_foreground })
                 .when(*open, |c| c.bg(success_tint(&theme)))
-                .child(
-                    div()
-                        .size(cv(7.))
-                        .rounded_full()
-                        .map(|d| if *open { d.bg(color) } else { d.border_1().border_color(color) }),
-                )
+                .child(if *open { StatusDot::new(Tone::Success) } else { StatusDot::new(Tone::Muted).ring() })
                 .child(text)
                 .into_any_element()
         }
-        Kind::Duplicate { source, .. } => muted_note(format!("A copy of {source}. The password isn’t copied."), &theme),
-        Kind::New => muted_note(step_note(this), &theme),
+        Kind::Duplicate { source, .. } => Caption::new("dialog-header-note", format!("A copy of {source}. The password isn’t copied.")).into_any_element(),
+        Kind::New => Caption::new("dialog-header-note", step_note(this)).into_any_element(),
     };
     let more = (this.step == Step::Form).then(|| {
         let v = view.clone();
         let edit = matches!(this.kind, Kind::Edit { .. });
         Button::new("more").ghost().small().icon(IconName::Ellipsis).accessibility_label("More").dropdown_menu(move |menu, _, cx| {
-            let danger = cx.theme().danger;
             let (a, b, c) = (v.clone(), v.clone(), v.clone());
             if edit {
                 menu.item(
@@ -105,8 +99,10 @@ pub(crate) fn header(view: &Entity<ConnectionDialog>, _: &mut Window, cx: &mut A
                 .item(PopupMenuItem::new("Copy connection string").on_click(move |_, _, cx| b.update(cx, |this, cx| this.copy_connection_string(cx))))
                 .separator()
                 .item(
-                    PopupMenuItem::element(move |_, _| div().text_color(danger).child("Delete connection…"))
-                        .on_click(move |_, window, cx| c.update(cx, |this, cx| this.delete(window, cx))),
+                    MenuRow::new("dialog-menu-delete", "Delete connection…")
+                        .danger()
+                        .on_click(move |_, window, cx| c.update(cx, |this, cx| this.delete(window, cx)))
+                        .into_item(cx),
                 )
             } else {
                 menu.item(
@@ -117,33 +113,19 @@ pub(crate) fn header(view: &Entity<ConnectionDialog>, _: &mut Window, cx: &mut A
             }
         })
     });
-    h_flex()
-        .id("dialog-header")
-        .key_context(CONTEXT)
-        .items_center()
-        .gap_3()
-        .h(cv(56.))
-        .pl(cv(20.))
-        .pr_3()
-        .border_b_1()
-        .border_color(theme.border)
+    let mut band = Band::header("dialog-header")
         .child(div().id("dialog-title").font_weight(FontWeight::SEMIBOLD).child(title(this)))
         .child(note)
-        .child(div().flex_1())
-        .children(more)
-        .child(
-            Button::new("close")
-                .ghost()
-                .small()
-                .icon(IconName::Close)
-                .accessibility_label("Close")
-                .on_click(|_, window, cx| window.close_dialog(cx)),
-        )
+        .child(div().flex_1());
+    if let Some(more) = more {
+        band = band.child(more);
+    }
+    div()
+        .key_context(CONTEXT)
+        .child(band.child(
+            IconButton::new("close", AppIcon::Close, "Close").on_click(|_, window, cx| window.close_dialog(cx)),
+        ))
         .into_any_element()
-}
-
-fn muted_note(text: String, theme: &Theme) -> AnyElement {
-    div().text_sm().font_weight(FontWeight::NORMAL).text_color(theme.muted_foreground).child(text).into_any_element()
 }
 
 /// The footer: what saving or connecting will do, at the left; the step's
@@ -186,7 +168,7 @@ pub(crate) fn footer(view: &Entity<ConnectionDialog>, _: &mut Window, cx: &mut A
     // problem or a connect in progress speaks first.
     let twin = if running || !this.problems(cx).is_empty() { None } else { this.twin(cx) };
     let (status, buttons): (Option<AnyElement>, Vec<AnyElement>) = match (this.step, &this.kind) {
-        (Step::Start, _) => (Some(muted_note("Enter to connect · Esc to close".into(), &theme)), vec![cancel.into_any_element()]),
+        (Step::Start, _) => (Some(Caption::new("footer-note-start", "Enter to connect · Esc to close").into_any_element()), vec![cancel.into_any_element()]),
         (Step::Engine, _) => (None, vec![link("back", "Back", |this, window, cx| this.back(window, cx)).into_any_element(), cancel.into_any_element()]),
         // Phase 15d: Edit whose form matches another saved connection.
         (Step::Form, Kind::Edit { .. }) if twin.is_some() => {
@@ -246,12 +228,12 @@ pub(crate) fn footer(view: &Entity<ConnectionDialog>, _: &mut Window, cx: &mut A
         }
         (Step::Form, _) => {
             let status = match (this.problems(cx).into_iter().next(), &this.attempt) {
-                (_, Attempt::Running { .. }) => muted_note("Connecting… Esc stops.".into(), &theme),
+                (_, Attempt::Running { .. }) => Caption::new("footer-note-running", "Connecting… Esc stops.").into_any_element(),
                 (Some(p), _) => two_tone(&p.long, "", theme.danger, &theme),
                 (None, Attempt::Tested { summary, .. }) => two_tone(summary, "", theme.success, &theme),
                 (None, _) if twin.is_some() => twin_status(twin.as_ref().expect("checked"), &theme),
-                (None, _) if matches!(this.kind, Kind::Duplicate { .. }) => muted_note("Connect saves the copy.".into(), &theme),
-                (None, _) => muted_note("Save without connecting is in ⋯.".into(), &theme),
+                (None, _) if matches!(this.kind, Kind::Duplicate { .. }) => Caption::new("footer-note-copy", "Connect saves the copy.").into_any_element(),
+                (None, _) => Caption::new("footer-note-save", "Save without connecting is in ⋯.").into_any_element(),
             };
             let offer_save = this.attempt.error().is_some_and(|e| e.offer_save);
             let mut buttons = Vec::new();
@@ -296,19 +278,11 @@ pub(crate) fn footer(view: &Entity<ConnectionDialog>, _: &mut Window, cx: &mut A
             )
         }
     };
-    h_flex()
-        .id("dialog-footer")
-        .key_context(CONTEXT)
-        .items_center()
-        .gap_2()
-        .min_h(cv(60.))
-        .px(cv(20.))
-        .py(cv(10.))
-        .border_t_1()
-        .border_color(theme.border)
-        .child(div().id("footer-status").test_support().flex_1().min_w_0().text_xs().children(status))
-        .children(buttons)
-        .into_any_element()
+    let mut band = Band::footer("dialog-footer").child(div().id("footer-status").test_support().flex_1().min_w_0().text_xs().children(status));
+    for button in buttons {
+        band = band.child(button);
+    }
+    div().key_context(CONTEXT).child(band).into_any_element()
 }
 
 /// Phase 15d: "⧉ Already saved as {name}. Same database and user." The
@@ -439,7 +413,7 @@ impl ConnectionDialog {
                                 .items_start()
                                 .gap(cv(2.))
                                 .child(div().font_weight(FontWeight::MEDIUM).child(name))
-                                .child(hint(note, &theme)),
+                                .child(Caption::new(format!("engine-note-{}", engine.short()), note)),
                         )
                         .child(Icon::new(IconName::ChevronRight).small().text_color(theme.muted_foreground)),
                 )
@@ -451,50 +425,56 @@ impl ConnectionDialog {
         self.profile.engine == Engine::Oracle && matches!(self.profile.engine_settings.oracle.connect_by, OracleConnectBy::Tns(_))
     }
 
-    fn error_actions(&self, fix: Option<(Fix, String)>, cx: &mut Context<Self>) -> AnyElement {
-        let copied = self.copied_at.is_some_and(|t| t.elapsed() < std::time::Duration::from_secs(2));
-        let theme = cx.theme().clone();
-        h_flex()
-            .gap(cv(10.))
-            .pt(cv(2.))
-            .when_some(fix, |row, (fix, text)| {
-                row.child(
-                    Button::new("fix-and-retry")
-                        .outline()
-                        .xsmall()
-                        .label(text)
-                        .on_click(cx.listener(move |this, _, window, cx| this.apply_fix(fix, window, cx))),
-                )
-            })
-            .child(
-                Button::new("copy-details")
-                    .ghost()
-                    .xsmall()
-                    .label(if copied { "Copied" } else { "Copy details" })
-                    .text_color(theme.primary)
-                    .on_click(cx.listener(|this, _, _, cx| {
-                        this.copy_details(cx);
-                        cx.spawn(async move |this, cx| {
-                            cx.background_executor().timer(std::time::Duration::from_secs(2)).await;
-                            _ = this.update(cx, |_, cx| cx.notify());
-                        })
-                        .detach();
-                    })),
-            )
-            .into_any_element()
+    /// Copy details, then redraw in two seconds so "Copied" goes back to
+    /// "Copy details".
+    fn copy_details_and_flash(&mut self, cx: &mut Context<Self>) {
+        self.copy_details(cx);
+        cx.spawn(async move |this, cx| {
+            cx.background_executor().timer(std::time::Duration::from_secs(2)).await;
+            _ = this.update(cx, |_, cx| cx.notify());
+        })
+        .detach();
     }
 
-    /// The inline error for `place`, if the last connect failed there.
+    /// Whether the last connect failed at `place`.
+    fn has_error_at(&self, place: ErrorPlace) -> bool {
+        self.attempt.error().is_some_and(|e| e.place == place)
+    }
+
+    /// The field's words under its control: the connect error for `place`
+    /// with its fix (from `error_copy`: "Use port N and retry", ...) and
+    /// Copy details, if the last connect failed there; otherwise `hint`
+    /// (what Edit changed), which an error replaces.
+    fn with_error_at(&self, field: FormField, place: ErrorPlace, hint: String, cx: &mut Context<Self>) -> FormField {
+        let Some(copy) = self.attempt.error().filter(|e| e.place == place).cloned() else {
+            return field.hint(hint);
+        };
+        let copied = self.copied_at.is_some_and(|t| t.elapsed() < std::time::Duration::from_secs(2));
+        let mut field = field.error(copy.title, copy.body);
+        if let Some((fix, text)) = copy.fix {
+            field = field.fix(text, cx.listener(move |this, _, window, cx| this.apply_fix(fix, window, cx)));
+        }
+        field.quiet_action(if copied { "Copied" } else { "Copy details" }, cx.listener(|this, _, _, cx| this.copy_details_and_flash(cx)))
+    }
+
+    /// The inline error for `place` under the checklist, if the last connect
+    /// failed there (a field's error is `with_error_at`).
     fn error_at(&self, place: ErrorPlace, cx: &mut Context<Self>) -> Option<AnyElement> {
         let copy = self.attempt.error().filter(|e| e.place == place)?.clone();
-        let theme = cx.theme().clone();
-        let actions = self.error_actions(copy.fix.clone(), cx);
-        Some(inline_error(&copy.title, &copy.body, actions, &theme).id(ElementId::Name(format!("error-{place:?}").into())).test_support().into_any_element())
+        let copied = self.copied_at.is_some_and(|t| t.elapsed() < std::time::Duration::from_secs(2));
+        let mut note = ErrorNote::new(format!("{place:?}").to_lowercase(), copy.title).body(copy.body);
+        if let Some((fix, text)) = copy.fix {
+            note = note.fix(text, cx.listener(move |this, _, window, cx| this.apply_fix(fix, window, cx)));
+        }
+        note = note.quiet_action(if copied { "Copied" } else { "Copy details" }, cx.listener(|this, _, _, cx| this.copy_details_and_flash(cx)));
+        Some(note.into_any_element())
     }
 
-    fn field_message(&self, focus: super::Focus, cx: &App) -> Option<AnyElement> {
+    /// What is wrong with the value at `focus`, if anything (drawn as the
+    /// field's Danger message).
+    fn field_message(&self, focus: super::Focus) -> Option<String> {
         let (f, message) = self.field_error.as_ref()?;
-        (*f == focus).then(|| div().text_xs().text_color(cx.theme().danger).child(message.clone()).into_any_element())
+        (*f == focus).then(|| message.clone())
     }
 
     /// What stops the connection from working, page by page.
@@ -552,30 +532,11 @@ impl ConnectionDialog {
                 let selected = clickable && self.page == page;
                 let problem = problems.iter().find(|x| x.page == page);
                 let summary = problem.map_or_else(|| logic::page_summary(page, &p, &agents), |x| x.short.clone());
-                h_flex()
-                    .id(ElementId::Name(format!("page-{}", page.id()).into()))
-                    .test_support()
-                    .gap_2()
-                    .px(cv(10.))
-                    .py(cv(7.))
-                    .rounded(theme.radius)
-                    .when(selected, |r| r.bg(selection_tint(&theme)))
-                    .when(clickable && !selected, |r| r.hover(|r| r.bg(theme.list_hover)))
-                    .when(clickable, |r| r.cursor_pointer().on_click(cx.listener(move |this, _, _, cx| this.show_page(page, cx))))
-                    .child(
-                        v_flex()
-                            .flex_1()
-                            .min_w_0()
-                            .child(div().truncate().child(page.title(p.engine)))
-                            .child(
-                                div()
-                                    .text_xs()
-                                    .truncate()
-                                    .text_color(if problem.is_some() { theme.danger } else { theme.muted_foreground })
-                                    .child(summary),
-                            ),
-                    )
-                    .when(changed.contains(&page), |r| r.child(div().size(cv(6.)).flex_none().rounded_full().bg(theme.primary)))
+                let tone = if problem.is_some() { Tone::Danger } else { Tone::Muted };
+                let id = format!("page-{}", page.id());
+                let row = ListRow::new(id.clone(), page.title(p.engine)).summary(tone, summary).selected(selected);
+                let row = row.when(changed.contains(&page), |r| r.trailing(StatusDot::accent().label("Changed").id(ElementId::Name(format!("{id}-dot").into()))));
+                row.when(clickable, |r| r.on_click(cx.listener(move |this, _, _, cx| this.show_page(page, cx))))
             }))
     }
 
@@ -603,7 +564,7 @@ impl ConnectionDialog {
                     .map(|key| {
                         let body = self.render_section_body(*key, cx);
                         if titled {
-                            v_flex().gap(cv(8.)).child(label(key.title())).child(body).into_any_element()
+                            FormField::new(key.title()).child(body).into_any_element()
                         } else {
                             body
                         }
@@ -703,17 +664,19 @@ impl ConnectionDialog {
             Kind::Edit { original, .. } => logic::changes(original, &p),
             _ => Vec::new(),
         };
-        let was = |label: &str| logic::was(&changes, label).map(|w| hint(w, &theme).into_any_element());
+        // What Edit changed, as a field's hint ("" when nothing: no hint).
+        let was = |label: &str| logic::was(&changes, label).unwrap_or_default();
         let new = matches!(self.kind, Kind::New);
 
         let name = {
-            let below = if new { Some(hint("From the database and host until you change it.", &theme).into_any_element()) } else { was("Name") };
-            field(label("Name"), Input::new(&self.inputs.name).id("name")).children(below).into_any_element()
+            let below = if new { "From the database and host until you change it.".to_string() } else { was("Name") };
+            FormField::new("Name").child(Input::new(&self.inputs.name).id("name")).hint(below).into_any_element()
         };
         // Group (phase 11f): its list offers the groups, No group, and a
         // new group for a name that isn't one.
-        let group = field(label("Group"), Input::new(&self.inputs.group).id("group").aria_label("Group").list(&self.group_list))
-            .children(was("Group"))
+        let group = FormField::new("Group")
+            .child(Input::new(&self.inputs.group).id("group").aria_label("Group").list(&self.group_list))
+            .hint(was("Group"))
             .into_any_element();
         // Opens in, under Database: PostgreSQL and Oracle (for MySQL and
         // MariaDB the database is the schema).
@@ -726,22 +689,21 @@ impl ConnectionDialog {
             } else {
                 format!("The schema its tabs and the sidebar start in: the session’s CURRENT_SCHEMA is {typed}.")
             };
-            field(
-                label_with("Opens in", "schema", &theme),
-                Input::new(&self.inputs.opens_in).id("opens-in").aria_label("Opens in").font_family(mono.clone()).list(&self.schema_list),
-            )
-            .child(hint(help, &theme))
-            .children(was("Opens in"))
-            .into_any_element()
+            FormField::new("Opens in")
+                .suffix("schema")
+                .child(Input::new(&self.inputs.opens_in).id("opens-in").aria_label("Opens in").font_family(mono.clone()).list(&self.schema_list))
+                .hint(help)
+                .hint(was("Opens in"))
+                .into_any_element()
         });
         let environment = {
-            let below = if new && !self.env_chosen { Some(hint("Guessed from the host.", &theme).into_any_element()) } else { was("Environment") };
-            self.render_environment(cx).children(below).into_any_element()
+            let below = if new && !self.env_chosen { "Guessed from the host.".to_string() } else { was("Environment") };
+            self.render_environment(cx).hint(below).into_any_element()
         };
 
         let mut cells: Vec<AnyElement> = Vec::new();
         // Host.
-        let error_host = self.error_at(ErrorPlace::Host, cx);
+        let error_host = self.has_error_at(ErrorPlace::Host);
         let host_cell = (!self.is_tns()).then(|| {
             let typed = self.inputs.host.read(cx).value().to_string();
             let suffix = self.port.filter(|_| !typed.contains(':') || typed.starts_with('[') && !typed.contains("]:")).map(|p| format!(":{p}"));
@@ -752,13 +714,17 @@ impl ConnectionDialog {
             if matches!(self.origin, Origin::Manual) {
                 host = host.list(&self.recent);
             }
-            if error_host.is_some() {
+            if error_host {
                 host = host.border_color(theme.danger);
             }
-            let below = error_host.or_else(|| self.field_message(super::Focus::Host, cx)).or_else(|| was("Host")).or_else(|| was("Port"));
-            field(label("Host"), host).children(below).into_any_element()
+            // Under the host: the connect error (with its actions), else
+            // what is wrong with the value, else what Edit changed.
+            let message = self.field_message(super::Focus::Host).filter(|_| !error_host);
+            let changed = if message.is_some() { String::new() } else { Some(was("Host")).filter(|w| !w.is_empty()).unwrap_or_else(|| was("Port")) };
+            let field = FormField::new("Host").child(host).message(Tone::Danger, message.unwrap_or_default());
+            self.with_error_at(field, ErrorPlace::Host, changed, cx).into_any_element()
         });
-        let user = field(label("User"), Input::new(&self.inputs.user).id("user")).children(was("User")).into_any_element();
+        let user = FormField::new("User").child(Input::new(&self.inputs.user).id("user")).hint(was("User")).into_any_element();
         let pass_error = self.attempt.error().is_some_and(|e| e.place == ErrorPlace::Password);
         let mut password = Input::new(&self.inputs.password).id("password").aria_label("Password");
         if pass_error {
@@ -766,12 +732,12 @@ impl ConnectionDialog {
         } else if !matches!(self.kind, Kind::Edit { .. }) {
             password = password.mask_toggle();
         }
-        let password = field(label("Password"), password).children(self.error_at(ErrorPlace::Password, cx)).into_any_element();
+        let password = self.with_error_at(FormField::new("Password").child(password), ErrorPlace::Password, String::new(), cx).into_any_element();
         match engine {
             Engine::Postgres | Engine::MySql => {
-                let l = if engine == Engine::MySql { label_with("Database", "(optional)", &theme) } else { label("Database") };
-                let below = self.error_at(ErrorPlace::Database, cx).or_else(|| was("Database"));
-                let database = field(l, Input::new(&self.inputs.database).id("database")).children(below).into_any_element();
+                let suffix = if engine == Engine::MySql { "(optional)" } else { "" };
+                let database = FormField::new("Database").suffix(suffix).child(Input::new(&self.inputs.database).id("database"));
+                let database = self.with_error_at(database, ErrorPlace::Database, was("Database"), cx).into_any_element();
                 cells.extend(host_cell);
                 cells.push(database);
                 cells.extend(opens_in);
@@ -784,12 +750,10 @@ impl ConnectionDialog {
                     OracleConnectBy::Sid => 1,
                     OracleConnectBy::Tns(_) => 2,
                 };
-                let connect_by = field(
-                    label("Connect by"),
-                    segmented("connect-by", &["Service name", "SID", "TNS alias"], by, cx.listener(|this, ix: &usize, _, cx| this.set_oracle_by(*ix, cx))),
-                )
-                .children(was("Connect by"))
-                .into_any_element();
+                let connect_by = FormField::new("Connect by")
+                    .child(segmented("connect-by", &["Service name", "SID", "TNS alias"], by, cx.listener(|this, ix: &usize, _, cx| this.set_oracle_by(*ix, cx))))
+                    .hint(was("Connect by"))
+                    .into_any_element();
                 let target = if by == 2 {
                     let path = crate::core_api::tnsnames_label();
                     let help = if self.tns_aliases.is_empty() {
@@ -797,21 +761,21 @@ impl ConnectionDialog {
                     } else {
                         format!("From {path}. The alias sets host, port and service.")
                     };
-                    field(label("TNS alias"), Select::new(&self.tns).id("tns-alias").placeholder("Choose an alias").accessibility_label("TNS alias"))
-                        .child(hint(help, &theme))
+                    FormField::new("TNS alias")
+                        .child(Select::new(&self.tns).id("tns-alias").placeholder("Choose an alias").accessibility_label("TNS alias"))
+                        .hint(help)
                         .into_any_element()
                 } else {
                     let l = if by == 0 { "Service name" } else { "SID" };
-                    let below = self.error_at(ErrorPlace::Database, cx).or_else(|| was("Service"));
-                    field(label(l), Input::new(&self.inputs.database).id("database").font_family(mono.clone())).children(below).into_any_element()
+                    let service = FormField::new(l).child(Input::new(&self.inputs.database).id("database").font_family(mono.clone()));
+                    self.with_error_at(service, ErrorPlace::Database, was("Service"), cx).into_any_element()
                 };
                 let sysdba = self.profile.engine_settings.oracle.connect_as == OracleConnectAs::Sysdba;
-                let connect_as = field(
-                    label_with("Connect as", "(optional)", &theme),
-                    segmented("connect-as", &["Normal", "SYSDBA"], sysdba as usize, cx.listener(|this, ix: &usize, _, cx| this.set_oracle_as(*ix == 1, cx))),
-                )
-                .children(was("Connect as"))
-                .into_any_element();
+                let connect_as = FormField::new("Connect as")
+                    .suffix("(optional)")
+                    .child(segmented("connect-as", &["Normal", "SYSDBA"], sysdba as usize, cx.listener(|this, ix: &usize, _, cx| this.set_oracle_as(*ix == 1, cx))))
+                    .hint(was("Connect as"))
+                    .into_any_element();
                 match host_cell {
                     Some(host) => cells.extend([host, connect_by, target, connect_as, user, password]),
                     None => cells.extend([connect_by, target, user, password, connect_as]),
@@ -819,7 +783,7 @@ impl ConnectionDialog {
                 cells.extend(opens_in);
             }
         }
-        let keep = self.render_keep_password(cx).children(was("Password from")).into_any_element();
+        let keep = self.render_keep_password(cx).hint(was("Password from")).into_any_element();
         let preview = self.render_preview(cx).into_any_element();
 
         // Environment takes a row of its own: its four segments are wider
@@ -900,35 +864,34 @@ impl ConnectionDialog {
                 .child(dot)
                 .on_click(cx.listener(move |this, _, _, cx| this.set_color(color, cx)))
         });
-        field(label_with("Tab colour", "(optional)", &theme), h_flex().gap_1().children(swatches))
-            .children(logic::was(changes, "Tab colour").map(|w| hint(w, &theme)))
+        FormField::new("Tab colour")
+            .suffix("(optional)")
+            .child(h_flex().gap_1().children(swatches))
+            .hint(logic::was(changes, "Tab colour").unwrap_or_default())
     }
 
-    fn render_environment(&self, cx: &mut Context<Self>) -> gpui_kit::Div {
+    fn render_environment(&self, cx: &mut Context<Self>) -> FormField {
         let selected = logic::ENVIRONMENTS.iter().position(|e| *e == self.profile.environment).unwrap_or(0);
-        field(
-            label("Environment"),
-            segmented_fit("environment", &["None", "Development", "Staging", "Production"], selected, cx.listener(|this, ix: &usize, _, cx| {
-                this.set_environment(logic::ENVIRONMENTS[*ix], cx)
-            })),
-        )
+        FormField::new("Environment").child(segmented_fit(
+            "environment",
+            &["None", "Development", "Staging", "Production"],
+            selected,
+            cx.listener(|this, ix: &usize, _, cx| this.set_environment(logic::ENVIRONMENTS[*ix], cx)),
+        ))
     }
 
-    fn render_keep_password(&self, cx: &mut Context<Self>) -> gpui_kit::Div {
-        let theme = cx.theme().clone();
+    fn render_keep_password(&self, cx: &mut Context<Self>) -> FormField {
         let source = self.profile.password_source;
-        field(
-            label("Keep the password"),
-            segmented(
+        FormField::new("Keep the password")
+            .child(segmented(
                 "keep-password",
                 &["Keychain", "Ask each time"],
                 (source == PasswordSource::AskEachTime) as usize,
                 cx.listener(|this, ix: &usize, _, cx| {
                     this.set_password_source(if *ix == 1 { PasswordSource::AskEachTime } else { PasswordSource::Keychain }, cx)
                 }),
-            ),
-        )
-        .child(hint(logic::keep_hint(source), &theme))
+            ))
+            .hint(logic::keep_hint(source))
     }
 
     fn render_preview(&self, cx: &mut Context<Self>) -> impl IntoElement + use<> {
@@ -941,50 +904,52 @@ impl ConnectionDialog {
             (logic::preview(&p), theme.foreground)
         };
         let ez = (p.engine == Engine::Oracle && !self.is_tns() && !empty).then(|| p.ezconnect());
-        field(
-            label("Connection string"),
-            h_flex()
-                .id("preview").test_support()
-                .gap_2()
-                .min_h(cv(30.))
-                .pl(cv(10.))
-                .pr_1()
-                .rounded(theme.radius)
-                .bg(theme.group_box)
-                .border_1()
-                .border_color(theme.border)
+        // The box, then Oracle's EZConnect line under it (a mono run in ink
+        // after muted words, which a hint cannot draw), 6 px apart as the
+        // field's own parts are.
+        FormField::new("Connection string").child(
+            v_flex()
+                .gap(cv(6.))
+                .min_w_0()
                 .child(
-                    div()
-                        .id("preview-text")
-                        .flex_1()
-                        .min_w_0()
-                        .truncate()
-                        .text_xs()
-                        .font_family(theme.mono_font_family.clone())
-                        .text_color(color)
-                        .child(text),
+                    h_flex()
+                        .id("preview")
+                        .test_support()
+                        .gap_2()
+                        .min_h(cv(30.))
+                        .pl(cv(10.))
+                        .pr_1()
+                        .rounded(theme.radius)
+                        .bg(theme.group_box)
+                        .border_1()
+                        .border_color(theme.border)
+                        .child(
+                            div()
+                                .id("preview-text")
+                                .flex_1()
+                                .min_w_0()
+                                .truncate()
+                                .text_xs()
+                                .font_family(theme.mono_font_family.clone())
+                                .text_color(color)
+                                .child(text),
+                        )
+                        .child(
+                            IconButton::new("copy-connection-string", AppIcon::Copy, "Copy connection string")
+                                .tooltip("Copy connection string · password left out")
+                                .when(empty, |b| b.disabled_because("nothing to copy yet"))
+                                .on_click(cx.listener(|this, _, _, cx| this.copy_connection_string(cx))),
+                        ),
                 )
-                .child(
-                    Button::new("copy-connection-string")
-                        .ghost()
-                        .xsmall()
-                        .icon(IconName::Copy)
-                        .tooltip("Copy, password left out")
-                        .accessibility_label("Copy connection string")
-                        .disabled(empty)
-                        .on_click(cx.listener(|this, _, _, cx| this.copy_connection_string(cx))),
-                ),
+                .children(ez.map(|ez| {
+                    h_flex()
+                        .gap_1()
+                        .text_xs()
+                        .text_color(theme.muted_foreground)
+                        .child("EZConnect")
+                        .child(div().font_family(theme.mono_font_family.clone()).text_color(theme.foreground).child(ez))
+                })),
         )
-        .when_some(ez, |f, ez| {
-            f.child(
-                h_flex()
-                    .gap_1()
-                    .text_xs()
-                    .text_color(theme.muted_foreground)
-                    .child("EZConnect")
-                    .child(div().font_family(theme.mono_font_family.clone()).text_color(theme.foreground).child(ez)),
-            )
-        })
     }
 
     fn render_checklist(&self, rows: &[super::Row], theme: &Theme) -> impl IntoElement + use<> {
@@ -1054,7 +1019,7 @@ impl ConnectionDialog {
                                 .flex_1()
                                 .gap(cv(2.))
                                 .child("Connect through an SSH tunnel")
-                                .child(hint("Jnana opens the tunnel, then reaches the host on the Connection page through it.", &theme)),
+                                .child(Caption::new("ssh-tunnel-note", "Jnana opens the tunnel, then reaches the host on the Connection page through it.")),
                         )
                         .child(
                             Switch::new("ssh-on")
@@ -1071,20 +1036,21 @@ impl ConnectionDialog {
                             if problem.is_some() {
                                 key = key.border_color(theme.danger);
                             }
-                            field(label("Key file"), h_flex().gap_2().child(key).child(choose("ssh-key-choose", i.ssh_key.clone(), false, cx)))
-                                .children(problem.map(|m| div().id("ssh-key-problem").test_support().text_xs().text_color(theme.danger).child(m)))
+                            FormField::new("Key file")
+                                .child(
+                                    v_flex()
+                                        .gap(cv(6.))
+                                        .child(h_flex().gap_2().child(key).child(choose("ssh-key-choose", i.ssh_key.clone(), false, cx)))
+                                        .children(problem.map(|m| div().id("ssh-key-problem").test_support().text_xs().text_color(theme.danger).child(m))),
+                                )
                                 .into_any_element()
                         }
-                        SshKind::Password => field(label("SSH password"), Input::new(&i.ssh_secret).id("ssh-password")).into_any_element(),
-                        SshKind::Agent => hint("Uses the keys your SSH agent holds (SSH_AUTH_SOCK).", &theme).into_any_element(),
+                        SshKind::Password => FormField::new("SSH password").child(Input::new(&i.ssh_secret).id("ssh-password")).into_any_element(),
+                        SshKind::Agent => Caption::new("ssh-agent-note", "Uses the keys your SSH agent holds (SSH_AUTH_SOCK).").into_any_element(),
                     };
                     let jumps = self.jumps.iter().enumerate().map(|(ix, hop)| {
                         hop_row(ix, hop.label(), &theme).child(
-                            Button::new(("remove-jump", ix))
-                                .ghost()
-                                .xsmall()
-                                .icon(IconName::Close)
-                                .accessibility_label("Remove jump host")
+                            IconButton::new(format!("remove-jump-{ix}"), AppIcon::Close, "Remove jump host")
                                 .on_click(cx.listener(move |this, _, _, cx| this.remove_jump(ix, cx))),
                         )
                     });
@@ -1096,11 +1062,7 @@ impl ConnectionDialog {
                             .child(Button::new("add-jump-confirm").outline().label("Add").on_click(cx.listener(|this, _, window, cx| this.add_jump(window, cx))))
                             .into_any_element()
                     } else {
-                        Button::new("add-jump")
-                            .ghost()
-                            .xsmall()
-                            .icon(IconName::Plus)
-                            .label("Add jump host")
+                        IconButton::labelled("add-jump", AppIcon::Add, "Add jump host")
                             .on_click(cx.listener(|this, _, window, cx| {
                                 this.adding_jump = true;
                                 let handle = gpui_kit::Focusable::focus_handle(this.inputs.jump.read(cx), cx);
@@ -1115,31 +1077,30 @@ impl ConnectionDialog {
                             h_flex()
                                 .gap_3()
                                 .items_start()
-                                .child(field(label("SSH host"), Input::new(&i.ssh_host).id("ssh-host")).flex_1())
-                                .child(field(label("Port"), Input::new(&i.ssh_port).id("ssh-port").font_family(mono.clone())).w(cv(96.)).flex_none()),
+                                .child(share(FormField::new("SSH host").child(Input::new(&i.ssh_host).id("ssh-host"))))
+                                .child(div().w(cv(96.)).flex_none().min_w_0().child(FormField::new("Port").child(Input::new(&i.ssh_port).id("ssh-port").font_family(mono.clone())))),
                         )
                         .child(
                             h_flex()
                                 .gap_3()
                                 .items_start()
-                                .child(field(label("User"), Input::new(&i.ssh_user).id("ssh-user")).flex_1())
-                                .child(
-                                    field(
-                                        label("Sign in with"),
-                                        segmented("ssh-auth", &["Key file", "Agent", "Password"], kind, cx.listener(|this, ix: &usize, _, cx| {
-                                            this.ssh_kind = match *ix {
-                                                0 => SshKind::KeyFile,
-                                                1 => SshKind::Agent,
-                                                _ => SshKind::Password,
-                                            };
-                                            cx.notify();
-                                        })),
-                                    )
-                                    .flex_1(),
-                                ),
+                                .child(share(FormField::new("User").child(Input::new(&i.ssh_user).id("ssh-user"))))
+                                .child(share(FormField::new("Sign in with").child(segmented(
+                                    "ssh-auth",
+                                    &["Key file", "Agent", "Password"],
+                                    kind,
+                                    cx.listener(|this, ix: &usize, _, cx| {
+                                        this.ssh_kind = match *ix {
+                                            0 => SshKind::KeyFile,
+                                            1 => SshKind::Agent,
+                                            _ => SshKind::Password,
+                                        };
+                                        cx.notify();
+                                    }),
+                                )))),
                         )
                         .child(credential)
-                        .child(v_flex().gap(cv(6.)).child(label("Jump hosts")).children(jumps).child(add))
+                        .child(FormField::new("Jump hosts").child(v_flex().gap(cv(6.)).children(jumps).child(add)))
                         .child(route);
                 }
                 body.into_any_element()
@@ -1170,9 +1131,8 @@ impl ConnectionDialog {
                             })),
                     )
                     .child(
-                        field(
-                            label("Verify the server"),
-                            segmented("tls-verify", &["Off", "CA", "Full"], verify, cx.listener(|this, ix: &usize, _, cx| {
+                        FormField::new("Verify the server")
+                            .child(segmented("tls-verify", &["Off", "CA", "Full"], verify, cx.listener(|this, ix: &usize, _, cx| {
                                 this.profile.tls_mode = match *ix {
                                     1 => TlsMode::VerifyCa,
                                     2 => TlsMode::VerifyFull,
@@ -1180,22 +1140,22 @@ impl ConnectionDialog {
                                     _ => this.profile.tls_mode,
                                 };
                                 this.on_field_changed(cx);
-                            })),
-                        )
-                        .child(hint(verify_hint, &theme)),
+                            })))
+                            .hint(verify_hint),
                     )
-                    .child(field(
-                        label("CA certificate"),
-                        h_flex()
-                            .gap_2()
-                            .child(Input::new(&i.tls_ca).id("tls-ca").font_family(mono.clone()).flex_1())
-                            .child(choose("tls-ca-choose", i.tls_ca.clone(), false, cx)),
-                    ))
+                    .child(
+                        FormField::new("CA certificate").child(
+                            h_flex()
+                                .gap_2()
+                                .child(Input::new(&i.tls_ca).id("tls-ca").font_family(mono.clone()).flex_1())
+                                .child(choose("tls-ca-choose", i.tls_ca.clone(), false, cx)),
+                        ),
+                    )
                     .child(
                         h_flex()
                             .gap_3()
-                            .child(field(label("Client certificate"), Input::new(&i.tls_cert).id("tls-cert").font_family(mono.clone())).flex_1())
-                            .child(field(label("Client key"), Input::new(&i.tls_key).id("tls-key").font_family(mono.clone())).flex_1()),
+                            .child(share(FormField::new("Client certificate").child(Input::new(&i.tls_cert).id("tls-cert").font_family(mono.clone()))))
+                            .child(share(FormField::new("Client key").child(Input::new(&i.tls_key).id("tls-key").font_family(mono.clone())))),
                     )
                     .into_any_element()
             }
@@ -1317,11 +1277,7 @@ impl ConnectionDialog {
                                             .children(advice.grant.iter().map(|l| div().truncate().child(l.clone()))),
                                     )
                                     .child(
-                                        Button::new("oracle-advice-copy")
-                                            .ghost()
-                                            .xsmall()
-                                            .icon(IconName::Copy)
-                                            .accessibility_label("Copy")
+                                        IconButton::new("oracle-advice-copy", AppIcon::Copy, "Copy")
                                             .on_click(move |_, _, cx| {
                                                 cx.write_to_clipboard(gpui_kit::ClipboardItem::new_string(grant.clone()))
                                             }),
@@ -1344,23 +1300,23 @@ impl ConnectionDialog {
                 v_flex()
                     .gap(cv(14.))
                     .child(
-                        field(
-                            label(logic::POOL_LABEL),
-                            h_flex()
-                                .items_center()
-                                .gap(cv(10.))
-                                .text_sm()
-                                .child("Up to")
-                                .child(
-                                    div().w(cv(104.)).child(
-                                        gpui_kit::component::input::NumberInput::new(&i.sessions)
-                                            .accessibility_label(logic::POOL_LABEL)
-                                            .small(),
-                                    ),
-                                )
-                                .child(div().text_color(theme.muted_foreground).child(logic::POOL_RANGE_NOTE)),
-                        )
-                        .child(hint(logic::POOL_HINT, &theme).id("pool-hint").test_support()),
+                        FormField::new(logic::POOL_LABEL)
+                            .child(
+                                h_flex()
+                                    .items_center()
+                                    .gap(cv(10.))
+                                    .text_sm()
+                                    .child("Up to")
+                                    .child(
+                                        div().w(cv(104.)).child(
+                                            gpui_kit::component::input::NumberInput::new(&i.sessions)
+                                                .accessibility_label(logic::POOL_LABEL)
+                                                .small(),
+                                        ),
+                                    )
+                                    .child(div().text_color(theme.muted_foreground).child(logic::POOL_RANGE_NOTE)),
+                            )
+                            .hint(logic::POOL_HINT),
                     )
                     .child(
                         v_flex()
@@ -1374,7 +1330,7 @@ impl ConnectionDialog {
                             .child(note(gpui_kit::assets::IconName::ListEnd, logic::POOL_NOTE_UI))
                             .child(note(gpui_kit::assets::IconName::Clock, logic::POOL_NOTE_IDLE)),
                     )
-                    .child(hint(logic::POOL_SERVER_HINT, &theme))
+                    .child(Caption::new("pool-server-note", logic::POOL_SERVER_HINT))
                     .into_any_element()
             }
             SectionKey::PgSettings => v_flex()
@@ -1388,47 +1344,54 @@ impl ConnectionDialog {
                         (false, true) => format!("{opens_in}, then the server’s path (from Opens in)."),
                         (false, false) => format!("{opens_in}, then these, in order (Opens in comes first)."),
                     };
-                    field(label("search_path"), Input::new(&i.pg_search_path).id("search-path").font_family(mono.clone())).child(hint(help, &theme))
+                    FormField::new("search_path").child(Input::new(&i.pg_search_path).id("search-path").font_family(mono.clone())).hint(help)
                 })
-                .child(field(label("Application name"), Input::new(&i.pg_app_name).id("application-name")))
+                .child(FormField::new("Application name").child(Input::new(&i.pg_app_name).id("application-name")))
                 .into_any_element(),
-            SectionKey::SessionSql => field(label("Run on every connect"), Input::new(&i.session_sql).id("session-sql").font_family(mono.clone()))
-                .child(hint("Statements separated by semicolons, run after every connect and reconnect.", &theme))
+            SectionKey::SessionSql => FormField::new("Run on every connect")
+                .child(Input::new(&i.session_sql).id("session-sql").font_family(mono.clone()))
+                .hint("Statements separated by semicolons, run after every connect and reconnect.")
                 .into_any_element(),
             SectionKey::PasswordSource => self.render_keep_password(cx).into_any_element(),
             SectionKey::MyCharset => h_flex()
                 .gap_3()
-                .child(field(label("Character set"), Input::new(&i.my_charset).id("charset").font_family(mono.clone())).flex_1())
-                .child(field(label("Collation"), Input::new(&i.my_collation).id("collation").font_family(mono.clone())).flex_1())
+                .child(share(FormField::new("Character set").child(Input::new(&i.my_charset).id("charset").font_family(mono.clone()))))
+                .child(share(FormField::new("Collation").child(Input::new(&i.my_collation).id("collation").font_family(mono.clone()))))
                 .into_any_element(),
-            SectionKey::MyTimeZone => field(label("Session time zone"), Input::new(&i.my_time_zone).id("time-zone").font_family(mono.clone()))
-                .child(hint("+00:00, Europe/Oslo or SYSTEM. Empty keeps the server’s.", &theme))
+            SectionKey::MyTimeZone => FormField::new("Session time zone")
+                .child(Input::new(&i.my_time_zone).id("time-zone").font_family(mono.clone()))
+                .hint("+00:00, Europe/Oslo or SYSTEM. Empty keeps the server’s.")
                 .into_any_element(),
-            SectionKey::MySqlMode => field(label("sql_mode"), Input::new(&i.my_sql_mode).id("sql-mode").font_family(mono.clone()))
-                .child(hint("How strict MySQL is with data. Empty keeps the server default.", &theme))
+            SectionKey::MySqlMode => FormField::new("sql_mode")
+                .child(Input::new(&i.my_sql_mode).id("sql-mode").font_family(mono.clone()))
+                .hint("How strict MySQL is with data. Empty keeps the server default.")
                 .into_any_element(),
-            SectionKey::OraWallet => field(
-                label("Wallet folder"),
-                h_flex()
-                    .gap_2()
-                    .child(Input::new(&i.ora_wallet).id("wallet").font_family(mono.clone()).flex_1())
-                    .child(choose("wallet-choose", i.ora_wallet.clone(), true, cx)),
-            )
-            .child(hint("The folder with ewallet.pem, for TLS with a wallet.", &theme))
-            .into_any_element(),
+            SectionKey::OraWallet => FormField::new("Wallet folder")
+                .child(
+                    v_flex()
+                        .gap(cv(6.))
+                        .child(
+                            h_flex()
+                                .gap_2()
+                                .child(Input::new(&i.ora_wallet).id("wallet").font_family(mono.clone()).flex_1())
+                                .child(choose("wallet-choose", i.ora_wallet.clone(), true, cx)),
+                        )
+                        .child(Caption::new("wallet-note", "The folder with ewallet.pem, for TLS with a wallet.")),
+                )
+                .into_any_element(),
             SectionKey::OraTns => {
                 let path = crate::core_api::tnsnames_label();
                 let text = match self.tns_aliases.len() {
                     0 => format!("No tnsnames.ora found at {path}. Set TNS_ADMIN to its folder."),
                     n => format!("{n} aliases from {path}. Choose one under Connect by, TNS alias."),
                 };
-                hint(text, &theme).into_any_element()
+                Caption::new("tns-note", text).into_any_element()
             }
             SectionKey::OraNls => v_flex()
                 .gap(cv(14.))
-                .child(field(label("NLS_DATE_FORMAT"), Input::new(&i.nls_date).id("nls-date").font_family(mono.clone())))
-                .child(field(label("NLS_TIMESTAMP_FORMAT"), Input::new(&i.nls_timestamp).id("nls-timestamp").font_family(mono.clone())))
-                .child(field(label("NLS_NUMERIC_CHARACTERS"), Input::new(&i.nls_numeric).id("nls-numeric").font_family(mono.clone())))
+                .child(FormField::new("NLS_DATE_FORMAT").child(Input::new(&i.nls_date).id("nls-date").font_family(mono.clone())))
+                .child(FormField::new("NLS_TIMESTAMP_FORMAT").child(Input::new(&i.nls_timestamp).id("nls-timestamp").font_family(mono.clone())))
+                .child(FormField::new("NLS_NUMERIC_CHARACTERS").child(Input::new(&i.nls_numeric).id("nls-numeric").font_family(mono.clone())))
                 .into_any_element(),
         }
     }
@@ -1475,7 +1438,7 @@ impl ConnectionDialog {
         let list = |id: &'static str, items: &Loading<Vec<crate::core_api::Listed>>, picked: &Option<String>, on_pick: fn(&mut ConnectionDialog, String, &mut Context<ConnectionDialog>), cx: &mut Context<Self>| -> AnyElement {
             let body: AnyElement = match items {
                 Loading::Idle => div().into_any_element(),
-                Loading::Busy => h_flex().h(cv(30.)).px_2().gap_2().child(Spinner::new().xsmall()).child(hint("Loading…", &theme)).into_any_element(),
+                Loading::Busy => h_flex().h(cv(30.)).px_2().gap_2().child(Spinner::new().xsmall()).child(Caption::new(format!("{id}-loading"), "Loading…")).into_any_element(),
                 Loading::Failed(e) => div().p_2().text_xs().text_color(theme.danger).child(e.clone()).into_any_element(),
                 Loading::Ready(items) => {
                     let rows: Vec<AnyElement> = items
@@ -1502,14 +1465,14 @@ impl ConnectionDialog {
             panel(&theme).id(id).p_1().max_h(cv(220.)).overflow_y_scroll().child(body).into_any_element()
         };
         let db_list = (engine != Engine::Oracle).then(|| {
-            field(label("Database"), list("databases", &self.databases, &self.picked_db, |this, db, cx| this.pick_database(db, cx), cx)).flex_1()
+            share(FormField::new("Database").child(list("databases", &self.databases, &self.picked_db, |this, db, cx| this.pick_database(db, cx), cx)))
         });
         let schema_list = (engine != Engine::MySql).then(|| {
             let title = match (&self.picked_db, engine) {
                 (Some(db), Engine::Postgres) => format!("Schema in {db}"),
                 _ => "Schema".to_string(),
             };
-            field(label(title), list("schemas", &self.schemas, &self.picked_schema, |this, s, cx| this.pick_schema(s, cx), cx)).flex_1()
+            share(FormField::new(title).child(list("schemas", &self.schemas, &self.picked_schema, |this, s, cx| this.pick_schema(s, cx), cx)))
         });
         let many = matches!(&self.databases, Loading::Ready(l) if l.len() > 12) || matches!(&self.schemas, Loading::Ready(l) if l.len() > 12);
         let name = self.profile.display_name();
@@ -1534,9 +1497,15 @@ impl ConnectionDialog {
                 )
             })
             .child(h_flex().gap(cv(18.)).items_start().children(db_list).children(schema_list))
-            .child(hint("You can switch later from the path bar.", &theme))
+            .child(Caption::new("switch-later-note", "You can switch later from the path bar."))
             .children(checklist)
     }
+}
+
+/// A field sharing a row's width equally with its neighbours: the row's
+/// cell holds it (a FormField takes no style of its own).
+fn share(field: FormField) -> gpui_kit::Div {
+    div().flex_1().min_w_0().child(field)
 }
 
 fn ok_line(id: &'static str, text: String, theme: &Theme) -> impl IntoElement + use<> {

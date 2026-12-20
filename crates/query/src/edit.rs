@@ -434,11 +434,7 @@ impl ReviewPanel {
                 .child("Copied")
                 .into_any_element()
         } else {
-            Button::new("review-copy")
-                .ghost()
-                .xsmall()
-                .icon(AppIcon::Copy)
-                .label("Copy")
+            jnana_ui::IconButton::labelled("review-copy", AppIcon::Copy, "Copy")
                 .tooltip("Copy the SQL shown")
                 .on_click(cx.listener(|this, _, _, cx| this.copy(cx)))
                 .into_any_element()

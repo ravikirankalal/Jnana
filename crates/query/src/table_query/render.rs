@@ -7,6 +7,7 @@
 //! what the controls do when clicked (the parent, `edit`, `paging`).
 
 use super::*;
+use jnana_ui::system::SegmentedChoice;
 
 impl ResultsControls {
     /// The Edit toggle in the output bar, with its separator when `divider`
@@ -164,21 +165,7 @@ impl ResultsControls {
         let refined = self.query.is_refined();
         // Pills an agent set (17l) carry its tint while the bar still shows
         // its query; the user's own change makes them plain again.
-        let pill_bg = if self.agent_pills() { jnana_ui::Tone::Agent.tint(cx) } else { theme.muted };
-        let chip = |id: SharedString| {
-            h_flex()
-                .id(id)
-                .test_support()
-                .flex_none()
-                .items_center()
-                .h(rems(1.4667))
-                .rounded(theme.radius)
-                .bg(pill_bg)
-                .text_xs()
-        };
-        let remove = |id: SharedString, label: SharedString| {
-            Button::new(id).ghost().xsmall().icon(IconName::Close).accessibility_label(label).mr(rems(0.1333))
-        };
+        let pill_tone = if self.agent_pills() { Tone::Agent } else { Tone::Muted };
         let mut row = h_flex().flex_1().min_w_0().gap_1p5().items_center().overflow_hidden();
         // Views at the bar's start (TT7).
         if is_table {
@@ -203,110 +190,59 @@ impl ResultsControls {
             let kind = f.kind();
             let op = f.op.label(kind);
             let column = f.column.clone();
-            row = row.child(
-                chip(format!("filter-chip-{ix}").into())
-                    .child(
-                        h_flex()
-                            .id(("filter-chip-body", ix))
-                            .gap_1()
-                            .pl_2()
-                            .pr(rems(0.1333))
-                            .h_full()
-                            .items_center()
-                            .text_color(theme.foreground)
-                            .tooltip(|window, cx| Tooltip::new("Edit filter").build(window, cx))
-                            .on_click(cx.listener(|this, _, window, cx| this.open_filters(None, window, cx)))
-                            .child(SharedString::from(f.column.clone()))
-                            .child(div().text_color(theme.muted_foreground).child(op))
-                            .when(f.op.takes_value(), |this| {
-                                this.child(
-                                    div()
-                                        .font_family(theme.mono_font_family.clone())
-                                        .text_color(theme.foreground)
-                                        .child(SharedString::from(f.value_label())),
-                                )
-                            }),
-                    )
-                    .child(
-                        remove(format!("remove-filter-{ix}").into(), format!("Remove filter on {column}").into())
-                            .on_click(cx.listener(move |this, _, window, cx| this.remove_filter(ix, window, cx))),
-                    ),
-            );
+            let chip = Chip::new(format!("filter-chip-{ix}"), column.clone())
+                .detail(op)
+                .tone(pill_tone)
+                .tooltip("Edit filter")
+                .on_click(cx.listener(|this, _, window, cx| this.open_filters(None, window, cx)))
+                .removable(cx.listener(move |this, _, window, cx| this.remove_filter(ix, window, cx)))
+                .remove_label(format!("Remove filter on {column}"));
+            row = row.child(if f.op.takes_value() { chip.value(f.value_label()) } else { chip });
         }
         if let Some((column, desc)) = self.query.sorts.first().cloned() {
             let sort_column = column.clone();
             row = row.child(
-                chip("sort-chip".into())
-                    .child(
-                        h_flex()
-                            .id("sort-chip-body")
-                            .gap_1()
-                            .pl_2()
-                            .pr(rems(0.1333))
-                            .h_full()
-                            .items_center()
-                            .text_color(theme.foreground)
-                            .tooltip(move |window, cx| {
-                                Tooltip::new(if desc { "Sorted descending" } else { "Sorted ascending" }).build(window, cx)
-                            })
-                            // Clicking the chip turns the direction around.
-                            .on_click(cx.listener(move |this, _, window, cx| {
-                                this.query.set_sort(&sort_column, Some(!desc));
-                                this.query_changed(window, cx);
-                            }))
-                            .child(SharedString::from(column.clone()))
-                            .child(
-                                div()
-                                    .text_color(theme.muted_foreground)
-                                    .child(Icon::new(if desc { IconName::ArrowDown } else { IconName::ArrowUp }).xsmall()),
-                            ),
-                    )
-                    .child(remove("remove-sort".into(), "Remove sort".into()).on_click(cx.listener(move |this, _, window, cx| {
+                Chip::new("sort-chip", column.clone())
+                    .icon(if desc { AppIcon::SortDown } else { AppIcon::SortUp })
+                    .tone(pill_tone)
+                    .tooltip(if desc { "Sorted descending" } else { "Sorted ascending" })
+                    // Clicking the chip turns the direction around.
+                    .on_click(cx.listener(move |this, _, window, cx| {
+                        this.query.set_sort(&sort_column, Some(!desc));
+                        this.query_changed(window, cx);
+                    }))
+                    .removable(cx.listener(move |this, _, window, cx| {
                         this.query.set_sort(&column, None);
                         this.query_changed(window, cx);
-                    }))),
+                    }))
+                    .remove_label("Remove sort"),
             );
         }
         // Grouped (Q22-4): the count per value of one column.
         if let Some(group) = self.query.group.clone() {
             row = row.child(
-                chip("group-chip".into())
-                    .child(
-                        h_flex()
-                            .gap_1()
-                            .pl_2()
-                            .pr(rems(0.1333))
-                            .h_full()
-                            .items_center()
-                            .text_color(theme.foreground)
-                            .child(div().text_color(theme.muted_foreground).child("Grouped by"))
-                            .child(SharedString::from(group.clone())),
-                    )
-                    .child(remove("remove-group".into(), "Stop grouping".into()).on_click(cx.listener(|this, _, window, cx| {
+                Chip::new("group-chip", group)
+                    .lead("Grouped by")
+                    .tone(pill_tone)
+                    .removable(cx.listener(|this, _, window, cx| {
                         this.query.group = None;
                         this.query_changed(window, cx);
-                    }))),
+                    }))
+                    .remove_label("Stop grouping"),
             );
         }
         // Hidden columns (Q22-4): how many, and × shows them all again.
         let hidden = self.grid().map(|g| g.read(cx).delegate().hidden_count()).unwrap_or(0);
         if is_table && hidden > 0 {
             row = row.child(
-                chip("hidden-chip".into())
-                    .child(
-                        h_flex()
-                            .pl_2()
-                            .pr(rems(0.1333))
-                            .h_full()
-                            .items_center()
-                            .text_color(theme.muted_foreground)
-                            .child(SharedString::from(format!("{hidden} hidden"))),
-                    )
-                    .child(remove("show-hidden".into(), "Show hidden columns".into()).on_click(cx.listener(|this, _, _, cx| {
+                Chip::new("hidden-chip", format!("{hidden} hidden"))
+                    .tone(pill_tone)
+                    .removable(cx.listener(|this, _, _, cx| {
                         if let Some(grid) = this.grid() {
                             grid.update(cx, |t, cx| ResultsGrid::relayout(t, cx, ResultsGrid::show_all_columns));
                         }
-                    }))),
+                    }))
+                    .remove_label("Show hidden columns"),
             );
         }
         let me = cx.entity().downgrade();
@@ -326,13 +262,7 @@ impl ResultsControls {
                     });
                 })
                 .trigger(
-                    Button::new("add-filter")
-                        .ghost()
-                        .xsmall()
-                        .icon(AppIcon::Add)
-                        .label("Filter")
-                        .text_color(theme.muted_foreground)
-                        .selected(open),
+                    jnana_ui::IconButton::labelled("add-filter", AppIcon::Add, "Filter").pressed(open),
                 )
                 .content(move |_, _, _| panel.clone()),
         );
@@ -438,19 +368,7 @@ impl ResultsControls {
 
     /// Run, and the Pills / SQL switch.
     fn render_bar_end(&self, cx: &mut Context<Self>) -> AnyElement {
-        let theme = cx.theme().clone();
         let sql_mode = self.sql_mode;
-        let segment = |id: &'static str, label: &'static str, icon: gpui_kit::assets::IconName, on: bool| {
-            Button::new(id)
-                .ghost()
-                .xsmall()
-                .icon(icon)
-                .accessibility_label(label)
-                .tooltip(label)
-                .selected(on)
-                .when(on, |b| b.bg(theme.background).text_color(theme.foreground))
-                .when(!on, |b| b.text_color(theme.muted_foreground))
-        };
         h_flex()
             .flex_none()
             .gap_1()
@@ -465,27 +383,17 @@ impl ResultsControls {
                     .shortcut(Box::new(RunTableQuery), Some(jnana_ui::actions::TABLE_CONTEXT))
                     .on_click(cx.listener(|this, _, window, cx| this.run_table(window, cx))),
             )
-            .child(
-                h_flex()
-                    .id("table-query-view")
-                    .gap(px(2.))
-                    .p(px(2.))
-                    .rounded(theme.radius)
-                    .bg(theme.muted)
-                    .child(
-                        segment("table-query-pills", "Pills", gpui_kit::assets::IconName::Pill, !sql_mode)
-                            .on_click(cx.listener(|this, _, _, cx| {
-                                this.sql_mode = false;
-                                cx.notify();
-                            })),
-                    )
-                    .child(segment("table-query-as-sql", "SQL", gpui_kit::assets::IconName::Code, sql_mode).on_click(
-                        cx.listener(|this, _, _, cx| {
-                            this.sql_mode = true;
-                            cx.notify();
-                        }),
-                    )),
-            )
+            .child({
+                let entity = cx.entity().downgrade();
+                SegmentedChoice::new("table-query-view", usize::from(sql_mode), move |ix, _, cx| {
+                    _ = entity.update(cx, |this, cx| {
+                        this.sql_mode = ix == 1;
+                        cx.notify();
+                    });
+                })
+                .icon_option("Pills", gpui_kit::assets::IconName::Pill)
+                .icon_option("SQL", gpui_kit::assets::IconName::Code)
+            })
             .into_any_element()
     }
 
@@ -493,7 +401,6 @@ impl ResultsControls {
     /// table tab gives the line's `end` (its Activity toggle, Q22-7) and
     /// always has the line.
     pub fn render_below(&mut self, end: Option<AnyElement>, cx: &mut Context<Self>) -> AnyElement {
-        let theme = cx.theme().clone();
         let add_row = self.editing.then(|| {
             h_flex()
                 .flex_none()
@@ -502,12 +409,7 @@ impl ResultsControls {
                 .pl(rems(4.6667))
                 .items_center()
                 .child(
-                    Button::new("add-row")
-                        .ghost()
-                        .xsmall()
-                        .icon(AppIcon::Add)
-                        .label("Add row")
-                        .text_color(theme.muted_foreground)
+                    jnana_ui::IconButton::labelled("add-row", AppIcon::Add, "Add row")
                         .on_click(cx.listener(|this, _, window, cx| this.add_row(window, cx))),
                 )
         });

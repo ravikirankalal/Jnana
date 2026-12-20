@@ -3,16 +3,17 @@
 //! edited, and the notice bar that offers it.
 
 use gpui_kit::base::TestSupportExt as _;
-use gpui_kit::component::button::{Button, ButtonVariants as _};
+use gpui_kit::component::button::Button;
 use gpui_kit::component::{ActiveTheme as _, Icon, Sizable as _, h_flex};
 use gpui_kit::{
     AnyElement, App, Context, InteractiveElement as _, IntoElement, ParentElement as _, SharedString,
     StatefulInteractiveElement as _, Styled as _,
-    Window, div, rems,
+    Window, div,
 };
 use jnana_connections::{ConnectionRegistry, SessionKey};
 use jnana_query::txn::{self, GuardReason};
 use jnana_ui::AppIcon;
+use jnana_ui::system::{Band, IconButton, Tone};
 use uuid::Uuid;
 
 use super::Workspace;
@@ -222,51 +223,41 @@ impl Workspace {
         let text: SharedString = apply_text(&name).into();
         let theme = cx.theme().clone();
         Some(
-            h_flex()
+            div()
                 .id("apply-notice")
                 .test_support()
                 .role(gpui_kit::Role::Status)
                 .aria_label(text.clone())
                 .flex_none()
-                .justify_between()
-                .gap_2()
-                // 34px, as the window's other notices.
-                .h(rems(2.2667))
-                .pl_3()
-                .pr_1p5()
-                .text_xs()
-                .text_color(theme.foreground)
-                .bg(jnana_ui::tokens::primary_tint(cx))
-                .border_b_1()
-                .border_color(theme.border)
                 .child(
-                    h_flex()
-                        .min_w_0()
-                        .gap_2()
-                        .child(Icon::new(AppIcon::Reconnect).small().text_color(theme.primary))
-                        .child(div().min_w_0().truncate().child(text)),
-                )
-                .child(
-                    h_flex()
-                        .flex_none()
-                        .gap_1p5()
+                    Band::sub_header("apply-notice-band")
+                        .tone(Tone::Info)
                         .child(
-                            Button::new("apply-reconnect")
-                                .outline()
-                                .small()
-                                .label("Reconnect")
-                                .on_click(cx.listener(move |this, _, window, cx| this.request_reconnect(id, window, cx))),
+                            h_flex()
+                                .flex_1()
+                                .min_w_0()
+                                .gap_2()
+                                .child(Icon::new(AppIcon::Reconnect).small().text_color(theme.primary))
+                                .child(div().min_w_0().truncate().child(text)),
                         )
                         .child(
-                            Button::new("apply-dismiss")
-                                .ghost()
-                                .xsmall()
-                                .icon(AppIcon::Close)
-                                .accessibility_label("Dismiss")
-                                .on_click(cx.listener(move |this, _, _, cx| {
-                                    this.apply_dismissed.insert(id);
-                                    cx.notify();
-                                })),
+                            h_flex()
+                                .flex_none()
+                                .gap_1p5()
+                                .child(
+                                    Button::new("apply-reconnect")
+                                        .outline()
+                                        .small()
+                                        .label("Reconnect")
+                                        .on_click(cx.listener(move |this, _, window, cx| this.request_reconnect(id, window, cx))),
+                                )
+                                .child(
+                                    IconButton::new("apply-dismiss", AppIcon::Close, "Dismiss")
+                                        .on_click(cx.listener(move |this, _, _, cx| {
+                                            this.apply_dismissed.insert(id);
+                                            cx.notify();
+                                        })),
+                                ),
                         ),
                 )
                 .into_any_element(),

@@ -58,13 +58,30 @@
     // Saved code (each is a step, like any jnana.* call).
     // Names go as given: Jnana refuses one that isn't a string (never
     // "[object Object]").
+    // The code to keep is the `code` argument, exactly as given (never this
+    // run's own source); Jnana refuses a missing or non-string one.
     save: function (name, a) {
-      return call('codemode.save', { name: name, description: a && a.description !== undefined ? String(a.description) : '' });
+      return call('codemode.save', {
+        name: name,
+        code: a ? a.code : undefined,
+        description: a && a.description !== undefined ? String(a.description) : '',
+      });
     },
     list: function () { return call('codemode.list', {}); },
     get: function (name) { return call('codemode.get', { name: name }); },
     remove: function (name) { return call('codemode.remove', { name: name }); },
     run: async function (name, input) {
+      // Saved code that runs a piece already running (itself, or a cycle)
+      // would never end: refused, naming the chain, before anything runs.
+      if (savedStack.indexOf(String(name)) !== -1) {
+        const chain = savedStack.slice(savedStack.indexOf(String(name))).concat([String(name)]);
+        throw new JnanaError(
+          'recursion',
+          'Saved code ' + JSON.stringify(String(name)) + ' is already running in this run, so running it again would never end: ' +
+            chain.map(function (n) { return JSON.stringify(n); }).join(' -> ') + '. Nothing was run.',
+          'save code that does not call codemode.run on a name on its own call chain'
+        );
+      }
       const got = await call('codemode.run', { name: name });
       let fn;
       try {

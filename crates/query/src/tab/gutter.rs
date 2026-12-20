@@ -303,14 +303,8 @@ impl QueryTab {
                 let label: SharedString = format!("Statement {number} pending commit").into();
                 base.role(gpui_kit::Role::Image)
                     .aria_label(label)
-                    // An 8px hollow ring in the warning colour, as drawn.
-                    .child(
-                        div()
-                            .size(rems(0.5333))
-                            .rounded_full()
-                            .border(gpui_kit::px(1.5))
-                            .border_color(theme.warning),
-                    )
+                    // The hollow ring in the warning colour (board "dots-adoption").
+                    .child(jnana_ui::system::StatusDot::new(jnana_ui::system::Tone::Warning).ring())
                     .tooltip(|window, cx| Tooltip::new("Pending commit").build(window, cx))
                     .into_any_element()
             }

@@ -4,9 +4,9 @@
 //! a strip above the editor says the agent is here and on which step.
 
 use gpui_kit::base::TestSupportExt as _;
-use gpui_kit::component::button::{Button, ButtonVariants as _};
-use gpui_kit::component::menu::{DropdownMenu as _, PopupMenuItem};
-use gpui_kit::component::{ActiveTheme as _, Icon, Sizable as _, h_flex};
+use gpui_kit::component::button::Button;
+use gpui_kit::component::menu::PopupMenuItem;
+use gpui_kit::component::{ActiveTheme as _, Sizable as _, h_flex};
 use gpui_kit::prelude::FluentBuilder as _;
 use gpui_kit::{
     AnyElement, Context, Focusable as _, InteractiveElement as _, IntoElement as _, ParentElement as _, SharedString, Styled as _, Window, div, rems,
@@ -268,12 +268,8 @@ impl QueryTab {
         let more = {
             let (show, release) = (cx.entity().downgrade(), cx.entity().downgrade());
             let connection = connection.filter(|_| self.agent_holds);
-            Button::new("query-agent-more")
-                .ghost()
-                .xsmall()
-                .icon(Icon::new(AppIcon::More))
-                .accessibility_label(format!("More for {}", strip.agent))
-                .dropdown_menu(move |menu, _, _| {
+            jnana_ui::IconButton::new("query-agent-more", AppIcon::More, format!("More for {}", strip.agent))
+                .dropdown_menu(move |menu, _, cx| {
                     let (show, release) = (show.clone(), release.clone());
                     menu.item(PopupMenuItem::new("Show on the Agent page").on_click(move |_, _, cx| {
                         _ = show.update(cx, |_, cx| {
@@ -284,9 +280,12 @@ impl QueryTab {
                         });
                     }))
                     .when_some(connection, |menu, connection| {
-                        menu.separator().item(jnana_ui::agent_status::release_menu_item(move |_, _, cx| {
-                            _ = release.update(cx, |_, cx| cx.emit(QueryTabEvent::RequestRelease { connection }));
-                        }))
+                        menu.separator().item(jnana_ui::agent_status::release_menu_item(
+                            move |_, _, cx| {
+                                _ = release.update(cx, |_, cx| cx.emit(QueryTabEvent::RequestRelease { connection }));
+                            },
+                            cx,
+                        ))
                     })
                 })
         };
