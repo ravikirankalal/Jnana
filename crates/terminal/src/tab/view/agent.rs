@@ -293,11 +293,7 @@ impl TerminalTab {
                 .child({
                     let (show, release) = (cx.entity().downgrade(), cx.entity().downgrade());
                     let holds = self.memory.holds;
-                    Button::new("agent-strip-more")
-                        .ghost()
-                        .xsmall()
-                        .icon(Icon::new(AppIcon::More))
-                        .accessibility_label(format!("More for {name}"))
+                    IconButton::new("agent-strip-more", AppIcon::More, format!("More for {name}"))
                         .dropdown_menu(move |menu, _, cx| {
                             let (show, release) = (show.clone(), release.clone());
                             menu.item(PopupMenuItem::new("Show on the Agent page").on_click(move |_, _, cx| {

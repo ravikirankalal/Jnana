@@ -37,7 +37,7 @@ use gpui_kit::component::button::{Button, ButtonCustomVariant, ButtonVariants as
 use gpui_kit::component::checkbox::Checkbox;
 use gpui_kit::component::highlighter::SyntaxHighlighter;
 use gpui_kit::component::input::{Editor, Input, Rope};
-use gpui_kit::component::menu::{ContextMenuExt as _, DropdownMenu as _, PopupMenu, PopupMenuItem};
+use gpui_kit::component::menu::{ContextMenuExt as _, PopupMenu, PopupMenuItem};
 use gpui_kit::base::InteractiveElementExt as _;
 use gpui_kit::base::ElementExt as _;
 use gpui_kit::component::scroll::{Scrollbar, ScrollbarMode};
@@ -49,6 +49,7 @@ use gpui_kit::{
 };
 use jnana_connections::ConnectionRegistry;
 use jnana_db::Engine;
+use jnana_ui::system::IconButton;
 use jnana_ui::{AgentTrigger, AppIcon};
 
 use super::words::{
@@ -734,11 +735,7 @@ impl TerminalTab {
                         }),
                 )
                 .child(
-                    Button::new(("terminal-block-more", block_id as usize))
-                        .ghost()
-                        .xsmall()
-                        .icon(Icon::new(AppIcon::More))
-                        .accessibility_label("More")
+                    IconButton::new(format!("terminal-block-more-{block_id}"), AppIcon::More, "More")
                         .dropdown_menu(move |menu, window, cx| copy_menu(menu, more_tab.clone(), ix, format, has_table, has_sql, menu_block, rename, window, cx)),
                 )
         });
@@ -1478,17 +1475,8 @@ impl TerminalTab {
         let has_table = block.table.is_some();
         let copied = self.just_copied(block.id);
         let main = match copied {
-            Some(f) => Button::new(("terminal-result-copy", id))
-                .ghost()
-                .xsmall()
-                .icon(Icon::new(AppIcon::Copied).text_color(theme.success))
-                .child(div().text_color(theme.success).child(format!("Copied as {}", f.label())))
-                .accessibility_label(format!("Copied as {}", f.label())),
-            None => Button::new(("terminal-result-copy", id))
-                .ghost()
-                .xsmall()
-                .icon(Icon::new(AppIcon::Copy))
-                .accessibility_label(format!("Copy result as {}", format.label()))
+            Some(f) => IconButton::labelled(format!("terminal-result-copy-{id}"), AppIcon::Copied, format!("Copied as {}", f.label())).tone(jnana_ui::Tone::Success),
+            None => IconButton::new(format!("terminal-result-copy-{id}"), AppIcon::Copy, format!("Copy result as {}", format.label()))
                 .tooltip(format!("Copy as {} · {}", format.label(), key("⌘C", "Ctrl+C"))),
         }
         .on_click(cx.listener(move |this, _, _, cx| {
@@ -1496,11 +1484,7 @@ impl TerminalTab {
             this.copy_result(ix, cx);
         }));
         let menu_tab = cx.weak_entity();
-        let caret = Button::new(("terminal-result-copy-format", id))
-            .ghost()
-            .xsmall()
-            .icon(Icon::new(AppIcon::Expanded))
-            .accessibility_label("Copy format")
+        let caret = IconButton::new(format!("terminal-result-copy-format-{id}"), AppIcon::Expanded, "Copy format")
             .dropdown_menu(move |mut menu, _, _| {
                 for f in CopyFormat::ALL {
                     let tab = menu_tab.clone();

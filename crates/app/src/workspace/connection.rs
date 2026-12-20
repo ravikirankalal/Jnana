@@ -252,11 +252,7 @@ impl Workspace {
                                         .on_click(cx.listener(move |this, _, window, cx| this.request_reconnect(id, window, cx))),
                                 )
                                 .child(
-                                    Button::new("apply-dismiss")
-                                        .ghost()
-                                        .xsmall()
-                                        .icon(AppIcon::Close)
-                                        .accessibility_label("Dismiss")
+                                    IconButton::new("apply-dismiss", AppIcon::Close, "Dismiss")
                                         .on_click(cx.listener(move |this, _, _, cx| {
                                             this.apply_dismissed.insert(id);
                                             cx.notify();

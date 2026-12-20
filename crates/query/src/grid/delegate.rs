@@ -198,16 +198,11 @@ impl TableDelegate for ResultsGrid {
         let menu_name = name_text.clone();
         let menu_button = div()
             .flex_none()
-            .opacity(0.)
-            .group_hover(group.clone(), |s| s.opacity(1.))
             // The header sorts on click; the menu button must not.
             .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
             .child(
-                Button::new(("column-menu", c))
-                    .ghost()
-                    .xsmall()
-                    .icon(IconName::ChevronDown)
-                    .accessibility_label(SharedString::from(format!("Column menu for {}", col.name)))
+                jnana_ui::IconButton::new(format!("column-menu-{c}"), AppIcon::Expanded, format!("Column menu for {}", col.name))
+                    .reveal_on_hover(group.clone())
                     .dropdown_menu(move |menu, _, cx| {
                         Self::column_menu(menu, menu_table.clone(), c, menu_name.clone(), hidden, pinned, cx)
                     }),

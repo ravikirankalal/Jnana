@@ -76,12 +76,7 @@ impl QueryTab {
         h_flex()
             .gap_0p5()
             .child(
-                Button::new("panel-options")
-                    .ghost()
-                    .xsmall()
-                    .icon(AppIcon::More)
-                    .accessibility_label("Panel options")
-                    .tooltip("Panel options")
+                jnana_ui::IconButton::new("panel-options", AppIcon::More, "Panel options")
                     .dropdown_menu(move |menu, _, _| {
                         let maximized = panel == PanelSize::Maximized;
                         let (bottom, right, fill) = (entity.clone(), entity.clone(), entity.clone());
@@ -110,12 +105,8 @@ impl QueryTab {
                     }),
             )
             .child(
-                Button::new("panel-size")
-                    .ghost()
-                    .xsmall()
-                    .icon(size_icon)
-                    .accessibility_label(size_label)
-                    .tooltip_with_action(size_label, &MaximizeOutput, None)
+                jnana_ui::IconButton::new("panel-size", size_icon, size_label)
+                    .shortcut(Box::new(MaximizeOutput), None)
                     .on_click(cx.listener(|this, _, _, cx| this.toggle_maximize_output(cx))),
             )
             .child(
@@ -185,14 +176,10 @@ impl QueryTab {
                     .child(div().mx_1().w(px(1.)).h(rems(1.0667)).bg(theme.border))
                     .children(self.results_ui.update(cx, |c, cx| c.render_edit_toggle(true, cx)))
                     .child(
-                        Button::new("raw-results")
-                            .ghost()
-                            .small()
-                            .icon(AppIcon::RawText)
-                            .label("Raw")
-                            .selected(self.raw)
-                            .toggled(self.raw)
-                            .tooltip_with_action("Show raw results", &ToggleRawResults, Some(QUERY_CONTEXT))
+                        jnana_ui::IconButton::labelled("raw-results", AppIcon::RawText, "Raw")
+                            .pressed(self.raw)
+                            .tooltip("Show raw results")
+                            .shortcut(Box::new(ToggleRawResults), Some(QUERY_CONTEXT))
                             .on_click(cx.listener(|this, _, window, cx| this.toggle_raw(window, cx))),
                     )
                     .child(self.render_copy_button(n, selected, cx));
@@ -214,12 +201,8 @@ impl QueryTab {
     /// "Export…" and its formats.
     fn render_export_button(&self, cx: &mut Context<Self>) -> gpui_kit::AnyElement {
         let entity = cx.entity().downgrade();
-        Button::new("export")
-            .small()
-            .ghost()
-            .icon(AppIcon::Export)
-            .label("Export…")
-            .disabled(self.exporting)
+        jnana_ui::IconButton::labelled("export", AppIcon::Export, "Export…")
+            .when(self.exporting, |b| b.disabled_because("exporting"))
             .dropdown_menu_with_anchor(Anchor::TopRight, move |mut menu, _, _| {
                 for format in ExportFormat::ALL {
                     let entity = entity.clone();
@@ -235,28 +218,17 @@ impl QueryTab {
     /// "Copy ⌄" and its menu: which rows, the format (choosing one copies),
     /// column names and NULLs. After a copy it says what it copied.
     fn render_copy_button(&self, total: usize, selected: usize, cx: &mut Context<Self>) -> gpui_kit::AnyElement {
-        let theme = cx.theme().clone();
         if let Some((label, _)) = &self.copied {
-            return Button::new("copy-results")
-                .ghost()
-                .small()
-                .icon(IconName::Check)
-                .label(label.clone())
-                .text_color(theme.success)
-                .font_weight(FontWeight::MEDIUM)
+            return jnana_ui::IconButton::labelled("copy-results", AppIcon::Copied, label.clone())
+                .tone(jnana_ui::Tone::Success)
                 .on_click(cx.listener(|this, _, _, cx| {
                     this.copied = None;
                     cx.notify();
                 }))
                 .into_any_element();
         }
-        Button::new("copy-results")
-            .ghost()
-            .small()
-            .icon(AppIcon::Copy)
-            .label("Copy")
-            .dropdown_caret(true)
-            .tooltip_with_action("Copy results", &CopyResults, Some(QUERY_CONTEXT))
+        jnana_ui::IconButton::labelled("copy-results", AppIcon::Copy, "Copy")
+            .shortcut(Box::new(CopyResults), Some(QUERY_CONTEXT))
             .dropdown_menu_with_anchor(Anchor::TopRight, self.copy_menu(total, selected, cx))
             .into_any_element()
     }
@@ -430,20 +402,12 @@ impl QueryTab {
                             ))),
                     )
                     .child(
-                        Button::new("raw-wrap")
-                            .ghost()
-                            .xsmall()
-                            .label("Wrap lines")
-                            .selected(self.raw_wrap)
-                            .toggled(self.raw_wrap)
+                        jnana_ui::IconButton::labelled("raw-wrap", AppIcon::WordWrap, "Wrap lines")
+                            .pressed(self.raw_wrap)
                             .on_click(cx.listener(|this, _, window, cx| this.toggle_raw_wrap(window, cx))),
                     )
                     .child(
-                        Button::new("raw-copy-all")
-                            .ghost()
-                            .xsmall()
-                            .icon(AppIcon::Copy)
-                            .label("Copy all")
+                        jnana_ui::IconButton::labelled("raw-copy-all", AppIcon::Copy, "Copy all")
                             .on_click(cx.listener(|this, _, _, cx| this.copy_raw(cx))),
                     ),
             );

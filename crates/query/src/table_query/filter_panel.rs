@@ -243,11 +243,7 @@ impl Render for FilterPanel {
                     })
                     .when(!cond.op.takes_value(), |this| this.child(div().flex_1()))
                     .child(
-                        Button::new(("remove-condition", cond.id))
-                            .ghost()
-                            .xsmall()
-                            .icon(IconName::Close)
-                            .accessibility_label("Remove condition")
+                        jnana_ui::IconButton::new(format!("remove-condition-{}", cond.id), AppIcon::Close, "Remove condition")
                             .on_click(cx.listener(move |this, _, _, cx| {
                                 if ix < this.conditions.len() {
                                     this.conditions.remove(ix);
@@ -293,11 +289,7 @@ impl Render for FilterPanel {
                     .justify_between()
                     .items_center()
                     .child(
-                        Button::new("add-condition")
-                            .ghost()
-                            .xsmall()
-                            .icon(AppIcon::Add)
-                            .label("Add condition")
+                        jnana_ui::IconButton::labelled("add-condition", AppIcon::Add, "Add condition")
                             .on_click(cx.listener(|this, _, window, cx| {
                                 this.add_condition(0, window, cx);
                                 cx.notify();

@@ -414,7 +414,8 @@ impl RenderOnce for IconButton {
         let tip: Option<SharedString> = match (&self.disabled, &self.tip) {
             (Some(why), _) => Some(format!("{} · {why}", self.label).into()),
             (None, Some(tip)) => Some(tip.clone()),
-            (None, None) if role == Role::Labelled => None,
+            // The words already say what it does; a key still needs its tooltip.
+            (None, None) if role == Role::Labelled && self.shortcut.is_none() => None,
             (None, None) => Some(self.label.clone()),
         };
         let name: SharedString = tip.as_ref().map(|t| t.replace(" · ", ", ").into()).unwrap_or_else(|| self.label.clone());

@@ -18,7 +18,7 @@ use jnana_connections::{ConnectionRegistry, Discovery};
 use jnana_ui::{AppIcon, StatusDot, Tone as DotTone, environment_color};
 use uuid::Uuid;
 
-use jnana_ui::system::{Keycap, ListRow, ScanStrip, SectionHeader};
+use jnana_ui::system::{FactList, Keycap, ListRow, ScanStrip, SectionHeader};
 
 use super::{NewConnectionHere, PaletteView, ScanAgain};
 use crate::palette::actions::{RowAction, actions_for};
@@ -372,13 +372,8 @@ impl PaletteView {
             .border_t_1()
             .border_color(theme.border)
             .text_sm()
-            .children(details.facts.iter().map(|(k, v)| {
-                h_flex()
-                    .gap(rems(0.8))
-                    .items_start()
-                    // 120px label column, as drawn.
-                    .child(div().w(rems(8.)).flex_none().text_color(theme.muted_foreground).child(k.clone()))
-                    .child(div().flex_1().min_w_0().text_color(theme.foreground).child(v.clone()))
+            .child(details.facts.iter().fold(FactList::new("palette-conn-facts"), |list, (k, v)| {
+                if k.as_ref() == "Host" { list.fact_mono(k.clone(), v.clone()) } else { list.fact(k.clone(), v.clone()) }
             }))
             .when_some(details.note.clone(), |this, note| {
                 this.child(

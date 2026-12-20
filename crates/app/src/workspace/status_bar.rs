@@ -29,12 +29,8 @@ impl Workspace {
         let tab = status.failed_tab;
         let tip: SharedString = status.error.clone().into();
         Some(
-            Button::new("save-status")
-                .ghost()
-                .xsmall()
-                .accessibility_label(message.clone())
-                .icon(Icon::new(AppIcon::Error).text_color(cx.theme().danger))
-                .child(div().text_color(cx.theme().danger).child(message))
+            IconButton::labelled("save-status", AppIcon::Error, message)
+                .tone(jnana_ui::Tone::Danger)
                 .tooltip(tip)
                 .on_click(cx.listener(move |this, _, window, cx| {
                     if let Some(tab) = tab {

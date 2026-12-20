@@ -344,7 +344,7 @@ impl Render for HistoryPane {
             .child(
                 v_flex()
                     .gap_1()
-                    .child(div().text_base().font_weight(gpui_kit::FontWeight::SEMIBOLD).child("History"))
+                    .child(jnana_ui::system::SectionHeader::new("prefs-history", "History").large())
                     .child(div().text_xs().text_color(muted).child(
                         "Every run of every query is kept: its SQL, when it ran and how it ended. Nothing leaves this machine; history.db is readable only by you.",
                     )),

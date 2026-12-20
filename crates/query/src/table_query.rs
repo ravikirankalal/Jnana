@@ -55,7 +55,7 @@ use jnana_db::sql::{Filter, FilterKind, FilterOp, LIMIT_CHOICES, TableQuery, Tab
 use jnana_db::{Column, Engine, Gated, MetaError, MetaRequest, MetaSlot, ObjectKind, Outcome, RunRequest, ValueKind};
 use jnana_ui::AppIcon;
 use jnana_ui::actions::{QUERY_CONTEXT, RunTableQuery};
-use jnana_ui::system::{BottomLine, Paging};
+use jnana_ui::system::{BottomLine, Chip, Paging, Tone};
 use uuid::Uuid;
 
 use crate::edit::{self, DoneChoice, EditSession, ReviewEvent, ReviewOutcome, ReviewPanel, ReviewResult};

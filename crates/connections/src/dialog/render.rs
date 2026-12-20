@@ -29,8 +29,8 @@ use super::{Attempt, CONTEXT, ConnectionDialog, Entry, Kind, Loading, Origin, Ss
 use super::RowState;
 use gpui_kit::base::TestSupportExt as _;
 use crate::core_api::Fix;
-use jnana_ui::system::{Band, Caption, MenuRow};
-use jnana_ui::{FormField, SettingGroup, SettingRow, Tone};
+use jnana_ui::system::{Band, Caption, IconButton, MenuRow};
+use jnana_ui::{AppIcon, FormField, SettingGroup, SettingRow, Tone};
 
 /// The title at the top left: what the dialog is for.
 fn title(this: &ConnectionDialog) -> &'static str {
@@ -129,12 +129,7 @@ pub(crate) fn header(view: &Entity<ConnectionDialog>, _: &mut Window, cx: &mut A
     div()
         .key_context(CONTEXT)
         .child(band.child(
-            Button::new("close")
-                .ghost()
-                .small()
-                .icon(IconName::Close)
-                .accessibility_label("Close")
-                .on_click(|_, window, cx| window.close_dialog(cx)),
+            IconButton::new("close", AppIcon::Close, "Close").on_click(|_, window, cx| window.close_dialog(cx)),
         ))
         .into_any_element()
 }
@@ -960,13 +955,9 @@ impl ConnectionDialog {
                         .child(text),
                 )
                 .child(
-                    Button::new("copy-connection-string")
-                        .ghost()
-                        .xsmall()
-                        .icon(IconName::Copy)
-                        .tooltip("Copy, password left out")
-                        .accessibility_label("Copy connection string")
-                        .disabled(empty)
+                    IconButton::new("copy-connection-string", AppIcon::Copy, "Copy connection string")
+                        .tooltip("Copy connection string · password left out")
+                        .when(empty, |b| b.disabled_because("nothing to copy yet"))
                         .on_click(cx.listener(|this, _, _, cx| this.copy_connection_string(cx))),
                 ),
         )
@@ -1075,11 +1066,7 @@ impl ConnectionDialog {
                     };
                     let jumps = self.jumps.iter().enumerate().map(|(ix, hop)| {
                         hop_row(ix, hop.label(), &theme).child(
-                            Button::new(("remove-jump", ix))
-                                .ghost()
-                                .xsmall()
-                                .icon(IconName::Close)
-                                .accessibility_label("Remove jump host")
+                            IconButton::new(format!("remove-jump-{ix}"), AppIcon::Close, "Remove jump host")
                                 .on_click(cx.listener(move |this, _, _, cx| this.remove_jump(ix, cx))),
                         )
                     });
@@ -1091,11 +1078,7 @@ impl ConnectionDialog {
                             .child(Button::new("add-jump-confirm").outline().label("Add").on_click(cx.listener(|this, _, window, cx| this.add_jump(window, cx))))
                             .into_any_element()
                     } else {
-                        Button::new("add-jump")
-                            .ghost()
-                            .xsmall()
-                            .icon(IconName::Plus)
-                            .label("Add jump host")
+                        IconButton::labelled("add-jump", AppIcon::Add, "Add jump host")
                             .on_click(cx.listener(|this, _, window, cx| {
                                 this.adding_jump = true;
                                 let handle = gpui_kit::Focusable::focus_handle(this.inputs.jump.read(cx), cx);
@@ -1309,11 +1292,7 @@ impl ConnectionDialog {
                                             .children(advice.grant.iter().map(|l| div().truncate().child(l.clone()))),
                                     )
                                     .child(
-                                        Button::new("oracle-advice-copy")
-                                            .ghost()
-                                            .xsmall()
-                                            .icon(IconName::Copy)
-                                            .accessibility_label("Copy")
+                                        IconButton::new("oracle-advice-copy", AppIcon::Copy, "Copy")
                                             .on_click(move |_, _, cx| {
                                                 cx.write_to_clipboard(gpui_kit::ClipboardItem::new_string(grant.clone()))
                                             }),

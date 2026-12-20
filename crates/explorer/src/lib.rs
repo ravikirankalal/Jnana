@@ -26,7 +26,7 @@ use std::collections::{HashMap, HashSet};
 use std::sync::Arc;
 
 use gpui_kit::component::{
-    ActiveTheme as _, Disableable as _, Icon, IconName, Selectable as _, Sizable as _, h_flex, v_flex,
+    ActiveTheme as _, Disableable as _, Icon, IconName, Sizable as _, h_flex, v_flex,
     button::{Button, ButtonVariants as _},
     input::{InputEvent, InputState},
     list::ListItem,
@@ -42,7 +42,7 @@ use gpui_kit::{
 };
 use jnana_connections::{CatalogEvent, CatalogState, ConnStatus, ConnectionRegistry, ProfileEvent, ProfileStore, RegistryEvent, SchemaCatalog};
 use jnana_db::{DbObject, Engine, ObjectKind, ServerInfo, SidebarGroup, SidebarPrefs, SidebarSort, fmt, sql::quote_ident};
-use jnana_ui::system::{ListRow, LoadingRow, Tone};
+use jnana_ui::system::{IconButton, ListRow, LoadingRow, Tone};
 use jnana_ui::{AppIcon, AppPrefs, PanelBar, PanelFilter, Shortcut, StatusDot, actions::{FocusPanelFilter, OpenPalette, RefreshSidebar, ToggleDetails, key_binding}};
 use jnana_connections::SessionKey;
 use uuid::Uuid;
@@ -1243,34 +1243,13 @@ fn render_section(
     let refresh = matches!(node, Node::Schema { .. }).then(|| {
         let weak = explorer.clone();
         let schema = item.label.clone();
-        let tip_schema = schema.clone();
-        div()
-            .id(ElementId::Name(format!("explorer-refresh-schema-tip-{}", item.id).into()))
-            .opacity(0.)
-            .group_hover(group.clone(), |s| s.opacity(1.))
-            .tooltip(move |window, cx| {
-                let schema = tip_schema.clone();
-                Tooltip::element(move |_, cx| {
-                    v_flex().gap_0p5().child(format!("Refresh {noun}")).child(
-                        div()
-                            .text_xs()
-                            .text_color(cx.theme().muted_foreground)
-                            .child(format!("Reloads {schema} tables and row estimates")),
-                    )
-                })
-                .build(window, cx)
+        IconButton::new(format!("explorer-refresh-schema-{}", item.id), AppIcon::Refresh, format!("Refresh {noun} {schema}"))
+            .tooltip(format!("Refresh {noun} {schema} · reloads {schema} tables and row estimates"))
+            .reveal_on_hover(group.clone())
+            .on_click(move |_, _, cx| {
+                cx.stop_propagation();
+                _ = weak.update(cx, |this, cx| this.refresh(cx));
             })
-            .child(
-                Button::new(ElementId::Name(format!("explorer-refresh-schema-{}", item.id).into()))
-                    .ghost()
-                    .xsmall()
-                    .icon(AppIcon::Refresh)
-                    .accessibility_label(SharedString::from(format!("Refresh {noun} {schema}")))
-                    .on_click(move |_, _, cx| {
-                        cx.stop_propagation();
-                        _ = weak.update(cx, |this, cx| this.refresh(cx));
-                    }),
-            )
     });
     let has_refresh = refresh.is_some();
     // The count and the refresh button share one slot: the button takes the
@@ -1466,20 +1445,15 @@ fn row_more_button(explorer: &WeakEntity<Explorer>, node: &SharedString, group: 
     let menu_node = node.clone();
     let open_weak = explorer.clone();
     let open_node = node.clone();
-    Button::new(ElementId::Name(format!("explorer-more-{node}").into()))
-        .ghost()
-        .xsmall()
-        .icon(IconName::Ellipsis)
-        .tooltip("More actions")
-        .selected(open)
-        .when(!open, |this| this.opacity(0.).group_hover(group, |s| s.opacity(1.)))
+    IconButton::new(format!("explorer-more-{node}"), AppIcon::More, "More actions")
+        .pressed(open)
+        .reveal_on_hover(group)
         .dropdown_menu_with_anchor(Anchor::TopRight, move |menu, _, cx| {
             let Some(this) = weak.upgrade() else { return menu };
             object_menu(&this, &menu_node, menu, cx)
         })
-        .on_open_change(move |open, _, cx| {
+        .on_menu_open_change(move |open, _, cx| {
             let node = open_node.clone();
-            let open = *open;
             _ = open_weak.update(cx, |this, cx| {
                 this.menu_open = open.then_some(node);
                 cx.notify();

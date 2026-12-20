@@ -15,8 +15,8 @@ use gpui_kit::{
     IntoElement, ParentElement as _, Render, Styled as _, Subscription, Task, Window, div, prelude::FluentBuilder as _,
 };
 use jnana_db::Engine;
-use jnana_ui::system::{Caption, LoadingRow};
-use jnana_ui::{FormField, Tone};
+use jnana_ui::system::{Caption, IconButton, LoadingRow};
+use jnana_ui::{AppIcon, FormField, Tone};
 
 use super::style::{cv, field, label, panel};
 use super::{CONTEXT, PasteConnectionString};
@@ -172,10 +172,7 @@ impl StartPanel {
             .on_click(cx.listener(|this, _, _, cx| this.scan(cx)));
         let find = if self.first_run { find.outline() } else { find.ghost() };
         h_flex().gap_2().child(find).child(
-            Button::new("enter-manually")
-                .ghost()
-                .icon(Icon::new(gpui_kit::assets::IconName::Pencil))
-                .label("Enter details manually")
+            IconButton::labelled("enter-manually", AppIcon::Write, "Enter details manually")
                 .on_click(cx.listener(|_, _, _, cx| cx.emit(StartEvent::Manual))),
         )
     }
@@ -296,12 +293,7 @@ impl StartPanel {
                             .border_color(theme.border)
                             .child(div().font_weight(FontWeight::MEDIUM).child(format!("Found {count} on this computer")))
                             .child(
-                                Button::new("rescan")
-                                    .ghost()
-                                    .xsmall()
-                                    .icon(IconName::RefreshCw)
-                                    .tooltip("Scan again")
-                                    .accessibility_label("Scan again")
+                                IconButton::new("rescan", AppIcon::Refresh, "Scan again")
                                     .on_click(cx.listener(|this, _, _, cx| this.scan(cx))),
                             ),
                     )

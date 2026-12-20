@@ -44,7 +44,7 @@ use jnana_connections::{CatalogEvent, ConnectionRegistry, SchemaCatalog};
 use jnana_db::{DetailsPart, History, MetaError, MetaRequest, MetaSlot, ObjectKind};
 use jnana_query::QueryTab;
 use jnana_ui::actions::QUERY_CONTEXT;
-use jnana_ui::system::{Band, Keycap};
+use jnana_ui::system::{Band, FactList, Keycap};
 use jnana_ui::{AppIcon, StatusDot, environment_color};
 use uuid::Uuid;
 

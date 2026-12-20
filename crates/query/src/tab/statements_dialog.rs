@@ -220,11 +220,7 @@ impl StatementsView {
                     .place(Some(format!("line {line}").into()))
                     .selected(selected)
                     .preview_elsewhere();
-                let more = Button::new(("statement-more", ix))
-                    .ghost()
-                    .xsmall()
-                    .icon(AppIcon::More)
-                    .tooltip("Rename query…")
+                let more = jnana_ui::IconButton::new(format!("statement-more-{ix}"), AppIcon::More, "Rename query…")
                     .on_click(move |_, window, cx| {
                         window.close_dialog(cx);
                         _ = tab.update(cx, |tab, cx| tab.rename_query_at(start, window, cx));

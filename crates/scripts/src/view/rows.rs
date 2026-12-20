@@ -39,23 +39,16 @@ fn render_root(view: &WeakEntity<ScriptsView>, entry: &TreeEntry, node: &Node, s
     let refresh = {
         let view = view.clone();
         let path = target.path().to_path_buf();
-        Button::new(ElementId::Name(format!("scripts-refresh-{}", item.id).into()))
-            .ghost()
-            .xsmall()
-            .icon(AppIcon::Refresh)
-            .tooltip("Refresh folder")
+        IconButton::new(format!("scripts-refresh-{}", item.id), AppIcon::Refresh, "Refresh folder")
+            .reveal_on_hover(group.clone())
             .on_click(move |_, _, cx| {
                 cx.stop_propagation();
                 _ = view.update(cx, |this, cx| this.refresh_folder(&path, cx));
             })
     };
-    // The two buttons appear on hover (or while the menu is open) in a slot
-    // of their own at the row's end.
-    let actions = h_flex()
-        .gap(rems(0.125))
-        .when(!menu_open, |this| this.opacity(0.).group_hover(group.clone(), |s| s.opacity(1.)))
-        .child(refresh)
-        .child(more_button(view, &item.id, target.clone(), menu_open));
+    // The two buttons appear on hover (or, the ⋯, while its menu is open) in
+    // a slot of their own at the row's end.
+    let actions = h_flex().gap(rems(0.125)).child(refresh).child(more_button(view, &item.id, target.clone(), menu_open, group.clone()));
     let chevron = Icon::new(if entry.is_expanded() { IconName::ChevronDown } else { IconName::ChevronRight }).xsmall().text_color(muted);
     // The location (already middle-ellipsized) follows the name.
     let line = ListRow::new(format!("scripts-line-{}", item.id), item.label.clone()).selected(selected).leading(chevron).meta([meta]).trailing(actions);
@@ -163,23 +156,14 @@ pub(super) fn render_row(
         _ => None,
     };
     let group = SharedString::from(format!("scripts-row-{}", item.id));
-    let more = target.map(|t| more_button(view, &item.id, t, menu_open));
+    let more = target.map(|t| more_button(view, &item.id, t, menu_open, group.clone()));
     // A query's line number sits at its row's end; a script's location
     // follows its name as meta words.
     let query_line = meta.clone().filter(|_| query_at.is_some()).map(|line| div().flex_none().text_xs().text_color(muted).child(line));
     let location: Vec<SharedString> = meta.filter(|_| query_at.is_none()).into_iter().collect();
-    // The "⋯" button has a slot of its own and shows on hover (or while its
+    // The "⋯" button has a slot of its own (it shows on hover, or while its
     // menu is open).
-    let trailing = more.map(|more| {
-        div()
-            .flex_none()
-            .min_w(rems(1.25))
-            .flex()
-            .items_center()
-            .justify_end()
-            .when(!menu_open, |this| this.opacity(0.).group_hover(group.clone(), |s| s.opacity(1.)))
-            .child(more)
-    });
+    let trailing = more.map(|more| div().flex_none().min_w(rems(1.25)).flex().items_center().justify_end().child(more));
     // Phase 23: a script (not a table tab's) drags onto a folder row to move
     // there; a folder row takes it.
     let dragged = match &node {
@@ -321,23 +305,20 @@ fn script_tooltip(text: SharedString, line: Option<SharedString>) -> Tooltip {
 }
 
 /// The "⋯" button of a row and its menu (the same as the context menu).
-fn more_button(view: &WeakEntity<ScriptsView>, id: &SharedString, target: Target, open: bool) -> AnyElement {
+/// It shows while the row (`group`) is hovered, or while its menu is open.
+fn more_button(view: &WeakEntity<ScriptsView>, id: &SharedString, target: Target, open: bool, group: SharedString) -> AnyElement {
     let menu_view = view.clone();
     let open_view = view.clone();
     let open_id = id.clone();
-    Button::new(ElementId::Name(format!("scripts-more-{id}").into()))
-        .ghost()
-        .xsmall()
-        .icon(AppIcon::More)
-        .tooltip("More actions")
-        .selected(open)
+    IconButton::new(format!("scripts-more-{id}"), AppIcon::More, "More actions")
+        .pressed(open)
+        .reveal_on_hover(group)
         .dropdown_menu_with_anchor(Anchor::TopRight, move |menu, window, cx| {
             target_menu(&menu_view, target.clone(), menu, window, cx)
         })
-        .on_open_change(move |open, window, cx| {
-            jnana_ui::menu_open_tracker("the Scripts menu")(open, window, cx);
+        .on_menu_open_change(move |open, window, cx| {
+            jnana_ui::menu_open_tracker("the Scripts menu")(&open, window, cx);
             let id = open_id.clone();
-            let open = *open;
             _ = open_view.update(cx, |this, cx| {
                 this.menu_open = open.then_some(id);
                 cx.notify();

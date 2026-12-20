@@ -28,7 +28,7 @@ use gpui_kit::{
 use jnana_db::{ThemeMode, fmt, store::PasswordStorage};
 use gpui_kit::AsKeystroke as _;
 use gpui_kit::base::TestSupportExt as _;
-use jnana_ui::system::Keycap;
+use jnana_ui::system::{Keycap, SectionHeader};
 use jnana_ui::{AppPrefs, actions::shortcut_reference};
 
 #[derive(Clone, Copy, PartialEq, Eq)]
@@ -215,7 +215,7 @@ impl PreferencesView {
     }
 
     fn heading(text: &'static str) -> impl IntoElement {
-        div().text_base().font_weight(gpui_kit::FontWeight::SEMIBOLD).child(text)
+        SectionHeader::new(format!("prefs-{}", text.to_lowercase().replace(' ', "-")), text).large()
     }
 
     fn render_general(&self, cx: &mut Context<Self>) -> AnyElement {
@@ -521,7 +521,7 @@ impl PreferencesView {
             .child(
                 v_flex()
                     .gap_3()
-                    .child(div().text_base().font_weight(gpui_kit::FontWeight::SEMIBOLD).child("Where your data lives"))
+                    .child(SectionHeader::new("prefs-data-lives", "Where your data lives").large())
                     .child(mono_row(
                         "Settings and connections",
                         dir.as_ref().map(|d| d.display().to_string()).unwrap_or_else(|| "Unavailable".into()),

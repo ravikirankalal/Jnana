@@ -34,12 +34,12 @@ use std::rc::Rc;
 
 use gpui_kit::base::TestSupportExt as _;
 use gpui_kit::component::{
-    ActiveTheme as _, Icon, IconName, Selectable as _, Sizable as _, WindowExt as _, h_flex, v_flex,
+    ActiveTheme as _, Icon, IconName, Sizable as _, WindowExt as _, h_flex, v_flex,
     button::{Button, ButtonVariants as _},
     dialog::DialogFooter,
     input::{Input, InputEvent, InputState},
     list::ListItem,
-    menu::{DropdownMenu as _, PopupMenu, PopupMenuItem},
+    menu::{PopupMenu, PopupMenuItem},
     notification::Notification,
     tooltip::Tooltip,
     tree::{Tree, TreeEntry, TreeItem, TreeState},
@@ -50,7 +50,7 @@ use gpui_kit::{
     StatefulInteractiveElement as _, Styled as _, Subscription, WeakEntity, Window, actions, div,
     prelude::FluentBuilder as _, rems,
 };
-use jnana_ui::system::{FolderPicker, FolderRow, ListRow, MenuRow, Tone, open_folder_picker};
+use jnana_ui::system::{FolderPicker, FolderRow, IconButton, ListRow, MenuRow, Tone, open_folder_picker};
 use jnana_ui::{AppIcon, actions::key_binding};
 use uuid::Uuid;
 

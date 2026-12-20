@@ -261,20 +261,25 @@ impl PaletteView {
             .px(rems(1.0667))
             .py(rems(0.8))
             .text_xs()
-            .children(p.facts.iter().map(|(k, v)| {
+            // The Runs fact with its tick strip is not text: it stays this
+            // screen's, under the list; every other fact is the list's.
+            .child(p.facts.iter().filter(|(k, _)| !(k.as_ref() == "Runs" && !p.ticks.is_empty())).fold(
+                FactList::new("palette-preview-facts"),
+                |list, (k, v)| if k.as_ref() == "File" { list.fact_mono(k.clone(), v.clone()) } else { list.fact(k.clone(), v.clone()) },
+            ))
+            .children(p.facts.iter().filter(|(k, _)| k.as_ref() == "Runs" && !p.ticks.is_empty()).map(|(k, v)| {
                 h_flex()
                     .gap(rems(0.8))
                     .items_start()
-                    // 84px label column, as drawn.
-                    .child(div().w(rems(5.6)).flex_none().text_color(theme.muted_foreground).child(k.clone()))
-                    .when(k.as_ref() == "Runs" && !p.ticks.is_empty(), |this| this.child(run_strip(&p.ticks, &theme)))
+                    .child(div().w(rems(6.)).flex_none().text_color(theme.muted_foreground).child(k.clone()))
+                    .child(run_strip(&p.ticks, &theme))
                     .child(div().flex_1().min_w_0().truncate().text_color(theme.foreground).child(v.clone()))
             }))
             .when_some(shortcut.filter(|_| item.kind == Kind::Action), |this, kbd| {
                 this.child(
                     h_flex()
                         .gap(rems(0.8))
-                        .child(div().w(rems(5.6)).flex_none().text_color(theme.muted_foreground).child("Shortcut"))
+                        .child(div().w(rems(6.)).flex_none().text_color(theme.muted_foreground).child("Shortcut"))
                         .child(kbd),
                 )
             })

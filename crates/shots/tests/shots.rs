@@ -667,7 +667,7 @@ mod shots {
             let at = window.find(ElementId::from(("sort-header", 1usize))).bounds().center();
             window.pointer_move(at, None, cx);
         });
-        shot.click(ElementId::from(("column-menu", 1usize)));
+        shot.click(ElementId::from("column-menu-1"));
         shot.look(|w, _| {
             assert!(w.find_all_by_label("Pin column").iter().any(|e| e.visible()), "the header menu has Pin column")
         });

@@ -992,11 +992,7 @@ impl QueryTab {
                         }))
                         .when(dismissable, |row| {
                             row.child(
-                                Button::new("lost-strip-dismiss")
-                                    .ghost()
-                                    .xsmall()
-                                    .icon(AppIcon::Close)
-                                    .accessibility_label("Dismiss")
+                                jnana_ui::IconButton::new("lost-strip-dismiss", AppIcon::Close, "Dismiss")
                                     .on_click(cx.listener(|this, _, _, cx| this.dismiss_lost_strip(cx))),
                             )
                         }),
@@ -1170,11 +1166,7 @@ impl QueryTab {
                         .tone(jnana_ui::Tone::Info)
                         .child(div().flex_1().min_w_0().truncate().child(text))
                         .child(
-                            Button::new("merge-notice-dismiss")
-                                .ghost()
-                                .xsmall()
-                                .icon(AppIcon::Close)
-                                .accessibility_label("Dismiss")
+                            jnana_ui::IconButton::new("merge-notice-dismiss", AppIcon::Close, "Dismiss")
                                 .on_click(cx.listener(|this, _, _, cx| {
                                     this.merge_note = None;
                                     cx.notify();
@@ -1220,11 +1212,7 @@ impl QueryTab {
                                 .on_click(cx.listener(|this, _, window, cx| this.run_again(window, cx))),
                         )
                         .child(
-                            Button::new("session-notice-dismiss")
-                                .ghost()
-                                .xsmall()
-                                .icon(AppIcon::Close)
-                                .accessibility_label("Dismiss")
+                            jnana_ui::IconButton::new("session-notice-dismiss", AppIcon::Close, "Dismiss")
                                 .on_click(cx.listener(|this, _, _, cx| this.dismiss_session_notice(cx))),
                         ),
                 ))

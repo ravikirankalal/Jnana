@@ -100,15 +100,11 @@ impl Workspace {
             .into_any_element()
     }
 
-    fn render_explain_button(&self, enabled: bool, cx: &mut Context<Self>) -> AnyElement {
+    /// Explain and its menu; `off` says why it is not available now, if so.
+    fn render_explain_button(&self, off: Option<&'static str>, cx: &mut Context<Self>) -> AnyElement {
         let workspace = cx.entity().downgrade();
-        Button::new("explain")
-            .ghost()
-            .small()
-            .icon(AppIcon::Explain)
-            .label("Explain")
-            .dropdown_caret(true)
-            .disabled(!enabled)
+        IconButton::labelled("explain", AppIcon::Explain, "Explain")
+            .when_some(off, |b, why| b.disabled_because(why))
             .dropdown_menu(move |menu, _, _| {
                 let explain = workspace.clone();
                 let analyze = workspace.clone();
@@ -124,7 +120,7 @@ impl Workspace {
                     },
                 ))
             })
-            .on_open_change(jnana_ui::menu_open_tracker("the Explain menu"))
+            .on_menu_open_change(|open, _, cx| jnana_ui::set_menu_open("the Explain menu".into(), open, cx))
             .into_any_element()
     }
 
@@ -134,9 +130,16 @@ impl Workspace {
     pub(super) fn render_run_commands(&self, cx: &mut Context<Self>) -> AnyElement {
         let running = self.active_tab().is_some_and(|t| t.read(cx).is_running());
         let running_file = self.active_tab().is_some_and(|t| t.read(cx).is_running_file());
-        let can_run = !running
-            && self.active_tab().is_some()
-            && ConnectionRegistry::global(cx).read(cx).active_connection().is_some();
+        // Why nothing can start now, in words for the disabled buttons' tooltips.
+        let off = if running {
+            Some("a statement is running")
+        } else if self.active_tab().is_none() {
+            Some("no query tab is open")
+        } else if ConnectionRegistry::global(cx).read(cx).active_connection().is_none() {
+            Some("not connected")
+        } else {
+            None
+        };
         // The connection can't stop statements: Cancel is drawn off, and
         // its tooltip says why (approved `CancelUnavailable`).
         let cancel_off = self.active_tab().and_then(|t| {
@@ -178,26 +181,18 @@ impl Workspace {
             off_button("cancel-run-off")
         } else if running_file {
             // Secondary while it runs: the blue belongs to starting a run.
-            Button::new("cancel-run")
-                .outline()
-                .small()
-                .bg(cx.theme().muted)
-                .icon(AppIcon::StopFile)
-                .label("Cancel")
+            IconButton::labelled("cancel-run", AppIcon::StopFile, "Cancel")
                 .tooltip("Cancel the file run")
-                .child(div().ml_1().opacity(0.7).child(Shortcut::new(Box::new(CancelRun), Some(QUERY_CONTEXT)).plain()))
+                .shortcut(Box::new(CancelRun), Some(QUERY_CONTEXT))
                 .on_click(cx.listener(|this, _, _, cx| this.cancel_run(cx)))
                 .into_any_element()
         } else {
-            Button::new("run-file")
+            // The keys are in the tooltip, not on the blue.
+            IconButton::labelled("run-file", AppIcon::Run, "Run file")
                 .primary()
-                .small()
-                .icon(AppIcon::Run)
-                .label("Run file")
                 .tooltip("Run all statements in this file")
-                // The keys as quiet text, not a key cap on the blue.
-                .child(div().ml_1().opacity(0.7).child(Shortcut::new(Box::new(RunScript), Some(QUERY_CONTEXT)).plain()))
-                .disabled(!can_run)
+                .shortcut(Box::new(RunScript), Some(QUERY_CONTEXT))
+                .when_some(off, |b, why| b.disabled_because(why))
                 .on_click(self.listener_for(ShellCommand::RunScript, cx))
                 .into_any_element()
         };
@@ -207,7 +202,7 @@ impl Workspace {
             .flex_none()
             .gap_1()
             .children(statement_off)
-            .child(self.render_explain_button(can_run, cx))
+            .child(self.render_explain_button(off, cx))
             .child(big)
             .into_any_element()
     }

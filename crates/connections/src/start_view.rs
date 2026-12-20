@@ -27,9 +27,9 @@ use gpui_kit::component::menu::{ContextMenuExt as _, PopupMenuItem};
 use crate::profiles::group_label;
 use jnana_db::{ConnectionProfile, Engine};
 use jnana_ui::actions::NewConnection;
-use jnana_ui::Shortcut;
+use jnana_ui::{AppIcon, Shortcut};
 use jnana_ui::intent::Intent;
-use jnana_ui::system::SectionHeader;
+use jnana_ui::system::{IconButton, SectionHeader};
 use uuid::Uuid;
 
 use crate::dialog::{Entry, Mode, open_connection_dialog, open_with};
@@ -596,11 +596,7 @@ impl StartView {
                         .on_click(cx.listener(move |_, _, _, cx| cx.emit(Intent::CompareConnections { a, b }))),
                 )
                 .child(
-                    Button::new("start-twin-dismiss")
-                        .ghost()
-                        .xsmall()
-                        .icon(IconName::Close)
-                        .accessibility_label("Dismiss")
+                    IconButton::new("start-twin-dismiss", AppIcon::Close, "Dismiss")
                         .on_click(cx.listener(|this, _, _, cx| {
                             this.notice_hidden = true;
                             cx.notify();

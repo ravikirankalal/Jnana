@@ -36,7 +36,7 @@ use jnana_ui::intent::{Intent, TabTarget};
 use jnana_connections::{CatalogEvent, ConnStatus, ConnectionRegistry, ProfileEvent, ProfileStore, RegistryEvent, SchemaCatalog, SchemaSnapshot};
 use jnana_db::{DetailsPart, MetaError, MetaRequest, MetaSlot, ObjectKind, PartialDetails, TableDetails, fmt};
 use jnana_ui::AppIcon;
-use jnana_ui::system::{Band, LoadingRow, MetaLine};
+use jnana_ui::system::{Band, IconButton, LoadingRow, MetaLine};
 use uuid::Uuid;
 
 /// The object the inspector shows: connection, schema, name.
@@ -595,11 +595,7 @@ impl Inspector {
                         )
                     })
                     .child(
-                        Button::new("inspector-close")
-                            .ghost()
-                            .xsmall()
-                            .icon(AppIcon::Close)
-                            .tooltip("Close details")
+                        IconButton::new("inspector-close", AppIcon::Close, "Close details")
                             .on_click(cx.listener(|_, _, _, cx| cx.emit(Intent::HideDetails))),
                     ),
             )
@@ -734,13 +730,9 @@ impl Inspector {
                 .child(Icon::new(AppIcon::Copied).xsmall())
                 .child(format!("Copied {} name{}", fmt::count(*copied as u64), if *copied == 1 { "" } else { "s" }))
                 .into_any_element(),
-            None => Button::new("inspector-copy-names")
-                .ghost()
-                .xsmall()
-                .icon(AppIcon::Copy)
-                .label("Copy all names")
+            None => IconButton::labelled("inspector-copy-names", AppIcon::Copy, "Copy all names")
                 .tooltip("Copy all column names, comma-separated")
-                .disabled(n == 0)
+                .when(n == 0, |b| b.disabled_because("no columns"))
                 .on_click(cx.listener(|this, _, _, cx| this.copy_all_names(cx)))
                 .into_any_element(),
         };
@@ -837,11 +829,7 @@ impl Inspector {
                             .invisible()
                             .group_hover(group.clone(), |style| style.visible())
                             .child(
-                                Button::new(ElementId::Name(format!("inspector-copy-name-{}", c.name).into()))
-                                    .ghost()
-                                    .xsmall()
-                                    .icon(AppIcon::Copy)
-                                    .accessibility_label(format!("Copy name {}", c.name))
+                                IconButton::new(format!("inspector-copy-name-{}", c.name), AppIcon::Copy, format!("Copy name {}", c.name))
                                     .tooltip("Copy name")
                                     .on_click(move |_, _, cx| {
                                         cx.write_to_clipboard(ClipboardItem::new_string(copy_name.clone()));
@@ -849,11 +837,7 @@ impl Inspector {
                             )
                             .when(can_insert, |row| {
                                 row.child(
-                                    Button::new(ElementId::Name(format!("inspector-insert-{}", c.name).into()))
-                                        .ghost()
-                                        .xsmall()
-                                        .icon(AppIcon::Insert)
-                                        .accessibility_label(format!("Insert {} at the cursor", c.name))
+                                    IconButton::new(format!("inspector-insert-{}", c.name), AppIcon::Insert, format!("Insert {} at the cursor", c.name))
                                         .tooltip("Insert at cursor\nor double-click the name")
                                         .on_click(move |_, _, cx| {
                                             _ = insert_entity.update(cx, |this, cx| this.insert_name(&insert_name, cx));

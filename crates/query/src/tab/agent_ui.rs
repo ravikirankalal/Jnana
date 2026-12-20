@@ -268,11 +268,7 @@ impl QueryTab {
         let more = {
             let (show, release) = (cx.entity().downgrade(), cx.entity().downgrade());
             let connection = connection.filter(|_| self.agent_holds);
-            Button::new("query-agent-more")
-                .ghost()
-                .xsmall()
-                .icon(Icon::new(AppIcon::More))
-                .accessibility_label(format!("More for {}", strip.agent))
+            jnana_ui::IconButton::new("query-agent-more", AppIcon::More, format!("More for {}", strip.agent))
                 .dropdown_menu(move |menu, _, cx| {
                     let (show, release) = (show.clone(), release.clone());
                     menu.item(PopupMenuItem::new("Show on the Agent page").on_click(move |_, _, cx| {

@@ -26,6 +26,7 @@ use gpui_kit::{
 };
 
 use jnana_ui::AppIcon;
+use jnana_ui::system::IconButton;
 
 use super::{TerminalEvent, TerminalTab};
 use crate::settings::{self, Control, Row, SettingValue};
@@ -293,11 +294,7 @@ impl TerminalTab {
                                 .when_some(add, |d, (label, template)| {
                                     d.child(
                                         div().mt_1().child(
-                                            Button::new(SharedString::from(format!("settings-add-{}", settings::group_label(*g))))
-                                                .ghost()
-                                                .xsmall()
-                                                .icon(Icon::new(AppIcon::Add))
-                                                .label(label)
+                                            IconButton::labelled(format!("settings-add-{}", settings::group_label(*g)), AppIcon::Add, label)
                                                 .on_click(cx.listener(move |this, _, window, cx| {
                                                     // Its command goes to the prompt to finish and run.
                                                     this.set_input(template, window, cx);
@@ -341,11 +338,7 @@ impl TerminalTab {
                                 .child(div().text_xs().text_color(theme.muted_foreground).child(format!("{} on {connection} · {client}", self.title))),
                         )
                         .child(
-                            Button::new("terminal-settings-close")
-                                .ghost()
-                                .xsmall()
-                                .icon(Icon::new(AppIcon::Close))
-                                .accessibility_label("Close terminal settings")
+                            IconButton::new("terminal-settings-close", AppIcon::Close, "Close terminal settings")
                                 .on_click(cx.listener(|this, _, window, cx| this.close_settings(window, cx))),
                         ),
                 )
@@ -432,12 +425,7 @@ impl TerminalTab {
         let reset = row.can_reset().then(|| {
             let (key, default) = (key.clone(), row.default.clone());
             let label: SharedString = format!("Back to the default, {}", settings::word(&row.default, self.engine)).into();
-            Button::new(id("reset"))
-                .ghost()
-                .xsmall()
-                .icon(Icon::new(AppIcon::Reset))
-                .accessibility_label(label.clone())
-                .tooltip(label)
+            IconButton::new(id("reset"), AppIcon::Reset, label)
                 .on_click(cx.listener(move |this, _, window, cx| this.set_setting(&key, &default, window, cx)))
                 .into_any_element()
         });
@@ -492,12 +480,7 @@ impl TerminalTab {
                     .when_some(remove, |d, command| {
                         let label: SharedString = format!("Remove: runs {command}").into();
                         d.child(
-                            Button::new(id("remove"))
-                                .ghost()
-                                .xsmall()
-                                .icon(Icon::new(AppIcon::Close))
-                                .accessibility_label(label.clone())
-                                .tooltip(label)
+                            IconButton::new(id("remove"), AppIcon::Close, label)
                                 .on_click(cx.listener(move |this, _, window, cx| this.run_setting(command.clone(), window, cx))),
                         )
                     })
