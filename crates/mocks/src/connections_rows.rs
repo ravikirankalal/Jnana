@@ -30,7 +30,7 @@ pub const ROWS: Board = Board {
            The header is two lines, nothing centred on the pair: the engine mark, the name, the environment word and the ▾ sit on its first line (the mark and the ▾ belong to that line, not to the middle of the header); the second line starts on the text line and ends with the dot, both right-edge marks (▾ and dot) in the same column as the rows' dots. Its second line gives the URL (user, host, port, database) on the text line, then, only when something is wrong, the state in words; under the ▾, at the right edge, the same state dot the rows use (green when connected, with no words: the dot is enough; an ochre ring while the connection is lost and being retried, and then the words say what is happening and, when the user can act, the one action). The header is shared by every panel, so it stands the same over Connections (top, connected) and over Database, Scripts and Agent (below: the Database panel with the connection lost). \
            Under the header, each panel keeps its own title row, as the real app draws it: Connections with Filter, New connection, New group and Look for databases; Database with Filter and Refresh. The bar sits on the same three lines: its title starts on the left line (the marks' column) and its last button's glyph is centred on the right line (the dots' column). (Drawn here as a static look-alike of the panel bar, since the real one holds a live filter field.) \
            Below Connections: the Database panel (connection lost, as before) with its sections: Favorites (exists today, the first folder of the tree), Frequently opened (NEW: the tables and views the user opened most this month, with the number of opens), then Tables and Views of the schema, each row with its mark on the left line, the name on the text line, its count at the right. Then the Scripts panel (connected): the open Scratch script and the connection's script folders with their .sql files, on the same lines; its title row carries Filter, Add folder and Refresh as today. \
-           GROUPS AND FOLDERS (added after the user pointed out they were missing): the Connections panel lists, after Open, \"All connections\" (7 in 4 groups) and then the user's groups exactly as the real page lists them: a group's line, its connections, then the next group; a nested group (\"prod / finance\") is its own line carrying its path; a folded group (staging) shows its line only; an empty group (sandbox) says \"Empty. Drag connections here.\"; connections in no group come last. The Scripts panel does the same for script folders and sub-folders (reports, reports / 2024, maintenance, a folded maintenance / old). Decisions for approval: (1) no indent, the invisible-lines way: the folder mark of a group or folder sits on the left line (where the engine marks are), its name on the text line, its count and its fold mark (▾ open, ▸ folded) on the right line, and the members stay on the same three lines under it; what says they belong to it is the line above, and a nested group's path (\"prod / finance\"); today's page indents members by 2 rem, which this removes; (2) the fold mark moves from the left of the folder to the right edge, beside the count; (3) Database's own tree (schemas, tables, views) follows the same rule when it is moved over, not drawn here. \
+           GROUPS AND FOLDERS (added after the user pointed out they were missing): the Connections panel lists, after Open, \"All connections\" (7 in 4 groups) and then the user's groups exactly as the real page lists them: a group's line, its connections, then the next group; a nested group (\"prod / finance\") is its own line carrying its path; a folded group (staging) shows its line only; an empty group (sandbox) says \"Empty. Drag connections here.\"; connections in no group come last. The Scripts panel does the same for script folders and sub-folders (reports, reports / 2024, maintenance, a folded maintenance / old). Decisions for approval (the user's call: indentation IS used for connection groups and for script folders; tables need none but every section folds): (1) a group or folder line has its fold mark (▾ open, ▸ folded) in the first mark column and its folder in the second, its name on the text line and its count at the right; its connections or scripts, and a group inside a group, are one level further in (1.375 rem: a mark column and its gap), so a member's engine mark stands exactly under its group's folder and a member's name is on the text line of the group's name; a sub-group shows only its own name (\"finance\" under prod; its path \"prod / finance\" is in its label for assistive tech), where today's page writes the whole path on a flat line; (2) the right edge still holds only the dots and the header's ▾; (3) the Database panel's sections (Favorites, Frequently opened, Tables, Views) have no indentation of their own, rows keep the three lines, but each section header carries a fold chevron before its title; not drawn on the Open, No group and Scripts section headings (say if they should fold too). \
            Changed from today: the state dot moves from the left (beside the mark) to the right edge; the header gains its second line. The rail is the plain panel buttons, as today.",
     entry_points: OPENS,
     size: (340., 2100.),
@@ -176,21 +176,21 @@ fn database_panel(cx: &App) -> AnyElement {
             v_flex()
                 .p_2()
                 .gap_px()
-                .child(labelled("cr-db-fav-group", "Favorites", SectionHeader::new("cr-db-fav", "Favorites")))
+                .child(labelled("cr-db-fav-group", "Favorites", SectionHeader::new("cr-db-fav", "Favorites").foldable(false, |_, _, _| {})))
                 .child(item("cr-db-fav-orders", "orders", AppIcon::Table, "12,408", "rows", theme.muted_foreground))
                 .child(item("cr-db-fav-customers", "customers", AppIcon::Table, "3,271", "rows", theme.muted_foreground))
                 .child(div().h(rems(0.5)))
-                .child(labelled("cr-db-freq-group", "Frequently opened", SectionHeader::new("cr-db-freq", "Frequently opened").meta("this month")))
+                .child(labelled("cr-db-freq-group", "Frequently opened", SectionHeader::new("cr-db-freq", "Frequently opened").meta("this month").foldable(false, |_, _, _| {})))
                 .child(item("cr-db-freq-refunds", "refunds", AppIcon::Table, "38", "opens", theme.muted_foreground))
                 .child(item("cr-db-freq-order-totals", "order_totals", AppIcon::View, "21", "opens", theme.muted_foreground))
                 .child(item("cr-db-freq-payments", "payments", AppIcon::Table, "14", "opens", theme.muted_foreground))
                 .child(div().h(rems(0.5)))
-                .child(labelled("cr-db-tables-group", "Tables, schema public", SectionHeader::new("cr-db-tables", "Tables").meta("public")))
+                .child(labelled("cr-db-tables-group", "Tables, schema public", SectionHeader::new("cr-db-tables", "Tables").meta("public").foldable(false, |_, _, _| {})))
                 .child(item("cr-db-orders", "orders", AppIcon::Table, "12,408", "rows", theme.muted_foreground))
                 .child(item("cr-db-refunds", "refunds", AppIcon::Table, "1,094", "rows", theme.muted_foreground))
                 .child(item("cr-db-customers", "customers", AppIcon::Table, "3,271", "rows", theme.muted_foreground))
                 .child(div().h(rems(0.5)))
-                .child(labelled("cr-db-views-group", "Views, schema public", SectionHeader::new("cr-db-views", "Views").meta("public")))
+                .child(labelled("cr-db-views-group", "Views, schema public", SectionHeader::new("cr-db-views", "Views").meta("public").foldable(false, |_, _, _| {})))
                 .child(item("cr-db-order-totals", "order_totals", AppIcon::View, "", "", theme.muted_foreground)),
         )
         .into_any_element()
@@ -222,20 +222,20 @@ fn scripts_panel(cx: &App) -> AnyElement {
                 .child(item("cr-sc-scratch", "Scratch", AppIcon::Scratch, "", "", muted))
                 .child(div().h(rems(0.5)))
                 .child(labelled("cr-sc-root-group", "Script folders in ~/sql/shop", SectionHeader::new("cr-sc-root", "Folders").meta("~/sql/shop")))
-                // Folders and sub-folders on the same lines as the groups:
-                // the folder on the left line, its name (a sub-folder with
-                // its path) on the text line, its count and fold mark; the
-                // scripts under it keep the same lines, no indent.
-                .child(group("cr-sc-reports", "reports", 3, false, cx))
-                .child(item("cr-sc-monthly", "monthly_revenue.sql", AppIcon::Query, "", "", muted))
-                .child(item("cr-sc-refunds", "refunds_by_reason.sql", AppIcon::Query, "", "", muted))
-                .child(item("cr-sc-cohorts", "customer_cohorts.sql", AppIcon::Query, "", "", muted))
-                .child(group("cr-sc-reports-2024", "reports / 2024", 1, false, cx))
-                .child(item("cr-sc-q4", "q4_close.sql", AppIcon::Query, "", "", muted))
-                .child(group("cr-sc-maintenance", "maintenance", 2, false, cx))
-                .child(item("cr-sc-vacuum", "vacuum_analyze.sql", AppIcon::Query, "", "", muted))
-                .child(item("cr-sc-archive", "archive_old_orders.sql", AppIcon::Query, "", "", muted))
-                .child(group("cr-sc-old", "maintenance / old", 4, true, cx)),
+                // Folders and sub-folders as the groups are drawn: the fold
+                // mark and the folder in the first two mark columns, the name
+                // on the text line, the count at the right; the scripts and
+                // the sub-folders under a folder are one level further in.
+                .child(group("cr-sc-reports", "reports", "reports", 0, 3, false, cx))
+                .child(indent(1, item("cr-sc-monthly", "monthly_revenue.sql", AppIcon::Query, "", "", muted)))
+                .child(indent(1, item("cr-sc-refunds", "refunds_by_reason.sql", AppIcon::Query, "", "", muted)))
+                .child(indent(1, item("cr-sc-cohorts", "customer_cohorts.sql", AppIcon::Query, "", "", muted)))
+                .child(group("cr-sc-reports-2024", "reports / 2024", "2024", 1, 1, false, cx))
+                .child(indent(2, item("cr-sc-q4", "q4_close.sql", AppIcon::Query, "", "", muted)))
+                .child(group("cr-sc-maintenance", "maintenance", "maintenance", 0, 2, false, cx))
+                .child(indent(1, item("cr-sc-vacuum", "vacuum_analyze.sql", AppIcon::Query, "", "", muted)))
+                .child(indent(1, item("cr-sc-archive", "archive_old_orders.sql", AppIcon::Query, "", "", muted)))
+                .child(group("cr-sc-old", "maintenance / old", "old", 1, 4, true, cx)),
         )
         .into_any_element()
 }
@@ -255,16 +255,16 @@ fn panel(cx: &App) -> AnyElement {
         .child(labelled("cr-all-group", "All connections, 7 in 4 groups", SectionHeader::new("cr-all", "All connections").meta("7 in 4 groups")))
         // Groups, as the real page lists them (a nested group is its own line
         // with its path, "prod / finance"): the folder on the left line, the
-        // name on the text line, the count, the fold ▾ on the right line.
-        // Members stay on the same three lines (no indent): the group's
-        // header, bolder and with its folder, is what says they belong to it.
-        .child(group("cr-g-prod", "prod", 1, false, cx))
-        .child(row("cr-reporting", EngineMark::Postgres, "reporting", Environment::Production, false, false, cx))
-        .child(group("cr-g-finance", "prod / finance", 2, false, cx))
-        .child(row("cr-ledger", EngineMark::Oracle, "ledger", Environment::Production, false, false, cx))
-        .child(row("cr-billing", EngineMark::MySql, "billing", Environment::Production, false, false, cx))
-        .child(group("cr-g-staging", "staging", 2, true, cx))
-        .child(group("cr-g-sandbox", "sandbox", 0, false, cx))
+        // name on the text line, the count at the right. Members, and a
+        // group inside a group, are indented one level: the member's engine
+        // mark under its group's folder.
+        .child(group("cr-g-prod", "prod", "prod", 0, 1, false, cx))
+        .child(indent(1, row("cr-reporting", EngineMark::Postgres, "reporting", Environment::Production, false, false, cx)))
+        .child(group("cr-g-finance", "prod / finance", "finance", 1, 2, false, cx))
+        .child(indent(2, row("cr-ledger", EngineMark::Oracle, "ledger", Environment::Production, false, false, cx)))
+        .child(indent(2, row("cr-billing", EngineMark::MySql, "billing", Environment::Production, false, false, cx)))
+        .child(group("cr-g-staging", "staging", "staging", 0, 2, true, cx))
+        .child(group("cr-g-sandbox", "sandbox", "sandbox", 0, 0, false, cx))
         .child(
             div()
                 .id("cr-g-sandbox-empty")
@@ -277,6 +277,7 @@ fn panel(cx: &App) -> AnyElement {
                     h_flex()
                         .w_full()
                         .gap_1p5()
+                        .pl(rems(LEVEL_REMS))
                         .child(div().flex_none().w(rems(1.)))
                         .child(div().text_xs().text_color(cx.theme().muted_foreground).child("Empty. Drag connections here.")),
                 ),
@@ -287,21 +288,36 @@ fn panel(cx: &App) -> AnyElement {
         .into_any_element()
 }
 
-/// A group's header line: its folder on the left line, its name on the text
-/// line (semibold), the number of connections, and its fold mark (▾ open, ▸
-/// folded) on the right line; the whole line is where a connection is dropped.
-fn group(id: &'static str, path: &'static str, count: usize, folded: bool, cx: &App) -> AnyElement {
+/// One level of indentation: a mark column (1 rem) and the gap after it, so a
+/// member's mark stands under its group's folder and a nested group's fold
+/// mark under its parent's folder.
+const LEVEL_REMS: f32 = 1.375;
+
+/// Moves a line `level` levels in.
+fn indent(level: usize, line: AnyElement) -> AnyElement {
+    div().w_full().pl(rems(LEVEL_REMS * level as f32)).child(line).into_any_element()
+}
+
+/// A group's or folder's header line at `level` (0 at the top): the fold mark
+/// (▾ open, ▸ folded) in the first mark column, its folder in the second, the
+/// name on the text line, the number of items at the right; the whole line is
+/// where a connection is dropped. Its members are drawn one level further in.
+fn group(id: &'static str, path: &'static str, name: &'static str, level: usize, count: usize, folded: bool, cx: &App) -> AnyElement {
     // The Scripts panel's folders hold scripts; the Connections panel's groups, connections.
     let (kind, noun) = if id.starts_with("cr-sc-") { ("Folder", "script") } else { ("Group", "connection") };
     let count_words = if count == 1 { format!("1 {noun}") } else { format!("{count} {noun}s") };
     let theme = cx.theme();
+    let muted = theme.muted_foreground;
     let fold = if folded { AppIcon::Collapsed } else { AppIcon::Expanded };
-    let line = ListRow::new(id, path)
-        .leading(Icon::new(AppIcon::Schema).small().text_color(theme.muted_foreground))
-        .meta([count.to_string()])
-        .trailing(edge(Icon::new(fold).small().text_color(theme.muted_foreground)));
+    let marks = h_flex()
+        .flex_none()
+        .gap_1p5()
+        .child(div().flex_none().w(rems(1.)).flex().justify_center().child(Icon::new(fold).xsmall().text_color(muted)))
+        .child(Icon::new(AppIcon::Schema).small().text_color(muted));
+    let line = ListRow::new(id, name).leading(marks).meta([count.to_string()]).trailing(edge(div()));
     let state = if folded { "folded" } else { "open" };
-    div().id(SharedString::from(format!("{id}-row"))).test_support().role(Role::Label).aria_label(format!("{kind} {path}, {count_words}, {state}")).child(line).into_any_element()
+    let wrapped = div().id(SharedString::from(format!("{id}-row"))).test_support().role(Role::Label).aria_label(format!("{kind} {path}, {count_words}, {state}")).child(line).into_any_element();
+    indent(level, wrapped)
 }
 
 fn rows(_: &mut Window, cx: &mut App) -> AnyElement {
