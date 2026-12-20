@@ -4,7 +4,7 @@
 //! Grid | Raw at the right) and the grid across the whole block width, no
 //! inset, no surface around it: the column headers (name and type, marks on
 //! hover) over the rows with their row numbers, numbers right-aligned.
-//! Raw is today's printed result; the choice is remembered per terminal.
+//! Raw is today's printed result; the choice belongs to that one result: switching it never changes the other results of the terminal.
 //!
 //! Not here: the grid's own behaviour (sort, filter, pin, copy: the grid
 //! component's), the other Show-as formats (CSV, JSON, Summary: the bar's ⋯),
@@ -28,7 +28,7 @@ pub const GRID: Board = Board {
     id: "terminal-result-grid",
     phase: "25",
     title: "Terminal tab: the result as the query tab's grid",
-    note: "One block with the result drawn by the same grid as the query tab and the table tab, across the full width of the block (no inset and no surface around it; the block's own padding stops at the statement). Between the statement and the grid, a thin bar: the row count at the left, Grid | Raw at the right. Grid is the default; Raw prints the result as the engine's client does, as today. The choice is remembered per terminal. The grid keeps what it has everywhere: column names with their types, sort, filter and pin marks on hover, row numbers, numbers right-aligned in the figures face. \
+    note: "One block with the result drawn by the same grid as the query tab and the table tab, across the full width of the block (no inset and no surface around it; the block's own padding stops at the statement). Between the statement and the grid, a thin bar: the row count at the left, Grid | Raw at the right. Grid is the default; Raw prints the result as the engine's client does, as today. The choice belongs to that one result (its own Grid | Raw switch): switching it changes only that result, never the others in the terminal; every new result starts as Grid. The grid keeps what it has everywhere: column names with their types, sort, filter and pin marks on hover, row numbers, numbers right-aligned in the figures face. \
            NEW (the user's call: no scrolling inside a block, it makes moving through the terminal hard): a result shows at most its first 10 rows, and a last line, \"Show all 14 rows\", ends it; clicking the line opens every row in place and the block simply grows, so the only scrolling is the terminal's own. The board shows both states: the block as it arrives (10 of 14 rows, the line under them) and the same block after the click (all 14, no line). The limit is the same in Raw: the first 10 lines, then the same line. \
            Decisions for approval: (1) the grid is the default for any statement that returns rows; a statement with no rows (UPDATE without RETURNING, DDL) keeps its one line of text; (2) a result of 10 rows or fewer has no line at all; (3) after \"Show all\" there is no line to fold the rows back (say if you want one, e.g. \"Show first 10\"); (4) in a narrow tab the grid scrolls sideways as it does in the query tab (sideways only, never up and down); (5) the Show as menu keeps CSV, TSV, JSON and Summary behind the bar's ⋯ (not drawn here).",
     entry_points: OPENS,
