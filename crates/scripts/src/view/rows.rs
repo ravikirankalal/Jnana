@@ -21,6 +21,24 @@ fn reveal_label() -> &'static str {
     }
 }
 
+/// What a folder row is called to a screen reader: "Folder exports, 3 items,
+/// folded" (the count once its listing has been read).
+fn folder_spoken(name: &str, count: Option<usize>, expanded: bool) -> SharedString {
+    let state = if expanded { "open" } else { "folded" };
+    match count {
+        Some(1) => format!("Folder {name}, 1 item, {state}"),
+        Some(n) => format!("Folder {name}, {n} items, {state}"),
+        None => format!("Folder {name}, {state}"),
+    }
+    .into()
+}
+
+/// A row's line on a wrapper that names it for a screen reader and takes no
+/// click (the shell keeps them).
+fn spoken_line(id: &SharedString, spoken: SharedString, line: impl IntoElement) -> impl IntoElement {
+    div().id(ElementId::Name(format!("scripts-row-label-{id}").into())).test_support().role(gpui_kit::Role::Label).aria_label(spoken).w_full().child(line)
+}
+
 /// The header row of a connection folder: its name with a fold chevron and
 /// where it is; on hover, Refresh folder and "⋯" take the place of the
 /// location.
@@ -56,10 +74,11 @@ fn render_root(view: &WeakEntity<ScriptsView>, entry: &TreeEntry, node: &Node, s
     } else {
         line
     };
+    let spoken = folder_spoken(&item.label, None, entry.is_expanded());
     ListRow::shell(ElementId::Name(format!("scripts-row-{}", item.id).into()), cx)
         .group(group)
         .map(|row| drop_target(row, view, target.path()))
-        .child(line)
+        .child(spoken_line(&item.id, spoken, line))
 }
 
 /// One row: a connection folder, a subfolder, a script, or a note.
@@ -235,6 +254,17 @@ pub(super) fn render_row(
         }
         row_line.trailing(MarkColumn::new(edge)).into_any_element()
     };
+    // Folders say what they hold and whether they are open; a script says
+    // its file name and the state its dots show.
+    let spoken: SharedString = if folder_path.is_some() {
+        folder_spoken(&item.label, count, entry.is_expanded())
+    } else if script_path.is_some() {
+        let state = [dirty.then_some("unsaved"), open.then_some("open in a tab")].into_iter().flatten().collect::<Vec<_>>().join(", ");
+        if state.is_empty() { item.label.clone() } else { format!("{}, {state}", item.label).into() }
+    } else {
+        item.label.clone()
+    };
+    let line = spoken_line(&item.id, spoken, line);
     ListRow::shell(ElementId::Name(format!("scripts-row-{}", item.id).into()), cx)
         .group(group)
         .when_some(dragged, |row, dragged| row.on_drag(dragged, |d, _, _, cx| cx.new(|_| DragGhost(d.clone()))))

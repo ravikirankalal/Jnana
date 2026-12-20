@@ -278,10 +278,30 @@ pub(crate) fn object_tip(label: &str, kind: ObjectKind, meta: &str, frequent: bo
     }
 }
 
+/// What an object row is called to a screen reader: "refunds, 38 opens and
+/// runs" under Frequently opened, "orders, ≈ 12k rows" for a table with an
+/// estimate, otherwise its name and its kind ("orders, view").
+pub(crate) fn object_spoken(label: &str, kind: ObjectKind, meta: &str, frequent: bool) -> String {
+    let one = meta.trim_start_matches('≈').trim() == "1";
+    match (frequent, kind) {
+        (true, _) if !meta.is_empty() => format!("{label}, {meta} {}", if one { "open or run" } else { "opens and runs" }),
+        (false, ObjectKind::Table) if !meta.is_empty() => format!("{label}, {meta} {}", if one { "row" } else { "rows" }),
+        (_, kind) => format!("{label}, {}", kind.label()),
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
     use jnana_db::ObjectKind;
+
+    #[test]
+    fn object_rows_are_spoken_with_their_count() {
+        assert_eq!(object_spoken("refunds", ObjectKind::Table, "38", true), "refunds, 38 opens and runs");
+        assert_eq!(object_spoken("refunds", ObjectKind::Table, "1", true), "refunds, 1 open or run");
+        assert_eq!(object_spoken("orders", ObjectKind::Table, "≈ 12k", false), "orders, ≈ 12k rows");
+        assert_eq!(object_spoken("orders", ObjectKind::View, "view", false), "orders, view");
+    }
 
     #[test]
     fn object_tips_say_one_row_and_one_run() {

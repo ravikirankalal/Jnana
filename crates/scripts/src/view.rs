@@ -554,6 +554,23 @@ mod tests {
     }
 
     #[gpui_kit::test]
+    fn rows_name_themselves_for_assistive_technology(cx: &mut TestAppContext) {
+        use gpui_kit::test::TestWindowExt as _;
+        let (window, _view, jnana) = boot(cx);
+        let (root, shop, script) = (root_id(&jnana), folder_id(&jnana.join("shop")), script_id(&jnana.join("a.sql")));
+        cx.update_window(window, move |_, window, cx| {
+            window.render_frame(cx);
+            let label = |id: &SharedString| window.find(format!("scripts-row-label-{id}")).label().map(str::to_string);
+            let root_label = label(&root).unwrap_or_default();
+            assert!(root_label.starts_with("Folder ") && root_label.ends_with(", open"), "the connection folder reads as an open group: {root_label}");
+            let shop_label = label(&shop).unwrap_or_default();
+            assert!(shop_label.starts_with("Folder shop") && shop_label.ends_with(", folded"), "a closed folder says so: {shop_label}");
+            assert_eq!(label(&script).as_deref(), Some("a.sql"), "a script reads as its file name");
+        })
+        .unwrap();
+    }
+
+    #[gpui_kit::test]
     fn the_filter_finds_scripts_in_closed_folders(cx: &mut TestAppContext) {
         let (_, view, jnana) = boot(cx);
         view.update(cx, |v, cx| {

@@ -1419,6 +1419,15 @@ fn render_row(
     } else {
         line
     };
+    // The row's name for a screen reader, on a wrapper that takes no click
+    // (the shell keeps them): "refunds, 38 opens and runs".
+    let spoken: SharedString = match &node {
+        Some(Node::Object { kind, meta, .. }) => model::object_spoken(&item.label, *kind, meta, model::is_frequent_node(&item.id)).into(),
+        Some(Node::Absent { missing: true, .. }) => format!("{}, not found in this connection", item.label).into(),
+        Some(Node::Absent { kind, .. }) => format!("{}, {}", item.label, kind.label()).into(),
+        _ => item.label.clone(),
+    };
+    let line = div().id(ElementId::Name(format!("explorer-row-label-{}", item.id).into())).test_support().role(Role::Label).aria_label(spoken).w_full().child(line);
     ListRow::shell(ElementId::Name(format!("explorer-row-{}", item.id).into()), cx)
         .group(group)
         .child(line)

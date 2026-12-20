@@ -606,7 +606,7 @@ impl Workspace {
             (Some(id), Some(p)) => {
                 let word = self.switcher_state_line(id, p, false, cx).word;
                 let label = SharedString::from(word.label());
-                Some(MarkColumn::new(div().id("connection-header-dot").test_support().aria_label(label).child(word.mark())))
+                Some(MarkColumn::new(div().id("connection-header-dot").test_support().role(gpui_kit::Role::Label).aria_label(label).child(word.mark())))
             }
             _ => None,
         };
@@ -741,11 +741,11 @@ impl Workspace {
             // Never "Connected" in words: the dot at the right edge says it,
             // and the line gives the URL (user, host, port, database).
             let line = self.switcher_state_line(id, profile, false, cx);
-            let text = if line.word == ConnWord::Connected && (line.text == "Connected" || line.text == profile.target()) {
-                connection_url(profile)
-            } else {
-                line.text.clone()
-            };
+            let is_url = line.word == ConnWord::Connected && (line.text == "Connected" || line.text == profile.target());
+            let text = if is_url { connection_url(profile) } else { line.text.clone() };
+            // The label carries what the line shows: the URL while connected
+            // (the dot beside it says the state), else the state's full words.
+            let spoken: SharedString = if is_url { text.clone().into() } else { line.full.clone().into() };
             let color = match &line.word {
                 ConnWord::Connected => theme.muted_foreground,
                 w => w.color(cx),
@@ -799,7 +799,8 @@ impl Workspace {
             first = row()
                 .id("connection-header-state")
                 .test_support()
-                .aria_label(SharedString::from(line.full.clone()))
+                .role(gpui_kit::Role::Label)
+                .aria_label(spoken)
                 .tooltip({
                     let full = line.full.clone();
                     move |window, cx| gpui_kit::component::tooltip::Tooltip::new(full.clone()).build(window, cx)
