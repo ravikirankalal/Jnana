@@ -845,12 +845,9 @@ impl Workspace {
                     .when(!row.quiet, |d| d.font_weight(FontWeight::MEDIUM))
                     .child(row.what.clone()),
             )
-            // Who, beside the clock (a step's is its run's, in the head).
-            .children((!in_run).then(|| div().flex_none().child(who)))
-            .child({
-                let clock = line.at.format("%H:%M:%S").to_string();
-                div().id(format!("{id}-at")).test_support().aria_label(clock.clone()).flex_none().text_xs().text_color(theme.muted_foreground).child(clock)
-            });
+            // Who (a step's is its run's, in the head). No clock: the user
+            // asked for it gone (20 Dec 2026).
+            .children((!in_run).then(|| div().flex_none().child(who)));
         let line2 = (row.ms.is_some() || row.state.is_some() || row.diff.is_some() || row.counts.is_some()).then(|| {
             // Its words for assistive tech too ("3 ms · Failed · you chose
             // Deny"; a commit's in full): the row's own label is only what
