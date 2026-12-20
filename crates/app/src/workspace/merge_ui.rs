@@ -83,6 +83,8 @@ impl Workspace {
         for tab in &terminals {
             crate::agents::allow::sync_tab(tab, cx);
         }
+        // Two "Terminal"s never stand side by side: a clash gets a new number.
+        self.renumber_clashes(kept, cx);
         // In the kept bar: its scratch (now a tab) first, then the rest in
         // their own order.
         for id in scratch.iter().map(|s| s.entity_id()).chain(dropped_order) {
@@ -147,6 +149,7 @@ impl Workspace {
         for tab in &moved.terminals {
             crate::agents::allow::sync_tab(tab, cx);
         }
+        self.renumber_clashes(dropped, cx);
         // Back in its own bar, in the order they had.
         let gone: Vec<gpui_kit::EntityId> = moved
             .queries

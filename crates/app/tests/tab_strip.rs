@@ -1,0 +1,115 @@
+//! Headless UI tests of the tab row's widths: the strip of tabs stops where
+//! the bar's end begins (at narrow and wide windows, with 1, 5 and 30 tabs),
+//! a name is shortened only when the row does not fit, the tab in front is
+//! never shortened, terminal names are stable, and the "+" shows its label.
+//!
+//! Run: `cargo test -p jnana --test app tab_strip::`.
+
+use std::time::Duration;
+
+use crate::common::*;
+use gpui_kit::test::TestWindowExt as _;
+use gpui_kit::{TestAppContext, px, size};
+
+/// Draws a few frames: the strip's room follows last frame's layout.
+fn settle(ui: &Ui, cx: &mut TestAppContext) {
+    for _ in 0..6 {
+        ui.look(cx, |_, _| ());
+        cx.run_until_parked();
+    }
+}
+
+fn resize(ui: &Ui, cx: &mut TestAppContext, width: f32) {
+    cx.simulate_window_resize(ui.window, size(px(width), px(900.)));
+    settle(ui, cx);
+}
+
+/// Opens `n` table tabs with names long enough to need room.
+fn open_tables(ui: &Ui, cx: &mut TestAppContext, n: usize) {
+    for i in 0..n {
+        ui.open_table(cx, "public", &format!("a_table_with_a_long_name_{i:02}"));
+    }
+    settle(ui, cx);
+}
+
+fn labels(ui: &Ui, cx: &mut TestAppContext) -> Vec<String> {
+    ui.workspace.read_with(cx, |ws, _| ws.tab_labels_shown().into_iter().map(|(_, l)| l).collect())
+}
+
+fn titles(ui: &Ui, cx: &mut TestAppContext) -> Vec<String> {
+    let tabs = ui.workspace.read_with(cx, |ws, _| ws.terminal_tabs());
+    tabs.iter().map(|t| t.read_with(cx, |t, _| t.title().to_string())).collect()
+}
+
+fn assert_strip_ends_before_the_bar_end(ui: &Ui, cx: &mut TestAppContext, what: &str) {
+    ui.look(cx, |window, _| {
+        let strip = window.find("tab-strip").bounds();
+        let end = window.find("bar-end").bounds();
+        assert!(strip.right() <= end.left(), "{what}: the strip {strip:?} ends before the bar's end {end:?}");
+    });
+}
+
+#[gpui_kit::test]
+fn the_strip_never_reaches_under_the_bars_end(cx: &mut TestAppContext) {
+    let ui = boot(cx);
+    ui.settle_connection(cx);
+    for count in [1usize, 5, 30] {
+        let have = ui.tabs(cx).len();
+        if count > have {
+            open_tables(&ui, cx, count - have);
+        }
+        for width in [520., 900., 1440.] {
+            resize(&ui, cx, width);
+            assert_strip_ends_before_the_bar_end(&ui, cx, &format!("{count} tabs at {width}px"));
+        }
+    }
+}
+
+#[gpui_kit::test]
+fn names_shorten_only_when_the_row_does_not_fit(cx: &mut TestAppContext) {
+    let ui = boot(cx);
+    ui.settle_connection(cx);
+    resize(&ui, cx, 1440.);
+    open_tables(&ui, cx, 3);
+    let titles: Vec<String> = ui.tabs(cx).iter().map(|t| ui.title(cx, t)).collect();
+    let shown = labels(&ui, cx);
+    for title in titles.iter().filter(|t| t.contains("a_table_with")) {
+        assert!(shown.contains(title), "{title:?} is whole while the row fits: {shown:?}");
+    }
+    // Thirty of them do not fit: the front tab (the last opened) stays whole.
+    open_tables(&ui, cx, 27);
+    let front_tab = ui.front(cx);
+    let front = ui.title(cx, &front_tab);
+    let shown = labels(&ui, cx);
+    assert!(shown.contains(&front), "the front tab's name is whole: {front:?} in {shown:?}");
+    assert!(shown.iter().any(|l| l.contains('…')), "the others are shortened: {shown:?}");
+}
+
+#[gpui_kit::test]
+fn a_terminal_keeps_its_name_when_another_closes(cx: &mut TestAppContext) {
+    let ui = boot(cx);
+    for _ in 0..5 {
+        ui.press(cx, "ctrl-`");
+    }
+    assert_eq!(titles(&ui, cx), ["Terminal", "Terminal 2", "Terminal 3", "Terminal 4", "Terminal 5"]);
+    let fourth = ui.workspace.read_with(cx, |ws, _| ws.terminal_tabs())[3].clone();
+    ui.act(cx, |window, cx| ui.workspace.update(cx, |ws, cx| ws.request_close_terminal(&fourth, window, cx)));
+    assert_eq!(titles(&ui, cx), ["Terminal", "Terminal 2", "Terminal 3", "Terminal 5"], "the fifth is still Terminal 5");
+    ui.press(cx, "ctrl-`");
+    assert_eq!(titles(&ui, cx).last().map(String::as_str), Some("Terminal 6"), "a new one goes past the highest");
+}
+
+#[gpui_kit::test]
+fn the_new_tab_button_slides_its_label_out(cx: &mut TestAppContext) {
+    let ui = boot(cx);
+    ui.settle_connection(cx);
+    open_tables(&ui, cx, 30);
+    resize(&ui, cx, 900.);
+    let rest = ui.look(cx, |window, _| window.find("new-tab").bounds());
+    ui.act(cx, |window, cx| window.hover("new-tab", cx));
+    cx.executor().advance_clock(Duration::from_millis(400));
+    settle(&ui, cx);
+    let out = ui.look(cx, |window, _| window.find("new-tab").bounds());
+    assert!(out.size.width > rest.size.width, "the label slid out: {rest:?} then {out:?}");
+    assert_strip_ends_before_the_bar_end(&ui, cx, "with the label out");
+}

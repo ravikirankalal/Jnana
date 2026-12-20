@@ -10,6 +10,7 @@
 //! management, commands) and the `Render` impl; each rendering concern lives
 //! in a child:
 //! - `tab_chrome.rs`: the title bar and the query tab row.
+//! - `tab_widths.rs`: the tab row's one width policy (labels, scrolling).
 //! - `path_bar.rs`: the path bar and the document body under the row.
 //! - `rail.rs`: the view rail and the sidebar panel.
 //! - `status_bar.rs`: the status bar and its fit rules.
@@ -25,6 +26,7 @@ mod path_bar;
 mod rail;
 mod status_bar;
 mod tab_chrome;
+mod tab_widths;
 use status_bar::EngineFit;
 use tab_chrome::tab_close;
 mod bar_end_ui;
@@ -222,11 +224,12 @@ impl SaveStatus {
 
 /// The "+" menu's terminal item and the empty state's: its name and tooltip.
 pub(crate) const NEW_TERMINAL: &str = "New terminal";
-/// Title-bar width that is not for tabs (phase 21, one bar): the macOS
-/// window buttons, sidebar and back/forward, the pinned scratch tab, the
-/// drag room, the tab count, tab list and ⋯ (board PL f2), Table details
-/// and the Preferences gear at the right end (canvas 7.13), and the title
-/// bar's own padding.
+/// Title-bar width that is not for tabs, used only for the first frame,
+/// before the bar's real places are measured (see `BarMeasure`): the macOS
+/// window buttons, sidebar and back/forward, the drag room, the tab count,
+/// tab list and ⋯ (board PL f2), Table details and the Preferences gear at
+/// the right end (canvas 7.13), and the title bar's own padding. Every
+/// later frame derives the strip's room from the layout itself.
 const TITLE_BAR_RESERVED_REMS: f32 = 29.;
 /// The empty title bar always left before the right-end buttons, to drag
 /// the window by: 96px at the 15px base (canvas 7.13).
@@ -234,17 +237,23 @@ const TITLE_BAR_DRAG_REMS: f32 = 6.4;
 
 /// The bar's width after the tabs that is not for them: the "+" and its ▾.
 const QUERY_TAB_BAR_RESERVED_REMS: f32 = 4.;
-/// A query tab's width besides its label (phase 21, board PR): the 12px
-/// inset, the 16px icon and 8px, the 16px state slot, the close's 34px
-/// slot and the kit's end padding: about 96px.
+/// The pinned scratch tab in front of the strip: its icon, insets and the
+/// hairline after it (never shortened, never scrolled).
+const QUERY_TAB_SCRATCH_REMS: f32 = 3.;
+/// A tab's width besides its label (phase 21, board PR), whatever its kind:
+/// the 12px inset, the 16px icon and 8px, the 16px state slot, the close's
+/// 34px slot and the kit's end padding: about 96px.
 const QUERY_TAB_CHROME_REMS: f32 = 6.4;
-/// The tab in front also shows its menu chevron.
+/// An agent's terminal tab also carries the bare bot after its icon.
+const QUERY_TAB_AGENT_REMS: f32 = 1.35;
+/// A query tab in front also shows its menu chevron.
 const QUERY_TAB_MENU_REMS: f32 = 1.35;
 /// Tabs behind the front one shrink no further than 120px (board PR);
 /// below it the row scrolls.
 const QUERY_TAB_MIN_REMS: f32 = 8.;
-/// The tab in front keeps its whole title up to 260px (board PR).
-const QUERY_TAB_FRONT_MAX_REMS: f32 = 260. / 15.;
+/// The tab in front keeps its whole name; only an absurd one is cut, past
+/// 600px of text.
+const QUERY_TAB_FRONT_MAX_REMS: f32 = 40.;
 
 pub struct Workspace {
     focus_handle: FocusHandle,
@@ -280,6 +289,12 @@ pub struct Workspace {
     /// index, strip width): a tab brought to front, or a narrowed window,
     /// scrolls it into view once; the user's own scrolling is left alone.
     query_tabs_shown: std::cell::Cell<Option<(Uuid, usize, Pixels)>>,
+    /// Where the title bar's strip and its right end really are (last
+    /// frame): the strip stops where the bar's end begins.
+    title_bar_measure: Rc<Cell<tab_chrome::BarMeasure>>,
+    /// What each bar tab showed as its label at the last frame (for the
+    /// headless tests).
+    tab_labels_shown: std::cell::RefCell<Vec<(EntityId, SharedString)>>,
     /// The status bar's left side, tracked for its width and its segments'
     /// (last frame): the engine segment shortens in steps to fit.
     status_left: gpui_kit::ScrollHandle,
@@ -395,6 +410,9 @@ pub struct Workspace {
     /// the bar shows them in `bar_order`, among the other tabs.
     terminals: Vec<(Uuid, Entity<jnana_terminal::TerminalTab>)>,
     terminal_subscriptions: HashMap<EntityId, Subscription>,
+    /// Each terminal's number on its connection ("Terminal 3"), given when
+    /// it opens and kept for its whole life: closing another never renames it.
+    terminal_numbers: HashMap<EntityId, usize>,
     /// Each connection's bar order after its scratch tab: query, file,
     /// table and terminal tabs alike, in the order they opened
     /// (the user, 16 Dec: terminals no longer stick to the right).
@@ -656,6 +674,8 @@ impl Workspace {
             save_status_clear: None,
             query_tabs_scroll: gpui_kit::ScrollHandle::new(),
             query_tabs_shown: std::cell::Cell::new(None),
+            title_bar_measure: Rc::new(Cell::new(tab_chrome::BarMeasure::default())),
+            tab_labels_shown: std::cell::RefCell::new(Vec::new()),
             status_left: gpui_kit::ScrollHandle::new(),
             status_engine_fit: std::cell::Cell::new(EngineFit::Full),
             agent_activity_scroll: gpui_kit::ScrollHandle::new(),
@@ -707,6 +727,7 @@ impl Workspace {
             query_subscriptions: HashMap::new(),
             terminals: Vec::new(),
             terminal_subscriptions: HashMap::new(),
+            terminal_numbers: HashMap::new(),
             bar_order: HashMap::new(),
             merged_open: HashMap::new(),
         };
