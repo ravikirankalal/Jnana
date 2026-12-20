@@ -133,9 +133,9 @@ impl AgentLine {
         self
     }
 
-    /// A step of a code run: its number leads the row and no who mark is
-    /// drawn (the run's head already says who), as the panel's steps are
-    /// numbered from their run today.
+    /// A step of a code run: no who mark is drawn (the run's head already
+    /// says who) and no number either; the step keeps the row's own columns,
+    /// so it lines up with the run's head, and its number is only announced.
     pub fn step(mut self, n: u32) -> Self {
         self.step = Some(n);
         self
@@ -194,14 +194,12 @@ impl RenderOnce for AgentLine {
             (LineWho::You, None) => Some(YouMark::new(format!("{id}-who")).xsmall().into_any_element()),
             (LineWho::Jnana, None) => Some(Icon::new(AppIcon::Agent).xsmall().text_color(theme.muted_foreground).into_any_element()),
         };
-        let number = self.step.map(|n| div().id(format!("{id}-n")).test_support().aria_label(format!("Step {n}")).flex_none().w(rems(1.0)).text_xs().text_color(theme.muted_foreground).child(n.to_string()));
         let ink = if self.quiet { theme.muted_foreground } else { theme.foreground };
         let line1 = h_flex()
             .w_full()
             .min_w_0()
             .items_center()
             .gap_1()
-            .children(number)
             .child(KindMark::new(format!("{id}-kind"), self.kind).write(self.write).deletes(self.deletes).not_run(matches!(self.state, Some((MarkKind::NotRun | MarkKind::Refused, _)))))
             .child(
                 div()
@@ -234,9 +232,12 @@ impl RenderOnce for AgentLine {
                     .tooltip(move |window, cx| gpui_kit::component::tooltip::Tooltip::new(tip.clone()).build(window, cx))
                     .child(StateMark::new(*kind))
             }));
-        let line1 = h_flex().id(format!("{id}-line")).test_support().aria_label(format!("at {}", self.time)).w_full().min_w_0().child(line1);
+        let line1 = h_flex().id(format!("{id}-line")).test_support().aria_label(match self.step {
+            Some(n) => format!("Step {n}, at {}", self.time),
+            None => format!("at {}", self.time),
+        }).w_full().min_w_0().child(line1);
         let line2 = (self.also.is_some() || self.diff.is_some() || self.counts.is_some()).then(|| {
-            let indent = if self.step.is_some() { 2.5 } else { 1.25 };
+            let indent = 1.25;
             let mut l = h_flex().id(format!("{id}-state")).test_support().w_full().min_w_0().pl(rems(indent)).items_center().gap_1().text_xs();
             if let Some((reads, writes)) = self.counts {
                 let noun = |n: u32, one: &str, many: &str| format!("{n} {}", if n == 1 { one } else { many });

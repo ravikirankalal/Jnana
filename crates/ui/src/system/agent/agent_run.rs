@@ -112,9 +112,10 @@ impl RenderOnce for AgentRun {
             .w_full()
             .when(self.hairline, |d| d.border_t_1().border_color(theme.border))
             .child(head)
-            // The steps hang from the head under the code mark, one thin rule
-            // down their left edge.
-            .child(div().id(format!("{id}-steps")).test_support().ml(rems(1.0)).border_l_2().border_color(Accent::CodeBlock.line(cx)).children(self.steps))
+            // The steps are not indented and have no rule: they share the
+            // head's columns (mark, words, right edge), and the head's
+            // weight and the strip say they belong to it.
+            .child(div().id(format!("{id}-steps")).test_support().w_full().children(self.steps))
     }
 }
 
@@ -136,19 +137,20 @@ mod tests {
             .into_any_element()
     }
 
-    /// The steps hang from the head, in order and indented under its mark,
-    /// numbered, with no who mark of their own.
+    /// The steps follow the head in order, on its own columns (not indented),
+    /// with no number drawn and no who mark of their own.
     #[gpui_kit::test]
-    fn the_steps_hang_from_the_head_numbered_and_without_a_who_mark(cx: &mut TestAppContext) {
+    fn the_steps_follow_the_head_on_its_columns_without_numbers_or_a_who_mark(cx: &mut TestAppContext) {
         let window = harness::mount(cx, |_, _| run());
         harness::look(cx, window, |window, _| {
             let head = window.find("run-head").bounds();
             let s1 = window.find("s1").bounds();
             let s2 = window.find("s2").bounds();
             assert!(head.bottom() <= s1.top() + gpui_kit::px(1.) && s1.bottom() <= s2.top() + gpui_kit::px(1.), "head, step 1, step 2, in order");
-            assert!(s1.left() > head.left(), "the steps are indented under the head");
-            assert_eq!(window.find("s1-n").label(), Some("Step 1"));
-            assert_eq!(window.find("s2-n").label(), Some("Step 2"));
+            assert_eq!(s1.left(), head.left(), "the steps are not indented");
+            assert_eq!(window.find("s1-kind").bounds().left(), window.find("run-code-mark").bounds().left(), "a step's kind mark stands in the code mark's column");
+            assert!(window.try_find("s1-n").is_none() && window.try_find("s2-n").is_none(), "no step number is drawn");
+            assert_eq!(window.find("s2-line").label(), Some("Step 2, at 15:22:40"));
             assert!(window.try_find("s1-who").is_none(), "the run's head says who, not each step");
             assert_eq!(window.find("run-code-mark").label(), Some("Code run"));
         });
