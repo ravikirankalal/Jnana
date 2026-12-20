@@ -218,15 +218,16 @@ impl RenderOnce for AgentLine {
                     .child(self.what.clone()),
             )
             // Three fixed slots at the right edge, always reserved, so the
-            // user's mark, the time taken and the outcome each stand on one
-            // vertical line down the whole list, row after row.
-            .child(div().flex_none().w(rems(1.0)).flex().items_center().justify_center().children(who))
+            // time taken, the user's mark and the outcome each stand on one
+            // vertical line down the whole list, row after row; the two
+            // icons sit together, the outcome flush right.
             // The clock is not drawn (the list's order says when); the time
             // taken stands in its place, and the clock is still announced.
             .child(div().flex_none().w(rems(2.5)).flex().items_center().justify_end().children(self.run_time.as_ref().map(|ms| {
                 div().id(format!("{id}-ms")).test_support().role(Role::Label).aria_label(format!("took {ms}")).flex_none().text_xs().font_features(tabular_figures()).text_color(Accent::RunTime.color(cx)).child(ms.clone())
             })))
-            // The outcome's mark, icon only, after the time taken; its word
+            .child(div().flex_none().w(rems(1.0)).flex().items_center().justify_center().children(who))
+            // The outcome's mark, icon only, last; its word
             // opens on hover (and is what is announced).
             .child(div().flex_none().w(rems(1.0)).flex().items_center().justify_center().children(self.state.as_ref().map(|(kind, word)| {
                 let tip = word.clone();
@@ -382,7 +383,7 @@ mod tests {
             let b_words = window.find("b-what").bounds();
             assert!(kind.right() <= words.left(), "the kind leads");
             assert!(b_words.right() <= b_who.left(), "the user's mark follows the words");
-            assert!(b_who.right() <= ms.left(), "the time taken follows who, where the clock was");
+            assert!(ms.right() <= b_who.left(), "the time taken, where the clock was, then the user's mark");
             assert!(window.try_find("a-at").is_none() && window.try_find("b-at").is_none(), "no clock is drawn");
             assert_eq!(window.find("a-kind").label(), Some("Ran a file"));
             assert!(window.try_find("a-who").is_none(), "the agent is implied: no mark on its rows");
