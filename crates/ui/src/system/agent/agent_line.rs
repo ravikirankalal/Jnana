@@ -50,11 +50,12 @@ pub enum RailTone {
     Failed,
 }
 
-/// Where the line's centre sits in the row's left gutter, and the start
-/// dot's centre from the row's top (level with the first line).
-const RAIL_CENTRE: f32 = 0.2667;
+/// Where the line's centre sits: the centre of the kind marks' column (the
+/// row's padding, 0.75 rem, plus half the 1 rem column). RAIL_MID is the
+/// first line's centre from the row's top, RAIL_GAP the line's gap to a mark.
+const RAIL_CENTRE: f32 = 1.25;
 const RAIL_MID: f32 = 1.0;
-const RAIL_DOT: f32 = 0.4;
+const RAIL_GAP: f32 = 0.55;
 
 /// Who did it.
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -303,40 +304,33 @@ impl RenderOnce for AgentLine {
                 RailTone::RolledBack => "Transaction, rolled back",
                 RailTone::Failed => "Transaction, failed",
             };
-            let line = |top: Option<f32>, bottom: Option<f32>| {
-                let mut d = div().absolute().left(rems(RAIL_CENTRE - width / 2.0)).w(rems(width)).bg(ink);
-                d = match top {
-                    Some(t) => d.top(rems(t)),
-                    None => d.top_0(),
-                };
-                match bottom {
-                    Some(b) => d.bottom(rems(b)),
-                    None => d.bottom_0(),
-                }
-            };
-            let dot = |name: &str, at: f32, ring: bool| {
-                let d = div().id(format!("{id}-rail-{name}")).test_support().absolute().left(rems(RAIL_CENTRE - RAIL_DOT / 2.0)).top(rems(at - RAIL_DOT / 2.0)).size(rems(RAIL_DOT)).rounded_full();
-                if ring { d.border_2().border_color(full) } else { d.bg(full) }
-            };
-            let mut r = div().id(format!("{id}-rail")).test_support().aria_label(word).absolute().top_0().left_0().bottom_0().w(rems(0.6));
+            // The line runs down the kind marks' own column, behind them,
+            // and stops short of each mark: the kind mark is the node, so
+            // there are no dots and no gutter of its own. A line that
+            // leaves the span at the top or bottom edge means it goes on
+            // (the transaction is still open there).
+            let above = || div().absolute().left(rems(0.3 - width / 2.0)).w(rems(width)).bg(ink).top_0().h(rems(RAIL_MID - RAIL_GAP));
+            let below = || div().absolute().left(rems(0.3 - width / 2.0)).w(rems(width)).bg(ink).top(rems(RAIL_MID + RAIL_GAP)).bottom_0();
+            let r = div()
+                .id(format!("{id}-rail"))
+                .test_support()
+                .role(Role::Image)
+                .aria_label(word)
+                .absolute()
+                .top_0()
+                .left(rems(RAIL_CENTRE - 0.3))
+                .bottom_0()
+                .w(rems(0.6));
             match part {
-                RailPart::Top => {
-                    r = r.child(line(Some(if open { 0.0 } else { RAIL_MID }), None));
-                    if !open {
-                        r = r.child(dot("end", RAIL_MID, false));
-                    }
-                }
-                RailPart::Middle => r = r.child(line(None, None)),
-                RailPart::Bottom => r = r.child(line(None, None).h(rems(RAIL_MID))).child(dot("start", RAIL_MID, open)),
-                RailPart::Begin => r = r.child(line(Some(RAIL_MID), None)).child(dot("start", RAIL_MID, open)),
-                RailPart::Finish => {
-                    r = r.child(line(None, None).h(rems(RAIL_MID)));
-                    if !open {
-                        r = r.child(dot("end", RAIL_MID, false));
-                    }
-                }
+                // The newest row: it ends the span (closed) or the line carries on up (open).
+                RailPart::Top if open => r.child(above()).child(below()),
+                RailPart::Top => r.child(below()),
+                RailPart::Middle => r.child(above()).child(below()),
+                RailPart::Bottom => r.child(above()),
+                RailPart::Begin => r.child(below()),
+                RailPart::Finish if open => r.child(above()).child(below()),
+                RailPart::Finish => r.child(above()),
             }
-            r
         });
         div()
             .id(id.clone())
@@ -403,11 +397,10 @@ mod tests {
         });
     }
 
-    /// The transaction's line is drawn in the left gutter: a span has its
-    /// end dot on top and its start dot at the bottom (a ring while open),
-    /// and a write that is its own has both.
+    /// The transaction's line runs down the kind marks' column and has no
+    /// dots of its own: the marks are its nodes.
     #[gpui_kit::test]
-    fn a_transaction_line_has_its_dots(cx: &mut TestAppContext) {
+    fn a_transaction_line_runs_through_the_kind_column_without_dots(cx: &mut TestAppContext) {
         let window = harness::mount(cx, |_, _| {
             v_flex()
                 .child(AgentLine::new("t", EntryKind::Commit, "Committed", LineWho::You, "15:00:03").writes().rail(RailPart::Top, RailTone::Saved))
@@ -419,10 +412,13 @@ mod tests {
         });
         harness::look(cx, window, |window, _| {
             assert_eq!(window.find("t-rail").label(), Some("Transaction, saved"));
-            for id in ["t-rail-end", "b-rail-start", "o-rail-start"] {
-                assert!(window.try_find(id).is_some(), "{id}");
+            for id in ["t-rail-end", "b-rail-start", "o-rail-start", "m-rail-start", "m-rail-end"] {
+                assert!(window.try_find(id).is_none(), "no dot: {id}");
             }
-            assert!(window.try_find("m-rail-start").is_none() && window.try_find("m-rail-end").is_none());
+            let kind = window.find("m-kind").bounds();
+            let rail = window.find("m-rail").bounds();
+            let centre = |b: gpui_kit::Bounds<gpui_kit::Pixels>| (b.left() + b.right()) / 2.0;
+            assert!((centre(rail) - centre(kind)).abs() < gpui_kit::px(1.), "the line is on the kind marks' centre");
             // A single statement with its own autocommit has no line: a span
             // is only drawn where it joins several entries.
             assert!(window.try_find("n-rail").is_none());
