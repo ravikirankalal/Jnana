@@ -876,6 +876,53 @@ impl History {
         }));
     }
 
+    /// Notes that the user opened a table or view (written in the
+    /// background, like runs). `schema` is empty where the engine has none.
+    pub fn record_table_open(&self, connection: uuid::Uuid, schema: &str, name: &str) {
+        if name.trim().is_empty() {
+            return;
+        }
+        self.send(writer::Msg::TableOpen { connection, schema: schema.to_string(), name: name.to_string(), at: micros(Local::now()) });
+    }
+
+    /// Tables and views the user opened or ran queries on in the last `days`
+    /// days, most first (then by name), the first `limit`: each open counts
+    /// once and each run counts once for every table its query names
+    /// ([`tables_used`]). Imported statements are not runs and do not count.
+    /// A table the runs name without a schema is listed apart from its
+    /// opens (which always know it): the caller resolves both against its
+    /// catalogue and adds them.
+    pub fn frequently_opened(&self, connection: uuid::Uuid, days: u32, limit: usize) -> Result<Vec<OftenUsed>> {
+        let since = micros(Local::now() - chrono::Duration::days(i64::from(days)));
+        let db = self.read.lock();
+        let opens: Vec<(String, String, i64)> = {
+            let mut stmt = db.prepare_cached("SELECT schema, name, count(*) FROM table_opens WHERE connection = ?1 AND at >= ?2 GROUP BY schema, name")?;
+            let rows = stmt.query_map(rusqlite::params![connection.as_bytes().as_slice(), since], |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?)))?;
+            rows.collect::<rusqlite::Result<_>>()?
+        };
+        let runs: Vec<(String, i64)> = {
+            let mut stmt = db.prepare_cached(
+                "SELECT q.text, (SELECT count(*) FROM runs r WHERE r.query_id = q.id AND r.at >= ?2) \
+                 FROM queries q WHERE q.connection = ?1 ORDER BY q.last_run DESC LIMIT 5000",
+            )?;
+            let rows = stmt.query_map(rusqlite::params![connection.as_bytes().as_slice(), since], |r| Ok((r.get(0)?, r.get(1)?)))?;
+            rows.collect::<rusqlite::Result<_>>()?
+        };
+        drop(db);
+        let mut out = tables::rank(runs.into_iter().map(|(text, n)| (text, n.max(0) as u64)), usize::MAX);
+        for (schema, name, n) in opens {
+            let schema = Some(schema).filter(|s| !s.is_empty());
+            let same = |o: &OftenUsed| o.table.eq_ignore_ascii_case(&name) && o.schema.as_deref().map(str::to_lowercase) == schema.as_deref().map(str::to_lowercase);
+            match out.iter_mut().find(|o| same(o)) {
+                Some(found) => found.uses += n.max(0) as u64,
+                None => out.push(OftenUsed { schema, table: name, uses: n.max(0) as u64 }),
+            }
+        }
+        out.sort_by(|a, b| b.uses.cmp(&a.uses).then_with(|| a.table.to_lowercase().cmp(&b.table.to_lowercase())));
+        out.truncate(limit);
+        Ok(out)
+    }
+
     /// Who last wrote `name` on `connection`, and the normalised SQL it
     /// named then; `None` when no one did (as far as History knows).
     pub fn name_record(&self, connection: uuid::Uuid, name: &str) -> Result<Option<NameRecord>> {
@@ -1259,7 +1306,7 @@ impl History {
         self.clear_where(None)
     }
 
-    /// "Clear history…" › one connection: its queries, runs and Keep
+    /// "Clear history…" › one connection: its queries, runs, table opens and Keep
     /// results markers; a result goes only when no other connection's run
     /// still points at it. Waits until it is committed.
     pub fn clear_connection(&self, connection: uuid::Uuid) -> Result<()> {

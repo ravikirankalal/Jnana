@@ -1,6 +1,6 @@
 //! The sidebar: the schema tree of the active connection in sections —
-//! Often used (the tables its queries use most, from History), Favorites
-//! (when it has favorites), then the schemas (or object types, per Group and sort) →
+//! Favorites (when it has favorites), Frequently opened (the tables and views
+//! opened or queried most in the last 30 days, once there are any), then the schemas (or object types, per Group and sort) →
 //! tables and views. Tables and views are leaf rows (phase 21b): their
 //! columns are in Table details, where each has Copy name.
 //! Connections are tabs in the window's title bar; with none open the sidebar
@@ -14,9 +14,9 @@
 mod connections;
 mod failure;
 mod favorites;
+mod frequent;
 mod inspector;
 mod model;
-mod often;
 pub mod twins;
 
 pub use connections::{ConnectionsPage, ConnectionsPageEvent, OpenConnection, PAGE_CONTEXT as CONNECTIONS_PAGE_CONTEXT};
@@ -118,8 +118,8 @@ struct SchemaView {
     /// Whether the Favorites folder was there at the last rebuild, so it
     /// opens when it first appears.
     favorites_shown: bool,
-    /// Likewise for the Often used folder.
-    often_shown: bool,
+    /// Likewise for the Frequently opened folder.
+    frequent_shown: bool,
 }
 
 /// Display data of one materialised tree node, keyed by node id.
@@ -130,8 +130,8 @@ enum Node {
     KindGroup { meta: SharedString },
     /// The Favorites folder.
     Favorites { meta: SharedString },
-    /// The Often used folder, first in the tree ("runs, 90 days").
-    Often { meta: SharedString },
+    /// The Frequently opened folder, after Favorites ("last 30 days").
+    Frequent { meta: SharedString },
     Object { index: usize, kind: ObjectKind, meta: SharedString },
     /// A favorite the loaded schema lacks: flagged `missing` once loaded,
     /// not judged while loading.
@@ -167,9 +167,9 @@ pub struct Explorer {
     revealed: Option<InspectedObject>,
     reveal_pending: bool,
     window: WindowId,
-    /// Each connection's often used tables, as History last said.
-    often: HashMap<Uuid, Vec<jnana_db::history::OftenUsed>>,
-    often_task: Option<Task<()>>,
+    /// Each connection's frequently opened tables, as History last said.
+    frequent: HashMap<Uuid, Vec<jnana_db::history::OftenUsed>>,
+    frequent_task: Option<Task<()>>,
     /// When each connection's connect failed this run (the last few), for
     /// "Connection refused, tried 10:07 and 10:08".
     tries: HashMap<Uuid, Vec<std::time::SystemTime>>,
@@ -197,12 +197,12 @@ impl Explorer {
             cx.subscribe(&ProfileStore::global(cx), |this, profiles, _: &ProfileEvent, cx| {
                 let known: HashSet<Uuid> = profiles.read(cx).profiles().iter().map(|p| p.id).collect();
                 this.views.retain(|id, _| known.contains(id));
-                this.often.retain(|id, _| known.contains(id));
+                this.frequent.retain(|id, _| known.contains(id));
                 // An import brings statements to History with its profiles.
                 this.history_grew(cx);
                 cx.notify();
             }),
-            // Runs reach History: Often used follows.
+            // Runs reach History: Frequently opened follows.
             cx.subscribe(&jnana_connections::StatementLog::global(cx), |this, _, event: &jnana_connections::log::LogEvent, cx| {
                 if matches!(event, jnana_connections::log::LogEvent::Appended { .. }) {
                     this.history_grew(cx);
@@ -250,8 +250,8 @@ impl Explorer {
             revealed: None,
             reveal_pending: false,
             window: window.window_handle().window_id(),
-            often: HashMap::new(),
-            often_task: None,
+            frequent: HashMap::new(),
+            frequent_task: None,
             tries: HashMap::new(),
             _subscriptions: subscriptions,
         };
@@ -494,7 +494,7 @@ impl Explorer {
         }
         self.catalog.update(cx, |c, cx| c.ensure(id, jnana_db::MetaPriority::Soon, cx));
         self.sync_view(id, cx);
-        self.load_often(false, std::time::Duration::ZERO, cx);
+        self.load_frequent(false, std::time::Duration::ZERO, cx);
     }
 
     /// Takes `id`'s state from the catalog: loading, the error, and a new
@@ -610,7 +610,7 @@ impl Explorer {
             .map(|e| {
                 let item = e.item();
                 let meta = match self.nodes.get(&item.id) {
-                    Some(Node::Schema { meta } | Node::KindGroup { meta } | Node::Favorites { meta } | Node::Often { meta }) => {
+                    Some(Node::Schema { meta } | Node::KindGroup { meta } | Node::Favorites { meta } | Node::Frequent { meta }) => {
                         format!(" · {meta}")
                     }
                     Some(Node::Absent { missing: true, .. }) => " · missing".into(),
@@ -729,7 +729,7 @@ impl Explorer {
         let mut items = Vec::new();
         let mut shown = 0;
         self.open_new_favorites(cx);
-        self.open_new_often(cx);
+        self.open_new_frequent(cx);
         let active = self.active(cx);
         let engine = active.and_then(|id| self.connections.read(cx).profile(id)).map(|p| p.engine);
         if let Some(id) = active
@@ -739,13 +739,14 @@ impl Explorer {
         {
             let objects = &snapshot.objects;
             let filtering = !self.query.is_empty();
-            let often = self.often_entries(id, view, view.current_schema.as_deref());
-            if let Some((folder, hits)) = often::folder_item(&often, view, objects, &self.query, &mut nodes) {
+            let favorites = favorites::of(id, cx);
+            if let Some((folder, hits)) = favorites::folder_item(&favorites, view, objects, &self.query, &mut nodes) {
                 shown += hits;
                 items.push(folder);
             }
-            let favorites = favorites::of(id, cx);
-            if let Some((folder, hits)) = favorites::folder_item(&favorites, view, objects, &self.query, &mut nodes) {
+            // After Favorites; nothing at all until something is counted.
+            let frequent = self.frequent_entries(id, view, view.current_schema.as_deref());
+            if let Some((folder, hits)) = frequent::folder_item(&frequent, view, objects, &self.query, &mut nodes) {
                 shown += hits;
                 items.push(folder);
             }
@@ -1158,7 +1159,7 @@ impl Render for Explorer {
 impl Node {
     /// A top-level section of the tree: it folds, and its row is a header.
     fn is_section(&self) -> bool {
-        matches!(self, Node::Schema { .. } | Node::KindGroup { .. } | Node::Favorites { .. } | Node::Often { .. })
+        matches!(self, Node::Schema { .. } | Node::KindGroup { .. } | Node::Favorites { .. } | Node::Frequent { .. })
     }
 }
 
@@ -1178,22 +1179,22 @@ pub(crate) enum Place {
     /// Under its schema (or object type).
     Section,
     Favorites,
-    /// Under Often used, with how often it was used (its row's meta).
-    Often(u64),
+    /// Under Frequently opened, with its opens plus runs (its row's meta).
+    Frequent(u64),
 }
 
 /// The tree item of a table or view, under its schema or under Favorites or
-/// Often used: there it has an id of its own (it selects on its own). A
+/// Frequently opened: there it has an id of its own (it selects on its own). A
 /// leaf (phase 21b): its columns are in Table details.
 fn object_item(obj: &DbObject, index: usize, under: Place, nodes: &mut HashMap<SharedString, Node>) -> TreeItem {
     let key = model::object_id(&[&obj.schema], &obj.name);
     let oid = match under {
         Place::Section => key,
         Place::Favorites => model::favorite_id(&key),
-        Place::Often(_) => model::often_id(&key),
+        Place::Frequent(_) => model::frequent_id(&key),
     };
     let meta: SharedString = match (under, obj.kind) {
-        (Place::Often(uses), _) => fmt::count(uses).into(),
+        (Place::Frequent(uses), _) => fmt::count(uses).into(),
         (_, ObjectKind::Table) => obj.row_estimate.map(fmt::estimate).unwrap_or_default().into(),
         (_, kind) => kind.label().into(),
     };
@@ -1225,8 +1226,8 @@ fn render_section(
         Node::Schema { meta } | Node::KindGroup { meta } => meta.clone(),
         // Favorites shows how many; the meta reads "2 objects".
         Node::Favorites { meta } => meta.split(' ').next().unwrap_or_default().to_string().into(),
-        // Often used says what its counts are: "runs, 90 days".
-        Node::Often { meta } => meta.clone(),
+        // Frequently opened says what its counts are: "last 30 days".
+        Node::Frequent { meta } => meta.clone(),
         _ => SharedString::default(),
     };
     let group = SharedString::from(format!("explorer-section-{}", item.id));
@@ -1324,11 +1325,11 @@ fn render_row(
     let schema_hint = (is_object || is_absent)
         && several_schemas
         && (model::is_favorite_node(&item.id)
-            || model::is_often_node(&item.id)
+            || model::is_frequent_node(&item.id)
             || Explorer::sidebar_prefs(cx).group_by == SidebarGroup::ObjectType);
     let meta = match &node {
         Some(
-            Node::Schema { meta } | Node::KindGroup { meta } | Node::Favorites { meta } | Node::Often { meta } | Node::Object { meta, .. },
+            Node::Schema { meta } | Node::KindGroup { meta } | Node::Favorites { meta } | Node::Frequent { meta } | Node::Object { meta, .. },
         ) => Some(meta.clone()),
         Some(Node::Absent { .. }) | None => None,
     };
@@ -1351,7 +1352,7 @@ fn render_row(
         Some(Node::Absent { missing: true, .. }) => Some(format!("{label} · Not found in this connection").into()),
         Some(Node::Absent { kind, .. }) => Some(format!("{label} · {}", kind.label()).into()),
         Some(Node::Object { kind, meta, .. }) => {
-            Some(model::object_tip(&label, *kind, meta, model::is_often_node(&item.id)).into())
+            Some(model::object_tip(&label, *kind, meta, model::is_frequent_node(&item.id)).into())
         }
         _ => None,
     };
@@ -1531,7 +1532,7 @@ fn tree_menu(explorer: &WeakEntity<Explorer>, entry: &TreeEntry, menu: PopupMenu
     };
     match kind {
         Some(Node::Object { .. } | Node::Absent { .. }) => object_menu(&this, &node, menu, cx),
-        Some(Node::Favorites { .. } | Node::KindGroup { .. } | Node::Often { .. }) => {
+        Some(Node::Favorites { .. } | Node::KindGroup { .. } | Node::Frequent { .. }) => {
             menu.item(item("Refresh", |this, _, cx| this.refresh(cx)))
         }
         Some(Node::Schema { .. }) => {

@@ -34,8 +34,13 @@ pub(crate) enum Msg {
     Move { from: uuid::Uuid, to: uuid::Uuid, engine: crate::Engine, ack: mpsc::SyncSender<Result<super::MovedHistory>> },
     /// Its undo.
     UndoMove(Box<super::MovedHistory>, mpsc::SyncSender<Result<()>>),
+    /// A table or view opened ([`super::History::record_table_open`]).
+    TableOpen { connection: uuid::Uuid, schema: String, name: String, at: i64 },
     Flush(mpsc::SyncSender<()>),
 }
+
+/// How long an open is kept, in days: well past the longest window read.
+const OPENS_KEPT_DAYS: i64 = 400;
 
 /// A name record to write.
 pub(crate) struct NameRow {
@@ -168,6 +173,18 @@ CREATE TABLE IF NOT EXISTS names (
     PRIMARY KEY (connection, name)
 );
 CREATE INDEX IF NOT EXISTS names_key ON names (key, at);
+
+-- Each time the user opened a table or view (the sidebar's Frequently
+-- opened counts them with the runs that name the table). `schema` is empty
+-- where the engine has none. Rows older than OPENS_KEPT_DAYS go as new ones
+-- are written.
+CREATE TABLE IF NOT EXISTS table_opens (
+    connection BLOB NOT NULL,
+    schema TEXT NOT NULL,
+    name TEXT NOT NULL,
+    at INTEGER NOT NULL
+);
+CREATE INDEX IF NOT EXISTS table_opens_connection ON table_opens (connection, at);
 
 CREATE TABLE IF NOT EXISTS keep_results_log (
     id INTEGER PRIMARY KEY,
@@ -417,9 +434,18 @@ impl Writer {
                         }
                     }
                     Msg::Prune => {}
+                    Msg::TableOpen { connection, schema, name, at } => {
+                        let kept_since = at - OPENS_KEPT_DAYS * 86_400 * 1_000_000;
+                        let written = tx
+                            .execute("INSERT INTO table_opens (connection, schema, name, at) VALUES (?1, ?2, ?3, ?4)", params![connection.as_bytes().as_slice(), schema, name, at])
+                            .and_then(|_| tx.execute("DELETE FROM table_opens WHERE at < ?1", [kept_since]));
+                        if let Err(e) = written {
+                            log::warn!("history: recording a table open: {e:#}");
+                        }
+                    }
                     Msg::Clear(None, ack) => {
                         tx.execute_batch(
-                            "DELETE FROM runs; DELETE FROM queries; DELETE FROM results; DELETE FROM keep_results_log; DELETE FROM names;",
+                            "DELETE FROM runs; DELETE FROM queries; DELETE FROM results; DELETE FROM keep_results_log; DELETE FROM names; DELETE FROM table_opens;",
                         )?;
                         self.stats = Stats::default();
                         cleared = true;
@@ -432,6 +458,7 @@ impl Writer {
                         tx.execute("DELETE FROM queries WHERE connection = ?1", [c])?;
                         tx.execute("DELETE FROM keep_results_log WHERE connection = ?1", [c])?;
                         tx.execute("DELETE FROM names WHERE connection = ?1", [c])?;
+                        tx.execute("DELETE FROM table_opens WHERE connection = ?1", [c])?;
                         self.stats = count(&tx)?;
                         cleared = true;
                         clears.push(ack);

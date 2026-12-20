@@ -429,6 +429,11 @@ impl Workspace {
     pub fn handle_intent(&mut self, intent: &Intent, window: &mut Window, cx: &mut Context<Self>) {
         match intent {
             Intent::OpenTable { connection, schema, name } => {
+                // Frequently opened counts each open (the sidebar, the palette).
+                if let Some(history) = jnana_connections::StatementLog::global(cx).read(cx).history() {
+                    history.record_table_open(*connection, schema, name);
+                    self.explorer.update(cx, |explorer, cx| explorer.table_opened(cx));
+                }
                 self.open_table_tab(*connection, schema.clone(), name.clone(), window, cx)
             }
             Intent::OpenSql { connection, sql, run } => self.open_sql_on(*connection, sql.clone(), *run, window, cx),
