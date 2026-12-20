@@ -546,9 +546,11 @@ impl TerminalTab {
         let theme = cx.theme();
         let selected = self.selected == Some(ix);
         let by = block.by();
+        let lap_head = lap_start();
         let head = self.block_head(ix, block, by, kinds, gate.is_some(), cx);
         // Phase 19: every write keeps a side bar in the left gutter.
         let (txn, write_bar) = self.block_txn(ix, block, cx);
+        lap(LAP_HEAD, lap_head);
         // Canvas P11: every block of a rolled-back transaction fades, not
         // only its writes (BEGIN, reads, the ROLLBACK itself).
         let rolled_back = block::fades(block, write_bar);
@@ -561,6 +563,7 @@ impl TerminalTab {
         // `-- who · when` comment. Sent on purpose (typed, the Commit bar,
         // the agent's own): highlighted SQL, the comment italic. Sent by
         // Jnana on its own: the whole line faded.
+        let lap_statement = lap_start();
         let notes: Vec<Option<block::LineNote>> = block.input.split('\n').map(|text| block.line_note(text)).collect();
         let shown = block.input_with_notes();
         let lines: Vec<&str> = shown.split('\n').collect();
@@ -637,6 +640,7 @@ impl TerminalTab {
         });
         let statement = statement.children(assisted).children(autocommitted).w_full();
         let input_rows = div().w_full().font_family(theme.mono_font_family.clone()).child(statement);
+        lap(LAP_STATEMENT, lap_statement);
         // Past 1 s a running block adds one quiet line under the query: how
         // to stop it (ER5). The motion stays in the head: no second
         // spinner here.
@@ -677,8 +681,14 @@ impl TerminalTab {
             let rows = block.data_rows();
             block.highlight.iter().filter_map(|r| rows.get(*r).copied()).collect()
         };
-        let widest = visible.iter().map(|l| l.text.chars().count()).max().unwrap_or(0);
-        let lines: Vec<AnyElement> = visible
+        // A result drawn as the grid never shows its printed lines: they are
+        // not built (they were built every frame and thrown away).
+        let result_bar = self.result_bar_shown(block, cx).then(|| self.result_bar(block, cx));
+        let mounted = self.grids.get(&block.id).filter(|_| result_bar.is_some() && self.result_view(block) == block::ShowAs::Grid);
+        let printed: &[Line] = if mounted.is_some() { &[] } else { visible };
+        let lap_began = lap_start();
+        let widest = printed.iter().map(|l| l.text.chars().count()).max().unwrap_or(0);
+        let lines: Vec<AnyElement> = printed
             .iter()
             .enumerate()
             .map(|(li, l)| (marked.contains(&li), l))
@@ -706,6 +716,7 @@ impl TerminalTab {
         // Shown as CSV, JSON, a summary… (phase 9b) in place of the lines.
         let shaped = self.render_show_as(block, result_h, cx);
         let hidden = if shaped.is_some() { 0 } else { hidden };
+        lap(LAP_LINES, lap_began);
         // Annotate's note (10): a faint agent-tint box with the mark and
         // the name, no rail.
         let note = block.note.as_ref().map(|n| {
@@ -782,8 +793,7 @@ impl TerminalTab {
         // the kit's scrollbar and a fade at the right edge.
         // Phase 25: a result that returned rows shows under the result bar,
         // as the query tab's grid (edge to edge) or, as Raw, on its surface.
-        let result_bar = self.result_bar_shown(block, cx).then(|| self.result_bar(block, cx));
-        let mounted = self.grids.get(&block.id).filter(|_| result_bar.is_some() && self.result_view(block) == block::ShowAs::Grid);
+        let lap_surface = lap_start();
         let grid = mounted.map(|g| self.result_grid(block, g));
         let has_output = mounted.is_none() && (shaped.is_some() || !lines.is_empty() || hidden > 0);
         let surface = has_output.then(|| {
@@ -898,6 +908,7 @@ impl TerminalTab {
                     )
                 })
         });
+        lap(LAP_SURFACE, lap_surface);
         // The transaction line (TL1–TL14): this block's piece of its
         // transaction's one left line, replacing the per-block write bar.
         let side_bar = seg.map(|s| crate::txn_line::piece(format!("terminal-txn-{block_id}"), &s, crate::txn_line::Place::BLOCK, cx));
@@ -910,6 +921,7 @@ impl TerminalTab {
             .children(grid)
             .children(surface)
             .children(more_hidden.map(|hidden| self.result_more(block, hidden, cx)))
+            .children(self.result_capped(block, cx))
             .children(note);
         let body = v_flex()
             .flex_1()
@@ -1741,8 +1753,50 @@ fn frame_gap(blocks: usize, last_block_lines: usize, grids: usize, run_age: Opti
 }
 
 /// `JNANA_TIMING`: a frame's cost in building the tab's elements (not
-/// layout or paint) is logged when it passes this.
+/// layout or paint, which cannot be timed from here) is logged when it
+/// passes this.
 const SLOW_BUILD: std::time::Duration = std::time::Duration::from_millis(30);
+
+/// The parts of a frame's build that are timed by name (summed over the
+/// blocks, in the log line of a slow build).
+const LAP_NAMES: [&str; 8] = ["block heads", "statements", "result lines", "result surfaces and grids", "all blocks", "transaction lines", "spacers", "answers and notes"];
+const LAP_HEAD: usize = 0;
+const LAP_STATEMENT: usize = 1;
+const LAP_LINES: usize = 2;
+const LAP_SURFACE: usize = 3;
+const LAP_BLOCKS: usize = 4;
+const LAP_TXN: usize = 5;
+const LAP_SPACERS: usize = 6;
+const LAP_EXTRAS: usize = 7;
+
+thread_local! {
+    static LAPS: std::cell::Cell<[std::time::Duration; 8]> = const { std::cell::Cell::new([std::time::Duration::ZERO; 8]) };
+}
+
+/// The start of a timed part: `None` (so nothing is read) unless
+/// `JNANA_TIMING` is set.
+fn lap_start() -> Option<std::time::Instant> {
+    timing_on().then(std::time::Instant::now)
+}
+
+/// Adds the time since `began` to part `slot`.
+fn lap(slot: usize, began: Option<std::time::Instant>) {
+    if let Some(began) = began {
+        LAPS.with(|l| {
+            let mut a = l.get();
+            a[slot] += began.elapsed();
+            l.set(a);
+        });
+    }
+}
+
+/// The parts' times since the last call, as words, largest first.
+fn laps_take() -> String {
+    let times = LAPS.with(|l| l.replace([std::time::Duration::ZERO; 8]));
+    let mut parts: Vec<(&str, std::time::Duration)> = LAP_NAMES.iter().copied().zip(times).collect();
+    parts.sort_by(|a, b| b.1.cmp(&a.1));
+    parts.iter().map(|(n, d)| format!("{n} {:.0} ms", d.as_secs_f64() * 1000.0)).collect::<Vec<_>>().join(", ")
+}
 
 /// Whether `JNANA_TIMING` is set: the terminal's timing diagnostics log.
 pub(in crate::tab) fn timing_on() -> bool {
@@ -1759,12 +1813,15 @@ impl Render for TerminalTab {
         {
             let (sync, mount) = self.build_parts.get();
             log::warn!(
-                "terminal frame build {:.0} ms (building the elements, not layout or paint): sync_quoted_ink {:.0} ms, mount_grids {:.0} ms, the rest {:.0} ms",
+                "terminal frame build {:.0} ms (building the elements, not layout or paint): sync_quoted_ink {:.0} ms, mount_grids {:.0} ms, the rest {:.0} ms; of it, largest first: {}",
                 began.elapsed().as_secs_f64() * 1000.0,
                 sync.as_secs_f64() * 1000.0,
                 mount.as_secs_f64() * 1000.0,
                 (began.elapsed().saturating_sub(sync + mount)).as_secs_f64() * 1000.0,
+                laps_take(),
             );
+        } else if began.is_some() {
+            laps_take();
         }
         built
     }
@@ -1866,12 +1923,16 @@ impl TerminalTab {
         };
         transcript.push(with_note(self.render_empty(cx).into_any_element(), self.render_rolled_back(None, line_h, cx)));
         let kinds = self.shows_run_kinds();
+        let lap_txn = lap_start();
         let txn_lines = self.txn_lines(cx);
+        lap(LAP_TXN, lap_txn);
         transcript.extend(self.render_answers(None, line_h, cx));
         // Run 9: a block well out of view (a viewport or more away, by its
         // bounds last frame) is drawn as a spacer of the height it had, so
         // a long transcript costs a frame what the blocks in view cost.
+        let lap_spacers = lap_start();
         let spacers = self.offscreen_spacers();
+        lap(LAP_SPACERS, lap_spacers);
         // Run 10: those found on screen last frame are drawn in full now
         // (offscreen_spacers skipped them); start the next frame's list.
         self.spacers_seen.borrow_mut().clear();
@@ -1922,10 +1983,21 @@ impl TerminalTab {
                 continue;
             }
             let seg = txn_lines.segs.get(ix).cloned().flatten();
-            transcript.push(with_note(self.render_block(ix, b, here, kinds, seg, cx), self.render_rolled_back(Some(b.id), line_h, cx)));
+            let lap_block = lap_start();
+            let drawn = self.render_block(ix, b, here, kinds, seg, cx);
+            lap(LAP_BLOCKS, lap_block);
+            let lap_extras = lap_start();
+            transcript.push(with_note(drawn, self.render_rolled_back(Some(b.id), line_h, cx)));
             transcript.extend(self.render_answers(Some(b.id), line_h, cx));
+            lap(LAP_EXTRAS, lap_extras);
         }
         self.block_items = items;
+        // A grid said its rows reach past its box: draw once more, at the
+        // height it now has (the grids' heights start as an estimate).
+        if self.refit.take() {
+            let tab = cx.entity_id();
+            window.on_next_frame(move |_, cx| cx.notify(tab));
+        }
         if let Some(gate) = gate {
             // Its block was cleared (⌘L): the gate stays, above the prompt.
             transcript.push(h_flex().gap_3().px_4().pb_3().when(!self.narrow(), |d| d.child(margin_column(&theme))).child(div().flex_1().min_w_0().child(gate)).into_any_element());

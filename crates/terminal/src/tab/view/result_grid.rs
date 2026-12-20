@@ -6,7 +6,10 @@
 //! Grid | Raw and "Show all" belong to each result, in memory only
 //! (`raw_blocks`, `expanded_blocks`): a result shows its first ten rows
 //! (Raw: ten lines), then a "Show all N rows" button line that opens every
-//! row in place. Nothing scrolls up and down inside a block.
+//! row in place (the grid draws at most `SHOW_ALL_LIMIT` rows; past that a
+//! line says so and points to Open in grid). Nothing scrolls up and down
+//! inside a block: the grid's box starts at an estimate of its rows' height
+//! and grows by whatever the grid itself says it cannot fit.
 //!
 //! Not here: the grid's own behaviour (`jnana-query`), the printed result's
 //! surface and the other Show as forms (`view.rs`, `tab/show_as.rs`), the
@@ -22,6 +25,11 @@ use crate::grid_host::{MountedGrid, ResultGridFactory};
 /// Rows (Raw: lines) a result shows before its "Show all" line. There is no
 /// scrolling inside a block: the transcript's own is the only one.
 pub(super) const RESULT_ROWS: usize = 10;
+/// The most rows "Show all" draws as the grid. The kit's table draws every
+/// row of a box this tall (it cannot know the transcript clips it), so a
+/// larger result would cost every frame; past this the block says so
+/// (`result_capped`) and Open in grid has the rest.
+pub(super) const SHOW_ALL_LIMIT: usize = 500;
 
 impl TerminalTab {
     /// How the block's result shows now: a block left on the default Grid
@@ -66,6 +74,38 @@ impl TerminalTab {
                 _ = tab.update(cx, |t, cx| t.expand_result(id, cx));
             })
             .into_any_element()
+    }
+
+    /// How many rows block `id`'s grid draws: the first [`RESULT_ROWS`], or
+    /// after "Show all" up to [`SHOW_ALL_LIMIT`].
+    pub(super) fn rows_drawn(&self, id: u64) -> usize {
+        if self.expanded_blocks.contains(&id) { SHOW_ALL_LIMIT } else { RESULT_ROWS }
+    }
+
+    /// After "Show all" on a result of more than [`SHOW_ALL_LIMIT`] rows: the
+    /// line that says the grid stops there, and where the rest is.
+    pub(super) fn result_capped(&self, block: &Block, cx: &Context<Self>) -> Option<AnyElement> {
+        let rows = block.table.as_ref()?.rows.len();
+        if rows <= SHOW_ALL_LIMIT || !self.expanded_blocks.contains(&block.id) || !self.result_bar_shown(block, cx) || self.result_view(block) != ShowAs::Grid {
+            return None;
+        }
+        let theme = cx.theme();
+        let words = format!("Showing the first {SHOW_ALL_LIMIT} of {rows} rows. Select the block and choose Open in grid for all of them.");
+        Some(
+            h_flex()
+                .id(("terminal-block-capped", block.id))
+                .test_support()
+                .role(Role::Label)
+                .aria_label(words.clone())
+                .ml(rems(-1.))
+                .mr(rems(-1.))
+                .px_4()
+                .py(rems(0.3))
+                .text_xs()
+                .text_color(theme.muted_foreground)
+                .child(words)
+                .into_any_element(),
+        )
     }
 
     /// Shows every row of block `id` in place (its grid is built again with
@@ -114,7 +154,7 @@ impl TerminalTab {
             .blocks
             .iter()
             .filter(|b| wanted.contains(&b.id) && !self.grids.contains_key(&b.id) && !spacers.contains_key(&b.id))
-            .filter_map(|b| b.table.as_ref().map(|t| (b.id, t.first_rows_result_set(if self.expanded_blocks.contains(&b.id) { usize::MAX } else { RESULT_ROWS }))))
+            .filter_map(|b| b.table.as_ref().map(|t| (b.id, t.first_rows_result_set(self.rows_drawn(b.id)))))
             .collect();
         for (id, rows) in missing {
             let grid = factory.mount(rows, window, cx);
@@ -185,11 +225,14 @@ impl TerminalTab {
         let table = block.table.as_ref();
         let rows = table.map_or(0, |t| t.rows.len());
         let names = table.map(|t| t.columns.join(", ")).unwrap_or_default();
-        let shown = if self.expanded_blocks.contains(&id) { rows } else { rows.min(RESULT_ROWS) };
+        let shown = rows.min(self.rows_drawn(id));
         // The grid's own pixel sizes (header and 30 px rows, the kit's
-        // small table; before this, rem sizes of 28 px rows left ten rows
-        // 20 px too tall for their box, and the grid scrolled inside it).
-        let height = grid.height(shown);
+        // small table) are only the start: whatever its scroller says it
+        // cannot fit is added, so the box always holds every drawn row.
+        let (height, grew) = grid.height(shown);
+        if grew {
+            self.refit.set(true);
+        }
         let what = if shown < rows { format!("first {shown} of {rows} rows") } else { format!("{rows} row{}", if rows == 1 { "" } else { "s" }) };
         div()
             .id(("terminal-block-grid", id))

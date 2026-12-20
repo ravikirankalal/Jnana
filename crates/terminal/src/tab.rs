@@ -411,6 +411,9 @@ pub struct TerminalTab {
     /// The blocks whose "Show all N rows" line was clicked (every row shows
     /// in place). Per result, in memory only.
     expanded_blocks: std::collections::HashSet<u64>,
+    /// A grid reported rows past its box this frame: ask for one more frame
+    /// at the height it now has.
+    refit: std::cell::Cell<bool>,
     recall: Recall,
     editor: Entity<EditorState>,
     /// Not connected: the failure, the connection lines, an agent's
@@ -689,6 +692,7 @@ impl TerminalTab {
             build_parts: std::cell::Cell::new((Duration::ZERO, Duration::ZERO)),
             raw_blocks: std::collections::HashSet::new(),
             expanded_blocks: std::collections::HashSet::new(),
+            refit: std::cell::Cell::new(false),
             recall: saved.recall,
             editor,
             offline: Default::default(),

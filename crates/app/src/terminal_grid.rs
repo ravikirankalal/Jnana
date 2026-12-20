@@ -21,10 +21,14 @@ pub fn init(cx: &mut App) {
         let header = rems(2.5).to_pixels(window.rem_size());
         // The small table's row height is a pixel size of the kit's.
         let row = gpui_kit::component::Size::Small.table_row_height();
+        // What the table's own scroller reports it cannot fit: the terminal
+        // grows the box by it, so a wrong estimate never clips a row.
+        let scroll = table.read(cx).vertical_scroll_handle.clone();
         MountedGrid::new(
             move || DataTable::new(&table).small().stripe(false).bordered(false).header_row_height(header).accessibility_label("Result grid").into_any_element(),
             header,
             row,
+            move || scroll.0.borrow().base_handle.max_offset().y,
         )
     })
     .install(cx);

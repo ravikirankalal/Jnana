@@ -11,6 +11,7 @@
 //! Not here: the grid's behaviour (`jnana-query`), where it sits in a block
 //! and its bar (`tab/view/result_grid.rs`), installing the factory (`jnana-app`).
 
+use std::cell::Cell;
 use std::rc::Rc;
 
 use gpui_kit::{AnyElement, App, Global, Pixels, Window, px};
@@ -24,25 +25,43 @@ pub struct MountedGrid {
     element: Rc<dyn Fn() -> AnyElement>,
     header: Pixels,
     row: Pixels,
+    /// How far the grid's rows reach past its box, as the grid itself last
+    /// laid them out (its scroller's maximum offset): 0 when they all fit.
+    overflow: Rc<dyn Fn() -> Pixels>,
+    /// What the box has had to grow by, learned from `overflow`.
+    learned: Rc<Cell<Pixels>>,
+    /// The `overflow` last acted on (a reading is stale until the next
+    /// paint, and must not be counted twice).
+    last_seen: Rc<Cell<Pixels>>,
 }
 
 impl MountedGrid {
     /// `element` builds the grid's element (it holds the grid's state);
     /// `header` is the height of its header and `row` of each row, as the
-    /// grid draws them (the table's own pixel sizes, not rems).
-    pub fn new(element: impl Fn() -> AnyElement + 'static, header: Pixels, row: Pixels) -> Self {
-        Self { element: Rc::new(element), header, row }
+    /// grid draws them (the table's own pixel sizes, not rems); `overflow`
+    /// reads how far its rows reach past its box (its scroller's maximum
+    /// offset), which corrects any estimate in `header` and `row`.
+    pub fn new(element: impl Fn() -> AnyElement + 'static, header: Pixels, row: Pixels, overflow: impl Fn() -> Pixels + 'static) -> Self {
+        Self { element: Rc::new(element), header, row, overflow: Rc::new(overflow), learned: Rc::new(Cell::new(px(0.))), last_seen: Rc::new(Cell::new(px(0.))) }
     }
 
     pub(crate) fn element(&self) -> AnyElement {
         (self.element)()
     }
 
-    /// The height `rows` rows need, with a few pixels over so the grid's
-    /// own vertical scroller never has anything to scroll (its wheel then
-    /// goes on to the transcript).
-    pub(crate) fn height(&self, rows: usize) -> Pixels {
-        self.header + self.row * rows as f32 + px(4.)
+    /// The height `rows` rows need, and whether it just grew (the grid
+    /// reported rows past its box, so another frame should draw it at the
+    /// new height). The estimate is only a start: whatever the grid says
+    /// it cannot fit is added, so its inner scroller ends with nothing to
+    /// scroll whatever the real header and row heights are.
+    pub(crate) fn height(&self, rows: usize) -> (Pixels, bool) {
+        let over = (self.overflow)();
+        let grew = over > px(0.5) && over != self.last_seen.get();
+        self.last_seen.set(over);
+        if grew {
+            self.learned.set(self.learned.get() + over);
+        }
+        (self.header + self.row * rows as f32 + self.learned.get(), grew)
     }
 }
 
