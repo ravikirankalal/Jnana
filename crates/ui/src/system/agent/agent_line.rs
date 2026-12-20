@@ -1,10 +1,10 @@
 //! AgentLine: one entry of the Agent panel's list (board "agent-kinds").
 //! Two lines at most. The first: the kind's glyph in the 1 rem column, what
-//! happened, who did it (a bare mark), the clock. The second, indented under
-//! the words: the run time, the outcome's mark and word, and why.
+//! happened, who did it (a bare mark), the time taken (no clock). The second,
+//! indented under the words: the outcome's mark and word, and why.
 //!
 //! The left edge says what the entry is about (KindMark); the right edge says
-//! who and when; the second line says how it ended. Nothing is said twice,
+//! who and how long; the second line says how it ended. Nothing is said twice,
 //! and a column of one icon (the agent's own, on every row of a panel that is
 //! all about one agent) is no longer what the eye meets first.
 //!
@@ -225,20 +225,19 @@ impl RenderOnce for AgentLine {
                     .child(self.what.clone()),
             )
             .children(who)
-            .child(div().id(format!("{id}-at")).test_support().aria_label(self.time.clone()).flex_none().text_xs().font_features(tabular_figures()).text_color(theme.muted_foreground).child(self.time.clone()));
-        let line2 = (self.run_time.is_some() || self.state.is_some() || self.also.is_some() || self.diff.is_some() || self.counts.is_some()).then(|| {
+            // The clock is not drawn (the list's order says when); the time
+            // taken stands in its place, and the clock is still announced.
+            .children(self.run_time.as_ref().map(|ms| {
+                div().id(format!("{id}-ms")).test_support().aria_label(format!("took {ms}")).flex_none().text_xs().font_features(tabular_figures()).text_color(Accent::RunTime.color(cx)).child(format!("◷ {ms}"))
+            }));
+        let line1 = h_flex().id(format!("{id}-line")).test_support().aria_label(format!("at {}", self.time)).w_full().min_w_0().child(line1);
+        let line2 = (self.state.is_some() || self.also.is_some() || self.diff.is_some() || self.counts.is_some()).then(|| {
             let indent = if self.step.is_some() { 2.5 } else { 1.25 };
             let mut l = h_flex().id(format!("{id}-state")).test_support().w_full().min_w_0().pl(rems(indent)).items_center().gap_1().text_xs();
-            if let Some(ms) = &self.run_time {
-                l = l.child(div().flex_none().text_color(Accent::RunTime.color(cx)).child(format!("◷ {ms}")));
-            }
             // "1 failed" in the counts says it already: a run that counts its
             // failures does not say "Failed" a second time.
             let counted_failure = self.counts.is_some() && self.failed.is_some_and(|n| n > 0);
             if let Some((kind, word)) = self.state.as_ref().filter(|(k, _)| !(counted_failure && *k == MarkKind::Failed)) {
-                if self.run_time.is_some() {
-                    l = l.child(div().w_1());
-                }
                 // The commits alone are icon-only (✓✓; the word opens on hover
                 // in the live panel), as the panel draws them today.
                 let mark = if matches!(kind, MarkKind::Committed | MarkKind::Autocommitted) {
@@ -378,18 +377,21 @@ mod tests {
             .into_any_element()
     }
 
-    /// The kind sits left of the words, who and the clock right of them, on
-    /// one line: the left edge is what, the right edge is who and when.
+    /// The kind sits left of the words, who and the time taken right of them,
+    /// on one line; no clock is drawn.
     #[gpui_kit::test]
-    fn kind_leads_and_who_and_the_clock_follow(cx: &mut TestAppContext) {
+    fn kind_leads_and_who_and_the_time_taken_follow(cx: &mut TestAppContext) {
         let window = harness::mount(cx, |_, _| column());
         harness::look(cx, window, |window, _| {
             let words = window.find("a-what").bounds();
             let kind = window.find("a-kind").bounds();
             let who = window.find("a-who").bounds();
-            let at = window.find("a-at").bounds();
+            let ms = window.find("b-ms").bounds();
+            let b_who = window.find("b-who").bounds();
             assert!(kind.right() <= words.left(), "the kind leads");
-            assert!(words.right() <= who.left() && who.right() <= at.left(), "who, then the clock, after the words");
+            assert!(words.right() <= who.left(), "who after the words");
+            assert!(b_who.right() <= ms.left(), "the time taken follows who, where the clock was");
+            assert!(window.try_find("a-at").is_none() && window.try_find("b-at").is_none(), "no clock is drawn");
             assert_eq!(window.find("a-kind").label(), Some("Ran a file"));
             assert_eq!(window.find("a-who").label(), Some("LedgerBot"));
             assert_eq!(window.find("b-who").label(), Some("You"));
