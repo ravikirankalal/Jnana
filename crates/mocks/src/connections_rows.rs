@@ -12,7 +12,7 @@ use gpui_kit::base::TestSupportExt as _;
 use gpui_kit::component::{ActiveTheme as _, Icon, Sizable as _, h_flex, v_flex};
 use gpui_kit::{AnyElement, App, InteractiveElement as _, IntoElement, ParentElement as _, Role, SharedString, StatefulInteractiveElement as _, Styled as _, Window, div, rems};
 use jnana_db::{EngineMark, Environment};
-use jnana_ui::system::{ListRow, SectionHeader, StatusDot, Tone};
+use jnana_ui::system::{IconButton, ListRow, SectionHeader, StatusDot, Tone};
 use jnana_ui::{AppIcon, engine_icon, environment_color};
 
 use crate::{Board, EntryPoint};
@@ -28,6 +28,7 @@ pub const ROWS: Board = Board {
     title: "Connections: engine marks kept, three lines shared with the header",
     note: "Top, the current connection's header, then the panel's rows, all on the same three lines. (1) The engine mark of each connection (PostgreSQL, MySQL, MariaDB, Oracle) stands at the left, in its brand colour, in the header and in every row. (2) The names start on one line, with the environment word (Development, Staging, Production) after each in its colour. (3) The right edge holds one column: the header's ▾ and, in the rows, the green dot of a live connection, centred in the same width. A closed connection leaves that column empty. \
            The header is two lines, nothing centred on the pair: the engine mark, the name, the environment word and the ▾ sit on its first line (the mark and the ▾ belong to that line, not to the middle of the header); the second line starts on the text line and ends with the dot, both right-edge marks (▾ and dot) in the same column as the rows' dots. Its second line gives the URL (user, host, port, database) on the text line, then the connection's state in words; under the ▾, at the right edge, the same state dot the rows use (green when connected, an ochre ring while the connection is lost and being retried; the words say what is happening and, when the user can act, the one action). The header is shared by every panel, so it stands the same over Connections (top, connected) and over Database, Scripts and Agent (below: the Database panel with the connection lost). \
+           Under the header, each panel keeps its own title row, as the real app draws it: Connections with Filter, New connection, New group and Look for databases; Database with Filter and Refresh. (Drawn here as a static look-alike of the panel bar, since the real one holds a live filter field.) \
            Changed from today: the state dot moves from the left (beside the mark) to the right edge; the header gains its second line. The rail is the plain panel buttons, as today.",
     entry_points: OPENS,
     size: (340., 800.),
@@ -115,6 +116,42 @@ fn header(id: &'static str, live: bool, cx: &App) -> AnyElement {
         .into_any_element()
 }
 
+/// The panel's own title row, as the real `PanelBar` draws it (a static
+/// look-alike: the real bar needs a live filter field): the panel's name at
+/// the left, then Filter and the panel's buttons.
+fn panel_bar(id: &'static str, name: &'static str, buttons: &[(AppIcon, &'static str)], cx: &App) -> AnyElement {
+    let theme = cx.theme();
+    h_flex()
+        .id(id)
+        .flex_none()
+        .w_full()
+        .h(jnana_ui::BAR_HEIGHT)
+        .items_center()
+        .gap(rems(0.25))
+        .pl(rems(0.5))
+        .pr(rems(0.25))
+        .bg(theme.title_bar)
+        .border_b_1()
+        .border_color(theme.border)
+        .child(
+            div()
+                .id(SharedString::from(format!("{id}-name")))
+                .test_support()
+                .aria_label(name)
+                .flex_1()
+                .min_w_0()
+                .mx(rems(0.25))
+                .truncate()
+                .text_size(rems(14. / 15.))
+                .font_weight(gpui_kit::FontWeight::SEMIBOLD)
+                .text_color(theme.foreground)
+                .child(name),
+        )
+        .child(IconButton::in_bar(format!("{id}-filter"), AppIcon::Filter, "Filter"))
+        .children(buttons.iter().map(|(icon, tip)| IconButton::in_bar(format!("{id}-{}", tip.to_lowercase().replace(' ', "-")), *icon, *tip)))
+        .into_any_element()
+}
+
 /// Another panel under the same header (the header is shared by every panel):
 /// the Database panel's first rows, here with the connection lost.
 fn database_panel(cx: &App) -> AnyElement {
@@ -123,6 +160,7 @@ fn database_panel(cx: &App) -> AnyElement {
         .id("cr-database")
         .w_full()
         .child(header("cr-db-header", false, cx))
+        .child(panel_bar("cr-db-bar", "Database", &[(AppIcon::Refresh, "Refresh")], cx))
         .child(
             v_flex()
                 .p_2()
@@ -153,5 +191,10 @@ fn panel(cx: &App) -> AnyElement {
 }
 
 fn rows(_: &mut Window, cx: &mut App) -> AnyElement {
-    v_flex().id(ROWS.root).w_full().child(header("cr-header", true, cx)).child(panel(cx)).child(div().h(rems(1.))).child(database_panel(cx)).into_any_element()
+    v_flex()
+        .id(ROWS.root)
+        .w_full()
+        .child(header("cr-header", true, cx))
+        .child(panel_bar("cr-bar", "Connections", &[(AppIcon::Add, "New connection"), (AppIcon::NewGroup, "New group"), (AppIcon::Refresh, "Look for databases")], cx))
+        .child(panel(cx)).child(div().h(rems(1.))).child(database_panel(cx)).into_any_element()
 }
