@@ -110,7 +110,7 @@ fn list(_: &mut Window, _: &mut App) -> AnyElement {
                 .pt_2()
                 .child(AgentLine::new("kinds-0", EntryKind::Disconnect, "Released the connection to shop", agent(), "15:25:12"))
                 .child(AgentLine::new("kinds-1", EntryKind::DeleteFile, "Wants to delete old_refunds.sql", agent(), "15:24:50").state(MarkKind::Waiting, "Waiting for you").also("your card is open").writes())
-                .child(AgentLine::new("kinds-2", EntryKind::Commit, "Committed “Fix refund totals”", LineWho::You, "15:24:31").state(MarkKind::Committed, "Committed").hairline().writes().selected().rail(RailPart::Top, RailTone::Saved))
+                .child(AgentLine::new("kinds-2", EntryKind::Commit, "Committed “Fix refund totals”", LineWho::You, "15:24:31").state(MarkKind::Committed, "Committed").hairline().writes().rail(RailPart::Top, RailTone::Saved))
                 .child(AgentLine::new("kinds-3", EntryKind::Run, "Fix refund totals", agent(), "15:24:20").run_time("9 ms").state(MarkKind::Uncommitted, "Uncommitted").hairline().writes().rail(RailPart::Middle, RailTone::Saved))
                 .child(AgentLine::new("kinds-4", EntryKind::Run, "Check refund totals", agent(), "15:24:02").run_time("12 ms").hairline().rail(RailPart::Bottom, RailTone::Saved))
                 .child(AgentLine::new("kinds-4a", EntryKind::Run, "Count open refunds", agent(), "15:24:40").run_time("7 ms").state(MarkKind::Committed, "Committed").hairline())
@@ -151,7 +151,7 @@ fn run(_: &mut Window, _: &mut App) -> AnyElement {
                 .pt_2()
                 .child(AgentLine::new("run-out-1", EntryKind::Disconnect, "Released the connection to shop", agent(), "15:25:12"))
                 .child(AgentLine::new("run-out-2", EntryKind::DeleteFile, "Wants to delete old_refunds.sql", agent(), "15:24:50").state(MarkKind::Waiting, "Waiting for you").also("your card is open").writes().hairline())
-                .child(AgentLine::new("run-out-3", EntryKind::Commit, "Committed “Fix refund totals”", LineWho::You, "15:24:31").state(MarkKind::Committed, "Committed").writes().hairline().selected().rail(RailPart::Top, RailTone::Saved))
+                .child(AgentLine::new("run-out-3", EntryKind::Commit, "Committed “Fix refund totals”", LineWho::You, "15:24:31").state(MarkKind::Committed, "Committed").writes().hairline().rail(RailPart::Top, RailTone::Saved))
                 .child(
                     AgentRun::new("agent-run-c85", "c85", "Fix refund totals", "15:22:05")
                         .hairline()

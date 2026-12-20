@@ -43,6 +43,10 @@ const TICK: &[u8] = br#"<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 16 
 /// The heavier tick: Committed's second one.
 const TICK_HEAVY: &[u8] = br#"<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 16 16"><path d="M2.5 8.6 6.2 12.2 13.5 4.2" fill="none" stroke="currentColor" stroke-width="2.9" stroke-linecap="round" stroke-linejoin="round"/></svg>"#;
 
+/// ⊘ as a drawing (a ring with a slash), so its size is ours and not the
+/// font's: it stands as tall as the other marks.
+const SLASHED: &[u8] = br#"<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 16 16"><circle cx="8" cy="8" r="6" fill="none" stroke="currentColor" stroke-width="1.8"/><path d="M3.8 12.2 12.2 3.8" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round"/></svg>"#;
+
 /// Which state a mark draws.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum MarkKind {
@@ -73,6 +77,8 @@ pub enum MarkShape {
     Ring(Hsla),
     Ticks { first: Hsla, second: Hsla, heavy: bool },
     Dot(Hsla),
+    /// ⊘, drawn: not run, refused.
+    Slashed(Hsla),
     Glyph(&'static str, Hsla),
 }
 
@@ -89,8 +95,8 @@ impl MarkKind {
             // A green dot, not a tick: a single ✓ read as half of ✓✓.
             MarkKind::Completed => MarkShape::Dot(theme.success),
             MarkKind::Failed => MarkShape::Glyph("×", theme.danger),
-            MarkKind::NotRun => MarkShape::Glyph("⊘", theme.muted_foreground),
-            MarkKind::Refused => MarkShape::Glyph("⊘", theme.warning),
+            MarkKind::NotRun => MarkShape::Slashed(theme.muted_foreground),
+            MarkKind::Refused => MarkShape::Slashed(theme.warning),
             MarkKind::RolledBack => MarkShape::Glyph("↺", Accent::RolledBack.color(cx)),
             MarkKind::Ran => MarkShape::Dot(theme.muted_foreground),
         }
@@ -194,6 +200,7 @@ impl RenderOnce for StateMark {
                     .into_any_element()
             }
             MarkShape::Dot(color) => div().flex_none().mx(rems(0.25)).size(rems(0.25)).rounded_full().bg(color).into_any_element(),
+            MarkShape::Slashed(color) => div().flex_none().child(Icon::empty().data(SLASHED).size(rems(0.75)).text_color(color)).into_any_element(),
             MarkShape::Glyph(ch, color) => div().flex_none().text_color(color).font_weight(FontWeight::SEMIBOLD).child(ch).into_any_element(),
         };
         let ticks = matches!(shape, MarkShape::Ticks { .. });
