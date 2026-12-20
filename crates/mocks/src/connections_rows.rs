@@ -33,7 +33,7 @@ pub const ROWS: Board = Board {
            GROUPS AND FOLDERS (added after the user pointed out they were missing): the Connections panel lists, after Open, \"All connections\" (7 in 4 groups) and then the user's groups exactly as the real page lists them: a group's line, its connections, then the next group; a nested group (\"prod / finance\") is its own line carrying its path; a folded group (staging) shows its line only; an empty group (sandbox) says \"Empty. Drag connections here.\"; connections in no group come last. The Scripts panel does the same for script folders and sub-folders (reports, reports / 2024, maintenance, a folded maintenance / old). Decisions for approval (the user's call: indentation IS used for connection groups and for script folders; tables need none but every section folds): (1) a group or folder line has its fold mark (▾ open, ▸ folded) in the first mark column and its folder in the second, its name on the text line and its count at the right; its connections or scripts, and a group inside a group, are one level further in (1.375 rem: a mark column and its gap), so a member's engine mark stands exactly under its group's folder and a member's name is on the text line of the group's name; a sub-group shows only its own name (\"finance\" under prod; its path \"prod / finance\" is in its label for assistive tech), where today's page writes the whole path on a flat line; (2) the right edge still holds only the dots and the header's ▾; (3) the Database panel's sections (Favorites, Frequently opened, Tables, Views) have no indentation of their own, rows keep the three lines, but each section header carries a fold chevron before its title; not drawn on the Open, No group and Scripts section headings (say if they should fold too). \
            Changed from today: the state dot moves from the left (beside the mark) to the right edge; the header gains its second line. The rail is the plain panel buttons, as today.",
     entry_points: OPENS,
-    size: (340., 2100.),
+    size: (340., 2140.),
     root: "connections-rows",
     render: rows,
 };
@@ -47,7 +47,7 @@ fn row(id: &'static str, mark: EngineMark, name: &'static str, env: Environment,
     let theme = cx.theme();
     let line = ListRow::new(id, name)
         .selected(selected)
-        .leading(engine_icon(mark, cx).small())
+        .leading(edge(engine_icon(mark, cx).small()))
         .after_title(div().min_w_0().truncate().text_xs().text_color(environment_color(env, theme)).child(env.label()));
     let line = if live {
         line.trailing(edge(
@@ -199,7 +199,8 @@ fn database_panel(cx: &App) -> AnyElement {
 /// One table or view row of the Database panel: its mark on the left line,
 /// the name on the text line, its count at the right.
 fn item(id: &'static str, name: &'static str, icon: AppIcon, count: &'static str, unit: &'static str, muted: gpui_kit::Hsla) -> AnyElement {
-    let row = ListRow::new(id, name).leading(Icon::new(icon).small().text_color(muted));
+    // The mark in the same 1 rem centred column as every other mark.
+    let row = ListRow::new(id, name).leading(edge(Icon::new(icon).small().text_color(muted)));
     let (row, label) = if count.is_empty() { (row, name.to_string()) } else { (row.meta([count]), format!("{name}, {count} {unit}")) };
     div().id(SharedString::from(format!("{id}-row"))).test_support().role(Role::Label).aria_label(label).child(row).into_any_element()
 }
@@ -313,18 +314,60 @@ fn group(id: &'static str, path: &'static str, name: &'static str, level: usize,
         .flex_none()
         .gap_1p5()
         .child(div().flex_none().w(rems(1.)).flex().justify_center().child(Icon::new(fold).xsmall().text_color(muted)))
-        .child(Icon::new(AppIcon::Schema).small().text_color(muted));
+        .child(edge(Icon::new(AppIcon::Schema).small().text_color(muted)));
     let line = ListRow::new(id, name).leading(marks).meta([count.to_string()]).trailing(edge(div()));
     let state = if folded { "folded" } else { "open" };
     let wrapped = div().id(SharedString::from(format!("{id}-row"))).test_support().role(Role::Label).aria_label(format!("{kind} {path}, {count_words}, {state}")).child(line).into_any_element();
     indent(level, wrapped)
 }
 
-fn rows(_: &mut Window, cx: &mut App) -> AnyElement {
-    v_flex()
-        .id(ROWS.root)
+fn rows(window: &mut Window, cx: &mut App) -> AnyElement {
+    // The board's one switch: draws the invisible lines over all three
+    // frames (off at first). Its own aid, not part of the screen.
+    let on = window.use_keyed_state(SharedString::from("cr-guides"), cx, |_, _| false);
+    let shown = *on.read(cx);
+    let theme = cx.theme();
+    let (icons, text) = (theme.danger.opacity(0.55), theme.primary.opacity(0.55));
+    let guide = |id: &'static str, label: &'static str, color: gpui_kit::Hsla| {
+        div().id(id).test_support().role(Role::Image).aria_label(label).absolute().top_0().bottom_0().w(gpui_kit::px(1.)).bg(color)
+    };
+    let toggle = IconButton::in_bar("cr-guides-toggle", AppIcon::Format, if shown { "Hide alignment lines" } else { "Show alignment lines" })
+        .pressed(shown)
+        .on_click({
+            let on = on.clone();
+            move |_, _, cx| {
+                on.update(cx, |v, cx| {
+                    *v = !*v;
+                    cx.notify();
+                })
+            }
+        });
+    let content = v_flex()
         .w_full()
         .child(header("cr-header", true, cx))
         .child(panel_bar("cr-bar", "Connections", &[(AppIcon::Add, "New connection"), (AppIcon::NewGroup, "New group"), (AppIcon::Refresh, "Look for databases")], cx))
-        .child(panel(cx)).child(div().h(rems(1.))).child(database_panel(cx)).child(div().h(rems(1.))).child(scripts_panel(cx)).into_any_element()
+        .child(panel(cx))
+        .child(div().h(rems(1.)))
+        .child(database_panel(cx))
+        .child(div().h(rems(1.)))
+        .child(scripts_panel(cx));
+    v_flex()
+        .id(ROWS.root)
+        .w_full()
+        .child(h_flex().w_full().justify_end().px_4().py_1().child(toggle))
+        .child(
+            div()
+                .relative()
+                .w_full()
+                .child(content)
+                // Mark lines (red): the first mark column's centre (panel 0.5 + row 0.5 + half of 1 rem), then the second column's (one level in: 1.375 further).
+                .children(shown.then(|| guide("cr-guide-marks", "Mark line", icons).left(rems(1.5))))
+                .children(shown.then(|| guide("cr-guide-marks-2", "Second mark line", icons).left(rems(2.875))))
+                // Text lines (blue): names after the first mark column, and after the second.
+                .children(shown.then(|| guide("cr-guide-text", "Text line", text).left(rems(2.375))))
+                .children(shown.then(|| guide("cr-guide-text-2", "Second text line", text).left(rems(3.75))))
+                // The right edge column's centre.
+                .children(shown.then(|| guide("cr-guide-edge", "Right edge", icons).right(rems(1.5)))),
+        )
+        .into_any_element()
 }
