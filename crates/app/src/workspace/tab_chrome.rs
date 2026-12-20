@@ -593,8 +593,11 @@ impl Workspace {
             let ws = cx.entity().downgrade();
             // Named, so it is in the accessibility tree: the kit gives the
             // tab itself the id of its position (0, as the first numbered
-            // tab has), so this wrapper is how it is addressed.
-            div().id("scratch-tab").test_support().role(gpui_kit::Role::Label).aria_label("Scratch tab").flex_none().h_full().child(tab.large().selected(scratch_front).on_click(move |_, window, cx| {
+            // tab has), so this wrapper is how it is addressed. A group, not
+            // a label: it holds an interactive tab, which a label's subtree
+            // would flatten. Its name says which connection's scratch it is.
+            let name = format!("Scratch tab, {}", titles.first().map(|t| t.as_ref()).unwrap_or_default());
+            div().id("scratch-tab").test_support().role(gpui_kit::Role::Group).aria_label(name).flex_none().h_full().child(tab.large().selected(scratch_front).on_click(move |_, window, cx| {
                 _ = ws.update(cx, |this, cx| this.select_query_tab(0, window, cx));
             }))
         });
