@@ -24,7 +24,10 @@ const COMPONENTS: &[(&str, &[&str])] = &[
     ("LinkButton::new", &["detail", "on_click"]),
     (
         "IconButton::new",
-        &["tone", "pressed", "expanded", "on_click", "selected", "disabled_because", "tooltip", "shortcut", "reveal_on_hover", "dropdown_menu", "dropdown_menu_with_anchor", "on_menu_open_change"],
+        &[
+            "tone", "pressed", "expanded", "on_click", "selected", "disabled_because", "tooltip", "shortcut", "reveal_on_hover", "dropdown_menu", "dropdown_menu_with_anchor",
+            "on_menu_open_change", "loading", "named", "tooltip_lines", "keep_focus_in_place", "badge",
+        ],
     ),
     ("IconButton::in_header", &["tone", "pressed", "expanded", "on_click", "selected", "disabled_because", "tooltip"]),
     ("FactList::new", &["fact", "fact_tone", "fact_mono"]),
@@ -71,16 +74,19 @@ const COMPONENTS: &[(&str, &[&str])] = &[
     // Phase 22 (DS22): the table tab's bars, headers and docked panel.
     (
         "IconButton::in_bar",
-        &["primary", "dot", "shortcut", "disabled_because", "count", "tooltip", "pressed", "expanded", "on_click", "selected", "dropdown_menu", "dropdown_menu_with_anchor", "hue"],
+        &["primary", "dot", "shortcut", "disabled_because", "count", "tooltip", "pressed", "expanded", "on_click", "selected", "dropdown_menu", "dropdown_menu_with_anchor", "hue", "named"],
     ),
     ("IconButton::menu_part", &["disabled_because", "tooltip"]),
     // Phase 24 (toolbar buttons): the labelled and rail roles, and what any
     // role may mean.
     (
         "IconButton::labelled",
-        &["primary", "tone", "pressed", "selected", "expanded", "disabled_because", "tooltip", "shortcut", "on_click", "dropdown_menu", "dropdown_menu_with_anchor", "on_menu_open_change"],
+        &[
+            "primary", "tone", "pressed", "selected", "expanded", "disabled_because", "tooltip", "shortcut", "on_click", "dropdown_menu", "dropdown_menu_with_anchor",
+            "on_menu_open_change", "loading", "named", "tooltip_lines", "keep_focus_in_place", "outline", "badge",
+        ],
     ),
-    ("IconButton::in_rail", &["tone", "pressed", "selected", "disabled_because", "tooltip", "shortcut", "on_click"]),
+    ("IconButton::in_rail", &["tone", "pressed", "selected", "disabled_because", "tooltip", "shortcut", "on_click", "named"]),
     ("CountBadge::new", &[]),
     ("RevealLabel::new", &["out", "strong", "hue"]),
     ("ColumnHeader::new", &["pin", "sort", "filter", "menu", "grouped", "revealed", "menu_open", "focus"]),

@@ -160,6 +160,9 @@ pub enum AppIcon {
     Expanded,
     /// A disclosure that is closed; the same chevron as [`AppIcon::Forward`].
     Collapsed,
+    /// A chevron pointing up: the previous match in find, and a folded panel
+    /// that opens upward ("Show panel"). The opposite of [`AppIcon::Expanded`].
+    Up,
     /// Results not kept (Keep results off).
     ResultsOff,
     /// A statement that writes (DML or DDL).
@@ -222,7 +225,7 @@ pub enum AppIcon {
 }
 
 impl AppIcon {
-    pub const ALL: [AppIcon; 100] = [
+    pub const ALL: [AppIcon; 101] = [
         Self::Brand,
         Self::Connections,
         Self::Release,
@@ -298,6 +301,7 @@ impl AppIcon {
         Self::Palette,
         Self::Expanded,
         Self::Collapsed,
+        Self::Up,
         Self::ResultsOff,
         Self::Write,
         Self::You,
@@ -474,6 +478,7 @@ impl IconNamed for AppIcon {
             Self::Palette => Lucide::Command,
             Self::Expanded => Lucide::ChevronDown,
             Self::Collapsed => Lucide::ChevronRight,
+            Self::Up => Lucide::ChevronUp,
             Self::ResultsOff => Lucide::EyeOff,
             Self::Write => Lucide::Pencil,
             Self::You => Lucide::User,
