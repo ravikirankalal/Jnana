@@ -73,11 +73,13 @@ fn fonts(_: &mut Window, cx: &mut App) -> AnyElement {
     let c = Faces {
         name: face(".SystemUIFont", 0.875),
         reason: face(".SystemUIFont", 0.8125),
-        time: face(".SF NS Mono", 0.6875),
-        query: face(".SF NS Mono", 13.5 / 13.),
+        // GPUI cannot open SF Mono under either name ("SF Mono" or
+        // ".SF NS Mono": "no font found" in the log), so Menlo stands in.
+        time: face("Menlo", 0.6875),
+        query: face("Menlo", 13.5 / 13.),
         result: face("Menlo", 12. / 13.),
     };
-    let c = option("tf-c", "tf-c-block", "C  The Mac's own", format!("SF {} · {}  /  SF Mono (system) times 11 · statement {}  /  Menlo result {}", ui(0.875), ui(0.8125), px(13.5 / 13.), px(12. / 13.)), &c, cx);
+    let c = option("tf-c", "tf-c-block", "C  The Mac's own", format!("SF {} · {}  /  Menlo times 11 · statement {} · result {} (SF Mono cannot be opened)", ui(0.875), ui(0.8125), px(13.5 / 13.), px(12. / 13.)), &c, cx);
     let d = Faces {
         name: face("Avenir Next", 0.9),
         reason: face("Georgia", 0.8125),
