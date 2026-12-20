@@ -55,6 +55,8 @@ const DOT: &[u8] = br#"<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 16 1
 const CROSS: &[u8] = br#"<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 16 16"><path d="M4 4 12 12M12 4 4 12" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round"/></svg>"#;
 const UNDO: &[u8] = br#"<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 16 16"><path d="M3 3v4h4" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round"/><path d="M3.6 7A5 5 0 1 1 5 11.4" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round"/></svg>"#;
 
+const CLOCK: &[u8] = br#"<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 16 16"><circle cx="8" cy="8" r="5.6" fill="none" stroke="currentColor" stroke-width="1.6"/><path d="M8 4.8V8l2.2 1.5" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round"/></svg>"#;
+
 /// Every state mark is drawn in a box this tall and wide: the size of the
 /// kind marks' small icon beside it, so no mark looks bigger than another
 /// whatever its state or kind.
@@ -82,6 +84,9 @@ pub enum MarkKind {
     RolledBack,
     /// A statement that ran with nothing to report: a small muted dot.
     Ran,
+    /// No state to show: a muted ◷ stands in the mark's place so the last
+    /// column of a list always holds an icon.
+    Filler,
 }
 
 /// How a mark is drawn (for tests: what shape, in what ink).
@@ -94,6 +99,8 @@ pub enum MarkShape {
     Dot(Hsla),
     /// ⊘, drawn: not run, refused.
     Slashed(Hsla),
+    /// ◷, drawn: the filler of a row with no state.
+    Clock(Hsla),
     /// ×, drawn: failed.
     Cross(Hsla),
     /// ↺, drawn: rolled back.
@@ -121,6 +128,7 @@ impl MarkKind {
             MarkKind::Refused => MarkShape::Slashed(theme.warning),
             MarkKind::RolledBack => MarkShape::Undo(Accent::RolledBack.color(cx)),
             MarkKind::Ran => MarkShape::Dot(theme.muted_foreground),
+            MarkKind::Filler => MarkShape::Clock(theme.muted_foreground.opacity(0.6)),
         }
     }
 
@@ -140,6 +148,7 @@ impl MarkKind {
             MarkKind::Refused => "state-mark-refused",
             MarkKind::RolledBack => "state-mark-rolled-back",
             MarkKind::Ran => "state-mark-ran",
+            MarkKind::Filler => "state-mark-filler",
         }
     }
 }
@@ -211,6 +220,7 @@ impl RenderOnce for StateMark {
             MarkShape::Tick { color, heavy } => boxed(drawn(if heavy { TICK_HEAVY } else { TICK }, color)),
             MarkShape::Dot(color) => boxed(drawn(DOT, color)),
             MarkShape::Slashed(color) => boxed(drawn(SLASHED, color)),
+            MarkShape::Clock(color) => boxed(drawn(CLOCK, color)),
             MarkShape::Cross(color) => boxed(drawn(CROSS, color)),
             MarkShape::Undo(color) => boxed(drawn(UNDO, color)),
         };

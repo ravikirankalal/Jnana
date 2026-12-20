@@ -118,6 +118,7 @@ fn list(_: &mut Window, _: &mut App) -> AnyElement {
                 .child(AgentLine::new("kinds-4c", EntryKind::Run, "Close old refunds", agent(), "15:24:50").run_time("11 ms").state(MarkKind::Committed, "Committed").hairline().writes())
                 .child(AgentLine::new("kinds-4e", EntryKind::Run, "Delete cancelled refunds", agent(), "15:24:58").run_time("14 ms").state(MarkKind::Committed, "Committed").hairline().writes().deletes())
                 .child(AgentLine::new("kinds-4f", EntryKind::Run, "Add a note to refund 1042", agent(), "15:24:56").run_time("5 ms").state(MarkKind::Autocommitted, "Autocommitted").hairline().writes())
+                .child(AgentLine::new("kinds-4g", EntryKind::Run, "Reset test refund 1043", LineWho::You, "15:24:57").run_time("6 ms").state(MarkKind::Committed, "Committed").hairline().writes())
                 .child(AgentLine::new("kinds-4d",EntryKind::Run, "Close old refunds", agent(), "15:24:55").run_time("11 ms").state(MarkKind::RolledBack, "Rolled back").hairline().writes())
                 .child(AgentLine::new("kinds-5", EntryKind::EditFile, "Edited late_refunds.sql", agent(), "15:23:48").diff(2, 1).hairline().writes())
                 .child(AgentLine::new("kinds-5a", EntryKind::DeleteFile, "Deleted tmp_scratch.sql", agent(), "15:23:41").hairline().writes())

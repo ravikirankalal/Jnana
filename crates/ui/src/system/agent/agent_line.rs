@@ -217,19 +217,19 @@ impl RenderOnce for AgentLine {
                     .when(!self.quiet, |d| d.font_weight(FontWeight::MEDIUM))
                     .child(self.what.clone()),
             )
-            // Three fixed slots at the right edge, always reserved, so the
-            // time taken, the user's mark and the outcome each stand on one
-            // vertical line down the whole list, row after row; the two
-            // icons sit together, the outcome flush right.
+            // Everything at the right edge is packed to the right, with no
+            // reserved slots: whatever a row has (time taken, the user's
+            // mark, the outcome) ends on the one right edge, so the last of
+            // them stands on a single vertical line down the whole list.
             // The clock is not drawn (the list's order says when); the time
             // taken stands in its place, and the clock is still announced.
-            .child(div().flex_none().w(rems(2.5)).flex().items_center().justify_end().children(self.run_time.as_ref().map(|ms| {
+            .children(self.run_time.as_ref().map(|ms| {
                 div().id(format!("{id}-ms")).test_support().role(Role::Label).aria_label(format!("took {ms}")).flex_none().text_xs().font_features(tabular_figures()).text_color(Accent::RunTime.color(cx)).child(ms.clone())
-            })))
-            .child(div().flex_none().w(rems(1.0)).flex().items_center().justify_center().children(who))
+            }))
+            .children(who)
             // The outcome's mark, icon only, last; its word
             // opens on hover (and is what is announced).
-            .child(div().flex_none().w(rems(1.0)).flex().items_center().justify_center().children(self.state.as_ref().map(|(kind, word)| {
+            .children(self.state.as_ref().map(|(kind, word)| {
                 let tip = word.clone();
                 div()
                     .id(format!("{id}-outcome"))
@@ -238,8 +238,12 @@ impl RenderOnce for AgentLine {
                     .aria_label(word.clone())
                     .flex_none()
                     .tooltip(move |window, cx| gpui_kit::component::tooltip::Tooltip::new(tip.clone()).build(window, cx))
-                    .child(StateMark::new(*kind))
-            })));
+                    .child(StateMark::new(*kind).tight())
+            }))
+            // No outcome: a muted ◷ fills the place (drawn, never announced),
+            // so the last column always holds an icon of the same size and
+            // the right edge never ends on the letters "ms".
+            .children(self.state.is_none().then(|| StateMark::new(MarkKind::Filler).tight()));
         let line1 = h_flex().id(format!("{id}-line")).test_support().aria_label(match self.step {
             Some(n) => format!("Step {n}, at {}", self.time),
             None => format!("at {}", self.time),
@@ -389,11 +393,12 @@ mod tests {
             assert!(window.try_find("a-who").is_none(), "the agent is implied: no mark on its rows");
             assert_eq!(window.find("b-who").label(), Some("You"));
             assert_eq!(window.find("b-who").role(), Some(Role::Image));
-            // The slots are fixed: the user's mark, and the outcome, stand on
-            // one vertical line in every row that has them.
-            let (d_who, b_who) = (window.find("d-who").bounds(), window.find("b-who").bounds());
-            assert_eq!(d_who.right(), b_who.right(), "the user's mark is in one column");
-            assert_eq!(window.find("d-outcome").bounds().right(), window.find("a-outcome").bounds().right(), "the outcome is in one column");
+            // Packed right, no reserved slots: the last thing on each row, the
+            // outcome or the user's mark, ends on one right edge.
+            let (a_out, d_out) = (window.find("a-outcome").bounds(), window.find("d-outcome").bounds());
+            assert_eq!(d_out.right(), b_who.right(), "an outcome and a lone user's mark end on the same edge");
+            assert_eq!(d_out.right(), a_out.right(), "outcomes end on the same edge");
+            assert!(window.find("d-who").bounds().right() <= d_out.left(), "the user's mark sits just before the outcome");
             let rem = window.rem_size();
             assert!((b_who.size.width - rem * 0.875).abs() < gpui_kit::px(1.), "the user's mark is 0.875 rem wide, like the other marks");
         });
