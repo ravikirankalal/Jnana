@@ -6,7 +6,7 @@
 //! taken and the outcome as an icon whose word opens on hover. The statement
 //! and the result below it use the full width. Sizes are the terminal's own
 //! (`tab/view.rs`: title Inter 13 semibold, query mono 14/22 with a faint ❯,
-//! result mono 13/20 on the title bar's surface).
+//! result mono 13/20, plain text with no surface, border or margin).
 //!
 //! Not here: the prompt line, the commit bar and the transaction's rail
 //! (their own boards), and how the block is chosen or run (the tab's).
@@ -29,7 +29,7 @@ pub const LINE: Board = Board {
     phase: "25",
     title: "Terminal tab: one block, status on its first line",
     note: "Three invisible lines hold the whole block: (1) the icon line at the left: the who mark, the statement's ❯ and the result surface's left edge; (2) the text line: the query's name, the statement and the result's text all start on it; (3) the right edge: the time, the time taken and the outcome icon end on it, and so does the result surface. \
-           Two blocks of the Terminal tab, yours and an agent's. The left margin is gone: its who, time, duration and state move onto the block's first line, the way the Agent panel's rows carry them. First line, left to right: the who mark (the person for your statements, the agent's bot for an agent's; no name written, the icon's label and hover say who), the query's name in semibold with the agent's reason after it, muted; then packed against the right edge: the time it finished (muted), the time taken (the run-time blue), and the outcome as an icon alone (Committed, Read), its word on hover. Below, the statement (mono, the SQL colours, a faint ❯) and the result on the title bar's surface use the full width, so a wide result gains the margin's 132 px. \
+           Two blocks of the Terminal tab, yours and an agent's. The left margin is gone: its who, time, duration and state move onto the block's first line, the way the Agent panel's rows carry them. First line, left to right: the who mark (the person for your statements, the agent's bot for an agent's; no name written, the icon's label and hover say who), the query's name in semibold with the agent's reason after it, muted; then packed against the right edge: the time it finished (muted), the time taken (the run-time blue), and the outcome as an icon alone (Committed, Read), its word on hover. Below, the statement (mono, the SQL colours, a faint ❯) and the result use the full width, so a wide result gains the margin's 132 px. NEW: the result's raw text has no background, border, rounded corners or margin any more; it is plain text under the statement, starting on the text line. \
            Changed from today: no margin column; no state word drawn (it was always shown; now on hover, as in the Agent panel); no ◷ before the time taken; the agent's name is not written on every block (the bot mark is its mark; its name is the mark's label). Not drawn: the selected block's bar (Open in grid, ⋯), the result's copy button on hover, the transaction rail in the gutter, the commit bar, and the other states (running, failed, refused, not run). \
            Decisions for approval: (1) the time finished stays on the first line, as asked (the Agent panel dropped it); (2) the narrow layout (under 90 columns), which today folds the margin into one meta line above the block, no longer needs that line.",
     entry_points: OPENS,
@@ -308,21 +308,14 @@ fn result(b: &Block, f: &Faces, cx: &App) -> AnyElement {
         .role(Role::Label)
         .aria_label(format!("Result, {}", b.result.last().copied().unwrap_or_default().trim_matches(['(', ')'])))
         .w_full()
-        .mt(rems(0.4))
-        .rounded(rems(0.4))
-        .border_1()
-        .border_color(theme.border)
-        .bg(theme.title_bar)
-        .overflow_hidden()
         .child(
             v_flex()
                 .items_start()
-                // The result's text starts on the text line (the name's and
-                // the statement's): 1 rem column + 0.25 rem gap, less the
-                // surface's 1 px border.
-                .pl(rems(1.1833))
-                .pr_3()
-                .py(rems(0.4))
+                // No surface, no border, no margin: the result is plain text
+                // under the statement. It starts on the text line (the name's
+                // and the statement's): 1 rem column + 0.25 rem gap.
+                .pl(rems(1.25))
+                .py(rems(0.2))
                 .font_family(f.result.family.clone())
                 .text_size(theme.mono_font_size * f.result.size)
                 .line_height(line_h)
