@@ -38,7 +38,6 @@ use gpui_kit::{
     ParentElement as _, RenderOnce, SharedString, StatefulInteractiveElement as _, Styled as _, Subscription, Window, div,
     prelude::FluentBuilder as _, rems,
 };
-use gpui_kit::component::Disableable as _;
 use gpui_kit::component::tooltip::Tooltip;
 
 use crate::AppIcon;
@@ -227,7 +226,13 @@ impl RenderOnce for PanelBar {
                                     .child(name),
                             ),
                     )
-                    .child(panel_filter_button(format!("{}-filter", self.id), &self.filter, Size::Small).disabled(self.disabled))
+                    .child({
+                        let filter = self.filter.clone();
+                        crate::system::IconButton::in_bar(format!("{}-filter", self.id), AppIcon::Filter, "Filter")
+                            .shortcut(Box::new(FocusPanelFilter), None)
+                            .when(self.disabled, |b| b.disabled_because("nothing to filter"))
+                            .on_click(move |_, window, cx| filter.update(cx, |f, cx| f.show(window, cx)))
+                    })
                 }
             })
             .children(self.actions)
