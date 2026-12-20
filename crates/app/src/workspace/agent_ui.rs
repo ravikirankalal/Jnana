@@ -9,12 +9,24 @@
 //! detail and one "Show in Terminal N". Selecting moves nothing; Show in
 //! Terminal (↵, a double-click) brings the terminal forward, scrolled to the
 //! block, which lights for a moment (the arrival flash).
+//!
+//! Boards "agent-kinds-list" and "agent-kinds-run" (approved 20 Dec 2026):
+//! a row is the library's `AgentLine` (no clock, the time taken and the
+//! outcome icon packed at the right edge, its word on hover; no agent mark;
+//! a transaction's line through the kind column) and a code run's head ends
+//! in a chevron: clicking the head, the chevron's button, or ← / → on the
+//! list folds or unfolds its steps (kept per connection and run in
+//! `LogState`; a run with a step waiting for the user never stays folded; its
+//! strip keeps showing every step's outcome).
+//!
+//! Not here: the list's words and layout (`agent_log`), the record
+//! (`agent_steps`), the components (`jnana_ui::system`).
 
 use std::collections::{HashMap, HashSet};
 
 use gpui_kit::AnimationExt as _;
 use gpui_kit::AppContext as _;
-use gpui_kit::base::TestSupportExt as _;
+use gpui_kit::base::{Button as BaseButton, TestSupportExt as _};
 use gpui_kit::component::button::{Button, ButtonVariants as _};
 use gpui_kit::component::{ActiveTheme as _, Icon, Sizable as _, h_flex, v_flex};
 use gpui_kit::{
@@ -23,7 +35,7 @@ use gpui_kit::{
 };
 use jnana_terminal::block::TxnSeg;
 use jnana_terminal::{RunBy, TerminalTab};
-use jnana_ui::{Accent, AgentMark, AppIcon, EmptyState, EntryKind, KindMark, MarkKind, StateMark, YouMark, divider};
+use jnana_ui::{Accent, AgentLine, AppIcon, EmptyState, EntryKind, LineWho, MarkKind, RailPart, RailTone, StateMark, divider};
 use uuid::Uuid;
 
 use super::{SidebarView, Workspace};
@@ -70,6 +82,9 @@ fn selected_entry(record: &AgentSteps, connection: Uuid) -> Option<usize> {
 pub(super) struct LogState {
     /// Code runs over 10 steps the user unfolded ("Show N more").
     pub runs_unfolded: HashSet<u64>,
+    /// Code runs the user collapsed to their head, per connection (the
+    /// chevron, a click on the head, ←).
+    pub runs_collapsed: HashSet<(Uuid, u64)>,
     /// An entry to bring into view on the next draw (it was selected).
     pub scroll_to: std::cell::Cell<Option<usize>>,
     /// The icon under the pointer, shown with its word (a commit's ✓✓, a
@@ -90,8 +105,8 @@ const RUN_TICK: std::time::Duration = std::time::Duration::from_millis(100);
 
 /// How long an icon's word takes to open or close (canvas ST19).
 const EXPAND: std::time::Duration = std::time::Duration::from_millis(120);
-/// The who column: the mark (16 px) and its gap; a run's steps sit this far
-/// in, so a step's number lines up under its run head's title.
+/// The kind column: the mark (1 rem) and its gap; a run head's strip and its
+/// "Continues" note start this far in, under the head's title.
 const WHO: f32 = 1.25;
 
 /// The list as drawn, read once: its lines, its items, and each run's head.
@@ -104,6 +119,11 @@ struct ListView {
     extra: usize,
     /// Each run step's number in its run, by its line's entry.
     run_n: HashMap<usize, u32>,
+    /// Each line's code run, by its entry.
+    run_of: HashMap<usize, u64>,
+    /// The runs folded to their head now (the user's, less any with a step
+    /// waiting for the user).
+    collapsed: HashSet<u64>,
     /// Each run's statements, in order: its head's step strip.
     strips: HashMap<u64, Vec<StripStep>>,
     /// Phase 21b: the lines the text filter keeps (all of them without one).
@@ -325,6 +345,23 @@ impl Workspace {
         cx.notify();
     }
 
+    /// Fold a code run to its head, or unfold it (the chevron, a click on the
+    /// head). Kept per connection and run; a run with a step waiting for the
+    /// user is drawn open whatever this says.
+    pub(super) fn toggle_agent_run(&mut self, connection: Uuid, run: u64, cx: &mut Context<Self>) {
+        let collapse = !self.agent_log.runs_collapsed.contains(&(connection, run));
+        self.set_agent_run_collapsed(connection, run, collapse, cx);
+    }
+
+    fn set_agent_run_collapsed(&mut self, connection: Uuid, run: u64, collapse: bool, cx: &mut Context<Self>) {
+        if collapse {
+            self.agent_log.runs_collapsed.insert((connection, run));
+        } else {
+            self.agent_log.runs_collapsed.remove(&(connection, run));
+        }
+        cx.notify();
+    }
+
     /// Esc on the list: no row selected.
     fn clear_agent_selection(&mut self, cx: &mut Context<Self>) {
         AgentSteps::global(cx).update(cx, |s, cx| {
@@ -399,7 +436,7 @@ impl Workspace {
     /// waiting card's and the delete card's rows, the layout under the
     /// filter, and the runs' heads.
     fn agent_list(&self, connection: Uuid, cx: &App) -> ListView {
-        let Some(steps) = AgentSteps::try_global(cx) else { return ListView { lines: Vec::new(), items: Vec::new(), heads: HashMap::new(), extra: 0, run_n: HashMap::new(), strips: HashMap::new(), matched: 0 } };
+        let Some(steps) = AgentSteps::try_global(cx) else { return ListView { lines: Vec::new(), items: Vec::new(), heads: HashMap::new(), extra: 0, run_n: HashMap::new(), run_of: HashMap::new(), collapsed: HashSet::new(), strips: HashMap::new(), matched: 0 } };
         let (selected, entries) = {
             let record = steps.read(cx);
             (selected_entry(record, connection), record.entries(connection).to_vec())
@@ -456,7 +493,11 @@ impl Workspace {
         } else {
             lines.iter().filter(|l| agent_log::matches_text(l, entries.get(l.ix).and_then(|e| e.sql.as_deref()), &query)).cloned().collect()
         };
-        let items = agent_log::layout(&shown, |l| placed.get(&l.ix).map(|(run, _)| *run), &self.agent_log.runs_unfolded, selected);
+        // The runs the user collapsed, judged on every line (not only the
+        // ones the filter keeps): a step waiting for the user opens its run.
+        let user_collapsed: HashSet<u64> = self.agent_log.runs_collapsed.iter().filter(|(c, _)| *c == connection).map(|(_, run)| *run).collect();
+        let collapsed = agent_log::effective_collapsed(&lines, |l| placed.get(&l.ix).map(|(run, _)| *run), &user_collapsed);
+        let items = agent_log::layout_collapsed(&shown, |l| placed.get(&l.ix).map(|(run, _)| *run), &self.agent_log.runs_unfolded, selected, &collapsed);
         // Each run's statements in order, for its head's strip (ST21).
         let mut strips: HashMap<u64, Vec<StripStep>> = HashMap::new();
         for line in lines.iter().filter(|l| l.row.statement) {
@@ -467,9 +508,10 @@ impl Workspace {
         for steps in strips.values_mut() {
             steps.sort_by_key(|s| (s.n, s.ix));
         }
+        let run_of = placed.iter().map(|(ix, (run, _))| (*ix, *run)).collect();
         let run_n = placed.into_iter().map(|(ix, (_, n))| (ix, n)).collect();
         let matched = shown.len();
-        ListView { lines, items, heads, extra, run_n, strips, matched }
+        ListView { lines, items, heads, extra, run_n, run_of, collapsed, strips, matched }
     }
 
     /// Each entry of the record, read once into what its row shows; the
@@ -655,7 +697,11 @@ impl Workspace {
                 }
             }
             "escape" => self.clear_agent_selection(cx),
-            // Phase 21b: ←/→ stepped the filter tabs, which went; free now.
+            // ← folds and → unfolds the code run of the selected step.
+            "left" | "right" => {
+                let Some(run) = selected.and_then(|ix| self.agent_list(connection, cx).run_of.get(&ix).copied()) else { return };
+                self.set_agent_run_collapsed(connection, run, key == "left", cx);
+            }
             _ => return,
         }
         cx.stop_propagation();
@@ -673,7 +719,7 @@ impl Workspace {
         let name = jnana_connections::ConnectionRegistry::global(cx).read(cx).profile(connection).map(|p| p.display_name()).unwrap_or_default();
         let agent_name = super::agent_status_ui::connected_agent(connection, cx);
         let agent = agent_name.clone().unwrap_or_else(|| "Agent".to_string());
-        let ListView { lines, items, heads, extra, run_n, strips, matched } = self.agent_list(connection, cx);
+        let ListView { lines, items, heads, extra, run_n, run_of: _, collapsed, strips, matched } = self.agent_list(connection, cx);
         let query = self.agent_filter_query(cx);
         let header = div().flex_none().child(self.render_agent_header(connection, &agent, (matched, lines.len()), cx));
 
@@ -708,15 +754,15 @@ impl Workspace {
                     // ST26/ST29: a run that picks up or leaves a transaction
                     // another run began or ends.
                     let carry = carries.get(run).map(|c| (c, c.began_in.and_then(|r| heads.get(&r)).map(|h| h.id.to_string())));
-                    rows.push(self.render_run_head(connection, head, strip, carry, selected, top > 0, cx));
+                    rows.push(self.render_run_head(connection, head, strip, carry, selected, top > 0, collapsed.contains(run), cx));
                     top += 1;
                 }
                 Item::Fold { run, n } => {
                     let (run, n) = (*run, *n);
                     rows.push(
                         div()
-                            // Under the steps' titles: one indent in, as they are.
-                            .pl(rems(WHO + 0.75 + WHO))
+                            // Under the steps' titles: after the padding and the kind column.
+                            .pl(rems(0.75 + WHO))
                             .py_0p5()
                             .child(
                                 Button::new(format!("agent-run-more-{run}"))
@@ -799,171 +845,100 @@ impl Workspace {
             .into_any_element()
     }
 
-    /// One activity: at most two lines (who, what, the clock; ◷ run time
-    /// and the state word), the write's bar, and when selected its detail.
-    /// A click selects it (nothing else moves); a double-click shows it in
-    /// its terminal.
-    #[allow(clippy::too_many_arguments)]
+    /// One activity as the library's `AgentLine` (boards "agent-kinds-list"
+    /// and "agent-kinds-run"): its kind's glyph, what happened, then packed at
+    /// the right edge the time taken, the user's mark (the agent is implied)
+    /// and the outcome icon, whose word opens on hover and is announced. No
+    /// clock; the second line only for what needs saying (the counts, the
+    /// diffstat, why, Stop). A click selects it (nothing else moves); a
+    /// double-click shows it in its terminal.
     #[allow(clippy::too_many_arguments)]
     fn render_row(&self, connection: Uuid, line: &Line, in_run: bool, run_step: Option<u32>, hairline: bool, selected: bool, txn: Option<&Piece>, cx: &mut Context<Self>) -> AnyElement {
-        let theme = cx.theme().clone();
         let ix = line.ix;
         let id = format!("agent-entry-{ix}");
         let row = &line.row;
-        // Board "agent-kinds": the left column says what the entry is about
-        // (its kind's glyph); who did it moves beside the clock. A step keeps
-        // its number first, then the glyph.
-        let who: AnyElement = match &line.who {
-            Who::Agent(name) => AgentMark::new(format!("{id}-mark"), name.clone()).into_any_element(),
-            Who::You => YouMark::new(format!("{id}-mark")).into_any_element(),
-            Who::Jnana => Icon::new(AppIcon::Agent).xsmall().text_color(theme.muted_foreground).into_any_element(),
+        let who = match &line.who {
+            Who::Agent(name) => LineWho::Agent(name.clone().into()),
+            Who::You => LineWho::You,
+            Who::Jnana => LineWho::Jnana,
         };
-        let number = in_run.then(|| div().id(format!("{id}-n")).test_support().aria_label(run_step.map(|s| format!("Step {s}")).unwrap_or_default()).flex_none().w(rems(1.0)).text_xs().text_color(theme.muted_foreground).child(run_step.map(|s| s.to_string()).unwrap_or_default()));
         let goes = !matches!(row.entry, EntryKind::Connect | EntryKind::Reconnect | EntryKind::Disconnect | EntryKind::Left | EntryKind::Access | EntryKind::Deny);
         let written = row.bar.is_some() || matches!(row.entry, EntryKind::CreateFile | EntryKind::EditFile | EntryKind::MoveFile | EntryKind::Commit);
-        // The text starts after the (step number and) glyph column.
-        let indent = if in_run { WHO + 1.25 } else { WHO };
-        let not_run = matches!(row.state, Some(State::NotRun | State::Refused | State::Cancelled));
-        let kind_mark = KindMark::new(format!("{id}-kind"), row.entry).write(written).deletes(row.deletes).not_run(not_run);
-        let what_ink = if row.quiet || row.faded { theme.muted_foreground } else { theme.foreground };
-        let line1 = h_flex()
-            .w_full()
-            .min_w_0()
-            .items_center()
-            .gap_1()
-            .children(number)
-            .child(kind_mark)
-            .child(
-                div()
-                    .id(format!("{id}-what"))
-                    .test_support()
-                    .flex_1()
-                    .min_w_0()
-                    .truncate()
-                    .text_sm()
-                    .text_color(what_ink)
-                    .when(!row.quiet, |d| d.font_weight(FontWeight::MEDIUM))
-                    .child(row.what.clone()),
-            )
-            // Who (a step's is its run's, in the head). No clock: the user
-            // asked for it gone (20 Dec 2026); the time the statement took
-            // stands at the end of the line, where the clock was.
-            .children((!in_run).then(|| div().flex_none().child(who)))
-            .children(row.ms.as_ref().map(|ms| {
-                div().id(format!("{id}-ms")).test_support().aria_label(ms.clone()).flex_none().text_xs().text_color(Accent::RunTime.color(cx)).child(format!("◷ {ms}"))
-            }));
-        let line2 = (row.state.is_some() || row.diff.is_some() || row.counts.is_some()).then(|| {
-            // Its words for assistive tech too ("Failed · you chose Deny"; a
-            // commit's in full): the row's own label is only what happened.
-            let said: Vec<String> = row.state_label.clone().or_else(|| row.state.as_ref().map(State::word)).into_iter().chain(row.also.iter().cloned()).collect();
-            let mut l = h_flex().id(format!("{id}-state")).test_support().aria_label(said.join(" · ")).w_full().min_w_0().pl(rems(indent)).items_center().gap_1().text_xs();
-            // A file run says what it ran: "3 reads, 2 writes, 1 failed".
-            // When some failed, that count says so; no "Failed" mark too.
-            let counted_failure = row.counts.is_some_and(|(_, _, failed)| failed > 0);
-            if let Some((reads, writes, failed)) = row.counts {
-                let plural = |n: u32, one: &str, many: &str| format!("{n} {}", if n == 1 { one } else { many });
-                let mut parts: Vec<(String, Hsla)> = Vec::new();
-                if reads > 0 {
-                    parts.push((plural(reads, "read", "reads"), theme.info));
-                }
-                if writes > 0 {
-                    parts.push((plural(writes, "write", "writes"), theme.warning));
-                }
-                if failed > 0 {
-                    parts.push((format!("{failed} failed"), theme.danger));
-                }
-                let label = parts.iter().map(|(t, _)| t.clone()).collect::<Vec<_>>().join(", ");
-                let last = parts.len().saturating_sub(1);
-                l = l.child(
-                    h_flex()
-                        .id(format!("{id}-counts"))
-                        .test_support()
-                        .aria_label(label)
-                        .flex_none()
-                        .font_weight(FontWeight::MEDIUM)
-                        .children(parts.into_iter().enumerate().map(|(i, (t, ink))| div().text_color(ink).child(if i < last { format!("{t},\u{a0}") } else { t }))),
-                );
+        let mut al = AgentLine::new(id.clone(), row.entry, row.what.clone(), who, line.at.format("%H:%M:%S").to_string());
+        if written {
+            al = al.writes();
+        }
+        if row.deletes {
+            al = al.deletes();
+        }
+        if row.quiet || row.faded {
+            al = al.quiet();
+        }
+        if hairline {
+            al = al.hairline();
+        }
+        if selected {
+            al = al.selected();
+        }
+        // A step of a code run keeps the head's columns: no number, no mark.
+        if in_run {
+            al = al.step(run_step.or(line.step).unwrap_or(ix as u32));
+        }
+        if let Some(ms) = &row.ms {
+            al = al.run_time(ms.clone());
+        }
+        if let Some((kind, word)) = row.outcome() {
+            al = al.state(kind, word);
+        }
+        if let Some((reads, writes, failed)) = row.counts {
+            al = al.counts(reads, writes);
+            if failed > 0 {
+                al = al.failed(failed);
             }
-            if let Some(state) = row.state.as_ref().filter(|_| !counted_failure) {
-                if row.counts.is_some() {
-                    l = l.child(div().w_1());
+        }
+        if let Some((added, removed)) = row.diff {
+            al = al.diff(added, removed);
+        }
+        if let Some(also) = &row.also {
+            al = al.also(also.clone());
+        }
+        // ST23: the row's piece of its transaction's line runs through the
+        // kind column. The list reads oldest first: the line comes from above
+        // unless this row starts the span, and goes on below unless it ends.
+        if let Some(p) = txn {
+            let (from_above, goes_on) = (!p.seg.start, !p.seg.end);
+            let part = match (from_above, goes_on) {
+                (false, true) => Some(RailPart::Begin),
+                (true, true) => Some(RailPart::Middle),
+                (true, false) => Some(RailPart::Finish),
+                (false, false) => None,
+            };
+            let tone = match p.seg.tone {
+                jnana_terminal::block::LineTone::Open => RailTone::Open,
+                jnana_terminal::block::LineTone::Saved => RailTone::Saved,
+                jnana_terminal::block::LineTone::Failed => RailTone::Failed,
+                jnana_terminal::block::LineTone::RolledBack => RailTone::RolledBack,
+            };
+            if let Some(part) = part {
+                al = al.rail(part, tone);
+            }
+        }
+        // ST22: past 2 s a hover (or the row's focus) offers Stop,
+        // which cancels this statement.
+        if row.running_for.is_some_and(|d| d >= STOP_AFTER) && (selected || self.agent_log.hover_row == Some(ix)) {
+            al = al.trailing(Button::new(format!("{id}-stop")).ghost().xsmall().label("Stop").on_click(cx.listener(move |this, _: &ClickEvent, _, cx| {
+                cx.stop_propagation();
+                if let Some(Target::Terminal(tab, Some(block))) = this.agent_target(connection, ix, cx) {
+                    tab.update(cx, |t, cx| t.cancel_block(block, cx));
                 }
-                if state.icon_only() {
-                    // ✓✓ alone; hover, or the row's focus (it is selected),
-                    // opens its word in place (canvas ST17–ST20).
-                    l = l.child(self.expanding_icon(format!("{id}-commit"), state.icon(), state.word(), row.state_label.clone().unwrap_or_else(|| state.word()), selected, None, cx));
-                } else if super::header_ui::narrow_panel(cx) {
-                    // A narrow panel (phase 21, decision 16): the step keeps
-                    // its icon and drops its word, which opens in place on
-                    // hover or selection, as a commit's does.
-                    l = l.child(self.expanding_icon(format!("{id}-state-word"), state.icon(), state.word(), row.state_label.clone().unwrap_or_else(|| state.word()), selected, None, cx));
-                } else {
-                    // The shared map, with its word (the commits alone are
-                    // icon-only here, above).
-                    l = l.child(div().flex_none().child(StateMark::new(state.icon()).with_word(state.word(), ink(state.inks().1, cx))));
-                }
-            }
-            if let Some((added, removed)) = row.diff {
-                // An edit's diffstat, as a code review shows it.
-                l = l.child(
-                    h_flex()
-                        .id(format!("{id}-diff"))
-                        .test_support()
-                        .aria_label(format!("{added} added, {removed} removed"))
-                        .flex_none()
-                        .gap_1()
-                        .font_weight(FontWeight::MEDIUM)
-                        .child(div().text_color(theme.success).child(format!("+{added}")))
-                        .child(div().text_color(theme.danger).child(format!("−{removed}"))),
-                );
-            }
-            if let Some(also) = &row.also {
-                // QA Run 12: a long why ends in "…" at the panel's edge,
-                // never cut mid-word; the whole of it is in the label and
-                // the detail.
-                l = l.child(div().min_w_0().truncate().text_color(theme.muted_foreground).child(format!("· {also}")));
-            }
-            // ST22: past 2 s a hover (or the row's focus) offers Stop,
-            // which cancels this statement.
-            let stop = row.running_for.filter(|d| *d >= STOP_AFTER).filter(|_| selected || self.agent_log.hover_row == Some(ix)).map(|_| {
-                Button::new(format!("{id}-stop")).ghost().xsmall().label("Stop").on_click(cx.listener(move |this, _: &ClickEvent, _, cx| {
-                    cx.stop_propagation();
-                    if let Some(Target::Terminal(tab, Some(block))) = this.agent_target(connection, ix, cx) {
-                        tab.update(cx, |t, cx| t.cancel_block(block, cx));
-                    }
-                }))
-            });
-            l.children(stop.map(|b| div().flex_1().flex().justify_end().child(b)))
-        });
-        // ST23: the row's piece of its transaction's line, as the
-        // terminal's: the steps of one transaction share one line.
-        let place = jnana_terminal::txn_line::Place { first_mid: rems(if in_run { 0.9333 } else { 1.2 }), foot: rems(0.6) };
-        let bar = txn.map(|p| jnana_terminal::txn_line::piece_carried(format!("{id}-txn"), &p.seg, place, p.carry_in, p.carry_out, p.lit, cx));
-        // A run's steps sit one who column in: their write bar and their
-        // selection fill start at the indent; rows outside a run are flush.
-        let fill = div()
-            .id(format!("{id}-fill"))
-            .test_support()
-            .relative()
-            .w_full()
-            .min_w_0()
-            .px_3()
-            .when(in_run, |d| d.py_1())
-            .when(!in_run, |d| d.py_2())
-            .when(selected, |d| d.bg(theme.muted))
-            .when(!selected, |d| d.hover(|s| s.bg(theme.muted.opacity(0.5))))
-            .child(v_flex().w_full().min_w_0().gap_0p5().child(line1).children(line2))
-            .children(bar);
+            })));
+        }
         div()
-            .id(id.clone())
+            .id(format!("{id}-hit"))
             .test_support()
-            .aria_label(row.what.clone())
-            .aria_selected(selected)
             .w_full()
-            .when(in_run, |d| d.pl(rems(WHO)))
-            .when(hairline, |d| d.border_t_1().border_color(theme.border))
             .when(goes, |d| d.cursor_pointer())
-            .child(fill)
+            .child(al)
             .on_hover(cx.listener(move |this, hovered: &bool, _, cx| {
                 let now = if *hovered { Some(ix) } else { this.agent_log.hover_row.filter(|r| *r != ix) };
                 if this.agent_log.hover_row != now {
@@ -998,9 +973,12 @@ impl Workspace {
     /// A code run's quiet head (canvas ST21): its reason and when it began;
     /// then "Run c85" and its step strip, one icon per statement in order
     /// (the rows' own), and a muted word when it ended early.
-    fn render_run_head(&self, connection: Uuid, head: &RunHeadFacts, strip: &[StripStep], carry: Option<(&RunCarry, Option<String>)>, selected: Option<usize>, hairline: bool, cx: &mut Context<Self>) -> AnyElement {
+    fn render_run_head(&self, connection: Uuid, head: &RunHeadFacts, strip: &[StripStep], carry: Option<(&RunCarry, Option<String>)>, selected: Option<usize>, hairline: bool, collapsed: bool, cx: &mut Context<Self>) -> AnyElement {
         let theme = cx.theme().clone();
         let id = format!("agent-run-{}", head.id);
+        let run = head.id.0;
+        let steps_n = strip.len();
+        let noun = if steps_n == 1 { "step" } else { "steps" };
         // ST26/ST29: the transaction goes on across runs. Stubs of its
         // line around the head's icons, and under a head that picks one
         // up, "Continues the transaction Run c143 began" (a click selects
@@ -1020,7 +998,12 @@ impl Workspace {
                 .pl(rems(WHO))
                 .text_xs()
                 .text_color(theme.muted_foreground)
-                .when_some(to, |d, ix| d.cursor_pointer().hover(|s| s.text_color(theme.foreground)).on_click(cx.listener(move |this, _, _, cx| this.select_agent_entry(connection, ix, cx))))
+                .when_some(to, |d, ix| {
+                    d.cursor_pointer().hover(|s| s.text_color(theme.foreground)).on_click(cx.listener(move |this, _, _, cx| {
+                        cx.stop_propagation();
+                        this.select_agent_entry(connection, ix, cx)
+                    }))
+                })
                 .child(words)
         });
         let reason = if head.reason.trim().is_empty() { "Code run".to_string() } else { head.reason.trim().to_string() };
@@ -1056,6 +1039,13 @@ impl Workspace {
             .pb_0p5()
             .gap_0p5()
             .when(hairline, |d| d.border_t_1().border_color(theme.border))
+            // The whole head folds and unfolds the run: a click anywhere on
+            // it (the strip's icons and the note stop their own).
+            .cursor_pointer()
+            .on_click(cx.listener(move |this, _: &ClickEvent, window, cx| {
+                this.agent_list_focus.focus(window, cx);
+                this.toggle_agent_run(connection, run, cx);
+            }))
             .child(
                 h_flex()
                     .w_full()
@@ -1078,8 +1068,25 @@ impl Workspace {
                             .justify_center()
                             .child(Icon::new(AppIcon::CodeRun).size(rems(0.875)).text_color(Accent::CodeBlock.color(cx))),
                     )
-                    .child(div().flex_1().min_w_0().truncate().text_sm().font_weight(FontWeight::SEMIBOLD).child(reason))
-                    .child(div().flex_none().text_xs().text_color(theme.muted_foreground).child(head.started.format("%H:%M:%S").to_string())),
+                    .child(div().flex_1().min_w_0().truncate().text_xs().font_weight(FontWeight::SEMIBOLD).child(reason))
+                    .child(div().flex_none().text_xs().text_color(theme.muted_foreground).child(head.started.format("%H:%M:%S").to_string()))
+                    // The chevron ends the head, in the right-edge icon
+                    // column: down while the steps show, right when folded.
+                    // A real button (focus, Enter/Space); its click stops
+                    // here so the head's own click does not toggle twice.
+                    .child(
+                        BaseButton::new(format!("{id}-toggle"))
+                            .accessibility_label(if collapsed { format!("Expand {steps_n} {noun}") } else { format!("Collapse {steps_n} {noun}") })
+                            .flex_none()
+                            .w(rems(0.875))
+                            .cursor_pointer()
+                            .on_click(cx.listener(move |this, _: &ClickEvent, window, cx| {
+                                cx.stop_propagation();
+                                this.agent_list_focus.focus(window, cx);
+                                this.toggle_agent_run(connection, run, cx);
+                            }))
+                            .child(Icon::new(if collapsed { AppIcon::Collapsed } else { AppIcon::Expanded }).size(rems(0.875)).text_color(theme.muted_foreground)),
+                    ),
             )
             .child(
                 h_flex()

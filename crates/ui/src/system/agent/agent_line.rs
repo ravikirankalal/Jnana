@@ -9,9 +9,13 @@
 //! and a column of one icon (the agent's own, on every row of a panel that is
 //! all about one agent) is no longer what the eye meets first.
 //!
-//! The live panel draws its rows in the workspace, with the transaction line
-//! and the hover and click handlers; this is the same look, static, for the
-//! board.
+//! The live Agent panel draws its rows with this same component (the click,
+//! hover and Stop handling wrap it in the workspace; `.trailing(..)` gives
+//! Stop its place on the second line), so the board and the screen are one
+//! code.
+//!
+//! Not here: what a click does, the selection and the remembered state (the
+//! panel), the run's head (`AgentRun`).
 
 use gpui_kit::base::TestSupportExt as _;
 use gpui_kit::component::{ActiveTheme as _, Icon, Sizable as _, h_flex, v_flex};
@@ -88,11 +92,20 @@ pub struct AgentLine {
     failed: Option<u32>,
     deletes: bool,
     rail: Option<(RailPart, RailTone)>,
+    trailing: Option<gpui_kit::AnyElement>,
 }
 
 impl AgentLine {
     pub fn new(id: impl Into<SharedString>, kind: EntryKind, what: impl Into<SharedString>, who: LineWho, time: impl Into<SharedString>) -> Self {
-        Self { id: id.into(), kind, what: what.into(), who, time: time.into(), quiet: false, run_time: None, state: None, also: None, selected: false, hairline: false, write: false, step: None, diff: None, counts: None, failed: None, deletes: false, rail: None }
+        Self { id: id.into(), kind, what: what.into(), who, time: time.into(), quiet: false, run_time: None, state: None, also: None, selected: false, hairline: false, write: false, step: None, diff: None, counts: None, failed: None, deletes: false, rail: None, trailing: None }
+    }
+
+    /// A control for the right end of the second line (the live panel's
+    /// Stop on a statement that runs long). It is the caller's content: the
+    /// line only gives it a place, and a second line to stand on.
+    pub fn trailing(mut self, control: impl IntoElement) -> Self {
+        self.trailing = Some(control.into_any_element());
+        self
     }
 
     /// This row's piece of its transaction's line, in the left gutter, as
@@ -248,7 +261,8 @@ impl RenderOnce for AgentLine {
             Some(n) => format!("Step {n}, at {}", self.time),
             None => format!("at {}", self.time),
         }).w_full().min_w_0().child(line1);
-        let line2 = (self.also.is_some() || self.diff.is_some() || self.counts.is_some()).then(|| {
+        let trailing = self.trailing;
+        let line2 = (self.also.is_some() || self.diff.is_some() || self.counts.is_some() || trailing.is_some()).then(|| {
             let indent = 1.25;
             let mut l = h_flex().id(format!("{id}-state")).test_support().w_full().min_w_0().pl(rems(indent)).items_center().gap_1().text_xs();
             if let Some((reads, writes)) = self.counts {
@@ -297,7 +311,7 @@ impl RenderOnce for AgentLine {
             if let Some(also) = &self.also {
                 l = l.child(div().min_w_0().truncate().text_color(theme.muted_foreground).child(format!("· {also}")));
             }
-            l
+            l.children(trailing.map(|t| div().flex_1().flex().justify_end().child(t)))
         });
         let rail = self.rail.map(|(part, tone)| {
             let full = match tone {
@@ -353,6 +367,10 @@ impl RenderOnce for AgentLine {
             .py_2()
             .when(self.hairline, |d| d.border_t_1().border_color(theme.border))
             .when(self.selected, |d| d.bg(theme.muted))
+            .when(!self.selected, |d| {
+                let hover = theme.muted.opacity(0.5);
+                d.hover(move |s| s.bg(hover))
+            })
             .child(v_flex().w_full().min_w_0().gap_0p5().child(line1).children(line2))
     }
 }
@@ -401,6 +419,19 @@ mod tests {
             assert!(window.find("d-who").bounds().right() <= d_out.left(), "the user's mark sits just before the outcome");
             let rem = window.rem_size();
             assert!((b_who.size.width - rem * 0.875).abs() < gpui_kit::px(1.), "the user's mark is 0.875 rem wide, like the other marks");
+        });
+    }
+
+    /// A trailing control stands on the second line's right end, which it
+    /// opens when there is nothing else to say.
+    #[gpui_kit::test]
+    fn a_trailing_control_opens_the_second_line(cx: &mut TestAppContext) {
+        let window = harness::mount(cx, |_, _| {
+            AgentLine::new("r", EntryKind::Run, "Slow", LineWho::You, "15:00:00").state(MarkKind::Running, "Running").trailing(div().id("r-stop").test_support().child("Stop")).into_any_element()
+        });
+        harness::look(cx, window, |window, _| {
+            assert!(window.find("r-stop").bounds().top() >= window.find("r-what").bounds().bottom(), "on the second line");
+            assert!(window.find("r-stop").bounds().right() <= window.find("r").bounds().right());
         });
     }
 

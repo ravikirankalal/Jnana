@@ -1,6 +1,8 @@
 //! The list's shape: which lines the text filter keeps, the breaks, run
-//! heads and folds between them, which code run each line belongs to, and
-//! ↑/↓ selection through the entries.
+//! heads and folds between them, which code runs the user collapsed (a run
+//! with a step waiting for the user never stays collapsed), which code run
+//! each line belongs to, and ↑/↓ selection through the entries shown (steps
+//! of a collapsed run are not shown, so selection skips them).
 //!
 //! Not here: building a line's row (the parent `agent_log.rs`), the data
 //! types (`model.rs`), SQL wording (`sql_words.rs`).
@@ -57,8 +59,28 @@ pub enum Item {
 /// [`FOLDED_TAIL`] unless the user unfolded it, or a folded step is
 /// selected or failed.
 pub fn layout(lines: &[Line], run_of: impl Fn(&Line) -> Option<u64>, unfolded: &HashSet<u64>, selected: Option<usize>) -> Vec<Item> {
+    layout_collapsed(lines, run_of, unfolded, selected, &HashSet::new())
+}
+
+/// The runs actually folded away: those the user collapsed, except any with
+/// a step waiting for the user, which stays open (a prompt is never hidden
+/// behind a fold; the head's strip and its chevron still show it).
+pub fn effective_collapsed(lines: &[Line], run_of: impl Fn(&Line) -> Option<u64>, collapsed: &HashSet<u64>) -> HashSet<u64> {
+    let mut out = collapsed.clone();
+    for l in lines.iter().filter(|l| l.row.state == Some(State::Waiting)) {
+        if let Some(run) = run_of(l) {
+            out.remove(&run);
+        }
+    }
+    out
+}
+
+/// [`layout`] with the runs the user collapsed: their head stays and their
+/// steps (and fold) are not listed, so ↑/↓ never lands on a hidden step.
+pub fn layout_collapsed(lines: &[Line], run_of: impl Fn(&Line) -> Option<u64>, unfolded: &HashSet<u64>, selected: Option<usize>, collapsed: &HashSet<u64>) -> Vec<Item> {
     let shown: Vec<&Line> = lines.iter().collect();
     let runs: Vec<Option<u64>> = shown.iter().map(|l| run_of(l)).collect();
+    let collapsed = effective_collapsed(lines, &run_of, collapsed);
     // Each run's steps shown, in order, to fold the long ones.
     let mut hidden: HashSet<usize> = HashSet::new();
     let mut folds: std::collections::HashMap<usize, (u64, usize)> = std::collections::HashMap::new();
@@ -96,6 +118,10 @@ pub fn layout(lines: &[Line], run_of: impl Fn(&Line) -> Option<u64>, unfolded: &
             && headed.insert(*run)
         {
             out.push(Item::Head(*run));
+        }
+        // A collapsed run keeps its head only.
+        if run.is_some_and(|r| collapsed.contains(&r)) {
+            continue;
         }
         if let Some((run, n)) = folds.get(&l.ix) {
             out.push(Item::Fold { run: *run, n: *n });

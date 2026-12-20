@@ -70,7 +70,9 @@ const COMPONENTS: &[(&str, &[&str])] = &[
         &["trigger", "program", "folder", "purpose", "started", "session", "holds", "renaming", "rename_error", "on_renaming", "on_rename"],
     ),
     // Phase 18/20: a state's one mark.
-    ("StateMark::new", &["tight", "quiet", "with_word"]),
+    ("AgentRun::new", &["strip", "end", "steps", "hairline", "collapsed", "on_toggle"]),
+    ("AgentLine::new", &["rail", "deletes", "counts", "failed", "diff", "step", "writes", "hairline", "quiet", "run_time", "state", "also", "selected", "trailing"]),
+    ("StateMark::new",&["tight", "quiet", "with_word"]),
     // Phase 22 (DS22): the table tab's bars, headers and docked panel.
     (
         "IconButton::in_bar",

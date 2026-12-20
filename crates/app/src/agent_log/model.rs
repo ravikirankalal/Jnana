@@ -324,6 +324,23 @@ pub struct Row {
     /// A file run's statements: how many read, how many wrote, and how many
     /// of them failed ("3 reads, 2 writes, 1 failed").
     pub counts: Option<(u32, u32, u32)>,
+    /// A statement that read (it wrote nothing) and ended: it has no state of
+    /// its own, but its outcome icon is the blue tick, "Read".
+    pub read: bool,
+}
+
+impl Row {
+    /// The outcome icon at the right end of the first line and its word (its
+    /// hover tooltip and what assistive tech hears): the state's mark and its
+    /// full label, or a read's blue tick; `None` when there is nothing to
+    /// say (the line then draws the muted filler clock).
+    pub fn outcome(&self) -> Option<(MarkKind, String)> {
+        match &self.state {
+            Some(state) => Some((state.icon(), self.state_label.clone().unwrap_or_else(|| state.word()))),
+            None if self.read => Some((MarkKind::Read, "Read".to_string())),
+            None => None,
+        }
+    }
 }
 
 /// One entry of the list: its index in the record, who, when, its row.

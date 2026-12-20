@@ -10,7 +10,9 @@
 //! The head ends in a chevron (down when the steps show, right when
 //! `.collapsed()`), in the column of the other right-edge icons; collapsed,
 //! only the head and its strip are drawn. Whether it is collapsed is the
-//! caller's state; this draws it.
+//! caller's state; this draws it. With `.on_toggle(..)` the chevron is a real
+//! button (focus, Enter/Space, imperative label); without, a static image
+//! that says "12 steps, shown" or "3 steps, folded".
 //!
 //! The steps are [`AgentLine`]s with `.step(n)`; the run owns the head and
 //! the fold, never the rows.
@@ -18,7 +20,9 @@
 //! Not here: the click and the remembered state (the panel), the rows
 //! (`AgentLine`).
 
-use gpui_kit::base::TestSupportExt as _;
+use std::rc::Rc;
+
+use gpui_kit::base::{Button, TestSupportExt as _};
 use gpui_kit::component::{ActiveTheme as _, Icon, h_flex, v_flex};
 use gpui_kit::{App, FontWeight, InteractiveElement as _, IntoElement, ParentElement as _, RenderOnce, Role, SharedString, StatefulInteractiveElement as _, Styled as _, Window, div, prelude::FluentBuilder as _, rems};
 
@@ -36,12 +40,22 @@ pub struct AgentRun {
     steps: Vec<AgentLine>,
     hairline: bool,
     collapsed: bool,
+    on_toggle: Option<Rc<dyn Fn(&mut Window, &mut App)>>,
 }
 
 impl AgentRun {
     /// `run` is the run's own name ("c85"); `reason` is the agent's.
     pub fn new(id: impl Into<SharedString>, run: impl Into<SharedString>, reason: impl Into<SharedString>, started: impl Into<SharedString>) -> Self {
-        Self { id: id.into(), run: run.into(), reason: reason.into(), started: started.into(), strip: Vec::new(), end: None, steps: Vec::new(), hairline: false, collapsed: false }
+        Self { id: id.into(), run: run.into(), reason: reason.into(), started: started.into(), strip: Vec::new(), end: None, steps: Vec::new(), hairline: false, collapsed: false, on_toggle: None }
+    }
+
+    /// The chevron becomes a button (focusable, Enter and Space, announced as
+    /// "Collapse 12 steps" / "Expand 3 steps") that calls `toggle`; the run
+    /// itself stays the caller's state. Without it the chevron is static and
+    /// only says whether the steps are shown or folded.
+    pub fn on_toggle(mut self, toggle: impl Fn(&mut Window, &mut App) + 'static) -> Self {
+        self.on_toggle = Some(Rc::new(toggle));
+        self
     }
 
     /// One outcome mark per step, in order.
@@ -108,18 +122,37 @@ impl RenderOnce for AgentRun {
                     )
                     .child(div().flex_1().min_w_0().truncate().text_xs().font_weight(FontWeight::SEMIBOLD).child(self.reason.clone()))
                     .child(div().flex_none().text_xs().text_color(theme.muted_foreground).child(self.started.clone()))
-                    .child(
-                        div()
-                            .id(format!("{id}-toggle"))
-                            .role(Role::Image)
-                            .test_support()
-                            .aria_label(if self.collapsed { format!("Expand {steps} {noun}") } else { format!("Collapse {steps} {noun}") })
-                            .flex_none()
-                            .w(rems(0.875))
-                            .flex()
-                            .justify_center()
-                            .child(Icon::new(if self.collapsed { AppIcon::Collapsed } else { AppIcon::Expanded }).size(rems(0.875)).text_color(theme.muted_foreground)),
-                    ),
+                    .child({
+                        let chevron = Icon::new(if self.collapsed { AppIcon::Collapsed } else { AppIcon::Expanded }).size(rems(0.875)).text_color(theme.muted_foreground);
+                        match self.on_toggle.clone() {
+                            // A real control: the kit's base Button gives it
+                            // focus, the keyboard and the button role.
+                            Some(toggle) => Button::new(format!("{id}-toggle"))
+                                .accessibility_label(if self.collapsed { format!("Expand {steps} {noun}") } else { format!("Collapse {steps} {noun}") })
+                                .flex_none()
+                                .w(rems(0.875))
+                                .cursor_pointer()
+                                .on_click(move |_, window, cx| {
+                                    cx.stop_propagation();
+                                    toggle(window, cx);
+                                })
+                                .child(chevron)
+                                .into_any_element(),
+                            // Static (a board): it announces the state, not an
+                            // action nobody can take.
+                            None => div()
+                                .id(format!("{id}-toggle"))
+                                .role(Role::Image)
+                                .test_support()
+                                .aria_label(if self.collapsed { format!("{steps} {noun}, folded") } else { format!("{steps} {noun}, shown") })
+                                .flex_none()
+                                .w(rems(0.875))
+                                .flex()
+                                .justify_center()
+                                .child(chevron)
+                                .into_any_element(),
+                        }
+                    }),
             )
             .child(
                 h_flex()
@@ -174,7 +207,8 @@ mod tests {
     fn the_head_ends_in_a_chevron_and_a_collapsed_run_hides_its_steps(cx: &mut TestAppContext) {
         let open = harness::mount(cx, |_, _| run());
         harness::look(cx, open, |window, _| {
-            assert_eq!(window.find("run-toggle").label(), Some("Collapse 2 steps"));
+            assert_eq!(window.find("run-toggle").label(), Some("2 steps, shown"));
+            assert_eq!(window.find("run-toggle").role(), Some(Role::Image), "no handler: not a button");
             assert!(window.try_find("s1").is_some() && window.try_find("run-steps").is_some());
         });
         let shut = harness::mount(cx, |_, _| {
@@ -184,10 +218,28 @@ mod tests {
                 .into_any_element()
         });
         harness::look(cx, shut, |window, _| {
-            assert_eq!(window.find("run-toggle").label(), Some("Expand 1 step"));
+            assert_eq!(window.find("run-toggle").label(), Some("1 step, folded"));
             assert!(window.try_find("s1").is_none() && window.try_find("run-steps").is_none(), "the steps are folded away");
             assert!(window.try_find("run-head").is_some());
         });
+    }
+
+    /// With a handler the chevron is a button with an imperative label, and a
+    /// click calls the handler.
+    #[gpui_kit::test]
+    fn with_a_handler_the_chevron_is_a_button_that_toggles(cx: &mut TestAppContext) {
+        let n = std::rc::Rc::new(std::cell::Cell::new(0));
+        let seen = n.clone();
+        let window = harness::mount(cx, move |_, _| {
+            let seen = seen.clone();
+            AgentRun::new("run", "c85", "Fix", "15:22:05").steps([AgentLine::new("s1", EntryKind::Catalog, "Looked", LineWho::You, "15:22:31").step(1)]).on_toggle(move |_, _| seen.set(seen.get() + 1)).into_any_element()
+        });
+        harness::look(cx, window, |window, _| {
+            assert_eq!(window.find("run-toggle").label(), Some("Collapse 1 step"));
+            assert_eq!(window.find("run-toggle").role(), Some(Role::Button));
+        });
+        harness::act(cx, window, |window, cx| window.click("run-toggle", cx));
+        assert_eq!(n.get(), 1, "a click calls the handler");
     }
 
     /// The steps follow the head in order, on its own columns (not indented),

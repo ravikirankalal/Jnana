@@ -1553,8 +1553,6 @@ fn a_log_with_two_heads_of_one_agent_draws(cx: &mut TestAppContext) {
     cx.run_until_parked();
     ui.look(cx, |w, _| {
         let labels: Vec<String> = w.elements().iter().filter_map(|e| e.label().or(e.value()).map(str::to_string)).collect();
-        let marks = w.find_all_by_role(gpui_kit::Role::Image).iter().filter(|e| e.label() == Some("Claude Code")).count();
-        assert!(marks >= 2, "a mark on each row of Claude Code: {labels:?}");
         // Phase 20: the stamp is in a selected row's detail; the two
         // refusals say Refused, each on its own row.
         assert!(labels.iter().filter(|l| *l == "Refused").count() >= 2, "both refusals: {labels:?}");
@@ -1562,7 +1560,7 @@ fn a_log_with_two_heads_of_one_agent_draws(cx: &mut TestAppContext) {
         for ix in 0..6 {
             assert!(w.try_find(format!("agent-entry-{ix}")).is_some(), "entry {ix} drawn");
         }
-        assert!(w.try_find("agent-entry-1-mark").is_some() && w.try_find("agent-entry-3-mark").is_some(), "each refusal leads with its own mark");
+        assert!(w.try_find("agent-entry-1-mark").is_none() && w.try_find("agent-entry-3-mark").is_none(), "the agent is implied: no mark on its rows");
     });
 }
 

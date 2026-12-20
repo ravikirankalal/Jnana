@@ -1,8 +1,9 @@
 //! The Agent panel's list (phase 20, canvas "Jnana phase 20: agent
 //! activity", approved): the terminal's margin lifted out and stacked. Each
-//! activity is one row of at most two lines (who, what in plain words, the
-//! clock; then ◷ run time and the state word, in the margin's own icons and
-//! colours), with everything else in the selected row's detail: the reason,
+//! activity is one row of at most two lines (the first: what in plain words,
+//! the time taken, the user's mark, and the outcome as an icon alone, its word
+//! on hover; the second only when there is more to say), with everything
+//! else in the selected row's detail: the reason,
 //! the outcome in words, the user's part, what the agent was told, and the
 //! one way to its block. Never SQL, not even in the detail: an unnamed
 //! statement says Jnana's generated name or its kind ("Update on orders").
@@ -22,7 +23,7 @@ mod layout;
 mod model;
 mod sql_words;
 
-pub use layout::{Item, entries, later, layout, matches_text, place_in_runs, step_selection};
+pub use layout::{Item, effective_collapsed, entries, later, layout, layout_collapsed, matches_text, place_in_runs, step_selection};
 pub use model::*;
 pub use sql_words::{duration_words, kind_words, name_above, statement_number, tab_label, txn_control_words, writes_data};
 
@@ -371,7 +372,14 @@ pub fn row(f: &Facts) -> Row {
     });
     // An edit's diffstat says its lines; "3 lines" would say it twice.
     let also = also.filter(|_| diff.is_none());
-    Row { what, quiet, ms, state: state.clone(), also, bar, faded: matches!(state, Some(State::RolledBack)) && writes, kind, detail, statement, state_label, running_for, txn, entry, deletes, diff, counts }
+    // A query that read and ended: its block is known not to have written,
+    // and it has no state of its own (a read says only its run time). Its
+    // outcome icon is the blue tick, "Read".
+    let read = state.is_none()
+        && statement
+        && tag != "explain"
+        && block.is_some_and(|b| !b.writes && !is_txn_control(&b.statements) && matches!(b.status, MarginStatus::Done | MarginStatus::Txn(TxnState::Committed | TxnState::Autocommitted | TxnState::InTransaction)));
+    Row { what, quiet, ms, state: state.clone(), also, bar, faded: matches!(state, Some(State::RolledBack)) && writes, kind, detail, statement, state_label, running_for, txn, entry, deletes, diff, counts, read }
 }
 
 /// A state as assistive tech hears it. The icon-only commits say who
@@ -592,6 +600,7 @@ pub fn waiting_row(what: String, sentence: Option<String>, place: &str, reason: 
         deletes: false,
         diff: None,
         counts: None,
+        read: false,
     }
 }
 
@@ -797,6 +806,16 @@ mod tests {
         read.block = Some(block("select * from pg_tables", MarginStatus::Txn(TxnState::Autocommitted), false));
         let r = row(&read);
         assert_eq!((r.state.clone(), r.ms.as_deref(), r.bar, r.kind), (None, Some("7 ms"), None, Kind::Plain));
+        // Its outcome icon is the blue tick, named "Read"; a write's is its state's.
+        assert_eq!(r.outcome(), Some((MarkKind::Read, "Read".to_string())));
+        let mut write = facts(rb(), Some(2), "x");
+        write.block = Some(block("update orders set paid = true", MarginStatus::Txn(TxnState::Committed), true));
+        let w = row(&write);
+        assert!(!w.read && matches!(w.outcome(), Some((MarkKind::Committed, _))));
+        // A presence line has no outcome: its line draws the filler clock.
+        let mut presence = facts(rb(), None, "Connected to shop");
+        presence.tag = Some(PRESENCE.into());
+        assert_eq!(row(&presence).outcome(), None);
     }
 
     /// QA Run 12: a statement kept back on a lost or connecting session
@@ -1019,6 +1038,28 @@ mod tests {
         assert_eq!(entries(&items), (12..17).collect::<Vec<_>>());
         assert_eq!(entries(&layout(&long, all, &HashSet::from([17]), None)).len(), 17, "unfolded");
         assert_eq!(entries(&layout(&long, all, &HashSet::new(), Some(3))).len(), 17, "a selected step keeps it open");
+    }
+
+    /// A collapsed run keeps its head and loses its steps, so ↑/↓ skip them;
+    /// a run with a step waiting for the user never stays collapsed.
+    #[test]
+    fn a_collapsed_run_hides_its_steps_unless_one_waits() {
+        let line = |ix: usize, state: Option<State>| {
+            let mut l = Line::new(ix, at(18, 0, ix as u32), facts(rb(), Some(ix as u32 + 1), "select 1"));
+            l.row.state = state;
+            l
+        };
+        let lines = vec![line(0, None), line(1, None), line(2, None)];
+        let run = |l: &Line| (l.ix >= 1).then_some(7u64);
+        let shut = HashSet::from([7u64]);
+        let items = layout_collapsed(&lines, run, &HashSet::new(), None, &shut);
+        assert_eq!(items, [Item::Entry { ix: 0, in_run: false }, Item::Head(7)], "the head stays, the steps go");
+        assert_eq!(step_selection(&entries(&items), Some(0), true), Some(0), "↓ has no hidden step to land on");
+        let waiting = vec![line(0, None), line(1, None), line(2, Some(State::Waiting))];
+        let items = layout_collapsed(&waiting, run, &HashSet::new(), None, &shut);
+        assert_eq!(entries(&items), [0, 1, 2], "a step waiting for you opens its run");
+        assert!(effective_collapsed(&waiting, run, &shut).is_empty());
+        assert_eq!(effective_collapsed(&lines, run, &shut), shut);
     }
 
     #[test]

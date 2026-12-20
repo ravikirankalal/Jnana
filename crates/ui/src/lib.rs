@@ -48,7 +48,7 @@ pub use system::{
     InfoMark, RunBand, RunHead, RunMark, RunPart, SLOT_SECS, SectionHeader, SettingGroup, SettingRow, Stamp, StatusDot, MarkKind, MarkShape, StateMark, tabular_figures, StatusHeader, StepRail, Tone, YouMark, divider,
     CountBadge, REVEAL_IN, REVEAL_INTENT, REVEAL_OUT, RevealLabel, ColumnHeader, MarkWords, SortMark, mark_words,
     DOCKED_CONTEXT, DOCKED_DEFAULT, DOCKED_MIN, DockedPanel, DockedSplit, docked_split, NO_OTHER_VIEWS, ValueFooter, ValueRow, ValueState, ViewRow,
-    ViewsFooter, ViewsHeading, EntryKind, KindMark, FormField, ProgressBar, Tag,
+    ViewsFooter, ViewsHeading, EntryKind, KindMark, FormField, ProgressBar, Tag, AgentLine, LineWho, RailPart, RailTone,
 };
 pub use query_row::{QueryMark, QueryRow, RunTick, full_text as query_full_text};
 pub use sql_hl::compact as compact_sql;

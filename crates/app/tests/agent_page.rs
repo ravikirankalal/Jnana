@@ -150,8 +150,7 @@ fn the_list_is_flat_with_marks_breaks_and_reasons_in_the_detail(cx: &mut TestApp
             assert!(w.try_find(format!("agent-entry-{ix}")).is_some(), "entry {ix} drawn");
         }
         assert_eq!(w.find("agent-entry-0").label(), Some("Count 1"), "a row says its query's name");
-        let codex = w.find_all_by_role(gpui_kit::Role::Image).iter().filter(|e| e.label() == Some("Codex")).count();
-        assert!(w.try_find("agent-entry-2-mark").is_some() && codex >= 1, "Codex's refusal leads with its own mark");
+        assert!(w.try_find("agent-entry-2-mark").is_none() && w.try_find("agent-entry-2-who").is_none(), "the agent is implied: no mark on its rows");
         assert!(has(w, "Refused"), "it says it was refused: {all:?}");
         assert_eq!(w.find("agent-break-7").label(), Some("12 min later"), "the break between steps 5 and 6");
         assert!(has(w, "Claude Code connected"), "the presence line, one line: {all:?}");
@@ -357,7 +356,7 @@ fn jnanas_automatic_commit_and_rollback_are_its_own_rows(cx: &mut TestAppContext
         let all = labels(w);
         assert_eq!(w.find(format!("agent-entry-{commit}")).label(), Some("Committed “Mark paid”"), "Jnana's commit: {all:?}");
         // ✓✓ alone; assistive tech hears it in full.
-        assert_eq!(w.find(format!("agent-entry-{commit}-commit")).label(), Some(format!("Autocommitted · Jnana committed it on {AGENT}’s Autocommit").as_str()), "its state: {all:?}");
+        assert_eq!(w.find(format!("agent-entry-{commit}-outcome")).label(), Some(format!("Autocommitted · Jnana committed it on {AGENT}’s Autocommit").as_str()), "its state: {all:?}");
         assert_eq!(w.find(format!("agent-entry-{rollback}")).label(), Some("Rolled back the open transaction"), "Jnana's rollback: {all:?}");
         assert!(has(w, "Rolled back"), "its state: {all:?}");
     });
@@ -567,6 +566,34 @@ fn a_run_head_lists_its_statements_as_icons_in_order(cx: &mut TestAppContext) {
     ui.look(cx, |w, _| assert!(w.try_find("agent-run-c85-step-1-word").is_none(), "no word for a dot"));
 }
 
+/// Board "agent-kinds-run" (20 Dec): a run head ends in a chevron button and
+/// a click on the head folds the run's steps to the head alone; the strip
+/// still says how every step went; another click opens them again.
+#[gpui_kit::test]
+fn a_run_head_folds_and_unfolds_its_steps(cx: &mut TestAppContext) {
+    let ui = boot(cx);
+    agent_on(cx);
+    code_run(cx, 90, "Check the refunds", &[1, 2], Some("completed"));
+    push(cx, vec![step_with(1, "1 row"), step_with(2, "failed")]);
+    let first = entry_where(cx, |e| e.step == Some(1));
+    ui.look(cx, |w, _| {
+        assert_eq!(w.find("agent-run-c90-toggle").label(), Some("Collapse 2 steps"));
+        assert_eq!(w.find("agent-run-c90-toggle").role(), Some(gpui_kit::Role::Button), "a real control");
+        assert!(w.try_find(format!("agent-entry-{first}")).is_some(), "the steps show");
+    });
+    ui.click(cx, "agent-run-c90-toggle");
+    ui.look(cx, |w, _| {
+        assert_eq!(w.find("agent-run-c90-toggle").label(), Some("Expand 2 steps"));
+        assert!(w.try_find(format!("agent-entry-{first}")).is_none(), "folded to the head");
+        assert_eq!(w.find("agent-run-c90-step-2").label(), Some("Step 2 · Failed"), "the strip still says how each step went");
+    });
+    ui.click(cx, "agent-run-c90");
+    ui.look(cx, |w, _| {
+        assert_eq!(w.find("agent-run-c90-toggle").label(), Some("Collapse 2 steps"));
+        assert!(w.try_find(format!("agent-entry-{first}")).is_some(), "a click on the head opens it again");
+    });
+}
+
 /// ST24 (14 Dec): a run head carries the code-mode mark (braces and play,
 /// "Code run"), not the agent mark; its steps' rows keep the agent's.
 #[gpui_kit::test]
@@ -606,45 +633,33 @@ fn a_long_run_shows_plus_n_and_an_early_end_says_so(cx: &mut TestAppContext) {
     });
 }
 
-/// ST17–ST19: a commit is ✓✓ alone; hover opens its word in place (no
-/// tooltip), leaving closes it: over 120 ms, at once under Reduce motion.
+/// Boards "agent-kinds-list/-run": a commit is its tick alone at the row's
+/// right edge; its word is the icon's label (and hover tooltip), never drawn;
+/// no clock is drawn on any row.
 #[gpui_kit::test]
-fn a_commits_word_opens_on_hover_and_closes_on_leave(cx: &mut TestAppContext) {
+fn a_commits_outcome_is_an_icon_whose_word_is_its_label(cx: &mut TestAppContext) {
     let ui = boot(cx);
     agent_on(cx);
     push(cx, vec![step_with(1, "committed automatically"), step_with(2, "1 row")]);
     let commit = entry_where(cx, |e| e.step == Some(1));
     let other = entry_where(cx, |e| e.step == Some(2));
-    let icon = format!("agent-entry-{commit}-commit");
-    let word = format!("{icon}-word");
     ui.look(cx, |w, _| {
+        let icon = format!("agent-entry-{commit}-outcome");
         assert_eq!(w.find(icon.clone()).label(), Some(format!("Autocommitted · Jnana committed it on {AGENT}’s Autocommit").as_str()));
-        assert!(w.try_find(word.clone()).is_none(), "at rest: the icon alone");
-        assert!(!labels(w).iter().any(|l| l == "Autocommitted"), "no word at rest");
+        assert!(w.within(icon.clone()).try_find("state-mark-autocommitted").is_some(), "the light yellow tick");
+        assert!(!labels(w).iter().any(|l| l == "Autocommitted"), "no word drawn");
+        assert!(w.try_find(format!("{icon}-word")).is_none(), "nothing opens in place any more");
+        // No outcome: the muted clock fills the icon column, never announced.
+        assert!(w.try_find(format!("agent-entry-{other}-outcome")).is_none());
+        assert!(w.within(format!("agent-entry-{other}")).try_find("state-mark-filler").is_some(), "the filler keeps the last column an icon");
+        assert!(w.try_find(format!("agent-entry-{commit}-at")).is_none(), "no clock drawn");
     });
-    ui.act(cx, |window, cx| window.hover(icon.clone(), cx));
-    ui.look(cx, |w, _| assert_eq!(w.find(word.clone()).label(), Some("Autocommitted"), "hover: its word, in place"));
-    // Leaving: it closes over 120 ms, then is gone.
-    ui.act(cx, |window, cx| window.hover(format!("agent-entry-{other}-what"), cx));
-    ui.look(cx, |w, _| assert!(w.try_find(word.clone()).is_some(), "closing"));
-    cx.executor().advance_clock(std::time::Duration::from_millis(150));
-    cx.run_until_parked();
-    ui.look(cx, |w, _| assert!(w.try_find(word.clone()).is_none(), "closed"));
-    // Under Reduce motion it goes at once.
-    cx.update(|cx| cx.set_reduce_motion(true));
-    ui.act(cx, |window, cx| window.hover(icon.clone(), cx));
-    ui.look(cx, |w, _| assert!(w.try_find(word.clone()).is_some()));
-    ui.act(cx, |window, cx| window.hover(format!("agent-entry-{other}-what"), cx));
-    ui.look(cx, |w, _| assert!(w.try_find(word.clone()).is_none(), "at once"));
-    // Focus (the selected row) opens it too.
-    select(cx, commit);
-    ui.look(cx, |w, _| assert!(w.try_find(word.clone()).is_some(), "the selected row's commit says its word"));
 }
 
-/// ST18/ST21: a run's steps sit one who column (20 px) in, their number
-/// under the head's title, their fill from the indent; other rows flush.
+/// Board "agent-kinds-run": a run's steps share the head's columns (no
+/// indent, no number, no mark of their own) like every other row.
 #[gpui_kit::test]
-fn a_runs_steps_sit_one_indent_in_and_other_rows_stay_flush(cx: &mut TestAppContext) {
+fn a_runs_steps_share_the_head_columns_and_other_rows_too(cx: &mut TestAppContext) {
     let ui = boot(cx);
     agent_on(cx);
     code_run(cx, 14, "Find late refunds", &[1, 2], Some("completed"));
@@ -654,19 +669,11 @@ fn a_runs_steps_sit_one_indent_in_and_other_rows_stay_flush(cx: &mut TestAppCont
     select(cx, inside);
     ui.look(cx, |w, _| {
         let left = |id: String| f32::from(w.find(id).bounds().left());
-        // The who column: the mark's column and its gap (1.25 rem; 20 px at
-        // a 16 px rem), measured on the flush row as mark + gap.
-        let indent = left(format!("agent-entry-{inside}-fill")) - left(format!("agent-entry-{flush}-fill"));
-        // Board "agent-kinds": the glyph's column leads the row now, and who
-        // sits beside the clock.
-        let who = left(format!("agent-entry-{flush}-what")) - left(format!("agent-entry-{flush}-kind"));
-        assert!(indent > 0. && (indent - who).abs() < 0.5, "one glyph column in: {indent} vs {who}");
         assert!((left(format!("agent-entry-{inside}")) - left(format!("agent-entry-{flush}"))).abs() < 0.5, "the row itself spans the panel");
-        // A step's number sits in the run's indent, and its glyph one column
-        // after it: number, glyph, title.
-        let n = left(format!("agent-entry-{inside}-n"));
-        let glyph = left(format!("agent-entry-{inside}-kind"));
-        assert!((glyph - n - who).abs() < 0.5, "the glyph follows the step number: {n} then {glyph}");
+        assert!((left(format!("agent-entry-{inside}-kind")) - left(format!("agent-entry-{flush}-kind"))).abs() < 0.5, "a step's glyph stands in the same column");
+        assert!((left(format!("agent-entry-{inside}-what")) - left(format!("agent-entry-{flush}-what"))).abs() < 0.5, "and its words start in the same place");
+        assert!(w.try_find(format!("agent-entry-{inside}-n")).is_none(), "no step number is drawn");
+        assert!(w.find(format!("agent-entry-{inside}-line")).label().is_some_and(|l| l.starts_with("Step ")), "the step number is still announced");
     });
 }
 
@@ -679,7 +686,7 @@ fn waiting_draws_two_bars_not_a_ring(cx: &mut TestAppContext) {
     push(cx, vec![Entry { tag: Some("waiting".into()), outcome: None, ..step(1, "hold the late orders") }]);
     let ix = entry_where(cx, |e| e.step == Some(1));
     ui.look(cx, |w, _| {
-        assert!(w.find(format!("agent-entry-{ix}-state")).label().is_some_and(|l| l.contains("Waiting for you")), "{:?}", labels(w));
+        assert!(w.find(format!("agent-entry-{ix}-outcome")).label().is_some_and(|l| l.contains("Waiting for you")), "{:?}", labels(w));
         assert!(w.try_find("state-mark-waiting").is_some(), "the two bars");
         assert!(w.try_find("state-mark-uncommitted").is_none() && w.try_find("state-mark-in-transaction").is_none(), "no ring");
     });
@@ -700,8 +707,8 @@ fn a_running_row_offers_stop_after_two_seconds(cx: &mut TestAppContext) {
     let ix = entry_where(cx, |e| e.step == Some(1));
     ui.act(cx, |window, cx| window.hover(format!("agent-entry-{ix}-what"), cx));
     ui.look(cx, |w, _| {
-        assert!(w.find(format!("agent-entry-{ix}-state")).label().is_some_and(|l| l.starts_with("Running · ")), "{:?}", labels(w));
-        assert!(w.within(format!("agent-entry-{ix}-state")).try_find("state-mark-running").is_some(), "the row's spinner");
+        assert!(w.find(format!("agent-entry-{ix}-outcome")).label().is_some_and(|l| l.starts_with("Running · ")), "{:?}", labels(w));
+        assert!(w.within(format!("agent-entry-{ix}-outcome")).try_find("state-mark-running").is_some(), "the row's spinner");
         assert!(w.try_find(format!("agent-entry-{ix}-stop")).is_none(), "not before 2 s");
     });
     ui.act(cx, |_, cx| terminal.update(cx, |t, _| t.age_running_for_test(std::time::Duration::from_millis(2_500))));
@@ -711,9 +718,9 @@ fn a_running_row_offers_stop_after_two_seconds(cx: &mut TestAppContext) {
     cx.run_until_parked();
     assert!(!terminal.read_with(cx, |t, _| t.is_running()), "Stop cancelled that statement");
     ui.look(cx, |w, _| {
-        let said = w.find(format!("agent-entry-{ix}-state")).label().unwrap_or_default().to_string();
+        let said = w.find(format!("agent-entry-{ix}-outcome")).label().unwrap_or_default().to_string();
         assert!(!said.contains("Running") && said.contains("Not run"), "its end state: {said}");
-        assert!(w.within(format!("agent-entry-{ix}-state")).try_find("state-mark-running").is_none(), "the spinner gave way");
+        assert!(w.within(format!("agent-entry-{ix}-outcome")).try_find("state-mark-running").is_none(), "the spinner gave way");
     });
 }
 
@@ -739,8 +746,8 @@ fn a_run_of_only_reads_has_its_head(cx: &mut TestAppContext) {
         assert!(w.try_find("agent-run-c135").is_some(), "its head: {:?}", labels(w));
         assert!(w.try_find("agent-run-c135-step-1").is_none(), "a read has no strip icon");
         let head = w.find("agent-run-c135").bounds();
-        let row = w.find(format!("agent-entry-{ix}-fill")).bounds();
-        assert!(row.origin.x > head.origin.x, "the read sits under its head");
+        let row = w.find(format!("agent-entry-{ix}")).bounds();
+        assert!(row.origin.y >= head.origin.y + head.size.height - px(1.) && row.origin.x == head.origin.x, "the read sits under its head, on its columns");
     });
 }
 
@@ -767,8 +774,8 @@ fn a_running_step_sits_under_its_run_head_while_it_runs(cx: &mut TestAppContext)
         assert_eq!(w.find("agent-run-c132-step-1").label(), Some("Step 1 · Running"), "in the strip, running");
         assert!(w.within("agent-run-c132-step-1").try_find("state-mark-running").is_some(), "the strip's icon turns");
         let head = w.find("agent-run-c132").bounds();
-        let row = w.find(format!("agent-entry-{ix}-fill")).bounds();
-        assert!(row.origin.x > head.origin.x, "the step is indented under its head");
+        let row = w.find(format!("agent-entry-{ix}")).bounds();
+        assert!(row.origin.y >= head.origin.y + head.size.height - px(1.) && row.origin.x == head.origin.x, "the step is under its head, on its columns");
     });
 }
 
@@ -1078,8 +1085,8 @@ fn your_own_runs_in_an_agent_terminal_show_as_they_start(cx: &mut TestAppContext
     ui.look(cx, |w, _| {
         assert!(w.try_find(format!("agent-entry-{agents}")).is_some(), "the agent's step");
         assert!(w.try_find(format!("agent-entry-{yours}")).is_some(), "your own run, as it starts: {:?}", labels(w));
-        assert!(w.try_find(format!("agent-entry-{yours}-mark")).is_some(), "with the You badge");
-        assert!(w.try_find(format!("agent-entry-{yours}-state")).is_some(), "and its state (running): {:?}", labels(w));
+        assert!(w.try_find(format!("agent-entry-{yours}-who")).is_some(), "with the You badge");
+        assert!(w.try_find(format!("agent-entry-{yours}-outcome")).is_some(), "and its state (running): {:?}", labels(w));
     });
 }
 
