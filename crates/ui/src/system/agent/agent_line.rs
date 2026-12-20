@@ -17,7 +17,7 @@ use gpui_kit::base::TestSupportExt as _;
 use gpui_kit::component::{ActiveTheme as _, Icon, Sizable as _, h_flex, v_flex};
 use gpui_kit::{App, FontWeight, InteractiveElement as _, IntoElement, ParentElement as _, RenderOnce, Role, SharedString, StatefulInteractiveElement as _, Styled as _, Window, div, prelude::FluentBuilder as _, rems};
 
-use crate::system::{AgentMark, EntryKind, KindMark, MarkKind, StateMark, YouMark, tabular_figures};
+use crate::system::{EntryKind, KindMark, MarkKind, StateMark, YouMark, tabular_figures};
 use crate::{Accent, AppIcon};
 
 /// Where a row sits in its transaction's line, read down the list (newest
@@ -190,7 +190,9 @@ impl RenderOnce for AgentLine {
         let id = self.id;
         let who: Option<gpui_kit::AnyElement> = match (&self.who, self.step) {
             (_, Some(_)) => None,
-            (LineWho::Agent(name), None) => Some(AgentMark::new(format!("{id}-who"), name.clone()).xsmall().into_any_element()),
+            // The agent is implied: its rows carry no mark, only the user's
+            // (and Jnana's own) are marked.
+            (LineWho::Agent(_), None) => None,
             (LineWho::You, None) => Some(YouMark::new(format!("{id}-who")).xsmall().into_any_element()),
             (LineWho::Jnana, None) => Some(Icon::new(AppIcon::Agent).xsmall().text_color(theme.muted_foreground).into_any_element()),
         };
@@ -377,17 +379,17 @@ mod tests {
         harness::look(cx, window, |window, _| {
             let words = window.find("a-what").bounds();
             let kind = window.find("a-kind").bounds();
-            let who = window.find("a-who").bounds();
             let ms = window.find("b-ms").bounds();
             let b_who = window.find("b-who").bounds();
+            let b_words = window.find("b-what").bounds();
             assert!(kind.right() <= words.left(), "the kind leads");
-            assert!(words.right() <= who.left(), "who after the words");
+            assert!(b_words.right() <= b_who.left(), "the user's mark follows the words");
             assert!(b_who.right() <= ms.left(), "the time taken follows who, where the clock was");
             assert!(window.try_find("a-at").is_none() && window.try_find("b-at").is_none(), "no clock is drawn");
             assert_eq!(window.find("a-kind").label(), Some("Ran a file"));
-            assert_eq!(window.find("a-who").label(), Some("LedgerBot"));
+            assert!(window.try_find("a-who").is_none(), "the agent is implied: no mark on its rows");
             assert_eq!(window.find("b-who").label(), Some("You"));
-            assert_eq!(window.find("a-who").role(), Some(Role::Image));
+            assert_eq!(window.find("b-who").role(), Some(Role::Image));
         });
     }
 
@@ -452,9 +454,8 @@ mod tests {
         let window = harness::mount(cx, |_, _| column());
         harness::look(cx, window, |window, _| {
             let words = window.find("a-what").bounds();
-            let who = window.find("a-who").bounds();
             let outcome = window.find("a-outcome").bounds();
-            assert!(outcome.left() >= who.right() && outcome.top() < words.bottom(), "on the first line, after who");
+            assert!(outcome.left() >= words.right() && outcome.top() < words.bottom(), "on the first line, after the words");
             assert!(window.try_find("b-outcome").is_none(), "no outcome, no icon");
             assert_eq!(window.find("a-outcome").label(), Some("Failed"));
             assert_eq!(window.find("d-outcome").label(), Some("Committed"), "named for assistive tech");
