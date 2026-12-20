@@ -157,7 +157,7 @@ impl TerminalTab {
         let unmeasured = running.answered.saturating_sub(server).saturating_sub(p.total());
         let frame = self.frame_began.get().map(|t| t.elapsed()).unwrap_or_default();
         log::warn!(
-            "terminal slow block #{}: overhead {:.0} ms of {:.0} ms (server {:.0}) = before_send {:.0} + connecting {:.0} + lock_wait {:.0} + db_layer {:.0} + settling {:.0} + window_wait {:.0} + unmeasured {:.0} + after_answer {:.0} (of which taking the result {:.0}); last frame began {:.0} ms ago; rows {}",
+            "terminal slow block #{}: overhead {:.0} ms of {:.0} ms (server {:.0}) = before_send {:.0} + connecting {:.0} + lock_wait {:.0} + db_layer {:.0} + settling {:.0} + window_wait {:.0} + unmeasured {:.0} + after_answer {:.0} (of which taking the result {:.0}, the notices trip to the db thread {:.0}); last frame began {:.0} ms ago; rows {}",
             running.block,
             ms(overhead),
             ms(waited),
@@ -171,10 +171,19 @@ impl TerminalTab {
             ms(unmeasured),
             ms(after),
             ms(running.taking),
+            ms(p.follow_up),
             ms(frame),
             running.rows,
         );
         self.finished_at.set(Some((running.block, Instant::now())));
+    }
+
+    /// Adds the time block `id`'s run spent reading what its statement left
+    /// (notices, warnings, DBMS_OUTPUT) after the answer.
+    pub(super) fn add_follow_up(&mut self, id: u64, spent: Duration) {
+        if let Some(r) = self.running.as_mut().filter(|r| r.block == id) {
+            r.phases.follow_up += spent;
+        }
     }
 
     /// Adds the time block `id`'s run waited for the connection to open.

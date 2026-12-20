@@ -271,7 +271,11 @@ async fn run_sql(
                     match meta {
                         Meta::ServerOutput => {
                             let s = session.clone();
+                            // A second trip to the db thread and back, after
+                            // the answer: timed, so its wait is named.
+                            let trip = Instant::now();
                             let read = on_db(this, cx, async move { console::server_output(&s).await }).await?;
+                            this.update(cx, |t, _| t.add_follow_up(id, trip.elapsed())).ok()?;
                             let shown = this.update(cx, |t, _| read.ok().and_then(|l| t.console.server_output(l))).ok()?;
                             if let Some(text) = shown {
                                 let mut above: Vec<Line> = text.lines().map(|l| messages::server_line(engine, l)).collect();
@@ -300,7 +304,10 @@ async fn run_sql(
                         }
                         other => {
                             let (s, f) = (session.clone(), this.read_with(cx, |t, _| t.console.formatter()).ok()?);
-                            if let Ok(text) = on_db(this, cx, async move { console::describe(&s, &other, &f).await }).await?
+                            let trip = Instant::now();
+                            let described = on_db(this, cx, async move { console::describe(&s, &other, &f).await }).await?;
+                            this.update(cx, |t, _| t.add_follow_up(id, trip.elapsed())).ok()?;
+                            if let Ok(text) = described
                                 && !text.is_empty()
                             {
                                 lines.extend(text.lines().map(Line::out));

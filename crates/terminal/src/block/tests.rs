@@ -460,7 +460,7 @@ fn a_long_wait_says_where_it_went() {
     let t = RunTiming { server: Some(ms(40)), before_send: ms(10), answered: ms(24_140), rows: 7000, ..RunTiming::default() };
     assert_eq!(t.words(ms(24_300)).as_deref(), Some("40 ms on the server · 24.1 s between send and answer, not measured further"));
     // With the run's timestamps the wait is named by what it was.
-    let phases = RunPhases { lock_wait: ms(0), db_extra: ms(20), settling: ms(2), window_wait: ms(300) };
+    let phases = RunPhases { lock_wait: ms(0), db_extra: ms(20), settling: ms(2), window_wait: ms(300), ..RunPhases::default() };
     let t = RunTiming { server: Some(ms(4)), before_send: ms(1), answered: ms(326), phases, rows: 5, ..RunTiming::default() };
     assert_eq!(t.words(ms(330)).as_deref(), Some("4 ms on the server · 300 ms waiting for the window"));
     let t = RunTiming { server: Some(ms(40)), before_send: ms(5), answered: ms(60), rows: 7000, ..RunTiming::default() };

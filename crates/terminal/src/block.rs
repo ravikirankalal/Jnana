@@ -1216,10 +1216,15 @@ pub struct RunPhases {
     /// The answer was sent, and the window took it up this much later: the
     /// UI thread was busy with something else.
     pub window_wait: Duration,
+    /// After the answer: reading what the statement left on the connection
+    /// (PostgreSQL's notices, mysql's warnings, Oracle's DBMS_OUTPUT), a
+    /// second trip to the db thread and back. Not part of the time from
+    /// send to answer, so not in [`RunPhases::total`].
+    pub follow_up: Duration,
 }
 
 impl RunPhases {
-    /// Their sum.
+    /// The sum of the parts between a send and its answer's arrival.
     pub fn total(&self) -> Duration {
         self.lock_wait + self.db_extra + self.settling + self.window_wait
     }
@@ -1264,7 +1269,10 @@ impl RunTiming {
         let lead: Vec<String> = held.into_iter().chain(connecting).collect();
         let Some(server) = self.server else { return (!lead.is_empty()).then(|| lead.join(" · ")) };
         let gap = ran.saturating_sub(server);
-        if !worth_naming(gap, waited) {
+        // A measured wait of 50 ms or more is always named, however small
+        // a share of the whole.
+        let named = |part: Duration| part >= Duration::from_millis(50);
+        if !worth_naming(gap, waited) && !named(self.phases.window_wait) && !named(self.phases.follow_up) {
             let mut parts = lead;
             parts.push(format!("{} on the server", crate::prompt::duration(server)));
             return (parts.len() > 1).then(|| parts.join(" · "));
@@ -1275,7 +1283,7 @@ impl RunTiming {
         // run's timestamps measured, and what they did not is said so.
         let p = self.phases;
         let unmeasured = self.answered.saturating_sub(server).saturating_sub(p.total());
-        let showing = waited.saturating_sub(self.connecting).saturating_sub(self.before_send).saturating_sub(self.answered);
+        let showing = waited.saturating_sub(self.connecting).saturating_sub(self.before_send).saturating_sub(self.answered).saturating_sub(p.follow_up);
         let mut parts = lead;
         parts.push(format!("{} on the server", crate::prompt::duration(server)));
         if worth_naming(self.before_send, waited) {
@@ -1287,8 +1295,9 @@ impl RunTiming {
             (p.settling, "settling the connection"),
             (p.window_wait, "waiting for the window"),
             (unmeasured, "between send and answer, not measured further"),
+            (p.follow_up, "reading the statement's notices from the server"),
         ] {
-            if worth_naming(part, waited) {
+            if worth_naming(part, waited) || named(part) {
                 parts.push(format!("{} {what}", crate::prompt::duration(part)));
             }
         }
