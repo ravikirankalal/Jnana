@@ -37,6 +37,18 @@ pub const LINE: Board = Board {
     render: line,
 };
 
+pub const NARROW: Board = Board {
+    id: "terminal-line-narrow",
+    phase: "25",
+    title: "Terminal tab: the same blocks in a narrow tab",
+    note: "The two blocks of terminal-line in a 430 px tab (today's under-90-columns case, which folds the margin into one meta line above the block). Nothing folds any more: the first line keeps its order, the right edge (time, time taken, outcome icon) never shrinks, and the name gives way first, ending in an ellipsis, then the agent's reason (the agent's block shows the reason cut off entirely at this width). The statement wraps under its ❯ as it does today; the result is clipped at the edge here (the live one scrolls sideways, as today). \
+           Decision for approval: at this width the time finished could also drop, leaving the time taken and the icon; it is kept here because it takes only 3.5 rem.",
+    entry_points: OPENS,
+    size: (430., 560.),
+    root: "terminal-line-narrow",
+    render: narrow,
+};
+
 /// The editor's line-number colour is fainter than muted text; this is the
 /// nearest token for the board.
 fn rule(cx: &App) -> Hsla {
@@ -293,6 +305,13 @@ fn block(b: &Block, cx: &App) -> AnyElement {
         .child(query(b, cx))
         .child(result(b, cx))
         .into_any_element()
+}
+
+fn narrow(_: &mut Window, cx: &mut App) -> AnyElement {
+    // Ids carry their own prefix, so both boards can be open in one session.
+    const MINE_N: Block = Block { id: "tln-you", name: "Close small refunds from before the new year", ..MINE };
+    const THEIRS_N: Block = Block { id: "tln-agent", ..THEIRS };
+    v_flex().id(NARROW.root).w_full().child(block(&MINE_N, cx)).child(block(&THEIRS_N, cx)).test_support().into_any_element()
 }
 
 fn line(_: &mut Window, cx: &mut App) -> AnyElement {
