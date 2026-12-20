@@ -15,7 +15,7 @@ use gpui_kit::base::TestSupportExt as _;
 use gpui_kit::component::{ActiveTheme as _, Sizable as _, h_flex, v_flex};
 use gpui_kit::{AnyElement, App, FontWeight, HighlightStyle, Hsla, InteractiveElement as _, IntoElement, ParentElement as _, Role, SharedString, StatefulInteractiveElement as _, Styled as _, StyledText, Window, div, rems};
 use jnana_ui::system::{MarkKind, StateMark, YouMark};
-use jnana_ui::{Accent, AgentMark, tabular_figures};
+use jnana_ui::{Accent, AgentMark, AppIcon, IconButton, tabular_figures};
 
 use crate::{Board, EntryPoint};
 
@@ -28,7 +28,8 @@ pub const LINE: Board = Board {
     id: "terminal-line",
     phase: "25",
     title: "Terminal tab: one block, status on its first line",
-    note: "Two blocks of the Terminal tab, yours and an agent's. The left margin is gone: its who, time, duration and state move onto the block's first line, the way the Agent panel's rows carry them. First line, left to right: the who mark (the person for your statements, the agent's bot for an agent's; no name written, the icon's label and hover say who), the query's name in semibold with the agent's reason after it, muted; then packed against the right edge: the time it finished (muted), the time taken (the run-time blue), and the outcome as an icon alone (Committed, Read), its word on hover. Below, the statement (mono, the SQL colours, a faint ❯) and the result on the title bar's surface use the full width, so a wide result gains the margin's 132 px. \
+    note: "Three invisible lines hold the whole block: (1) the icon line at the left: the who mark, the statement's ❯ and the result surface's left edge; (2) the text line: the query's name, the statement and the result's text all start on it; (3) the right edge: the time, the time taken and the outcome icon end on it, and so does the result surface. \
+           Two blocks of the Terminal tab, yours and an agent's. The left margin is gone: its who, time, duration and state move onto the block's first line, the way the Agent panel's rows carry them. First line, left to right: the who mark (the person for your statements, the agent's bot for an agent's; no name written, the icon's label and hover say who), the query's name in semibold with the agent's reason after it, muted; then packed against the right edge: the time it finished (muted), the time taken (the run-time blue), and the outcome as an icon alone (Committed, Read), its word on hover. Below, the statement (mono, the SQL colours, a faint ❯) and the result on the title bar's surface use the full width, so a wide result gains the margin's 132 px. \
            Changed from today: no margin column; no state word drawn (it was always shown; now on hover, as in the Agent panel); no ◷ before the time taken; the agent's name is not written on every block (the bot mark is its mark; its name is the mark's label). Not drawn: the selected block's bar (Open in grid, ⋯), the result's copy button on hover, the transaction rail in the gutter, the commit bar, and the other states (running, failed, refused, not run). \
            Decisions for approval: (1) the time finished stays on the first line, as asked (the Agent panel dropped it); (2) the narrow layout (under 90 columns), which today folds the margin into one meta line above the block, no longer needs that line.",
     entry_points: OPENS,
@@ -221,7 +222,10 @@ fn query(b: &Block, cx: &App) -> AnyElement {
                 .w_full()
                 .items_start()
                 .text_color(theme.foreground)
-                .child(div().flex_none().whitespace_nowrap().text_color(rule(cx)).child(if i == 0 { "❯ " } else { "  " }))
+                .gap_1()
+                // The ❯ stands in the same 1 rem column, centred, as the who
+                // mark of the first line, so the two share one vertical line.
+                .child(div().flex_none().w(rems(1.)).flex().justify_center().whitespace_nowrap().text_color(rule(cx)).child(if i == 0 { "❯" } else { "" }))
                 .child(div().flex_1().min_w_0().child(StyledText::new(text.to_string()).with_highlights(spans(text, &tokens))))
         }))
         .into_any_element()
@@ -277,7 +281,11 @@ fn result(b: &Block, cx: &App) -> AnyElement {
         .child(
             v_flex()
                 .items_start()
-                .px_3()
+                // The result's text starts on the text line (the name's and
+                // the statement's): 1 rem column + 0.25 rem gap, less the
+                // surface's 1 px border.
+                .pl(rems(1.1833))
+                .pr_3()
                 .py(rems(0.4))
                 .font_family(theme.mono_font_family.clone())
                 .text_size(theme.mono_font_size)
@@ -307,13 +315,50 @@ fn block(b: &Block, cx: &App) -> AnyElement {
         .into_any_element()
 }
 
-fn narrow(_: &mut Window, cx: &mut App) -> AnyElement {
+/// The board's one switch: draws the three invisible lines over the blocks
+/// (off at first), so the alignment can be checked by eye. The lines are the
+/// board's own aid, not part of the screen it specifies.
+fn guided(root: &'static str, blocks: Vec<AnyElement>, window: &mut Window, cx: &mut App) -> AnyElement {
+    let on = window.use_keyed_state(SharedString::from(format!("{root}-guides")), cx, |_, _| false);
+    let shown = *on.read(cx);
+    let theme = cx.theme();
+    let guide = |id: &'static str, label: &'static str| div().id(SharedString::from(format!("{root}-guide-{id}"))).test_support().role(Role::Image).aria_label(label).absolute().top_0().bottom_0().w(gpui_kit::px(1.)).bg(theme.danger.opacity(0.55));
+    let toggle = IconButton::in_bar(format!("{root}-guides-toggle"), AppIcon::Format, if shown { "Hide alignment lines" } else { "Show alignment lines" })
+        .pressed(shown)
+        .on_click({
+            let on = on.clone();
+            move |_, _, cx| on.update(cx, |v, cx| {
+                *v = !*v;
+                cx.notify();
+            })
+        });
+    v_flex()
+        .id(root)
+        .w_full()
+        .child(h_flex().w_full().justify_end().px_4().py_1().child(toggle))
+        .child(
+            div()
+                .relative()
+                .w_full()
+                .child(v_flex().w_full().children(blocks))
+                // Icon line: the centre of the 1 rem icon column (block padding 1 rem).
+                .children(shown.then(|| guide("icons", "Icon line").left(rems(1.5))))
+                // Text line: 1 rem padding + 1 rem column + 0.25 rem gap.
+                .children(shown.then(|| guide("text", "Text line").left(rems(2.25))))
+                // Right edge: the block's 1 rem right padding.
+                .children(shown.then(|| guide("edge", "Right edge").right(rems(1.)))),
+        )
+        .test_support()
+        .into_any_element()
+}
+
+fn narrow(window: &mut Window, cx: &mut App) -> AnyElement {
     // Ids carry their own prefix, so both boards can be open in one session.
     const MINE_N: Block = Block { id: "tln-you", name: "Close small refunds from before the new year", ..MINE };
     const THEIRS_N: Block = Block { id: "tln-agent", ..THEIRS };
-    v_flex().id(NARROW.root).w_full().child(block(&MINE_N, cx)).child(block(&THEIRS_N, cx)).test_support().into_any_element()
+    guided(NARROW.root, vec![block(&MINE_N, cx), block(&THEIRS_N, cx)], window, cx)
 }
 
-fn line(_: &mut Window, cx: &mut App) -> AnyElement {
-    v_flex().id(LINE.root).w_full().child(block(&MINE, cx)).child(block(&THEIRS, cx)).test_support().into_any_element()
+fn line(window: &mut Window, cx: &mut App) -> AnyElement {
+    guided(LINE.root, vec![block(&MINE, cx), block(&THEIRS, cx)], window, cx)
 }
