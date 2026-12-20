@@ -9,8 +9,9 @@
 //! Not here: the rail's panel buttons and the rows' menus, drag and rename
 //! (the screens'), and the rail with the sidebar hidden (decision 15).
 
+use gpui_kit::base::TestSupportExt as _;
 use gpui_kit::component::{ActiveTheme as _, h_flex, v_flex};
-use gpui_kit::{AnyElement, App, InteractiveElement as _, IntoElement, ParentElement as _, SharedString, Styled as _, Window, div, rems};
+use gpui_kit::{AnyElement, App, InteractiveElement as _, IntoElement, ParentElement as _, Role, SharedString, StatefulInteractiveElement as _, Styled as _, Window, div, rems};
 use jnana_db::Environment;
 use jnana_ui::system::{ListRow, SectionHeader, StatusDot, Tone};
 use jnana_ui::{AppIcon, IconButton, environment_color};
@@ -63,7 +64,21 @@ fn row(id: &'static str, name: &'static str, env: Environment, live: bool, selec
     let line = ListRow::new(id, name)
         .selected(selected)
         .after_title(div().min_w_0().truncate().text_xs().text_color(environment_color(env, theme)).child(env.label()));
-    if live { line.trailing(StatusDot::new(Tone::Success).id(SharedString::from(format!("{id}-live"))).label("Connected")).into_any_element() } else { line.into_any_element() }
+    let line = if live {
+        line.trailing(
+            div()
+                .id(SharedString::from(format!("{id}-state")))
+                .test_support()
+                .role(Role::Image)
+                .aria_label("Connected")
+                .child(StatusDot::new(Tone::Success).id(SharedString::from(format!("{id}-live"))).label("Connected")),
+        )
+        .into_any_element()
+    } else {
+        line.into_any_element()
+    };
+    // The row's words for the tree: its title carries no label of its own.
+    div().id(SharedString::from(format!("{id}-row"))).test_support().role(Role::Label).aria_label(format!("{name}, {}{}", env.label(), if live { ", connected" } else { ", closed" })).child(line).into_any_element()
 }
 
 fn panel(cx: &App) -> AnyElement {
