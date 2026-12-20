@@ -446,12 +446,27 @@ fn ms(n: u64) -> Duration {
 /// the rest went, by name and size.
 #[test]
 fn a_long_wait_says_where_it_went() {
-    let t = RunTiming { server: Some(ms(40)), before_send: ms(10), answered: ms(24_140), rows: 7000, held: None };
+    let t = RunTiming { server: Some(ms(40)), before_send: ms(10), answered: ms(24_140), rows: 7000, ..RunTiming::default() };
     assert_eq!(t.words(ms(24_300)).as_deref(), Some("40 ms on the server · 24.1 s fetching 7,000 rows"));
-    let t = RunTiming { server: Some(ms(40)), before_send: ms(5), answered: ms(60), rows: 7000, held: None };
+    let t = RunTiming { server: Some(ms(40)), before_send: ms(5), answered: ms(60), rows: 7000, ..RunTiming::default() };
     assert_eq!(t.words(ms(3_065)).as_deref(), Some("40 ms on the server · 3.0 s showing the rows"));
-    let t = RunTiming { server: Some(ms(40)), before_send: ms(2_000), answered: ms(45), rows: 1, held: None };
+    let t = RunTiming { server: Some(ms(40)), before_send: ms(2_000), answered: ms(45), rows: 1, ..RunTiming::default() };
     assert_eq!(t.words(ms(2_050)).as_deref(), Some("40 ms on the server · 2.0 s before it was sent"));
+}
+
+/// A run that waited for its connection says so by name; "before it was
+/// sent" is only what is left, and a run that never waited says neither,
+/// whatever an earlier statement waited (its time is not carried over).
+#[test]
+fn a_wait_for_the_connection_is_named_not_called_before_it_was_sent() {
+    let t = RunTiming { server: Some(ms(1)), connecting: ms(33_300), before_send: ms(4), answered: ms(2), rows: 1, ..RunTiming::default() };
+    assert_eq!(t.words(ms(33_310)).as_deref(), Some("33.3 s waiting for the connection to open · 1 ms on the server"));
+    let t = RunTiming { server: Some(ms(1)), connecting: ms(5_000), before_send: ms(1_500), answered: ms(2), rows: 1, ..RunTiming::default() };
+    assert_eq!(t.words(ms(6_510)).as_deref(), Some("5.0 s waiting for the connection to open · 1 ms on the server · 1.5 s before it was sent"));
+    let t = RunTiming { server: Some(ms(1)), before_send: ms(2), answered: ms(2), rows: 1, ..RunTiming::default() };
+    assert_eq!(t.words(ms(6)), None, "nothing waited: nothing to say");
+    let t = RunTiming { connecting: ms(2_000), ..RunTiming::default() };
+    assert_eq!(t.words(ms(2_000)).as_deref(), Some("2.0 s waiting for the connection to open"), "no server time: the wait alone");
 }
 
 /// Run 9: a call the app held while you had Preferences open: the
@@ -459,9 +474,9 @@ fn a_long_wait_says_where_it_went() {
 #[test]
 fn a_held_call_says_what_it_waited_for() {
     let held = Some((ms(7_300), "to close Preferences".to_string()));
-    let t = RunTiming { server: Some(ms(6)), before_send: ms(1), answered: ms(8), rows: 3, held: held.clone() };
+    let t = RunTiming { server: Some(ms(6)), before_send: ms(1), answered: ms(8), rows: 3, held: held.clone(), ..RunTiming::default() };
     assert_eq!(t.words(ms(7_312)).as_deref(), Some("7.3 s waiting for you to close Preferences · 6 ms on the server"));
-    let t = RunTiming { server: Some(ms(6)), before_send: ms(1), answered: ms(2_008), rows: 7000, held };
+    let t = RunTiming { server: Some(ms(6)), before_send: ms(1), answered: ms(2_008), rows: 7000, held, ..RunTiming::default() };
     assert_eq!(t.words(ms(9_312)).as_deref(), Some("7.3 s waiting for you to close Preferences · 6 ms on the server · 2.0 s fetching 7,000 rows"));
     let t = RunTiming { held: Some((ms(7_300), "waiting for you to close Preferences".into())), ..RunTiming::default() };
     assert_eq!(t.words(ms(7_300)).as_deref(), Some("7.3 s waiting for you to close Preferences"), "no server time (a client command): the hold alone");
@@ -471,7 +486,7 @@ fn a_held_call_says_what_it_waited_for() {
 /// there is nothing to add.
 #[test]
 fn a_wait_that_is_the_server_s_time_adds_nothing() {
-    let t = RunTiming { server: Some(ms(40)), before_send: ms(1), answered: ms(42), rows: 3, held: None };
+    let t = RunTiming { server: Some(ms(40)), before_send: ms(1), answered: ms(42), rows: 3, ..RunTiming::default() };
     assert_eq!(t.words(ms(48)), None);
     assert_eq!(RunTiming::default().words(ms(5_000)), None, "a client command: its time is the wait");
     assert_eq!(grouped(7000), "7,000");

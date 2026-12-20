@@ -851,6 +851,76 @@ fn a_held_agent_says_so_and_its_run_counts_the_hold(cx: &mut TestAppContext) {
     });
 }
 
+/// Starts and ends a run of agent block `id` the way a real run does
+/// (`take` of the hold included), returning its stamped block.
+fn run_agent_block(t: &mut TerminalTab, id: u64, setup: impl FnOnce(&mut TerminalTab), cx: &mut gpui_kit::Context<TerminalTab>) -> Block {
+    let mut b = agent_block(id, None);
+    b.run_by = RunBy::Agent;
+    b.mark = Mark::Running;
+    t.blocks.push(b);
+    t.next_block = id + 1;
+    t.start_running(id, gpui_kit::Task::ready(()), cx);
+    setup(t);
+    let running = t.running.take().expect("running");
+    t.stamp_times(&running);
+    t.blocks.last().cloned().expect("the block")
+}
+
+/// The time a statement shows is its own: a later statement never inherits
+/// the wait an earlier one had (a card's wait, a hold), and a refused call
+/// leaves no hold behind for the next one.
+#[gpui_kit::test]
+fn a_statement_never_inherits_an_earlier_statements_wait(cx: &mut TestAppContext) {
+    let (window, tab) = open_tab(cx);
+    tab.update(cx, |t, cx| {
+        t.set_agent(jnana_db::AgentSession { name: "Claude Code".into(), read_only: false, ask_writes: false }, cx);
+        t.set_agent_connected(true, cx);
+        // The write's call was held 27.3 s, then ran with that hold.
+        t.set_agent_held(Some((std::time::Duration::from_millis(27_300), "for you to Allow".into())));
+        t.collab.held_launch = t.collab.held_next.take();
+        let write = run_agent_block(t, 1, |t| t.age_running_for_test(std::time::Duration::from_millis(40)), cx);
+        assert_eq!(write.held, Some(std::time::Duration::from_millis(27_300)));
+        // The very next statement: its clock starts when it is started.
+        let select = run_agent_block(t, 2, |_| {}, cx);
+        assert_eq!(select.held, None, "the earlier hold is not carried over");
+        assert!(select.elapsed < std::time::Duration::from_secs(1), "its own time only: {:?}", select.elapsed);
+        assert_eq!(select.took, None, "nothing waited: nothing to say");
+    });
+    // A call the terminal refuses never leaves its hold for the next run.
+    cx.update_window(window, |_, window, cx| {
+        tab.update(cx, |t, cx| {
+            t.set_agent_held(Some((std::time::Duration::from_millis(27_300), "for you to Allow".into())));
+            assert!(!t.run_as_agent("  ", "r", None, None, window, cx), "an empty statement is refused");
+            assert!(t.collab.held_next.is_none(), "the refused call's hold is gone");
+            assert!(t.collab.held_launch.is_none());
+        })
+    })
+    .expect("the test window is open");
+}
+
+/// A run that waited for its connection names that wait, from its own
+/// start, and "before it was sent" is only the rest.
+#[gpui_kit::test]
+fn a_run_names_its_own_wait_for_the_connection(cx: &mut TestAppContext) {
+    let (_window, tab) = open_tab(cx);
+    tab.update(cx, |t, cx| {
+        let b = run_agent_block(
+            t,
+            1,
+            |t| {
+                t.age_running_for_test(std::time::Duration::from_millis(5_200));
+                t.add_connecting(1, std::time::Duration::from_millis(5_000));
+                if let Some(r) = t.running.as_mut() {
+                    r.sent = Some(std::time::Instant::now());
+                    r.server = Some(std::time::Duration::from_millis(2));
+                }
+            },
+            cx,
+        );
+        assert_eq!(b.took.as_deref(), Some("5.0 s waiting for the connection to open · 2 ms on the server"));
+    });
+}
+
 /// Run 8: an asked statement you changed before Run says so.
 #[test]
 fn an_edited_ask_says_edited_and_run_by_you() {

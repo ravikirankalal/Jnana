@@ -1157,13 +1157,16 @@ mod opt_millis {
 }
 
 /// Run 8: where a run's wait went, measured by the tab: the server's own
-/// time, the wait before its first statement was sent (the connection,
-/// opening a session), the time from each send to its answer arriving
+/// time, the wait before its first statement was sent (`connecting`: the
+/// run waiting for its connection to open; `before_send`: the rest, Jnana's
+/// own time to hand it over), the time from each send to its answer arriving
 /// (the server's, then fetching and decoding the rows), and the rest
-/// (taking the rows in and showing them).
+/// (taking the rows in and showing them). Every part is measured from this
+/// run's own start; the time before it (`held`) is told apart.
 #[derive(Debug, Clone, Default, PartialEq)]
 pub struct RunTiming {
     pub server: Option<Duration>,
+    pub connecting: Duration,
     pub before_send: Duration,
     pub answered: Duration,
     pub rows: usize,
@@ -1205,10 +1208,16 @@ impl RunTiming {
             format!("{} waiting {why}", crate::prompt::duration(*d))
         });
         let ran = waited.saturating_sub(self.held.as_ref().map(|(d, _)| *d).unwrap_or_default());
-        let Some(server) = self.server else { return held };
+        // Its own wait for the connection, named as that, never as a wait
+        // "before it was sent" (that is Jnana's own time to hand it over).
+        let connecting = worth_naming(self.connecting, waited).then(|| format!("{} waiting for the connection to open", crate::prompt::duration(self.connecting)));
+        let lead: Vec<String> = held.into_iter().chain(connecting).collect();
+        let Some(server) = self.server else { return (!lead.is_empty()).then(|| lead.join(" · ")) };
         let gap = ran.saturating_sub(server);
         if !worth_naming(gap, waited) {
-            return held.map(|h| format!("{h} · {} on the server", crate::prompt::duration(server)));
+            let mut parts = lead;
+            parts.push(format!("{} on the server", crate::prompt::duration(server)));
+            return (parts.len() > 1).then(|| parts.join(" · "));
         }
         let waited = ran;
         let rows = match self.rows {
@@ -1217,8 +1226,8 @@ impl RunTiming {
             n => format!(" {} rows", grouped(n)),
         };
         let fetching = self.answered.saturating_sub(server);
-        let showing = waited.saturating_sub(self.before_send).saturating_sub(self.answered);
-        let mut parts: Vec<String> = held.into_iter().collect();
+        let showing = waited.saturating_sub(self.connecting).saturating_sub(self.before_send).saturating_sub(self.answered);
+        let mut parts = lead;
         parts.push(format!("{} on the server", crate::prompt::duration(server)));
         if worth_naming(self.before_send, waited) {
             parts.push(format!("{} before it was sent", crate::prompt::duration(self.before_send)));

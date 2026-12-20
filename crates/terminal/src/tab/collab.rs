@@ -512,6 +512,9 @@ impl TerminalTab {
     /// for the user: the agent's run never clears it (see
     /// [`Self::agent_run_blocked`] for why).
     pub fn run_as_agent(&mut self, text: &str, reason: &str, step: Option<u32>, guest: Option<&str>, window: &mut Window, cx: &mut Context<Self>) -> bool {
+        // The hold belongs to this call alone: taken now, so a call that is
+        // refused below leaves none behind for the next statement to inherit.
+        let held = self.collab.held_next.take();
         if text.trim().is_empty() || self.agent_run_blocked().is_some() || (self.agent.is_none() && guest.is_none()) {
             return false;
         }
@@ -527,7 +530,7 @@ impl TerminalTab {
             self.pin_agent_autocommit(&who, cx);
         }
         // Run 9: the app's hold before this call belongs to this run.
-        self.collab.held_launch = self.collab.held_next.take();
+        self.collab.held_launch = held;
         // WC: the write card's tick, as it showed when the user allowed this
         // statement, decides whether it commits at once; else the agent's mode.
         let ticked = self.collab.tick_for_next_run.take();

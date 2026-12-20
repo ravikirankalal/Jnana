@@ -244,6 +244,10 @@ struct Running {
     /// Run 8: when its first statement was handed to the session (the
     /// time before it waited for the connection, a lock-free attach).
     sent: Option<Instant>,
+    /// How long this run itself waited for its terminal's connection to
+    /// open, before sending (only this run's own wait, from its own start;
+    /// never the wait of an earlier statement).
+    connecting: Duration,
     /// From each statement's send to its answer arriving here (the
     /// server's time plus fetching and decoding the rows), summed.
     answered: Duration,

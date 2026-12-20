@@ -20,6 +20,7 @@ impl TerminalTab {
             started: Instant::now(),
             server: None,
             sent: None,
+            connecting: Duration::ZERO,
             answered: Duration::ZERO,
             rows: 0,
             // An agent's run takes the hold its call had (Run 9).

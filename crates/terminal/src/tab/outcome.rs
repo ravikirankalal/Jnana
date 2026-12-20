@@ -99,9 +99,14 @@ impl TerminalTab {
     pub(super) fn stamp_times(&mut self, running: &Running) {
         let held = running.held.as_ref().map(|(d, _)| *d);
         let waited = running.started.elapsed() + held.unwrap_or_default();
+        // Before the send: the wait for the connection is named as that,
+        // and only the rest (Jnana's own time to hand it over) is "before
+        // it was sent". Both are measured from this run's own start.
+        let to_send = running.sent.map(|s| s.saturating_duration_since(running.started)).unwrap_or_default();
         let timing = block::RunTiming {
             server: running.server,
-            before_send: running.sent.map(|s| s.saturating_duration_since(running.started)).unwrap_or_default(),
+            before_send: to_send.saturating_sub(running.connecting),
+            connecting: running.connecting.min(to_send),
             answered: running.answered,
             rows: running.rows,
             held: running.held.as_ref().map(|(d, why)| (*d, why.to_string())),
@@ -111,6 +116,13 @@ impl TerminalTab {
             b.server = running.server;
             b.held = held;
             b.took = timing.words(waited);
+        }
+    }
+
+    /// Adds the time block `id`'s run waited for the connection to open.
+    pub(super) fn add_connecting(&mut self, id: u64, spent: Duration) {
+        if let Some(r) = self.running.as_mut().filter(|r| r.block == id) {
+            r.connecting += spent;
         }
     }
 
