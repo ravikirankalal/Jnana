@@ -115,7 +115,9 @@ fn the_plus_sits_right_after_the_last_tab(cx: &mut TestAppContext) {
         let close = window.find(("close-tab", last.entity_id().as_u64())).bounds();
         let plus = window.find("new-tab").bounds();
         let gap = plus.left() - close.right();
-        assert!(gap >= px(0.) && gap < px(16.), "the + follows the last tab's close button closely: {close:?}, {plus:?}");
+        // The open tab's close button is in its flow; back tabs reserve no
+        // room for theirs, so nothing else lies between a last tab and "+".
+        assert!(gap >= px(0.) && gap < px(12.), "the + follows the last tab's close button closely: {close:?}, {plus:?}");
         // The ▾ lies against the "+": its box starts no further right than
         // the "+"'s ends (the glyphs are then 4 px apart, not 8).
         let menu = window.find("new-tab-menu").bounds();
