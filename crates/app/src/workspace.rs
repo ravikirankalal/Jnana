@@ -243,16 +243,19 @@ const QUERY_TAB_SCRATCH_REMS: f32 = 3.;
 /// A tab behind the front one: its width besides its label, whatever its
 /// kind: the 12px inset and the 16px icon (less the 8px taken back), the
 /// kit's 16px title padding at each end (12px of the end one taken back),
-/// and the two 4px gaps: 48px. Its close button lies over its end on hover
-/// and takes no room, and a state mark (16px and 4px) only when it has one.
+/// and the two 4px gaps: 48px; and the slot at its end for its close button
+/// (20px, invisible until hovered, so the title never runs under it). A state
+/// mark (16px and 4px) only when it has one.
 const QUERY_TAB_CHROME_REMS: f32 = 3.2;
+/// That close slot.
+const QUERY_TAB_CLOSE_SLOT_REMS: f32 = 1.35;
 /// An agent's terminal tab also carries the bare bot after its icon.
 const QUERY_TAB_AGENT_REMS: f32 = 1.35;
-/// A query tab in front also has its menu chevron and its close button in
-/// the flow (20px and 24px).
-const QUERY_TAB_MENU_REMS: f32 = 2.95;
-/// A terminal tab in front has its close button in the flow (24px).
-const QUERY_TAB_CLOSE_REMS: f32 = 1.6;
+/// A query tab in front also has its menu chevron (20px) and the 4px after
+/// its close button (the button itself is the slot every tab has).
+const QUERY_TAB_MENU_REMS: f32 = 1.6;
+/// A terminal tab in front: the 4px after its close button.
+const QUERY_TAB_CLOSE_REMS: f32 = 0.25;
 /// Tabs behind the front one shrink no further than 120px (board PR);
 /// below it the row scrolls.
 const QUERY_TAB_MIN_REMS: f32 = 8.;

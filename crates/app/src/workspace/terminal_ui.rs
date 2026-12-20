@@ -639,7 +639,6 @@ impl Workspace {
                         h_flex().items_center().child(tab_close(
                             group,
                             is_front,
-                            theme.title_bar,
                             Button::new(("close-terminal", tab.entity_id().as_u64()))
                                 .accessibility_label("Close terminal")
                                 .on_click(cx.listener(move |this, _, window, cx| {

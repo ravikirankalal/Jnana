@@ -449,7 +449,6 @@ impl Workspace {
                                 row.child(tab_close(
                                     group,
                                     front,
-                                    theme.title_bar,
                                     Button::new(("close-tab", tab.entity_id().as_u64()))
                                         .accessibility_label("Close tab")
                                         .on_click(cx.listener(move |this, _, window, cx| {
@@ -461,10 +460,20 @@ impl Workspace {
                             // The scratch tab's hairline after it (board PL).
                             // Its spinner, the scratch tab's one state mark,
                             // beside its icon.
+                            // Laid over the tab's end, taking no room: the
+                            // tab's width is the same running or not, and
+                            // no slot is held for it while idle.
                             .when(scratch && running, |row| {
-                                row.child(jnana_ui::tab_state_slot(Some(
-                                    jnana_ui::StateMark::new(jnana_ui::MarkKind::Running).quiet().into_any_element(),
-                                )))
+                                row.child(
+                                    div()
+                                        .absolute()
+                                        .top_0()
+                                        .bottom_0()
+                                        .right_0()
+                                        .flex()
+                                        .items_center()
+                                        .child(jnana_ui::StateMark::new(jnana_ui::MarkKind::Running).quiet()),
+                                )
                             })
                             .when(scratch, |row| {
                                 row.child(div().id("scratch-hairline").ml_2().w(px(1.)).h(rems(1.)).bg(theme.border))
@@ -522,7 +531,10 @@ impl Workspace {
                     .shortcut(Box::new(NewTab), None)
                     .on_click(self.listener_for(ShellCommand::NewTab, cx)),
             )
-            .child(self.new_tab_menu_button(cx));
+            // The ▾ lies 4 px into the "+"'s own padding, the same as the
+            // run buttons' ▾ (IconButton's narrow part): the two glyphs sit
+            // 4 px apart, not 8.
+            .child(div().flex_none().ml(rems(-4. / 15.)).child(self.new_tab_menu_button(cx)));
         // Always the bar's suffix, never inside the scrolling list: the strip
         // is as wide as its tabs, so with room the buttons still follow the
         // last tab, and with none they stay in sight. Inside the list the
@@ -592,12 +604,12 @@ impl Workspace {
         let specs: Vec<TabSpec> = bar
             .iter()
             .map(|tab| match tab {
-                BarTab::Query(q) => TabSpec { title: q.read(cx).title(), chrome: rem * QUERY_TAB_CHROME_REMS, front_extra: rem * QUERY_TAB_MENU_REMS },
+                BarTab::Query(q) => TabSpec { title: q.read(cx).title(), chrome: rem * (QUERY_TAB_CHROME_REMS + QUERY_TAB_CLOSE_SLOT_REMS), front_extra: rem * QUERY_TAB_MENU_REMS },
                 BarTab::Terminal(t) => {
                     // An agent's terminal also carries the bot after its icon;
                     // a terminal has no tab menu chevron, only its close.
                     let bot = if t.read(cx).agent().is_some() { rem * QUERY_TAB_AGENT_REMS } else { px(0.) };
-                    TabSpec { title: self.terminal_bar_title(t, cx), chrome: rem * QUERY_TAB_CHROME_REMS + bot, front_extra: rem * QUERY_TAB_CLOSE_REMS }
+                    TabSpec { title: self.terminal_bar_title(t, cx), chrome: rem * (QUERY_TAB_CHROME_REMS + QUERY_TAB_CLOSE_SLOT_REMS) + bot, front_extra: rem * QUERY_TAB_CLOSE_REMS }
                 }
             })
             .collect();
@@ -673,16 +685,16 @@ fn query_tab_menu(
         .item(command("Close tab", ShellCommand::CloseTab).action(Box::new(CloseTab)).disabled(scratch))
 }
 
-/// A tab's close button: always on the tab in front, in its flow right after
-/// the title. On the others it takes no room: it appears over the tab's end
-/// while hovered (on the bar's colour `cover`), so their titles use the room
-/// and never move.
-pub(super) fn tab_close(group: SharedString, selected: bool, cover: gpui_kit::Hsla, button: Button) -> impl IntoElement {
-    let close = div().flex_none().pr_1().child(jnana_ui::tab_close_button(button, AppIcon::Close));
+/// A tab's close button, in the flow after the title. On the tab in front it
+/// is always there, right after the title. On the others it has its own slot
+/// at the tab's end, just the button's width: invisible until the tab is
+/// hovered, so the title is clipped before the slot and never runs under the
+/// button, and nothing moves when it appears.
+pub(super) fn tab_close(group: SharedString, selected: bool, button: Button) -> impl IntoElement {
+    let close = div().flex_none().child(jnana_ui::tab_close_button(button, AppIcon::Close));
     if selected {
-        close
+        close.pr_1()
     } else {
-        // Laid over the tab's end edge (the tab is the positioned parent).
-        close.absolute().top_0().bottom_0().right_0().flex().items_center().bg(cover).invisible().group_hover(group, |style| style.visible())
+        close.invisible().group_hover(group, |style| style.visible())
     }
 }

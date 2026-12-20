@@ -116,6 +116,11 @@ fn the_plus_sits_right_after_the_last_tab(cx: &mut TestAppContext) {
         let plus = window.find("new-tab").bounds();
         let gap = plus.left() - close.right();
         assert!(gap >= px(0.) && gap < px(16.), "the + follows the last tab's close button closely: {close:?}, {plus:?}");
+        // The ▾ lies against the "+": its box starts no further right than
+        // the "+"'s ends (the glyphs are then 4 px apart, not 8).
+        let menu = window.find("new-tab-menu").bounds();
+        assert!(menu.left() <= plus.right(), "the ▾ sits against the +: {plus:?}, {menu:?}");
+        assert!(menu.left() >= plus.left() + plus.size.width / 2., "the ▾ does not cover the +: {plus:?}, {menu:?}");
     });
 }
 
