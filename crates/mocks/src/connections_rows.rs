@@ -9,7 +9,7 @@
 //! rows' menus, drag and rename, and the rail.
 
 use gpui_kit::base::TestSupportExt as _;
-use gpui_kit::component::{ActiveTheme as _, Icon, Sizable as _, v_flex};
+use gpui_kit::component::{ActiveTheme as _, Icon, Sizable as _, h_flex, v_flex};
 use gpui_kit::{AnyElement, App, InteractiveElement as _, IntoElement, ParentElement as _, Role, SharedString, StatefulInteractiveElement as _, Styled as _, Window, div, rems};
 use jnana_db::{EngineMark, Environment};
 use jnana_ui::system::{ListRow, SectionHeader, StatusDot, Tone};
@@ -27,7 +27,7 @@ pub const ROWS: Board = Board {
     phase: "25",
     title: "Connections: engine marks kept, three lines shared with the header",
     note: "Top, the current connection's header, then the panel's rows, all on the same three lines. (1) The engine mark of each connection (PostgreSQL, MySQL, MariaDB, Oracle) stands at the left, in its brand colour, in the header and in every row. (2) The names start on one line, with the environment word (Development, Staging, Production) after each in its colour. (3) The right edge holds one column: the header's ▾ and, in the rows, the green dot of a live connection, centred in the same width. A closed connection leaves that column empty. \
-           The header gains a sub-header: its second line gives the URL (user, host, port, database) on the text line, then the connection's state in words; under the ▾, at the right edge, the same state dot the rows use (green when connected, an ochre ring while the connection is lost and being retried; the words say what is happening and, when the user can act, the one action). The header is shared by every panel, so it stands the same over Connections (top, connected) and over Database, Scripts and Agent (below: the Database panel with the connection lost). \
+           The header is two lines, nothing centred on the pair: the engine mark, the name, the environment word and the ▾ sit on its first line (the mark and the ▾ belong to that line, not to the middle of the header); the second line starts on the text line and ends with the dot, both right-edge marks (▾ and dot) in the same column as the rows' dots. Its second line gives the URL (user, host, port, database) on the text line, then the connection's state in words; under the ▾, at the right edge, the same state dot the rows use (green when connected, an ochre ring while the connection is lost and being retried; the words say what is happening and, when the user can act, the one action). The header is shared by every panel, so it stands the same over Connections (top, connected) and over Database, Scripts and Agent (below: the Database panel with the connection lost). \
            Changed from today: the state dot moves from the left (beside the mark) to the right edge; the header gains its second line. The rail is the plain panel buttons, as today.",
     entry_points: OPENS,
     size: (340., 800.),
@@ -74,17 +74,34 @@ fn header(id: &'static str, live: bool, cx: &App) -> AnyElement {
         (Tone::Warning, "postgres@localhost:5432/shop · Lost the connection, retrying", StatusDot::new(Tone::Warning).ring().label("Reconnecting"))
     };
     let state = if live { "connected" } else { "reconnecting" };
-    let line = ListRow::new(format!("{id}-line"), "shop (local)")
-        .leading(engine_icon(EngineMark::Postgres, cx).small())
-        .after_title(div().min_w_0().truncate().text_xs().text_color(environment_color(Environment::Development, theme)).child(Environment::Development.label()))
-        .summary(tone, words)
-        .trailing(
-            v_flex()
-                .items_center()
-                .gap_1()
-                .child(edge(div().id(SharedString::from(format!("{id}-switch"))).test_support().role(Role::Image).aria_label("Switch connection").child(Icon::new(AppIcon::Expanded).small())))
-                .child(edge(div().id(SharedString::from(format!("{id}-state"))).test_support().role(Role::Image).aria_label(if live { "Connected" } else { "Reconnecting" }).child(dot))),
-        );
+    // Two lines on the rows' three lines (icon column 1 rem, text, right
+    // edge column 1 rem), the rows' inset (0.5 rem) and gap (0.375 rem).
+    // Line 1 (1.25 rem tall): the engine mark, the name, the environment, ▾.
+    // Line 2: the URL and the state in words, then the state dot. Nothing is
+    // centred on the pair: the mark and the ▾ belong to line 1, the dot to line 2.
+    let first = h_flex()
+        .w_full()
+        .h(rems(1.25))
+        .items_center()
+        .gap_1p5()
+        .child(div().flex_none().w(rems(1.)).flex().justify_center().child(engine_icon(EngineMark::Postgres, cx).small()))
+        .child(
+            h_flex()
+                .flex_1()
+                .min_w_0()
+                .gap_1p5()
+                .items_baseline()
+                .child(div().flex_none().text_sm().text_color(theme.foreground).child("shop (local)"))
+                .child(div().min_w_0().truncate().text_xs().text_color(environment_color(Environment::Development, theme)).child(Environment::Development.label())),
+        )
+        .child(edge(div().id(SharedString::from(format!("{id}-switch"))).test_support().role(Role::Image).aria_label("Switch connection").child(Icon::new(AppIcon::Expanded).small())));
+    let second = h_flex()
+        .w_full()
+        .items_center()
+        .gap_1p5()
+        .child(div().flex_none().w(rems(1.)))
+        .child(div().flex_1().min_w_0().truncate().text_xs().text_color(tone.fg(cx)).child(words))
+        .child(edge(div().id(SharedString::from(format!("{id}-state"))).test_support().role(Role::Image).aria_label(if live { "Connected" } else { "Reconnecting" }).child(dot)));
     div()
         .id(id)
         .test_support()
@@ -92,8 +109,9 @@ fn header(id: &'static str, live: bool, cx: &App) -> AnyElement {
         .aria_label(format!("Current connection: shop (local), Development, {state}"))
         .border_b_1()
         .border_color(theme.border)
-        .p_2()
-        .child(line)
+        .px(rems(1.))
+        .py_2()
+        .child(v_flex().w_full().gap(rems(0.125)).child(first).child(second))
         .into_any_element()
 }
 
