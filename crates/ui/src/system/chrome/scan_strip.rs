@@ -187,9 +187,11 @@ mod tests {
         });
         harness::look(cx, window, |window, _| {
             let words = harness::labels(window);
-            for w in ["Finding and importing", "Looking in DBeaver", "5 of 17", "Stop", "Looking in 3 places"] {
+            for w in ["Finding and importing", "Looking in DBeaver", "5 of 17", "Looking in 3 places"] {
                 assert!(words.contains(&w.to_string()), "{w} in {words:?}");
             }
+            // The kit's Button draws its words as plain text inside the button, not as a Label node; they are the button's name.
+            assert_eq!(window.find("scan-a-stop").label(), Some("Stop"), "the Stop button says Stop");
             assert!(!words.iter().any(|w| w.trim().is_empty()), "an empty count draws nothing: {words:?}");
             assert_eq!(window.find("scan-a-bar").label(), Some("Finding and importing"), "the bar is named for the work");
             assert!(window.find("scan-a-bar").bounds().top() >= window.find("scan-a-words").bounds().bottom(), "the bar is under the words");

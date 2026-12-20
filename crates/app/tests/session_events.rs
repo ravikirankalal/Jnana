@@ -76,8 +76,11 @@ fn one_lost_session_is_counted_not_the_connection_s_state(cx: &mut TestAppContex
     });
     assert_eq!(state_label(&ui, cx, id), "Connected", "one lost session never makes the connection lost");
     ui.look(cx, |window, _| {
-        assert_eq!(window.find("connection-header-state").label(), Some("Connected · 1 session lost"));
+        // Line 2 is the URL now (the dot says Connected); the count is its own button.
+        let p = profile();
+        assert_eq!(window.find("connection-header-state").label(), Some(format!("{}@{}", p.user, p.target()).as_str()));
         assert!(shown(window, "connection-header-lost"), "the count, which fronts the lost tab");
+        assert_eq!(window.find("connection-header-lost").label(), Some("1 session lost"), "the user is told the count");
         assert!(shown(window, "connection-header-connect"), "Reconnect");
     });
     // Every session lost: the connection's own state, red, Reconnect.

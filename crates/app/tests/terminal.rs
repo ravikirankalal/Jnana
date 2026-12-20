@@ -231,6 +231,9 @@ fn a_sideways_swipe_over_a_wide_result_never_scrolls_the_transcript(cx: &mut Tes
     cx.run_until_parked();
     let wide = tab.read_with(cx, |t, _| t.blocks().last().map(|b| b.id)).expect("the wide block");
     let grid = gpui_kit::ElementId::NamedInteger("terminal-block-x".into(), wide);
+    // A result shows as a Grid by default (the kit's table, which scrolls itself); the
+    // printed text, "Raw", is the surface that scrolls sideways under the tab's own handler.
+    ui.click_label(cx, "Raw");
     let at = ui.look(cx, |w, _| w.find(grid.clone()).bounds().center());
     let swipe = |cx: &mut TestAppContext, dx: f32, dy: f32, phase: TouchPhase| {
         ui.act(cx, |window, cx| {

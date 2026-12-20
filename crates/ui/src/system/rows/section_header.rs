@@ -143,7 +143,8 @@ mod tests {
         harness::look(cx, window, |window, _| {
             assert_eq!(harness::labels(window), ["History", "History", "since 16:39"]);
             let (small, large) = (window.find("small-label").bounds(), window.find("large-label").bounds());
-            assert!(large.size.height > small.size.height, "15 px words are taller than 12 px words");
+            // The kit's Label gives both sizes one 18.5 px line box, so the size shows in the width of the same word (48 px at 12 px, 63 px at 15 px), not in the height.
+            assert!(large.size.width > small.size.width, "15 px words are wider than the same 12 px words");
             assert!(large.origin.x < small.origin.x, "the large title keeps no inset of its own");
         });
     }

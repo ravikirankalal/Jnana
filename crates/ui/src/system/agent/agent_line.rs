@@ -411,10 +411,13 @@ mod tests {
             assert!(window.try_find("a-who").is_none(), "the agent is implied: no mark on its rows");
             assert_eq!(window.find("b-who").label(), Some("You"));
             assert_eq!(window.find("b-who").role(), Some(Role::Image));
-            // Packed right, no reserved slots: the last thing on each row, the
-            // outcome or the user's mark, ends on one right edge.
+            // Packed right, no reserved slots: the last thing on each row ends
+            // on one right edge. A row with no outcome ends on the muted filler
+            // mark (added in #148 so the edge never ends on "ms"), which follows
+            // the user's mark, so the mark ends one filler before the edge.
             let (a_out, d_out) = (window.find("a-outcome").bounds(), window.find("d-outcome").bounds());
-            assert_eq!(d_out.right(), b_who.right(), "an outcome and a lone user's mark end on the same edge");
+            assert_eq!(d_out.right(), window.find("b-line").bounds().right(), "an outcome and a no-outcome row's filler end on the same edge");
+            assert!(b_who.right() < d_out.right(), "the user's mark of a row with no outcome is followed by the filler");
             assert_eq!(d_out.right(), a_out.right(), "outcomes end on the same edge");
             assert!(window.find("d-who").bounds().right() <= d_out.left(), "the user's mark sits just before the outcome");
             let rem = window.rem_size();
