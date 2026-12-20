@@ -388,6 +388,14 @@ fn guided(root: &'static str, blocks: Vec<AnyElement>, window: &mut Window, cx: 
         .into_any_element()
 }
 
+/// Your block's first line and statement only (the result is the caller's),
+/// in the chosen fonts: the head of the result-grid board.
+pub(crate) fn head_and_statement(id: &'static str, cx: &App) -> (AnyElement, AnyElement) {
+    let f = Faces::chosen(cx);
+    let b = Block { id, ..MINE };
+    (first_line(&b, &f, cx), query(&b, &f, cx))
+}
+
 /// The agent's block of the board, drawn in the given fonts (used by the
 /// font-options board).
 pub(crate) fn agent_block(id: &'static str, f: &Faces, cx: &App) -> AnyElement {
