@@ -846,17 +846,17 @@ impl Workspace {
                     .child(row.what.clone()),
             )
             // Who (a step's is its run's, in the head). No clock: the user
-            // asked for it gone (20 Dec 2026).
-            .children((!in_run).then(|| div().flex_none().child(who)));
-        let line2 = (row.ms.is_some() || row.state.is_some() || row.diff.is_some() || row.counts.is_some()).then(|| {
-            // Its words for assistive tech too ("3 ms · Failed · you chose
-            // Deny"; a commit's in full): the row's own label is only what
-            // happened.
-            let said: Vec<String> = row.ms.iter().cloned().chain(row.state_label.clone().or_else(|| row.state.as_ref().map(State::word))).chain(row.also.iter().cloned()).collect();
+            // asked for it gone (20 Dec 2026); the time the statement took
+            // stands at the end of the line, where the clock was.
+            .children((!in_run).then(|| div().flex_none().child(who)))
+            .children(row.ms.as_ref().map(|ms| {
+                div().id(format!("{id}-ms")).test_support().aria_label(ms.clone()).flex_none().text_xs().text_color(Accent::RunTime.color(cx)).child(format!("◷ {ms}"))
+            }));
+        let line2 = (row.state.is_some() || row.diff.is_some() || row.counts.is_some()).then(|| {
+            // Its words for assistive tech too ("Failed · you chose Deny"; a
+            // commit's in full): the row's own label is only what happened.
+            let said: Vec<String> = row.state_label.clone().or_else(|| row.state.as_ref().map(State::word)).into_iter().chain(row.also.iter().cloned()).collect();
             let mut l = h_flex().id(format!("{id}-state")).test_support().aria_label(said.join(" · ")).w_full().min_w_0().pl(rems(indent)).items_center().gap_1().text_xs();
-            if let Some(ms) = &row.ms {
-                l = l.child(div().flex_none().text_color(Accent::RunTime.color(cx)).child(format!("◷ {ms}")));
-            }
             // A file run says what it ran: "3 reads, 2 writes, 1 failed".
             // When some failed, that count says so; no "Failed" mark too.
             let counted_failure = row.counts.is_some_and(|(_, _, failed)| failed > 0);
@@ -874,9 +874,6 @@ impl Workspace {
                 }
                 let label = parts.iter().map(|(t, _)| t.clone()).collect::<Vec<_>>().join(", ");
                 let last = parts.len().saturating_sub(1);
-                if row.ms.is_some() {
-                    l = l.child(div().w_1());
-                }
                 l = l.child(
                     h_flex()
                         .id(format!("{id}-counts"))
@@ -888,7 +885,7 @@ impl Workspace {
                 );
             }
             if let Some(state) = row.state.as_ref().filter(|_| !counted_failure) {
-                if row.ms.is_some() || row.counts.is_some() {
+                if row.counts.is_some() {
                     l = l.child(div().w_1());
                 }
                 if state.icon_only() {
