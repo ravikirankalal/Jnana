@@ -414,7 +414,7 @@ impl IconButton {
             .track_focus(&focus)
             .selected(self.pressed)
             .disabled(!enabled)
-            .when(self.count.is_some(), |b| b.toggled(self.pressed))
+            .when(self.count.is_some() || (self.toggle && self.menu.is_none() && self.expanded.is_none()), |b| b.toggled(self.pressed))
             .when_some(self.expanded, |b, open| b.aria_expanded(open));
         let button = if self.primary { button.primary() } else { button.ghost() };
         let button = match self.shortcut {

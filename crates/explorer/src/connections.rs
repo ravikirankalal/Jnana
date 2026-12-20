@@ -32,7 +32,7 @@ use jnana_connections::{
     open_connection_dialog,
 };
 use jnana_db::{ConnectionProfile, EngineMark, Environment};
-use jnana_ui::system::{ListRow, MenuRow};
+use jnana_ui::system::{IconButton, ListRow, MenuRow};
 use jnana_ui::{AppIcon, PanelBar, PanelFilter, StatusDot, Tone, actions::{FocusPanelFilter, key_binding}};
 use uuid::Uuid;
 
@@ -724,7 +724,7 @@ impl ConnectionsPage {
     /// ("All connections 4"). Ids: connections-page-name, -filter, -field.
     fn render_header(&self, cx: &mut Context<Self>) -> impl IntoElement + use<> {
         let tool = |id: &'static str, icon: AppIcon, tip: &'static str| {
-            jnana_ui::bar_icon_button(id, icon).tooltip(tip).accessibility_label(tip)
+            IconButton::in_bar(id, icon, tip)
         };
         PanelBar::new("connections-page", "Connections", &self.panel_filter)
             .action(tool("connections-page-new", AppIcon::Add, "New connection").on_click(|_, window, cx| {

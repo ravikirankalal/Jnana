@@ -26,11 +26,11 @@ use std::collections::{HashMap, HashSet};
 use std::sync::Arc;
 
 use gpui_kit::component::{
-    ActiveTheme as _, Disableable as _, Icon, IconName, Sizable as _, h_flex, v_flex,
+    ActiveTheme as _, Icon, IconName, Sizable as _, h_flex, v_flex,
     button::{Button, ButtonVariants as _},
     input::{InputEvent, InputState},
     list::ListItem,
-    menu::{DropdownMenu as _, PopupMenu, PopupMenuItem},
+    menu::{PopupMenu, PopupMenuItem},
     tooltip::Tooltip,
     tree::{Tree, TreeEntry, TreeEvent, TreeItem, TreeState},
 };
@@ -1092,10 +1092,8 @@ impl Explorer {
         let prefs = Self::sidebar_prefs(cx);
         let weak = cx.weak_entity();
         let level = self.container_level(cx);
-        jnana_ui::bar_icon_button("explorer-group-sort", AppIcon::GroupSort)
-            .tooltip("Group and sort")
-            .accessibility_label("Group and sort")
-            .disabled(disabled)
+        IconButton::in_bar("explorer-group-sort", AppIcon::GroupSort, "Group and sort")
+            .when(disabled, |b| b.disabled_because("not connected"))
             .dropdown_menu_with_anchor(Anchor::TopRight, move |menu, _, _| {
                 let choice = |label: &'static str, checked: bool, edit: fn(&mut SidebarPrefs)| {
                     let weak = weak.clone();
@@ -1137,9 +1135,8 @@ impl Render for Explorer {
         if connected {
             let refreshing = self.is_refreshing(cx);
             bar = bar.action(
-                jnana_ui::bar_icon_button("sidebar-refresh", AppIcon::Refresh)
-                    .tooltip_with_action("Refresh", &RefreshSidebar, None)
-                    .accessibility_label("Refresh")
+                IconButton::in_bar("sidebar-refresh", AppIcon::Refresh, "Refresh")
+                    .shortcut(Box::new(RefreshSidebar), None)
                     .loading(refreshing)
                     .on_click(|_, window, cx| window.dispatch_action(Box::new(RefreshSidebar), cx)),
             );

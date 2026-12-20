@@ -20,10 +20,9 @@ impl Workspace {
         // bar's inset goes (see render) and the sidebar toggle centres on
         // the rail's axis; Back, Forward and the tabs follow it.
         let full_screen = window.is_fullscreen();
-        let toggle = jnana_ui::bar_icon_button("toggle-sidebar", AppIcon::Sidebar)
-            .accessibility_label(sidebar_label)
-            .toggled(self.show_sidebar)
-            .tooltip_with_action(sidebar_label, &ToggleSidebar, None)
+        let toggle = IconButton::in_bar("toggle-sidebar", AppIcon::Sidebar, sidebar_label)
+            .pressed(self.show_sidebar)
+            .shortcut(Box::new(ToggleSidebar), None)
             .on_click(self.listener_for(ShellCommand::ToggleSidebar, cx));
         let controls = h_flex()
             .flex_none()
@@ -39,17 +38,19 @@ impl Workspace {
                 }
             })
             .child(
-                jnana_ui::bar_icon_button("navigate-back", AppIcon::Back)
-                    .accessibility_label("Back")
-                    .tooltip_with_action("Back to the previous tab", &NavigateBack, None)
-                    .disabled(!self.nav.can_go_back())
+                IconButton::in_bar("navigate-back", AppIcon::Back, "Back")
+                    .tooltip("Back to the previous tab")
+                    .named("Back")
+                    .shortcut(Box::new(NavigateBack), None)
+                    .when(!self.nav.can_go_back(), |b| b.disabled_because("nothing to go back to"))
                     .on_click(self.listener_for(ShellCommand::NavigateBack, cx)),
             )
             .child(
-                jnana_ui::bar_icon_button("navigate-forward", AppIcon::Forward)
-                    .accessibility_label("Forward")
-                    .tooltip_with_action("Forward to the next tab", &NavigateForward, None)
-                    .disabled(!self.nav.can_go_forward())
+                IconButton::in_bar("navigate-forward", AppIcon::Forward, "Forward")
+                    .tooltip("Forward to the next tab")
+                    .named("Forward")
+                    .shortcut(Box::new(NavigateForward), None)
+                    .when(!self.nav.can_go_forward(), |b| b.disabled_because("nothing to go forward to"))
                     .on_click(self.listener_for(ShellCommand::NavigateForward, cx)),
             );
         // Phase 21 (decision 13): About Jnana moved to the rail's foot; the
@@ -91,10 +92,9 @@ impl Workspace {
             .children(self.render_bar_end(cx))
             .child(self.render_tab_bar_commands(cx))
             .child(
-                jnana_ui::bar_icon_button("preferences", AppIcon::Preferences)
-                    .flex_none()
-                    .accessibility_label("Preferences")
-                    .tooltip_with_action("Preferences…", &OpenPreferences, None)
+                IconButton::in_bar("preferences", AppIcon::Preferences, "Preferences")
+                    .tooltip("Preferences…")
+                    .shortcut(Box::new(OpenPreferences), None)
                     .on_click(self.listener_for(ShellCommand::Preferences, cx)),
             )
             .into_any_element()
@@ -196,11 +196,9 @@ impl Workspace {
             .gap_0p5()
             .px_2()
             .child(
-                jnana_ui::bar_icon_button("toggle-details", AppIcon::Inspector)
-                    .accessibility_label("Table details")
-                    .selected(self.show_inspector)
-                    .toggled(self.show_inspector)
-                    .tooltip_with_action("Table details", &ToggleDetails, None)
+                IconButton::in_bar("toggle-details", AppIcon::Inspector, "Table details")
+                    .pressed(self.show_inspector)
+                    .shortcut(Box::new(ToggleDetails), None)
                     .on_click(self.listener_for(ShellCommand::ToggleDetails, cx)),
             )
             .into_any_element()
@@ -221,10 +219,8 @@ impl Workspace {
                 .items_center()
                 .px_1()
                 .child(
-                    jnana_ui::bar_icon_button("new-tab", AppIcon::Add)
-                        .size_5()
-                        .accessibility_label("Pick a connection")
-                        .tooltip_with_action("Pick a connection", &NewConnection, None)
+                    IconButton::in_bar("new-tab", AppIcon::Add, "Pick a connection")
+                        .shortcut(Box::new(NewConnection), None)
                         .on_click(cx.listener(|this, _, window, cx| this.open_connections_palette(window, cx))),
                 )
                 .into_any_element();
@@ -409,10 +405,8 @@ impl Workspace {
             .ml_2()
             .px_1()
             .child(
-                jnana_ui::bar_icon_button("new-tab", AppIcon::Add)
-                    .size_5()
-                    .accessibility_label("New query tab")
-                    .tooltip_with_action("New query tab", &NewTab, None)
+                IconButton::in_bar("new-tab", AppIcon::Add, "New query tab")
+                    .shortcut(Box::new(NewTab), None)
                     .on_click(self.listener_for(ShellCommand::NewTab, cx)),
             )
             .child(self.new_tab_menu_button(cx));
