@@ -400,8 +400,14 @@ impl IconButton {
                 .ml(rems(-4. / 15.))
                 .child(Icon::new(self.icon).text_color(muted).with_size(rems(12. / 15.).to_pixels(window.rem_size())))
         } else {
-            let reveal = RevealLabel::new(ElementId::Name(id.clone()), self.icon, self.label.clone()).out(out).strong(self.primary).hue(self.hue);
-            button.min_w(rems(24. / 15.)).child(reveal)
+            if self.loading {
+                // Working: the kit's spinner takes the icon's place, the
+                // button is dimmed and ignores clicks; no label slides out.
+                button.min_w(rems(24. / 15.)).loading(true)
+            } else {
+                let reveal = RevealLabel::new(ElementId::Name(id.clone()), self.icon, self.label.clone()).out(out).strong(self.primary).hue(self.hue);
+                button.min_w(rems(24. / 15.)).child(reveal)
+            }
         };
         let button = button
             .accessibility_label(name)
@@ -452,7 +458,13 @@ impl IconButton {
             None => button,
         };
         let button = match self.menu {
-            Some((anchor, items)) => button.dropdown_menu_with_anchor(anchor, move |menu, window, cx| items(menu, window, cx)).into_any_element(),
+            Some((anchor, items)) => {
+                let popover = button.dropdown_menu_with_anchor(anchor, move |menu, window, cx| items(menu, window, cx));
+                match self.on_menu_open_change {
+                    Some(f) => popover.on_open_change(move |open, w, cx| f(*open, w, cx)).into_any_element(),
+                    None => popover.into_any_element(),
+                }
+            }
             None => button.into_any_element(),
         };
         let theme = cx.theme();
@@ -806,6 +818,25 @@ mod tests {
             window.click("idle", cx);
         });
         assert_eq!(clicks.get(), 1, "only the idle button was clicked through");
+    }
+
+    /// The bar role works the same: a reading bar button ignores clicks.
+    #[gpui_kit::test]
+    fn a_loading_bar_button_ignores_clicks(cx: &mut TestAppContext) {
+        let clicks = Rc::new(Cell::new(0));
+        let seen = clicks.clone();
+        let window = harness::mount(cx, move |_, _| {
+            let (a, b) = (seen.clone(), seen.clone());
+            gpui_kit::div()
+                .child(IconButton::in_bar("bar-reading", AppIcon::Refresh, "Refresh").loading(true).on_click(move |_, _, _| a.set(a.get() + 10)))
+                .child(IconButton::in_bar("bar-idle", AppIcon::Refresh, "Refresh").on_click(move |_, _, _| b.set(b.get() + 1)))
+                .into_any_element()
+        });
+        harness::act(cx, window, |window, cx| {
+            window.click("bar-reading", cx);
+            window.click("bar-idle", cx);
+        });
+        assert_eq!(clicks.get(), 1, "only the idle bar button was clicked through");
     }
 
     /// The name is plain words whatever the tooltip says: `named` wins, a
