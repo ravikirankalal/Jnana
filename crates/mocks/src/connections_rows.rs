@@ -27,8 +27,8 @@ pub const ROWS: Board = Board {
     phase: "25",
     title: "Connections: engine marks kept, three lines shared with the header",
     note: "Top, the current connection's header, then the panel's rows, all on the same three lines. (1) The engine mark of each connection (PostgreSQL, MySQL, MariaDB, Oracle) stands at the left, in its brand colour, in the header and in every row. (2) The names start on one line, with the environment word (Development, Staging, Production) after each in its colour. (3) The right edge holds one column: the header's ▾ and, in the rows, the green dot of a live connection, centred in the same width. A closed connection leaves that column empty. \
-           The header is two lines, nothing centred on the pair: the engine mark, the name, the environment word and the ▾ sit on its first line (the mark and the ▾ belong to that line, not to the middle of the header); the second line starts on the text line and ends with the dot, both right-edge marks (▾ and dot) in the same column as the rows' dots. Its second line gives the URL (user, host, port, database) on the text line, then the connection's state in words; under the ▾, at the right edge, the same state dot the rows use (green when connected, an ochre ring while the connection is lost and being retried; the words say what is happening and, when the user can act, the one action). The header is shared by every panel, so it stands the same over Connections (top, connected) and over Database, Scripts and Agent (below: the Database panel with the connection lost). \
-           Under the header, each panel keeps its own title row, as the real app draws it: Connections with Filter, New connection, New group and Look for databases; Database with Filter and Refresh. (Drawn here as a static look-alike of the panel bar, since the real one holds a live filter field.) \
+           The header is two lines, nothing centred on the pair: the engine mark, the name, the environment word and the ▾ sit on its first line (the mark and the ▾ belong to that line, not to the middle of the header); the second line starts on the text line and ends with the dot, both right-edge marks (▾ and dot) in the same column as the rows' dots. Its second line gives the URL (user, host, port, database) on the text line, then, only when something is wrong, the state in words; under the ▾, at the right edge, the same state dot the rows use (green when connected, with no words: the dot is enough; an ochre ring while the connection is lost and being retried, and then the words say what is happening and, when the user can act, the one action). The header is shared by every panel, so it stands the same over Connections (top, connected) and over Database, Scripts and Agent (below: the Database panel with the connection lost). \
+           Under the header, each panel keeps its own title row, as the real app draws it: Connections with Filter, New connection, New group and Look for databases; Database with Filter and Refresh. The bar sits on the same three lines: its title starts on the left line (the marks' column) and its last button's glyph is centred on the right line (the dots' column). (Drawn here as a static look-alike of the panel bar, since the real one holds a live filter field.) \
            Changed from today: the state dot moves from the left (beside the mark) to the right edge; the header gains its second line. The rail is the plain panel buttons, as today.",
     entry_points: OPENS,
     size: (340., 800.),
@@ -70,7 +70,7 @@ fn row(id: &'static str, mark: EngineMark, name: &'static str, env: Environment,
 fn header(id: &'static str, live: bool, cx: &App) -> AnyElement {
     let theme = cx.theme();
     let (tone, words, dot) = if live {
-        (Tone::Muted, "postgres@localhost:5432/shop · Connected", StatusDot::new(Tone::Success).label("Connected"))
+        (Tone::Muted, "postgres@localhost:5432/shop", StatusDot::new(Tone::Success).label("Connected"))
     } else {
         (Tone::Warning, "postgres@localhost:5432/shop · Lost the connection, retrying", StatusDot::new(Tone::Warning).ring().label("Reconnecting"))
     };
@@ -116,6 +116,11 @@ fn header(id: &'static str, live: bool, cx: &App) -> AnyElement {
         .into_any_element()
 }
 
+/// Gives a part its words in the accessibility tree.
+fn labelled(id: &'static str, label: &'static str, child: impl IntoElement) -> AnyElement {
+    div().id(id).test_support().role(Role::Label).aria_label(label).child(child).into_any_element()
+}
+
 /// The panel's own title row, as the real `PanelBar` draws it (a static
 /// look-alike: the real bar needs a live filter field): the panel's name at
 /// the left, then Filter and the panel's buttons.
@@ -128,8 +133,12 @@ fn panel_bar(id: &'static str, name: &'static str, buttons: &[(AppIcon, &'static
         .h(jnana_ui::BAR_HEIGHT)
         .items_center()
         .gap(rems(0.25))
-        .pl(rems(0.5))
-        .pr(rems(0.25))
+        // The three lines: the title starts on the left line (the marks'
+        // column, 1 rem in); the last button's glyph is centred on the right
+        // line (the edge column: its centre 1.5 rem in; a 1.6 rem button,
+        // so 0.7 rem of padding).
+        .pl(rems(1.))
+        .pr(rems(0.7))
         .bg(theme.title_bar)
         .border_b_1()
         .border_color(theme.border)
@@ -141,7 +150,6 @@ fn panel_bar(id: &'static str, name: &'static str, buttons: &[(AppIcon, &'static
                 .aria_label(name)
                 .flex_1()
                 .min_w_0()
-                .mx(rems(0.25))
                 .truncate()
                 .text_size(rems(14. / 15.))
                 .font_weight(gpui_kit::FontWeight::SEMIBOLD)
@@ -166,9 +174,9 @@ fn database_panel(cx: &App) -> AnyElement {
             v_flex()
                 .p_2()
                 .gap_px()
-                .child(SectionHeader::new("cr-db-tables", "Tables").meta("public"))
-                .child(ListRow::new("cr-db-orders", "orders").meta(["12,408"]).leading(Icon::new(AppIcon::Table).small().text_color(theme.muted_foreground)))
-                .child(ListRow::new("cr-db-refunds", "refunds").meta(["1,094"]).leading(Icon::new(AppIcon::Table).small().text_color(theme.muted_foreground))),
+                .child(labelled("cr-db-tables-group", "Tables, schema public", SectionHeader::new("cr-db-tables", "Tables").meta("public")))
+                .child(labelled("cr-db-orders-row", "orders, 12,408 rows", ListRow::new("cr-db-orders", "orders").meta(["12,408"]).leading(Icon::new(AppIcon::Table).small().text_color(theme.muted_foreground))))
+                .child(labelled("cr-db-refunds-row", "refunds, 1,094 rows", ListRow::new("cr-db-refunds", "refunds").meta(["1,094"]).leading(Icon::new(AppIcon::Table).small().text_color(theme.muted_foreground)))),
         )
         .into_any_element()
 }
@@ -179,13 +187,13 @@ fn panel(cx: &App) -> AnyElement {
         .w_full()
         .gap_px()
         .p_2()
-        .child(SectionHeader::new("cr-open", "Open"))
+        .child(labelled("cr-open-group", "Open connections", SectionHeader::new("cr-open", "Open")))
         .child(row("cr-pg", EngineMark::Postgres, "shop (local)", Environment::Development, true, true, cx))
         .child(row("cr-maria", EngineMark::MariaDb, "shop (mariadb)", Environment::Development, true, false, cx))
         .child(row("cr-mysql", EngineMark::MySql, "shop (mysql)", Environment::Staging, true, false, cx))
         .child(row("cr-oracle", EngineMark::Oracle, "FREEPDB1", Environment::Staging, true, false, cx))
         .child(div().h(rems(0.5)))
-        .child(SectionHeader::new("cr-saved", "Saved"))
+        .child(labelled("cr-saved-group", "Saved connections", SectionHeader::new("cr-saved", "Saved")))
         .child(row("cr-reporting", EngineMark::Postgres, "reporting", Environment::Production, false, false, cx))
         .child(row("cr-archive", EngineMark::MariaDb, "archive 2024", Environment::Development, false, false, cx))
         .into_any_element()
