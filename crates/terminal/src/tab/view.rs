@@ -807,6 +807,12 @@ impl TerminalTab {
                 None => (theme.title_bar, theme.border),
             };
             let dashed = block.mark == Mark::Cancelled;
+            // Board `terminal-line`, `result()`: a plain result is text with
+            // no background, border, radius or margin. Only an error, a
+            // refusal or a cancelled run keeps its tinted (or dashed)
+            // surface, because the surface says what happened.
+            let plain = tone.is_none() && !dashed;
+            let bg = if plain { theme.background } else { bg };
             // Wider than the body: fade the right edge.
             // `columns` counts code-font characters; the result's are smaller.
             let room = ((self.columns as f32 / RESULT_SCALE) as usize).saturating_sub(RESULT_INSET_COLUMNS);
@@ -840,9 +846,8 @@ impl TerminalTab {
                 // The result's text starts on the text line (the name's and
                 // the statement's): the 1 rem column and its gap, less the
                 // surface's 1 px border.
-                .pl(rems(1.1833))
-                .pr_3()
-                .py(rems(0.4))
+                .when(plain, |d| d.pl(rems(1.25)).py(rems(0.2)))
+                .when(!plain, |d| d.pl(rems(1.1833)).pr_3().py(rems(0.4)))
                 // A wide result's scrollbar gets its own lane below the
                 // row count, never over it (QA build 5, width check).
                 .when(wide, |d| d.pb(rems(1.2)))
@@ -861,13 +866,10 @@ impl TerminalTab {
                 .relative()
                 .flex()
                 .flex_row()
-                .mt(rems(0.4))
                 .w_full()
-                .rounded(rems(0.4))
-                .border_1()
-                .border_color(line)
-                .when(dashed, |d| d.border_dashed())
-                .bg(bg)
+                .when(!plain, |d| {
+                    d.mt(rems(0.4)).rounded(rems(0.4)).border_1().border_color(line).when(dashed, |d| d.border_dashed()).bg(bg)
+                })
                 .overflow_hidden()
                 .children(copy)
                 .child(
