@@ -15,7 +15,7 @@
 use gpui_kit::base::TestSupportExt as _;
 use gpui_kit::component::{ActiveTheme as _, Icon, h_flex, v_flex};
 use gpui_kit::assets::IconName;
-use gpui_kit::{AnyElement, App, FontWeight, Hsla, InteractiveElement as _, IntoElement, ParentElement as _, SharedString, StatefulInteractiveElement as _, Styled as _, Window, div, rems, rgb};
+use gpui_kit::{AnyElement, App, FontWeight, Hsla, InteractiveElement as _, IntoElement, ParentElement as _, Role, SharedString, StatefulInteractiveElement as _, Styled as _, Window, div, rems, rgb};
 use jnana_ui::system::SectionHeader;
 use jnana_ui::{Accent, AppIcon};
 
@@ -91,6 +91,8 @@ fn taken_row(id: String, name: &'static str, color: Hsla, cx: &App) -> AnyElemen
     h_flex()
         .id(SharedString::from(id))
         .test_support()
+        .role(Role::Image)
+        .aria_label(format!("Taken: {name}, {:.0} degrees", degrees(color)))
         .w(rems(17.))
         .items_center()
         .gap_2()
@@ -109,7 +111,8 @@ fn candidate_row(c: &Candidate, cx: &App) -> AnyElement {
     h_flex()
         .id(SharedString::from(format!("identity-{}", c.name.to_lowercase())))
         .test_support()
-        .aria_label(format!("{}: nearest taken colour {nearest}, {gap:.0} degrees away", c.name))
+        .role(Role::Image)
+        .aria_label(format!("Candidate colour {}: nearest taken colour {nearest}, {gap:.0} degrees away", c.name))
         .w_full()
         .items_center()
         .gap_3()
@@ -143,7 +146,8 @@ fn agent_icon_row(name: &'static str, icon: IconName, says: &'static str, cx: &A
     h_flex()
         .id(SharedString::from(format!("identity-icon-{}", name.to_lowercase().replace(' ', "-"))))
         .test_support()
-        .aria_label(format!("{name}: {says}"))
+        .role(Role::Image)
+        .aria_label(format!("Agent glyph {name}: {says}"))
         .w_full()
         .items_center()
         .gap_3()
