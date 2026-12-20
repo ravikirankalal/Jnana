@@ -29,12 +29,12 @@ pub const IDENTITY_COLORS: Board = Board {
     id: "identity-colors",
     phase: "25",
     title: "A colour of its own for you and for the agent",
-    note: "Top: every colour that already means something, with its hue in degrees (the theme's own tones, then the fixed accents). Today the agent is the theme's primary blue (shared with buttons and selection) and you are muted grey. Below: four candidates, each shown on the person mark and the agent mark in its colour, with the nearest taken colour and the hue distance to it. Pick one for you and one for the agent (any two, they are listed independently); the two must also differ from each other. \
+    note: "Top: every colour that already means something, with its hue in degrees (the theme's own tones, then the fixed accents). Today the agent is the theme's primary blue (shared with buttons and selection) and you are muted grey. Below: sixteen candidates around the colour wheel (and one neutral, Sand), each shown on the person mark and the agent mark in its colour, with the nearest taken colour and the hue distance to it. Pick one for you and one for the agent (any two, they are listed independently); the two must also differ from each other. \
            What to look at: the distance (under 25° reads as the same colour at a glance; the board marks those with a warning), and the marks themselves at icon size. The ink is never the only signal: the marks keep their glyphs and labels. \
            Bottom: eight glyphs for the agent (today's Bot first), each at the mark's size and at 1.5 rem, in the ink, with what it says; the colour is chosen above, the glyph here, independently. \
            Decision for approval: which candidate is You and which is the Agent; the light theme's version of each is derived to keep the same hue and contrast (the board shows the current theme's; the other renders with the light run). Once approved, the two become `Accent::You` and `Accent::Agent`, replace the muted grey and the primary blue on every person and agent mark, and a theme test keeps their hue 25° or more from every other meaning.",
     entry_points: OPENS,
-    size: (760., 1080.),
+    size: (760., 1700.),
     root: "identity-colors",
     render: identity_colors,
 };
@@ -46,11 +46,25 @@ struct Candidate {
     light: u32,
 }
 
-const CANDIDATES: [Candidate; 4] = [
-    Candidate { name: "Indigo", dark: 0x8A94FF, light: 0x4147C9 },
+/// Sixteen candidates, in order around the colour wheel from red, plus a
+/// neutral (Sand), so the user can pick freely for both marks.
+const CANDIDATES: [Candidate; 16] = [
+    Candidate { name: "Crimson", dark: 0xFF7A8A, light: 0xC42B45 },
     Candidate { name: "Coral", dark: 0xFF9B7A, light: 0xC4492A },
-    Candidate { name: "Mint", dark: 0x6FE0B0, light: 0x14805A },
+    Candidate { name: "Tangerine", dark: 0xFFB070, light: 0xB85A0A },
+    Candidate { name: "Gold", dark: 0xF2D15C, light: 0x8A6D00 },
+    Candidate { name: "Sand", dark: 0xD9C7A0, light: 0x7A6536 },
     Candidate { name: "Chartreuse", dark: 0xB4E05A, light: 0x5D8A0C },
+    Candidate { name: "Lime", dark: 0x9BE564, light: 0x3F8A12 },
+    Candidate { name: "Emerald", dark: 0x5BD68B, light: 0x1A7F43 },
+    Candidate { name: "Mint", dark: 0x6FE0B0, light: 0x14805A },
+    Candidate { name: "Cyan", dark: 0x5FD6E8, light: 0x0B7A8C },
+    Candidate { name: "Sky", dark: 0x7CC4FF, light: 0x1F6FB3 },
+    Candidate { name: "Cobalt", dark: 0x6C8CFF, light: 0x2A4FC9 },
+    Candidate { name: "Indigo", dark: 0x8A94FF, light: 0x4147C9 },
+    Candidate { name: "Violet", dark: 0xA58CFF, light: 0x5B38C9 },
+    Candidate { name: "Orchid", dark: 0xD58CFF, light: 0x8E2FC0 },
+    Candidate { name: "Pink", dark: 0xFF8FC8, light: 0xC21F7E },
 ];
 
 fn degrees(c: Hsla) -> f32 {
