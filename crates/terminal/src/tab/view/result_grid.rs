@@ -22,12 +22,6 @@ use crate::grid_host::{MountedGrid, ResultGridFactory};
 /// Rows (Raw: lines) a result shows before its "Show all" line. There is no
 /// scrolling inside a block: the transcript's own is the only one.
 pub(super) const RESULT_ROWS: usize = 10;
-/// The grid's header and one row, in rems (the kit's small table), and a
-/// sliver of slack so the grid never has a few pixels to scroll (its wheel
-/// must pass to the transcript).
-const GRID_HEADER_REMS: f32 = 2.75;
-const GRID_ROW_REMS: f32 = 1.75;
-const GRID_SLACK_REMS: f32 = 0.2;
 
 impl TerminalTab {
     /// How the block's result shows now: a block left on the default Grid
@@ -192,7 +186,10 @@ impl TerminalTab {
         let rows = table.map_or(0, |t| t.rows.len());
         let names = table.map(|t| t.columns.join(", ")).unwrap_or_default();
         let shown = if self.expanded_blocks.contains(&id) { rows } else { rows.min(RESULT_ROWS) };
-        let height = GRID_HEADER_REMS + GRID_ROW_REMS * shown as f32 + GRID_SLACK_REMS;
+        // The grid's own pixel sizes (header and 30 px rows, the kit's
+        // small table; before this, rem sizes of 28 px rows left ten rows
+        // 20 px too tall for their box, and the grid scrolled inside it).
+        let height = grid.height(shown);
         let what = if shown < rows { format!("first {shown} of {rows} rows") } else { format!("{rows} row{}", if rows == 1 { "" } else { "s" }) };
         div()
             .id(("terminal-block-grid", id))
@@ -202,7 +199,7 @@ impl TerminalTab {
             .relative()
             .ml(rems(-1.))
             .mr(rems(-1.))
-            .h(rems(height))
+            .h(height)
             .overflow_hidden()
             .child(grid.element())
             .into_any_element()

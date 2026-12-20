@@ -13,23 +13,36 @@
 
 use std::rc::Rc;
 
-use gpui_kit::{AnyElement, App, Global, Window};
+use gpui_kit::{AnyElement, App, Global, Pixels, Window, px};
 use jnana_db::ResultSet;
 
-/// A grid built for one block's rows: a way to draw it again each frame.
+/// A grid built for one block's rows: a way to draw it again each frame,
+/// and the exact height its rows need, so the block can give it that and
+/// nothing inside it ever scrolls up and down.
 #[derive(Clone)]
 pub struct MountedGrid {
     element: Rc<dyn Fn() -> AnyElement>,
+    header: Pixels,
+    row: Pixels,
 }
 
 impl MountedGrid {
-    /// `element` builds the grid's element (it holds the grid's state).
-    pub fn new(element: impl Fn() -> AnyElement + 'static) -> Self {
-        Self { element: Rc::new(element) }
+    /// `element` builds the grid's element (it holds the grid's state);
+    /// `header` is the height of its header and `row` of each row, as the
+    /// grid draws them (the table's own pixel sizes, not rems).
+    pub fn new(element: impl Fn() -> AnyElement + 'static, header: Pixels, row: Pixels) -> Self {
+        Self { element: Rc::new(element), header, row }
     }
 
     pub(crate) fn element(&self) -> AnyElement {
         (self.element)()
+    }
+
+    /// The height `rows` rows need, with a few pixels over so the grid's
+    /// own vertical scroller never has anything to scroll (its wheel then
+    /// goes on to the transcript).
+    pub(crate) fn height(&self, rows: usize) -> Pixels {
+        self.header + self.row * rows as f32 + px(4.)
     }
 }
 

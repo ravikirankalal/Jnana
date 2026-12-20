@@ -19,9 +19,13 @@ pub fn init(cx: &mut App) {
         let table = cx.new(|cx| TableState::new(grid, window, cx).cell_selectable(true).row_selectable(true).row_header(false).col_selectable(false).sortable(true));
         // Two lines of header: the name and, under it, its type.
         let header = rems(2.5).to_pixels(window.rem_size());
-        MountedGrid::new(move || {
-            DataTable::new(&table).small().stripe(false).bordered(false).header_row_height(header).accessibility_label("Result grid").into_any_element()
-        })
+        // The small table's row height is a pixel size of the kit's.
+        let row = gpui_kit::component::Size::Small.table_row_height();
+        MountedGrid::new(
+            move || DataTable::new(&table).small().stripe(false).bordered(false).header_row_height(header).accessibility_label("Result grid").into_any_element(),
+            header,
+            row,
+        )
     })
     .install(cx);
 }
