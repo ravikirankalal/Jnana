@@ -197,6 +197,7 @@ impl Workspace {
                 IconButton::new("word-wrap", AppIcon::WordWrap, "Word wrap")
                     .pressed(wrap)
                     .tooltip(if wrap { "Stop wrapping long lines" } else { "Wrap long lines" })
+                    .named("Word wrap")
                     .on_click(self.listener_for(ShellCommand::ToggleWordWrap, cx)),
             )
             .child(

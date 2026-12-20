@@ -9,9 +9,8 @@ use std::collections::HashSet;
 
 use gpui_kit::base::TestSupportExt as _;
 
-use gpui_kit::component::button::{Button, ButtonVariants as _};
 use gpui_kit::component::input::{Input, InputEvent, InputState};
-use gpui_kit::component::{ActiveTheme as _, Icon, IconName, Sizable as _, h_flex};
+use gpui_kit::component::{ActiveTheme as _, Icon, Sizable as _, h_flex};
 use gpui_kit::{
     App, AppContext as _, Context, Entity, EventEmitter, FocusHandle, Focusable, InteractiveElement as _, IntoElement,
     KeyDownEvent, ParentElement as _, Render, SharedString, StatefulInteractiveElement as _, Styled as _, Subscription, Window, div,
@@ -220,12 +219,8 @@ impl Render for FindBar {
                 ),
             )
             .child(
-                Button::new("find-previous")
-                    .ghost()
-                    .xsmall()
-                    .icon(IconName::ChevronUp)
-                    .accessibility_label("Previous match")
-                    .tooltip("Previous  Shift+Enter")
+                IconButton::new("find-previous", AppIcon::Up, "Previous match")
+                    .tooltip("Previous match · Shift+Enter")
                     .on_click(cx.listener(|_, _, _, cx| cx.emit(FindEvent::Previous))),
             )
             .child(

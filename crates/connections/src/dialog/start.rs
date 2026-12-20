@@ -4,7 +4,7 @@
 //! Jnana found on this computer, is `crate::start_view`.)
 
 use gpui_kit::component::{
-    ActiveTheme as _, Disableable as _, Icon, IconName, Sizable as _, h_flex,
+    ActiveTheme as _, Icon, IconName, Sizable as _, h_flex,
     button::{Button, ButtonVariants as _},
     input::{Input, InputEvent, InputState},
     progress::Progress,
@@ -165,12 +165,10 @@ impl StartPanel {
 
     fn render_actions(&self, cx: &mut Context<Self>) -> impl IntoElement + use<> {
         let scanning = matches!(self.scan, Scan::Scanning);
-        let find = Button::new("find-local")
-            .icon(IconName::Search)
-            .label("Find local databases")
-            .disabled(scanning)
+        let find = IconButton::labelled("find-local", AppIcon::Search, "Find local databases")
+            .when(scanning, |b| b.disabled_because("a scan is running"))
             .on_click(cx.listener(|this, _, _, cx| this.scan(cx)));
-        let find = if self.first_run { find.outline() } else { find.ghost() };
+        let find = if self.first_run { find.outline() } else { find };
         h_flex().gap_2().child(find).child(
             IconButton::labelled("enter-manually", AppIcon::Write, "Enter details manually")
                 .on_click(cx.listener(|_, _, _, cx| cx.emit(StartEvent::Manual))),

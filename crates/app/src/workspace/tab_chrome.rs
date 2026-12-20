@@ -150,31 +150,12 @@ impl Workspace {
         });
         let off_button = |id: &'static str| {
             let (title, lines) = cancel_off.clone().unwrap_or_default();
-            let width = rems(24.);
-            div()
-                .id(id)
-                .test_support()
-                .aria_label(SharedString::from(format!("Cancel, unavailable. {title}. {}", lines.join(" "))))
-                .child(
-                    Button::new(ElementId::Name(format!("{id}-button").into()))
-                        .ghost()
-                        .small()
-                        .icon(AppIcon::Stop)
-                        .label("Cancel")
-                        .disabled(true),
-                )
-                .tooltip(move |window, cx| {
-                    let (title, lines) = (title.clone(), lines.clone());
-                    gpui_kit::component::tooltip::Tooltip::element(move |_, _| {
-                        v_flex()
-                            .w(width)
-                            .gap_1()
-                            .text_xs()
-                            .child(div().font_weight(gpui_kit::FontWeight::SEMIBOLD).child(title.clone()))
-                            .children(lines.iter().map(|l| div().child(l.clone())))
-                    })
-                    .build(window, cx)
-                })
+            // The name carries what the tooltip says, in plain words.
+            let name = SharedString::from(format!("Cancel, unavailable. {title}. {}", lines.join(" ")));
+            IconButton::labelled(id, AppIcon::Stop, "Cancel")
+                .disabled_because("unavailable")
+                .tooltip_lines(title, lines.into_iter().map(SharedString::from))
+                .named(name)
                 .into_any_element()
         };
         let big = if running_file && cancel_off.is_some() {

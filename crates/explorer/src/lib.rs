@@ -1245,6 +1245,7 @@ fn render_section(
         let schema = item.label.clone();
         IconButton::new(format!("explorer-refresh-schema-{}", item.id), AppIcon::Refresh, format!("Refresh {noun} {schema}"))
             .tooltip(format!("Refresh {noun} {schema} · reloads {schema} tables and row estimates"))
+            .named(format!("Refresh {noun} {schema}"))
             .reveal_on_hover(group.clone())
             .on_click(move |_, _, cx| {
                 cx.stop_propagation();

@@ -68,8 +68,8 @@ impl QueryTab {
             _ => (AppIcon::Maximize, "Maximize panel"),
         };
         let (fold_icon, fold_label) = match panel {
-            PanelSize::Collapsed => (IconName::ChevronUp, "Show panel"),
-            _ => (IconName::ChevronDown, "Hide panel"),
+            PanelSize::Collapsed => (AppIcon::Up, "Show panel"),
+            _ => (AppIcon::Expanded, "Hide panel"),
         };
         let dock = PaneLayout::global(cx).output_dock();
         let entity = cx.entity().downgrade();
@@ -110,12 +110,8 @@ impl QueryTab {
                     .on_click(cx.listener(|this, _, _, cx| this.toggle_maximize_output(cx))),
             )
             .child(
-                Button::new("panel-fold")
-                    .ghost()
-                    .xsmall()
-                    .icon(fold_icon)
-                    .accessibility_label(fold_label)
-                    .tooltip_with_action(fold_label, &ToggleOutput, None)
+                jnana_ui::IconButton::new("panel-fold", fold_icon, fold_label)
+                    .shortcut(Box::new(ToggleOutput), None)
                     .on_click(cx.listener(|this, _, _, cx| this.toggle_output(cx))),
             )
     }

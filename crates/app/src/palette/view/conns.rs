@@ -18,7 +18,7 @@ use jnana_connections::{ConnectionRegistry, Discovery};
 use jnana_ui::{AppIcon, StatusDot, Tone as DotTone, environment_color};
 use uuid::Uuid;
 
-use jnana_ui::system::{FactList, Keycap, ListRow, ScanStrip, SectionHeader};
+use jnana_ui::system::{FactList, IconButton, Keycap, ListRow, ScanStrip, SectionHeader};
 
 use super::{NewConnectionHere, PaletteView, ScanAgain};
 use crate::palette::actions::{RowAction, actions_for};
@@ -492,13 +492,10 @@ impl PaletteView {
 }
 
 /// Scan again, the strip's button.
-fn scan_button(label: &'static str, cx: &mut Context<PaletteView>) -> Button {
-    Button::new("palette-scan-again")
+fn scan_button(label: &'static str, cx: &mut Context<PaletteView>) -> IconButton {
+    IconButton::labelled("palette-scan-again", AppIcon::Refresh, label)
         .outline()
-        .xsmall()
-        .tab_stop(false)
-        .icon(AppIcon::Refresh)
-        .label(label)
+        .keep_focus_in_place()
         .on_click(cx.listener(|this, _, _, cx| this.scan_again(cx)))
 }
 

@@ -585,12 +585,8 @@ impl Inspector {
                     .when(self.object.is_some(), |this| {
                         let reading = self.entry().is_some_and(|e| e.loading[self.tab.part().index()].is_some());
                         this.child(
-                            Button::new("inspector-refresh")
-                                .ghost()
-                                .xsmall()
-                                .icon(AppIcon::Refresh)
+                            IconButton::new("inspector-refresh", AppIcon::Refresh, "Read the details again from the server")
                                 .loading(reading)
-                                .tooltip("Read the details again from the server")
                                 .on_click(cx.listener(|this, _, _, cx| this.refresh(cx))),
                         )
                     })
