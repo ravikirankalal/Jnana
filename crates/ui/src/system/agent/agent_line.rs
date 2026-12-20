@@ -1,7 +1,8 @@
 //! AgentLine: one entry of the Agent panel's list (board "agent-kinds").
 //! Two lines at most. The first: the kind's glyph in the 1 rem column, what
-//! happened, who did it (a bare mark), the time taken (no clock). The second,
-//! indented under the words: the outcome's mark and word, and why.
+//! happened, who did it (a bare mark), the time taken (no clock), the outcome as
+//! an icon alone (its word opens on hover). The second, indented under the
+//! words, only when there is more to say: the diffstat, the counts, why.
 //!
 //! The left edge says what the entry is about (KindMark); the right edge says
 //! who and how long; the second line says how it ended. Nothing is said twice,
@@ -16,7 +17,7 @@ use gpui_kit::base::TestSupportExt as _;
 use gpui_kit::component::{ActiveTheme as _, Icon, Sizable as _, h_flex, v_flex};
 use gpui_kit::{App, FontWeight, InteractiveElement as _, IntoElement, ParentElement as _, RenderOnce, SharedString, StatefulInteractiveElement as _, Styled as _, Window, div, prelude::FluentBuilder as _, rems};
 
-use crate::system::{AgentMark, EntryKind, KindMark, MarkKind, MarkShape, StateMark, YouMark, tabular_figures};
+use crate::system::{AgentMark, EntryKind, KindMark, MarkKind, StateMark, YouMark, tabular_figures};
 use crate::{Accent, AppIcon};
 
 /// Where a row sits in its transaction's line, read down the list (newest
@@ -181,16 +182,6 @@ impl AgentLine {
         self
     }
 
-    /// The word's ink: the mark's own (a transaction still open is quiet).
-    fn word_ink(kind: MarkKind, cx: &App) -> gpui_kit::Hsla {
-        if kind == MarkKind::InTransaction {
-            return cx.theme().muted_foreground;
-        }
-        match kind.shape(cx) {
-            MarkShape::Spinner(c) | MarkShape::Bars(c) | MarkShape::Ring(c) | MarkShape::Dot(c) | MarkShape::Glyph(_, c) => c,
-            MarkShape::Ticks { first, .. } => first,
-        }
-    }
 }
 
 impl RenderOnce for AgentLine {
@@ -228,25 +219,24 @@ impl RenderOnce for AgentLine {
             // The clock is not drawn (the list's order says when); the time
             // taken stands in its place, and the clock is still announced.
             .children(self.run_time.as_ref().map(|ms| {
-                div().id(format!("{id}-ms")).test_support().aria_label(format!("took {ms}")).flex_none().text_xs().font_features(tabular_figures()).text_color(Accent::RunTime.color(cx)).child(format!("◷ {ms}"))
+                div().id(format!("{id}-ms")).test_support().aria_label(format!("took {ms}")).flex_none().text_xs().font_features(tabular_figures()).text_color(Accent::RunTime.color(cx)).child(ms.clone())
+            }))
+            // The outcome's mark, icon only, after the time taken; its word
+            // opens on hover (and is what is announced).
+            .children(self.state.as_ref().map(|(kind, word)| {
+                let tip = word.clone();
+                div()
+                    .id(format!("{id}-outcome"))
+                    .test_support()
+                    .aria_label(word.clone())
+                    .flex_none()
+                    .tooltip(move |window, cx| gpui_kit::component::tooltip::Tooltip::new(tip.clone()).build(window, cx))
+                    .child(StateMark::new(*kind))
             }));
         let line1 = h_flex().id(format!("{id}-line")).test_support().aria_label(format!("at {}", self.time)).w_full().min_w_0().child(line1);
-        let line2 = (self.state.is_some() || self.also.is_some() || self.diff.is_some() || self.counts.is_some()).then(|| {
+        let line2 = (self.also.is_some() || self.diff.is_some() || self.counts.is_some()).then(|| {
             let indent = if self.step.is_some() { 2.5 } else { 1.25 };
             let mut l = h_flex().id(format!("{id}-state")).test_support().w_full().min_w_0().pl(rems(indent)).items_center().gap_1().text_xs();
-            // "1 failed" in the counts says it already: a run that counts its
-            // failures does not say "Failed" a second time.
-            let counted_failure = self.counts.is_some() && self.failed.is_some_and(|n| n > 0);
-            if let Some((kind, word)) = self.state.as_ref().filter(|(k, _)| !(counted_failure && *k == MarkKind::Failed)) {
-                // The commits alone are icon-only (✓✓; the word opens on hover
-                // in the live panel), as the panel draws them today.
-                let mark = if matches!(kind, MarkKind::Committed | MarkKind::Autocommitted) {
-                    StateMark::new(*kind)
-                } else {
-                    StateMark::new(*kind).with_word(word.clone(), Self::word_ink(*kind, cx))
-                };
-                l = l.child(div().id(format!("{id}-outcome")).test_support().aria_label(word.clone()).flex_none().child(mark));
-            }
             if let Some((reads, writes)) = self.counts {
                 let noun = |n: u32, one: &str, many: &str| format!("{n} {}", if n == 1 { one } else { many });
                 let (r, w) = (noun(reads, "read", "reads"), noun(writes, "write", "writes"));
@@ -447,25 +437,28 @@ mod tests {
         harness::look(cx, window, |window, _| {
             assert_eq!(window.find("f-counts").label(), Some("3 reads, 2 writes, 1 failed"));
             assert_eq!(window.find("g-counts").label(), Some("1 read, 1 write"), "singular at one");
-            // The failed count says "failed"; the outcome mark does not repeat it.
-            assert!(window.try_find("f-outcome").is_none());
+            // The failed count says "failed" in words; the outcome is icon-only.
+            assert_eq!(window.find("f-outcome").label(), Some("Failed"));
         });
     }
 
-    /// The outcome and the run time are on their own line under the words,
-    /// indented to where the words start; a plain read has no second line.
+    /// The outcome is an icon at the end of the first line, after who and the
+    /// time taken; its word is announced and opens on hover, never drawn.
+    /// The reason goes on a second line; a plain read has none.
     #[gpui_kit::test]
-    fn the_outcome_sits_under_the_words(cx: &mut TestAppContext) {
+    fn the_outcome_is_an_icon_ending_the_first_line(cx: &mut TestAppContext) {
         let window = harness::mount(cx, |_, _| column());
         harness::look(cx, window, |window, _| {
             let words = window.find("a-what").bounds();
-            let state = window.find("a-state").bounds();
-            assert!(state.top() >= words.bottom(), "second line");
-            assert!(state.left() <= words.left(), "its row starts at the column; its content is indented by the kind's column");
+            let who = window.find("a-who").bounds();
+            let outcome = window.find("a-outcome").bounds();
+            assert!(outcome.left() >= who.right() && outcome.top() < words.bottom(), "on the first line, after who");
+            assert!(window.try_find("b-outcome").is_none(), "no outcome, no icon");
             assert_eq!(window.find("a-outcome").label(), Some("Failed"));
-            assert_eq!(window.find("d-outcome").label(), Some("Committed"), "a commit is its ✓✓ alone, named for assistive tech");
-            assert!(window.try_find("state-mark-word").is_some(), "the failure draws its word; a commit does not (one word in this list)");
-            assert!(window.try_find("c-state").is_none(), "no outcome, no second line");
+            assert_eq!(window.find("d-outcome").label(), Some("Committed"), "named for assistive tech");
+            assert!(window.try_find("state-mark-word").is_none(), "no state word is drawn");
+            assert!(window.find("a-state").bounds().top() >= words.bottom(), "the reason is on the second line");
+            assert!(window.try_find("d-state").is_none() && window.try_find("c-state").is_none(), "nothing to say, no second line");
         });
     }
 }
