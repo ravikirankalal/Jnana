@@ -236,7 +236,7 @@ pub struct Block {
     pub note_by: Option<String>,
     /// How its result shows (phase 9b, board "Results in the form that
     /// fits"): the client's table, or the rows as CSV, JSON, a summary…
-    #[serde(default, skip_serializing_if = "ShowAs::is_table")]
+    #[serde(default, skip_serializing_if = "ShowAs::is_grid")]
     pub show_as: ShowAs,
     /// Rows each write statement changed, in order (phase 10): the card's
     /// "Would update 3 rows" and the run's "Changed 3 rows".
@@ -473,13 +473,18 @@ impl Block {
     }
 }
 
-/// How a block's result shows. Every form but `Table` is drawn from the
-/// result's rows ([`Table`]), so it needs a block that returned rows.
+/// How a block's result shows. `Grid` (the default, phase 25) and `Table`
+/// are drawn for any block; every other form is drawn from the result's rows
+/// ([`Table`]), so it needs a block that returned rows.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub enum ShowAs {
-    /// As the engine's client prints it.
+    /// The query tab's grid, edge to edge, for a block that returned rows;
+    /// one without rows keeps its text.
     #[default]
+    Grid,
+    /// As the engine's client prints it (the bar's "Raw"). Saved sessions
+    /// from before the grid, where this was the default, read `table`.
     Table,
     Csv,
     Tsv,
@@ -492,26 +497,41 @@ pub enum ShowAs {
 
 impl ShowAs {
     /// The order of the Show as bar.
-    pub const ALL: [ShowAs; 6] = [ShowAs::Table, ShowAs::Csv, ShowAs::Tsv, ShowAs::Raw, ShowAs::Json, ShowAs::Summary];
+    pub const ALL: [ShowAs; 7] = [ShowAs::Grid, ShowAs::Table, ShowAs::Csv, ShowAs::Tsv, ShowAs::Raw, ShowAs::Json, ShowAs::Summary];
 
-    pub fn is_table(&self) -> bool {
-        *self == ShowAs::Table
+    /// The default, which a saved block leaves out.
+    pub fn is_grid(&self) -> bool {
+        *self == ShowAs::Grid
+    }
+
+    /// Drawn by the result bar's Grid | Raw choice (or as its text),
+    /// whatever rows the block has.
+    pub fn is_grid_or_table(&self) -> bool {
+        matches!(self, ShowAs::Grid | ShowAs::Table)
     }
 
     pub fn label(self) -> &'static str {
         match self {
-            ShowAs::Table => "Table",
+            ShowAs::Grid => "Grid",
+            // The printed result is called Raw in the bar.
+            ShowAs::Table => "Raw",
             ShowAs::Csv => "CSV",
             ShowAs::Tsv => "TSV",
-            ShowAs::Raw => "Raw",
+            ShowAs::Raw => "Unaligned",
             ShowAs::Json => "JSON",
             ShowAs::Summary => "Summary",
         }
     }
 
-    /// From a word, any case ("csv", "Summary").
+    /// From a word, any case ("csv", "Summary"). "table" is the printed
+    /// result; "raw" stays the `|`-separated form the agent's tool has
+    /// always meant by it ("unaligned" is its label).
     pub fn parse(word: &str) -> Option<ShowAs> {
-        Self::ALL.into_iter().find(|f| f.label().eq_ignore_ascii_case(word.trim()))
+        match word.trim().to_ascii_lowercase().as_str() {
+            "table" => Some(ShowAs::Table),
+            "raw" => Some(ShowAs::Raw),
+            other => Self::ALL.into_iter().find(|f| f.label().eq_ignore_ascii_case(other)),
+        }
     }
 }
 
@@ -819,7 +839,7 @@ impl Block {
             highlight: Vec::new(),
             note: None,
             note_by: None,
-            show_as: ShowAs::Table,
+            show_as: ShowAs::Grid,
             affected: Vec::new(),
             name: None,
             db_error: None,
@@ -976,7 +996,7 @@ impl Block {
             ShowAs::Tsv => t.to_tsv(),
             ShowAs::Raw => t.to_raw(),
             ShowAs::Json => t.to_json(),
-            ShowAs::Table | ShowAs::Summary => return None,
+            ShowAs::Grid | ShowAs::Table | ShowAs::Summary => return None,
         })
     }
 
@@ -1157,19 +1177,57 @@ mod opt_millis {
 }
 
 /// Run 8: where a run's wait went, measured by the tab: the server's own
-/// time, the wait before its first statement was sent (the connection,
-/// opening a session), the time from each send to its answer arriving
+/// time, the wait before its first statement was sent (`connecting`: the
+/// run waiting for its connection to open; `before_send`: the rest, Jnana's
+/// own time to hand it over), the time from each send to its answer arriving
 /// (the server's, then fetching and decoding the rows), and the rest
-/// (taking the rows in and showing them).
+/// (taking the rows in and showing them). Every part is measured from this
+/// run's own start; the time before it (`held`) is told apart.
 #[derive(Debug, Clone, Default, PartialEq)]
 pub struct RunTiming {
+    // (see `RunPhases` below for the split of `answered`)
     pub server: Option<Duration>,
+    pub connecting: Duration,
     pub before_send: Duration,
     pub answered: Duration,
     pub rows: usize,
+    /// Where the time between a send and its answer's arrival went, from
+    /// the run's own timestamps (db's `RunClock` and the tab's resume).
+    pub phases: RunPhases,
     /// Run 9: the app held the agent's call this long before it came
     /// here, and why ("to close Preferences"); part of the wait.
     pub held: Option<(Duration, String)>,
+}
+
+/// The time from a send to its answer's arrival on the UI thread, split by
+/// timestamps (never estimated), summed over a run's statements. What the
+/// server took is [`RunTiming::server`] (its round trip, fetching the rows
+/// included); these are the other steps on the way.
+#[derive(Debug, Clone, Copy, Default, PartialEq)]
+pub struct RunPhases {
+    /// The run waited for its connection's turn (the run lock).
+    pub lock_wait: Duration,
+    /// Jnana's db layer around the statement itself: the gate, the History
+    /// and Activity records, anything between the lock and the answer that
+    /// is not the server's own time.
+    pub db_extra: Duration,
+    /// Settling the connection after the work, before the answer was sent.
+    pub settling: Duration,
+    /// The answer was sent, and the window took it up this much later: the
+    /// UI thread was busy with something else.
+    pub window_wait: Duration,
+    /// After the answer: reading what the statement left on the connection
+    /// (PostgreSQL's notices, mysql's warnings, Oracle's DBMS_OUTPUT), a
+    /// second trip to the db thread and back. Not part of the time from
+    /// send to answer, so not in [`RunPhases::total`].
+    pub follow_up: Duration,
+}
+
+impl RunPhases {
+    /// The sum of the parts between a send and its answer's arrival.
+    pub fn total(&self) -> Duration {
+        self.lock_wait + self.db_extra + self.settling + self.window_wait
+    }
 }
 
 /// A part of the wait worth naming: at least 0.5 s, or a quarter of it.
@@ -1192,8 +1250,8 @@ fn grouped(n: usize) -> String {
 
 impl RunTiming {
     /// The time tooltip's words when the wait (`waited`) was more than the
-    /// server's time: "40 ms on the server · 24.1 s fetching 7,000 rows ·
-    /// 1.2 s showing them". `None` when the server's time is the wait (or
+    /// server's time: "40 ms on the server · 120 ms waiting for the window ·
+    /// 1.2 s showing 7,000 rows". `None` when the server's time is the wait (or
     /// nothing reached the server and nothing else is worth saying).
     pub fn words(&self, waited: Duration) -> Option<String> {
         // Run 9: a hold before the call comes first: "7.3 s waiting for
@@ -1205,29 +1263,50 @@ impl RunTiming {
             format!("{} waiting {why}", crate::prompt::duration(*d))
         });
         let ran = waited.saturating_sub(self.held.as_ref().map(|(d, _)| *d).unwrap_or_default());
-        let Some(server) = self.server else { return held };
+        // Its own wait for the connection, named as that, never as a wait
+        // "before it was sent" (that is Jnana's own time to hand it over).
+        let connecting = worth_naming(self.connecting, waited).then(|| format!("{} waiting for the connection to open", crate::prompt::duration(self.connecting)));
+        let lead: Vec<String> = held.into_iter().chain(connecting).collect();
+        let Some(server) = self.server else { return (!lead.is_empty()).then(|| lead.join(" · ")) };
         let gap = ran.saturating_sub(server);
-        if !worth_naming(gap, waited) {
-            return held.map(|h| format!("{h} · {} on the server", crate::prompt::duration(server)));
+        // A measured wait of 50 ms or more is always named, however small
+        // a share of the whole.
+        let named = |part: Duration| part >= Duration::from_millis(50);
+        if !worth_naming(gap, waited) && !named(self.phases.window_wait) && !named(self.phases.follow_up) {
+            let mut parts = lead;
+            parts.push(format!("{} on the server", crate::prompt::duration(server)));
+            return (parts.len() > 1).then(|| parts.join(" · "));
         }
         let waited = ran;
-        let rows = match self.rows {
-            0 => String::new(),
-            1 => " 1 row".to_string(),
-            n => format!(" {} rows", grouped(n)),
-        };
-        let fetching = self.answered.saturating_sub(server);
-        let showing = waited.saturating_sub(self.before_send).saturating_sub(self.answered);
-        let mut parts: Vec<String> = held.into_iter().collect();
+        // The server's round trip includes fetching the rows, so "fetching"
+        // is not told apart from it: the time after it is split by what the
+        // run's timestamps measured, and what they did not is said so.
+        let p = self.phases;
+        let unmeasured = self.answered.saturating_sub(server).saturating_sub(p.total());
+        let showing = waited.saturating_sub(self.connecting).saturating_sub(self.before_send).saturating_sub(self.answered).saturating_sub(p.follow_up);
+        let mut parts = lead;
         parts.push(format!("{} on the server", crate::prompt::duration(server)));
         if worth_naming(self.before_send, waited) {
             parts.push(format!("{} before it was sent", crate::prompt::duration(self.before_send)));
         }
-        if worth_naming(fetching, waited) {
-            parts.push(format!("{} fetching{rows}", crate::prompt::duration(fetching)));
+        for (part, what) in [
+            (p.lock_wait, "waiting for the connection's turn"),
+            (p.db_extra, "in Jnana's db layer around the statement"),
+            (p.settling, "settling the connection"),
+            (p.window_wait, "waiting for the window"),
+            (unmeasured, "between send and answer, not measured further"),
+            (p.follow_up, "reading the statement's notices from the server"),
+        ] {
+            if worth_naming(part, waited) || named(part) {
+                parts.push(format!("{} {what}", crate::prompt::duration(part)));
+            }
         }
         if worth_naming(showing, waited) {
-            let what = if self.rows > 0 { "showing the rows" } else { "showing the result" };
+            let what = match self.rows {
+                0 => "showing the result".to_string(),
+                1 => "showing 1 row".to_string(),
+                n => format!("showing {} rows", grouped(n)),
+            };
             parts.push(format!("{} {what}", crate::prompt::duration(showing)));
         }
         Some(parts.join(" · "))

@@ -1,22 +1,27 @@
 //! AgentLine: one entry of the Agent panel's list (board "agent-kinds").
 //! Two lines at most. The first: the kind's glyph in the 1 rem column, what
-//! happened, who did it (a bare mark), the clock. The second, indented under
-//! the words: the run time, the outcome's mark and word, and why.
+//! happened, who did it (a bare mark), the time taken (no clock), the outcome as
+//! an icon alone (its word opens on hover). The second, indented under the
+//! words, only when there is more to say: the diffstat, the counts, why.
 //!
 //! The left edge says what the entry is about (KindMark); the right edge says
-//! who and when; the second line says how it ended. Nothing is said twice,
+//! who and how long; the second line says how it ended. Nothing is said twice,
 //! and a column of one icon (the agent's own, on every row of a panel that is
 //! all about one agent) is no longer what the eye meets first.
 //!
-//! The live panel draws its rows in the workspace, with the transaction line
-//! and the hover and click handlers; this is the same look, static, for the
-//! board.
+//! The live Agent panel draws its rows with this same component (the click,
+//! hover and Stop handling wrap it in the workspace; `.trailing(..)` gives
+//! Stop its place on the second line), so the board and the screen are one
+//! code.
+//!
+//! Not here: what a click does, the selection and the remembered state (the
+//! panel), the run's head (`AgentRun`).
 
 use gpui_kit::base::TestSupportExt as _;
 use gpui_kit::component::{ActiveTheme as _, Icon, Sizable as _, h_flex, v_flex};
-use gpui_kit::{App, FontWeight, InteractiveElement as _, IntoElement, ParentElement as _, RenderOnce, SharedString, StatefulInteractiveElement as _, Styled as _, Window, div, prelude::FluentBuilder as _, rems};
+use gpui_kit::{App, FontWeight, InteractiveElement as _, IntoElement, ParentElement as _, RenderOnce, Role, SharedString, StatefulInteractiveElement as _, Styled as _, Window, div, prelude::FluentBuilder as _, rems};
 
-use crate::system::{AgentMark, EntryKind, KindMark, MarkKind, MarkShape, StateMark, YouMark, tabular_figures};
+use crate::system::{EntryKind, KindMark, MarkKind, StateMark, YouMark, tabular_figures};
 use crate::{Accent, AppIcon};
 
 /// Where a row sits in its transaction's line, read down the list (newest
@@ -49,11 +54,12 @@ pub enum RailTone {
     Failed,
 }
 
-/// Where the line's centre sits in the row's left gutter, and the start
-/// dot's centre from the row's top (level with the first line).
-const RAIL_CENTRE: f32 = 0.2667;
+/// Where the line's centre sits: the centre of the kind marks' column (the
+/// row's padding, 0.75 rem, plus half the 1 rem column). RAIL_MID is the
+/// first line's centre from the row's top, RAIL_GAP the line's gap to a mark.
+const RAIL_CENTRE: f32 = 1.25;
 const RAIL_MID: f32 = 1.0;
-const RAIL_DOT: f32 = 0.4;
+const RAIL_GAP: f32 = 0.55;
 
 /// Who did it.
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -86,11 +92,20 @@ pub struct AgentLine {
     failed: Option<u32>,
     deletes: bool,
     rail: Option<(RailPart, RailTone)>,
+    trailing: Option<gpui_kit::AnyElement>,
 }
 
 impl AgentLine {
     pub fn new(id: impl Into<SharedString>, kind: EntryKind, what: impl Into<SharedString>, who: LineWho, time: impl Into<SharedString>) -> Self {
-        Self { id: id.into(), kind, what: what.into(), who, time: time.into(), quiet: false, run_time: None, state: None, also: None, selected: false, hairline: false, write: false, step: None, diff: None, counts: None, failed: None, deletes: false, rail: None }
+        Self { id: id.into(), kind, what: what.into(), who, time: time.into(), quiet: false, run_time: None, state: None, also: None, selected: false, hairline: false, write: false, step: None, diff: None, counts: None, failed: None, deletes: false, rail: None, trailing: None }
+    }
+
+    /// A control for the right end of the second line (the live panel's
+    /// Stop on a statement that runs long). It is the caller's content: the
+    /// line only gives it a place, and a second line to stand on.
+    pub fn trailing(mut self, control: impl IntoElement) -> Self {
+        self.trailing = Some(control.into_any_element());
+        self
     }
 
     /// This row's piece of its transaction's line, in the left gutter, as
@@ -132,9 +147,9 @@ impl AgentLine {
         self
     }
 
-    /// A step of a code run: its number leads the row and no who mark is
-    /// drawn (the run's head already says who), as the panel's steps are
-    /// numbered from their run today.
+    /// A step of a code run: no who mark is drawn (the run's head already
+    /// says who) and no number either; the step keeps the row's own columns,
+    /// so it lines up with the run's head, and its number is only announced.
     pub fn step(mut self, n: u32) -> Self {
         self.step = Some(n);
         self
@@ -181,16 +196,6 @@ impl AgentLine {
         self
     }
 
-    /// The word's ink: the mark's own (a transaction still open is quiet).
-    fn word_ink(kind: MarkKind, cx: &App) -> gpui_kit::Hsla {
-        if kind == MarkKind::InTransaction {
-            return cx.theme().muted_foreground;
-        }
-        match kind.shape(cx) {
-            MarkShape::Spinner(c) | MarkShape::Bars(c) | MarkShape::Ring(c) | MarkShape::Dot(c) | MarkShape::Glyph(_, c) => c,
-            MarkShape::Ticks { first, .. } => first,
-        }
-    }
 }
 
 impl RenderOnce for AgentLine {
@@ -199,18 +204,19 @@ impl RenderOnce for AgentLine {
         let id = self.id;
         let who: Option<gpui_kit::AnyElement> = match (&self.who, self.step) {
             (_, Some(_)) => None,
-            (LineWho::Agent(name), None) => Some(AgentMark::new(format!("{id}-who"), name.clone()).xsmall().into_any_element()),
-            (LineWho::You, None) => Some(YouMark::new(format!("{id}-who")).xsmall().into_any_element()),
-            (LineWho::Jnana, None) => Some(Icon::new(AppIcon::Agent).xsmall().text_color(theme.muted_foreground).into_any_element()),
+            // The agent is implied: its rows carry no mark, only the user's
+            // (and Jnana's own) are marked.
+            (LineWho::Agent(_), None) => None,
+            // Small (0.875 rem): the size of every other mark on the line.
+            (LineWho::You, None) => Some(YouMark::new(format!("{id}-who")).small().into_any_element()),
+            (LineWho::Jnana, None) => Some(Icon::new(AppIcon::Agent).small().text_color(theme.muted_foreground).into_any_element()),
         };
-        let number = self.step.map(|n| div().id(format!("{id}-n")).test_support().aria_label(format!("Step {n}")).flex_none().w(rems(1.0)).text_xs().text_color(theme.muted_foreground).child(n.to_string()));
         let ink = if self.quiet { theme.muted_foreground } else { theme.foreground };
         let line1 = h_flex()
             .w_full()
             .min_w_0()
             .items_center()
             .gap_1()
-            .children(number)
             .child(KindMark::new(format!("{id}-kind"), self.kind).write(self.write).deletes(self.deletes).not_run(matches!(self.state, Some((MarkKind::NotRun | MarkKind::Refused, _)))))
             .child(
                 div()
@@ -224,30 +230,41 @@ impl RenderOnce for AgentLine {
                     .when(!self.quiet, |d| d.font_weight(FontWeight::MEDIUM))
                     .child(self.what.clone()),
             )
+            // Everything at the right edge is packed to the right, with no
+            // reserved slots: whatever a row has (time taken, the user's
+            // mark, the outcome) ends on the one right edge, so the last of
+            // them stands on a single vertical line down the whole list.
+            // The clock is not drawn (the list's order says when); the time
+            // taken stands in its place, and the clock is still announced.
+            .children(self.run_time.as_ref().map(|ms| {
+                div().id(format!("{id}-ms")).test_support().role(Role::Label).aria_label(format!("took {ms}")).flex_none().text_xs().font_features(tabular_figures()).text_color(Accent::RunTime.color(cx)).child(ms.clone())
+            }))
             .children(who)
-            .child(div().id(format!("{id}-at")).test_support().aria_label(self.time.clone()).flex_none().text_xs().font_features(tabular_figures()).text_color(theme.muted_foreground).child(self.time.clone()));
-        let line2 = (self.run_time.is_some() || self.state.is_some() || self.also.is_some() || self.diff.is_some() || self.counts.is_some()).then(|| {
-            let indent = if self.step.is_some() { 2.5 } else { 1.25 };
+            // The outcome's mark, icon only, last; its word
+            // opens on hover (and is what is announced).
+            .children(self.state.as_ref().map(|(kind, word)| {
+                let tip = word.clone();
+                div()
+                    .id(format!("{id}-outcome"))
+                    .test_support()
+                    .role(Role::Image)
+                    .aria_label(word.clone())
+                    .flex_none()
+                    .tooltip(move |window, cx| gpui_kit::component::tooltip::Tooltip::new(tip.clone()).build(window, cx))
+                    .child(StateMark::new(*kind).tight())
+            }))
+            // No outcome: a muted ◷ fills the place (drawn, never announced),
+            // so the last column always holds an icon of the same size and
+            // the right edge never ends on the letters "ms".
+            .children(self.state.is_none().then(|| StateMark::new(MarkKind::Filler).tight()));
+        let line1 = h_flex().id(format!("{id}-line")).test_support().aria_label(match self.step {
+            Some(n) => format!("Step {n}, at {}", self.time),
+            None => format!("at {}", self.time),
+        }).w_full().min_w_0().child(line1);
+        let trailing = self.trailing;
+        let line2 = (self.also.is_some() || self.diff.is_some() || self.counts.is_some() || trailing.is_some()).then(|| {
+            let indent = 1.25;
             let mut l = h_flex().id(format!("{id}-state")).test_support().w_full().min_w_0().pl(rems(indent)).items_center().gap_1().text_xs();
-            if let Some(ms) = &self.run_time {
-                l = l.child(div().flex_none().text_color(Accent::RunTime.color(cx)).child(format!("◷ {ms}")));
-            }
-            // "1 failed" in the counts says it already: a run that counts its
-            // failures does not say "Failed" a second time.
-            let counted_failure = self.counts.is_some() && self.failed.is_some_and(|n| n > 0);
-            if let Some((kind, word)) = self.state.as_ref().filter(|(k, _)| !(counted_failure && *k == MarkKind::Failed)) {
-                if self.run_time.is_some() {
-                    l = l.child(div().w_1());
-                }
-                // The commits alone are icon-only (✓✓; the word opens on hover
-                // in the live panel), as the panel draws them today.
-                let mark = if matches!(kind, MarkKind::Committed | MarkKind::Autocommitted) {
-                    StateMark::new(*kind)
-                } else {
-                    StateMark::new(*kind).with_word(word.clone(), Self::word_ink(*kind, cx))
-                };
-                l = l.child(div().id(format!("{id}-outcome")).test_support().aria_label(word.clone()).flex_none().child(mark));
-            }
             if let Some((reads, writes)) = self.counts {
                 let noun = |n: u32, one: &str, many: &str| format!("{n} {}", if n == 1 { one } else { many });
                 let (r, w) = (noun(reads, "read", "reads"), noun(writes, "write", "writes"));
@@ -294,7 +311,7 @@ impl RenderOnce for AgentLine {
             if let Some(also) = &self.also {
                 l = l.child(div().min_w_0().truncate().text_color(theme.muted_foreground).child(format!("· {also}")));
             }
-            l
+            l.children(trailing.map(|t| div().flex_1().flex().justify_end().child(t)))
         });
         let rail = self.rail.map(|(part, tone)| {
             let full = match tone {
@@ -310,40 +327,33 @@ impl RenderOnce for AgentLine {
                 RailTone::RolledBack => "Transaction, rolled back",
                 RailTone::Failed => "Transaction, failed",
             };
-            let line = |top: Option<f32>, bottom: Option<f32>| {
-                let mut d = div().absolute().left(rems(RAIL_CENTRE - width / 2.0)).w(rems(width)).bg(ink);
-                d = match top {
-                    Some(t) => d.top(rems(t)),
-                    None => d.top_0(),
-                };
-                match bottom {
-                    Some(b) => d.bottom(rems(b)),
-                    None => d.bottom_0(),
-                }
-            };
-            let dot = |name: &str, at: f32, ring: bool| {
-                let d = div().id(format!("{id}-rail-{name}")).test_support().absolute().left(rems(RAIL_CENTRE - RAIL_DOT / 2.0)).top(rems(at - RAIL_DOT / 2.0)).size(rems(RAIL_DOT)).rounded_full();
-                if ring { d.border_2().border_color(full) } else { d.bg(full) }
-            };
-            let mut r = div().id(format!("{id}-rail")).test_support().aria_label(word).absolute().top_0().left_0().bottom_0().w(rems(0.6));
+            // The line runs down the kind marks' own column, behind them,
+            // and stops short of each mark: the kind mark is the node, so
+            // there are no dots and no gutter of its own. A line that
+            // leaves the span at the top or bottom edge means it goes on
+            // (the transaction is still open there).
+            let above = || div().absolute().left(rems(0.3 - width / 2.0)).w(rems(width)).bg(ink).top_0().h(rems(RAIL_MID - RAIL_GAP));
+            let below = || div().absolute().left(rems(0.3 - width / 2.0)).w(rems(width)).bg(ink).top(rems(RAIL_MID + RAIL_GAP)).bottom_0();
+            let r = div()
+                .id(format!("{id}-rail"))
+                .test_support()
+                .role(Role::Image)
+                .aria_label(word)
+                .absolute()
+                .top_0()
+                .left(rems(RAIL_CENTRE - 0.3))
+                .bottom_0()
+                .w(rems(0.6));
             match part {
-                RailPart::Top => {
-                    r = r.child(line(Some(if open { 0.0 } else { RAIL_MID }), None));
-                    if !open {
-                        r = r.child(dot("end", RAIL_MID, false));
-                    }
-                }
-                RailPart::Middle => r = r.child(line(None, None)),
-                RailPart::Bottom => r = r.child(line(None, None).h(rems(RAIL_MID))).child(dot("start", RAIL_MID, open)),
-                RailPart::Begin => r = r.child(line(Some(RAIL_MID), None)).child(dot("start", RAIL_MID, open)),
-                RailPart::Finish => {
-                    r = r.child(line(None, None).h(rems(RAIL_MID)));
-                    if !open {
-                        r = r.child(dot("end", RAIL_MID, false));
-                    }
-                }
+                // The newest row: it ends the span (closed) or the line carries on up (open).
+                RailPart::Top if open => r.child(above()).child(below()),
+                RailPart::Top => r.child(below()),
+                RailPart::Middle => r.child(above()).child(below()),
+                RailPart::Bottom => r.child(above()),
+                RailPart::Begin => r.child(below()),
+                RailPart::Finish if open => r.child(above()).child(below()),
+                RailPart::Finish => r.child(above()),
             }
-            r
         });
         div()
             .id(id.clone())
@@ -357,6 +367,10 @@ impl RenderOnce for AgentLine {
             .py_2()
             .when(self.hairline, |d| d.border_t_1().border_color(theme.border))
             .when(self.selected, |d| d.bg(theme.muted))
+            .when(!self.selected, |d| {
+                let hover = theme.muted.opacity(0.5);
+                d.hover(move |s| s.bg(hover))
+            })
             .child(v_flex().w_full().min_w_0().gap_0p5().child(line1).children(line2))
     }
 }
@@ -378,22 +392,46 @@ mod tests {
             .into_any_element()
     }
 
-    /// The kind sits left of the words, who and the clock right of them, on
-    /// one line: the left edge is what, the right edge is who and when.
+    /// The kind sits left of the words, who and the time taken right of them,
+    /// on one line; no clock is drawn.
     #[gpui_kit::test]
-    fn kind_leads_and_who_and_the_clock_follow(cx: &mut TestAppContext) {
+    fn kind_leads_and_who_and_the_time_taken_follow(cx: &mut TestAppContext) {
         let window = harness::mount(cx, |_, _| column());
         harness::look(cx, window, |window, _| {
             let words = window.find("a-what").bounds();
             let kind = window.find("a-kind").bounds();
-            let who = window.find("a-who").bounds();
-            let at = window.find("a-at").bounds();
+            let ms = window.find("b-ms").bounds();
+            let b_who = window.find("b-who").bounds();
+            let b_words = window.find("b-what").bounds();
             assert!(kind.right() <= words.left(), "the kind leads");
-            assert!(words.right() <= who.left() && who.right() <= at.left(), "who, then the clock, after the words");
+            assert!(b_words.right() <= b_who.left(), "the user's mark follows the words");
+            assert!(ms.right() <= b_who.left(), "the time taken, where the clock was, then the user's mark");
+            assert!(window.try_find("a-at").is_none() && window.try_find("b-at").is_none(), "no clock is drawn");
             assert_eq!(window.find("a-kind").label(), Some("Ran a file"));
-            assert_eq!(window.find("a-who").label(), Some("LedgerBot"));
+            assert!(window.try_find("a-who").is_none(), "the agent is implied: no mark on its rows");
             assert_eq!(window.find("b-who").label(), Some("You"));
-            assert_eq!(window.find("a-who").role(), Some(Role::Image));
+            assert_eq!(window.find("b-who").role(), Some(Role::Image));
+            // Packed right, no reserved slots: the last thing on each row, the
+            // outcome or the user's mark, ends on one right edge.
+            let (a_out, d_out) = (window.find("a-outcome").bounds(), window.find("d-outcome").bounds());
+            assert_eq!(d_out.right(), b_who.right(), "an outcome and a lone user's mark end on the same edge");
+            assert_eq!(d_out.right(), a_out.right(), "outcomes end on the same edge");
+            assert!(window.find("d-who").bounds().right() <= d_out.left(), "the user's mark sits just before the outcome");
+            let rem = window.rem_size();
+            assert!((b_who.size.width - rem * 0.875).abs() < gpui_kit::px(1.), "the user's mark is 0.875 rem wide, like the other marks");
+        });
+    }
+
+    /// A trailing control stands on the second line's right end, which it
+    /// opens when there is nothing else to say.
+    #[gpui_kit::test]
+    fn a_trailing_control_opens_the_second_line(cx: &mut TestAppContext) {
+        let window = harness::mount(cx, |_, _| {
+            AgentLine::new("r", EntryKind::Run, "Slow", LineWho::You, "15:00:00").state(MarkKind::Running, "Running").trailing(div().id("r-stop").test_support().child("Stop")).into_any_element()
+        });
+        harness::look(cx, window, |window, _| {
+            assert!(window.find("r-stop").bounds().top() >= window.find("r-what").bounds().bottom(), "on the second line");
+            assert!(window.find("r-stop").bounds().right() <= window.find("r").bounds().right());
         });
     }
 
@@ -407,11 +445,10 @@ mod tests {
         });
     }
 
-    /// The transaction's line is drawn in the left gutter: a span has its
-    /// end dot on top and its start dot at the bottom (a ring while open),
-    /// and a write that is its own has both.
+    /// The transaction's line runs down the kind marks' column and has no
+    /// dots of its own: the marks are its nodes.
     #[gpui_kit::test]
-    fn a_transaction_line_has_its_dots(cx: &mut TestAppContext) {
+    fn a_transaction_line_runs_through_the_kind_column_without_dots(cx: &mut TestAppContext) {
         let window = harness::mount(cx, |_, _| {
             v_flex()
                 .child(AgentLine::new("t", EntryKind::Commit, "Committed", LineWho::You, "15:00:03").writes().rail(RailPart::Top, RailTone::Saved))
@@ -423,10 +460,13 @@ mod tests {
         });
         harness::look(cx, window, |window, _| {
             assert_eq!(window.find("t-rail").label(), Some("Transaction, saved"));
-            for id in ["t-rail-end", "b-rail-start", "o-rail-start"] {
-                assert!(window.try_find(id).is_some(), "{id}");
+            for id in ["t-rail-end", "b-rail-start", "o-rail-start", "m-rail-start", "m-rail-end"] {
+                assert!(window.try_find(id).is_none(), "no dot: {id}");
             }
-            assert!(window.try_find("m-rail-start").is_none() && window.try_find("m-rail-end").is_none());
+            let kind = window.find("m-kind").bounds();
+            let rail = window.find("m-rail").bounds();
+            let centre = |b: gpui_kit::Bounds<gpui_kit::Pixels>| (b.left() + b.right()) / 2.0;
+            assert!((centre(rail) - centre(kind)).abs() < gpui_kit::px(1.), "the line is on the kind marks' centre");
             // A single statement with its own autocommit has no line: a span
             // is only drawn where it joins several entries.
             assert!(window.try_find("n-rail").is_none());
@@ -445,25 +485,27 @@ mod tests {
         harness::look(cx, window, |window, _| {
             assert_eq!(window.find("f-counts").label(), Some("3 reads, 2 writes, 1 failed"));
             assert_eq!(window.find("g-counts").label(), Some("1 read, 1 write"), "singular at one");
-            // The failed count says "failed"; the outcome mark does not repeat it.
-            assert!(window.try_find("f-outcome").is_none());
+            // The failed count says "failed" in words; the outcome is icon-only.
+            assert_eq!(window.find("f-outcome").label(), Some("Failed"));
         });
     }
 
-    /// The outcome and the run time are on their own line under the words,
-    /// indented to where the words start; a plain read has no second line.
+    /// The outcome is an icon at the end of the first line, after who and the
+    /// time taken; its word is announced and opens on hover, never drawn.
+    /// The reason goes on a second line; a plain read has none.
     #[gpui_kit::test]
-    fn the_outcome_sits_under_the_words(cx: &mut TestAppContext) {
+    fn the_outcome_is_an_icon_ending_the_first_line(cx: &mut TestAppContext) {
         let window = harness::mount(cx, |_, _| column());
         harness::look(cx, window, |window, _| {
             let words = window.find("a-what").bounds();
-            let state = window.find("a-state").bounds();
-            assert!(state.top() >= words.bottom(), "second line");
-            assert!(state.left() <= words.left(), "its row starts at the column; its content is indented by the kind's column");
+            let outcome = window.find("a-outcome").bounds();
+            assert!(outcome.left() >= words.right() && outcome.top() < words.bottom(), "on the first line, after the words");
+            assert!(window.try_find("b-outcome").is_none(), "no outcome, no icon");
             assert_eq!(window.find("a-outcome").label(), Some("Failed"));
-            assert_eq!(window.find("d-outcome").label(), Some("Committed"), "a commit is its ✓✓ alone, named for assistive tech");
-            assert!(window.try_find("state-mark-word").is_some(), "the failure draws its word; a commit does not (one word in this list)");
-            assert!(window.try_find("c-state").is_none(), "no outcome, no second line");
+            assert_eq!(window.find("d-outcome").label(), Some("Committed"), "named for assistive tech");
+            assert!(window.try_find("state-mark-word").is_none(), "no state word is drawn");
+            assert!(window.find("a-state").bounds().top() >= words.bottom(), "the reason is on the second line");
+            assert!(window.try_find("d-state").is_none() && window.try_find("c-state").is_none(), "nothing to say, no second line");
         });
     }
 }

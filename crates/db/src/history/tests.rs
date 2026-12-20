@@ -639,6 +639,40 @@ fn often_used_tables_count_runs_and_imports() {
 }
 
 #[test]
+fn frequently_opened_counts_opens_and_runs_in_the_window() {
+    let (_d, h) = open(HistoryLimits::default());
+    let c = uuid::Uuid::new_v4();
+    let now = Local::now();
+    let run = |sql: &str, days_ago: i64| {
+        let mut r = read(c, sql, 0, answer(1, "x"));
+        r.at = now - chrono::Duration::days(days_ago);
+        h.record_run(r);
+    };
+    run("select * from orders", 1);
+    run("select * from orders", 2);
+    run("select * from ancient", 200);
+    h.import_statements("DBeaver", vec![imported(c, "select * from products", 1)]).unwrap();
+    for _ in 0..3 {
+        h.record_table_open(c, "public", "orders");
+    }
+    h.record_table_open(c, "public", "customers");
+    h.record_table_open(uuid::Uuid::new_v4(), "public", "elsewhere");
+    h.flush();
+    let uses_of = |name: &str| {
+        h.frequently_opened(c, 30, 10).unwrap().iter().filter(|u| u.table.eq_ignore_ascii_case(name)).map(|u| u.uses).sum::<u64>()
+    };
+    assert_eq!(uses_of("orders"), 5, "three opens and two runs");
+    assert_eq!(uses_of("customers"), 1, "an open alone counts");
+    assert_eq!(uses_of("ancient"), 0, "a run outside the window does not");
+    assert_eq!(uses_of("products"), 0, "an imported statement is not a run");
+    assert_eq!(uses_of("elsewhere"), 0, "another connection's opens are not counted");
+    assert_eq!(h.frequently_opened(c, 30, 1).unwrap().len(), 1, "limited");
+    assert!(h.frequently_opened(uuid::Uuid::new_v4(), 30, 5).unwrap().is_empty(), "nothing opened, nothing listed");
+    h.clear_connection(c).unwrap();
+    assert!(h.frequently_opened(c, 30, 5).unwrap().is_empty(), "clearing the connection's history clears its opens");
+}
+
+#[test]
 fn imported_source_round_trips() {
     let s = RunSource::Imported { from: "DBeaver".into(), path: Some(PathBuf::from("/a/b.sql")), line: Some(12) };
     assert_eq!(RunSource::from_stored(6, s.detail()), s);

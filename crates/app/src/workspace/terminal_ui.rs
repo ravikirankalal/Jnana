@@ -5,11 +5,21 @@
 //! connection ([`TerminalTab`]); closing one with a transaction open asks
 //! first. Restored terminals reopen their connection when focused (a
 //! Production one waits for Connect).
+//!
+//! A terminal's name is its number, given when it opens ("Terminal", then
+//! "Terminal 2", ...: one past the highest open on its connection) and kept
+//! for its whole life: closing or reordering others never renames it, so
+//! what an agent was told ("Terminal 3") stays true. The width of its label
+//! in the strip is the row's one policy (tab_widths.rs), as for every tab.
+//!
+//! Not here: the tab row's widths and scrolling (tab_widths.rs, tab_chrome.rs).
 
 use gpui_kit::component::button::Button;
 use gpui_kit::component::tab::Tab;
 use gpui_kit::component::tooltip::Tooltip;
 use gpui_kit::component::{ActiveTheme as _, Icon, h_flex};
+use std::collections::HashMap;
+
 use gpui_kit::{
     AppContext as _, Context, Entity, EntityId, InteractiveElement as _, IntoElement, ParentElement as _, SharedString,
     StatefulInteractiveElement as _, Styled as _, Window, div, prelude::FluentBuilder as _,
@@ -21,25 +31,26 @@ use uuid::Uuid;
 
 use super::{Workspace, tab_close};
 
-/// "Terminal", then "Terminal 2", "Terminal 3" on the same connection.
-pub(crate) fn terminal_title(n: usize) -> SharedString {
-    if n == 0 { "Terminal".into() } else { format!("Terminal {}", n + 1).into() }
+/// "Terminal" for the first on a connection (number 1), then "Terminal 2",
+/// "Terminal 3": the number a terminal got when it opened, which it keeps.
+pub(crate) fn terminal_title(number: usize) -> SharedString {
+    if number <= 1 { "Terminal".into() } else { format!("Terminal {number}").into() }
 }
 
-/// The bar's title for the `n`th terminal on its connection: an agent's
-/// carries the agent's registered name (live QA 13 Dec: the strip showed
-/// the program's, "Claude Code · Terminal 5", while the Agent page said
-/// Qa19Bot).
-fn bar_title(tab: &Entity<TerminalTab>, n: usize, cx: &gpui_kit::App) -> SharedString {
+/// The bar's title for the terminal numbered `number` on its connection: an
+/// agent's carries the agent's registered name (live QA 13 Dec: the strip
+/// showed the program's, "Claude Code · Terminal 5", while the Agent page
+/// said Qa19Bot).
+fn bar_title(tab: &Entity<TerminalTab>, number: usize, cx: &gpui_kit::App) -> SharedString {
     let t = tab.read(cx);
     match t.agent() {
         Some(a) => {
             let name = t.agent_identity().map(|i| i.name.to_string()).or_else(|| crate::agents::terminal_owner(t.id(), cx)).unwrap_or_else(|| a.name.to_string());
             // Always numbered, as the terminal's own title and its settings
             // say (Run 5 E2: "Qa21Bot · Terminal 1", never "· Terminal").
-            SharedString::from(format!("{name} · Terminal {}", n + 1))
+            SharedString::from(format!("{name} · Terminal {number}"))
         }
-        None => terminal_title(n),
+        None => terminal_title(number),
     }
 }
 
@@ -74,16 +85,41 @@ impl Workspace {
     /// A terminal's title as the bar shows it: an agent's carries the
     /// agent's name ("Rover · Terminal 2").
     pub(super) fn terminal_bar_title(&self, tab: &Entity<TerminalTab>, cx: &gpui_kit::App) -> SharedString {
-        let Some((connection, _)) = self.terminals.iter().find(|(_, t)| t == tab) else { return terminal_title(0) };
-        let n = self.terminals_of(*connection).iter().position(|t| t == tab).unwrap_or(0);
-        bar_title(tab, n, cx)
+        bar_title(tab, self.terminal_number(tab), cx)
     }
 
     /// A terminal's title in its strip.
     pub(super) fn terminal_title_of(&self, tab: &Entity<TerminalTab>) -> SharedString {
-        let Some((connection, _)) = self.terminals.iter().find(|(_, t)| t == tab) else { return terminal_title(0) };
-        let n = self.terminals_of(*connection).iter().position(|t| t == tab).unwrap_or(0);
-        terminal_title(n)
+        terminal_title(self.terminal_number(tab))
+    }
+
+    /// The number `tab` got when it opened (1 for the first on its
+    /// connection). Never recomputed from the strip: closing or moving
+    /// another terminal must not rename it.
+    fn terminal_number(&self, tab: &Entity<TerminalTab>) -> usize {
+        self.terminal_numbers.get(&tab.entity_id()).copied().unwrap_or(1)
+    }
+
+    /// The number for a terminal opening on `connection` now: one past the
+    /// highest of those open there, 1 for the first.
+    fn next_terminal_number(&self, connection: Uuid) -> usize {
+        self.terminals_of(connection).iter().map(|t| self.terminal_number(t)).max().map_or(1, |highest| highest + 1)
+    }
+
+    /// After terminals joined `connection` from another (a merge, or its
+    /// undo): one whose number is taken there already gets the next free
+    /// one, so every name on a connection stays unique; the rest keep theirs.
+    pub(super) fn renumber_clashes(&mut self, connection: Uuid, cx: &mut Context<Self>) {
+        let mut taken: Vec<usize> = Vec::new();
+        for tab in self.terminals_of(connection) {
+            let mut number = self.terminal_number(&tab);
+            if taken.contains(&number) {
+                number = taken.iter().copied().max().unwrap_or(0) + 1;
+                self.terminal_numbers.insert(tab.entity_id(), number);
+            }
+            taken.push(number);
+        }
+        self.number_terminals(connection, cx);
     }
 
     /// ⌃`, the palette, the tab menu: a new terminal on `connection` (else
@@ -178,6 +214,9 @@ impl Workspace {
             this.on_terminal_event(tab, event, window, cx)
         });
         self.terminal_subscriptions.insert(tab.entity_id(), subscription);
+        // Its number now, for its whole life.
+        let number = self.next_terminal_number(connection);
+        self.terminal_numbers.insert(tab.entity_id(), number);
         self.terminals.push((connection, tab.clone()));
         // After the bar's last tab, like any tab.
         self.place_in_bar(connection, tab.entity_id());
@@ -191,9 +230,12 @@ impl Workspace {
     }
 
     /// Gives `connection`'s terminals their strip titles, which History
-    /// names their runs by.
+    /// names their runs by: each by the number it got when it opened (an
+    /// agent's name in front when it has one), so a title only changes when
+    /// who owns the terminal does, never because another terminal closed.
     fn number_terminals(&mut self, connection: Uuid, cx: &mut Context<Self>) {
-        for (n, tab) in self.terminals_of(connection).into_iter().enumerate() {
+        for tab in self.terminals_of(connection) {
+            let number = self.terminal_number(&tab);
             // A restored agent's terminal no agent holds yet keeps its
             // agent's name (QA pass 2: it showed plain "Terminal").
             let (owner, shown) = {
@@ -223,11 +265,11 @@ impl Workspace {
                 let title = match t.agent() {
                     Some(a) => {
                         let name = t.agent_identity().map(|i| i.name.to_string()).or_else(|| shown.clone()).unwrap_or_else(|| a.name.to_string());
-                        SharedString::from(format!("{name} · Terminal {}", n + 1))
+                        SharedString::from(format!("{name} · Terminal {number}"))
                     }
                     None => match &owner {
-                        Some(name) => SharedString::from(format!("{name} · Terminal {}", n + 1)),
-                        None => terminal_title(n),
+                        Some(name) => SharedString::from(format!("{name} · Terminal {number}")),
+                        None => terminal_title(number),
                     },
                 };
                 t.set_title(title, cx)
@@ -293,6 +335,8 @@ impl Workspace {
         let next = self.next_front_after_close(tab.entity_id());
         let (connection, _) = self.terminals.remove(ix);
         self.forget_in_bar(tab.entity_id());
+        // The others keep their numbers (and so their names).
+        self.terminal_numbers.remove(&tab.entity_id());
         self.number_terminals(connection, cx);
         self.terminal_subscriptions.remove(&tab.entity_id());
         self.conns.clear_other(tab.entity_id().as_u64());
@@ -412,6 +456,7 @@ impl Workspace {
         self.terminals.retain(|(c, _)| *c != connection);
         for tab in tabs {
             self.terminal_subscriptions.remove(&tab.entity_id());
+            self.terminal_numbers.remove(&tab.entity_id());
             self.conns.clear_other(tab.entity_id().as_u64());
             tab.update(cx, |t, cx| t.close(keep, cx));
         }
@@ -529,19 +574,27 @@ impl Workspace {
     /// The terminal tabs of connection `connection` for its strip, after its
     /// query tabs: the terminal mark (a spinner while running), the
     /// transaction pin, the close button.
-    /// `line` is the selected tab's line colour (canvas 6.15 A).
-    pub(super) fn render_terminal_tabs(&self, connection: Uuid, line: gpui_kit::Hsla, cx: &mut Context<Self>) -> Vec<Tab> {
+    /// `line` is the selected tab's line colour (canvas 6.15 A); `labels`
+    /// what the row's width policy shows on each tab (tab_widths.rs), by
+    /// tab: the whole name when none is given.
+    pub(super) fn render_terminal_tabs(
+        &self,
+        connection: Uuid,
+        line: gpui_kit::Hsla,
+        labels: &HashMap<EntityId, SharedString>,
+        cx: &mut Context<Self>,
+    ) -> Vec<Tab> {
         let front = self.conns.front_other();
         let theme = cx.theme().clone();
         self.terminals_of(connection)
             .into_iter()
-            .enumerate()
-            .map(|(n, tab)| {
+            .map(|tab| {
                 // An agent's terminal carries the agent's registered name
                 // (live QA 13 Dec: the strip showed the program's, "Claude
                 // Code · Terminal 5", while the Agent page said Qa19Bot).
                 let is_agent = tab.read(cx).agent().is_some();
-                let title = bar_title(&tab, n, cx);
+                let title = self.terminal_bar_title(&tab, cx);
+                let label = labels.get(&tab.entity_id()).cloned().unwrap_or_else(|| title.clone());
                 let group: SharedString = format!("terminal-tab-{}", tab.entity_id()).into();
                 let (running, txn, pid) = {
                     let t = tab.read(cx);
@@ -559,13 +612,15 @@ impl Workspace {
                 Tab::new()
                     .group(group.clone())
                     // Never squeezed to "T" in a narrow window (QA pass 3,
-                    // 42): it keeps its icon and name, and the strip scrolls.
+                    // 42): it keeps its icon and its label, and the strip
+                    // scrolls. The label is what the row's one width
+                    // policy gives it (the whole name while the row fits).
                     .flex_none()
                     // 13px, as a child: the kit's own label is always text_sm.
-                    .child(jnana_ui::tab_label(title.clone()))
+                    .child(jnana_ui::tab_label(label))
                     // Its one state mark after the title (decision 10): the
                     // spinner while it runs (ER5), else the transaction pin.
-                    .child(jnana_ui::tab_state_slot(if running {
+                    .child(jnana_ui::tab_title_mark(if running {
                         Some(jnana_ui::StateMark::new(jnana_ui::MarkKind::Running).quiet().into_any_element())
                     } else {
                         pin
@@ -584,9 +639,12 @@ impl Workspace {
                         h_flex().items_center().child(tab_close(
                             group,
                             is_front,
+                            theme.title_bar,
                             Button::new(("close-terminal", tab.entity_id().as_u64()))
                                 .accessibility_label("Close terminal")
                                 .on_click(cx.listener(move |this, _, window, cx| {
+                                    // Not a click on the tab itself (see the query tab's).
+                                    cx.stop_propagation();
                                     log::info!("tab close asked: the terminal tab's \u{00D7} button");
                                     this.request_close_terminal(&close, window, cx)
                                 })),
@@ -598,13 +656,3 @@ impl Workspace {
     }
 }
 
-#[cfg(test)]
-mod tests {
-    use super::*;
-
-    #[test]
-    fn terminals_are_numbered_after_the_first() {
-        assert_eq!(terminal_title(0), "Terminal");
-        assert_eq!(terminal_title(1), "Terminal 2");
-    }
-}

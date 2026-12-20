@@ -467,7 +467,7 @@ impl IconNamed for AppIcon {
             Self::Sun => Lucide::Sun,
             Self::Moon => Lucide::Moon,
             Self::Terminal => Lucide::SquareTerminal,
-            Self::Agent => Lucide::Bot,
+            Self::Agent => Lucide::Sparkles,
             Self::Access => Lucide::Shield,
             Self::Watch => Lucide::Eye,
             Self::Lasts => Lucide::Clock,

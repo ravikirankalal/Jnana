@@ -50,7 +50,7 @@ use gpui_kit::{
     StatefulInteractiveElement as _, Styled as _, Subscription, WeakEntity, Window, actions, div,
     prelude::FluentBuilder as _, rems,
 };
-use jnana_ui::system::{FolderPicker, FolderRow, IconButton, ListRow, MenuRow, Tone, open_folder_picker};
+use jnana_ui::system::{FolderPicker, FolderRow, GroupRow, IconButton, ListRow, MarkColumn, MenuRow, Tone, open_folder_picker};
 use jnana_ui::{AppIcon, actions::key_binding};
 use uuid::Uuid;
 
@@ -551,6 +551,23 @@ mod tests {
             _ => None,
         });
         assert_eq!(header.map(|h| h.table), Some("public.orders".to_string()));
+    }
+
+    #[gpui_kit::test]
+    fn rows_name_themselves_for_assistive_technology(cx: &mut TestAppContext) {
+        use gpui_kit::test::TestWindowExt as _;
+        let (window, _view, jnana) = boot(cx);
+        let (root, shop, script) = (root_id(&jnana), folder_id(&jnana.join("shop")), script_id(&jnana.join("a.sql")));
+        cx.update_window(window, move |_, window, cx| {
+            window.render_frame(cx);
+            let label = |id: &SharedString| window.find(format!("scripts-row-label-{id}")).label().map(str::to_string);
+            let root_label = label(&root).unwrap_or_default();
+            assert!(root_label.starts_with("Folder ") && root_label.contains(" items, open"), "the connection folder reads as an open group with its count: {root_label}");
+            let shop_label = label(&shop).unwrap_or_default();
+            assert_eq!(shop_label, "Folder shop, folded, not opened yet", "a closed folder says it was not read");
+            assert_eq!(label(&script).as_deref(), Some("a.sql"), "a script reads as its file name");
+        })
+        .unwrap();
     }
 
     #[gpui_kit::test]

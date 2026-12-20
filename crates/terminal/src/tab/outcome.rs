@@ -83,9 +83,25 @@ impl TerminalTab {
 
     /// Adds one statement's send-to-answer time, and the rows it returned,
     /// to block `id`'s run.
-    pub(super) fn add_answered(&mut self, id: u64, spent: Duration, answer: Option<&Gated<StatementResult>>) {
+    ///
+    /// `marks` are the run's own timestamps from db, `resumed` when this
+    /// UI thread took the answer up: the answer's time is split by them.
+    pub(super) fn add_answered(&mut self, id: u64, spent: Duration, answer: Option<&Gated<StatementResult>>, marks: jnana_db::RunMarks, resumed: Instant) {
         if let Some(r) = self.running.as_mut().filter(|r| r.block == id) {
             r.answered += spent;
+            r.resumed = Some(resumed);
+            let between = |a: Option<Instant>, b: Option<Instant>| match (a, b) {
+                (Some(a), Some(b)) => b.saturating_duration_since(a),
+                _ => Duration::ZERO,
+            };
+            let statement = match answer {
+                Some(Gated::Ran(s)) => s.elapsed,
+                _ => Duration::ZERO,
+            };
+            r.phases.lock_wait += between(marks.queued, marks.locked);
+            r.phases.db_extra += between(marks.locked, marks.worked).saturating_sub(statement);
+            r.phases.settling += between(marks.worked, marks.replied);
+            r.phases.window_wait += between(marks.replied, Some(resumed));
             if let Some(Gated::Ran(StatementResult { outcome: jnana_db::Outcome::Rows(rows), .. })) = answer {
                 r.rows += rows.row_count();
             }
@@ -99,18 +115,81 @@ impl TerminalTab {
     pub(super) fn stamp_times(&mut self, running: &Running) {
         let held = running.held.as_ref().map(|(d, _)| *d);
         let waited = running.started.elapsed() + held.unwrap_or_default();
+        // Before the send: the wait for the connection is named as that,
+        // and only the rest (Jnana's own time to hand it over) is "before
+        // it was sent". Both are measured from this run's own start.
+        let to_send = running.sent.map(|s| s.saturating_duration_since(running.started)).unwrap_or_default();
         let timing = block::RunTiming {
+            phases: running.phases,
             server: running.server,
-            before_send: running.sent.map(|s| s.saturating_duration_since(running.started)).unwrap_or_default(),
+            before_send: to_send.saturating_sub(running.connecting),
+            connecting: running.connecting.min(to_send),
             answered: running.answered,
             rows: running.rows,
             held: running.held.as_ref().map(|(d, why)| (*d, why.to_string())),
         };
+        self.log_slow_block(running, &timing, waited);
         if let Some(b) = self.block_mut(running.block) {
             b.elapsed = waited;
             b.server = running.server;
             b.held = held;
             b.took = timing.words(waited);
+        }
+    }
+
+    /// `JNANA_TIMING`: one line for a block whose wait was more than 50 ms
+    /// over its server time, naming each phase from ↵ to now (the block
+    /// ends right after this), so the slow one names itself. Plain `Instant`
+    /// reads; nothing at all when the variable is not set.
+    fn log_slow_block(&self, running: &Running, timing: &block::RunTiming, waited: Duration) {
+        if !super::view::timing_on() {
+            return;
+        }
+        let ms = |d: Duration| d.as_secs_f64() * 1000.0;
+        let server = running.server.unwrap_or_default();
+        let overhead = waited.saturating_sub(server);
+        let after = running.resumed.map(|t| t.elapsed()).unwrap_or_default();
+        let p = running.phases;
+        if overhead < Duration::from_millis(50) {
+            self.finished_at.set(Some((running.block, Instant::now())));
+            return;
+        }
+        let unmeasured = running.answered.saturating_sub(server).saturating_sub(p.total());
+        let frame = self.frame_began.get().map(|t| t.elapsed()).unwrap_or_default();
+        log::warn!(
+            "terminal slow block #{}: overhead {:.0} ms of {:.0} ms (server {:.0}) = before_send {:.0} + connecting {:.0} + lock_wait {:.0} + db_layer {:.0} + settling {:.0} + window_wait {:.0} + unmeasured {:.0} + after_answer {:.0} (of which taking the result {:.0}, the notices trip to the db thread {:.0}); last frame began {:.0} ms ago; rows {}",
+            running.block,
+            ms(overhead),
+            ms(waited),
+            ms(server),
+            ms(timing.before_send),
+            ms(timing.connecting),
+            ms(p.lock_wait),
+            ms(p.db_extra),
+            ms(p.settling),
+            ms(p.window_wait),
+            ms(unmeasured),
+            ms(after),
+            ms(running.taking),
+            ms(p.follow_up),
+            ms(frame),
+            running.rows,
+        );
+        self.finished_at.set(Some((running.block, Instant::now())));
+    }
+
+    /// Adds the time block `id`'s run spent reading what its statement left
+    /// (notices, warnings, DBMS_OUTPUT) after the answer.
+    pub(super) fn add_follow_up(&mut self, id: u64, spent: Duration) {
+        if let Some(r) = self.running.as_mut().filter(|r| r.block == id) {
+            r.phases.follow_up += spent;
+        }
+    }
+
+    /// Adds the time block `id`'s run waited for the connection to open.
+    pub(super) fn add_connecting(&mut self, id: u64, spent: Duration) {
+        if let Some(r) = self.running.as_mut().filter(|r| r.block == id) {
+            r.connecting += spent;
         }
     }
 

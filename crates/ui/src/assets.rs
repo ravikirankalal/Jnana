@@ -28,7 +28,10 @@ gpui_kit::assets::icon_assets!(
      Sigma, ArrowUpDown, Funnel,
      // The Agent panel's kind marks (board agent-kinds): each file
      // operation, the catalog look-up.
-     FilePlus, FilePen, Save, FileX, FileOutput, FolderInput, DatabaseSearch]
+     FilePlus, FilePen, Save, FileX, FileOutput, FolderInput, DatabaseSearch,
+     // The agent's glyph candidates (board identity-colors, phase 25): not
+     // embedded by the kit, so they drew nothing. Drop the ones not chosen.
+     Sparkles, BrainCircuit, Orbit, WandSparkles, Atom, CircuitBoard, Workflow]
 );
 
 /// Drawn for Jnana on Lucide's 24-unit grid (2-unit round stroke, no fill,

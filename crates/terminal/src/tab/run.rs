@@ -75,21 +75,31 @@ fn attach_failed(m: String) -> (Vec<Line>, Mark) {
     }
 }
 
-async fn attach(this: &WeakEntity<TerminalTab>, cx: &mut AsyncWindowContext) -> Option<Result<Option<Arc<UserSession>>, String>> {
-    loop {
+/// `id`'s run waits for the connection here, and the time it spends doing
+/// so is kept on that run (its time's tooltip names it), from the moment
+/// this run first had to wait, never from an earlier statement's.
+async fn attach(this: &WeakEntity<TerminalTab>, id: u64, cx: &mut AsyncWindowContext) -> Option<Result<Option<Arc<UserSession>>, String>> {
+    let mut waiting_since: Option<Instant> = None;
+    let outcome = loop {
         match this.update(cx, |t, cx| t.run_session(cx)).ok()? {
-            Attach::Ready(s) => return Some(Ok(Some(s))),
-            Attach::Failed(m) => return Some(Err(m)),
+            Attach::Ready(s) => break Ok(Some(s)),
+            Attach::Failed(m) => break Err(m),
             #[cfg(feature = "test-support")]
-            Attach::Simulated => return Some(Ok(None)),
+            Attach::Simulated => break Ok(None),
             Attach::Wait => {
                 if this.read_with(cx, |t, _| t.running.as_ref().is_none_or(|r| r.cancelling)).unwrap_or(true) {
-                    return Some(Err("Cancelled before the terminal's connection opened.".into()));
+                    break Err("Cancelled before the terminal's connection opened.".into());
                 }
+                waiting_since.get_or_insert_with(Instant::now);
                 cx.background_executor().timer(OPEN_POLL).await;
             }
         }
+    };
+    if let Some(since) = waiting_since {
+        let spent = since.elapsed();
+        _ = this.update(cx, |t, _| t.add_connecting(id, spent));
     }
+    Some(outcome)
 }
 
 /// Runs a future on the database runtime from a window task; `None` when
@@ -183,7 +193,7 @@ async fn run_sql(
     if text.trim().is_empty() {
         return Some(Flow::Next(Vec::new()));
     }
-    let session = match attach(this, cx).await? {
+    let session = match attach(this, id, cx).await? {
         Ok(s) => s,
         Err(m) => {
             {
@@ -226,8 +236,10 @@ async fn run_sql(
                 }
             })
             .ok()?;
+            let clock = done.clock();
             let answer = done.await;
-            this.update(cx, |t, _| t.add_answered(id, sent.elapsed(), answer.as_ref().ok())).ok()?;
+            let resumed = Instant::now();
+            this.update(cx, |t, _| t.add_answered(id, sent.elapsed(), answer.as_ref().ok(), clock.marks(), resumed)).ok()?;
             match answer {
                 Ok(g) => g,
                 // The run was dropped before it finished (the tab closed).
@@ -239,7 +251,16 @@ async fn run_sql(
     let in_txn = session.as_ref().is_some_and(|s| s.snapshot().txn.is_some());
     match gated {
         Gated::Ran(r) => {
-            let (mut lines, mut mark, mut on_error) = this.update(cx, |t, cx| t.take_result(id, &r, expanded, in_txn, cx)).ok()?;
+            let (mut lines, mut mark, mut on_error) = this
+                .update(cx, |t, cx| {
+                    let began = Instant::now();
+                    let taken = t.take_result(id, &r, expanded, in_txn, cx);
+                    if let Some(run) = t.running.as_mut().filter(|run| run.block == id) {
+                        run.taking += began.elapsed();
+                    }
+                    taken
+                })
+                .ok()?;
             // The server's time of the statement and its further parts.
             let mut timed: Vec<(String, Duration)> = vec![(r.sql.clone(), r.elapsed)];
             // What the console reads after the statement: DBMS_OUTPUT goes
@@ -250,7 +271,11 @@ async fn run_sql(
                     match meta {
                         Meta::ServerOutput => {
                             let s = session.clone();
+                            // A second trip to the db thread and back, after
+                            // the answer: timed, so its wait is named.
+                            let trip = Instant::now();
                             let read = on_db(this, cx, async move { console::server_output(&s).await }).await?;
+                            this.update(cx, |t, _| t.add_follow_up(id, trip.elapsed())).ok()?;
                             let shown = this.update(cx, |t, _| read.ok().and_then(|l| t.console.server_output(l))).ok()?;
                             if let Some(text) = shown {
                                 let mut above: Vec<Line> = text.lines().map(|l| messages::server_line(engine, l)).collect();
@@ -279,7 +304,10 @@ async fn run_sql(
                         }
                         other => {
                             let (s, f) = (session.clone(), this.read_with(cx, |t, _| t.console.formatter()).ok()?);
-                            if let Ok(text) = on_db(this, cx, async move { console::describe(&s, &other, &f).await }).await?
+                            let trip = Instant::now();
+                            let described = on_db(this, cx, async move { console::describe(&s, &other, &f).await }).await?;
+                            this.update(cx, |t, _| t.add_follow_up(id, trip.elapsed())).ok()?;
+                            if let Ok(text) = described
                                 && !text.is_empty()
                             {
                                 lines.extend(text.lines().map(Line::out));
@@ -365,7 +393,7 @@ async fn run_watch(
 
 /// A catalog or session command, run with `describe`.
 async fn run_meta(this: &WeakEntity<TerminalTab>, id: u64, meta: Meta, cx: &mut AsyncWindowContext) -> Option<Flow> {
-    let session = match attach(this, cx).await? {
+    let session = match attach(this, id, cx).await? {
         Ok(Some(s)) => s,
         Ok(None) => {
             push(this, id, vec![Line::muted("(no server in this run)")], Mark::Ok, cx)?;
@@ -496,7 +524,7 @@ async fn run_file(
             }
         }
         FileOp::WriteData { query, path, format } => {
-            let session = match attach(this, cx).await? {
+            let session = match attach(this, id, cx).await? {
                 Ok(Some(s)) => s,
                 Ok(None) => return Some(Flow::Next(Vec::new())),
                 Err(m) => {
@@ -554,7 +582,7 @@ async fn run_file(
                     return Some(Flow::Stop);
                 }
             };
-            let session = match attach(this, cx).await? {
+            let session = match attach(this, id, cx).await? {
                 Ok(Some(s)) => s,
                 Ok(None) => return Some(Flow::Next(Vec::new())),
                 Err(m) => {

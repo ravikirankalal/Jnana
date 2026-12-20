@@ -7,7 +7,9 @@
 //! the same row with a neutral fill instead of the selection's.
 //!
 //! The title truncates first, then the meta; trailing content never shrinks.
-//! A tree row indents by `depth` (1 rem a level) from the same left edge.
+//! A tree row indents by `depth` (1.375 rem a level) from the same left edge.
+//! `heading` draws the title like a `SectionHeader`'s (12 px semibold) for a
+//! tree's section row, which the tree needs as a row of the list's height.
 //! The title is in ink; `tone` gives it a meaning (a note, a missing thing, an
 //! error, a new item), `mono` sets an identifier in the code face, `after_title`
 //! puts one small tag against it (an environment, "opens here"), `tooltip`
@@ -31,14 +33,16 @@
 use gpui_kit::base::TestSupportExt as _;
 use gpui_kit::component::{ActiveTheme as _, h_flex, v_flex};
 use gpui_kit::{
-    AnyElement, AnyView, App, ClickEvent, InteractiveElement as _, IntoElement, ParentElement as _, RenderOnce, SharedString, StatefulInteractiveElement as _, Styled as _, Window,
+    AnyElement, AnyView, App, ClickEvent, FontWeight, InteractiveElement as _, IntoElement, ParentElement as _, RenderOnce, SharedString, StatefulInteractiveElement as _, Styled as _, Window,
     div, prelude::FluentBuilder as _, rems,
 };
 
 use crate::system::{MetaLine, OnClick, Tone, words};
 
-/// How far a tree row steps in, per level (rem).
-const STEP: f32 = 1.0;
+/// How far a tree row steps in, per level (rem): a mark column (1 rem) and
+/// the gap after it, so a child's mark stands under its parent's name (board
+/// "connections-rows").
+const STEP: f32 = 1.375;
 
 /// Every row's height: 26 px at the default text size.
 const HEIGHT: gpui_kit::Rems = gpui_kit::Rems(1.625);
@@ -58,6 +62,7 @@ pub struct ListRow {
     depth: u8,
     tone: Tone,
     mono: bool,
+    heading: bool,
     selected: bool,
     quiet: bool,
     on_click: Option<OnClick>,
@@ -66,6 +71,10 @@ pub struct ListRow {
 impl ListRow {
     /// Every row's height, for an owner that wraps the row and must match it.
     pub const HEIGHT: gpui_kit::Rems = HEIGHT;
+
+    /// How far a tree row steps in per level (rem), for an owner whose own
+    /// line (an "Empty" note under a group) must stand where a member would.
+    pub const STEP_REMS: f32 = STEP;
 
     /// What the kit's `Tree` and `List` ask a row to be: their own list item,
     /// bare (no padding, the row's height and corners), to hold one `ListRow`
@@ -92,6 +101,7 @@ impl ListRow {
             depth: 0,
             tone: Tone::Normal,
             mono: false,
+            heading: false,
             selected: false,
             quiet: false,
             on_click: None,
@@ -108,6 +118,12 @@ impl ListRow {
     /// The title is an identifier (a host, a schema): in the code face.
     pub fn mono(mut self) -> Self {
         self.mono = true;
+        self
+    }
+
+    /// The title is a section's heading (a tree's section row): 12 px, semibold.
+    pub fn heading(mut self) -> Self {
+        self.heading = true;
         self
     }
 
@@ -230,6 +246,7 @@ impl RenderOnce for ListRow {
                             .min_w_0()
                             .truncate()
                             .text_color(title_ink)
+                            .when(self.heading, |l| l.text_xs().font_weight(FontWeight::SEMIBOLD))
                             .when(self.mono, |l| l.font_family(code_face));
                         match self.tooltip {
                             Some(build) => div()

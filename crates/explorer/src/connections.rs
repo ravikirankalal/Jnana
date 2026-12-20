@@ -5,6 +5,11 @@
 //! marked with a dot. Enter or a click switches to a connection's tab, or
 //! connects in a new one (the shell does that: never a second tab).
 //!
+//! The look is board `connections-rows`: every mark in a 1 rem column (the
+//! engine at the left; the live dot, a warning or a group's fold chevron in
+//! the right-edge column), groups as `GroupRow`s with their members one level
+//! in, and the connections in no group last under "No group".
+//!
 //! Rows are quiet: they say nothing about sign-in when it works, only a
 //! refused password, a missing one or a host that can't be reached. Found
 //! and imported connections are plain connections here: where one came from
@@ -16,7 +21,7 @@
 //! the page and answers [`ConnectionsPageEvent`].
 
 use gpui_kit::component::{
-    ActiveTheme as _, Icon, IconName, Sizable as _, Theme, h_flex, v_flex,
+    ActiveTheme as _, Sizable as _, Theme, h_flex, v_flex,
     input::{Input, InputEvent, InputState},
     menu::{ContextMenuExt as _, PopupMenu, PopupMenuItem},
     tooltip::Tooltip,
@@ -24,15 +29,16 @@ use gpui_kit::component::{
 use gpui_kit::{
     AnyElement, App, AppContext as _, ClickEvent, ClipboardItem, Context, ElementId, Entity, EventEmitter,
     FocusHandle, Focusable, FontWeight, Hsla, InteractiveElement as _, IntoElement, MouseButton, MouseDownEvent,
-    ParentElement as _, Render, ScrollHandle, SharedString, StatefulInteractiveElement as _, Styled as _,
+    ParentElement as _, Render, Role, ScrollHandle, SharedString, StatefulInteractiveElement as _, Styled as _,
     Subscription, Window, actions, div, prelude::FluentBuilder as _, rems,
 };
+use gpui_kit::base::TestSupportExt as _;
 use jnana_connections::{
     ConnStatus, ConnectionRegistry, Discovery, Mode, ProfileStore, SignIn, group_label, normalize_group,
     open_connection_dialog,
 };
 use jnana_db::{ConnectionProfile, EngineMark, Environment};
-use jnana_ui::system::{IconButton, ListRow, MenuRow};
+use jnana_ui::system::{GroupRow, IconButton, ListRow, MarkColumn, MenuRow, SectionHeader};
 use jnana_ui::{AppIcon, PanelBar, PanelFilter, StatusDot, Tone, actions::{FocusPanelFilter, key_binding}};
 use uuid::Uuid;
 
@@ -218,6 +224,8 @@ pub(crate) enum Line {
     Group { path: String, count: usize, folded: bool },
     /// An empty group: "Empty. Drag connections here."
     Empty { path: String },
+    /// "No group": heads the connections in no group, when groups come before them.
+    LooseHeader,
     /// A connection under its group (`group`), or at the top level.
     Conn { id: Uuid, group: Option<String> },
     /// The filter matched nothing.
@@ -288,11 +296,16 @@ pub(crate) fn lines(
         body.extend(members.iter().map(|p| Line::Conn { id: p.id, group: Some(path.clone()) }));
     }
     // In no group, or in one the list doesn't know.
-    let loose = profiles
+    let loose: Vec<&Facts> = profiles
         .iter()
         .filter(|p| p.group.as_ref().is_none_or(|g| !groups.contains(g)))
-        .filter(|p| !filtering || p.matches(&query));
-    body.extend(loose.map(|p| Line::Conn { id: p.id, group: None }));
+        .filter(|p| !filtering || p.matches(&query))
+        .collect();
+    // Board "connections-rows": under groups they are headed "No group".
+    if shown_groups > 0 && !loose.is_empty() {
+        body.push(Line::LooseHeader);
+    }
+    body.extend(loose.into_iter().map(|p| Line::Conn { id: p.id, group: None }));
 
     if filtering && out.is_empty() && body.is_empty() {
         return vec![Line::NoMatch];
@@ -301,6 +314,17 @@ pub(crate) fn lines(
     out.push(Line::AllHeader { connections, groups: if filtering { shown_groups } else { groups.len() } });
     out.extend(body);
     out
+}
+
+/// How many groups a group path is inside: "prod/finance" is one level in.
+fn group_depth(path: &str) -> u8 {
+    path.matches('/').count().min(u8::MAX as usize) as u8
+}
+
+/// A group's own name on its line: the last segment of its path ("finance"
+/// for "prod/finance"; its whole path is in its label).
+fn group_name(path: &str) -> String {
+    path.rsplit('/').next().unwrap_or(path).to_string()
 }
 
 /// "12 in 3 groups", "4" with no groups.
@@ -776,27 +800,28 @@ impl ConnectionsPage {
             )
     }
 
-    /// A section header: "Open 3 tabs", "All connections 12 in 3 groups".
-    fn render_section(label: &'static str, meta: String, theme: &Theme) -> AnyElement {
-        h_flex()
-            .h(rems(1.625))
-            .pl(rems(0.5))
-            .pr(rems(0.375))
-            .mt(rems(0.375))
-            .text_xs()
-            .font_weight(FontWeight::SEMIBOLD)
-            .child(div().flex_1().child(label))
-            .child(div().font_weight(FontWeight::NORMAL).text_color(theme.muted_foreground).child(meta))
-            .into_any_element()
+    /// A section header (board "connections-rows"): "Open 3 tabs", "All
+    /// connections 12 in 3 groups", "No group", with its words as `words`.
+    fn render_section(id: &'static str, label: &'static str, meta: Option<String>, words: String) -> AnyElement {
+        let header = SectionHeader::new(id, label);
+        let header = match meta {
+            Some(meta) => header.meta(meta),
+            None => header,
+        };
+        div().id(SharedString::from(format!("{id}-group"))).test_support().role(Role::Label).aria_label(words).child(header).into_any_element()
     }
 
     fn render_line(&self, line: &Line, cx: &mut Context<Self>) -> AnyElement {
         let theme = cx.theme().clone();
         match line {
-            Line::OpenHeader { tabs } => Self::render_section("Open", tabs_text(*tabs), &theme),
-            Line::AllHeader { connections, groups } => {
-                Self::render_section("All connections", all_meta(*connections, *groups), &theme)
+            Line::OpenHeader { tabs } => {
+                Self::render_section("connections-page-section-open", "Open", Some(tabs_text(*tabs)), format!("Open connections, {}", tabs_text(*tabs)))
             }
+            Line::AllHeader { connections, groups } => {
+                let meta = all_meta(*connections, *groups);
+                Self::render_section("connections-page-section-all", "All connections", Some(meta.clone()), format!("All connections, {meta}"))
+            }
+            Line::LooseHeader => Self::render_section("connections-page-section-loose", "No group", None, "In no group".to_string()),
             Line::NoMatch => div()
                 .px_2()
                 .py_2()
@@ -813,17 +838,25 @@ impl ConnectionsPage {
 
     fn render_empty(&self, path: &str, theme: &Theme, cx: &mut Context<Self>) -> AnyElement {
         let target = path.to_string();
+        // On the members' lines, one level in: an empty first mark column,
+        // then the words on the text line (board "connections-rows").
+        let inset = 0.5 + ListRow::STEP_REMS * f32::from(group_depth(path) + 1);
         div()
             .id(ElementId::Name(format!("connections-page-empty-{path}").into()))
+            .test_support()
+            .aria_label(format!("{} is empty: drag connections here", group_label(path)))
             .h(rems(1.625))
-            .pl(rems(2.0))
+            .pl(rems(inset))
+            .pr(rems(0.5))
             .flex()
             .items_center()
+            .gap_1p5()
             .rounded(theme.radius)
             .text_xs()
             .text_color(theme.muted_foreground)
             .drag_over::<Dragged>(|s, _, _, cx| s.bg(cx.theme().drop_target))
             .on_drop(cx.listener(move |this, d: &Dragged, _, cx| this.move_to_group(d.id, Some(target.clone()), cx)))
+            .child(MarkColumn::new(div()))
             .child("Empty. Drag connections here.")
             .into_any_element()
     }
@@ -837,22 +870,30 @@ impl ConnectionsPage {
         let weak = cx.weak_entity();
         let (click_path, drop_path, menu_path) = (path.to_string(), path.to_string(), path.to_string());
         let focus = self.focus.clone();
-        let marks = h_flex()
-            .flex_none()
-            .gap_1p5()
-            .child(Icon::new(if folded { IconName::ChevronRight } else { IconName::ChevronDown }).xsmall().text_color(theme.muted_foreground))
-            .child(Icon::new(AppIcon::Schema).small().text_color(theme.muted_foreground));
-        let line = ListRow::new(format!("connections-page-group-line-{path}"), group_label(path))
+        // Board "connections-rows": the folder at the left, the group's own
+        // name (a sub-group shows only its last segment; its whole path is
+        // the row's label), the count, and the fold chevron at the right edge.
+        let line = GroupRow::new(format!("connections-page-group-line-{path}"), group_name(path))
             .selected(selected)
-            .leading(marks)
-            .trailing(div().flex_none().text_xs().text_color(theme.muted_foreground).child(count.to_string()));
+            .depth(group_depth(path))
+            .folded(folded)
+            .count(count);
         let line = match renaming {
             Some(input) => line.editing(Input::new(&input).xsmall()),
             None => line,
         };
+        let label = format!(
+            "Group {}, {}, {}",
+            group_label(path),
+            if count == 1 { "1 connection".to_string() } else { format!("{count} connections") },
+            if folded { "folded" } else { "open" }
+        );
         // The row's drops, clicks and menu are on the box around it.
         div()
             .id(ElementId::Name(format!("connections-page-group-{path}").into()))
+            .test_support()
+            .role(Role::Label)
+            .aria_label(label)
             .w_full()
             .h(ListRow::HEIGHT)
             .rounded(theme.radius)
@@ -940,45 +981,46 @@ impl ConnectionsPage {
             Place::Open { .. } => format!("connections-page-open-{id}"),
             Place::List { .. } => format!("connections-page-conn-{id}"),
         };
+        // A member stands one level inside its group (the group's own depth).
         let (depth, group) = match &place {
-            Place::List { grouped: true, group } => (1u8, group.clone()),
+            Place::List { grouped: true, group } => (group.as_deref().map_or(1, |g| group_depth(g) + 1), group.clone()),
             Place::List { group, .. } => (0u8, group.clone()),
             Place::Open { .. } => (0u8, None),
         };
+        // Open's words, before the edge column; the state mark is the edge's.
         let right: Option<AnyElement> = match place {
             Place::Open { tabs, current } => Some(
                 h_flex()
                     .flex_none()
                     .gap_2()
                     .text_xs()
-                    .children(warning_el)
                     .when(current, |s| s.child(div().text_color(theme.link).child("this tab")))
                     .child(div().text_color(theme.muted_foreground).child(tabs_text(tabs)))
                     .into_any_element(),
             ),
-            // A mark, its words in the tooltip: the name wins the row's
-            // width (QA 11e). Not answering is an ochre dot.
-            Place::List { .. } => warning_el,
+            Place::List { .. } => None,
         };
-        // The name first, the environment in its own colour after it.
+        // The right-edge column holds the state: the green dot of a live
+        // session, else a warning (a mark, its words in the tooltip: the
+        // name wins the row's width, QA 11e; not answering is an ochre dot),
+        // else nothing.
+        let edge: AnyElement = if live {
+            StatusDot::new(Tone::Success).label("Connected").id(ElementId::Name(format!("connections-page-live-{id}").into())).into_any_element()
+        } else {
+            warning_el.unwrap_or_else(|| div().into_any_element())
+        };
+        let row_label = format!(
+            "{name}{}, {}",
+            profile.environment.filter(|e| e.is_marked()).map(|e| format!(", {}", e.label())).unwrap_or_default(),
+            if live { "connected" } else { "closed" }
+        );
+        // The name first, the environment in its own colour after it, the
+        // engine mark in the first mark column (its brand colour in every
+        // state: open, selected or closed).
         let line = ListRow::new(format!("{element_id}-line"), name.clone())
             .selected(selected)
             .depth(depth)
-            .leading(
-                h_flex()
-                    .flex_none()
-                    .gap_1p5()
-                    .child(
-                        div()
-                            .flex_none()
-                            .w(rems(0.5))
-                            .flex()
-                            .justify_center()
-                            .when(live, |s| s.child(StatusDot::new(Tone::Success).id(ElementId::Name(format!("connections-page-live-{id}").into())))),
-                    )
-                    // Its brand colour in every state: open, selected or closed.
-                    .child(jnana_ui::engine_icon(mark, cx).small()),
-            );
+            .leading(MarkColumn::new(jnana_ui::engine_icon(mark, cx).small()));
         let line = match (renaming, env) {
             (Some(input), _) => line.editing(Input::new(&input).xsmall()),
             (None, Some(e)) => line.after_title(div().min_w_0().truncate().text_xs().text_color(env_color(e, theme)).child(e.label())),
@@ -1015,10 +1057,15 @@ impl ConnectionsPage {
             Some(marker) => line.trailing(marker),
             None => line,
         };
+        // Last: the right-edge column, always there so the dots line up.
+        let line = line.trailing(MarkColumn::new(edge));
         // The row's drag, drops, clicks, tooltip and menu are on the box
-        // around it.
+        // around it. Its words (board "connections-rows") are the row's label.
         div()
             .id(ElementId::Name(element_id.into()))
+            .test_support()
+            .role(Role::Label)
+            .aria_label(row_label)
             .w_full()
             .h(ListRow::HEIGHT)
             .rounded(theme.radius)
@@ -1085,7 +1132,9 @@ impl Render for ConnectionsPage {
                     .on_action(move |_: &FocusPanelFilter, window, cx| filter.update(cx, |f, cx| f.show(window, cx)))
                     .flex_1()
                     .min_h_0()
-                    .px(rems(0.375))
+                    // 0.5 + a row's 0.5 inset: the marks' column starts 1 rem in,
+                    // the panel bar's name with it (board "connections-rows").
+                    .px(rems(0.5))
                     .pb(rems(0.5))
                     .overflow_y_scroll()
                     .track_scroll(&self.scroll)
@@ -1411,6 +1460,7 @@ mod tests {
                 Line::AllHeader { connections, groups } => format!("## All connections {}", all_meta(*connections, *groups)),
                 Line::Group { path, count, folded } => format!("{} {} {count}", if *folded { "▸" } else { "▾" }, group_label(path)),
                 Line::Empty { .. } => "  (empty)".into(),
+                Line::LooseHeader => "## No group".into(),
                 Line::Conn { id, group: Some(_) } => format!("  {}", name(id)),
                 Line::Conn { id, group: None } => name(id),
                 Line::NoMatch => "no match".into(),
@@ -1459,6 +1509,7 @@ mod tests {
                 "  BILL",
                 "  billing-aws",
                 "▸ prod / finance 2",
+                "## No group",
                 "ora-free",
                 "reports",
             ],

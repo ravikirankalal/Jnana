@@ -222,23 +222,23 @@ pub(crate) fn is_favorite_node(node: &str) -> bool {
     node.strip_prefix('f').is_some_and(|rest| rest.starts_with(SEP))
 }
 
-/// The Often used folder (phase 11d).
-pub(crate) fn often_folder_id() -> SharedString {
+/// The Frequently opened folder.
+pub(crate) fn frequent_folder_id() -> SharedString {
     format!("U{SEP}").into()
 }
 
-/// A node under the Often used folder, like [`favorite_id`].
-pub(crate) fn often_id(node: &str) -> SharedString {
+/// A node under the Frequently opened folder, like [`favorite_id`].
+pub(crate) fn frequent_id(node: &str) -> SharedString {
     format!("u{SEP}{node}").into()
 }
 
-/// Whether `node` lies under the Often used folder.
-pub(crate) fn is_often_node(node: &str) -> bool {
+/// Whether `node` lies under the Frequently opened folder.
+pub(crate) fn is_frequent_node(node: &str) -> bool {
     node.strip_prefix('u').is_some_and(|rest| rest.starts_with(SEP))
 }
 
-/// The id of the same node under its schema (from under Favorites or Often
-/// used); it keys the columns cache.
+/// The id of the same node under its schema (from under Favorites or
+/// Frequently opened); it keys the columns cache.
 pub(crate) fn canonical_id(node: &str) -> SharedString {
     node.strip_prefix(['f', 'u']).and_then(|rest| rest.strip_prefix(SEP)).unwrap_or(node).to_string().into()
 }
@@ -262,19 +262,34 @@ pub(crate) fn object_count(shown: usize, total: usize, filtering: bool) -> Strin
 }
 
 /// An object row's tooltip: its full name, its kind and what the row's
-/// trailing `meta` abbreviates. Under Often used, `meta` is its runs in the
-/// last 90 days; elsewhere a table's is its row estimate ("≈ 1", "0").
-/// The noun is singular for exactly one.
-pub(crate) fn object_tip(label: &str, kind: ObjectKind, meta: &str, often: bool) -> String {
+/// trailing `meta` abbreviates. Under Frequently opened, `meta` is its opens
+/// plus the runs that name it in the last 30 days; elsewhere a table's is its
+/// row estimate ("≈ 1", "0"). The noun is singular for exactly one.
+pub(crate) fn object_tip(label: &str, kind: ObjectKind, meta: &str, frequent: bool) -> String {
     let one = meta.trim_start_matches('≈').trim() == "1";
-    match (often, kind) {
+    match (frequent, kind) {
         (true, kind) if !meta.is_empty() => {
-            format!("{label} · {} · {meta} {}, 90 days", kind.label(), if one { "run" } else { "runs" })
+            format!("{label} · {} · {meta} {}, 30 days", kind.label(), if one { "open or run" } else { "opens and runs" })
         }
         (false, ObjectKind::Table) if !meta.is_empty() => {
             format!("{label} · table · {meta} {}", if one { "row" } else { "rows" })
         }
         (_, kind) => format!("{label} · {}", kind.label()),
+    }
+}
+
+/// What an object row is called to a screen reader: "refunds, 38 opens and
+/// runs" under Frequently opened, "orders, ≈ 12k rows" for a table with an
+/// estimate, otherwise its name and its kind ("orders, view").
+pub(crate) fn object_spoken(label: &str, kind: ObjectKind, meta: &str, frequent: bool) -> String {
+    let one = meta.trim_start_matches('≈').trim() == "1";
+    match (frequent, kind) {
+        (true, _) if !meta.is_empty() => format!("{label}, {meta} {}", if one { "open or run" } else { "opens and runs" }),
+        (false, ObjectKind::Table) if !meta.is_empty() => format!("{label}, {meta} {}", if one { "row" } else { "rows" }),
+        // The server gave no estimate (a table never analysed): said so,
+        // never a bare "table" beside its neighbours' numbers.
+        (false, ObjectKind::Table) => format!("{label}, table, no row estimate"),
+        (_, kind) => format!("{label}, {}", kind.label()),
     }
 }
 
@@ -284,14 +299,23 @@ mod tests {
     use jnana_db::ObjectKind;
 
     #[test]
+    fn object_rows_are_spoken_with_their_count() {
+        assert_eq!(object_spoken("refunds", ObjectKind::Table, "38", true), "refunds, 38 opens and runs");
+        assert_eq!(object_spoken("refunds", ObjectKind::Table, "1", true), "refunds, 1 open or run");
+        assert_eq!(object_spoken("orders", ObjectKind::Table, "≈ 12k", false), "orders, ≈ 12k rows");
+        assert_eq!(object_spoken("orders", ObjectKind::View, "view", false), "orders, view");
+        assert_eq!(object_spoken("jt_customers", ObjectKind::Table, "", false), "jt_customers, table, no row estimate");
+    }
+
+    #[test]
     fn object_tips_say_one_row_and_one_run() {
         assert_eq!(object_tip("customers", ObjectKind::Table, "≈ 1", false), "customers · table · ≈ 1 row");
         assert_eq!(object_tip("customers", ObjectKind::Table, "≈ 12k", false), "customers · table · ≈ 12k rows");
         assert_eq!(object_tip("customers", ObjectKind::Table, "0", false), "customers · table · 0 rows");
         assert_eq!(object_tip("customers", ObjectKind::Table, "", false), "customers · table");
-        // Under Often used the count is runs, not rows.
-        assert_eq!(object_tip("customers", ObjectKind::Table, "1", true), "customers · table · 1 run, 90 days");
-        assert_eq!(object_tip("orders", ObjectKind::View, "1,204", true), "orders · view · 1,204 runs, 90 days");
+        // Under Frequently opened the count is opens and runs, not rows.
+        assert_eq!(object_tip("customers", ObjectKind::Table, "1", true), "customers · table · 1 open or run, 30 days");
+        assert_eq!(object_tip("orders", ObjectKind::View, "1,204", true), "orders · view · 1,204 opens and runs, 30 days");
         assert_eq!(object_tip("orders", ObjectKind::View, "view", false), "orders · view");
     }
 
@@ -430,16 +454,16 @@ mod tests {
     }
 
     #[test]
-    fn often_used_ids_are_their_own_and_map_back() {
+    fn frequently_opened_ids_are_their_own_and_map_back() {
         let table = object_id(&["shop"], "orders");
-        let often = often_id(&table);
-        for other in [&table, &favorite_id(&table), &often_folder_id(), &favorites_id(), &container_id(&["u"])] {
-            assert_ne!(&often, other);
+        let frequent = frequent_id(&table);
+        for other in [&table, &favorite_id(&table), &frequent_folder_id(), &favorites_id(), &container_id(&["u"])] {
+            assert_ne!(&frequent, other);
         }
-        assert!(is_often_node(&often) && !is_often_node(&table) && !is_favorite_node(&often));
-        assert!(!is_often_node(&object_id(&["u"], "x")));
-        assert_eq!(canonical_id(&often), table);
-        assert_eq!(object_of(&often), Some(("shop".into(), "orders".into())));
+        assert!(is_frequent_node(&frequent) && !is_frequent_node(&table) && !is_favorite_node(&frequent));
+        assert!(!is_frequent_node(&object_id(&["u"], "x")));
+        assert_eq!(canonical_id(&frequent), table);
+        assert_eq!(object_of(&frequent), Some(("shop".into(), "orders".into())));
     }
 
     #[test]

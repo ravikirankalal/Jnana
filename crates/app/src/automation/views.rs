@@ -123,7 +123,7 @@ pub(super) async fn explorer_open(args: &Value, t: &Target, cx: &mut AsyncApp) -
         _ => return Err("pass \"table\" (\"schema.table\" or a name) and optionally \"schema\"".into()),
     };
     let before: Vec<u64> = cx.update(|cx| ws.read(cx).all_query_tabs().iter().map(|q| q.entity_id().as_u64()).collect());
-    in_window(t, cx, |window, cx| ws.update(cx, |w, cx| w.open_table_tab(connection, schema.clone().into(), table.clone().into(), window, cx)))?;
+    in_window(t, cx, |window, cx| ws.update(cx, |w, cx| w.open_table(connection, schema.clone().into(), table.clone().into(), window, cx)))?;
     sleep(cx, Duration::from_millis(100)).await;
     Ok(cx.update(|cx| {
         let w = ws.read(cx);

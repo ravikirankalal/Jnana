@@ -48,7 +48,7 @@ pub use system::{
     InfoMark, RunBand, RunHead, RunMark, RunPart, SLOT_SECS, SectionHeader, SettingGroup, SettingRow, Stamp, StatusDot, MarkKind, MarkShape, StateMark, tabular_figures, StatusHeader, StepRail, Tone, YouMark, divider,
     CountBadge, REVEAL_IN, REVEAL_INTENT, REVEAL_OUT, RevealLabel, ColumnHeader, MarkWords, SortMark, mark_words,
     DOCKED_CONTEXT, DOCKED_DEFAULT, DOCKED_MIN, DockedPanel, DockedSplit, docked_split, NO_OTHER_VIEWS, ValueFooter, ValueRow, ValueState, ViewRow,
-    ViewsFooter, ViewsHeading, EntryKind, KindMark, FormField, ProgressBar, Tag,
+    ViewsFooter, ViewsHeading, EntryKind, KindMark, FormField, ProgressBar, Tag, AgentLine, LineWho, RailPart, RailTone,
 };
 pub use query_row::{QueryMark, QueryRow, RunTick, full_text as query_full_text};
 pub use sql_hl::compact as compact_sql;
@@ -57,7 +57,7 @@ pub use suggest::{
     SuggestionRow, SuggestionRule, ghost_colors,
 };
 pub use tab_line::{ACTIVE_TAB_LINE, ACTIVE_TAB_LINE_ID, BAR_CHEVRON, BAR_ICON, TAB_CLOSE_ICON, TAB_HEIGHT, TITLE_BAR_HEIGHT, TAB_ICON, TAB_INSET, TAB_LABEL_SIZE, TAB_STATE_SLOT, TabKind, TabMenuEntry,
-    active_tab_line_color, bar_chevron_button, bar_icon_button, tab_close_button, tab_kind_icon, tab_label, tab_line_env_color, tab_overflow_menu, tab_prefix, tab_state_slot, tab_suffix,
+    active_tab_line_color, bar_chevron_button, bar_icon_button, tab_close_button, tab_kind_icon, tab_label, tab_line_env_color, tab_overflow_menu, tab_prefix, tab_state_slot, tab_suffix, tab_title_mark,
 };
 pub use theme::{NOTIFICATION_BOTTOM, apply_theme_mode, environment_color};
 

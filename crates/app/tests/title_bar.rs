@@ -90,3 +90,17 @@ fn the_switcher_lists_the_names_and_a_pick_brings_one_forward(cx: &mut TestAppCo
     ui.press(cx, "enter");
     assert_eq!(ui.workspace.read_with(cx, |ws, _| ws.front_connection()), Some(last_id), "the pick is in front");
 }
+
+#[gpui_kit::test]
+fn the_header_names_its_url_and_state_for_assistive_technology(cx: &mut TestAppContext) {
+    let ui = boot(cx);
+    ui.settle_connection(cx);
+    ui.look(cx, |window, _| {
+        let p = profile();
+        let url = format!("{}@{}", p.user, p.target());
+        assert_eq!(window.find("connection-header-state").label(), Some(url.as_str()), "line 2 reads as the URL, with no state word");
+        let group = window.find("connection-header").label().map(str::to_string).unwrap_or_default();
+        assert!(group.contains(&url), "the header as a whole carries the URL: {group}");
+        assert!(window.find("connection-header-dot").label().is_some_and(|l| !l.is_empty()), "the state dot says its state");
+    });
+}

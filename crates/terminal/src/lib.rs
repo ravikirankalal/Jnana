@@ -8,6 +8,7 @@ pub mod agent_text;
 pub mod block;
 mod complete;
 pub mod files;
+pub mod grid_host;
 mod highlight;
 pub mod history;
 pub mod names;
@@ -21,6 +22,7 @@ pub mod store;
 pub mod write_report;
 pub mod txn_line;
 mod tab;
+mod warm;
 
 /// The engine console (db-owner): parsing, completeness, prompts, native
 /// formatting. The terminal performs its steps.
@@ -107,6 +109,9 @@ pub(crate) const PROMPT_CONTEXT: &str = "TerminalPrompt";
 const PROMPT: &str = "TerminalPrompt > Input";
 
 pub fn init(cx: &mut App) {
+    // The first result a terminal draws no longer pays for loading the
+    // mono font and its fallbacks (measured 8.3 s, then 2 ms).
+    warm::start(cx);
     store::init(cx);
     search::init(cx);
     let mut bindings = vec![key_binding("ctrl-`", Box::new(OpenTerminal), None, cx)];

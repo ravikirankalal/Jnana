@@ -20,7 +20,11 @@ impl TerminalTab {
             started: Instant::now(),
             server: None,
             sent: None,
+            connecting: Duration::ZERO,
             answered: Duration::ZERO,
+            phases: block::RunPhases::default(),
+            resumed: None,
+            taking: Duration::ZERO,
             rows: 0,
             // An agent's run takes the hold its call had (Run 9).
             held: self.collab.held_launch.take().filter(|_| self.blocks.iter().any(|b| b.id == block && b.run_by == block::RunBy::Agent)),

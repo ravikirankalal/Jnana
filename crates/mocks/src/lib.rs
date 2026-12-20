@@ -33,12 +33,18 @@ pub mod chips_facts_headings;
 pub mod dialog_fields_pages;
 pub mod dots_adoption;
 pub mod error_note;
+pub mod identity_colors;
 pub mod example;
 pub mod list_rows_meta;
 pub mod marks;
 pub mod menu_rows_scan;
 pub mod q23;
 pub mod rows_headers;
+pub mod connections_rows;
+pub mod terminal_fonts;
+pub mod terminal_line;
+pub mod tabs_overflow;
+pub mod terminal_result_grid;
 pub mod toolbar_buttons;
 pub mod toolbar_buttons_more;
 
@@ -79,7 +85,7 @@ pub struct Board {
 
 /// Every board, in review order.
 pub fn boards() -> &'static [Board] {
-    &[example::SESSIONS, q23::RESULTS_CLOSED, q23::ACTIVITY_OPEN, q23::RUN_FAILED, q23::AGENT_IN_FILE, q23::AGENT_RELEASED, q23::NOT_SENT, q23::STOPPED_AT_CONFIRMATION, q23::TRANSACTION_NEWS, q23::TRANSACTION_NEWS_UNCOUNTED, q23::TRANSACTION_UNKNOWN, q23::MOVE_TO, agent_kinds::LIST, agent_kinds::RUN, agent_kinds::KEY, marks::MARKS, rows_headers::ROWS_HEADERS, bands_notes_segments::BANDS_NOTES_SEGMENTS, list_rows_meta::LIST_ROWS_META, menu_rows_scan::MENU_ROWS_SCAN, toolbar_buttons::TOOLBAR_BUTTONS, toolbar_buttons_more::TOOLBAR_BUTTONS_MORE, bar_buttons::BAR_BUTTONS, error_note::ERROR_NOTE, dots_adoption::DOTS_ADOPTION,chips_facts_headings::CHIPS_FACTS_HEADINGS, dialog_fields_pages::DIALOG_FIELDS_PAGES]
+    &[example::SESSIONS, q23::RESULTS_CLOSED, q23::ACTIVITY_OPEN, q23::RUN_FAILED, q23::AGENT_IN_FILE, q23::AGENT_RELEASED, q23::NOT_SENT, q23::STOPPED_AT_CONFIRMATION, q23::TRANSACTION_NEWS, q23::TRANSACTION_NEWS_UNCOUNTED, q23::TRANSACTION_UNKNOWN, q23::MOVE_TO, agent_kinds::LIST, agent_kinds::RUN, agent_kinds::KEY, marks::MARKS, rows_headers::ROWS_HEADERS, bands_notes_segments::BANDS_NOTES_SEGMENTS, list_rows_meta::LIST_ROWS_META, menu_rows_scan::MENU_ROWS_SCAN, toolbar_buttons::TOOLBAR_BUTTONS, toolbar_buttons_more::TOOLBAR_BUTTONS_MORE, bar_buttons::BAR_BUTTONS, error_note::ERROR_NOTE, dots_adoption::DOTS_ADOPTION,chips_facts_headings::CHIPS_FACTS_HEADINGS, dialog_fields_pages::DIALOG_FIELDS_PAGES, terminal_line::LINE, terminal_line::NARROW, terminal_fonts::FONTS, connections_rows::ROWS, terminal_result_grid::GRID, identity_colors::IDENTITY_COLORS, tabs_overflow::TABS_OVERFLOW]
 }
 
 /// The board by its id.

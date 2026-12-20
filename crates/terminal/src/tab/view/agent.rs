@@ -10,30 +10,31 @@ use super::*;
 
 impl TerminalTab {
     /// An agent's note in the transcript (a saved-code step, canvas Code
-    /// runs): the margin of an agent block, and "✓ {text}" in prose.
-    pub(super) fn render_agent_note(&self, ix: usize, block: &Block, cx: &Context<Self>) -> AnyElement {
+    /// runs): the agent's mark (it opens AgentDetails) in the who column,
+    /// then "✓ {text}" in prose, and its step link at the right.
+    pub(super) fn render_agent_note(&self, block: &Block, cx: &Context<Self>) -> AnyElement {
         let theme = cx.theme();
         let text = block.agent.as_ref().map(|a| a.reason.clone()).unwrap_or_default();
-        let margin = self.block_margin(ix, block, RunBy::Agent, true, false, cx);
-        let (margin, folded) = if self.narrow() { (None, Some(fold_margin(margin, theme))) } else { (Some(margin), None) };
+        let who = self.who_mark(block, RunBy::Agent, true, cx);
         h_flex()
             .id(("terminal-note", block.id as usize))
             .items_start()
-            .gap_3()
+            .gap_1()
             .px_4()
             .pt(rems(0.6667))
             .pb_3()
             .border_t_1()
             .border_color(theme.border)
-            .children(margin.map(|m| margin_column(theme).children(m)))
+            .child(div().flex_none().min_w(rems(1.)).flex().justify_center().children(who))
             .child(
-                v_flex().flex_1().min_w_0().children(folded.flatten()).child(
-                    prose_text(h_flex(), theme)
-                        .gap(rems(0.4))
-                        .child(div().flex_none().text_color(theme.success).font_weight(FontWeight::SEMIBOLD).child("✓"))
-                        .child(div().min_w_0().whitespace_normal().text_color(theme.foreground).child(text)),
-                ),
+                prose_text(h_flex(), theme)
+                    .flex_1()
+                    .min_w_0()
+                    .gap(rems(0.4))
+                    .child(div().flex_none().text_color(theme.success).font_weight(FontWeight::SEMIBOLD).child("✓"))
+                    .child(div().min_w_0().whitespace_normal().text_color(theme.foreground).child(text)),
             )
+            .children(self.step_link(block, cx))
             .into_any_element()
     }
 

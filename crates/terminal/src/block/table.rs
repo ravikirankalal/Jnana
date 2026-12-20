@@ -12,6 +12,10 @@ use super::*;
 #[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Table {
     pub columns: Vec<String>,
+    /// Each column's type name, for the grid's headers; empty in a block
+    /// saved before the grid (the headers then show no type).
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub types: Vec<String>,
     /// Row-major; `None` is NULL.
     pub rows: Vec<Vec<Option<String>>>,
 }
@@ -19,8 +23,22 @@ pub struct Table {
 impl Table {
     pub fn from_result(r: &jnana_db::ResultSet) -> Self {
         let columns = r.columns.iter().map(|c| c.name.clone()).collect();
+        let types = r.columns.iter().map(|c| c.type_name.clone()).collect();
         let rows = (0..r.row_count()).map(|i| r.row(i).iter().map(|c| c.as_deref().map(str::to_string)).collect()).collect();
-        Self { columns, rows }
+        Self { columns, types, rows }
+    }
+
+    /// The rows as the grid's own result set (columns with their types).
+    pub fn to_result_set(&self) -> jnana_db::ResultSet {
+        self.first_rows_result_set(usize::MAX)
+    }
+
+    /// [`Table::to_result_set`] with only the first `limit` rows (the
+    /// terminal's grid shows ten until "Show all").
+    pub fn first_rows_result_set(&self, limit: usize) -> jnana_db::ResultSet {
+        let columns = self.columns.iter().enumerate().map(|(i, n)| jnana_db::Column::new(n.clone(), self.types.get(i).cloned().unwrap_or_default())).collect();
+        let cells = self.rows.iter().take(limit).flat_map(|r| r.iter().map(|c| c.as_deref().map(Box::<str>::from))).collect();
+        jnana_db::ResultSet { columns, cells, truncated: false }
     }
 
     pub fn is_empty(&self) -> bool {

@@ -213,11 +213,38 @@ fn sorts_arg(args: &Value) -> Result<Option<Vec<(String, bool)>>, AgentError> {
     let list = list.as_array().ok_or_else(|| bad_args("sort", "\"sort\" is a list of {column, desc}"))?;
     list.iter()
         .map(|s| {
+            sort_entry_keys(s)?;
             let column = s.get("column").and_then(Value::as_str).ok_or_else(|| bad_args("sort", "each sort needs \"column\""))?.to_string();
             Ok((column, s.get("desc").and_then(Value::as_bool).unwrap_or(false)))
         })
         .collect::<Result<Vec<_>, AgentError>>()
         .map(Some)
+}
+
+/// A sort entry has only `column` and `desc`. Any other key (the tester's
+/// `direction: "desc"`) is refused naming it, before anything runs: a dropped
+/// `desc` would come back sorted the wrong way round with no sign of it.
+fn sort_entry_keys(entry: &Value) -> Result<(), AgentError> {
+    let Some(given) = entry.as_object() else { return Err(bad_args("sort", "each sort is an object {column, desc}")) };
+    let unknown: Vec<&String> = given.keys().filter(|k| !matches!(k.as_str(), "column" | "desc")).collect();
+    if unknown.is_empty() {
+        return Ok(());
+    }
+    let names = unknown.iter().map(|k| format!("\"{k}\"")).collect::<Vec<_>>().join(", ");
+    let meant: Vec<String> = unknown
+        .iter()
+        .filter(|k| {
+            let key: String = k.to_lowercase().chars().filter(|c| c.is_alphanumeric()).collect();
+            matches!(key.as_str(), "direction" | "dir" | "order" | "descending" | "reverse" | "sortorder")
+        })
+        .map(|k| format!("\"{k}\" probably meant \"desc\" (true for largest first, false or left out for smallest first)"))
+        .collect();
+    let mut message = if unknown.len() == 1 { format!("A sort entry has no key {names}.") } else { format!("A sort entry has no keys {names}.") };
+    if !meant.is_empty() {
+        message.push_str(&format!(" {}.", meant.join("; ")));
+    }
+    message.push_str(" A sort entry is {column, desc}. Nothing was run: no query was sent and the table is unchanged.");
+    Err(bad_args("sort", message))
 }
 
 /// `limit`: absent (keep the tab's), null (no limit), or a row count.
@@ -566,6 +593,8 @@ mod tests {
             (filters_arg(&json!({ "filters": [{ "column": "a", "op": "like" }] })).err(), "filters"),
             (sorts_arg(&json!({ "sort": {} })).err(), "sort"),
             (sorts_arg(&json!({ "sort": [{ "desc": true }] })).err(), "sort"),
+            (sorts_arg(&json!({ "sort": [{ "column": "total", "direction": "desc" }] })).err(), "sort"),
+            (sorts_arg(&json!({ "sort": ["total"] })).err(), "sort"),
             (limit_arg(&json!({ "limit": "ten" })).err(), "limit"),
             (rows_arg(&json!({ "rows": 3 })).err(), "rows"),
             (rows_arg(&json!({ "rows": [-1] })).err(), "rows"),
@@ -583,6 +612,19 @@ mod tests {
         assert_eq!(rows_arg(&json!({ "rows": [0, 2] })).unwrap(), vec![0, 2]);
         assert_eq!(cells_arg(&json!({ "cells": [{ "row": 1, "column": "a", "value": null }] })).unwrap(), vec![(1, "a".to_string(), None)]);
         assert!(filters_arg(&json!({ "filters": [{ "column": "a", "op": "=", "value": 1 }] })).unwrap().is_some());
+    }
+
+    /// A sort entry with a key other than column and desc (the tester's
+    /// `direction`) is refused naming it and the key it probably meant, so a
+    /// dropped `desc` never comes back as the smallest rows under a "largest" note.
+    #[test]
+    fn a_sort_entry_with_an_unknown_key_is_refused_not_ignored() {
+        let e = sorts_arg(&json!({ "sort": [{ "column": "total", "direction": "desc" }] })).unwrap_err();
+        let said = e.to_string();
+        for want in ["no key \"direction\"", "probably meant \"desc\"", "{column, desc}", "Nothing was run"] {
+            assert!(said.contains(want), "{want:?} in {said:?}");
+        }
+        assert_eq!(sorts_arg(&json!({ "sort": [{ "column": "total", "desc": true }] })).unwrap(), Some(vec![("total".to_string(), true)]));
     }
 
     /// An argument that isn't table_query's (the tester's where and order_by)

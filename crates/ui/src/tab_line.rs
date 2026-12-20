@@ -38,8 +38,10 @@ pub const TAB_HEIGHT: Pixels = px(36.);
 /// the tabs. Bar geometry, like the kit's own 34 px.
 pub const TITLE_BAR_HEIGHT: Pixels = px(38.);
 
-/// A tab's start inset before its kind icon (board PR anatomy).
-pub const TAB_INSET: Pixels = px(12.);
+/// A tab's start inset before its kind icon: 4 px (12 in board PR, 20 Dec:
+/// with the title's end tight, the distance from a title to the next tab's
+/// icon was 20 px; it is now 8: this inset and the kit's 4 px gap).
+pub const TAB_INSET: Pixels = px(4.);
 
 /// A tab's kind icon (decision 9): 16 px, Lucide's 2-unit stroke on its
 /// 24-unit grid drawing 1.33 px.
@@ -136,6 +138,19 @@ pub fn tab_state_slot(mark: Option<gpui_kit::AnyElement>) -> Div {
     div().flex().flex_none().items_center().justify_center().w(TAB_STATE_SLOT).ml_1().children(mark)
 }
 
+/// The mark after a tab's title, with no dead room. The kit pads the title's
+/// box by 16 px at its end; a negative end margin takes all 16 back, so the
+/// box ends at the title (or after the mark). The slot is 16 px wide only
+/// while a mark is in it: none, and the title ends the box. The title never
+/// moves either way, since the mark comes after it.
+pub fn tab_title_mark(mark: Option<gpui_kit::AnyElement>) -> Div {
+    let slot = div().flex().flex_none().items_center().justify_center().mr(px(-16.));
+    match mark {
+        Some(mark) => slot.w(TAB_STATE_SLOT).ml_1().child(mark),
+        None => slot,
+    }
+}
+
 /// The active tab's line: a documented hairline-class value, two device
 /// pixels per pixel at 2x.
 pub const ACTIVE_TAB_LINE: Pixels = px(2.);
@@ -148,8 +163,13 @@ pub const TAB_LABEL_SIZE: Rems = rems(13. / 15.);
 /// A tab's label as a child at [`TAB_LABEL_SIZE`], truncated with an
 /// ellipsis inside the tab's max width as the kit truncates its own label.
 /// The tab gets `.aria_label(name)` for its accessible name.
+///
+/// The title starts 5 px after the icon's right edge: the prefix takes 8 px
+/// back, the kit's gap is 4 and its title padding 16, which made 12; a 7 px
+/// negative start margin here (not on the kit's box, which would slide under
+/// the icon) closes it to 5. The tab is 7 px narrower for it.
 pub fn tab_label(name: impl Into<SharedString>) -> Div {
-    div().min_w_0().whitespace_nowrap().text_ellipsis().text_size(TAB_LABEL_SIZE).child(name.into())
+    div().min_w_0().ml(px(-7.)).whitespace_nowrap().text_ellipsis().text_size(TAB_LABEL_SIZE).child(name.into())
 }
 
 /// One entry of [`tab_overflow_menu`]: a tab's name, whether it is the

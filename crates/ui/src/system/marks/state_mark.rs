@@ -11,9 +11,12 @@
 //! - Waiting for you: two still ochre bars (paused, for you), never a ring,
 //!   so it never reads as Uncommitted's ○ or the spinner.
 //! - Uncommitted and In transaction: the ochre ○.
-//! - Committed and Autocommitted: the ✓✓ pair. Autocommitted both green,
-//!   tight; Committed green then a heavier primary-blue tick, further out
-//!   (shape and weight differ, not colour alone). Alone in the Agent
+//! - Committed, Autocommitted and Read: one drawn tick (a path, not the
+//!   character; the ✓✓ pair is gone). Yellow for a write (Committed's
+//!   heavier, Autocommitted's light), blue for a read: the colour says what
+//!   the statement was, the shape that it ended.
+//! - Completed (a code run's own end, a connection made): a green dot, never
+//!   a lone tick, which read as half of ✓✓. Alone in the Agent
 //!   panel (its word opens on hover); `.with_word()` in the terminal's
 //!   margin, overlapping tighter so the word starts on the margin's line.
 //! - A statement that ran with nothing to report (the run head's strip): a
@@ -35,6 +38,30 @@ pub fn tabular_figures() -> gpui_kit::FontFeatures {
 /// The faint track and the quarter arc, one drawing: the spinner turns it.
 const RUNNING_ARC: &[u8] = br#"<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 16 16"><circle cx="8" cy="8" r="6.8" fill="none" stroke="currentColor" stroke-opacity="0.25" stroke-width="2.4"/><path d="M8 1.2a6.8 6.8 0 0 1 6.8 6.8" fill="none" stroke="currentColor" stroke-width="2.4" stroke-linecap="round"/></svg>"#;
 
+/// One tick, drawn as a path (not the ✓ character, so it never depends on
+/// the font having it): the commits are two of these, overlapped.
+const TICK: &[u8] = br#"<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 16 16"><path d="M2.5 8.6 6.2 12.2 13.5 4.2" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"/></svg>"#;
+/// The heavier tick: Committed's second one.
+const TICK_HEAVY: &[u8] = br#"<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 16 16"><path d="M2.5 8.6 6.2 12.2 13.5 4.2" fill="none" stroke="currentColor" stroke-width="2.9" stroke-linecap="round" stroke-linejoin="round"/></svg>"#;
+
+/// ⊘ as a drawing (a ring with a slash), so its size is ours and not the
+/// font's: it stands as tall as the other marks.
+const SLASHED: &[u8] = br#"<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 16 16"><circle cx="8" cy="8" r="6" fill="none" stroke="currentColor" stroke-width="1.8"/><path d="M3.8 12.2 12.2 3.8" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round"/></svg>"#;
+
+/// The small drawings, one 16-unit box each, so every state mark stands at
+/// the same size (see MARK): a ring, a dot, a cross, a turn back.
+const RING: &[u8] = br#"<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 16 16"><circle cx="8" cy="8" r="5" fill="none" stroke="currentColor" stroke-width="1.8"/></svg>"#;
+const DOT: &[u8] = br#"<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 16 16"><circle cx="8" cy="8" r="3" fill="currentColor"/></svg>"#;
+const CROSS: &[u8] = br#"<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 16 16"><path d="M4 4 12 12M12 4 4 12" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round"/></svg>"#;
+const UNDO: &[u8] = br#"<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 16 16"><path d="M3 3v4h4" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round"/><path d="M3.6 7A5 5 0 1 1 5 11.4" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round"/></svg>"#;
+
+const CLOCK: &[u8] = br#"<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 16 16"><circle cx="8" cy="8" r="5.6" fill="none" stroke="currentColor" stroke-width="1.6"/><path d="M8 4.8V8l2.2 1.5" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round"/></svg>"#;
+
+/// Every state mark is drawn in a box this tall and wide: the size of the
+/// kind marks' small icon beside it, so no mark looks bigger than another
+/// whatever its state or kind.
+const MARK: f32 = 0.875;
+
 /// Which state a mark draws.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum MarkKind {
@@ -44,6 +71,8 @@ pub enum MarkKind {
     InTransaction,
     Committed,
     Autocommitted,
+    /// A read that ended: the same ✓✓ in blue (a write's is yellow).
+    Read,
     /// ✓ green: a code run's own end.
     Completed,
     Failed,
@@ -55,6 +84,9 @@ pub enum MarkKind {
     RolledBack,
     /// A statement that ran with nothing to report: a small muted dot.
     Ran,
+    /// No state to show: a muted ◷ stands in the mark's place so the last
+    /// column of a list always holds an icon.
+    Filler,
 }
 
 /// How a mark is drawn (for tests: what shape, in what ink).
@@ -63,9 +95,16 @@ pub enum MarkShape {
     Spinner(Hsla),
     Bars(Hsla),
     Ring(Hsla),
-    Ticks { first: Hsla, second: Hsla, heavy: bool },
+    Tick { color: Hsla, heavy: bool },
     Dot(Hsla),
-    Glyph(&'static str, Hsla),
+    /// ⊘, drawn: not run, refused.
+    Slashed(Hsla),
+    /// ◷, drawn: the filler of a row with no state.
+    Clock(Hsla),
+    /// ×, drawn: failed.
+    Cross(Hsla),
+    /// ↺, drawn: rolled back.
+    Undo(Hsla),
 }
 
 impl MarkKind {
@@ -76,14 +115,20 @@ impl MarkKind {
             MarkKind::Running => MarkShape::Spinner(Accent::RunTime.color(cx)),
             MarkKind::Waiting => MarkShape::Bars(theme.warning),
             MarkKind::Uncommitted | MarkKind::InTransaction => MarkShape::Ring(theme.warning),
-            MarkKind::Committed => MarkShape::Ticks { first: theme.success, second: theme.primary, heavy: true },
-            MarkKind::Autocommitted => MarkShape::Ticks { first: theme.success, second: theme.success, heavy: false },
-            MarkKind::Completed => MarkShape::Glyph("✓", theme.success),
-            MarkKind::Failed => MarkShape::Glyph("×", theme.danger),
-            MarkKind::NotRun => MarkShape::Glyph("⊘", theme.muted_foreground),
-            MarkKind::Refused => MarkShape::Glyph("⊘", theme.warning),
-            MarkKind::RolledBack => MarkShape::Glyph("↺", Accent::RolledBack.color(cx)),
+            // The same ✓✓ for every statement that ended, its colour saying
+            // what it was: yellow for a write (the counts' own yellow), blue
+            // for a read; Committed's second tick is the heavier one.
+            MarkKind::Committed => MarkShape::Tick { color: theme.warning, heavy: true },
+            MarkKind::Autocommitted => MarkShape::Tick { color: theme.warning, heavy: false },
+            MarkKind::Read => MarkShape::Tick { color: theme.info, heavy: false },
+            // A green dot, not a tick: a single ✓ read as half of ✓✓.
+            MarkKind::Completed => MarkShape::Dot(theme.success),
+            MarkKind::Failed => MarkShape::Cross(theme.danger),
+            MarkKind::NotRun => MarkShape::Slashed(theme.muted_foreground),
+            MarkKind::Refused => MarkShape::Slashed(theme.warning),
+            MarkKind::RolledBack => MarkShape::Undo(Accent::RolledBack.color(cx)),
             MarkKind::Ran => MarkShape::Dot(theme.muted_foreground),
+            MarkKind::Filler => MarkShape::Clock(theme.muted_foreground.opacity(0.6)),
         }
     }
 
@@ -96,12 +141,14 @@ impl MarkKind {
             MarkKind::InTransaction => "state-mark-in-transaction",
             MarkKind::Committed => "state-mark-committed",
             MarkKind::Autocommitted => "state-mark-autocommitted",
+            MarkKind::Read => "state-mark-read",
             MarkKind::Completed => "state-mark-completed",
             MarkKind::Failed => "state-mark-failed",
             MarkKind::NotRun => "state-mark-not-run",
             MarkKind::Refused => "state-mark-refused",
             MarkKind::RolledBack => "state-mark-rolled-back",
             MarkKind::Ran => "state-mark-ran",
+            MarkKind::Filler => "state-mark-filler",
         }
     }
 }
@@ -155,48 +202,32 @@ impl StateMark {
 impl RenderOnce for StateMark {
     fn render(self, window: &mut Window, cx: &mut App) -> impl IntoElement {
         let shape = self.look(cx);
-        // With its word (the terminal's margin, phase 18 ER5/ER6): the pair
-        // overlaps tighter and fills the icon cell, so its word starts on
-        // the margin's one word line; Committed's blue tick sits half a
-        // pixel further out (in the panel, 2 px: there it stands alone).
-        let worded = self.word.is_some();
+        // Every shape is drawn in one MARK-sized box, centred: the same
+        // size for every state, and as tall as the kind marks beside it.
+        let boxed = |inner: gpui_kit::AnyElement| div().flex_none().size(rems(MARK)).flex().items_center().justify_center().child(inner).into_any_element();
+        let drawn = |data: &'static [u8], color: Hsla| Icon::empty().data(data).size(rems(MARK)).text_color(color).into_any_element();
         let mark = match shape {
             MarkShape::Spinner(color) => {
-                // 10 px on the 16 px base.
-                let size = rems(0.625).to_pixels(window.rem_size());
-                div().flex_none().child(Spinner::new().icon(Icon::empty().data(RUNNING_ARC)).color(color).with_size(Size::Size(size))).into_any_element()
+                let size = rems(MARK).to_pixels(window.rem_size());
+                boxed(Spinner::new().icon(Icon::empty().data(RUNNING_ARC)).color(color).with_size(Size::Size(size)).into_any_element())
             }
             MarkShape::Bars(color) => {
                 let bar = || div().w(rems(0.156)).h(rems(0.5625)).bg(color);
-                div().flex_none().flex().gap(rems(0.1875)).child(bar()).child(bar()).into_any_element()
+                boxed(div().flex().gap(rems(0.1875)).child(bar()).child(bar()).into_any_element())
             }
-            MarkShape::Ring(color) => div().flex_none().size(rems(0.4667)).rounded_full().border_1().border_color(color).into_any_element(),
-            MarkShape::Ticks { first, second, heavy } => {
-                let overlap = match (worded, heavy) {
-                    (true, true) => -0.3667,
-                    (true, false) => -0.4,
-                    (false, true) => -0.2,
-                    (false, false) => -0.32,
-                };
-                div()
-                    .flex_none()
-                    .flex()
-                    .items_center()
-                    .when(!worded, |d| d.px(rems(0.125)))
-                    .child(div().text_color(first).font_weight(FontWeight::SEMIBOLD).child("✓"))
-                    .child(div().ml(rems(overlap)).text_color(second).font_weight(if heavy { FontWeight::EXTRA_BOLD } else { FontWeight::SEMIBOLD }).child("✓"))
-                    .into_any_element()
-            }
-            MarkShape::Dot(color) => div().flex_none().mx(rems(0.25)).size(rems(0.25)).rounded_full().bg(color).into_any_element(),
-            MarkShape::Glyph(ch, color) => div().flex_none().text_color(color).font_weight(FontWeight::SEMIBOLD).child(ch).into_any_element(),
+            MarkShape::Ring(color) => boxed(drawn(RING, color)),
+            // One drawn tick; the heavier one is Committed's.
+            MarkShape::Tick { color, heavy } => boxed(drawn(if heavy { TICK_HEAVY } else { TICK }, color)),
+            MarkShape::Dot(color) => boxed(drawn(DOT, color)),
+            MarkShape::Slashed(color) => boxed(drawn(SLASHED, color)),
+            MarkShape::Clock(color) => boxed(drawn(CLOCK, color)),
+            MarkShape::Cross(color) => boxed(drawn(CROSS, color)),
+            MarkShape::Undo(color) => boxed(drawn(UNDO, color)),
         };
-        let ticks = matches!(shape, MarkShape::Ticks { .. });
+        let ticks = matches!(shape, MarkShape::Tick { .. });
         let cell = div().id(self.kind.test_id()).test_support().flex_none().flex().items_center();
-        let cell = if self.tight || (ticks && !worded) {
+        let cell = if self.tight {
             cell
-        } else if ticks {
-            // The pair fills the icon cell from its start.
-            cell.w(rems(1.0))
         } else {
             cell.w(rems(1.0)).justify_center()
         };
@@ -233,9 +264,10 @@ mod tests {
             assert_eq!(StateMark::new(MarkKind::Running).quiet().look(cx), MarkShape::Spinner(theme.muted_foreground));
             assert_eq!(StateMark::new(MarkKind::Waiting).look(cx), MarkShape::Bars(theme.warning));
             assert_eq!(StateMark::new(MarkKind::Uncommitted).look(cx), MarkShape::Ring(theme.warning));
-            assert_eq!(StateMark::new(MarkKind::Committed).look(cx), MarkShape::Ticks { first: theme.success, second: theme.primary, heavy: true });
-            assert_eq!(StateMark::new(MarkKind::Autocommitted).look(cx), MarkShape::Ticks { first: theme.success, second: theme.success, heavy: false });
-            assert_eq!(StateMark::new(MarkKind::Failed).look(cx), MarkShape::Glyph("×", theme.danger));
+            assert_eq!(StateMark::new(MarkKind::Committed).look(cx), MarkShape::Tick { color: theme.warning, heavy: true });
+            assert_eq!(StateMark::new(MarkKind::Autocommitted).look(cx), MarkShape::Tick { color: theme.warning, heavy: false });
+            assert_eq!(StateMark::new(MarkKind::Read).look(cx), MarkShape::Tick { color: theme.info, heavy: false });
+            assert_eq!(StateMark::new(MarkKind::Failed).look(cx), MarkShape::Cross(theme.danger));
         });
         let window = harness::mount(cx, |_, _| {
             gpui_kit::div()

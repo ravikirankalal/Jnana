@@ -4,7 +4,8 @@
 //! hairline bands inside a panel (`Band`) and the one-of-a-few choice
 //! (`SegmentedChoice`), the strip that shows a scan's progress
 //! (`ScanStrip`) and the pill that states a condition on a view, with its
-//! close button (`Chip`).
+//! close button (`Chip`), and the count of tabs out of view at a strip's end
+//! (`HiddenTabsChip`).
 //!
 //! Not here: what a bar or panel shows (`rows/`, `agent/`), or a mark drawn
 //! on a control (`marks/`).
@@ -16,6 +17,7 @@ mod confirm_popover;
 mod disclosure;
 mod docked_panel;
 mod folder_picker;
+mod hidden_tabs_chip;
 mod icon_button;
 mod link_button;
 mod panel_bar;
@@ -30,6 +32,7 @@ pub use confirm_popover::ConfirmPopover;
 pub use disclosure::Disclosure;
 pub use docked_panel::{DOCKED_CONTEXT, DOCKED_DEFAULT, DOCKED_MIN, DockedPanel, DockedSplit, docked_split};
 pub use folder_picker::{FolderPicker, FolderRow, open_folder_picker};
+pub use hidden_tabs_chip::{HiddenTabsChip, StripSide};
 pub use icon_button::{IconButton, REVEAL_INTENT};
 pub use link_button::LinkButton;
 pub use panel_bar::{PANEL_FILTER_CONTEXT, PanelBar, PanelFilter, PanelFilterField, panel_filter_button};

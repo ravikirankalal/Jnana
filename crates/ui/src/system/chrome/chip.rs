@@ -22,7 +22,7 @@ use gpui_kit::base::TestSupportExt as _;
 use gpui_kit::component::tooltip::Tooltip;
 use gpui_kit::component::{ActiveTheme as _, Icon, Sizable as _, h_flex};
 use gpui_kit::{
-    App, ClickEvent, InteractiveElement as _, IntoElement, ParentElement as _, RenderOnce, SharedString, StatefulInteractiveElement as _, Styled as _, Window,
+    App, ClickEvent, InteractiveElement as _, IntoElement, ParentElement as _, RenderOnce, Role, SharedString, StatefulInteractiveElement as _, Styled as _, Window,
     prelude::FluentBuilder as _, rems,
 };
 
@@ -47,6 +47,7 @@ pub struct Chip {
     on_click: Option<OnClick>,
     on_remove: Option<OnClick>,
     remove_label: Option<SharedString>,
+    spoken: Option<SharedString>,
 }
 
 impl Chip {
@@ -68,7 +69,16 @@ impl Chip {
             on_click: None,
             on_remove: None,
             remove_label: None,
+            spoken: None,
         }
+    }
+
+    /// What a screen reader says for the chip when its words alone don't say
+    /// what they count ("3 ›" is "3 more tabs to the right"). It also gives
+    /// the body a role: a button when the chip acts, else a label.
+    pub fn spoken(mut self, name: impl Into<SharedString>) -> Self {
+        self.spoken = Some(name.into());
+        self
     }
 
     /// Quiet words before the label ("Grouped by"). Blank draws nothing.
@@ -155,14 +165,18 @@ impl RenderOnce for Chip {
         let id = self.id.clone();
         let part = |suffix: &str| SharedString::from(format!("{id}-{suffix}"));
         let removable = self.on_remove.is_some();
-        let spoken: SharedString =
-            [self.lead.as_ref(), Some(&self.label), self.detail.as_ref(), self.value.as_ref()].into_iter().flatten().map(|s| s.as_ref()).collect::<Vec<_>>().join(" ").into();
+        let named = self.spoken.is_some();
+        let acts = self.on_click.is_some();
+        let spoken: SharedString = self.spoken.clone().unwrap_or_else(|| {
+            [self.lead.as_ref(), Some(&self.label), self.detail.as_ref(), self.value.as_ref()].into_iter().flatten().map(|s| s.as_ref()).collect::<Vec<_>>().join(" ").into()
+        });
         let label = words(self.label.clone()).id(part("label")).text_color(ink);
         let label = if self.mono { label.font_family(mono_font.clone()) } else { label };
         let body = h_flex()
             .id(part("body"))
             .test_support()
             .aria_label(spoken)
+            .when(named, |d| d.role(if acts { Role::Button } else { Role::Label }))
             .h_full()
             .items_center()
             .gap_1()

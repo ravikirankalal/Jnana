@@ -21,13 +21,32 @@ fn reveal_label() -> &'static str {
     }
 }
 
+/// What a folder row is called to a screen reader: "Folder exports, 3 items,
+/// folded" (the count once its listing has been read).
+fn folder_spoken(name: &str, count: Option<usize>, expanded: bool) -> SharedString {
+    let state = if expanded { "open" } else { "folded" };
+    match count {
+        Some(1) => format!("Folder {name}, 1 item, {state}"),
+        Some(n) => format!("Folder {name}, {n} items, {state}"),
+        // A folder is listed when it is first opened: before that its items
+        // are not known, and the row says so.
+        None if expanded => format!("Folder {name}, {state}, items not read yet"),
+        None => format!("Folder {name}, {state}, not opened yet"),
+    }
+    .into()
+}
+
+/// A row's line on a wrapper that names it for a screen reader and takes no
+/// click (the shell keeps them).
+fn spoken_line(id: &SharedString, spoken: SharedString, line: impl IntoElement) -> impl IntoElement {
+    div().id(ElementId::Name(format!("scripts-row-label-{id}").into())).test_support().role(gpui_kit::Role::Label).aria_label(spoken).w_full().child(line)
+}
+
 /// The header row of a connection folder: its name with a fold chevron and
 /// where it is; on hover, Refresh folder and "⋯" take the place of the
 /// location.
 fn render_root(view: &WeakEntity<ScriptsView>, entry: &TreeEntry, node: &Node, selected: bool, menu_open: bool, cx: &mut App) -> ListItem {
     let item = entry.item();
-    let theme = cx.theme();
-    let muted = theme.muted_foreground;
     let (meta, target) = match node {
         Node::Root { folder, meta } => {
             (meta.clone(), Target::Root { path: folder.path().to_path_buf(), jnana: folder.is_jnana() })
@@ -49,18 +68,24 @@ fn render_root(view: &WeakEntity<ScriptsView>, entry: &TreeEntry, node: &Node, s
     // The two buttons appear on hover (or, the ⋯, while its menu is open) in
     // a slot of their own at the row's end.
     let actions = h_flex().gap(rems(0.125)).child(refresh).child(more_button(view, &item.id, target.clone(), menu_open, group.clone()));
-    let chevron = Icon::new(if entry.is_expanded() { IconName::ChevronDown } else { IconName::ChevronRight }).xsmall().text_color(muted);
-    // The location (already middle-ellipsized) follows the name.
-    let line = ListRow::new(format!("scripts-line-{}", item.id), item.label.clone()).selected(selected).leading(chevron).meta([meta]).trailing(actions);
+    // A group's line (board "connections-rows"): the folder at the left, the
+    // location (already middle-ellipsized) after the name, the fold chevron
+    // at the right edge.
+    let line = GroupRow::new(format!("scripts-line-{}", item.id), item.label.clone()).selected(selected).folded(!entry.is_expanded()).meta([meta]).trailing(actions);
     let line = if jnana_root {
         line.tooltip(|window, cx| Tooltip::new("Jnana’s scripts for this connection").build(window, cx))
     } else {
         line
     };
+    let count = view.upgrade().and_then(|v| match v.read(cx).listings.get(target.path()) {
+        Some(Listing::Entries(entries)) => Some(entries.len()),
+        _ => None,
+    });
+    let spoken = folder_spoken(&item.label, count, entry.is_expanded());
     ListRow::shell(ElementId::Name(format!("scripts-row-{}", item.id).into()), cx)
         .group(group)
         .map(|row| drop_target(row, view, target.path()))
-        .child(line)
+        .child(spoken_line(&item.id, spoken, line))
 }
 
 /// One row: a connection folder, a subfolder, a script, or a note.
@@ -73,7 +98,7 @@ pub(super) fn render_row(
     cx: &mut App,
 ) -> ListItem {
     let item = entry.item();
-    let (node, open, dirty, menu_open, quiet) = view
+    let (node, open, dirty, menu_open, quiet, count) = view
         .upgrade()
         .map(|v| {
             let v = v.read(cx);
@@ -85,7 +110,15 @@ pub(super) fn render_row(
             let open = path.as_ref().is_some_and(|p| v.open_files.contains(p));
             let dirty = path.as_ref().is_some_and(|p| v.dirty_files.contains(p));
             let quiet = v.menu_open.as_ref() == Some(&item.id) || v.context_menu_row.as_ref() == Some(&item.id);
-            (node, open, dirty, v.menu_open.as_ref() == Some(&item.id), quiet)
+            // What a folder holds, once its listing has been read.
+            let count = match &node {
+                Some(Node::Folder { path }) => match v.listings.get(path) {
+                    Some(Listing::Entries(entries)) => Some(entries.len()),
+                    _ => None,
+                },
+                _ => None,
+            };
+            (node, open, dirty, v.menu_open.as_ref() == Some(&item.id), quiet, count)
         })
         .unwrap_or_default();
     if let Some(root @ Node::Root { .. }) = &node {
@@ -93,11 +126,13 @@ pub(super) fn render_row(
     }
     let theme = cx.theme();
     let muted = theme.muted_foreground;
-    let depth = entry.depth().saturating_sub(1) as u8;
+    // One level is a mark column and its gap (board "connections-rows"): a
+    // folder's items and sub-folders stand one level in from the folder.
+    let depth = entry.depth() as u8;
     let (icon, error, target): (Option<AppIcon>, bool, Option<Target>) = match &node {
         Some(Node::Folder { path }) => (Some(AppIcon::Schema), false, Some(Target::Folder(path.clone()))),
         Some(Node::Script { path, header, .. }) => (
-            Some(if header.is_some() { AppIcon::Table } else { AppIcon::Scripts }),
+            Some(if header.is_some() { AppIcon::Table } else { AppIcon::Query }),
             false,
             Some(Target::Script { path: path.clone(), table: header.is_some() }),
         ),
@@ -114,32 +149,33 @@ pub(super) fn render_row(
         Some(Node::Query { path, line, .. }) => Some((path.clone(), *line)),
         _ => None,
     };
-    let caret = div()
-        .id(ElementId::Name(format!("scripts-caret-{}", item.id).into()))
-        .flex_none()
-        .w(rems(0.75))
-        .h_full()
-        .flex()
-        .items_center()
-        .justify_center()
-        .when(entry.is_folder(), |this| {
-            this.child(
+    // The fold chevron of a folder, or of a script that opens to its queries,
+    // stands in the right-edge column (board "connections-rows"). A script's
+    // chevron opens it to its queries; the row itself opens the file.
+    let chevron = entry.is_folder().then(|| {
+        div()
+            .id(ElementId::Name(format!("scripts-caret-{}", item.id).into()))
+            .flex_none()
+            .w(rems(1.))
+            .h_full()
+            .flex()
+            .items_center()
+            .justify_center()
+            .child(
                 Icon::new(if entry.is_expanded() { IconName::ChevronDown } else { IconName::ChevronRight })
                     .xsmall()
                     .text_color(muted),
             )
-        })
-        // A script's caret opens it to its queries; the row itself opens the file.
-        .when_some(script_path.clone().filter(|_| entry.is_folder()), |this, path| {
-            let view = view.clone();
-            this.on_click(move |_: &ClickEvent, _, cx| {
-                cx.stop_propagation();
-                _ = view.update(cx, |this, cx| this.toggle_script(&path, cx));
+            .when_some(script_path.clone(), |this, path| {
+                let view = view.clone();
+                this.on_click(move |_: &ClickEvent, _, cx| {
+                    cx.stop_propagation();
+                    _ = view.update(cx, |this, cx| this.toggle_script(&path, cx));
+                })
             })
-        });
-    let kind_slot = div().flex_none().w(rems(0.875)).flex().items_center().justify_center().when_some(icon, |this, icon| {
-        this.child(Icon::new(icon).small().text_color(if error { theme.danger } else { muted }))
     });
+    // The mark in the 1 rem column at the left, whatever the row is.
+    let kind_slot = MarkColumn::new(div().when_some(icon, |this, icon| this.child(Icon::new(icon).small().text_color(if error { theme.danger } else { muted }))));
     // A table tab's script names its table and shows the header; any other
     // script, where it is.
     let tip: Option<(SharedString, Option<SharedString>)> = match &node {
@@ -176,7 +212,6 @@ pub(super) fn render_row(
     };
     let tree = tree.clone();
     let open_view = view.clone();
-    let leading = h_flex().gap(rems(0.375)).flex_none().child(caret).child(kind_slot);
     let tone = if error {
         Tone::Danger
     } else if is_note {
@@ -184,38 +219,59 @@ pub(super) fn render_row(
     } else {
         Tone::Normal
     };
-    let line = ListRow::new(format!("scripts-line-{}", item.id), item.label.clone()).selected(selected).depth(depth).leading(leading).tone(tone).meta(location);
-    let line = match tip.filter(|_| !quiet) {
-        Some((text, tip_line)) => line.tooltip(move |window, cx| script_tooltip(text.clone(), tip_line.clone()).build(window, cx)),
-        None => line,
-    };
     // Unsaved, then open in a tab, as on the canvas.
-    let line = if dirty {
-        line.trailing(
-            jnana_ui::system::StatusDot::new(Tone::Normal)
-                .id(ElementId::Name(format!("scripts-dirty-{}", item.id).into()))
-                .label("Unsaved changes"),
-        )
+    let dirty_dot = dirty.then(|| {
+        jnana_ui::system::StatusDot::new(Tone::Normal).id(ElementId::Name(format!("scripts-dirty-{}", item.id).into())).label("Unsaved changes")
+    });
+    let open_dot = open.then(|| jnana_ui::system::StatusDot::accent().id(ElementId::Name(format!("scripts-open-{}", item.id).into())).label("Open in a tab"));
+    // The right-edge column holds the row's fold chevron when it has one,
+    // else its state dot (unsaved before open); a chevron leaves the dots
+    // just before it.
+    let (dots, edge): (Vec<AnyElement>, AnyElement) = match chevron {
+        Some(chevron) => (dirty_dot.into_iter().chain(open_dot).map(|d| d.into_any_element()).collect(), chevron.into_any_element()),
+        None => (Vec::new(), dirty_dot.or(open_dot).map(|d| d.into_any_element()).unwrap_or_else(|| div().into_any_element())),
+    };
+    let line: AnyElement = if folder_path.is_some() {
+        // A folder or sub-folder: a group's line, with its count once the
+        // folder has been read.
+        let mut group_line = GroupRow::new(format!("scripts-line-{}", item.id), item.label.clone()).selected(selected).depth(depth).folded(!entry.is_expanded());
+        if let Some(count) = count {
+            group_line = group_line.count(count);
+        }
+        for dot in dots {
+            group_line = group_line.trailing(dot);
+        }
+        if let Some(trailing) = trailing {
+            group_line = group_line.trailing(trailing);
+        }
+        group_line.into_any_element()
     } else {
-        line
+        let mut row_line = ListRow::new(format!("scripts-line-{}", item.id), item.label.clone()).selected(selected).depth(depth).leading(kind_slot).tone(tone).meta(location);
+        if let Some((text, tip_line)) = tip.filter(|_| !quiet) {
+            row_line = row_line.tooltip(move |window, cx| script_tooltip(text.clone(), tip_line.clone()).build(window, cx));
+        }
+        for dot in dots {
+            row_line = row_line.trailing(dot);
+        }
+        if let Some(trailing) = trailing {
+            row_line = row_line.trailing(trailing);
+        }
+        if let Some(query_line) = query_line {
+            row_line = row_line.trailing(query_line);
+        }
+        row_line.trailing(MarkColumn::new(edge)).into_any_element()
     };
-    let line = if open {
-        line.trailing(
-            jnana_ui::system::StatusDot::accent()
-                .id(ElementId::Name(format!("scripts-open-{}", item.id).into()))
-                .label("Open in a tab"),
-        )
+    // Folders say what they hold and whether they are open; a script says
+    // its file name and the state its dots show.
+    let spoken: SharedString = if folder_path.is_some() {
+        folder_spoken(&item.label, count, entry.is_expanded())
+    } else if script_path.is_some() {
+        let state = [dirty.then_some("unsaved"), open.then_some("open in a tab")].into_iter().flatten().collect::<Vec<_>>().join(", ");
+        if state.is_empty() { item.label.clone() } else { format!("{}, {state}", item.label).into() }
     } else {
-        line
+        item.label.clone()
     };
-    let line = match trailing {
-        Some(trailing) => line.trailing(trailing),
-        None => line,
-    };
-    let line = match query_line {
-        Some(query_line) => line.trailing(query_line),
-        None => line,
-    };
+    let line = spoken_line(&item.id, spoken, line);
     ListRow::shell(ElementId::Name(format!("scripts-row-{}", item.id).into()), cx)
         .group(group)
         .when_some(dragged, |row, dragged| row.on_drag(dragged, |d, _, _, cx| cx.new(|_| DragGhost(d.clone()))))

@@ -121,6 +121,7 @@ impl Render for ScriptsView {
                 }
             }))
             .child(header)
-            .child(div().flex_1().min_h_0().pt(rems(0.375)).px(rems(0.375)).child(body))
+            // 0.5 + a row's 0.5 inset: the marks' column starts 1 rem in.
+            .child(div().flex_1().min_h_0().pt(rems(0.375)).px(rems(0.5)).child(body))
     }
 }

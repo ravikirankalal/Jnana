@@ -161,7 +161,7 @@ impl Workspace {
         let list = {
             let ws = ws.clone();
             let placeholder: SharedString = format!("Find a tab on {name}").into();
-            IconButton::in_bar("tab-list", AppIcon::TabList, "Tab list")
+            IconButton::in_bar_end("tab-list", AppIcon::TabList, "Tab list")
                 .dropdown_menu_with_anchor(Anchor::TopRight, move |menu, window, cx| {
                     let rem = window.rem_size();
                     let menu = menu.min_w(rem * 20.).max_h(rem * 30.).scrollable(true);
@@ -174,7 +174,7 @@ impl Workspace {
                     move |open, window, cx| track(&open, window, cx)
                 })
         };
-        let more = IconButton::in_bar("tab-more", AppIcon::More, "More")
+        let more = IconButton::in_bar_end("tab-more", AppIcon::More, "More")
             .dropdown_menu_with_anchor(Anchor::TopRight, move |menu, _, cx| pane_menu(menu, &ws, cx))
             .on_menu_open_change({
                 let track = jnana_ui::menu_open_tracker("the tab bar's More menu");

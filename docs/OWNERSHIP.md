@@ -378,9 +378,10 @@ ConnectionProfile gains `last_used: Option<SystemTime>` (serde default) and
 
 ### explorer-owner (`crates/explorer/**`, `crates/app/src/palette*`)
 
-- Sidebar: an "Often used" section above the schema tree (`ConnImported`):
-  top 3 to 5 tables from `often_used_tables(conn, 90, 5)` with their use counts,
-  "runs, 90 days" on the header; hidden when empty; refreshed on History changes.
+- Sidebar: a "Frequently opened" section after Favorites (replaced "Often
+  used"): top 5 tables and views from `History::frequently_opened(conn, 30, ..)`
+  (opens recorded by `record_table_open` plus runs), their counts, "last 30
+  days" on the header; hidden when empty; refreshed on History changes.
 - Palette: action "Import from DBeaver…", listed only when the last scan could
   not read DBeaver (Discovery says so); Connections in the All scope's empty
   view; "Signed in last time" and saved rows last used first (from `last_used`).
@@ -459,7 +460,7 @@ ConnectionProfile.opens_in: Option<String>   // schema; serde default
   sources in rows or details, ⌘K "Move to group…", typing a group name lists it.
 - Database page: starts on `opens_in` schema expanded with "opens here"; schema
   right-click "Open <connection> in <schema>" sets `opens_in`.
-- Often used header "uses, 90 days" (QA #12).
+- Frequently opened header "last 30 days" (was "uses, 90 days", QA #12).
 
 ### query-owner (`crates/query`, `crates/history`, `crates/activity`)
 - History: filter "Not run yet"; imported rows read "A statement from

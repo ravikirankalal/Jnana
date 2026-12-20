@@ -75,9 +75,10 @@ pub const RUN: Board = Board {
     note: "The same work as agent-kinds-list, but done by one code run (c85) instead of separate calls: twelve steps, from connecting to the uncommitted update. \
            What makes them one piece: the run's head (the code mark in code cyan, its reason, when it began, and \"Run c85\" with one outcome mark per step, as the panel draws it today) and a thin cyan rule down the left of its steps, which hang from the head, numbered 1 to 12 in the column where who used to be. A step has no who mark: the head says who. Each step keeps its kind glyph (read muted, write ochre) and its own outcome line, so the run reads as one block and still shows what each step did: the connect and a terminal, the catalog look-up, the move, the new file, the edits and saves, the file run that failed, then the check and the update. \
            Outside the run, newest first: the agent releasing its connection, the delete waiting for your card, your commit, and below the run your two access decisions (the first Always allow for writes on shop, and letting LedgerBot use Jnana). They are separate entries, so they keep their who mark and no rule. Step 12's write ran with nothing asked, because the Always allow above covers it: no waiting line, no allowed line. \
+           New: each run's head ends in a chevron, in the right-edge icon column, that folds its steps: down while they show (c85), right when folded (c84, three steps, only its head and strip remain; the strip still shows how each step went). \
            Decision for approval: the rule is the one new thing (everything else is today's head, strip and numbers). Rejected: a tinted background behind the whole run (a second block fill competing with the selected row's) and indenting the steps further (the column is already one who-width in).",
     entry_points: OPENS,
-    size: (370., 1030.),
+    size: (370., 1100.),
     root: "agent-kinds-run",
     render: run,
 };
@@ -110,14 +111,16 @@ fn list(_: &mut Window, _: &mut App) -> AnyElement {
                 .pt_2()
                 .child(AgentLine::new("kinds-0", EntryKind::Disconnect, "Released the connection to shop", agent(), "15:25:12"))
                 .child(AgentLine::new("kinds-1", EntryKind::DeleteFile, "Wants to delete old_refunds.sql", agent(), "15:24:50").state(MarkKind::Waiting, "Waiting for you").also("your card is open").writes())
-                .child(AgentLine::new("kinds-2", EntryKind::Commit, "Committed “Fix refund totals”", LineWho::You, "15:24:31").state(MarkKind::Committed, "Committed").hairline().writes().selected().rail(RailPart::Top, RailTone::Saved))
+                .child(AgentLine::new("kinds-2", EntryKind::Commit, "Committed “Fix refund totals”", LineWho::You, "15:24:31").state(MarkKind::Committed, "Committed").hairline().writes().rail(RailPart::Top, RailTone::Saved))
                 .child(AgentLine::new("kinds-3", EntryKind::Run, "Fix refund totals", agent(), "15:24:20").run_time("9 ms").state(MarkKind::Uncommitted, "Uncommitted").hairline().writes().rail(RailPart::Middle, RailTone::Saved))
-                .child(AgentLine::new("kinds-4", EntryKind::Run, "Check refund totals", agent(), "15:24:02").run_time("12 ms").hairline().rail(RailPart::Bottom, RailTone::Saved))
-                .child(AgentLine::new("kinds-4a", EntryKind::Run, "Count open refunds", agent(), "15:24:40").run_time("7 ms").state(MarkKind::Committed, "Committed").hairline())
+                .child(AgentLine::new("kinds-4", EntryKind::Run, "Check refund totals", agent(), "15:24:02").run_time("12 ms").state(MarkKind::Read, "Read").hairline().rail(RailPart::Bottom, RailTone::Saved))
+                .child(AgentLine::new("kinds-4a", EntryKind::Run, "Count open refunds", agent(), "15:24:40").run_time("7 ms").state(MarkKind::Read, "Read").hairline())
                 .child(AgentLine::new("kinds-4b", EntryKind::Run, "Count open refunds", agent(), "15:24:44").run_time("7 ms").state(MarkKind::RolledBack, "Rolled back").hairline())
                 .child(AgentLine::new("kinds-4c", EntryKind::Run, "Close old refunds", agent(), "15:24:50").run_time("11 ms").state(MarkKind::Committed, "Committed").hairline().writes())
                 .child(AgentLine::new("kinds-4e", EntryKind::Run, "Delete cancelled refunds", agent(), "15:24:58").run_time("14 ms").state(MarkKind::Committed, "Committed").hairline().writes().deletes())
-                .child(AgentLine::new("kinds-4d", EntryKind::Run, "Close old refunds", agent(), "15:24:55").run_time("11 ms").state(MarkKind::RolledBack, "Rolled back").hairline().writes())
+                .child(AgentLine::new("kinds-4f", EntryKind::Run, "Add a note to refund 1042", agent(), "15:24:56").run_time("5 ms").state(MarkKind::Autocommitted, "Autocommitted").hairline().writes())
+                .child(AgentLine::new("kinds-4g", EntryKind::Run, "Reset test refund 1043", LineWho::You, "15:24:57").run_time("6 ms").state(MarkKind::Committed, "Committed").hairline().writes())
+                .child(AgentLine::new("kinds-4d",EntryKind::Run, "Close old refunds", agent(), "15:24:55").run_time("11 ms").state(MarkKind::RolledBack, "Rolled back").hairline().writes())
                 .child(AgentLine::new("kinds-5", EntryKind::EditFile, "Edited late_refunds.sql", agent(), "15:23:48").diff(2, 1).hairline().writes())
                 .child(AgentLine::new("kinds-5a", EntryKind::DeleteFile, "Deleted tmp_scratch.sql", agent(), "15:23:41").hairline().writes())
                 .child(AgentLine::new("kinds-5b", EntryKind::Access, "You allowed deleting tmp_scratch.sql", LineWho::You, "15:23:40").hairline())
@@ -126,7 +129,7 @@ fn list(_: &mut Window, _: &mut App) -> AnyElement {
                 .child(AgentLine::new("kinds-6b", EntryKind::Deny, "You denied deleting archive_2023.sql", LineWho::You, "15:23:20").hairline())
                 .child(AgentLine::new("kinds-7", EntryKind::RunFile, "Ran late_refunds.sql", agent(), "15:23:12").run_time("41 ms").state(MarkKind::Failed, "Failed").counts(3, 2).failed(1).writes().hairline())
                 .child(AgentLine::new("kinds-8", EntryKind::CreateFile, "Created late_refunds.sql", agent(), "15:22:58").hairline().writes())
-                .child(AgentLine::new("kinds-8a", EntryKind::RunFile, "Ran refund_report.sql", agent(), "15:22:51").run_time("38 ms").counts(4, 0).hairline())
+                .child(AgentLine::new("kinds-8a", EntryKind::RunFile, "Ran refund_report.sql", agent(), "15:22:51").run_time("38 ms").state(MarkKind::Read, "Read").counts(4, 0).hairline())
                 .child(AgentLine::new("kinds-9", EntryKind::MoveFile, "Moved refunds.sql to finance", agent(), "15:22:44").hairline().writes())
                 .child(AgentLine::new("kinds-10", EntryKind::Catalog, "Looked up the refunds columns", agent(), "15:22:31").run_time("4 ms").hairline())
                 .child(AgentLine::new("kinds-10b", EntryKind::Reconnect, "Reconnected to shop", agent(), "15:22:18").state(MarkKind::Completed, "Connected").also("its session was lost").hairline())
@@ -151,7 +154,7 @@ fn run(_: &mut Window, _: &mut App) -> AnyElement {
                 .pt_2()
                 .child(AgentLine::new("run-out-1", EntryKind::Disconnect, "Released the connection to shop", agent(), "15:25:12"))
                 .child(AgentLine::new("run-out-2", EntryKind::DeleteFile, "Wants to delete old_refunds.sql", agent(), "15:24:50").state(MarkKind::Waiting, "Waiting for you").also("your card is open").writes().hairline())
-                .child(AgentLine::new("run-out-3", EntryKind::Commit, "Committed “Fix refund totals”", LineWho::You, "15:24:31").state(MarkKind::Committed, "Committed").writes().hairline().selected().rail(RailPart::Top, RailTone::Saved))
+                .child(AgentLine::new("run-out-3", EntryKind::Commit, "Committed “Fix refund totals”", LineWho::You, "15:24:31").state(MarkKind::Committed, "Committed").writes().hairline().rail(RailPart::Top, RailTone::Saved))
                 .child(
                     AgentRun::new("agent-run-c85", "c85", "Fix refund totals", "15:22:05")
                         .hairline()
@@ -180,8 +183,19 @@ fn run(_: &mut Window, _: &mut App) -> AnyElement {
                             step(8, EntryKind::RunFile, "Ran late_refunds.sql", "15:23:12").run_time("41 ms").state(MarkKind::Failed, "Failed").counts(3, 2).failed(1).writes(),
                             step(9, EntryKind::EditFile, "Edited late_refunds.sql", "15:23:48").diff(1, 1).writes(),
                             step(10, EntryKind::SaveFile, "Saved late_refunds.sql", "15:23:52").writes(),
-                            step(11, EntryKind::Run, "Check refund totals", "15:24:02").run_time("12 ms").rail(RailPart::Begin, RailTone::Open),
+                            step(11, EntryKind::Run, "Check refund totals", "15:24:02").run_time("12 ms").state(MarkKind::Read, "Read").rail(RailPart::Begin, RailTone::Open),
                             step(12, EntryKind::Run, "Fix refund totals", "15:24:20").run_time("9 ms").state(MarkKind::Uncommitted, "Uncommitted").writes().rail(RailPart::Middle, RailTone::Open),
+                        ]),
+                )
+                .child(
+                    AgentRun::new("agent-run-c84", "c84", "Count open refunds", "15:20:10")
+                        .hairline()
+                        .collapsed()
+                        .strip([MarkKind::Completed, MarkKind::Ran, MarkKind::Ran])
+                        .steps([
+                            step(101, EntryKind::Connect, "Connected to shop", "15:20:10").state(MarkKind::Completed, "Connected"),
+                            step(102, EntryKind::Run, "Count open refunds", "15:20:14").run_time("7 ms").state(MarkKind::Read, "Read"),
+                            step(103, EntryKind::Run, "Count late refunds", "15:20:19").run_time("6 ms").state(MarkKind::Read, "Read"),
                         ]),
                 )
                 .child(AgentLine::new("run-out-3a", EntryKind::DeleteFile, "Wanted to delete archive_2023.sql", agent(), "15:21:58").state(MarkKind::NotRun, "Not run").also("you chose Deny").hairline())

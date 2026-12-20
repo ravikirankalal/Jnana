@@ -10,6 +10,7 @@
 //! | [`IconButton::new`] | inside an entry or a line of text (the answer `{ }`) | ghost, xsmall (20 px) |
 //! | [`IconButton::in_header`] | a page or header command on its own (Release) | outline, small (26 px) |
 //! | [`IconButton::in_bar`] | a table tab's bars (phase 22, DS22 part 1) | ghost or primary, 24 px; the label slides out on hover or focus |
+//! | [`IconButton::in_bar_end`] | the title bar's right end (tab list, ⋯, Table details, Preferences, "+") | as `in_bar`, never slides its label out |
 //! | [`IconButton::labelled`] | a toolbar or panel command that shows its words (Copy all, Add row, Explain) | ghost or primary, 24 px tall, icon and label always shown (phase 24, toolbar board) |
 //! | [`IconButton::in_rail`] | the activity rail | ghost, 36 px square, 18 px icon |
 //!
@@ -117,6 +118,8 @@ pub struct IconButton {
     /// `pressed` was called (not the popover's `selected`): the button is a
     /// toggle and says so.
     toggle: bool,
+    /// The bar-end role: never slides its label out.
+    fixed: bool,
 }
 
 impl IconButton {
@@ -150,6 +153,7 @@ impl IconButton {
             outlined: false,
             badge: None,
             toggle: false,
+            fixed: false,
         }
     }
 
@@ -223,6 +227,14 @@ impl IconButton {
         Self { role: Role::Bar, ..Self::new(id, icon, label) }
     }
 
+    /// A command at the title bar's right end (tab list, ⋯, Table details,
+    /// Preferences, "+"): the same 24 px ghost square, but fixed in size: its
+    /// label is its tooltip and accessible name only, and never slides out on
+    /// hover or focus.
+    pub fn in_bar_end(id: impl Into<SharedString>, icon: AppIcon, label: impl Into<SharedString>) -> Self {
+        Self { fixed: true, ..Self::in_bar(id, icon, label) }
+    }
+
     /// The bar's primary action (Run): the accent fill.
     pub fn primary(mut self) -> Self {
         self.primary = true;
@@ -246,6 +258,13 @@ impl IconButton {
     /// on hover; the tooltip says "Edit · a view can't be edited".
     pub fn disabled_because(mut self, why: impl Into<SharedString>) -> Self {
         self.disabled = Some(why.into());
+        self
+    }
+
+    /// As [`Self::disabled_because`] when there is a reason, nothing when
+    /// there is none: for a button that is only sometimes unavailable.
+    pub fn maybe_disabled_because(mut self, why: Option<impl Into<SharedString>>) -> Self {
+        self.disabled = why.map(Into::into);
         self
     }
 
@@ -373,7 +392,7 @@ impl IconButton {
                 .clone()
         });
         let enabled = self.disabled.is_none();
-        let out = enabled && self.role == Role::Bar && (hover.read(cx).out || focus.is_focused(window));
+        let out = enabled && !self.fixed && self.role == Role::Bar && (hover.read(cx).out || focus.is_focused(window));
         if out {
             LAST_OUT.with(|last| last.set(Some(Instant::now())));
         }
@@ -618,6 +637,16 @@ mod tests {
 
     use super::*;
     use crate::system::harness;
+
+    #[gpui_kit::test]
+    fn a_bar_end_button_keeps_its_size_when_hovered(cx: &mut TestAppContext) {
+        let window = harness::mount(cx, |_, _| IconButton::in_bar_end("prefs", AppIcon::Preferences, "Preferences").into_any_element());
+        let rest = harness::look(cx, window, |window, _| window.find("prefs").bounds());
+        harness::look(cx, window, |window, cx| window.hover("prefs", cx));
+        cx.executor().advance_clock(Duration::from_millis(400));
+        let after = harness::look(cx, window, |window, _| window.find("prefs").bounds());
+        assert_eq!(rest.size.width, after.size.width, "no label slides out");
+    }
 
     #[gpui_kit::test]
     fn its_label_names_it_and_a_click_reaches_it(cx: &mut TestAppContext) {

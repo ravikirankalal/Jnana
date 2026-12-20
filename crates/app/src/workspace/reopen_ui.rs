@@ -114,7 +114,7 @@ impl Workspace {
 
     fn reopen_now(&mut self, connection: Uuid, closed: Closed, window: &mut Window, cx: &mut Context<Self>) {
         match closed {
-            Closed::Table { schema, name } => self.open_table_tab(connection, schema.into(), name.into(), window, cx),
+            Closed::Table { schema, name } => self.open_table(connection, schema.into(), name.into(), window, cx),
             Closed::File(path) if path.is_file() => {
                 let tab = scripts::open_file_tab(&path, connection, window, cx);
                 self.add_tab(connection, tab, window, cx);

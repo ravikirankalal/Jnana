@@ -244,9 +244,21 @@ struct Running {
     /// Run 8: when its first statement was handed to the session (the
     /// time before it waited for the connection, a lock-free attach).
     sent: Option<Instant>,
+    /// How long this run itself waited for its terminal's connection to
+    /// open, before sending (only this run's own wait, from its own start;
+    /// never the wait of an earlier statement).
+    connecting: Duration,
     /// From each statement's send to its answer arriving here (the
     /// server's time plus fetching and decoding the rows), summed.
     answered: Duration,
+    /// Where `answered` went, by timestamps (db's `RunClock` marks and this
+    /// tab's resume), summed over the run's statements.
+    phases: block::RunPhases,
+    /// When the last answer was taken up on the UI thread.
+    resumed: Option<Instant>,
+    /// Time spent on the UI thread turning the answer into lines (only
+    /// read by the `JNANA_TIMING` log).
+    taking: Duration,
     /// Rows its statements returned, for the time tooltip.
     rows: usize,
     /// Run 9: how long the app held the agent's call before it came here,
@@ -379,6 +391,29 @@ pub struct TerminalTab {
     /// last event, and whether it is sideways (the grid takes all of it;
     /// the transcript doesn't move up or down until it ends).
     x_gesture: Option<(u64, Instant, bool)>,
+    /// Phase 25: the grid mounted for each block drawn as one (built at
+    /// render from the app's factory), and whether the result bar's Raw is
+    /// the terminal's choice for blocks left on the default.
+    grids: HashMap<u64, crate::grid_host::MountedGrid>,
+    /// When the last frame of this tab began (read by the `JNANA_TIMING`
+    /// log, to say how long the window had been busy when a run ended).
+    frame_began: std::cell::Cell<Option<Instant>>,
+    /// `JNANA_TIMING`: the block whose run just ended and when, until the
+    /// first frame that shows it begins.
+    finished_at: std::cell::Cell<Option<(u64, Instant)>>,
+    /// `JNANA_TIMING`: the last frame's `sync_quoted_ink` and
+    /// `mount_grids` times (zero when the log is off).
+    build_parts: std::cell::Cell<(Duration, Duration)>,
+    /// The blocks whose own Grid | Raw switch is on Raw. Per result, in
+    /// memory only (never saved): every new result starts as Grid, and
+    /// switching one changes no other.
+    raw_blocks: std::collections::HashSet<u64>,
+    /// The blocks whose "Show all N rows" line was clicked (every row shows
+    /// in place). Per result, in memory only.
+    expanded_blocks: std::collections::HashSet<u64>,
+    /// A grid reported rows past its box this frame: ask for one more frame
+    /// at the height it now has.
+    refit: std::cell::Cell<bool>,
     recall: Recall,
     editor: Entity<EditorState>,
     /// Not connected: the failure, the connection lines, an agent's
@@ -651,6 +686,13 @@ impl TerminalTab {
             selected: None,
             announced: Vec::new(),
             x_gesture: None,
+            grids: HashMap::new(),
+            frame_began: std::cell::Cell::new(None),
+            finished_at: std::cell::Cell::new(None),
+            build_parts: std::cell::Cell::new((Duration::ZERO, Duration::ZERO)),
+            raw_blocks: std::collections::HashSet::new(),
+            expanded_blocks: std::collections::HashSet::new(),
+            refit: std::cell::Cell::new(false),
             recall: saved.recall,
             editor,
             offline: Default::default(),

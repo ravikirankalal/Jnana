@@ -70,11 +70,17 @@ const COMPONENTS: &[(&str, &[&str])] = &[
         &["trigger", "program", "folder", "purpose", "started", "session", "holds", "renaming", "rename_error", "on_renaming", "on_rename"],
     ),
     // Phase 18/20: a state's one mark.
-    ("StateMark::new", &["tight", "quiet", "with_word"]),
+    ("AgentRun::new", &["strip", "end", "steps", "hairline", "collapsed", "on_toggle"]),
+    ("AgentLine::new", &["rail", "deletes", "counts", "failed", "diff", "step", "writes", "hairline", "quiet", "run_time", "state", "also", "selected", "trailing"]),
+    ("StateMark::new",&["tight", "quiet", "with_word"]),
     // Phase 22 (DS22): the table tab's bars, headers and docked panel.
     (
         "IconButton::in_bar",
         &["primary", "dot", "shortcut", "disabled_because", "count", "tooltip", "pressed", "expanded", "on_click", "selected", "dropdown_menu", "dropdown_menu_with_anchor", "hue", "named", "loading", "on_menu_open_change"],
+    ),
+    (
+        "IconButton::in_bar_end",
+        &["shortcut", "disabled_because", "tooltip", "pressed", "expanded", "on_click", "selected", "dropdown_menu", "dropdown_menu_with_anchor", "named", "on_menu_open_change"],
     ),
     ("IconButton::menu_part", &["disabled_because", "tooltip"]),
     // Phase 24 (toolbar buttons): the labelled and rail roles, and what any
@@ -119,19 +125,27 @@ const COMPONENTS: &[(&str, &[&str])] = &[
     ("Band::sub_header", &["filled", "tone", "child"]),
     ("Band::footer", &["filled", "tone", "child"]),
     ("Caption::new", &[]),
-    ("ListRow::new", &["selected", "quiet_selection", "leading", "meta", "trailing", "depth", "on_click", "tone", "mono", "after_title", "editing", "tooltip", "summary"]),
+    ("ListRow::new", &["selected", "quiet_selection", "leading", "meta", "trailing", "depth", "on_click", "tone", "mono", "after_title", "editing", "tooltip", "summary", "heading"]),
+    // Board "connections-rows": the 1 rem column of a mark, and a group's or folder's line.
+    ("MarkColumn::new", &[]),
+    ("GroupRow::new", &["count", "meta", "folded", "depth", "selected", "quiet_selection", "editing", "tooltip", "trailing"]),
     ("MetaLine::new", &["item", "items", "truncate"]),
     // Board "menu-rows-scan-strip": the menu item the kit cannot draw, and
     // the scan's progress strip.
     ("MenuRow::new", &["danger", "icon", "checked", "disabled", "hint", "keys", "note", "highlighted", "on_click", "into_item"]),
     ("ScanStrip::new", &["detail", "count", "progress", "compact", "on_stop"]),
     // Board "chips-facts-headings": the removable condition pill.
-    ("Chip::new", &["lead", "detail", "value", "icon", "mono", "tone", "selected", "tooltip", "on_click", "removable", "remove_label"]),
+    ("Chip::new", &["lead", "detail", "value", "icon", "mono", "tone", "selected", "tooltip", "on_click", "removable", "remove_label", "spoken"]),
+    ("HiddenTabsChip::new", &["on_click"]),
     ("SegmentedChoice::new", &["option", "icon_option", "fill"]),
 ];
 
-/// Chaining these is always fine: they turn the component into an element.
-const CONVERSIONS: &[&str] = &["into_any_element", "into_element", "into_any"];
+/// Chaining these is always fine on any component: they turn it into an
+/// element (`into_*`), apply a builder only under a condition (`when`,
+/// `when_some`: the closure may call only the component's own builders), or
+/// attach a keyboard action (`action`). None of them is a style. The closure
+/// of `when`/`when_some` is not scanned (20 Dec, the user's go-ahead).
+const CONVERSIONS: &[&str] = &["into_any_element", "into_element", "into_any", "when", "when_some", "action"];
 
 fn workspace() -> PathBuf {
     Path::new(env!("CARGO_MANIFEST_DIR")).join("../..")

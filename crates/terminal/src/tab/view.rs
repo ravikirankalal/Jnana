@@ -9,11 +9,18 @@
 //! Production) and one `❯`, then the input in its own column, soft-wrapped
 //! under itself; status and timing at the line's right end. Past blocks show
 //! the same prompt dim and compact, the statement in SQL colours, and the
-//! transaction's rail in the gutter.
+//! transaction's rail in the gutter. A block has no margin column (phase 25,
+//! board `terminal-line`): its head, one line, says who ran it, its name,
+//! when it finished, how long it took and how it ended (an icon, its word on
+//! hover), and the body uses the full width. The prompt, the cards and the
+//! agent's input line keep their 132 px margin.
 //!
 //! Single responsibility: how a `TerminalTab` is drawn (its `Render` impl and
 //! the render helpers it needs). Children: `view/agent.rs` draws the agent
-//! (its note, input line, strip and rolled-back line); `view/ui_tests.rs`
+//! (its note, input line, strip and rolled-back line); `view/block_head.rs`
+//! draws a block's head (who, name, times, outcome); `view/result_grid.rs`
+//! draws a result's bar and the app's grid, edge to edge (the printed
+//! result, "Raw", stays on its surface here); `view/ui_tests.rs`
 //! owns the headless UI tests of this drawing.
 //!
 //! Not here: the tab's state and run logic (`tab.rs` and its children such as
@@ -26,6 +33,8 @@
 //! its own sibling module under `tab/`, not in here.
 
 mod agent;
+mod block_head;
+mod result_grid;
 
 use std::collections::HashMap;
 use std::ops::Range;
@@ -94,13 +103,26 @@ const PROSE_SIZE: f32 = 0.8667;
 const PROSE_LEADING: f32 = 1.3333;
 /// The margin column (the ledger): 132 px.
 const MARGIN_WIDTH: f32 = 8.8;
-/// The margin and its gap, in result characters (for the right-edge fade).
-const MARGIN_COLUMNS: usize = 19;
+/// The result surface's own padding and border, in result characters (for
+/// the right-edge fade: a line wider than the transcript less this scrolls).
+const RESULT_INSET_COLUMNS: usize = 2;
 /// The query: one step above the code font (14 on 13), leading 22.
 const QUERY_SCALE: f32 = 14. / 13.;
 const QUERY_LEADING: f32 = 22. / 14.;
-/// Result rows: the code font, leading 20 on 13.
+/// Result rows (font option B, approved 20 Dec 2026): JetBrains Mono at
+/// 12.5 on the code font's 13, leading 20 on 13 of its own size.
+const RESULT_SCALE: f32 = 12.5 / 13.;
 const RESULT_LEADING: f32 = 20. / 13.;
+/// The two faces of a block's head and result (both bundled): Inter for the
+/// name and reason, JetBrains Mono for the times and the result.
+pub(super) const UI_FACE: &str = "Inter";
+pub(super) const MONO_FACE: &str = "JetBrains Mono";
+
+/// The result's size and line height (they scale with each other).
+pub(super) fn result_type(theme: &Theme) -> (Pixels, Pixels) {
+    let size = theme.mono_font_size * RESULT_SCALE;
+    (size, size * RESULT_LEADING)
+}
 
 /// The query's size and line height.
 pub(super) fn query_type(theme: &Theme) -> (Pixels, Pixels) {
@@ -118,7 +140,8 @@ fn prose_text<E: Styled>(e: E, theme: &Theme) -> E {
     e.font_family(theme.font_family.clone()).text_size(rems(PROSE_SIZE)).line_height(rems(PROSE_LEADING))
 }
 
-/// The margin column: 132 px of muted Inter 12 lines.
+/// The margin column: 132 px of muted Inter 12 lines (the prompt's, the
+/// cards' and the agent's line's; a block has none, its head says it all).
 pub(super) fn margin_column(theme: &Theme) -> gpui_kit::Div {
     meta_text(v_flex(), theme).flex_none().w(rems(MARGIN_WIDTH)).pt(rems(0.0667)).overflow_hidden().text_color(theme.muted_foreground)
 }
@@ -128,8 +151,8 @@ fn margin_line(theme: &Theme) -> gpui_kit::Div {
     meta_text(h_flex(), theme).h(rems(META_LEADING)).gap(rems(0.4)).items_center().whitespace_nowrap().overflow_hidden()
 }
 
-/// Under 90 columns: the margin's lines as one meta line above the body,
-/// `·` between them.
+/// Under 90 columns: the prompt's margin lines as one meta line above its
+/// body, `·` between them (a block has no margin, its head says it all).
 fn fold_margin(lines: Vec<AnyElement>, theme: &Theme) -> Option<AnyElement> {
     if lines.is_empty() {
         return None;
@@ -384,7 +407,7 @@ impl TerminalTab {
     /// A line drawn by its look (variant D), or `None` for the plain way.
     fn render_look(&self, l: &Line, text: &str, line_h: Pixels, cx: &Context<Self>) -> Option<AnyElement> {
         let theme = cx.theme();
-        let ch = theme.mono_font_size * CHAR_WIDTH;
+        let ch = result_type(theme).0 * CHAR_WIDTH;
         let style = |color: Hsla| HighlightStyle { color: Some(color), ..Default::default() };
         let strong = |color: Hsla| HighlightStyle { color: Some(color), font_weight: Some(FontWeight::SEMIBOLD), ..Default::default() };
         let row = || div().flex_none().whitespace_nowrap();
@@ -512,23 +535,22 @@ impl TerminalTab {
         }
     }
 
-    /// Phase 18 (3–7, canvas Anatomy): a past block as a ledger row. The
-    /// margin (132 px, Inter 12 muted) says who ran it once an agent has
-    /// worked here, the code run's step as a quiet button (ShowStep), the
-    /// clock, and the status glyph with the duration. The body: the title ·
-    /// reason line, the query (the hero: mono 14/22, a faint `❯` on its first
-    /// line), then the client's output on its own surface. One hairline
-    /// between blocks; under 90 columns the margin folds into a meta line.
-    /// The welcome lines always sit above the first block, so every block
-    /// has its hairline.
+    /// Phase 25 (board `terminal-line`): a past block, full width. Its head
+    /// (`block_head.rs`) says who ran it once an agent has worked here, its
+    /// name and reason, when it finished, how long it took and how it ended
+    /// (an icon, its word on hover). Under it the query (the hero: mono
+    /// 14/22, a faint `❯` on its first line), then the client's output on
+    /// its own surface. One hairline between blocks. The welcome lines
+    /// always sit above the first block, so every block has its hairline.
     fn render_block(&self, ix: usize, block: &Block, gate: Option<AnyElement>, kinds: bool, seg: Option<block::TxnSeg>, cx: &Context<Self>) -> AnyElement {
         let theme = cx.theme();
         let selected = self.selected == Some(ix);
         let by = block.by();
-        let narrow = self.narrow();
-        let margin = self.block_margin(ix, block, by, kinds, gate.is_some(), cx);
-        // Phase 19: every write keeps a side bar at the margin's edge.
+        let lap_head = lap_start();
+        let head = self.block_head(ix, block, by, kinds, gate.is_some(), cx);
+        // Phase 19: every write keeps a side bar in the left gutter.
         let (txn, write_bar) = self.block_txn(ix, block, cx);
+        lap(LAP_HEAD, lap_head);
         // Canvas P11: every block of a rolled-back transaction fades, not
         // only its writes (BEGIN, reads, the ROLLBACK itself).
         let rolled_back = block::fades(block, write_bar);
@@ -541,19 +563,23 @@ impl TerminalTab {
         // `-- who · when` comment. Sent on purpose (typed, the Commit bar,
         // the agent's own): highlighted SQL, the comment italic. Sent by
         // Jnana on its own: the whole line faded.
+        let lap_statement = lap_start();
         let notes: Vec<Option<block::LineNote>> = block.input.split('\n').map(|text| block.line_note(text)).collect();
         let shown = block.input_with_notes();
         let lines: Vec<&str> = shown.split('\n').collect();
         let styles = self.sql_styles(&shown, theme);
         let mut offset = 0;
-        let lead = |li: usize| div().flex_none().whitespace_nowrap().text_color(rule_color(theme)).child(if li == 0 { format!("{} ", prompt::CURSOR) } else { "  ".to_string() });
+        // The ❯ is centred in the same 1 rem column as the head's who mark
+        // (the icon line); continuation lines keep an empty box, so every
+        // statement line's text starts on the text line.
+        let lead = |li: usize| div().flex_none().w(rems(1.)).flex().justify_center().whitespace_nowrap().text_color(rule_color(theme)).child(if li == 0 { prompt::CURSOR.to_string() } else { String::new() });
         let comment = HighlightStyle { color: Some(syntax(theme, "comment", theme.muted_foreground)), font_style: Some(FontStyle::Italic), ..Default::default() };
         let statement = v_flex().flex_none().text_size(query_size).line_height(query_h).children(lines.iter().enumerate().map(|(li, text)| {
             let range = offset..offset + text.len();
             offset = range.end + 1;
             let note = notes.get(li).cloned().flatten();
             if note.as_ref().is_some_and(block::LineNote::faded) {
-                return h_flex().h(query_h).whitespace_nowrap().text_color(rule_color(theme)).child(lead(li)).child(text.to_string()).into_any_element();
+                return h_flex().h(query_h).gap_1().whitespace_nowrap().text_color(rule_color(theme)).child(lead(li)).child(text.to_string()).into_any_element();
             }
             let text = if text.is_empty() { " ".to_string() } else { text.to_string() };
             // A denied statement (never sent): struck through, muted.
@@ -561,6 +587,7 @@ impl TerminalTab {
                 return h_flex()
                     .w_full()
                     .items_start()
+                    .gap_1()
                     .text_color(theme.muted_foreground)
                     .child(lead(li))
                     .child(div().flex_1().min_w_0().whitespace_normal().line_through().child(text))
@@ -577,6 +604,7 @@ impl TerminalTab {
             h_flex()
                 .w_full()
                 .items_start()
+                .gap_1()
                 .text_color(theme.foreground)
                 .child(lead(li))
                 .child(div().flex_1().min_w_0().whitespace_normal().child(StyledText::new(text).with_highlights(highlights)))
@@ -590,6 +618,7 @@ impl TerminalTab {
                 .id(("terminal-autocommit-note", block.id as usize))
                 .test_support()
                 .h(query_h)
+                .gap_1()
                 .whitespace_nowrap()
                 .text_color(rule_color(theme))
                 .child(lead(lines.len()))
@@ -603,6 +632,7 @@ impl TerminalTab {
                 .test_support()
                 .aria_label(note.clone())
                 .h(query_h)
+                .gap_1()
                 .whitespace_nowrap()
                 .text_color(rule_color(theme))
                 .child(lead(lines.len()))
@@ -610,8 +640,9 @@ impl TerminalTab {
         });
         let statement = statement.children(assisted).children(autocommitted).w_full();
         let input_rows = div().w_full().font_family(theme.mono_font_family.clone()).child(statement);
+        lap(LAP_STATEMENT, lap_statement);
         // Past 1 s a running block adds one quiet line under the query: how
-        // to stop it (ER5). The motion stays in the margin: no second
+        // to stop it (ER5). The motion stays in the head: no second
         // spinner here.
         let ran_for = self.running.as_ref().filter(|r| r.block == block.id).map(|r| r.started.elapsed()).unwrap_or_default();
         // Blocked by your open transaction: it says so (it isn't working,
@@ -628,10 +659,22 @@ impl TerminalTab {
                 .child(words)
         });
         let (visible, hidden) = block.visible();
+        // A limited result under the bar (phase 25): Raw shows its first ten
+        // lines, then the "Show all" line stands for the rest.
+        let more_hidden = self.rows_hidden(block);
+        let (visible, hidden) = if more_hidden.is_some() {
+            (&visible[..visible.len().min(result_grid::RESULT_ROWS)], 0)
+        } else if self.rows_cut(block).is_some() {
+            // Expanded past the grid's limit: the printed stand-in stops at
+            // the same row, under the same "not shown" line.
+            (&visible[..visible.len().min(result_grid::SHOW_ALL_LIMIT)], 0)
+        } else {
+            (visible, hidden)
+        };
         let tab = cx.weak_entity();
         // NULLs and the table's rules in the line-number grey (6).
         let faint = |_: Faint| HighlightStyle { color: Some(rule_color(theme)), ..Default::default() };
-        let result_h = theme.mono_font_size * RESULT_LEADING;
+        let (result_size, result_h) = result_type(theme);
         // Rows the agent highlighted (phase 9), as indices into `lines`:
         // an ochre wash with ink, semibold text (6).
         // Run 9: the rows are found only when some are highlighted (they
@@ -642,8 +685,14 @@ impl TerminalTab {
             let rows = block.data_rows();
             block.highlight.iter().filter_map(|r| rows.get(*r).copied()).collect()
         };
-        let widest = visible.iter().map(|l| l.text.chars().count()).max().unwrap_or(0);
-        let lines: Vec<AnyElement> = visible
+        // A result drawn as the grid never shows its printed lines: they are
+        // not built (they were built every frame and thrown away).
+        let result_bar = self.result_bar_shown(block, cx).then(|| self.result_bar(block, cx));
+        let mounted = self.grids.get(&block.id).filter(|_| result_bar.is_some() && self.result_view(block) == block::ShowAs::Grid);
+        let printed: &[Line] = if mounted.is_some() { &[] } else { visible };
+        let lap_began = lap_start();
+        let widest = printed.iter().map(|l| l.text.chars().count()).max().unwrap_or(0);
+        let lines: Vec<AnyElement> = printed
             .iter()
             .enumerate()
             .map(|(li, l)| (marked.contains(&li), l))
@@ -671,6 +720,7 @@ impl TerminalTab {
         // Shown as CSV, JSON, a summary… (phase 9b) in place of the lines.
         let shaped = self.render_show_as(block, result_h, cx);
         let hidden = if shaped.is_some() { 0 } else { hidden };
+        lap(LAP_LINES, lap_began);
         // Annotate's note (10): a faint agent-tint box with the mark and
         // the name, no rail.
         let note = block.note.as_ref().map(|n| {
@@ -699,8 +749,8 @@ impl TerminalTab {
         });
         // Phase 19 (the user, live QA 13 Dec): no outcome lines under the
         // result ("Changed 1 row …", "Saved · committed … by …", "Ran in …
-        // and committed.", "Rolled back. Nothing changed …"): the margin's
-        // status says it, and the result shows the count.
+        // and committed.", "Rolled back. Nothing changed …"): the head's
+        // outcome icon says it, and the result shows the count.
         let block_id = block.id;
         let (format, has_table, has_sql) = (self.copy_format, block.table.is_some(), !block.statements.is_empty());
         let menu_block = (Some(block.id), Some(block.show_as));
@@ -745,7 +795,11 @@ impl TerminalTab {
         // (mono kept, so the caret lines up), refusals ochre, a cancelled
         // run dashed. A wide result scrolls sideways on its own, with
         // the kit's scrollbar and a fade at the right edge.
-        let has_output = shaped.is_some() || !lines.is_empty() || hidden > 0;
+        // Phase 25: a result that returned rows shows under the result bar,
+        // as the query tab's grid (edge to edge) or, as Raw, on its surface.
+        let lap_surface = lap_start();
+        let grid = mounted.map(|g| self.result_grid(block, g));
+        let has_output = mounted.is_none() && (shaped.is_some() || !lines.is_empty() || hidden > 0);
         let surface = has_output.then(|| {
             let tone = match block.mark {
                 Mark::Error => Some(jnana_ui::Tone::Danger),
@@ -757,8 +811,15 @@ impl TerminalTab {
                 None => (theme.title_bar, theme.border),
             };
             let dashed = block.mark == Mark::Cancelled;
-            // Wider than the body (the margin aside): fade the right edge.
-            let room = self.columns.saturating_sub(if narrow { 6 } else { MARGIN_COLUMNS });
+            // Board `terminal-line`, `result()`: a plain result is text with
+            // no background, border, radius or margin. Only an error, a
+            // refusal or a cancelled run keeps its tinted (or dashed)
+            // surface, because the surface says what happened.
+            let plain = tone.is_none() && !dashed;
+            let bg = if plain { theme.background } else { bg };
+            // Wider than the body: fade the right edge.
+            // `columns` counts code-font characters; the result's are smaller.
+            let room = ((self.columns as f32 / RESULT_SCALE) as usize).saturating_sub(RESULT_INSET_COLUMNS);
             let wide = self.columns > 0 && widest > room;
             let show_more = (hidden > 0).then(|| {
                 div().pt(rems(0.2667)).child(
@@ -786,13 +847,16 @@ impl TerminalTab {
                 .id(("terminal-block-x-content", block_id as usize))
                 .map(|d| if prose { d.flex_1().min_w_0().w_full() } else { d.flex_none().w_auto().min_w_full() })
                 .items_start()
-                .px_3()
-                .py(rems(0.4))
+                // The result's text starts on the text line (the name's and
+                // the statement's): the 1 rem column and its gap, less the
+                // surface's 1 px border.
+                .when(plain, |d| d.pl(rems(1.25)).py(rems(0.2)))
+                .when(!plain, |d| d.pl(rems(1.1833)).pr_3().py(rems(0.4)))
                 // A wide result's scrollbar gets its own lane below the
                 // row count, never over it (QA build 5, width check).
                 .when(wide, |d| d.pb(rems(1.2)))
-                .font_family(theme.mono_font_family.clone())
-                .text_size(theme.mono_font_size)
+                .font_family(MONO_FACE)
+                .text_size(result_size)
                 .line_height(result_h)
                 .map(|d| match shaped {
                     Some(panel) => d.child(panel),
@@ -806,13 +870,10 @@ impl TerminalTab {
                 .relative()
                 .flex()
                 .flex_row()
-                .mt(rems(0.4))
                 .w_full()
-                .rounded(rems(0.4))
-                .border_1()
-                .border_color(line)
-                .when(dashed, |d| d.border_dashed())
-                .bg(bg)
+                .when(!plain, |d| {
+                    d.mt(rems(0.4)).rounded(rems(0.4)).border_1().border_color(line).when(dashed, |d| d.border_dashed()).bg(bg)
+                })
                 .overflow_hidden()
                 .children(copy)
                 .child(
@@ -853,23 +914,27 @@ impl TerminalTab {
                     )
                 })
         });
-        // Under 90 columns the margin's lines become one meta line.
-        let (margin, folded) = if narrow { (None, Some(fold_margin(margin, theme))) } else { (Some(margin), None) };
+        lap(LAP_SURFACE, lap_surface);
         // The transaction line (TL1–TL14): this block's piece of its
         // transaction's one left line, replacing the per-block write bar.
         let side_bar = seg.map(|s| crate::txn_line::piece(format!("terminal-txn-{block_id}"), &s, crate::txn_line::Place::BLOCK, cx));
         let shown = v_flex()
             // Rolled back: the statement and its result greyed.
             .when(rolled_back, |d| d.opacity(0.6))
-            .children(folded.flatten())
-            .children(self.title_line(block, by, cx))
             .child(input_rows)
             .children(running)
+            .children(result_bar)
+            .children(grid)
             .children(surface)
+            .children(more_hidden.map(|hidden| self.result_more(block, hidden, cx)))
+            .children(self.result_capped(block, cx))
             .children(note);
         let body = v_flex()
             .flex_1()
             .min_w_0()
+            // The head stays at full strength on a rolled-back block: its
+            // outcome icon says so.
+            .child(div().pb(rems(0.2667)).child(head))
             .child(shown)
             // The commit gate, under the transaction's last block (board
             // 6.2), never greyed with a rolled-back block (live QA 13 Dec).
@@ -902,7 +967,6 @@ impl TerminalTab {
             .on_click(cx.listener(move |this, _, _, cx| this.select_block(Some(ix), cx)))
             .children(arrival)
             .children(side_bar)
-            .children(margin.map(|m| margin_column(theme).children(m)))
             .child(body)
             .children(bar)
             .context_menu(move |menu, window, cx| copy_menu(menu, menu_tab.clone(), ix, format, has_table, has_sql, menu_block, rename, window, cx))
@@ -1454,7 +1518,8 @@ fn copy_items(
 }
 
 impl TerminalTab {
-    /// Under 90 columns the margin folds into a meta line (phase 18, 3).
+    /// Under 90 columns the prompt's margin folds into a meta line (phase
+    /// 18, 3) and the card margins go. A block has no margin at any width.
     pub(super) fn narrow(&self) -> bool {
         self.columns != 0 && self.columns < NARROW_COLUMNS
     }
@@ -1598,151 +1663,6 @@ impl TerminalTab {
         block::txn_lines(&self.blocks, &states, self.line_now(cx), self.engine)
     }
 
-    /// Phase 19 (board "Query statuses"): a block's margin holds only who,
-    /// when and state, one 18 px line each.
-    /// - Who, once an agent worked here (Jnana's own always): the You badge,
-    ///   or the agent's bot badge (it opens AgentDetails) and its name, which
-    ///   shows its step on the Agent page (ShowStep, dotted underline).
-    /// - When: the clock, then ◷ and the run time in steel blue, which never
-    ///   carries a status.
-    /// - State: the glyph and words ([`Self::block_status`]).
-    ///
-    /// The step line and the Ran after your OK and Always allowed
-    /// tags are gone: the line under the result says them.
-    ///
-    /// - Waiting (phase 18, 13 Dec, the user's call): a block with a
-    ///   pending card under it (`pending`: Run anyway, the Commit bar while
-    ///   an agent waits on your transaction) adds the two still ochre bars
-    ///   and "Waiting for you" after any status it has ("○ Uncommitted",
-    ///   then "Waiting for you"); never twice.
-    fn block_margin(&self, ix: usize, block: &Block, by: RunBy, kinds: bool, pending: bool, cx: &Context<Self>) -> Vec<AnyElement> {
-        let theme = cx.theme();
-        let mut out: Vec<AnyElement> = Vec::new();
-        // 17i: the registered name the block was made under ("RaviBot").
-        // Run 7 (B2): the registered name, a guest's included (the block's
-        // own, else the one the app gave for its program), never the
-        // program's while a name is known.
-        let name = block
-            .agent
-            .as_ref()
-            .map(|a| self.block_agent_shown(a))
-            .or_else(|| self.agent_display_name())
-            .unwrap_or_else(|| self.held_write_agent());
-        let ink = |t: &'static str| div().flex_none().text_color(theme.foreground).font_weight(FontWeight::MEDIUM).child(t);
-        let you = || margin_line(theme).child(jnana_ui::YouMark::new(format!("terminal-you-{}", block.id))).child(ink("You"));
-        if kinds || by == RunBy::Jnana {
-            match by {
-                RunBy::You => out.push(you().into_any_element()),
-                RunBy::Agent => out.push(margin_line(theme).child(self.agent_who(block, &name, cx)).into_any_element()),
-                RunBy::Assisted => {
-                    out.push(you().into_any_element());
-                    out.push(margin_line(theme).child("with").child(self.agent_who(block, &name, cx)).into_any_element());
-                }
-                RunBy::Jnana => out.push(margin_line(theme).child(div().font_weight(FontWeight::MEDIUM).child("Jnana")).into_any_element()),
-            }
-        }
-        // When: the clock, and the run time beside it.
-        let ran = (block.mark != Mark::Running && !block.statements.is_empty()).then(|| {
-            h_flex()
-                .flex_none()
-                .gap(rems(0.2667))
-                .text_color(jnana_ui::Accent::RunTime.color(cx))
-                .child(div().flex_none().child("◷"))
-                .child(div().flex_none().child(prompt::duration(block.elapsed)))
-        });
-        if block.finished.is_some() || ran.is_some() {
-            // Run 8: the time is what you waited; the server's own time
-            // (and where the rest went) is in its tooltip.
-            let tip = block.took.clone().or_else(|| block.server.map(|s| format!("{} on the server", prompt::duration(s))));
-            let line = margin_line(theme)
-                .children(block.finished.map(|at| div().flex_none().child(at.format("%H:%M:%S").to_string())))
-                .children(ran);
-            out.push(match tip {
-                Some(tip) => line
-                    .id(("terminal-block-time", block.id))
-                    .test_support()
-                    .aria_label(tip.clone())
-                    .tooltip(move |window, cx| gpui_kit::component::tooltip::Tooltip::new(tip.clone()).build(window, cx))
-                    .into_any_element(),
-                None => line.into_any_element(),
-            });
-        }
-        if let Some(status) = self.block_status(ix, block, cx) {
-            out.push(status);
-        }
-        // A run your open transaction holds: its ticking clock under
-        // "Waiting for you", where the margin has room for it (Run 7).
-        if block.mark == Mark::Running && self.run_blocked(block.id) {
-            let elapsed = self.running.as_ref().filter(|r| r.block == block.id).map(|r| r.started.elapsed()).unwrap_or_default();
-            out.push(
-                margin_line(theme)
-                    .id(("terminal-block-wait-clock", block.id))
-                    .test_support()
-                    .aria_label(format!("Waiting {}", prompt::clock(elapsed)))
-                    .text_color(jnana_ui::Accent::RunTime.color(cx))
-                    .child(div().flex_none().child("◷"))
-                    .child(div().flex_none().font_features(jnana_ui::tabular_figures()).child(prompt::clock(elapsed)))
-                    .into_any_element(),
-            );
-        }
-        // Board WC5: under a run's own state, what was decided on its card
-        // ("Allowed · 18:40", "Always allowed · 18:41"); a block that never
-        // ran says it as its state (block_status).
-        if block.mark != Mark::Cancelled
-            && let Some(decided) = block.decided.clone()
-        {
-            out.push(
-                margin_line(theme)
-                    .id(("terminal-block-decided", block.id))
-                    .test_support()
-                    .aria_label(decided.clone())
-                    .child(div().flex_none().text_color(theme.muted_foreground).font_weight(FontWeight::MEDIUM).child(decided))
-                    .into_any_element(),
-            );
-        }
-        // Its status already is Waiting for you when the card asks about
-        // this very statement (it hasn't run): never the line twice.
-        let status_waits = self.pending_confirm().is_some_and(|(id, ..)| id == block.id);
-        if pending && !status_waits {
-            out.push(
-                margin_line(theme)
-                    .id(("terminal-block-waiting", block.id))
-                    .test_support()
-                    .aria_label("Waiting for you")
-                    .child(jnana_ui::StateMark::new(jnana_ui::MarkKind::Waiting).with_word("Waiting for you", theme.warning))
-                    .into_any_element(),
-            );
-        }
-        out
-    }
-
-    /// The agent in a margin: its bot badge opens AgentDetails; its name
-    /// shows its step on the Agent page (ShowStep), underlined dotted, with
-    /// the step in its accessible label ("code run c4, step 6"). A block
-    /// with no page step names the agent the same way, without the link.
-    fn agent_who(&self, block: &Block, name: &str, cx: &Context<Self>) -> AnyElement {
-        let theme = cx.theme();
-        let mark = self.agent_details(format!("terminal-agent-{}", block.id), name, AgentTrigger::Mark, cx);
-        let words = |d: gpui_kit::Div| d.flex_none().text_color(theme.foreground).font_weight(FontWeight::MEDIUM).child(name.to_string());
-        let step = block.agent.as_ref().and_then(|a| a.step.map(|s| (s, CodeRunStep::step_label(a.code_run.as_ref(), Some(s)).unwrap_or_default())));
-        let name_el = match step {
-            Some((step, label)) => Button::new(("terminal-step", block.id as usize))
-                .text()
-                .xsmall()
-                .accessibility_label(format!("{name}, {label}"))
-                // The canvas draws it dotted; GPUI's underline is solid or
-                // wavy, so it is solid in the faint rule colour.
-                .child(words(meta_text(div(), theme)).underline().text_decoration_color(rule_color(theme)))
-                .on_click(cx.listener(move |_, _, _, cx| {
-                    cx.stop_propagation();
-                    cx.emit(TerminalEvent::ShowStep(step));
-                }))
-                .into_any_element(),
-            None => words(div()).into_any_element(),
-        };
-        h_flex().flex_none().gap(rems(0.4)).items_center().child(mark).child(name_el).into_any_element()
-    }
-
     /// A scroll event over block `block`'s wide result, after its own
     /// sideways scroller took the horizontal part (QA P20-10). Each gesture
     /// keeps the axis it started on: a sideways one (|dx| > |dy|, or
@@ -1778,148 +1698,6 @@ impl TerminalTab {
         }
     }
 
-    /// The state line (phase 19, ER5/ER6): the spinner and ticking time
-    /// while it runs, two ochre bars while it waits on you, ⊘ when refused,
-    /// cancelled or not run; otherwise its transaction state
-    /// ([`block::txn_state`]): ○ Uncommitted ochre, ✓✓ Committed or
-    /// Autocommitted, ↺ Rolled back rose, × Failed and × Can't commit red,
-    /// ○ In transaction with muted words. Marks from the shared
-    /// [`jnana_ui::StateMark`] map, each with its word.
-    fn block_status(&self, ix: usize, block: &Block, cx: &Context<Self>) -> Option<AnyElement> {
-        use block::TxnState;
-        use jnana_ui::{MarkKind, StateMark};
-        let theme = cx.theme();
-        let waits = self.pending_confirm().is_some_and(|(id, ..)| id == block.id);
-        let line = margin_line(theme).id(("terminal-block-state", block.id)).test_support();
-        let line = match block.mark {
-            _ if waits => line.aria_label("Waiting for you").child(StateMark::new(MarkKind::Waiting).with_word("Waiting for you", theme.warning)),
-            // Your open transaction holds what it needs (a row lock): the
-            // waiting mark, as a held write's; its clock still runs, on its
-            // own line under it (block_margin; Run 7: beside the words it
-            // was clipped by the margin column).
-            Mark::Running if self.run_blocked(block.id) => line.aria_label("Waiting for you").child(StateMark::new(MarkKind::Waiting).with_word("Waiting for you", theme.warning)),
-            Mark::Running => {
-                // ER5: the one spinner and the ticking clock, steel blue,
-                // tabular; it becomes the end state's mark the frame it ends.
-                let elapsed = self.running.as_ref().filter(|r| r.block == block.id).map(|r| r.started.elapsed()).unwrap_or_default();
-                let time = jnana_ui::Accent::RunTime.color(cx);
-                line.aria_label(format!("Running · {}", prompt::clock(elapsed)))
-                    .child(StateMark::new(MarkKind::Running))
-                    .child(div().flex_none().text_color(time).font_features(jnana_ui::tabular_figures()).child(prompt::clock(elapsed)))
-            }
-            Mark::Refused => line.aria_label("Refused").child(StateMark::new(MarkKind::Refused).with_word("Refused", theme.warning)),
-            // Boards WC, AN: a card's outcome is the block's own state
-            // ("⊘ Denied · 18:42" in red, "⊘ Not run · no answer").
-            Mark::Cancelled if let Some(decided) = block.decided.clone() => {
-                let ink = if decided.starts_with(super::approval::DENIED_WORD) { theme.danger } else { theme.muted_foreground };
-                line.aria_label(decided.clone()).child(StateMark::new(MarkKind::NotRun).with_word(decided, ink))
-            }
-            Mark::Cancelled => {
-                let not_run = block.denied || block.lines.first().is_some_and(|l| l.text.starts_with("Not run"));
-                let word = if not_run { "Not run" } else { "Cancelled" };
-                line.aria_label(word).child(StateMark::new(MarkKind::NotRun).with_word(word, theme.muted_foreground))
-            }
-            Mark::Ok | Mark::Error => {
-                let state = self.block_txn(ix, block, cx).0?;
-                let ink = match state {
-                    TxnState::Uncommitted => theme.warning,
-                    TxnState::Committed | TxnState::Autocommitted => theme.success,
-                    TxnState::RolledBack => jnana_ui::Accent::RolledBack.color(cx),
-                    TxnState::Failed | TxnState::CantCommit => theme.danger,
-                    TxnState::InTransaction => theme.muted_foreground,
-                };
-                // The terminal names every state (the user's call, ER5/ER6):
-                // the commits are the shared ✓✓ pair and their word, always,
-                // no hover reveal. Heard with its time: "Committed · 3.4 s".
-                let said = match state {
-                    TxnState::Committed | TxnState::Autocommitted => format!("{} · {}", state.words(), prompt::duration(block.elapsed)),
-                    _ => state.words().to_string(),
-                };
-                line.aria_label(said).child(StateMark::new(txn_mark(state)).with_word(state.words(), ink))
-            }
-        };
-        Some(line.into_any_element())
-    }
-
-    /// The title · reason line (4): the query's name in Inter 13 semibold,
-    /// the agent's reason after it, muted and regular, one line with an
-    /// ellipsis. The user's own named statement has Rename at the right
-    /// (phase 12d), and a field in its place while renaming.
-    fn title_line(&self, block: &Block, by: RunBy, cx: &Context<Self>) -> Option<AnyElement> {
-        let theme = cx.theme();
-        let id = block.id;
-        if let Some((_, field, _)) = self.renaming.as_ref().filter(|(b, ..)| *b == id) {
-            return Some(
-                h_flex()
-                    .gap_2()
-                    .items_center()
-                    .pb(rems(0.2667))
-                    .font_family(theme.font_family.clone())
-                    .child(div().w(rems(20.)).child(Input::new(field).xsmall()))
-                    .child(
-                        Button::new(("terminal-name-jnana", id as usize))
-                            .ghost()
-                            .xsmall()
-                            .label("Let Jnana name it")
-                            .on_click(cx.listener(move |this, _, window, cx| {
-                                this.renaming = None;
-                                this.rename_block(id, None, cx);
-                                this.focus_prompt(window, cx);
-                            })),
-                    )
-                    .into_any_element(),
-            );
-        }
-        let agent = block.agent.as_ref().filter(|_| matches!(by, RunBy::Agent | RunBy::Assisted));
-        // Phase 19: your statements show their name too, Jnana's generated
-        // one unless you gave one; BEGIN, COMMIT and ROLLBACK are never named.
-        let control = !block.statements.is_empty() && block.statements.iter().all(|s| crate::names::is_command(s));
-        // Jnana's COMMIT alone on its block (a read sat between it and the
-        // write) is named "Commit", as the Agent panel names it.
-        let title = if block.jnanas_commit() {
-            Some("Commit".to_string())
-        } else {
-            block.name.as_ref().filter(|_| !control).map(|n| n.text.clone()).filter(|_| agent.is_some() || !block.is_running())
-        };
-        // The reason, unless it says the same as the name (board
-        // TerminalRules); ran without asking, whose allowance it was.
-        let mut reason = agent.map(|a| a.reason.clone()).filter(|r| !r.is_empty());
-        if let (Some(t), Some(r)) = (title.as_ref(), reason.as_ref())
-            && crate::names::reason_repeats_name(t, r)
-        {
-            reason = None;
-        }
-        let allowance = agent.and_then(|a| a.always_allowed.clone()).map(|how| how.strip_prefix("Always allowed").map(|r| r.trim_start_matches([' ', '·']).to_string()).unwrap_or(how)).filter(|r| !r.is_empty());
-        let reason = reason.or(allowance).or_else(|| (by == RunBy::Jnana).then(|| "From your change in Terminal settings".to_string()));
-        if title.is_none() && reason.is_none() {
-            return None;
-        }
-        let rename = (by == RunBy::You && title.is_some()).then(|| {
-            Button::new(("terminal-name-rename", id as usize)).ghost().xsmall().text_color(theme.muted_foreground).child("Rename").on_click(cx.listener(move |this, _, window, cx| {
-                cx.stop_propagation();
-                this.start_rename(id, window, cx);
-            }))
-        });
-        Some(
-            prose_text(h_flex(), theme)
-                .w_full()
-                .gap(rems(0.8))
-                .items_center()
-                .whitespace_nowrap()
-                .child(
-                    h_flex()
-                        .flex_1()
-                        .min_w_0()
-                        .gap(rems(0.8))
-                        .overflow_hidden()
-                        .children(title.map(|t| div().flex_none().max_w_full().truncate().text_color(theme.foreground).font_weight(FontWeight::SEMIBOLD).child(t)))
-                        .children(reason.map(|r| div().min_w_0().truncate().text_color(theme.muted_foreground).child(r))),
-                )
-                .children(rename)
-                .into_any_element(),
-        )
-    }
-
     /// The margin beside a card or the agent's line (phase 18, 8, 10): the
     /// agent's mark (it opens AgentDetails) and name, then the ochre ring
     /// and "Waiting for you" when it waits on you. Nothing under 90 columns
@@ -1940,8 +1718,158 @@ impl TerminalTab {
     // line: `agent.rs`.
 }
 
+/// Instrumentation for a slow first result (no behaviour change): with
+/// `JNANA_TIMING` set, logs a warning when one render of a terminal began
+/// more than 300 ms after the previous one while a run was live or its
+/// result had just arrived. The tab repaints every 100 ms during a run's
+/// first second, so a longer gap means the frame between them (layout,
+/// text shaping, font loading, painting) held the UI thread that long; the
+/// log line names the gap, the last block's line count and whether a run
+/// was live, which tells a first-draw stall from a slow answer.
+fn frame_gap(blocks: usize, last_block_lines: usize, grids: usize, run_age: Option<std::time::Duration>, why: impl FnOnce() -> String) {
+    use std::cell::Cell;
+    use std::time::{Duration, Instant};
+    thread_local! {
+        /// The previous frame's start and what it drew.
+        static LAST: Cell<Option<(Instant, usize, usize, usize)>> = const { Cell::new(None) };
+    }
+    if !timing_on() {
+        return;
+    }
+    let now = Instant::now();
+    let before = LAST.with(|l| l.replace(Some((now, blocks, last_block_lines, grids))));
+    // While a run is live the tab asks for a frame every tick, so a longer
+    // gap is the previous frame (or something else on the UI thread)
+    // holding the thread. With no run, a frame is only drawn because
+    // something invalidated the window: the gap is then how often that
+    // happens, and `why` lists what of the tab could have asked.
+    let (tick, limit) = match run_age {
+        Some(age) if age < Duration::from_secs(1) => (Some(100), Duration::from_millis(200)),
+        Some(_) => (Some(1000), Duration::from_millis(1100)),
+        None => (None, Duration::from_millis(300)),
+    };
+    if let Some((began, b, l, g)) = before {
+        let gap = now.duration_since(began);
+        if gap <= limit || gap.as_secs() >= 120 {
+            return;
+        }
+        let when = tick.map_or("idle (no run)".to_string(), |t| format!("during a run (tick {t} ms)"));
+        log::warn!("terminal frame gap {} ms {when}: the frame before drew {b} blocks, last block {l} lines, {g} grids; this tab could have asked: {}", gap.as_millis(), why());
+    }
+}
+
+/// `JNANA_TIMING`: a frame's cost in building the tab's elements (not
+/// layout or paint, which cannot be timed from here) is logged when it
+/// passes this.
+const SLOW_BUILD: std::time::Duration = std::time::Duration::from_millis(30);
+
+/// The parts of a frame's build that are timed by name (summed over the
+/// blocks, in the log line of a slow build).
+const LAP_NAMES: [&str; 8] = ["block heads", "statements", "result lines", "result surfaces and grids", "all blocks", "transaction lines", "spacers", "answers and notes"];
+const LAP_HEAD: usize = 0;
+const LAP_STATEMENT: usize = 1;
+const LAP_LINES: usize = 2;
+const LAP_SURFACE: usize = 3;
+const LAP_BLOCKS: usize = 4;
+const LAP_TXN: usize = 5;
+const LAP_SPACERS: usize = 6;
+const LAP_EXTRAS: usize = 7;
+
+thread_local! {
+    static LAPS: std::cell::Cell<[std::time::Duration; 8]> = const { std::cell::Cell::new([std::time::Duration::ZERO; 8]) };
+}
+
+/// The start of a timed part: `None` (so nothing is read) unless
+/// `JNANA_TIMING` is set.
+fn lap_start() -> Option<std::time::Instant> {
+    timing_on().then(std::time::Instant::now)
+}
+
+/// Adds the time since `began` to part `slot`.
+fn lap(slot: usize, began: Option<std::time::Instant>) {
+    if let Some(began) = began {
+        LAPS.with(|l| {
+            let mut a = l.get();
+            a[slot] += began.elapsed();
+            l.set(a);
+        });
+    }
+}
+
+/// The parts' times since the last call, as words, largest first.
+fn laps_take() -> String {
+    let times = LAPS.with(|l| l.replace([std::time::Duration::ZERO; 8]));
+    let mut parts: Vec<(&str, std::time::Duration)> = LAP_NAMES.iter().copied().zip(times).collect();
+    parts.sort_by(|a, b| b.1.cmp(&a.1));
+    parts.iter().map(|(n, d)| format!("{n} {:.0} ms", d.as_secs_f64() * 1000.0)).collect::<Vec<_>>().join(", ")
+}
+
+/// Whether `JNANA_TIMING` is set: the terminal's timing diagnostics log.
+pub(in crate::tab) fn timing_on() -> bool {
+    static ON: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
+    *ON.get_or_init(|| std::env::var_os("JNANA_TIMING").is_some_and(|v| !v.is_empty()))
+}
+
 impl Render for TerminalTab {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        let began = timing_on().then(std::time::Instant::now);
+        let built = self.render_body(window, cx).into_any_element();
+        if let Some(began) = began
+            && began.elapsed() > SLOW_BUILD
+        {
+            let (sync, mount) = self.build_parts.get();
+            log::warn!(
+                "terminal frame build {:.0} ms (building the elements, not layout or paint): sync_quoted_ink {:.0} ms, mount_grids {:.0} ms, the rest {:.0} ms; of it, largest first: {}",
+                began.elapsed().as_secs_f64() * 1000.0,
+                sync.as_secs_f64() * 1000.0,
+                mount.as_secs_f64() * 1000.0,
+                (began.elapsed().saturating_sub(sync + mount)).as_secs_f64() * 1000.0,
+                laps_take(),
+            );
+        } else if began.is_some() {
+            laps_take();
+        }
+        built
+    }
+}
+
+impl TerminalTab {
+    /// What the tab's own state could have asked a frame for, in words
+    /// (the `JNANA_TIMING` frame-gap line; only built when it logs).
+    fn frame_asks(&self, window: &Window, cx: &Context<Self>) -> String {
+        let mut asks = Vec::new();
+        if self.running.is_some() {
+            asks.push("a run's tick");
+        }
+        if self.ticking {
+            asks.push("the tick loop is armed");
+        }
+        if self.txn(cx).is_some() {
+            asks.push("an open transaction's 1 s clock");
+        }
+        if self.collab.approval.is_some() {
+            asks.push("an agent card");
+        }
+        if self.focus.contains_focused(window, cx) {
+            asks.push("focus is in this tab (the prompt's caret blinks every 500 ms unless the theme's idle timeout has stopped it)");
+        }
+        if asks.is_empty() { "nothing of its own (another view's invalidation redrew the window)".to_string() } else { asks.join("; ") }
+    }
+
+    fn render_body(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        frame_gap(
+            self.blocks.len(),
+            self.blocks.last().map_or(0, |b| b.lines.len()),
+            self.grids.len(),
+            self.running.as_ref().map(|r| r.started.elapsed()),
+            || self.frame_asks(window, cx),
+        );
+        // `JNANA_TIMING`: how long after a run ended its block's first frame began.
+        if timing_on()
+            && let Some((id, at)) = self.finished_at.take()
+        {
+            log::warn!("terminal block #{id}: first frame after it finished began {:.0} ms later", at.elapsed().as_secs_f64() * 1000.0);
+        }
         let theme = cx.theme().clone();
         let line_h = theme.mono_font_size * LINE_HEIGHT;
         // psql `\x auto` and the right prompt follow the transcript's width
@@ -1957,7 +1885,21 @@ impl Render for TerminalTab {
         if self.arrival_look().is_some_and(|(_, look)| look.moving) {
             window.request_animation_frame();
         }
+        self.frame_began.set(Some(std::time::Instant::now()));
+        // `JNANA_TIMING`: the two parts of a frame that can be heavy and
+        // are timed by name (a result's grid is built by the app's factory,
+        // on this thread: its table state and column sizing).
+        let timed = timing_on();
+        let sync_began = timed.then(std::time::Instant::now);
         self.sync_quoted_ink(cx);
+        let sync = sync_began.map(|t| t.elapsed()).unwrap_or_default();
+        let (mounted_before, mount_began) = (self.grids.len(), timed.then(std::time::Instant::now));
+        self.mount_grids(window, cx);
+        let mount = mount_began.map(|t| t.elapsed()).unwrap_or_default();
+        self.build_parts.set((sync, mount));
+        if mount > std::time::Duration::from_millis(20) {
+            log::warn!("terminal mounting grids took {:.0} ms ({} -> {} mounted)", mount.as_secs_f64() * 1000.0, mounted_before, self.grids.len());
+        }
         self.keep_at_foot(rem);
         let area = window.viewport_size().width - rem * 3.;
         self.set_columns((area / (theme.mono_font_size * CHAR_WIDTH)).max(0.) as usize);
@@ -1987,12 +1929,16 @@ impl Render for TerminalTab {
         };
         transcript.push(with_note(self.render_empty(cx).into_any_element(), self.render_rolled_back(None, line_h, cx)));
         let kinds = self.shows_run_kinds();
+        let lap_txn = lap_start();
         let txn_lines = self.txn_lines(cx);
+        lap(LAP_TXN, lap_txn);
         transcript.extend(self.render_answers(None, line_h, cx));
         // Run 9: a block well out of view (a viewport or more away, by its
         // bounds last frame) is drawn as a spacer of the height it had, so
         // a long transcript costs a frame what the blocks in view cost.
+        let lap_spacers = lap_start();
         let spacers = self.offscreen_spacers();
+        lap(LAP_SPACERS, lap_spacers);
         // Run 10: those found on screen last frame are drawn in full now
         // (offscreen_spacers skipped them); start the next frame's list.
         self.spacers_seen.borrow_mut().clear();
@@ -2018,6 +1964,12 @@ impl Render for TerminalTab {
                             if bounds.bottom() > view.top() && bounds.top() < view.bottom() {
                                 let mut seen = seen.borrow_mut();
                                 if seen.is_empty() {
+                                    // (A frame that repeats this every time
+                                    // would never settle: the `JNANA_TIMING`
+                                    // log names it.)
+                                    if timing_on() {
+                                        log::warn!("terminal invalidated itself: spacer of block #{id} was on screen, asking one more frame");
+                                    }
                                     window.on_next_frame(move |_, cx| cx.notify(tab));
                                 }
                                 seen.insert(id);
@@ -2030,17 +1982,28 @@ impl Render for TerminalTab {
             }
             let here = if gate_block == Some(b.id) { gate.take() } else { None };
             if b.agent_note {
-                // The agent's note (a saved-code step): its margin, and
+                // The agent's note (a saved-code step): its mark, and
                 // "✓ Saved code …" in prose (one item, as every block).
-                transcript.push(self.render_agent_note(ix, b, cx));
+                transcript.push(self.render_agent_note(b, cx));
                 transcript.extend(self.render_answers(Some(b.id), line_h, cx));
                 continue;
             }
             let seg = txn_lines.segs.get(ix).cloned().flatten();
-            transcript.push(with_note(self.render_block(ix, b, here, kinds, seg, cx), self.render_rolled_back(Some(b.id), line_h, cx)));
+            let lap_block = lap_start();
+            let drawn = self.render_block(ix, b, here, kinds, seg, cx);
+            lap(LAP_BLOCKS, lap_block);
+            let lap_extras = lap_start();
+            transcript.push(with_note(drawn, self.render_rolled_back(Some(b.id), line_h, cx)));
             transcript.extend(self.render_answers(Some(b.id), line_h, cx));
+            lap(LAP_EXTRAS, lap_extras);
         }
         self.block_items = items;
+        // A grid said its rows reach past its box: draw once more, at the
+        // height it now has (the grids' heights start as an estimate).
+        if self.refit.take() {
+            let tab = cx.entity_id();
+            window.on_next_frame(move |_, cx| cx.notify(tab));
+        }
         if let Some(gate) = gate {
             // Its block was cleared (⌘L): the gate stays, above the prompt.
             transcript.push(h_flex().gap_3().px_4().pb_3().when(!self.narrow(), |d| d.child(margin_column(&theme))).child(div().flex_1().min_w_0().child(gate)).into_any_element());

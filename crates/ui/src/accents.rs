@@ -6,6 +6,11 @@
 //! They are defined here only, never at a call site. Each is used with its
 //! word or glyph, never as colour alone, and none of them may come back as a
 //! syntax colour (a theme test checks it).
+//!
+//! Two of them are identities, each reserved for one actor and used for
+//! nothing else (phase 25, board `identity-colors`): [`Accent::You`] is
+//! Emerald (dark 0x5BD68B, light 0x1A7F43) and [`Accent::Agent`] is Violet
+//! (dark 0xA58CFF, light 0x5B38C9); they differ by at least 25° of hue.
 
 use gpui_kit::component::ActiveTheme as _;
 use gpui_kit::{App, Hsla};
@@ -28,6 +33,13 @@ pub enum Accent {
     TabQuery,
     /// Table and view tabs: olive.
     TabTable,
+    /// Identity (phase 25, board `identity-colors`): you, the person. Emerald.
+    /// Reserved for the person's mark and what is yours; used for nothing else.
+    You,
+    /// Identity (phase 25): the agent. Violet. Reserved for the agent's mark
+    /// and what is the agent's (`Tone::Agent` derives from it); used for
+    /// nothing else.
+    Agent,
 }
 
 impl Accent {
@@ -53,6 +65,13 @@ impl Accent {
             (Accent::TabQuery, false) => 0x962C84,
             (Accent::TabTable, true) => 0xC3D17A,
             (Accent::TabTable, false) => 0x5C6B10,
+            (Accent::You, true) => 0x5BD68B,
+            (Accent::You, false) => 0x1A7F43,
+            // Known pairing (the user's pick, 20 Dec 2026): in the dark theme
+            // this hue is ~7° from Schema (0xBFA5F2) and ~15° from TabTerminal.
+            // If they must be told apart side by side, move Schema, not this.
+            (Accent::Agent, true) => 0xA58CFF,
+            (Accent::Agent, false) => 0x5B38C9,
         };
         gpui_kit::rgb(hex).into()
     }
@@ -72,6 +91,19 @@ impl Accent {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// The two identities tell apart by hue, in both themes (25° or more).
+    /// Not checked against every other colour: the wheel is full and the
+    /// others may change later.
+    #[test]
+    fn the_two_identities_are_25_degrees_of_hue_apart() {
+        for dark in [true, false] {
+            let (you, agent) = (Accent::You.hex(dark).h * 360., Accent::Agent.hex(dark).h * 360.);
+            let d = (you - agent).abs();
+            let d = d.min(360. - d);
+            assert!(d >= 25., "You {you}° and Agent {agent}° are only {d}° apart (dark={dark})");
+        }
+    }
 
     #[test]
     fn each_accent_differs_per_theme_and_from_the_others() {

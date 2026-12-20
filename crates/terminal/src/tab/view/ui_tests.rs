@@ -452,12 +452,12 @@ fn a_run_s_time_is_the_wait_with_the_server_s_in_its_tooltip(cx: &mut TestAppCon
         let b = t.blocks.last().expect("the block");
         assert!(b.elapsed >= std::time::Duration::from_millis(24_300), "the wait, not 40 ms: {:?}", b.elapsed);
         assert_eq!(b.server, Some(std::time::Duration::from_millis(40)));
-        assert_eq!(b.took.as_deref(), Some("40 ms on the server · 24.1 s fetching 7,000 rows"));
+        assert_eq!(b.took.as_deref(), Some("40 ms on the server · 24.1 s between send and answer, not measured further"));
     });
     let time = ElementId::NamedInteger("terminal-block-time".into(), 1);
     cx.update_window(window, |_, window, cx| {
         window.render_frame(cx);
-        assert_eq!(window.find(time).label(), Some("40 ms on the server · 24.1 s fetching 7,000 rows"), "the tooltip's words");
+        assert_eq!(window.find(time).label(), Some("40 ms on the server · 24.1 s between send and answer, not measured further"), "the time node's label");
     })
     .expect("the test window is open");
 }
@@ -548,6 +548,131 @@ fn push_result(t: &mut TerminalTab, rows: usize, cx: &mut gpui_kit::Context<Term
         b.mark = Mark::Ok;
         b.finished = Some(chrono::Local::now());
     }
+}
+
+/// Board `terminal-result-grid`: a finished result of more than ten rows
+/// (Grid is the default view) keeps only its first ten behind the "Show all"
+/// button, whether or not a grid is mounted (this harness has no grid
+/// factory, so the printed lines stand in); expanding drops the button.
+/// A result of ten rows or fewer never has the button. Written, not run.
+#[gpui_kit::test]
+fn a_result_of_over_ten_rows_always_has_its_show_all_button(cx: &mut TestAppContext) {
+    let (window, tab) = open_tab(cx);
+    let (long, short) = tab.update(cx, |t, cx| {
+        t.blocks.clear();
+        push_result(t, 25, cx);
+        let long = t.blocks[0].id;
+        push_result(t, 10, cx);
+        (long, t.blocks[1].id)
+    });
+    let button = |cx: &mut TestAppContext, id: u64| {
+        let name = format!("terminal-block-show-all-{id}");
+        cx.update_window(window, |_, window, cx| {
+            window.render_frame(cx);
+            window.try_find(ElementId::from(gpui_kit::SharedString::from(name))).is_some()
+        })
+        .expect("the test window is open")
+    };
+    assert!(button(cx, long), "25 rows in Grid: the button is drawn");
+    assert!(!button(cx, short), "10 rows: no button");
+    tab.read_with(cx, |t, _| {
+        assert_eq!(t.rows_hidden(&t.blocks[0]), Some(15));
+        assert_eq!(t.rows_hidden(&t.blocks[1]), None);
+        assert_eq!(t.rows_drawn(long), super::result_grid::RESULT_ROWS, "the grid is mounted with the first ten");
+    });
+    // Raw is limited the same way.
+    tab.update(cx, |t, _| {
+        t.raw_blocks.insert(long);
+    });
+    assert!(button(cx, long), "25 rows in Raw: the button is drawn");
+    // Expanded: every row, no button, and no way to lose the rows.
+    tab.update(cx, |t, cx| {
+        t.expanded_blocks.insert(long);
+        cx.notify();
+    });
+    assert!(!button(cx, long), "expanded: the button is gone");
+    tab.read_with(cx, |t, _| {
+        assert_eq!(t.rows_hidden(&t.blocks[0]), None);
+        assert!(t.rows_drawn(long) >= 25, "expanded: all 25 rows are drawn");
+    });
+}
+
+/// The "Show all" button says exactly what the grid will draw: 25 and 500
+/// rows are shown whole; 1,200 shows 500 and names the 700 it does not
+/// draw. Written, not run.
+#[gpui_kit::test]
+fn show_all_never_promises_rows_the_grid_will_not_draw(cx: &mut TestAppContext) {
+    let (window, tab) = open_tab(cx);
+    let ids = tab.update(cx, |t, cx| {
+        t.blocks.clear();
+        [25usize, 500, 1200]
+            .map(|rows| {
+                push_result(t, rows, cx);
+                t.blocks.last().expect("the block").id
+            })
+            .to_vec()
+    });
+    let label = |cx: &mut TestAppContext, id: u64| {
+        let name = ElementId::from(gpui_kit::SharedString::from(format!("terminal-block-show-all-{id}")));
+        cx.update_window(window, |_, window, cx| {
+            window.render_frame(cx);
+            window.find(name).label().map(str::to_string).unwrap_or_default()
+        })
+        .expect("the test window is open")
+    };
+    assert_eq!(label(cx, ids[0]), "Show all 25 rows (15 more)");
+    assert_eq!(label(cx, ids[1]), "Show all 500 rows (490 more)");
+    let big = label(cx, ids[2]);
+    assert!(big.starts_with("Show 500 of 1200 rows (490 more)"), "{big}");
+    assert!(big.contains("the other 700 are not shown here"), "{big}");
+    tab.read_with(cx, |t, _| {
+        assert_eq!(t.rows_drawn(ids[2]), super::result_grid::RESULT_ROWS, "before the click: ten");
+    });
+    tab.update(cx, |t, _| {
+        t.expanded_blocks.insert(ids[2]);
+    });
+    tab.read_with(cx, |t, _| assert_eq!(t.rows_drawn(ids[2]), 500, "after the click: 500, never 1,200"));
+}
+
+/// A result of over 500 rows always says what is not shown: before "Show
+/// all" through the button's words, after it through the line under the
+/// grid, whether or not a grid is mounted. Written, not run.
+#[gpui_kit::test]
+fn a_result_over_the_limit_always_says_which_rows_are_not_shown(cx: &mut TestAppContext) {
+    let (window, tab) = open_tab(cx);
+    let id = tab.update(cx, |t, cx| {
+        t.blocks.clear();
+        push_result(t, 1200, cx);
+        t.blocks[0].id
+    });
+    let label = |cx: &mut TestAppContext, name: String| {
+        cx.update_window(window, |_, window, cx| {
+            window.render_frame(cx);
+            window.try_find(ElementId::from(gpui_kit::SharedString::from(name.clone()))).map(|_| ())
+        })
+        .expect("the test window is open")
+        .is_some()
+    };
+    // Not expanded: the button, no cut line.
+    assert!(label(cx, format!("terminal-block-show-all-{id}")));
+    tab.read_with(cx, |t, _| assert!(!t.expanded_blocks.contains(&id), "no cut line before Show all"));
+    tab.read_with(cx, |t, _| assert_eq!(t.rows_cut(&t.blocks[0]), None));
+    // Expanded: no button, the line says 500 of 1200 and the 700 left out.
+    tab.update(cx, |t, cx| {
+        t.expanded_blocks.insert(id);
+        cx.notify();
+    });
+    assert!(!label(cx, format!("terminal-block-show-all-{id}")));
+    tab.read_with(cx, |t, _| {
+        assert_eq!(t.rows_cut(&t.blocks[0]), Some(700));
+        assert_eq!(t.rows_drawn(id), super::result_grid::SHOW_ALL_LIMIT);
+    });
+    cx.update_window(window, |_, window, cx| {
+        window.render_frame(cx);
+        let said = window.find(ElementId::NamedInteger("terminal-block-capped".into(), id)).label().map(str::to_string).unwrap_or_default();
+        assert!(said.starts_with("Showing the first 500 of 1200 rows; the other 700 are not shown here"), "{said}");
+    })
+    .expect("the test window is open");
 }
 
 /// Average time of `n` frames, each a fresh render of the whole tab;
@@ -848,6 +973,76 @@ fn a_held_agent_says_so_and_its_run_counts_the_hold(cx: &mut TestAppContext) {
         assert_eq!(b.held, Some(std::time::Duration::from_millis(7_300)));
         assert!(b.elapsed >= std::time::Duration::from_millis(7_300), "the hold is part of the wait: {:?}", b.elapsed);
         assert_eq!(b.took.as_deref(), Some("7.3 s waiting for you to close Preferences"), "no server time here: the hold alone");
+    });
+}
+
+/// Starts and ends a run of agent block `id` the way a real run does
+/// (`take` of the hold included), returning its stamped block.
+fn run_agent_block(t: &mut TerminalTab, id: u64, setup: impl FnOnce(&mut TerminalTab), cx: &mut gpui_kit::Context<TerminalTab>) -> Block {
+    let mut b = agent_block(id, None);
+    b.run_by = RunBy::Agent;
+    b.mark = Mark::Running;
+    t.blocks.push(b);
+    t.next_block = id + 1;
+    t.start_running(id, gpui_kit::Task::ready(()), cx);
+    setup(t);
+    let running = t.running.take().expect("running");
+    t.stamp_times(&running);
+    t.blocks.last().cloned().expect("the block")
+}
+
+/// The time a statement shows is its own: a later statement never inherits
+/// the wait an earlier one had (a card's wait, a hold), and a refused call
+/// leaves no hold behind for the next one.
+#[gpui_kit::test]
+fn a_statement_never_inherits_an_earlier_statements_wait(cx: &mut TestAppContext) {
+    let (window, tab) = open_tab(cx);
+    tab.update(cx, |t, cx| {
+        t.set_agent(jnana_db::AgentSession { name: "Claude Code".into(), read_only: false, ask_writes: false }, cx);
+        t.set_agent_connected(true, cx);
+        // The write's call was held 27.3 s, then ran with that hold.
+        t.set_agent_held(Some((std::time::Duration::from_millis(27_300), "for you to Allow".into())));
+        t.collab.held_launch = t.collab.held_next.take();
+        let write = run_agent_block(t, 1, |t| t.age_running_for_test(std::time::Duration::from_millis(40)), cx);
+        assert_eq!(write.held, Some(std::time::Duration::from_millis(27_300)));
+        // The very next statement: its clock starts when it is started.
+        let select = run_agent_block(t, 2, |_| {}, cx);
+        assert_eq!(select.held, None, "the earlier hold is not carried over");
+        assert!(select.elapsed < std::time::Duration::from_secs(1), "its own time only: {:?}", select.elapsed);
+        assert_eq!(select.took, None, "nothing waited: nothing to say");
+    });
+    // A call the terminal refuses never leaves its hold for the next run.
+    cx.update_window(window, |_, window, cx| {
+        tab.update(cx, |t, cx| {
+            t.set_agent_held(Some((std::time::Duration::from_millis(27_300), "for you to Allow".into())));
+            assert!(!t.run_as_agent("  ", "r", None, None, window, cx), "an empty statement is refused");
+            assert!(t.collab.held_next.is_none(), "the refused call's hold is gone");
+            assert!(t.collab.held_launch.is_none());
+        })
+    })
+    .expect("the test window is open");
+}
+
+/// A run that waited for its connection names that wait, from its own
+/// start, and "before it was sent" is only the rest.
+#[gpui_kit::test]
+fn a_run_names_its_own_wait_for_the_connection(cx: &mut TestAppContext) {
+    let (_window, tab) = open_tab(cx);
+    tab.update(cx, |t, cx| {
+        let b = run_agent_block(
+            t,
+            1,
+            |t| {
+                t.age_running_for_test(std::time::Duration::from_millis(5_200));
+                t.add_connecting(1, std::time::Duration::from_millis(5_000));
+                if let Some(r) = t.running.as_mut() {
+                    r.sent = Some(std::time::Instant::now());
+                    r.server = Some(std::time::Duration::from_millis(2));
+                }
+            },
+            cx,
+        );
+        assert_eq!(b.took.as_deref(), Some("5.0 s waiting for the connection to open · 2 ms on the server"));
     });
 }
 

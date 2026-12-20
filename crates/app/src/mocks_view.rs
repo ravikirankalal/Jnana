@@ -54,7 +54,7 @@ impl Render for MocksView {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let theme = cx.theme().clone();
         let all = boards();
-        let list = all.iter().enumerate().fold(v_flex().w(px(260.)).flex_none().gap_1().p_2().border_r_1().border_color(theme.border), |list, (i, b)| {
+        let list = all.iter().enumerate().fold(v_flex().id("mocks-list").h_full().overflow_y_scroll().w(px(260.)).flex_none().gap_1().p_2().border_r_1().border_color(theme.border), |list, (i, b)| {
             list.child(
                 Button::new(SharedString::from(format!("mock-{}", b.id)))
                     .ghost()

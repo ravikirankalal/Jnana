@@ -1,14 +1,108 @@
-//! The title bar and the query tab row: the sidebar toggle, Back and
-//! Forward, the front connection's tabs (marks, labels, menus), the "+" and
-//! its menu, and the run commands.
+//! The title bar and the tab row: the sidebar toggle, Back and Forward, the
+//! front connection's tabs of every kind (marks, labels, menus), the "+"
+//! and its menu, and the run commands.
+//!
+//! The strip of tabs stops where the bar's right end begins: its room is
+//! derived from where the bar's pieces really are (`BarMeasure`, read from
+//! last frame's layout), not from a constant, and the row's labels and its
+//! scrolling come from the one width policy (tab_widths.rs) fed with that
+//! room.
 //!
 //! Not here: the path bar and the document body under the row
-//! (path_bar.rs), the terminal tabs' own tab (terminal_ui.rs), the order of
-//! the row's tabs (bar_order.rs), the tab actions themselves (tabs.rs).
+//! (path_bar.rs), the terminal tabs' own tab (terminal_ui.rs), the width
+//! policy itself (tab_widths.rs), the order of the row's tabs
+//! (bar_order.rs), the tab actions themselves (tabs.rs).
 
+use gpui_kit::Bounds;
+use gpui_kit::base::ElementExt as _;
+use jnana_ui::system::{HiddenTabsChip, StripSide};
 use jnana_ui::{StatusDot, Tone};
 
+use super::bar_order::BarTab;
+use super::tab_widths::{self, Limits, TabSpec};
 use super::*;
+
+/// Where the title bar's pieces really were laid out at the last frame
+/// (window coordinates): the bar's right edge, where the strip starts, and
+/// the width of the bar's end (tab count, tab list, ⋯, Table details and
+/// Preferences). All zero until the first frame has been laid out.
+#[derive(Clone, Copy, Default, PartialEq)]
+pub(super) struct BarMeasure {
+    container_right: Pixels,
+    strip_left: Pixels,
+    end_width: Pixels,
+}
+
+impl BarMeasure {
+    /// The first frame has been laid out.
+    fn known(&self) -> bool {
+        self.container_right > px(0.) && self.end_width > px(0.)
+    }
+
+    /// Whether any place moved by more than half a pixel.
+    fn moved_from(&self, before: &Self) -> bool {
+        let far = |a: Pixels, b: Pixels| (a.as_f32() - b.as_f32()).abs() > 0.5;
+        far(self.container_right, before.container_right) || far(self.strip_left, before.strip_left) || far(self.end_width, before.end_width)
+    }
+}
+
+/// A prepaint callback that records one place of the bar into `cell` and,
+/// when it moved, draws once more so the strip's room follows it.
+fn track(cell: &Rc<Cell<BarMeasure>>, view: EntityId, set: fn(&mut BarMeasure, Bounds<Pixels>)) -> impl FnOnce(Bounds<Pixels>, &mut Window, &mut App) + 'static {
+    let cell = cell.clone();
+    move |bounds, window, _| {
+        let before = cell.get();
+        let mut now = before;
+        set(&mut now, bounds);
+        if now.moved_from(&before) {
+            cell.set(now);
+            window.on_next_frame(move |_, cx| cx.notify(view));
+        }
+    }
+}
+
+/// How many of the strip's `tabs` are not whole in view: `(left, right)`. A
+/// tab cut by an edge counts. From the strip's real scroll offset and the
+/// tabs' laid-out places (which are the unscrolled ones, so the offset is
+/// added), never from what was last drawn.
+fn hidden_tabs(scroll: &gpui_kit::ScrollHandle, tabs: usize) -> (usize, usize) {
+    let view = scroll.bounds();
+    if view.size.width <= px(0.) {
+        return (0, 0);
+    }
+    // An offset left over from a narrower strip (the window grew, tabs
+    // closed) must not count tabs as hidden in a strip that now holds them
+    // all: it is held between the strip's start and its end.
+    let (dx, slack) = (scroll.offset().x.clamp(-scroll.max_offset().x, px(0.)), px(0.5));
+    let (mut left, mut right) = (0, 0);
+    for ix in 0..tabs {
+        let Some(tab) = scroll.bounds_for_item(ix) else { continue };
+        if tab.left() + dx < view.left() - slack {
+            left += 1;
+        } else if tab.right() + dx > view.right() + slack {
+            right += 1;
+        }
+    }
+    (left, right)
+}
+
+/// The width of `text` as a tab's label draws it: shaped in the theme's
+/// font at the tab label size, so kerning counts.
+fn label_width<'a>(window: &'a Window, cx: &App) -> impl Fn(&str) -> Pixels + 'a {
+    let size = jnana_ui::TAB_LABEL_SIZE.to_pixels(window.rem_size());
+    let font = gpui_kit::font(cx.theme().font_family.clone());
+    move |text: &str| {
+        let run = gpui_kit::TextRun {
+            len: text.len(),
+            font: font.clone(),
+            color: gpui_kit::Hsla::default(),
+            background_color: None,
+            underline: None,
+            strikethrough: None,
+        };
+        window.text_system().shape_line(SharedString::from(text.to_string()), size, &[run], None).width
+    }
+}
 
 impl Workspace {
     /// The title bar: the sidebar toggle and Back / Forward right after the
@@ -20,7 +114,7 @@ impl Workspace {
         // bar's inset goes (see render) and the sidebar toggle centres on
         // the rail's axis; Back, Forward and the tabs follow it.
         let full_screen = window.is_fullscreen();
-        let toggle = IconButton::in_bar("toggle-sidebar", AppIcon::Sidebar, sidebar_label)
+        let toggle = IconButton::in_bar_end("toggle-sidebar", AppIcon::Sidebar, sidebar_label)
             .pressed(self.show_sidebar)
             .shortcut(Box::new(ToggleSidebar), None)
             .on_click(self.listener_for(ShellCommand::ToggleSidebar, cx));
@@ -38,7 +132,7 @@ impl Workspace {
                 }
             })
             .child(
-                IconButton::in_bar("navigate-back", AppIcon::Back, "Back")
+                IconButton::in_bar_end("navigate-back", AppIcon::Back, "Back")
                     .tooltip("Back to the previous tab")
                     .named("Back")
                     .shortcut(Box::new(NavigateBack), None)
@@ -46,7 +140,7 @@ impl Workspace {
                     .on_click(self.listener_for(ShellCommand::NavigateBack, cx)),
             )
             .child(
-                IconButton::in_bar("navigate-forward", AppIcon::Forward, "Forward")
+                IconButton::in_bar_end("navigate-forward", AppIcon::Forward, "Forward")
                     .tooltip("Forward to the next tab")
                     .named("Forward")
                     .shortcut(Box::new(NavigateForward), None)
@@ -56,18 +150,49 @@ impl Workspace {
         // Phase 21 (decision 13): About Jnana moved to the rail's foot; the
         // bar starts with the sidebar toggle after the window buttons.
         // Phase 21 (decision 1): one bar. The current connection's tabs sit
-        // in the title bar, capped so the title bar's row (which the kit
-        // doesn't let shrink below its content) never grows past the
-        // window: the tabs scroll, and the drag room, Table details and the
-        // gear stay on screen.
+        // in the title bar, capped to the room that is really left between
+        // the controls and the bar's end (the kit's title bar row doesn't
+        // let shrink below its content, so flex alone isn't trusted): the
+        // tabs scroll, and the drag room, the bar's end, Table details and
+        // the gear stay on screen, however wide the end is.
+        let room = self.strip_room(window);
+        let (view, measure) = (cx.entity_id(), self.title_bar_measure.clone());
+        // The chips for tabs out of view (board tabs-overflow, option B):
+        // counted from the live scroll offset, laid over the strip's two
+        // edges, taking no room.
+        let (scratch, count) = self.conns.active().map(|c| (c.scratch.is_some(), self.bar_tabs(c.id).len())).unwrap_or((false, 0));
+        let (hidden_left, hidden_right) = hidden_tabs(&self.query_tabs_scroll, count);
+        self.hidden_tabs_drawn.set((hidden_left, hidden_right));
         let rem = window.rem_size();
-        let room = window.viewport_size().width - rem * TITLE_BAR_RESERVED_REMS;
+        let pinned = if scratch { rem * QUERY_TAB_SCRATCH_REMS } else { px(0.) };
+        let edge = || div().absolute().top_0().bottom_0().flex().items_center();
+        let left_chip = (hidden_left > 0).then(|| {
+            edge().left(pinned + rem * 0.25).child(
+                HiddenTabsChip::new("hidden-tabs-left", StripSide::Left, hidden_left).on_click(cx.listener(|this, _, _, cx| this.scroll_tabs_page(false, cx))),
+            )
+        });
+        let right_chip = (hidden_right > 0).then(|| {
+            edge().right(rem * QUERY_TAB_BAR_RESERVED_REMS + rem * 0.25).child(
+                HiddenTabsChip::new("hidden-tabs-right", StripSide::Right, hidden_right).on_click(cx.listener(|this, _, _, cx| this.scroll_tabs_page(true, cx))),
+            )
+        });
+        // After the tabs' own layout this frame: when the counts differ from
+        // the ones drawn (a tab scrolled into view, a wheel step), draw again.
+        let (drawn, scroll) = (self.hidden_tabs_drawn.clone(), self.query_tabs_scroll.clone());
+        let watch = div().absolute().size_0().on_prepaint(move |_, window, _| {
+            if hidden_tabs(&scroll, count) != drawn.get() {
+                window.on_next_frame(move |_, cx| cx.notify(view));
+            }
+        });
         let tabs = div()
             .id("tab-strip")
             .flex()
             .flex_initial()
             .min_w_0()
-            .max_w(room.max(px(0.)))
+            .max_w(room)
+            // A hard bound: nothing inside draws past the strip's right
+            // edge, whatever was measured.
+            .overflow_x_hidden()
             .h_full()
             // The tabs stand on the title bar's bottom hairline (canvas
             // 6.16): bottom-aligned and lowered over its 1px row, so the
@@ -75,7 +200,28 @@ impl Workspace {
             .items_end()
             .relative()
             .top(px(1.))
-            .child(self.render_query_tabs(window, cx));
+            .child(self.render_query_tabs(room, window, cx))
+            .children(left_chip)
+            .children(right_chip)
+            .child(watch)
+            .on_prepaint(track(&measure, view, |m, bounds| m.strip_left = bounds.origin.x))
+            .test_support();
+        // The bar's right end (board PL f2): the tab count, the tab list and
+        // ⋯, a hairline, then Table details and Preferences (canvas 7.13),
+        // as one group whose real width the strip's room is worked out from.
+        let end = h_flex()
+            .id("title-bar-end")
+            .flex_none()
+            .children(self.render_bar_end(cx))
+            .child(self.render_tab_bar_commands(cx))
+            .child(
+                IconButton::in_bar_end("preferences", AppIcon::Preferences, "Preferences")
+                    .tooltip("Preferences…")
+                    .shortcut(Box::new(OpenPreferences), None)
+                    .on_click(self.listener_for(ShellCommand::Preferences, cx)),
+            )
+            .on_prepaint(track(&measure, view, |m, bounds| m.end_width = bounds.size.width))
+            .test_support();
         h_flex()
             .flex_1()
             .min_w_0()
@@ -86,18 +232,44 @@ impl Workspace {
             // Empty bar to drag the window by, never less than 96px: the
             // tabs shrink (and scroll) before this does.
             .child(div().flex_1().min_w(rems(TITLE_BAR_DRAG_REMS)).h_full())
-            // The bar's right end (board PL f2): the tab count, the tab
-            // list and ⋯, a hairline, then Table details and Preferences
-            // (canvas 7.13).
-            .children(self.render_bar_end(cx))
-            .child(self.render_tab_bar_commands(cx))
-            .child(
-                IconButton::in_bar("preferences", AppIcon::Preferences, "Preferences")
-                    .tooltip("Preferences…")
-                    .shortcut(Box::new(OpenPreferences), None)
-                    .on_click(self.listener_for(ShellCommand::Preferences, cx)),
-            )
+            .child(end)
+            .on_prepaint(track(&measure, view, |m, bounds| m.container_right = bounds.right()))
             .into_any_element()
+    }
+
+    /// A hidden-tabs chip's click: the strip scrolls one page toward it. A
+    /// page is the strip's visible width, so what lay just out of view comes
+    /// in, held between the strip's start (offset 0) and its end.
+    fn scroll_tabs_page(&mut self, toward_end: bool, cx: &mut Context<Self>) {
+        let scroll = &self.query_tabs_scroll;
+        let (page, at, max) = (scroll.bounds().size.width, scroll.offset(), scroll.max_offset().x);
+        let x = if toward_end { (at.x - page).max(-max) } else { (at.x + page).min(px(0.)) };
+        scroll.set_offset(gpui_kit::point(x, at.y));
+        cx.notify();
+    }
+
+    /// For the headless tests: what each tab of the bar (after the pinned
+    /// scratch tab) showed as its label at the last frame, in bar order.
+    #[doc(hidden)]
+    pub fn tab_labels_shown(&self) -> Vec<(EntityId, String)> {
+        self.tab_labels_shown.borrow().iter().map(|(id, label)| (*id, label.to_string())).collect()
+    }
+
+    /// The width the strip of tabs may take: what is left of the bar between
+    /// where the strip starts and where its right end begins (less the
+    /// drag room), from last frame's layout. Before the first layout, the
+    /// bar's old estimate. Never more than the window.
+    fn strip_room(&self, window: &Window) -> Pixels {
+        let rem = window.rem_size();
+        let viewport = window.viewport_size().width;
+        let m = self.title_bar_measure.get();
+        let room = if m.known() {
+            // The bar's own right padding (pr_2) and the drag room stay free.
+            m.container_right.min(viewport) - rem * 0.5 - m.end_width - rem * TITLE_BAR_DRAG_REMS - m.strip_left
+        } else {
+            viewport - rem * TITLE_BAR_RESERVED_REMS
+        };
+        room.max(px(0.))
     }
 
     /// Explain and its menu; `off` says why it is not available now, if so.
@@ -196,7 +368,7 @@ impl Workspace {
             .gap_0p5()
             .px_2()
             .child(
-                IconButton::in_bar("toggle-details", AppIcon::Inspector, "Table details")
+                IconButton::in_bar_end("toggle-details", AppIcon::Inspector, "Table details")
                     .pressed(self.show_inspector)
                     .shortcut(Box::new(ToggleDetails), None)
                     .on_click(self.listener_for(ShellCommand::ToggleDetails, cx)),
@@ -204,12 +376,15 @@ impl Workspace {
             .into_any_element()
     }
 
-    /// The query tabs of the connection in front, its "+", then the commands.
-    /// Table tabs carry the table mark, regular ones the file mark. The tab
-    /// in front keeps its whole title; when the row runs out of room the
-    /// others share what is left, down to a minimum width, shortened in the
-    /// middle; every tab's tooltip has its whole name.
-    fn render_query_tabs(&self, window: &mut Window, cx: &mut Context<Self>) -> AnyElement {
+    /// The tabs of the connection in front (query, file, table and
+    /// terminal), its "+", then the commands. Table tabs carry the table
+    /// mark, regular ones the file mark. One width policy for every kind
+    /// (tab_widths.rs, fed with the strip's `room`): the tab in front keeps
+    /// its whole title; only when the row runs out of room do the others
+    /// share what is left, down to a minimum width, shortened in the
+    /// middle, and the strip scrolls when even that doesn't fit; every
+    /// tab's tooltip has its whole name.
+    fn render_query_tabs(&self, room: Pixels, window: &mut Window, cx: &mut Context<Self>) -> AnyElement {
         let Some(conn) = self.conns.active() else {
             // No connection (first run, board BH f9): no tabs and no
             // scratch; the + opens the connection picker, as the header asks.
@@ -219,14 +394,23 @@ impl Workspace {
                 .items_center()
                 .px_1()
                 .child(
-                    IconButton::in_bar("new-tab", AppIcon::Add, "Pick a connection")
+                    IconButton::in_bar_end("new-tab", AppIcon::Add, "Pick a connection")
                         .shortcut(Box::new(NewConnection), None)
                         .on_click(cx.listener(|this, _, window, cx| this.open_connections_palette(window, cx))),
                 )
                 .into_any_element();
         };
         let titles: Vec<SharedString> = conn.all().map(|q| q.read(cx).title()).collect();
-        let labels = self.tab_labels(&titles, conn.front, window, cx);
+        // The row's one plan, over the bar's tabs after the pinned scratch
+        // tab, whatever their kind.
+        let conn_id = conn.id;
+        let bar = self.bar_tabs(conn_id);
+        // In the bar's own indexes (after the pinned scratch tab).
+        let bar_selected = self.bar_front(conn_id, &bar);
+        let row = self.plan_row(&bar, bar_selected, conn.scratch.is_some(), room, window, cx);
+        let shown: Vec<(EntityId, SharedString)> = bar.iter().map(BarTab::entity_id).zip(row.labels).collect();
+        *self.tab_labels_shown.borrow_mut() = shown.clone();
+        let labels: HashMap<EntityId, SharedString> = shown.into_iter().collect();
         // The selected tab's line (canvas 6.15 A), in the front connection's
         // environment colour (6.16 v14), muted in an inactive window.
         let line = self.active_tab_line_color(window, cx);
@@ -235,7 +419,7 @@ impl Workspace {
             .enumerate()
             .map(|(ix, tab)| {
                 let title = titles[ix].clone();
-                let label = labels[ix].clone();
+                let label = labels.get(&tab.entity_id()).cloned().unwrap_or_else(|| title.clone());
                 let table = tab.read(cx).table_target().cloned();
                 let file = tab.read(cx).file_path().map(jnana_scripts::display_path);
                 let scratch = conn.is_scratch(tab);
@@ -305,7 +489,7 @@ impl Workspace {
                         if scratch {
                             t.icon(kind_icon)
                         } else {
-                            t.prefix(jnana_ui::tab_prefix(kind_icon)).child(jnana_ui::tab_label(label)).child(jnana_ui::tab_state_slot(mark))
+                            t.prefix(jnana_ui::tab_prefix(kind_icon)).child(jnana_ui::tab_label(label)).child(jnana_ui::tab_title_mark(mark))
                         }
                     })
                     .aria_label(title)
@@ -332,9 +516,15 @@ impl Workspace {
                                 row.child(tab_close(
                                     group,
                                     front,
+                                    theme.title_bar,
                                     Button::new(("close-tab", tab.entity_id().as_u64()))
                                         .accessibility_label("Close tab")
                                         .on_click(cx.listener(move |this, _, window, cx| {
+                                            // The close is not a click on its tab: the bar's
+                                            // own click would select the tab at this index,
+                                            // which after the close is its right neighbour,
+                                            // and switch the open tab.
+                                            cx.stop_propagation();
                                             log::info!("tab close asked: the query tab's \u{00D7} button");
                                             this.request_close_query_tab(&close, window, cx)
                                         })),
@@ -343,10 +533,25 @@ impl Workspace {
                             // The scratch tab's hairline after it (board PL).
                             // Its spinner, the scratch tab's one state mark,
                             // beside its icon.
+                            // Laid over the tab's end, taking no room: the
+                            // tab's width is the same running or not, and
+                            // no slot is held for it while idle.
                             .when(scratch && running, |row| {
-                                row.child(jnana_ui::tab_state_slot(Some(
-                                    jnana_ui::StateMark::new(jnana_ui::MarkKind::Running).quiet().into_any_element(),
-                                )))
+                                row.child(
+                                    // In the tree only while it runs, named.
+                                    div()
+                                        .id("scratch-running")
+                                        .test_support()
+                                        .role(gpui_kit::Role::Label)
+                                        .aria_label("Running")
+                                        .absolute()
+                                        .top_0()
+                                        .bottom_0()
+                                        .right_0()
+                                        .flex()
+                                        .items_center()
+                                        .child(jnana_ui::StateMark::new(jnana_ui::MarkKind::Running).quiet()),
+                                )
                             })
                             .when(scratch, |row| {
                                 row.child(div().id("scratch-hairline").ml_2().w(px(1.)).h(rems(1.)).bg(theme.border))
@@ -362,18 +567,13 @@ impl Workspace {
         let pinned_scratch = conn.scratch.is_some().then(|| tabs.remove(0));
         // One order for every kind after the scratch (the user, 16 Dec):
         // query, file, table and terminal tabs as they opened.
-        let conn_id = conn.id;
         let mut items: Vec<(EntityId, Tab)> = conn.queries.iter().map(|q| q.entity_id()).zip(tabs).collect();
-        items.extend(self.terminals_of(conn_id).iter().map(|t| t.entity_id()).zip(self.render_terminal_tabs(conn_id, line, cx)));
+        items.extend(self.terminals_of(conn_id).iter().map(|t| t.entity_id()).zip(self.render_terminal_tabs(conn_id, line, &labels, cx)));
         let tabs = bar_order::in_order(items, self.bar_order.get(&conn_id).map(Vec::as_slice).unwrap_or_default());
-        let bar = self.bar_tabs(conn_id);
-        // In the bar's own indexes (after the pinned scratch tab).
-        let bar_selected = self.bar_front(conn_id, &bar);
         let scratch_front = conn.scratch.is_some() && conn.other_front.is_none() && conn.front == 0;
-        // + and New terminal sit right after the last tab; when the tabs
-        // overflow (a narrow window, QA pass 2, 42) they scrolled out of
-        // view, so they stay in sight before the commands instead.
-        let overflows = self.query_tabs_scroll.max_offset().x > px(0.);
+        // The strip scrolls: the plan says so (the names don't fit even
+        // shortened), or the layout does (the plan's estimate was short).
+        let overflows = row.scrolls || self.query_tabs_scroll.max_offset().x > px(0.);
         // The tab in front is in view (QA pass 4, I08: at 550 px the agent's
         // terminal in front was scrolled out, the strip showing a lone "T").
         // Again when the strip's width changes (the window narrowed).
@@ -394,7 +594,13 @@ impl Workspace {
         }
         let pinned_scratch = pinned_scratch.map(|tab| {
             let ws = cx.entity().downgrade();
-            div().id("scratch-tab").flex_none().h_full().child(tab.large().selected(scratch_front).on_click(move |_, window, cx| {
+            // Named, so it is in the accessibility tree: the kit gives the
+            // tab itself the id of its position (0, as the first numbered
+            // tab has), so this wrapper is how it is addressed. A group, not
+            // a label: it holds an interactive tab, which a label's subtree
+            // would flatten. Its name says which connection's scratch it is.
+            let name = format!("Scratch tab, {}", titles.first().map(|t| t.as_ref()).unwrap_or_default());
+            div().id("scratch-tab").test_support().role(gpui_kit::Role::Group).aria_label(name).flex_none().h_full().child(tab.large().selected(scratch_front).on_click(move |_, window, cx| {
                 _ = ws.update(cx, |this, cx| this.select_query_tab(0, window, cx));
             }))
         });
@@ -402,26 +608,34 @@ impl Workspace {
         // Query, Table or view…), each with its key. A gap after the last
         // tab (board PL; build 9 had it tight against it).
         let new_buttons = h_flex()
-            .ml_2()
-            .px_1()
+            // Right after the last tab, no margin of its own: the tab's end
+            // (its close slot, the kit's 4px gap) is already the gap.
             .child(
-                IconButton::in_bar("new-tab", AppIcon::Add, "New query tab")
+                IconButton::in_bar_end("new-tab", AppIcon::Add, "New query tab")
                     .shortcut(Box::new(NewTab), None)
                     .on_click(self.listener_for(ShellCommand::NewTab, cx)),
             )
-            .child(self.new_tab_menu_button(cx));
-        // The kit draws `last_empty_space` only when the bar has a suffix
-        // (build 12: "+ ▾" was gone), so the bar always gets one, empty when
-        // the buttons sit after the last tab.
-        let (after_tabs, commands) = if overflows {
-            (None, h_flex().flex_none().child(new_buttons).into_any_element())
-        } else {
-            (Some(new_buttons), div().into_any_element())
-        };
+            // The ▾ lies 4 px into the "+"'s own padding, the same as the
+            // run buttons' ▾ (IconButton's narrow part): the two glyphs sit
+            // 4 px apart, not 8.
+            .child(div().flex_none().ml(rems(-4. / 15.)).child(self.new_tab_menu_button(cx)));
+        // Always the bar's suffix, never inside the scrolling list: the strip
+        // is as wide as its tabs, so with room the buttons still follow the
+        // last tab, and with none they stay in sight. Inside the list the
+        // scroll clipped them, so the "+"'s label (which slides out on
+        // hover) was cut off at the strip's edge and never showed.
+        let commands = h_flex().flex_none().child(new_buttons);
         TabBar::new(ElementId::Name(format!("documents-{}", conn_id).into()))
             // Large tabs: 36px in the 38px bar (decision 9).
             .large()
+            // May shrink below its tabs: a flex item's automatic minimum is
+            // its min-content, and the kit's scrolling list inside still
+            // counts every tab there, so without this the bar kept its
+            // whole width and drew past the strip, under the bar's end.
+            .min_w_0()
             .track_scroll(&self.query_tabs_scroll)
+            // No kit gutter after the last tab: the "+" follows it at once.
+            .last_empty_space(div().w_0())
             .when_some(pinned_scratch, |bar, scratch| bar.prefix(scratch))
             .when_some(bar_selected, |bar, ix| bar.selected_index(ix))
             .on_click(cx.listener(move |this, ix: &usize, window, cx| {
@@ -431,8 +645,6 @@ impl Workspace {
                 }
             }))
             .children(tabs)
-            // Right after the last tab, where a new one appears.
-            .when_some(after_tabs, |bar, buttons| bar.last_empty_space(buttons))
             .suffix(commands)
             .into_any_element()
     }
@@ -460,66 +672,41 @@ impl Workspace {
             .on_open_change(jnana_ui::menu_open_tracker("the New tab menu"))
     }
 
-    /// Each query tab's label: whole titles while they fit the row; else the
-    /// tab in front keeps its title (up to a cap) and the others share what
-    /// is left down to a minimum width, shortened in the middle so the start
-    /// and the end of a long table name stay readable.
-    fn tab_labels(&self, titles: &[SharedString], front: usize, window: &Window, cx: &App) -> Vec<SharedString> {
+    /// The row's one plan over `bar` (every kind of tab after the pinned
+    /// scratch tab, `scratch`: whether there is one): what each tab's label
+    /// shows and whether the strip scrolls, from the strip's `room`, less
+    /// the pinned scratch tab and the "+ ▾" buttons, which are not the
+    /// tabs'. Names are measured as they are drawn.
+    fn plan_row(
+        &self,
+        bar: &[BarTab],
+        front: Option<usize>,
+        scratch: bool,
+        room: Pixels,
+        window: &Window,
+        cx: &App,
+    ) -> tab_widths::RowPlan {
         let rem = window.rem_size();
-        let font_id = window.text_system().resolve_font(&gpui_kit::font(cx.theme().font_family.clone()));
-        // Our tab label size (12px; the kit's own label would be text_sm).
-        let size = jnana_ui::TAB_LABEL_SIZE.to_pixels(rem);
-        let width = |text: &str| {
-            text.chars().map(|c| window.text_system().layout_width(font_id, size, c)).fold(px(0.), |a, b| a + b)
+        let specs: Vec<TabSpec> = bar
+            .iter()
+            .map(|tab| match tab {
+                BarTab::Query(q) => TabSpec { title: q.read(cx).title(), chrome: rem * QUERY_TAB_CHROME_REMS, front_extra: rem * QUERY_TAB_MENU_REMS },
+                BarTab::Terminal(t) => {
+                    // An agent's terminal also carries the bot after its icon;
+                    // a terminal has no tab menu chevron, only its close.
+                    let bot = if t.read(cx).agent().is_some() { rem * QUERY_TAB_AGENT_REMS } else { px(0.) };
+                    TabSpec { title: self.terminal_bar_title(t, cx), chrome: rem * QUERY_TAB_CHROME_REMS + bot, front_extra: rem * QUERY_TAB_CLOSE_REMS }
+                }
+            })
+            .collect();
+        let pinned = if scratch { rem * QUERY_TAB_SCRATCH_REMS } else { px(0.) };
+        let limits = Limits {
+            room: room - pinned - rem * QUERY_TAB_BAR_RESERVED_REMS,
+            min_tab: rem * QUERY_TAB_MIN_REMS,
+            front_cap: rem * QUERY_TAB_FRONT_MAX_REMS,
         };
-        // Phase 21: the tabs are in the title bar, across the window; what
-        // the title bar keeps for itself, and the "+" and its ▾, aren't theirs.
-        let room = window.viewport_size().width - rem * (TITLE_BAR_RESERVED_REMS + QUERY_TAB_BAR_RESERVED_REMS);
-        let chrome = rem * QUERY_TAB_CHROME_REMS;
-        let front_extra = rem * QUERY_TAB_MENU_REMS;
-        let front_max = rem * QUERY_TAB_FRONT_MAX_REMS;
-        let natural: Vec<Pixels> = titles.iter().map(|t| chrome + width(t)).collect();
-        let mut labels = titles.to_vec();
-        if let Some(title) = titles.get(front) {
-            labels[front] = fit_middle(title, front_max - chrome - front_extra, &width).into();
-        }
-        let total = natural.iter().fold(front_extra, |sum, w| sum + *w);
-        if titles.len() < 2 || total <= room {
-            return labels;
-        }
-        let front_width = natural.get(front).copied().unwrap_or_default().min(front_max) + front_extra;
-        let share = ((room - front_width) / (titles.len() - 1) as f32).max(rem * QUERY_TAB_MIN_REMS);
-        for (ix, title) in titles.iter().enumerate() {
-            if ix != front && natural[ix] > share {
-                labels[ix] = fit_middle(title, share - chrome, &width).into();
-            }
-        }
-        labels
+        tab_widths::plan(&specs, front, &limits, &label_width(window, cx))
     }
-}
-
-/// `name` cut to at most `max` characters in the middle ("nfs_acq…pute_txn"),
-/// so its start and end stay readable.
-fn middle_ellipsis(name: &str, max: usize) -> String {
-    let chars: Vec<char> = name.chars().collect();
-    if chars.len() <= max {
-        return name.to_string();
-    }
-    let keep = max.saturating_sub(1);
-    let (head, tail) = (keep.div_ceil(2), keep / 2);
-    let mut out: String = chars[..head].iter().collect();
-    out.push('…');
-    out.extend(&chars[chars.len() - tail..]);
-    out
-}
-
-/// `name` shortened in the middle until `width` says it fits in `max`.
-fn fit_middle(name: &str, max: Pixels, width: &impl Fn(&str) -> Pixels) -> String {
-    if width(name) <= max {
-        return name.to_string();
-    }
-    let count = name.chars().count();
-    (1..count).rev().map(|n| middle_ellipsis(name, n)).find(|label| width(label) <= max).unwrap_or_else(|| "…".into())
 }
 
 /// The menu of the query tab in front (its chevron): Rename…, Duplicate, Move
@@ -584,29 +771,17 @@ fn query_tab_menu(
         .item(command("Close tab", ShellCommand::CloseTab).action(Box::new(CloseTab)).disabled(scratch))
 }
 
-/// A tab's close button: always on the tab in front, on the others only
-/// while hovered. The slot keeps its width so labels never shift.
-pub(super) fn tab_close(group: SharedString, selected: bool, button: Button) -> impl IntoElement {
-    div()
-        .flex_none()
-        .pr_1()
-        .when(!selected, |this| this.invisible().group_hover(group, |style| style.visible()))
-        .child(jnana_ui::tab_close_button(button, AppIcon::Close))
-}
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-    use gpui_kit::px;
-
-    #[test]
-    fn long_titles_are_shortened_in_the_middle() {
-        assert_eq!(middle_ellipsis("orders", 14), "orders");
-        assert_eq!(middle_ellipsis("nfs_acquirer_fm_dispute_txn", 14), "nfs_acq…te_txn");
-        assert_eq!(middle_ellipsis("nfs_acquirer_fm_dispute_txn", 16), "nfs_acqu…ute_txn");
-        // Every character as wide as the next: the widest label that fits.
-        let width = |s: &str| px(s.chars().count() as f32 * 7.);
-        assert_eq!(fit_middle("nfs_pre_arbitration_acceptance", px(70.), &width), "nfs_p…ance");
-        assert_eq!(fit_middle("orders", px(70.), &width), "orders");
+/// A tab's close button: always on the tab in front, in its flow right after
+/// the title. On the others it takes no room: it appears over the tab's end
+/// while hovered (on the bar's colour `cover`; the user accepts it covering
+/// the end of the title, 20 Dec), so their titles use the room and never
+/// move.
+pub(super) fn tab_close(group: SharedString, selected: bool, cover: gpui_kit::Hsla, button: Button) -> impl IntoElement {
+    let close = div().flex_none().child(jnana_ui::tab_close_button(button, AppIcon::Close));
+    if selected {
+        close.pr_1()
+    } else {
+        // Laid over the tab's end edge (the tab is the positioned parent).
+        close.absolute().top_0().bottom_0().right_0().flex().items_center().bg(cover).invisible().group_hover(group, |style| style.visible())
     }
 }
