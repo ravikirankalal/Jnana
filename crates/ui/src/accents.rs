@@ -67,6 +67,9 @@ impl Accent {
             (Accent::TabTable, false) => 0x5C6B10,
             (Accent::You, true) => 0x5BD68B,
             (Accent::You, false) => 0x1A7F43,
+            // Known pairing (the user's pick, 20 Dec 2026): in the dark theme
+            // this hue is ~7° from Schema (0xBFA5F2) and ~15° from TabTerminal.
+            // If they must be told apart side by side, move Schema, not this.
             (Accent::Agent, true) => 0xA58CFF,
             (Accent::Agent, false) => 0x5B38C9,
         };
