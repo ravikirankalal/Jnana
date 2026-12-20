@@ -15,6 +15,7 @@
 
 use gpui_kit::Bounds;
 use gpui_kit::base::ElementExt as _;
+use jnana_ui::system::{HiddenTabsChip, StripSide};
 use jnana_ui::{StatusDot, Tone};
 
 use super::bar_order::BarTab;
@@ -58,6 +59,28 @@ fn track(cell: &Rc<Cell<BarMeasure>>, view: EntityId, set: fn(&mut BarMeasure, B
             window.on_next_frame(move |_, cx| cx.notify(view));
         }
     }
+}
+
+/// How many of the strip's `tabs` are not whole in view: `(left, right)`. A
+/// tab cut by an edge counts. From the strip's real scroll offset and the
+/// tabs' laid-out places (which are the unscrolled ones, so the offset is
+/// added), never from what was last drawn.
+fn hidden_tabs(scroll: &gpui_kit::ScrollHandle, tabs: usize) -> (usize, usize) {
+    let view = scroll.bounds();
+    if view.size.width <= px(0.) {
+        return (0, 0);
+    }
+    let (dx, slack) = (scroll.offset().x, px(0.5));
+    let (mut left, mut right) = (0, 0);
+    for ix in 0..tabs {
+        let Some(tab) = scroll.bounds_for_item(ix) else { continue };
+        if tab.left() + dx < view.left() - slack {
+            left += 1;
+        } else if tab.right() + dx > view.right() + slack {
+            right += 1;
+        }
+    }
+    (left, right)
 }
 
 /// The width of `text` as a tab's label draws it: shaped in the theme's
@@ -131,6 +154,33 @@ impl Workspace {
         // the gear stay on screen, however wide the end is.
         let room = self.strip_room(window);
         let (view, measure) = (cx.entity_id(), self.title_bar_measure.clone());
+        // The chips for tabs out of view (board tabs-overflow, option B):
+        // counted from the live scroll offset, laid over the strip's two
+        // edges, taking no room.
+        let (scratch, count) = self.conns.active().map(|c| (c.scratch.is_some(), self.bar_tabs(c.id).len())).unwrap_or((false, 0));
+        let (hidden_left, hidden_right) = hidden_tabs(&self.query_tabs_scroll, count);
+        self.hidden_tabs_drawn.set((hidden_left, hidden_right));
+        let rem = window.rem_size();
+        let pinned = if scratch { rem * QUERY_TAB_SCRATCH_REMS } else { px(0.) };
+        let edge = || div().absolute().top_0().bottom_0().flex().items_center();
+        let left_chip = (hidden_left > 0).then(|| {
+            edge().left(pinned + rem * 0.25).child(
+                HiddenTabsChip::new("hidden-tabs-left", StripSide::Left, hidden_left).on_click(cx.listener(|this, _, _, cx| this.scroll_tabs_page(false, cx))),
+            )
+        });
+        let right_chip = (hidden_right > 0).then(|| {
+            edge().right(rem * QUERY_TAB_BAR_RESERVED_REMS + rem * 0.25).child(
+                HiddenTabsChip::new("hidden-tabs-right", StripSide::Right, hidden_right).on_click(cx.listener(|this, _, _, cx| this.scroll_tabs_page(true, cx))),
+            )
+        });
+        // After the tabs' own layout this frame: when the counts differ from
+        // the ones drawn (a tab scrolled into view, a wheel step), draw again.
+        let (drawn, scroll) = (self.hidden_tabs_drawn.clone(), self.query_tabs_scroll.clone());
+        let watch = div().absolute().size_0().on_prepaint(move |_, window, _| {
+            if hidden_tabs(&scroll, count) != drawn.get() {
+                window.on_next_frame(move |_, cx| cx.notify(view));
+            }
+        });
         let tabs = div()
             .id("tab-strip")
             .flex()
@@ -148,6 +198,9 @@ impl Workspace {
             .relative()
             .top(px(1.))
             .child(self.render_query_tabs(room, window, cx))
+            .children(left_chip)
+            .children(right_chip)
+            .child(watch)
             .on_prepaint(track(&measure, view, |m, bounds| m.strip_left = bounds.origin.x))
             .test_support();
         // The bar's right end (board PL f2): the tab count, the tab list and
@@ -179,6 +232,17 @@ impl Workspace {
             .child(end)
             .on_prepaint(track(&measure, view, |m, bounds| m.container_right = bounds.right()))
             .into_any_element()
+    }
+
+    /// A hidden-tabs chip's click: the strip scrolls one page toward it. A
+    /// page is the strip's visible width, so what lay just out of view comes
+    /// in, held between the strip's start (offset 0) and its end.
+    fn scroll_tabs_page(&mut self, toward_end: bool, cx: &mut Context<Self>) {
+        let scroll = &self.query_tabs_scroll;
+        let (page, at, max) = (scroll.bounds().size.width, scroll.offset(), scroll.max_offset().x);
+        let x = if toward_end { (at.x - page).max(-max) } else { (at.x + page).min(px(0.)) };
+        scroll.set_offset(gpui_kit::point(x, at.y));
+        cx.notify();
     }
 
     /// For the headless tests: what each tab of the bar (after the pinned

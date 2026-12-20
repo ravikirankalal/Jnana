@@ -135,7 +135,8 @@ const COMPONENTS: &[(&str, &[&str])] = &[
     ("MenuRow::new", &["danger", "icon", "checked", "disabled", "hint", "keys", "note", "highlighted", "on_click", "into_item"]),
     ("ScanStrip::new", &["detail", "count", "progress", "compact", "on_stop"]),
     // Board "chips-facts-headings": the removable condition pill.
-    ("Chip::new", &["lead", "detail", "value", "icon", "mono", "tone", "selected", "tooltip", "on_click", "removable", "remove_label"]),
+    ("Chip::new", &["lead", "detail", "value", "icon", "mono", "tone", "selected", "tooltip", "on_click", "removable", "remove_label", "spoken"]),
+    ("HiddenTabsChip::new", &["on_click"]),
     ("SegmentedChoice::new", &["option", "icon_option", "fill"]),
 ];
 

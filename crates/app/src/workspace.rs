@@ -244,11 +244,12 @@ const QUERY_TAB_BAR_RESERVED_REMS: f32 = 2.7;
 /// hairline after it (never shortened, never scrolled).
 const QUERY_TAB_SCRATCH_REMS: f32 = 3.;
 /// A tab behind the front one: its width besides its label, whatever its
-/// kind: the 12px inset and the 16px icon (less the 8px taken back), the
-/// kit's 16px title padding at each end (12px of the end one taken back),
-/// and the two 4px gaps: 48px. Its close button lies over its end on hover
+/// kind: the 4px inset and the 16px icon (less the 8px taken back), the
+/// kit's 16px title padding at each end (all of the end one taken back, and
+/// 7px of the start one: the title sits 5px from the icon), and the two 4px
+/// gaps: 29px. Its close button lies over its end on hover
 /// and takes no room, and a state mark (16px and 4px) only when it has one.
-const QUERY_TAB_CHROME_REMS: f32 = 3.2;
+const QUERY_TAB_CHROME_REMS: f32 = 1.95;
 /// An agent's terminal tab also carries the bare bot after its icon.
 const QUERY_TAB_AGENT_REMS: f32 = 1.35;
 /// A query tab in front also has its menu chevron and its close button in
@@ -300,6 +301,9 @@ pub struct Workspace {
     /// Where the title bar's strip and its right end really are (last
     /// frame): the strip stops where the bar's end begins.
     title_bar_measure: Rc<Cell<tab_chrome::BarMeasure>>,
+    /// The counts of tabs out of view (left, right) the strip's chips were
+    /// drawn with; a frame whose layout counts otherwise draws once more.
+    hidden_tabs_drawn: Rc<Cell<(usize, usize)>>,
     /// What each bar tab showed as its label at the last frame (for the
     /// headless tests).
     tab_labels_shown: std::cell::RefCell<Vec<(EntityId, SharedString)>>,
@@ -681,6 +685,7 @@ impl Workspace {
             query_tabs_scroll: gpui_kit::ScrollHandle::new(),
             query_tabs_shown: std::cell::Cell::new(None),
             title_bar_measure: Rc::new(Cell::new(tab_chrome::BarMeasure::default())),
+            hidden_tabs_drawn: Rc::new(Cell::new((0, 0))),
             tab_labels_shown: std::cell::RefCell::new(Vec::new()),
             status_left: gpui_kit::ScrollHandle::new(),
             status_engine_fit: std::cell::Cell::new(EngineFit::Full),

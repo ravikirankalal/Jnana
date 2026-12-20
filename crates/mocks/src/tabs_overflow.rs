@@ -43,7 +43,7 @@ use gpui_kit::{
     AnyElement, App, InteractiveElement as _, IntoElement, ParentElement as _, Role, SharedString, StatefulInteractiveElement as _, Styled as _, TestSupportExt as _, Window, div,
     prelude::FluentBuilder as _, rems,
 };
-use jnana_ui::system::{Chip, IconButton, SectionHeader};
+use jnana_ui::system::{HiddenTabsChip, IconButton, SectionHeader, StripSide};
 use jnana_ui::{ACTIVE_TAB_LINE, AppIcon, TAB_HEIGHT, TabKind, tab_close_button, tab_kind_icon, tab_label, tab_prefix};
 
 use crate::{Board, EntryPoint};
@@ -154,21 +154,13 @@ fn strip(id: &str, offset: f32, option: Indicator, cx: &App) -> AnyElement {
         .when(option == Indicator::Fade && right > 0, |s| s.child(fade(&id, true, cx)));
     let more = |n: usize, side: &str| format!("{n} more {} to the {side}", if n == 1 { "tab" } else { "tabs" });
     // B: a chip with the count, only on a side that has hidden tabs.
-    let chip = |n: usize, side: &'static str, word: String| -> Option<AnyElement> {
-        (n > 0).then(|| {
-            // Named for a screen reader: the chip's words alone ("3 ›") do
-            // not say what they count.
-            div()
-                .id(SharedString::from(format!("{id}-{side}-label")))
-                .test_support()
-                .role(Role::Label)
-                .aria_label(more(n, side))
-                .child(Chip::new(SharedString::from(format!("{id}-{side}")), word).tooltip(more(n, side)).on_click(|_, _, _| {}))
-                .into_any_element()
-        })
+    // The same component the strip draws (named and worded by it).
+    let chip = |n: usize, side: StripSide| -> Option<AnyElement> {
+        let word = if side == StripSide::Left { "left" } else { "right" };
+        (n > 0).then(|| HiddenTabsChip::new(SharedString::from(format!("{id}-{word}")), side, n).on_click(|_, _, _| {}).into_any_element())
     };
-    let left_edge = chip(left, "left", format!("\u{2039} {left}"));
-    let right_edge = chip(right, "right", format!("{right} \u{203A}"));
+    let left_edge = chip(left, StripSide::Left);
+    let right_edge = chip(right, StripSide::Right);
     // C: both arrows are always there; one with nothing hidden toward it is
     // off, and says why.
     let arrow = |n: usize, side: &'static str| -> AnyElement {

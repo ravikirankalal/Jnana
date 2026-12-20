@@ -126,6 +126,50 @@ fn the_plus_sits_right_after_the_last_tab(cx: &mut TestAppContext) {
     });
 }
 
+/// The count a hidden-tabs chip says ("3 more tabs to the right"), or None
+/// when the side has no chip.
+fn hidden_count(ui: &Ui, cx: &mut TestAppContext, side: &str) -> Option<usize> {
+    ui.look(cx, |window, _| {
+        shown(window, format!("hidden-tabs-{side}")).then(|| {
+            let said = window.find(format!("hidden-tabs-{side}-body")).label().expect("a named chip").to_string();
+            said.split_whitespace().next().and_then(|n| n.parse().ok()).expect("it starts with the count")
+        })
+    })
+}
+
+#[gpui_kit::test]
+fn chips_count_the_tabs_out_of_view_and_a_click_scrolls_toward_them(cx: &mut TestAppContext) {
+    let ui = boot(cx);
+    ui.settle_connection(cx);
+    resize(&ui, cx, 900.);
+    // Few tabs fit: no chip on either side.
+    open_tables(&ui, cx, 2);
+    assert_eq!((hidden_count(&ui, cx, "left"), hidden_count(&ui, cx, "right")), (None, None), "nothing is hidden");
+    // Many tabs, the last in front: the strip is at its end, so only the
+    // left holds hidden tabs, and not all of them.
+    open_tables(&ui, cx, 28);
+    let all = ui.tabs(cx).len();
+    let at_end = hidden_count(&ui, cx, "left").expect("tabs hidden on the left");
+    assert_eq!(hidden_count(&ui, cx, "right"), None, "nothing hidden on the right at the end");
+    assert!(at_end < all, "the count is of tabs, never more than there are ({at_end} of {all})");
+    // One node carries the chip's name: no second node under the same id.
+    ui.look(cx, |window, _| {
+        assert_eq!(window.find_all("hidden-tabs-left-body").len(), 1, "one named node per chip");
+        assert_eq!(window.find_all("hidden-tabs-left").len(), 1, "one chip node per chip");
+    });
+    // A click on the left chip scrolls one page toward the start.
+    ui.click(cx, "hidden-tabs-left-body");
+    settle(&ui, cx);
+    let after = hidden_count(&ui, cx, "left");
+    assert!(after.is_none_or(|n| n < at_end), "fewer hidden on the left after the click: {at_end} then {after:?}");
+    let right = hidden_count(&ui, cx, "right").expect("the tabs it scrolled past are hidden on the right");
+    assert!(right > 0 && right + after.unwrap_or(0) < all, "counts of the two sides stay below the tab count");
+    // And back toward the end.
+    ui.click(cx, "hidden-tabs-right-body");
+    settle(&ui, cx);
+    assert!(hidden_count(&ui, cx, "left").is_some_and(|n| n > after.unwrap_or(0)), "the right chip scrolls back toward the end");
+}
+
 /// Closes `tab` with its × button, hovering it first (the button shows on
 /// hover), as the pointer does.
 fn close_with_the_button(ui: &Ui, cx: &mut TestAppContext, tab: &gpui_kit::Entity<jnana_query::QueryTab>) {
