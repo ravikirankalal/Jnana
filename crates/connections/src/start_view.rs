@@ -29,7 +29,7 @@ use jnana_db::{ConnectionProfile, Engine};
 use jnana_ui::actions::NewConnection;
 use jnana_ui::{AppIcon, Shortcut};
 use jnana_ui::intent::Intent;
-use jnana_ui::system::{IconButton, SectionHeader};
+use jnana_ui::system::{IconButton, SectionHeader, StatusDot, Tone};
 use uuid::Uuid;
 
 use crate::dialog::{Entry, Mode, open_connection_dialog, open_with};
@@ -621,7 +621,7 @@ impl StartView {
                 .rounded(theme.radius)
                 .bg(theme.warning.opacity(0.1))
                 .text_sm()
-                .child(div().flex_none().size(rems(0.5)).rounded_full().bg(theme.warning))
+                .child(StatusDot::new(Tone::Warning))
                 .child(div().flex_1().min_w_0().child(text))
                 .child(
                     Button::new("start-check-again")

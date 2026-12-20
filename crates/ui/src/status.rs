@@ -21,6 +21,7 @@ use std::time::Duration;
 
 use gpui_kit::component::spinner::Spinner;
 use gpui_kit::component::{ActiveTheme as _, Icon, Size, Sizable as _};
+use crate::system::{StatusDot, Tone};
 use gpui_kit::{App, Hsla, IntoElement, ParentElement as _, RenderOnce, Styled as _, Window, div, prelude::FluentBuilder as _, rems};
 
 /// Three quarters of a ring on a 16-unit grid: turned by the spinner.
@@ -347,20 +348,17 @@ impl RenderOnce for StatusMark {
     fn render(self, window: &mut Window, cx: &mut App) -> impl IntoElement {
         let theme = cx.theme();
         // The drawn mark is 7 px on the 15 px base; the slot is a 16 px square.
-        let dot = rems(0.4667);
         let ring = rems(0.5333).to_pixels(window.rem_size());
-        // Board CS2: one mark per state, the same everywhere.
+        // Board CS2: one mark per state, the same everywhere; the dot is the
+        // library's (board "dots-adoption").
         div().size_4().flex_none().flex().items_center().justify_center().map(|slot| match &self.word {
-            ConnWord::Connected => slot.child(div().size(dot).rounded_full().bg(theme.success)),
-            // 1.5px: the hollow dot's stroke is a hairline, as drawn.
-            ConnWord::NotConnected { .. } | ConnWord::WaitingForConnect => slot.child(
-                div().size(dot).rounded_full().border(gpui_kit::px(1.5)).border_color(theme.muted_foreground),
-            ),
+            ConnWord::Connected => slot.child(StatusDot::new(Tone::Success)),
+            ConnWord::NotConnected { .. } | ConnWord::WaitingForConnect => slot.child(StatusDot::new(Tone::Muted).ring()),
             ConnWord::Connecting | ConnWord::Reconnecting => {
                 slot.child(Spinner::new().icon(Icon::empty().data(RING_ARC)).color(theme.warning).with_size(Size::Size(ring)))
             }
-            ConnWord::SessionLost { .. } => slot.child(div().size(dot).rounded_full().bg(theme.danger)),
-            ConnWord::NotAnswering { .. } => slot.child(div().size(dot).rounded_full().bg(theme.warning)),
+            ConnWord::SessionLost { .. } => slot.child(StatusDot::new(Tone::Danger)),
+            ConnWord::NotAnswering { .. } => slot.child(StatusDot::new(Tone::Warning)),
             ConnWord::PasswordRefused | ConnWord::CantConnect(_) => {
                 slot.child(Icon::empty().data(CROSS).size(rems(0.6667)).text_color(theme.danger))
             }

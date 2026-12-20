@@ -1,6 +1,7 @@
 use gpui_kit::component::{ActiveTheme as _, Icon, spinner::Spinner, Sizable as _};
 use gpui_kit::{App, IntoElement, ParentElement as _, RenderOnce, Styled as _, Window, div, prelude::FluentBuilder as _};
 use jnana_ui::AppIcon;
+use jnana_ui::system::{StatusDot, Tone};
 
 use crate::ConnStatus;
 
@@ -39,12 +40,8 @@ impl RenderOnce for StatusIndicator {
             .map(|this| match &self.status {
                 _ if failed => this.child(Icon::new(AppIcon::Error).xsmall().text_color(theme.danger)),
                 ConnStatus::Connecting => this.child(Spinner::new().xsmall()),
-                ConnStatus::Connected => {
-                    this.child(div().size_2().rounded_full().bg(theme.success))
-                }
-                ConnStatus::Idle | ConnStatus::Failed(_) => {
-                    this.child(div().size_2().rounded_full().border_1().border_color(theme.muted_foreground))
-                }
+                ConnStatus::Connected => this.child(StatusDot::new(Tone::Success)),
+                ConnStatus::Idle | ConnStatus::Failed(_) => this.child(StatusDot::new(Tone::Muted).ring()),
             })
     }
 }

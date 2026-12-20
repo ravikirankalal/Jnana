@@ -67,7 +67,7 @@ pub(crate) fn header(view: &Entity<ConnectionDialog>, _: &mut Window, cx: &mut A
     let theme = cx.theme().clone();
     let note: AnyElement = match &this.kind {
         Kind::Edit { open, .. } => {
-            let (text, color) = if *open { ("Open", theme.success) } else { ("Not open", theme.muted_foreground) };
+            let text = if *open { "Open" } else { "Not open" };
             h_flex()
                 .id("open-chip")
                 .test_support()
@@ -79,12 +79,7 @@ pub(crate) fn header(view: &Entity<ConnectionDialog>, _: &mut Window, cx: &mut A
                 .font_weight(FontWeight::NORMAL)
                 .text_color(if *open { theme.foreground } else { theme.muted_foreground })
                 .when(*open, |c| c.bg(success_tint(&theme)))
-                .child(
-                    div()
-                        .size(cv(7.))
-                        .rounded_full()
-                        .map(|d| if *open { d.bg(color) } else { d.border_1().border_color(color) }),
-                )
+                .child(if *open { StatusDot::new(Tone::Success) } else { StatusDot::new(Tone::Muted).ring() })
                 .child(text)
                 .into_any_element()
         }

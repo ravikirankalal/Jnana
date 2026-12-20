@@ -88,18 +88,20 @@ impl RenderOnce for StatusDot {
     fn render(self, _: &mut Window, cx: &mut App) -> impl IntoElement {
         let color = self.color(cx);
         let ring = self.ring;
+        let dot = div().flex_none().size_2().rounded_full().map(|d| if ring { d.border_1().border_color(color) } else { d.bg(color) });
+        // A dot with neither an id nor words is plain decoration: it has no
+        // accessibility node, so many of them in a list never collide.
+        if self.id.is_none() && self.label.is_none() {
+            return dot.into_any_element();
+        }
         let id = self.id.unwrap_or_else(|| "status-dot".into());
-        div()
-            .id(id)
+        dot.id(id)
             .test_support()
-            .flex_none()
-            .size_2()
-            .rounded_full()
-            .map(|d| if ring { d.border_1().border_color(color) } else { d.bg(color) })
             .when_some(self.label, |d, label| {
                 let tip = label.clone();
                 d.aria_label(label).tooltip(move |window, cx| Tooltip::new(tip.clone()).build(window, cx))
             })
+            .into_any_element()
     }
 }
 

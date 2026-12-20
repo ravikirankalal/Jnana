@@ -192,26 +192,18 @@ pub(super) fn render_row(
     // Unsaved, then open in a tab, as on the canvas.
     let line = if dirty {
         line.trailing(
-            div()
+            jnana_ui::system::StatusDot::new(Tone::Normal)
                 .id(ElementId::Name(format!("scripts-dirty-{}", item.id).into()))
-                .flex_none()
-                .size(rems(0.4375))
-                .rounded_full()
-                .bg(theme.foreground)
-                .tooltip(|window, cx| Tooltip::new("Unsaved changes").build(window, cx)),
+                .label("Unsaved changes"),
         )
     } else {
         line
     };
     let line = if open {
         line.trailing(
-            div()
+            jnana_ui::system::StatusDot::accent()
                 .id(ElementId::Name(format!("scripts-open-{}", item.id).into()))
-                .flex_none()
-                .size_1p5()
-                .rounded_full()
-                .bg(theme.primary)
-                .tooltip(|window, cx| Tooltip::new("Open in a tab").build(window, cx)),
+                .label("Open in a tab"),
         )
     } else {
         line
