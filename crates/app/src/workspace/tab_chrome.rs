@@ -88,7 +88,7 @@ impl Workspace {
         // bar's inset goes (see render) and the sidebar toggle centres on
         // the rail's axis; Back, Forward and the tabs follow it.
         let full_screen = window.is_fullscreen();
-        let toggle = IconButton::in_bar("toggle-sidebar", AppIcon::Sidebar, sidebar_label)
+        let toggle = IconButton::in_bar_end("toggle-sidebar", AppIcon::Sidebar, sidebar_label)
             .pressed(self.show_sidebar)
             .shortcut(Box::new(ToggleSidebar), None)
             .on_click(self.listener_for(ShellCommand::ToggleSidebar, cx));
@@ -106,7 +106,7 @@ impl Workspace {
                 }
             })
             .child(
-                IconButton::in_bar("navigate-back", AppIcon::Back, "Back")
+                IconButton::in_bar_end("navigate-back", AppIcon::Back, "Back")
                     .tooltip("Back to the previous tab")
                     .named("Back")
                     .shortcut(Box::new(NavigateBack), None)
@@ -114,7 +114,7 @@ impl Workspace {
                     .on_click(self.listener_for(ShellCommand::NavigateBack, cx)),
             )
             .child(
-                IconButton::in_bar("navigate-forward", AppIcon::Forward, "Forward")
+                IconButton::in_bar_end("navigate-forward", AppIcon::Forward, "Forward")
                     .tooltip("Forward to the next tab")
                     .named("Forward")
                     .shortcut(Box::new(NavigateForward), None)
@@ -137,6 +137,9 @@ impl Workspace {
             .flex_initial()
             .min_w_0()
             .max_w(room)
+            // A hard bound: nothing inside draws past the strip's right
+            // edge, whatever was measured.
+            .overflow_x_hidden()
             .h_full()
             // The tabs stand on the title bar's bottom hairline (canvas
             // 6.16): bottom-aligned and lowered over its 1px row, so the
@@ -156,7 +159,7 @@ impl Workspace {
             .children(self.render_bar_end(cx))
             .child(self.render_tab_bar_commands(cx))
             .child(
-                IconButton::in_bar("preferences", AppIcon::Preferences, "Preferences")
+                IconButton::in_bar_end("preferences", AppIcon::Preferences, "Preferences")
                     .tooltip("Preferences…")
                     .shortcut(Box::new(OpenPreferences), None)
                     .on_click(self.listener_for(ShellCommand::Preferences, cx)),
@@ -298,7 +301,7 @@ impl Workspace {
             .gap_0p5()
             .px_2()
             .child(
-                IconButton::in_bar("toggle-details", AppIcon::Inspector, "Table details")
+                IconButton::in_bar_end("toggle-details", AppIcon::Inspector, "Table details")
                     .pressed(self.show_inspector)
                     .shortcut(Box::new(ToggleDetails), None)
                     .on_click(self.listener_for(ShellCommand::ToggleDetails, cx)),
@@ -324,7 +327,7 @@ impl Workspace {
                 .items_center()
                 .px_1()
                 .child(
-                    IconButton::in_bar("new-tab", AppIcon::Add, "Pick a connection")
+                    IconButton::in_bar_end("new-tab", AppIcon::Add, "Pick a connection")
                         .shortcut(Box::new(NewConnection), None)
                         .on_click(cx.listener(|this, _, window, cx| this.open_connections_palette(window, cx))),
                 )
@@ -514,7 +517,7 @@ impl Workspace {
             .ml_2()
             .px_1()
             .child(
-                IconButton::in_bar("new-tab", AppIcon::Add, "New query tab")
+                IconButton::in_bar_end("new-tab", AppIcon::Add, "New query tab")
                     .shortcut(Box::new(NewTab), None)
                     .on_click(self.listener_for(ShellCommand::NewTab, cx)),
             )
@@ -528,6 +531,11 @@ impl Workspace {
         TabBar::new(ElementId::Name(format!("documents-{}", conn_id).into()))
             // Large tabs: 36px in the 38px bar (decision 9).
             .large()
+            // May shrink below its tabs: a flex item's automatic minimum is
+            // its min-content, and the kit's scrolling list inside still
+            // counts every tab there, so without this the bar kept its
+            // whole width and drew past the strip, under the bar's end.
+            .min_w_0()
             .track_scroll(&self.query_tabs_scroll)
             .when_some(pinned_scratch, |bar, scratch| bar.prefix(scratch))
             .when_some(bar_selected, |bar, ix| bar.selected_index(ix))

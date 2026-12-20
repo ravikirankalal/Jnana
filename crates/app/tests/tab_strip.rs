@@ -46,6 +46,11 @@ fn assert_strip_ends_before_the_bar_end(ui: &Ui, cx: &mut TestAppContext, what: 
         let strip = window.find("tab-strip").bounds();
         let end = window.find("bar-end").bounds();
         assert!(strip.right() <= end.left(), "{what}: the strip {strip:?} ends before the bar's end {end:?}");
+        // What the strip holds stays inside it too: the "+ ▾" at the tab
+        // bar's end sit left of the bar's end (a tab bar that kept its
+        // whole width pushed them past it).
+        let (plus, more) = (window.find("new-tab").bounds(), window.find("new-tab-menu").bounds());
+        assert!(plus.right() <= end.left() && more.right() <= end.left(), "{what}: + {plus:?} and ▾ {more:?} end before the bar's end {end:?}");
     });
 }
 
@@ -100,16 +105,18 @@ fn a_terminal_keeps_its_name_when_another_closes(cx: &mut TestAppContext) {
 }
 
 #[gpui_kit::test]
-fn the_new_tab_button_slides_its_label_out(cx: &mut TestAppContext) {
+fn no_button_on_the_top_bar_slides_its_label_out(cx: &mut TestAppContext) {
     let ui = boot(cx);
     ui.settle_connection(cx);
     open_tables(&ui, cx, 30);
     resize(&ui, cx, 900.);
-    let rest = ui.look(cx, |window, _| window.find("new-tab").bounds());
-    ui.act(cx, |window, cx| window.hover("new-tab", cx));
-    cx.executor().advance_clock(Duration::from_millis(400));
-    settle(&ui, cx);
-    let out = ui.look(cx, |window, _| window.find("new-tab").bounds());
-    assert!(out.size.width > rest.size.width, "the label slid out: {rest:?} then {out:?}");
-    assert_strip_ends_before_the_bar_end(&ui, cx, "with the label out");
+    for id in ["toggle-sidebar", "navigate-back", "navigate-forward", "new-tab", "tab-list", "tab-more", "toggle-details", "preferences"] {
+        let rest = ui.look(cx, |window, _| window.find(id).bounds());
+        ui.act(cx, |window, cx| window.hover(id, cx));
+        cx.executor().advance_clock(Duration::from_millis(400));
+        settle(&ui, cx);
+        let out = ui.look(cx, |window, _| window.find(id).bounds());
+        assert_eq!(out.size.width, rest.size.width, "{id} keeps its size on hover: {rest:?} then {out:?}");
+    }
+    assert_strip_ends_before_the_bar_end(&ui, cx, "after the hovers");
 }
