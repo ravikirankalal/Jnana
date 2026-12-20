@@ -96,7 +96,7 @@ fn query(cx: &App) -> AnyElement {
     // (text, highlights as byte ranges), one entry per line of the statement.
     let sql: [(&str, Vec<(std::ops::Range<usize>, HighlightStyle)>); 3] = [
         ("UPDATE refunds SET status = 'closed'", vec![(0..6, keyword), (15..18, keyword), (28..36, string)]),
-        ("WHERE opened_on < '2026-01-01' AND amount < 20", vec![(0..5, keyword), (20..30, string), (32..35, keyword), (45..47, number)]),
+        ("WHERE opened_on < '2026-01-01' AND amount < 20", vec![(0..5, keyword), (18..30, string), (31..34, keyword), (44..46, number)]),
         ("RETURNING id, status, amount;", vec![(0..9, keyword)]),
     ];
     v_flex()
@@ -126,11 +126,11 @@ fn result(cx: &App) -> AnyElement {
     let line_h = theme.mono_font_size * (20. / 13.);
     // (text, spans) per result line: the header, a rule, three rows, the count.
     let rows: Vec<(String, Vec<(std::ops::Range<usize>, HighlightStyle)>)> = vec![
-        (" id   | status | amount".to_string(), vec![(0..22, head)]),
+        (" id   | status | amount".to_string(), vec![(0..23, head)]),
         ("------+--------+--------".to_string(), vec![(0..24, faint)]),
-        (" 1042 | closed |   12.50".to_string(), vec![(1..5, number), (8..14, string), (17..22, number)]),
-        (" 1043 | closed |    8.00".to_string(), vec![(1..5, number), (8..14, string), (17..22, number)]),
-        (" 1051 | closed |   19.99".to_string(), vec![(1..5, number), (8..14, string), (17..22, number)]),
+        (" 1042 | closed |   12.50".to_string(), vec![(1..5, number), (8..14, string), (17..24, number)]),
+        (" 1043 | closed |    8.00".to_string(), vec![(1..5, number), (8..14, string), (17..24, number)]),
+        (" 1051 | closed |   19.99".to_string(), vec![(1..5, number), (8..14, string), (17..24, number)]),
         ("(3 rows)".to_string(), vec![]),
     ];
     v_flex()
