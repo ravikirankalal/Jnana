@@ -36,14 +36,15 @@
 //! strip by one page toward the indicator, so the hidden tabs come into view.
 //! The count then changes.
 
+use gpui_kit::component::button::Button;
 use gpui_kit::component::label::Label;
 use gpui_kit::component::{ActiveTheme as _, h_flex, v_flex};
 use gpui_kit::{
-    AnyElement, App, InteractiveElement as _, IntoElement, ParentElement as _, SharedString, Styled as _, TestSupportExt as _, Window, div,
+    AnyElement, App, InteractiveElement as _, IntoElement, ParentElement as _, Role, SharedString, StatefulInteractiveElement as _, Styled as _, TestSupportExt as _, Window, div,
     prelude::FluentBuilder as _, rems,
 };
 use jnana_ui::system::{Chip, IconButton, SectionHeader};
-use jnana_ui::{ACTIVE_TAB_LINE, AppIcon, TAB_HEIGHT, TabKind, tab_kind_icon, tab_label, tab_prefix};
+use jnana_ui::{ACTIVE_TAB_LINE, AppIcon, TAB_HEIGHT, TabKind, tab_close_button, tab_kind_icon, tab_label, tab_prefix};
 
 use crate::{Board, EntryPoint};
 
@@ -70,8 +71,9 @@ pub const TABS_OVERFLOW: Board = Board {
 const TITLES: [&str; 9] = ["customers", "orders", "order_items", "products", "shipments", "invoices", "payments", "refunds", "audit_log"];
 /// How many tabs' width the strip shows (four and a half).
 const VIEW_TABS: f32 = 4.5;
-/// One tab stand-in's width, in rem.
-const TAB_REMS: f32 = 8.;
+/// One tab stand-in's width, in rem (about 140 px: room for a title and, on
+/// the front tab, its close button).
+const TAB_REMS: f32 = 9.5;
 
 /// The tabs not whole in view on each side, from the scroll offset in tab
 /// widths: `(left, right)`.
@@ -81,7 +83,11 @@ fn hidden(offset: f32, total: usize) -> (usize, usize) {
     (left, right)
 }
 
-fn tab(title: &'static str, front: bool, cx: &App) -> AnyElement {
+/// A tab as the strip draws it: the 12 px inset and the icon (the prefix,
+/// which takes 8 px back), a 4 px gap, then the kit's 16 px title padding, so
+/// the title starts 20 px after the icon's box. The front tab's close button
+/// follows its title; the others have none (it shows on hover, over the end).
+fn tab(scope: &str, title: &'static str, front: bool, cx: &App) -> AnyElement {
     let theme = cx.theme();
     div()
         .relative()
@@ -90,8 +96,12 @@ fn tab(title: &'static str, front: bool, cx: &App) -> AnyElement {
         .h(TAB_HEIGHT)
         .flex()
         .items_center()
+        .overflow_hidden()
         .child(tab_prefix(tab_kind_icon(AppIcon::Table, TabKind::Table, front, cx)))
-        .child(tab_label(title))
+        .child(div().flex_none().ml(rems(20. / 15.)).child(tab_label(title)))
+        .when(front, |tab| {
+            tab.child(div().flex_none().ml_1().child(tab_close_button(Button::new(SharedString::from(format!("{scope}-close"))).accessibility_label("Close tab"), AppIcon::Close)))
+        })
         // The front tab's line along its foot.
         .when(front, |tab| tab.child(div().absolute().bottom_0().left_0().right_0().h(ACTIVE_TAB_LINE).bg(theme.primary)))
         .into_any_element()
@@ -99,12 +109,21 @@ fn tab(title: &'static str, front: bool, cx: &App) -> AnyElement {
 
 /// The edge fade: the bar's colour at rising strength in four steps, over
 /// the strip's last (or first) rem and a half.
-fn fade(at_right: bool, cx: &App) -> AnyElement {
+fn fade(id: &SharedString, at_right: bool, cx: &App) -> AnyElement {
     let bar = cx.theme().title_bar;
     let steps = [0.25, 0.5, 0.75, 0.95];
     let ordered: Vec<f32> = if at_right { steps.to_vec() } else { steps.iter().rev().copied().collect() };
     let row = h_flex().h_full().children(ordered.into_iter().map(|a| div().h_full().w(rems(0.5)).bg(bar.opacity(a))));
-    let placed = div().absolute().top_0().bottom_0();
+    // Not silent: the edge says what it means.
+    let side = if at_right { "right" } else { "left" };
+    let placed = div()
+        .id(SharedString::from(format!("{id}-fade-{side}")))
+        .test_support()
+        .role(Role::Label)
+        .aria_label(format!("tabs hidden to the {side}"))
+        .absolute()
+        .top_0()
+        .bottom_0();
     if at_right { placed.right_0().child(row).into_any_element() } else { placed.left_0().child(row).into_any_element() }
 }
 
@@ -128,15 +147,25 @@ fn strip(id: &str, offset: f32, option: Indicator, cx: &App) -> AnyElement {
         .top_0()
         .bottom_0()
         .left(rems(-offset * TAB_REMS))
-        .children(TITLES.iter().enumerate().map(|(i, t)| tab(t, i == front, cx)));
+        .children(TITLES.iter().enumerate().map(|(i, t)| tab(&format!("{id}-tab{i}"), t, i == front, cx)));
     let scrolling = div().relative().flex_none().w(rems(VIEW_TABS * TAB_REMS)).h(TAB_HEIGHT).overflow_hidden().child(tabs);
     let scrolling = scrolling
-        .when(option == Indicator::Fade && left > 0, |s| s.child(fade(false, cx)))
-        .when(option == Indicator::Fade && right > 0, |s| s.child(fade(true, cx)));
+        .when(option == Indicator::Fade && left > 0, |s| s.child(fade(&id, false, cx)))
+        .when(option == Indicator::Fade && right > 0, |s| s.child(fade(&id, true, cx)));
     let more = |n: usize, side: &str| format!("{n} more {} to the {side}", if n == 1 { "tab" } else { "tabs" });
     // B: a chip with the count, only on a side that has hidden tabs.
     let chip = |n: usize, side: &'static str, word: String| -> Option<AnyElement> {
-        (n > 0).then(|| Chip::new(SharedString::from(format!("{id}-{side}")), word).tooltip(more(n, side)).on_click(|_, _, _| {}).into_any_element())
+        (n > 0).then(|| {
+            // Named for a screen reader: the chip's words alone ("3 ›") do
+            // not say what they count.
+            div()
+                .id(SharedString::from(format!("{id}-{side}-label")))
+                .test_support()
+                .role(Role::Label)
+                .aria_label(more(n, side))
+                .child(Chip::new(SharedString::from(format!("{id}-{side}")), word).tooltip(more(n, side)).on_click(|_, _, _| {}))
+                .into_any_element()
+        })
     };
     let left_edge = chip(left, "left", format!("\u{2039} {left}"));
     let right_edge = chip(right, "right", format!("{right} \u{203A}"));
