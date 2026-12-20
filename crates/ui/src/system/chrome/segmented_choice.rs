@@ -2,7 +2,9 @@
 //! tab bar as Jnana draws it (board "bands-notes-segments", 19 Dec 2026): a
 //! muted track with the chosen option raised on it. Options are words, or an
 //! icon with the words as its name (Pills | SQL). It is as wide as its
-//! options; `fill()` makes it span the row, sharing the spare width.
+//! options; `fill()` makes it span the row, sharing the spare width. Its
+//! `<id>-value` node says which option is chosen ("Grid selected, of Grid,
+//! Raw"), which the kit's tab bar does not.
 //!
 //! One look for the dialog's forms (Engine, Environment), the table bar's
 //! Pills | SQL, the filter popover's All of | Any of and the terminal's
@@ -17,7 +19,8 @@ use std::rc::Rc;
 
 use gpui_kit::component::tab::{Tab, TabBar};
 use gpui_kit::component::{Icon, h_flex};
-use gpui_kit::{App, IntoElement, ParentElement as _, RenderOnce, SharedString, Styled as _, Window};
+use gpui_kit::base::TestSupportExt as _;
+use gpui_kit::{App, InteractiveElement as _, IntoElement, ParentElement as _, RenderOnce, Role, SharedString, StatefulInteractiveElement as _, Styled as _, Window, div, prelude::FluentBuilder as _};
 
 type OnChange = Rc<dyn Fn(usize, &mut Window, &mut App)>;
 
@@ -62,6 +65,11 @@ impl RenderOnce for SegmentedChoice {
     fn render(self, _: &mut Window, _: &mut App) -> impl IntoElement {
         let fill = self.fill;
         let on_change = self.on_change;
+        // Which option is chosen, for assistive tech and the live tree: the
+        // kit's tab bar names its options but not its selection.
+        let words: Vec<SharedString> = self.options.iter().map(|(label, _)| label.clone()).collect();
+        let said = format!("{} selected, of {}", words.get(self.selected).map(SharedString::as_ref).unwrap_or(""), words.iter().map(SharedString::as_ref).collect::<Vec<_>>().join(", "));
+        let value_id = SharedString::from(format!("{}-value", self.id));
         let bar = TabBar::new(SharedString::from(self.id))
             .segmented()
             .selected_index(self.selected)
@@ -75,13 +83,14 @@ impl RenderOnce for SegmentedChoice {
                 // The words never clip; a filled row shares what is left.
                 if fill { tab.flex_grow_1().flex_shrink_0() } else { tab.flex_shrink_0() }
             }));
-        if fill { bar.w_full().into_any_element() } else { h_flex().child(bar).into_any_element() }
+        let inner = if fill { bar.w_full().into_any_element() } else { h_flex().child(bar).into_any_element() };
+        div().id(value_id).test_support().role(Role::Label).aria_label(said).when(fill, |d| d.w_full()).child(inner)
     }
 }
 
 #[cfg(test)]
 mod tests {
-    use gpui_kit::test::TestQueryExt as _;
+    use gpui_kit::test::{TestQueryExt as _, TestWindowExt as _};
     use gpui_kit::{AnyElement, TestAppContext};
 
     use super::*;
@@ -103,6 +112,15 @@ mod tests {
         let fill = harness::mount(cx, |_, _| choice(true));
         let fill_width = harness::look(cx, fill, |window, _| window.find_by_label("Any of").bounds().right() - window.find_by_label("All of").bounds().left());
         assert!(fill_width > fit_width, "filled shares the row's spare width");
+    }
+
+    /// The tree says which option is chosen.
+    #[gpui_kit::test]
+    fn the_chosen_option_is_named_in_the_tree(cx: &mut TestAppContext) {
+        let window = harness::mount(cx, |_, _| choice(false));
+        harness::look(cx, window, |window, _| {
+            assert_eq!(window.find("choice-value").label(), Some("Any of selected, of All of, Any of"));
+        });
     }
 
     #[gpui_kit::test]

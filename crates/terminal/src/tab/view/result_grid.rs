@@ -46,6 +46,14 @@ impl TerminalTab {
     /// drops the ones no block wants. Blocks drawn as spacers wait.
     pub(super) fn mount_grids(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         let Some(factory) = cx.try_global::<ResultGridFactory>().cloned() else { return };
+        // Building a grid and drawing it first takes the UI thread for a
+        // while (about 200 ms measured, 20 Dec). While a statement runs, its
+        // answer waits for the UI thread, so that time would read as the
+        // server's ("N ms fetching"). So no grid is mounted during a run;
+        // the block shows its printed result until the terminal is idle.
+        if self.running.is_some() {
+            return;
+        }
         let spacers = self.offscreen_spacers();
         let wanted: Vec<u64> = self
             .blocks
