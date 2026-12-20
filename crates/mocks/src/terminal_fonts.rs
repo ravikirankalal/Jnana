@@ -4,8 +4,9 @@
 //! `terminal-line`) in its own faces; only the fonts and sizes differ.
 //!
 //! Inter and JetBrains Mono ship with the app. The other families are the
-//! Mac's own (SF, Menlo, Avenir Next, Georgia): they are on every Mac but not
-//! on Linux, where GPUI substitutes another face, so judge this board on the Mac.
+//! Mac's own (the system SF and SF Mono, by their internal names `.SystemUIFont`
+//! and `.SF NS Mono`; Menlo, Avenir Next, Georgia): not on Linux, where GPUI
+//! substitutes another face, so judge this board on the Mac.
 //!
 //! Not here: the block's layout (`terminal_line.rs`), the app's font setting.
 
@@ -72,11 +73,11 @@ fn fonts(_: &mut Window, cx: &mut App) -> AnyElement {
     let c = Faces {
         name: face(".SystemUIFont", 0.875),
         reason: face(".SystemUIFont", 0.8125),
-        time: face("SF Mono", 0.6875),
-        query: face("SF Mono", 13.5 / 13.),
+        time: face(".SF NS Mono", 0.6875),
+        query: face(".SF NS Mono", 13.5 / 13.),
         result: face("Menlo", 12. / 13.),
     };
-    let c = option("tf-c", "tf-c-block", "C  The Mac's own", format!("SF {} · {}  /  SF Mono times 11 · statement {}  /  Menlo result {}", ui(0.875), ui(0.8125), px(13.5 / 13.), px(12. / 13.)), &c, cx);
+    let c = option("tf-c", "tf-c-block", "C  The Mac's own", format!("SF {} · {}  /  SF Mono (system) times 11 · statement {}  /  Menlo result {}", ui(0.875), ui(0.8125), px(13.5 / 13.), px(12. / 13.)), &c, cx);
     let d = Faces {
         name: face("Avenir Next", 0.9),
         reason: face("Georgia", 0.8125),
