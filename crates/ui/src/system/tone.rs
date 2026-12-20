@@ -34,7 +34,8 @@ pub enum Tone {
     Danger,
     /// News that is not a warning (Reconnected).
     Info,
-    /// The agent: its name, its thread, its strip.
+    /// The agent: its name, its thread, its strip. Its ink is `Accent::Agent`
+    /// (violet), not the theme's primary.
     Agent,
 }
 
@@ -52,7 +53,7 @@ impl Tone {
             Tone::Warning => theme.warning,
             Tone::Danger => theme.danger,
             Tone::Info => theme.info,
-            Tone::Agent => theme.primary,
+            Tone::Agent => crate::Accent::Agent.color(cx),
         }
     }
 
@@ -165,7 +166,8 @@ mod tests {
         setup(cx);
         cx.update(|cx| {
             let theme = cx.theme().clone();
-            assert_eq!(Tone::Agent.fg(cx), theme.primary);
+            assert_eq!(Tone::Agent.fg(cx), crate::Accent::Agent.color(cx));
+            assert_ne!(Tone::Agent.fg(cx), theme.primary, "the agent has a colour of its own");
             assert_eq!(Tone::Info.fg(cx), theme.info);
             assert_eq!(Tone::Danger.fg(cx), theme.danger);
             assert_eq!(Tone::Muted.fg(cx), theme.muted_foreground);

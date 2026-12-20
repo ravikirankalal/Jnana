@@ -30,9 +30,9 @@ pub const IDENTITY_COLORS: Board = Board {
     phase: "25",
     title: "A colour of its own for you and for the agent",
     note: "Top: every colour that already means something, with its hue in degrees (the theme's own tones, then the fixed accents). Today the agent is the theme's primary blue (shared with buttons and selection) and you are muted grey. Below: sixteen candidates around the colour wheel (and one neutral, Sand), each shown on the person mark and the agent mark in its colour, with the nearest taken colour and the hue distance to it. Pick one for you and one for the agent (any two, they are listed independently); the two must also differ from each other. \
-           What to look at: the distance (under 25° reads as the same colour at a glance; the board marks those with a warning), and the marks themselves at icon size. The ink is never the only signal: the marks keep their glyphs and labels. \
+           What to look at: the distance (the wheel is full: only one gap, 95°–137°, is 25° clear of every colour in use, so almost any pick shares a hue with something; you said the rest can change later, so pick freely and the colour it shares a hue with moves or merges afterwards; the board marks those, informationally), and the marks themselves at icon size. The ink is never the only signal: the marks keep their glyphs and labels. \
            Bottom: eight glyphs for the agent (today's Bot first), each at the mark's size and at 1.5 rem, in the ink, with what it says; the colour is chosen above, the glyph here, independently. \
-           Decision for approval: which candidate is You and which is the Agent; the light theme's version of each is derived to keep the same hue and contrast (the board shows the current theme's; the other renders with the light run). Once approved, the two become `Accent::You` and `Accent::Agent`, replace the muted grey and the primary blue on every person and agent mark, and a theme test keeps their hue 25° or more from every other meaning.",
+           Decision made: You = Emerald (dark 0x5BD68B, light 0x1A7F43), Agent = Violet (dark 0xA58CFF, light 0x5B38C9), and the agent's glyph is Sparkles. They are now `Accent::You` and `Accent::Agent`, replace the muted grey and the primary blue on the person and agent marks (and `Tone::Agent`), and a test keeps the two 25° or more apart; the candidates stay here for reference.",
     entry_points: OPENS,
     size: (760., 1700.),
     root: "identity-colors",
@@ -138,7 +138,7 @@ fn candidate_row(c: &Candidate, cx: &App) -> AnyElement {
         .child(Icon::new(AppIcon::Agent).size(rems(1.)).text_color(color))
         .child(swatch(color))
         .child(div().flex_none().w(rems(3.)).text_xs().text_color(theme.muted_foreground).child(format!("{:.0}°", degrees(color))))
-        .child(div().flex_1().text_xs().text_color(if close { theme.warning } else { theme.muted_foreground }).child(format!("nearest: {nearest}, {gap:.0}° away{}", if close { " (too close)" } else { "" })))
+        .child(div().flex_1().text_xs().text_color(if close { theme.warning } else { theme.muted_foreground }).child(format!("nearest: {nearest}, {gap:.0}° away{}", if close { format!(" (shares a hue with {nearest}, which could change)") } else { String::new() })))
         .into_any_element()
 }
 

@@ -1,7 +1,8 @@
 //! AgentMark and YouMark: who ran it, as a bare glyph (phase 21 canvas, GL
 //! board, the user's rule): no box, badge, border or fill behind it. An
-//! agent is the bot glyph in the one agent colour (lapis), the user a
-//! person glyph in muted ink; the name beside the mark tells agents apart.
+//! agent is the sparkles glyph in the one agent colour (`Accent::Agent`,
+//! violet), the user a person glyph in `Accent::You` (emerald); the name
+//! beside the mark tells agents apart.
 //! Both default to 16 px and follow the icons around them with
 //! `.xsmall()` (12) or `.small()` (14).
 
@@ -67,7 +68,7 @@ impl RenderOnce for AgentMark {
     }
 }
 
-/// The user's mark: the bare person glyph in muted ink.
+/// The user's mark: the bare person glyph in `Accent::You` (emerald).
 #[derive(IntoElement)]
 pub struct YouMark {
     id: SharedString,
@@ -89,7 +90,7 @@ impl Sizable for YouMark {
 
 impl RenderOnce for YouMark {
     fn render(self, _: &mut Window, cx: &mut App) -> impl IntoElement {
-        let ink = cx.theme().muted_foreground;
+        let ink = crate::Accent::You.color(cx);
         h_flex()
             .id(self.id.clone())
             .role(Role::Image)
@@ -157,7 +158,7 @@ mod tests {
                     "{id}: the glyph's size ({want} px), no padding or badge; got {w} × {h}"
                 );
             }
-            assert_ne!(Tone::Agent.fg(cx), cx.theme().muted_foreground, "lapis bot, muted person");
+            assert_ne!(Tone::Agent.fg(cx), crate::Accent::You.color(cx), "violet agent, emerald person");
         });
     }
 }
