@@ -104,15 +104,24 @@ impl TerminalTab {
         if self.expanded_blocks.contains(&id) { SHOW_ALL_LIMIT } else { RESULT_ROWS }
     }
 
+    /// How many rows of a finished Grid result stay undrawn after "Show all":
+    /// `Some` for an expanded result of more than [`SHOW_ALL_LIMIT`] rows. It
+    /// depends only on the block (not on a grid being mounted), so the line
+    /// that says so is drawn whenever the rows are cut, and the printed
+    /// lines that stand in for an unmounted grid stop at the same row.
+    pub(super) fn rows_cut(&self, block: &Block) -> Option<usize> {
+        let rows = block.table.as_ref()?.rows.len();
+        (rows > SHOW_ALL_LIMIT && self.expanded_blocks.contains(&block.id) && !block.is_running() && self.result_view(block) == ShowAs::Grid)
+            .then(|| rows - SHOW_ALL_LIMIT)
+    }
+
     /// After "Show all" on a result of more than [`SHOW_ALL_LIMIT`] rows: the
     /// line that says the grid stops there, and where the rest is.
     pub(super) fn result_capped(&self, block: &Block, cx: &Context<Self>) -> Option<AnyElement> {
-        let rows = block.table.as_ref()?.rows.len();
-        if rows <= SHOW_ALL_LIMIT || !self.expanded_blocks.contains(&block.id) || !self.result_bar_shown(block, cx) || self.result_view(block) != ShowAs::Grid {
-            return None;
-        }
+        let cut = self.rows_cut(block)?;
+        let rows = SHOW_ALL_LIMIT + cut;
         let theme = cx.theme();
-        let words = format!("Showing the first {SHOW_ALL_LIMIT} of {rows} rows. Select the block and choose Open in grid for all of them.");
+        let words = format!("Showing the first {SHOW_ALL_LIMIT} of {rows} rows; the other {cut} are not shown here. Select the block and choose Open in grid for all of them.");
         Some(
             h_flex()
                 .id(("terminal-block-capped", block.id))
@@ -209,7 +218,10 @@ impl TerminalTab {
         let id = block.id;
         let grid = self.result_view(block) == ShowAs::Grid;
         let rows = block.table.as_ref().map_or(0, |t| t.rows.len());
-        let count = format!("{rows} row{}", if rows == 1 { "" } else { "s" });
+        let mut count = format!("{rows} row{}", if rows == 1 { "" } else { "s" });
+        if let Some(cut) = self.rows_cut(block) {
+            count = format!("{rows} rows · first {SHOW_ALL_LIMIT} shown, {cut} not");
+        }
         let tab = cx.weak_entity();
         h_flex()
             .id(("terminal-block-result-bar", id))

@@ -634,6 +634,47 @@ fn show_all_never_promises_rows_the_grid_will_not_draw(cx: &mut TestAppContext) 
     tab.read_with(cx, |t, _| assert_eq!(t.rows_drawn(ids[2]), 500, "after the click: 500, never 1,200"));
 }
 
+/// A result of over 500 rows always says what is not shown: before "Show
+/// all" through the button's words, after it through the line under the
+/// grid, whether or not a grid is mounted. Written, not run.
+#[gpui_kit::test]
+fn a_result_over_the_limit_always_says_which_rows_are_not_shown(cx: &mut TestAppContext) {
+    let (window, tab) = open_tab(cx);
+    let id = tab.update(cx, |t, cx| {
+        t.blocks.clear();
+        push_result(t, 1200, cx);
+        t.blocks[0].id
+    });
+    let label = |cx: &mut TestAppContext, name: String| {
+        cx.update_window(window, |_, window, cx| {
+            window.render_frame(cx);
+            window.try_find(ElementId::from(gpui_kit::SharedString::from(name.clone()))).map(|_| ())
+        })
+        .expect("the test window is open")
+        .is_some()
+    };
+    // Not expanded: the button, no cut line.
+    assert!(label(cx, format!("terminal-block-show-all-{id}")));
+    tab.read_with(cx, |t, _| assert!(!t.expanded_blocks.contains(&id), "no cut line before Show all"));
+    tab.read_with(cx, |t, _| assert_eq!(t.rows_cut(&t.blocks[0]), None));
+    // Expanded: no button, the line says 500 of 1200 and the 700 left out.
+    tab.update(cx, |t, cx| {
+        t.expanded_blocks.insert(id);
+        cx.notify();
+    });
+    assert!(!label(cx, format!("terminal-block-show-all-{id}")));
+    tab.read_with(cx, |t, _| {
+        assert_eq!(t.rows_cut(&t.blocks[0]), Some(700));
+        assert_eq!(t.rows_drawn(id), super::result_grid::SHOW_ALL_LIMIT);
+    });
+    cx.update_window(window, |_, window, cx| {
+        window.render_frame(cx);
+        let said = window.find(ElementId::NamedInteger("terminal-block-capped".into(), id)).label().map(str::to_string).unwrap_or_default();
+        assert!(said.starts_with("Showing the first 500 of 1200 rows; the other 700 are not shown here"), "{said}");
+    })
+    .expect("the test window is open");
+}
+
 /// Average time of `n` frames, each a fresh render of the whole tab;
 /// then the one frame the last render asked for, if it asked (the
 /// platform delivers it right after: a spacer found on screen asks).

@@ -664,6 +664,10 @@ impl TerminalTab {
         let more_hidden = self.rows_hidden(block);
         let (visible, hidden) = if more_hidden.is_some() {
             (&visible[..visible.len().min(result_grid::RESULT_ROWS)], 0)
+        } else if self.rows_cut(block).is_some() {
+            // Expanded past the grid's limit: the printed stand-in stops at
+            // the same row, under the same "not shown" line.
+            (&visible[..visible.len().min(result_grid::SHOW_ALL_LIMIT)], 0)
         } else {
             (visible, hidden)
         };
