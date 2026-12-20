@@ -29,9 +29,10 @@ pub const ROWS: Board = Board {
     note: "Top, the current connection's header, then the panel's rows, all on the same three lines. (1) The engine mark of each connection (PostgreSQL, MySQL, MariaDB, Oracle) stands at the left, in its brand colour, in the header and in every row. (2) The names start on one line, with the environment word (Development, Staging, Production) after each in its colour. (3) The right edge holds one column: the header's ▾ and, in the rows, the green dot of a live connection, centred in the same width. A closed connection leaves that column empty. \
            The header is two lines, nothing centred on the pair: the engine mark, the name, the environment word and the ▾ sit on its first line (the mark and the ▾ belong to that line, not to the middle of the header); the second line starts on the text line and ends with the dot, both right-edge marks (▾ and dot) in the same column as the rows' dots. Its second line gives the URL (user, host, port, database) on the text line, then, only when something is wrong, the state in words; under the ▾, at the right edge, the same state dot the rows use (green when connected, with no words: the dot is enough; an ochre ring while the connection is lost and being retried, and then the words say what is happening and, when the user can act, the one action). The header is shared by every panel, so it stands the same over Connections (top, connected) and over Database, Scripts and Agent (below: the Database panel with the connection lost). \
            Under the header, each panel keeps its own title row, as the real app draws it: Connections with Filter, New connection, New group and Look for databases; Database with Filter and Refresh. The bar sits on the same three lines: its title starts on the left line (the marks' column) and its last button's glyph is centred on the right line (the dots' column). (Drawn here as a static look-alike of the panel bar, since the real one holds a live filter field.) \
+           Below Connections: the Database panel (connection lost, as before) with its sections: Favorites (exists today, the first folder of the tree), Frequently opened (NEW: the tables and views the user opened most this month, with the number of opens), then Tables and Views of the schema, each row with its mark on the left line, the name on the text line, its count at the right. Then the Scripts panel (connected): the open Scratch script and the connection's script folders with their .sql files, on the same lines; its title row carries Filter, Add folder and Refresh as today. \
            Changed from today: the state dot moves from the left (beside the mark) to the right edge; the header gains its second line. The rail is the plain panel buttons, as today.",
     entry_points: OPENS,
-    size: (340., 800.),
+    size: (340., 1500.),
     root: "connections-rows",
     render: rows,
 };
@@ -174,9 +175,59 @@ fn database_panel(cx: &App) -> AnyElement {
             v_flex()
                 .p_2()
                 .gap_px()
+                .child(labelled("cr-db-fav-group", "Favorites", SectionHeader::new("cr-db-fav", "Favorites")))
+                .child(item("cr-db-fav-orders", "orders", AppIcon::Table, "12,408", "rows", theme.muted_foreground))
+                .child(item("cr-db-fav-customers", "customers", AppIcon::Table, "3,271", "rows", theme.muted_foreground))
+                .child(div().h(rems(0.5)))
+                .child(labelled("cr-db-freq-group", "Frequently opened", SectionHeader::new("cr-db-freq", "Frequently opened").meta("this month")))
+                .child(item("cr-db-freq-refunds", "refunds", AppIcon::Table, "38", "opens", theme.muted_foreground))
+                .child(item("cr-db-freq-order-totals", "order_totals", AppIcon::View, "21", "opens", theme.muted_foreground))
+                .child(item("cr-db-freq-payments", "payments", AppIcon::Table, "14", "opens", theme.muted_foreground))
+                .child(div().h(rems(0.5)))
                 .child(labelled("cr-db-tables-group", "Tables, schema public", SectionHeader::new("cr-db-tables", "Tables").meta("public")))
-                .child(labelled("cr-db-orders-row", "orders, 12,408 rows", ListRow::new("cr-db-orders", "orders").meta(["12,408"]).leading(Icon::new(AppIcon::Table).small().text_color(theme.muted_foreground))))
-                .child(labelled("cr-db-refunds-row", "refunds, 1,094 rows", ListRow::new("cr-db-refunds", "refunds").meta(["1,094"]).leading(Icon::new(AppIcon::Table).small().text_color(theme.muted_foreground)))),
+                .child(item("cr-db-orders", "orders", AppIcon::Table, "12,408", "rows", theme.muted_foreground))
+                .child(item("cr-db-refunds", "refunds", AppIcon::Table, "1,094", "rows", theme.muted_foreground))
+                .child(item("cr-db-customers", "customers", AppIcon::Table, "3,271", "rows", theme.muted_foreground))
+                .child(div().h(rems(0.5)))
+                .child(labelled("cr-db-views-group", "Views, schema public", SectionHeader::new("cr-db-views", "Views").meta("public")))
+                .child(item("cr-db-order-totals", "order_totals", AppIcon::View, "", "", theme.muted_foreground)),
+        )
+        .into_any_element()
+}
+
+/// One table or view row of the Database panel: its mark on the left line,
+/// the name on the text line, its count at the right.
+fn item(id: &'static str, name: &'static str, icon: AppIcon, count: &'static str, unit: &'static str, muted: gpui_kit::Hsla) -> AnyElement {
+    let row = ListRow::new(id, name).leading(Icon::new(icon).small().text_color(muted));
+    let (row, label) = if count.is_empty() { (row, name.to_string()) } else { (row.meta([count]), format!("{name}, {count} {unit}")) };
+    div().id(SharedString::from(format!("{id}-row"))).test_support().role(Role::Label).aria_label(label).child(row).into_any_element()
+}
+
+/// The Scripts panel under the same header, the connection live: the
+/// connection's script folders and files, on the same three lines.
+fn scripts_panel(cx: &App) -> AnyElement {
+    let theme = cx.theme();
+    let muted = theme.muted_foreground;
+    v_flex()
+        .id("cr-scripts")
+        .w_full()
+        .child(header("cr-sc-header", true, cx))
+        .child(panel_bar("cr-sc-bar", "Scripts", &[(AppIcon::Add, "Add folder"), (AppIcon::Refresh, "Refresh")], cx))
+        .child(
+            v_flex()
+                .p_2()
+                .gap_px()
+                .child(labelled("cr-sc-open-group", "Open script", SectionHeader::new("cr-sc-open", "Open")))
+                .child(item("cr-sc-scratch", "Scratch", AppIcon::Scratch, "", "", muted))
+                .child(div().h(rems(0.5)))
+                .child(labelled("cr-sc-folder-group", "Folder: reports", SectionHeader::new("cr-sc-folder", "reports").meta("~/sql/shop")))
+                .child(item("cr-sc-monthly", "monthly_revenue.sql", AppIcon::Query, "", "", muted))
+                .child(item("cr-sc-refunds", "refunds_by_reason.sql", AppIcon::Query, "", "", muted))
+                .child(item("cr-sc-cohorts", "customer_cohorts.sql", AppIcon::Query, "", "", muted))
+                .child(div().h(rems(0.5)))
+                .child(labelled("cr-sc-folder2-group", "Folder: maintenance", SectionHeader::new("cr-sc-folder2", "maintenance").meta("~/sql/shop")))
+                .child(item("cr-sc-vacuum", "vacuum_analyze.sql", AppIcon::Query, "", "", muted))
+                .child(item("cr-sc-archive", "archive_old_orders.sql", AppIcon::Query, "", "", muted)),
         )
         .into_any_element()
 }
@@ -205,5 +256,5 @@ fn rows(_: &mut Window, cx: &mut App) -> AnyElement {
         .w_full()
         .child(header("cr-header", true, cx))
         .child(panel_bar("cr-bar", "Connections", &[(AppIcon::Add, "New connection"), (AppIcon::NewGroup, "New group"), (AppIcon::Refresh, "Look for databases")], cx))
-        .child(panel(cx)).child(div().h(rems(1.))).child(database_panel(cx)).into_any_element()
+        .child(panel(cx)).child(div().h(rems(1.))).child(database_panel(cx)).child(div().h(rems(1.))).child(scripts_panel(cx)).into_any_element()
 }
