@@ -52,7 +52,7 @@ impl TerminalTab {
         let total = block.table.as_ref().map_or(0, |t| t.rows.len());
         let tab = cx.weak_entity();
         h_flex()
-            .id(SharedString::from(format!("terminal-block-more-{id}")))
+            .id(SharedString::from(format!("terminal-block-show-all-{id}")))
             .test_support()
             .role(Role::Button)
             .aria_label(format!("Show all {total} rows ({hidden} more)"))
