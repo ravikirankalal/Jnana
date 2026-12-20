@@ -44,6 +44,22 @@ fn syntax(cx: &App, name: &str, fallback: Hsla) -> Hsla {
     cx.theme().highlight_theme.style(name).and_then(|s| s.color).unwrap_or(fallback)
 }
 
+/// Highlight spans for each token's first occurrence in `text`, in text
+/// order and never overlapping, so every range is inside the text by
+/// construction. A token not in the text draws nothing.
+fn spans(text: &str, tokens: &[(&str, HighlightStyle)]) -> Vec<(std::ops::Range<usize>, HighlightStyle)> {
+    let mut from = 0;
+    let mut out = Vec::new();
+    for (token, style) in tokens {
+        if let Some(at) = text[from..].find(token) {
+            let start = from + at;
+            out.push((start..start + token.len(), *style));
+            from = start + token.len();
+        }
+    }
+    out
+}
+
 /// One margin line: Inter 12, 18 high.
 fn margin_line(cx: &App) -> gpui_kit::Div {
     let theme = cx.theme();
@@ -94,10 +110,12 @@ fn query(cx: &App) -> AnyElement {
     let string = HighlightStyle { color: Some(syntax(cx, "string", theme.success)), ..Default::default() };
     let number = HighlightStyle { color: Some(syntax(cx, "number", theme.warning)), ..Default::default() };
     // (text, highlights as byte ranges), one entry per line of the statement.
+    // Found in the text, never counted by hand: a miscount is an
+    // out-of-range panic in GPUI's StyledText.
     let sql: [(&str, Vec<(std::ops::Range<usize>, HighlightStyle)>); 3] = [
-        ("UPDATE refunds SET status = 'closed'", vec![(0..6, keyword), (15..18, keyword), (28..36, string)]),
-        ("WHERE opened_on < '2026-01-01' AND amount < 20", vec![(0..5, keyword), (18..30, string), (31..34, keyword), (44..46, number)]),
-        ("RETURNING id, status, amount;", vec![(0..9, keyword)]),
+        ("UPDATE refunds SET status = 'closed'", spans("UPDATE refunds SET status = 'closed'", &[("UPDATE", keyword), ("SET", keyword), ("'closed'", string)])),
+        ("WHERE opened_on < '2026-01-01' AND amount < 20", spans("WHERE opened_on < '2026-01-01' AND amount < 20", &[("WHERE", keyword), ("'2026-01-01'", string), ("AND", keyword), (" 20", number)])),
+        ("RETURNING id, status, amount;", spans("RETURNING id, status, amount;", &[("RETURNING", keyword)])),
     ];
     v_flex()
         .id("terminal-line-query")
@@ -125,13 +143,14 @@ fn result(cx: &App) -> AnyElement {
     let string = HighlightStyle { color: Some(syntax(cx, "string", theme.success)), ..Default::default() };
     let line_h = theme.mono_font_size * (20. / 13.);
     // (text, spans) per result line: the header, a rule, three rows, the count.
+    let row = |text: &str, id: &str, amount: &str| (text.to_string(), spans(text, &[(id, number), ("closed", string), (amount, number)]));
     let rows: Vec<(String, Vec<(std::ops::Range<usize>, HighlightStyle)>)> = vec![
-        (" id   | status | amount".to_string(), vec![(0..23, head)]),
-        ("------+--------+--------".to_string(), vec![(0..24, faint)]),
-        (" 1042 | closed |   12.50".to_string(), vec![(1..5, number), (8..14, string), (17..24, number)]),
-        (" 1043 | closed |    8.00".to_string(), vec![(1..5, number), (8..14, string), (17..24, number)]),
-        (" 1051 | closed |   19.99".to_string(), vec![(1..5, number), (8..14, string), (17..24, number)]),
-        ("(3 rows)".to_string(), vec![]),
+        (" id   | status | amount".to_string(), spans(" id   | status | amount", &[("id", head), ("status", head), ("amount", head)])),
+        ("------+--------+--------".to_string(), spans("------+--------+--------", &[("------+--------+--------", faint)])),
+        row(" 1042 | closed |   12.50", "1042", "12.50"),
+        row(" 1043 | closed |    8.00", "1043", "8.00"),
+        row(" 1051 | closed |   19.99", "1051", "19.99"),
+        ("(3 rows)".to_string(), Vec::new()),
     ];
     v_flex()
         .id("terminal-line-result")
