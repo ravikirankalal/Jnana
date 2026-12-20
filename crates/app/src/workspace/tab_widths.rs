@@ -8,6 +8,9 @@
 //!   generous cap, against absurd names).
 //! - The others share what is left, down to a minimum width; a short one
 //!   keeps its name and leaves its unused room to the longer ones.
+//! - A tab with its whole name has a slot for its close button after it; a
+//!   shortened one has none (the button lies over the end of the cut name),
+//!   so its name gets the slot's room.
 //! - When even the minimums do not fit, the row scrolls.
 //!
 //! Not here: measuring text (the caller passes `measure`), the room itself
@@ -23,6 +26,10 @@ pub(crate) struct TabSpec {
     pub chrome: Pixels,
     /// What it adds while in front (the tab menu's chevron).
     pub front_extra: Pixels,
+    /// The part of `chrome` that is the slot for its close button, which a
+    /// shortened tab (one whose name is cut) gives to its name: there the
+    /// button lies over the end of the cut name instead.
+    pub slot: Pixels,
 }
 
 /// What the row has to work with.
@@ -81,8 +88,19 @@ pub(crate) fn plan(tabs: &[TabSpec], front: Option<usize>, limits: &Limits, meas
     let slack = px(0.5);
     for ix in 0..tabs.len() {
         if Some(ix) != front && width[ix] + slack < natural[ix] {
-            let label = fit_middle(&tabs[ix].title, (width[ix] - chrome(ix)).max(px(0.)), measure);
-            width[ix] = chrome(ix) + measure(&label);
+            // A shortened tab has no slot of its own for its close button:
+            // the button lies over the end of the cut name (the "…" tail),
+            // so the name gets the slot's room too.
+            let bare = chrome(ix) - tabs[ix].slot;
+            let mut label = fit_middle(&tabs[ix].title, (width[ix] - bare).max(px(0.)), measure);
+            if label == *tabs[ix].title {
+                // Whole only thanks to the freed slot: keep the slot, cut as
+                // if it were there.
+                label = fit_middle(&tabs[ix].title, (width[ix] - chrome(ix)).max(px(0.)), measure);
+                width[ix] = chrome(ix) + measure(&label);
+            } else {
+                width[ix] = bare + measure(&label);
+            }
             labels[ix] = label.into();
         }
     }
@@ -134,7 +152,7 @@ mod tests {
     }
 
     fn tab(title: &str) -> TabSpec {
-        TabSpec { title: title.to_string().into(), chrome: px(96.), front_extra: px(20.) }
+        TabSpec { title: title.to_string().into(), chrome: px(96.), front_extra: px(20.), slot: px(0.) }
     }
 
     fn limits(room: f32) -> Limits {
@@ -186,6 +204,20 @@ mod tests {
         assert_eq!(planned.labels[3].as_ref(), "a_table_with_a_long_name_3", "the front tab is whole");
         let few: Vec<TabSpec> = tabs.into_iter().take(4).collect();
         assert!(!run(&few, 0, 900.).scrolls, "four tabs of the same names fit 900px once shortened");
+    }
+
+    #[test]
+    fn a_shortened_tab_gives_its_close_slot_to_its_name() {
+        let with_slot = |title: &str| TabSpec { slot: px(20.), ..tab(title) };
+        let (front, long) = (with_slot("customers"), with_slot("nfs_acquirer_fm_dispute_txn"));
+        let plain = run(&[tab("customers"), tab("nfs_acquirer_fm_dispute_txn")], 0, 330.);
+        let planned = run(&[front, long], 0, 330.);
+        assert!(
+            planned.labels[1].chars().count() > plain.labels[1].chars().count(),
+            "20px more for the name: {:?} against {:?}",
+            shown(&planned),
+            shown(&plain)
+        );
     }
 
     #[test]

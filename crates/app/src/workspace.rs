@@ -232,11 +232,14 @@ pub(crate) const NEW_TERMINAL: &str = "New terminal";
 /// later frame derives the strip's room from the layout itself.
 const TITLE_BAR_RESERVED_REMS: f32 = 29.;
 /// The empty title bar always left before the right-end buttons, to drag
-/// the window by: 96px at the 15px base (canvas 7.13).
-const TITLE_BAR_DRAG_REMS: f32 = 6.4;
+/// the window by: a 22px sliver at the 15px base. It was 96px (canvas 7.13),
+/// which a full strip left unused beside the buttons; with few tabs the
+/// room after them is still all drag room.
+const TITLE_BAR_DRAG_REMS: f32 = 1.5;
 
-/// The bar's width after the tabs that is not for them: the "+" and its ▾.
-const QUERY_TAB_BAR_RESERVED_REMS: f32 = 3.;
+/// The bar's width after the tabs that is not for them: the "+" (24px) and
+/// its ▾ (20px, 4px of it over the "+"), as drawn: 40px.
+const QUERY_TAB_BAR_RESERVED_REMS: f32 = 2.7;
 /// The pinned scratch tab in front of the strip: its icon, insets and the
 /// hairline after it (never shortened, never scrolled).
 const QUERY_TAB_SCRATCH_REMS: f32 = 3.;

@@ -595,6 +595,8 @@ impl Workspace {
                 let is_agent = tab.read(cx).agent().is_some();
                 let title = self.terminal_bar_title(&tab, cx);
                 let label = labels.get(&tab.entity_id()).cloned().unwrap_or_else(|| title.clone());
+                // Its name is cut: no close slot, the button lies over its end.
+                let shortened = label != title;
                 let group: SharedString = format!("terminal-tab-{}", tab.entity_id()).into();
                 let (running, txn, pid) = {
                     let t = tab.read(cx);
@@ -639,9 +641,13 @@ impl Workspace {
                         h_flex().items_center().child(tab_close(
                             group,
                             is_front,
+                            shortened,
+                            theme.title_bar,
                             Button::new(("close-terminal", tab.entity_id().as_u64()))
                                 .accessibility_label("Close terminal")
                                 .on_click(cx.listener(move |this, _, window, cx| {
+                                    // Not a click on the tab itself (see the query tab's).
+                                    cx.stop_propagation();
                                     log::info!("tab close asked: the terminal tab's \u{00D7} button");
                                     this.request_close_terminal(&close, window, cx)
                                 })),

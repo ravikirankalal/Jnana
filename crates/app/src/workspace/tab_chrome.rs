@@ -395,6 +395,8 @@ impl Workspace {
                     (AppIcon::Query, jnana_ui::TabKind::Query)
                 };
                 let kind_icon = jnana_ui::tab_kind_icon(icon, kind, front, cx);
+                // Its name is cut: no close slot, the button lies over its end.
+                let shortened = label != title;
                 // Its one state mark, in the slot after the title: the
                 // spinner while it runs, else the pin, else unsaved, else
                 // new results unseen.
@@ -449,9 +451,16 @@ impl Workspace {
                                 row.child(tab_close(
                                     group,
                                     front,
+                                    shortened,
+                                    theme.title_bar,
                                     Button::new(("close-tab", tab.entity_id().as_u64()))
                                         .accessibility_label("Close tab")
                                         .on_click(cx.listener(move |this, _, window, cx| {
+                                            // The close is not a click on its tab: the bar's
+                                            // own click would select the tab at this index,
+                                            // which after the close is its right neighbour,
+                                            // and switch the open tab.
+                                            cx.stop_propagation();
                                             log::info!("tab close asked: the query tab's \u{00D7} button");
                                             this.request_close_query_tab(&close, window, cx)
                                         })),
@@ -532,8 +541,8 @@ impl Workspace {
         // Query, Table or view…), each with its key. A gap after the last
         // tab (board PL; build 9 had it tight against it).
         let new_buttons = h_flex()
-            // Right after the last tab, the one small gap and no more.
-            .ml_1()
+            // Right after the last tab, no margin of its own: the tab's end
+            // (its close slot, the kit's 4px gap) is already the gap.
             .child(
                 IconButton::in_bar_end("new-tab", AppIcon::Add, "New query tab")
                     .shortcut(Box::new(NewTab), None)
@@ -612,12 +621,12 @@ impl Workspace {
         let specs: Vec<TabSpec> = bar
             .iter()
             .map(|tab| match tab {
-                BarTab::Query(q) => TabSpec { title: q.read(cx).title(), chrome: rem * (QUERY_TAB_CHROME_REMS + QUERY_TAB_CLOSE_SLOT_REMS), front_extra: rem * QUERY_TAB_MENU_REMS },
+                BarTab::Query(q) => TabSpec { title: q.read(cx).title(), chrome: rem * (QUERY_TAB_CHROME_REMS + QUERY_TAB_CLOSE_SLOT_REMS), front_extra: rem * QUERY_TAB_MENU_REMS, slot: rem * QUERY_TAB_CLOSE_SLOT_REMS },
                 BarTab::Terminal(t) => {
                     // An agent's terminal also carries the bot after its icon;
                     // a terminal has no tab menu chevron, only its close.
                     let bot = if t.read(cx).agent().is_some() { rem * QUERY_TAB_AGENT_REMS } else { px(0.) };
-                    TabSpec { title: self.terminal_bar_title(t, cx), chrome: rem * (QUERY_TAB_CHROME_REMS + QUERY_TAB_CLOSE_SLOT_REMS) + bot, front_extra: rem * QUERY_TAB_CLOSE_REMS }
+                    TabSpec { title: self.terminal_bar_title(t, cx), chrome: rem * (QUERY_TAB_CHROME_REMS + QUERY_TAB_CLOSE_SLOT_REMS) + bot, front_extra: rem * QUERY_TAB_CLOSE_REMS, slot: rem * QUERY_TAB_CLOSE_SLOT_REMS }
                 }
             })
             .collect();
@@ -698,10 +707,16 @@ fn query_tab_menu(
 /// at the tab's end, just the button's width: invisible until the tab is
 /// hovered, so the title is clipped before the slot and never runs under the
 /// button, and nothing moves when it appears.
-pub(super) fn tab_close(group: SharedString, selected: bool, button: Button) -> impl IntoElement {
+///
+/// A back tab whose name is cut (`shortened`) has no slot: its button lies
+/// over the end of the cut name, on the bar's colour `cover`, while the tab
+/// is hovered, and the name has the slot's room the rest of the time.
+pub(super) fn tab_close(group: SharedString, selected: bool, shortened: bool, cover: gpui_kit::Hsla, button: Button) -> impl IntoElement {
     let close = div().flex_none().child(jnana_ui::tab_close_button(button, AppIcon::Close));
     if selected {
         close.pr_1()
+    } else if shortened {
+        close.absolute().top_0().bottom_0().right_0().flex().items_center().bg(cover).invisible().group_hover(group, |style| style.visible())
     } else {
         close.invisible().group_hover(group, |style| style.visible())
     }

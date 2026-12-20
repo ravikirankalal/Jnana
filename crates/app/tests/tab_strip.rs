@@ -124,6 +124,38 @@ fn the_plus_sits_right_after_the_last_tab(cx: &mut TestAppContext) {
     });
 }
 
+/// Closes `tab` with its × button, hovering it first (the button shows on
+/// hover), as the pointer does.
+fn close_with_the_button(ui: &Ui, cx: &mut TestAppContext, tab: &gpui_kit::Entity<jnana_query::QueryTab>) {
+    let title = ui.title(cx, tab);
+    ui.hover_label(cx, &title);
+    settle(ui, cx);
+    ui.click(cx, ("close-tab", tab.entity_id().as_u64()));
+    settle(ui, cx);
+}
+
+#[gpui_kit::test]
+fn closing_a_back_tab_leaves_the_open_tab_open(cx: &mut TestAppContext) {
+    let ui = boot(cx);
+    ui.settle_connection(cx);
+    resize(&ui, cx, 1440.);
+    open_tables(&ui, cx, 3);
+    let all = ui.tabs(cx);
+    let (a, b, c) = (all[all.len() - 3].clone(), all[all.len() - 2].clone(), all[all.len() - 1].clone());
+    // B is the open tab.
+    let title_b = ui.title(cx, &b);
+    ui.click_label(cx, &title_b);
+    settle(&ui, cx);
+    assert_eq!(ui.front(cx).entity_id(), b.entity_id(), "B is open");
+    let before = ui.tabs(cx).len();
+    close_with_the_button(&ui, cx, &c);
+    assert_eq!(ui.tabs(cx).len(), before - 1, "C closed");
+    assert_eq!(ui.front(cx).entity_id(), b.entity_id(), "closing C (after B) leaves B open");
+    close_with_the_button(&ui, cx, &a);
+    assert_eq!(ui.tabs(cx).len(), before - 2, "A closed");
+    assert_eq!(ui.front(cx).entity_id(), b.entity_id(), "closing A (before B) leaves B open too");
+}
+
 #[gpui_kit::test]
 fn no_button_on_the_top_bar_slides_its_label_out(cx: &mut TestAppContext) {
     let ui = boot(cx);
