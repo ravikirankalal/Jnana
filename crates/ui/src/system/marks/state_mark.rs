@@ -48,6 +48,18 @@ const TICK_HEAVY: &[u8] = br#"<svg xmlns="http://www.w3.org/2000/svg" viewBox="0
 /// font's: it stands as tall as the other marks.
 const SLASHED: &[u8] = br#"<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 16 16"><circle cx="8" cy="8" r="6" fill="none" stroke="currentColor" stroke-width="1.8"/><path d="M3.8 12.2 12.2 3.8" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round"/></svg>"#;
 
+/// The small drawings, one 16-unit box each, so every state mark stands at
+/// the same size (see MARK): a ring, a dot, a cross, a turn back.
+const RING: &[u8] = br#"<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 16 16"><circle cx="8" cy="8" r="5" fill="none" stroke="currentColor" stroke-width="1.8"/></svg>"#;
+const DOT: &[u8] = br#"<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 16 16"><circle cx="8" cy="8" r="3" fill="currentColor"/></svg>"#;
+const CROSS: &[u8] = br#"<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 16 16"><path d="M4 4 12 12M12 4 4 12" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round"/></svg>"#;
+const UNDO: &[u8] = br#"<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 16 16"><path d="M3 3v4h4" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round"/><path d="M3.6 7A5 5 0 1 1 5 11.4" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round"/></svg>"#;
+
+/// Every state mark is drawn in a box this tall and wide: the size of the
+/// kind marks' small icon beside it, so no mark looks bigger than another
+/// whatever its state or kind.
+const MARK: f32 = 0.875;
+
 /// Which state a mark draws.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum MarkKind {
@@ -82,7 +94,10 @@ pub enum MarkShape {
     Dot(Hsla),
     /// ⊘, drawn: not run, refused.
     Slashed(Hsla),
-    Glyph(&'static str, Hsla),
+    /// ×, drawn: failed.
+    Cross(Hsla),
+    /// ↺, drawn: rolled back.
+    Undo(Hsla),
 }
 
 impl MarkKind {
@@ -101,10 +116,10 @@ impl MarkKind {
             MarkKind::Read => MarkShape::Tick { color: theme.info, heavy: false },
             // A green dot, not a tick: a single ✓ read as half of ✓✓.
             MarkKind::Completed => MarkShape::Dot(theme.success),
-            MarkKind::Failed => MarkShape::Glyph("×", theme.danger),
+            MarkKind::Failed => MarkShape::Cross(theme.danger),
             MarkKind::NotRun => MarkShape::Slashed(theme.muted_foreground),
             MarkKind::Refused => MarkShape::Slashed(theme.warning),
-            MarkKind::RolledBack => MarkShape::Glyph("↺", Accent::RolledBack.color(cx)),
+            MarkKind::RolledBack => MarkShape::Undo(Accent::RolledBack.color(cx)),
             MarkKind::Ran => MarkShape::Dot(theme.muted_foreground),
         }
     }
@@ -178,22 +193,26 @@ impl StateMark {
 impl RenderOnce for StateMark {
     fn render(self, window: &mut Window, cx: &mut App) -> impl IntoElement {
         let shape = self.look(cx);
+        // Every shape is drawn in one MARK-sized box, centred: the same
+        // size for every state, and as tall as the kind marks beside it.
+        let boxed = |inner: gpui_kit::AnyElement| div().flex_none().size(rems(MARK)).flex().items_center().justify_center().child(inner).into_any_element();
+        let drawn = |data: &'static [u8], color: Hsla| Icon::empty().data(data).size(rems(MARK)).text_color(color).into_any_element();
         let mark = match shape {
             MarkShape::Spinner(color) => {
-                // 10 px on the 16 px base.
-                let size = rems(0.625).to_pixels(window.rem_size());
-                div().flex_none().child(Spinner::new().icon(Icon::empty().data(RUNNING_ARC)).color(color).with_size(Size::Size(size))).into_any_element()
+                let size = rems(MARK).to_pixels(window.rem_size());
+                boxed(Spinner::new().icon(Icon::empty().data(RUNNING_ARC)).color(color).with_size(Size::Size(size)).into_any_element())
             }
             MarkShape::Bars(color) => {
                 let bar = || div().w(rems(0.156)).h(rems(0.5625)).bg(color);
-                div().flex_none().flex().gap(rems(0.1875)).child(bar()).child(bar()).into_any_element()
+                boxed(div().flex().gap(rems(0.1875)).child(bar()).child(bar()).into_any_element())
             }
-            MarkShape::Ring(color) => div().flex_none().size(rems(0.4667)).rounded_full().border_1().border_color(color).into_any_element(),
+            MarkShape::Ring(color) => boxed(drawn(RING, color)),
             // One drawn tick; the heavier one is Committed's.
-            MarkShape::Tick { color, heavy } => div().flex_none().child(Icon::empty().data(if heavy { TICK_HEAVY } else { TICK }).size(rems(0.8125)).text_color(color)).into_any_element(),
-            MarkShape::Dot(color) => div().flex_none().mx(rems(0.25)).size(rems(0.25)).rounded_full().bg(color).into_any_element(),
-            MarkShape::Slashed(color) => div().flex_none().child(Icon::empty().data(SLASHED).size(rems(0.75)).text_color(color)).into_any_element(),
-            MarkShape::Glyph(ch, color) => div().flex_none().text_color(color).font_weight(FontWeight::SEMIBOLD).child(ch).into_any_element(),
+            MarkShape::Tick { color, heavy } => boxed(drawn(if heavy { TICK_HEAVY } else { TICK }, color)),
+            MarkShape::Dot(color) => boxed(drawn(DOT, color)),
+            MarkShape::Slashed(color) => boxed(drawn(SLASHED, color)),
+            MarkShape::Cross(color) => boxed(drawn(CROSS, color)),
+            MarkShape::Undo(color) => boxed(drawn(UNDO, color)),
         };
         let ticks = matches!(shape, MarkShape::Tick { .. });
         let cell = div().id(self.kind.test_id()).test_support().flex_none().flex().items_center();
@@ -238,7 +257,7 @@ mod tests {
             assert_eq!(StateMark::new(MarkKind::Committed).look(cx), MarkShape::Tick { color: theme.warning, heavy: true });
             assert_eq!(StateMark::new(MarkKind::Autocommitted).look(cx), MarkShape::Tick { color: theme.warning, heavy: false });
             assert_eq!(StateMark::new(MarkKind::Read).look(cx), MarkShape::Tick { color: theme.info, heavy: false });
-            assert_eq!(StateMark::new(MarkKind::Failed).look(cx), MarkShape::Glyph("×", theme.danger));
+            assert_eq!(StateMark::new(MarkKind::Failed).look(cx), MarkShape::Cross(theme.danger));
         });
         let window = harness::mount(cx, |_, _| {
             gpui_kit::div()
