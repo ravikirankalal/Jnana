@@ -29,6 +29,9 @@ impl UserSession {
         }
         let handle = RunHandle::new(shared.clone(), self.id);
         let (tx, rx) = tokio::sync::oneshot::channel();
+        let clock = crate::RunClock::default();
+        clock.mark(|m| m.queued = Some(std::time::Instant::now()));
+        let task_clock = clock.clone();
         let me = self.clone();
         // The run keeps the connection busy (out of the pool) until it ends.
         self.shared.pool_step(|c| {
@@ -50,16 +53,19 @@ impl UserSession {
                 shared.finish();
                 return;
             }
+            task_clock.mark(|m| m.locked = Some(std::time::Instant::now()));
             let out = RUN.scope(shared.clone(), work(me.clone())).await;
+            task_clock.mark(|m| m.worked = Some(std::time::Instant::now()));
             shared.finish();
             // The pool settles the run (not busy; pinned when it left state
             // on the connection) before the caller hears it ended, so what
             // the caller does next sees the connection as the run left it.
             drop(guard);
             drop(in_use);
+            task_clock.mark(|m| m.replied = Some(std::time::Instant::now()));
             let _ = tx.send(out);
         });
-        (handle, RunDone::new(rx))
+        (handle, RunDone::new(rx, clock))
     }
 
     /// Streams a script typed by the user (see [`UserSession::stream_as`]).

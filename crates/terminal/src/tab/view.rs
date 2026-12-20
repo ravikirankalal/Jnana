@@ -1699,28 +1699,105 @@ impl TerminalTab {
 /// text shaping, font loading, painting) held the UI thread that long; the
 /// log line names the gap, the last block's line count and whether a run
 /// was live, which tells a first-draw stall from a slow answer.
-fn frame_gap(last_block_lines: usize, running: bool) {
+fn frame_gap(blocks: usize, last_block_lines: usize, grids: usize, run_age: Option<std::time::Duration>, why: impl FnOnce() -> String) {
     use std::cell::Cell;
-    use std::time::Instant;
+    use std::time::{Duration, Instant};
     thread_local! {
-        static LAST: Cell<Option<Instant>> = const { Cell::new(None) };
+        /// The previous frame's start and what it drew.
+        static LAST: Cell<Option<(Instant, usize, usize, usize)>> = const { Cell::new(None) };
     }
-    static ON: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
-    if !*ON.get_or_init(|| std::env::var_os("JNANA_TIMING").is_some_and(|v| !v.is_empty())) {
+    if !timing_on() {
         return;
     }
     let now = Instant::now();
-    if let Some(gap) = LAST.with(|l| l.replace(Some(now))).map(|t| now.duration_since(t))
-        && gap.as_millis() > 300
-        && gap.as_secs() < 120
-    {
-        log::warn!("terminal render gap {} ms (last block {last_block_lines} lines, run live: {running})", gap.as_millis());
+    let before = LAST.with(|l| l.replace(Some((now, blocks, last_block_lines, grids))));
+    // While a run is live the tab asks for a frame every tick, so a longer
+    // gap is the previous frame (or something else on the UI thread)
+    // holding the thread. With no run, a frame is only drawn because
+    // something invalidated the window: the gap is then how often that
+    // happens, and `why` lists what of the tab could have asked.
+    let (tick, limit) = match run_age {
+        Some(age) if age < Duration::from_secs(1) => (Some(100), Duration::from_millis(200)),
+        Some(_) => (Some(1000), Duration::from_millis(1100)),
+        None => (None, Duration::from_millis(300)),
+    };
+    if let Some((began, b, l, g)) = before {
+        let gap = now.duration_since(began);
+        if gap <= limit || gap.as_secs() >= 120 {
+            return;
+        }
+        let when = tick.map_or("idle (no run)".to_string(), |t| format!("during a run (tick {t} ms)"));
+        log::warn!("terminal frame gap {} ms {when}: the frame before drew {b} blocks, last block {l} lines, {g} grids; this tab could have asked: {}", gap.as_millis(), why());
     }
+}
+
+/// `JNANA_TIMING`: a frame's cost in building the tab's elements (not
+/// layout or paint) is logged when it passes this.
+const SLOW_BUILD: std::time::Duration = std::time::Duration::from_millis(30);
+
+/// Whether `JNANA_TIMING` is set: the terminal's timing diagnostics log.
+pub(in crate::tab) fn timing_on() -> bool {
+    static ON: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
+    *ON.get_or_init(|| std::env::var_os("JNANA_TIMING").is_some_and(|v| !v.is_empty()))
 }
 
 impl Render for TerminalTab {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
-        frame_gap(self.blocks.last().map_or(0, |b| b.lines.len()), self.running.is_some());
+        let began = timing_on().then(std::time::Instant::now);
+        let built = self.render_body(window, cx).into_any_element();
+        if let Some(began) = began
+            && began.elapsed() > SLOW_BUILD
+        {
+            let (sync, mount) = self.build_parts.get();
+            log::warn!(
+                "terminal frame build {:.0} ms (building the elements, not layout or paint): sync_quoted_ink {:.0} ms, mount_grids {:.0} ms, the rest {:.0} ms",
+                began.elapsed().as_secs_f64() * 1000.0,
+                sync.as_secs_f64() * 1000.0,
+                mount.as_secs_f64() * 1000.0,
+                (began.elapsed().saturating_sub(sync + mount)).as_secs_f64() * 1000.0,
+            );
+        }
+        built
+    }
+}
+
+impl TerminalTab {
+    /// What the tab's own state could have asked a frame for, in words
+    /// (the `JNANA_TIMING` frame-gap line; only built when it logs).
+    fn frame_asks(&self, window: &Window, cx: &Context<Self>) -> String {
+        let mut asks = Vec::new();
+        if self.running.is_some() {
+            asks.push("a run's tick");
+        }
+        if self.ticking {
+            asks.push("the tick loop is armed");
+        }
+        if self.txn(cx).is_some() {
+            asks.push("an open transaction's 1 s clock");
+        }
+        if self.collab.approval.is_some() {
+            asks.push("an agent card");
+        }
+        if self.focus.contains_focused(window, cx) {
+            asks.push("focus is in this tab (the prompt's caret blinks every 500 ms unless the theme's idle timeout has stopped it)");
+        }
+        if asks.is_empty() { "nothing of its own (another view's invalidation redrew the window)".to_string() } else { asks.join("; ") }
+    }
+
+    fn render_body(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        frame_gap(
+            self.blocks.len(),
+            self.blocks.last().map_or(0, |b| b.lines.len()),
+            self.grids.len(),
+            self.running.as_ref().map(|r| r.started.elapsed()),
+            || self.frame_asks(window, cx),
+        );
+        // `JNANA_TIMING`: how long after a run ended its block's first frame began.
+        if timing_on()
+            && let Some((id, at)) = self.finished_at.take()
+        {
+            log::warn!("terminal block #{id}: first frame after it finished began {:.0} ms later", at.elapsed().as_secs_f64() * 1000.0);
+        }
         let theme = cx.theme().clone();
         let line_h = theme.mono_font_size * LINE_HEIGHT;
         // psql `\x auto` and the right prompt follow the transcript's width
@@ -1737,8 +1814,20 @@ impl Render for TerminalTab {
             window.request_animation_frame();
         }
         self.frame_began.set(Some(std::time::Instant::now()));
+        // `JNANA_TIMING`: the two parts of a frame that can be heavy and
+        // are timed by name (a result's grid is built by the app's factory,
+        // on this thread: its table state and column sizing).
+        let timed = timing_on();
+        let sync_began = timed.then(std::time::Instant::now);
         self.sync_quoted_ink(cx);
+        let sync = sync_began.map(|t| t.elapsed()).unwrap_or_default();
+        let (mounted_before, mount_began) = (self.grids.len(), timed.then(std::time::Instant::now));
         self.mount_grids(window, cx);
+        let mount = mount_began.map(|t| t.elapsed()).unwrap_or_default();
+        self.build_parts.set((sync, mount));
+        if mount > std::time::Duration::from_millis(20) {
+            log::warn!("terminal mounting grids took {:.0} ms ({} -> {} mounted)", mount.as_secs_f64() * 1000.0, mounted_before, self.grids.len());
+        }
         self.keep_at_foot(rem);
         let area = window.viewport_size().width - rem * 3.;
         self.set_columns((area / (theme.mono_font_size * CHAR_WIDTH)).max(0.) as usize);
@@ -1799,6 +1888,12 @@ impl Render for TerminalTab {
                             if bounds.bottom() > view.top() && bounds.top() < view.bottom() {
                                 let mut seen = seen.borrow_mut();
                                 if seen.is_empty() {
+                                    // (A frame that repeats this every time
+                                    // would never settle: the `JNANA_TIMING`
+                                    // log names it.)
+                                    if timing_on() {
+                                        log::warn!("terminal invalidated itself: spacer of block #{id} was on screen, asking one more frame");
+                                    }
                                     window.on_next_frame(move |_, cx| cx.notify(tab));
                                 }
                                 seen.insert(id);

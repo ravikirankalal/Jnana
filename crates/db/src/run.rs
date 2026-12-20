@@ -468,19 +468,55 @@ impl std::fmt::Display for RunDropped {
 
 impl std::error::Error for RunDropped {}
 
+/// When a run passed each step on its way to its caller, for timing
+/// diagnostics (the terminal's `JNANA_TIMING` log): plain `Instant` reads
+/// taken by the run's own task, never anything that waits.
+#[derive(Debug, Clone, Copy, Default)]
+pub struct RunMarks {
+    /// The run was queued (its task was spawned).
+    pub queued: Option<std::time::Instant>,
+    /// It held the connection's run lock and began its work.
+    pub locked: Option<std::time::Instant>,
+    /// Its work (gate, statement, History and Activity records) was done.
+    pub worked: Option<std::time::Instant>,
+    /// The connection was settled and the answer was sent to the caller.
+    pub replied: Option<std::time::Instant>,
+}
+
+/// A shared view of a run's [`RunMarks`], which stays readable after the
+/// [`RunDone`] future was awaited (and consumed).
+#[derive(Debug, Clone, Default)]
+pub struct RunClock(Arc<Mutex<RunMarks>>);
+
+impl RunClock {
+    /// The marks taken so far.
+    pub fn marks(&self) -> RunMarks {
+        *self.0.lock()
+    }
+
+    pub(crate) fn mark(&self, set: impl FnOnce(&mut RunMarks)) {
+        set(&mut self.0.lock());
+    }
+}
+
 /// A run's result: a plain future, awaitable from any executor.
-pub struct RunDone<T>(oneshot::Receiver<T>);
+pub struct RunDone<T>(oneshot::Receiver<T>, RunClock);
 
 impl<T> RunDone<T> {
-    pub(crate) fn new(rx: oneshot::Receiver<T>) -> Self {
-        Self(rx)
+    pub(crate) fn new(rx: oneshot::Receiver<T>, clock: RunClock) -> Self {
+        Self(rx, clock)
     }
 
     /// A result known at once (tests, or a run refused before it started).
     pub fn ready(value: T) -> Self {
         let (tx, rx) = oneshot::channel();
         let _ = tx.send(value);
-        Self(rx)
+        Self(rx, RunClock::default())
+    }
+
+    /// The run's timing marks, readable after this future was awaited.
+    pub fn clock(&self) -> RunClock {
+        self.1.clone()
     }
 }
 

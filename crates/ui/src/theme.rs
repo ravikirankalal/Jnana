@@ -1,3 +1,4 @@
+use gpui_kit::component::input::CursorBlink;
 use gpui_kit::component::{Theme, ThemeMode as KitThemeMode, ThemeRegistry};
 use gpui_kit::{App, Window};
 use jnana_db::ThemeMode;
@@ -118,6 +119,11 @@ pub(crate) fn init(cx: &mut App) {
         // about 2rem), not over its right-hand items. The kit's margins are
         // pixels; this is its 16px gap plus the bar.
         theme.notification.margins.bottom = NOTIFICATION_BOTTOM;
+        // A focused input's caret blinked every 500 ms for ever, and each
+        // blink invalidates the input's whole window (the terminal tab's
+        // frame ran about twice a second on an idle screen). The caret now
+        // rests, visible, 5 s after the last focus, edit or movement.
+        theme.cursor_blink = CursorBlink::default().with_idle_timeout(std::time::Duration::from_secs(5));
     }
     let mode = AppPrefs::global(cx).prefs().theme;
     apply_theme_mode(mode, None, cx);

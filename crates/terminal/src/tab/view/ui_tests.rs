@@ -452,12 +452,12 @@ fn a_run_s_time_is_the_wait_with_the_server_s_in_its_tooltip(cx: &mut TestAppCon
         let b = t.blocks.last().expect("the block");
         assert!(b.elapsed >= std::time::Duration::from_millis(24_300), "the wait, not 40 ms: {:?}", b.elapsed);
         assert_eq!(b.server, Some(std::time::Duration::from_millis(40)));
-        assert_eq!(b.took.as_deref(), Some("40 ms on the server · 24.1 s fetching 7,000 rows"));
+        assert_eq!(b.took.as_deref(), Some("40 ms on the server · 24.1 s between send and answer, not measured further"));
     });
     let time = ElementId::NamedInteger("terminal-block-time".into(), 1);
     cx.update_window(window, |_, window, cx| {
         window.render_frame(cx);
-        assert_eq!(window.find(time).label(), Some("40 ms on the server · 24.1 s fetching 7,000 rows"), "the tooltip's words");
+        assert_eq!(window.find(time).label(), Some("40 ms on the server · 24.1 s between send and answer, not measured further"), "the time node's label");
     })
     .expect("the test window is open");
 }

@@ -236,8 +236,10 @@ async fn run_sql(
                 }
             })
             .ok()?;
+            let clock = done.clock();
             let answer = done.await;
-            this.update(cx, |t, _| t.add_answered(id, sent.elapsed(), answer.as_ref().ok())).ok()?;
+            let resumed = Instant::now();
+            this.update(cx, |t, _| t.add_answered(id, sent.elapsed(), answer.as_ref().ok(), clock.marks(), resumed)).ok()?;
             match answer {
                 Ok(g) => g,
                 // The run was dropped before it finished (the tab closed).
@@ -249,7 +251,16 @@ async fn run_sql(
     let in_txn = session.as_ref().is_some_and(|s| s.snapshot().txn.is_some());
     match gated {
         Gated::Ran(r) => {
-            let (mut lines, mut mark, mut on_error) = this.update(cx, |t, cx| t.take_result(id, &r, expanded, in_txn, cx)).ok()?;
+            let (mut lines, mut mark, mut on_error) = this
+                .update(cx, |t, cx| {
+                    let began = Instant::now();
+                    let taken = t.take_result(id, &r, expanded, in_txn, cx);
+                    if let Some(run) = t.running.as_mut().filter(|run| run.block == id) {
+                        run.taking += began.elapsed();
+                    }
+                    taken
+                })
+                .ok()?;
             // The server's time of the statement and its further parts.
             let mut timed: Vec<(String, Duration)> = vec![(r.sql.clone(), r.elapsed)];
             // What the console reads after the statement: DBMS_OUTPUT goes

@@ -1185,19 +1185,44 @@ mod opt_millis {
 /// run's own start; the time before it (`held`) is told apart.
 #[derive(Debug, Clone, Default, PartialEq)]
 pub struct RunTiming {
+    // (see `RunPhases` below for the split of `answered`)
     pub server: Option<Duration>,
     pub connecting: Duration,
     pub before_send: Duration,
     pub answered: Duration,
     pub rows: usize,
-    /// How long the window was busy drawing while the run waited (a frame
-    /// that held the UI thread): the answer was received later than it came,
-    /// and that is not fetching. Estimated from the gap since the tab's last
-    /// frame began (the tab repaints every tick during a run).
-    pub stalled: Duration,
+    /// Where the time between a send and its answer's arrival went, from
+    /// the run's own timestamps (db's `RunClock` and the tab's resume).
+    pub phases: RunPhases,
     /// Run 9: the app held the agent's call this long before it came
     /// here, and why ("to close Preferences"); part of the wait.
     pub held: Option<(Duration, String)>,
+}
+
+/// The time from a send to its answer's arrival on the UI thread, split by
+/// timestamps (never estimated), summed over a run's statements. What the
+/// server took is [`RunTiming::server`] (its round trip, fetching the rows
+/// included); these are the other steps on the way.
+#[derive(Debug, Clone, Copy, Default, PartialEq)]
+pub struct RunPhases {
+    /// The run waited for its connection's turn (the run lock).
+    pub lock_wait: Duration,
+    /// Jnana's db layer around the statement itself: the gate, the History
+    /// and Activity records, anything between the lock and the answer that
+    /// is not the server's own time.
+    pub db_extra: Duration,
+    /// Settling the connection after the work, before the answer was sent.
+    pub settling: Duration,
+    /// The answer was sent, and the window took it up this much later: the
+    /// UI thread was busy with something else.
+    pub window_wait: Duration,
+}
+
+impl RunPhases {
+    /// Their sum.
+    pub fn total(&self) -> Duration {
+        self.lock_wait + self.db_extra + self.settling + self.window_wait
+    }
 }
 
 /// A part of the wait worth naming: at least 0.5 s, or a quarter of it.
@@ -1220,8 +1245,8 @@ fn grouped(n: usize) -> String {
 
 impl RunTiming {
     /// The time tooltip's words when the wait (`waited`) was more than the
-    /// server's time: "40 ms on the server · 24.1 s fetching 7,000 rows ·
-    /// 1.2 s showing them". `None` when the server's time is the wait (or
+    /// server's time: "40 ms on the server · 120 ms waiting for the window ·
+    /// 1.2 s showing 7,000 rows". `None` when the server's time is the wait (or
     /// nothing reached the server and nothing else is worth saying).
     pub fn words(&self, waited: Duration) -> Option<String> {
         // Run 9: a hold before the call comes first: "7.3 s waiting for
@@ -1245,29 +1270,34 @@ impl RunTiming {
             return (parts.len() > 1).then(|| parts.join(" · "));
         }
         let waited = ran;
-        let rows = match self.rows {
-            0 => String::new(),
-            1 => " 1 row".to_string(),
-            n => format!(" {} rows", grouped(n)),
-        };
-        // Time the window was busy delays the answer's arrival here; it is
-        // told apart so "fetching" is only the fetch.
-        let busy = self.stalled.min(self.answered.saturating_sub(server));
-        let fetching = self.answered.saturating_sub(server).saturating_sub(busy);
+        // The server's round trip includes fetching the rows, so "fetching"
+        // is not told apart from it: the time after it is split by what the
+        // run's timestamps measured, and what they did not is said so.
+        let p = self.phases;
+        let unmeasured = self.answered.saturating_sub(server).saturating_sub(p.total());
         let showing = waited.saturating_sub(self.connecting).saturating_sub(self.before_send).saturating_sub(self.answered);
         let mut parts = lead;
         parts.push(format!("{} on the server", crate::prompt::duration(server)));
         if worth_naming(self.before_send, waited) {
             parts.push(format!("{} before it was sent", crate::prompt::duration(self.before_send)));
         }
-        if worth_naming(fetching, waited) {
-            parts.push(format!("{} fetching{rows}", crate::prompt::duration(fetching)));
-        }
-        if worth_naming(busy, waited) {
-            parts.push(format!("{} while the window was busy drawing", crate::prompt::duration(busy)));
+        for (part, what) in [
+            (p.lock_wait, "waiting for the connection's turn"),
+            (p.db_extra, "in Jnana's db layer around the statement"),
+            (p.settling, "settling the connection"),
+            (p.window_wait, "waiting for the window"),
+            (unmeasured, "between send and answer, not measured further"),
+        ] {
+            if worth_naming(part, waited) {
+                parts.push(format!("{} {what}", crate::prompt::duration(part)));
+            }
         }
         if worth_naming(showing, waited) {
-            let what = if self.rows > 0 { "showing the rows" } else { "showing the result" };
+            let what = match self.rows {
+                0 => "showing the result".to_string(),
+                1 => "showing 1 row".to_string(),
+                n => format!("showing {} rows", grouped(n)),
+            };
             parts.push(format!("{} {what}", crate::prompt::duration(showing)));
         }
         Some(parts.join(" · "))

@@ -251,6 +251,14 @@ struct Running {
     /// From each statement's send to its answer arriving here (the
     /// server's time plus fetching and decoding the rows), summed.
     answered: Duration,
+    /// Where `answered` went, by timestamps (db's `RunClock` marks and this
+    /// tab's resume), summed over the run's statements.
+    phases: block::RunPhases,
+    /// When the last answer was taken up on the UI thread.
+    resumed: Option<Instant>,
+    /// Time spent on the UI thread turning the answer into lines (only
+    /// read by the `JNANA_TIMING` log).
+    taking: Duration,
     /// Rows its statements returned, for the time tooltip.
     rows: usize,
     /// Run 9: how long the app held the agent's call before it came here,
@@ -387,9 +395,15 @@ pub struct TerminalTab {
     /// render from the app's factory), and whether the result bar's Raw is
     /// the terminal's choice for blocks left on the default.
     grids: HashMap<u64, crate::grid_host::MountedGrid>,
-    /// When the last frame of this tab began (for telling a stalled window
-    /// from a slow fetch in a run's times).
+    /// When the last frame of this tab began (read by the `JNANA_TIMING`
+    /// log, to say how long the window had been busy when a run ended).
     frame_began: std::cell::Cell<Option<Instant>>,
+    /// `JNANA_TIMING`: the block whose run just ended and when, until the
+    /// first frame that shows it begins.
+    finished_at: std::cell::Cell<Option<(u64, Instant)>>,
+    /// `JNANA_TIMING`: the last frame's `sync_quoted_ink` and
+    /// `mount_grids` times (zero when the log is off).
+    build_parts: std::cell::Cell<(Duration, Duration)>,
     raw_results: bool,
     recall: Recall,
     editor: Entity<EditorState>,
@@ -665,6 +679,8 @@ impl TerminalTab {
             x_gesture: None,
             grids: HashMap::new(),
             frame_began: std::cell::Cell::new(None),
+            finished_at: std::cell::Cell::new(None),
+            build_parts: std::cell::Cell::new((Duration::ZERO, Duration::ZERO)),
             raw_results: false,
             recall: saved.recall,
             editor,
