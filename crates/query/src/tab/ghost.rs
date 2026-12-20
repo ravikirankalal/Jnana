@@ -32,7 +32,7 @@ use gpui_kit::{
 };
 use gpui_kit::component::input::EditorState;
 use jnana_db::{HintKey, HintUses};
-use jnana_ui::{AppPrefs, HintLabel, Keycap, QueryRow, SuggestKey, SuggestionFooter, SuggestionList, SuggestionRow, SuggestionRule};
+use jnana_ui::{AppPrefs, GhostKey, HintLabel, QueryRow, SuggestKey, SuggestionFooter, SuggestionList, SuggestionRow, SuggestionRule};
 use lsp_types::{CompletionContext, CompletionResponse, CompletionTriggerKind};
 
 use super::QueryTab;
@@ -690,7 +690,7 @@ fn ghost_line(parts: &[GhostPart], cx: &App) -> AnyElement {
         .fold(line, |line, part| match part {
             GhostPart::First(t) => line.child(div().text_color(colors.first()).child(SharedString::from(t.clone()))),
             GhostPart::Rest(t) => line.child(div().text_color(colors.rest()).child(SharedString::from(t.clone()))),
-            GhostPart::Key(k, shortened) => line.child(Keycap::new(*k).shortened(*shortened)),
+            GhostPart::Key(k, shortened) => line.child(GhostKey::new(*k).shortened(*shortened)),
             GhostPart::Label(l) => line.child(HintLabel::new(*l)),
         })
         .into_any_element()

@@ -53,7 +53,7 @@ pub use system::{
 pub use query_row::{QueryMark, QueryRow, RunTick, full_text as query_full_text};
 pub use sql_hl::compact as compact_sql;
 pub use suggest::{
-    GhostColors, Keycap, HintLabel, HintMark, ROW_INSET as SUGGESTION_ROW_INSET, SuggestKey, SuggestionFooter, SuggestionList,
+    GhostColors, GhostKey, HintLabel, HintMark, ROW_INSET as SUGGESTION_ROW_INSET, SuggestKey, SuggestionFooter, SuggestionList,
     SuggestionRow, SuggestionRule, ghost_colors,
 };
 pub use tab_line::{ACTIVE_TAB_LINE, ACTIVE_TAB_LINE_ID, BAR_CHEVRON, BAR_ICON, TAB_CLOSE_ICON, TAB_HEIGHT, TITLE_BAR_HEIGHT, TAB_ICON, TAB_INSET, TAB_LABEL_SIZE, TAB_STATE_SLOT, TabKind, TabMenuEntry,

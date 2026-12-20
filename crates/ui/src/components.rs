@@ -8,7 +8,7 @@
 use gpui_kit::{Action, App, IntoElement, ParentElement as _, RenderOnce, Styled as _, Window, div};
 use jnana_db::Engine;
 
-use crate::system::{Keycap, Tag}; // `system::Keycap`, not `crate::Keycap` (the ghost-text hint)
+use crate::system::{Keycap, Tag}; // `system::Keycap`; the ghost-text hint is `crate::GhostKey`
 
 /// A neutral badge naming a database engine. Engine identity is never
 /// colour-coded and never drawn: the vendors' marks are theirs, and an invented

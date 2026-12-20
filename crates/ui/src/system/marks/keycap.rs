@@ -5,10 +5,9 @@
 //! rows, the terminal's key row, Preferences' shortcut list and
 //! [`crate::Shortcut`], in the "marks, dots, keycaps and tags" board.
 //!
-//! Not here: the editor's ghost-text key hint (`jnana_ui::Keycap` in
+//! Not here: the editor's ghost-text key hint (`jnana_ui::GhostKey` in
 //! `suggest.rs`: Tab or Enter drawn in ghost grey at the end of a
-//! suggestion, a different thing with its own look; this one is reached as
-//! `jnana_ui::system::Keycap` so the two names never meet); looking up which action is bound to what for a screen's own
+//! suggestion, a different thing with its own look); looking up which action is bound to what for a screen's own
 //! list (the screen asks the window; [`Keycap::for_action`] only draws the
 //! first binding), or a key's name in running text (a sentence says "Esc"
 //! in words).
