@@ -12,7 +12,7 @@
 
 use gpui_kit::base::TestSupportExt as _;
 use gpui_kit::component::{ActiveTheme as _, h_flex, v_flex};
-use gpui_kit::{AnyElement, App, InteractiveElement as _, IntoElement, ParentElement as _, Role, Styled as _, Window, div, rems};
+use gpui_kit::{AnyElement, App, InteractiveElement as _, IntoElement, ParentElement as _, Role, StatefulInteractiveElement as _, Styled as _, Window, div, rems};
 use jnana_ui::system::{ColumnHeader, SegmentedChoice};
 use jnana_ui::tabular_figures;
 
@@ -74,6 +74,8 @@ fn bar(cx: &App) -> AnyElement {
     h_flex()
         .id("trg-bar")
         .test_support()
+        .role(Role::Label)
+        .aria_label("Result bar: 3 rows, shown as Grid")
         .w_full()
         .items_center()
         .justify_between()
@@ -94,6 +96,8 @@ fn grid(_: &mut Window, cx: &mut App) -> AnyElement {
             v_flex()
                 .id("trg-head")
                 .test_support()
+                .role(Role::Label)
+                .aria_label("Block: Close small refunds, then its statement")
                 .w_full()
                 .px_4()
                 .pt(rems(0.6667))

@@ -27,9 +27,10 @@ pub const ROWS: Board = Board {
     phase: "25",
     title: "Connections: engine marks kept, three lines shared with the header",
     note: "Top, the current connection's header, then the panel's rows, all on the same three lines. (1) The engine mark of each connection (PostgreSQL, MySQL, MariaDB, Oracle) stands at the left, in its brand colour, in the header and in every row. (2) The names start on one line, with the environment word (Development, Staging, Production) after each in its colour. (3) The right edge holds one column: the header's ▾ and, in the rows, the green dot of a live connection, centred in the same width. A closed connection leaves that column empty. \
-           Changed from today: the state dot moves from the left (beside the mark) to the right edge; nothing else moves. The rail is the plain panel buttons, as today.",
+           The header gains a sub-header: its second line gives the URL (user, host, port, database) on the text line, then the connection's state in words; under the ▾, at the right edge, the same state dot the rows use (green when connected, an ochre ring while the connection is lost and being retried; the words say what is happening and, when the user can act, the one action). The header is shared by every panel, so it stands the same over Connections (top, connected) and over Database, Scripts and Agent (below: the Database panel with the connection lost). \
+           Changed from today: the state dot moves from the left (beside the mark) to the right edge; the header gains its second line. The rail is the plain panel buttons, as today.",
     entry_points: OPENS,
-    size: (340., 520.),
+    size: (340., 800.),
     root: "connections-rows",
     render: rows,
 };
@@ -62,16 +63,57 @@ fn row(id: &'static str, mark: EngineMark, name: &'static str, env: Environment,
     div().id(SharedString::from(format!("{id}-row"))).test_support().role(Role::Label).aria_label(format!("{name}, {}{}", env.label(), if live { ", connected" } else { ", closed" })).child(line).into_any_element()
 }
 
-/// The current connection's header, line 1: mark, name, environment, ▾.
-fn header(cx: &App) -> AnyElement {
+/// The current connection's header. Line 1: mark, name, environment, ▾ at the
+/// right edge. Line 2 (the sub-header): the URL on the text line, then the
+/// state in words; at the right edge, under the ▾, the state dot.
+fn header(id: &'static str, live: bool, cx: &App) -> AnyElement {
     let theme = cx.theme();
-    let line = ListRow::new("cr-current", "shop (local)")
+    let (tone, words, dot) = if live {
+        (Tone::Muted, "postgres@localhost:5432/shop · Connected", StatusDot::new(Tone::Success).label("Connected"))
+    } else {
+        (Tone::Warning, "postgres@localhost:5432/shop · Lost the connection, retrying", StatusDot::new(Tone::Warning).ring().label("Reconnecting"))
+    };
+    let state = if live { "connected" } else { "reconnecting" };
+    let line = ListRow::new(format!("{id}-line"), "shop (local)")
         .leading(engine_icon(EngineMark::Postgres, cx).small())
         .after_title(div().min_w_0().truncate().text_xs().text_color(environment_color(Environment::Development, theme)).child(Environment::Development.label()))
-        .trailing(edge(
-            div().id("cr-current-switch").test_support().role(Role::Image).aria_label("Switch connection").child(Icon::new(AppIcon::Expanded).small()),
-        ));
-    div().id("cr-header").test_support().role(Role::Label).aria_label("Current connection: shop (local), Development").border_b_1().border_color(theme.border).p_2().child(line).into_any_element()
+        .summary(tone, words)
+        .trailing(
+            v_flex()
+                .items_center()
+                .gap_1()
+                .child(edge(div().id(SharedString::from(format!("{id}-switch"))).test_support().role(Role::Image).aria_label("Switch connection").child(Icon::new(AppIcon::Expanded).small())))
+                .child(edge(div().id(SharedString::from(format!("{id}-state"))).test_support().role(Role::Image).aria_label(if live { "Connected" } else { "Reconnecting" }).child(dot))),
+        );
+    div()
+        .id(id)
+        .test_support()
+        .role(Role::Label)
+        .aria_label(format!("Current connection: shop (local), Development, {state}"))
+        .border_b_1()
+        .border_color(theme.border)
+        .p_2()
+        .child(line)
+        .into_any_element()
+}
+
+/// Another panel under the same header (the header is shared by every panel):
+/// the Database panel's first rows, here with the connection lost.
+fn database_panel(cx: &App) -> AnyElement {
+    let theme = cx.theme();
+    v_flex()
+        .id("cr-database")
+        .w_full()
+        .child(header("cr-db-header", false, cx))
+        .child(
+            v_flex()
+                .p_2()
+                .gap_px()
+                .child(SectionHeader::new("cr-db-tables", "Tables").meta("public"))
+                .child(ListRow::new("cr-db-orders", "orders").meta(["12,408"]).leading(Icon::new(AppIcon::Table).small().text_color(theme.muted_foreground)))
+                .child(ListRow::new("cr-db-refunds", "refunds").meta(["1,094"]).leading(Icon::new(AppIcon::Table).small().text_color(theme.muted_foreground))),
+        )
+        .into_any_element()
 }
 
 fn panel(cx: &App) -> AnyElement {
@@ -93,5 +135,5 @@ fn panel(cx: &App) -> AnyElement {
 }
 
 fn rows(_: &mut Window, cx: &mut App) -> AnyElement {
-    v_flex().id(ROWS.root).w_full().child(header(cx)).child(panel(cx)).into_any_element()
+    v_flex().id(ROWS.root).w_full().child(header("cr-header", true, cx)).child(panel(cx)).child(div().h(rems(1.))).child(database_panel(cx)).into_any_element()
 }
