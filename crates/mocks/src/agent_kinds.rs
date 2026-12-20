@@ -112,8 +112,8 @@ fn list(_: &mut Window, _: &mut App) -> AnyElement {
                 .child(AgentLine::new("kinds-1", EntryKind::DeleteFile, "Wants to delete old_refunds.sql", agent(), "15:24:50").state(MarkKind::Waiting, "Waiting for you").also("your card is open").writes())
                 .child(AgentLine::new("kinds-2", EntryKind::Commit, "Committed “Fix refund totals”", LineWho::You, "15:24:31").state(MarkKind::Committed, "Committed").hairline().writes().rail(RailPart::Top, RailTone::Saved))
                 .child(AgentLine::new("kinds-3", EntryKind::Run, "Fix refund totals", agent(), "15:24:20").run_time("9 ms").state(MarkKind::Uncommitted, "Uncommitted").hairline().writes().rail(RailPart::Middle, RailTone::Saved))
-                .child(AgentLine::new("kinds-4", EntryKind::Run, "Check refund totals", agent(), "15:24:02").run_time("12 ms").hairline().rail(RailPart::Bottom, RailTone::Saved))
-                .child(AgentLine::new("kinds-4a", EntryKind::Run, "Count open refunds", agent(), "15:24:40").run_time("7 ms").state(MarkKind::Committed, "Committed").hairline())
+                .child(AgentLine::new("kinds-4", EntryKind::Run, "Check refund totals", agent(), "15:24:02").run_time("12 ms").state(MarkKind::Read, "Read").hairline().rail(RailPart::Bottom, RailTone::Saved))
+                .child(AgentLine::new("kinds-4a", EntryKind::Run, "Count open refunds", agent(), "15:24:40").run_time("7 ms").state(MarkKind::Read, "Read").hairline())
                 .child(AgentLine::new("kinds-4b", EntryKind::Run, "Count open refunds", agent(), "15:24:44").run_time("7 ms").state(MarkKind::RolledBack, "Rolled back").hairline())
                 .child(AgentLine::new("kinds-4c", EntryKind::Run, "Close old refunds", agent(), "15:24:50").run_time("11 ms").state(MarkKind::Committed, "Committed").hairline().writes())
                 .child(AgentLine::new("kinds-4e", EntryKind::Run, "Delete cancelled refunds", agent(), "15:24:58").run_time("14 ms").state(MarkKind::Committed, "Committed").hairline().writes().deletes())
@@ -126,7 +126,7 @@ fn list(_: &mut Window, _: &mut App) -> AnyElement {
                 .child(AgentLine::new("kinds-6b", EntryKind::Deny, "You denied deleting archive_2023.sql", LineWho::You, "15:23:20").hairline())
                 .child(AgentLine::new("kinds-7", EntryKind::RunFile, "Ran late_refunds.sql", agent(), "15:23:12").run_time("41 ms").state(MarkKind::Failed, "Failed").counts(3, 2).failed(1).writes().hairline())
                 .child(AgentLine::new("kinds-8", EntryKind::CreateFile, "Created late_refunds.sql", agent(), "15:22:58").hairline().writes())
-                .child(AgentLine::new("kinds-8a", EntryKind::RunFile, "Ran refund_report.sql", agent(), "15:22:51").run_time("38 ms").counts(4, 0).hairline())
+                .child(AgentLine::new("kinds-8a", EntryKind::RunFile, "Ran refund_report.sql", agent(), "15:22:51").run_time("38 ms").state(MarkKind::Read, "Read").counts(4, 0).hairline())
                 .child(AgentLine::new("kinds-9", EntryKind::MoveFile, "Moved refunds.sql to finance", agent(), "15:22:44").hairline().writes())
                 .child(AgentLine::new("kinds-10", EntryKind::Catalog, "Looked up the refunds columns", agent(), "15:22:31").run_time("4 ms").hairline())
                 .child(AgentLine::new("kinds-10b", EntryKind::Reconnect, "Reconnected to shop", agent(), "15:22:18").state(MarkKind::Completed, "Connected").also("its session was lost").hairline())
@@ -180,7 +180,7 @@ fn run(_: &mut Window, _: &mut App) -> AnyElement {
                             step(8, EntryKind::RunFile, "Ran late_refunds.sql", "15:23:12").run_time("41 ms").state(MarkKind::Failed, "Failed").counts(3, 2).failed(1).writes(),
                             step(9, EntryKind::EditFile, "Edited late_refunds.sql", "15:23:48").diff(1, 1).writes(),
                             step(10, EntryKind::SaveFile, "Saved late_refunds.sql", "15:23:52").writes(),
-                            step(11, EntryKind::Run, "Check refund totals", "15:24:02").run_time("12 ms").rail(RailPart::Begin, RailTone::Open),
+                            step(11, EntryKind::Run, "Check refund totals", "15:24:02").run_time("12 ms").state(MarkKind::Read, "Read").rail(RailPart::Begin, RailTone::Open),
                             step(12, EntryKind::Run, "Fix refund totals", "15:24:20").run_time("9 ms").state(MarkKind::Uncommitted, "Uncommitted").writes().rail(RailPart::Middle, RailTone::Open),
                         ]),
                 )

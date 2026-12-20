@@ -11,9 +11,10 @@
 //! - Waiting for you: two still ochre bars (paused, for you), never a ring,
 //!   so it never reads as Uncommitted's ○ or the spinner.
 //! - Uncommitted and In transaction: the ochre ○.
-//! - Committed and Autocommitted: the ✓✓ pair, two drawn ticks (paths, not
-//!   the character). Autocommitted both green, light; Committed green then
-//!   a heavier primary-blue tick (shape and weight differ, not colour alone).
+//! - Committed, Autocommitted and Read: one drawn tick (a path, not the
+//!   character; the ✓✓ pair is gone). Yellow for a write (Committed's
+//!   heavier, Autocommitted's light), blue for a read: the colour says what
+//!   the statement was, the shape that it ended.
 //! - Completed (a code run's own end, a connection made): a green dot, never
 //!   a lone tick, which read as half of ✓✓. Alone in the Agent
 //!   panel (its word opens on hover); `.with_word()` in the terminal's
@@ -56,6 +57,8 @@ pub enum MarkKind {
     InTransaction,
     Committed,
     Autocommitted,
+    /// A read that ended: the same ✓✓ in blue (a write's is yellow).
+    Read,
     /// ✓ green: a code run's own end.
     Completed,
     Failed,
@@ -75,7 +78,7 @@ pub enum MarkShape {
     Spinner(Hsla),
     Bars(Hsla),
     Ring(Hsla),
-    Ticks { first: Hsla, second: Hsla, heavy: bool },
+    Tick { color: Hsla, heavy: bool },
     Dot(Hsla),
     /// ⊘, drawn: not run, refused.
     Slashed(Hsla),
@@ -90,8 +93,12 @@ impl MarkKind {
             MarkKind::Running => MarkShape::Spinner(Accent::RunTime.color(cx)),
             MarkKind::Waiting => MarkShape::Bars(theme.warning),
             MarkKind::Uncommitted | MarkKind::InTransaction => MarkShape::Ring(theme.warning),
-            MarkKind::Committed => MarkShape::Ticks { first: theme.success, second: theme.primary, heavy: true },
-            MarkKind::Autocommitted => MarkShape::Ticks { first: theme.success, second: theme.success, heavy: false },
+            // The same ✓✓ for every statement that ended, its colour saying
+            // what it was: yellow for a write (the counts' own yellow), blue
+            // for a read; Committed's second tick is the heavier one.
+            MarkKind::Committed => MarkShape::Tick { color: theme.warning, heavy: true },
+            MarkKind::Autocommitted => MarkShape::Tick { color: theme.warning, heavy: false },
+            MarkKind::Read => MarkShape::Tick { color: theme.info, heavy: false },
             // A green dot, not a tick: a single ✓ read as half of ✓✓.
             MarkKind::Completed => MarkShape::Dot(theme.success),
             MarkKind::Failed => MarkShape::Glyph("×", theme.danger),
@@ -111,6 +118,7 @@ impl MarkKind {
             MarkKind::InTransaction => "state-mark-in-transaction",
             MarkKind::Committed => "state-mark-committed",
             MarkKind::Autocommitted => "state-mark-autocommitted",
+            MarkKind::Read => "state-mark-read",
             MarkKind::Completed => "state-mark-completed",
             MarkKind::Failed => "state-mark-failed",
             MarkKind::NotRun => "state-mark-not-run",
@@ -170,11 +178,6 @@ impl StateMark {
 impl RenderOnce for StateMark {
     fn render(self, window: &mut Window, cx: &mut App) -> impl IntoElement {
         let shape = self.look(cx);
-        // With its word (the terminal's margin, phase 18 ER5/ER6): the pair
-        // overlaps tighter and fills the icon cell, so its word starts on
-        // the margin's one word line; Committed's blue tick sits half a
-        // pixel further out (in the panel, 2 px: there it stands alone).
-        let worded = self.word.is_some();
         let mark = match shape {
             MarkShape::Spinner(color) => {
                 // 10 px on the 16 px base.
@@ -186,30 +189,16 @@ impl RenderOnce for StateMark {
                 div().flex_none().flex().gap(rems(0.1875)).child(bar()).child(bar()).into_any_element()
             }
             MarkShape::Ring(color) => div().flex_none().size(rems(0.4667)).rounded_full().border_1().border_color(color).into_any_element(),
-            MarkShape::Ticks { first, second, heavy } => {
-                // Two drawn ticks, the second 0.4 rem to the right of the
-                // first's start; the heavier one is Committed's.
-                let tick = |data: &'static [u8], color: Hsla| Icon::empty().data(data).size(rems(0.8125)).text_color(color);
-                div()
-                    .flex_none()
-                    .flex()
-                    .items_center()
-                    .when(!worded, |d| d.px(rems(0.125)))
-                    .child(tick(TICK, first))
-                    .child(div().ml(rems(-0.4)).child(tick(if heavy { TICK_HEAVY } else { TICK }, second)))
-                    .into_any_element()
-            }
+            // One drawn tick; the heavier one is Committed's.
+            MarkShape::Tick { color, heavy } => div().flex_none().child(Icon::empty().data(if heavy { TICK_HEAVY } else { TICK }).size(rems(0.8125)).text_color(color)).into_any_element(),
             MarkShape::Dot(color) => div().flex_none().mx(rems(0.25)).size(rems(0.25)).rounded_full().bg(color).into_any_element(),
             MarkShape::Slashed(color) => div().flex_none().child(Icon::empty().data(SLASHED).size(rems(0.75)).text_color(color)).into_any_element(),
             MarkShape::Glyph(ch, color) => div().flex_none().text_color(color).font_weight(FontWeight::SEMIBOLD).child(ch).into_any_element(),
         };
-        let ticks = matches!(shape, MarkShape::Ticks { .. });
+        let ticks = matches!(shape, MarkShape::Tick { .. });
         let cell = div().id(self.kind.test_id()).test_support().flex_none().flex().items_center();
-        let cell = if self.tight || (ticks && !worded) {
+        let cell = if self.tight {
             cell
-        } else if ticks {
-            // The pair fills the icon cell from its start.
-            cell.w(rems(1.0))
         } else {
             cell.w(rems(1.0)).justify_center()
         };
@@ -246,8 +235,9 @@ mod tests {
             assert_eq!(StateMark::new(MarkKind::Running).quiet().look(cx), MarkShape::Spinner(theme.muted_foreground));
             assert_eq!(StateMark::new(MarkKind::Waiting).look(cx), MarkShape::Bars(theme.warning));
             assert_eq!(StateMark::new(MarkKind::Uncommitted).look(cx), MarkShape::Ring(theme.warning));
-            assert_eq!(StateMark::new(MarkKind::Committed).look(cx), MarkShape::Ticks { first: theme.success, second: theme.primary, heavy: true });
-            assert_eq!(StateMark::new(MarkKind::Autocommitted).look(cx), MarkShape::Ticks { first: theme.success, second: theme.success, heavy: false });
+            assert_eq!(StateMark::new(MarkKind::Committed).look(cx), MarkShape::Tick { color: theme.warning, heavy: true });
+            assert_eq!(StateMark::new(MarkKind::Autocommitted).look(cx), MarkShape::Tick { color: theme.warning, heavy: false });
+            assert_eq!(StateMark::new(MarkKind::Read).look(cx), MarkShape::Tick { color: theme.info, heavy: false });
             assert_eq!(StateMark::new(MarkKind::Failed).look(cx), MarkShape::Glyph("×", theme.danger));
         });
         let window = harness::mount(cx, |_, _| {
