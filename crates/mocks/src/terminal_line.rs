@@ -95,6 +95,15 @@ pub(crate) struct Faces {
 }
 
 impl Faces {
+    /// The chosen set (option B of `terminal-fonts`, approved 20 Dec 2026):
+    /// Inter for the name and reason, JetBrains Mono for the times, the
+    /// statement and the result.
+    pub(crate) fn chosen(_: &App) -> Self {
+        let face = |family: &'static str, size: f32| Face { family: SharedString::from(family), size };
+        Self { name: face("Inter", 0.875), reason: face("Inter", 0.8125), time: face("JetBrains Mono", 0.6875), query: face("JetBrains Mono", 14. / 13.), result: face("JetBrains Mono", 12.5 / 13.) }
+    }
+
+    /// What the tab used before the choice (option A).
     pub(crate) fn today(cx: &App) -> Self {
         let ui = cx.theme().font_family.clone();
         let mono = cx.theme().mono_font_family.clone();
@@ -389,11 +398,11 @@ fn narrow(window: &mut Window, cx: &mut App) -> AnyElement {
     // Ids carry their own prefix, so both boards can be open in one session.
     const MINE_N: Block = Block { id: "tln-you", name: "Close small refunds from before the new year", ..MINE };
     const THEIRS_N: Block = Block { id: "tln-agent", ..THEIRS };
-    let f = Faces::today(cx);
+    let f = Faces::chosen(cx);
     guided(NARROW.root, vec![block(&MINE_N, &f, cx), block(&THEIRS_N, &f, cx)], window, cx)
 }
 
 fn line(window: &mut Window, cx: &mut App) -> AnyElement {
-    let f = Faces::today(cx);
+    let f = Faces::chosen(cx);
     guided(LINE.root, vec![block(&MINE, &f, cx), block(&THEIRS, &f, cx)], window, cx)
 }
