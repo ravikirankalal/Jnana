@@ -11,9 +11,11 @@
 //! - Waiting for you: two still ochre bars (paused, for you), never a ring,
 //!   so it never reads as Uncommitted's ○ or the spinner.
 //! - Uncommitted and In transaction: the ochre ○.
-//! - Committed and Autocommitted: the ✓✓ pair. Autocommitted both green,
-//!   tight; Committed green then a heavier primary-blue tick, further out
-//!   (shape and weight differ, not colour alone). Alone in the Agent
+//! - Committed and Autocommitted: the ✓✓ pair, two drawn ticks (paths, not
+//!   the character). Autocommitted both green, light; Committed green then
+//!   a heavier primary-blue tick (shape and weight differ, not colour alone).
+//! - Completed (a code run's own end, a connection made): a green dot, never
+//!   a lone tick, which read as half of ✓✓. Alone in the Agent
 //!   panel (its word opens on hover); `.with_word()` in the terminal's
 //!   margin, overlapping tighter so the word starts on the margin's line.
 //! - A statement that ran with nothing to report (the run head's strip): a
@@ -34,6 +36,12 @@ pub fn tabular_figures() -> gpui_kit::FontFeatures {
 
 /// The faint track and the quarter arc, one drawing: the spinner turns it.
 const RUNNING_ARC: &[u8] = br#"<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 16 16"><circle cx="8" cy="8" r="6.8" fill="none" stroke="currentColor" stroke-opacity="0.25" stroke-width="2.4"/><path d="M8 1.2a6.8 6.8 0 0 1 6.8 6.8" fill="none" stroke="currentColor" stroke-width="2.4" stroke-linecap="round"/></svg>"#;
+
+/// One tick, drawn as a path (not the ✓ character, so it never depends on
+/// the font having it): the commits are two of these, overlapped.
+const TICK: &[u8] = br#"<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 16 16"><path d="M2.5 8.6 6.2 12.2 13.5 4.2" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"/></svg>"#;
+/// The heavier tick: Committed's second one.
+const TICK_HEAVY: &[u8] = br#"<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 16 16"><path d="M2.5 8.6 6.2 12.2 13.5 4.2" fill="none" stroke="currentColor" stroke-width="2.9" stroke-linecap="round" stroke-linejoin="round"/></svg>"#;
 
 /// Which state a mark draws.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -78,7 +86,8 @@ impl MarkKind {
             MarkKind::Uncommitted | MarkKind::InTransaction => MarkShape::Ring(theme.warning),
             MarkKind::Committed => MarkShape::Ticks { first: theme.success, second: theme.primary, heavy: true },
             MarkKind::Autocommitted => MarkShape::Ticks { first: theme.success, second: theme.success, heavy: false },
-            MarkKind::Completed => MarkShape::Glyph("✓", theme.success),
+            // A green dot, not a tick: a single ✓ read as half of ✓✓.
+            MarkKind::Completed => MarkShape::Dot(theme.success),
             MarkKind::Failed => MarkShape::Glyph("×", theme.danger),
             MarkKind::NotRun => MarkShape::Glyph("⊘", theme.muted_foreground),
             MarkKind::Refused => MarkShape::Glyph("⊘", theme.warning),
@@ -172,19 +181,16 @@ impl RenderOnce for StateMark {
             }
             MarkShape::Ring(color) => div().flex_none().size(rems(0.4667)).rounded_full().border_1().border_color(color).into_any_element(),
             MarkShape::Ticks { first, second, heavy } => {
-                let overlap = match (worded, heavy) {
-                    (true, true) => -0.3667,
-                    (true, false) => -0.4,
-                    (false, true) => -0.2,
-                    (false, false) => -0.32,
-                };
+                // Two drawn ticks, the second 0.4 rem to the right of the
+                // first's start; the heavier one is Committed's.
+                let tick = |data: &'static [u8], color: Hsla| Icon::empty().data(data).size(rems(0.8125)).text_color(color);
                 div()
                     .flex_none()
                     .flex()
                     .items_center()
                     .when(!worded, |d| d.px(rems(0.125)))
-                    .child(div().text_color(first).font_weight(FontWeight::SEMIBOLD).child("✓"))
-                    .child(div().ml(rems(overlap)).text_color(second).font_weight(if heavy { FontWeight::EXTRA_BOLD } else { FontWeight::SEMIBOLD }).child("✓"))
+                    .child(tick(TICK, first))
+                    .child(div().ml(rems(-0.4)).child(tick(if heavy { TICK_HEAVY } else { TICK }, second)))
                     .into_any_element()
             }
             MarkShape::Dot(color) => div().flex_none().mx(rems(0.25)).size(rems(0.25)).rounded_full().bg(color).into_any_element(),
