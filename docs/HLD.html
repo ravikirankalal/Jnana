@@ -947,6 +947,14 @@ html { scroll-behavior: smooth; }
           <dt>Why</dt><dd>Every component is meant to have one accessibility id; when two nodes share one, the source line turns the clash into a file and a line instead of a search.</dd>
         </dl>
       </div>
+
+      <div class="decision">
+        <h4><span>D34</span>One component for each repeated mark, button and error</h4>
+        <dl>
+          <dt>Decision</dt><dd>Since 20 Dec the UI refactor moves hand-built copies onto the design system, each after the user approved its board: the tab bar&#x27;s and the sidebar&#x27;s icon commands are <code>IconButton::in_bar</code> (24 px square, a 14 px glyph, the label slides out on hover; the bar role also takes <code>loading</code>, <code>on_menu_open_change</code> and announces a toggle&#x27;s state); the small round marks are <code>StatusDot</code> (a dot with no id and no words draws no accessibility node, so lists of them cannot collide); and the error with a way out, which a <code>FormField</code> draws under its field, is <code>ErrorNote</code>, which the connection dialog&#x27;s checklist error uses too.</dd>
+          <dt>Why</dt><dd>One look and one set of accessibility ids per meaning, so a change is made once and the same state reads the same everywhere.</dd>
+        </dl>
+      </div>
     </section>
 
     <section id="runtime">
