@@ -103,7 +103,13 @@ impl TerminalTab {
         // and only the rest (Jnana's own time to hand it over) is "before
         // it was sent". Both are measured from this run's own start.
         let to_send = running.sent.map(|s| s.saturating_duration_since(running.started)).unwrap_or_default();
+        // The tab repaints every tick during a run; a last frame that began
+        // much longer ago held the UI thread (drawing), so the answer's
+        // arrival here was late by that much and is not fetching.
+        let tick = if waited < Duration::from_secs(1) { RUN_TICK } else { TXN_TICK };
+        let stalled = self.frame_began.get().map(|t| t.max(running.started).elapsed()).unwrap_or_default().saturating_sub(tick);
         let timing = block::RunTiming {
+            stalled,
             server: running.server,
             before_send: to_send.saturating_sub(running.connecting),
             connecting: running.connecting.min(to_send),

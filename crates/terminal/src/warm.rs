@@ -9,6 +9,10 @@
 //! show, every later one at 2 ms. Doing that work here, on a background
 //! thread at start, moves it out of the first frame that draws a result.
 //!
+//! It also warms the figures' `tnum` variants, the Bold weight and the
+//! two named faces of a block's head, which a run's first frame resolved
+//! (phase 25).
+//!
 //! Not here: what a result's lines say or how they are drawn
 //! (`tab/view.rs`), the fonts themselves (`jnana_ui`'s theme).
 
@@ -38,6 +42,27 @@ fn fonts(mono: &str, ui: &str) -> Vec<Font> {
                 f.style = style;
                 out.push(f);
             }
+        }
+    }
+    // Phase 25: a block's head and its grid draw their figures with the
+    // `tnum` feature, which is a font of its own to the text system (matched
+    // and loaded the first time a figure is drawn: measured once per
+    // terminal, ~200 ms, on whichever run first drew one); and the faces the
+    // head names outright ("Inter", "JetBrains Mono") in case the theme's
+    // families differ.
+    for family in [mono, ui, "Inter", "JetBrains Mono"] {
+        for weight in [FontWeight::NORMAL, FontWeight::MEDIUM, FontWeight::SEMIBOLD, FontWeight::BOLD] {
+            let mut f = font(family.to_string());
+            f.weight = weight;
+            f.features = jnana_ui::tabular_figures();
+            out.push(f);
+        }
+    }
+    for family in ["Inter", "JetBrains Mono"] {
+        for weight in [FontWeight::NORMAL, FontWeight::MEDIUM, FontWeight::SEMIBOLD, FontWeight::BOLD] {
+            let mut f = font(family.to_string());
+            f.weight = weight;
+            out.push(f);
         }
     }
     out
@@ -81,7 +106,8 @@ mod tests {
     #[test]
     fn warms_both_families_in_every_weight_and_style() {
         let all = fonts("Mono", "Sans");
-        assert_eq!(all.len(), 12);
+        assert!(all.len() >= 12);
+        assert!(all.iter().any(|f| f.family == "Mono" && f.features == jnana_ui::tabular_figures()), "the figures' own font too");
         assert!(all.iter().any(|f| f.family == "Mono" && f.weight == FontWeight::SEMIBOLD && f.style == FontStyle::Italic));
         assert!(all.iter().any(|f| f.family == "Sans" && f.weight == FontWeight::NORMAL && f.style == FontStyle::Normal));
         // The first two are the mono regular and italic: the ones whose

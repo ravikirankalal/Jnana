@@ -1190,6 +1190,11 @@ pub struct RunTiming {
     pub before_send: Duration,
     pub answered: Duration,
     pub rows: usize,
+    /// How long the window was busy drawing while the run waited (a frame
+    /// that held the UI thread): the answer was received later than it came,
+    /// and that is not fetching. Estimated from the gap since the tab's last
+    /// frame began (the tab repaints every tick during a run).
+    pub stalled: Duration,
     /// Run 9: the app held the agent's call this long before it came
     /// here, and why ("to close Preferences"); part of the wait.
     pub held: Option<(Duration, String)>,
@@ -1245,7 +1250,10 @@ impl RunTiming {
             1 => " 1 row".to_string(),
             n => format!(" {} rows", grouped(n)),
         };
-        let fetching = self.answered.saturating_sub(server);
+        // Time the window was busy delays the answer's arrival here; it is
+        // told apart so "fetching" is only the fetch.
+        let busy = self.stalled.min(self.answered.saturating_sub(server));
+        let fetching = self.answered.saturating_sub(server).saturating_sub(busy);
         let showing = waited.saturating_sub(self.connecting).saturating_sub(self.before_send).saturating_sub(self.answered);
         let mut parts = lead;
         parts.push(format!("{} on the server", crate::prompt::duration(server)));
@@ -1254,6 +1262,9 @@ impl RunTiming {
         }
         if worth_naming(fetching, waited) {
             parts.push(format!("{} fetching{rows}", crate::prompt::duration(fetching)));
+        }
+        if worth_naming(busy, waited) {
+            parts.push(format!("{} while the window was busy drawing", crate::prompt::duration(busy)));
         }
         if worth_naming(showing, waited) {
             let what = if self.rows > 0 { "showing the rows" } else { "showing the result" };

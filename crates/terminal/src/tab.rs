@@ -387,6 +387,9 @@ pub struct TerminalTab {
     /// render from the app's factory), and whether the result bar's Raw is
     /// the terminal's choice for blocks left on the default.
     grids: HashMap<u64, crate::grid_host::MountedGrid>,
+    /// When the last frame of this tab began (for telling a stalled window
+    /// from a slow fetch in a run's times).
+    frame_began: std::cell::Cell<Option<Instant>>,
     raw_results: bool,
     recall: Recall,
     editor: Entity<EditorState>,
@@ -661,6 +664,7 @@ impl TerminalTab {
             announced: Vec::new(),
             x_gesture: None,
             grids: HashMap::new(),
+            frame_began: std::cell::Cell::new(None),
             raw_results: false,
             recall: saved.recall,
             editor,

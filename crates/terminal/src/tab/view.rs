@@ -1736,6 +1736,7 @@ impl Render for TerminalTab {
         if self.arrival_look().is_some_and(|(_, look)| look.moving) {
             window.request_animation_frame();
         }
+        self.frame_began.set(Some(std::time::Instant::now()));
         self.sync_quoted_ink(cx);
         self.mount_grids(window, cx);
         self.keep_at_foot(rem);
