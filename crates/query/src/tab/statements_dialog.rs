@@ -16,7 +16,6 @@ use gpui_kit::{
     IntoElement, KeyDownEvent, ParentElement as _, Render, SharedString, StatefulInteractiveElement as _,
     Styled as _, Subscription, WeakEntity, Window, div, prelude::FluentBuilder as _, rems,
 };
-use gpui_kit::component::button::{Button, ButtonVariants as _};
 use jnana_ui::actions::{QUERY_CONTEXT, RunTableQuery};
 use jnana_ui::{AppIcon, Shortcut};
 

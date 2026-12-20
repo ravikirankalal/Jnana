@@ -401,7 +401,6 @@ impl ResultsControls {
     /// table tab gives the line's `end` (its Activity toggle, Q22-7) and
     /// always has the line.
     pub fn render_below(&mut self, end: Option<AnyElement>, cx: &mut Context<Self>) -> AnyElement {
-        let theme = cx.theme().clone();
         let add_row = self.editing.then(|| {
             h_flex()
                 .flex_none()

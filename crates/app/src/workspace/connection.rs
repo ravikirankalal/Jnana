@@ -3,7 +3,7 @@
 //! edited, and the notice bar that offers it.
 
 use gpui_kit::base::TestSupportExt as _;
-use gpui_kit::component::button::{Button, ButtonVariants as _};
+use gpui_kit::component::button::Button;
 use gpui_kit::component::{ActiveTheme as _, Icon, Sizable as _, h_flex};
 use gpui_kit::{
     AnyElement, App, Context, InteractiveElement as _, IntoElement, ParentElement as _, SharedString,
@@ -13,7 +13,7 @@ use gpui_kit::{
 use jnana_connections::{ConnectionRegistry, SessionKey};
 use jnana_query::txn::{self, GuardReason};
 use jnana_ui::AppIcon;
-use jnana_ui::system::{Band, Tone};
+use jnana_ui::system::{Band, IconButton, Tone};
 use uuid::Uuid;
 
 use super::Workspace;
