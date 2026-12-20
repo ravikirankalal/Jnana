@@ -238,23 +238,29 @@ const TITLE_BAR_RESERVED_REMS: f32 = 29.;
 const TITLE_BAR_DRAG_REMS: f32 = 1.5;
 
 /// The bar's width after the tabs that is not for them: the "+" (24px) and
-/// its ▾ (20px, 4px of it over the "+"), as drawn: 40px.
-const QUERY_TAB_BAR_RESERVED_REMS: f32 = 2.7;
+/// its ▾ (20px, 4px of it over the "+"), as drawn: measured 38.5px (20 Dec,
+/// tab_strip tests). The kit's own 12px `last_empty_space` after the tabs is
+/// set to nothing in tab_chrome.rs; it was the gap before the "+".
+const QUERY_TAB_BAR_RESERVED_REMS: f32 = 2.57;
 /// The pinned scratch tab in front of the strip: its icon, insets and the
-/// hairline after it (never shortened, never scrolled).
-const QUERY_TAB_SCRATCH_REMS: f32 = 3.;
+/// hairline after it (never shortened, never scrolled): measured 58px (20 Dec,
+/// tab_strip tests).
+const QUERY_TAB_SCRATCH_REMS: f32 = 3.87;
 /// A tab behind the front one: its width besides its label, whatever its
 /// kind: the 4px inset and the 16px icon (less the 8px taken back), the
 /// kit's 16px title padding at each end (all of the end one taken back, and
 /// 7px of the start one: the title sits 5px from the icon), and the two 4px
-/// gaps: 29px. Its close button lies over its end on hover
-/// and takes no room, and a state mark (16px and 4px) only when it has one.
-const QUERY_TAB_CHROME_REMS: f32 = 1.95;
+/// gaps: 29px by that count, but measured in the headless layout (20 Dec,
+/// tab_strip tests: a query and a table tab, short and long titles) a tab
+/// behind the front one is 46.4px wider than its label, so the constant is
+/// that measure. Its close button lies over its end on hover and takes no
+/// room, and a state mark (16px and 4px) only when it has one.
+const QUERY_TAB_CHROME_REMS: f32 = 3.1;
 /// An agent's terminal tab also carries the bare bot after its icon.
 const QUERY_TAB_AGENT_REMS: f32 = 1.35;
 /// A query tab in front also has its menu chevron and its close button in
-/// the flow (20px and 24px).
-const QUERY_TAB_MENU_REMS: f32 = 2.95;
+/// the flow: 40.5px as measured (20 Dec), not the 44px of 20px and 24px.
+const QUERY_TAB_MENU_REMS: f32 = 2.7;
 /// A terminal tab in front has its close button in the flow (24px).
 const QUERY_TAB_CLOSE_REMS: f32 = 1.6;
 /// Tabs behind the front one shrink no further than 120px (board PR);

@@ -70,7 +70,10 @@ fn hidden_tabs(scroll: &gpui_kit::ScrollHandle, tabs: usize) -> (usize, usize) {
     if view.size.width <= px(0.) {
         return (0, 0);
     }
-    let (dx, slack) = (scroll.offset().x, px(0.5));
+    // An offset left over from a narrower strip (the window grew, tabs
+    // closed) must not count tabs as hidden in a strip that now holds them
+    // all: it is held between the strip's start and its end.
+    let (dx, slack) = (scroll.offset().x.clamp(-scroll.max_offset().x, px(0.)), px(0.5));
     let (mut left, mut right) = (0, 0);
     for ix in 0..tabs {
         let Some(tab) = scroll.bounds_for_item(ix) else { continue };
@@ -631,6 +634,8 @@ impl Workspace {
             // whole width and drew past the strip, under the bar's end.
             .min_w_0()
             .track_scroll(&self.query_tabs_scroll)
+            // No kit gutter after the last tab: the "+" follows it at once.
+            .last_empty_space(div().w_0())
             .when_some(pinned_scratch, |bar, scratch| bar.prefix(scratch))
             .when_some(bar_selected, |bar, ix| bar.selected_index(ix))
             .on_click(cx.listener(move |this, ix: &usize, window, cx| {
