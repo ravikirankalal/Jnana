@@ -14,14 +14,22 @@
 //! gives the title its full name on hover and `editing` swaps it for the
 //! editor of a rename.
 //!
+//! A `summary` (board "dialog-fields-pages", 20 Dec 2026) puts one line of
+//! words in a tone under the title, for a list whose rows say what is set
+//! there (the connection dialog's pages: "Connection" over "me@db:5432/shop",
+//! in danger when something is wrong). Such a row is two lines tall (it
+//! grows to fit, never below the single-line height), its title and summary
+//! truncate, and it takes no `meta` (the summary is its facts).
+//!
 //! Not here: a heading over rows (`SectionHeader`), a row that opens to more
 //! (`ViewRow`, the Views menu's), a settings row (`SettingRow`), an agent's
-//! event (`EventRow`), a row with two lines of its own (the screen's), what
-//! is in the trailing slot (buttons, a count, a dot: the owner's), and a row's
-//! drag, drop, right-click and context menu (the owner wraps the row for those).
+//! event (`EventRow`), a row with a card's content of its own (a result with
+//! its SQL, the Start page's open row: the screen's), what is in the trailing
+//! slot (buttons, a count, a dot: the owner's), and a row's drag, drop,
+//! right-click and context menu (the owner wraps the row for those).
 
 use gpui_kit::base::TestSupportExt as _;
-use gpui_kit::component::{ActiveTheme as _, h_flex};
+use gpui_kit::component::{ActiveTheme as _, h_flex, v_flex};
 use gpui_kit::{
     AnyElement, AnyView, App, ClickEvent, InteractiveElement as _, IntoElement, ParentElement as _, RenderOnce, SharedString, StatefulInteractiveElement as _, Styled as _, Window,
     div, prelude::FluentBuilder as _, rems,
@@ -41,6 +49,7 @@ pub struct ListRow {
     id: SharedString,
     title: SharedString,
     meta: Vec<SharedString>,
+    summary: Option<(Tone, SharedString)>,
     leading: Option<AnyElement>,
     after_title: Option<AnyElement>,
     editing: Option<AnyElement>,
@@ -74,6 +83,7 @@ impl ListRow {
             id: id.into(),
             title: title.into(),
             meta: Vec::new(),
+            summary: None,
             leading: None,
             after_title: None,
             editing: None,
@@ -146,6 +156,15 @@ impl ListRow {
         self
     }
 
+    /// One line under the title saying what is set there, in a tone
+    /// (`Tone::Muted` for the facts, `Tone::Danger` when something is wrong).
+    /// Makes the row two lines tall; empty words draw no second line. Its id
+    /// is `{id}-summary`.
+    pub fn summary(mut self, tone: Tone, text: impl Into<SharedString>) -> Self {
+        self.summary = Some((tone, text.into())).filter(|(_, t)| !t.is_empty());
+        self
+    }
+
     /// Content at the row's end (a count, a dot, a button). Several are
     /// placed left to right, each with an id of its own.
     pub fn trailing(mut self, content: impl IntoElement) -> Self {
@@ -177,6 +196,10 @@ impl RenderOnce for ListRow {
             _ => None,
         };
         let has_trailing = !self.trailing.is_empty();
+        let two_lines = self.summary.is_some();
+        let summary = self.summary.map(|(tone, text)| {
+            words(text).id(SharedString::from(format!("{}-summary", self.id))).min_w_0().truncate().text_xs().text_color(tone.fg(cx))
+        });
         let meta = MetaLine::new(SharedString::from(format!("{}-meta", self.id))).items(self.meta).truncate();
         h_flex()
             .id(self.id.clone())
@@ -185,7 +208,8 @@ impl RenderOnce for ListRow {
             .w_full()
             .min_w_0()
             .flex_none()
-            .h(HEIGHT)
+            .when(!two_lines, |d| d.h(HEIGHT))
+            .when(two_lines, |d| d.min_h(HEIGHT).py(rems(7. / 15.)))
             .pl(rems(0.5 + STEP * f32::from(self.depth)))
             .pr(rems(0.5))
             .gap_1p5()
@@ -197,25 +221,34 @@ impl RenderOnce for ListRow {
             .when(!self.selected, |d| d.hover(move |s| s.bg(hover)))
             .when_some(self.on_click, |d, f| d.cursor_pointer().on_click(move |e, w, cx| f(e, w, cx)))
             .children(self.leading)
-            .map(|d| match self.editing {
-                Some(editor) => d.child(div().flex_1().min_w_0().child(editor)),
-                None => {
-                    let title = words(self.title)
-                        .id(SharedString::from(format!("{}-title", self.id)))
-                        .min_w_0()
-                        .truncate()
-                        .text_color(title_ink)
-                        .when(self.mono, |l| l.font_family(code_face));
-                    match self.tooltip {
-                        Some(build) => d.child(
-                            div().id(SharedString::from(format!("{}-tip", self.id))).min_w_0().tooltip(move |window, cx| build(window, cx)).child(title),
-                        ),
-                        None => d.child(title),
+            .map(|d| {
+                let title: AnyElement = match self.editing {
+                    Some(editor) => div().flex_1().min_w_0().child(editor).into_any_element(),
+                    None => {
+                        let title = words(self.title)
+                            .id(SharedString::from(format!("{}-title", self.id)))
+                            .min_w_0()
+                            .truncate()
+                            .text_color(title_ink)
+                            .when(self.mono, |l| l.font_family(code_face));
+                        match self.tooltip {
+                            Some(build) => div()
+                                .id(SharedString::from(format!("{}-tip", self.id)))
+                                .min_w_0()
+                                .tooltip(move |window, cx| build(window, cx))
+                                .child(title)
+                                .into_any_element(),
+                            None => title.into_any_element(),
+                        }
                     }
+                };
+                match summary {
+                    Some(summary) => d.child(v_flex().flex_1().min_w_0().child(title).child(summary)),
+                    None => d.child(title),
                 }
             })
             .children(self.after_title)
-            .child(meta)
+            .when(!two_lines, |d| d.child(meta))
             .when(has_trailing, |d| d.child(div().flex_1()))
             .when(has_trailing, |d| d.child(h_flex().flex_none().gap_1().items_center().children(self.trailing)))
     }
@@ -267,6 +300,30 @@ mod tests {
             assert!(window.find("row-tag-env").bounds().left() >= window.find("row-tag-title").bounds().right(), "the tag follows the title");
             assert!(window.find("row-tag-meta").bounds().left() >= window.find("row-tag-env").bounds().right(), "the meta follows the tag");
             assert_eq!(window.find("row-tag").bounds().size.height, window.find("row-edit").bounds().size.height);
+        });
+    }
+
+    #[gpui_kit::test]
+    fn a_summary_makes_a_two_line_row_with_its_dot_at_the_end(cx: &mut TestAppContext) {
+        let window = harness::mount(cx, |_, _| {
+            gpui_kit::component::v_flex()
+                .w(px(220.))
+                .child(ListRow::new("page-a", "Connection").summary(Tone::Muted, "me@db:5432/shop").trailing(crate::system::StatusDot::accent().label("Changed").id("page-a-dot")))
+                .child(ListRow::new("page-b", "Security").summary(Tone::Danger, "Key file missing").selected(true))
+                .child(ListRow::new("page-c", "Agent").summary(Tone::Muted, "").meta(["Default"]))
+                .into_any_element()
+        });
+        harness::look(cx, window, |window, _| {
+            assert_eq!(
+                harness::labels(window),
+                ["Connection", "me@db:5432/shop", "Security", "Key file missing", "Agent", "Default"],
+                "the summary follows its title; empty words are no summary, so that row keeps its meta"
+            );
+            let (a, c) = (window.find("page-a").bounds(), window.find("page-c").bounds());
+            assert!(a.size.height > c.size.height, "a summary row is taller than a one-line row");
+            assert_eq!(c.size.height, HEIGHT.to_pixels(window.rem_size()));
+            assert!(window.find("page-a-summary").bounds().top() >= window.find("page-a-title").bounds().bottom(), "the summary is under the title");
+            assert!(window.find("page-a-dot").bounds().left() > window.find("page-a-summary").bounds().left(), "the dot is at the end");
         });
     }
 
