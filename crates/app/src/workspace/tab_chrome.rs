@@ -422,7 +422,7 @@ impl Workspace {
                         if scratch {
                             t.icon(kind_icon)
                         } else {
-                            t.prefix(jnana_ui::tab_prefix(kind_icon)).child(jnana_ui::tab_label(label)).child(jnana_ui::tab_state_slot(mark))
+                            t.prefix(jnana_ui::tab_prefix(kind_icon)).child(jnana_ui::tab_label(label)).child(jnana_ui::tab_title_mark(mark))
                         }
                     })
                     .aria_label(title)
@@ -449,6 +449,7 @@ impl Workspace {
                                 row.child(tab_close(
                                     group,
                                     front,
+                                    theme.title_bar,
                                     Button::new(("close-tab", tab.entity_id().as_u64()))
                                         .accessibility_label("Close tab")
                                         .on_click(cx.listener(move |this, _, window, cx| {
@@ -514,8 +515,8 @@ impl Workspace {
         // Query, Table or view…), each with its key. A gap after the last
         // tab (board PL; build 9 had it tight against it).
         let new_buttons = h_flex()
-            .ml_2()
-            .px_1()
+            // Right after the last tab, the one small gap and no more.
+            .ml_1()
             .child(
                 IconButton::in_bar_end("new-tab", AppIcon::Add, "New query tab")
                     .shortcut(Box::new(NewTab), None)
@@ -594,9 +595,9 @@ impl Workspace {
                 BarTab::Query(q) => TabSpec { title: q.read(cx).title(), chrome: rem * QUERY_TAB_CHROME_REMS, front_extra: rem * QUERY_TAB_MENU_REMS },
                 BarTab::Terminal(t) => {
                     // An agent's terminal also carries the bot after its icon;
-                    // a terminal has no tab menu chevron.
+                    // a terminal has no tab menu chevron, only its close.
                     let bot = if t.read(cx).agent().is_some() { rem * QUERY_TAB_AGENT_REMS } else { px(0.) };
-                    TabSpec { title: self.terminal_bar_title(t, cx), chrome: rem * QUERY_TAB_CHROME_REMS + bot, front_extra: px(0.) }
+                    TabSpec { title: self.terminal_bar_title(t, cx), chrome: rem * QUERY_TAB_CHROME_REMS + bot, front_extra: rem * QUERY_TAB_CLOSE_REMS }
                 }
             })
             .collect();
@@ -672,12 +673,16 @@ fn query_tab_menu(
         .item(command("Close tab", ShellCommand::CloseTab).action(Box::new(CloseTab)).disabled(scratch))
 }
 
-/// A tab's close button: always on the tab in front, on the others only
-/// while hovered. The slot keeps its width so labels never shift.
-pub(super) fn tab_close(group: SharedString, selected: bool, button: Button) -> impl IntoElement {
-    div()
-        .flex_none()
-        .pr_1()
-        .when(!selected, |this| this.invisible().group_hover(group, |style| style.visible()))
-        .child(jnana_ui::tab_close_button(button, AppIcon::Close))
+/// A tab's close button: always on the tab in front, in its flow right after
+/// the title. On the others it takes no room: it appears over the tab's end
+/// while hovered (on the bar's colour `cover`), so their titles use the room
+/// and never move.
+pub(super) fn tab_close(group: SharedString, selected: bool, cover: gpui_kit::Hsla, button: Button) -> impl IntoElement {
+    let close = div().flex_none().pr_1().child(jnana_ui::tab_close_button(button, AppIcon::Close));
+    if selected {
+        close
+    } else {
+        // Laid over the tab's end edge (the tab is the positioned parent).
+        close.absolute().top_0().bottom_0().right_0().flex().items_center().bg(cover).invisible().group_hover(group, |style| style.visible())
+    }
 }

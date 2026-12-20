@@ -105,6 +105,21 @@ fn a_terminal_keeps_its_name_when_another_closes(cx: &mut TestAppContext) {
 }
 
 #[gpui_kit::test]
+fn the_plus_sits_right_after_the_last_tab(cx: &mut TestAppContext) {
+    let ui = boot(cx);
+    ui.settle_connection(cx);
+    resize(&ui, cx, 1440.);
+    open_tables(&ui, cx, 3);
+    let last = ui.front(cx);
+    ui.look(cx, |window, _| {
+        let close = window.find(("close-tab", last.entity_id().as_u64())).bounds();
+        let plus = window.find("new-tab").bounds();
+        let gap = plus.left() - close.right();
+        assert!(gap >= px(0.) && gap < px(16.), "the + follows the last tab's close button closely: {close:?}, {plus:?}");
+    });
+}
+
+#[gpui_kit::test]
 fn no_button_on_the_top_bar_slides_its_label_out(cx: &mut TestAppContext) {
     let ui = boot(cx);
     ui.settle_connection(cx);

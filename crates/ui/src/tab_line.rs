@@ -136,6 +136,19 @@ pub fn tab_state_slot(mark: Option<gpui_kit::AnyElement>) -> Div {
     div().flex().flex_none().items_center().justify_center().w(TAB_STATE_SLOT).ml_1().children(mark)
 }
 
+/// The mark after a tab's title, with no dead room. The kit pads the title's
+/// box by 16 px at its end; a negative end margin takes 12 back, so the box
+/// ends 4 px after the title (or after the mark). The slot is 16 px wide only
+/// while a mark is in it: none, and the title ends the box. The title never
+/// moves either way, since the mark comes after it.
+pub fn tab_title_mark(mark: Option<gpui_kit::AnyElement>) -> Div {
+    let slot = div().flex().flex_none().items_center().justify_center().mr(px(-12.));
+    match mark {
+        Some(mark) => slot.w(TAB_STATE_SLOT).ml_1().child(mark),
+        None => slot,
+    }
+}
+
 /// The active tab's line: a documented hairline-class value, two device
 /// pixels per pixel at 2x.
 pub const ACTIVE_TAB_LINE: Pixels = px(2.);

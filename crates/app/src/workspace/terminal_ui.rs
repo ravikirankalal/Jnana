@@ -620,7 +620,7 @@ impl Workspace {
                     .child(jnana_ui::tab_label(label))
                     // Its one state mark after the title (decision 10): the
                     // spinner while it runs (ER5), else the transaction pin.
-                    .child(jnana_ui::tab_state_slot(if running {
+                    .child(jnana_ui::tab_title_mark(if running {
                         Some(jnana_ui::StateMark::new(jnana_ui::MarkKind::Running).quiet().into_any_element())
                     } else {
                         pin
@@ -639,6 +639,7 @@ impl Workspace {
                         h_flex().items_center().child(tab_close(
                             group,
                             is_front,
+                            theme.title_bar,
                             Button::new(("close-terminal", tab.entity_id().as_u64()))
                                 .accessibility_label("Close terminal")
                                 .on_click(cx.listener(move |this, _, window, cx| {

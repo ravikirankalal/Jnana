@@ -236,18 +236,23 @@ const TITLE_BAR_RESERVED_REMS: f32 = 29.;
 const TITLE_BAR_DRAG_REMS: f32 = 6.4;
 
 /// The bar's width after the tabs that is not for them: the "+" and its ▾.
-const QUERY_TAB_BAR_RESERVED_REMS: f32 = 4.;
+const QUERY_TAB_BAR_RESERVED_REMS: f32 = 3.;
 /// The pinned scratch tab in front of the strip: its icon, insets and the
 /// hairline after it (never shortened, never scrolled).
 const QUERY_TAB_SCRATCH_REMS: f32 = 3.;
-/// A tab's width besides its label (phase 21, board PR), whatever its kind:
-/// the 12px inset, the 16px icon and 8px, the 16px state slot, the close's
-/// 34px slot and the kit's end padding: about 96px.
-const QUERY_TAB_CHROME_REMS: f32 = 6.4;
+/// A tab behind the front one: its width besides its label, whatever its
+/// kind: the 12px inset and the 16px icon (less the 8px taken back), the
+/// kit's 16px title padding at each end (12px of the end one taken back),
+/// and the two 4px gaps: 48px. Its close button lies over its end on hover
+/// and takes no room, and a state mark (16px and 4px) only when it has one.
+const QUERY_TAB_CHROME_REMS: f32 = 3.2;
 /// An agent's terminal tab also carries the bare bot after its icon.
 const QUERY_TAB_AGENT_REMS: f32 = 1.35;
-/// A query tab in front also shows its menu chevron.
-const QUERY_TAB_MENU_REMS: f32 = 1.35;
+/// A query tab in front also has its menu chevron and its close button in
+/// the flow (20px and 24px).
+const QUERY_TAB_MENU_REMS: f32 = 2.95;
+/// A terminal tab in front has its close button in the flow (24px).
+const QUERY_TAB_CLOSE_REMS: f32 = 1.6;
 /// Tabs behind the front one shrink no further than 120px (board PR);
 /// below it the row scrolls.
 const QUERY_TAB_MIN_REMS: f32 = 8.;
