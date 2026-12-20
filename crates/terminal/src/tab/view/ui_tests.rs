@@ -597,6 +597,43 @@ fn a_result_of_over_ten_rows_always_has_its_show_all_button(cx: &mut TestAppCont
     });
 }
 
+/// The "Show all" button says exactly what the grid will draw: 25 and 500
+/// rows are shown whole; 1,200 shows 500 and names the 700 it does not
+/// draw. Written, not run.
+#[gpui_kit::test]
+fn show_all_never_promises_rows_the_grid_will_not_draw(cx: &mut TestAppContext) {
+    let (window, tab) = open_tab(cx);
+    let ids = tab.update(cx, |t, cx| {
+        t.blocks.clear();
+        [25usize, 500, 1200]
+            .map(|rows| {
+                push_result(t, rows, cx);
+                t.blocks.last().expect("the block").id
+            })
+            .to_vec()
+    });
+    let label = |cx: &mut TestAppContext, id: u64| {
+        let name = ElementId::from(gpui_kit::SharedString::from(format!("terminal-block-show-all-{id}")));
+        cx.update_window(window, |_, window, cx| {
+            window.render_frame(cx);
+            window.find(name).label().map(str::to_string).unwrap_or_default()
+        })
+        .expect("the test window is open")
+    };
+    assert_eq!(label(cx, ids[0]), "Show all 25 rows (15 more)");
+    assert_eq!(label(cx, ids[1]), "Show all 500 rows (490 more)");
+    let big = label(cx, ids[2]);
+    assert!(big.starts_with("Show 500 of 1200 rows (490 more)"), "{big}");
+    assert!(big.contains("the other 700 are not shown here"), "{big}");
+    tab.read_with(cx, |t, _| {
+        assert_eq!(t.rows_drawn(ids[2]), super::result_grid::RESULT_ROWS, "before the click: ten");
+    });
+    tab.update(cx, |t, _| {
+        t.expanded_blocks.insert(ids[2]);
+    });
+    tab.read_with(cx, |t, _| assert_eq!(t.rows_drawn(ids[2]), 500, "after the click: 500, never 1,200"));
+}
+
 /// Average time of `n` frames, each a fresh render of the whole tab;
 /// then the one frame the last render asked for, if it asked (the
 /// platform delivers it right after: a spacer found on screen asks).

@@ -50,6 +50,23 @@ impl TerminalTab {
         (rows > RESULT_ROWS && shows_rows && !block.is_running() && !self.expanded_blocks.contains(&block.id)).then(|| rows - RESULT_ROWS)
     }
 
+    /// What the "Show all" line says (its text, then its accessible label).
+    /// The grid draws at most [`SHOW_ALL_LIMIT`] rows, so a Grid result of
+    /// more says exactly that and names the rows it will not draw; every
+    /// other result (and Raw, which prints every line) says "all".
+    pub(super) fn show_all_words(total: usize, hidden: usize, grid: bool) -> (String, String) {
+        if grid && total > SHOW_ALL_LIMIT {
+            let more = SHOW_ALL_LIMIT - RESULT_ROWS;
+            let left = total - SHOW_ALL_LIMIT;
+            (
+                format!("Show {SHOW_ALL_LIMIT} of {total} rows"),
+                format!("Show {SHOW_ALL_LIMIT} of {total} rows ({more} more); the other {left} are not shown here, Open in grid has all of them"),
+            )
+        } else {
+            (format!("Show all {total} rows"), format!("Show all {total} rows ({hidden} more)"))
+        }
+    }
+
     /// The last line of a limited result, on the text line and across the
     /// block: a real button; one click shows every row in place.
     pub(super) fn result_more(&self, block: &Block, hidden: usize, cx: &Context<Self>) -> AnyElement {
@@ -57,11 +74,12 @@ impl TerminalTab {
         let id = block.id;
         let total = block.table.as_ref().map_or(0, |t| t.rows.len());
         let tab = cx.weak_entity();
+        let (text, aria) = Self::show_all_words(total, hidden, self.result_view(block) == ShowAs::Grid);
         h_flex()
             .id(SharedString::from(format!("terminal-block-show-all-{id}")))
             .test_support()
             .role(Role::Button)
-            .aria_label(format!("Show all {total} rows ({hidden} more)"))
+            .aria_label(aria)
             .ml(rems(-1.))
             .mr(rems(-1.))
             .px_4()
@@ -73,7 +91,7 @@ impl TerminalTab {
             .text_color(theme.muted_foreground)
             .hover(|s| s.text_color(theme.foreground))
             .child(Icon::new(AppIcon::Expanded).small())
-            .child(format!("Show all {total} rows"))
+            .child(text)
             .on_click(move |_, _, cx| {
                 _ = tab.update(cx, |t, cx| t.expand_result(id, cx));
             })
