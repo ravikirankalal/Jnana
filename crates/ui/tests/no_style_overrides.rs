@@ -140,8 +140,12 @@ const COMPONENTS: &[(&str, &[&str])] = &[
     ("SegmentedChoice::new", &["option", "icon_option", "fill"]),
 ];
 
-/// Chaining these is always fine: they turn the component into an element.
-const CONVERSIONS: &[&str] = &["into_any_element", "into_element", "into_any"];
+/// Chaining these is always fine on any component: they turn it into an
+/// element (`into_*`), apply a builder only under a condition (`when`,
+/// `when_some`: the closure may call only the component's own builders), or
+/// attach a keyboard action (`action`). None of them is a style. The closure
+/// of `when`/`when_some` is not scanned (20 Dec, the user's go-ahead).
+const CONVERSIONS: &[&str] = &["into_any_element", "into_element", "into_any", "when", "when_some", "action"];
 
 fn workspace() -> PathBuf {
     Path::new(env!("CARGO_MANIFEST_DIR")).join("../..")
