@@ -1074,7 +1074,9 @@ impl Workspace {
                     // column: down while the steps show, right when folded.
                     // A real button (focus, Enter/Space); its click stops
                     // here so the head's own click does not toggle twice.
-                    .child(
+                    // A run with no steps has nothing to fold: no button, an
+                    // empty slot keeps the time where it stands.
+                    .children((steps_n > 0).then(|| {
                         BaseButton::new(format!("{id}-toggle"))
                             .accessibility_label(if collapsed { format!("Expand {steps_n} {noun}") } else { format!("Collapse {steps_n} {noun}") })
                             .flex_none()
@@ -1085,8 +1087,9 @@ impl Workspace {
                                 this.agent_list_focus.focus(window, cx);
                                 this.toggle_agent_run(connection, run, cx);
                             }))
-                            .child(Icon::new(if collapsed { AppIcon::Collapsed } else { AppIcon::Expanded }).size(rems(0.875)).text_color(theme.muted_foreground)),
-                    ),
+                            .child(Icon::new(if collapsed { AppIcon::Collapsed } else { AppIcon::Expanded }).size(rems(0.875)).text_color(theme.muted_foreground))
+                    }))
+                    .children((steps_n == 0).then(|| div().flex_none().w(rems(0.875)))),
             )
             .child(
                 h_flex()
