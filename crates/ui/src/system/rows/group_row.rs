@@ -14,7 +14,7 @@
 use std::rc::Rc;
 
 use gpui_kit::component::{ActiveTheme as _, Icon, Sizable as _};
-use gpui_kit::{AnyElement, AnyView, App, IntoElement, ParentElement as _, RenderOnce, SharedString, Styled as _, Window};
+use gpui_kit::{AnyElement, AnyView, App, IntoElement, RenderOnce, SharedString, Styled as _, Window};
 
 use crate::AppIcon;
 use crate::system::{ListRow, MarkColumn};
@@ -122,8 +122,8 @@ impl RenderOnce for GroupRow {
 
 #[cfg(test)]
 mod tests {
-    use gpui_kit::TestAppContext;
     use gpui_kit::component::v_flex;
+    use gpui_kit::{ParentElement as _, TestAppContext};
     use gpui_kit::px;
     use gpui_kit::test::TestWindowExt as _;
 
