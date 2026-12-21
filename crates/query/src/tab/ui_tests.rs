@@ -797,6 +797,13 @@ fn the_column_menu_offers_the_pin_and_pins_its_own_column(cx: &mut TestAppContex
     tab.update_in(cx, |t, window, cx| t.replay_run(Engine::Postgres, 1, events, window, cx));
     cx.run_until_parked();
     // The ⌄ of the name column (data column 1).
+    // The ⌄ shows only while its header is hovered, so the pointer goes there first.
+    cx.update(|window, cx| {
+        window.render_frame(cx);
+        let header = window.within("results-grid").find(gpui_kit::ElementId::NamedInteger("sort-header".into(), 1)).bounds().center();
+        window.pointer_move(header, None, cx);
+    });
+    cx.run_until_parked();
     cx.update(|window, cx| {
         window.render_frame(cx);
         window.within("results-grid").click("column-menu-1", cx);

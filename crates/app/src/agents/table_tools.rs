@@ -620,7 +620,8 @@ mod tests {
     #[test]
     fn a_sort_entry_with_an_unknown_key_is_refused_not_ignored() {
         let e = sorts_arg(&json!({ "sort": [{ "column": "total", "direction": "desc" }] })).unwrap_err();
-        let said = e.to_string();
+        // The error is a JSON answer: read its message, where the quotes are not escaped.
+        let said = serde_json::from_str::<serde_json::Value>(&e.to_string()).expect("a JSON answer")["message"].as_str().expect("a message").to_string();
         for want in ["no key \"direction\"", "probably meant \"desc\"", "{column, desc}", "Nothing was run"] {
             assert!(said.contains(want), "{want:?} in {said:?}");
         }

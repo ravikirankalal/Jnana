@@ -206,6 +206,8 @@ impl RenderOnce for MenuRow {
         let content = self.content(cx);
         h_flex()
             .id(SharedString::from(format!("{}-row", self.id)))
+            .test_support()
+            .aria_label(self.label.clone())
             .w_full()
             .min_h(HEIGHT)
             .px(rems(0.5))
@@ -253,7 +255,8 @@ mod tests {
             assert!(window.find("mr-hint-hint").bounds().left() > window.find("mr-hint-label").bounds().right(), "the hint is at the end");
             assert!(window.find("mr-note-note").bounds().top() >= window.find("mr-note-label").bounds().bottom(), "the note is under the label");
             assert_eq!(window.find("mr-plain-row").bounds().size.height, window.find("mr-hint-row").bounds().size.height, "every plain row is one height");
-            assert_eq!(window.find("mr-plain-row").bounds().size.height, HEIGHT.to_pixels(window.rem_size()));
+            // 1.625 rem is 24.375 px at the harness's 15 px rem; the window lays out on whole device pixels (2x), so 24.5 px is the same height.
+            assert!((window.find("mr-plain-row").bounds().size.height - HEIGHT.to_pixels(window.rem_size())).abs() <= px(0.25), "a plain row is 1.625 rem tall");
         });
     }
 

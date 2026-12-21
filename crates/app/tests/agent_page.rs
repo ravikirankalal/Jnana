@@ -422,7 +422,7 @@ fn the_agent_page_fits_a_narrow_panel(cx: &mut TestAppContext) {
                     assert!(e.bounds().right() <= edge, "at {width}: entry {ix}'s words end inside the panel: {:?} vs {page:?}", e.bounds());
                 }
             }
-            let times: Vec<_> = w.elements().into_iter().filter(|e| e.label().is_some_and(|v| v.len() == 8 && v.as_bytes()[2] == b':' && v.as_bytes()[5] == b':')).collect();
+            let times: Vec<_> = w.within("agent-page").elements().into_iter().filter(|e| e.label().is_some_and(|v| v.strip_prefix("at ").is_some_and(|t| t.len() == 8 && t.as_bytes()[2] == b':' && t.as_bytes()[5] == b':'))).collect(); // the clock is read "at HH:MM:SS" (AgentLine)
             assert!(!times.is_empty(), "the entries' times: {all:?}");
             for t in &times {
                 assert!(t.bounds().right() <= edge, "at {width}: a time ends inside the panel: {:?} vs {page:?}", t.bounds());
@@ -909,7 +909,8 @@ fn your_typed_commit_adds_no_row(cx: &mut TestAppContext) {
     let yours = cx.update(|cx| AgentSteps::global(cx).read(cx).entries(id).iter().filter(|e| e.by == RunBy::You && e.block.is_some()).count());
     assert_eq!(yours, 1, "only the write is recorded");
     ui.look(cx, |w, _| {
-        assert_eq!(count(w, "Bump row 2"), 1, "one row for the write: {:?}", labels(w));
+        // The panel's rows only: the terminal's own block head also names the write.
+        assert_eq!(w.within("agent-page").find_all_by_label("Bump row 2").len(), 1, "one row for the write: {:?}", labels(w));
         assert!(!labels(w).iter().any(|l| l == "Commit"), "no row for your COMMIT: {:?}", labels(w));
     });
 }
@@ -985,8 +986,10 @@ fn an_open_transactions_line_rings_its_start_and_runs_into_the_prompt(cx: &mut T
     });
     // The panel's rows of that transaction share one line too (ST23).
     ui.look(cx, |w, _| {
-        let pieces = w.find_all_by_label("Write 1 of 1 in transaction 1, uncommitted");
-        assert!(pieces.len() >= 2, "the terminal's piece and the panel row's: {}", pieces.len());
+        // The terminal's piece says "Write 1 of 1 ..." once; the panel row's rail (AgentLine) says "Transaction, open".
+        assert_eq!(w.find_all_by_label("Write 1 of 1 in transaction 1, uncommitted").len(), 1, "the terminal's piece");
+        let rails = w.within("agent-page").find_all_by_label("Transaction, open");
+        assert!(!rails.is_empty(), "the panel row's piece of the transaction line: {:?}", labels(w));
     });
 }
 
@@ -1037,7 +1040,8 @@ fn the_bars_roll_back_adds_no_row(cx: &mut TestAppContext) {
     let yours = cx.update(|cx| AgentSteps::global(cx).read(cx).entries(id).iter().filter(|e| e.by == RunBy::You && e.block.is_some()).count());
     assert_eq!(yours, 1, "only the write is recorded");
     ui.look(cx, |w, _| {
-        assert_eq!(count(w, "Bump row 2"), 1, "one row for the write: {:?}", labels(w));
+        // The panel's rows only: the terminal's own block head also names the write.
+        assert_eq!(w.within("agent-page").find_all_by_label("Bump row 2").len(), 1, "one row for the write: {:?}", labels(w));
         assert!(!labels(w).iter().any(|l| l == "Roll back"), "no row for the bar's Roll back: {:?}", labels(w));
     });
 }
@@ -1061,7 +1065,8 @@ fn an_agents_commit_is_named_commit_not_its_writes_name(cx: &mut TestAppContext)
     let ix = entry_where(cx, |e| e.step == Some(2));
     ui.look(cx, |w, _| {
         assert_eq!(w.find(format!("agent-entry-{ix}")).label(), Some("Commit"), "named by its statement: {:?}", labels(w));
-        assert_eq!(count(w, "Bump row 2"), 1, "the write's name once: {:?}", labels(w));
+        // The panel's rows only: the terminal's own block head also names the write.
+        assert_eq!(w.within("agent-page").find_all_by_label("Bump row 2").len(), 1, "the write's name once: {:?}", labels(w));
     });
 }
 

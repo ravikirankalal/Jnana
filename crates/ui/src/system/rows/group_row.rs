@@ -148,7 +148,8 @@ mod tests {
             let (a, b, c) = (window.find("grp-prod").bounds(), window.find("grp-finance").bounds(), window.find("grp-root").bounds());
             assert_eq!(a.size.height, b.size.height);
             assert_eq!(a.size.height, c.size.height);
-            assert_eq!(a.size.height, ListRow::HEIGHT.to_pixels(window.rem_size()));
+            // 1.625 rem is 24.375 px at the harness's 15 px rem; the window lays out on whole device pixels (2x), so 24.5 px is the same height.
+            assert!((a.size.height - ListRow::HEIGHT.to_pixels(window.rem_size())).abs() <= px(0.25), "a group is a row's height: {:?}", a.size.height);
             assert!(window.find("grp-finance-title").bounds().left() > window.find("grp-prod-title").bounds().left(), "a group inside a group steps in");
             assert!(window.find("grp-root-dot").bounds().right() < c.right(), "the chevron's column is after the row's other content");
         });

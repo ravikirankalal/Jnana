@@ -1607,8 +1607,11 @@ fn the_users_lines_between_an_agents_threads_draw(cx: &mut TestAppContext) {
     cx.run_until_parked();
     ui.look(cx, |w, _| {
         let labels: Vec<String> = w.elements().iter().filter_map(|e| e.label().or(e.value()).map(str::to_string)).collect();
-        let marks = w.find_all_by_role(gpui_kit::Role::Image).iter().filter(|e| e.label() == Some("Claude Code")).count();
-        assert!(marks >= 3, "a mark per row of Claude Code: {labels:?}");
+        // The agent is implied on its rows (AgentLine: only the user's and Jnana's lines are marked).
+        for ix in 0..9 {
+            assert!(w.try_find(format!("agent-entry-{ix}-mark")).is_none(), "no agent mark on row {ix}: {labels:?}");
+        }
+        assert!(labels.iter().filter(|l| *l == "You").count() >= 2, "the user's lines are marked: {labels:?}");
         assert_eq!(w.find("agent-entry-6").label(), Some("Touch three"), "the waiting hand-over, by its name: {labels:?}");
         assert!(labels.iter().any(|l| l == "Waiting for you"), "it waits: {labels:?}");
         for ix in 0..9 {

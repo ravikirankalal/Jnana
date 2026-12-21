@@ -297,7 +297,8 @@ mod tests {
             let (a, b, c) = (window.find("row-a").bounds(), window.find("row-b").bounds(), window.find("row-c").bounds());
             assert_eq!(a.size.height, b.size.height);
             assert_eq!(b.size.height, c.size.height);
-            assert_eq!(a.size.height, HEIGHT.to_pixels(window.rem_size()));
+            // 1.625 rem is 24.375 px at the harness's 15 px rem; the window lays out on whole device pixels (2x), so 24.5 px is the same height.
+            assert!((a.size.height - HEIGHT.to_pixels(window.rem_size())).abs() <= px(0.25), "a row is 1.625 rem tall: {:?}", a.size.height);
             assert!(window.find("row-b-count").bounds().right() > window.find("row-b-title").bounds().right(), "trailing content is at the end");
             assert!(window.find("row-c-title").bounds().left() > window.find("row-a-title").bounds().left(), "a deeper row steps in");
         });
@@ -338,7 +339,8 @@ mod tests {
             );
             let (a, c) = (window.find("page-a").bounds(), window.find("page-c").bounds());
             assert!(a.size.height > c.size.height, "a summary row is taller than a one-line row");
-            assert_eq!(c.size.height, HEIGHT.to_pixels(window.rem_size()));
+            // Same device-pixel rounding as above: 24.5 px for 1.625 rem at a 15 px rem.
+            assert!((c.size.height - HEIGHT.to_pixels(window.rem_size())).abs() <= px(0.25), "a one-line row is 1.625 rem tall: {:?}", c.size.height);
             assert!(window.find("page-a-summary").bounds().top() >= window.find("page-a-title").bounds().bottom(), "the summary is under the title");
             assert!(window.find("page-a-dot").bounds().left() > window.find("page-a-summary").bounds().left(), "the dot is at the end");
         });

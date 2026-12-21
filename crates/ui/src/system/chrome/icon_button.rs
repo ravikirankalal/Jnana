@@ -785,7 +785,9 @@ mod tests {
             assert_eq!(window.find("add-row").label(), Some("Add row, a view can't be edited"));
             let rail = window.find("rail-query").bounds().size;
             assert_eq!((rail.width, rail.height), (gpui_kit::px(36.), gpui_kit::px(36.)));
-            assert!(harness::labels(window).iter().any(|l| l == "Copy all"), "its words are drawn");
+            // The kit's Button draws its words as plain text inside the button, not as a Label node; they are the button's name, and they make it wider than a square icon button.
+            assert_eq!(window.find("copy-all").label(), Some("Copy all"), "its words are its name");
+            assert!(window.find("copy-all").bounds().size.width > gpui_kit::px(24.), "its words are drawn beside the icon");
             assert!(window.find("shown").bounds().size.width > gpui_kit::px(0.), "a pressed hover-reveal button is drawn");
         });
         harness::act(cx, window, |window, cx| {

@@ -95,9 +95,27 @@ fn the_switcher_lists_the_names_and_a_pick_brings_one_forward(cx: &mut TestAppCo
 fn the_header_names_its_url_and_state_for_assistive_technology(cx: &mut TestAppContext) {
     let ui = boot(cx);
     ui.settle_connection(cx);
+    let p = profile();
+    let url = format!("{}@{}", p.user, p.target());
+    // The test's server is unreachable: a state other than Connected says
+    // its words on line 2 (the URL shows only while Connected, see below).
     ui.look(cx, |window, _| {
-        let p = profile();
-        let url = format!("{}@{}", p.user, p.target());
+        let line2 = window.find("connection-header-state").label().map(str::to_string).unwrap_or_default();
+        assert!(line2.ends_with("isn\u{2019}t answering"), "a down connection says so on line 2: {line2}");
+        let group = window.find("connection-header").label().map(str::to_string).unwrap_or_default();
+        assert!(group.contains(&url), "the header as a whole still carries the URL: {group}");
+        assert!(window.find("connection-header-dot").label().is_some_and(|l| !l.is_empty()), "the state dot says its state");
+    });
+    // Connected (simulated session): line 2 is the URL, with no state word.
+    let id = p.id;
+    ui.act(cx, move |_, cx| {
+        jnana_connections::ConnectionRegistry::global(cx).update(cx, |c, cx| {
+            c.simulate_session(id, cx);
+            let snap = jnana_db::SessionSnapshot { rev: 0, link: jnana_db::Link::Connected, txn: None, running: None, latency: None, epoch: jnana_db::Epoch::FIRST, not_restored: vec![] };
+            c.push_session_events(id, vec![jnana_db::SessionEvent::State(snap)], cx);
+        })
+    });
+    ui.look(cx, |window, _| {
         assert_eq!(window.find("connection-header-state").label(), Some(url.as_str()), "line 2 reads as the URL, with no state word");
         let group = window.find("connection-header").label().map(str::to_string).unwrap_or_default();
         assert!(group.contains(&url), "the header as a whole carries the URL: {group}");
