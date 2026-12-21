@@ -137,6 +137,11 @@ const COMPONENTS: &[(&str, &[&str])] = &[
     // Board "chips-facts-headings": the removable condition pill.
     ("Chip::new", &["lead", "detail", "value", "icon", "mono", "tone", "selected", "tooltip", "on_click", "removable", "remove_label", "spoken"]),
     ("HiddenTabsChip::new", &["on_click"]),
+    ("TabDropMark::line", &[]),
+    ("TabDropMark::target", &[]),
+    ("TabDropMark::gap", &[]),
+    ("TabDropMark::refused", &[]),
+    ("TabDropMark::edge_scroll", &[]),
     ("SegmentedChoice::new", &["option", "icon_option", "fill"]),
 ];
 

@@ -51,7 +51,36 @@ fn place_at<K: PartialEq + Copy>(order: &mut Vec<K>, shown: &[K], id: K, at: usi
     }
 }
 
+/// `bar` with `id` taken out and put back so that it stands at place `to`
+/// (0-based, in the result; past the end: last). `None` when `id` is not in
+/// `bar`. The whole bar is given, never the saved order alone: a tab the
+/// order has not seen would otherwise land in the wrong place.
+fn moved<K: PartialEq + Copy>(bar: &[K], id: K, to: usize) -> Option<Vec<K>> {
+    let from = bar.iter().position(|k| *k == id)?;
+    let mut out = bar.to_vec();
+    out.remove(from);
+    out.insert(to.min(out.len()), id);
+    Some(out)
+}
+
 impl Workspace {
+    /// Moves tab `id` of `connection`'s bar to place `to` (0-based after the
+    /// pinned scratch tab, which never moves and is never a place; past the
+    /// end: last). Which tab is in front does not change. Saved with the
+    /// session. `false`: the tab is not in that bar, or it already stands
+    /// there, and nothing changed.
+    pub fn move_bar_tab(&mut self, connection: Uuid, id: EntityId, to: usize, cx: &mut gpui_kit::Context<Self>) -> bool {
+        let bar: Vec<EntityId> = self.bar_tabs(connection).iter().map(BarTab::entity_id).collect();
+        let Some(order) = moved(&bar, id, to) else { return false };
+        if order == bar {
+            return false;
+        }
+        self.bar_order.insert(connection, order);
+        self.persist_session(cx);
+        cx.notify();
+        true
+    }
+
     /// Tab `id` opened on (or moved to) `connection`: last in its bar.
     pub(super) fn place_in_bar(&mut self, connection: Uuid, id: EntityId) {
         for order in self.bar_order.values_mut() {
@@ -149,7 +178,19 @@ impl Workspace {
 
 #[cfg(test)]
 mod tests {
-    use super::{in_order, place_at};
+    use super::{in_order, moved, place_at};
+
+    /// Dragging a tab: it leaves its place and stands at the one asked for,
+    /// the others keeping their order; the end and past it mean last.
+    #[test]
+    fn a_moved_tab_stands_at_its_new_place_and_the_others_keep_their_order() {
+        let bar = [1, 2, 3, 4];
+        assert_eq!(moved(&bar, 1, 2), Some(vec![2, 3, 1, 4]), "right");
+        assert_eq!(moved(&bar, 4, 0), Some(vec![4, 1, 2, 3]), "to the front of the bar");
+        assert_eq!(moved(&bar, 2, 99), Some(vec![1, 3, 4, 2]), "past the end is last");
+        assert_eq!(moved(&bar, 3, 2), Some(bar.to_vec()), "to where it stands: unchanged");
+        assert_eq!(moved(&bar, 9, 0), None, "a tab that is not there");
+    }
 
     /// Board TB: ⌘⇧T puts a closed tab back where it stood, not last.
     #[test]

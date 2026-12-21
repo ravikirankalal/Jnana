@@ -5,7 +5,8 @@
 //! (`SegmentedChoice`), the strip that shows a scan's progress
 //! (`ScanStrip`) and the pill that states a condition on a view, with its
 //! close button (`Chip`), and the count of tabs out of view at a strip's end
-//! (`HiddenTabsChip`).
+//! (`HiddenTabsChip`) and what the strip draws while a tab is dragged
+//! (`TabDropMark`).
 //!
 //! Not here: what a bar or panel shows (`rows/`, `agent/`), or a mark drawn
 //! on a control (`marks/`).
@@ -24,6 +25,7 @@ mod panel_bar;
 mod reveal_label;
 mod scan_strip;
 mod segmented_choice;
+mod tab_drop_mark;
 
 pub use band::Band;
 pub use bottom_line::{BottomLine, Paging};
@@ -39,3 +41,4 @@ pub use panel_bar::{PANEL_FILTER_CONTEXT, PanelBar, PanelFilter, PanelFilterFiel
 pub use reveal_label::{REVEAL_IN, REVEAL_OUT, RevealLabel};
 pub use scan_strip::ScanStrip;
 pub use segmented_choice::SegmentedChoice;
+pub use tab_drop_mark::TabDropMark;

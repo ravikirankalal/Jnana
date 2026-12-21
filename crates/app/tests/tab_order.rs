@@ -147,3 +147,34 @@ fn reopening_a_connection_keeps_the_mixed_order(cx: &mut TestAppContext) {
     cx.run_until_parked();
     assert_eq!(kinds(&ui, cx), before, "the same tabs come back in the same mixed order");
 }
+
+fn move_to(ui: &Ui, cx: &mut TestAppContext, id: EntityId, to: usize) -> bool {
+    let connection = profile().id;
+    ui.workspace.update(cx, |ws, cx| ws.move_bar_tab(connection, id, to, cx))
+}
+
+#[gpui_kit::test]
+fn a_tab_moved_in_the_bar_is_drawn_there_and_the_front_tab_stays_in_front(cx: &mut TestAppContext) {
+    let ui = boot(cx);
+    let (q1, t, q2) = query_terminal_query(&ui, cx);
+    let scratch = scratch(&ui, cx);
+    assert_eq!(front(&ui, cx), Some(q2), "the last opened is in front");
+    // The front tab goes to the first place after the scratch tab.
+    assert!(move_to(&ui, cx, q2, 0), "it moved");
+    cx.run_until_parked();
+    assert_eq!(order(&ui, cx), vec![q2, q1, t]);
+    assert_eq!(front(&ui, cx), Some(q2), "moving a tab never changes which one is open");
+    ui.look(cx, |w, _| {
+        let first = w.find(("close-tab", q2.as_u64())).bounds();
+        let second = w.find(("close-tab", q1.as_u64())).bounds();
+        assert!(first.origin.x < second.origin.x, "drawn first: {first:?} before {second:?}");
+    });
+    // A back tab goes last; asking for the place it has changes nothing.
+    assert!(move_to(&ui, cx, q1, usize::MAX));
+    assert_eq!(order(&ui, cx), vec![q2, t, q1]);
+    assert!(!move_to(&ui, cx, q1, usize::MAX), "already last: nothing changed");
+    // The scratch tab is pinned: it is no place of the bar and never moves.
+    assert!(!move_to(&ui, cx, scratch, 0), "the scratch tab does not move");
+    assert_eq!(order(&ui, cx), vec![q2, t, q1]);
+    assert_eq!(ui.tabs(cx).first().map(|t| t.entity_id()), Some(scratch), "the scratch tab is still first");
+}
