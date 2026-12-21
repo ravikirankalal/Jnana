@@ -15,10 +15,11 @@
 
 use gpui_kit::Bounds;
 use gpui_kit::base::ElementExt as _;
-use jnana_ui::system::{HiddenTabsChip, StripSide};
+use jnana_ui::system::{HiddenTabsChip, StripSide, TabDropMark};
 use jnana_ui::{StatusDot, Tone};
 
 use super::bar_order::BarTab;
+use super::tab_drag::DraggedTab;
 use super::tab_widths::{self, Limits, TabSpec};
 use super::*;
 
@@ -29,7 +30,7 @@ use super::*;
 #[derive(Clone, Copy, Default, PartialEq)]
 pub(super) struct BarMeasure {
     container_right: Pixels,
-    strip_left: Pixels,
+    pub(super) strip_left: Pixels,
     end_width: Pixels,
 }
 
@@ -203,7 +204,17 @@ impl Workspace {
             .child(self.render_query_tabs(room, window, cx))
             .children(left_chip)
             .children(right_chip)
+            // Over the strip while a tab is dragged: the gap where it will
+            // land, and the hint on an edge that scrolls.
+            .children(self.drag_overlays(rem, cx))
             .child(watch)
+            // A tab dragged over the strip: where it would land follows the
+            // pointer; let go, it moves there (nothing on the scratch tab or
+            // outside the strip).
+            .on_drag_move::<DraggedTab>(cx.listener(|this, event: &gpui_kit::DragMoveEvent<DraggedTab>, window, cx| this.drag_tab_over(event, window, cx)))
+            .on_drop(cx.listener(|this, dragged: &DraggedTab, _, cx| {
+                this.finish_tab_drag(dragged.connection, dragged.id, cx);
+            }))
             .on_prepaint(track(&measure, view, |m, bounds| m.strip_left = bounds.origin.x))
             .test_support();
         // The bar's right end (board PL f2): the tab count, the tab list and
@@ -570,6 +581,30 @@ impl Workspace {
         let mut items: Vec<(EntityId, Tab)> = conn.queries.iter().map(|q| q.entity_id()).zip(tabs).collect();
         items.extend(self.terminals_of(conn_id).iter().map(|t| t.entity_id()).zip(self.render_terminal_tabs(conn_id, line, &labels, cx)));
         let tabs = bar_order::in_order(items, self.bar_order.get(&conn_id).map(Vec::as_slice).unwrap_or_default());
+        // Each bar tab can be dragged to another place (board tabs-reorder,
+        // option B): the one in hand is dimmed, and the tab the gap opens
+        // before is set one gap further on (the gap itself is drawn over the
+        // strip, see `drag_overlays`); after the last tab, the last one has
+        // the room after it.
+        let drag = self.tab_drag_shown(cx);
+        let gap = drag.to.and_then(|to| bar_order::gap_before(drag.from, to, bar.len()));
+        let gap_width = px(drag.width());
+        let last = bar.len().saturating_sub(1);
+        let tabs: Vec<Tab> = tabs
+            .into_iter()
+            .zip(bar.iter())
+            .enumerate()
+            .map(|(ix, (tab, bar_tab))| {
+                let id = bar_tab.entity_id();
+                let (icon, kind) = Self::ghost_mark(bar_tab, cx);
+                let title = labels.get(&id).cloned().unwrap_or_default();
+                DraggedTab::new(id, conn_id, title, icon, kind)
+                    .carried_by(tab)
+                    .when(drag.id == Some(id), |t| t.opacity(0.4))
+                    .when(gap == Some(Some(ix)), |t| t.ml(gap_width))
+                    .when(gap == Some(None) && ix == last, |t| t.mr(gap_width))
+            })
+            .collect();
         let scratch_front = conn.scratch.is_some() && conn.other_front.is_none() && conn.front == 0;
         // The strip scrolls: the plan says so (the names don't fit even
         // shortened), or the layout does (the plan's estimate was short).
@@ -600,9 +635,20 @@ impl Workspace {
             // a label: it holds an interactive tab, which a label's subtree
             // would flatten. Its name says which connection's scratch it is.
             let name = format!("Scratch tab, {}", titles.first().map(|t| t.as_ref()).unwrap_or_default());
-            div().id("scratch-tab").test_support().role(gpui_kit::Role::Group).aria_label(name).flex_none().h_full().child(tab.large().selected(scratch_front).on_click(move |_, window, cx| {
-                _ = ws.update(cx, |this, cx| this.select_query_tab(0, window, cx));
-            }))
+            div()
+                .id("scratch-tab")
+                .test_support()
+                .role(gpui_kit::Role::Group)
+                .aria_label(name)
+                .relative()
+                .flex_none()
+                .h_full()
+                .child(tab.large().selected(scratch_front).on_click(move |_, window, cx| {
+                    _ = ws.update(cx, |this, cx| this.select_query_tab(0, window, cx));
+                }))
+                // A tab dragged over it is refused, and the tree says so
+                // (board tabs-reorder: the scratch tab is pinned first).
+                .when(drag.refused, |d| d.child(TabDropMark::refused("tab-drop-refused", "The scratch tab takes no drop")))
         });
         // Phase 21: "+" opens a query tab; its ▾ offers every kind (Terminal,
         // Query, Table or view…), each with its key. A gap after the last
@@ -765,7 +811,12 @@ fn query_tab_menu(
             submenu
         })
     };
+    // One place along the bar, by menu rather than by drag (board
+    // tabs-reorder); off at the bar's ends and for the scratch tab.
+    let (can_left, can_right) = if scratch { (false, false) } else { ws.read(cx).front_tab_can_move() };
     menu.item(command("Copy SQL", ShellCommand::CopySql))
+        .item(command("Move left", ShellCommand::MoveTabLeft).action(Box::new(jnana_ui::actions::MoveTabLeft)).disabled(!can_left))
+        .item(command("Move right", ShellCommand::MoveTabRight).action(Box::new(jnana_ui::actions::MoveTabRight)).disabled(!can_right))
         .separator()
         .item(command("Close other tabs", ShellCommand::CloseOtherTabs).disabled(!closable_others))
         .item(command("Close tab", ShellCommand::CloseTab).action(Box::new(CloseTab)).disabled(scratch))

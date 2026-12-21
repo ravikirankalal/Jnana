@@ -107,6 +107,11 @@ actions!(
         /// wrapping (⌘⇧[ / ⌘⇧]).
         PrevQueryTab,
         NextQueryTab,
+        /// Move the tab in front one place left (right) in its bar, without
+        /// changing which tab is in front (board tabs-reorder: ⌘⌥← / ⌘⌥→ on
+        /// macOS, Ctrl+Shift+PageUp / PageDown elsewhere).
+        MoveTabLeft,
+        MoveTabRight,
         /// Phase 21: reopen the tab closed last on the current connection
         /// (⌘⇧T), this session only.
         ReopenClosedTab,
@@ -303,6 +308,14 @@ pub(crate) fn bind_keys(cx: &mut App) {
         }
     }
     switching.push(key_binding("secondary-shift-t", Box::new(ReopenClosedTab), None, cx));
+    // Move the tab in front one place (board tabs-reorder). Not Alt+←/→
+    // (Back and Forward off macOS) nor ⌃- (Back on macOS).
+    let (move_left, move_right) =
+        if cfg!(target_os = "macos") { ("cmd-alt-left", "cmd-alt-right") } else { ("ctrl-shift-pageup", "ctrl-shift-pagedown") };
+    for context in [None, Some("Input")] {
+        switching.push(key_binding(move_left, Box::new(MoveTabLeft), context, cx));
+        switching.push(key_binding(move_right, Box::new(MoveTabRight), context, cx));
+    }
     cx.bind_keys(switching);
     // Back and forward through the tabs you visited, also: ⌃- and ⌃⇧- on
     // macOS, as in Xcode and VS Code; Alt+← and Alt+→ elsewhere, as in
@@ -346,6 +359,8 @@ pub fn shortcut_reference() -> Vec<(&'static str, Box<dyn Action>, Option<&'stat
         ("Switch to connection 1–9", Box::new(SwitchToConnection(1)), None),
         ("Previous tab", Box::new(PrevQueryTab), None),
         ("Next tab", Box::new(NextQueryTab), None),
+        ("Move tab left", Box::new(MoveTabLeft), None),
+        ("Move tab right", Box::new(MoveTabRight), None),
         ("Reopen closed tab", Box::new(ReopenClosedTab), None),
         ("Back to previous tab", Box::new(NavigateBack), None),
         ("Forward to next tab", Box::new(NavigateForward), None),

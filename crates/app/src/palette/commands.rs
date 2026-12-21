@@ -235,6 +235,8 @@ pub fn commands(connection: Option<&str>, dark: bool) -> Vec<PaletteCommand> {
         command("next-connection-tab", "Next connection", AppIcon::Forward, Route::Shell(C::NextConnectionTab), Some(Box::new(NextConnectionTab))),
         command("prev-query-tab", "Previous tab", AppIcon::Back, Route::Shell(C::PrevQueryTab), Some(Box::new(PrevQueryTab))),
         command("next-query-tab", "Next tab", AppIcon::Forward, Route::Shell(C::NextQueryTab), Some(Box::new(NextQueryTab))),
+        command("move-tab-left", "Move tab left", AppIcon::Back, Route::Shell(C::MoveTabLeft), Some(Box::new(jnana_ui::actions::MoveTabLeft))),
+        command("move-tab-right", "Move tab right", AppIcon::Forward, Route::Shell(C::MoveTabRight), Some(Box::new(jnana_ui::actions::MoveTabRight))),
         command("reopen-closed-tab", "Reopen closed tab", AppIcon::Query, Route::Shell(C::ReopenClosedTab), Some(Box::new(jnana_ui::actions::ReopenClosedTab))),
         command("back", "Back to previous tab", AppIcon::Back, Route::Shell(C::NavigateBack), Some(Box::new(NavigateBack))),
         command("forward", "Forward to next tab", AppIcon::Forward, Route::Shell(C::NavigateForward), Some(Box::new(NavigateForward))),

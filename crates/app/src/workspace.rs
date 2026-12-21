@@ -26,6 +26,7 @@ mod path_bar;
 mod rail;
 mod status_bar;
 mod tab_chrome;
+mod tab_drag;
 mod tab_widths;
 use status_bar::EngineFit;
 use tab_chrome::tab_close;
@@ -140,6 +141,10 @@ pub enum ShellCommand {
     /// The tab before (after) the front one in the bar, wrapping (⌘⇧[ / ⌘⇧]).
     PrevQueryTab,
     NextQueryTab,
+    /// Moves the tab in front one place left (right) in its bar; it stays in
+    /// front (board tabs-reorder: ⌘⌥← / ⌘⌥→, Ctrl+Shift+PageUp / PageDown).
+    MoveTabLeft,
+    MoveTabRight,
     /// Phase 21: reopens the tab closed last on the current connection (⌘⇧T).
     ReopenClosedTab,
     /// Shows the sidebar's Database (⌘⇧D) or Scripts (⌘⇧E) view.
@@ -310,6 +315,9 @@ pub struct Workspace {
     /// The counts of tabs out of view (left, right) the strip's chips were
     /// drawn with; a frame whose layout counts otherwise draws once more.
     hidden_tabs_drawn: Rc<Cell<(usize, usize)>>,
+    /// Where a dragged bar tab would land, as of the pointer's last move over
+    /// the strip (board tabs-reorder); drawn only while a drag is under way.
+    tab_drag: tab_drag::TabDrag,
     /// What each bar tab showed as its label at the last frame (for the
     /// headless tests).
     tab_labels_shown: std::cell::RefCell<Vec<(EntityId, SharedString)>>,
@@ -692,6 +700,7 @@ impl Workspace {
             query_tabs_shown: std::cell::Cell::new(None),
             title_bar_measure: Rc::new(Cell::new(tab_chrome::BarMeasure::default())),
             hidden_tabs_drawn: Rc::new(Cell::new((0, 0))),
+            tab_drag: tab_drag::TabDrag::default(),
             tab_labels_shown: std::cell::RefCell::new(Vec::new()),
             status_left: gpui_kit::ScrollHandle::new(),
             status_engine_fit: std::cell::Cell::new(EngineFit::Full),
@@ -1506,6 +1515,8 @@ impl Workspace {
             ShellCommand::NextConnectionTab => self.step_connection_tab(true, window, cx),
             ShellCommand::PrevQueryTab => self.step_query_tab(false, window, cx),
             ShellCommand::NextQueryTab => self.step_query_tab(true, window, cx),
+            ShellCommand::MoveTabLeft => _ = self.move_front_tab(-1, cx),
+            ShellCommand::MoveTabRight => _ = self.move_front_tab(1, cx),
             ShellCommand::ToggleActivity => {
                 // Phase 23: Activity is the tab's docked panel, opened and
                 // closed by the bottom line's toggle; this is that toggle.
@@ -2089,6 +2100,8 @@ impl Render for Workspace {
             }))
             .on_action(cx.listener(|this, _: &PrevQueryTab, window, cx| this.run_command(ShellCommand::PrevQueryTab, window, cx)))
             .on_action(cx.listener(|this, _: &NextQueryTab, window, cx| this.run_command(ShellCommand::NextQueryTab, window, cx)))
+            .on_action(cx.listener(|this, _: &jnana_ui::actions::MoveTabLeft, window, cx| this.run_command(ShellCommand::MoveTabLeft, window, cx)))
+            .on_action(cx.listener(|this, _: &jnana_ui::actions::MoveTabRight, window, cx| this.run_command(ShellCommand::MoveTabRight, window, cx)))
             .on_action(cx.listener(|this, _: &OpenPalette, window, cx| this.open_palette(window, cx)))
             // ⌘Y: Queries, the palette in its `!` scope (decision 8).
             .on_action(cx.listener(|this, _: &ShowHistory, window, cx| this.open_recent_queries(window, cx)))
