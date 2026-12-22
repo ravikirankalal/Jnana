@@ -4,7 +4,8 @@
 //! two buttons, the quiet one first. Two roles fix its width: a popover's
 //! body and a confirmation dialog's. In a dialog the quiet button takes the
 //! focus when the card appears, so Return never confirms by accident. A card
-//! about Jnana itself can carry its mark beside the title.
+//! about Jnana itself can lead with its mark, large and centred above the
+//! title, with everything under it centred too.
 //!
 //! Not here: a destructive command's own popover with its trigger
 //! (`ConfirmPopover`), opening and closing the popover or dialog (the
@@ -57,7 +58,7 @@ impl ActionCard {
         Self::new(id, Place::Dialog, title)
     }
 
-    /// Jnana's mark beside the title: the card is about Jnana itself.
+    /// Jnana's mark leading the card: it is about Jnana itself.
     pub fn app_mark(mut self) -> Self {
         self.app_mark = true;
         self
@@ -159,11 +160,20 @@ impl RenderOnce for ActionCard {
             Link::new(part("link")).href(url.to_string()).text_xs().child(words(label).id(part("link-words")))
         });
         let mark = self.app_mark.then(|| {
-            let height = window.rem_size() * if self.place == Place::Dialog { 2.25 } else { 1.75 };
+            let height = window.rem_size() * if self.place == Place::Dialog { 6. } else { 5. };
             div().id(part("mark")).test_support().flex_none().child(BrandMark::new(part("mark-glyph"), height))
         });
-        let title = words(self.title.clone()).id(part("title")).text_sm().font_weight(FontWeight::SEMIBOLD);
-        let heading = h_flex().w_full().items_center().gap_3().children(mark).child(div().flex_1().min_w_0().child(title));
+        let hero = self.app_mark;
+        let title = words(self.title.clone())
+            .id(part("title"))
+            .font_weight(FontWeight::SEMIBOLD)
+            .map(|t| if hero { t.text_base() } else { t.text_sm() });
+        let heading = v_flex()
+            .w_full()
+            .gap_3()
+            .when(hero, |h| h.items_center().text_center())
+            .children(mark)
+            .child(div().min_w_0().child(title));
         v_flex()
             .id(id.clone())
             .role(Role::Group)
@@ -181,10 +191,10 @@ impl RenderOnce for ActionCard {
             .text_color(theme.popover_foreground)
             .shadow_md()
             .child(heading)
-            .children(lines)
+            .children(lines.map(|line| div().w_full().when(hero, |d| d.flex().justify_center().text_center()).child(line)))
             .children(ends)
-            .children(link.map(|l| h_flex().child(l)))
-            .child(h_flex().w_full().justify_end().gap_2().children(quiet).children(primary))
+            .children(link.map(|l| h_flex().when(hero, |d| d.justify_center()).child(l)))
+            .child(h_flex().w_full().map(|d| if hero { d.justify_center() } else { d.justify_end() }).gap_2().children(quiet).children(primary))
     }
 }
 

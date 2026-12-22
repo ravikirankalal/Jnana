@@ -99,9 +99,7 @@ fn popover(cx: &App) -> AnyElement {
         .child(
             ActionCard::popover("au-popover", "Jnana 0.1.0-alpha.18 is ready")
                 .app_mark()
-                .line("Downloaded and checked. You have 0.1.0-alpha.17.")
-                .line("It installs only when you restart to update.")
-                .link("What's new in 0.1.0-alpha.18", NOTES_URL)
+                .link("What's new", NOTES_URL)
                 .quiet("Later")
                 .primary("Restart to update"),
         )
@@ -116,10 +114,10 @@ fn restart() -> AnyElement {
         .child(
             ActionCard::dialog("au-restart", "Restart to update to 0.1.0-alpha.18?")
                 .app_mark()
-                .line("Jnana closes, installs the update and opens again. Your tabs and unsaved text are kept, as when you quit.")
-                .ends("Open transaction on Shop, in orders.sql", "Jnana asks you to Commit, Roll back or Cancel before it closes.")
-                .ends("A statement is running on Billing, in report.sql", "The connection closes; the server may still finish it.")
-                .ends("Claude Code is running code on Shop", "The run stops. Steps not yet run won't run, and Claude is told Jnana quit.")
+                .line("Your tabs and unsaved text are kept.")
+                .ends("Open transaction in orders.sql", "You'll be asked to commit or roll back.")
+                .ends("Statement running in report.sql", "The server may still finish it.")
+                .ends("Claude Code is running code", "The run stops.")
                 .quiet("Cancel")
                 .primary("Restart to update"),
         )
