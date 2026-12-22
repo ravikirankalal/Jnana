@@ -22,7 +22,7 @@ env:
 jobs:
   sync:
     if: github.event_name == 'workflow_dispatch' || contains(github.event.issue.labels.*.name, 'phase-4')
-    runs-on: ubuntu-latest
+    runs-on: avrea-ubuntu-latest-2-vcpu
     steps:
       - name: Sync status
         env:

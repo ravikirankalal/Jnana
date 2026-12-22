@@ -46,7 +46,7 @@ jobs:
       fail-fast: false
       matrix:
         include:
-          - runner: macos-15        # Apple Silicon
+          - runner: avrea-macos-latest        # Apple Silicon
             target: aarch64-apple-darwin
           # Intel (x86_64) builds are not needed yet; add back:
           #   - runner: macos-15-intel
@@ -99,7 +99,7 @@ jobs:
   release:
     needs: build
     if: github.event_name != 'workflow_dispatch' || inputs.publish
-    runs-on: ubuntu-latest
+    runs-on: avrea-ubuntu-latest-2-vcpu
     steps:
       # Release notes for each version live in docs/releases/<tag>.md; when the
       # file exists it replaces the fallback text in `body` below.
