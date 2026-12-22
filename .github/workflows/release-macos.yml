@@ -1,19 +1,10 @@
 name: Release (macOS)
 
 # Builds Jnana for Apple Silicon Macs and attaches the .app bundles
-# to a GitHub release. Three ways to start it:
-#  1. Publish a release in the GitHub UI (Releases → Draft a new release,
-#     tag e.g. v0.1.0-alpha.1, tick "Set as a pre-release") — the builds are
-#     attached to that release.
-#  2. Push a version tag (v*).
-#  3. Run the workflow manually (Actions → Release (macOS) → Run workflow),
-#     optionally with "publish" to create the tag and pre-release from the
-#     chosen branch.
+# to a GitHub release. It starts only by hand (Actions → Release (macOS) →
+# Run workflow), with "publish" to create the tag and pre-release from the
+# chosen branch. Creating a release or pushing a tag starts nothing.
 on:
-  release:
-    types: [published]
-  push:
-    tags: ["v*"]
   workflow_dispatch:
     inputs:
       version:
