@@ -212,7 +212,8 @@ fn a_verified_download_is_offered_and_restarting_with_nothing_open_installs_it(c
     assert!(there(&ui, cx, "status-update"));
     assert_eq!(rig.installed(), OLD, "nothing installs by itself");
     ui.click(cx, "status-update");
-    assert!(says(&ui, cx, "Jnana 0.1.0-alpha.18 is ready") && says(&ui, cx, "It installs only when you restart to update."));
+    assert!(says(&ui, cx, "Jnana 0.1.0-alpha.18 is ready") && says(&ui, cx, "What's new"));
+    assert!(there(&ui, cx, "update-ready-mark"), "the app's own mark leads it");
     let deciding = cx.update_window(ui.window, |_, window, cx| Workspace::user_is_deciding(&ui.workspace, window, cx)).unwrap();
     assert_eq!(deciding.map(|d| d.what).as_deref(), Some("the update popover is open"), "no agent action starts behind it");
     ui.click(cx, "update-ready-quiet");
@@ -235,7 +236,7 @@ fn restarting_names_a_running_statement_and_cancel_changes_nothing(cx: &mut Test
     restart(&ui, cx);
     let title = ui.title(cx, &tab);
     assert!(says(&ui, cx, &format!("A statement is running on {}, in {title}", profile().name)));
-    assert!(says(&ui, cx, "The connection closes; the server may still finish it."));
+    assert!(says(&ui, cx, "The server may still finish it."));
     ui.click(cx, "update-restart-quiet");
     assert_eq!((rig.installed().as_str(), rig.opened().len(), probe.cancels()), (OLD, 0, 0));
     assert!(there(&ui, cx, "status-update"), "still ready");
@@ -285,7 +286,7 @@ fn an_open_write_and_running_code_are_named_and_the_write_is_still_asked_about(c
     let title = ui.front(cx);
     let title = ui.title(cx, &title);
     assert!(says(&ui, cx, &format!("Open transaction on {}, in {title}", profile().name)));
-    assert!(says(&ui, cx, "Jnana asks you to Commit, Roll back or Cancel before it closes."));
+    assert!(says(&ui, cx, "You'll be asked to commit or roll back."));
     assert!(says(&ui, cx, &format!("Claude Code is running code on {}", profile().name)));
     ui.click(cx, "update-restart-primary");
     assert!(!there(&ui, cx, "update-restart"));

@@ -32,7 +32,6 @@ impl Workspace {
         }
         let version = ready.staged.version.clone();
         let url: SharedString = release_page(&ready.page, &version).into();
-        let current = state.current().clone();
         let open = self.update_popover;
         let title: SharedString = format!("Jnana {version} is ready").into();
         let item = IconButton::labelled("status-update", AppIcon::Refresh, "Update ready")
@@ -59,9 +58,8 @@ impl Workspace {
                 .content(move |_, _, _| {
                     let (later, restart) = (me.clone(), me.clone());
                     ActionCard::popover("update-ready", title.clone())
-                        .line(format!("Downloaded and checked. You have {current}."))
-                        .line("It installs only when you restart to update.")
-                        .link(format!("What's new in {version}"), url.clone())
+                        .app_mark()
+                        .link("What's new", url.clone())
                         .quiet("Later")
                         .on_quiet(move |_, _, cx| {
                             _ = later.update(cx, |this, cx| {
@@ -101,7 +99,8 @@ impl Workspace {
         window.open_dialog(cx, move |dialog, _, _| {
             let (me, staged) = (me.clone(), staged.clone());
             let mut card = ActionCard::dialog("update-restart", title.clone())
-                .line("Jnana closes, installs the update and opens again. Your tabs and unsaved text are kept, as when you quit.");
+                .app_mark()
+                .line("Your tabs and unsaved text are kept.");
             for (what, happens) in &ends {
                 card = card.ends(what.clone(), *happens);
             }
@@ -143,13 +142,13 @@ impl Workspace {
                         None => format!("Open transaction on {connection}"),
                     };
                     ends.push(match book.uncommitted(key) {
-                        Some(_) => (what, "Jnana asks you to Commit, Roll back or Cancel before it closes."),
-                        None => (what, "It has no writes; it ends when Jnana closes."),
+                        Some(_) => (what, "You'll be asked to commit or roll back."),
+                        None => (what, "It has no writes; it ends."),
                     });
                 }
             }
         }
-        const RUNNING: &str = "The connection closes; the server may still finish it.";
+        const RUNNING: &str = "The server may still finish it.";
         for tab in self.query_tabs() {
             let t = tab.read(cx);
             if t.is_running() {
@@ -168,7 +167,7 @@ impl Workspace {
             for run in runs.read(cx).live() {
                 let on: Vec<String> = run.connections.iter().map(|id| name(*id)).collect();
                 let on = if on.is_empty() { String::new() } else { format!(" on {}", on.join(", ")) };
-                ends.push((format!("{} is running code{on}", run.agent), "The run stops. Steps not yet run won't run, and the agent is told Jnana quit."));
+                ends.push((format!("{} is running code{on}", run.agent), "The run stops."));
             }
         }
         // A question waiting for an answer in a tab goes unanswered.
@@ -177,7 +176,7 @@ impl Workspace {
             if let Some(first) = what.get_mut(0..1) {
                 first.make_ascii_uppercase();
             }
-            ends.push((what, "It closes with Jnana. What it asks about does not run."));
+            ends.push((what, "It closes unanswered; nothing runs."));
         }
         ends
     }
