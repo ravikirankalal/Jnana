@@ -7,6 +7,7 @@ mod history;
 mod names;
 mod suggestions;
 mod terminal;
+mod privacy;
 mod updates;
 
 use gpui_kit::component::{
@@ -150,6 +151,8 @@ impl PreferencesView {
         let subscriptions = vec![
             // About's Updates group follows the updater.
             cx.observe(&crate::update::updater(cx), |_, _, cx| cx.notify()),
+            // And its Privacy group the reporting state.
+            cx.observe(&crate::reporting::reporting(cx), |_, _, cx| cx.notify()),
             cx.subscribe(&agent_terminals, |_, state, event: &InputEvent, cx| {
                 if matches!(event, InputEvent::Change)
                     && let Ok(n) = state.read(cx).value().trim().parse::<u8>()
@@ -522,6 +525,7 @@ impl PreferencesView {
                     ),
             )
             .child(updates::render(cx))
+            .child(privacy::render(cx))
             .child(
                 v_flex()
                     .gap_3()

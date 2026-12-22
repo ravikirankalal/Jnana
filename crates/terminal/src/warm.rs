@@ -16,7 +16,6 @@
 //! Not here: what a result's lines say or how they are drawn
 //! (`tab/view.rs`), the fonts themselves (`jnana_ui`'s theme).
 
-use std::panic::{AssertUnwindSafe, catch_unwind};
 use std::sync::atomic::{AtomicBool, Ordering};
 
 use gpui_kit::component::ActiveTheme as _;
@@ -83,7 +82,7 @@ pub(crate) fn start(cx: &mut App) {
         .spawn(async move {
             // A text system that cannot resolve a font panics; the warm-up
             // is an optimisation and must never take the app down.
-            let _ = catch_unwind(AssertUnwindSafe(|| {
+            let _ = jnana_report::caught(jnana_report::Fault::TerminalWarmup, || {
                 let fonts = fonts(&mono, &ui);
                 text_system.prewarm_fonts(&fonts);
                 // The glyph fallback is looked up per glyph the first time
@@ -94,7 +93,7 @@ pub(crate) fn start(cx: &mut App) {
                         text_system.layout_width(id, px(13.), ch);
                     }
                 }
-            }));
+            });
         })
         .detach();
 }

@@ -41,6 +41,8 @@ jnana-activity = { path = "../activity" }
 jnana-terminal = { path = "../terminal" }
 # In-place updates (phase 26): check, verify, swap, relaunch.
 jnana-update = { path = "../update" }
+# Crash and bug reports (phase 27): capture, store, send.
+jnana-report = { path = "../report" }
 # Code mode's sandbox (phase 17a).
 jnana-codemode.workspace = true
 anyhow.workspace = true
@@ -70,6 +72,7 @@ test-support = []
 
 [dev-dependencies]
 jnana = { path = ".", features = ["test-support"] }
+jnana-report = { path = "../report" }
 # Headless UI integration tests (tests/*.rs): the same gpui-kit as above with
 # its test platform, the query tab's no-database run fixture, and sessions
 # without a server (ConnectionRegistry::simulate_session, TxnId::for_test).

@@ -16,7 +16,7 @@
 
 use gpui_kit::component::button::{Button, ButtonVariants as _};
 use gpui_kit::component::link::Link;
-use gpui_kit::component::{ActiveTheme as _, Icon, Sizable as _, h_flex, v_flex};
+use gpui_kit::component::{ActiveTheme as _, Disableable as _, Icon, Sizable as _, h_flex, v_flex};
 use gpui_kit::{
     AnyElement, App, FontWeight, InteractiveElement as _, IntoElement, ParentElement as _, RenderOnce, Role, SharedString, StatefulInteractiveElement as _, Styled as _,
     TestSupportExt as _, Window, div, prelude::FluentBuilder as _, rems,
@@ -48,13 +48,15 @@ pub struct ActionCard {
     link: Option<(SharedString, SharedString)>,
     quiet: Option<(SharedString, Option<OnClick>)>,
     primary: Option<(SharedString, Option<OnClick>)>,
+    ready: bool,
+    working: bool,
 }
 
 impl ActionCard {
     fn new(id: impl Into<SharedString>, place: Place, title: impl Into<SharedString>) -> Self {
         let (id, title) = (id.into(), title.into());
         let (lines, ends) = (Vec::new(), Vec::new());
-        Self { id, place, title, app_mark: false, hero: None, field: None, tiles: None, more: None, lines, ends, link: None, quiet: None, primary: None }
+        Self { id, place, title, app_mark: false, hero: None, field: None, tiles: None, more: None, lines, ends, link: None, quiet: None, primary: None, ready: true, working: false }
     }
 
     /// The body of a popover.
@@ -144,6 +146,18 @@ impl ActionCard {
         self
     }
 
+    /// Whether the primary action can be taken yet (something to send).
+    pub fn ready(mut self, ready: bool) -> Self {
+        self.ready = ready;
+        self
+    }
+
+    /// The primary action is under way: it spins and takes no click.
+    pub fn working(mut self, working: bool) -> Self {
+        self.working = working;
+        self
+    }
+
     /// The primary button's click.
     pub fn on_primary(mut self, handler: impl Fn(&gpui_kit::ClickEvent, &mut Window, &mut App) + 'static) -> Self {
         if let Some((_, on)) = &mut self.primary {
@@ -164,7 +178,8 @@ impl RenderOnce for ActionCard {
         let id = self.id;
         let focus = window.use_keyed_state(ActionCard::part(&id, "quiet-focus"), cx, |_, cx| cx.focus_handle()).read(cx).clone();
         let shown = window.use_keyed_state(ActionCard::part(&id, "shown"), cx, |_, _| false);
-        if self.place == Place::Dialog && !*shown.read(cx) {
+        // A card with something to fill in leaves the focus to its owner.
+        if self.place == Place::Dialog && self.field.is_none() && !*shown.read(cx) {
             let focus = focus.clone();
             window.defer(cx, move |window, cx| focus.focus(window, cx));
             shown.update(cx, |shown, _| *shown = true);
@@ -194,8 +209,15 @@ impl RenderOnce for ActionCard {
                 .track_focus(&focus)
                 .when_some(on, |b, f| b.on_click(move |e, w, cx| f(e, w, cx)))
         });
+        let (off, working) = (!self.ready, self.working);
         let primary = self.primary.map(|(label, on)| {
-            Button::new(part("primary")).primary().small().label(label).when_some(on, |b, f| b.on_click(move |e, w, cx| f(e, w, cx)))
+            Button::new(part("primary"))
+                .primary()
+                .small()
+                .label(label)
+                .disabled(off || working)
+                .loading(working)
+                .when_some(on, |b, f| b.on_click(move |e, w, cx| f(e, w, cx)))
         });
         let link = self.link.map(|(label, url)| {
             Link::new(part("link")).href(url.to_string()).text_xs().child(words(label).id(part("link-words")))
@@ -284,6 +306,21 @@ mod tests {
         });
         harness::act(cx, window, |window, cx| window.click("ask-more", cx));
         assert_eq!(shown.get(), 1);
+    }
+
+    #[gpui_kit::test]
+    fn the_primary_takes_no_click_until_it_is_ready_or_while_it_works(cx: &mut TestAppContext) {
+        for (ready, working, clicks) in [(true, false, 1), (false, false, 0), (true, true, 0)] {
+            let taken = Rc::new(Cell::new(0));
+            let t = taken.clone();
+            // Wider than the card: its button sits at the right edge.
+            let window = harness::mount_sized(cx, 600., 400., move |_, _| {
+                let t = t.clone();
+                ActionCard::dialog("send", "Report a problem").primary("Send").ready(ready).working(working).on_primary(move |_, _, _| t.set(t.get() + 1)).into_any_element()
+            });
+            harness::act(cx, window, |window, cx| window.click("send-primary", cx));
+            assert_eq!(taken.get(), clicks, "ready = {ready}, working = {working}");
+        }
     }
 
     #[gpui_kit::test]

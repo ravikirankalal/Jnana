@@ -28,6 +28,8 @@ parking_lot.workspace = true
 serde_json.workspace = true
 dirs.workspace = true
 log.workspace = true
+# Jnana's own faults are reported by code (phase 27); never a server's error.
+jnana-report = { path = "../report" }
 # TLS probe and certificate preview: the same rustls / tokio-rustls / roots the
 # drivers already use (ring provider), so nothing new is compiled.
 rustls = { version = "0.23", default-features = false, features = ["std", "tls12", "ring"] }

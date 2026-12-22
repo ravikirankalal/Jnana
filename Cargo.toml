@@ -85,7 +85,8 @@ rquickjs-sys = { opt-level = 3 }
 lto = "thin"
 codegen-units = 1
 opt-level = 3
-strip = true
+# Debug information only: crash reports need the function names (phase 27).
+strip = "debuginfo"
 
 # A release app built on a developer's Mac (project owner, 12 Dec 2026):
 # release's optimisation without its slow last step (whole-program LTO in

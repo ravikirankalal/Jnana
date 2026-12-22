@@ -28,11 +28,15 @@ fn main() {
     if std::env::args().skip(1).any(|a| a == "--automation-mcp") {
         std::process::exit(jnana::automation::bridge::run());
     }
+    // Crash reports: hooked before the app starts, so a startup panic is kept.
+    jnana::reporting::capture();
     gpui_kit::application()
         .with_assets(jnana_ui::JnanaAssets)
         .run(move |cx: &mut App| {
             gpui_kit::init(cx);
             jnana::init(cx);
+            // Before the window: the first launch's question needs it.
+            jnana::reporting::start(cx);
 
             // Window geometry is a physical boundary: the default size matches the
             // design canvas and the minimum keeps the editor, grid and sidebar usable.

@@ -1,6 +1,7 @@
 //! ExactText: a text shown as it is, line by line in the code face, in a
 //! quiet box (board "crash-reports", phase 27): a report exactly as it was
-//! sent.
+//! sent. A long text scrolls inside the box, which never takes more than
+//! two fifths of the window, so what follows it stays in reach.
 //!
 //! Not here: a command to run elsewhere, with its copy button (`CopyLine`),
 //! or a change shown line against line (`agent/`'s `LineDiff`).
@@ -28,7 +29,7 @@ impl ExactText {
 }
 
 impl RenderOnce for ExactText {
-    fn render(self, _: &mut Window, cx: &mut App) -> impl IntoElement {
+    fn render(self, window: &mut Window, cx: &mut App) -> impl IntoElement {
         let theme = cx.theme();
         let id = self.id;
         let lines = self
@@ -43,6 +44,8 @@ impl RenderOnce for ExactText {
             .test_support()
             .w_full()
             .min_w_0()
+            .max_h(window.viewport_size().height * 0.4)
+            .overflow_y_scroll()
             .p_3()
             .rounded(theme.radius)
             .border_1()

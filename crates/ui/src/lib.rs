@@ -110,5 +110,13 @@ where
     F::Output: Send + 'static,
 {
     let handle = jnana_db::spawn(fut);
-    async move { handle.await.expect("database task panicked") }
+    async move {
+        match handle.await {
+            Ok(out) => out,
+            // Carries the task's own panic on, so it is reported once, from
+            // where it happened.
+            Err(e) if e.is_panic() => std::panic::resume_unwind(e.into_panic()),
+            Err(e) => panic!("database task cancelled: {e}"),
+        }
+    }
 }

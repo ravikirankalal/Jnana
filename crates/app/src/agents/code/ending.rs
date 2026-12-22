@@ -27,6 +27,7 @@ use crate::agents::{ClientId, Hub, Target};
 /// its tabs the strip and a delete card go.
 pub fn stop_run(id: CodeRunId, by: StoppedBy, cx: &mut App) {
     if record_only(by) {
+        jnana_report::fault(jnana_report::Fault::CodeStopReason);
         debug_assert!(false, "{by:?} is read from a stored record, never a stop made now");
         return;
     }
@@ -150,6 +151,7 @@ fn cancelled_by(by: Option<StoppedBy>, session: &str, cx: &App) -> Option<jnana_
                 // it ever to, Jnana is what ends it: never the program's
                 // name, and never the user, who didn't ask.
                 None => {
+                    jnana_report::fault(jnana_report::Fault::CodeSessionUnnamed);
                     debug_assert!(false, "a code run's session {session} has no registered name");
                     jnana_db::CancelledBy::Jnana
                 }
@@ -383,6 +385,10 @@ pub(super) fn ended(run: &Run, f: &Finished, connected: bool) -> (Value, Option<
             (None, words, RunOutcome::Completed, false)
         }
         Outcome::Error { error, .. } => {
+            // The sandbox failed on its own account, not the agent's code.
+            if error.code == "internal" {
+                jnana_report::fault(jnana_report::Fault::CodeSandbox);
+            }
             answer.insert("status".into(), json!("error"));
             answer.insert("error".into(), serde_json::to_value(error).unwrap_or(Value::Null));
             answer.insert("not_run".into(), json!([after(last)]));

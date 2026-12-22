@@ -1,0 +1,19 @@
+[package]
+name = "jnana-report"
+description = "Crash and bug reports: the fixed fields, storing, capturing and sending them. No UI, no Sentry SDK."
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+
+[dependencies]
+serde.workspace = true
+serde_json.workspace = true
+chrono = { workspace = true, features = ["serde"] }
+uuid.workspace = true
+log.workspace = true
+# Whether the process that left a run marker is still alive.
+libc = "0.2"
+
+[dev-dependencies]
+tempfile = "3"
