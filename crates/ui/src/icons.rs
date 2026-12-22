@@ -222,10 +222,20 @@ pub enum AppIcon {
     Commit,
     /// A look at the catalog (objects, columns): Lucide database-search.
     Catalog,
+
+    // Crash and bug reports (board "crash-reports", phase 27).
+    /// A crash or bug report: Lucide bug.
+    Bug,
+    /// The Mac a report comes from: Lucide laptop.
+    Computer,
+    /// A random id: Lucide fingerprint.
+    Identity,
+    /// Something sent: Lucide send.
+    Send,
 }
 
 impl AppIcon {
-    pub const ALL: [AppIcon; 101] = [
+    pub const ALL: [AppIcon; 105] = [
         Self::Brand,
         Self::Connections,
         Self::Release,
@@ -327,6 +337,10 @@ impl AppIcon {
         Self::FileRelease,
         Self::Commit,
         Self::Catalog,
+        Self::Bug,
+        Self::Computer,
+        Self::Identity,
+        Self::Send,
     ];
 
     /// The icon of a table, view or materialized view.
@@ -504,6 +518,10 @@ impl IconNamed for AppIcon {
             Self::FileRelease => Lucide::FileOutput,
             Self::Commit => Lucide::GitCommitHorizontal,
             Self::Catalog => Lucide::DatabaseSearch,
+            Self::Bug => Lucide::Bug,
+            Self::Computer => Lucide::Laptop,
+            Self::Identity => Lucide::FingerprintPattern,
+            Self::Send => Lucide::Send,
         };
         lucide.path()
     }

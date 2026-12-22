@@ -4,7 +4,8 @@
 //! state, the loading row, a muted note (`Caption`), the selectable list row
 //! (`ListRow`), a group's or folder's line (`GroupRow`), the muted " · " line of facts (`MetaLine`) and the menu item
 //! the kit's popup cannot draw (`MenuRow`: danger, a hint, a note) and a
-//! command to run elsewhere with its copy button (`CopyLine`).
+//! command to run elsewhere with its copy button (`CopyLine`) and a text
+//! shown as it is in the code face (`ExactText`).
 //!
 //! Not here: anything that is about an agent (`agent/`), commands and bars
 //! (`chrome/`), or a small mark (`marks/`).
@@ -14,6 +15,7 @@ mod copy_line;
 mod divider;
 mod empty_state;
 mod error_note;
+mod exact_text;
 mod fact_list;
 mod form_field;
 mod group_row;
@@ -33,6 +35,7 @@ pub use copy_line::CopyLine;
 pub use divider::divider;
 pub use empty_state::EmptyState;
 pub use error_note::ErrorNote;
+pub use exact_text::ExactText;
 pub use fact_list::FactList;
 pub use form_field::FormField;
 pub use group_row::GroupRow;

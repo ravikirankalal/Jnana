@@ -31,7 +31,9 @@ gpui_kit::assets::icon_assets!(
      FilePlus, FilePen, Save, FileX, FileOutput, FolderInput, DatabaseSearch,
      // The agent's glyph candidates (board identity-colors, phase 25): not
      // embedded by the kit, so they drew nothing. Drop the ones not chosen.
-     Sparkles, BrainCircuit, Orbit, WandSparkles, Atom, CircuitBoard, Workflow]
+     Sparkles, BrainCircuit, Orbit, WandSparkles, Atom, CircuitBoard, Workflow,
+     // Crash and bug reports (board crash-reports, phase 27).
+     Bug, Laptop, FingerprintPattern, Send]
 );
 
 /// Drawn for Jnana on Lucide's 24-unit grid (2-unit round stroke, no fill,

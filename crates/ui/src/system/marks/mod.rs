@@ -2,6 +2,7 @@
 //! a status dot, a count on a control's corner, a bar for work under way, a
 //! tag that names a kind, a keycap that shows a key. Each child owns:
 //! - `count_badge`: a count on a control's corner;
+//! - `icon_tiles`: a few things by a large glyph and a word each;
 //! - `keycap`: one key or chord as a keycap;
 //! - `mark_column`: the 1 rem column a mark stands in, at a line's left or right edge;
 //! - `progress_bar`: work under way;
@@ -14,6 +15,7 @@
 //! coloured by (`tone.rs`).
 
 mod count_badge;
+mod icon_tiles;
 mod keycap;
 mod mark_column;
 mod progress_bar;
@@ -22,6 +24,7 @@ mod status_dot;
 mod tag;
 
 pub use count_badge::CountBadge;
+pub use icon_tiles::IconTiles;
 pub use keycap::Keycap;
 pub use mark_column::MarkColumn;
 pub use progress_bar::ProgressBar;
