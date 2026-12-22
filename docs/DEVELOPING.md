@@ -135,6 +135,24 @@ The version in the tag (without `v`) is what the app bundle reports; keep it
 equal to `Cargo.toml`. The install script picks the newest release,
 pre-releases included, and relies on the asset names above, so keep them.
 
+### Signing for in-app update
+
+An installed Jnana only installs a release signed with the project's ed25519
+key (`docs/PHASE26.md`). Once, with OpenSSL 3:
+
+```sh
+openssl genpkey -algorithm ed25519 -out jnana-update.pem
+# The 32 bytes of the public key, for PUBLIC_KEY in crates/update:
+openssl pkey -in jnana-update.pem -pubout -outform DER | tail -c 32 | od -An -v -tu1
+```
+
+Add the whole private file as the Actions secret `UPDATE_SIGNING_KEY` and keep
+a safe copy: without it, installed apps can no longer update in place. Never
+commit it. With the secret set, the release workflow also attaches
+`…-macos-arm64.update` and `.update.sig`; without it, it warns and publishes a
+release that the app will not offer. While `PUBLIC_KEY` is `None`, a build
+says updating is off and asks GitHub nothing.
+
 ## Built with
 
 - [GPUI Kit](https://github.com/longbridge/gpui-kit) 0.11 (GPUI snapshot `gpui-pre` 0.3.14)

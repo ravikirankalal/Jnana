@@ -40,6 +40,7 @@ pub mod scratch;
 mod session;
 mod startup;
 mod terminal_grid;
+pub mod update;
 pub mod workspace;
 
 /// For crates/shots: draws SQL once so the first capture is highlighted.
@@ -67,6 +68,8 @@ pub fn init(cx: &mut App) {
     dbeaver::init(cx);
     scripts::init(cx);
     scratch::init(cx);
+    // In-place updates: nothing is requested until `update::start`.
+    update::init(cx);
     // A tab's docked Activity, its own entries only (tabs embed it through
     // the shell: they don't depend on the Activity crate). There is no
     // Activity of every tab at once.

@@ -31,6 +31,8 @@ pub enum CheckError {
     Unreachable(String),
     /// It was fetched and is not the list of releases.
     Unreadable(String),
+    /// Jnana's own folder could not be written or read.
+    Local(String),
 }
 
 impl fmt::Display for CheckError {
@@ -38,6 +40,7 @@ impl fmt::Display for CheckError {
         match self {
             Self::Unreachable(why) => write!(f, "Could not reach GitHub: {why}"),
             Self::Unreadable(why) => write!(f, "GitHub's answer could not be read: {why}"),
+            Self::Local(why) => write!(f, "Jnana's update folder could not be used: {why}"),
         }
     }
 }
@@ -61,11 +64,11 @@ struct Asset {
 /// The newest release above `current` for `arch` with its zip, manifest and
 /// signature; `None` when there is none. `work` is a folder of Jnana's own.
 pub fn check(system: &dyn System, current: &Version, arch: &str, work: &Path) -> Result<Option<Release>, CheckError> {
-    let unreachable = |e: std::io::Error| CheckError::Unreachable(e.to_string());
-    fs::create_dir_all(work).map_err(unreachable)?;
+    let local = |e: std::io::Error| CheckError::Local(e.to_string());
+    fs::create_dir_all(work).map_err(local)?;
     let file = work.join("releases.json");
-    system.fetch(RELEASES, &file).map_err(unreachable)?;
-    let text = fs::read_to_string(&file).map_err(unreachable)?;
+    system.fetch(RELEASES, &file).map_err(|e| CheckError::Unreachable(e.to_string()))?;
+    let text = fs::read_to_string(&file).map_err(local)?;
     let listed: Vec<Listed> = serde_json::from_str(&text).map_err(|e| CheckError::Unreadable(e.to_string()))?;
     Ok(listed
         .into_iter()

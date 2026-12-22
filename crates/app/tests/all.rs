@@ -34,3 +34,4 @@ mod tab_strip;
 mod terminal;
 mod title_bar;
 mod ui;
+mod update;

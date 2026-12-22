@@ -14,6 +14,7 @@
 //! - `path_bar.rs`: the path bar and the document body under the row.
 //! - `rail.rs`: the view rail and the sidebar panel.
 //! - `status_bar.rs`: the status bar and its fit rules.
+//! - `update_ui.rs`: the "Update ready" item and the restart to update.
 //! - the other children (`connection.rs`, `files.rs`, `terminal_ui.rs`,
 //!   `agent_*_ui.rs`, ...) each own one feature's part of the shell.
 //!
@@ -45,6 +46,7 @@ mod reopen_ui;
 mod restore_ui;
 mod scratch_ui;
 mod terminal_ui;
+mod update_ui;
 pub(crate) use scratch_ui::append_sql;
 pub use deciding::Deciding;
 
@@ -176,6 +178,9 @@ pub enum ShellCommand {
     /// The Mocks window (the boards of crates/mocks), a dev tool: debug
     /// builds with the `mocks` feature; nothing elsewhere.
     ShowMocks,
+    /// Preferences > About, checking for an update at once. It has no GPUI
+    /// action on purpose: nothing outside the window can ask for it.
+    CheckForUpdates,
 }
 
 /// The view the sidebar shows: the schema tree or the connection's scripts.
@@ -430,6 +435,8 @@ pub struct Workspace {
     last_ran: HashMap<SessionKey, gpui_kit::WeakEntity<QueryTab>>,
     /// The status bar's Connections popover is open for this connection.
     pool_popover: Option<Uuid>,
+    /// The status bar's "Update ready" popover is open.
+    update_popover: bool,
     _subscriptions: Vec<Subscription>,
     query_subscriptions: HashMap<EntityId, Subscription>,
     /// Terminal tabs, each with its connection, in the order they opened;
@@ -679,6 +686,13 @@ impl Workspace {
                 }
             }
         }));
+        // A ready update shows in the status bar; Preferences asks to
+        // restart into it.
+        let updater = crate::update::updater(cx);
+        subscriptions.push(cx.observe(&updater, |_, _, cx| cx.notify()));
+        subscriptions.push(cx.subscribe_in(&updater, window, |this, _, _: &crate::update::RestartRequested, window, cx| {
+            this.restart_to_update(window, cx)
+        }));
         // The scan's progress in the status bar and the dot on +.
         if let Some(discovery) = jnana_connections::Discovery::try_global(cx) {
             subscriptions.push(cx.observe(&discovery, |_, _, cx| cx.notify()));
@@ -749,6 +763,7 @@ impl Workspace {
             connections_page,
             last_ran: HashMap::new(),
             pool_popover: None,
+            update_popover: false,
             _subscriptions: subscriptions,
             query_subscriptions: HashMap::new(),
             terminals: Vec::new(),
@@ -1458,6 +1473,10 @@ impl Workspace {
             // ⌘⇧A (phase 20, EP1): the panel, its list focused, the waiting
             // step selected when one waits.
             ShellCommand::ShowAgentActivity => self.open_agent_activity(window, cx),
+            ShellCommand::CheckForUpdates => {
+                crate::preferences::open_about(window, cx);
+                crate::update::updater(cx).update(cx, |u, cx| u.check_now(cx));
+            }
             ShellCommand::ShowMocks => {
                 #[cfg(all(feature = "mocks", debug_assertions))]
                 crate::mocks_view::open(cx);

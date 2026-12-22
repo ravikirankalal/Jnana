@@ -3,7 +3,8 @@
 //! would end (each named, with what happens to it), one link out, and at most
 //! two buttons, the quiet one first. Two roles fix its width: a popover's
 //! body and a confirmation dialog's. In a dialog the quiet button takes the
-//! focus when the card appears, so Return never confirms by accident.
+//! focus when the card appears, so Return never confirms by accident. A card
+//! about Jnana itself can carry its mark beside the title.
 //!
 //! Not here: a destructive command's own popover with its trigger
 //! (`ConfirmPopover`), opening and closing the popover or dialog (the
@@ -17,6 +18,7 @@ use gpui_kit::{
     TestSupportExt as _, Window, div, prelude::FluentBuilder as _, rems,
 };
 
+use crate::BrandMark;
 use crate::system::{OnClick, words};
 
 /// Where the card sits.
@@ -32,6 +34,7 @@ pub struct ActionCard {
     id: SharedString,
     place: Place,
     title: SharedString,
+    app_mark: bool,
     lines: Vec<SharedString>,
     ends: Vec<(SharedString, SharedString)>,
     link: Option<(SharedString, SharedString)>,
@@ -41,7 +44,7 @@ pub struct ActionCard {
 
 impl ActionCard {
     fn new(id: impl Into<SharedString>, place: Place, title: impl Into<SharedString>) -> Self {
-        Self { id: id.into(), place, title: title.into(), lines: Vec::new(), ends: Vec::new(), link: None, quiet: None, primary: None }
+        Self { id: id.into(), place, title: title.into(), app_mark: false, lines: Vec::new(), ends: Vec::new(), link: None, quiet: None, primary: None }
     }
 
     /// The body of a popover.
@@ -52,6 +55,12 @@ impl ActionCard {
     /// The body of a confirmation dialog; `title` asks the question.
     pub fn dialog(id: impl Into<SharedString>, title: impl Into<SharedString>) -> Self {
         Self::new(id, Place::Dialog, title)
+    }
+
+    /// Jnana's mark beside the title: the card is about Jnana itself.
+    pub fn app_mark(mut self) -> Self {
+        self.app_mark = true;
+        self
     }
 
     /// A plain sentence, in order.
@@ -101,7 +110,8 @@ impl ActionCard {
         self
     }
 
-    /// The id of a part: "{id}-quiet", "{id}-primary", "{id}-title".
+    /// The id of a part: "{id}-quiet", "{id}-primary", "{id}-title",
+    /// "{id}-mark".
     pub fn part(id: &str, part: &str) -> SharedString {
         format!("{id}-{part}").into()
     }
@@ -148,6 +158,12 @@ impl RenderOnce for ActionCard {
         let link = self.link.map(|(label, url)| {
             Link::new(part("link")).href(url.to_string()).text_xs().child(words(label).id(part("link-words")))
         });
+        let mark = self.app_mark.then(|| {
+            let height = window.rem_size() * if self.place == Place::Dialog { 2.25 } else { 1.75 };
+            div().id(part("mark")).test_support().flex_none().child(BrandMark::new(part("mark-glyph"), height))
+        });
+        let title = words(self.title.clone()).id(part("title")).text_sm().font_weight(FontWeight::SEMIBOLD);
+        let heading = h_flex().w_full().items_center().gap_3().children(mark).child(div().flex_1().min_w_0().child(title));
         v_flex()
             .id(id.clone())
             .role(Role::Group)
@@ -164,7 +180,7 @@ impl RenderOnce for ActionCard {
             .bg(theme.popover)
             .text_color(theme.popover_foreground)
             .shadow_md()
-            .child(words(self.title).id(part("title")).text_sm().font_weight(FontWeight::SEMIBOLD))
+            .child(heading)
             .children(lines)
             .children(ends)
             .children(link.map(|l| h_flex().child(l)))
@@ -190,6 +206,7 @@ mod tests {
         let window = harness::mount(cx, move |_, _| {
             let (l, r) = (l.clone(), r.clone());
             ActionCard::dialog("card", "Restart to update?")
+                .app_mark()
                 .line("Jnana closes and opens again.")
                 .ends("A statement is running", "The server may still finish it.")
                 .quiet("Cancel")
@@ -200,6 +217,8 @@ mod tests {
         });
         harness::look(cx, window, |window, _| {
             assert_eq!(window.find("card").label(), Some("Restart to update?"));
+            let (mark, card) = (window.find("card-mark").bounds(), window.find("card").bounds());
+            assert!(mark.size.width > gpui_kit::px(0.) && card.contains(&mark.center()), "the mark is drawn in the card");
             let said = harness::labels(window);
             assert_eq!(&said[..4], ["Restart to update?", "Jnana closes and opens again.", "A statement is running", "The server may still finish it."]);
         });

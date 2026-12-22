@@ -51,6 +51,8 @@ fn main() {
             // Debug builds with JNANA_AUTOMATION=1: the automation socket.
             #[cfg(all(debug_assertions, unix))]
             jnana::automation::start(_window, _startup, cx);
+            // Checks for a newer release now and daily, where this copy can.
+            jnana::update::start(cx);
             cx.activate(true);
         });
 }

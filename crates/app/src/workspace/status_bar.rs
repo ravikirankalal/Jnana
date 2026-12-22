@@ -425,6 +425,8 @@ impl Workspace {
             bar.right(segment(cursor.clone()).id("status-cursor").test_support().aria_label(cursor).text_color(muted))
         })
         .right(segment(format!("Limit {} rows", fmt::count(limit as u64)).into()).text_color(muted))
+        // At the very end, on the side the bar never clips.
+        .when_some(self.render_update_item(cx), |bar, item| bar.right(item))
         .into_any_element()
     }
 }

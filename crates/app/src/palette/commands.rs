@@ -290,6 +290,10 @@ pub fn commands(connection: Option<&str>, dark: bool) -> Vec<PaletteCommand> {
         },
         command("preferences", "Preferences…", AppIcon::Preferences, Route::Shell(C::Preferences), Some(Box::new(OpenPreferences))),
         command("switch-theme", theme_label, theme_icon, Route::Theme(theme), None),
+        PaletteCommand {
+            keywords: "upgrade new version release",
+            ..command("check-updates", "Check for updates", AppIcon::Refresh, Route::Shell(C::CheckForUpdates), None)
+        },
     ];
     // The Mocks window, a dev tool: only in a debug build with the `mocks`
     // feature, so the palette never offers a command that cannot run.

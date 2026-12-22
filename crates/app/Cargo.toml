@@ -39,6 +39,8 @@ jnana-query = { path = "../query" }
 jnana-scripts = { path = "../scripts" }
 jnana-activity = { path = "../activity" }
 jnana-terminal = { path = "../terminal" }
+# In-place updates (phase 26): check, verify, swap, relaunch.
+jnana-update = { path = "../update" }
 # Code mode's sandbox (phase 17a).
 jnana-codemode.workspace = true
 anyhow.workspace = true
@@ -77,3 +79,7 @@ jnana-explorer = { path = "../explorer", features = ["test-support"] }
 jnana-connections = { path = "../connections", features = ["test-support"] }
 jnana-terminal = { path = "../terminal", features = ["test-support"] }
 jnana-db = { workspace = true, features = ["test-support"] }
+# tests/update.rs signs its fake releases with a test key, as
+# crates/update's own tests do.
+ring = "0.17"
+sha2 = "0.10"
