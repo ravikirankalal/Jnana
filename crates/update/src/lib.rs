@@ -25,6 +25,9 @@ pub use semver::Version;
 /// The bundle identifier a downloaded app must carry.
 pub const BUNDLE_ID: &str = "dev.jnana.app";
 
-/// The public half of the release signing key. `None` until the owner has
-/// made the key pair: updating is off without it.
-pub const PUBLIC_KEY: Option<[u8; 32]> = None;
+/// The public half of the release signing key (the private half is the
+/// `UPDATE_SIGNING_KEY` Actions secret). Updating is off where it is `None`.
+pub const PUBLIC_KEY: Option<[u8; 32]> = Some([
+    72, 93, 47, 158, 123, 116, 151, 199, 247, 105, 60, 109, 97, 189, 29, 177, 108, 232, 135, 7, 0, 211, 64, 187, 75,
+    117, 195, 230, 30, 238, 86, 109,
+]);
