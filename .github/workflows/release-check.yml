@@ -25,7 +25,7 @@ env:
 
 jobs:
   release-check:
-    runs-on: ubuntu-24.04
+    runs-on: avrea-ubuntu-24.04-2-vcpu
     timeout-minutes: 60
     steps:
       - uses: actions/checkout@v5
