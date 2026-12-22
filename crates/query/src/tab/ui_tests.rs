@@ -2627,3 +2627,71 @@ mod query_results {
         );
     }
 }
+
+/// The grid's empty body: drawn by the grid, or left to the host.
+mod empty_body {
+    use gpui_kit::component::table::{DataTable, TableState};
+    // A glob from the parent does not carry a sibling module's trait
+    // imports, and `cx.new` lives on this one.
+    use gpui_kit::AppContext as _;
+    use gpui_kit::{Context, IntoElement, ParentElement as _, Render, Styled as _, Window};
+
+    use super::*;
+    use crate::grid::ResultsGrid;
+
+    /// Nothing but the table, so what the tree holds is the grid's doing.
+    /// It fills the window: an unsized table lays out at no height and
+    /// draws no body at all, which would let the "nothing is drawn" test
+    /// pass without the option doing anything.
+    struct Mounted(Entity<TableState<ResultsGrid>>);
+
+    impl Render for Mounted {
+        fn render(&mut self, _: &mut Window, _: &mut Context<Self>) -> impl IntoElement {
+            gpui_kit::div().size_full().child(DataTable::new(&self.0))
+        }
+    }
+
+    fn mount(cx: &mut TestAppContext, empty_state: bool) -> &mut VisualTestContext {
+        setup(cx);
+        let (_, vcx) = cx.add_window_view(move |window, cx| {
+            let columns = vec![jnana_db::Column::new("id", "int4"), jnana_db::Column::new("note", "text")];
+            // Columns and no cells: a query that ran and matched nothing.
+            let rs = jnana_db::ResultSet { columns, cells: Vec::new(), truncated: false };
+            let mut grid = ResultsGrid::new(rs, window, cx);
+            grid.set_empty_state(empty_state);
+            let table = cx.new(|cx| TableState::new(grid, window, cx));
+            Mounted(table)
+        });
+        vcx.run_until_parked();
+        vcx.update(|window, cx| window.render_frame(cx));
+        vcx
+    }
+
+    /// The query tab and the table tab are unchanged: an empty body still
+    /// says what happened.
+    #[gpui_kit::test]
+    fn an_empty_body_says_no_rows_by_default(cx: &mut TestAppContext) {
+        let vcx = mount(cx, true);
+        vcx.update(|window, _| {
+            assert!(window.try_find("grid-empty-title").is_some(), "the empty state is drawn unless a host turns it off");
+            assert!(window.try_find("grid-empty-description").is_some(), "with its line");
+            assert!(window.try_find_by_label("id").is_some(), "and the header, as always");
+        });
+    }
+
+    /// A host that says it itself gets a grid that draws nothing in the
+    /// body: the terminal mounts it in a box one header tall and writes its
+    /// own centred line below, and the empty state laid out in that body
+    /// put a table icon in the middle of the header band (phase 24).
+    #[gpui_kit::test]
+    fn the_empty_state_can_be_left_to_the_host(cx: &mut TestAppContext) {
+        let vcx = mount(cx, false);
+        vcx.update(|window, _| {
+            assert!(window.try_find("grid-empty-title").is_none(), "nothing of the empty state is drawn, icon included");
+            assert!(window.try_find("grid-empty-description").is_none(), "its line is gone too");
+            // The header is what the host mounted the grid for.
+            assert!(window.try_find_by_label("id").is_some(), "the header still shows");
+            assert!(window.try_find_by_label("note").is_some());
+        });
+    }
+}

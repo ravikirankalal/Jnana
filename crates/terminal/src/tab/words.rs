@@ -6,6 +6,10 @@ use jnana_db::Engine;
 
 use crate::prompt;
 
+/// The one line under a grid's header when the result has no rows (board
+/// `terminal-zero-row`; the user's words).
+pub(super) const NO_RESULTS: &str = "No results found";
+
 /// "1 row", "2 rows".
 pub(super) fn rows_word(n: u64) -> String {
     format!("{n} {}", if n == 1 { "row" } else { "rows" })

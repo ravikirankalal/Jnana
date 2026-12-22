@@ -4602,6 +4602,7 @@ dependencies = [
  "gpui-kit",
  "image",
  "jnana-db",
+ "jnana-query",
  "jnana-ui",
  "uuid",
 ]

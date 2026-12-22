@@ -9,18 +9,23 @@
 //! row in place (the grid draws at most `SHOW_ALL_LIMIT` rows; past that a
 //! line says so and points to Open in grid). Nothing scrolls up and down
 //! inside a block: the grid's box starts at an estimate of its rows' height
-//! and grows by whatever the grid itself says it cannot fit.
+//! and grows by whatever the grid itself says it cannot fit. A result with
+//! columns and no rows is the same bar and grid header, and one row under
+//! them that says "No results found" (board `terminal-zero-row`); Raw has no
+//! such row, its printed result says it.
 //!
 //! Not here: the grid's own behaviour (`jnana-query`), the printed result's
 //! surface and the other Show as forms (`view.rs`, `tab/show_as.rs`), the
-//! block's head and statement.
+//! block's head and statement, the words of the no-rows line
+//! (`tab/words.rs`).
 
 use gpui_kit::Role;
-use jnana_ui::system::SegmentedChoice;
+use jnana_ui::system::{Caption, SegmentedChoice};
 
 use super::*;
 use crate::block::ShowAs;
 use crate::grid_host::{MountedGrid, ResultGridFactory};
+use crate::tab::words::NO_RESULTS;
 
 /// Rows (Raw: lines) a result shows before its "Show all" line. There is no
 /// scrolling inside a block: the transcript's own is the only one.
@@ -30,6 +35,9 @@ pub(super) const RESULT_ROWS: usize = 10;
 /// larger result would cost every frame; past this the block says so
 /// (`result_capped`) and Open in grid has the rest.
 pub(super) const SHOW_ALL_LIMIT: usize = 500;
+/// The space above the no-rows line: what the block leaves under it, so the
+/// line is in the middle between the grid's header and the next block.
+const EMPTY_ABOVE: f32 = BLOCK_BOTTOM;
 
 impl TerminalTab {
     /// How the block's result shows now: a block left on the default Grid
@@ -280,5 +288,24 @@ impl TerminalTab {
             .overflow_hidden()
             .child(grid.element())
             .into_any_element()
+    }
+
+    /// The row under the grid's header when the result has no rows. It is a
+    /// sibling of the grid's box, not inside it, so it is centred on the
+    /// block and stays there while a wide header scrolls sideways. It has
+    /// no space of its own below: the block's bottom padding is that (a note
+    /// or a commit bar that follows brings its own top margin). Drawn only with a mounted grid: Raw, and the printed lines that stand in
+    /// for a grid, already say it in the client's words (psql: "(0 rows)").
+    pub(super) fn result_empty(&self, block: &Block) -> Option<AnyElement> {
+        let no_rows = block.table.as_ref().is_some_and(|t| !t.is_empty() && t.rows.is_empty());
+        no_rows.then(|| {
+            h_flex()
+                .ml(rems(-1.))
+                .mr(rems(-1.))
+                .pt(rems(EMPTY_ABOVE))
+                .justify_center()
+                .child(Caption::new(format!("terminal-block-empty-{}", block.id), NO_RESULTS))
+                .into_any_element()
+        })
     }
 }

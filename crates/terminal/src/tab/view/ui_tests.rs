@@ -538,18 +538,141 @@ fn saving_is_debounced_and_off_the_ui_thread(cx: &mut TestAppContext) {
 
 /// Adds a finished block of `rows` cart_lines rows to `t`.
 fn push_result(t: &mut TerminalTab, rows: usize, cx: &mut gpui_kit::Context<TerminalTab>) {
+    push_answer(t, &cart_lines(rows), cx);
+}
+
+/// Adds a finished block that ran `result`'s statement; its id.
+fn push_answer(t: &mut TerminalTab, result: &jnana_db::StatementResult, cx: &mut gpui_kit::Context<TerminalTab>) -> u64 {
     let id = t.next_block;
     t.next_block += 1;
-    let mut b = Block::new(id, "shop=#".into(), "select * from lab.cart_lines;".into());
+    let mut b = Block::new(id, "shop=#".into(), result.sql.clone());
     b.mark = Mark::Running;
     t.blocks.push(b);
-    let result = cart_lines(rows);
-    let (lines, mark, _) = t.take_result(id, &result, false, false, cx);
+    let (lines, mark, _) = t.take_result(id, result, false, false, cx);
     t.push_lines(id, lines, mark, cx);
     if let Some(b) = t.blocks.iter_mut().find(|b| b.id == id) {
         b.mark = Mark::Ok;
         b.finished = Some(chrono::Local::now());
     }
+    id
+}
+
+/// Installs a stand-in for the app's results grid (this crate cannot name
+/// the real one): a header 40 px tall over 30 px rows, nothing drawn in it.
+/// The real grid under the same line is asked in `crates/app/tests/terminal.rs`.
+fn install_grid(cx: &mut TestAppContext) {
+    cx.update(|cx| {
+        crate::grid_host::ResultGridFactory::new(|_, _, _| {
+            crate::grid_host::MountedGrid::new(|| gpui_kit::IntoElement::into_any_element(gpui_kit::div()), px(40.), px(30.), || px(0.))
+        })
+        .install(cx)
+    });
+}
+
+/// What a block's result shows in one frame.
+struct ResultShown {
+    /// The result bar's label.
+    bar: Option<String>,
+    /// The grid box's label and bounds.
+    grid: Option<(String, Bounds<gpui_kit::Pixels>)>,
+    /// The no-rows line's words and bounds.
+    empty: Option<(String, Bounds<gpui_kit::Pixels>)>,
+    /// Whether the printed result's surface is drawn.
+    printed: bool,
+    /// The whole block: its bottom edge is the next block's hairline.
+    block: Bounds<gpui_kit::Pixels>,
+}
+
+fn result_shown(cx: &mut TestAppContext, window: gpui_kit::AnyWindowHandle, id: u64) -> ResultShown {
+    cx.update_window(window, |_, window, cx| {
+        window.render_frame(cx);
+        let numbered = |name: &'static str| ElementId::NamedInteger(name.into(), id);
+        ResultShown {
+            bar: window.try_find(numbered("terminal-block-result-bar")).map(|e| e.label().unwrap_or_default().to_string()),
+            grid: window.try_find(numbered("terminal-block-grid")).map(|e| (e.label().unwrap_or_default().to_string(), e.bounds())),
+            // The kit's Label is named by its value.
+            empty: window
+                .try_find(ElementId::from(gpui_kit::SharedString::from(format!("terminal-block-empty-{id}"))))
+                .map(|e| (e.value().unwrap_or_default().to_string(), e.bounds())),
+            printed: window.try_find(numbered("terminal-block-x")).is_some(),
+            block: window.find(numbered("terminal-block")).bounds(),
+        }
+    })
+    .expect("the test window is open")
+}
+
+/// Board `terminal-zero-row`: a SELECT that matched nothing keeps its bar
+/// ("0 rows", Grid) and its grid's header, and one line under the header
+/// says "No results found", in the middle of the block's width and halfway
+/// between the header and the block's bottom edge. Raw drops the grid and
+/// the line: its printed result says it.
+#[gpui_kit::test]
+fn a_result_with_no_rows_says_so_under_its_header(cx: &mut TestAppContext) {
+    let (window, tab) = open_tab(cx);
+    install_grid(cx);
+    let id = tab.update(cx, |t, cx| {
+        t.blocks.clear();
+        push_answer(t, &cart_lines(0), cx)
+    });
+    let near = |a: gpui_kit::Pixels, b: gpui_kit::Pixels| (a - b).abs() <= px(1.);
+    let shown = result_shown(cx, window, id);
+    assert_eq!(shown.bar.as_deref(), Some("Result bar: 0 rows, shown as Grid"));
+    let (label, grid) = shown.grid.expect("the grid is mounted for its header");
+    assert!(label.starts_with("Result grid, 0 rows, columns id, cart_id, "), "{label}");
+    assert!(near(grid.size.height, px(40.)), "the box is the header alone: {grid:?}");
+    let (words, line) = shown.empty.expect("the line under the header");
+    assert_eq!(words, "No results found");
+    assert!(near(line.center().x, grid.center().x), "centred on the block: {line:?} under {grid:?}");
+    let (above, below) = (line.top() - grid.bottom(), shown.block.bottom() - line.bottom());
+    assert!(above > px(4.) && near(above, below), "halfway between the header and the next block: {above:?} above, {below:?} below");
+    assert!(!shown.printed, "the printed result is Raw's");
+    // Raw: the printed result alone, which ends as the client ends it.
+    tab.update(cx, |t, cx| {
+        t.raw_blocks.insert(id);
+        cx.notify();
+    });
+    let raw = result_shown(cx, window, id);
+    assert_eq!(raw.bar.as_deref(), Some("Result bar: 0 rows, shown as Raw"));
+    assert!(raw.grid.is_none() && raw.empty.is_none(), "no header and no line in Raw");
+    assert!(raw.printed, "the printed result is drawn");
+    tab.read_with(cx, |t, _| assert!(t.blocks[0].output_text().trim_end().ends_with("(0 rows)"), "{}", t.blocks[0].output_text()));
+    // And back.
+    tab.update(cx, |t, cx| {
+        t.raw_blocks.remove(&id);
+        cx.notify();
+    });
+    assert!(result_shown(cx, window, id).empty.is_some(), "Grid again: the line is back");
+}
+
+/// Only a result with columns and no rows gets the line: one with rows is
+/// its bar and grid as before, and a write that changed nothing has no bar,
+/// no grid and no line, only the client's "UPDATE 0".
+#[gpui_kit::test]
+fn rows_and_writes_never_say_no_results_found(cx: &mut TestAppContext) {
+    let (window, tab) = open_tab(cx);
+    install_grid(cx);
+    let write = jnana_db::StatementResult {
+        sql: "update orders set status = 'paid' where id = -1;".into(),
+        outcome: jnana_db::Outcome::Affected(0),
+        elapsed: std::time::Duration::from_millis(4),
+        error_kind: None,
+        note: None,
+        kind: jnana_db::StatementKind::Write,
+        warnings: 0,
+        sent: None,
+    };
+    let (rows, write) = tab.update(cx, |t, cx| {
+        t.blocks.clear();
+        (push_answer(t, &cart_lines(3), cx), push_answer(t, &write, cx))
+    });
+    let shown = result_shown(cx, window, rows);
+    assert_eq!(shown.bar.as_deref(), Some("Result bar: 3 rows, shown as Grid"));
+    assert!(shown.grid.is_some_and(|(label, _)| label.starts_with("Result grid, 3 rows")), "its grid");
+    assert!(shown.empty.is_none(), "it has rows");
+    let shown = result_shown(cx, window, write);
+    assert!(shown.bar.is_none() && shown.grid.is_none() && shown.empty.is_none(), "a write returns no result to show");
+    assert!(shown.printed, "it keeps its own line");
+    tab.read_with(cx, |t, _| assert_eq!(t.blocks[1].output_text().trim(), "UPDATE 0"));
 }
 
 /// Board `terminal-result-grid`: a finished result of more than ten rows
