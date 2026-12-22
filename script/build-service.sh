@@ -21,6 +21,14 @@
 # A full `cargo build` (binary) runs only on request: touch .build/queue/full
 # Unit tests: touch .build/queue/tests (whole workspace; step ends only),
 # .build/queue/test-<crate> (one crate, per ticket). Live DB tests: touch .build/queue/live
+# Neither renders a board PNG: test-mocks draws every board headlessly (no
+# GPU, no file). Board PNGs only on request, into target/shots:
+#   touch .build/queue/shots-<board>   that board (prefix match: shots-q23 is
+#                                      every q23 board); more ids may be
+#                                      written into the file, one per line
+#   touch .build/queue/shots-all       every board (or a `shots` file, empty)
+# Output: .build/shots.log (an `ok <board> (<theme>) … <file>` line per PNG)
+# and shots=ok|fail in .build/status.
 # The QA app (release-local, bundled and dev-signed as dist/Jnana.app):
 # echo <version> > .build/queue/release (empty: the workspace version + "-local");
 # its output goes to .build/release.log.
@@ -55,24 +63,35 @@ while true; do
 
   # Rate limit plain checks: wait until MIN_GAP has passed since the last build
   # unless a full build, a test run or `now` was requested.
-  if ! ls "$B/queue" | grep -qE '^(now|full|release|tests|live|test-[a-z]+)$'; then
+  if ! ls "$B/queue" | grep -qE '^(now|full|release|tests|live|test-[a-z]+|shots(-.+)?)$'; then
     while [ $(( $(date +%s) - last_build )) -lt "$MIN_GAP" ]; do
-      ls "$B/queue" | grep -qE '^(now|full|release|tests|live|test-[a-z]+)$' && break
+      ls "$B/queue" | grep -qE '^(now|full|release|tests|live|test-[a-z]+|shots(-.+)?)$' && break
       sleep 3
     done
   fi
 
   owners=$(ls "$B/queue" | tr '\n' ' ')
   release_version=$(cat "$B/queue/release" 2>/dev/null | tr -d '[:space:]')
+  # Boards to render: each shots-<id> file's id and the ids written in it;
+  # `shots` or `shots-all` is every board.
+  shots_ids=""
+  for f in "$B"/queue/shots "$B"/queue/shots-*; do
+    [ -e "$f" ] || continue
+    id=$(basename "$f"); id=${id#shots}; id=${id#-}
+    shots_ids="$shots_ids ${id:-all} $(tr -s '[:space:]' ' ' < "$f")"
+  done
+  echo "$shots_ids" | tr ' ' '\n' | grep -qx all && shots_ids=all
   rm -f "$B"/queue/*
   start=$(date +%s)
   echo "running $(now_iso) for: $owners" > "$B/status"
 
   # --keep-going: one owner's broken crate never hides the diagnostics of the
   # crates that don't depend on it (scheduling only; fingerprints are unchanged).
-  if echo "$owners" | grep -qw full; then
+  # Exact tokens, as `release` below: grep -w would also match a request
+  # such as shots-full (a hyphen is a word boundary).
+  if [[ " $owners " == *" full "* ]]; then
     cmd=(cargo build --workspace --keep-going --message-format=short)
-  elif echo "$owners" | grep -qw lib && [ "$(echo "$owners" | tr ' ' '\n' | grep -vxE 'lib|now|' | wc -l)" -eq 0 ]; then
+  elif [[ " $owners " == *" lib "* ]] && [ "$(echo "$owners" | tr ' ' '\n' | grep -vxE 'lib|now|' | wc -l)" -eq 0 ]; then
     # `lib`: a quick check of libraries and binaries only, with no test
     # targets (touch .build/queue/lib). Used alone; any other request in the
     # same round gets the full --all-targets check below.
@@ -84,7 +103,7 @@ while true; do
   rc=$?
   # A local macOS binary is signed with the dev identity (script/sign-dev.sh,
   # not committed) so the keychain keeps trusting rebuilt binaries.
-  if [ $rc -eq 0 ] && echo "$owners" | grep -qw full && [ -x script/sign-dev.sh ]; then
+  if [ $rc -eq 0 ] && [[ " $owners " == *" full "* ]] && [ -x script/sign-dev.sh ]; then
     script/sign-dev.sh >> "$B/last.log" 2>&1 || true
   fi
 
@@ -104,7 +123,7 @@ while true; do
     { cargo build --profile release-local -p jnana --target "$t" && PROFILE=release-local script/bundle-macos.sh "$t" "$v"; } > "$B/release.log" 2>&1
     extra="$extra release=$([ $? -eq 0 ] && echo ok || echo fail)"
   fi
-  if echo "$owners" | grep -qw tests; then
+  if [[ " $owners " == *" tests "* ]]; then
     timeout --kill-after=10 ${TEST_TIMEOUT:-600} cargo test --workspace --lib --bins --tests --no-fail-fast --message-format=short > "$B/tests.log" 2>&1
     extra="$extra tests=$([ $? -eq 0 ] && echo ok || echo fail)"; test_logs="$test_logs $B/tests.log"
   fi
@@ -115,7 +134,14 @@ while true; do
     timeout --kill-after=10 ${TEST_TIMEOUT:-600} cargo test -p "$pkg" --lib --bins --tests --no-fail-fast --message-format=short -- --skip keychain > "$B/$t.log" 2>&1
     extra="$extra $t=$([ $? -eq 0 ] && echo ok || echo fail)"; test_logs="$test_logs $B/$t.log"
   done
-  if echo "$owners" | grep -qw live; then
+  # shots-<board> / shots-all -> the named boards' PNGs in target/shots
+  # (crates/mocks/tests/boards.rs; it renders nothing unless named).
+  if [ -n "$(echo "$shots_ids" | tr -d '[:space:]')" ]; then
+    # shellcheck disable=SC2086 # the ids are words
+    timeout --kill-after=10 ${TEST_TIMEOUT:-600} cargo test -p jnana-mocks --test boards --message-format=short -- $shots_ids > "$B/shots.log" 2>&1
+    extra="$extra shots=$([ $? -eq 0 ] && echo ok || echo fail)"; test_logs="$test_logs $B/shots.log"
+  fi
+  if [[ " $owners " == *" live "* ]]; then
     JNANA_LIVE_TESTS=1 timeout --kill-after=10 ${LIVE_TIMEOUT:-180} cargo test -p jnana-db --no-fail-fast --test live --test console_live -- --test-threads=1 --nocapture > "$B/live.log" 2>&1
     extra="$extra live=$([ $? -eq 0 ] && echo ok || echo fail)"; test_logs="$test_logs $B/live.log"
   fi

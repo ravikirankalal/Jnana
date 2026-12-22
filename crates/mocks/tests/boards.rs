@@ -5,11 +5,18 @@
 //! `target/shots/mock-<board>-<theme>.png`, each checked to have rendered
 //! and not be blank.
 //!
-//! Run: `cargo test -p jnana-mocks --test boards` (every board), or name
-//! boards (prefix match): `cargo test -p jnana-mocks --test boards --
-//! example`. A harness of its own: GPUI's macOS platform must be created on
-//! the main thread. macOS only, with a working GPU renderer; elsewhere it
-//! prints why it skipped and exits 0.
+//! Renders only what is asked for (the user, 22 Dec 2026: "they should be
+//! generated only when needed"): name boards (prefix match),
+//! `cargo test -p jnana-mocks --test boards -- terminal-zero-row`, or
+//! `-- all` for every board. With no name (as in `cargo test --workspace`)
+//! it renders nothing and says so; that every board draws without a panic
+//! is checked headlessly, with no PNG, by the crate's own unit test
+//! (`every_board_draws_in_both_themes` in `src/lib.rs`). Through the build
+//! service: `touch .build/queue/shots-<board>` (or `shots-all`).
+//!
+//! A harness of its own: GPUI's macOS platform must be created on the main
+//! thread. macOS only, with a working GPU renderer; elsewhere it prints why
+//! it skipped and exits 0.
 
 fn main() {
     #[cfg(target_os = "macos")]
@@ -46,6 +53,18 @@ mod boards {
                 only.push(a);
             }
         }
+        // Nothing named: nothing rendered (a workspace test run).
+        if only.is_empty() {
+            println!("boards: nothing rendered: name the boards to render (prefix match), or `all`: cargo test -p jnana-mocks --test boards -- <board>…");
+            return 0;
+        }
+        let every = only.iter().any(|o| o == "all");
+        let unknown: Vec<&String> = only.iter().filter(|o| o.as_str() != "all" && !boards().iter().any(|b| b.id.starts_with(o.as_str()))).collect();
+        if !unknown.is_empty() {
+            let ids: Vec<&str> = boards().iter().map(|b| b.id).collect();
+            println!("boards: no board starts with {unknown:?}; the boards are: {}", ids.join(", "));
+            return 1;
+        }
         match gpui_kit::platform::current_headless_renderer() {
             Ok(Some(_)) => {}
             Ok(None) => {
@@ -70,7 +89,7 @@ mod boards {
         let mut failures = Vec::new();
         let mut written = 0;
         for board in boards() {
-            if !only.is_empty() && !only.iter().any(|o| board.id.starts_with(o.as_str())) {
+            if !every && !only.iter().any(|o| board.id.starts_with(o.as_str())) {
                 continue;
             }
             // Dark first: the user reviews dark first.

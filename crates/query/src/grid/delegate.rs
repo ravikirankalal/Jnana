@@ -21,6 +21,14 @@ impl TableDelegate for ResultsGrid {
     /// No rows: what happened, in a title and one line (canvas "Empty
     /// results say what happened"); filters offer Clear filters.
     fn render_empty(&mut self, _: &mut Window, _cx: &mut Context<TableState<Self>>) -> impl IntoElement {
+        // A host that says it itself and mounts the grid for its header
+        // alone ([`ResultsGrid::set_empty_state`]): the body is one header
+        // tall there, so an icon and a title laid out in it land inside the
+        // header band, which is where the user found the table icon (phase
+        // 24). `empty_text` still answers; only the drawing stops.
+        if !self.empty_state_shown() {
+            return div().into_any_element();
+        }
         let text = self.empty_text();
         let icon = if text.clear_filters { AppIcon::Filter } else { AppIcon::Table };
         let handler = self.on_request.clone();
@@ -29,7 +37,7 @@ impl TableDelegate for ResultsGrid {
             Some(handler) if text.clear_filters => state.action("empty-clear-filters", "Clear filters", move |_, window, cx| handler(GridRequest::ClearFilters, window, cx)),
             _ => state,
         };
-        v_flex().size_full().items_center().justify_center().child(state)
+        v_flex().size_full().items_center().justify_center().child(state).into_any_element()
     }
 
     fn column(&self, col_ix: usize, _: &App) -> Column {

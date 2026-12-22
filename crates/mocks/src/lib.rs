@@ -46,6 +46,7 @@ pub mod terminal_line;
 pub mod tabs_overflow;
 pub mod tabs_reorder;
 pub mod terminal_result_grid;
+pub mod terminal_zero_row;
 pub mod toolbar_buttons;
 pub mod toolbar_buttons_more;
 
@@ -86,7 +87,7 @@ pub struct Board {
 
 /// Every board, in review order.
 pub fn boards() -> &'static [Board] {
-    &[example::SESSIONS, q23::RESULTS_CLOSED, q23::ACTIVITY_OPEN, q23::RUN_FAILED, q23::AGENT_IN_FILE, q23::AGENT_RELEASED, q23::NOT_SENT, q23::STOPPED_AT_CONFIRMATION, q23::TRANSACTION_NEWS, q23::TRANSACTION_NEWS_UNCOUNTED, q23::TRANSACTION_UNKNOWN, q23::MOVE_TO, agent_kinds::LIST, agent_kinds::RUN, agent_kinds::KEY, marks::MARKS, rows_headers::ROWS_HEADERS, bands_notes_segments::BANDS_NOTES_SEGMENTS, list_rows_meta::LIST_ROWS_META, menu_rows_scan::MENU_ROWS_SCAN, toolbar_buttons::TOOLBAR_BUTTONS, toolbar_buttons_more::TOOLBAR_BUTTONS_MORE, bar_buttons::BAR_BUTTONS, error_note::ERROR_NOTE, dots_adoption::DOTS_ADOPTION,chips_facts_headings::CHIPS_FACTS_HEADINGS, dialog_fields_pages::DIALOG_FIELDS_PAGES, terminal_line::LINE, terminal_line::NARROW, terminal_fonts::FONTS, connections_rows::ROWS, terminal_result_grid::GRID, identity_colors::IDENTITY_COLORS, tabs_overflow::TABS_OVERFLOW, tabs_reorder::TABS_REORDER]
+    &[example::SESSIONS, q23::RESULTS_CLOSED, q23::ACTIVITY_OPEN, q23::RUN_FAILED, q23::AGENT_IN_FILE, q23::AGENT_RELEASED, q23::NOT_SENT, q23::STOPPED_AT_CONFIRMATION, q23::TRANSACTION_NEWS, q23::TRANSACTION_NEWS_UNCOUNTED, q23::TRANSACTION_UNKNOWN, q23::MOVE_TO, agent_kinds::LIST, agent_kinds::RUN, agent_kinds::KEY, marks::MARKS, rows_headers::ROWS_HEADERS, bands_notes_segments::BANDS_NOTES_SEGMENTS, list_rows_meta::LIST_ROWS_META, menu_rows_scan::MENU_ROWS_SCAN, toolbar_buttons::TOOLBAR_BUTTONS, toolbar_buttons_more::TOOLBAR_BUTTONS_MORE, bar_buttons::BAR_BUTTONS, error_note::ERROR_NOTE, dots_adoption::DOTS_ADOPTION,chips_facts_headings::CHIPS_FACTS_HEADINGS, dialog_fields_pages::DIALOG_FIELDS_PAGES, terminal_line::LINE, terminal_line::NARROW, terminal_fonts::FONTS, connections_rows::ROWS, terminal_result_grid::GRID, terminal_zero_row::ZERO_ROW,identity_colors::IDENTITY_COLORS, tabs_overflow::TABS_OVERFLOW, tabs_reorder::TABS_REORDER]
 }
 
 /// The board by its id.
@@ -123,6 +124,59 @@ mod tests {
             assert!(!b.entry_points.is_empty(), "{}: every mock lists its entry points", b.id);
             assert!(!b.title.is_empty() && !b.note.is_empty() && !b.phase.is_empty(), "{}: titled", b.id);
             assert!(b.id.chars().all(|c| c.is_ascii_lowercase() || c.is_ascii_digit() || c == '-'), "{}: kebab-case", b.id);
+        }
+    }
+
+    /// Every board draws without a panic, dark and light, in a headless
+    /// test window: no GPU, no PNG (the PNGs are rendered only when asked
+    /// for, by `tests/boards.rs`). A few frames, as the renderer draws them:
+    /// some components place things from the previous frame's layout.
+    #[gpui_kit::test]
+    fn every_board_draws_in_both_themes(cx: &mut gpui_kit::TestAppContext) {
+        use gpui_kit::component::{Theme, ThemeMode};
+        use gpui_kit::{AppContext as _, Bounds, Context, Render, WindowBounds, WindowOptions, size};
+
+        struct Host(&'static Board);
+        impl Render for Host {
+            fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+                div().size_full().child(frame(self.0, window, cx))
+            }
+        }
+
+        // Never the user's settings.
+        let dir = std::env::temp_dir().join(format!("jnana-mocks-test-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).expect("create the settings folder");
+        // SAFETY: set before the app below reads them; this crate's only test that does.
+        unsafe {
+            std::env::set_var("JNANA_CONFIG_DIR", &dir);
+            std::env::set_var("JNANA_NO_KEYCHAIN", "1");
+        }
+        cx.update(|cx| {
+            gpui_kit::init(cx);
+            jnana_ui::init(cx);
+            cx.set_reduce_motion(true);
+        });
+        for board in boards() {
+            for theme in [ThemeMode::Dark, ThemeMode::Light] {
+                cx.update(|cx| Theme::change(theme, None, cx));
+                let (w, h) = board.size;
+                let (window, _host) = cx
+                    .update(|cx| {
+                        let options = WindowOptions { window_bounds: Some(WindowBounds::Windowed(Bounds::new(Default::default(), size(px(w), px(h))))), ..Default::default() };
+                        gpui_kit::open_window(options, cx, |_, cx| cx.new(|_| Host(board)))
+                    })
+                    .unwrap_or_else(|e| panic!("{}: open the window: {e:#}", board.id));
+                let window: gpui_kit::AnyWindowHandle = window.into();
+                for _ in 0..3 {
+                    cx.update_window(window, |_, window, cx| {
+                        use gpui_kit::test::TestWindowExt as _;
+                        window.render_frame(cx)
+                    })
+                    .unwrap_or_else(|e| panic!("{}: draw: {e:#}", board.id));
+                    cx.run_until_parked();
+                }
+                cx.update_window(window, |_, window, _| window.remove_window()).ok();
+            }
         }
     }
 }

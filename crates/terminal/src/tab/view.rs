@@ -103,6 +103,10 @@ const PROSE_SIZE: f32 = 0.8667;
 const PROSE_LEADING: f32 = 1.3333;
 /// The margin column (the ledger): 132 px.
 const MARGIN_WIDTH: f32 = 8.8;
+/// The space under a block's last line, down to the next block's hairline.
+/// The no-rows line (`view/result_grid.rs`) takes the same above it, so it
+/// stands in the middle.
+const BLOCK_BOTTOM: f32 = 0.75;
 /// The result surface's own padding and border, in result characters (for
 /// the right-edge fade: a line wider than the transcript less this scrolls).
 const RESULT_INSET_COLUMNS: usize = 2;
@@ -799,6 +803,8 @@ impl TerminalTab {
         // as the query tab's grid (edge to edge) or, as Raw, on its surface.
         let lap_surface = lap_start();
         let grid = mounted.map(|g| self.result_grid(block, g));
+        // Board `terminal-zero-row`: a grid with no rows says so under its header.
+        let grid_empty = mounted.and_then(|_| self.result_empty(block));
         let has_output = mounted.is_none() && (shaped.is_some() || !lines.is_empty() || hidden > 0);
         let surface = has_output.then(|| {
             let tone = match block.mark {
@@ -925,6 +931,7 @@ impl TerminalTab {
             .children(running)
             .children(result_bar)
             .children(grid)
+            .children(grid_empty)
             .children(surface)
             .children(more_hidden.map(|hidden| self.result_more(block, hidden, cx)))
             .children(self.result_capped(block, cx))
@@ -955,12 +962,13 @@ impl TerminalTab {
         });
         h_flex()
             .id(("terminal-block", block_id as usize))
+            .test_support()
             .relative()
             .items_start()
             .gap_3()
             .px_4()
             .pt(rems(0.6667))
-            .pb_3()
+            .pb(rems(BLOCK_BOTTOM))
             .border_t_1()
             .border_color(theme.border)
             .when(selected, |d| d.bg(theme.muted))

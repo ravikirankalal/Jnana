@@ -253,6 +253,66 @@ fn a_sideways_swipe_over_a_wide_result_never_scrolls_the_transcript(cx: &mut Tes
     assert_ne!(page_v.y, page_after.y, "up and down still scrolls the transcript");
 }
 
+/// Board `terminal-zero-row`, with the app's real results grid: a SELECT
+/// that matched nothing draws the grid's header and the terminal's "No
+/// results found" under it, never the grid's own "No rows" body (its icon
+/// landed in the header band). With 40 columns the header is far wider than
+/// the block; the line is still centred on the block. Raw has neither.
+#[gpui_kit::test]
+fn a_result_with_no_rows_shows_the_header_and_the_terminal_s_own_line(cx: &mut TestAppContext) {
+    let ui = boot(cx);
+    ui.press(cx, "ctrl-`");
+    let tab = front_terminal(&ui, cx).expect("a terminal");
+    ui.act(cx, |_, cx| {
+        tab.update(cx, |t, _| {
+            t.simulate(Rc::new(|sql| {
+                Some(jnana_db::Gated::Ran(jnana_db::StatementResult {
+                    kind: jnana_db::StatementKind::Read,
+                    sql: sql.into(),
+                    outcome: jnana_db::Outcome::Rows(jnana_db::ResultSet {
+                        columns: (1..=40).map(|i| jnana_db::Column::new(format!("held_{i}"), "text")).collect(),
+                        cells: Vec::new(),
+                        truncated: false,
+                    }),
+                    elapsed: std::time::Duration::ZERO,
+                    error_kind: None,
+                    note: None,
+                    warnings: 0,
+                    sent: None,
+                }))
+            }))
+        })
+    });
+    ui.act(cx, |window, cx| tab.update(cx, |t, cx| t.submit("select * from orders where status = 'held';", window, cx)));
+    cx.run_until_parked();
+    let id = tab.read_with(cx, |t, _| t.blocks().last().map(|b| b.id)).expect("the block");
+    let line = gpui_kit::ElementId::from(gpui_kit::SharedString::from(format!("terminal-block-empty-{id}")));
+    let grid = gpui_kit::ElementId::NamedInteger("terminal-block-grid".into(), id);
+    // The header is drawn once the table has been laid out.
+    ui.look(cx, |_, _| {});
+    ui.look(cx, |w, _| {
+        let says = |words: &str| w.elements().iter().any(|e| e.label() == Some(words) || e.value() == Some(words));
+        assert!(says("held_1"), "the grid's header shows its columns");
+        assert!(w.try_find("grid-empty-title").is_none() && !says("No rows"), "the grid's own empty body is not drawn");
+        let (line, grid) = (w.find(line.clone()), w.find(grid.clone()).bounds());
+        assert_eq!(line.value(), Some("No results found"));
+        let line = line.bounds();
+        // The real header fills its box, so the box's edge is its bottom line.
+        let header = w.find_by_label("held_1").bounds();
+        assert!((grid.bottom() - header.bottom()).abs() <= gpui_kit::px(1.5), "the box ends at the header's line: {header:?} in {grid:?}");
+        // The block's bottom edge is the next block's hairline.
+        let block = w.find(gpui_kit::ElementId::NamedInteger("terminal-block".into(), id)).bounds();
+        let (above, below) = (line.top() - grid.bottom(), block.bottom() - line.bottom());
+        assert!(above > gpui_kit::px(4.) && (above - below).abs() <= gpui_kit::px(1.), "halfway between the header and the next block: {above:?} above, {below:?} below");
+        assert!((line.center().x - grid.center().x).abs() <= gpui_kit::px(1.), "centred on the block, not on the wide header: {line:?} under {grid:?}");
+    });
+    ui.click_label(cx, "Raw");
+    ui.look(cx, |w, _| {
+        assert!(w.try_find(line.clone()).is_none(), "Raw's printed result says it already");
+        assert!(w.try_find(grid.clone()).is_none(), "and has no grid header");
+    });
+}
+
 /// Sends one key through the window's own dispatch (as the automation
 /// driver's `press` does) and says whether a binding took it, with the
 /// focused key contexts and the bindings the key resolved to there.

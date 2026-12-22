@@ -23,6 +23,8 @@ gpui-kit.workspace = true
 # Engine and Environment, the data a board's badges and dots are given.
 jnana-db.workspace = true
 jnana-ui = { path = "../ui" }
+# The real results grid, for boards that show one (terminal-zero-row).
+jnana-query = { path = "../query" }
 
 [dev-dependencies]
 # The same features crates/app's dev-dependencies already enable, so the

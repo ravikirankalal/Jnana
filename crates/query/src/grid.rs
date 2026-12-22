@@ -199,6 +199,9 @@ pub struct ResultsGrid {
     agent_cells: BTreeSet<(usize, usize)>,
     /// Why a table tab's result is empty (see [`EmptyNote`]).
     empty_note: Option<EmptyNote>,
+    /// Whether an empty body draws the empty state at all (see
+    /// [`ResultsGrid::set_empty_state`]). On by default.
+    empty_state: bool,
     on_request: Option<RequestHandler>,
     /// A table tab's headers; `None` in a query tab.
     marks: Option<HeaderMarks>,
@@ -247,6 +250,7 @@ impl ResultsGrid {
             marked: BTreeSet::new(),
             agent_cells: BTreeSet::new(),
             empty_note: None,
+            empty_state: true,
             on_request: None,
             marks: None,
             moved: None,
@@ -328,6 +332,27 @@ impl ResultsGrid {
         self.empty_note = note;
     }
 
+    /// Whether an empty body draws the empty state ([`EmptyText`]'s title,
+    /// line and icon). On by default, which is what the query tab and the
+    /// table tab want: "No rows", and Clear filters where it applies.
+    ///
+    /// Off for a host that says it itself and needs the grid for its header
+    /// alone — the terminal mounts the grid in a box exactly one header
+    /// tall and writes its own centred line below it, and the empty state
+    /// laid out in that body put its table icon in the middle of the header
+    /// band (phase 24). [`Self::empty_text`] still answers, so what the
+    /// grid would have said is still readable; only the drawing stops. A
+    /// table with rows is unaffected either way.
+    pub fn set_empty_state(&mut self, shown: bool) {
+        self.empty_state = shown;
+    }
+
+    /// Whether an empty body draws the empty state (see
+    /// [`Self::set_empty_state`]).
+    pub fn empty_state_shown(&self) -> bool {
+        self.empty_state
+    }
+
     /// What the empty state says when no rows show: the filters that hide
     /// them, the empty table, or a query that matched nothing.
     pub fn empty_text(&self) -> EmptyText {
@@ -397,6 +422,20 @@ mod tests {
         g.mark_loaded(at(7));
         assert_eq!(g.loaded_at(), Some(at(7)), "the same rows, a later fetch: the later time");
         assert_eq!(g.fetched_rows(), 1);
+    }
+
+    /// Turning the drawing off says nothing about the words: what the grid
+    /// would have said is still readable, so a host that draws its own line
+    /// can use them. Whether anything is drawn is a tree question, asked in
+    /// `tab::ui_tests::empty_body`.
+    #[test]
+    fn the_empty_states_words_outlive_its_drawing() {
+        let mut g = grid(&[]);
+        assert!(g.empty_state_shown(), "on by default, for the query tab and the table tab");
+        assert_eq!(g.empty_text().title, "No rows");
+        g.set_empty_state(false);
+        assert!(!g.empty_state_shown());
+        assert_eq!(g.empty_text().title, "No rows", "the words are untouched: {:?}", g.empty_text());
     }
 
     #[test]

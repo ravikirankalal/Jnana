@@ -4,8 +4,9 @@
 //! tab sets up its own. The terminal cannot name the grid itself (the query
 //! crate depends on it), so the app, which knows both, connects them.
 //!
-//! Not here: the grid (`jnana-query`), where it sits in a block and its bar
-//! (`jnana-terminal`'s `tab/view/result_grid.rs`).
+//! Not here: the grid (`jnana-query`), where it sits in a block, its bar and
+//! what a result with no rows says (`jnana-terminal`'s
+//! `tab/view/result_grid.rs`).
 
 use gpui_kit::component::Sizable as _;
 use gpui_kit::component::table::{DataTable, TableState};
@@ -15,7 +16,11 @@ use jnana_terminal::grid_host::{MountedGrid, ResultGridFactory};
 /// Installs the factory every Terminal tab draws its result grids with.
 pub fn init(cx: &mut App) {
     ResultGridFactory::new(|rows, window, cx| {
-        let grid = jnana_query::ResultsGrid::new(rows, window, cx);
+        let mut grid = jnana_query::ResultsGrid::new(rows, window, cx);
+        // A result with no rows: the terminal says "No results found" itself,
+        // in a row under the grid's box (board `terminal-zero-row`), so the
+        // grid draws its header and no "No rows" body.
+        grid.set_empty_state(false);
         let table = cx.new(|cx| TableState::new(grid, window, cx).cell_selectable(true).row_selectable(true).row_header(false).col_selectable(false).sortable(true));
         // Two lines of header: the name and, under it, its type.
         let header = rems(2.5).to_pixels(window.rem_size());
