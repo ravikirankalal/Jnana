@@ -19,7 +19,7 @@ on:
       version:
         description: "Version without the leading v (e.g. 0.1.0-alpha.1)"
         required: true
-        default: "0.1.0-alpha.17"
+        default: "0.1.0-alpha.18"
       publish:
         description: "Create the tag and pre-release"
         type: boolean
@@ -111,6 +111,34 @@ jobs:
         with:
           path: dist
           merge-multiple: true
+
+      # In-app updates (docs/PHASE26.md): a signed manifest beside each zip.
+      # Nothing is published unless it is signed with the key the app carries
+      # (crates/update PUBLIC_KEY): installed apps would not offer it.
+      - name: Sign for in-app update
+        env:
+          UPDATE_SIGNING_KEY: ${{ secrets.UPDATE_SIGNING_KEY }}
+          VERSION: ${{ needs.build.outputs.version }}
+        run: |
+          if [ -z "$UPDATE_SIGNING_KEY" ]; then
+            echo "::error::UPDATE_SIGNING_KEY is not set"
+            exit 1
+          fi
+          key="$RUNNER_TEMP/update-key.pem"
+          trap 'rm -f "$key"' EXIT
+          (umask 077; printf '%s\n' "$UPDATE_SIGNING_KEY" > "$key")
+          public="$RUNNER_TEMP/update-public.pem"
+          printf '%s\n' '-----BEGIN PUBLIC KEY-----' \
+            'MCowBQYDK2VwAyEASF0vnnt0l8f3aTxtYb0dsWzohwcA00C7S3XD5h7uVm0=' \
+            '-----END PUBLIC KEY-----' > "$public"
+          for zip in dist/Jnana-"$VERSION"-macos-*.zip; do
+            arch=${zip##*-macos-}
+            arch=${arch%.zip}
+            manifest="${zip%.zip}.update"
+            printf 'version=%s\narch=%s\nsha256=%s\n' "$VERSION" "$arch" "$(sha256sum "$zip" | cut -d' ' -f1)" > "$manifest"
+            openssl pkeyutl -sign -rawin -inkey "$key" -in "$manifest" -out "$manifest.sig"
+            openssl pkeyutl -verify -rawin -pubin -inkey "$public" -in "$manifest" -sigfile "$manifest.sig"
+          done
 
       - uses: softprops/action-gh-release@v2
         with:

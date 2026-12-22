@@ -143,6 +143,11 @@ const COMPONENTS: &[(&str, &[&str])] = &[
     ("TabDropMark::refused", &[]),
     ("TabDropMark::edge_scroll", &[]),
     ("SegmentedChoice::new", &["option", "icon_option", "fill"]),
+    // Board "app-update": the card that offers an action, and the command to
+    // copy.
+    ("ActionCard::popover", &["app_mark", "line", "ends", "link", "quiet", "on_quiet", "primary", "on_primary"]),
+    ("ActionCard::dialog", &["app_mark", "line", "ends", "link", "quiet", "on_quiet", "primary", "on_primary"]),
+    ("CopyLine::new", &[]),
 ];
 
 /// Chaining these is always fine on any component: they turn it into an

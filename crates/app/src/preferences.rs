@@ -7,6 +7,7 @@ mod history;
 mod names;
 mod suggestions;
 mod terminal;
+mod updates;
 
 use gpui_kit::component::{
     ActiveTheme as _, Sizable as _, WindowExt as _,
@@ -147,6 +148,8 @@ impl PreferencesView {
                 .default_value(prefs.agents.terminals_per_connection().to_string())
         });
         let subscriptions = vec![
+            // About's Updates group follows the updater.
+            cx.observe(&crate::update::updater(cx), |_, _, cx| cx.notify()),
             cx.subscribe(&agent_terminals, |_, state, event: &InputEvent, cx| {
                 if matches!(event, InputEvent::Change)
                     && let Ok(n) = state.read(cx).value().trim().parse::<u8>()
@@ -518,6 +521,7 @@ impl PreferencesView {
                             .child("ज्ञान, “knowledge”. A SQL client for PostgreSQL, MySQL and Oracle."),
                     ),
             )
+            .child(updates::render(cx))
             .child(
                 v_flex()
                     .gap_3()

@@ -1,0 +1,18 @@
+[package]
+name = "jnana-update"
+description = "In-place updates of Jnana.app: check, download, verify, swap, relaunch. No UI."
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+
+[dependencies]
+serde.workspace = true
+serde_json.workspace = true
+semver = "1"
+sha2 = "0.10"
+# Already built for TLS; used here for ed25519 signature checks only.
+ring = "0.17"
+
+[dev-dependencies]
+tempfile = "3"

@@ -38,7 +38,7 @@ impl Workspace {
     /// What the user is deciding in this window now, if anything: the one
     /// check every agent tool asks before it starts.
     pub fn user_is_deciding(this: &Entity<Self>, window: &mut Window, cx: &mut App) -> Option<Deciding> {
-        if let Some(d) = Self::prompt_waiting(this, cx) {
+        if let Some(d) = this.read(cx).prompt_waiting(cx) {
             return Some(d);
         }
         // The Connections popover shows only on the connection in front: one
@@ -55,6 +55,8 @@ impl Workspace {
             Some("the connection popover")
         } else if ws.release_confirm.is_some() {
             Some("the Release question")
+        } else if ws.update_popover {
+            Some("the update popover")
         } else {
             None
         };
@@ -84,8 +86,8 @@ impl Workspace {
     }
 
     /// A prompt in one of this window's tabs that waits for the user.
-    fn prompt_waiting(this: &Entity<Self>, cx: &App) -> Option<Deciding> {
-        let ws = this.read(cx);
+    pub(super) fn prompt_waiting(&self, cx: &App) -> Option<Deciding> {
+        let ws = self;
         for tab in ws.terminal_tabs() {
             let t = tab.read(cx);
             let place = t.title().to_string();
