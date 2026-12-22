@@ -4698,6 +4698,18 @@ dependencies = [
 ]
 
 [[package]]
+name = "jnana-update"
+version = "0.1.0-alpha.17"
+dependencies = [
+ "ring",
+ "semver",
+ "serde",
+ "serde_json",
+ "sha2 0.10.9",
+ "tempfile",
+]
+
+[[package]]
 name = "jni-sys"
 version = "0.3.1"
 source = "registry+https://github.com/rust-lang/crates.io-index"

@@ -112,6 +112,29 @@ jobs:
           path: dist
           merge-multiple: true
 
+      # In-app updates (docs/PHASE26.md): a signed manifest beside each zip.
+      # Without the key the release still publishes, and installed apps do
+      # not offer it.
+      - name: Sign for in-app update
+        env:
+          UPDATE_SIGNING_KEY: ${{ secrets.UPDATE_SIGNING_KEY }}
+          VERSION: ${{ needs.build.outputs.version }}
+        run: |
+          if [ -z "$UPDATE_SIGNING_KEY" ]; then
+            echo "::warning::UPDATE_SIGNING_KEY is not set; this release cannot be installed from inside the app"
+            exit 0
+          fi
+          key="$RUNNER_TEMP/update-key.pem"
+          trap 'rm -f "$key"' EXIT
+          (umask 077; printf '%s\n' "$UPDATE_SIGNING_KEY" > "$key")
+          for zip in dist/Jnana-"$VERSION"-macos-*.zip; do
+            arch=${zip##*-macos-}
+            arch=${arch%.zip}
+            manifest="${zip%.zip}.update"
+            printf 'version=%s\narch=%s\nsha256=%s\n' "$VERSION" "$arch" "$(sha256sum "$zip" | cut -d' ' -f1)" > "$manifest"
+            openssl pkeyutl -sign -rawin -inkey "$key" -in "$manifest" -out "$manifest.sig"
+          done
+
       - uses: softprops/action-gh-release@v2
         with:
           # Attach to the release that triggered the run, or to an existing tag given
