@@ -51,7 +51,92 @@ fn place_at<K: PartialEq + Copy>(order: &mut Vec<K>, shown: &[K], id: K, at: usi
     }
 }
 
+/// `bar` with `id` taken out and put back so that it stands at place `to`
+/// (0-based, in the result; past the end: last). `None` when `id` is not in
+/// `bar`. The whole bar is given, never the saved order alone: a tab the
+/// order has not seen would otherwise land in the wrong place.
+fn moved<K: PartialEq + Copy>(bar: &[K], id: K, to: usize) -> Option<Vec<K>> {
+    let from = bar.iter().position(|k| *k == id)?;
+    let mut out = bar.to_vec();
+    out.remove(from);
+    out.insert(to.min(out.len()), id);
+    Some(out)
+}
+
+/// Where a tab dragged from place `from` lands when dropped with the pointer
+/// at `x`: its place in the bar once it has left its old one (what
+/// [`Workspace::move_bar_tab`] takes). `mids` are the middles of every tab's
+/// box, the dragged one's too, left to right; the tab goes after each of the
+/// other tabs whose middle the pointer has passed.
+pub(crate) fn drop_place(mids: &[f32], x: f32, from: usize) -> usize {
+    mids.iter().enumerate().filter(|(ix, mid)| *ix != from && **mid < x).count()
+}
+
+/// While tab `from` is dragged to place `to` (as [`drop_place`] gives it) in
+/// a bar of `len` tabs: the bar's index of the tab the gap opens before, or
+/// `None` for the gap after the last tab. Outer `None`: no gap, because the
+/// tab would stay where it is.
+pub(crate) fn gap_before(from: usize, to: usize, len: usize) -> Option<Option<usize>> {
+    if to == from || len == 0 {
+        return None;
+    }
+    // The bar without the dragged tab has `len - 1` tabs; place `to` of it is
+    // the tab shown there, one further on once the dragged tab's old place
+    // lies before it.
+    let others = len - 1;
+    if to >= others {
+        return Some(None);
+    }
+    Some(Some(if to < from { to } else { to + 1 }))
+}
+
 impl Workspace {
+    /// Moves the tab in front of the current connection one place to the
+    /// left (`-1`) or right (`1`) in its bar (⌘⌥← / ⌘⌥→, Ctrl+Shift+PageUp /
+    /// PageDown, the tab menu, the palette). Which tab is in front does not
+    /// change. `false`, nothing changed: the scratch tab is in front (it
+    /// never moves), or the tab is already at that end of the bar.
+    pub(super) fn move_front_tab(&mut self, step: isize, cx: &mut gpui_kit::Context<Self>) -> bool {
+        let Some(connection) = self.conns.active_id() else { return false };
+        let bar = self.bar_tabs(connection);
+        let Some(at) = self.bar_front(connection, &bar) else { return false };
+        let Some(to) = at.checked_add_signed(step).filter(|to| *to < bar.len()) else { return false };
+        let moved = self.move_bar_tab(connection, bar[at].entity_id(), to, cx);
+        if moved {
+            log::info!("tab moved: place {} to {} of {} (front tab stays)", at + 1, to + 1, bar.len());
+        }
+        moved
+    }
+
+    /// Whether the tab in front can move `(left, right)` now: neither for the
+    /// scratch tab, and not past the bar's ends.
+    #[doc(hidden)]
+    pub fn front_tab_can_move(&self) -> (bool, bool) {
+        let Some(connection) = self.conns.active_id() else { return (false, false) };
+        let bar = self.bar_tabs(connection);
+        match self.bar_front(connection, &bar) {
+            Some(at) => (at > 0, at + 1 < bar.len()),
+            None => (false, false),
+        }
+    }
+
+    /// Moves tab `id` of `connection`'s bar to place `to` (0-based after the
+    /// pinned scratch tab, which never moves and is never a place; past the
+    /// end: last). Which tab is in front does not change. Saved with the
+    /// session. `false`: the tab is not in that bar, or it already stands
+    /// there, and nothing changed.
+    pub fn move_bar_tab(&mut self, connection: Uuid, id: EntityId, to: usize, cx: &mut gpui_kit::Context<Self>) -> bool {
+        let bar: Vec<EntityId> = self.bar_tabs(connection).iter().map(BarTab::entity_id).collect();
+        let Some(order) = moved(&bar, id, to) else { return false };
+        if order == bar {
+            return false;
+        }
+        self.bar_order.insert(connection, order);
+        self.persist_session(cx);
+        cx.notify();
+        true
+    }
+
     /// Tab `id` opened on (or moved to) `connection`: last in its bar.
     pub(super) fn place_in_bar(&mut self, connection: Uuid, id: EntityId) {
         for order in self.bar_order.values_mut() {
@@ -149,7 +234,50 @@ impl Workspace {
 
 #[cfg(test)]
 mod tests {
-    use super::{in_order, place_at};
+    use super::{drop_place, gap_before, in_order, moved, place_at};
+
+    /// The place a drag lands at is counted among the other tabs, so a move
+    /// to the right has no off-by-one: middles at 50, 150, 250, 350.
+    #[test]
+    fn a_drop_lands_after_every_other_tab_whose_middle_the_pointer_passed() {
+        let mids = [50., 150., 250., 350.];
+        assert_eq!(drop_place(&mids, 10., 2), 0, "before the first tab: first place");
+        assert_eq!(drop_place(&mids, 100., 2), 1, "between the first and second");
+        assert_eq!(drop_place(&mids, 400., 0), 3, "past the last tab: last place (the bar has 3 others)");
+        assert_eq!(drop_place(&mids, 260., 1), 2, "right of the third tab's middle, dragging the second: it ends third");
+        assert_eq!(drop_place(&mids, 140., 1), 1, "over its own box: stays where it is");
+        // The place is what move_bar_tab's `moved` takes.
+        assert_eq!(moved(&[1, 2, 3, 4], 2, drop_place(&mids, 260., 1)), Some(vec![1, 3, 2, 4]));
+        assert_eq!(moved(&[1, 2, 3, 4], 4, drop_place(&mids, 10., 3)), Some(vec![4, 1, 2, 3]));
+        assert_eq!(moved(&[1, 2, 3, 4], 1, drop_place(&mids, 999., 0)), Some(vec![2, 3, 4, 1]));
+    }
+
+    /// The gap opens before the tab the dragged one will stand in front of,
+    /// by that tab's index in the whole bar; after the last for the end; and
+    /// not at all where the tab stays.
+    #[test]
+    fn the_gap_opens_before_the_tab_it_will_stand_in_front_of() {
+        // Bar of 5, dragging the tab at 3.
+        assert_eq!(gap_before(3, 0, 5), Some(Some(0)), "first place: before the first tab");
+        assert_eq!(gap_before(3, 2, 5), Some(Some(2)), "before a tab left of it: that tab");
+        assert_eq!(gap_before(3, 3, 5), None, "its own place: no gap");
+        assert_eq!(gap_before(1, 2, 5), Some(Some(3)), "to the right: the tab after the one it passes");
+        assert_eq!(gap_before(1, 4, 5), Some(None), "last place: after the last tab");
+        assert_eq!(gap_before(4, 4, 5), None, "the last tab stays last");
+        assert_eq!(gap_before(0, 0, 0), None, "an empty bar");
+    }
+
+    /// Dragging a tab: it leaves its place and stands at the one asked for,
+    /// the others keeping their order; the end and past it mean last.
+    #[test]
+    fn a_moved_tab_stands_at_its_new_place_and_the_others_keep_their_order() {
+        let bar = [1, 2, 3, 4];
+        assert_eq!(moved(&bar, 1, 2), Some(vec![2, 3, 1, 4]), "right");
+        assert_eq!(moved(&bar, 4, 0), Some(vec![4, 1, 2, 3]), "to the front of the bar");
+        assert_eq!(moved(&bar, 2, 99), Some(vec![1, 3, 4, 2]), "past the end is last");
+        assert_eq!(moved(&bar, 3, 2), Some(bar.to_vec()), "to where it stands: unchanged");
+        assert_eq!(moved(&bar, 9, 0), None, "a tab that is not there");
+    }
 
     /// Board TB: ⌘⇧T puts a closed tab back where it stood, not last.
     #[test]

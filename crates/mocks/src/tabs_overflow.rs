@@ -70,14 +70,14 @@ pub const TABS_OVERFLOW: Board = Board {
 
 const TITLES: [&str; 9] = ["customers", "orders", "order_items", "products", "shipments", "invoices", "payments", "refunds", "audit_log"];
 /// How many tabs' width the strip shows (four and a half).
-const VIEW_TABS: f32 = 4.5;
+pub(crate) const VIEW_TABS: f32 = 4.5;
 /// One tab stand-in's width, in rem (about 140 px: room for a title and, on
 /// the front tab, its close button).
-const TAB_REMS: f32 = 9.5;
+pub(crate) const TAB_REMS: f32 = 9.5;
 
 /// The tabs not whole in view on each side, from the scroll offset in tab
 /// widths: `(left, right)`.
-fn hidden(offset: f32, total: usize) -> (usize, usize) {
+pub(crate) fn hidden(offset: f32, total: usize) -> (usize, usize) {
     let left = offset.ceil() as usize;
     let right = total.saturating_sub((offset + VIEW_TABS).floor() as usize);
     (left, right)
@@ -87,7 +87,7 @@ fn hidden(offset: f32, total: usize) -> (usize, usize) {
 /// which takes 8 px back), a 4 px gap, then the kit's 16 px title padding, so
 /// the title starts 20 px after the icon's box. The front tab's close button
 /// follows its title; the others have none (it shows on hover, over the end).
-fn tab(scope: &str, title: &'static str, front: bool, cx: &App) -> AnyElement {
+pub(crate) fn tab(scope: &str, title: &'static str, front: bool, cx: &App) -> AnyElement {
     let theme = cx.theme();
     div()
         .relative()
