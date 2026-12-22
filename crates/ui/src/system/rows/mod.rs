@@ -3,12 +3,14 @@
 //! Views menu's parts, a result grid's column header, dividers, the empty
 //! state, the loading row, a muted note (`Caption`), the selectable list row
 //! (`ListRow`), a group's or folder's line (`GroupRow`), the muted " · " line of facts (`MetaLine`) and the menu item
-//! the kit's popup cannot draw (`MenuRow`: danger, a hint, a note).
+//! the kit's popup cannot draw (`MenuRow`: danger, a hint, a note) and a
+//! command to run elsewhere with its copy button (`CopyLine`).
 //!
 //! Not here: anything that is about an agent (`agent/`), commands and bars
 //! (`chrome/`), or a small mark (`marks/`).
 
 mod caption;
+mod copy_line;
 mod divider;
 mod empty_state;
 mod error_note;
@@ -27,6 +29,7 @@ mod value_row;
 mod view_row;
 
 pub use caption::Caption;
+pub use copy_line::CopyLine;
 pub use divider::divider;
 pub use empty_state::EmptyState;
 pub use error_note::ErrorNote;

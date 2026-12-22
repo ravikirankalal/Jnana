@@ -6,11 +6,13 @@
 //! (`ScanStrip`) and the pill that states a condition on a view, with its
 //! close button (`Chip`), and the count of tabs out of view at a strip's end
 //! (`HiddenTabsChip`) and what the strip draws while a tab is dragged
-//! (`TabDropMark`).
+//! (`TabDropMark`); the card that says what an action will do and offers it,
+//! in a popover or a dialog (`ActionCard`).
 //!
 //! Not here: what a bar or panel shows (`rows/`, `agent/`), or a mark drawn
 //! on a control (`marks/`).
 
+mod action_card;
 mod band;
 mod bottom_line;
 mod chip;
@@ -27,6 +29,7 @@ mod scan_strip;
 mod segmented_choice;
 mod tab_drop_mark;
 
+pub use action_card::ActionCard;
 pub use band::Band;
 pub use bottom_line::{BottomLine, Paging};
 pub use chip::Chip;
