@@ -197,6 +197,9 @@ const COMPONENTS: &[(&str, &[&str])] = &[
     ("ChangeCounts::new", &["brief"]),
     ("EdgeJumps::new", &["above", "below", "left", "right", "track", "on_go"]),
     ("WriteCard::new", &["changes", "reason", "blocked", "on_answer"]),
+    // PHASE32: the edit strip and the line under it.
+    ("EditStrip::new", &["selected", "changes", "note", "hidden_changes", "not_run", "committing", "narrow", "guard", "views", "on_guard", "on_commit", "on_rollback", "on_done", "on_delete", "on_clear", "on_again", "on_forget", "on_hidden"]),
+    ("OpenLine::new", &["keeps"]),
     ("DiffTable::new", &["row", "on_undo", "on_cell"]),
     ("DiffRow::new", &["by", "also", "failed"]),
     // Board "cell-editing".

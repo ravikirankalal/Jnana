@@ -3,6 +3,7 @@
 //! tag that names a kind, a keycap that shows a key. Each child owns:
 //! - `change_counts`: a grid's waiting changes, counted by kind;
 //! - `count_badge`: a count on a control's corner;
+//! - `edit_look`: how a grid cell or row under an open edit looks;
 //! - `icon_tiles`: a few things by a large glyph and a word each;
 //! - `keycap`: one key or chord as a keycap;
 //! - `mark_column`: the 1 rem column a mark stands in, at a line's left or right edge;
@@ -19,6 +20,7 @@
 
 mod change_counts;
 mod count_badge;
+mod edit_look;
 mod icon_tiles;
 mod keycap;
 mod mark_column;
@@ -31,6 +33,7 @@ mod tag;
 
 pub use change_counts::ChangeCounts;
 pub use count_badge::CountBadge;
+pub use edit_look::EditLook;
 pub use icon_tiles::IconTiles;
 pub use keycap::Keycap;
 pub use mark_column::MarkColumn;

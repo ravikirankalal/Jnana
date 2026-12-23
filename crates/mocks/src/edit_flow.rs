@@ -26,14 +26,14 @@ use std::time::Duration;
 
 use gpui_kit::component::button::{Button, ButtonVariants as _};
 use gpui_kit::component::checkbox::Checkbox;
-use gpui_kit::component::{ActiveTheme as _, Disableable as _, Sizable as _, h_flex, v_flex};
+use gpui_kit::component::{ActiveTheme as _, Sizable as _, h_flex, v_flex};
 use gpui_kit::{
     AnyElement, App, FontWeight, InteractiveElement as _, IntoElement, ParentElement as _, SharedString, Styled as _, TestSupportExt as _, Window, div,
     prelude::FluentBuilder as _, px, rems,
 };
 use jnana_ui::system::{
-    AgentLine, AgentMark, Band, ChangeCounts, ConfirmPopover, DiffCell, DiffKind, DiffRow, DiffTable, EntryKind, IconButton, LineWho, MarkKind,
-    RollbackClock, SavedMark, SectionHeader, SegmentedChoice, StateMark, WriteCard,
+    AgentLine, AgentMark, Band, ChangeCounts, CommitGuard, DiffCell, DiffKind, DiffRow, DiffTable, EditLook, EditStrip, EntryKind, IconButton,
+    LineWho, MarkKind, OpenLine, SavedMark, SectionHeader, StateMark, WriteCard,
 };
 use jnana_ui::{AppIcon, Tone};
 
@@ -190,82 +190,32 @@ pub(crate) enum State {
 
 /// The strip's one line: what is edited, the two views, the counts, then what
 /// can be done. Narrow, the words go first and the counts become a total.
-pub(crate) fn strip(id: &'static str, state: State, view: usize, narrow: bool, cx: &App) -> AnyElement {
-    let theme = cx.theme();
-    let hairline = || div().mx_1().w(px(1.)).h(rems(1.0667)).bg(theme.border);
-    let changing = !matches!(state, State::Selecting | State::Quiet);
-    let muted = |words: &'static str| div().text_color(theme.muted_foreground).child(words);
-    let mut end = h_flex().flex_none().gap_1p5().items_center();
-    if state == State::Selecting {
-        end = end
-            .child(Button::new(part(id, "delete", 0)).danger().xsmall().label("Delete 3 rows"))
-            .child(Button::new(part(id, "clear", 0)).ghost().xsmall().label("Clear selection"))
-            .child(hairline());
+pub(crate) fn strip(id: &'static str, state: State, view: usize, narrow: bool, _: &App) -> AnyElement {
+    edit_strip(id, state, view, narrow).into_any_element()
+}
+
+/// The app's strip in one of the board's states.
+fn edit_strip(id: &'static str, state: State, view: usize, narrow: bool) -> EditStrip {
+    let strip = EditStrip::new(id, "public.orders").views(view, |_, _, _| {});
+    let strip = if narrow { strip.narrow() } else { strip };
+    let waiting = strip.changes(3, 1, 2);
+    match state {
+        State::Selecting => EditStrip::new(id, "public.orders").selected(3),
+        State::Quiet => EditStrip::new(id, "public.orders"),
+        State::Waiting => waiting,
+        State::Sending => waiting.note(Tone::Muted, "1 running"),
+        State::Committing => waiting.committing(),
+        State::Kept => waiting.not_run(5),
+        State::Big => waiting.changes(31, 4, 5),
+        State::Hidden => waiting.hidden_changes(1),
+        State::Mixed => waiting.note(Tone::Muted, "2 by RaviBot"),
+        State::Held => waiting.note(Tone::Warning, "RaviBot waits for your Commit"),
     }
-    if state == State::Kept {
-        end = end
-            .child(div().font_weight(FontWeight::MEDIUM).child("5 changes not run"))
-            .child(Button::new(part(id, "forget", 0)).ghost().xsmall().label("Forget them"))
-            .child(Button::new(part(id, "again", 0)).primary().xsmall().label("Run again"))
-            .child(hairline());
-    } else if changing {
-        let (edits, inserts, deletes) = if state == State::Big { (31, 4, 5) } else { (3, 1, 2) };
-        let counts = ChangeCounts::new(part(id, "counts", 0), edits, inserts, deletes);
-        end = end.child(div().font_weight(FontWeight::MEDIUM).child(if narrow { counts.brief() } else { counts }));
-        match state {
-            State::Sending => end = end.child(muted("1 running")),
-            State::Mixed => end = end.child(muted("2 by RaviBot")),
-            State::Held => end = end.child(div().text_color(theme.warning).child("RaviBot waits for your Commit")),
-            // Scrolling can't reach a hidden column, so the strip tells it.
-            State::Hidden => end = end.child(Button::new(part(id, "hidden", 0)).ghost().compact().xsmall().text_color(theme.warning).label("1 in a hidden column")),
-            _ => {}
-        }
-        let busy = state == State::Committing;
-        let commit = Button::new(part(id, "commit", 0))
-            .xsmall()
-            .label(if busy { "Committing…" } else { "Commit" })
-            .accessibility_label(ChangeCounts::action(edits, inserts, deletes))
-            .disabled(busy)
-            // Danger while a delete is among them.
-            .danger();
-        end = end.child(Button::new(part(id, "rollback", 0)).ghost().xsmall().label("Roll back").disabled(busy)).child(commit).child(hairline());
-    }
-    let done = Button::new(part(id, "done", 0)).outline().xsmall().label("Done").disabled(state == State::Committing);
-    let views = changing.then(|| SegmentedChoice::new(part(id, "views", 0), view, |_, _, _| {}).option("Table").option("Diff table"));
-    h_flex()
-        .w_full()
-        .h(rems(2.2667))
-        .gap_2()
-        .pl_3()
-        .pr(rems(0.4))
-        .text_xs()
-        .items_center()
-        .bg(theme.primary.opacity(0.16))
-        .border_b_1()
-        .border_color(theme.border)
-        // The words give way first.
-        .child(div().flex_1().min_w_0().truncate().child(if narrow { "Editing" } else { "Editing public.orders" }))
-        .children(views)
-        .child(end.child(done))
-        .into_any_element()
 }
 
 /// Under the strip while a transaction is open: who waits, and for how long.
-fn open_line(id: &'static str, seconds: u64, cx: &App) -> AnyElement {
-    let theme = cx.theme();
-    h_flex()
-        .w_full()
-        .gap_3()
-        .px_3()
-        .py_1()
-        .text_xs()
-        .items_center()
-        .justify_between()
-        .border_b_1()
-        .border_color(theme.border)
-        .child(div().min_w_0().truncate().text_color(theme.warning).child("Not committed: others wait for these rows."))
-        .child(RollbackClock::new(part(id, "clock", 0), Duration::from_secs(seconds)).if_left_open().keeps(Duration::from_secs(300), |_, _, _| {}))
-        .into_any_element()
+fn open_line(id: &'static str, seconds: u64, _: &App) -> AnyElement {
+    OpenLine::new(part(id, "open", 0), Some(Duration::from_secs(seconds))).keeps(Duration::from_secs(300), |_, _, _| {}).into_any_element()
 }
 
 /// A band under the strip: what happened, in Jnana's words, then the server's.
@@ -307,10 +257,13 @@ pub(crate) fn line(id: &'static str, at: usize, (row, values): &Line, cx: &App) 
     let theme = cx.theme();
     let row = *row;
     let tint = match row {
-        Row::Deleted => Some(theme.danger.opacity(0.13)),
-        Row::New => Some(theme.success.opacity(0.13)),
         Row::Selected => Some(theme.table_active),
         _ if at % 2 == 1 => Some(theme.table_even),
+        _ => None,
+    };
+    let row_look = match row {
+        Row::Deleted => Some(EditLook::Deleted),
+        Row::New => Some(EditLook::Inserted),
         _ => None,
     };
     let count = || div().text_color(theme.muted_foreground).child(SharedString::from((at + 1).to_string()));
@@ -336,6 +289,7 @@ pub(crate) fn line(id: &'static str, at: usize, (row, values): &Line, cx: &App) 
         .border_b_1()
         .border_color(theme.table_row_border)
         .children(tint.map(|tint| div().absolute().inset_0().bg(tint)))
+        .children(row_look.and_then(|look| look.wash(cx)))
         .child(cell_box(0).child(number))
         .child(cell_box(1).justify_center().children(mark));
     for (i, value) in values.iter().enumerate() {
@@ -349,13 +303,21 @@ pub(crate) fn line(id: &'static str, at: usize, (row, values): &Line, cx: &App) 
             Row::Failed => column == 4,
             _ => false,
         };
+        // The app's grid takes the same looks from the same place.
+        let look = match row {
+            // The row carries the tint; its cells are struck.
+            Row::Deleted | Row::KeptDelete | Row::Gone => Some(EditLook::DeleteKept),
+            Row::Edited | Row::ByAgent if changed => Some(EditLook::Ran),
+            Row::Sending if changed => Some(EditLook::OnItsWay),
+            Row::Failed if column == 5 => Some(EditLook::Refused),
+            _ if kept => Some(EditLook::NotRun),
+            _ => None,
+        };
         let cell = cell_box(column)
             .when(!matches!(column, 3 | 4), |c| c.font_family(theme.mono_font_family.clone()))
-            .when(matches!(row, Row::Deleted | Row::KeptDelete | Row::Gone), |c| c.line_through().text_color(theme.muted_foreground))
-            .when(matches!(row, Row::Edited | Row::ByAgent) && changed, |c| c.bg(theme.warning.opacity(0.16)))
-            .when(row == Row::Sending && changed, |c| c.text_color(theme.muted_foreground))
-            .when(kept, |c| c.border_1().border_dashed().border_color(theme.warning))
-            .when(row == Row::Failed && column == 5, |c| c.border_1().border_color(theme.danger).text_color(theme.danger));
+            .when_some(look.and_then(|l| l.ink(cx)), |c, ink| c.text_color(ink))
+            .when(look.is_some_and(EditLook::struck), |c| c.line_through())
+            .children(look.and_then(|l| l.wash(cx)));
         line = line.child(if matches!(row, Row::Ticked | Row::AgentTicked) && changed {
             let mark = SavedMark::cell(part(id, "cell", at * 10 + i), value);
             cell.child(if column == 5 { mark.numeric() } else { mark })
@@ -439,26 +401,15 @@ pub(crate) fn frame(id: &'static str, title: &'static str, parts: Vec<AnyElement
 }
 
 /// The guard, open at Commit.
-fn guard(cx: &App) -> AnyElement {
-    let theme = cx.theme();
-    let commit = Button::new("ef-guard-commit").danger().xsmall().label("Commit");
-    h_flex()
-        .w_full()
-        .h(rems(14.))
-        .items_start()
-        .justify_end()
-        .pr_3()
-        .pt_1()
-        .bg(theme.primary.opacity(0.16))
-        .child(
-            ConfirmPopover::with_button("ef-guard", "Delete 2 rows from public.orders for good?", commit)
-                .strong_line("On orders (Production).")
-                .line("3 edits and 1 insert commit with them.")
-                .confirm("Commit", AppIcon::Warning)
-                .cancel("Keep editing")
-                .open(true),
-        )
-        .into_any_element()
+fn guard(_: &App) -> AnyElement {
+    let guard = CommitGuard {
+        question: "Delete 2 rows from public.orders for good?".into(),
+        strong: Some("On orders (Production).".into()),
+        also: Some("3 edits and 1 insert commit with them.".into()),
+        open: true,
+    };
+    // Room under the strip for the popover.
+    v_flex().w_full().h(rems(14.)).child(edit_strip("ef-guard", State::Waiting, TABLE, false).guard(guard)).into_any_element()
 }
 
 /// The question on leaving edit mode with changes open.
