@@ -193,6 +193,10 @@ const COMPONENTS: &[(&str, &[&str])] = &[
     ("SavedMark::cell", &["numeric"]),
     ("SavedMark::added", &[]),
     ("SavedMark::deleted", &[]),
+    // Board "edit-flow".
+    ("ChangeCounts::new", &["brief"]),
+    ("DiffTable::new", &["row"]),
+    ("DiffRow::new", &["also", "failed"]),
 ];
 
 /// Chaining these is always fine on any component: they turn it into an

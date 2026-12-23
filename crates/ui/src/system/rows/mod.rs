@@ -8,13 +8,15 @@
 //! shown as it is in the code face (`ExactText`), and one statement of a log
 //! of a tab's Activity (`LogBlock`) with the parts it shares with the
 //! Terminal tab's blocks (`log_parts`), and how a long log of them is drawn
-//! and followed (`long_log`).
+//! and followed (`long_log`), and the diff table of a commit's changed rows
+//! (`DiffTable`).
 //!
 //! Not here: anything that is about an agent (`agent/`), commands and bars
 //! (`chrome/`), or a small mark (`marks/`).
 
 mod caption;
 mod copy_line;
+mod diff_table;
 mod divider;
 mod empty_state;
 mod error_note;
@@ -38,6 +40,7 @@ mod view_row;
 
 pub use caption::Caption;
 pub use copy_line::CopyLine;
+pub use diff_table::{DiffCell, DiffKind, DiffRow, DiffTable};
 pub use divider::divider;
 pub use empty_state::EmptyState;
 pub use error_note::ErrorNote;
