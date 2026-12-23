@@ -5,6 +5,8 @@
 //! Not here: the grid's behaviour (`grid`), where it sits in a block and its
 //! bar (the screens).
 
+use std::sync::Arc;
+
 use gpui_kit::component::table::TableState;
 use gpui_kit::{App, AppContext as _, IntoElement as _, Pixels, Window, rems};
 use jnana_db::ResultSet;
@@ -28,7 +30,18 @@ pub(crate) fn estimated_height(rows: usize, rem: Pixels) -> Pixels {
 
 /// A grid for `rows`, whose box the block sizes to the rows it shows.
 pub fn mounted_grid(rows: ResultSet, window: &mut Window, cx: &mut App) -> MountedGrid {
-    let mut grid = ResultsGrid::new(rows, window, cx);
+    let grid = ResultsGrid::new(rows, window, cx);
+    mount(grid, window, cx)
+}
+
+/// [`mounted_grid`] over cells shared with their owner: a query tab's
+/// Activity and its kept result.
+pub(crate) fn mounted_shared_grid(columns: Vec<jnana_db::Column>, cells: Arc<Vec<Option<Box<str>>>>, window: &mut Window, cx: &mut App) -> MountedGrid {
+    let grid = ResultsGrid::new_shared(columns, cells, window, cx);
+    mount(grid, window, cx)
+}
+
+fn mount(mut grid: ResultsGrid, window: &mut Window, cx: &mut App) -> MountedGrid {
     // A result with no rows: the block says "No results found" itself, in a
     // row under the grid's box, so the grid draws its header and no "No
     // rows" body.

@@ -263,14 +263,6 @@ impl ResultsGrid {
         }
     }
 
-    /// The first `max` rows as the server sent them, their columns and how
-    /// many rows there are (a tab's Activity keeps these).
-    pub(crate) fn first_rows(&self, max: usize) -> (Vec<jnana_db::Column>, Vec<Option<Box<str>>>, usize) {
-        let width = self.columns.len();
-        let total = if width == 0 { 0 } else { self.cells.len() / width };
-        (self.columns.clone(), self.cells[..max.min(total) * width].to_vec(), total)
-    }
-
     /// A fetch into this grid completed at `at` (its stream ended, a page
     /// came in, a refresh replaced the rows, the same rows included).
     pub fn mark_loaded(&mut self, at: chrono::DateTime<chrono::Local>) {

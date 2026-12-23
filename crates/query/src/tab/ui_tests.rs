@@ -1384,6 +1384,49 @@ mod pending_edits {
         assert_eq!((change.old.as_deref(), change.new.as_deref()), (Some("a@x.org"), Some("new@x.org")));
     }
 
+    /// Phase 31: Activity and the table's grid hold one copy of the rows; an
+    /// unsaved edit is kept beside them and never shows in Activity.
+    #[gpui_kit::test]
+    fn an_unsaved_edit_never_shows_in_activitys_rows(cx: &mut TestAppContext) {
+        let (tab, controls, mut vcx) = editing(cx);
+        // The log entries of the fixture's runs: Activity keeps their rows.
+        let tag = tab.read_with(&vcx, |t, _| t.activity_tag());
+        let first = tab.read_with(&vcx, |t, _| t.run_requests()[0].clone());
+        vcx.update(|_, cx| {
+            let log = jnana_connections::StatementLog::try_global(cx).expect("the statement log");
+            for sql in [first.as_str(), SQL] {
+                log.read(cx).activity().push(jnana_db::ActivityEntry { sql: sql.into(), tab: Some(tag), ..Default::default() });
+            }
+        });
+        tab.update(&mut vcx, |t, cx| t.sync_log(cx));
+        let kept = |vcx: &VisualTestContext| {
+            tab.read_with(vcx, |t, _| {
+                let (seq, result) = t.log.results.iter().next_back().expect("the rows are kept");
+                (*seq, result.cells[1].as_deref().map(str::to_string), std::sync::Arc::strong_count(&result.cells))
+            })
+        };
+        let seq = kept(&vcx).0;
+        assert_eq!(kept(&vcx).2, 2, "one copy, held by Activity and the table's grid");
+
+        let n = controls.update_in(&mut vcx, |c, window, cx| c.agent_edit(vec![(0, "email".into(), Some("new@x.org".into()))], window, cx));
+        assert_eq!(n, Ok(1));
+        assert_eq!(kept(&vcx), (seq, Some("a@x.org".into()), 2), "the edit is not in the rows, and copies nothing");
+
+        tab.update_in(&mut vcx, |t, window, cx| {
+            t.log.raw.insert(seq);
+            t.show_activity(window, cx);
+        });
+        for _ in 0..4 {
+            vcx.run_until_parked();
+            vcx.update(|window, cx| {
+                window.render_frame(cx);
+                window.simulate_next_frame(cx);
+            });
+        }
+        let raw = vcx.update(|window, _| window.find(gpui_kit::SharedString::from(format!("log-{seq}-raw"))).label().unwrap_or_default().to_string());
+        assert!(raw.contains("a@x.org") && !raw.contains("new@x.org"), "{raw}");
+    }
+
     #[gpui_kit::test]
     fn set_to_null_leaves_a_not_null_column_of_a_fetched_row(cx: &mut TestAppContext) {
         let (_tab, controls, mut vcx) = editing(cx);
@@ -2370,8 +2413,8 @@ mod query_results {
         let (tab, mut vcx) = file_tab(cx);
         let seq = logged(&tab, &mut vcx);
         tab.update_in(&mut vcx, |t, window, cx| {
-            let cells = (0..8).map(|i| Some(i.to_string().into())).collect();
-            t.log.results.insert(seq, KeptResult { columns: vec![jnana_db::Column::new("id", "int4")], cells, total: 8 });
+            let cells: Vec<_> = (0..8).map(|i| Some(i.to_string().into())).collect();
+            t.log.results.insert(seq, KeptResult { columns: vec![jnana_db::Column::new("id", "int4")], cells: std::sync::Arc::new(cells), total: 8 });
             t.show_activity(window, cx);
         });
         settle(&tab, &mut vcx);
@@ -2414,6 +2457,208 @@ mod query_results {
                 cx.notify();
             });
         });
+    }
+
+    // Phase 31: Activity and a result grid sharing one copy of the rows.
+
+    const ORDERS: &str = "select * from orders";
+
+    const PEOPLE: &[&[Option<&str>]] = &[&[Some("2"), Some("Bo")], &[Some("3"), None], &[Some("1"), Some("Ada")]];
+
+    /// `sql` as a run of the tab's: logged, then its rows replayed, so that
+    /// Activity keeps them. The entry's number.
+    fn ran(tab: &Entity<QueryTab>, vcx: &mut VisualTestContext, sql: &str, data: &[&[Option<&str>]]) -> u64 {
+        let tag = tab.read_with(vcx, |t, _| t.activity_tag());
+        let seq = vcx.update(|_, cx| {
+            let log = jnana_connections::StatementLog::try_global(cx).expect("the statement log");
+            log.read(cx).activity().push(jnana_db::ActivityEntry { sql: sql.into(), tab: Some(tag), ..Default::default() })
+        });
+        let events = rows(0, sql, &[("id", "int4"), ("name", "text")], data, false);
+        tab.update_in(vcx, |t, window, cx| t.replay_run(Engine::Postgres, 1, events, window, cx));
+        settle(tab, vcx);
+        seq
+    }
+
+    fn cells_of(data: &[&[Option<&str>]]) -> Vec<Option<String>> {
+        data.iter().flat_map(|r| r.iter().map(|c| c.map(str::to_string))).collect()
+    }
+
+    /// The cells Activity keeps of entry `seq`, and how many hold that very
+    /// copy of them.
+    fn kept(tab: &Entity<QueryTab>, vcx: &VisualTestContext, seq: u64) -> (Vec<Option<String>>, usize) {
+        tab.read_with(vcx, |t, _| {
+            let cells = &t.log.results.get(&seq).expect("its rows are kept").cells;
+            (cells.iter().map(|c| c.as_deref().map(str::to_string)).collect(), std::sync::Arc::strong_count(cells))
+        })
+    }
+
+    /// What the result grid on show has at view row `row`, data column `col`.
+    fn value(tab: &Entity<QueryTab>, vcx: &VisualTestContext, row: usize, col: usize) -> Option<String> {
+        let grid = tab.read_with(vcx, |t, _| t.shown_results()).expect("the result's grid");
+        grid.read_with(vcx, |t, _| t.delegate().value(row, col).map(str::to_string))
+    }
+
+    /// What the element `id` is announced as.
+    fn said(vcx: &mut VisualTestContext, id: String) -> String {
+        vcx.update(|window, cx| {
+            window.render_frame(cx);
+            window.find(SharedString::from(id)).label().unwrap_or_default().to_string()
+        })
+    }
+
+    /// What the header of data column `c` says in the grid `scope`.
+    fn header(vcx: &mut VisualTestContext, scope: &str, c: u64) -> String {
+        let scope = SharedString::from(scope.to_string());
+        vcx.update(|window, cx| {
+            window.render_frame(cx);
+            let label = window.within(scope).find(gpui_kit::ElementId::NamedInteger("sort-header".into(), c)).label().unwrap_or_default().to_string();
+            label
+        })
+    }
+
+    fn click_header(tab: &Entity<QueryTab>, vcx: &mut VisualTestContext, scope: &str, c: u64) {
+        let scope = SharedString::from(scope.to_string());
+        vcx.update(|window, cx| {
+            window.render_frame(cx);
+            window.within(scope).click(gpui_kit::ElementId::NamedInteger("sort-header".into(), c), cx);
+        });
+        settle(tab, vcx);
+    }
+
+    fn to_activity(tab: &Entity<QueryTab>, vcx: &mut VisualTestContext) {
+        tab.update_in(vcx, |t, window, cx| t.show_activity(window, cx));
+        settle(tab, vcx);
+    }
+
+    fn to_result(tab: &Entity<QueryTab>, vcx: &mut VisualTestContext) {
+        tab.update_in(vcx, |t, window, cx| t.select_result_tab(1, window, cx));
+        settle(tab, vcx);
+    }
+
+    /// Activity's rows of entry `seq` as its Raw view prints them.
+    fn raw_of(tab: &Entity<QueryTab>, vcx: &mut VisualTestContext, seq: u64) -> String {
+        tab.update(vcx, |t, cx| {
+            t.log.raw.insert(seq);
+            cx.notify();
+        });
+        settle(tab, vcx);
+        said(vcx, format!("log-{seq}-raw"))
+    }
+
+    /// Activity's kept rows are the result grid's own cells until one side
+    /// changes them: a sort, a filter, find and Load more in the result leave
+    /// Activity's rows as they were sent.
+    #[gpui_kit::test]
+    fn what_a_result_does_never_shows_in_activity(cx: &mut TestAppContext) {
+        use jnana_db::sql::{Filter, FilterOp, TableQuery};
+        let (tab, mut vcx) = file_tab(cx);
+        let seq = ran(&tab, &mut vcx, ORDERS, PEOPLE);
+        assert_eq!(kept(&tab, &vcx, seq), (cells_of(PEOPLE), 2), "one copy, held by Activity and the result grid");
+
+        click_header(&tab, &mut vcx, "results-grid", 0);
+        assert_eq!(value(&tab, &vcx, 0, 0).as_deref(), Some("1"), "the result is sorted");
+        let grid = tab.read_with(&vcx, |t, _| t.shown_results()).expect("the result's grid");
+        grid.update(&mut vcx, |t, cx| {
+            t.delegate_mut().set_find(Some("Ada"));
+            t.delegate_mut().set_local_query(Some(TableQuery {
+                filters: vec![Filter::new("name", "text", FilterOp::Eq, "Ada")],
+                any: false,
+                sorts: Vec::new(),
+                limit: None,
+                group: None,
+            }));
+            cx.notify();
+        });
+        settle(&tab, &mut vcx);
+        assert_eq!(grid.read_with(&vcx, |t, _| t.delegate().row_count()), 1, "the result is filtered");
+        assert_eq!(kept(&tab, &vcx, seq), (cells_of(PEOPLE), 2), "sort, filter and find copy nothing");
+
+        // What Load more does with the page it fetched.
+        grid.update(&mut vcx, |t, cx| {
+            t.delegate_mut().append_rows(vec![Some("4".into()), Some("Cy".into())], false);
+            cx.notify();
+        });
+        settle(&tab, &mut vcx);
+        assert_eq!(grid.read_with(&vcx, |t, _| t.delegate().fetched_rows()), 4);
+        assert_eq!(kept(&tab, &vcx, seq), (cells_of(PEOPLE), 1), "the result took its own copy to add to");
+
+        to_activity(&tab, &mut vcx);
+        assert!(said(&mut vcx, format!("log-{seq}-grid")).contains("3 rows"), "Activity's grid has the rows as sent");
+        assert!(header(&mut vcx, &format!("log-{seq}-grid"), 0).starts_with("Sort by id"), "and no sort");
+        assert_eq!(kept(&tab, &vcx, seq).1, 2, "Activity's grid reads the kept cells");
+        let raw = raw_of(&tab, &mut vcx, seq);
+        assert!(raw.find("Bo") < raw.find("Ada") && raw.contains("Bo") && !raw.contains("Cy"), "{raw}");
+    }
+
+    /// The other way round: a sort in Activity's grid stays there, and a Load
+    /// more after that grid exists adds to the result alone.
+    #[gpui_kit::test]
+    fn what_activitys_grid_does_never_shows_in_the_result(cx: &mut TestAppContext) {
+        let (tab, mut vcx) = file_tab(cx);
+        let seq = ran(&tab, &mut vcx, ORDERS, PEOPLE);
+        to_activity(&tab, &mut vcx);
+        let log_grid = format!("log-{seq}-grid");
+        assert_eq!(kept(&tab, &vcx, seq).1, 3, "Activity, its grid and the result grid hold one copy");
+        click_header(&tab, &mut vcx, &log_grid, 0);
+        assert!(header(&mut vcx, &log_grid, 0).contains("sorted ascending"), "Activity's grid is sorted");
+        assert_eq!(kept(&tab, &vcx, seq), (cells_of(PEOPLE), 3), "a sort copies nothing");
+
+        to_result(&tab, &mut vcx);
+        assert!(header(&mut vcx, "results-grid", 0).starts_with("Sort by id"), "the result has no sort");
+        assert_eq!(value(&tab, &vcx, 0, 0).as_deref(), Some("2"), "in the server's order");
+
+        let grid = tab.read_with(&vcx, |t, _| t.shown_results()).expect("the result's grid");
+        grid.update(&mut vcx, |t, cx| {
+            t.delegate_mut().append_rows(vec![Some("4".into()), Some("Cy".into())], false);
+            cx.notify();
+        });
+        settle(&tab, &mut vcx);
+        assert_eq!(value(&tab, &vcx, 3, 1).as_deref(), Some("Cy"));
+        assert_eq!(kept(&tab, &vcx, seq), (cells_of(PEOPLE), 2), "Activity and its grid keep the old copy");
+        to_activity(&tab, &mut vcx);
+        assert!(said(&mut vcx, log_grid.clone()).contains("3 rows"));
+        assert!(header(&mut vcx, &log_grid, 0).contains("sorted ascending"), "Activity's own sort stayed");
+    }
+
+    #[gpui_kit::test]
+    fn activity_keeps_its_rows_after_the_result_tab_is_replaced(cx: &mut TestAppContext) {
+        let (tab, mut vcx) = file_tab(cx);
+        let first = ran(&tab, &mut vcx, ORDERS, PEOPLE);
+        let second = ran(&tab, &mut vcx, "select * from customers", &[&[Some("9"), Some("Zed")]]);
+        assert_eq!(kept(&tab, &vcx, first), (cells_of(PEOPLE), 1), "its result grid is gone; the rows are not");
+        assert_eq!(kept(&tab, &vcx, second).1, 2);
+        to_activity(&tab, &mut vcx);
+        let raw = raw_of(&tab, &mut vcx, first);
+        assert!(raw.contains("Ada") && raw.contains("Bo") && !raw.contains("Zed"), "{raw}");
+    }
+
+    /// Up to the 500 rows Activity keeps, the copy is shared; a longer
+    /// result's first 500 are copied, so that keeping them doesn't keep it
+    /// all. A grid of Activity's that shows fewer than it keeps has its own
+    /// few.
+    #[gpui_kit::test]
+    fn a_result_longer_than_activity_keeps_is_not_shared(cx: &mut TestAppContext) {
+        let (tab, mut vcx) = file_tab(cx);
+        let ids: Vec<String> = (0..501).map(|i| i.to_string()).collect();
+        let owned: Vec<[Option<&str>; 2]> = ids.iter().map(|id| [Some(id.as_str()), Some("x")]).collect();
+        let data: Vec<&[Option<&str>]> = owned.iter().map(|r| &r[..]).collect();
+
+        let long = ran(&tab, &mut vcx, ORDERS, &data);
+        let (cells, holders) = kept(&tab, &vcx, long);
+        assert_eq!((cells.len(), holders), (1_000, 1), "a copy of the first 500");
+
+        let whole = ran(&tab, &mut vcx, "select * from orders limit 500", &data[..500]);
+        assert_eq!(kept(&tab, &vcx, whole).1, 2, "500 rows are shared");
+        to_activity(&tab, &mut vcx);
+        assert_eq!(kept(&tab, &vcx, whole).1, 2, "its grid shows five, a copy of those");
+        // As "Show all" does.
+        tab.update(&mut vcx, |t, cx| {
+            t.log.opened.insert(whole);
+            t.log.grids.remove(&whole);
+            cx.notify();
+        });
+        settle(&tab, &mut vcx);
+        assert_eq!(kept(&tab, &vcx, whole).1, 3, "showing all of them, it reads the kept cells");
     }
 
     /// Two rows of two columns, in front as the result of a run.
@@ -2587,7 +2832,7 @@ mod query_results {
             tab.update_in(&mut vcx, |t, window, cx| {
                 for (i, seq) in seqs.iter().enumerate() {
                     if mine(i) && let Some(n) = width(i) {
-                        t.log.results.insert(*seq, crate::tab::log::KeptResult { columns: columns(n), cells: cells(n * 5), total: 5 });
+                        t.log.results.insert(*seq, crate::tab::log::KeptResult { columns: columns(n), cells: std::sync::Arc::new(cells(n * 5)), total: 5 });
                     }
                 }
                 let names: Vec<String> = (1..=31).map(|c| format!("column_{c}")).collect();
@@ -2702,7 +2947,7 @@ mod query_results {
         tab.update(vcx, |t, _| {
             for seq in seqs.iter().skip(n.saturating_sub(50)) {
                 let (columns, cells) = page();
-                t.log.results.insert(*seq, crate::tab::log::KeptResult { columns, cells, total: 20 });
+                t.log.results.insert(*seq, crate::tab::log::KeptResult { columns, cells: std::sync::Arc::new(cells), total: 20 });
             }
         });
         seqs
@@ -3128,7 +3373,7 @@ mod query_results {
         let (first, late, last) = (seqs[0], seqs[37], seqs[39]);
         tab.update_in(&mut vcx, |t, window, cx| {
             for seq in &seqs {
-                let rows = crate::tab::log::KeptResult { columns: vec![jnana_db::Column::new("id", "int4")], cells: vec![Some("1".into())], total: 1 };
+                let rows = crate::tab::log::KeptResult { columns: vec![jnana_db::Column::new("id", "int4")], cells: std::sync::Arc::new(vec![Some("1".into())]), total: 1 };
                 t.log.results.insert(*seq, rows);
             }
             t.show_activity(window, cx);
@@ -3218,7 +3463,7 @@ mod query_results {
         let last = seqs[39];
         tab.update_in(&mut vcx, |t, window, cx| {
             for seq in &seqs {
-                let rows = crate::tab::log::KeptResult { columns: vec![jnana_db::Column::new("id", "int4")], cells: vec![Some("1".into())], total: 1 };
+                let rows = crate::tab::log::KeptResult { columns: vec![jnana_db::Column::new("id", "int4")], cells: std::sync::Arc::new(vec![Some("1".into())]), total: 1 };
                 t.log.results.insert(*seq, rows);
             }
             t.show_activity(window, cx);

@@ -8,6 +8,28 @@
 use super::*;
 
 impl ResultsGrid {
+    /// A grid over cells another owner holds too (a block of Activity, over
+    /// its kept result): shared until one side appends.
+    pub(crate) fn new_shared(columns: Vec<jnana_db::Column>, cells: Arc<Vec<Option<Box<str>>>>, window: &mut Window, cx: &App) -> Self {
+        let mut grid = Self::from_result(ResultSet { columns, cells: Vec::new(), truncated: false });
+        grid.cells = cells;
+        grid.rebuild_order();
+        grid.size_columns(window, cx);
+        grid
+    }
+
+    /// The rows a tab's Activity keeps: the first `max` as the server sent
+    /// them, their columns and how many rows there are. A result of `max`
+    /// rows or fewer is not copied: the cells are this grid's own, shared
+    /// until it appends (copy on write). A larger one is copied, so that
+    /// keeping its first rows doesn't keep all of it.
+    pub(crate) fn kept_rows(&self, max: usize) -> (Vec<jnana_db::Column>, Arc<Vec<Option<Box<str>>>>, usize) {
+        let width = self.columns.len();
+        let total = if width == 0 { 0 } else { self.cells.len() / width };
+        let cells = if total <= max { self.cells.clone() } else { Arc::new(self.cells[..max * width].to_vec()) };
+        (self.columns.clone(), cells, total)
+    }
+
     /// The rows shown (fetched rows the local filter keeps).
     pub fn row_count(&self) -> usize {
         self.order.len()

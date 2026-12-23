@@ -29,7 +29,7 @@ use gpui_kit::{
 };
 use jnana_activity::OpenActivityQuery;
 use jnana_activity::groups::{self, Own};
-use jnana_db::{ActivityEntry, Engine, Origin, ResultSet, fmt};
+use jnana_db::{ActivityEntry, Engine, Origin, fmt};
 use jnana_terminal::block::step_selection;
 use jnana_terminal::{NextBlock, OpenBlockMenu, PrevBlock};
 use jnana_ui::actions::{CancelRun, CopyCell, CopyRow, FindInResults, RESULTS_CONTEXT};
@@ -682,8 +682,10 @@ impl QueryTab {
             }
             let Some(r) = self.log.results.get(&seq) else { continue };
             let rows = REVEAL.drawn(self.log.opened.contains(&seq)).min(r.cells.len() / r.columns.len());
-            let rows = ResultSet { columns: r.columns.clone(), cells: r.cells[..rows * r.columns.len()].to_vec(), truncated: false };
-            let grid = crate::mounted_grid(rows, window, cx);
+            // Every kept row shown: the grid reads the kept cells, no copy.
+            let len = rows * r.columns.len();
+            let cells = if len == r.cells.len() { r.cells.clone() } else { Arc::new(r.cells[..len].to_vec()) };
+            let grid = crate::mounted::mounted_shared_grid(r.columns.clone(), cells, window, cx);
             self.log.grids.insert(seq, grid);
             self.log.mounts += 1;
             mounted_on_screen |= shown;

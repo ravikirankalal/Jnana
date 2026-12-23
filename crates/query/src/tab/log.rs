@@ -15,6 +15,7 @@
 use std::cell::RefCell;
 use std::collections::{BTreeMap, HashMap, HashSet, VecDeque};
 use std::rc::Rc;
+use std::sync::Arc;
 use std::time::Instant;
 
 use gpui_kit::{App, Context, EntityId, FocusHandle, ScrollHandle, SharedString, Subscription};
@@ -66,7 +67,9 @@ pub(super) type TxnEndings = Rc<RefCell<HashMap<TxnId, TxnEnding>>>;
 /// The first rows of one result.
 pub(super) struct KeptResult {
     pub(super) columns: Vec<jnana_db::Column>,
-    pub(super) cells: Vec<Option<Box<str>>>,
+    /// A result kept whole shares these with its result grid, copy on write
+    /// ([`crate::grid::ResultsGrid::kept_rows`]).
+    pub(super) cells: Arc<Vec<Option<Box<str>>>>,
     /// Rows the result had, kept or not.
     pub(super) total: usize,
 }
@@ -488,7 +491,7 @@ impl QueryTab {
             if !self.log.kept_grids.insert(table.entity_id()) {
                 continue;
             }
-            let (columns, cells, total) = table.read(cx).delegate().first_rows(KEPT_ROWS);
+            let (columns, cells, total) = table.read(cx).delegate().kept_rows(KEPT_ROWS);
             let since = self.log.run_since;
             self.log.pending.push(Pending { since, sql: output.sql.clone(), rows: KeptResult { columns, cells, total } });
         }
