@@ -41,7 +41,7 @@ const COMPONENTS: &[(&str, &[&str])] = &[
     ("AgentMark::new", &["xsmall", "small", "muted"]),
     ("YouMark::new", &["xsmall", "small"]),
     ("StepRail::new", &["label", "hot", "picked", "on_pick", "run"]),
-    ("ConfirmPopover::new", &["line", "strong_line", "confirm", "open", "on_open_change", "on_confirm"]),
+    ("ConfirmPopover::new", &["line", "strong_line", "confirm", "cancel", "open", "on_open_change", "on_confirm"]),
     ("HoldLine::new", &["release"]),
     ("AllowChip::new", &["item", "on_preferences", "on_revoke"]),
     ("Legend::new", &[]),
@@ -195,8 +195,8 @@ const COMPONENTS: &[(&str, &[&str])] = &[
     ("SavedMark::deleted", &[]),
     // Board "edit-flow".
     ("ChangeCounts::new", &["brief"]),
-    ("DiffTable::new", &["row"]),
-    ("DiffRow::new", &["also", "failed"]),
+    ("DiffTable::new", &["row", "on_undo", "on_cell"]),
+    ("DiffRow::new", &["by", "also", "failed"]),
     // Board "cell-editing".
     ("OpenCell::new", &["numeric", "changed", "agent", "wrong", "offer"]),
 ];

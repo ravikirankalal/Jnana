@@ -1,5 +1,7 @@
 //! DiffTable: the diff table, only the rows and columns a commit will change,
-//! read-only, in the grid's look (board `edit-flow`, the commit dialog). The
+//! read-only, in the grid's look (board `edit-flow`, in the grid's place). A
+//! row can say who changed it and offer Undo; a cell can take you back to
+//! it. The
 //! key first, then the columns that change: an edited cell is "old → new" (old
 //! muted), its other cells muted; a new row says "+" and what was typed,
 //! `default` where the database fills it; a row to delete is red and struck
@@ -8,8 +10,8 @@
 //! stays, and only the rows in view are built. Many columns scroll sideways.
 //!
 //! Not here: a text's added and removed lines (`LineDiff`, in `agent/`),
-//! editing or undoing (the grid's), the counts above it (`ChangeCounts`), and
-//! the SQL (the dialog's other tabs).
+//! editing or undoing itself (the grid's), the counts above it
+//! (`ChangeCounts`), and the SQL (beside it).
 
 use std::rc::Rc;
 
@@ -21,7 +23,7 @@ use gpui_kit::{
 };
 
 use crate::AppIcon;
-use crate::system::{Tone, words};
+use crate::system::{IconButton, Tone, words};
 
 /// The grid's compact row (px) and how many show before scrolling.
 const ROW: f32 = 22.;
@@ -31,6 +33,8 @@ const MARK: f32 = 1.6;
 const KEY: f32 = 4.;
 const COLUMN: f32 = 8.5;
 const ALSO: f32 = 9.;
+const BY: f32 = 5.;
+const UNDO: f32 = 2.;
 
 /// What a row in the commit does.
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
@@ -58,13 +62,20 @@ pub struct DiffRow {
     kind: DiffKind,
     cells: Vec<DiffCell>,
     also: Option<SharedString>,
+    by: Option<SharedString>,
     failed: bool,
 }
 
 impl DiffRow {
     /// `cells`: one per column of the table.
     pub fn new(kind: DiffKind, cells: Vec<DiffCell>) -> Self {
-        Self { kind, cells, also: None, failed: false }
+        Self { kind, cells, also: None, by: None, failed: false }
+    }
+
+    /// Who made the change, where more than one did ("You", "RaviBot").
+    pub fn by(mut self, who: impl Into<SharedString>) -> Self {
+        self.by = Some(who.into());
+        self
     }
 
     /// What else a new row sets, in columns the table doesn't have.
@@ -80,21 +91,44 @@ impl DiffRow {
     }
 }
 
+type OnUndo = Rc<dyn Fn(usize, &mut Window, &mut App)>;
+type OnCell = Rc<dyn Fn(usize, usize, &mut Window, &mut App)>;
+
+/// What a row's cells and Undo do.
+#[derive(Clone, Default)]
+struct Handlers {
+    undo: Option<OnUndo>,
+    cell: Option<OnCell>,
+}
+
 #[derive(IntoElement)]
 pub struct DiffTable {
     id: SharedString,
     columns: Vec<SharedString>,
     rows: Vec<DiffRow>,
+    handlers: Handlers,
 }
 
 impl DiffTable {
     /// `columns`: the key, then the columns that change. Parts: `{id}-row-{n}`.
     pub fn new(id: impl Into<SharedString>, columns: Vec<SharedString>) -> Self {
-        Self { id: id.into(), columns, rows: Vec::new() }
+        Self { id: id.into(), columns, rows: Vec::new(), handlers: Handlers::default() }
     }
 
     pub fn row(mut self, row: DiffRow) -> Self {
         self.rows.push(row);
+        self
+    }
+
+    /// Undo on each row (`{id}-undo-{n}`), told the row's place.
+    pub fn on_undo(mut self, handler: impl Fn(usize, &mut Window, &mut App) + 'static) -> Self {
+        self.handlers.undo = Some(Rc::new(handler));
+        self
+    }
+
+    /// A click on a cell, told its row and column (to go back to it).
+    pub fn on_cell(mut self, handler: impl Fn(usize, usize, &mut Window, &mut App) + 'static) -> Self {
+        self.handlers.cell = Some(Rc::new(handler));
         self
     }
 }
@@ -126,7 +160,7 @@ fn width(column: usize) -> f32 {
     if column == 0 { KEY } else { COLUMN }
 }
 
-fn draw(id: &SharedString, ix: usize, row: &DiffRow, columns: &[SharedString], also: bool, cx: &App) -> AnyElement {
+fn draw(id: &SharedString, ix: usize, row: &DiffRow, columns: &[SharedString], (also, by): (bool, bool), handlers: &Handlers, cx: &App) -> AnyElement {
     let theme = cx.theme();
     let muted = theme.muted_foreground;
     let deleted = row.kind == DiffKind::Delete;
@@ -163,9 +197,12 @@ fn draw(id: &SharedString, ix: usize, row: &DiffRow, columns: &[SharedString], a
                 .into_any_element(),
         };
         let whole = SharedString::from(full(cell));
+        let go = handlers.cell.clone();
         line = line.child(
             h_flex()
                 .id(SharedString::from(format!("{id}-cell-{ix}-{column}")))
+                .test_support()
+                .when_some(go, |c, go| c.cursor_pointer().on_click(move |_, window, cx| go(ix, column, window, cx)))
                 .flex_none()
                 .w(rems(width(column)))
                 .h_full()
@@ -194,6 +231,17 @@ fn draw(id: &SharedString, ix: usize, row: &DiffRow, columns: &[SharedString], a
                 .child(div().min_w_0().truncate().child(words(text))),
         );
     }
+    if by {
+        line = line.child(div().flex_none().w(rems(BY)).px_2().truncate().text_color(muted).child(words(row.by.clone().unwrap_or_default())));
+    }
+    if let Some(undo) = handlers.undo.clone() {
+        line = line.child(
+            h_flex().flex_none().w(rems(UNDO)).justify_center().child(
+                IconButton::new(SharedString::from(format!("{id}-undo-{ix}")), AppIcon::Reset, format!("Undo this {}", verb.to_lowercase()))
+                    .on_click(move |_, window, cx| undo(ix, window, cx)),
+            ),
+        );
+    }
     // The row the server refused stands apart from the rows to delete.
     line.children(row.failed.then(|| div().absolute().left_0().top_0().bottom_0().w(px(2.)).bg(theme.danger))).into_any_element()
 }
@@ -203,7 +251,14 @@ impl RenderOnce for DiffTable {
         let theme = cx.theme();
         let id = self.id;
         let also = self.rows.iter().any(|r| r.also.is_some());
-        let total = MARK + KEY + COLUMN * self.columns.len().saturating_sub(1) as f32 + if also { ALSO } else { 0. };
+        let by = self.rows.iter().any(|r| r.by.is_some());
+        let handlers = self.handlers;
+        let total = MARK
+            + KEY
+            + COLUMN * self.columns.len().saturating_sub(1) as f32
+            + if also { ALSO } else { 0. }
+            + if by { BY } else { 0. }
+            + if handlers.undo.is_some() { UNDO } else { 0. };
         let count = self.rows.len();
         let mut header = h_flex()
             .h(px(24.))
@@ -219,9 +274,12 @@ impl RenderOnce for DiffTable {
         if also {
             header = header.child(div().flex_none().w(rems(ALSO)).px_2().child(words("also set")));
         }
+        if by {
+            header = header.child(div().flex_none().w(rems(BY)).px_2().child(words("by")));
+        }
         let (rows, columns, list_id) = (Rc::new(self.rows), Rc::new(self.columns), id.clone());
         let list = uniform_list(SharedString::from(format!("{id}-rows")), count, move |range, _, cx| {
-            range.map(|ix| draw(&list_id, ix, &rows[ix], &columns, also, cx)).collect::<Vec<_>>()
+            range.map(|ix| draw(&list_id, ix, &rows[ix], &columns, (also, by), &handlers, cx)).collect::<Vec<_>>()
         })
         .h(px(ROW * count.min(SHOWN) as f32));
         div()
@@ -272,5 +330,26 @@ mod tests {
             assert!(window.try_find("long-row-400").is_none(), "out of view, not built");
             assert!(window.find("long").bounds().size.height < px(ROW * 13.));
         });
+    }
+
+    /// Undo and a cell say which row and column; who changed a row is shown.
+    #[gpui_kit::test]
+    fn a_row_can_be_undone_and_a_cell_gone_to(cx: &mut TestAppContext) {
+        let (undone, gone) = (Rc::new(std::cell::Cell::new(None)), Rc::new(std::cell::Cell::new(None)));
+        let (u, g) = (undone.clone(), gone.clone());
+        let window = harness::mount_sized(cx, 600., 200., move |_, _| {
+            let (u, g) = (u.clone(), g.clone());
+            DiffTable::new("t", vec![SharedString::from("id"), SharedString::from("note")])
+                .row(row(DiffKind::Edit, 1, DiffCell::Same(Some("x".into()))).by("RaviBot"))
+                .on_undo(move |ix, _, _| u.set(Some(ix)))
+                .on_cell(move |ix, column, _, _| g.set(Some((ix, column))))
+                .into_any_element()
+        });
+        harness::look(cx, window, |window, _| assert!(harness::labels(window).iter().any(|l| l == "RaviBot")));
+        harness::act(cx, window, |window, cx| {
+            window.click("t-undo-0", cx);
+            window.click("t-cell-0-1", cx);
+        });
+        assert_eq!((undone.get(), gone.get()), (Some(0), Some((0, 1))));
     }
 }
