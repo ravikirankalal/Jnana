@@ -128,7 +128,7 @@ pub(super) fn follow(state: &Entity<Pointing>) -> impl IntoElement {
         move |_, hitbox, window, _| {
             let (state, pressed, released) = (heard.clone(), heard.clone(), heard.clone());
             let over = hitbox.clone();
-            window.on_mouse_event(move |e: &MouseDownEvent, phase, window, cx| {
+            window.on_mouse_event(move |_: &MouseDownEvent, phase, window, cx| {
                 if phase == DispatchPhase::Capture && over.is_hovered(window) {
                     pressed.update(cx, |p, cx| {
                         p.held = true;
