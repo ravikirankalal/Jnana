@@ -1,7 +1,8 @@
 //! How a long log of blocks stays cheap and where it stays while it grows,
 //! shared by the Terminal tab's transcript and a tab's Activity: which
 //! blocks are far enough out of view to be drawn as spacers, the spacer
-//! itself, and the follow-the-foot rule.
+//! itself, a drawn block's grid that is not drawn while none of it shows
+//! ([`WhenSeen`]), and the follow-the-foot rule.
 //!
 //! The screen says which blocks are always drawn, and gives each spacer its
 //! id.
@@ -15,7 +16,10 @@ use std::hash::Hash;
 use std::rc::Rc;
 
 use gpui_kit::base::{ElementExt as _, TestSupportExt as _};
-use gpui_kit::{AnyElement, ElementId, EntityId, InteractiveElement as _, IntoElement as _, Pixels, ScrollHandle, Styled as _, div, px};
+use gpui_kit::{
+    AnyElement, App, AvailableSpace, Bounds, Element, ElementId, EntityId, GlobalElementId, InspectorElementId, InteractiveElement as _, IntoElement, LayoutId,
+    ParentElement as _, Pixels, ScrollHandle, Style, Styled as _, Window, div, px, relative, size,
+};
 
 /// Whether a view that ended the last frame here follows what is appended
 /// below: only from its foot, within `line` of it, as a terminal does.
@@ -94,6 +98,89 @@ pub fn spacer<K: Clone + Eq + Hash + 'static>(
         .into_any_element()
 }
 
+/// Content that fills a box of a known height (a result's grid) and is laid
+/// out and painted only while some of that place shows. It is judged where it
+/// is this frame, after the scroll, so nothing on screen is ever blank and no
+/// extra frame is asked for; the box around it keeps the height.
+pub struct WhenSeen {
+    content: Option<AnyElement>,
+    keep: bool,
+}
+
+impl WhenSeen {
+    pub fn new(content: impl IntoElement) -> Self {
+        Self { content: Some(content.into_any_element()), keep: false }
+    }
+
+    /// Draw it even where it can't be seen: it holds the keyboard, a
+    /// selection or an editor, or has never been drawn.
+    pub fn keep(mut self, keep: bool) -> Self {
+        self.keep = keep;
+        self
+    }
+}
+
+impl IntoElement for WhenSeen {
+    type Element = Self;
+
+    fn into_element(self) -> Self {
+        self
+    }
+}
+
+impl Element for WhenSeen {
+    type RequestLayoutState = ();
+    type PrepaintState = Option<AnyElement>;
+
+    fn id(&self) -> Option<ElementId> {
+        None
+    }
+
+    fn source_location(&self) -> Option<&'static std::panic::Location<'static>> {
+        None
+    }
+
+    fn request_layout(&mut self, _: Option<&GlobalElementId>, _: Option<&InspectorElementId>, window: &mut Window, cx: &mut App) -> (LayoutId, ()) {
+        let mut style = Style::default();
+        style.size = size(relative(1.).into(), relative(1.).into());
+        (window.request_layout(style, [], cx), ())
+    }
+
+    fn prepaint(
+        &mut self,
+        _: Option<&GlobalElementId>,
+        _: Option<&InspectorElementId>,
+        bounds: Bounds<Pixels>,
+        _: &mut (),
+        window: &mut Window,
+        cx: &mut App,
+    ) -> Option<AnyElement> {
+        let seen = window.content_mask().bounds.intersect(&bounds);
+        if !self.keep && (seen.size.width <= px(0.) || seen.size.height <= px(0.)) {
+            return None;
+        }
+        let mut content = div().w(bounds.size.width).h(bounds.size.height).child(self.content.take()?).into_any_element();
+        content.layout_as_root(size(AvailableSpace::Definite(bounds.size.width), AvailableSpace::Definite(bounds.size.height)), window, cx);
+        content.prepaint_at(bounds.origin, window, cx);
+        Some(content)
+    }
+
+    fn paint(
+        &mut self,
+        _: Option<&GlobalElementId>,
+        _: Option<&InspectorElementId>,
+        _: Bounds<Pixels>,
+        _: &mut (),
+        content: &mut Option<AnyElement>,
+        window: &mut Window,
+        cx: &mut App,
+    ) {
+        if let Some(content) = content {
+            content.paint(window, cx);
+        }
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use gpui_kit::test::TestWindowExt as _;
@@ -122,6 +209,41 @@ mod tests {
                 .collect();
             div().id("log").size_full().flex().flex_col().overflow_y_scroll().track_scroll(&self.scroll).children(blocks)
         }
+    }
+
+    struct Held {
+        scroll: ScrollHandle,
+    }
+
+    impl Render for Held {
+        fn render(&mut self, _: &mut Window, _: &mut Context<Self>) -> impl IntoElement {
+            let boxes = (0..40u64).map(|n| div().flex_none().h(px(400.)).child(WhenSeen::new(div().id(("held", n)).test_support().size_full()).keep(n == 30)));
+            div().id("log").size_full().flex().flex_col().overflow_y_scroll().track_scroll(&self.scroll).children(boxes)
+        }
+    }
+
+    /// What shows is drawn in the very frame it comes to show; what doesn't
+    /// is left out, unless it is to be kept.
+    #[gpui_kit::test]
+    fn what_cannot_be_seen_is_not_drawn_and_what_can_never_waits(cx: &mut TestAppContext) {
+        harness::setup(cx);
+        let (held, cx) = cx.add_window_view(|_, _| Held { scroll: ScrollHandle::new() });
+        let drawn = |window: &Window, n: u64| window.try_find(ElementId::NamedInteger("held".into(), n)).is_some();
+        cx.update(|window, cx| {
+            window.render_frame(cx);
+            assert!(drawn(window, 0), "in view");
+            assert!(!drawn(window, 20), "far below");
+            assert!(drawn(window, 30), "kept");
+        });
+        held.update(cx, |held, cx| {
+            held.scroll.set_offset(gpui_kit::point(px(0.), px(-8000.)));
+            cx.notify();
+        });
+        cx.update(|window, cx| {
+            window.render_frame(cx);
+            assert!(drawn(window, 20), "in view at once after a jump");
+            assert!(!drawn(window, 0), "now above");
+        });
     }
 
     #[test]

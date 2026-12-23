@@ -13,6 +13,10 @@
 //! - its size and place, and the frames gpui redraws whole (a focus change,
 //!   a tooltip, keys after the pointer).
 //!
+//! A block's grid with none of its place on screen is not drawn at all
+//! (`jnana_ui::system::WhenSeen`), except once when new and while the user is
+//! at it.
+//!
 //! A change to the grid's delegate without `cx.notify()` on the table would
 //! leave the screen stale. And the kit's table chooses its header's columns
 //! from the width it had the frame before, so a new width gets one more
@@ -24,8 +28,9 @@
 use gpui_kit::base::ElementExt as _;
 use gpui_kit::component::table::{DataTable, TableState};
 use gpui_kit::component::{ActiveTheme as _, Sizable as _, Theme};
-use gpui_kit::{App, Context, Entity, IntoElement, ParentElement as _, Pixels, Render, RenderOnce, StyleRefinement, Styled as _, Subscription, Window, div, rems};
+use gpui_kit::{App, Context, Entity, Focusable as _, IntoElement, ParentElement as _, Pixels, Render, RenderOnce, StyleRefinement, Styled as _, Subscription, Window, div, px, rems};
 use jnana_ui::AppPrefs;
+use jnana_ui::system::WhenSeen;
 
 use crate::grid::ResultsGrid;
 
@@ -60,6 +65,8 @@ impl RenderOnce for CachedGrid {
     fn render(self, window: &mut Window, cx: &mut App) -> impl IntoElement {
         let Self { table, host } = self;
         let key = ("cached-grid", table.entity_id());
+        let held = table.clone();
+        // Made here, drawn or not, so it keeps what it knows.
         let view = window.use_keyed_state(key, cx, |_, cx| GridView::new(table, host, cx));
         // Not cached while something reads the accessibility tree (a screen
         // reader, the automation tools): gpui leaves a reused view's nodes
@@ -67,13 +74,48 @@ impl RenderOnce for CachedGrid {
         if window.is_a11y_active() {
             return view.into_any_element();
         }
-        view.cached(StyleRefinement::default().size_full()).into_any_element()
+        // A block's grid is not drawn while none of it shows. It is once when
+        // new, so its box learns its height, and while the user is at it.
+        let keep = matches!(host, Host::Block { .. }) && (view.read(cx).width.is_none() || in_use(&held, window, cx));
+        let cached = view.cached(StyleRefinement::default().size_full()).into_any_element();
+        match host {
+            Host::Tab => cached,
+            Host::Block { .. } => WhenSeen::new(cached).keep(keep).into_any_element(),
+        }
     }
+}
+
+/// Whether the grid holds the keyboard, a selection, a cell's menu or an
+/// editor.
+fn in_use(table: &Entity<TableState<ResultsGrid>>, window: &Window, cx: &App) -> bool {
+    if table.focus_handle(cx).contains_focused(window, cx) {
+        return true;
+    }
+    let table = table.read(cx);
+    table.selected_cell().is_some()
+        || table.selected_row().is_some()
+        || table.right_clicked_row().is_some()
+        || table.right_clicked_cell().is_some()
+        || table.delegate().has_input()
 }
 
 #[cfg(test)]
 thread_local! {
     static DRAWS: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
+    static DRAWN_AT: std::cell::RefCell<Vec<gpui_kit::Bounds<Pixels>>> = const { std::cell::RefCell::new(Vec::new()) };
+    static WIDTH_FRAMES: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
+}
+
+/// Where grids were drawn since this was last asked, on this test's thread.
+#[cfg(test)]
+pub(crate) fn take_drawn() -> Vec<gpui_kit::Bounds<Pixels>> {
+    DRAWN_AT.with(std::cell::RefCell::take)
+}
+
+/// Frames grids have asked for after a new width, on this test's thread.
+#[cfg(test)]
+pub(crate) fn width_frames() -> usize {
+    WIDTH_FRAMES.with(std::cell::Cell::get)
 }
 
 /// Times a grid was drawn on this test's thread.
@@ -132,8 +174,17 @@ impl Render for GridView {
         };
         let view = cx.entity();
         div().relative().size_full().child(table).on_prepaint(move |bounds, window, cx| {
+            #[cfg(test)]
+            DRAWN_AT.with(|d| d.borrow_mut().push(bounds));
             let width = Some(bounds.size.width);
             if view.update(cx, |this, _| std::mem::replace(&mut this.width, width) != width) {
+                // Drawn off screen (its first draw): nothing to put right.
+                let seen = window.content_mask().bounds.intersect(&bounds);
+                if seen.size.width <= px(0.) || seen.size.height <= px(0.) {
+                    return;
+                }
+                #[cfg(test)]
+                WIDTH_FRAMES.with(|n| n.set(n.get() + 1));
                 let id = view.entity_id();
                 window.on_next_frame(move |_, cx| cx.notify(id));
             }

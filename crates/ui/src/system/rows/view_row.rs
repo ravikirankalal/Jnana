@@ -91,7 +91,7 @@ impl ViewRow {
 
 impl RenderOnce for ViewRow {
     fn render(self, _: &mut Window, cx: &mut App) -> impl IntoElement {
-        let theme = cx.theme().clone();
+        let theme = cx.theme();
         let name = self.name();
         let open = self.current || self.selected;
         let line = h_flex()
@@ -120,7 +120,7 @@ impl RenderOnce for ViewRow {
                 )
             });
         let sql = open.then(|| {
-            let hl = sql_hl::highlights(&self.sql, &theme);
+            let hl = sql_hl::highlights(&self.sql, theme);
             let text = StyledText::new(hl.line.clone()).with_highlights(hl.line_styles.clone());
             div().pl(dp(30.)).pr(dp(8.)).pb(dp(8.)).child(
                 div()

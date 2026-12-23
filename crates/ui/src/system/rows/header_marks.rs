@@ -19,7 +19,7 @@ use std::rc::Rc;
 use std::sync::Arc;
 
 use gpui_kit::base::TestSupportExt as _;
-use gpui_kit::component::{ActiveTheme as _, Icon, Sizable as _, Theme, v_flex};
+use gpui_kit::component::{ActiveTheme as _, Icon, Sizable as _, v_flex};
 use gpui_kit::{
     AnyElement, App, Bounds, ElementId, FocusHandle, FontWeight, Hsla, InteractiveElement as _, IntoElement, ParentElement as _, Pixels,
     RenderOnce, SharedString, StatefulInteractiveElement as _, Styled as _, Window, canvas, div, prelude::FluentBuilder as _, rems,
@@ -181,9 +181,10 @@ struct Mark {
     quiet: bool,
 }
 
-fn cell(id: &SharedString, mark: Mark, shown: bool, window: &mut Window, cx: &mut App, theme: &Theme) -> AnyElement {
+fn cell(id: &SharedString, mark: Mark, shown: bool, window: &mut Window, cx: &mut App) -> AnyElement {
     let key = ElementId::NamedChild(Arc::new(ElementId::Name(id.clone())), mark.key.into());
     let focus = window.use_keyed_state(ElementId::NamedChild(Arc::new(key.clone()), "focus".into()), cx, |_, cx| cx.focus_handle()).read(cx).clone();
+    let theme = cx.theme();
     let focused = focus.is_focused(window);
     // Shown when active, when the header is revealed, or while focused.
     let active = mark.active;
@@ -234,7 +235,6 @@ fn cell(id: &SharedString, mark: Mark, shown: bool, window: &mut Window, cx: &mu
 
 impl RenderOnce for ColumnHeader {
     fn render(self, window: &mut Window, cx: &mut App) -> impl IntoElement {
-        let theme = cx.theme().clone();
         let active = self.active();
         let header_focused = self.focus.as_ref().is_some_and(|f| f.contains_focused(window, cx));
         let shown = self.revealed || header_focused;
@@ -272,7 +272,8 @@ impl RenderOnce for ColumnHeader {
         let name_pad = if visible("sort") { 33. } else if visible("pin") { 15. } else { 0. };
         let type_pad = if visible("menu") { 39. } else if visible("filter") { 21. } else { 0. };
         let has_menu = self.menu.is_some();
-        let cells: Vec<AnyElement> = marks.into_iter().map(|m| cell(&self.id, m, shown, window, cx, &theme)).collect();
+        let cells: Vec<AnyElement> = marks.into_iter().map(|m| cell(&self.id, m, shown, window, cx)).collect();
+        let theme = cx.theme();
         let name_color = if active { theme.primary } else { theme.foreground };
         v_flex()
             .id(SharedString::from(format!("{}-header", self.id)))

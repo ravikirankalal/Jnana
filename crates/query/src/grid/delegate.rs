@@ -271,7 +271,12 @@ impl TableDelegate for ResultsGrid {
     }
 
     fn render_td(&mut self, row_ix: usize, col_ix: usize, _: &mut Window, cx: &mut Context<TableState<Self>>) -> impl IntoElement {
-        let theme = cx.theme().clone();
+        // Only what a cell is drawn with: the theme itself is many KB, and
+        // this runs for every cell.
+        let (mono, face, muted, success, primary, warning) = {
+            let theme = cx.theme();
+            (theme.mono_font_family.clone(), theme.font_family.clone(), theme.muted_foreground, theme.success, theme.primary, theme.warning)
+        };
         let data_row = self.order.get(row_ix).copied();
         let new_ix = row_ix.checked_sub(self.order.len());
         // The cell's own padding, for layers that fill the whole cell.
@@ -283,10 +288,10 @@ impl TableDelegate for ResultsGrid {
                 .items_center()
                 .justify_end()
                 .text_xs()
-                .font_family(theme.mono_font_family.clone())
+                .font_family(mono.clone())
                 .map(|this| match data_row {
-                    Some(_) => this.text_color(theme.muted_foreground).child(SharedString::from((row_ix + 1).to_string())),
-                    None => this.text_color(theme.success).child("+"),
+                    Some(_) => this.text_color(muted).child(SharedString::from((row_ix + 1).to_string())),
+                    None => this.text_color(success).child("+"),
                 })
                 .into_any_element();
         }
@@ -344,10 +349,10 @@ impl TableDelegate for ResultsGrid {
                             .xsmall()
                             .w_full()
                             .h(rems(1.6))
-                            .border_color(theme.primary)
+                            .border_color(primary)
                             .aria_label(SharedString::from(format!("Edit {}", self.columns[c].name)))
                             .when(self.right_aligned(kind), |i| i.text_right())
-                            .font_family(theme.mono_font_family.clone()),
+                            .font_family(mono.clone()),
                     )
                     .into_any_element();
             }
@@ -380,11 +385,11 @@ impl TableDelegate for ResultsGrid {
         // An agent's pending value (17l): the agent's tint and its 2 px bar.
         let by_agent = edited && data_row.is_some_and(|r| self.agent_cells.contains(&(r, c)));
         let tint = if hit {
-            Some(theme.warning.opacity(if current { 0.5 } else { 0.24 }))
+            Some(warning.opacity(if current { 0.5 } else { 0.24 }))
         } else if by_agent {
             Some(Tone::Agent.tint(cx))
         } else if edited {
-            Some(theme.warning.opacity(0.16))
+            Some(warning.opacity(0.16))
         } else {
             None
         };
@@ -399,18 +404,18 @@ impl TableDelegate for ResultsGrid {
             })
             .children(agent_bar)
             .when(self.right_aligned(kind), |this| this.justify_end())
-            .when(self.mono(kind), |this| this.font_family(theme.mono_font_family.clone()).text_size(rems(COMPACT_TEXT)))
-            .when(deleted, |this| this.line_through().text_color(theme.muted_foreground));
+            .when(self.mono(kind), |this| this.font_family(mono.clone()).text_size(rems(COMPACT_TEXT)))
+            .when(deleted, |this| this.line_through().text_color(muted));
         match shown {
             Shown::Default => cell
                 .italic()
-                .font_family(theme.font_family.clone())
-                .text_color(theme.muted_foreground)
+                .font_family(face)
+                .text_color(muted)
                 .child("default")
                 .into_any_element(),
             Shown::Value(None) => cell
                 .italic()
-                .text_color(theme.muted_foreground)
+                .text_color(muted)
                 .child("NULL")
                 .into_any_element(),
             Shown::Value(Some(v)) => {

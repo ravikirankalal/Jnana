@@ -92,6 +92,15 @@ user's and the agent's are coloured as they are logged, the newest sixteen of
 a batch, so the switch to Activity finds them made. `JNANA_TIMING=1` also logs
 the whole frame, from the tab's render to after its paint.
 
+A drawn block's grid with none of its box on screen is not drawn
+(`WhenSeen` in `ui/src/system/rows/long_log.rs`, used for a block's grid by
+`query/src/grid_view.rs`, so the Terminal too): the box keeps its height and
+name, and the grid is judged at its place after the scroll, so none is ever
+blank. It is drawn once when new, to learn its height, and always while it has
+the focus, a selection, picked rows or an open cell editor. While the
+accessibility tree is read, every built block's grid is drawn. A grid made off
+screen asks for no extra frame.
+
 A wheel step draws more than the log: gpui marks a scrolled view's parents
 dirty, so the query tab around it (the editor, its gutter, the toolbar and the
 result tabs) is drawn again. `time_scrolling_a_long_activity` (ignored, in

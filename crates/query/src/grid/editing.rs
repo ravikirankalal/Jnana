@@ -31,6 +31,11 @@ pub(super) fn typed_value(initial: Option<&str>, text: &str) -> Option<String> {
 }
 
 impl ResultsGrid {
+    /// Rows picked or a cell being typed into: the user is at this grid.
+    pub(crate) fn has_input(&self) -> bool {
+        self.editor.is_some() || self.has_picked_rows()
+    }
+
     pub fn is_editing(&self) -> bool {
         self.edit.is_some()
     }

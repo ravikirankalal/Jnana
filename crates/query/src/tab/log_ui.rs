@@ -668,6 +668,7 @@ impl QueryTab {
         // On screen first, then the nearest; among equals, the newest.
         wanted.sort_by(|a, b| b.0.cmp(&a.0).then(a.1.total_cmp(&b.1)).then(b.2.cmp(&a.2)));
         let mounted_before = self.log.mounts;
+        let mut mounted_on_screen = false;
         // Every grid on screen now, and the first few of the others; the
         // rest come in the frames that follow.
         let mut others = 0;
@@ -685,10 +686,12 @@ impl QueryTab {
             let grid = crate::mounted_grid(rows, window, cx);
             self.log.grids.insert(seq, grid);
             self.log.mounts += 1;
+            mounted_on_screen |= shown;
         }
         // Whether a new grid holds its rows is known once it has painted:
-        // one more frame, as nothing else redraws the log for it.
-        if self.log.mounts > mounted_before {
+        // one more frame, as nothing else redraws the log for it. One made
+        // out of sight can wait for the next frame anyway.
+        if mounted_on_screen {
             self.log.refit.set(true);
         }
         self.log.measured.extend(keys.iter().filter(|k| !spacers.contains_key(*k)).cloned());
@@ -768,6 +771,10 @@ impl QueryTab {
         // A grid found its rows past its box, or waits its turn: another
         // frame draws it.
         if self.log.refit.replace(false) {
+            #[cfg(test)]
+            {
+                self.log.work.refits += 1;
+            }
             window.request_animation_frame();
         }
         if timed {

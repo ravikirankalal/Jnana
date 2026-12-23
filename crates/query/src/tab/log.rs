@@ -78,6 +78,8 @@ pub(super) struct Work {
     pub(super) styled: std::cell::Cell<usize>,
     /// Blocks built in full by the last draw.
     pub(super) built: usize,
+    /// Draws that asked for one more frame for a grid's height.
+    pub(super) refits: usize,
     /// Time spent in `render_log` since the tab opened.
     pub(super) spent: std::time::Duration,
     /// Draws of the tab itself, and the time its own `render` took.

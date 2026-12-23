@@ -2723,7 +2723,7 @@ mod query_results {
     /// No `render_frame`: it would redraw everything.
     fn wheel(vcx: &mut VisualTestContext, at: gpui_kit::Point<gpui_kit::Pixels>, by: f32) {
         let delta = gpui_kit::ScrollDelta::Pixels(gpui_kit::point(gpui_kit::px(0.), gpui_kit::px(by)));
-        vcx.simulate_event(gpui_kit::ScrollWheelEvent { position: at, delta, ..Default::default() });
+        vcx.simulate_event(gpui_kit::ScrollEvent { position: at, delta, ..Default::default() });
         vcx.update(|window, cx| window.simulate_next_frame(cx));
         vcx.run_until_parked();
     }
@@ -2734,25 +2734,38 @@ mod query_results {
     }
 
     /// A hundred wheel steps from the foot to the top and a hundred back,
-    /// each timed (median and worst, in ms). Fails unless the wheel moved
-    /// what `offset` reads all the way both times.
-    fn time_wheel(vcx: &mut VisualTestContext, at: gpui_kit::Point<gpui_kit::Pixels>, offset: &dyn Fn(&mut VisualTestContext) -> f32) -> (f64, f64) {
+    /// each timed: the median and the worst (ms), and what `counted` went up
+    /// by in the worst. Fails unless the wheel moved what `offset` reads all
+    /// the way both times.
+    fn time_wheel<const N: usize>(
+        vcx: &mut VisualTestContext,
+        at: gpui_kit::Point<gpui_kit::Pixels>,
+        offset: &dyn Fn(&mut VisualTestContext) -> f32,
+        counted: &dyn Fn(&mut VisualTestContext) -> [usize; N],
+    ) -> (f64, f64, [usize; N]) {
         vcx.simulate_mouse_move(at, None, gpui_kit::Modifiers::default());
         let foot = offset(vcx);
         assert!(foot < -50., "there is something to scroll: {foot}");
         let step = -foot / 100.;
         let mut times = Vec::new();
+        let mut worst = (0., [0; N]);
         for (by, end) in [(step, 0.), (-step, foot)] {
             for _ in 0..100 {
+                let before = counted(vcx);
                 let began = std::time::Instant::now();
                 wheel(vcx, at, by);
-                times.push(began.elapsed().as_secs_f64() * 1000.);
+                let took = began.elapsed().as_secs_f64() * 1000.;
+                if took > worst.0 {
+                    let after = counted(vcx);
+                    worst = (took, std::array::from_fn(|i| after[i] - before[i]));
+                }
+                times.push(took);
             }
             let now = offset(vcx);
             assert!((now - end).abs() < -foot / 10., "the wheel moved the view: at {now}, wanted {end}");
         }
         times.sort_by(f64::total_cmp);
-        (times[times.len() / 2], times[times.len() - 1])
+        (times[times.len() / 2], worst.0, worst.1)
     }
 
     /// What a wheel step costs over a long Activity and over a Terminal tab
@@ -2816,8 +2829,13 @@ mod query_results {
                     tab.read_with(vcx, |t, _| (window, t.log.work.tabs, logs, grids, t.log.work.tab_spent, t.log.work.spent))
                 };
                 let before = counts(&vcx);
-                let (median, worst) = time_wheel(&mut vcx, at, &|vcx| log_offset(&tab, vcx).0);
+                let extra = |vcx: &VisualTestContext| (crate::grid_view::width_frames(), tab.read_with(vcx, |t, _| t.log.work.refits));
+                let asked = extra(&vcx);
+                let (median, worst, [mounted, drawn, frames]) = time_wheel(&mut vcx, at, &|vcx| log_offset(&tab, vcx).0, &|vcx| {
+                    [tab.read_with(vcx, |t, _| t.log.mounts), crate::grid_view::draws(), pane.read_with(vcx, |p, _| p.renders)]
+                });
                 let after = counts(&vcx);
+                let (width, refit) = extra(&vcx);
                 let built = tab.read_with(&vcx, |t, _| t.log.work.built);
                 let per = |n: usize| n as f64 / 200.;
                 eprintln!("{n} statements, {what}: median {median:.2} ms a step, worst {worst:.2} ms");
@@ -2830,46 +2848,58 @@ mod query_results {
                     (after.4 - before.4).as_secs_f64() * 5.,
                     (after.5 - before.5).as_secs_f64() * 5.,
                 );
+                eprintln!("    the worst step mounted {mounted} grids, drew {drawn}, in {frames} window frames");
+                eprintln!("    frames asked for in 200 steps: {} for a grid's new width, {} for its height", width - asked.0, refit - asked.1);
             }
 
-            let (view, pane, mut vcx) = beside(cx, |window, cx| cx.new(|cx| TerminalTab::new(Uuid::new_v4(), Uuid::new_v4(), true, window, cx)).into());
-            let terminal = view.downcast::<TerminalTab>().ok().expect("the terminal");
-            terminal.update(&mut vcx, |t, _| {
-                t.simulate(std::rc::Rc::new(|text: &str| {
-                    let (columns, cells) = page();
-                    Some(Gated::Ran(StatementResult {
-                        sql: text.into(),
-                        outcome: Outcome::Rows(ResultSet { columns, cells, truncated: false }),
-                        elapsed: Duration::ZERO,
-                        error_kind: None,
-                        note: None,
-                        kind: jnana_db::StatementKind::Read,
-                        warnings: 0,
-                        sent: None,
+            // Its 10 rows of 20, and 5 a result to compare with Activity.
+            for returned in [20, 5] {
+                let (view, pane, mut vcx) = beside(cx, |window, cx| cx.new(|cx| TerminalTab::new(Uuid::new_v4(), Uuid::new_v4(), true, window, cx)).into());
+                let terminal = view.downcast::<TerminalTab>().ok().expect("the terminal");
+                terminal.update(&mut vcx, |t, _| {
+                    t.simulate(std::rc::Rc::new(move |text: &str| {
+                        let (columns, mut cells) = page();
+                        cells.truncate(returned * columns.len());
+                        Some(Gated::Ran(StatementResult {
+                            sql: text.into(),
+                            outcome: Outcome::Rows(ResultSet { columns, cells, truncated: false }),
+                            elapsed: Duration::ZERO,
+                            error_kind: None,
+                            note: None,
+                            kind: jnana_db::StatementKind::Read,
+                            warnings: 0,
+                            sent: None,
+                        }))
                     }))
-                }))
-            });
-            for i in 0..n {
-                terminal.update_in(&mut vcx, |t, window, cx| t.submit(&ordered(i), window, cx));
-                vcx.run_until_parked();
-            }
-            for _ in 0..20 {
-                vcx.update(|window, cx| {
-                    window.render_frame(cx);
-                    window.simulate_next_frame(cx);
                 });
-                vcx.run_until_parked();
+                for i in 0..n {
+                    terminal.update_in(&mut vcx, |t, window, cx| t.submit(&ordered(i), window, cx));
+                    vcx.run_until_parked();
+                }
+                for _ in 0..20 {
+                    vcx.update(|window, cx| {
+                        window.render_frame(cx);
+                        window.simulate_next_frame(cx);
+                    });
+                    vcx.run_until_parked();
+                }
+                // The left half of the window is the Terminal's.
+                let at = vcx.update(|window, _| gpui_kit::point(window.viewport_size().width * 0.25, window.viewport_size().height * 0.5));
+                let (frames, grids) = (pane.read_with(&vcx, |p, _| p.renders), crate::grid_view::draws());
+                let (median, worst, [drawn, windows]) = time_wheel(
+                    &mut vcx,
+                    at,
+                    &|vcx| terminal.read_with(vcx, |t, _| f32::from(t.scroll_offsets_for_test(0).0.y)),
+                    &|vcx| [crate::grid_view::draws(), pane.read_with(vcx, |p, _| p.renders)],
+                );
+                let rows = returned.min(10);
+                eprintln!("{n} statements, Terminal tab ({rows} rows a result): median {median:.2} ms a step, worst {worst:.2} ms");
+                eprintln!(
+                    "    a step draws the window {:.2} times, grids {:.2}; the worst step drew {drawn} grids in {windows} window frames",
+                    (pane.read_with(&vcx, |p, _| p.renders) - frames) as f64 / 200.,
+                    (crate::grid_view::draws() - grids) as f64 / 200.,
+                );
             }
-            // The left half of the window is the Terminal's.
-            let at = vcx.update(|window, _| gpui_kit::point(window.viewport_size().width * 0.25, window.viewport_size().height * 0.5));
-            let (frames, grids) = (pane.read_with(&vcx, |p, _| p.renders), crate::grid_view::draws());
-            let (median, worst) = time_wheel(&mut vcx, at, &|vcx| terminal.read_with(vcx, |t, _| f32::from(t.scroll_offsets_for_test(0).0.y)));
-            eprintln!("{n} statements, Terminal tab (10 rows a result): median {median:.2} ms a step, worst {worst:.2} ms");
-            eprintln!(
-                "    a step draws the window {:.2} times, grids {:.2}",
-                (pane.read_with(&vcx, |p, _| p.renders) - frames) as f64 / 200.,
-                (crate::grid_view::draws() - grids) as f64 / 200.,
-            );
         }
 
         // What the build before 861fed50 did besides, for every block it
@@ -2929,6 +2959,62 @@ mod query_results {
         let most = pass(&mut vcx);
         assert_eq!(work(&vcx), first, "a second look colours and mounts nothing");
         assert!(most > 0 && most <= N / 2, "only blocks near the view are built: {most} of {N}");
+    }
+
+    /// A step in a long Activity draws the grids that show and no other,
+    /// and after a jump no grid on screen is an empty box.
+    #[gpui_kit::test]
+    fn a_long_activity_draws_the_grids_that_show(cx: &mut TestAppContext) {
+        const N: usize = 30;
+        let (tab, mut vcx) = file_tab(cx);
+        vcx.update(|_, cx| jnana_terminal::init(cx));
+        let seqs = log_statements(&tab, &mut vcx, N);
+        tab.update_in(&mut vcx, |t, window, cx| t.show_activity(window, cx));
+        settle_log(&tab, &mut vcx, N);
+        let at = tab.read_with(&vcx, |t, _| t.log.scroll.bounds().center());
+        vcx.simulate_mouse_move(at, None, gpui_kit::Modifiers::default());
+
+        // The grid boxes any of which shows.
+        let showing = |vcx: &mut VisualTestContext| {
+            let view = tab.read_with(vcx, |t, _| t.log.scroll.bounds());
+            vcx.update(|window, _| {
+                seqs.iter()
+                    .filter_map(|seq| window.try_find(SharedString::from(format!("log-{seq}-grid"))).map(|e| e.bounds()))
+                    .filter(|b| b.intersects(&view))
+                    .collect::<Vec<_>>()
+            })
+        };
+        let drawn_at = |drawn: &[gpui_kit::Bounds<gpui_kit::Pixels>], place: &gpui_kit::Bounds<gpui_kit::Pixels>| {
+            drawn.iter().any(|d| (d.origin.y - place.origin.y).abs() < gpui_kit::px(1.) && (d.origin.x - place.origin.x).abs() < gpui_kit::px(1.))
+        };
+
+        let view = tab.read_with(&vcx, |t, _| t.log.scroll.bounds());
+        for jump in ["the top", "the foot", "a page up", "a page up again", "a page down"] {
+            crate::grid_view::take_drawn();
+            match jump {
+                "the top" => tab.update(&mut vcx, |t, _| t.log.scroll.set_offset(gpui_kit::point(gpui_kit::px(0.), gpui_kit::px(0.)))),
+                "the foot" => tab.update(&mut vcx, |t, _| t.log.scroll.scroll_to_bottom()),
+                "a page down" => wheel(&mut vcx, at, -f32::from(view.size.height)),
+                _ => wheel(&mut vcx, at, f32::from(view.size.height)),
+            }
+            settle(&tab, &mut vcx);
+            let drawn = crate::grid_view::take_drawn();
+            let places = showing(&mut vcx);
+            assert!(!places.is_empty(), "{jump}: grids on screen");
+            for place in &places {
+                assert!(drawn_at(&drawn, place), "{jump}: an empty box at {place:?}");
+            }
+
+            // A small step, with every grid near the view already there.
+            let before = crate::grid_view::draws();
+            wheel(&mut vcx, at, if jump == "the top" { -2. } else { 2. });
+            let drawn = crate::grid_view::take_drawn();
+            let places = showing(&mut vcx);
+            for place in &places {
+                assert!(drawn_at(&drawn, place), "{jump}, a step: an empty box at {place:?}");
+            }
+            assert_eq!(crate::grid_view::draws() - before, places.len(), "{jump}: a step draws the grids that show, of {N}");
+        }
     }
 
     /// A long log draws only what is near the view and makes only the grids

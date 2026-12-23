@@ -306,7 +306,7 @@ impl BlockHead {
 
 impl RenderOnce for BlockHead {
     fn render(self, _: &mut Window, cx: &mut App) -> impl IntoElement {
-        let theme = cx.theme().clone();
+        let theme = cx.theme();
         let (name, reason) = (self.name, self.reason);
         let middle = match self.middle {
             Some(field) => field,
@@ -343,7 +343,7 @@ impl RenderOnce for BlockHead {
                     .into_any_element()
             }
         };
-        let first = prose_type(h_flex(), &theme)
+        let first = prose_type(h_flex(), theme)
             .id(self.id)
             .test_support()
             .w_full()
@@ -359,7 +359,7 @@ impl RenderOnce for BlockHead {
             .children(self.times)
             .children(self.outcome);
         let second = (!self.second.is_empty()).then(|| {
-            meta_type(h_flex(), &theme)
+            meta_type(h_flex(), theme)
                 .w_full()
                 .min_w_0()
                 .items_center()
@@ -427,10 +427,10 @@ impl BlockLine {
 
 impl RenderOnce for BlockLine {
     fn render(self, _: &mut Window, cx: &mut App) -> impl IntoElement {
-        let theme = cx.theme().clone();
+        let theme = cx.theme();
         let line = h_flex().id(self.id).test_support().aria_label(self.words.clone()).pt(rems(0.2667));
         let line = if self.labelled { line.role(Role::Label) } else { line };
-        let line = meta_type(line, &theme).when(self.indented, |d| d.w_full().pl(rems(1.25))).text_color(theme.muted_foreground);
+        let line = meta_type(line, theme).when(self.indented, |d| d.w_full().pl(rems(1.25))).text_color(theme.muted_foreground);
         if self.indented { line.child(div().min_w_0().whitespace_normal().child(self.words)) } else { line.child(self.words) }
     }
 }
@@ -468,9 +468,9 @@ impl StatementLines {
 
 impl RenderOnce for StatementLines {
     fn render(self, _: &mut Window, cx: &mut App) -> impl IntoElement {
-        let theme = cx.theme().clone();
-        let (size, height) = query_type(&theme);
-        let rule = rule_color(&theme);
+        let theme = cx.theme();
+        let (size, height) = query_type(theme);
+        let rule = rule_color(theme);
         // The ❯ is centred in the same 1 rem column as the head's who mark;
         // further lines keep an empty box, so every line's text starts on
         // the text line.
@@ -544,7 +544,7 @@ impl ResultBar {
 
 impl RenderOnce for ResultBar {
     fn render(self, _: &mut Window, cx: &mut App) -> impl IntoElement {
-        let theme = cx.theme().clone();
+        let theme = cx.theme();
         let (count, raw, on_view) = (self.count, self.raw, self.on_view);
         let text = div().text_xs().text_color(theme.muted_foreground);
         let shown = match self.count_id {
@@ -656,7 +656,7 @@ impl ShowAllLine {
 
 impl RenderOnce for ShowAllLine {
     fn render(self, _: &mut Window, cx: &mut App) -> impl IntoElement {
-        let theme = cx.theme().clone();
+        let theme = cx.theme();
         let on_click = self.on_click;
         h_flex()
             .id(self.id)
@@ -806,8 +806,8 @@ impl OutputSurface {
 
 impl RenderOnce for OutputSurface {
     fn render(self, _: &mut Window, cx: &mut App) -> impl IntoElement {
-        let theme = cx.theme().clone();
-        let (result_size, result_h) = result_type(&theme);
+        let theme = cx.theme();
+        let (result_size, result_h) = result_type(theme);
         let (tone, dashed, prose) = (self.tone, self.dashed, self.prose);
         let wide = self.wide && !prose;
         let (bg, line) = match tone {
@@ -933,7 +933,7 @@ impl BlockFrame {
 
 impl RenderOnce for BlockFrame {
     fn render(self, _: &mut Window, cx: &mut App) -> impl IntoElement {
-        let theme = cx.theme().clone();
+        let theme = cx.theme();
         let shown = v_flex().when(self.faded, |d| d.opacity(0.6)).children(self.content);
         let body = v_flex().flex_1().min_w_0().children(self.head.map(|h| div().pb(rems(0.2667)).child(h))).child(shown).children(self.after);
         let frame = h_flex()

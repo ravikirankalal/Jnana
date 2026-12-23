@@ -174,6 +174,7 @@ const COMPONENTS: &[(&str, &[&str])] = &[
     ("StatementLines::new", &["labelled"]),
     ("ResultBar::new", &["count_id", "less"]),
     ("GridBox::new", &[]),
+    ("WhenSeen::new", &["keep"]),
     ("NoRows::new", &[]),
     ("ShowAllLine::new", &["focus"]),
     ("ShowAllLine::less", &["focus"]),
