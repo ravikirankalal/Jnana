@@ -24,6 +24,7 @@
 //! - rows: the cells and their view order, sort, local filter, find, picked rows
 //! - columns: pins, hidden and moved columns, laying the table out, widths
 //! - editing: edit mode, typing into cells, deleted rows, the agent's marks
+//! - agent: whose each pending change is, and applying an agent's set of them
 //! - saved: what an applied Review does to the rows, and what is kept of them
 //! - tab_edit: Tab and Shift-Tab from the cell being typed into
 //! - header: a table tab's marked header and the column menu
@@ -72,6 +73,7 @@ use crate::formats::ResultRows;
 use crate::logic::{compare_cells, display_text, tsv_row};
 use crate::pins;
 
+mod agent;
 mod columns;
 mod delegate;
 #[cfg(test)]
@@ -87,6 +89,7 @@ pub(crate) use still::take_painted;
 pub(crate) use still::{StillGrid, Wake, barred, can_be_still, clamp_sideways, fixed_width, still_headers};
 pub(crate) use saved::SavedRowValues;
 use saved::SavedRows;
+use agent::AgentOwn;
 use columns::{Metrics, header_name_width, whole_pixels};
 use editing::{CellEditor, EditCell};
 #[cfg(test)]
@@ -230,10 +233,9 @@ pub struct ResultsGrid {
     saved: SavedRows,
     /// Data rows an agent marked (phase 9c): the agent's tint and bar (17l).
     marked: BTreeSet<usize>,
-    /// Cells (data row, data column) whose pending value an agent set
-    /// (17l): the agent's tint and bar until Review applies or discards
-    /// them, or the user types over them.
-    agent_cells: BTreeSet<(usize, usize)>,
+    /// Whose pending changes are an agent's (17l): its tint and bar until
+    /// Review applies or discards them, or the user types over them.
+    agent: AgentOwn,
     /// Why a table tab's result is empty (see [`EmptyNote`]).
     empty_note: Option<EmptyNote>,
     /// Whether an empty body draws the empty state at all (see
@@ -297,7 +299,7 @@ impl ResultsGrid {
             editor: None,
             saved: SavedRows::default(),
             marked: BTreeSet::new(),
-            agent_cells: BTreeSet::new(),
+            agent: AgentOwn::default(),
             empty_note: None,
             empty_state: true,
             on_request: None,

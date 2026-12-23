@@ -160,6 +160,10 @@ pub(crate) struct Collab {
     /// The step's full reference for Activity and history rows (17f): the
     /// session gets it with each of the agent's runs.
     pub code_step_ref: Option<jnana_db::CodeStepRef>,
+    /// Stops of an agent's sending, counted (`halt.rs`), and whether an
+    /// agent's statement is on its way here now.
+    pub halts: u64,
+    pub send_pending: bool,
 }
 
 /// The agent's input line.
@@ -510,6 +514,7 @@ impl TerminalTab {
         }
         let from_history = self.collab.line.as_ref().is_some_and(|l| l.from_history.is_some());
         self.collab.line = None;
+        self.collab.send_pending = false;
         let guest = guest.filter(|_| self.agent.is_none()).map(str::to_string);
         let mark = std::mem::take(&mut self.collab.mark);
         let approved_run = self.collab.approved_code_run.take().filter(|(s, _)| *s == step).map(|(_, run)| run);

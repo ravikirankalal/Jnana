@@ -298,9 +298,16 @@ impl UserSession {
                 keys.push((step.change, row_key.into_iter().collect()));
             }
         }
-        if let Outcome::Error(e) | Outcome::Unknown(e) = self.run_one("COMMIT", 0, Origin::User, gate::Source::Generated).await.outcome {
-            self.roll_back_edits().await;
-            anyhow::bail!(e);
+        match self.run_one("COMMIT", 0, Origin::User, gate::Source::Generated).await.outcome {
+            Outcome::Error(e) => {
+                self.roll_back_edits().await;
+                anyhow::bail!(e);
+            }
+            Outcome::Unknown(e) => {
+                self.roll_back_edits().await;
+                return Err(crate::CommitUnknown(e).into());
+            }
+            _ => {}
         }
         Ok(keys)
     }

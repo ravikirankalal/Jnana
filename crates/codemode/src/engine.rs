@@ -341,7 +341,7 @@ impl Engine {
             natives.set(
                 "search",
                 Function::new(ctx.clone(), move |query: String| -> String {
-                    ok_json(&serde_json::json!({ "results": api.search(&query) }))
+                    ok_json(&serde_json::json!(api.search(&query)))
                 })?,
             )?;
         }

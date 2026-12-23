@@ -348,7 +348,7 @@ fn search_and_describe_from_code() {
             const d = await codemode.describe("jnana.sleep");
             let missing;
             try { await codemode.describe("jnana.nope"); } catch (e) { missing = e.code; }
-            return { first: s.results[0].path, d, missing };
+            return { first: s[0].path, d, missing };
         }"#,
     );
     match f.outcome {

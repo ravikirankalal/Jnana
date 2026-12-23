@@ -1395,11 +1395,15 @@ mod pending_edits {
     #[gpui_kit::test]
     fn an_agent_edit_shows_in_rows_and_pending_changes_and_null_is_refused_for_not_null(cx: &mut TestAppContext) {
         let (_tab, controls, mut vcx) = editing(cx);
-        let refused = controls.update_in(&mut vcx, |c, window, cx| c.agent_edit(vec![(0, "email".into(), None)], window, cx));
-        assert_eq!(refused, Err("email is NOT NULL".to_string()));
+        let cell = |column: &str, value: Option<&str>| crate::AgentEdits {
+            cells: vec![(crate::RowRef::Shown(0), column.into(), value.map(str::to_string))],
+            ..Default::default()
+        };
+        let refused = controls.update_in(&mut vcx, |c, window, cx| c.agent_edit(cell("email", None), "Claude Code", window, cx));
+        assert_eq!(refused.map_err(|r| r.message), Err("email is NOT NULL".to_string()));
         assert_eq!(pending(&controls, &mut vcx), 0, "nothing was set");
-        let n = controls.update_in(&mut vcx, |c, window, cx| c.agent_edit(vec![(0, "EMAIL".into(), Some("new@x.org".into()))], window, cx));
-        assert_eq!(n, Ok(1));
+        let n = controls.update_in(&mut vcx, |c, window, cx| c.agent_edit(cell("EMAIL", Some("new@x.org")), "Claude Code", window, cx));
+        assert_eq!(n.map(|done| done.pending), Ok(1));
         let rows = controls.read_with(&vcx, |c, cx| c.agent_rows(10, cx)).expect("rows");
         assert_eq!(rows.columns, ["id", "email"]);
         assert_eq!(rows.types, ["int4", "text"]);

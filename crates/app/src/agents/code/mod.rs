@@ -30,6 +30,9 @@ pub mod run;
 pub(crate) use host::join_run;
 #[cfg(any(test, feature = "test-support"))]
 pub(crate) use host::record_saved_step;
+pub(crate) use host::step_ref_of;
+#[cfg(any(test, feature = "test-support"))]
+pub(crate) use host::did_nothing;
 
 mod ending;
 mod status;
@@ -106,14 +109,14 @@ pub fn is_offered(name: &str) -> bool {
 fn schema() -> Value {
     json!({
         "name": "codemode",
-        "description": "Runs JavaScript in Jnana's sandbox: write an async arrow function, `async () => { …; return value; }`. Globals: `jnana` (one function per Jnana tool: jnana.run, jnana.search_objects, …, same arguments and answers; a refusal throws JnanaError with code, message and hint) and `codemode` (codemode.search(words) finds functions, codemode.describe(\"jnana.run\") gives their TypeScript types; codemode.save/run/list keep code for reuse). Put the queries for one task in one call, even when one depends on another: your code can read a query's rows and pass values into the next. Every SQL statement shows in the user's terminal with your reason and goes through their approvals; a step that waits for the user pauses the code. No network, files or timers. Answers completed (result, the value you return), completed_with_errors (the code ran to its end but some of its steps failed or were refused: failed counts them, message gives the first error, steps.not_done each one), failed (every step failed or was refused, same fields), completed_with_cancels (the code ran to its end, but the user cancelled some of its steps with Esc or Cancel: cancelled counts them, steps.not_done lists each with ended \"cancelled\"; that is the user's choice, not your error), paused (the run goes on: wait { run }), error or stopped, with steps counted and what did not run.",
+        "description": "Runs JavaScript in Jnana's sandbox: write an async arrow function, `async () => { …; return value; }`. Globals: `jnana` (one function per Jnana tool: jnana.run, jnana.search_objects, …, same arguments and answers; not `batch`, code does that. A call that did nothing throws JnanaError with code, message and hint: refused, declined, needs_user, not_connected, reconnecting, no_answer, not_run, incomplete. One under way answers status running, pending, reviewing or waiting_for_connection: check status before reading rows. The user's Esc or Cancel comes back as the answer) and `codemode` (codemode.search(words) finds functions, codemode.describe(\"jnana.run\") gives their TypeScript types; codemode.save/run/list keep code for reuse). Put the queries for one task in one call, even when one depends on another: your code can read a query's rows and pass values into the next. Every SQL statement shows in the user's terminal with your reason and goes through their approvals; a step that waits for the user pauses the code. No network, files or timers. Answers completed (result, the value you return), completed_with_errors (the code ran to its end but some of its steps failed or were refused: failed counts them, message gives the first error, steps.not_done each one), failed (every step failed or was refused, same fields), completed_with_cancels (the code ran to its end, but the user cancelled some of its steps with Esc or Cancel: cancelled counts them, steps.not_done lists each with ended \"cancelled\"; that is the user's choice, not your error), paused (the run goes on: wait { run }), error or stopped, with steps counted and what did not run.",
         "inputSchema": {
             "type": "object",
             "properties": {
                 "code": { "type": "string", "description": "An async arrow function in plain JavaScript (not TypeScript)." },
                 "reason": { "type": "string", "description": "One sentence the user reads on the strip, the Agent page and Activity; every step of the run carries it." },
                 "terminal": { "type": ["integer", "string"], "description": "The run's home terminal (t1), where its state shows. Default: your terminal in front." },
-                "wait_s": { "type": "integer", "description": "How long to wait before answering paused (default 120). The run goes on after that." },
+                "wait_ms": { "type": "integer", "description": "How long to wait before answering paused (default 120000). The run goes on after that." },
             },
             "required": ["code", "reason"],
         },
@@ -135,7 +138,7 @@ pub fn offered_tools() -> Vec<Value> {
             let what = if name == "wait" { "A code run (c3) to wait for again: answers like codemode." } else { "A code run (c3) to stop: its running statement is cancelled and the rest does not run." };
             props.insert("run".into(), json!({ "type": "string", "description": what }));
             if name == "wait" {
-                props.insert("wait_s".into(), json!({ "type": "integer", "description": "With run: how long to wait before answering paused again (default 120)." }));
+                props.insert("wait_ms".into(), json!({ "type": "integer", "description": "How long to wait (default 120000)." }));
             }
         }
         // Live QA, Phase 17: wait required `request`, so a client that
@@ -166,14 +169,20 @@ fn api() -> &'static Api {
                 }
                 let description = t.get("description").and_then(Value::as_str).unwrap_or("").to_string();
                 let schema = t.get("inputSchema").cloned().unwrap_or_else(|| json!({ "type": "object" }));
-                Some(ToolSpec::new(name, description, schema))
+                let answer = super::answers::schema(&name);
+                let spec = ToolSpec::new(name, description, schema);
+                Some(match answer {
+                    Some(answer) => spec.returns(answer),
+                    None => spec,
+                })
             })
             .collect();
         // Code written for the removed dry_run gets its answer from the tool
-        // dispatcher, not a "not a function" error that hides why.
-        specs.push(ToolSpec::new("dry_run", format!("Removed. {}", super::tools::DRY_RUN_REMOVED), json!({ "type": "object" })));
-        specs.push(ToolSpec::new("set_autocommit", format!("Removed. {}", super::tools::NO_AUTOCOMMIT), json!({ "type": "object" })));
-        Api::new(specs)
+        // dispatcher, not a "not a function" error that hides why; neither is
+        // listed or found.
+        specs.push(ToolSpec::new("dry_run", format!("Removed. {}", super::tools::DRY_RUN_REMOVED), json!({ "type": "object" })).hidden());
+        specs.push(ToolSpec::new("set_autocommit", format!("Removed. {}", super::tools::NO_AUTOCOMMIT), json!({ "type": "object" })).hidden());
+        Api::new(specs).with_guides(super::guides::all())
     })
 }
 
@@ -258,14 +267,26 @@ pub(super) async fn intercept(client: ClientId, tool: &str, args: &Value, t: &Ta
                 // The agent stopped its own run (QA run 24: stored as
                 // Agent, the head read "the agent left").
                 cx.update(|cx| stop_run(id, StoppedBy::AgentStopped, cx));
-                Some(Ok(wait_answer(id, Duration::from_secs(5), cx).await))
+                // What was already sent: give its server a moment to say
+                // how it ended, then answer with what really happened.
+                let begun = Instant::now();
+                while cx.update(|cx| ending::handed_over_running(id, cx)) && begun.elapsed() < Duration::from_secs(5) {
+                    super::tools::sleep(cx, host::TICK).await;
+                }
+                let mut answer = wait_answer(id, Duration::from_secs(5), cx).await;
+                cx.update(|cx| ending::say_after_stop(&mut answer, id, cx));
+                Some(Ok(answer))
             } else {
-                let wait = Duration::from_secs(args.get("wait_s").and_then(Value::as_u64).unwrap_or(WAIT_S).min(MAX_WAIT_S));
-                Some(Ok(wait_answer(id, wait, cx).await))
+                Some(Ok(wait_answer(id, run_wait(args), cx).await))
             }
         }
         _ => None,
     }
+}
+
+/// How long to wait for a run: `wait_ms` (or `wait_s`), 120 s by default.
+fn run_wait(args: &Value) -> Duration {
+    Duration::from_millis(super::hold::given_wait_ms(args).unwrap_or(WAIT_S * 1000).min(MAX_WAIT_S * 1000))
 }
 
 /// The run `args.run` names, one of this session's.
@@ -290,7 +311,7 @@ fn run_arg(client: ClientId, args: &Value, cx: &mut AsyncApp) -> Result<CodeRunI
 async fn codemode(client: ClientId, args: &Value, t: &Target, cx: &mut AsyncApp) -> Res {
     let code = str_arg(args, "code").map(str::trim).filter(|c| !c.is_empty()).ok_or_else(|| bad_args("code", "code is required: an async arrow function, async () => { … }"))?.to_string();
     let reason = str_arg(args, "reason").map(str::trim).filter(|r| !r.is_empty()).ok_or_else(|| bad_args("reason", "reason is required: one sentence the user reads"))?.to_string();
-    let wait = Duration::from_secs(args.get("wait_s").and_then(Value::as_u64).unwrap_or(WAIT_S).min(MAX_WAIT_S));
+    let wait = run_wait(args);
     let (token, client_name, agent) = cx.update(|cx| {
         let hub = Hub::try_global(cx).ok_or_else(client_gone)?;
         let h = hub.read(cx);
@@ -338,6 +359,7 @@ async fn codemode(client: ClientId, args: &Value, t: &Target, cx: &mut AsyncApp)
             ended: None,
             answered_late: false,
             stopping: None,
+            handed_over: Vec::new(),
             connections,
             home: home.as_ref().map(|h| h.downgrade()),
             terminals: Vec::new(),
@@ -1055,6 +1077,6 @@ mod tests {
         assert!(wait.pointer("/inputSchema/required").is_none(), "neither argument is required alone");
         assert!(wait.pointer("/inputSchema/properties/run").is_some());
         assert!(wait.pointer("/inputSchema/properties/request").is_some());
-        assert!(wait.pointer("/inputSchema/properties/wait_s").is_some());
+        assert!(wait.pointer("/inputSchema/properties/wait_ms").is_some(), "one unit everywhere; wait_s still works");
     }
 }

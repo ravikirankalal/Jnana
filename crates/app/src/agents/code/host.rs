@@ -92,6 +92,28 @@ fn joined_reason(run: &str, step: Option<&str>) -> String {
 }
 
 #[cfg(test)]
+mod did_nothing_tests {
+    use super::did_nothing;
+    use serde_json::json;
+
+    #[test]
+    fn a_call_that_did_nothing_is_thrown_and_one_under_way_is_not() {
+        for status in ["needs_user", "not_connected", "reconnecting", "no_answer", "not_run", "incomplete"] {
+            assert_eq!(did_nothing(&json!({ "status": status })).map(|(code, _)| code), Some(status));
+        }
+        for answer in [
+            json!({ "status": "running" }),
+            json!({ "status": "reviewing" }),
+            json!({ "status": "needs_user", "request": "r1", "pending": true }),
+            json!({ "status": "incomplete", "blocks": [{ "status": "ok" }] }),
+            json!({ "rows": [] }),
+        ] {
+            assert!(did_nothing(&answer).is_none(), "{answer}");
+        }
+    }
+}
+
+#[cfg(test)]
 mod reason_tests {
     use super::joined_reason;
 
@@ -254,7 +276,44 @@ async fn one_step(client: ClientId, id: CodeRunId, n: u32, tool: &str, mut args:
     {
         return Err(HostError::new(code, message).data(v.clone()));
     }
+    // So does a call that did nothing: its answer has no rows for the code
+    // to read, and reading on would be a TypeError.
+    if let Ok(v) = &result
+        && let Some((code, message)) = did_nothing(v)
+    {
+        let mut e = HostError::new(code, message).data(v.clone());
+        if code == "needs_user" {
+            e = e.hint("call again once the user has answered in Jnana");
+        }
+        return Err(e);
+    }
     result.map_err(host_error)
+}
+
+/// The code and message of an answer saying nothing of the call happened:
+/// the user is deciding (`needs_user` with nothing to collect), no
+/// connection (`not_connected`, `reconnecting`), no answer, not run, or SQL
+/// with no terminator. `None` for results, for what is under way (`running`,
+/// `pending`, `reviewing`, `waiting_for_connection`: the code checks
+/// `status`), for the user's own cancel, and when any statement ran.
+pub(crate) fn did_nothing(v: &Value) -> Option<(&'static str, String)> {
+    let status = v.get("status").and_then(Value::as_str).unwrap_or_default();
+    let code = match status {
+        "needs_user" if held_unrun(v) || (v.get("request").is_none() && v.get("pending") != Some(&json!(true))) => "needs_user",
+        "not_connected" => "not_connected",
+        "reconnecting" => "reconnecting",
+        "no_answer" => "no_answer",
+        "not_run" => "not_run",
+        "incomplete" => "incomplete",
+        _ => return None,
+    };
+    let ran = |b: &Value| matches!(b.get("status").and_then(Value::as_str), Some("ok" | "done" | "running"));
+    let blocks = v.get("blocks").and_then(Value::as_array).into_iter().flatten().chain(v.get("statements").and_then(Value::as_array).into_iter().flatten());
+    if blocks.into_iter().any(ran) {
+        return None;
+    }
+    let message = v.get("message").and_then(Value::as_str).unwrap_or("Nothing of this call happened.");
+    Some((code, message.to_string()))
 }
 
 /// The JnanaError a step that answered (rather than erred) throws: `declined`
@@ -400,6 +459,17 @@ fn tag_tabs(client: ClientId, id: CodeRunId, n: u32, tool: &str, sha: String, sa
             }
         }
     });
+}
+
+/// The code run and step a call with `args` comes from, for the rows of a
+/// run in a tab the step itself opens.
+pub(crate) fn step_ref_of(args: &Value, cx: &gpui_kit::App) -> Option<CodeStepRef> {
+    let step = args.get("_code_step")?;
+    let id = CodeRunId::parse(step.get("run")?.as_str()?)?;
+    let n = step.get("n")?.as_u64()? as u32;
+    let runs = CodeRuns::try_global(cx)?;
+    let sha = CodeSha::parse(&runs.read(cx).get(id)?.sha)?;
+    Some(CodeStepRef { run: id, step: n, sha, saved: None })
 }
 
 /// Run 8: a code run's step works in `tab`, a terminal of the user's (a

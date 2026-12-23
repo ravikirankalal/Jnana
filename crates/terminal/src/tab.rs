@@ -42,6 +42,7 @@ mod approval;
 mod code_run;
 mod collab;
 mod gate;
+mod halt;
 mod identity;
 mod input;
 mod last_agent;

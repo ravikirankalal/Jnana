@@ -63,16 +63,93 @@ pub enum PendingKind {
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct PendingChange {
     pub kind: PendingKind,
-    /// The view row (0-based, as `agent_rows` numbers them); new rows
-    /// follow the shown ones. `None` for a deleted row that the local
-    /// filter hides.
+    /// The view row (0-based, as `agent_rows` numbers them). `None` for a
+    /// new row, and for a deleted row that the local filter hides.
     pub row: Option<usize>,
-    /// The column; `None` for a deleted row.
+    /// A new row's own number (`new1`…), which never shifts.
+    pub new_row: Option<usize>,
+    /// The column; `None` for a deleted row and for a new row with no
+    /// value set.
     pub column: Option<String>,
     /// The value fetched (`None` is NULL).
     pub old: Option<String>,
     /// The value that would be written (`None` is NULL).
     pub new: Option<String>,
+    /// The agent whose change it is; `None`: the user's.
+    pub by: Option<String>,
+}
+
+/// A row an agent names: a shown one by its number, or a new one by its own.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
+pub enum RowRef {
+    Shown(usize),
+    New(usize),
+}
+
+/// What one call of an agent changes, applied whole or not at all.
+#[derive(Debug, Clone, Default)]
+pub struct AgentEdits {
+    /// (row, column, value; `None` is NULL).
+    pub cells: Vec<(RowRef, String, Option<String>)>,
+    /// New rows: each its (column, value) pairs.
+    pub add: Vec<Vec<(String, Option<String>)>>,
+    /// Shown rows to mark for deletion.
+    pub delete: Vec<usize>,
+    /// The agent's own deletions and new rows to take back.
+    pub undo: Vec<RowRef>,
+}
+
+/// Why none of a call's changes was made.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct AgentEditRefusal {
+    /// It would have touched the user's (or another agent's) own changes.
+    pub users: bool,
+    pub message: String,
+}
+
+/// What a call's changes left.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct AgentEdited {
+    /// Changed rows waiting.
+    pub pending: usize,
+    /// The numbers of the rows this call added.
+    pub added: Vec<usize>,
+}
+
+/// A row an Apply added.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct AddedRow {
+    /// The number it had while it waited.
+    pub new_row: usize,
+    /// The view row it is at now.
+    pub row: Option<usize>,
+    /// Its primary key, (column, value); `None` while the server's is not
+    /// known.
+    pub key: Option<Vec<(String, Option<String>)>>,
+}
+
+/// What a saved grid holds that the table query would not: nothing of it is
+/// set until an Apply.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct AfterSave {
+    /// The line under the rows, when something is not as the query would
+    /// show it.
+    pub message: Option<String>,
+    pub no_longer_match: Vec<usize>,
+    pub may_be_out_of_order: Vec<usize>,
+    pub not_found: Vec<usize>,
+    pub shows_typed: Vec<usize>,
+    pub cannot_edit: Vec<usize>,
+    /// The numbers the deleted rows had (the rows after them moved up).
+    pub deleted: Vec<usize>,
+    pub added: Vec<AddedRow>,
+}
+
+impl AfterSave {
+    /// Whether the rows on show are not what the table query would return.
+    pub fn differs(&self) -> bool {
+        self.message.is_some()
+    }
 }
 
 /// The refusal of NULL in a NOT NULL column: "email is NOT NULL".
@@ -202,7 +279,9 @@ impl ResultsControls {
         // leaving more to page through is the paging line's.
         let still_loading = g.fetch() == Fetch::Arriving || self.is_paging();
         let stopped_early = g.fetch() == Fetch::Stopped;
-        let truncated = g.truncated() || still_loading || self.shows_paging();
+        // What the tab knows of the server, not the limit's size: after Load
+        // all nothing is left; rows held back behind a new row may be.
+        let truncated = g.truncated() || still_loading || self.shown.as_ref().is_some_and(|s| s.has_more);
         Some(TableRows { columns, types, keys, not_null, rows, pending, shown, truncated, still_loading, stopped_early, empty })
     }
 
@@ -222,21 +301,74 @@ impl ResultsControls {
             out.push(PendingChange {
                 kind: PendingKind::Update,
                 row: g.view_row(row),
+                new_row: None,
                 column: name(c),
                 old: g.cell(row, c).map(str::to_string),
                 new: new.clone(),
+                by: g.cell_owner(row, c).map(str::to_string),
             });
         }
         for row in session.deleted_rows() {
-            out.push(PendingChange { kind: PendingKind::Delete, row: g.view_row(row), column: None, old: None, new: None });
+            let by = g.delete_owner(row).map(str::to_string);
+            out.push(PendingChange { kind: PendingKind::Delete, row: g.view_row(row), new_row: None, column: None, old: None, new: None, by });
         }
-        let first_new = g.row_count();
         for ix in 0..session.new_rows() {
-            for (c, value) in session.new_row_values(ix) {
-                out.push(PendingChange { kind: PendingKind::Insert, row: Some(first_new + ix), column: name(c), old: None, new: value.clone() });
+            let Some(id) = session.new_id(ix) else { continue };
+            let insert = |column: Option<usize>, new: Option<String>| PendingChange {
+                kind: PendingKind::Insert,
+                row: None,
+                new_row: Some(id),
+                column: column.and_then(name),
+                old: None,
+                new,
+                by: g.new_owner(id, column).map(str::to_string),
+            };
+            let before = out.len();
+            out.extend(session.new_row_values(ix).map(|(c, value)| insert(Some(c), value.clone())));
+            // An empty new row waits too: it is one of the changes counted.
+            if out.len() == before {
+                out.push(insert(None, None));
             }
         }
         out
+    }
+
+    /// What the grid holds after an Apply that the table query would not
+    /// (`None` before any, and once the query runs again).
+    pub fn agent_after_save(&self, cx: &App) -> Option<AfterSave> {
+        let saved = self.saved_report.as_ref()?;
+        let grid = self.grid()?;
+        let g = grid.read(cx).delegate();
+        let [no_longer_match, may_be_out_of_order, not_found, shows_typed, cannot_edit] = g.saved_row_lists();
+        Some(AfterSave {
+            message: self.saved_words(cx),
+            no_longer_match,
+            may_be_out_of_order,
+            not_found,
+            shows_typed,
+            cannot_edit,
+            deleted: saved.deleted.clone(),
+            added: saved.added.clone(),
+        })
+    }
+
+    /// Whether the user is typing in one of the grid's cells now.
+    pub fn agent_user_typing(&self, cx: &App) -> bool {
+        self.grid().is_some_and(|g| g.read(cx).delegate().is_typing())
+    }
+
+    /// Whether a Review of this grid is open now.
+    pub fn agent_reviewing(&self) -> bool {
+        self.review.is_some()
+    }
+
+    /// How the Review an agent asked for ended or failed, once: `None` when
+    /// there is nothing it wasn't told.
+    pub fn agent_take_review(&mut self) -> Option<crate::ReviewOutcome> {
+        if !std::mem::take(&mut self.agent_untold) {
+            return None;
+        }
+        self.last_review.clone()
     }
 
     /// How the last Review ended (see [`crate::ReviewOutcome`]).
@@ -249,6 +381,10 @@ impl ResultsControls {
         if let Some((by, _)) = self.agent_note.as_mut().filter(|(by, _)| by == old) {
             *by = new.to_string();
             cx.notify();
+        }
+        // Its pending changes stay its own.
+        if let Some(grid) = self.grid() {
+            grid.update(cx, |t, _| t.delegate_mut().rename_agent_changes(old, new));
         }
     }
 
@@ -272,47 +408,46 @@ impl ResultsControls {
         Ok(())
     }
 
-    /// Sets cells (shown row, column, value; `None` is NULL) as unsaved
-    /// edits, turning edit mode on. The count of changes waiting.
-    pub fn agent_edit(&mut self, cells: Vec<(usize, String, Option<String>)>, window: &mut Window, cx: &mut Context<Self>) -> Result<usize, String> {
+    /// Makes `edits` as `by`'s unsaved changes (cells, new rows, deletions,
+    /// take-backs), all or none, turning edit mode on.
+    pub fn agent_edit(&mut self, edits: AgentEdits, by: &str, window: &mut Window, cx: &mut Context<Self>) -> Result<AgentEdited, AgentEditRefusal> {
+        let refuse = |message: String| AgentEditRefusal { users: false, message };
         match self.edit_availability(cx) {
             EditAvailability::Enabled => {}
-            EditAvailability::Disabled(why) | EditAvailability::FromQuery(why) => return Err(why.to_string()),
-            EditAvailability::Hidden => return Err("not a table tab".into()),
+            EditAvailability::Disabled(why) | EditAvailability::FromQuery(why) => return Err(refuse(why.to_string())),
+            EditAvailability::Hidden => return Err(refuse("not a table tab".into())),
         }
-        if !self.editing {
+        let was_editing = self.editing;
+        if !was_editing {
             self.editing = true;
             self.start_editing(window, cx);
         }
-        let grid = self.grid().ok_or("the tab shows no rows yet")?;
-        let shown = grid.read(cx).delegate().row_count();
-        let columns: Vec<String> = grid.read(cx).delegate().columns().iter().map(|c| c.name.clone()).collect();
-        let not_null: Vec<String> = match &self.meta {
-            super::TableMeta::Ready { not_null, .. } => not_null.clone(),
-            _ => Vec::new(),
+        let Some(grid) = self.grid() else { return Err(refuse("the tab shows no rows yet".into())) };
+        let (not_null, required) = match &self.meta {
+            super::TableMeta::Ready { not_null, required, .. } => (not_null.clone(), required.clone()),
+            _ => Default::default(),
         };
-        let mut resolved = Vec::new();
-        for (row, column, value) in cells {
-            if row >= shown {
-                return Err(format!("the tab shows {shown} rows; row {row} is past them (rows are 0-based)"));
-            }
-            let c = columns.iter().position(|n| n.eq_ignore_ascii_case(&column)).ok_or_else(|| format!("no column {column} in the table"))?;
-            if grid.read(cx).delegate().is_locked_row(row) {
-                return Err(format!("row {row} was saved but its key or values aren't known: run the table query before editing it"));
-            }
-            if value.is_none() && not_null.iter().any(|n| n.eq_ignore_ascii_case(&columns[c])) {
-                return Err(not_null_error(&columns[c]));
-            }
-            resolved.push((row, c, value));
-        }
-        grid.update(cx, |t, cx| {
-            for (row, c, value) in resolved {
-                t.delegate_mut().set_agent_cell_value(row, c, value);
-            }
+        let result = grid.update(cx, |t, cx| {
+            let added = t.delegate_mut().agent_apply(edits, by, &not_null, &required);
             cx.notify();
+            added
         });
-        cx.notify();
-        Ok(self.pending_changes(cx))
+        match result {
+            Ok(added) => {
+                // New changes: an earlier Review's answer is not about them.
+                self.agent_asked = false;
+                self.agent_untold = false;
+                cx.notify();
+                Ok(AgentEdited { pending: self.pending_changes(cx), added })
+            }
+            Err(refusal) => {
+                // Edit mode came on for this call alone: off again.
+                if !was_editing {
+                    self.stop_editing(cx);
+                }
+                Err(refusal)
+            }
+        }
     }
 
     /// Unsaved changes in the grid.
@@ -320,12 +455,23 @@ impl ResultsControls {
         self.pending_changes(cx)
     }
 
-    /// Opens Review for the user, who applies the changes (or not).
+    /// Opens Review for the user, who applies the changes (or not). One
+    /// already open (theirs or the agent's) is waited on, never opened again.
     pub fn agent_review(&mut self, window: &mut Window, cx: &mut Context<Self>) -> Result<(), String> {
+        if self.review.is_some() {
+            // An Apply that already failed there is told now.
+            let failed = self.last_review.as_ref().is_some_and(|r| r.outcome == crate::ReviewResult::ApplyFailed);
+            if !self.agent_asked && failed {
+                self.agent_untold = true;
+            }
+            self.agent_asked = true;
+            return Ok(());
+        }
         if self.pending_changes(cx) == 0 {
             return Err("there are no unsaved changes to review".into());
         }
         self.review(window, cx);
+        self.agent_asked = true;
         Ok(())
     }
 

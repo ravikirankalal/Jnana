@@ -76,7 +76,9 @@ mod query_bar;
 mod render;
 mod saved;
 mod views_ui;
-pub use agent::{AgentFilter, PendingChange, PendingKind, TableRows, filter_op, not_null_error};
+pub use agent::{
+    AddedRow, AfterSave, AgentEditRefusal, AgentEdited, AgentEdits, AgentFilter, PendingChange, PendingKind, RowRef, TableRows, filter_op, not_null_error,
+};
 pub use edit_check::EditAvailability;
 use edit_check::TableMeta;
 use filter_panel::{FilterPanel, FilterPanelEvent};
@@ -194,6 +196,12 @@ pub struct ResultsControls {
     sql_shown: Option<(TableQuery, SharedString)>,
     /// How the last Review ended.
     last_review: Option<ReviewOutcome>,
+    /// Why the pending changes' last Apply failed, until they are written.
+    apply_failure: Option<edit::ApplyFailure>,
+    /// An agent asked for the Review open now (or waits on it), and whether
+    /// how it ended (or failed) is still to be told to it.
+    agent_asked: bool,
+    agent_untold: bool,
     meta: TableMeta,
     shown: Option<Shown>,
     /// Edit mode is on (it stays on across a re-run of the table query).
@@ -208,6 +216,8 @@ pub struct ResultsControls {
     reviewed: Option<(WeakEntity<TableState<ResultsGrid>>, EditSession)>,
     /// Why the last saved rows weren't read back.
     unread: Option<SharedString>,
+    /// What the last Apply did to the grid's rows, until the query runs.
+    saved_report: Option<saved::SavedReport>,
     /// A saved new row's key isn't known: nothing is paged past it.
     unkeyed: bool,
     /// The last edit check was replaced in the metadata queue by another
@@ -261,6 +271,9 @@ impl ResultsControls {
             query_open: false,
             sql_shown: None,
             last_review: None,
+            apply_failure: None,
+            agent_asked: false,
+            agent_untold: false,
             meta: TableMeta::Unknown,
             shown: None,
             editing: false,
@@ -271,6 +284,7 @@ impl ResultsControls {
             review: None,
             reviewed: None,
             unread: None,
+            saved_report: None,
             unkeyed: false,
             meta_superseded: false,
             agent_note: None,
@@ -512,6 +526,7 @@ impl ResultsControls {
         self.paging = None;
         self.unread = None;
         self.unkeyed = false;
+        self.saved_report = None;
         // Your own results end edit mode (`allow_user_run` asked first).
         if !from_table {
             self.editing = false;

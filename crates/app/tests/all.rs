@@ -14,6 +14,10 @@ mod agent_page;
 mod agent_prefs;
 #[cfg(unix)]
 mod agent_state;
+#[cfg(unix)]
+mod agent_stop;
+#[cfg(unix)]
+mod agent_tables;
 mod batch_c;
 mod clear_history;
 mod cli;

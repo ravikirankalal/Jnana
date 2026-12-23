@@ -37,11 +37,25 @@ pub struct EditSession {
     deleted: BTreeSet<usize>,
     /// New rows: column → value; a column left out takes its default.
     inserts: Vec<BTreeMap<usize, Option<String>>>,
+    /// Each new row's own number (`new1`, `new2`…), beside `inserts`: never
+    /// reused, so an agent's names for them don't shift.
+    new_ids: Vec<usize>,
+    last_new_id: usize,
 }
 
 impl EditSession {
     pub fn new(target: TableRef, key_columns: Vec<usize>) -> Self {
-        Self { target, key_columns, updates: BTreeMap::new(), deleted: BTreeSet::new(), inserts: Vec::new() }
+        Self { target, key_columns, updates: BTreeMap::new(), deleted: BTreeSet::new(), inserts: Vec::new(), new_ids: Vec::new(), last_new_id: 0 }
+    }
+
+    /// New row `ix`'s own number.
+    pub fn new_id(&self, ix: usize) -> Option<usize> {
+        self.new_ids.get(ix).copied()
+    }
+
+    /// The new row numbered `id`, if it still waits.
+    pub fn new_index(&self, id: usize) -> Option<usize> {
+        self.new_ids.iter().position(|x| *x == id)
     }
 
     pub fn target(&self) -> &TableRef {
@@ -105,12 +119,15 @@ impl EditSession {
     /// Adds an empty new row (every column at its default); returns its index.
     pub fn add_row(&mut self) -> usize {
         self.inserts.push(BTreeMap::new());
+        self.last_new_id += 1;
+        self.new_ids.push(self.last_new_id);
         self.inserts.len() - 1
     }
 
     pub fn remove_new_row(&mut self, ix: usize) {
         if ix < self.inserts.len() {
             self.inserts.remove(ix);
+            self.new_ids.remove(ix);
         }
     }
 
@@ -148,6 +165,7 @@ impl EditSession {
         self.updates.clear();
         self.deleted.clear();
         self.inserts.clear();
+        self.new_ids.clear();
     }
 
     /// The changes for [`jnana_db::Connection::apply_edits`]; `key_of` gives
@@ -224,6 +242,17 @@ pub enum ReviewResult {
     Discarded,
     /// Review closed without applying; the changes stay pending.
     Cancelled,
+    /// The user pressed Apply and it failed; Review is still open.
+    ApplyFailed,
+}
+
+/// Why the last Apply wrote nothing, or may have.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct ApplyFailure {
+    /// The server's words.
+    pub error: String,
+    /// The COMMIT's outcome is unknown: it may or may not have been written.
+    pub unknown: bool,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -232,11 +261,14 @@ pub struct ReviewOutcome {
     pub at: chrono::DateTime<chrono::Local>,
     /// Changed rows written (Applied), else 0.
     pub rows_written: usize,
+    /// The failed Apply these changes are still waiting after (kept when the
+    /// user then cancels or discards).
+    pub failure: Option<ApplyFailure>,
 }
 
 impl ReviewOutcome {
     pub fn new(outcome: ReviewResult, rows_written: usize) -> Self {
-        Self { outcome, at: chrono::Local::now(), rows_written }
+        Self { outcome, at: chrono::Local::now(), rows_written, failure: None }
     }
 }
 
@@ -266,6 +298,8 @@ pub struct ReviewPanel {
     copied: Option<Task<()>>,
     applying: bool,
     error: Option<SharedString>,
+    /// The error is of a COMMIT whose outcome never came.
+    unknown: bool,
     /// The SQL box's text width, measured each frame: long lines wrap to
     /// it with a hanging indent (ReviewBinds). Zero until first drawn.
     sql_width: std::rc::Rc<std::cell::Cell<gpui_kit::Pixels>>,
@@ -290,6 +324,7 @@ impl ReviewPanel {
             copied: None,
             applying: false,
             error: None,
+            unknown: false,
             sql_width: Default::default(),
         }
     }
@@ -356,9 +391,17 @@ impl ReviewPanel {
         cx.notify();
     }
 
+    /// The error of an Apply whose COMMIT's outcome never came: the box says
+    /// unknown, never that nothing changed.
+    pub fn set_unknown(&mut self, error: impl Into<SharedString>, cx: &mut Context<Self>) {
+        self.set_error(error, cx);
+        self.unknown = true;
+    }
+
     /// The server's error after everything was rolled back.
     pub fn set_error(&mut self, error: impl Into<SharedString>, cx: &mut Context<Self>) {
         self.applying = false;
+        self.unknown = false;
         let error: SharedString = error.into();
         // Not PostgreSQL's "POSITION: n" line (it is for locating, not reading).
         self.error = Some(jnana_db::error::without_position(&error).into_owned().into());
@@ -561,7 +604,7 @@ impl Render for ReviewPanel {
                                 .gap_2()
                                 .font_weight(FontWeight::MEDIUM)
                                 .child(Icon::new(AppIcon::Error).small())
-                                .child("Rolled back. Nothing was changed."),
+                                .child(if self.unknown { "Outcome unknown. Check the data first." } else { "Rolled back. Nothing was changed." }),
                         )
                         .child(
                             div()

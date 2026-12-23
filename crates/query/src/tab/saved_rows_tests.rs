@@ -53,7 +53,8 @@ fn shown(controls: &Entity<ResultsControls>, vcx: &mut VisualTestContext) -> Vec
 }
 
 fn edit(controls: &Entity<ResultsControls>, vcx: &mut VisualTestContext, row: usize, column: &str, value: &str) -> Result<usize, String> {
-    controls.update_in(vcx, |c, window, cx| c.agent_edit(vec![(row, column.into(), Some(value.into()))], window, cx))
+    let edits = crate::AgentEdits { cells: vec![(crate::RowRef::Shown(row), column.into(), Some(value.into()))], ..Default::default() };
+    controls.update_in(vcx, |c, window, cx| c.agent_edit(edits, "Claude Code", window, cx)).map(|done| done.pending).map_err(|r| r.message)
 }
 
 fn saved(change: usize, id: &str, name: &str, note: &str) -> SavedRow {

@@ -21,6 +21,8 @@ pub(super) struct SavedRows {
     off_sort: BTreeSet<usize>,
     /// Rows the read back didn't find under their key.
     missing: BTreeSet<usize>,
+    /// Rows showing what was typed, not what the server holds.
+    typed: BTreeSet<usize>,
     /// Rows that can't be edited: their key or values aren't known.
     locked: BTreeSet<usize>,
     /// Rows updated or added since the fetch: a next page overlaps the rows
@@ -87,8 +89,10 @@ impl ResultsGrid {
                     for (cell, value) in cells[r * n..(r + 1) * n].iter_mut().zip(server) {
                         *cell = value;
                     }
+                    grid.saved.typed.remove(&r);
                 }
                 _ => {
+                    grid.saved.typed.insert(r);
                     for (c, value) in &row.typed {
                         if let Some(cell) = cells.get_mut(r * n + c) {
                             *cell = value.as_deref().map(Box::from);
@@ -131,7 +135,8 @@ impl ResultsGrid {
         grid.saved.missing = map(&grid.saved.missing);
         grid.saved.locked = map(&grid.saved.locked);
         grid.anchor = grid.anchor.and_then(|r| at.get(r).copied().flatten());
-        grid.agent_cells.clear();
+        grid.agent.clear();
+        grid.saved.typed = map(&grid.saved.typed);
         let mut order: Vec<usize> = old_shown.iter().filter_map(|r| at.get(*r).copied().flatten()).collect();
         let first_new = order.len();
 
@@ -166,6 +171,9 @@ impl ResultsGrid {
             grid.saved.moved += 1;
             grid.saved.note(r, row.missing, row.off_filter, row.off_sort);
             // Its other columns are not what the server holds.
+            if !known {
+                grid.saved.typed.insert(r);
+            }
             if !known || row.key.is_none() {
                 grid.saved.locked.insert(r);
             }
@@ -199,14 +207,21 @@ impl ResultsGrid {
         self.saved.locked.contains(&row)
     }
 
-    /// Whether shown row `row` can't be edited or deleted.
-    pub(crate) fn is_locked_row(&self, row: usize) -> bool {
-        self.order.get(row).is_some_and(|r| self.is_locked(*r))
-    }
-
     /// Rows updated or added since the fetch (a next page overlaps by these).
     pub(crate) fn moved_rows(&self) -> usize {
         self.saved.moved
+    }
+
+    /// The saved rows that are not as the query would show them, as view
+    /// rows: off the filter, maybe out of order, not found again, showing
+    /// what was typed, and ones that can't be edited.
+    pub(crate) fn saved_row_lists(&self) -> [Vec<usize>; 5] {
+        let SavedRows { off_filter, off_sort, missing, typed, locked, .. } = &self.saved;
+        [off_filter, off_sort, missing, typed, locked].map(|set| {
+            let mut rows: Vec<usize> = set.iter().filter_map(|r| self.view_row(*r)).collect();
+            rows.sort_unstable();
+            rows
+        })
     }
 
     /// What to say of saved rows that are not as the query would show them.

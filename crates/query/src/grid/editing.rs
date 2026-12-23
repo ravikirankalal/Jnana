@@ -53,8 +53,8 @@ impl ResultsGrid {
     pub fn set_edit_session(&mut self, session: Option<EditSession>) {
         self.edit = session;
         self.editor = None;
-        // Applied or discarded: no pending cell is the agent's any more.
-        self.agent_cells.clear();
+        // Applied or discarded: no pending change is the agent's any more.
+        self.agent.clear();
     }
 
     /// The rows the table draws: the shown rows, then the new ones.
@@ -143,9 +143,16 @@ impl ResultsGrid {
             EditCell::New(..) => None,
         };
         let Some(session) = self.edit.as_mut() else { return };
-        // Whoever sets it now owns it (the agent's own set re-marks it).
-        if let EditCell::Fetched(r, c) = cell {
-            self.agent_cells.remove(&(r, c));
+        // Set here, it is the user's (an agent's goes through `agent`).
+        match cell {
+            EditCell::Fetched(r, c) => {
+                self.agent.cells.remove(&(r, c));
+            }
+            EditCell::New(ix, c) => {
+                if let Some(id) = session.new_id(ix) {
+                    self.agent.typed_over.insert((id, c));
+                }
+            }
         }
         match cell {
             EditCell::Fetched(r, c) => session.set_cell(r, c, value, original.as_deref()),
@@ -174,18 +181,6 @@ impl ResultsGrid {
         true
     }
 
-    /// [`Self::set_cell_value`] by an agent (17l): the cell carries the
-    /// agent's tint until Review, or until the user sets it again.
-    pub fn set_agent_cell_value(&mut self, row: usize, c: usize, value: Option<String>) -> bool {
-        if !self.set_cell_value(row, c, value) {
-            return false;
-        }
-        if let Some(&r) = self.order.get(row) {
-            self.agent_cells.insert((r, c));
-        }
-        true
-    }
-
     /// Whether shown row `row` is one an agent marked.
     pub fn is_marked(&self, row: usize) -> bool {
         self.order.get(row).is_some_and(|r| self.marked.contains(r))
@@ -201,6 +196,9 @@ impl ResultsGrid {
                 let ix = row - self.order.len();
                 if let Some(session) = self.edit.as_mut() {
                     session.set_new_value(ix, c, None, true);
+                    if let Some(id) = session.new_id(ix) {
+                        self.agent.typed_over.insert((id, c));
+                    }
                 }
             }
         }
@@ -211,6 +209,11 @@ impl ResultsGrid {
         let rows: Vec<usize> = self.order.iter().copied().filter(|r| !self.is_locked(*r)).collect();
         if let Some(session) = self.edit.as_mut() {
             for r in rows {
+                // Ticked or cleared by the user: theirs, unless it stays as
+                // it was.
+                if session.is_deleted(r) != deleted {
+                    self.agent.deletes.remove(&r);
+                }
                 session.set_deleted(r, deleted);
             }
         }

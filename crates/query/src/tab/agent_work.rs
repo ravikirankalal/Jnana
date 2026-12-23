@@ -344,6 +344,34 @@ impl QueryTab {
         self.agent_note = note;
     }
 
+    /// An agent's call may run the table query (opening the table, loading
+    /// its rows, connecting): that run carries it into Activity.
+    pub fn set_agent_table_run(&mut self, note: jnana_db::AgentNote) {
+        self.agent_table_run = Some(note);
+    }
+
+    /// The call ended: with no run of the tab's on its way, the next table
+    /// query is the user's again.
+    pub fn end_agent_table_run(&mut self) {
+        if self.running.is_none() && self.waiting.is_none() && !self.table_run_queued && !self.run_when_shown {
+            self.agent_table_run = None;
+        }
+    }
+
+    /// Takes who the table query starting now is for.
+    pub(super) fn take_table_run_agent(&mut self) -> Option<jnana_db::AgentNote> {
+        let agent = self.agent_note.clone().or_else(|| self.agent_table_run.take());
+        #[cfg(any(test, feature = "test-support"))]
+        self.table_run_agents.push(agent.clone());
+        agent
+    }
+
+    /// Who each table query this tab ran was for, oldest first.
+    #[cfg(any(test, feature = "test-support"))]
+    pub fn table_run_agents(&self) -> &[Option<jnana_db::AgentNote>] {
+        &self.table_run_agents
+    }
+
     /// The note the tab's runs carry now.
     pub fn agent_note(&self) -> Option<&jnana_db::AgentNote> {
         self.agent_note.as_ref()

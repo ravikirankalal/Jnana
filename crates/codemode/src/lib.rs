@@ -20,7 +20,7 @@ mod engine;
 mod limits;
 mod outcome;
 
-pub use api::{ts_type, Api, SearchHit, ToolSpec};
+pub use api::{ts_type, Api, Guide, SearchHit, ToolSpec};
 pub use engine::{Engine, Host, RunHandle};
 pub use limits::{Interrupt, LimitKind, Limits, StopBy};
 pub use outcome::{

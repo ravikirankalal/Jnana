@@ -11,6 +11,13 @@ use super::*;
 use crate::grid::SavedRowValues;
 use jnana_db::{AppliedEdits, SavedRow};
 
+/// The rows an Apply deleted (the view rows they were at) and added.
+#[derive(Debug, Default)]
+pub(super) struct SavedReport {
+    pub(super) deleted: Vec<usize>,
+    pub(super) added: Vec<super::AddedRow>,
+}
+
 impl ResultsControls {
     /// Shows `applied` in the grid the reviewed changes were made in. Call
     /// before the edit session is cleared.
@@ -59,6 +66,19 @@ impl ResultsControls {
             rows.push(values(None, typed, found(first_new + ix)));
         }
         self.unkeyed |= rows.iter().any(|r| r.row.is_none() && r.key.is_none());
+        // Said of the rows as they were before they change below.
+        let mut report = SavedReport {
+            deleted: deleted.iter().filter_map(|r| delegate.view_row(*r)).collect(),
+            added: (0..session.new_rows())
+                .filter_map(|ix| {
+                    let key = found(first_new + ix).and_then(|s| s.key.as_ref()).map(|values| {
+                        session.key_columns().iter().filter_map(|c| columns.get(*c).map(|col| col.name.clone())).zip(values.iter().cloned()).collect()
+                    });
+                    Some(super::AddedRow { new_row: session.new_id(ix)?, row: None, key })
+                })
+                .collect(),
+        };
+        report.deleted.sort_unstable();
         self.unread = unread.map(SharedString::from);
         // Whether the server holds more was settled by the fetch: the rows
         // added and deleted here don't change it.
@@ -76,6 +96,12 @@ impl ResultsControls {
             t.delegate_mut().cancel_edit();
             ResultsGrid::apply_saved(t, rows, &deleted, keys, cx);
         });
+        // The new rows are the last shown, in the order added.
+        let first_added = grid.read(cx).delegate().row_count().saturating_sub(report.added.len());
+        for (ix, row) in report.added.iter_mut().enumerate() {
+            row.row = Some(first_added + ix);
+        }
+        self.saved_report = Some(report);
         self.sync_find_label(cx);
     }
 

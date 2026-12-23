@@ -359,6 +359,8 @@ impl TableDelegate for ResultsGrid {
                             if let Some(session) = table.delegate_mut().edit.as_mut() {
                                 session.set_deleted(r, *checked);
                             }
+                            // Ticked or cleared here, the mark is the user's.
+                            table.delegate_mut().agent.deletes.remove(&r);
                             table.delegate_mut().revision += 1;
                             cx.notify();
                         })),
@@ -440,8 +442,13 @@ impl TableDelegate for ResultsGrid {
         let current = hit && data_row.is_some_and(|r| find.and_then(|f| f.current()) == Some((r, c)));
         // Edits and find matches tint the whole cell: the content then fills
         // the cell (over its padding) instead of sitting inside it.
-        // An agent's pending value (17l): the agent's tint and its 2 px bar.
-        let by_agent = edited && data_row.is_some_and(|r| self.agent_cells.contains(&(r, c)));
+        // An agent's pending value (17l): the agent's tint and its 2 px bar,
+        // on a row it added or marked for deletion too.
+        let by_agent = match (data_row, new_ix) {
+            (Some(r), _) => (edited && self.cell_owner(r, c).is_some()) || (deleted && self.delete_owner(r).is_some()),
+            (None, Some(ix)) => session.and_then(|s| s.new_id(ix)).is_some_and(|id| self.new_owner(id, Some(c)).is_some()),
+            (None, None) => false,
+        };
         let tint = if hit {
             Some(warning.opacity(if current { 0.5 } else { 0.24 }))
         } else if by_agent {

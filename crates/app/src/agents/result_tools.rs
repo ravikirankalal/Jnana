@@ -13,7 +13,7 @@ use serde_json::{Value, json};
 
 use super::collab_tools::{begin_step, set_state};
 use super::errors::{AgentError, Code, bad_args, busy, err, window_gone};
-use super::tools::{Res, own_terminal, readable_terminal, show_tab, sleep, str_arg};
+use super::tools::{Res, readable_terminal, show_tab, sleep, str_arg};
 use super::{ClientId, Target};
 use crate::agent_steps::{AgentState, AgentSteps};
 
@@ -93,7 +93,7 @@ fn table_of(sql: &str) -> Option<String> {
 
 async fn export(client: ClientId, args: &Value, t: &Target, cx: &mut AsyncApp) -> Res {
     let reason = str_arg(args, "reason").ok_or_else(|| bad_args("reason", "\"reason\" is required: one sentence the user reads above the export"))?.to_string();
-    let tab = cx.update(|cx| own_terminal(client, args, cx))?;
+    let tab = cx.update(|cx| super::tools::terminal_on(client, args, cx))?;
     // With file + statement: that statement of the file. It runs again in
     // your terminal's session, which can't see the file's uncommitted rows:
     // refused while the file's transaction is open.
@@ -238,6 +238,7 @@ pub fn tool_list() -> Vec<Value> {
                 "format": { "type": "string", "enum": ["csv", "tsv"] },
                 "name": { "type": "string", "description": "The file's name; default: the table it reads" },
                 "terminal": terminal,
+                "connection": { "type": "string", "description": "Instead of terminal: your terminal on this connection." },
                 "reason": { "type": "string", "description": "One sentence the user reads above the export." },
                 "wait_ms": { "type": "integer" },
             }, "required": ["reason"] },

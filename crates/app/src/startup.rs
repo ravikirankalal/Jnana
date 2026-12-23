@@ -55,6 +55,13 @@ impl Startup {
         Self { workspace: None, splash }
     }
 
+    /// For the headless tests: a finished startup around a window's
+    /// workspace, as the agent tools find it.
+    #[cfg(any(test, feature = "test-support"))]
+    pub(crate) fn of_workspace(workspace: Entity<Workspace>) -> Self {
+        Self { workspace: Some(workspace), splash: Splash::Hidden }
+    }
+
     /// The workspace, once built (the automation driver, debug builds).
     pub fn workspace(&self) -> Option<Entity<Workspace>> {
         self.workspace.clone()

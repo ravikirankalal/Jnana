@@ -217,10 +217,17 @@ async fn run_tool(client: ClientId, tool: &str, args: &Value, t: &Target, cx: &m
     if let Some(removed) = removed_dry_run(tool, args) {
         return Err(removed);
     }
+    // An argument the tool doesn't take is never dropped silently.
+    super::unknown_args::refuse_unknown(tool, args)?;
     // The user's rule (16 Dec): no agent action starts while the user is
     // deciding (Preferences, any dialog, sheet or popover, a waiting
     // prompt). The call holds until they are done, then goes on.
-    let hold = super::hold::hold(client, tool, args, t, cx).await;
+    // Waiting on an open Review isn't acting behind it: never held.
+    let hold = if tool == "table_review" && super::table_tools::review_open(client, args, t, cx) {
+        super::hold::Hold::Free
+    } else {
+        super::hold::hold(client, tool, args, t, cx).await
+    };
     if let super::hold::Hold::Answer(answer) = hold {
         let mut result = Ok(answer);
         super::session_state::stamp(client, tool, args, &mut result, t, cx);
@@ -258,6 +265,15 @@ pub(crate) fn say_failures(v: &mut Value) {
         (None, Some(b)) => vec![b.clone()],
         _ => return,
     };
+    // Input with no terminator never ran: said at the top, so nothing reads
+    // the answer as a run (the block alone said so).
+    if let Some(unended) = blocks.iter().find(|b| b.get("status").and_then(Value::as_str) == Some("incomplete")) {
+        let why = unended.get("error").and_then(|e| e.get("message")).and_then(Value::as_str).unwrap_or("No terminator.");
+        v["status"] = json!("incomplete");
+        v["message"] = json!(format!("Not all of it ran. {}", why.trim()));
+        v["next"] = json!(INCOMPLETE_NEXT);
+        return;
+    }
     let failed =|b: &Value| matches!(b.get("status").and_then(Value::as_str), Some("error" | "failed"));
     let statements = |b: &Value| b.get("statements").and_then(Value::as_array).map_or(1, |s| s.len().max(1));
     let bad: Vec<&Value> = blocks.iter().filter(|b| failed(b)).collect();
@@ -360,14 +376,22 @@ async fn run_tool_now(client: ClientId, tool: &str, args: &Value, t: &Target, cx
             // program's name. Unregistered, nothing is stopped.
             let by = cx.update(|cx| Hub::global(cx).read(cx).cancelled_by(client)).ok_or_else(super::identity::needs_name)?;
             show_tab(&tab, t, cx)?;
-            let (running, block) = cx.update(|cx| {
+            // A statement let through and not sent yet is kept back.
+            let (running, block, pending) = cx.update(|cx| {
                 tab.update(cx, |t, cx| {
                     let running = t.is_running();
+                    let pending = !running && t.agent_send_pending();
                     let block = running.then(|| t.blocks().last().map(|b| b.id)).flatten();
                     t.cancel_by(by, cx);
-                    (running, block)
+                    (running, block, pending)
                 })
             });
+            // So is one put in the user's prompt for them to run.
+            let asked = cx
+                .update_window(t.window, |_, window, cx| {
+                    tab.update(cx, |t, cx| t.waiting_ask_sql().is_some_and(|sql| t.end_request_unanswered(&sql, window, cx)))
+                })
+                .map_err(window_gone)?;
             if let Some(id) = block {
                 cx.update(|cx| remember_agent_stop(tab.entity_id(), id, cx));
             }
@@ -399,6 +423,14 @@ async fn run_tool_now(client: ClientId, tool: &str, args: &Value, t: &Target, cx
                 })
             });
             let mut out = with_cancelled(stop_answer(running, shown.as_ref()), cancelled);
+            if pending {
+                out["stopped"] = json!(true);
+                out["message"] = json!("Your statement had not been sent yet: it was kept back and won't be sent.");
+            }
+            if asked {
+                out["stopped"] = json!(true);
+                out["withdrawn_from_prompt"] = json!(true);
+            }
             if left {
                 out["stopped"] = json!(true);
                 out["cancelled_confirmation"] = json!(true);
@@ -622,6 +654,23 @@ fn busy_by_json(agent: &str, since: chrono::DateTime<chrono::Utc>, left: Option<
         v["frees_at"] = json!(super::sessions::ist(frees));
     }
     v
+}
+
+/// The terminal a call that runs on the server uses: with `connection` and
+/// no `terminal`, the agent's latest one there, never one on another
+/// connection; else [`own_terminal`].
+pub(super) fn terminal_on(client: ClientId, args: &Value, cx: &mut App) -> Result<Entity<TerminalTab>, AgentError> {
+    let Some(connection) = str_arg(args, "connection").filter(|_| args.get("terminal").is_none_or(Value::is_null)) else {
+        return own_terminal(client, args, cx);
+    };
+    let (profile, _) = resolve_connection(connection, cx)?;
+    Hub::global(cx)
+        .read(cx)
+        .terminals(client)
+        .into_iter()
+        .rev()
+        .find(|t| t.read(cx).connection() == profile.id)
+        .ok_or_else(|| bad_args("connection", format!("you have no terminal on {}", agent_name(&profile))).hint("open_terminal { connection } first"))
 }
 
 /// A connection the agent may use, by id or name.
@@ -935,6 +984,13 @@ pub(super) async fn run_input(client: ClientId, args: &Value, t: &Target, cx: &m
         names: names.clone(),
         ..Default::default()
     };
+    // A stop from here on keeps the statement back: asked once more as the
+    // last thing before it runs.
+    let ticket = cx.update(|cx| super::halt::ticket(client, args, std::slice::from_ref(&tab), None, cx));
+    // Stopped already (its code run): not even a card.
+    if let Some(why) = cx.update(|cx| ticket.stopped(t, cx)) {
+        return Ok(super::halt::kept_back(why, &sql));
+    }
     if !args.get("_approved").and_then(Value::as_bool).unwrap_or(false) {
         // The user, 16 Dec (item 3): Jnana's safety questions (no WHERE,
         // TRUNCATE, a commit by itself, EXPLAIN ANALYZE that runs) never
@@ -992,12 +1048,17 @@ pub(super) async fn run_input(client: ClientId, args: &Value, t: &Target, cx: &m
     let shown_sql = str_arg(args, "_sql").unwrap_or(&sql).to_string();
     super::collab_tools::name_step(&tab, entry, step_name(&names), Some(shown_sql), tag, cx);
     show_tab(&tab, t, cx)?;
-    // Its title · reason from the first frame (Phase 18 item 14).
+    // Its title · reason from the first frame (Phase 18 item 14). Not after
+    // the card: the user read the statement there, and typing it in again
+    // only held it back for up to 2 s.
     let line_title = step_name(&names).or_else(|| str_arg(args, "_title").map(str::to_string));
     cx.update(|cx| {
         tab.update(cx, |tab, cx| {
-            tab.show_agent_line(&sql, from_history, cx);
-            tab.describe_agent_line(line_title.as_deref(), Some(&reason), cx);
+            if !approved {
+                tab.show_agent_line(&sql, from_history, cx);
+                tab.describe_agent_line(line_title.as_deref(), Some(&reason), cx);
+            }
+            tab.expect_agent_send();
         })
     });
     // The transaction open before the run, to say when the run ends it.
@@ -1008,7 +1069,7 @@ pub(super) async fn run_input(client: ClientId, args: &Value, t: &Target, cx: &m
     // Phase 18 item 14: it runs only once its line is typed in (none under
     // reduced motion, or behind a queued statement).
     let typing = cx.update(|cx| tab.read(cx).agent_line_typing_left());
-    let shown_for = preview.max(typing);
+    let shown_for = if approved { Duration::ZERO } else { preview.max(typing) };
     if !shown_for.is_zero() {
         sleep(cx, shown_for).await;
     }
@@ -1020,7 +1081,16 @@ pub(super) async fn run_input(client: ClientId, args: &Value, t: &Target, cx: &m
         .filter(|_| cx.update(|cx| tab.read(cx).code_run_step().is_none()));
     let started = cx
         .update_window(t.window, |_, window, cx| {
-            tab.update(cx, |tab, cx| {
+            // The last thing before the run, with nothing awaited between:
+            // a stop that came since the call began keeps it back.
+            if let Some(why) = ticket.stopped(t, cx) {
+                tab.update(cx, |tab, cx| {
+                    tab.agent_send_ended();
+                    tab.record_halted(guest.as_deref(), &sql, &reason, Some(step), cx);
+                });
+                return Err(why);
+            }
+            Ok(tab.update(cx, |tab, cx| {
                 if late_step.is_some() {
                     tab.set_code_run_step(late_step.clone());
                 }
@@ -1036,10 +1106,25 @@ pub(super) async fn run_input(client: ClientId, args: &Value, t: &Target, cx: &m
                 if late_step.is_some() {
                     tab.set_code_run_step(None);
                 }
+                tab.agent_send_ended();
                 started
-            })
+            }))
         })
         .map_err(window_gone)?;
+    let started = match started {
+        Ok(started) => started,
+        Err(why) => {
+            let mut out = super::halt::kept_back(why, &sql);
+            out["step"] = json!(step);
+            cx.update(|cx| {
+                let connection = tab.read(cx).connection();
+                crate::agent_steps::AgentSteps::global(cx)
+                    .update(cx, |s, cx| s.update(connection, entry, |e| e.outcome = Some("not run: stopped".into()), cx));
+            });
+            super::collab_tools::set_state(&tab, crate::agent_steps::AgentState::Idle, cx);
+            return Ok(out);
+        }
+    };
     if !started {
         super::collab_tools::set_state(&tab, crate::agent_steps::AgentState::Idle, cx);
         let why = cx.update(|cx| tab.read(cx).agent_run_blocked());
@@ -1241,6 +1326,15 @@ fn stop_answer(stopped: bool, block: Option<&Value>) -> Value {
         if !stop_settled(b) {
             out["settling"] = json!(true);
             out["next"] = json!("read_terminal to see it end: the server is still answering the cancel");
+            out["message"] = json!("The statement had been sent: whether it ran is not known yet.");
+        } else if b["status"] == "ok" {
+            // The stop came too late: never say it was stopped.
+            out["stopped"] = json!(false);
+            out["rows_changed"] = b["rows_changed"].clone();
+            out["message"] = json!(match b["rows_changed"].as_u64() {
+                Some(n) => format!("It had already run before the stop: {n} {} changed.", if n == 1 { "row" } else { "rows" }),
+                None => "It had already run before the stop.".to_string(),
+            });
         }
     }
     out
@@ -1308,7 +1402,8 @@ async fn run_within_wait(client: ClientId, tool: &str, args: &Value, t: &Target,
             return answer;
         }
         if begun.elapsed() > wait && cx.update(|cx| super::approval::request_awaits_user(&id, cx)) {
-            let mut out = needs_user(&id, true);
+            let choices = before.as_ref().and_then(|(tab, _)| cx.update(|cx| tab.read(cx).prompt_choices()));
+            let mut out = needs_user(&id, true, choices);
             if let Some((tab, last)) = &before {
                 cx.update(|cx| stopped_at(&mut out, tab, *last, cx));
             }
@@ -1341,15 +1436,16 @@ async fn run_within_wait(client: ClientId, tool: &str, args: &Value, t: &Target,
 
 /// A run's answer when its wait ran out while it waits for the user
 /// (`asking`) or still goes on in Jnana: its request to collect.
-fn needs_user(id: &str, asking: bool) -> Value {
+fn needs_user(id: &str, asking: bool, choices: Option<&str>) -> Value {
+    let choices = choices.map(|c| format!(" ({c})")).unwrap_or_default();
     json!({
         "request": id,
         "status": if asking { "needs_user" } else { "pending" },
         "pending": true,
         "message": if asking {
-            "It waits for the user's answer in Jnana (Run it, or Run anyway). The statement it stopped at hasn't run; wait collects the answer, with what ran before it and the statements after it (not_run: they never run unless you call again)."
+            format!("It waits for the user's answer in Jnana{choices}. The statement it stopped at hasn't run; wait collects the answer, with what ran before it and the statements after it (not_run: they never run unless you call again).")
         } else {
-            "It goes on in Jnana."
+            "It goes on in Jnana.".to_string()
         },
         "next": "wait { request } or check later; stop cancels it",
     })
@@ -1527,7 +1623,7 @@ pub fn tool_list() -> Vec<Value> {
         "type": ["integer", "string"],
         "description": "One of your terminals: the handle (t1), id or title open_terminal returned. Default: the latest you opened.",
     });
-    vec![
+    let tools: Vec<Value> = vec![
         json!({
             "name": "list_connections",
             "description": "The saved connections you may use, with their engine, database, environment, your access there (the same on every connection, Production too: ask_writes, each write waits for the user's OK unless always_allow lists writes; read_only where the user marked the connection read only, and writes are refused there), always_allow (what runs without asking for you there) and whether they are connected. duplicate_name: true (another has the same name) or name_empty: true (no name; it reads user@host/db): pass the id as connection, since a name two connections share is refused.",
@@ -1535,7 +1631,7 @@ pub fn tool_list() -> Vec<Value> {
         }),
         json!({
             "name": "open_terminal",
-            "description": "Opens a terminal tab for you on a connection, in the user's Jnana window where they can watch it and type too, on any connection (nothing more to ask once the user allowed you). It speaks the engine's own client (psql, mysql, SQL*Plus). On a read_only connection your runs are read-only (the user's are not). Returns its id and title, and your session token: keep it, so resume can take your tabs back after a new connection. It gives back your terminal on that connection when you have one (reused: true), or takes over one an earlier session of yours left there (adopted: true, with its last blocks). new: true opens another, for parallel work only (at most 2 per connection by default). Another agent working on the connection: connection_busy.",
+            "description": "Terminal tab: live debugging with the user, for queries you won't need back. Opens a terminal tab for you on a connection, in the user's Jnana window where they can watch it and type too, on any connection (nothing more to ask once the user allowed you). It speaks the engine's own client (psql, mysql, SQL*Plus). On a read_only connection your runs are read-only (the user's are not). Returns its id and title, and your session token: keep it, so resume can take your tabs back after a new connection. It gives back your terminal on that connection when you have one (reused: true), or takes over one an earlier session of yours left there (adopted: true, with its last blocks). new: true opens another, for parallel work only (at most 2 per connection by default). Another agent working on the connection: connection_busy.",
             "inputSchema": {
                 "type": "object",
                 "properties": {
@@ -1550,7 +1646,7 @@ pub fn tool_list() -> Vec<Value> {
         }),
         json!({
             "name": "run",
-            "description": "Runs input in a terminal, your own (open_terminal first; the default) or one of the user's (pass terminal; see list_tabs), under the same rules in both, as typed at its prompt: SQL statements or the client's commands. name: one per SQL statement (commands such as \\d or SET take none); History keeps it with the run. Leave it out (or give fewer) and Jnana names the rest: each block says named_by agent or jnana. Waits until it ends and returns the blocks it made with their output; when a statement failed, the top says so too: status failed (every statement failed) or completed_with_errors (some did), failed (how many) and message (\"1 of 1 statement failed: …\"), each block keeping its own error (a long result keeps its footer, values over 500 characters are cut; truncated and output_note say what was cut and how to get the rest, e.g. with LIMIT/OFFSET). While the connection waits for the user to answer the system keychain prompt, it answers code connecting with retry_after_ms: call again then. reason is required: one sentence on why, shown to the user above the input and in Activity. Writes on a read-only connection are refused. Elsewhere, Production too, a write waits for the user's Allow on one write card (up to 10 minutes; check says beforehand what a write needs): status \"approved\" (it ran), \"declined\" or \"no_answer\" (nothing ran). The card's Always allow lets your later writes there run without asking (by: always_allow). There is no autocommit: a write of yours is not committed, it stays in your own transaction (the answer says so, next: COMMIT) until you send COMMIT or ROLLBACK, which run without a second card; a failed write's aborted transaction needs ROLLBACK. A statement that takes effect at once (DDL on MySQL and Oracle; PostgreSQL VACUUM, CREATE INDEX CONCURRENTLY, CREATE DATABASE) is saved as it runs, can't be rolled back, and is covered by its write's Allow; the PostgreSQL ones are refused while a transaction is open. You never get a Commit bar. While the user's own transaction is open in the terminal, your write waits on its card until the user commits or rolls back, then allows it; your reads still run. PL/SQL blocks, DO blocks and procedure calls are writes too: the same card, and Always allow writes covers them. If you open a transaction yourself (BEGIN), it is yours to end with COMMIT or ROLLBACK. async: true returns a request at once while it waits for the user's OK; collect it with wait.",
+            "description": "Runs input in a terminal, your own (open_terminal first; the default) or one of the user's (pass terminal; see list_tabs), under the same rules in both, as typed at its prompt: SQL statements (SQL writes go here: add or delete a row with INSERT or DELETE) or the client's commands. name: one per SQL statement (commands such as \\d or SET take none); History keeps it with the run. Leave it out (or give fewer) and Jnana names the rest: each block says named_by agent or jnana. Waits until it ends and returns the blocks it made with their output; when a statement failed, the top says so too: status failed (every statement failed) or completed_with_errors (some did), failed (how many) and message (\"1 of 1 statement failed: …\"), each block keeping its own error (a long result keeps its footer, values over 500 characters are cut; truncated and output_note say what was cut and how to get the rest, e.g. with LIMIT/OFFSET). While the connection waits for the user to answer the system keychain prompt, it answers code connecting with retry_after_ms: call again then. reason is required: one sentence on why, shown to the user above the input and in Activity. Writes on a read-only connection are refused. Elsewhere, Production too, a write waits for the user's Allow on one write card (up to 10 minutes; check says beforehand what a write needs): status \"approved\" (it ran), \"declined\" or \"no_answer\" (nothing ran). The card's Always allow lets your later writes there run without asking (by: always_allow). There is no autocommit: a write of yours is not committed, it stays in your own transaction (the answer says so, next: COMMIT) until you send COMMIT or ROLLBACK, which run without a second card; a failed write's aborted transaction needs ROLLBACK. A statement that takes effect at once (DDL on MySQL and Oracle; PostgreSQL VACUUM, CREATE INDEX CONCURRENTLY, CREATE DATABASE) is saved as it runs, can't be rolled back, and is covered by its write's Allow; the PostgreSQL ones are refused while a transaction is open. You never get a Commit bar. While the user's own transaction is open in the terminal, your write waits on its card until the user commits or rolls back, then allows it; your reads still run. PL/SQL blocks, DO blocks and procedure calls are writes too: the same card, and Always allow writes covers them. If you open a transaction yourself (BEGIN), it is yours to end with COMMIT or ROLLBACK. async: true returns a request at once while it waits for the user's OK; collect it with wait.",
             "inputSchema": {
                 "type": "object",
                 "properties": {
@@ -1602,7 +1698,8 @@ pub fn tool_list() -> Vec<Value> {
     .chain(super::check_tools::tool_list())
     .chain(super::catalog_tools::tool_list())
     .chain(super::reconnect::tool_list())
-    .collect()
+    .collect();
+    super::unknown_args::document_waits(tools)
 }
 
 #[cfg(test)]
@@ -1630,6 +1727,10 @@ mod tests {
         let mut ran = json!({ "status": "ran", "block": { "status": "error", "statements": ["select x"], "error": err } });
         say_failures(&mut ran);
         assert_eq!((ran["status"].as_str(), ran["failed"].as_u64()), (Some("failed"), Some(1)));
+        // SQL with no terminator: the top says it didn't run.
+        let mut unended = json!({ "blocks": [{ "status": "incomplete", "error": { "code": "incomplete", "message": "No terminator: add ;" } }] });
+        say_failures(&mut unended);
+        assert_eq!((unended["status"].as_str(), unended["message"].as_str()), (Some("incomplete"), Some("Not all of it ran. No terminator: add ;")));
         let mut fine = json!({ "blocks": [{ "status": "ok" }] });
         say_failures(&mut fine);
         assert!(fine.get("status").is_none() && fine.get("failed").is_none());
@@ -2359,10 +2460,11 @@ mod tests {
 
     #[test]
     fn a_run_waiting_for_the_user_answers_as_a_request() {
-        let v = needs_user("r1", true);
+        let v = needs_user("r1", true, Some("Allow or Deny"));
+        assert!(v["message"].as_str().unwrap().contains("(Allow or Deny)"), "the card's own words: {v}");
         assert_eq!((v["request"].as_str(), v["status"].as_str(), v["pending"].as_bool()), (Some("r1"), Some("needs_user"), Some(true)));
         assert!(v["next"].as_str().unwrap().contains("stop cancels it"));
-        assert_eq!(needs_user("r2", false)["status"], "pending");
+        assert_eq!(needs_user("r2", false, None)["status"], "pending");
     }
 
     #[test]

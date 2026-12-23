@@ -709,6 +709,13 @@ pub struct QueryTab {
     /// The agent (its name, reason, code run and step) the tab's runs
     /// carry into Activity and History while an agent's step runs here.
     agent_note: Option<jnana_db::AgentNote>,
+    /// The agent whose call the next table query runs for (`open_table`, a
+    /// reload for a read); taken by that run, or dropped when the call ends
+    /// with none on its way.
+    agent_table_run: Option<jnana_db::AgentNote>,
+    /// Who each table query this tab ran was for (test support).
+    #[cfg(any(test, feature = "test-support"))]
+    table_run_agents: Vec<Option<jnana_db::AgentNote>>,
     /// A delete card that closed while the strip still asked: the strip's
     /// question then, and what happened, which the strip says instead.
     delete_ended: Option<(String, String)>,
@@ -915,6 +922,9 @@ impl QueryTab {
             delete_ask: None,
             last_user_edit: None,
             agent_note: None,
+            agent_table_run: None,
+            #[cfg(any(test, feature = "test-support"))]
+            table_run_agents: Vec::new(),
             delete_ended: None,
             code_run_started: None,
             code_run_tick: None,

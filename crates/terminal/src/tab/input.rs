@@ -212,6 +212,11 @@ impl TerminalTab {
         }
         if self.running.is_some() {
             self.cancel(cx);
+        } else if self.agent_send_pending() {
+            // An agent's statement allowed and not sent yet: Esc keeps it
+            // back.
+            self.halt_agent_send();
+            cx.notify();
         } else if self.stop_opening(cx) {
             // QA Run 12 (4): Esc while its connection opens (an agent's
             // open_terminal waiting on it): stopped at once, and the

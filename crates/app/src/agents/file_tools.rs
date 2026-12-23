@@ -616,11 +616,12 @@ pub fn tool_list() -> Vec<Value> {
     vec![
         json!({
             "name": "open_file",
-            "description": "Opens a .sql file in the connection's Jnana folder in a query tab, in front, with a strip saying you work there; creates it with text when it doesn't exist. Or, with file instead of path, starts working in a tab the user has open (a query, scratch or table tab; see list_tabs). With neither, opens a new untitled query tab on your connection (path null; save_file later needs a path). The user can type in it too. With text, name: one per statement, written above each as its -- jnana: comment (Jnana names any you leave out). Returns its id, numbered text and each query's name.",
+            "description": "Query tab: queries kept in a file, to explore, change data or write a migration, saved and run again. Opens a .sql file in the connection's Jnana folder in a query tab, in front, with a strip saying you work there; creates it with text when it doesn't exist (text needs a path). Or, with file instead of path, starts working in a tab the user has open (see list_tabs). With neither, opens a new untitled query tab, empty (save_file later needs a path). The user can type in it too. With text, name: one per statement, written above each as its -- jnana: comment (Jnana names any you leave out). A file you released is opened again by its path. Returns its id, numbered text and each query's name.",
             "inputSchema": { "type": "object", "properties": {
                 "path": { "type": "string", "description": "A name inside the connection's Jnana folder, like fixes/orders.sql" },
                 "file": file,
-                "text": { "type": "string", "description": "The new file's text (only when it is created)" },
+                "text": { "type": "string", "description": "The new file's text (only with a path, when it is created)" },
+                "connection": { "type": "string", "description": "The connection's name or id. Default: your terminal's; required with no terminal." },
                 "name": super::names::schema(),
                 "terminal": { "type": ["integer", "string"], "description": "One of your terminals; its connection is the file's. Default: the latest." },
                 "reason": reason,
@@ -661,10 +662,10 @@ pub fn tool_list() -> Vec<Value> {
         }),
         json!({
             "name": "open_table",
-            "description": "Opens a table's tab (as the sidebar does), in front, held by you: table_query, table_read, table_mark and table_edit then work in it, and the user can filter, sort and edit too. One tab per table and connection: an open one is reused. Needs access to the connection. Returns step, handle, table, rows shown (truncated when more) and columns.",
+            "description": "Table tab: one table's data, to look at and edit. Opens its tab (as the sidebar does), in front, held by you: table_query, table_read, table_mark and table_edit then work in it, and the user can filter, sort and edit too. One tab per table and connection: an open one is reused. Needs access to the connection. Returns step, handle, table, rows shown (truncated when more) and columns.",
             "inputSchema": { "type": "object", "properties": {
                 "table": { "type": "string", "description": "schema.name, or name" },
-                "connection": { "type": "string", "description": "The connection's name or id. Default: your terminal's." },
+                "connection": { "type": "string", "description": "The connection's name or id. Default: your terminal's; required when you have no terminal open." },
                 "reason": reason,
             }, "required": ["table"] },
         }),
@@ -1121,7 +1122,7 @@ mod tests {
             let done: Done = Rc::default();
             let out = done.clone();
             vcx.spawn(move |mut cx: gpui_kit::AsyncApp| async move {
-                let all = run_segments(&file, segments, &statements(), Some("r1".into()), "f1", "Fix the totals", wait, window, &mut cx)
+                let all = run_segments(&file, segments, &statements(), Some("r1".into()), "f1", "Fix the totals", wait, &|_| None, window, &mut cx)
                     .await
                     .expect("the window is open");
                 *out.borrow_mut() = Some(all);

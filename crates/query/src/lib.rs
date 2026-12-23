@@ -43,8 +43,11 @@ pub use jnana_scripts::SaveState;
 pub use statements::StatementKind;
 pub use messages::{Detail, Message, Problem, Tone};
 pub use table_load::{LoadProblem, LoadProblemKind};
-pub use edit::{EditSession, ReviewEvent, ReviewOutcome, ReviewPanel, ReviewResult, ReviewView};
-pub use table_query::{AgentFilter, EditAvailability, PendingChange, PendingKind, StaleRows, TableRows, filter_op, not_null_error};
+pub use edit::{ApplyFailure, EditSession, ReviewEvent, ReviewOutcome, ReviewPanel, ReviewResult, ReviewView};
+pub use table_query::{
+    AddedRow, AfterSave, AgentEditRefusal, AgentEdited, AgentEdits, AgentFilter, EditAvailability, PendingChange, PendingKind, RowRef, StaleRows,
+    TableRows, filter_op, not_null_error,
+};
 pub use table_state::TableState;
 pub use tab::{AgentTableOpened, CodeRunStep, DeleteAnswer, DeleteRefusal, TABLE_TAB_HAS_NO_EDITOR};
 /// Why a file's statements were never sent ([`QueryTab::list_unsent`]), and

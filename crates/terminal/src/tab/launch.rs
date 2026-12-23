@@ -231,11 +231,19 @@ impl TerminalTab {
         // input its remaining statements.
         self.settings_queue.clear();
         self.rest.clear();
+        // An agent's stop, or any stop while its statement is on its way:
+        // that statement is not sent either.
+        if matches!(by, Some(CancelledBy::Agent(_))) || self.collab.send_pending {
+            self.halt_agent_send();
+        }
         let Some(running) = self.running.as_mut() else { return };
         running.cancelling = true;
         match &running.handle {
             Some(handle) if !handle.is_finished() => {
                 let canceller = handle.canceller();
+                // Here, not when the request reaches the database thread:
+                // nothing of the run may be sent after this moment.
+                canceller.halt();
                 let request = jnana_ui::on_tokio(cx, async move {
                     match by {
                         Some(by) => canceller.cancel_by(by).await,

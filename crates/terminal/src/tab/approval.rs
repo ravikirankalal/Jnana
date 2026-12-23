@@ -355,6 +355,19 @@ impl TerminalTab {
         jnana_db::sql::split_statements(sql, self.engine).iter().any(|s| jnana_db::commits_implicitly(s, self.engine))
     }
 
+    /// The answers the prompt waiting here offers, in its buttons' words.
+    pub fn prompt_choices(&self) -> Option<&'static str> {
+        if self.collab.approval.is_some() {
+            Some("Allow or Deny")
+        } else if self.collab.ask.is_some() {
+            Some("Run it in their prompt, or leave it")
+        } else if self.confirm.is_some() {
+            Some("Run anyway, or Esc")
+        } else {
+            None
+        }
+    }
+
     /// Whether the prompt's editor has the keyboard.
     pub(super) fn prompt_focused(&self, window: &Window, cx: &App) -> bool {
         use gpui_kit::Focusable as _;
@@ -590,6 +603,8 @@ impl TerminalTab {
         // 18:40", "Always allowed · 18:41", "⊘ Denied · 18:42"), and the
         // prompt comes back.
         if run {
+            // From this press until it runs, Esc keeps it back.
+            self.expect_agent_send();
             self.collab.pending_decided = Some(decided(if always.is_some() { ALWAYS_ALLOWED_WORD } else { ALLOWED_WORD }));
         } else {
             // Live QA (13 Dec): the denied statement stays as the agent's

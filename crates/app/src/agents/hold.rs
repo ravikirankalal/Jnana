@@ -26,7 +26,7 @@ use crate::workspace::Deciding;
 /// `codemode` itself is not held (Run 9): its code acts only through tool
 /// calls, and each of those holds on its own, with its own wait, and is
 /// listed by name in not_run.
-const PASSIVE: &[&str] = &["register", "list_connections", "list_tabs", "read_terminal", "read_file", "recent_runs", "requests", "wait", "wait_transaction", "history_search", "check", "codemode"];
+const PASSIVE: &[&str] = &["register", "list_connections", "list_tabs", "read_terminal", "read_file", "recent_runs", "requests", "wait", "wait_transaction", "history_search", "check", "codemode", "stop"];
 
 /// The wait the code gave a step (`wait_ms`, else `wait_s`), kept apart
 /// from the whole-run wait the host fills in for the step's own wait.
@@ -357,7 +357,9 @@ mod tests {
 
     #[test]
     fn only_calls_that_act_hold() {
-        for tool in ["run", "run_file", "describe", "ask_to_run", "open_terminal", "save_file", "batch", "stop", "explain", "table_read"] {
+        // Never `stop`: it is what ends the thing being decided on.
+        assert!(!holds("stop"), "stop");
+        for tool in ["run", "run_file", "describe", "ask_to_run", "open_terminal", "save_file", "batch", "explain", "table_read"] {
             assert!(holds(tool), "{tool}");
         }
         // Run 9: codemode itself isn't held; each call in its code is.

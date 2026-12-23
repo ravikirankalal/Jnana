@@ -37,6 +37,9 @@ pub(crate) struct RunState {
     started: bool,
     finished: bool,
     dropped: bool,
+    /// A stop was asked for: nothing more of the run is sent, also when
+    /// nothing of it was on the server to cancel.
+    halted: bool,
     /// The statement of this run on the server now.
     running: Option<RunId>,
     /// The statement a cancel was requested for (one request per statement).
@@ -66,11 +69,12 @@ impl RunState {
     }
 
     /// Registers the statement about to be sent; `false` (nothing
-    /// registered) when the handle was dropped, unless `forced` (a guard's
-    /// closing ROLLBACK). Checked and set together, so a drop either comes
-    /// before (refused) or after (cancels it).
+    /// registered) when a stop was asked for or the handle was dropped,
+    /// unless `forced` (a guard's closing ROLLBACK). Checked and set
+    /// together, so a stop either comes before (refused) or after (cancels
+    /// it): there is no moment in which it is lost.
     pub(crate) fn statement_started(&mut self, run: RunId, forced: bool) -> bool {
-        if self.dropped && !forced {
+        if (self.dropped || self.halted) && !forced {
             return false;
         }
         self.running = Some(run);
@@ -88,6 +92,11 @@ impl RunState {
 
     pub(crate) fn is_finished(&self) -> bool {
         self.finished
+    }
+
+    /// A stop: from here nothing more of the run is sent.
+    pub(crate) fn halt(&mut self) {
+        self.halted = true;
     }
 
     /// An explicit cancel, asked for by `by`: the statement to cancel, once
@@ -416,7 +425,15 @@ impl RunCancel {
         self.request(Some(by)).await
     }
 
+    /// Stops what of the run has not been sent yet, at once: call it where
+    /// the stop is decided, before the cancel travels to the database
+    /// thread.
+    pub fn halt(&self) {
+        self.shared.state.lock().halt();
+    }
+
     async fn request(&self, by: Option<CancelledBy>) -> Result<(), CancelError> {
+        self.halt();
         #[cfg(any(test, feature = "test-support"))]
         if let Some(p) = &self.shared.probe {
             p.cancels.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
@@ -555,6 +572,25 @@ mod tests {
         s.stop_by(run(1), now);
         s.finish();
         assert_eq!(s.stop_time(run(1)), None, "a finished run waits for nothing");
+    }
+
+    /// A stop between Allow and sending: the run holds no statement on the
+    /// server yet, and none may follow. A guard's closing ROLLBACK still
+    /// goes.
+    #[test]
+    fn a_stop_before_the_statement_is_sent_keeps_it_back() {
+        let mut s = RunState::default();
+        s.start();
+        s.halt();
+        assert!(!s.statement_started(run(1), false), "handed over, not yet sent: never sent");
+        assert!(s.statement_started(run(2), true));
+        let mut t = RunState::default();
+        t.start();
+        assert!(t.statement_started(run(3), false));
+        t.halt();
+        assert_eq!(t.cancel(true, Some(CancelledBy::User)), Some(run(3)), "sent already: cancelled on the server");
+        t.statement_ended();
+        assert!(!t.statement_started(run(4), false), "and nothing after it");
     }
 
     #[test]

@@ -172,6 +172,19 @@ pub struct StatementResult {
 pub(crate) const COMMIT_UNKNOWN: &str =
     "Outcome unknown. The connection dropped while COMMIT ran: the transaction may or may not be committed. Check the data before you redo any of it.";
 
+/// The error of grid edits whose COMMIT's outcome never came: they may or may
+/// not be written, so it is never said that nothing was.
+#[derive(Debug)]
+pub struct CommitUnknown(pub String);
+
+impl std::fmt::Display for CommitUnknown {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        if self.0.contains(COMMIT_UNKNOWN) { f.write_str(&self.0) } else { write!(f, "{COMMIT_UNKNOWN}\n{}", self.0) }
+    }
+}
+
+impl std::error::Error for CommitUnknown {}
+
 pub(crate) const SESSION_LOST: &str = "The connection to the server was lost. Reconnect to continue; the statement was not retried.";
 
 /// Classification of a failed statement.

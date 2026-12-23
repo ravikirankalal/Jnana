@@ -118,6 +118,8 @@ impl QueryTab {
     /// nothing runs.
     pub fn end_wait(&mut self, cx: &mut Context<Self>) {
         if self.waiting.take().is_some() {
+            // The run an agent's call asked for went with it.
+            self.agent_table_run = None;
             cx.emit(QueryTabEvent::WaitingChanged);
             cx.notify();
         }

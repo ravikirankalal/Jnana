@@ -85,7 +85,7 @@ impl ResultsControls {
         });
     }
 
-    fn stop_editing(&mut self, cx: &mut Context<Self>) {
+    pub(super) fn stop_editing(&mut self, cx: &mut Context<Self>) {
         self.editing = false;
         if let Some(grid) = self.grid() {
             grid.update(cx, |t, cx| ResultsGrid::relayout(t, cx, |g| g.set_edit_session(None)));
@@ -136,7 +136,7 @@ impl ResultsControls {
     /// tests have no server to ask).
     #[cfg(any(test, feature = "test-support"))]
     pub fn edit_for_test(&mut self, keys: Vec<String>, window: &mut Window, cx: &mut Context<Self>) {
-        self.meta = TableMeta::Ready { is_view: false, keys, bind_types: Vec::new(), not_null: Vec::new() };
+        self.meta = TableMeta::Ready { is_view: false, keys, bind_types: Vec::new(), not_null: Vec::new(), required: Vec::new() };
         if let Some(shown) = self.shown.as_mut() {
             shown.from_table = true;
         }
@@ -148,6 +148,38 @@ impl ResultsControls {
     pub fn set_not_null_for_test(&mut self, columns: Vec<String>) {
         if let TableMeta::Ready { not_null, .. } = &mut self.meta {
             *not_null = columns;
+        }
+    }
+
+    /// The columns a new row must give, as the edit check would read them.
+    #[cfg(any(test, feature = "test-support"))]
+    pub fn set_required_for_test(&mut self, columns: Vec<String>) {
+        if let TableMeta::Ready { required, .. } = &mut self.meta {
+            *required = columns;
+        }
+    }
+
+    /// The user sets a shown cell (data column), as typing into it would.
+    #[cfg(any(test, feature = "test-support"))]
+    pub fn set_cell_for_test(&mut self, row: usize, col: usize, value: &str, cx: &mut Context<Self>) {
+        if let Some(grid) = self.grid() {
+            grid.update(cx, |t, cx| {
+                t.delegate_mut().set_cell_value(row, col, Some(value.to_string()));
+                cx.notify();
+            });
+        }
+    }
+
+    /// The user starts typing into the cell at a shown row and data column.
+    #[cfg(any(test, feature = "test-support"))]
+    pub fn begin_typing_for_test(&mut self, row: usize, col: usize, window: &mut Window, cx: &mut Context<Self>) {
+        if let Some(grid) = self.grid() {
+            grid.update(cx, |t, cx| {
+                // Past the row numbers and the checkboxes.
+                let table_col = t.delegate().lead() + col;
+                t.delegate_mut().begin_edit(row, table_col, window, cx);
+                cx.notify();
+            });
         }
     }
 
@@ -195,9 +227,19 @@ impl ResultsControls {
         );
     }
 
+    /// Records how a Review ended (with the failed Apply still standing), for
+    /// an agent that asked.
+    pub(super) fn record_review(&mut self, result: ReviewResult, rows_written: usize) {
+        let mut outcome = ReviewOutcome::new(result, rows_written);
+        outcome.failure = self.apply_failure.clone();
+        self.last_review = Some(outcome);
+        self.agent_untold = self.agent_asked;
+    }
+
     pub fn discard(&mut self, cx: &mut Context<Self>) {
         if self.pending_changes(cx) > 0 {
-            self.last_review = Some(ReviewOutcome::new(ReviewResult::Discarded, 0));
+            self.record_review(ReviewResult::Discarded, 0);
+            self.apply_failure = None;
         }
         if let Some(grid) = self.grid() {
             grid.update(cx, |t, cx| {
@@ -206,6 +248,7 @@ impl ResultsControls {
                 if let Some(s) = grid.edit_session_mut() {
                     s.discard();
                 }
+                grid.clear_agent_changes();
                 cx.notify();
             });
         }
@@ -274,6 +317,9 @@ impl ResultsControls {
         if changes.is_empty() {
             return;
         }
+        // A Review of its own: the agent's asking is marked after this.
+        self.agent_asked = false;
+        self.agent_untold = false;
         // The plan is built once: what Review shows is what Apply runs. A
         // grid column with no catalog match keeps the grid's type, unbound.
         let bind_types = match &self.meta {
@@ -309,7 +355,7 @@ impl ResultsControls {
             ReviewEvent::Cancel => {
                 if !panel.read(cx).is_applying() {
                     this.review = None;
-                    this.last_review = Some(ReviewOutcome::new(ReviewResult::Cancelled, 0));
+                    this.record_review(ReviewResult::Cancelled, 0);
                     cx.notify();
                 }
             }
@@ -333,7 +379,7 @@ impl ResultsControls {
         let acquire = match self.acquire(cx) {
             Some(Ok(acquire)) => acquire,
             _ => {
-                panel.update(cx, |p, cx| p.set_error("The connection is closed. Reconnect, then apply again.", cx));
+                self.apply_failed(&panel, "The connection is closed. Reconnect, then apply again.".to_string(), false, cx);
                 return;
             }
         };
@@ -363,22 +409,36 @@ impl ResultsControls {
                     window.close_dialog(cx);
                     this.finish_apply(applied, rows, cx);
                 }
-                Err(e) => this.apply_failed(&panel, format!("{e:#}"), cx),
+                Err(e) => {
+                    let unknown = e.downcast_ref::<jnana_db::CommitUnknown>().is_some();
+                    this.apply_failed(&panel, format!("{e:#}"), unknown, cx)
+                }
             });
         })
         .detach();
     }
 
-    /// Nothing was written: the Review says why, and the changes stay.
-    fn apply_failed(&mut self, panel: &Entity<ReviewPanel>, why: String, cx: &mut Context<Self>) {
-        panel.update(cx, |p, cx| p.set_error(why, cx));
+    /// Nothing was written (or, `unknown`, maybe was: the COMMIT's outcome
+    /// never came): the Review says why, and the changes stay.
+    fn apply_failed(&mut self, panel: &Entity<ReviewPanel>, why: String, unknown: bool, cx: &mut Context<Self>) {
+        self.apply_failure = Some(edit::ApplyFailure { error: jnana_db::error::without_position(&why).into_owned(), unknown });
+        self.record_review(ReviewResult::ApplyFailed, 0);
+        panel.update(cx, |p, cx| if unknown { p.set_unknown(why, cx) } else { p.set_error(why, cx) });
     }
 
     /// [`Self::apply_failed`] for a test, on the open Review.
     #[cfg(any(test, feature = "test-support"))]
     pub fn fail_apply_for_test(&mut self, why: &str, cx: &mut Context<Self>) {
         if let Some(panel) = self.review.clone() {
-            self.apply_failed(&panel, why.to_string(), cx);
+            self.apply_failed(&panel, why.to_string(), false, cx);
+        }
+    }
+
+    /// The same when the COMMIT's outcome is unknown.
+    #[cfg(any(test, feature = "test-support"))]
+    pub fn lose_commit_for_test(&mut self, why: &str, cx: &mut Context<Self>) {
+        if let Some(panel) = self.review.clone() {
+            self.apply_failed(&panel, why.to_string(), true, cx);
         }
     }
 
@@ -402,9 +462,10 @@ impl ResultsControls {
     /// still in edit mode, and the table query is not run again.
     fn finish_apply(&mut self, applied: jnana_db::AppliedEdits, rows: usize, cx: &mut Context<Self>) {
         self.review = None;
+        self.apply_failure = None;
         self.show_saved(applied, cx);
         self.discard(cx);
-        self.last_review = Some(ReviewOutcome::new(ReviewResult::Applied, rows));
+        self.record_review(ReviewResult::Applied, rows);
         cx.notify();
     }
 
