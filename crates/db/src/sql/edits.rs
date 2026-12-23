@@ -319,33 +319,6 @@ impl EditPlan {
         self.steps.iter().map(|s| s.statement.sql.clone()).collect()
     }
 
-    /// What runs, as Review shows it (copy C2): `BEGIN;` (unless the
-    /// engine opens transactions implicitly), each statement with its
-    /// placeholders and, under it, a comment naming each value
-    /// (`-- $1 status = 'cancelled', $2 id = 10`), then `COMMIT;`.
-    pub fn bound_script(&self) -> String {
-        self.bound_script_with(LiteralStyle::default())
-    }
-
-    /// [`EditPlan::bound_script`] with the session's literal style.
-    pub fn bound_script_with(&self, style: LiteralStyle) -> String {
-        let mut out = String::new();
-        if self.engine.capabilities().begins_explicitly {
-            out.push_str("BEGIN;\n");
-        }
-        for s in &self.steps {
-            out.push_str(&s.statement.sql);
-            out.push_str(";\n");
-            if !s.statement.binds.is_empty() {
-                out.push_str("-- ");
-                out.push_str(&s.statement.named_values_line(self.engine, style));
-                out.push('\n');
-            }
-        }
-        out.push_str("COMMIT;");
-        out
-    }
-
     /// The statements with every value written as a literal, as one
     /// transaction (`BEGIN;` … `COMMIT;`): for copying only, never run.
     pub fn literal_script(&self, style: LiteralStyle) -> String {
@@ -395,7 +368,7 @@ mod tests {
     }
 
     #[test]
-    fn the_board_review_sql() {
+    fn a_plans_literal_form_runs_updates_first() {
         let changes = vec![
             RowChange::Insert { values: vec![(1, Some("31677".into())), (2, Some("pending".into())), (3, Some("58.22".into()))] },
             RowChange::Delete { key: vec![Some("25".into())] },
@@ -607,7 +580,6 @@ mod tests {
         let pg = one(Engine::Postgres, &t, &columns(), &[0], change.clone()).unwrap();
         let style = LiteralStyle::default();
         assert_eq!(pg.values_line(Engine::Postgres, style), "$1 = 'cancelled', $2 = 10");
-        assert_eq!(pg.named_values_line(Engine::Postgres, style), "$1 status = 'cancelled', $2 id = 10");
         assert_eq!(
             pg.logged(Engine::Postgres, style),
             "UPDATE public.orders SET status = $1 WHERE id = $2  -- $1 = 'cancelled', $2 = 10"
@@ -631,23 +603,5 @@ mod tests {
         let line = s.values_line(Engine::Postgres, style);
         assert!(line.contains('…') && line.chars().count() < 140, "{line}");
         assert!(s.copied(Engine::Postgres, style).contains(&long), "the copy is always full");
-    }
-
-    #[test]
-    fn the_bound_script() {
-        let changes = vec![
-            RowChange::Delete { key: vec![Some("25".into())] },
-            RowChange::Update { key: vec![Some("10".into())], values: vec![(2, Some("cancelled".into()))] },
-        ];
-        let p = plan(Engine::Postgres, &TableRef::new("public", "orders"), &columns(), &[0], &changes);
-        assert_eq!(
-            p.bound_script(),
-            "BEGIN;\n\
-             UPDATE public.orders SET status = $1 WHERE id = $2;\n\
-             -- $1 status = 'cancelled', $2 id = 10\n\
-             DELETE FROM public.orders WHERE id = $1;\n\
-             -- $1 id = 25\n\
-             COMMIT;"
-        );
     }
 }

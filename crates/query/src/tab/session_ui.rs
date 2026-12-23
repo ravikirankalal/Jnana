@@ -423,14 +423,33 @@ impl QueryTab {
         let epoch = panel.epoch;
         // The settings belong to the connection the tab's last run went to:
         // borrowed again (it is free, else held by this tab).
-        let Some(key) = self.session_key_or_primary(cx) else { return };
-        let lease = ConnectionRegistry::global(cx).update(cx, |c, _| c.try_acquire(self.me, key.connection, self.title()));
-        let Some(lease) = lease.filter(|l| l.id == key.session) else {
-            self.show_problem("Every connection is busy", Some("Replay the settings once a run ends.".into()), cx);
-            return;
-        };
+        let key = self.session_key_or_primary(cx);
+        let Some(lease) = self.lease_for_replay(key, epoch, cx) else { return };
         let req = self.run_request(cx);
         self.start_replay(lease, epoch, req, window, cx);
+    }
+
+    /// The connection whose settings are to be replayed (the session `epoch`
+    /// of `key`), borrowed; else says why it can't be.
+    fn lease_for_replay(&mut self, key: Option<SessionKey>, epoch: Epoch, cx: &mut Context<Self>) -> Option<Lease> {
+        // A lost connection nobody held is closed by the pool: what is open
+        // under its number now, if anything, is another session.
+        let there = key.filter(|k| {
+            ConnectionRegistry::global(cx).read(cx).user_session(*k).is_some_and(|s| s.snapshot().epoch == epoch)
+        });
+        let Some(key) = there else {
+            self.show_problem("The connection was closed", Some("Its settings weren’t replayed. Run them again to set them.".into()), cx);
+            return None;
+        };
+        let (me, title) = (self.me, self.title());
+        let lease = ConnectionRegistry::global(cx).update(cx, |c, _| c.try_acquire(me, key.connection, title));
+        let (head, body) = match lease {
+            Some(lease) if lease.id == key.session => return Some(lease),
+            Some(_) => ("That connection is in use", "Replay the settings once its run ends."),
+            None => ("Every connection is busy", "Replay the settings once a run ends."),
+        };
+        self.show_problem(head, Some(body.into()), cx);
+        None
     }
 
     /// Replays the settings on the connection `lease` holds, keeping it
@@ -455,12 +474,7 @@ impl QueryTab {
                     let tab = cx.entity().downgrade();
                     this.ask_confirmation(confirmation, window, cx, |_, _| {}, move |token, window, cx| {
                         _ = tab.update(cx, |tab, cx| {
-                            let Some(key) = key else { return };
-                            let lease = ConnectionRegistry::global(cx).update(cx, |c, _| c.try_acquire(tab.me, key.connection, tab.title()));
-                            let Some(lease) = lease.filter(|l| l.id == key.session) else {
-                                tab.show_problem("Every connection is busy", Some("Replay the settings once a run ends.".into()), cx);
-                                return;
-                            };
+                            let Some(lease) = tab.lease_for_replay(key, epoch, cx) else { return };
                             let req = RunRequest { token: Some(token), expect_epoch, expect_txn, ..tab.source_request() };
                             tab.start_replay(lease, epoch, req, window, cx);
                         });

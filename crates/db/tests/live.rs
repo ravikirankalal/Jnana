@@ -65,8 +65,9 @@ trait S1 {
         self.s1().rollback(txn).await
     }
 
-    /// Plans `changes` as the Review dialog does (catalog types matched to
-    /// the grid's columns by name) and applies the plan.
+    /// Plans `changes` as the grid does (catalog types matched to its columns
+    /// by name), runs the plan in an edit transaction and commits it. A
+    /// failed step has rolled it all back.
     async fn apply_edits(
         &self,
         target: &jnana_db::sql::TableRef,
@@ -75,7 +76,11 @@ trait S1 {
         changes: &[jnana_db::sql::RowChange],
     ) -> anyhow::Result<jnana_db::AppliedEdits> {
         let plan = self.edit_plan(target, columns, keys, changes).await?;
-        self.s1().apply_edits(&plan).await
+        let user = self.s1();
+        let txn = user.begin_edits(None).await?;
+        let applied = user.run_edits(txn, &plan, None, None).await?;
+        user.commit_edits(txn, None).await?;
+        Ok(applied)
     }
 
     async fn edit_plan(
@@ -923,8 +928,8 @@ fn live_fetch_timing() {
 
 
 /// Table queries (filters, sort, limit, paging, count) and grid edits
-/// (`apply_edits`: one transaction, rolled back on any error) on a scratch
-/// table of each engine.
+/// (one edit transaction, rolled back on any error) on a scratch table of
+/// each engine.
 async fn table_query_and_edits(engine: Engine, target: jnana_db::sql::TableRef, create: &[&str], drop: &str) {
     use jnana_db::sql::{Filter, FilterOp, RowChange, TableQuery, table_count_query, table_query, table_query_page};
     let conn = step("connect", Connection::open(profile(engine), ActivityLog::default())).await.expect("connect");

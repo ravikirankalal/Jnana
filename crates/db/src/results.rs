@@ -118,21 +118,22 @@ pub(crate) const RUN_STOPPED: &str = "Not run: the run was stopped.";
 /// A statement sent to a session already closed.
 pub(crate) const SESSION_CLOSED: &str = "Not run: the session was closed.";
 
-/// What [`UserSession::apply_edits`] committed (the plan Review showed is
-/// what ran), and the saved rows as the server has them now.
+/// What one action of the grid's edits ran
+/// ([`UserSession::run_edits`]), and the saved rows as the server has them
+/// inside the transaction.
 #[derive(Debug, Clone, PartialEq, Eq, Default)]
 pub struct AppliedEdits {
-    /// Statements run between BEGIN and COMMIT.
+    /// Statements the action ran.
     pub statements: usize,
     /// One per updated or inserted row.
     pub saved: Vec<SavedRow>,
     /// The columns of the rows read back (`SELECT *` order).
     pub columns: Vec<String>,
-    /// The changes are committed but the rows could not be read back: why.
+    /// The statements ran but the rows could not be read back: why.
     pub unread: Option<String>,
 }
 
-/// An updated or inserted row after the commit.
+/// An updated or inserted row as read back.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct SavedRow {
     /// Index into the changes the plan was made from.

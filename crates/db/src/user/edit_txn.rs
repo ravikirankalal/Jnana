@@ -4,7 +4,7 @@
 //! agent's edit never runs in a transaction holding the user's changes.
 //!
 //! Not here: one step's statement with its row-count check, and the read of
-//! the saved rows (`transactions`, shared with `apply_edits`), the plan
+//! the saved rows (`transactions`), the plan
 //! (`crate::sql::edits`), the session's transaction model (`crate::session`).
 
 use super::*;

@@ -1,11 +1,11 @@
 //! Ending and replaying on a user session: the user's Commit and Rollback,
-//! the COMMIT / ROLLBACK the session asks for, the reviewed grid edits that
-//! run in one transaction (and the read of the saved rows after it), and the
-//! replay of the settings a reconnect did not restore.
+//! the COMMIT / ROLLBACK the session asks for, one step of a grid edit and
+//! the read of the saved rows, and the replay of the settings a reconnect did
+//! not restore.
 //!
-//! Not here: the transaction state machine ([`crate::session`]), the gate
-//! that approves the statements ([`super::gating`]), closing the session
-//! (`user.rs`).
+//! Not here: the grid's edit transaction (`edit_txn`), the transaction state
+//! machine ([`crate::session`]), the gate that approves the statements
+//! ([`super::gating`]), closing the session (`user.rs`).
 
 use super::*;
 use crate::SavedRow;
@@ -171,60 +171,10 @@ impl UserSession {
         self.exec(Stmt::from(stmt), &mut sink, origin, gate::Source::Internal, session::Purpose::End { txn, end }).await
     }
 
-    /// Runs `plan` (the one the Review dialog showed) in one transaction of
-    /// this session, with binds. Refused while the session has a
-    /// transaction of its own; each step must change exactly one row (a
-    /// MySQL update 0 or 1); any failure rolls everything back. Waits for a
-    /// run of the session to finish.
-    ///
-    /// Once committed, the updated and inserted rows are read back by their
-    /// keys in one SELECT on this session; a failure there leaves the edits
-    /// committed and says why in [`AppliedEdits::unread`].
-    pub async fn apply_edits(&self, plan: &sql::EditPlan) -> Result<AppliedEdits> {
-        self.apply_edits_for(plan, None).await
-    }
-
-    /// [`UserSession::apply_edits`] from the tab tagged `tab` (see
-    /// [`RunRequest::tab`]): every row it logs (the BEGIN, each step, the
-    /// COMMIT or ROLLBACK) carries the tag.
-    pub async fn apply_edits_for(&self, plan: &sql::EditPlan, tab: Option<u64>) -> Result<AppliedEdits> {
-        let _lock = self.run_lock.lock().await;
-        // In Activity, not in History: the user reviewed edits, not SQL.
-        crate::RUN_TAB.scope(tab, UNRECORDED.scope((), self.apply_edits_in_transaction(plan))).await
-    }
-
     /// The literal style of this session, for previews (MySQL: from
     /// `@@session.sql_mode`, read at connect).
     pub fn literal_style(&self) -> crate::engine::LiteralStyle {
         self.backend().literal_style()
-    }
-
-    async fn apply_edits_in_transaction(&self, plan: &sql::EditPlan) -> Result<AppliedEdits> {
-        if plan.is_empty() {
-            return Ok(AppliedEdits::default());
-        }
-        if plan.engine != self.engine() {
-            anyhow::bail!("These changes were reviewed for another engine, so they were not applied.");
-        }
-        let texts = plan.texts();
-        let approved = match self.gated_run(gate::Source::Generated, &texts, RunRequest::default()).await {
-            Ok(epoch) => epoch,
-            Err(GateStop::Refused(r)) => return Err(r.into()),
-            Err(GateStop::Confirm(c)) => {
-                jnana_report::fault(jnana_report::Fault::EditsAskedConfirmation);
-                debug_assert!(false, "grid edits asked for a confirmation: {:?}", c.reasons);
-                anyhow::bail!("These changes need a confirmation, so they were not applied.");
-            }
-        };
-        // BEGIN, every edit and COMMIT on the session the gate approved: a
-        // reconnect meanwhile refuses the rest rather than run it in
-        // autocommit.
-        APPROVED
-            .scope(approved, async {
-                let keys = self.send_edits(plan).await?;
-                Ok::<_, anyhow::Error>(self.read_saved(plan, keys, false).await)
-            })
-            .await
     }
 
     /// The saved rows as the server has them, read by their keys. `current`:
@@ -277,45 +227,6 @@ impl UserSession {
             Outcome::Rows(rs) => rs.cell(0, 0).map(str::to_string),
             _ => None,
         }
-    }
-
-    async fn send_edits(&self, plan: &sql::EditPlan) -> Result<SavedKeys> {
-        if self.in_transaction() {
-            anyhow::bail!(
-                "A transaction is open on this connection. Commit or roll it back first, so these changes run on their own."
-            );
-        }
-        let caps = plan.engine.capabilities();
-        // Read before BEGIN, so it is no part of the transaction.
-        let made = plan.engine == Engine::MySql && plan.steps.iter().any(|s| s.row_key.iter().any(Option::is_none));
-        let auto = if made { self.auto_increment_column(&plan.target).await } else { None };
-        let mut keys: SavedKeys = Vec::new();
-        if caps.begins_explicitly
-            && let Outcome::Error(e) | Outcome::Unknown(e) = self.run_one("BEGIN", 0, Origin::User, gate::Source::Generated).await.outcome
-        {
-            anyhow::bail!(e);
-        }
-        for step in &plan.steps {
-            match self.run_edit_step(plan, step, auto.as_deref()).await {
-                Ok(done) => keys.extend(done.saved),
-                Err(failed) => {
-                    self.roll_back_failed_apply().await;
-                    anyhow::bail!(failed.error);
-                }
-            }
-        }
-        match self.run_one("COMMIT", 0, Origin::User, gate::Source::Generated).await.outcome {
-            Outcome::Error(e) => {
-                self.roll_back_failed_apply().await;
-                anyhow::bail!(e);
-            }
-            Outcome::Unknown(e) => {
-                self.roll_back_failed_apply().await;
-                return Err(crate::CommitUnknown(e).into());
-            }
-            _ => {}
-        }
-        Ok(keys)
     }
 
     /// Runs one generated statement with its bound values (grid edits only),
@@ -375,16 +286,5 @@ impl UserSession {
             }
         }
         Ok(StepDone { saved: (step.verb != "DELETE").then(|| (step.change, row_key.into_iter().collect())), unchanged })
-    }
-
-    async fn roll_back_failed_apply(&self) {
-        match self.snapshot().txn {
-            Some(t) => {
-                let _ = self.end_txn(t.id, session::TxnEnd::Rollback(RollbackCause::Failed), Origin::User).await;
-            }
-            None => {
-                let _ = self.run_one("ROLLBACK", 0, Origin::User, gate::Source::Internal).await;
-            }
-        }
     }
 }

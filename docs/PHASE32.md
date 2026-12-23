@@ -160,9 +160,14 @@ counted from the last statement; `keep_open` restarts it and sends nothing.
 - Production: the same time limit and guard. Recommendation: nothing extra.
 - Auto-rollback off: no clock; it stays open until ended.
 
-**Sleep (risk, to verify).** The deadline uses a monotonic clock, which on
-macOS stops while asleep. On wake, compare the wall clock and roll back if the
-limit has passed.
+**Sleep (built).** The deadline uses a monotonic clock, which stops while the
+computer sleeps (macOS, Linux). Before every input the session also reads a
+clock that goes on through sleep and that setting the wall clock does not move
+(`CLOCK_MONOTONIC_RAW` on macOS, `CLOCK_BOOTTIME` on Linux), and takes the
+difference off the deadline. The first tick after waking rolls back a
+transaction past its limit, with the usual idle rollback; Keep open does not
+revive one. Still to check by hand on a Mac: close the lid on an open
+transaction for longer than the limit, open it, and see it rolled back.
 
 ## 6. Reads in the same transaction
 

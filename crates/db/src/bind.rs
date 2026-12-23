@@ -15,7 +15,7 @@ pub const VALUE_SHOWN_MAX: usize = 120;
 /// One bound value.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Bind {
-    /// The column it is for: review, messages and the log.
+    /// The column it is for: messages and the log.
     pub column: String,
     /// `None` is NULL; otherwise the text the grid holds.
     pub value: Option<String>,
@@ -79,21 +79,15 @@ impl BoundStatement {
 
     /// `$1 = 'cancelled', $2 = 10`: the values line of the log (copy C3/C4).
     pub fn values_line(&self, engine: Engine, style: LiteralStyle) -> String {
-        self.values(engine, style, false, true)
-    }
-
-    /// `$1 status = 'cancelled', $2 id = 10`: the values line of Review, with
-    /// the column names (copy C2/C4).
-    pub fn named_values_line(&self, engine: Engine, style: LiteralStyle) -> String {
-        self.values(engine, style, true, true)
+        self.values(engine, style, true)
     }
 
     /// The values line without cutting long values (for copies).
     pub fn values_line_full(&self, engine: Engine, style: LiteralStyle) -> String {
-        self.values(engine, style, false, false)
+        self.values(engine, style, false)
     }
 
-    fn values(&self, engine: Engine, style: LiteralStyle, named: bool, cut: bool) -> String {
+    fn values(&self, engine: Engine, style: LiteralStyle, cut: bool) -> String {
         let dialect = engine.dialect();
         self.binds
             .iter()
@@ -104,7 +98,7 @@ impl BoundStatement {
                 if cut && value.chars().count() > VALUE_SHOWN_MAX {
                     value = value.chars().take(VALUE_SHOWN_MAX).collect::<String>() + "…";
                 }
-                if named { format!("{label} {} = {value}", b.column) } else { format!("{label} = {value}") }
+                format!("{label} = {value}")
             })
             .collect::<Vec<_>>()
             .join(", ")
