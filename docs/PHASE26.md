@@ -57,7 +57,11 @@ Said plainly, with what to do instead (the install command):
 
 ## Known limits
 
-- The Keychain still asks once per new version (ad-hoc signature).
+- Releases are signed with Jnana's own self-signed certificate
+  (`script/make-signing-cert.sh`; secrets `MACOS_CERT_P12` and
+  `MACOS_CERT_PASSWORD`), so macOS sees the same app after an update. The
+  first signed version still asks once. Whether the Keychain stays quiet
+  after the following update is not yet proven.
 - A running agent relay (`Jnana --mcp`) keeps the old version until its client
   starts it again.
 - The first version with the updater has to be installed the old way.
