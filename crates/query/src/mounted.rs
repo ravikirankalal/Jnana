@@ -13,34 +13,21 @@ use jnana_terminal::grid_host::MountedGrid;
 use crate::grid::{COMPACT_ROW, ResultsGrid};
 use crate::grid_view::CachedGrid;
 
-/// Activity's results are compact whatever their count. The Terminal tab's
-/// keep today's rows; `true` makes them compact too.
-const TERMINAL_COMPACT: bool = false;
-
 /// A block's header: two lines, the name and, under it, its type.
 fn header_height(rem: Pixels) -> Pixels {
     rems(2.5).to_pixels(rem)
 }
 
-/// The box an Activity grid of `rows` rows will need, held until it is made.
+/// The box a grid of `rows` rows will need, held until it is made.
 pub(crate) fn estimated_height(rows: usize, rem: Pixels) -> Pixels {
     header_height(rem) + COMPACT_ROW.table_row_height() * rows as f32
 }
 
-/// A Terminal block's grid for `rows`.
+/// A grid for `rows`, whose box the block sizes to the rows it shows. Its
+/// rows are compact whatever their count.
 pub fn mounted_grid(rows: ResultSet, window: &mut Window, cx: &mut App) -> MountedGrid {
-    block_grid(rows, TERMINAL_COMPACT, window, cx)
-}
-
-/// An Activity block's grid for `rows`.
-pub(crate) fn activity_grid(rows: ResultSet, window: &mut Window, cx: &mut App) -> MountedGrid {
-    block_grid(rows, true, window, cx)
-}
-
-/// A grid for `rows`, whose box the block sizes to the rows it shows.
-fn block_grid(rows: ResultSet, compact: bool, window: &mut Window, cx: &mut App) -> MountedGrid {
     let mut grid = ResultsGrid::new(rows, window, cx);
-    grid.set_compact(compact);
+    grid.set_compact(true);
     let row = grid.row_size().table_row_height();
     // A result with no rows: the block says "No results found" itself, in a
     // row under the grid's box, so the grid draws its header and no "No

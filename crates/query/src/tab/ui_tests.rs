@@ -3385,6 +3385,86 @@ mod query_results {
         eprintln!("a new highlighter and one statement: {each:.2} ms; for 10 blocks drawn, {:.1} ms a frame", each * 10.);
     }
 
+    /// A Terminal tab, its real grid installed, that answers any statement
+    /// with five rows.
+    fn answering_terminal(cx: &mut TestAppContext) -> (Entity<jnana_terminal::TerminalTab>, VisualTestContext) {
+        use jnana_db::{Gated, Outcome, ResultSet, StatementResult};
+        setup(cx);
+        cx.executor().allow_parking();
+        cx.update(|cx| {
+            jnana_terminal::init(cx);
+            jnana_terminal::grid_host::ResultGridFactory::new(crate::mounted_grid).install(cx);
+        });
+        let (view, _pane, mut vcx) = beside(cx, |window, cx| cx.new(|cx| jnana_terminal::TerminalTab::new(Uuid::new_v4(), Uuid::new_v4(), true, window, cx)).into());
+        let terminal = view.downcast::<jnana_terminal::TerminalTab>().ok().expect("the terminal");
+        terminal.update(&mut vcx, |t, _| {
+            t.simulate(std::rc::Rc::new(|text: &str| {
+                let (columns, mut cells) = page();
+                cells.truncate(5 * columns.len());
+                Some(Gated::Ran(StatementResult {
+                    sql: text.into(),
+                    outcome: Outcome::Rows(ResultSet { columns, cells, truncated: false }),
+                    elapsed: Duration::ZERO,
+                    error_kind: None,
+                    note: None,
+                    kind: jnana_db::StatementKind::Read,
+                    warnings: 0,
+                    sent: None,
+                }))
+            }))
+        });
+        vcx.update(|window, cx| window.render_frame(cx));
+        (terminal, vcx)
+    }
+
+    /// One statement run at the prompt, and the draw that shows it.
+    fn submit_and_draw(terminal: &Entity<jnana_terminal::TerminalTab>, vcx: &mut VisualTestContext, i: usize) {
+        terminal.update_in(vcx, |t, window, cx| t.submit(&ordered(i), window, cx));
+        vcx.run_until_parked();
+        vcx.update(|window, cx| window.render_frame(cx));
+    }
+
+    /// Running statement after statement builds no highlighter: the prompt
+    /// keeps its own through being emptied, and the blocks share one.
+    #[gpui_kit::test]
+    fn each_statement_run_in_a_terminal_builds_no_highlighter(cx: &mut TestAppContext) {
+        let (terminal, mut vcx) = answering_terminal(cx);
+        submit_and_draw(&terminal, &mut vcx, 0);
+        assert_eq!(jnana_ui::sql_hl::counters().0, 2, "the prompt's and the blocks'");
+        for i in 1..6 {
+            submit_and_draw(&terminal, &mut vcx, i);
+        }
+        assert_eq!(jnana_ui::sql_hl::counters().0, 2);
+    }
+
+    /// What adding one result to a Terminal costs. No real text shaping or
+    /// GPU here, so compare runs, don't quote them. The highlighter count is
+    /// only of those Jnana builds (`jnana_ui::sql_hl`).
+    ///
+    /// cargo test -p jnana-query time_submitting -- --ignored --nocapture
+    #[gpui_kit::test]
+    #[ignore = "a timing, read by eye"]
+    fn time_submitting_to_a_terminal(cx: &mut TestAppContext) {
+        let (terminal, mut vcx) = answering_terminal(cx);
+        submit_and_draw(&terminal, &mut vcx, 0);
+        let (built, spent) = jnana_ui::sql_hl::counters();
+        let mut times: Vec<f64> = (1..=20)
+            .map(|i| {
+                let began = std::time::Instant::now();
+                submit_and_draw(&terminal, &mut vcx, i);
+                began.elapsed().as_secs_f64() * 1000.
+            })
+            .collect();
+        let (now_built, now_spent) = jnana_ui::sql_hl::counters();
+        times.sort_by(f64::total_cmp);
+        eprintln!("submit and draw, 20 statements: median {:.2} ms, worst {:.2} ms", times[10], times[19]);
+        eprintln!(
+            "    {} highlighters built; {:.3} ms a submit in highlight_with",
+            now_built - built,
+            (now_spent - spent).as_secs_f64() * 1000. / 20.,
+        );
+    }
+
     /// Scrolling a long Activity highlights no statement again, mounts no
     /// grid it already had and builds only the blocks near the view.
     #[gpui_kit::test]

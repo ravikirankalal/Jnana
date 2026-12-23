@@ -321,6 +321,46 @@ fn a_result_with_no_rows_shows_the_header_and_the_terminal_s_own_line(cx: &mut T
     });
 }
 
+/// Board `compact-rows`: a Terminal result's rows are 22 px, however few.
+#[gpui_kit::test]
+fn a_terminal_result_has_compact_rows(cx: &mut TestAppContext) {
+    let ui = boot(cx);
+    ui.press(cx, "ctrl-`");
+    let tab = front_terminal(&ui, cx).expect("a terminal");
+    ui.act(cx, |_, cx| {
+        tab.update(cx, |t, _| {
+            t.simulate(Rc::new(|sql| {
+                Some(jnana_db::Gated::Ran(jnana_db::StatementResult {
+                    kind: jnana_db::StatementKind::Read,
+                    sql: sql.into(),
+                    outcome: jnana_db::Outcome::Rows(jnana_db::ResultSet {
+                        columns: vec![jnana_db::Column::new("id", "int4")],
+                        cells: (1..=3).map(|i| Some(i.to_string().into_boxed_str())).collect(),
+                        truncated: false,
+                    }),
+                    elapsed: std::time::Duration::ZERO,
+                    error_kind: None,
+                    note: None,
+                    warnings: 0,
+                    sent: None,
+                }))
+            }))
+        })
+    });
+    ui.act(cx, |window, cx| tab.update(cx, |t, cx| t.submit("select id from orders;", window, cx)));
+    cx.run_until_parked();
+    let id = tab.read_with(cx, |t, _| t.blocks().last().map(|b| b.id)).expect("the block");
+    let grid = gpui_kit::ElementId::NamedInteger("terminal-block-grid".into(), id);
+    // The pointer makes it the live table, whose cells are in the tree.
+    ui.look(cx, |_, _| {});
+    ui.act(cx, |window, cx| window.hover(grid.clone(), cx));
+    ui.look(cx, |_, _| {});
+    ui.look(cx, |w, _| {
+        let pitch = w.find("table-cell:1:0").bounds().top() - w.find("table-cell:0:0").bounds().top();
+        assert_eq!(pitch, gpui_kit::px(22.));
+    });
+}
+
 /// Sends one key through the window's own dispatch (as the automation
 /// driver's `press` does) and says whether a binding took it, with the
 /// focused key contexts and the bindings the key resolved to there.

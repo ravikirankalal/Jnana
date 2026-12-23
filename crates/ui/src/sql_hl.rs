@@ -8,17 +8,27 @@
 //!
 //! Results are kept per thread, by text, for the highlight theme they were
 //! made for, so a list re-rendering every frame highlights each query once.
+//!
+//! Building a highlighter compiles the grammar's query (tens of
+//! milliseconds), so one is kept and given each new text ([`reparse`]); an
+//! SQL editor whose text Jnana sets keeps its own ([`kept_highlighter`]).
+//!
+//! Not here: what a surface lays over these colours (the Terminal's
+//! statements in `jnana-terminal`, the palette's matches in `jnana-app`).
 
-use std::cell::RefCell;
+use std::cell::{Cell, RefCell};
 use std::collections::HashMap;
 use std::ops::Range;
 use std::rc::Rc;
 use std::sync::Arc;
+use std::time::{Duration, Instant};
 
 use gpui_kit::component::Theme;
 use gpui_kit::component::highlighter::SyntaxHighlighter;
-use gpui_kit::component::input::{HighlightStyleResolver, Rope};
-use gpui_kit::{FontWeight, HighlightStyle, Hsla, UnderlineStyle, px};
+use gpui_kit::component::input::{
+    EditorState, FoldRange, HighlightStyleResolver, InputEdit, InputHighlighter, InputHighlighterFactory, Rope, RopeExt as _,
+};
+use gpui_kit::{Context, FontWeight, HighlightStyle, Hsla, SharedString, UnderlineStyle, Window, px};
 
 /// Styled byte ranges, sorted and not overlapping (as `StyledText` wants).
 pub type Styles = Vec<(Range<usize>, HighlightStyle)>;
@@ -79,27 +89,90 @@ pub fn highlights(sql: &str, theme: &Theme) -> Rc<SqlHl> {
 }
 
 /// `sql` styled by `resolver`, with the shared highlighter (made on first
-/// use: compiling the grammar's highlight query is the slow part).
+/// use).
 pub fn highlight_with(sql: &str, resolver: &dyn HighlightStyleResolver) -> Styles {
+    let began = Instant::now();
     let rope = Rope::from(sql);
-    HIGHLIGHTER.with(|cell| {
+    let styles = HIGHLIGHTER.with(|cell| {
         let mut cell = cell.borrow_mut();
-        // A fresh parse each time: `update(None, ..)` on a highlighter that
-        // parsed other text cannot reuse its tree, and a tree longer than
-        // the new text would be wrong.
-        let highlighter = cell.get_or_insert_with(|| SyntaxHighlighter::new("sql"));
-        highlighter.update(None, &rope, None);
-        if highlighter.tree().is_some_and(|t| t.root_node().end_byte() > sql.len()) {
-            let mut fresh = SyntaxHighlighter::new("sql");
-            fresh.update(None, &rope, None);
-            *highlighter = fresh;
-        }
+        let highlighter = cell.get_or_insert_with(build);
+        reparse(highlighter, &rope);
         highlighter
             .styles(&(0..sql.len()), resolver)
             .into_iter()
             .filter(|(r, _)| r.start < r.end && r.end <= sql.len())
             .collect()
+    });
+    SPENT.with(|s| s.set(s.get() + began.elapsed()));
+    styles
+}
+
+thread_local! {
+    static BUILT: Cell<usize> = const { Cell::new(0) };
+    static SPENT: Cell<Duration> = const { Cell::new(Duration::ZERO) };
+}
+
+/// On this thread so far: the highlighters built here and the time spent in
+/// [`highlight_with`] (for tests and timings).
+pub fn counters() -> (usize, Duration) {
+    (BUILT.with(Cell::get), SPENT.with(Cell::get))
+}
+
+fn build() -> SyntaxHighlighter {
+    BUILT.with(|b| b.set(b.get() + 1));
+    SyntaxHighlighter::new("sql")
+}
+
+/// Parses `text` in `highlighter`, in place of whatever it last held. The
+/// edit says so: `update(None, ..)` reads the new text as inserted before
+/// the old one, and the old tree's nodes can then end up past the new text.
+pub fn reparse(highlighter: &mut SyntaxHighlighter, text: &Rope) {
+    let end = |rope: &Rope| {
+        let at = rope.offset_to_point(rope.len());
+        tree_sitter::Point::new(at.row, at.column)
+    };
+    let old = highlighter.text();
+    let edit = tree_sitter::InputEdit {
+        start_byte: 0,
+        old_end_byte: old.len(),
+        new_end_byte: text.len(),
+        start_position: tree_sitter::Point::new(0, 0),
+        old_end_position: end(old),
+        new_end_position: end(text),
+    };
+    highlighter.update(Some(edit), text, None);
+}
+
+/// For an SQL editor whose text Jnana sets (`set_value`): the kit then drops
+/// the editor's highlighter and asks for a new one, and this hands the same
+/// one back. No folding, and every change is parsed whole, which suits a
+/// prompt.
+pub fn kept_highlighter() -> InputHighlighterFactory {
+    let kept: RefCell<Option<Rc<RefCell<SyntaxHighlighter>>>> = RefCell::default();
+    Rc::new(move |_| {
+        let one = kept.borrow_mut().get_or_insert_with(|| Rc::new(RefCell::new(build()))).clone();
+        Some(Box::new(Kept(one)) as Box<dyn InputHighlighter>)
     })
+}
+
+struct Kept(Rc<RefCell<SyntaxHighlighter>>);
+
+impl InputHighlighter for Kept {
+    fn language(&self) -> SharedString {
+        self.0.borrow().language().clone()
+    }
+
+    fn update(&mut self, _: Option<InputEdit>, text: &Rope, _: bool, _: &mut Window, _: &mut Context<EditorState>) {
+        reparse(&mut self.0.borrow_mut(), text);
+    }
+
+    fn styles(&self, range: &Range<usize>, resolver: &dyn HighlightStyleResolver) -> Vec<(Range<usize>, HighlightStyle)> {
+        self.0.borrow().styles(range, resolver)
+    }
+
+    fn fold_ranges(&self, _: &Rope) -> Vec<FoldRange> {
+        Vec::new()
+    }
 }
 
 /// Sorted, overlaps cut away (the earlier range wins).
@@ -262,6 +335,22 @@ mod tests {
         assert_eq!(out.len(), 1);
         assert_eq!(out[0].0, 2..4);
         assert_eq!(out[0].1.font_weight, Some(FontWeight::SEMIBOLD));
+    }
+
+    /// Statement after statement, longer and shorter, over several lines:
+    /// one highlighter, and each coloured as a new one would colour it.
+    #[test]
+    fn different_statements_share_one_highlighter() {
+        let theme = gpui_kit::component::highlighter::HighlightTheme::default_dark();
+        let built = counters().0;
+        for sql in ["SELECT 1;", "select id, name\nfrom orders\nwhere id > 1;", "update t set a = 'x';", "-- note\nSELECT 2;", "SELECT 1;"] {
+            let styles = highlight_with(sql, &*theme);
+            let mut fresh = SyntaxHighlighter::new("sql");
+            fresh.update(None, &Rope::from(sql), None);
+            let expected: Styles = fresh.styles(&(0..sql.len()), &*theme).into_iter().filter(|(r, _)| r.start < r.end && r.end <= sql.len()).collect();
+            assert_eq!(styles, expected, "{sql}");
+        }
+        assert_eq!(counters().0, built + 1);
     }
 
     #[test]
