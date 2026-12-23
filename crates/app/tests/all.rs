@@ -24,6 +24,8 @@ mod layout_memory;
 mod leaving;
 mod menus;
 mod merge;
+#[cfg(all(feature = "mocks", debug_assertions))]
+mod mocks_window;
 mod palette;
 mod palette_focus;
 mod reconnect;

@@ -814,6 +814,8 @@ impl Workspace {
         };
         let me = cx.entity().downgrade();
         let filter = self.agent_filter.clone();
+        // Edit › Copy (the menu bar): what the selected step did.
+        let selected_title = selected.and_then(|ix| steps.read(cx).entries(connection).get(ix).map(|e| e.title.clone()));
         v_flex()
             .id("agent-page")
             .test_support()
@@ -829,6 +831,11 @@ impl Workspace {
                     .id("agent-activity")
                     .test_support()
                     .track_focus(&self.agent_list_focus)
+                    .when_some(selected_title, |el, title| {
+                        el.on_action(move |_: &gpui_kit::component::input::Copy, _, cx| {
+                            cx.write_to_clipboard(gpui_kit::ClipboardItem::new_string(title.clone()))
+                        })
+                    })
                     .on_key_down(move |e: &KeyDownEvent, window, cx| {
                         _ = me.update(cx, |this, cx| this.agent_list_key(connection, e, window, cx));
                     })

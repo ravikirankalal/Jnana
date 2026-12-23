@@ -182,9 +182,7 @@ pub(super) fn agent_began<'a>(blocks: impl Iterator<Item = &'a crate::Block> + C
 /// Phase 18 (13): whether the view at `offset` (scrolled `-offset` from the
 /// top, at most `max`) was within one `line` of the transcript's foot. A
 /// transcript shorter than the view (`max` 0) is at its foot.
-pub(super) fn follows(offset: Pixels, max: Pixels, line: Pixels) -> bool {
-    max + offset <= line
-}
+pub(super) use jnana_ui::system::follows;
 
 /// What a finished block appends to the output file: with `echoes` (mysql
 /// tee, SQL*Plus SPOOL) the prompt and input, then the output; without

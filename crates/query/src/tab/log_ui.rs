@@ -1,7 +1,9 @@
 //! Drawing a tab's Activity (phase 29, board `result-activity`): the blocks
 //! of [`super::log`] as `LogBlock`s, oldest first and the newest at the
 //! bottom, its commands (go to the statement, copy, show Jnana's own reads)
-//! and ⌘F over its statements. It has no prompt and takes no input.
+//! and ⌘F over its statements. It has no prompt and takes no input. Blocks
+//! far out of view are spacers and their grids wait, so a long log stays
+//! cheap; it follows new blocks only from its foot, as the Terminal does.
 //!
 //! Not here: what the log holds ([`super::log`]), the block itself
 //! (`jnana_ui::system`), the grid (`crate::mounted`), the tab row
@@ -14,15 +16,16 @@ use gpui_kit::base::TestSupportExt as _;
 use gpui_kit::component::input::{Input, InputEvent, InputState};
 use gpui_kit::component::scroll::Scrollbar;
 use gpui_kit::component::{ActiveTheme as _, Sizable as _, h_flex, v_flex};
+use gpui_kit::prelude::FluentBuilder as _;
 use gpui_kit::{
-    AnyElement, AppContext as _, ClipboardItem, Context, Entity, Focusable as _, InteractiveElement as _, IntoElement, ParentElement as _, SharedString,
+    AnyElement, AppContext as _, ClipboardItem, Context, Entity, Focusable as _, InteractiveElement as _, IntoElement, ParentElement as _, Pixels, SharedString,
     StatefulInteractiveElement as _, Styled as _, Subscription, Window, div, rems,
 };
 use jnana_activity::OpenActivityQuery;
 use jnana_activity::groups::{self, Own};
 use jnana_db::{ActivityEntry, Engine, Origin, ResultSet, fmt};
 use jnana_ui::actions::{CancelRun, CopyCell, CopyRow, FindInResults, RESULTS_CONTEXT};
-use jnana_ui::system::{AgentTrigger, LogActor, LogBlock, MarkKind, NoteTone, RowReveal, TxnEnding, WhoMark};
+use jnana_ui::system::{AgentTrigger, LogActor, LogBlock, MarkKind, NoteTone, RowReveal, TxnEnding, WhoMark, follows, offscreen_spacers, spacer};
 use jnana_ui::{AppIcon, AppPrefs, IconButton};
 
 use super::log::{Block, KEPT_ROWS, Key, KeptResult};
@@ -34,6 +37,8 @@ use crate::formats::{FormatOptions, ResultRows, TextFormat};
 /// five, where the Terminal shows ten).
 const ROWS_SHOWN: usize = 5;
 const REVEAL: RowReveal = RowReveal { limit: ROWS_SHOWN, cap: KEPT_ROWS };
+/// Grids made in one frame at most: each costs far more than its block.
+const GRIDS_PER_FRAME: usize = 2;
 
 /// ⌘F over the log's statements.
 pub(super) struct Find {
@@ -52,19 +57,30 @@ fn text_of(result: &KeptResult, rows: usize, format: TextFormat, options: &Forma
 }
 
 impl QueryTab {
-    /// Makes the grids the blocks show and have not got yet.
-    fn mount_log_grids(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        let wanted: Vec<(u64, ResultSet)> = self
-            .log
-            .results
-            .iter()
-            .filter(|(seq, r)| !r.columns.is_empty() && !self.log.raw.contains(seq) && !self.log.grids.contains_key(seq))
-            .map(|(seq, r)| {
-                let rows = REVEAL.drawn(self.log.opened.contains(seq)).min(r.cells.len() / r.columns.len());
-                (*seq, ResultSet { columns: r.columns.clone(), cells: r.cells[..rows * r.columns.len()].to_vec(), truncated: false })
-            })
-            .collect();
-        for (seq, rows) in wanted {
+    /// Whether the block of entry `seq` shows a grid it has not got yet.
+    fn wants_log_grid(&self, seq: u64) -> bool {
+        !self.log.grids.contains_key(&seq) && !self.log.raw.contains(&seq) && self.log.results.get(&seq).is_some_and(|r| !r.columns.is_empty())
+    }
+
+    /// How far a block was from what shows, by last frame's bounds (0 on
+    /// screen, and for a block not drawn yet).
+    fn log_distance(&self, key: &Key) -> f32 {
+        let Some((_, item)) = self.log.items.iter().find(|(k, _)| k == key) else { return 0. };
+        let Some(b) = self.log.scroll.bounds_for_item(*item) else { return 0. };
+        let (view, shift) = (self.log.scroll.bounds(), self.log.scroll.offset().y);
+        f32::from(view.top() - (b.bottom() + shift)).max(f32::from(b.top() + shift - view.bottom())).max(0.)
+    }
+
+    /// Makes the first few grids of `wanted` (nearest the view first); the
+    /// rest come in the frames that follow.
+    fn mount_log_grids(&mut self, wanted: Vec<u64>, window: &mut Window, cx: &mut Context<Self>) {
+        if wanted.len() > GRIDS_PER_FRAME {
+            self.log.refit.set(true);
+        }
+        for seq in wanted.into_iter().take(GRIDS_PER_FRAME) {
+            let Some(r) = self.log.results.get(&seq) else { continue };
+            let rows = REVEAL.drawn(self.log.opened.contains(&seq)).min(r.cells.len() / r.columns.len());
+            let rows = ResultSet { columns: r.columns.clone(), cells: r.cells[..rows * r.columns.len()].to_vec(), truncated: false };
             let grid = crate::mounted_grid(rows, window, cx);
             self.log.grids.insert(seq, grid);
         }
@@ -126,6 +142,7 @@ impl QueryTab {
         };
         if let Some((ix, key)) = matches.get(current) {
             self.log.selected = Some(key.clone());
+            self.log.aimed = true;
             self.log.scroll.scroll_to_item(*ix);
         }
         if let Some(find) = &mut self.log.find {
@@ -193,7 +210,7 @@ impl QueryTab {
     }
 
     /// One logged statement.
-    fn entry_block(&self, e: &ActivityEntry, engine: Option<Engine>, cx: &Context<Self>) -> LogBlock {
+    fn entry_block(&self, e: &ActivityEntry, engine: Option<Engine>, rem: Pixels, cx: &Context<Self>) -> LogBlock {
         let seq = e.seq;
         let id = SharedString::from(format!("log-{seq}"));
         let engine = e.engine.or(engine);
@@ -266,7 +283,7 @@ impl QueryTab {
             }
         }
         match self.log.results.get(&seq).filter(|r| !r.columns.is_empty()) {
-            Some(result) => block = self.with_result(block, seq, result, cx),
+            Some(result) => block = self.with_result(block, seq, result, rem, cx),
             None if e.status.is_ok() && e.origin != Origin::Internal => {
                 let said = groups::result_full(e);
                 if !said.is_empty() {
@@ -279,7 +296,7 @@ impl QueryTab {
     }
 
     /// The result bar and the grid (or its text), five rows until opened.
-    fn with_result(&self, mut block: LogBlock, seq: u64, result: &KeptResult, cx: &Context<Self>) -> LogBlock {
+    fn with_result(&self, mut block: LogBlock, seq: u64, result: &KeptResult, rem: Pixels, cx: &Context<Self>) -> LogBlock {
         let total = result.total;
         let kept = result.cells.len() / result.columns.len();
         let opened = self.log.opened.contains(&seq);
@@ -300,14 +317,19 @@ impl QueryTab {
             for line in text_of(result, shown, TextFormat::TextTable, &FormatOptions::default()).lines() {
                 block = block.raw_line(line.to_string());
             }
-        } else if let Some(grid) = self.log.grids.get(&seq) {
-            let (height, grew) = grid.height(shown);
-            if grew {
-                self.log.refit.set(true);
-            }
+        } else {
             let what = if shown < total { format!("first {shown} of {total} rows") } else { format!("{total} row{}", if total == 1 { "" } else { "s" }) };
             let names = result.columns.iter().map(|c| c.name.to_string()).collect::<Vec<_>>().join(", ");
-            block = block.grid(format!("Result grid, {what}, columns {names}"), height, grid.element());
+            if let Some(grid) = self.log.grids.get(&seq) {
+                let (height, grew) = grid.height(shown);
+                if grew {
+                    self.log.refit.set(true);
+                }
+                block = block.grid(format!("Result grid, {what}, columns {names}"), height, grid.element());
+            } else {
+                // Its turn comes in a frame or two: its box is held.
+                block = block.grid(format!("Result grid loading, {what}, columns {names}"), crate::mounted::estimated_height(shown, rem), div());
+            }
         }
         if !opened {
             let tab = cx.weak_entity();
@@ -406,17 +428,52 @@ impl QueryTab {
     /// The tab's Activity, in the place of a result.
     pub(super) fn render_log(&mut self, window: &mut Window, cx: &mut Context<Self>) -> AnyElement {
         self.sync_log(cx);
-        self.mount_log_grids(window, cx);
         let show_reads = AppPrefs::global(cx).is_show_internal();
         let engine = self.engine(cx);
+        let rem = window.rem_size();
+        // From the foot, the view stays at the foot as blocks arrive and
+        // grow; scrolled up to read, it stays put (the Terminal's rule).
+        if !std::mem::take(&mut self.log.aimed) && follows(self.log.scroll.offset().y, self.log.scroll.max_offset().y, rems(0.1333).to_pixels(rem)) {
+            self.log.scroll.scroll_to_bottom();
+        }
+        let (keys, seqs): (Vec<Key>, Vec<Option<u64>>) = self
+            .log
+            .blocks(&self.not_sent, show_reads)
+            .iter()
+            .map(|b| (b.key(), if let Block::Entry(e) = b { Some(e.seq) } else { None }))
+            .unzip();
+        let spacers = offscreen_spacers(&self.log.scroll, &self.log.items, &self.log.seen.borrow(), &[keys.last().cloned(), self.log.selected.clone()]);
+        self.log.seen.borrow_mut().clear();
+        let mut wanted: Vec<(f32, usize, u64)> = keys
+            .iter()
+            .zip(&seqs)
+            .enumerate()
+            .filter(|(_, (key, _))| !spacers.contains_key(*key))
+            .filter_map(|(ix, (key, seq))| seq.filter(|seq| self.wants_log_grid(*seq)).map(|seq| (self.log_distance(key), ix, seq)))
+            .collect();
+        // Nearest the view first; among equals, the newest.
+        wanted.sort_by(|a, b| a.0.total_cmp(&b.0).then(b.1.cmp(&a.1)));
+        self.mount_log_grids(wanted.into_iter().map(|w| w.2).collect(), window, cx);
+        self.log.items = keys.into_iter().zip(0..).collect();
         let mut blocks: Vec<AnyElement> = Vec::new();
         let mut past = 0;
         for block in self.log.blocks(&self.not_sent, show_reads) {
             let key = block.key();
+            if let Some(height) = spacers.get(&key) {
+                if matches!(block, Block::Unsent { current: None, .. }) {
+                    past += 1;
+                }
+                let id = SharedString::from(match &key {
+                    Key::Entry(seq) | Key::Reads(seq) => format!("activity-spacer-{seq}"),
+                    Key::Unsent(anchor, row) => format!("activity-spacer-{anchor}-{row}"),
+                });
+                blocks.push(spacer(id, key, *height, &self.log.scroll, &self.log.seen, cx.entity_id(), |_| {}));
+                continue;
+            }
             let selected = self.log.selected.as_ref() == Some(&key);
             let drawn = match &block {
                 Block::Entry(e) => {
-                    let drawn = self.entry_block(e, engine, cx);
+                    let drawn = self.entry_block(e, engine, rem, cx);
                     if selected { self.with_actions(drawn, e.sql.clone(), e.name.clone(), e.copied_sql(), e.literal_sql(), Some(e.seq), cx) } else { drawn }
                 }
                 Block::Reads(list) => {
@@ -456,16 +513,11 @@ impl QueryTab {
                     .into_any_element(),
             );
         }
-        // A grid found its rows past its box: another frame draws it taller.
+        // A grid found its rows past its box, or waits its turn: another
+        // frame draws it.
         if self.log.refit.replace(false) {
             window.request_animation_frame();
         }
-        // A new block (or a result just attached) is read at the bottom.
-        let now = blocks.len() + self.log.results.len();
-        if now > self.log.drawn {
-            self.log.scroll.scroll_to_bottom();
-        }
-        self.log.drawn = now;
         let body = if blocks.is_empty() {
             empty_state("activity-empty", AppIcon::Activity, jnana_ui::system::Tone::Muted, "Nothing has run in this tab yet.").into_any_element()
         } else {
@@ -492,8 +544,8 @@ impl QueryTab {
             .size_full()
             .min_h_0()
             .on_action(cx.listener(|this, _: &CopyCell, _, cx| this.copy_log_statement(cx)))
-            // The menu bar's Edit › Copy (phase 30).
-            .on_action(cx.listener(|this, _: &gpui_kit::component::input::Copy, _, cx| this.copy_log_statement(cx)))
+            // The menu bar's Edit › Copy (phase 30), grey with nothing chosen.
+            .when(self.log.selected.is_some(), |d| d.on_action(cx.listener(|this, _: &gpui_kit::component::input::Copy, _, cx| this.copy_log_statement(cx))))
             .on_action(cx.listener(|this, _: &CopyRow, _, cx| this.copy_log_statement(cx)))
             .on_action(cx.listener(|this, _: &FindInResults, window, cx| this.open_log_find(window, cx)))
             .on_action(cx.listener(|this, action: &CancelRun, window, cx| {

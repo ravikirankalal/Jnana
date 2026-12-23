@@ -63,4 +63,14 @@ failed result's words ("on its row in Activity").
 
 On screen, on each engine: the tab row beside maximize and hide; block spacing
 and scroll to the newest; the grid's height in a block, before and after "Show
-all"; the agent's block; ⌘F; a long log's speed (blocks are not virtualised).
+all"; the agent's block; ⌘F; a long log's speed and scrolling.
+
+## A long log
+
+Blocks more than a viewport out of view are spacers of the height they had,
+and a grid is made only for a drawn block, two a frame at most, with its box
+held until then. The spacer rule and the follow rule are the Terminal's own,
+shared (`ui/src/system/rows/long_log.rs`). Activity follows new blocks only
+when already at its foot; a run the user starts brings it there, as their ↵
+does in a Terminal. The first draw of a long log still lays out every block
+once, as the Terminal's does.

@@ -47,7 +47,6 @@ use gpui_kit::component::checkbox::Checkbox;
 use gpui_kit::component::highlighter::SyntaxHighlighter;
 use gpui_kit::component::input::{Editor, Input, Rope};
 use gpui_kit::component::menu::{PopupMenu, PopupMenuItem};
-use gpui_kit::base::ElementExt as _;
 use gpui_kit::component::{ActiveTheme as _, Disableable as _, Icon, Sizable as _, Theme, h_flex, v_flex};
 use gpui_kit::{
     AnyElement, App, Context, DismissEvent, Focusable as _, FontStyle, FontWeight, HighlightStyle, Hsla, InteractiveElement as _, IntoElement,
@@ -56,7 +55,7 @@ use gpui_kit::{
 };
 use jnana_connections::ConnectionRegistry;
 use jnana_db::Engine;
-use jnana_ui::system::{BlockCommands, BlockFrame, BlockLine, IconButton, OutputSurface, StatementLines, StatementRow};
+use jnana_ui::system::{BlockCommands, BlockFrame, BlockLine, IconButton, OutputSurface, StatementLines, StatementRow, offscreen_spacers, spacer};
 use jnana_ui::{AgentTrigger, AppIcon};
 
 use super::words::{
@@ -1447,38 +1446,19 @@ impl TerminalTab {
     /// selected one, one with its menu, the find bar's or a card's, nor
     /// any while the find bar is open (it scrolls to matches), nor one
     /// found on screen as a spacer last frame.
-    ///
-    /// Run 10: the scroll container records each block's bounds before its
-    /// scroll offset applies, so they are shifted by the offset here before
-    /// they are compared with the viewport (unshifted, every block two
-    /// viewports below the top of the transcript was a spacer wherever it
-    /// was scrolled: the blank gap above the last block at the foot).
+    /// The rule itself is the one a tab's Activity draws by
+    /// (`jnana_ui::system::offscreen_spacers`).
     pub(super) fn offscreen_spacers(&self) -> HashMap<u64, Pixels> {
         let mut out = HashMap::new();
         if self.draw_all_blocks || self.search.is_some() || self.blocks.len() < 2 {
             return out;
         }
-        let view = self.scroll.bounds();
-        if view.size.height <= gpui_kit::px(0.) {
-            return out;
-        }
-        let (top, bottom) = (view.top() - view.size.height, view.bottom() + view.size.height);
         let last = self.blocks.last().map(|b| b.id);
         let selected = self.selected.and_then(|i| self.blocks.get(i)).map(|b| b.id);
         let menu = self.copy_menu.as_ref().and_then(|_| self.selected).and_then(|i| self.blocks.get(i)).map(|b| b.id);
         let pending = self.pending_confirm().map(|(id, ..)| id);
         let running = self.running.as_ref().map(|r| r.block);
-        let seen = self.spacers_seen.borrow();
-        let shift = self.scroll.offset().y;
-        for (id, item) in &self.block_items {
-            if [last, selected, menu, pending, running].contains(&Some(*id)) || seen.contains(id) {
-                continue;
-            }
-            let Some(b) = self.scroll.bounds_for_item(*item) else { continue };
-            if b.size.height > gpui_kit::px(0.) && (b.bottom() + shift < top || b.top() + shift > bottom) {
-                out.insert(*id, b.size.height);
-            }
-        }
+        out.extend(offscreen_spacers(&self.scroll, &self.block_items, &self.spacers_seen.borrow(), &[last, selected, menu, pending, running]));
         out
     }
 
@@ -1800,37 +1780,15 @@ impl TerminalTab {
         for (ix, b) in self.blocks.iter().enumerate() {
             items.push((b.id, transcript.len()));
             if let Some(h) = spacers.get(&b.id) {
-                // Run 10: checked again where it is painted. A jump, a
-                // resize or a header that changed height since the bounds
-                // it was chosen from can bring it on screen: then it asks
-                // for one more frame, which draws it in full, so an idle
-                // terminal never keeps a blank where a block should be.
-                let (id, seen, scroll, tab) = (b.id, self.spacers_seen.clone(), self.scroll.clone(), cx.entity_id());
-                transcript.push(
-                    div()
-                        .id(("terminal-block-spacer", b.id))
-                        .test_support()
-                        .w_full()
-                        .h(*h)
-                        .flex_none()
-                        .on_prepaint(move |bounds, window, _| {
-                            let view = scroll.bounds();
-                            if bounds.bottom() > view.top() && bounds.top() < view.bottom() {
-                                let mut seen = seen.borrow_mut();
-                                if seen.is_empty() {
-                                    // (A frame that repeats this every time
-                                    // would never settle: the `JNANA_TIMING`
-                                    // log names it.)
-                                    if timing_on() {
-                                        log::warn!("terminal invalidated itself: spacer of block #{id} was on screen, asking one more frame");
-                                    }
-                                    window.on_next_frame(move |_, cx| cx.notify(tab));
-                                }
-                                seen.insert(id);
-                            }
-                        })
-                        .into_any_element(),
-                );
+                // Run 10: checked again where it is painted, and drawn in
+                // full next frame if it is on screen after all.
+                transcript.push(spacer(("terminal-block-spacer", b.id), b.id, *h, &self.scroll, &self.spacers_seen, cx.entity_id(), |id| {
+                    // (A frame that repeats this every time would never
+                    // settle: the `JNANA_TIMING` log names it.)
+                    if timing_on() {
+                        log::warn!("terminal invalidated itself: spacer of block #{id} was on screen, asking one more frame");
+                    }
+                }));
                 transcript.extend(self.render_answers(Some(b.id), line_h, cx));
                 continue;
             }

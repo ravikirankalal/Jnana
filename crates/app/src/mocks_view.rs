@@ -2,30 +2,50 @@
 //! tool, debug builds only; palette: Show mocks). The list on the left
 //! (phase, title), the selected board on the right with its note and entry
 //! points, and a Dark/Light switch. The switch changes the app's theme
-//! while the window is open; closing it puts the user's own back.
+//! while the window is open; closing it puts the user's own back. There is one
+//! such window, and the board chosen in it is kept while the app runs.
+//!
+//! Not here: the boards themselves (`crates/mocks`).
 
+use gpui_kit::base::TestSupportExt as _;
 use gpui_kit::component::button::{Button, ButtonVariants as _};
 use gpui_kit::component::{ActiveTheme as _, Selectable as _, Sizable as _, Theme, ThemeMode, h_flex, v_flex};
 use gpui_kit::{
-    App, AppContext as _, Bounds, Context, FontWeight, InteractiveElement as _, IntoElement, ParentElement as _, Render, SharedString,
-    StatefulInteractiveElement as _, Styled as _, Window, WindowBounds, WindowOptions, div, px, size,
+    AnyWindowHandle, App, AppContext as _, Bounds, Context, FontWeight, Global, InteractiveElement as _, IntoElement, ParentElement as _,
+    Render, SharedString, StatefulInteractiveElement as _, Styled as _, Window, WindowBounds, WindowOptions, div, px, size,
 };
 use jnana_mocks::{Board, boards, frame};
 use jnana_ui::AppPrefs;
 
-/// Opens the Mocks window on the first board.
+/// The Mocks window, when one was opened, and the id of the board last chosen.
+#[derive(Default)]
+struct Mocks {
+    window: Option<AnyWindowHandle>,
+    board: Option<&'static str>,
+}
+
+impl Global for Mocks {}
+
+/// Brings the Mocks window forward, or opens it: on the board last chosen,
+/// else the first.
 pub fn open(cx: &mut App) {
+    // The update fails once the window is closed, and then a new one opens.
+    if let Some(window) = cx.default_global::<Mocks>().window
+        && window.update(cx, |_, window, _| window.activate_window()).is_ok()
+    {
+        return;
+    }
     let options = WindowOptions {
         window_bounds: Some(WindowBounds::Windowed(Bounds::centered(None, size(px(1100.), px(760.)), cx))),
         ..Default::default()
     };
-    if let Err(e) = gpui_kit::open_window(options, cx, |_, cx| cx.new(MocksView::new)) {
-        log::warn!("mocks: couldn't open the window: {e:#}");
+    match gpui_kit::open_window(options, cx, |_, cx| cx.new(MocksView::new)) {
+        Ok((window, _)) => cx.default_global::<Mocks>().window = Some(window),
+        Err(e) => log::warn!("mocks: couldn't open the window: {e:#}"),
     }
 }
 
 pub struct MocksView {
-    selected: usize,
     dark: bool,
 }
 
@@ -33,7 +53,7 @@ impl MocksView {
     fn new(cx: &mut Context<Self>) -> Self {
         // The user's own theme back when the window goes.
         cx.on_release(|_, cx| jnana_ui::apply_theme_mode(AppPrefs::global(cx).prefs().theme, None, cx)).detach();
-        Self { selected: 0, dark: cx.theme().is_dark() }
+        Self { dark: cx.theme().is_dark() }
     }
 
     fn set_dark(&mut self, dark: bool, window: &mut Window, cx: &mut Context<Self>) {
@@ -54,20 +74,23 @@ impl Render for MocksView {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let theme = cx.theme().clone();
         let all = boards();
+        // By id, not by place in the list: the choice outlives this view.
+        let chosen = cx.try_global::<Mocks>().and_then(|m| m.board);
+        let selected = all.iter().position(|b| Some(b.id) == chosen).unwrap_or(0);
         let list = all.iter().enumerate().fold(v_flex().id("mocks-list").h_full().overflow_y_scroll().w(px(260.)).flex_none().gap_1().p_2().border_r_1().border_color(theme.border), |list, (i, b)| {
             list.child(
                 Button::new(SharedString::from(format!("mock-{}", b.id)))
                     .ghost()
                     .small()
-                    .selected(i == self.selected)
+                    .selected(i == selected)
                     .label(format!("{} · {}", b.phase, b.title))
-                    .on_click(cx.listener(move |this, _, _, cx| {
-                        this.selected = i;
+                    .on_click(cx.listener(move |_, _, _, cx| {
+                        cx.default_global::<Mocks>().board = Some(b.id);
                         cx.notify();
                     })),
             )
         });
-        let board: Option<&Board> = all.get(self.selected);
+        let board: Option<&Board> = all.get(selected);
         let detail = board.map(|b| {
             let points = b.entry_points.iter().enumerate().fold(v_flex().gap_0p5(), |v, (i, p)| {
                 v.child(
@@ -76,7 +99,11 @@ impl Render for MocksView {
                         .text_color(theme.muted_foreground),
                 )
             });
+            // Names the board shown, for the accessibility tree and tests.
             v_flex()
+                .id("mocks-shown")
+                .test_support()
+                .aria_label(SharedString::from(format!("Board {}", b.id)))
                 .gap_3()
                 .child(
                     h_flex()

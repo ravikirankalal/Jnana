@@ -7,11 +7,24 @@
 
 use gpui_kit::component::Sizable as _;
 use gpui_kit::component::table::{DataTable, TableState};
-use gpui_kit::{App, AppContext as _, IntoElement as _, Window, rems};
+use gpui_kit::{App, AppContext as _, IntoElement as _, Pixels, Window, rems};
 use jnana_db::ResultSet;
 use jnana_terminal::grid_host::MountedGrid;
 
 use crate::grid::ResultsGrid;
+
+/// The header and row heights a block's grid is drawn with.
+fn measures(rem: Pixels) -> (Pixels, Pixels) {
+    // Two lines of header: the name and, under it, its type.
+    // The small table's row height is a pixel size of the kit's.
+    (rems(2.5).to_pixels(rem), gpui_kit::component::Size::Small.table_row_height())
+}
+
+/// The box a grid of `rows` rows will need, held until it is made.
+pub(crate) fn estimated_height(rows: usize, rem: Pixels) -> Pixels {
+    let (header, row) = measures(rem);
+    header + row * rows as f32
+}
 
 /// A grid for `rows`, whose box the block sizes to the rows it shows.
 pub fn mounted_grid(rows: ResultSet, window: &mut Window, cx: &mut App) -> MountedGrid {
@@ -21,10 +34,7 @@ pub fn mounted_grid(rows: ResultSet, window: &mut Window, cx: &mut App) -> Mount
     // rows" body.
     grid.set_empty_state(false);
     let table = cx.new(|cx| TableState::new(grid, window, cx).cell_selectable(true).row_selectable(true).row_header(false).col_selectable(false).sortable(true));
-    // Two lines of header: the name and, under it, its type.
-    let header = rems(2.5).to_pixels(window.rem_size());
-    // The small table's row height is a pixel size of the kit's.
-    let row = gpui_kit::component::Size::Small.table_row_height();
+    let (header, row) = measures(window.rem_size());
     // What the table's own scroller reports it cannot fit: the block grows
     // the box by it, so a wrong estimate never clips a row.
     let scroll = table.read(cx).vertical_scroll_handle.clone();

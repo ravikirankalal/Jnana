@@ -56,7 +56,7 @@ struct Pending {
 }
 
 /// A block's identity, stable across draws.
-#[derive(Clone, Debug, PartialEq, Eq)]
+#[derive(Clone, Debug, PartialEq, Eq, Hash)]
 pub(super) enum Key {
     /// A statement of the log.
     Entry(u64),
@@ -112,8 +112,14 @@ pub(super) struct TabLog {
     pub(super) selected: Option<Key>,
     pub(super) focus: FocusHandle,
     pub(super) scroll: ScrollHandle,
-    /// How many blocks were last drawn: a new one scrolls to the end.
-    pub(super) drawn: usize,
+    /// Each block's child index in the scroll container last frame.
+    pub(super) items: Vec<(Key, usize)>,
+    /// Blocks drawn as spacers that were on screen after all: drawn in full
+    /// next frame.
+    pub(super) seen: Rc<RefCell<HashSet<Key>>>,
+    /// A block was scrolled to on purpose: this frame doesn't pull the view
+    /// back to the foot.
+    pub(super) aimed: bool,
     pub(super) find: Option<super::log_ui::Find>,
     pub(super) endings: TxnEndings,
     pub(super) _subscription: Option<Subscription>,
@@ -148,7 +154,9 @@ impl TabLog {
             selected: None,
             focus: cx.focus_handle(),
             scroll: ScrollHandle::new(),
-            drawn: 0,
+            items: Vec::new(),
+            seen: Default::default(),
+            aimed: false,
             find: None,
             endings: Default::default(),
             _subscription: subscription,
@@ -161,6 +169,8 @@ impl TabLog {
         self.results.clear();
         self.grids.clear();
         self.past.clear();
+        self.items.clear();
+        self.seen.borrow_mut().clear();
         self.selected = None;
     }
 
@@ -250,8 +260,13 @@ impl QueryTab {
         e.txn.and_then(|txn| self.log.endings.borrow().get(&txn).copied())
     }
 
-    /// The log's last entry now: what a run's entries come after.
+    /// The log's last entry now: what a run's entries come after. The
+    /// user's own run also brings Activity to its foot, as their ↵ does in a
+    /// Terminal; an agent's leaves a scrolled view where it is.
     pub(super) fn mark_run_start(&mut self, cx: &App) {
+        if self.run_by.is_none() {
+            self.log.scroll.scroll_to_bottom();
+        }
         self.log.run_since = StatementLog::try_global(cx).map_or(0, |log| log.read(cx).activity().last_seq());
     }
 

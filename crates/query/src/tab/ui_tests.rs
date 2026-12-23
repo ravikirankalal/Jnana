@@ -2107,7 +2107,7 @@ mod table_tab_states {
 mod query_results {
     use super::*;
     // `cx.new(…)` in the window builders below.
-    use gpui_kit::AppContext as _;
+    use gpui_kit::{AppContext as _, SharedString};
 
     const FILE: &str = "SELECT 1;\n";
 
@@ -2183,6 +2183,70 @@ mod query_results {
             assert!(window.try_find("activity-log").is_some(), "drawn in the result's place");
             assert!(window.try_find("paging").is_none(), "with no result's bottom line under it");
         });
+    }
+
+    /// Draws a few frames, running what each asks for in the next.
+    fn settle(tab: &Entity<QueryTab>, vcx: &mut VisualTestContext) {
+        for _ in 0..4 {
+            tab.update(vcx, |_, cx| cx.notify());
+            vcx.run_until_parked();
+            vcx.update(|window, cx| {
+                window.render_frame(cx);
+                window.simulate_next_frame(cx);
+            });
+        }
+    }
+
+    /// One more statement of this tab's in the log.
+    fn logged(tab: &Entity<QueryTab>, vcx: &mut VisualTestContext) -> u64 {
+        let tag = tab.read_with(vcx, |t, _| t.activity_tag());
+        vcx.update(|_, cx| {
+            let log = jnana_connections::StatementLog::try_global(cx).expect("the statement log");
+            log.read(cx).activity().push(jnana_db::ActivityEntry { sql: "select * from orders".into(), tab: Some(tag), ..Default::default() })
+        })
+    }
+
+    /// A long log draws only what is near the view and makes only the grids
+    /// shown there; no block on screen is a blank; and it follows new
+    /// blocks only from its foot.
+    #[gpui_kit::test]
+    fn a_long_activity_log_draws_and_follows_like_the_terminal(cx: &mut TestAppContext) {
+        let (tab, mut vcx) = file_tab(cx);
+        let seqs: Vec<u64> = (0..40).map(|_| logged(&tab, &mut vcx)).collect();
+        let (first, late, last) = (seqs[0], seqs[37], seqs[39]);
+        tab.update_in(&mut vcx, |t, window, cx| {
+            for seq in &seqs {
+                let rows = crate::tab::log::KeptResult { columns: vec![jnana_db::Column::new("id", "int4")], cells: vec![Some("1".into())], total: 1 };
+                t.log.results.insert(*seq, rows);
+            }
+            t.show_activity(window, cx);
+        });
+        settle(&tab, &mut vcx);
+        let there = |vcx: &mut VisualTestContext, id: String| vcx.update(|window, _| window.try_find(SharedString::from(id)).is_some());
+        assert!(there(&mut vcx, format!("log-{last}-outcome")), "the newest, at the foot");
+        assert!(there(&mut vcx, format!("activity-spacer-{first}")), "far above: a spacer");
+        assert!(!there(&mut vcx, format!("activity-spacer-{late}")), "near the view: drawn");
+        let grids = tab.read_with(&vcx, |t, _| (t.log.grids.contains_key(&last), t.log.grids.len()));
+        assert!(grids.0 && grids.1 < seqs.len(), "grids for what was drawn, not for all: {grids:?}");
+
+        // Scrolled up to read: nothing on screen is blank, and a new block
+        // leaves the view where it is.
+        tab.update(&mut vcx, |t, _| t.log.scroll.set_offset(gpui_kit::point(gpui_kit::px(0.), gpui_kit::px(0.))));
+        settle(&tab, &mut vcx);
+        assert!(there(&mut vcx, format!("log-{first}-outcome")), "drawn when scrolled to");
+        assert!(!there(&mut vcx, format!("activity-spacer-{first}")));
+        logged(&tab, &mut vcx);
+        settle(&tab, &mut vcx);
+        assert_eq!(tab.read_with(&vcx, |t, _| t.log.scroll.offset().y), gpui_kit::px(0.), "it stays put");
+
+        // From the foot it follows.
+        tab.update(&mut vcx, |t, _| t.log.scroll.scroll_to_bottom());
+        settle(&tab, &mut vcx);
+        let newest = logged(&tab, &mut vcx);
+        settle(&tab, &mut vcx);
+        assert!(there(&mut vcx, format!("log-{newest}-outcome")));
+        let (offset, max) = tab.read_with(&vcx, |t, _| (t.log.scroll.offset().y, t.log.scroll.max_offset().y));
+        assert!(max + offset <= gpui_kit::px(2.), "at the foot: {offset:?} of {max:?}");
     }
 
     /// Nothing reached the server, so nothing may be read as a run: the

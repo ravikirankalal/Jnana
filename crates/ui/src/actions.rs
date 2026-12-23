@@ -382,7 +382,7 @@ pub(crate) fn bind_keys(cx: &mut App) {
 /// The keyboard reference shown in Preferences: label, action and the key
 /// context its binding lives in.
 pub fn shortcut_reference() -> Vec<(&'static str, Box<dyn Action>, Option<&'static str>)> {
-    vec![
+    let mut list: Vec<(&'static str, Box<dyn Action>, Option<&'static str>)> = vec![
         ("Command palette", Box::new(OpenPalette), None),
         ("Preferences", Box::new(OpenPreferences), None),
         ("Run statement at cursor", Box::new(RunStatement), Some(QUERY_CONTEXT)),
@@ -435,7 +435,15 @@ pub fn shortcut_reference() -> Vec<(&'static str, Box<dyn Action>, Option<&'stat
         ("Show raw results", Box::new(ToggleRawResults), Some(QUERY_CONTEXT)),
         ("Pin or unpin column", Box::new(TogglePinColumn), Some(RESULTS_CONTEXT)),
         ("Quit", Box::new(Quit), None),
-    ]
+    ];
+    // The Mac menu bar's own keys: bound on macOS only.
+    if cfg!(target_os = "macos") {
+        list.push(("Hide Jnana (macOS only)", Box::new(HideApp), None));
+        list.push(("Hide others (macOS only)", Box::new(HideOthers), None));
+        list.push(("Minimize window (macOS only)", Box::new(Minimize), None));
+        list.push(("Full screen (macOS only)", Box::new(ToggleFullScreen), None));
+    }
+    list
 }
 
 #[cfg(test)]

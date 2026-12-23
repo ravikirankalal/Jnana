@@ -222,6 +222,8 @@ impl QueryTab {
         }
         if open && self.run_by.is_none() {
             self.front_activity(cx);
+            // The user's own run is read at the foot, wherever the view was.
+            self.log.scroll.scroll_to_bottom();
         }
         cx.notify();
     }
@@ -320,6 +322,7 @@ impl QueryTab {
         self.not_sent.sort_by_key(|r| statement_number(&r.key));
         if self.run_by.is_none() {
             self.front_activity(cx);
+            self.log.scroll.scroll_to_bottom();
         }
         cx.notify();
     }

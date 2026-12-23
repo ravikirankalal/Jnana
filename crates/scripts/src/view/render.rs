@@ -55,6 +55,10 @@ impl ScriptsView {
         let weak = cx.weak_entity();
         let menu_weak = weak.clone();
         let tree = self.tree.clone();
+        // Edit › Copy (the menu bar): the selected script's or folder's name.
+        let selected_name = self
+            .selected_path(cx)
+            .and_then(|path| path.file_name().map(|name| name.to_string_lossy().into_owned()));
         v_flex()
             .size_full()
             .when_some(self.note.clone(), |this, note| {
@@ -76,6 +80,11 @@ impl ScriptsView {
             .child(
                 div()
                     .key_context(SCRIPTS_TREE_CONTEXT)
+                    .when_some(selected_name, |el, name| {
+                        el.on_action(move |_: &gpui_kit::component::input::Copy, _, cx| {
+                            cx.write_to_clipboard(gpui_kit::ClipboardItem::new_string(name.clone()))
+                        })
+                    })
                     .flex_1()
                     .min_h_0()
                     .on_action(cx.listener(Self::on_open_script))
