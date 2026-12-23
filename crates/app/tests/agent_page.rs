@@ -38,10 +38,6 @@ fn has(w: &Window, words: &str) -> bool {
     labels(w).iter().any(|l| l == words || ["You", "Jnana", "Codex", AGENT].iter().any(|who| l.strip_prefix(who).and_then(|r| r.strip_prefix(' ')) == Some(words)))
 }
 
-fn count(w: &Window, words: &str) -> usize {
-    labels(w).iter().filter(|l| *l == words).count()
-}
-
 /// Agent mode on for the test connection, with `AGENT` working there.
 fn agent_on(cx: &mut TestAppContext) {
     let id = profile().id;

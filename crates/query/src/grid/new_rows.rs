@@ -119,6 +119,17 @@ impl ResultsGrid {
         self.added.rows.get(&row).is_some_and(|r| r.given.contains(&col))
     }
 
+    /// Whether column `col` of new row `row` is left to the database, which
+    /// has not filled it yet: "default", never NULL.
+    pub(super) fn awaits_default(&self, row: usize, col: usize) -> bool {
+        self.is_new(row) && !self.is_given(row, col) && self.row_mark(row).and_then(|m| m.insert) != Some(RowState::Ran)
+    }
+
+    /// What a cell with no value says.
+    pub(super) fn no_value(&self, row: usize, col: usize) -> &'static str {
+        if self.awaits_default(row, col) { "default" } else { "NULL" }
+    }
+
     /// A value typed into a new row that is not inserted yet: it is the row's
     /// own, which its insert reads.
     pub(crate) fn set_new_value(&mut self, row: usize, col: usize, value: Option<String>) {

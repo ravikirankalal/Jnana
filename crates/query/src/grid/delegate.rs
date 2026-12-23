@@ -471,7 +471,7 @@ impl TableDelegate for ResultsGrid {
             .when_some(look.and_then(|l| l.ink(cx)), |this, ink| this.text_color(ink))
             .when(look.is_some_and(EditLook::struck), |this| this.line_through());
         match text {
-            None => cell.italic().text_color(muted).child("NULL").into_any_element(),
+            None => cell.italic().text_color(muted).child(self.no_value(r, c)).into_any_element(),
             Some(text) => cell.child(div().truncate().child(text)).into_any_element(),
         }
     }
@@ -575,7 +575,7 @@ impl TableDelegate for ResultsGrid {
             Some(c) => {
                 let value = self.shown_value(row_ix, c);
                 let words: SharedString = match value.as_deref() {
-                    None => "NULL".into(),
+                    None => self.data_row(row_ix).map_or("NULL", |r| self.no_value(r, c)).into(),
                     Some("") => "Empty".into(),
                     Some(v) => display_text(v, DISPLAY_CHARS).unwrap_or_else(|| v.to_string()).into(),
                 };

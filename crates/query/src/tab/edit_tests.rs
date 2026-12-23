@@ -383,11 +383,17 @@ fn a_new_row_is_inserted_when_it_is_left(cx: &mut TestAppContext) {
     press(&mut vcx, "enter");
     assert!(db.calls().is_empty(), "not cell by cell: {:?}", db.calls());
     assert_eq!(label(&mut vcx, "edit-counts"), "1 insert");
-    db.answer_row(&["9", "ZED", "default"]);
+    // The third column was left to the database: its cell never says NULL.
+    use gpui_kit::component::table::TableDelegate as _;
+    let table = tab.read_with(&vcx, |t, _| t.shown_results()).expect("a grid");
+    let third = |vcx: &VisualTestContext| table.read_with(vcx, |t, cx| t.delegate().cell_label(3, NAME + 1, cx)).unwrap_or_default().to_string();
+    assert!(third(&vcx).starts_with("default"), "{}", third(&vcx));
+    db.answer_row(&["9", "ZED", "filled"]);
     select(&tab, &mut vcx, 0, NAME);
+    assert!(third(&vcx).starts_with("filled"), "{}", third(&vcx));
     let sent = db.statements();
     assert!(sent.len() == 1 && sent[0].starts_with("INSERT") && sent[0].contains("'zed'"), "{sent:?}");
-    assert_eq!(shown(&controls, &mut vcx)[3], "9,ZED,default", "the server's values");
+    assert_eq!(shown(&controls, &mut vcx)[3], "9,ZED,filled", "the server's values");
     // Changed again, by the key the server gave it.
     set(&controls, &mut vcx, 3, 1, "again");
     let sent = db.statements();
