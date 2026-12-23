@@ -552,6 +552,18 @@ impl ResultsControls {
         }
     }
 
+    /// Cancels the edit statement on its way, asking nothing else: the server
+    /// rolls the transaction back and every value is kept. False when none is
+    /// (a COMMIT is never cancelled).
+    pub(super) fn stop_running_edit(&mut self, cx: &mut Context<Self>) -> bool {
+        if !self.edits.busy || self.edits.journal.is_committing() {
+            return false;
+        }
+        self.edits.stop_asked = true;
+        self.stop_statement(cx);
+        true
+    }
+
     /// Roll everything back. A statement still running is stopped.
     pub fn roll_back_edits(&mut self, cx: &mut Context<Self>) {
         // What is being typed goes with the rest, on the user's word.

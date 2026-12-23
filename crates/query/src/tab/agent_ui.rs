@@ -79,6 +79,14 @@ impl QueryTab {
         }
     }
 
+    /// Whether the strip offers Stop: an agent's call here waits or runs.
+    pub fn set_agent_stoppable(&mut self, stoppable: bool, cx: &mut Context<Self>) {
+        if self.agent_stop != stoppable {
+            self.agent_stop = stoppable;
+            cx.notify();
+        }
+    }
+
     /// The agent was renamed: the strip shown now (and a table tab's note
     /// under its grid, and an open delete card) take its new name, keeping
     /// the step and text. Nothing without a strip.
@@ -334,9 +342,18 @@ impl QueryTab {
         // text does ("Code run c17, step 7"); it still opens the session's
         // step on the Agent page.
         let step_label = step.map(|s| (format!("Step {}", self.strip_step_label().unwrap_or(s)), s));
+        // The user can always stop an agent: its call here, at any step.
+        let stop = self.agent_stop.then(|| {
+            Button::new("query-agent-stop")
+                .outline()
+                .xsmall()
+                .label("Stop")
+                .tooltip("Stop the agent's change. A statement already running is cancelled, which rolls the transaction back and keeps every value.")
+                .on_click(cx.listener(|_, _, _, cx| cx.emit(QueryTabEvent::StopAgentCall)))
+        });
         let mut ui = StripUi::new("query-agent", strip.agent.clone(), text)
             .chip(self.agent_chip.clone())
-            .more(more)
+            .more(h_flex().gap_1().items_center().children(stop).child(more))
             .run(run_row.map(|r| r.into_any_element()));
         if let Some((text, agent)) = allowed {
             let me = cx.entity().downgrade();

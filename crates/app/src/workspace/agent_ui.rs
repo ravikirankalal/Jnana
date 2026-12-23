@@ -999,8 +999,15 @@ impl Workspace {
         if row.running_for.is_some_and(|d| d >= STOP_AFTER) && (selected || self.agent_log.hover_row == Some(ix)) {
             al = al.trailing(Button::new(format!("{id}-stop")).ghost().xsmall().label("Stop").on_click(cx.listener(move |this, _: &ClickEvent, _, cx| {
                 cx.stop_propagation();
-                if let Some(Target::Terminal(tab, Some(block))) = this.agent_target(connection, ix, cx) {
-                    tab.update(cx, |t, cx| t.cancel_block(block, cx));
+                match this.agent_target(connection, ix, cx) {
+                    Some(Target::Terminal(tab, Some(block))) => tab.update(cx, |t, cx| t.cancel_block(block, cx)),
+                    // A table tab's step: the same Stop as its strip's.
+                    Some(Target::File(id)) => {
+                        if let Some(tab) = this.all_query_tabs().into_iter().find(|t| t.entity_id() == id) {
+                            crate::agents::user_stop(&tab, cx);
+                        }
+                    }
+                    _ => {}
                 }
             })));
         }

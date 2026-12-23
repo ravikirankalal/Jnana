@@ -100,6 +100,7 @@ pub(crate) use labels::{name_guest, name_of_agent, owner_name, register_call, te
 pub use service::start;
 pub(crate) use socket::GOODBYE;
 pub use status_pill::{any_connected, connected_elsewhere, disconnect, ever_connected, is_connected, status_pill};
+pub(crate) use table_tools::user_stop;
 #[cfg(test)]
 pub(crate) use status_pill::status_wait_words;
 pub use resume::retag;

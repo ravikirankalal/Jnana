@@ -1299,6 +1299,9 @@ impl Workspace {
                         crate::agents::code::stop_run(id, jnana_db::agents::code_runs::StoppedBy::User, cx);
                     }
                 }
+                QueryTabEvent::StopAgentCall => {
+                    crate::agents::user_stop(&tab, cx);
+                }
                 // 17l: delete_file's Delete moved the file to the Trash:
                 // as the Scripts sidebar's Move to Trash.
                 QueryTabEvent::FileTrashed(path) => {

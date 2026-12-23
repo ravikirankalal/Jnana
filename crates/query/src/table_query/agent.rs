@@ -528,6 +528,17 @@ impl ResultsControls {
         dropped
     }
 
+    /// The user's Stop for the agent's action. As [`Self::agent_stop_action`],
+    /// and where the action runs beside the user's changes its statement is
+    /// cancelled all the same: the transaction is rolled back, every value
+    /// kept as not run. False when there was nothing left to stop.
+    pub fn agent_user_stop_action(&mut self, id: u32, session: &str, cx: &mut Context<Self>) -> bool {
+        if self.agent_stop_action(id, session, cx) {
+            return true;
+        }
+        self.stop_running_edit(cx)
+    }
+
     /// Puts the card over the grid, unless another call's card is there:
     /// then whose it is, and the caller waits in line. The card is this
     /// call's alone: only its ticket takes the answer. A card whose call is

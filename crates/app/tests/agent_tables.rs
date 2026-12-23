@@ -373,6 +373,35 @@ fn a_call_with_one_bad_change_makes_none(cx: &mut TestAppContext) {
     assert!(controls.read_with(cx, |c, cx| c.agent_pending_changes(cx).is_empty()) && db.calls().is_empty(), "{:?}", db.calls());
 }
 
+/// The user's Stop on the strip reaches the agent's edit whatever it waits
+/// for: its card, or the user's own Commit. Nothing is sent, and it is told.
+#[gpui_kit::test]
+fn the_users_stop_ends_a_waiting_edit(cx: &mut TestAppContext) {
+    let ui = boot(cx);
+    let (tab, db) = setup(&ui, cx);
+    call(&ui, cx, &tab, "table_read", json!({}));
+    let task = asked(&ui, cx, &tab, "x");
+    ui.click(cx, "query-agent-stop");
+    let out = finish(&ui, cx, task);
+    assert_eq!(out["status"], "declined", "{out}");
+    assert!(out["message"].as_str().is_some_and(|m| m.contains("the user chose Stop")), "{out}");
+    assert!(db.calls().is_empty(), "{:?}", db.calls());
+
+    let controls = tab.read_with(cx, |t, _| t.results_controls().clone());
+    ui.act(cx, |_, cx| controls.update(cx, |c, cx| c.set_cell_for_test(0, 1, "mine", cx)));
+    cx.run_until_parked();
+    call(&ui, cx, &tab, "table_read", json!({}));
+    let task = start(&ui, cx, &tab, "table_edit", json!({ "cells": [{ "row": 1, "column": "name", "value": "y" }], "reason": "r" }));
+    for _ in 0..3 {
+        cx.executor().advance_clock(Duration::from_millis(100));
+        cx.run_until_parked();
+    }
+    ui.click(cx, "query-agent-stop");
+    let out = finish(&ui, cx, task);
+    assert_eq!(out["status"], "not_run", "{out}");
+    assert!(out["message"].as_str().is_some_and(|m| m.contains("the user chose Stop")), "{out}");
+}
+
 /// E7: an argument the tool doesn't take is named, and nothing runs.
 #[gpui_kit::test]
 fn an_unknown_argument_is_refused_by_name(cx: &mut TestAppContext) {

@@ -199,6 +199,9 @@ pub enum QueryTabEvent {
     /// The strip's Stop code run during a code run's step (17l): the app
     /// stops run `run` ("c20") as the status header's Stop does.
     StopCodeRun { run: String },
+    /// The strip's Stop while an agent's call waits or runs in this table
+    /// tab: the app stops it, whatever it is waiting for.
+    StopAgentCall,
     /// An agent's delete card opened in this tab ([`QueryTab::ask_delete`]):
     /// Needs you counts it.
     DeleteAsked,
@@ -665,6 +668,9 @@ pub struct QueryTab {
     agent_chip: Option<jnana_ui::AgentChip>,
     /// The agent holds the tab's connection (the app says): ⋯ offers Release.
     agent_holds: bool,
+    /// An agent's call here can be stopped (the app says): the strip offers
+    /// Stop.
+    agent_stop: bool,
     /// A merge of duplicate connections (from, to) waiting for this tab's
     /// run to end (phase 15g).
     moving_to: Option<(Uuid, Uuid)>,
@@ -905,6 +911,7 @@ impl QueryTab {
             agent_strip: None,
             agent_chip: None,
             agent_holds: false,
+            agent_stop: false,
             moving_to: None,
             merge_note: None,
             merge_note_told: false,

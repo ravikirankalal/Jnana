@@ -55,7 +55,10 @@ pub(super) async fn run(client: ClientId, tool: &str, args: &Value, t: &Target, 
     };
     // With no run of it on its way, the tab's next query is the user's.
     if let Ok(tab) = readable_file(client, args, t, cx) {
-        cx.update(|cx| tab.update(cx, |t, _| t.end_agent_table_run()));
+        cx.update(|cx| {
+            tab.update(cx, |t, _| t.end_agent_table_run());
+            refresh_stop(&tab, cx);
+        });
     }
     Some(result)
 }
@@ -276,6 +279,31 @@ struct UnderWay {
     tab: WeakEntity<QueryTab>,
     /// Its action in the tab's journal, once it has one.
     action: Rc<Cell<Option<u32>>>,
+    /// The stop was the user's.
+    by_user: Rc<Cell<bool>>,
+}
+
+/// The strip over `tab` offers Stop while a call that waits or runs there can
+/// be stopped.
+fn refresh_stop(tab: &Entity<QueryTab>, cx: &mut App) {
+    let id = tab.entity_id();
+    let live = cx.default_global::<Stops>().0.values().flatten().any(|c| Rc::strong_count(&c.flag) > 1 && c.tab.entity_id() == id);
+    tab.update(cx, |t, cx| t.set_agent_stoppable(live, cx));
+}
+
+/// The user's Stop on the strip or in Activity: every agent's call under way
+/// in `tab` is to stop, whatever it waits for or runs. False when none was.
+pub fn user_stop(tab: &Entity<QueryTab>, cx: &mut App) -> bool {
+    let id = tab.entity_id();
+    let mut found = false;
+    for call in cx.default_global::<Stops>().0.values().flatten() {
+        if Rc::strong_count(&call.flag) > 1 && call.tab.entity_id() == id {
+            call.by_user.set(true);
+            call.flag.set(true);
+            found = true;
+        }
+    }
+    found
 }
 
 /// The agent's `stop`: `None` when it had no table call under way. They are
@@ -302,10 +330,11 @@ pub(super) fn stop(client: ClientId, cx: &mut App) -> Option<bool> {
 
 fn under_way(client: ClientId, tab: &Entity<QueryTab>, cx: &mut App) -> UnderWay {
     let session = me_and_session(client, cx).1;
-    let call = UnderWay { flag: Rc::default(), session, tab: tab.downgrade(), action: Rc::default() };
+    let call = UnderWay { flag: Rc::default(), session, tab: tab.downgrade(), action: Rc::default(), by_user: Rc::default() };
     let mine = cx.default_global::<Stops>().0.entry(client).or_default();
     mine.retain(|c| Rc::strong_count(&c.flag) > 1);
     mine.push(call.clone());
+    tab.update(cx, |t, cx| t.set_agent_stoppable(true, cx));
     call
 }
 
@@ -986,7 +1015,16 @@ async fn table_edit(client: ClientId, args: &Value, t: &Target, cx: &mut AsyncAp
     let ticket = cx.update(|cx| super::halt::ticket(client, args, &[], Some(&tab), cx));
     let under = cx.update(|cx| under_way(client, &tab, cx));
     let (step, ix) = begin_step(client, &tab, &title, &reason, STRIP, AgentState::Working("Editing a table".into()), cx)?;
-    let stopped = |cx: &mut AsyncApp| under.flag.get() || cx.update(|cx| ticket.stopped(t, cx)).is_some();
+    // Why the call is to stop, when it is.
+    let stopped = |cx: &mut AsyncApp| -> Option<&'static str> {
+        if under.by_user.get() {
+            return Some("the user chose Stop");
+        }
+        if under.flag.get() {
+            return Some("you called stop");
+        }
+        cx.update(|cx| ticket.stopped(t, cx))
+    };
     let not_run = |why: &str| json!([{ "edit": title.clone(), "why": why }]);
     let begun = Instant::now();
     let wait = wait_of(args);
@@ -1003,8 +1041,8 @@ async fn table_edit(client: ClientId, args: &Value, t: &Target, cx: &mut AsyncAp
         if cx.update(|cx| controls.read(cx).agent_blocked(&session, cx)) {
             cx.update(|cx| tab.update(cx, |f, cx| f.set_commit_waiter(Some(me.clone().into()), None, cx)));
             let held = loop {
-                if stopped(cx) {
-                    break Some("you called stop");
+                if let Some(why) = stopped(cx) {
+                    break Some(why);
                 }
                 if begun.elapsed() >= wait {
                     break Some("the user's changes are still uncommitted");
@@ -1035,8 +1073,9 @@ async fn table_edit(client: ClientId, args: &Value, t: &Target, cx: &mut AsyncAp
                     Ok(ticket) => break ticket,
                     Err(holder) => holder,
                 };
-                if stopped(cx) || begun.elapsed() >= wait {
-                    let why = if stopped(cx) { "you called stop" } else { "the card ahead of yours was still waiting" };
+                let stop = stopped(cx);
+                if stop.is_some() || begun.elapsed() >= wait {
+                    let why = stop.unwrap_or("the card ahead of yours was still waiting");
                     return ended("not_run", format!("Your write was held behind {holder}'s card, which waits for the user: nothing was run, because {why}."), why, cx);
                 }
                 sleep(cx, POLL).await;
@@ -1047,8 +1086,8 @@ async fn table_edit(client: ClientId, args: &Value, t: &Target, cx: &mut AsyncAp
                 if let Some(answer) = cx.update(|cx| controls.update(cx, |c, cx| c.agent_take_answer(&ticket, cx))) {
                     break Ok(answer);
                 }
-                if stopped(cx) {
-                    break Err(("declined", "you called stop"));
+                if let Some(why) = stopped(cx) {
+                    break Err(("declined", why));
                 }
                 if asked.elapsed() >= wait {
                     break Err(("no_answer", "the user didn't answer"));
@@ -1077,8 +1116,8 @@ async fn table_edit(client: ClientId, args: &Value, t: &Target, cx: &mut AsyncAp
             finish(&tab, ix, Some("not run".into()), cx);
             return Err(e);
         }
-        if stopped(cx) {
-            return ended("not_run", "Stopped before anything was sent.".into(), "you called stop", cx);
+        if let Some(why) = stopped(cx) {
+            return ended("not_run", format!("Stopped before anything was sent: {why}."), why, cx);
         }
         // The user came between: it waits again, allowed as it was.
         if cx.update(|cx| controls.read(cx).agent_blocked(&session, cx)) {
@@ -1119,9 +1158,17 @@ async fn table_edit(client: ClientId, args: &Value, t: &Target, cx: &mut AsyncAp
         if outcome != AgentOutcome::Sending {
             break outcome;
         }
-        if !told_to_stop && stopped(cx) {
+        if !told_to_stop && stopped(cx).is_some() {
             told_to_stop = true;
-            left_running = !cx.update(|cx| controls.update(cx, |c, cx| c.agent_stop_action(id, &session, cx)));
+            // The agent's own stop never costs the user's changes; the
+            // user's Stop is theirs to spend.
+            let by_user = under.by_user.get();
+            left_running = !cx.update(|cx| {
+                controls.update(cx, |c, cx| match by_user {
+                    true => c.agent_user_stop_action(id, &session, cx),
+                    false => c.agent_stop_action(id, &session, cx),
+                })
+            });
         }
         sleep(cx, POLL).await;
     };
@@ -1156,7 +1203,11 @@ async fn table_edit(client: ClientId, args: &Value, t: &Target, cx: &mut AsyncAp
                 // this call is kept nowhere: all of it is undone.
                 let mut undone = before.clone();
                 undone.extend(changes.into_iter().filter(|c| !before.contains(c)));
-                json!({ "status": "failed", "failed": failed, "rolled_back": true, "undone": pending_json(&undone, &session), "not_run": [], "message": ALL_ROLLED_BACK })
+                let message = match under.by_user.get() {
+                    true => format!("The user chose Stop. {ALL_ROLLED_BACK}"),
+                    false => ALL_ROLLED_BACK.to_string(),
+                };
+                json!({ "status": "failed", "failed": failed, "rolled_back": true, "undone": pending_json(&undone, &session), "not_run": [], "message": message })
             }
         }
         AgentOutcome::Gone | AgentOutcome::Sending => {
@@ -1238,7 +1289,13 @@ pub(super) async fn wait_end(client: ClientId, tab: &Entity<QueryTab>, wait: Dur
         sleep(cx, POLL).await;
     }
     let status = if open(cx) { "pending" } else { "ended" };
-    let message = if status == "pending" { "The changes in this table tab are still uncommitted." } else { "The transaction in this table tab has ended; tab_state says how it stands." };
+    let message = match status {
+        "pending" if under.by_user.get() => "The user chose Stop: the changes in this table tab are still uncommitted.",
+        "pending" => "The changes in this table tab are still uncommitted.",
+        _ => "The transaction in this table tab has ended; tab_state says how it stands.",
+    };
+    drop(under);
+    cx.update(|cx| refresh_stop(tab, cx));
     let tab_state = cx.update(|cx| state_json(client, tab, cx));
     Some(json!({ "status": status, "message": message, "tab_state": tab_state }))
 }
