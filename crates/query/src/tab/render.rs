@@ -82,7 +82,7 @@ impl Render for QueryTab {
         let front = self.activity_front;
         let raw = if !front && self.output_kind == OutputKind::Results && self.raw { self.render_raw(window, cx) } else { None };
         let output = match self.output_kind {
-            _ if front => self.render_log(window, cx),
+            _ if front => self.log_element(window),
             OutputKind::Results => match raw {
                 Some(raw) => raw,
                 None => {

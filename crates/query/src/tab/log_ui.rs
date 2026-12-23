@@ -6,9 +6,10 @@
 //! cheap; a first look builds the newest blocks and measures the older ones
 //! over the next frames. Colours are made once a statement. It follows new
 //! blocks only from its foot, as the Terminal does. `JNANA_TIMING` logs the
-//! switch to it, slow frames and frame gaps.
+//! switch to it, every draw with what brought it, and frame gaps.
 //!
-//! Not here: what the log holds ([`super::log`]), the block itself
+//! Not here: what the log holds ([`super::log`]), the view that draws this
+//! only when it has to ([`super::log_view`]), the block itself
 //! (`jnana_ui::system`), the grid (`crate::mounted`), the tab row
 //! (`output_ui`, `table_tab`), the Agent panel.
 
@@ -546,7 +547,9 @@ impl QueryTab {
     }
 
     /// The tab's Activity, in the place of a result.
-    pub(super) fn render_log(&mut self, window: &mut Window, cx: &mut Context<Self>) -> AnyElement {
+    /// Called by its own view ([`super::log_view`]), whose `renders`-th
+    /// draw this is, for the reason `why`.
+    pub(super) fn render_log(&mut self, renders: usize, why: &str, window: &mut Window, cx: &mut Context<Self>) -> AnyElement {
         let began = Instant::now();
         let timed = timing_on();
         if let Some(gap) = self.log.drew_at.replace(began).map(|at| at.elapsed())
@@ -621,6 +624,11 @@ impl QueryTab {
         wanted.sort_by(|a, b| b.0.cmp(&a.0).then(a.1.total_cmp(&b.1)).then(b.2.cmp(&a.2)));
         let mounted_before = self.log.mounts;
         self.mount_log_grids(wanted.into_iter().map(|w| (w.0, w.3)).collect(), window, cx);
+        // Whether a new grid holds its rows is known once it has painted:
+        // one more frame, as nothing else redraws the log for it.
+        if self.log.mounts > mounted_before {
+            self.log.refit.set(true);
+        }
         self.log.measured.extend(keys.iter().filter(|k| !spacers.contains_key(*k)).cloned());
         self.log.items = keys.iter().cloned().zip(0..).collect();
         let (total, spaced) = (keys.len(), spacers.len());
@@ -704,8 +712,8 @@ impl QueryTab {
             if let Some(switched) = self.log.switched.take() {
                 ::log::warn!("activity switch: first frame began {:.0} ms after the switch, built in {:.0} ms: {what}", (began - switched).as_secs_f64() * 1000., millis(began));
                 window.on_next_frame(move |_, _| ::log::warn!("activity switch: that frame was done {:.0} ms after the switch", millis(switched)));
-            } else if millis(began) > 16. {
-                ::log::warn!("activity frame build {:.0} ms: {what}", millis(began));
+            } else {
+                ::log::warn!("activity render {renders}, {why}: built in {:.0} ms: {what}", millis(began));
             }
         }
         let body = if blocks.is_empty() {

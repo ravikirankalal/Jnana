@@ -121,7 +121,7 @@ impl QueryTab {
         let body = match raw {
             Some(raw) => raw,
             // Activity takes the whole area: no query bar, no paging line.
-            None if front => self.render_log(window, cx),
+            None if front => self.log_element(window),
             None => {
                 let grid = self.render_table_body(cx);
                 let pending = self.table_run_pending();

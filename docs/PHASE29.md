@@ -73,7 +73,15 @@ Blocks more than a viewport out of view are spacers of the height they had. A
 grid is made only for a drawn block: at once if it is on screen, else two a
 frame with its box held. Grids and statement colours are kept across tab
 switches. A first look builds the newest 16 blocks and measures the older
-ones eight a frame. `JNANA_TIMING=1` logs the switch and slow frames.
+ones eight a frame. `JNANA_TIMING=1` logs the switch and every draw.
+
+gpui draws the whole window for a notify or hover anywhere in it, so Activity
+is its own view, embedded cached (`query/src/tab/log_view.rs`): a frame
+provoked elsewhere reuses what it drew. It draws again when the tab changes,
+something inside it does, its size changes or gpui redraws the whole window
+(focus, a press on something clickable, a tooltip). While the accessibility
+tree is being read it is drawn each frame, as gpui leaves a reused view out of
+the tree. The Terminal's transcript is not cached.
 
 The spacer rule and the follow rule are the Terminal's own, shared
 (`ui/src/system/rows/long_log.rs`). Activity follows new blocks only when

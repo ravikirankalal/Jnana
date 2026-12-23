@@ -102,6 +102,7 @@ pub use names_ui::AgentNameOutcome;
 mod statements_dialog;
 mod log;
 mod log_ui;
+mod log_view;
 mod output_tabs;
 pub(crate) mod not_sent;
 mod table_tab;
@@ -532,6 +533,8 @@ pub struct QueryTab {
     last_session: Option<SessionKey>,
     /// This tab's Activity: what its runs sent, and their results (phase 29).
     log: log::TabLog,
+    /// What draws it, cached ([`log_view`]).
+    log_view: Entity<log_view::LogView>,
     /// Activity is in front of the results, in the output area.
     activity_front: bool,
     /// How many times a cancel has been asked for, counted the moment
@@ -794,6 +797,8 @@ impl QueryTab {
         let tab = cx.weak_entity();
         let results_ui = cx.new(|cx| crate::table_query::ResultsControls::new(tab, connection, window, cx));
         let results_sub = cx.observe(&results_ui, |_, _, cx| cx.notify());
+        let this_tab = cx.entity();
+        let log_view = cx.new(|cx| log_view::LogView::new(&this_tab, cx));
         let mut this = Self {
             table: None,
             statements: Statements::default(),
@@ -859,6 +864,7 @@ impl QueryTab {
             txn_writers: Vec::new(),
             last_session: None,
             log: log::TabLog::new(cx),
+            log_view,
             activity_front: false,
             cancel_requests: 0,
             explain_run: None,

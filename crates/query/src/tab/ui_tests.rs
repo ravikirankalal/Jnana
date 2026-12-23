@@ -2206,6 +2206,208 @@ mod query_results {
         })
     }
 
+    /// Another part of the window, to ask for frames from.
+    #[derive(Default)]
+    struct Pane {
+        renders: usize,
+    }
+
+    impl gpui_kit::Render for Pane {
+        fn render(&mut self, _: &mut gpui_kit::Window, _: &mut gpui_kit::Context<Self>) -> impl gpui_kit::IntoElement {
+            self.renders += 1;
+            gpui_kit::div()
+        }
+    }
+
+    /// A window with a tab and, beside it, another pane.
+    struct Beside {
+        view: gpui_kit::AnyView,
+        pane: Entity<Pane>,
+    }
+
+    impl gpui_kit::Render for Beside {
+        fn render(&mut self, _: &mut gpui_kit::Window, _: &mut gpui_kit::Context<Self>) -> impl gpui_kit::IntoElement {
+            use gpui_kit::{ParentElement as _, Styled as _, div};
+            div()
+                .flex()
+                .size_full()
+                .child(div().flex_1().h_full().child(self.view.clone()))
+                .child(div().flex_1().h_full().child(self.pane.clone()))
+        }
+    }
+
+    fn beside(
+        cx: &mut TestAppContext,
+        view: impl FnOnce(&mut gpui_kit::Window, &mut gpui_kit::App) -> gpui_kit::AnyView + 'static,
+    ) -> (gpui_kit::AnyView, Entity<Pane>, VisualTestContext) {
+        let (handle, host) = cx
+            .update(|cx| {
+                gpui_kit::open_window(Default::default(), cx, |window, cx| {
+                    let view = view(window, cx);
+                    let pane = cx.new(|_| Pane::default());
+                    cx.new(|_| Beside { view, pane })
+                })
+            })
+            .expect("open the test window");
+        let vcx = VisualTestContext::from_window(handle, cx);
+        vcx.run_until_parked();
+        let (view, pane) = host.read_with(&vcx, |b, _| (b.view.clone(), b.pane.clone()));
+        (view, pane, vcx)
+    }
+
+    /// The other pane changes: one frame of the window.
+    fn frame_beside(pane: &Entity<Pane>, vcx: &mut VisualTestContext) {
+        pane.update(vcx, |_, cx| cx.notify());
+        vcx.run_until_parked();
+    }
+
+    fn log_renders(tab: &Entity<QueryTab>, vcx: &VisualTestContext) -> usize {
+        tab.read_with(vcx, |t, cx| t.log_view.read(cx).renders)
+    }
+
+    /// Activity is drawn once for what changes it: a frame provoked in
+    /// another part of the window reuses it.
+    #[gpui_kit::test]
+    fn a_frame_provoked_elsewhere_does_not_draw_activity_again(cx: &mut TestAppContext) {
+        setup(cx);
+        let (view, pane, mut vcx) = beside(cx, |window, cx| cx.new(|cx| QueryTab::new(None, FILE.into(), false, window, cx)).into());
+        let tab = view.downcast::<QueryTab>().ok().expect("the query tab");
+        logged(&tab, &mut vcx);
+        tab.update_in(&mut vcx, |t, window, cx| t.show_activity(window, cx));
+        settle(&tab, &mut vcx);
+        let (drawn, frames) = (log_renders(&tab, &vcx), pane.read_with(&vcx, |p, _| p.renders));
+        assert!(drawn > 0, "Activity is drawn by its own view");
+        frame_beside(&pane, &mut vcx);
+        frame_beside(&pane, &mut vcx);
+        assert!(pane.read_with(&vcx, |p, _| p.renders) > frames, "the window drew again");
+        assert_eq!(log_renders(&tab, &vcx), drawn, "and reused Activity");
+        tab.update(&mut vcx, |_, cx| cx.notify());
+        vcx.run_until_parked();
+        assert!(log_renders(&tab, &vcx) > drawn, "a change of the tab draws it again");
+    }
+
+    /// Not a pin: what a frame costs with a long Activity, beside it and in
+    /// it, with a result in front, and in the Terminal with as much behind
+    /// it. No real text shaping or GPU here, so compare, don't quote.
+    ///
+    /// cargo test -p jnana-query time_a_frame -- --ignored --nocapture
+    #[gpui_kit::test]
+    #[ignore = "a timing, read by eye"]
+    fn time_a_frame_beside_a_long_activity(cx: &mut TestAppContext) {
+        use jnana_db::{Gated, Origin, Outcome, ResultSet, StatementResult};
+        use jnana_terminal::TerminalTab;
+        const FRAMES: u32 = 20;
+        fn sql(i: usize) -> String {
+            format!("select o.id, c.name, sum(l.qty * l.price) as total\nfrom orders o\njoin customers c on c.id = o.customer_id\njoin lines l on l.order_id = o.id\nwhere o.id > {i}\ngroup by o.id, c.name\norder by total desc;")
+        }
+        fn columns(n: usize) -> Vec<jnana_db::Column> {
+            (1..=n).map(|c| jnana_db::Column::new(format!("column_{c}"), "text")).collect()
+        }
+        fn cells(n: usize) -> Vec<Option<Box<str>>> {
+            vec![Some("a value here".into()); n]
+        }
+        // 12 of the 64 are the user's, 9 of those with rows, one 31 wide.
+        let mine = |i: usize| i % 5 == 0 && i < 60;
+        let width = |i: usize| match i / 5 {
+            0 => Some(31),
+            1..=8 => Some(5),
+            _ => None,
+        };
+        fn timed(label: &str, vcx: &mut VisualTestContext, mut frame: impl FnMut(&mut VisualTestContext)) {
+            let began = std::time::Instant::now();
+            for _ in 0..FRAMES {
+                frame(vcx);
+            }
+            eprintln!("{label}: {:.2} ms a frame", began.elapsed().as_secs_f64() * 1000. / f64::from(FRAMES));
+        }
+
+        setup(cx);
+        cx.executor().allow_parking();
+        cx.update(|cx| {
+            jnana_ui::AppPrefs::update(cx, |p| p.show_internal_activity = true);
+            jnana_terminal::init(cx);
+            jnana_terminal::grid_host::ResultGridFactory::new(crate::mounted_grid).install(cx);
+        });
+        {
+            let (view, pane, mut vcx) = beside(cx, |window, cx| cx.new(|cx| QueryTab::new(None, FILE.into(), false, window, cx)).into());
+            let tab = view.downcast::<QueryTab>().ok().expect("the query tab");
+            let tag = tab.read_with(&vcx, |t, _| t.activity_tag());
+            let seqs: Vec<u64> = vcx.update(|_, cx| {
+                let log = jnana_connections::StatementLog::try_global(cx).expect("the statement log");
+                (0..64)
+                    .map(|i| {
+                        let origin = if mine(i) { Origin::User } else { Origin::Internal };
+                        log.read(cx).activity().push(jnana_db::ActivityEntry { sql: sql(i), origin, tab: Some(tag), ..Default::default() })
+                    })
+                    .collect()
+            });
+            tab.update_in(&mut vcx, |t, window, cx| {
+                for (i, seq) in seqs.iter().enumerate() {
+                    if mine(i) && let Some(n) = width(i) {
+                        t.log.results.insert(*seq, crate::tab::log::KeptResult { columns: columns(n), cells: cells(n * 5), total: 5 });
+                    }
+                }
+                let names: Vec<String> = (1..=31).map(|c| format!("column_{c}")).collect();
+                let header: Vec<(&str, &str)> = names.iter().map(|n| (n.as_str(), "text")).collect();
+                let line: Vec<Option<&str>> = vec![Some("a value here"); 31];
+                let all: Vec<&[Option<&str>]> = vec![&line[..]; 100];
+                t.replay_run(Engine::Postgres, 1, rows(0, "SELECT 1;", &header, &all, false), window, cx);
+            });
+            settle(&tab, &mut vcx);
+            timed("result in front, a frame beside the tab", &mut vcx, |vcx| frame_beside(&pane, vcx));
+            tab.update_in(&mut vcx, |t, window, cx| t.show_activity(window, cx));
+            // Older blocks are measured over several frames.
+            for _ in 0..10 {
+                settle(&tab, &mut vcx);
+            }
+            let before = log_renders(&tab, &vcx);
+            timed("Activity in front, a frame beside the tab", &mut vcx, |vcx| frame_beside(&pane, vcx));
+            eprintln!("  Activity drawn {} times in {FRAMES} frames", log_renders(&tab, &vcx) - before);
+            let before = log_renders(&tab, &vcx);
+            timed("Activity in front, the tab changes (every frame cost this before)", &mut vcx, |vcx| {
+                tab.update(vcx, |_, cx| cx.notify());
+                vcx.run_until_parked();
+            });
+            eprintln!("  Activity drawn {} times in {FRAMES} frames", log_renders(&tab, &vcx) - before);
+        }
+
+        let (view, pane, mut vcx) = beside(cx, |window, cx| cx.new(|cx| TerminalTab::new(Uuid::new_v4(), Uuid::new_v4(), true, window, cx)).into());
+        let terminal = view.downcast::<TerminalTab>().ok().expect("the terminal");
+        terminal.update(&mut vcx, |t, _| {
+            t.simulate(std::rc::Rc::new(move |text: &str| {
+                let n: Option<usize> = text.split("o.id > ").nth(1).and_then(|s| s.split_whitespace().next()).and_then(|s| s.parse().ok());
+                let outcome = match n.and_then(width) {
+                    Some(n) => Outcome::Rows(ResultSet { columns: columns(n), cells: cells(n * 5), truncated: false }),
+                    None => Outcome::Affected(1),
+                };
+                Some(Gated::Ran(StatementResult {
+                    sql: text.into(),
+                    outcome,
+                    elapsed: Duration::ZERO,
+                    error_kind: None,
+                    note: None,
+                    kind: jnana_db::StatementKind::Read,
+                    warnings: 0,
+                    sent: None,
+                }))
+            }))
+        });
+        // The same 12 statements of the user's: Jnana's own are not there.
+        for i in (0..64).filter(|i| mine(*i)) {
+            terminal.update_in(&mut vcx, |t, window, cx| t.submit(&sql(i), window, cx));
+            vcx.run_until_parked();
+        }
+        for _ in 0..10 {
+            vcx.update(|window, cx| {
+                window.render_frame(cx);
+                window.simulate_next_frame(cx);
+            });
+            vcx.run_until_parked();
+        }
+        eprintln!("terminal blocks: {}", terminal.read_with(&vcx, |t, _| t.blocks().len()));
+        timed("Terminal in front, a frame beside the tab", &mut vcx, |vcx| frame_beside(&pane, vcx));
+    }
+
     /// A long log draws only what is near the view and makes only the grids
     /// shown there; no block on screen is a blank; and it follows new
     /// blocks only from its foot.

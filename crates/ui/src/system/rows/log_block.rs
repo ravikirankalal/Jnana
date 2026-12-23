@@ -14,7 +14,7 @@ use std::rc::Rc;
 
 use gpui_kit::{InteractiveElement as _, StatefulInteractiveElement as _};
 use gpui_kit::base::TestSupportExt as _;
-use gpui_kit::component::button::{Button, ButtonVariants as _};
+use gpui_kit::component::button::Button;
 use gpui_kit::component::menu::{PopupMenu, PopupMenuItem};
 use gpui_kit::component::{ActiveTheme as _, Sizable as _, h_flex};
 use gpui_kit::{
@@ -269,7 +269,7 @@ impl LogBlock {
             return None;
         }
         let actions = self.actions.clone();
-        Some(Rc::new(move |menu, _, _| {
+        Some(Rc::new(move |menu: PopupMenu, _: &mut Window, _: &mut Context<PopupMenu>| {
             actions.iter().fold(menu, |menu, (label, run)| {
                 let run = run.clone();
                 menu.item(PopupMenuItem::new(label.clone()).on_click(move |e, window, cx| run(e, window, cx)))
