@@ -25,11 +25,11 @@ pub fn end_answer(commit: bool, result: Result<(), &EditFailure>) -> Value {
         return json!({ "status": if commit { "committed" } else { "rolled_back" } });
     };
     match failure.kind {
-        EditFailureKind::CommitUnknown => json!({ "status": "unknown", "message": failure.error }),
+        EditFailureKind::CommitUnknown => json!({ "status": "unknown", "message": format!("{} It may or may not be committed: read the rows before sending anything again.", failure.error) }),
         EditFailureKind::NotRun => json!({ "status": "not_run", "message": failure.error }),
         // Someone else may have committed it: never "nothing is changed".
         EditFailureKind::Ended => json!({ "status": "not_run", "message": ENDED }),
-        _ if commit => json!({ "status": "commit_failed", "rolled_back": true, "message": failure.error }),
+        _ if commit => json!({ "status": "commit_failed", "rolled_back": true, "message": format!("{} Everything was rolled back; nothing is changed.", failure.error) }),
         _ => json!({ "status": "rolled_back", "message": failure.error }),
     }
 }

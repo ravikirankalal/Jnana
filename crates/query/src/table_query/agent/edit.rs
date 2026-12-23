@@ -15,7 +15,7 @@ use jnana_ui::system::DiffKind;
 use super::{AgentOutcome, AgentRunRefused, CardRow, named, not_null_error, why};
 use crate::grid::ResultsGrid;
 use crate::table_query::edit_rows::{row_of, target_of};
-use crate::table_query::journal::{ActionState, Author, Change, NewRow, Target};
+use crate::table_query::journal::{ActionState, Author, Change, NewRow};
 use crate::table_query::{EditAvailability, ResultsControls, TableMeta};
 
 /// One cell an agent sets: a view row (0-based, as `agent_rows` numbers

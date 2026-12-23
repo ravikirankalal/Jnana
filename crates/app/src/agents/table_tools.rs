@@ -42,6 +42,10 @@ const ANSWER_WAIT: Duration = Duration::from_secs(10 * 60);
 const POLL: Duration = Duration::from_millis(50);
 const STRIP: &str = "is working in this table. You can filter, sort and edit too.";
 const ALL_ROLLED_BACK: &str = "Everything in this transaction was rolled back; nothing is changed.";
+/// Said after a failure, not after the user's Stop.
+const SEND_AGAIN: &str = "failed says why: fix that before sending any of undone again.";
+/// Said after the user's Deny or Stop.
+const STOPPED_NEXT: &str = " Don't send it again unless they ask.";
 
 pub(super) async fn run(client: ClientId, tool: &str, args: &Value, t: &Target, cx: &mut AsyncApp) -> Option<Res> {
     let mut result = match tool {
@@ -588,7 +592,7 @@ fn unchanged(client: ClientId, args: &Value, tab: &Entity<QueryTab>, call: Call<
     let Err(changed) = versions.check(&session, call, expect) else { return Ok(()) };
     let state = state_json(client, tab, cx);
     Err(err(Code::TabChanged, "The table tab changed since you looked: nothing was run.")
-        .hint("read tab_state and changed_since, then call again")
+        .hint("read tab_state and changed_since (table_read's last_end says how a transaction ended), then call again")
         .with(json!({ "tab_state": state, "changed_since": changed })))
 }
 
@@ -1245,7 +1249,7 @@ async fn table_undo(client: ClientId, args: &Value, ids: Vec<u32>, tab: Entity<Q
                 failed["where"] = json!(refused);
             }
             let held = cx.update(|cx| renumbered(held, &tab, cx));
-            json!({ "status": "failed", "failed": failed, "rolled_back": true, "undone": pending_json(&held, &session), "not_run": [], "message": ALL_ROLLED_BACK })
+            json!({ "status": "failed", "failed": failed, "rolled_back": true, "undone": pending_json(&held, &session), "not_run": [], "message": format!("{ALL_ROLLED_BACK} {SEND_AGAIN}") })
         }
         _ => {
             // With the ids asked for go any of the agent's that only changed
@@ -1389,7 +1393,12 @@ async fn table_edit(client: ClientId, args: &Value, t: &Target, cx: &mut AsyncAp
             under.held.set(false);
             cx.update(|cx| tab.update(cx, |f, cx| f.set_commit_waiter(None, None, cx)));
             if let Some(why) = held {
-                return ended("not_run", format!("Your write waited for the user's Commit or Roll back in this tab: nothing was run, because {why}."), why, cx);
+                let next = match why {
+                    "the user's changes are still uncommitted" => " Call wait_transaction, then send it again.",
+                    "the user chose Stop" => STOPPED_NEXT,
+                    _ => "",
+                };
+                return ended("not_run", format!("Your write waited for the user's Commit or Roll back in this tab: nothing was run, because {why}.{next}"), why, cx);
             }
         }
 
@@ -1473,7 +1482,13 @@ async fn table_edit(client: ClientId, args: &Value, t: &Target, cx: &mut AsyncAp
             };
             if let Some((status, why)) = refusal {
                 cx.update(|cx| controls.update(cx, |c, cx| c.agent_withdraw(&ticket, cx)));
-                return ended(status, format!("Nothing was run: {why}."), why, cx);
+                let next = match (status, why) {
+                    ("no_answer", _) => " Tell the user, and call again once they are there.",
+                    (_, "the user chose Deny" | "the user chose Stop") => STOPPED_NEXT,
+                    ("not_run", _) => " Read the rows with table_read before calling again.",
+                    _ => "",
+                };
+                return ended(status, format!("Nothing was run: {why}.{next}"), why, cx);
             }
             allowed = true;
         }
@@ -1607,7 +1622,7 @@ async fn table_edit(client: ClientId, args: &Value, t: &Target, cx: &mut AsyncAp
                 let undone = cx.update(|cx| renumbered(undone, &tab, cx));
                 let message = match under.by_user.get() {
                     true => format!("The user chose Stop. {ALL_ROLLED_BACK}"),
-                    false => ALL_ROLLED_BACK.to_string(),
+                    false => format!("{ALL_ROLLED_BACK} {SEND_AGAIN}"),
                 };
                 json!({ "status": "failed", "failed": failed, "rolled_back": true, "undone": pending_json(&undone, &session), "not_run": [], "message": message })
             }
@@ -1639,12 +1654,12 @@ async fn table_finish(client: ClientId, args: &Value, commit: bool, t: &Target, 
     let (step, ix) = begin_step(client, &tab, &what, &reason, STRIP, AgentState::Working("Ending a transaction".into()), cx)?;
     if !owns {
         finish(&tab, ix, Some("not run".into()), cx);
-        let out = if changes.is_empty() { json!({ "status": "not_run", "message": "Nothing of yours is uncommitted in this tab. Nothing was run." }) } else { table_end::not_yours() };
+        let out = if changes.is_empty() { json!({ "status": "not_run", "message": "Nothing of yours is uncommitted in this tab, so nothing was run; table_read's last_end says how your changes ended." }) } else { table_end::not_yours() };
         return Ok(answered(client, &tab, step, out, cx));
     }
     if !cx.update(|cx| controls.update(cx, |c, cx| c.agent_end(commit, note, &session, cx))) {
         finish(&tab, ix, Some("not run".into()), cx);
-        let out = json!({ "status": "not_run", "message": "A change of yours has not run, so there is nothing to commit. Nothing was run." });
+        let out = json!({ "status": "not_run", "message": "A change of yours has not run, so neither COMMIT nor ROLLBACK was sent; table_read shows where it stands." });
         return Ok(answered(client, &tab, step, out, cx));
     }
     let outcome = loop {
@@ -1677,14 +1692,16 @@ async fn table_finish(client: ClientId, args: &Value, commit: bool, t: &Target, 
     Ok(answered(client, &tab, step, out, cx))
 }
 
-/// `wait_transaction` on a table tab with uncommitted changes of anyone's:
-/// waits for them to be committed or rolled back. `None`: there are none, or
-/// the tab is no table tab.
+/// `wait_transaction` on a table tab: waits for anyone's uncommitted changes
+/// there to be committed or rolled back; with none, says how the last
+/// transaction ended (the user may have ended it already). `None`: the tab is
+/// no table tab.
 pub(super) async fn wait_end(client: ClientId, tab: &Entity<QueryTab>, wait: Duration, cx: &mut AsyncApp) -> Option<Value> {
     let open = |cx: &mut AsyncApp| cx.update(|cx| tab.read(cx).results_controls().read(cx).uncommitted_changes().0 > 0);
-    if !cx.update(|cx| tab.read(cx).is_table_tab()) || !open(cx) {
+    if !cx.update(|cx| tab.read(cx).is_table_tab()) {
         return None;
     }
+    let was_open = open(cx);
     let under = cx.update(|cx| under_way(client, tab, cx));
     let begun = Instant::now();
     while open(cx) && begun.elapsed() < wait && !under.flag.get() {
@@ -1697,11 +1714,13 @@ pub(super) async fn wait_end(client: ClientId, tab: &Entity<QueryTab>, wait: Dur
     let status = match &end {
         _ if waiting => "pending",
         Some(end) => end.end,
-        None => "ended",
+        None if was_open => "ended",
+        None => "no_transaction",
     };
     let message = match status {
         "pending" if under.by_user.get() => "The user chose Stop: the changes in this table tab are still uncommitted.",
-        "pending" => "The changes in this table tab are still uncommitted.",
+        "pending" => "The changes in this table tab are still uncommitted: call again to keep waiting.",
+        "no_transaction" => "Nothing is uncommitted in this table tab: there is nothing to wait for.",
         "committed" => "The transaction in this table tab was committed.",
         "rolled_back" => "The transaction in this table tab was rolled back: nothing of it is in the database.",
         "unknown" => "The COMMIT was sent but its answer was lost: the changes may or may not be in the database. Check the data.",

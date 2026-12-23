@@ -603,6 +603,27 @@ fn the_end_and_the_users_typing_are_told(cx: &mut TestAppContext) {
     assert_eq!(read["tab_state"]["typing"], json!({ "key": { "id": "2" }, "column": "name" }), "{read}");
 }
 
+/// The user rolls back between two calls: the commit is stopped, and
+/// wait_transaction says who ended it, not the tab's session.
+#[gpui_kit::test]
+fn a_rollback_between_two_calls_is_told(cx: &mut TestAppContext) {
+    let ui = boot(cx);
+    let (tab, db) = setup(&ui, cx);
+    call(&ui, cx, &tab, "table_read", json!({}));
+    let task = asked(&ui, cx, &tab, "x");
+    db.answer_row(&["1", "x"]);
+    ui.click(cx, "table-agent-card-allow");
+    finish(&ui, cx, task);
+    let controls = tab.read_with(cx, |t, _| t.results_controls().clone());
+    ui.act(cx, |_, cx| controls.update(cx, |c, cx| c.roll_back_edits(cx)));
+    cx.run_until_parked();
+    let out = call(&ui, cx, &tab, "table_commit", json!({ "reason": "Keep it" }));
+    assert_eq!(out["code"], "tab_changed", "{out}");
+    let out = call(&ui, cx, &tab, "wait_transaction", json!({ "reason": "See how it ended" }));
+    assert_eq!((out["status"].as_str(), out["last_end"]["by"].as_str()), (Some("rolled_back"), Some("user")), "{out}");
+    assert!(!db.calls().iter().any(|c| c.contains("commit")), "{:?}", db.calls());
+}
+
 /// On a connection marked read only an agent's edit is refused, with no card.
 #[gpui_kit::test]
 fn a_read_only_connection_refuses_an_edit(cx: &mut TestAppContext) {

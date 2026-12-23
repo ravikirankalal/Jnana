@@ -1736,7 +1736,7 @@ pub fn tool_list() -> Vec<Value> {
         }),
         json!({
             "name": "stop",
-            "description": "Cancels what your terminal is running. Answers stopped, and for the run: its block, status, elapsed_ms (how long the run took, from send to its last line) and server_ms (the server's own time, when it said) (a cancelled block's error has cancelled_by).",
+            "description": "Cancels what your terminal is running; with no terminal named, your table edit that waits or runs (its call says what became of it). Answers stopped, and for the run: its block, status, elapsed_ms (how long the run took, from send to its last line) and server_ms (the server's own time, when it said) (a cancelled block's error has cancelled_by).",
             "inputSchema": { "type": "object", "properties": { "terminal": terminal } },
         }),
         json!({

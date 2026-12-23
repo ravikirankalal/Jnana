@@ -662,7 +662,7 @@ pub fn tool_list() -> Vec<Value> {
         }),
         json!({
             "name": "open_table",
-            "description": "Table tab: one table's data, to look at and edit. Opens its tab (as the sidebar does), in front, held by you: table_query, table_read and table_mark then work in it, and the user can filter, sort and edit too. One tab per table and connection: an open one is reused. Needs access to the connection. Returns step, handle, table, rows shown (truncated when more) and columns.",
+            "description": "Table tab: one table's data, to look at and edit. Opens its tab (as the sidebar does), in front, held by you: table_query, table_read, table_mark and table_edit then work in it (table_commit or table_rollback ends your edits), and the user can filter, sort and edit too. One tab per table and connection: an open one is reused. Needs access to the connection. Returns step, handle, table, rows shown (truncated when more) and columns.",
             "inputSchema": { "type": "object", "properties": {
                 "table": { "type": "string", "description": "schema.name, or name" },
                 "connection": { "type": "string", "description": "The connection's name or id. Default: your terminal's; required when you have no terminal open." },
