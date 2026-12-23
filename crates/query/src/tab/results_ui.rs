@@ -297,6 +297,7 @@ impl QueryTab {
     pub fn toggle_raw(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         self.raw = !self.raw;
         if self.raw {
+            self.activity_front = false;
             self.output_kind = OutputKind::Results;
             if self.panel == PanelSize::Collapsed {
                 self.panel = PanelSize::Normal;

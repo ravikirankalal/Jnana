@@ -1,0 +1,218 @@
+//! Quitting (phase 30): ⌘Q, Quit, the window's close button and ⇧⌘W are one
+//! path. Everything is saved and Jnana quits without asking, unless quitting
+//! would lose something: a running statement or code, grid edits not yet
+//! applied, a file that couldn't be saved, or a transaction with writes (its
+//! own question). Also Dock reopening, and Quit with a dialog focused.
+//!
+//! Not here: writing the files, drafts and session (`files.rs`,
+//! `restore_ui.rs`), the update's restart card (`update_ui.rs`).
+
+use std::rc::{Rc, Weak};
+
+use gpui_kit::component::WindowExt as _;
+use gpui_kit::{
+    AnyWindowHandle, App, Context, Entity, Global, ParentElement as _, Styled as _, WeakEntity, Window, rems,
+    transparent_black,
+};
+use jnana_query::QueryTab;
+use jnana_ui::actions::{CloseWindow, Quit};
+use jnana_ui::system::ActionCard;
+
+use super::Workspace;
+
+/// Something quitting (or restarting) would end, and what happens to it.
+pub(super) type Ends = (String, &'static str);
+
+/// The window that quits for actions its focus doesn't reach.
+struct MainWindow {
+    window: AnyWindowHandle,
+    workspace: WeakEntity<Workspace>,
+}
+
+impl Global for MainWindow {}
+
+/// Alive while a question about quitting is on screen.
+struct Asking(Weak<()>);
+
+impl Global for Asking {}
+
+/// Jnana told the platform to quit.
+struct Quitting;
+
+impl Global for Quitting {}
+
+/// Whether Jnana has decided to quit (the headless tests: their platform
+/// stays).
+pub(crate) fn quit_requested(cx: &App) -> bool {
+    cx.has_global::<Quitting>()
+}
+
+/// Quit and Close Window from anywhere the workspace's own handlers don't
+/// reach (a dialog, the palette, a second window). Call once at startup.
+pub(crate) fn init(cx: &mut App) {
+    cx.on_action(|_: &Quit, cx| quit(cx));
+    cx.on_action(|_: &CloseWindow, cx| quit(cx));
+}
+
+/// Quits through the main window's checks; before it exists, at once.
+fn quit(cx: &mut App) {
+    // Deferred: the action may be dispatched while the window is borrowed.
+    cx.defer(|cx| {
+        let Some((window, workspace)) = cx.try_global::<MainWindow>().map(|m| (m.window, m.workspace.clone())) else {
+            cx.quit();
+            return;
+        };
+        let asked = window.update(cx, |_, window, cx| workspace.update(cx, |this, cx| this.request_quit(window, cx)).is_ok());
+        if !matches!(asked, Ok(true)) {
+            cx.quit();
+        }
+    });
+}
+
+/// The Dock icon (or opening the app again): the window comes forward.
+pub(crate) fn reopen(cx: &mut App) {
+    cx.activate(true);
+    if let Some(window) = cx.try_global::<MainWindow>().map(|m| m.window) {
+        _ = window.update(cx, |_, window, _| window.activate_window());
+    }
+}
+
+impl Workspace {
+    /// Makes `window` the one the close button and a focusless Quit ask.
+    pub(super) fn watch_leaving(window: &mut Window, cx: &mut Context<Self>) {
+        let me = cx.entity().downgrade();
+        cx.set_global(MainWindow { window: window.window_handle(), workspace: me.clone() });
+        window.on_window_should_close(cx, move |window, cx| {
+            let me = me.clone();
+            window.defer(cx, move |window, cx| {
+                _ = me.update(cx, |this, cx| this.request_quit(window, cx));
+            });
+            // The window stays: quitting closes it.
+            false
+        });
+    }
+
+    /// Saves everything, then quits; asks first only when something would be
+    /// lost.
+    pub fn request_quit(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        if cx.try_global::<Asking>().is_some_and(|a| a.0.upgrade().is_some()) {
+            window.activate_window();
+            return;
+        }
+        if *crate::update::updater(cx).read(cx).phase() == crate::update::Phase::Installing {
+            self.show_note("Installing the update: Jnana restarts when it is done.", window, cx);
+            return;
+        }
+        let asking = Rc::new(());
+        cx.set_global(Asking(Rc::downgrade(&asking)));
+        let mut lost = self.save_for_leaving(cx);
+        lost.extend(self.running_now(cx));
+        lost.extend(self.unapplied_edits(cx));
+        if lost.is_empty() {
+            self.leave(asking, window, cx);
+            return;
+        }
+        window.activate_window();
+        let me = cx.entity().downgrade();
+        let width = rems(28.).to_pixels(window.rem_size());
+        window.open_dialog(cx, move |dialog, _, _| {
+            let (me, asking) = (me.clone(), asking.clone());
+            let card = lost
+                .iter()
+                .fold(ActionCard::dialog("quit-warning", "Quit Jnana?"), |card, (what, happens)| card.ends(what.clone(), *happens))
+                .quiet("Cancel")
+                .on_quiet(|_, window, cx| window.close_dialog(cx))
+                .primary("Quit")
+                .on_primary(move |_, window, cx| {
+                    window.close_dialog(cx);
+                    let asking = asking.clone();
+                    _ = me.update(cx, |this, cx| this.leave(asking, window, cx));
+                });
+            // The card is its own frame.
+            dialog.w(width).p_0().close_button(false).bg(transparent_black()).border_0().shadow_none().child(card)
+        });
+    }
+
+    /// The last step: any transaction with writes is asked about, then quit.
+    /// `asking` lasts as long as those questions do.
+    fn leave(&mut self, asking: Rc<()>, window: &mut Window, cx: &mut Context<Self>) {
+        self.flush_before_leaving(
+            window,
+            cx,
+            Box::new(move |_, go_on, _, cx| {
+                let _asking = asking;
+                if go_on {
+                    cx.set_global(Quitting);
+                    cx.quit();
+                }
+            }),
+        );
+    }
+
+    /// Writes all that quitting keeps (drafts, the session, script files,
+    /// terminals) and says what couldn't be written.
+    pub(super) fn save_for_leaving(&mut self, cx: &mut Context<Self>) -> Vec<Ends> {
+        let mut failed: Vec<Ends> = Vec::new();
+        let drafts = self.keep_drafts_for_leaving(cx);
+        if drafts > 0 {
+            failed.push((format!("The text of {drafts} untitled tab(s) couldn\u{2019}t be saved"), "It is lost."));
+        }
+        self.persist_session(cx);
+        for tab in self.every_query_tab() {
+            if let Err(e) = crate::scripts::save_now(&tab, cx) {
+                log::warn!("couldn\u{2019}t save before leaving: {e:#}");
+                failed.push((format!("{} couldn\u{2019}t be saved: {e}", tab.read(cx).title()), "Its latest edits are lost."));
+            }
+        }
+        for (_, terminal) in self.terminals.clone() {
+            terminal.update(cx, |t, cx| t.write_saved(true, cx));
+        }
+        failed
+    }
+
+    /// Statements and code running now.
+    pub(super) fn running_now(&self, cx: &App) -> Vec<Ends> {
+        const RUNNING: &str = "The server may still finish it.";
+        let connections = jnana_connections::ConnectionRegistry::global(cx).read(cx);
+        let name = |id: uuid::Uuid| connections.profile(id).map(|p| p.display_name()).unwrap_or_else(|| "a connection".into());
+        let mut ends: Vec<Ends> = Vec::new();
+        for tab in self.every_query_tab() {
+            let t = tab.read(cx);
+            if t.is_running() {
+                let on = t.connection(cx).map(|id| format!(" on {}", name(id))).unwrap_or_default();
+                ends.push((format!("A statement is running{on}, in {}", t.title()), RUNNING));
+            }
+        }
+        for (id, terminal) in &self.terminals {
+            let t = terminal.read(cx);
+            if t.is_running() {
+                ends.push((format!("A statement is running on {}, in {}", name(*id), t.title()), RUNNING));
+            }
+        }
+        #[cfg(unix)]
+        if let Some(runs) = crate::agents::code::run::CodeRuns::try_global(cx) {
+            for run in runs.read(cx).live() {
+                let on: Vec<String> = run.connections.iter().map(|id| name(*id)).collect();
+                let on = if on.is_empty() { String::new() } else { format!(" on {}", on.join(", ")) };
+                ends.push((format!("{} is running code{on}", run.agent), "The run stops."));
+            }
+        }
+        ends
+    }
+
+    /// Grid edits still waiting for Review and Apply: they aren't kept.
+    pub(super) fn unapplied_edits(&self, cx: &App) -> Vec<Ends> {
+        self.every_query_tab()
+            .iter()
+            .filter_map(|tab| {
+                let t = tab.read(cx);
+                t.has_unapplied_edits(cx).then(|| -> Ends { (format!("Grid edits not applied, in {}", t.title()), "They are discarded.") })
+            })
+            .collect()
+    }
+
+    /// Every query and table tab of every open connection.
+    fn every_query_tab(&self) -> Vec<Entity<QueryTab>> {
+        self.conns.tabs().iter().flat_map(|c| c.all().cloned()).collect()
+    }
+}

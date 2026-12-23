@@ -43,8 +43,8 @@ const OWN: &[(&str, &[u8])] = &[
     // takes its own colour: the paths of `brand/logo/jnana-mark.svg`.
     ("brand/mark-ink.svg", include_bytes!("../assets/brand/mark-ink.svg")),
     ("brand/mark-lit.svg", include_bytes!("../assets/brand/mark-lit.svg")),
-    // Every line as wide as a row gap (the app's rail), and the same with
-    // three equal faces (proposed on board "rail-mark").
+    // Every line as wide as a row gap, and the same with three equal faces
+    // (the app's rail).
     ("brand/mark-even-ink.svg", include_bytes!("../assets/brand/mark-even-ink.svg")),
     ("brand/mark-even-lit.svg", include_bytes!("../assets/brand/mark-even-lit.svg")),
     ("brand/mark-wide-ink.svg", include_bytes!("../assets/brand/mark-wide-ink.svg")),

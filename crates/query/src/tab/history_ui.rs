@@ -118,7 +118,7 @@ impl QueryTab {
             source_file: self.file_path().map(Path::to_path_buf),
             source: Some(source),
             agent: self.agent_note.clone(),
-            // Activity knows the tab it ran in (the tab's docked Activity).
+            // Activity knows the tab it ran in (the tab's Activity).
             tab: Some(self.me.as_u64()),
             ..RunRequest::default()
         }

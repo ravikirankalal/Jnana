@@ -423,74 +423,24 @@ impl Workspace {
         );
     }
 
-    /// Quit and window close: every tab of every connection writes its
-    /// pending edits, without dialogs; never-saved tabs in Ask mode then get
-    /// their close prompt, in turn. `then` runs unless one was cancelled.
+    /// Quit and window close: everything is saved without asking (untitled
+    /// text as drafts). Then every open transaction holding writes, Confirm
+    /// commits on or off, gets the close guard (Commit, Roll back or
+    /// Cancel): Oracle commits on a clean disconnect, so leaving would save
+    /// writes the user never chose to save. `then` runs unless one was
+    /// cancelled.
     pub(super) fn flush_before_leaving(&mut self, window: &mut Window, cx: &mut Context<Self>, then: Then) {
-        // Which connections and tabs are open, for the next launch, with
-        // untitled tabs' text as drafts (14l).
-        self.keep_drafts_for_leaving(cx);
-        self.persist_session(cx);
-        let tabs: Vec<Entity<QueryTab>> = self.conns.tabs().iter().flat_map(|c| c.all().cloned()).collect();
-        let outcome = flush(&tabs, cx);
-        if outcome.failed > 0 {
-            log::warn!("couldn’t save {} file(s) before leaving: {}", outcome.failed, outcome.error);
-        }
-        let unsaved: Vec<Entity<QueryTab>> = tabs.into_iter().filter(|t| scripts::needs_close_prompt(t, cx)).collect();
-        // Then every open transaction holding writes, Confirm commits on or
-        // off, gets the close guard (Commit, Roll back or Cancel): Oracle
-        // commits on a clean disconnect, so leaving would save writes the
-        // user never chose to save (the orchestrator's decision).
-        let then: Then = Box::new(move |this, go_on, window, cx| {
-            if !go_on {
-                then(this, false, window, cx);
-                return;
-            }
-            let ids: Vec<uuid::Uuid> = this.conns.tabs().iter().map(|t| t.id).collect();
-            let keys: Vec<jnana_connections::SessionKey> = ids.into_iter().flat_map(|id| super::connection::uncommitted_sessions(id, cx)).collect();
-            if keys.is_empty() {
-                then(this, true, window, cx);
-                return;
-            }
-            let me = cx.entity().downgrade();
-            jnana_query::txn::guard_each(keys, jnana_query::txn::GuardReason::CloseConnection, window, cx, move |window, cx| {
-                _ = me.update(cx, |this, cx| then(this, true, window, cx));
-            });
-        });
-        self.prompt_in_turn(unsaved, window, cx, then);
-    }
-
-    fn prompt_in_turn(
-        &mut self,
-        mut tabs: Vec<Entity<QueryTab>>,
-        window: &mut Window,
-        cx: &mut Context<Self>,
-        then: Then,
-    ) {
-        if tabs.is_empty() {
+        self.save_for_leaving(cx);
+        let ids: Vec<uuid::Uuid> = self.conns.tabs().iter().map(|t| t.id).collect();
+        let keys: Vec<jnana_connections::SessionKey> = ids.into_iter().flat_map(|id| super::connection::uncommitted_sessions(id, cx)).collect();
+        if keys.is_empty() {
             then(self, true, window, cx);
             return;
         }
-        let tab = tabs.remove(0);
-        if self.conns.show_query(&tab) {
-            if let Some(id) = self.conns.active_id() {
-                self.point_at(id, cx);
-            }
-            self.focus_front(window, cx);
-            cx.notify();
-        }
-        self.unsaved_prompt(
-            tab,
-            window,
-            cx,
-            Box::new(move |this, go_on, window, cx| {
-                if go_on {
-                    this.prompt_in_turn(tabs, window, cx, then);
-                } else {
-                    then(this, false, window, cx);
-                }
-            }),
-        );
+        let me = cx.entity().downgrade();
+        jnana_query::txn::guard_each(keys, jnana_query::txn::GuardReason::CloseConnection, window, cx, move |window, cx| {
+            _ = me.update(cx, |this, cx| then(this, true, window, cx));
+        });
     }
 
     // ----------------------------------------------------------------------

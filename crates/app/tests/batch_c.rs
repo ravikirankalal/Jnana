@@ -7,7 +7,6 @@
 
 
 use crate::common::*;
-use gpui_kit::test::TestWindowExt as _;
 use gpui_kit::{AppContext as _, Entity, TestAppContext};
 use jnana_connections::StatementLog;
 use jnana_query::{QueryTab, ReviewPanel, ReviewView};
@@ -168,17 +167,14 @@ fn an_activity_row_with_values_has_copy_as_literal_sql(cx: &mut TestAppContext) 
     });
     cx.executor().advance_clock(std::time::Duration::from_millis(16));
     cx.run_until_parked();
-    ui.act(cx, move |window, cx| tab.update(cx, |t, cx| t.toggle_docked(window, cx)));
-    ui.look(cx, |w, _| assert!(shown(w, "table-activity")));
-    // Newest first: row 0 is the bound UPDATE, row 1 the plain SELECT. Each
-    // query is a QueryRow; its ⋯ opens the row's menu (as right-click does).
-    let more = |row: usize| gpui_kit::ElementId::from(("activity-more", row));
-    ui.act(cx, move |w, cx| w.within("table-activity").click(more(1), cx));
-    ui.look(cx, |w, _| assert!(has_visible_label(w, "Copy SQL"), "the row's menu"));
-    ui.look(cx, |w, _| assert!(!has_visible_label(w, "Copy as literal SQL"), "nothing literal on a row without values (C3)"));
-    ui.press(cx, "escape");
-    ui.act(cx, move |w, cx| w.within("table-activity").click(more(0), cx));
-    ui.look(cx, |w, _| assert!(has_visible_label(w, "Copy as literal SQL"), "the bound row's menu"));
+    ui.act(cx, move |window, cx| tab.update(cx, |t, cx| t.show_activity(window, cx)));
+    ui.look(cx, |w, _| assert!(shown(w, "activity-log")));
+    // A chosen block shows its commands.
+    ui.click_label(cx, "SELECT 1");
+    ui.look(cx, |w, _| assert!(has_visible_label(w, "Copy statement"), "the block's commands"));
+    ui.look(cx, |w, _| assert!(!has_visible_label(w, "Copy as literal SQL"), "nothing literal on a block without values (C3)"));
+    ui.click_label(cx, "UPDATE public.orders SET status = $1 WHERE id = $2");
+    ui.look(cx, |w, _| assert!(has_visible_label(w, "Copy as literal SQL"), "the bound block's commands"));
     ui.click_label(cx, "Copy as literal SQL");
     assert_eq!(ui.clipboard(cx).as_deref(), Some("UPDATE public.orders SET status = 'cancelled' WHERE id = 10"));
 }

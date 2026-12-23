@@ -14,7 +14,7 @@
 
 use gpui_kit::component::table::{DataTable, TableState};
 use gpui_kit::component::{Sizable as _, v_flex};
-use gpui_kit::{AnyElement, App, InteractiveElement as _, IntoElement, ParentElement as _, SharedString, Styled as _, TestSupportExt as _, Window, div, rems};
+use gpui_kit::{AnyElement, App, InteractiveElement as _, IntoElement, ParentElement as _, Pixels, SharedString, Styled as _, TestSupportExt as _, Window, div, rems};
 use jnana_db::{Column, ResultSet};
 use jnana_query::ResultsGrid;
 use jnana_ui::AppIcon;
@@ -50,20 +50,16 @@ pub const RESULT_ACTIVITY: Board = Board {
 };
 
 /// The real grid with rows, sized to them: header 2.5 rem, rows 2 rem.
-fn grid(id: &'static str, columns: &'static [(&'static str, &'static str)], rows: &'static [&'static [&'static str]], window: &mut Window, cx: &mut App) -> AnyElement {
+fn grid(id: &'static str, columns: &'static [(&'static str, &'static str)], rows: &'static [&'static [&'static str]], window: &mut Window, cx: &mut App) -> (Pixels, AnyElement) {
     let table = window.use_keyed_state(SharedString::from(id), cx, |window, cx| {
         let cells = rows.iter().flat_map(|r| r.iter().map(|v| Some((*v).into()))).collect();
         let set = ResultSet { columns: columns.iter().map(|(name, ty)| Column::new(*name, *ty)).collect(), cells, truncated: false };
         let grid = ResultsGrid::new(set, window, cx);
         TableState::new(grid, window, cx).cell_selectable(true).row_selectable(true).row_header(false).col_selectable(false).sortable(true)
     });
-    div()
-        .id(SharedString::from(format!("{id}-box")))
-        .w_full()
-        .h(rems(2.5 + 2. * rows.len() as f32 + 0.25))
-        .overflow_hidden()
-        .child(DataTable::new(&table).small().stripe(false).bordered(false).header_row_height(rems(2.5).to_pixels(window.rem_size())).accessibility_label("Result grid"))
-        .into_any_element()
+    let height = rems(2.5 + 2. * rows.len() as f32 + 0.25).to_pixels(window.rem_size());
+    let element = DataTable::new(&table).small().stripe(false).bordered(false).header_row_height(rems(2.5).to_pixels(window.rem_size())).accessibility_label("Result grid");
+    (height, element.into_any_element())
 }
 
 const REFUND_COLUMNS: &[(&str, &str)] = &[("id", "bigint"), ("status", "text"), ("amount", "numeric(8,2)")];
@@ -78,6 +74,11 @@ const ORDER_ROWS: &[&[&str]] = &[
     &["5012", "held", "9.99"],
     &["5017", "held", "55.25"],
 ];
+
+/// The grid on its own, as a result tab shows it.
+fn sized((height, grid): (Pixels, AnyElement)) -> AnyElement {
+    div().w_full().h(height).child(grid).into_any_element()
+}
 
 /// What stands where the screen keeps something as it is.
 fn unchanged(id: &'static str, icon: AppIcon, what: &'static str, words: &'static str) -> AnyElement {
@@ -129,9 +130,9 @@ fn activity(window: &mut Window, cx: &mut App) -> AnyElement {
                 .took("9 ms")
                 .outcome(MarkKind::Read, "Read")
                 .rows(128, false, |_, _, _| {})
-                .grid(orders)
+                .grid("Result grid, first 5 of 128 rows", orders.0, orders.1)
                 .row_limit(ACTIVITY_ROWS)
-                .show_all(128, |_, _, _| {}),
+                .show_all(128, true, |_, _, _| {}),
         )
         .child(
             LogBlock::new("ra-cancelled", "SELECT pg_sleep(60), count(*) FROM ledger_lines;")
@@ -155,7 +156,7 @@ fn activity(window: &mut Window, cx: &mut App) -> AnyElement {
                 .took("6 ms")
                 .outcome(MarkKind::Read, "Read")
                 .rows(REFUND_ROWS.len(), false, |_, _, _| {})
-                .grid(open)
+                .grid("Result grid, 3 rows", open.0, open.1)
                 .selected(true)
                 .action("ra-go", "Go to statement", |_, _, _| {})
                 .action("ra-copy", "Copy", |_, _, _| {}),
@@ -189,7 +190,7 @@ fn result(window: &mut Window, cx: &mut App) -> AnyElement {
     v_flex()
         .w_full()
         .child(ResultTabs::new("ra-result-tabs", 2, |_, _, _| {}).statements(10).result("Open refunds", 3).result("Refund totals", 2))
-        .child(grid("ra-totals", TOTAL_COLUMNS, TOTAL_ROWS, window, cx))
+        .child(sized(grid("ra-totals", TOTAL_COLUMNS, TOTAL_ROWS, window, cx)))
         .child(unchanged("ra-result-line", AppIcon::Table, "Bottom line (unchanged)", "2 rows. The receipt, Raw, Copy, Export and the panel controls sit at the tab row's right end, as today."))
         .into_any_element()
 }
@@ -209,7 +210,7 @@ fn table_tab(window: &mut Window, cx: &mut App) -> AnyElement {
         .w_full()
         .child(ResultTabs::new("ra-table-tabs", 1, |_, _, _| {}).statements(2).result("refunds", 3))
         .child(unchanged("ra-table-bar", AppIcon::Filter, "Path and query bar (unchanged)", "shop.public.refunds, Views, Pills or SQL, Run"))
-        .child(grid("ra-table", REFUND_COLUMNS, REFUND_ROWS, window, cx))
+        .child(sized(grid("ra-table", REFUND_COLUMNS, REFUND_ROWS, window, cx)))
         .child(unchanged("ra-table-line", AppIcon::Table, "Bottom line (unchanged)", "3 rows, paging; the Activity toggle at its right end is gone"))
         .into_any_element()
 }

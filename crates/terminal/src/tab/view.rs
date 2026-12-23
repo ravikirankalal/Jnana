@@ -46,10 +46,8 @@ use gpui_kit::component::button::{Button, ButtonCustomVariant, ButtonVariants as
 use gpui_kit::component::checkbox::Checkbox;
 use gpui_kit::component::highlighter::SyntaxHighlighter;
 use gpui_kit::component::input::{Editor, Input, Rope};
-use gpui_kit::component::menu::{ContextMenuExt as _, PopupMenu, PopupMenuItem};
-use gpui_kit::base::InteractiveElementExt as _;
+use gpui_kit::component::menu::{PopupMenu, PopupMenuItem};
 use gpui_kit::base::ElementExt as _;
-use gpui_kit::component::scroll::{Scrollbar, ScrollbarMode};
 use gpui_kit::component::{ActiveTheme as _, Disableable as _, Icon, Sizable as _, Theme, h_flex, v_flex};
 use gpui_kit::{
     AnyElement, App, Context, DismissEvent, Focusable as _, FontStyle, FontWeight, HighlightStyle, Hsla, InteractiveElement as _, IntoElement,
@@ -58,7 +56,7 @@ use gpui_kit::{
 };
 use jnana_connections::ConnectionRegistry;
 use jnana_db::Engine;
-use jnana_ui::system::IconButton;
+use jnana_ui::system::{BlockCommands, BlockFrame, BlockLine, IconButton, OutputSurface, StatementLines, StatementRow};
 use jnana_ui::{AgentTrigger, AppIcon};
 
 use super::words::{
@@ -95,54 +93,17 @@ const EDITOR_INSET: Pixels = gpui_kit::px(4.);
 /// Past this a running block adds its one quiet line: how to stop it.
 const STILL_RUNNING_AFTER: std::time::Duration = std::time::Duration::from_secs(1);
 
-/// Meta (the margin, tags' rows, the running line): Inter 12/18.
-const META_SIZE: f32 = 0.8;
-const META_LEADING: f32 = 1.2;
-/// Prose (Jnana's sentences, titles): Inter 13/20.
-const PROSE_SIZE: f32 = 0.8667;
-const PROSE_LEADING: f32 = 1.3333;
 /// The margin column (the ledger): 132 px.
 const MARGIN_WIDTH: f32 = 8.8;
-/// The space under a block's last line, down to the next block's hairline.
-/// The no-rows line (`view/result_grid.rs`) takes the same above it, so it
-/// stands in the middle.
-const BLOCK_BOTTOM: f32 = 0.75;
 /// The result surface's own padding and border, in result characters (for
 /// the right-edge fade: a line wider than the transcript less this scrolls).
 const RESULT_INSET_COLUMNS: usize = 2;
-/// The query: one step above the code font (14 on 13), leading 22.
-const QUERY_SCALE: f32 = 14. / 13.;
-const QUERY_LEADING: f32 = 22. / 14.;
-/// Result rows (font option B, approved 20 Dec 2026): JetBrains Mono at
-/// 12.5 on the code font's 13, leading 20 on 13 of its own size.
-const RESULT_SCALE: f32 = 12.5 / 13.;
-const RESULT_LEADING: f32 = 20. / 13.;
-/// The two faces of a block's head and result (both bundled): Inter for the
-/// name and reason, JetBrains Mono for the times and the result.
-pub(super) const UI_FACE: &str = "Inter";
-pub(super) const MONO_FACE: &str = "JetBrains Mono";
 
-/// The result's size and line height (they scale with each other).
-pub(super) fn result_type(theme: &Theme) -> (Pixels, Pixels) {
-    let size = theme.mono_font_size * RESULT_SCALE;
-    (size, size * RESULT_LEADING)
-}
-
-/// The query's size and line height.
-pub(super) fn query_type(theme: &Theme) -> (Pixels, Pixels) {
-    let size = theme.mono_font_size * QUERY_SCALE;
-    (size, size * QUERY_LEADING)
-}
-
-/// Inter 12/18.
-fn meta_text<E: Styled>(e: E, theme: &Theme) -> E {
-    e.font_family(theme.font_family.clone()).text_size(rems(META_SIZE)).line_height(rems(META_LEADING))
-}
-
-/// Inter 13/20.
-fn prose_text<E: Styled>(e: E, theme: &Theme) -> E {
-    e.font_family(theme.font_family.clone()).text_size(rems(PROSE_SIZE)).line_height(rems(PROSE_LEADING))
-}
+// The type and spacing of a block, shared with a tab's Activity.
+pub(super) use jnana_ui::system::{query_type, result_type};
+use jnana_ui::system::{
+    META_LEADING, META_SIZE, PROSE_LEADING, PROSE_SIZE, RESULT_SCALE, meta_type as meta_text, prose_type as prose_text, rule_color,
+};
 
 /// The margin column: 132 px of muted Inter 12 lines (the prompt's, the
 /// cards' and the agent's line's; a block has none, its head says it all).
@@ -284,8 +245,9 @@ fn binary_by_look(kind: SpanKind, value: &str) -> SpanKind {
 
 /// A statement in the editor's SQL colours, with `:var` / `&var` in the
 /// theme's `variable.special` (phase 18: the function rose, so ochre keeps
-/// meaning "waits on you").
-fn statement_styles(sql: &str, engine: jnana_db::Engine, theme: &Theme) -> SqlStyles {
+/// meaning "waits on you"). A query tab's Activity draws its statements in
+/// the same.
+pub fn statement_styles(sql: &str, engine: jnana_db::Engine, theme: &Theme) -> Vec<(Range<usize>, HighlightStyle)> {
     let rope = Rope::from(sql);
     let mut highlighter = SyntaxHighlighter::new("sql");
     highlighter.update(None, &rope, None);
@@ -560,7 +522,6 @@ impl TerminalTab {
         let rolled_back = block::fades(block, write_bar);
         // The query: mono 14/22 in the SQL palette, a faint ❯ before its
         // first line, further lines indented two characters.
-        let (query_size, query_h) = query_type(theme);
         // Canvas P8, P12–P14, P25, TX4, WR4: a line that isn't one of the
         // statements as typed (a joined BEGIN or end, a line Jnana added for
         // an agent: the COMMIT after an allowed write) ends with a
@@ -573,77 +534,46 @@ impl TerminalTab {
         let lines: Vec<&str> = shown.split('\n').collect();
         let styles = self.sql_styles(&shown, theme);
         let mut offset = 0;
-        // The ❯ is centred in the same 1 rem column as the head's who mark
-        // (the icon line); continuation lines keep an empty box, so every
-        // statement line's text starts on the text line.
-        let lead = |li: usize| div().flex_none().w(rems(1.)).flex().justify_center().whitespace_nowrap().text_color(rule_color(theme)).child(if li == 0 { prompt::CURSOR.to_string() } else { String::new() });
         let comment = HighlightStyle { color: Some(syntax(theme, "comment", theme.muted_foreground)), font_style: Some(FontStyle::Italic), ..Default::default() };
-        let statement = v_flex().flex_none().text_size(query_size).line_height(query_h).children(lines.iter().enumerate().map(|(li, text)| {
-            let range = offset..offset + text.len();
-            offset = range.end + 1;
-            let note = notes.get(li).cloned().flatten();
-            if note.as_ref().is_some_and(block::LineNote::faded) {
-                return h_flex().h(query_h).gap_1().whitespace_nowrap().text_color(rule_color(theme)).child(lead(li)).child(text.to_string()).into_any_element();
-            }
-            let text = if text.is_empty() { " ".to_string() } else { text.to_string() };
-            // A denied statement (never sent): struck through, muted.
-            if block.denied {
-                return h_flex()
-                    .w_full()
-                    .items_start()
-                    .gap_1()
-                    .text_color(theme.muted_foreground)
-                    .child(lead(li))
-                    .child(div().flex_1().min_w_0().whitespace_normal().line_through().child(text))
-                    .into_any_element();
-            }
-            let mut highlights = highlight::slice(&styles, range);
-            if let Some(n) = &note {
-                let tail = block::line_comment(&n.note).len();
-                let at = text.len().saturating_sub(tail);
-                highlights = highlight::overlay(&highlights, &[at..text.len()], comment);
-            }
-            // Each line wraps at the body's edge, hanging under its own text
-            // after its lead (QA pass 2 narrow; pass 4 N2 at every width).
-            h_flex()
-                .w_full()
-                .items_start()
-                .gap_1()
-                .text_color(theme.foreground)
-                .child(lead(li))
-                .child(div().flex_1().min_w_0().whitespace_normal().child(StyledText::new(text).with_highlights(highlights)))
-                .into_any_element()
-        }));
+        let mut rows: Vec<StatementRow> = lines
+            .iter()
+            .enumerate()
+            .map(|(li, text)| {
+                let range = offset..offset + text.len();
+                offset = range.end + 1;
+                let note = notes.get(li).cloned().flatten();
+                if note.as_ref().is_some_and(block::LineNote::faded) {
+                    return StatementRow::Faded(text.to_string());
+                }
+                let text = if text.is_empty() { " ".to_string() } else { text.to_string() };
+                // A denied statement (never sent): struck through, muted.
+                if block.denied {
+                    return StatementRow::Struck(text);
+                }
+                let mut highlights = highlight::slice(&styles, range);
+                if let Some(n) = &note {
+                    let tail = block::line_comment(&n.note).len();
+                    let at = text.len().saturating_sub(tail);
+                    highlights = highlight::overlay(&highlights, &[at..text.len()], comment);
+                }
+                // Each line wraps at the body's edge, hanging under its own
+                // text after its lead (QA pass 2 narrow; pass 4 N2 at every
+                // width).
+                StatementRow::Typed { text, highlights }
+            })
+            .collect();
+        // Board AN8: a statement the agent asked you to run says so, faded,
+        // above its Autocommit line. Not in its SQL either.
+        if let Some(note) = block.assisted_note() {
+            rows.push(StatementRow::Comment { id: ("terminal-assisted-note", block.id as usize).into(), said: Some(note.clone().into()), text: note.into() });
+        }
         // C2 (the user's call): a write the session autocommitted ends with
         // a faded comment-only line where a joined COMMIT would be: no
         // COMMIT was sent, so only the comment shows. Not in its SQL.
-        let autocommitted = block.autocommit_note(txn, self.block_writes(block)).map(|note| {
-            h_flex()
-                .id(("terminal-autocommit-note", block.id as usize))
-                .test_support()
-                .h(query_h)
-                .gap_1()
-                .whitespace_nowrap()
-                .text_color(rule_color(theme))
-                .child(lead(lines.len()))
-                .child(note)
-        });
-        // Board AN8: a statement the agent asked you to run says so, faded,
-        // above its Autocommit line. Not in its SQL either.
-        let assisted = block.assisted_note().map(|note| {
-            h_flex()
-                .id(("terminal-assisted-note", block.id as usize))
-                .test_support()
-                .aria_label(note.clone())
-                .h(query_h)
-                .gap_1()
-                .whitespace_nowrap()
-                .text_color(rule_color(theme))
-                .child(lead(lines.len()))
-                .child(note)
-        });
-        let statement = statement.children(assisted).children(autocommitted).w_full();
-        let input_rows = div().w_full().font_family(theme.mono_font_family.clone()).child(statement);
+        if let Some(note) = block.autocommit_note(txn, self.block_writes(block)) {
+            rows.push(StatementRow::Comment { id: ("terminal-autocommit-note", block.id as usize).into(), said: None, text: note.into() });
+        }
+        let input_rows = StatementLines::new(rows);
         lap(LAP_STATEMENT, lap_statement);
         // Past 1 s a running block adds one quiet line under the query: how
         // to stop it (ER5). The motion stays in the head: no second
@@ -658,9 +588,7 @@ impl TerminalTab {
             } else {
                 format!("Still running · {} or Esc cancels", key("⌃C", "Ctrl+C"))
             };
-            meta_text(h_flex().id(("terminal-still-running", block.id as usize)).test_support().aria_label(words.clone()).pt(rems(0.2667)), theme)
-                .text_color(theme.muted_foreground)
-                .child(words)
+            BlockLine::new(("terminal-still-running", block.id as usize), words)
         });
         let (visible, hidden) = block.visible();
         // A limited result under the bar (phase 25): Raw shows its first ten
@@ -678,7 +606,7 @@ impl TerminalTab {
         let tab = cx.weak_entity();
         // NULLs and the table's rules in the line-number grey (6).
         let faint = |_: Faint| HighlightStyle { color: Some(rule_color(theme)), ..Default::default() };
-        let (result_size, result_h) = result_type(theme);
+        let (_, result_h) = result_type(theme);
         // Rows the agent highlighted (phase 9), as indices into `lines`:
         // an ochre wash with ink, semibold text (6).
         // Run 9: the rows are found only when some are highlighted (they
@@ -766,19 +694,8 @@ impl TerminalTab {
         // and Copy both.
         let bar = selected.then(|| {
             let (grid_tab, more_tab) = (cx.weak_entity(), cx.weak_entity());
-            h_flex()
-                .absolute()
-                .top(rems(0.4))
-                .right(rems(0.6667))
-                .gap(rems(0.1333))
-                .p(rems(0.1333))
-                .rounded(theme.radius_lg)
-                .bg(theme.popover)
-                .border_1()
-                .border_color(theme.border)
-                .font_family(theme.font_family.clone())
-                .line_height(rems(1.25))
-                .child(
+            BlockCommands::new()
+                .command(
                     Button::new(("terminal-block-grid", block_id as usize))
                         .ghost()
                         .xsmall()
@@ -788,7 +705,7 @@ impl TerminalTab {
                             _ = grid_tab.update(cx, |t, cx| t.open_in_grid(ix, cx));
                         }),
                 )
-                .child(
+                .command(
                     IconButton::new(format!("terminal-block-more-{block_id}"), AppIcon::More, "More")
                         .dropdown_menu(move |menu, window, cx| copy_menu(menu, more_tab.clone(), ix, format, has_table, has_sql, menu_block, rename, window, cx)),
                 )
@@ -812,17 +729,10 @@ impl TerminalTab {
                 Mark::Refused => Some(jnana_ui::Tone::Warning),
                 _ => None,
             };
-            let (bg, line) = match tone {
-                Some(t) => (t.faint(cx), t.line(cx)),
-                None => (theme.title_bar, theme.border),
-            };
-            let dashed = block.mark == Mark::Cancelled;
             // Board `terminal-line`, `result()`: a plain result is text with
             // no background, border, radius or margin. Only an error, a
             // refusal or a cancelled run keeps its tinted (or dashed)
             // surface, because the surface says what happened.
-            let plain = tone.is_none() && !dashed;
-            let bg = if plain { theme.background } else { bg };
             // Wider than the body: fade the right edge.
             // `columns` counts code-font characters; the result's are smaller.
             let room = ((self.columns as f32 / RESULT_SCALE) as usize).saturating_sub(RESULT_INSET_COLUMNS);
@@ -848,104 +758,52 @@ impl TerminalTab {
             // Prose wraps at the surface's edge, so its content is as wide as
             // the surface, not as its longest line.
             let prose = shaped.is_none() && prose_only(visible);
-            let wide = wide && !prose;
-            let content = v_flex()
-                .id(("terminal-block-x-content", block_id as usize))
-                .map(|d| if prose { d.flex_1().min_w_0().w_full() } else { d.flex_none().w_auto().min_w_full() })
-                .items_start()
-                // The result's text starts on the text line (the name's and
-                // the statement's): the 1 rem column and its gap, less the
-                // surface's 1 px border.
-                .when(plain, |d| d.pl(rems(1.25)).py(rems(0.2)))
-                .when(!plain, |d| d.pl(rems(1.1833)).pr_3().py(rems(0.4)))
-                // A wide result's scrollbar gets its own lane below the
-                // row count, never over it (QA build 5, width check).
-                .when(wide, |d| d.pb(rems(1.2)))
-                .font_family(MONO_FACE)
-                .text_size(result_size)
-                .line_height(result_h)
-                .map(|d| match shaped {
-                    Some(panel) => d.child(panel),
-                    None => d.children(lines),
-                })
-                .children(show_more);
             let group: SharedString = format!("terminal-result-{block_id}").into();
             let copy = self.result_copy(ix, block, selected, group.clone(), cx);
-            div()
-                .group(group)
-                .relative()
-                .flex()
-                .flex_row()
-                .w_full()
-                .when(!plain, |d| {
-                    d.mt(rems(0.4)).rounded(rems(0.4)).border_1().border_color(line).when(dashed, |d| d.border_dashed()).bg(bg)
+            // QA P20-10: one axis per gesture. A sideways gesture over a wide
+            // result is the grid's alone; an up-and-down one (or a plain
+            // wheel) scrolls the transcript; Shift+wheel sideways.
+            let over = x.clone();
+            OutputSurface::new(("terminal-block-x-content", block_id as usize), ("terminal-block-x", block_id as usize), ("terminal-block-x-bar", block_id as usize), group, &x)
+                .lines(match shaped {
+                    Some(panel) => vec![panel.into_any_element()],
+                    None => lines,
                 })
-                .overflow_hidden()
-                .children(copy)
-                .child(
-                    div()
-                        .id(("terminal-block-x", block_id as usize))
-                        .size_full()
-                        .flex()
-                        .flex_row()
-                        .track_scroll(&x)
-                        .overflow_x_scroll()
-                        .lock_scroll_axis()
-                        .child(content)
-                        .test_support(),
-                )
-                // QA P20-10: one axis per gesture. A sideways gesture over a
-                // wide result is the grid's alone; an up-and-down one (or a
-                // plain wheel) scrolls the transcript; Shift+wheel sideways.
-                .when(wide, |d| {
-                    let x = x.clone();
-                    d.on_scroll(cx.listener(move |this, ev: &gpui_kit::ScrollEvent, window, cx| this.scroll_over_result(block_id, &x, ev, window, cx)))
-                })
-                .when(wide, |d| {
-                    d.child(
-                        div().absolute().inset_0().child(
-                            Scrollbar::horizontal(&x).id(("terminal-block-x-bar", block_id as usize)).mode(ScrollbarMode::Always).viewport_from_layout(),
-                        ),
-                    )
-                })
-                .when(wide, |d| {
-                    d.child(
-                        div()
-                            .absolute()
-                            .top_0()
-                            .bottom_0()
-                            .right_0()
-                            .w(rems(3.))
-                            .bg(gpui_kit::linear_gradient(90., gpui_kit::linear_color_stop(bg.opacity(0.), 0.), gpui_kit::linear_color_stop(bg, 1.))),
-                    )
-                })
+                .more(show_more.map(IntoElement::into_any_element))
+                .copy(copy.map(IntoElement::into_any_element))
+                .said_as(tone)
+                .cancelled(block.mark == Mark::Cancelled)
+                .wide(wide)
+                .prose(prose)
+                .on_scroll(cx.listener(move |this, ev: &gpui_kit::ScrollEvent, window, cx| this.scroll_over_result(block_id, &over, ev, window, cx)))
         });
         lap(LAP_SURFACE, lap_surface);
         // The transaction line (TL1–TL14): this block's piece of its
         // transaction's one left line, replacing the per-block write bar.
         let side_bar = seg.map(|s| crate::txn_line::piece(format!("terminal-txn-{block_id}"), &s, crate::txn_line::Place::BLOCK, cx));
-        let shown = v_flex()
-            // Rolled back: the statement and its result greyed.
-            .when(rolled_back, |d| d.opacity(0.6))
-            .child(input_rows)
-            .children(running)
-            .children(result_bar)
-            .children(grid)
-            .children(grid_empty)
-            .children(surface)
-            .children(more_hidden.map(|hidden| self.result_more(block, hidden, cx)))
-            .children(self.result_capped(block, cx))
-            .children(note);
-        let body = v_flex()
-            .flex_1()
-            .min_w_0()
-            // The head stays at full strength on a rolled-back block: its
-            // outcome icon says so.
-            .child(div().pb(rems(0.2667)).child(head))
-            .child(shown)
-            // The commit gate, under the transaction's last block (board
-            // 6.2), never greyed with a rolled-back block (live QA 13 Dec).
-            .children(gate);
+        // Rolled back: the statement and its result greyed. The head stays at
+        // full strength (its outcome icon says so).
+        let mut frame = BlockFrame::new(("terminal-block", block_id as usize)).selected(selected).head(head).faded(rolled_back).content(input_rows);
+        for part in [
+            running.map(IntoElement::into_any_element),
+            result_bar,
+            grid,
+            grid_empty,
+            surface.map(IntoElement::into_any_element),
+            more_hidden.map(|hidden| self.result_more(block, hidden, cx)),
+            self.result_capped(block),
+            note.map(IntoElement::into_any_element),
+        ]
+        .into_iter()
+        .flatten()
+        {
+            frame = frame.content(part);
+        }
+        // The commit gate, under the transaction's last block (board 6.2),
+        // never greyed with a rolled-back block (live QA 13 Dec).
+        if let Some(gate) = gate {
+            frame = frame.after(gate);
+        }
         // Phase 20 (EP6–EP8): arrived at from the Agent panel, the block
         // lights in the agent tint with a 1 px agent outline over its
         // selection fill, fading to the fill alone (steady under reduced
@@ -960,24 +818,18 @@ impl TerminalTab {
                 .border_1()
                 .border_color(jnana_ui::tokens::agent_line(cx).opacity(look.outline))
         });
-        h_flex()
-            .id(("terminal-block", block_id as usize))
-            .test_support()
-            .relative()
-            .items_start()
-            .gap_3()
-            .px_4()
-            .pt(rems(0.6667))
-            .pb(rems(BLOCK_BOTTOM))
-            .border_t_1()
-            .border_color(theme.border)
-            .when(selected, |d| d.bg(theme.muted))
-            .on_click(cx.listener(move |this, _, _, cx| this.select_block(Some(ix), cx)))
-            .children(arrival)
-            .children(side_bar)
-            .child(body)
-            .children(bar)
-            .context_menu(move |menu, window, cx| copy_menu(menu, menu_tab.clone(), ix, format, has_table, has_sql, menu_block, rename, window, cx))
+        if let Some(arrival) = arrival {
+            frame = frame.beside(arrival);
+        }
+        if let Some(side_bar) = side_bar {
+            frame = frame.beside(side_bar);
+        }
+        if let Some(bar) = bar {
+            frame = frame.commands(bar);
+        }
+        frame
+            .on_select(cx.listener(move |this, _, _, cx| this.select_block(Some(ix), cx)))
+            .menu(move |menu, window, cx| copy_menu(menu, menu_tab.clone(), ix, format, has_table, has_sql, menu_block, rename, window, cx))
             .into_any_element()
     }
 
@@ -1433,12 +1285,6 @@ const NARROW_COLUMNS: usize = 90;
 /// keeps its columns.
 fn prose_only(lines: &[Line]) -> bool {
     !lines.is_empty() && lines.iter().all(|l| matches!(l.kind, LineKind::Refused | LineKind::Muted | LineKind::Note) && l.look.is_plain() && l.link.is_none())
-}
-
-/// The colour of a table's rules and an ordinary block's gutter dot: the
-/// editor's line-number colour, fainter than muted text.
-fn rule_color(theme: &gpui_kit::component::Theme) -> Hsla {
-    theme.highlight_theme.style.editor_line_number.unwrap_or(theme.muted_foreground)
 }
 
 /// The block's menu (⋯, right-click, ⌘C): Copy statement / result (in a
@@ -2062,6 +1908,8 @@ impl TerminalTab {
             .on_action(cx.listener(Self::on_next_block))
             .on_action(cx.listener(Self::on_search_history))
             .on_action(cx.listener(Self::on_copy_block))
+            // The menu bar's Edit › Copy (phase 30): the selected block.
+            .on_action(cx.listener(|this, _: &gpui_kit::component::input::Copy, window, cx| this.on_copy_block(&crate::CopyBlock, window, cx)))
             .on_action(cx.listener(|this, _: &crate::OpenSettings, window, cx| this.open_settings(window, cx)))
             .on_action(cx.listener(|this, _: &crate::ResetSettings, window, cx| this.reset_settings(window, cx)))
             // Phase 20 (EP7): a click anywhere ends a block's arrival (a

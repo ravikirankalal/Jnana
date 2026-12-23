@@ -747,10 +747,13 @@ impl QueryTab {
                 // user's own Roll back included (phase 23).
                 self.rows_rolled_back = self.shows_rows();
                 if *cause != RollbackCause::User {
-                    // A rollback the user didn't make: the panel opens on
-                    // it, as Messages is forced open today (phase 23). Their
-                    // own Roll back, and a commit, do not interrupt them.
-                    self.open_docked(cx);
+                    // A rollback the user didn't make: Activity comes
+                    // forward on it (never off the tab they are on for an
+                    // agent's run). Their own Roll back, and a commit, do not
+                    // interrupt them.
+                    if self.run_by.is_none() {
+                        self.front_activity(cx);
+                    }
                 }
                 cx.notify();
             }
@@ -785,9 +788,11 @@ impl QueryTab {
                 // Rows read inside it may be true and may not: the bottom
                 // line says exactly that while they are on screen.
                 self.rows_commit_unknown = self.shows_rows();
-                // News the user never asked for, so the panel opens on it,
+                // News the user never asked for, so Activity comes forward,
                 // as it does on a rollback they didn't make.
-                self.open_docked(cx);
+                if self.run_by.is_none() {
+                    self.front_activity(cx);
+                }
                 self.messages.push(Message::new(
                     Tone::Unknown,
                     title,
@@ -972,13 +977,9 @@ impl QueryTab {
                                     .small()
                                     .label("Show in Activity")
                                     .on_click(cx.listener(|this, _, _, cx| {
-                                        // Activity is the docked panel now
-                                        // (phase 23), so the button opens it
-                                        // rather than a destination that is
-                                        // gone: the transaction's statements
-                                        // are the rows it was always after.
-                                        this.open_docked(cx);
-                                        cx.notify();
+                                        // The transaction's statements are
+                                        // blocks in this tab's Activity.
+                                        this.front_activity(cx);
                                     })),
                             )
                         })

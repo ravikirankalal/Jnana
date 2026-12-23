@@ -316,6 +316,11 @@ impl ResultsControls {
         edit::open_review(panel, window, cx);
     }
 
+    /// Whether the reviewed changes are being applied now.
+    pub(crate) fn is_applying(&self, cx: &App) -> bool {
+        self.review.as_ref().is_some_and(|p| p.read(cx).is_applying())
+    }
+
     /// Applies the plan the Review panel holds.
     fn apply(&mut self, panel: Entity<ReviewPanel>, window: &mut Window, cx: &mut Context<Self>) {
         let Some(plan) = panel.read(cx).plan().cloned() else { return };
@@ -333,6 +338,9 @@ impl ResultsControls {
         // Its statements show in the tab's own Activity.
         let tab_tag = Some(self.tab.entity_id().as_u64());
         panel.update(cx, |p, cx| p.set_applying(true, cx));
+        // The tab's statements are in flight from here (the rail's mark).
+        let tab = self.tab.clone();
+        cx.defer(move |cx| _ = tab.update(cx, |_, cx| cx.notify()));
         cx.spawn_in(window, async move |this, cx| {
             // A query connection of the tab's (waiting while all are busy);
             // grid edits drain on it (no handle): a failure rolls them back.

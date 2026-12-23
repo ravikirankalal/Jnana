@@ -3,8 +3,8 @@
 //! the rail. The Mocks window's Light and Dark switch shows both themes.
 //!
 //! Not here: the mark's drawing or its shades (`jnana_ui::BrandMark`,
-//! `MarkShade`), the app's rail (no shade is used there before approval),
-//! or the Dock icon and brand files, which this doesn't concern.
+//! `MarkShade`), the app's rail (`jnana`'s workspace, which draws Soft), or
+//! the Dock icon and brand files, which this doesn't concern.
 //!
 //! Design plan (the frontend-design process, inside Jnana's tokens):
 //! - Colour: each shade is the theme's ink and primary mixed toward the rail.
@@ -26,7 +26,7 @@ pub const RAIL_MARK: Board = Board {
     id: "rail-mark",
     phase: "28",
     title: "The mark: softer ink",
-    note: "Now is the theme's ink. Soft dulls the ink and eases the blue the other way, keeping them as far apart. Softer goes further, and they close up. Switch Light and Dark above.",
+    note: "Soft is what the app's rail draws. Full is the theme's ink at full strength; Softer goes further than Soft, and ink and blue close up. Switch Light and Dark above.",
     entry_points: OPENS,
     size: (780., 520.),
     root: "rail-mark",
@@ -75,7 +75,7 @@ fn rail_mark(_: &mut Window, cx: &mut App) -> AnyElement {
                 .w_full()
                 .items_start()
                 .justify_around()
-                .child(option(MarkShade::Full, "rail-mark-now", "Now", cx))
+                .child(option(MarkShade::Full, "rail-mark-now", "Full", cx))
                 .child(option(MarkShade::Soft, "rail-mark-soft", "Soft", cx))
                 .child(option(MarkShade::Softer, "rail-mark-softer", "Softer", cx)),
         )

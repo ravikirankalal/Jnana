@@ -1,37 +1,37 @@
-//! LogBlock: one statement of a log as the Terminal tab draws it (boards
-//! `terminal-line`, `terminal-result-grid`; phase 29 board `result-activity`):
-//! a head line (who ran it, the query's name and the agent's reason, then
-//! packed right the time it finished, the time taken and the outcome as an
-//! icon), a muted second line, the statement behind a faint `❯`, and what
-//! came back: the client's words, the error on a danger surface, or the
-//! result bar (row count, Grid | Raw) over the grid and its "Show all" line.
-//! It has no prompt and takes no input.
+//! LogBlock: one statement of a tab's Activity, composed from the parts the
+//! Terminal tab's blocks are drawn from ([`super::log_parts`]): a head (who
+//! ran it, the query's name and the agent's reason, when it finished, the
+//! time taken, the outcome), a second line, the statement, and what came
+//! back: the client's words, the error on a danger surface, or the result
+//! bar over the grid with its "Show all" line. It has no prompt and takes no
+//! input.
 //!
 //! Not here: where the blocks come from and their order (the screen that
-//! lists them), the grid itself (the query crate's, given as content), the
-//! transaction line down the left edge (`crates/terminal`), and a row of the
-//! Agent panel (`agent/`).
+//! lists them), the parts themselves (`log_parts`), the grid (the query
+//! crate's, given as content), and a row of the Agent panel (`agent/`).
 
 use std::rc::Rc;
 
+use gpui_kit::{InteractiveElement as _, StatefulInteractiveElement as _};
 use gpui_kit::base::TestSupportExt as _;
 use gpui_kit::component::button::{Button, ButtonVariants as _};
-use gpui_kit::component::{ActiveTheme as _, Icon, Sizable as _, h_flex, v_flex};
+use gpui_kit::component::{ActiveTheme as _, Sizable as _, h_flex};
 use gpui_kit::{
-    AnyElement, App, ClickEvent, FontWeight, InteractiveElement as _, IntoElement, ParentElement as _, RenderOnce, Role, SharedString, StatefulInteractiveElement as _,
-    Styled as _, StyledText, Window, div, prelude::FluentBuilder as _, rems,
+    AnyElement, App, ClickEvent, ElementId, IntoElement, ParentElement as _, Pixels, RenderOnce, ScrollHandle, SharedString, Styled as _, Window, div,
+    prelude::FluentBuilder as _, rems,
 };
 
-use crate::system::{AgentMark, MarkKind, OnClick, SegmentedChoice, StateMark, Tone, YouMark, tabular_figures};
-use crate::{Accent, AppIcon, sql_hl};
-
-/// The Terminal tab's faces and sizes (font option B, `tab/view.rs`).
-const UI_FACE: &str = "Inter";
-const MONO_FACE: &str = "JetBrains Mono";
+use crate::system::{
+    AgentMark, BlockCommands, BlockFrame, BlockHead, BlockLine, BlockOutcome, BlockTime, CappedLine, GridBox, MarkKind, NoRows, OnClick, OutputSurface, ResultBar, RowReveal,
+    ShowAllLine, StatementLines, StatementRow, Tone, WhoMark, YouMark,
+};
+use crate::sql_hl::{self, Styles};
 
 /// Rows a result shows before its "Show all" line, unless the screen says
 /// otherwise (`row_limit`): the Terminal tab's ten.
 const ROW_LIMIT: usize = 10;
+/// The most rows "Show all" draws.
+const ROW_CAP: usize = 500;
 
 type OnView = Rc<dyn Fn(usize, &mut Window, &mut App)>;
 
@@ -50,7 +50,9 @@ pub enum LogActor {
 pub struct LogBlock {
     id: SharedString,
     sql: SharedString,
+    styles: Option<Rc<Styles>>,
     by: LogActor,
+    who: Option<AnyElement>,
     name: Option<SharedString>,
     reason: Option<SharedString>,
     finished: Option<SharedString>,
@@ -60,13 +62,17 @@ pub struct LogBlock {
     running: Option<SharedString>,
     words: Vec<SharedString>,
     error: Vec<SharedString>,
-    rows: Option<(usize, bool, Option<OnView>)>,
-    grid: Option<AnyElement>,
-    show_all: Option<(usize, OnClick)>,
+    scroll: Option<ScrollHandle>,
+    rows: Option<(usize, bool, OnView)>,
+    grid: Option<(SharedString, Pixels, AnyElement)>,
+    raw_text: Vec<SharedString>,
+    show_all: Option<(usize, bool, OnClick)>,
+    capped: Option<SharedString>,
     row_limit: usize,
     unsent: bool,
     selected: bool,
     on_select: Option<OnClick>,
+    offers: Vec<(SharedString, SharedString, OnClick)>,
     actions: Vec<(SharedString, SharedString, OnClick)>,
 }
 
@@ -76,7 +82,9 @@ impl LogBlock {
         Self {
             id: id.into(),
             sql: sql.into(),
+            styles: None,
             by: LogActor::You,
+            who: None,
             name: None,
             reason: None,
             finished: None,
@@ -86,19 +94,36 @@ impl LogBlock {
             running: None,
             words: Vec::new(),
             error: Vec::new(),
+            scroll: None,
             rows: None,
             grid: None,
+            raw_text: Vec::new(),
             show_all: None,
+            capped: None,
             row_limit: ROW_LIMIT,
             unsent: false,
             selected: false,
             on_select: None,
+            offers: Vec::new(),
             actions: Vec::new(),
         }
     }
 
+    /// The statement's syntax colours, when the screen has highlighted it.
+    pub fn styles(mut self, styles: Rc<Styles>) -> Self {
+        self.styles = Some(styles);
+        self
+    }
+
     pub fn by(mut self, by: LogActor) -> Self {
         self.by = by;
+        self
+    }
+
+    /// The who mark, when the screen draws its own (an agent's opens its
+    /// details).
+    pub fn who(mut self, mark: impl IntoElement) -> Self {
+        self.who = Some(mark.into_any_element());
         self
     }
 
@@ -157,15 +182,28 @@ impl LogBlock {
         self
     }
 
-    /// The result bar: the row count and Grid | Raw (`raw` chosen or not).
-    pub fn rows(mut self, rows: usize, raw: bool, on_view: impl Fn(usize, &mut Window, &mut App) + 'static) -> Self {
-        self.rows = Some((rows, raw, Some(Rc::new(on_view))));
+    /// Keeps the output's sideways scroll across draws.
+    pub fn scroll(mut self, scroll: &ScrollHandle) -> Self {
+        self.scroll = Some(scroll.clone());
         self
     }
 
-    /// The result's grid, across the block's full width.
-    pub fn grid(mut self, grid: impl IntoElement) -> Self {
-        self.grid = Some(grid.into_any_element());
+    /// The result bar: the row count and Grid | Raw (`raw` chosen or not).
+    pub fn rows(mut self, rows: usize, raw: bool, on_view: impl Fn(usize, &mut Window, &mut App) + 'static) -> Self {
+        self.rows = Some((rows, raw, Rc::new(on_view)));
+        self
+    }
+
+    /// The result's grid, across the block's full width, `height` tall, heard
+    /// as `said`.
+    pub fn grid(mut self, said: impl Into<SharedString>, height: Pixels, grid: impl IntoElement) -> Self {
+        self.grid = Some((said.into(), height, grid.into_any_element()));
+        self
+    }
+
+    /// A line of the result shown as text (Raw).
+    pub fn raw_line(mut self, line: impl Into<SharedString>) -> Self {
+        self.raw_text.push(line.into());
         self
     }
 
@@ -177,9 +215,16 @@ impl LogBlock {
     }
 
     /// The result has `total` rows and is not opened out: past the row limit
-    /// it ends in "Show all `total` rows", which `on_click` answers.
-    pub fn show_all(mut self, total: usize, on_click: impl Fn(&ClickEvent, &mut Window, &mut App) + 'static) -> Self {
-        self.show_all = Some((total, Rc::new(on_click)));
+    /// it ends in "Show all `total` rows", which `on_click` answers; `grid`
+    /// says the rows are drawn as the grid.
+    pub fn show_all(mut self, total: usize, grid: bool, on_click: impl Fn(&ClickEvent, &mut Window, &mut App) + 'static) -> Self {
+        self.show_all = Some((total, grid, Rc::new(on_click)));
+        self
+    }
+
+    /// The opened result is not drawn whole: what says so.
+    pub fn capped(mut self, words: impl Into<SharedString>) -> Self {
+        self.capped = Some(words.into());
         self
     }
 
@@ -200,6 +245,13 @@ impl LogBlock {
         self
     }
 
+    /// A button under the block that is there whether or not it is chosen
+    /// ("Reconnect and run again").
+    pub fn offer(mut self, id: impl Into<SharedString>, label: impl Into<SharedString>, on_click: impl Fn(&ClickEvent, &mut Window, &mut App) + 'static) -> Self {
+        self.offers.push((id.into(), label.into(), Rc::new(on_click)));
+        self
+    }
+
     /// A command of the selected block ("Go to statement").
     pub fn action(mut self, id: impl Into<SharedString>, label: impl Into<SharedString>, on_click: impl Fn(&ClickEvent, &mut Window, &mut App) + 'static) -> Self {
         self.actions.push((id.into(), label.into(), Rc::new(on_click)));
@@ -207,257 +259,128 @@ impl LogBlock {
     }
 }
 
+/// The statement's lines in their syntax colours (muted when never sent).
+fn statement_rows(sql: &str, styles: &Styles, unsent: bool) -> Vec<StatementRow> {
+    let mut offset = 0;
+    sql.split('\n')
+        .map(|text| {
+            let range = offset..offset + text.len();
+            offset = range.end + 1;
+            let text = if text.is_empty() { " ".to_string() } else { text.to_string() };
+            if unsent {
+                return StatementRow::Faded(text);
+            }
+            let highlights = if range.is_empty() { Vec::new() } else { sql_hl::slice(styles, range) };
+            StatementRow::Typed { text, highlights }
+        })
+        .collect()
+}
+
 impl RenderOnce for LogBlock {
     fn render(self, _: &mut Window, cx: &mut App) -> impl IntoElement {
-        let theme = cx.theme().clone();
         let id = self.id.clone();
         let part = |name: &str| SharedString::from(format!("{id}-{name}"));
-        // The editor's line-number grey, as the terminal's ❯ and rules.
-        let rule = theme.highlight_theme.style.editor_line_number.unwrap_or(theme.muted_foreground);
-        let time = |name: &str, said: String, shown: SharedString| {
-            div()
-                .id(part(name))
-                .test_support()
-                .role(Role::Label)
-                .aria_label(said)
-                .flex_none()
-                .font_family(MONO_FACE)
-                .text_size(rems(0.6875))
-                .font_features(tabular_figures())
-                .child(shown)
-        };
+        let eid = |name: &str| ElementId::from(part(name));
 
-        let who_said: SharedString = match &self.by {
-            LogActor::You => "You".into(),
-            LogActor::Agent(name) => name.clone(),
-            LogActor::Jnana => "Jnana".into(),
-        };
-        let who = match &self.by {
-            LogActor::You => YouMark::new(part("you")).small().into_any_element(),
-            LogActor::Agent(name) => AgentMark::new(part("agent"), name.clone()).small().into_any_element(),
-            LogActor::Jnana => AgentMark::new(part("jnana"), "Jnana").muted().small().into_any_element(),
-        };
-
-        let head = h_flex()
-            .id(part("head"))
-            .test_support()
-            .w_full()
-            .min_w_0()
-            .items_center()
-            .gap_1()
-            .line_height(rems(1.3333))
-            .child(div().id(part("who")).test_support().role(Role::Image).aria_label(who_said).flex_none().min_w(rems(1.)).flex().justify_center().child(who))
-            .child(
-                h_flex()
-                    .flex_1()
-                    .min_w_0()
-                    .overflow_hidden()
-                    .gap(rems(0.8))
-                    .whitespace_nowrap()
-                    .children(self.name.clone().map(|name| {
-                        div()
-                            .id(part("name"))
-                            .test_support()
-                            .role(Role::Label)
-                            .aria_label(name.clone())
-                            .flex_none()
-                            .max_w_full()
-                            .truncate()
-                            .font_family(UI_FACE)
-                            .text_size(rems(0.875))
-                            .font_weight(FontWeight::SEMIBOLD)
-                            .text_color(theme.foreground)
-                            .child(name)
-                    }))
-                    .children(self.reason.clone().map(|reason| {
-                        div()
-                            .id(part("reason"))
-                            .test_support()
-                            .role(Role::Label)
-                            .aria_label(reason.clone())
-                            .min_w_0()
-                            .truncate()
-                            .font_family(UI_FACE)
-                            .text_size(rems(0.8125))
-                            .text_color(theme.muted_foreground)
-                            .child(reason)
-                    })),
-            )
-            .children(self.finished.map(|at| time("at", format!("finished at {at}"), at).text_color(theme.muted_foreground)))
-            .children(self.took.map(|took| time("took", format!("took {took}"), took).text_color(Accent::RunTime.color(cx))))
-            .child(match self.outcome {
-                Some((kind, word)) => {
-                    let tip = word.clone();
-                    div()
-                        .id(part("outcome"))
-                        .test_support()
-                        .role(Role::Image)
-                        .aria_label(word)
-                        .flex_none()
-                        .tooltip(move |window, cx| gpui_kit::component::tooltip::Tooltip::new(tip.clone()).build(window, cx))
-                        .child(StateMark::new(kind).tight())
-                        .into_any_element()
-                }
-                None => StateMark::new(MarkKind::Filler).tight().into_any_element(),
-            });
-
-        // A line in the meta face, starting on the text line.
-        let meta = |name: &str, words: SharedString| {
-            div()
-                .id(part(name))
-                .test_support()
-                .role(Role::Label)
-                .aria_label(words.clone())
-                .w_full()
-                .pl(rems(1.25))
-                .font_family(theme.font_family.clone())
-                .text_size(rems(0.8))
-                .line_height(rems(1.2))
-                .text_color(theme.muted_foreground)
-                .child(words)
-        };
-
-        let size = theme.mono_font_size * (14. / 13.);
-        let statement = (!self.sql.is_empty()).then(|| {
-            let styles = sql_hl::highlights(&self.sql, &theme);
-            let mut offset = 0;
-            v_flex()
-                .id(part("sql"))
-                .test_support()
-                .role(Role::Label)
-                .aria_label(self.sql.clone())
-                .w_full()
-                .font_family(theme.mono_font_family.clone())
-                .text_size(size)
-                .line_height(size * (22. / 14.))
-                .children(self.sql.split('\n').enumerate().map(|(i, text)| {
-                    let range = offset..offset + text.len();
-                    offset = range.end + 1;
-                    let shown = StyledText::new(if text.is_empty() { " ".to_string() } else { text.to_string() });
-                    let shown = if self.unsent || text.is_empty() { shown } else { shown.with_highlights(sql_hl::slice(&styles.full_styles, range)) };
-                    h_flex()
-                        .w_full()
-                        .items_start()
-                        .gap_1()
-                        .text_color(if self.unsent { theme.muted_foreground } else { theme.foreground })
-                        .child(div().flex_none().w(rems(1.)).flex().justify_center().text_color(rule).child(if i == 0 { "❯" } else { "" }))
-                        .child(div().flex_1().min_w_0().whitespace_normal().child(shown))
-                }))
+        let who = self.who.unwrap_or_else(|| {
+            let (said, mark): (SharedString, AnyElement) = match &self.by {
+                LogActor::You => ("You".into(), YouMark::new(part("you")).small().into_any_element()),
+                LogActor::Agent(name) => (name.clone(), AgentMark::new(part("agent"), name.clone()).small().into_any_element()),
+                LogActor::Jnana => ("Jnana".into(), AgentMark::new(part("jnana"), "Jnana").muted().small().into_any_element()),
+            };
+            WhoMark::new(eid("who"), said, mark).into_any_element()
+        });
+        let mut head = BlockHead::new(eid("head")).who(who);
+        if let Some(name) = self.name {
+            head = head.name(eid("name"), name);
+        }
+        if let Some(reason) = self.reason {
+            head = head.reason(Some(eid("reason")), reason);
+        }
+        if let Some(at) = self.finished {
+            head = head.time(BlockTime::finished(eid("at"), at));
+        }
+        if let Some(took) = self.took {
+            head = head.time(BlockTime::taken(eid("took"), took));
+        }
+        head = head.outcome(match self.outcome {
+            Some((kind, word)) => BlockOutcome::new(eid("outcome"), kind, word.clone(), word),
+            None => BlockOutcome::none(),
         });
 
-        let result_size = theme.mono_font_size * (12.5 / 13.);
-        let printed = |name: &str, lines: Vec<SharedString>| {
-            v_flex()
-                .id(part(name))
-                .test_support()
-                .role(Role::Label)
-                .aria_label(lines.join("\n"))
-                .w_full()
-                .items_start()
-                .font_family(MONO_FACE)
-                .text_size(result_size)
-                .line_height(result_size * (20. / 13.))
-                .text_color(theme.foreground)
-                .children(lines.into_iter().map(|l| div().whitespace_nowrap().child(l)))
-        };
-        // Plain text for the client's words; only an error keeps a surface.
-        let words = (!self.words.is_empty()).then(|| printed("output", self.words).pl(rems(1.25)).py(rems(0.2)));
-        let error = (!self.error.is_empty()).then(|| {
-            printed("error", self.error)
-                .mt(rems(0.4))
-                .pl(rems(1.1833))
-                .pr_3()
-                .py(rems(0.4))
-                .rounded(rems(0.4))
-                .border_1()
-                .border_color(Tone::Danger.line(cx))
-                .bg(Tone::Danger.faint(cx))
-                .overflow_hidden()
-        });
-
-        let bar = self.rows.map(|(rows, raw, on_view)| {
-            let count = format!("{rows} row{}", if rows == 1 { "" } else { "s" });
-            h_flex()
-                .id(part("bar"))
-                .test_support()
-                .role(Role::Label)
-                .aria_label(format!("Result bar: {count}, shown as {}", if raw { "Raw" } else { "Grid" }))
-                .ml(rems(-1.))
-                .mr(rems(-1.))
-                .mt(rems(0.4))
-                .px_4()
-                .py_1()
-                .items_center()
-                .justify_between()
-                .child(div().text_xs().text_color(theme.muted_foreground).child(count))
-                .child(
-                    SegmentedChoice::new(part("view"), if raw { 1 } else { 0 }, move |ix, window, cx| {
-                        if let Some(f) = &on_view {
-                            f(ix, window, cx);
-                        }
-                    })
-                    .option("Grid")
-                    .option("Raw"),
-                )
-        });
-        let grid = self.grid.map(|grid| div().ml(rems(-1.)).mr(rems(-1.)).child(grid));
+        let mut frame = BlockFrame::new(ElementId::from(self.id.clone())).selected(self.selected).head(head);
+        if let Some(f) = self.on_select {
+            frame = frame.on_select(move |e, window, cx| f(e, window, cx));
+        }
+        if let Some(note) = self.note {
+            frame = frame.content(BlockLine::new(eid("note"), note).indented().labelled());
+        }
+        if !self.sql.is_empty() {
+            let styles = self.styles.unwrap_or_else(|| Rc::new(sql_hl::highlights(&self.sql, cx.theme()).full_styles.clone()));
+            let rows = statement_rows(&self.sql, &styles, self.unsent);
+            frame = frame.content(StatementLines::new(rows).labelled(eid("sql"), self.sql.clone()));
+        }
+        if let Some(running) = self.running {
+            frame = frame.content(BlockLine::new(eid("running"), running).labelled());
+        }
         let limit = self.row_limit;
-        let show_all = self.show_all.filter(|(total, _)| *total > limit).map(|(total, on_click)| {
-            let words = format!("Show all {total} rows");
-            h_flex()
-                .id(part("show-all"))
+        let no_rows = matches!(self.rows, Some((0, ..)));
+        if let Some((rows, raw, on_view)) = self.rows {
+            let count = format!("{rows} row{}", if rows == 1 { "" } else { "s" });
+            frame = frame.content(ResultBar::new(eid("bar"), part("view"), count, raw, move |ix, window, cx| on_view(ix, window, cx)));
+        }
+        if let Some((said, height, grid)) = self.grid {
+            frame = frame.content(GridBox::new(eid("grid"), said, height, grid));
+            if no_rows {
+                frame = frame.content(NoRows::new(part("empty")));
+            }
+        }
+        let scroll = self.scroll.unwrap_or_default();
+        let surface = |name: &str, lines: Vec<SharedString>, tone: Option<Tone>| {
+            let said = lines.join("\n");
+            let rows: Vec<AnyElement> = lines.into_iter().map(|l| div().whitespace_nowrap().child(l).into_any_element()).collect();
+            let read = gpui_kit::component::v_flex()
+                .id(part(name))
                 .test_support()
-                .role(Role::Button)
-                .aria_label(format!("{words} ({} more)", total - limit))
-                .ml(rems(-1.))
-                .mr(rems(-1.))
-                .px_4()
-                .py(rems(0.3))
-                .items_center()
-                .gap_1p5()
-                .text_xs()
-                .text_color(theme.muted_foreground)
-                .hover(|s| s.text_color(theme.foreground))
-                .child(Icon::new(AppIcon::Expanded).small())
-                .child(words)
-                .on_click(move |e, window, cx| on_click(e, window, cx))
-        });
-
-        let actions = (self.selected && !self.actions.is_empty()).then(|| {
-            h_flex()
-                .absolute()
-                .top(rems(0.4))
-                .right(rems(0.6667))
-                .gap(rems(0.1333))
-                .p(rems(0.1333))
-                .rounded(theme.radius_lg)
-                .bg(theme.popover)
-                .border_1()
-                .border_color(theme.border)
-                .children(self.actions.into_iter().map(|(id, label, f)| Button::new(id).ghost().xsmall().label(label).on_click(move |e, window, cx| f(e, window, cx))))
-        });
-
-        v_flex()
-            .id(self.id.clone())
-            .test_support()
-            .relative()
-            .w_full()
-            .px_4()
-            .pt(rems(0.6667))
-            .pb(rems(0.75))
-            .border_t_1()
-            .border_color(theme.border)
-            .when(self.selected, |d| d.bg(theme.muted))
-            .when_some(self.on_select, |d, f| d.on_click(move |e, window, cx| f(e, window, cx)))
-            .child(v_flex().w_full().pb(rems(0.2667)).gap(rems(0.1333)).child(head).children(self.note.map(|n| meta("note", n))))
-            .children(statement)
-            .children(self.running.map(|r| meta("running", r).pt(rems(0.2667))))
-            .children(bar)
-            .children(grid)
-            .children(show_all)
-            .children(words)
-            .children(error)
-            .children(actions)
+                .role(gpui_kit::Role::Label)
+                .aria_label(said)
+                .items_start()
+                .children(rows)
+                .into_any_element();
+            OutputSurface::new(eid(&format!("{name}-content")), eid(&format!("{name}-x")), eid(&format!("{name}-bar")), part(&format!("{name}-group")), &scroll)
+                .lines([read])
+                .said_as(tone)
+        };
+        if !self.raw_text.is_empty() {
+            frame = frame.content(surface("raw", self.raw_text, None));
+        }
+        if let Some((total, grid, on_click)) = self.show_all {
+            let reveal = RowReveal { limit, cap: ROW_CAP };
+            if let Some(hidden) = reveal.hidden(total, false) {
+                let words = reveal.show_all_words(total, hidden, grid, "only the first 500 are kept here");
+                frame = frame.content(ShowAllLine::new(eid("show-all"), words, move |e, window, cx| on_click(e, window, cx)));
+            }
+        }
+        if let Some(words) = self.capped {
+            frame = frame.content(CappedLine::new(eid("capped"), words));
+        }
+        if !self.words.is_empty() {
+            frame = frame.content(surface("output", self.words, None));
+        }
+        if !self.error.is_empty() {
+            frame = frame.content(surface("error", self.error, Some(Tone::Danger)));
+        }
+        if !self.offers.is_empty() {
+            frame = frame.content(h_flex().pl(rems(1.25)).pt(rems(0.2667)).gap_2().children(
+                self.offers.into_iter().map(|(id, label, f)| Button::new(id).outline().xsmall().label(label).on_click(move |e, window, cx| f(e, window, cx))),
+            ));
+        }
+        frame.when(self.selected && !self.actions.is_empty(), |frame| {
+            let bar = self.actions.into_iter().fold(BlockCommands::new(), |bar, (id, label, f)| {
+                bar.command(Button::new(id).ghost().xsmall().label(label).on_click(move |e, window, cx| f(e, window, cx)))
+            });
+            frame.commands(bar)
+        })
     }
 }
 
@@ -479,7 +402,7 @@ mod tests {
             .took("4 ms")
             .outcome(MarkKind::Read, "Read")
             .rows(128, false, |_, _, _| {})
-            .show_all(128, |_, _, _| {})
+            .show_all(128, true, |_, _, _| {})
             .selected(selected)
             .action("log-go", "Go to statement", |_, _, _| {})
             .into_any_element()
@@ -511,7 +434,7 @@ mod tests {
     /// it, and counts from it.
     #[gpui_kit::test]
     fn the_show_all_line_follows_the_row_limit(cx: &mut TestAppContext) {
-        let block = |limit: usize, total: usize| LogBlock::new("log", "SELECT 1;").row_limit(limit).show_all(total, |_, _, _| {}).into_any_element();
+        let block = |limit: usize, total: usize| LogBlock::new("log", "SELECT 1;").row_limit(limit).show_all(total, true, |_, _, _| {}).into_any_element();
         let over = harness::mount_sized(cx, 760., 200., move |_, _| block(5, 8));
         harness::look(cx, over, |window, _| assert_eq!(window.find("log-show-all").label(), Some("Show all 8 rows (3 more)")));
         let within = harness::mount_sized(cx, 760., 200., move |_, _| block(10, 8));
@@ -519,18 +442,20 @@ mod tests {
     }
 
     #[gpui_kit::test]
-    fn an_error_is_told_in_the_servers_words(cx: &mut TestAppContext) {
+    fn an_error_is_told_in_the_servers_words_and_an_offer_shows_unchosen(cx: &mut TestAppContext) {
         let window = harness::mount_sized(cx, 760., 300., |_, _| {
             LogBlock::new("log", "SELECT amout FROM refunds;")
                 .outcome(MarkKind::Failed, "Failed")
                 .error_line("ERROR:  column \"amout\" does not exist")
                 .error_line("LINE 1: SELECT amout FROM refunds;")
+                .offer("log-reconnect", "Reconnect", |_, _, _| {})
                 .into_any_element()
         });
         harness::look(cx, window, |window, _| {
             assert_eq!(window.find("log-who").label(), Some("You"));
             assert_eq!(window.find("log-outcome").label(), Some("Failed"));
             assert_eq!(window.find("log-error").label(), Some("ERROR:  column \"amout\" does not exist\nLINE 1: SELECT amout FROM refunds;"));
+            assert!(window.try_find_by_label("Reconnect").is_some());
         });
     }
 }

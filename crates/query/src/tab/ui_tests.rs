@@ -2019,40 +2019,26 @@ mod table_tab_states {
         vcx.run_until_parked();
     }
 
-    /// The same Esc rule as a query tab: first press closes the panel and
-    /// starts no cancel, second press cancels. The two tabs share
-    /// `on_cancel` and the same panel, and the header makes the same
-    /// promise in both, so they must not answer Esc differently — the user
-    /// asked for them to be consistent.
-    ///
-    /// A table tab has no editor and writes no rows of its own
-    /// (`add_not_sent` returns early for one), so the panel is opened
-    /// directly here. That is the state `on_cancel` branches on, which is
-    /// what this pins.
+    /// Activity is a tab, not a panel: Esc has nothing to close there and
+    /// cancels at once, as in a query tab.
     #[gpui_kit::test]
-    fn the_first_esc_closes_the_panel_and_the_second_cancels_in_a_table_tab(cx: &mut TestAppContext) {
+    fn esc_cancels_at_once_with_activity_in_front_in_a_table_tab(cx: &mut TestAppContext) {
         let (tab, _, mut vcx) = table_tab(cx, two_rows());
-        let cancels = |vcx: &mut VisualTestContext| tab.read_with(vcx, |t, _| t.cancel_requests_for_test());
-        tab.update_in(&mut vcx, |t, _, cx| {
-            t.open_docked(cx);
+        tab.update_in(&mut vcx, |t, window, cx| {
+            t.show_activity(window, cx);
             // Pending, not running: it reaches `cancel_by` but returns
             // before the hop to tokio, so the test stays deterministic.
             t.pending = Some(crate::tab::RunKind::Statement);
             cx.notify();
         });
         vcx.run_until_parked();
-        focus_tab(&tab, &mut vcx);
-        assert!(tab.read_with(&vcx, |t, _| t.docked_open()), "precondition: the panel is open");
-        assert_eq!(cancels(&mut vcx), 0, "precondition: nothing cancelled yet");
+        vcx.update(|window, cx| window.render_frame(cx));
+        assert!(tab.read_with(&vcx, |t, _| t.activity_front()), "precondition: Activity is in front");
 
         vcx.simulate_keystrokes("escape");
         vcx.run_until_parked();
-        assert!(!tab.read_with(&vcx, |t, _| t.docked_open()), "the first Esc closes the panel here too");
-        assert_eq!(cancels(&mut vcx), 0, "and starts no cancel");
-
-        vcx.simulate_keystrokes("escape");
-        vcx.run_until_parked();
-        assert_eq!(cancels(&mut vcx), 1, "the second Esc cancels, as in a query tab");
+        assert_eq!(tab.read_with(&vcx, |t, _| t.cancel_requests_for_test()), 1, "one Esc cancels");
+        assert!(tab.read_with(&vcx, |t, _| t.activity_front()), "and Activity stays in front");
     }
 
     /// A refused run shows the gate's reason verbatim where the grid would
@@ -2165,54 +2151,54 @@ mod query_results {
         assert!(tab.read_with(&vcx, |t, _| t.shows_rows()), "the grid keeps the last good rows after a failure");
         let at = tab.read_with(&vcx, |t, _| t.stale_rows_at().cloned()).expect("the kept rows say when they are from");
         assert_eq!(at.len(), 5, "a clock time, as 15:18: {at}");
-        // The line is told the same time, so the two surfaces agree.
+        // Back on the kept rows' own tab, the line is told the same time, so
+        // the two surfaces agree.
+        tab.update_in(&mut vcx, |t, window, cx| t.select_result_tab(1, window, cx));
+        vcx.run_until_parked();
         vcx.update(|window, cx| window.render_frame(cx));
         let line = tab.read_with(&vcx, |t, cx| t.results_controls().read(cx).stale().cloned());
         assert_eq!(line, Some(crate::StaleRows::LastRunFailed { at: at.clone() }), "the bottom line says the rows are from {at}");
     }
 
-    /// A failure opens this tab's Activity, where the server's own words
-    /// now live: there is no Messages pane to switch to (q23-run-failed).
+    /// A run with rows brings its result forward; a failed one brings
+    /// Activity, where the server's own words are.
     #[gpui_kit::test]
-    fn a_failure_opens_this_tabs_activity(cx: &mut TestAppContext) {
-        let (tab, mut vcx) = file_tab(cx);
-        assert!(!tab.read_with(&vcx, |t, _| t.docked_open()), "closed until something asks for it");
-        let bad = failed(0, "SELECT o.totl FROM orders o;", "ERROR:  column o.totl does not exist");
-        tab.update_in(&mut vcx, |t, window, cx| t.replay_run(Engine::Postgres, 1, bad, window, cx));
-        vcx.run_until_parked();
-        assert!(tab.read_with(&vcx, |t, _| t.docked_open()), "a failed run opens this tab's Activity on its row");
-    }
-
-    /// The query tab's bottom line ends with the Activity toggle, as the
-    /// table tab's does (q23-results-closed).
-    #[gpui_kit::test]
-    fn the_query_tabs_bottom_line_carries_the_activity_toggle(cx: &mut TestAppContext) {
+    fn rows_bring_the_result_forward_and_a_failure_brings_activity(cx: &mut TestAppContext) {
         let (tab, mut vcx) = file_tab(cx);
         let good = rows(0, "SELECT 1;", &[("?column?", "int4")], &[&[Some("1")]], false);
         tab.update_in(&mut vcx, |t, window, cx| t.replay_run(Engine::Postgres, 1, good, window, cx));
         vcx.run_until_parked();
+        assert!(!tab.read_with(&vcx, |t, _| t.activity_front()), "the rows are what is read next");
         vcx.update(|window, cx| {
             window.render_frame(cx);
             assert!(window.try_find("paging").is_some(), "the bottom line is drawn");
-            assert!(window.try_find("activity-toggle").is_some(), "its right end holds the Activity toggle");
+        });
+
+        let bad = failed(0, "SELECT o.totl FROM orders o;", "ERROR:  column o.totl does not exist");
+        tab.update_in(&mut vcx, |t, window, cx| t.replay_run(Engine::Postgres, 1, bad, window, cx));
+        vcx.run_until_parked();
+        assert!(tab.read_with(&vcx, |t, _| t.activity_front()), "a failed run brings Activity forward");
+        vcx.update(|window, cx| {
+            window.render_frame(cx);
+            assert!(window.try_find("activity-log").is_some(), "drawn in the result's place");
+            assert!(window.try_find("paging").is_none(), "with no result's bottom line under it");
         });
     }
 
     /// Nothing reached the server, so nothing may be read as a run: the
     /// tab says it in its own Activity instead, and opens it (phase 23).
     #[gpui_kit::test]
-    fn what_was_never_sent_gets_its_own_row_and_opens_the_panel(cx: &mut TestAppContext) {
+    fn what_was_never_sent_gets_its_own_row_and_brings_activity_forward(cx: &mut TestAppContext) {
         let (tab, mut vcx) = file_tab(cx);
         // No connection: the run never leaves the tab.
         tab.update_in(&mut vcx, |t, window, cx| t.run_statement(window, cx));
         vcx.run_until_parked();
-        assert!(tab.read_with(&vcx, |t, _| t.docked_open()), "the user is told without having to look for it");
+        assert!(tab.read_with(&vcx, |t, _| t.activity_front()), "the user is told without having to look for it");
         vcx.update(|window, cx| {
             window.render_frame(cx);
-            // Jnana's own row, with its fixed outcome word: no time, no row
-            // count, no read/write mark.
-            assert!(window.try_find("activity-title-0").is_some(), "a row of Jnana's own");
-            assert!(window.try_find("activity-outcome-0").is_some(), "with Not sent in the outcome column");
+            // Jnana's own block, with its fixed outcome word.
+            assert!(window.try_find("log-unsent-0-name").is_some(), "a block of Jnana's own");
+            assert!(window.try_find("log-unsent-0-outcome").is_some(), "with Not sent as its outcome");
         });
     }
 
@@ -2257,74 +2243,42 @@ mod query_results {
         assert!(!rows.iter().any(|r| r.starts_with("Statement 1 ")), "the refused one is not listed twice: {rows:?}");
     }
 
-    /// Esc with the docked panel open (QA 24). The header promises "Esc
-    /// closes", and a user who reads that will press it to dismiss the
-    /// panel — so what Esc does must not depend on something they can't see.
+    /// Activity is a tab, so Esc closes nothing there: it cancels at once,
+    /// from the editor and from inside Activity alike.
     ///
-    /// The user's rule: the first Esc closes the panel from anywhere in the
-    /// tab and starts no cancel; the second, with the panel closed, cancels.
-    ///
-    /// The cancel half is asserted through `cancel_requests_for_test`, not
-    /// a run probe. `cancel_by` hands the request to a tokio thread
-    /// (`jnana_ui::on_tokio`), outside gpui's deterministic scheduler, so a
-    /// probe reading after a keystroke is a race — it had this test
-    /// deciding by coin toss and then aborting the suite with "Your test is
-    /// not deterministic". The counter is taken as `cancel_by` is entered,
-    /// which is the moment the tab decides, and is what Esc actually
-    /// settles. Whether the cancel then reaches the server is QA's.
+    /// Asserted through `cancel_requests_for_test`, not a run probe:
+    /// `cancel_by` hands the request to a tokio thread, outside gpui's
+    /// deterministic scheduler. The counter is taken as `cancel_by` is
+    /// entered, which is the moment the tab decides.
     #[gpui_kit::test]
-    fn the_first_esc_closes_the_panel_and_the_second_cancels(cx: &mut TestAppContext) {
+    fn esc_cancels_at_once_with_activity_in_front(cx: &mut TestAppContext) {
         let (tab, vcx) = open(cx, |window, cx| QueryTab::new(None, FILE.into(), false, window, cx));
         let cancels = |vcx: &mut VisualTestContext| tab.read_with(vcx, |t, _| t.cancel_requests_for_test());
-        // A row gives the panel something to show — and opens it: every row
-        // the tab writes does, so a self-opened panel is the common case,
-        // not the edge one, which is why Esc's behaviour here matters.
         tab.update_in(vcx, |t, _, cx| {
             t.push_not_sent(crate::tab::not_sent::nothing_to_run(), cx);
             // A run asked for but not yet started: it reaches `cancel_by`
-            // like a running one, but returns before the hop to tokio, so
-            // the whole test stays inside gpui's scheduler.
+            // like a running one, but returns before the hop to tokio.
             t.pending = Some(crate::tab::RunKind::Statement);
             cx.notify();
         });
         vcx.run_until_parked();
-        assert!(tab.read_with(vcx, |t, _| t.docked_open()), "precondition: the panel is open");
-        assert!(tab.read_with(vcx, |t, _| t.pending.is_some()), "precondition: a run is pending, so a cancel has something to do");
-        assert_eq!(cancels(vcx), 0, "precondition: nothing cancelled yet");
-
-        // 1. The keyboard in the editor, where `open_docked` leaves it —
-        //    the panel's own key context is not even on the dispatch path.
+        assert!(tab.read_with(vcx, |t, _| t.activity_front()), "precondition: Activity is in front");
         focus_editor(&tab, vcx);
-        let editor = vcx.update(|_, cx| tab.read(cx).editor().focus_handle(cx));
-        assert!(vcx.update(|window, _| editor.is_focused(window)), "precondition: the keyboard is in the editor");
         vcx.simulate_keystrokes("escape");
         vcx.run_until_parked();
-        assert!(!tab.read_with(vcx, |t, _| t.docked_open()), "the first Esc closes the panel, wherever the keyboard is");
-        assert_eq!(cancels(vcx), 0, "and starts no cancel: the user was dismissing a panel, not stopping their run");
-        assert!(tab.read_with(vcx, |t, _| t.pending.is_some()), "so the run is untouched");
+        assert_eq!(cancels(vcx), 1, "one Esc cancels from the editor");
 
-        // 2. Panel closed: Esc is the cancel again, as it always was.
+        tab.update_in(vcx, |t, window, cx| {
+            // The first cancel dropped the held run: ask for another.
+            t.pending = Some(crate::tab::RunKind::Statement);
+            t.show_activity(window, cx);
+        });
+        vcx.run_until_parked();
+        vcx.update(|window, cx| window.render_frame(cx));
         vcx.simulate_keystrokes("escape");
         vcx.run_until_parked();
-        assert_eq!(cancels(vcx), 1, "the second Esc cancels");
-
-        // 3. The keyboard inside the panel reaches the same end by the
-        //    panel's own binding rather than the tab's, so the two routes
-        //    cannot drift apart.
-        tab.update_in(vcx, |t, _, cx| t.open_docked(cx));
-        vcx.run_until_parked();
-        let docked = tab.read_with(vcx, |t, _| t.docked_focus.clone());
-        vcx.update(|window, cx| docked.focus(window, cx));
-        vcx.run_until_parked();
-        assert!(
-            vcx.update(|window, _| docked.is_focused(window)),
-            "precondition: the keyboard is inside the panel (if this fails, the case below is untested, not disproved)"
-        );
-        let before = cancels(vcx);
-        vcx.simulate_keystrokes("escape");
-        vcx.run_until_parked();
-        assert!(!tab.read_with(vcx, |t, _| t.docked_open()), "Esc inside the panel closes it too");
-        assert_eq!(cancels(vcx), before, "and starts no cancel either");
+        assert_eq!(cancels(vcx), 2, "and from inside Activity");
+        assert!(tab.read_with(vcx, |t, _| t.activity_front()), "which stays in front");
     }
 
     /// What the agent is told is read off the panel, not assembled
@@ -2477,10 +2431,8 @@ mod query_results {
     #[gpui_kit::test]
     fn esc_ends_a_run_held_for_a_connection(cx: &mut TestAppContext) {
         let (_, tab, mut vcx) = connecting_tab(cx, "select 1;\n");
-        // Esc routes to the cancel only from the tab: with the panel shut
-        // and no queue to leave, `on_cancel` reaches `cancel`, which drops
+        // With no queue to leave, `on_cancel` reaches `cancel`, which drops
         // the held run before anything hops off this thread.
-        assert!(!tab.read_with(&vcx, |t, _| t.docked_open()), "no panel to close first");
         focus_editor(&tab, &mut vcx);
         let editor = vcx.update(|_, cx| tab.read(cx).editor().focus_handle(cx));
         assert!(vcx.update(|window, _| editor.is_focused(window)), "the keyboard is in the editor");
@@ -2524,7 +2476,7 @@ mod query_results {
             t.run_statement(window, cx);
         });
         vcx.run_until_parked();
-        assert!(tab.read_with(&vcx, |t, _| t.docked_open()), "the panel opens on it");
+        assert!(tab.read_with(&vcx, |t, _| t.activity_front()), "Activity comes forward on it");
         let rows = tab.update_in(&mut vcx, |t, _, cx| t.not_sent_text_for_test(cx));
         assert!(rows.iter().any(|r| r.contains("Nothing to run")), "and the row is there: {rows:?}");
         // The destination it used to need no longer exists; Results is all

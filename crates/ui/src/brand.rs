@@ -174,7 +174,7 @@ impl MarkLines {
 
 /// How strong the mark's two colours are. The softer ones dull the rows'
 /// ink toward the rail behind it and ease the found part the other way, so
-/// the two stay apart; proposals on board "rail-mark".
+/// the two stay apart. The app's rail uses `Soft` (board "rail-mark").
 #[derive(Clone, Copy, PartialEq, Eq, Debug, Default)]
 pub enum MarkShade {
     /// The theme's ink and primary.
@@ -230,7 +230,8 @@ fn travelling(lines: MarkLines, turn: f32, ink: Hsla, lit: Hsla) -> impl IntoEle
     .size_full()
 }
 
-/// How often the running mark in the rail redraws.
+/// How often the running mark in the rail redraws (the window with it: the
+/// animation notifies the view the mark sits in).
 const RUNNING_FPS: f32 = 30.;
 
 impl BrandMark {

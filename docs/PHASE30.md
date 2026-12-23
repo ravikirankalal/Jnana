@@ -1,10 +1,32 @@
 # Phase 30: the macOS menu bar
 
 The native menu bar: **Jnana, File, Edit, View, Window, Help**, every item doing
-something real. Board `menu-bar` (`crates/mocks/src/menu_bar.rs`). Nothing is
-built in the app until the board is approved.
+something real. Board `menu-bar` (`crates/mocks/src/menu_bar.rs`), approved;
+built.
 
-## Today
+## Decided (the user)
+
+- Jnana saves everything, so quitting is never to be feared: the close button,
+  ⌘Q, Quit and Close Window behave the same and quit without asking, except
+  when something would be lost.
+- No Query menu (later, out of scope). The word stays "Preferences".
+
+## Quitting
+
+Saved: the session file (connections, tabs, front tab), script and scratch
+files, untitled text (drafts, also with "Reopen a connection's tabs" off),
+terminals (blocks, recall, folder, settings, and the prompt's unrun text unless
+it may hold a password).
+
+Asked about, because it can't be kept: a running statement or agent code, grid
+edits not applied, a file or draft that could not be written, and an open
+transaction with writes (its own Commit / Roll back / Cancel question).
+
+Not kept: what is typed in an open dialog or filter panel; a crash loses
+untitled text not yet written as a draft; a quit from the Dock menu,
+AppleScript or logout saves but cannot ask.
+
+## Before this phase
 
 - No `set_menus` anywhere: on macOS only the default app name shows, so there is
   no ⌘H, ⌘M, About or menu Quit.
@@ -52,7 +74,7 @@ build them by name.
 | About Jnana | | new `ShowAbout` → Preferences › About | |
 | Check for Updates… | | new `CheckForUpdates` → `ShellCommand::CheckForUpdates` | |
 | — | | | |
-| Settings… | ⌘, (⌘; still works) | `OpenPreferences` | |
+| Preferences… | ⌘, (⌘; still works) | `OpenPreferences` | |
 | — | | | |
 | Services ▸ | | macOS | |
 | — | | | |
@@ -79,7 +101,7 @@ build them by name.
 | Save All | ⌥⌘S | `SaveAll` | no connection open |
 | — | | | |
 | Close Tab | ⌘W | `CloseTab` | no tab (on the scratch tab it stays on and says why, as today) |
-| Reopen Closed Tab | ⇧⌘T | `ReopenClosedTab` | nothing closed on this connection |
+| Reopen Closed Tab | ⇧⌘T | `ReopenClosedTab` | no connection open (with nothing closed it says so) |
 | Close Connection… | | new `CloseConnection` | no connection open |
 | Close Window | ⇧⌘W | `CloseWindow` (guards first) | |
 
@@ -187,25 +209,11 @@ The native menu is the user's alone: agents and the automation tools cannot open
 it. Unlike in-app menus, Jnana cannot tell when a native menu is open, so agent
 work is not held while it is. A menu asks for no decision, so this is accepted.
 
-## Open questions
+## Later
 
-Each has the recommendation this plan follows.
+A Query menu; Show/Hide wording for the sidebar items; text zoom.
 
-1. **Closing the window.** Jnana has one window. Recommended: the red button and
-   ⇧⌘W run the guards and then quit. The other choice is the Mac habit (app
-   stays, Dock click reopens), which needs window re-creation and leaves agents
-   connected to an app with nothing on screen.
-2. **A Query menu** (Run Statement ⌘↵, Run File ⇧⌘↵, Cancel, Explain, Explain
-   Analyze…, Statements ⌘E). You named six menus, so there is none, and running
-   SQL has no menu item. Recommended: add it as a seventh, between View and
-   Window.
-3. **"Settings…" or "Preferences…"?** Recommended: "Settings…" in the menu (the
-   macOS name since Ventura). The alternative is to keep Jnana's word.
-4. **Sidebar and panel items** could name their state (Show/Hide). Recommended:
-   "Toggle …" as the palette says, so the menu is set once.
-5. **Zoom in and out of text.** Jnana has no such command, so none is listed.
-
-## Tickets (after approval)
+## Tickets
 
 - T1 `ui/actions.rs`: the new actions, the mac-only bindings, the early
   duplicates, `shortcut_reference`.

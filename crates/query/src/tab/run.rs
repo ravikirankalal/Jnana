@@ -301,6 +301,8 @@ impl QueryTab {
         let (tx, mut rx) = tokio::sync::mpsc::channel::<StreamEvent>(16);
         // The table query is Jnana's SQL, not the user's: Activity, not History.
         let unrecorded = kind == RunKind::Table;
+        // What the log gets after this is this run's.
+        self.mark_run_start(cx);
         let (handle, work) = if unrecorded {
             connection.start_streaming_unrecorded(&script, row_limit, req, tx)
         } else {
@@ -652,10 +654,12 @@ impl QueryTab {
         self.select_output(last_rows.unwrap_or(self.outputs.len().saturating_sub(1)), window, cx);
         // A run's results are the next thing to read.
         self.output_kind = OutputKind::Results;
-        // A failure opens this tab's Activity on its row (phase 23): the
-        // server's words live under the run that produced them.
-        if failed && !self.is_table_tab() {
-            self.open_docked(cx);
+        self.keep_results(cx);
+        // Your run: its rows come forward, else Activity, where the server's
+        // words are (a table tab says what its load ran into in place of the
+        // grid). An agent's run never moves you off the tab you are on.
+        if self.run_by.is_none() {
+            self.activity_front = !self.is_table_tab() && (failed || last_rows.is_none());
         }
 
         self.after_run(cx);

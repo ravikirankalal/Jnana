@@ -214,6 +214,7 @@ impl Workspace {
             this.on_terminal_event(tab, event, window, cx)
         });
         self.terminal_subscriptions.insert(tab.entity_id(), subscription);
+        cx.observe(&tab, |this, _, cx| this.sync_rail_mark(cx)).detach();
         // Its number now, for its whole life.
         let number = self.next_terminal_number(connection);
         self.terminal_numbers.insert(tab.entity_id(), number);

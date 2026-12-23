@@ -185,6 +185,7 @@ impl QueryTab {
     pub fn show_statement_results(&mut self, number: usize, window: &mut Window, cx: &mut Context<Self>) -> bool {
         let Some(ix) = number.checked_sub(1).and_then(|n| self.outputs.iter().position(|o| o.statement == Some(n))) else { return false };
         self.select_output(ix, window, cx);
+        self.activity_front = false;
         cx.notify();
         true
     }

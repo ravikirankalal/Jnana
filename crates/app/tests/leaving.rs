@@ -1,0 +1,86 @@
+//! Headless tests for phase 30's quitting: everything is saved and Jnana
+//! quits without asking, unless quitting would lose something. ⌘Q, a focused
+//! dialog and the close button take one path.
+//!
+//! Run: `cargo test -p jnana --test app leaving::`.
+
+use crate::common::*;
+use gpui_kit::{TestAppContext, VisualTestContext};
+#[allow(unused_imports)]
+use gpui_kit::test::{TestQueryExt as _, TestWindowExt as _};
+
+fn quitting(cx: &mut TestAppContext) -> bool {
+    cx.update(|cx| jnana::quit_requested(cx))
+}
+
+fn warned(ui: &Ui, cx: &mut TestAppContext) -> bool {
+    ui.look(cx, |w, _| shown(w, "quit-warning"))
+}
+
+/// A table tab with one row marked for deletion, not applied.
+fn unapplied_edit(ui: &Ui, cx: &mut TestAppContext) {
+    let tab = ui.open_table(cx, "public", "orders");
+    ui.settle_connection(cx);
+    let orders = rows(0, "SELECT * FROM public.orders", &[("id", "int8")], &[&[Some("10")]], false);
+    ui.replay(cx, &tab, 1, orders);
+    let controls = tab.read_with(cx, |t, _| t.results_controls().clone());
+    let c = controls.clone();
+    ui.act(cx, move |window, cx| c.update(cx, |c, cx| c.edit_for_test(vec!["id".into()], window, cx)));
+    ui.act(cx, move |_, cx| controls.update(cx, |c, cx| c.delete_first_row_for_test(cx)));
+}
+
+#[gpui_kit::test]
+fn with_nothing_at_stake_it_quits_without_asking(cx: &mut TestAppContext) {
+    let ui = boot(cx);
+    ui.press(cx, "secondary-q");
+    assert!(quitting(cx));
+    assert!(!warned(&ui, cx));
+}
+
+#[gpui_kit::test]
+fn an_edit_not_applied_is_named_and_cancel_stays(cx: &mut TestAppContext) {
+    let ui = boot(cx);
+    unapplied_edit(&ui, cx);
+    ui.press(cx, "secondary-q");
+    assert!(warned(&ui, cx) && !quitting(cx));
+    // Asking again does not stack a second question.
+    ui.press(cx, "secondary-q");
+    ui.click(cx, "quit-warning-quiet");
+    assert!(!warned(&ui, cx) && !quitting(cx), "one question, and Cancel stays");
+    ui.press(cx, "secondary-q");
+    ui.click(cx, "quit-warning-primary");
+    assert!(quitting(cx));
+}
+
+#[cfg(unix)]
+#[gpui_kit::test]
+fn quit_from_a_focused_dialog_still_asks(cx: &mut TestAppContext) {
+    let ui = boot(cx);
+    ui.act(cx, |_, cx| jnana::agents::code::add_run_for_test(1, profile().id, "Claude Code", "tidy", &[], None, cx));
+    ui.press(cx, "secondary-,");
+    ui.press(cx, "secondary-q");
+    assert!(warned(&ui, cx) && !quitting(cx), "the running code is not dropped unasked");
+}
+
+#[gpui_kit::test]
+fn the_close_button_takes_the_same_path(cx: &mut TestAppContext) {
+    let ui = boot(cx);
+    unapplied_edit(&ui, cx);
+    let mut window = VisualTestContext::from_window(ui.window, cx);
+    window.simulate_close();
+    cx.run_until_parked();
+    assert!(warned(&ui, cx) && !quitting(cx), "the window stays and asks");
+}
+
+#[gpui_kit::test]
+fn text_typed_at_a_terminal_prompt_comes_back(cx: &mut TestAppContext) {
+    let ui = boot(cx);
+    ui.press(cx, "ctrl-`");
+    ui.type_text(cx, "SELECT 41 + 1");
+    let id = profile().id;
+    ui.act(cx, |window, cx| ui.workspace.update(cx, |ws, cx| ws.request_close_connection(id, window, cx)));
+    ui.confirm_disconnect(cx);
+    ui.act(cx, |window, cx| ui.workspace.update(cx, |ws, cx| ws.open_connection(id, window, cx)));
+    let terminal = ui.workspace.read_with(cx, |ws, _| ws.terminal_tabs()).into_iter().next().expect("the terminal is back");
+    assert_eq!(terminal.read_with(cx, |t, cx| t.input(cx)), "SELECT 41 + 1");
+}

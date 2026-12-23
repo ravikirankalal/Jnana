@@ -1,10 +1,10 @@
 //! Phase 28, the rail's mark while a query runs (board "running-mark"): the
 //! blue part travels round the cube, live in the rail and in still frames,
-//! for the wide-lined drawing the app draws now and the corrected one.
+//! for the corrected drawing the app's rail draws and the wide-lined one it
+//! replaced.
 //!
-//! Not here: the drawing or its motion (`jnana_ui::BrandMark`), the still
-//! comparison of the two drawings (board "rail-mark") or knowing what runs
-//! (the app, once approved).
+//! Not here: the drawing or its motion (`jnana_ui::BrandMark`), its shades
+//! (board "rail-mark") or knowing what runs (the app's rail).
 //!
 //! Design plan (the frontend-design process, inside Jnana's tokens):
 //! - Colour: the mark's own ink and lit blue; nothing added.

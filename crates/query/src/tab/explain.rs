@@ -22,6 +22,7 @@ impl QueryTab {
             show_raw: false,
         });
         self.output_kind = OutputKind::Plan;
+        self.activity_front = false;
         cx.notify();
     }
 

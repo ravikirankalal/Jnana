@@ -8,6 +8,23 @@
 use super::*;
 
 impl Workspace {
+    /// Whether any tab's statement is at a server now, the user's or an
+    /// agent's, on any connection, or a commit or rollback is. Background
+    /// schema and catalog reads are not statements of a tab.
+    fn query_in_flight(&self, cx: &App) -> bool {
+        self.all_query_tabs().iter().any(|t| t.read(cx).statement_in_flight(cx))
+            || self.terminals.iter().any(|(_, t)| t.read(cx).statement_in_flight())
+            || jnana_query::txn::Transactions::global(cx).read(cx).any_busy()
+    }
+
+    /// Redraws when the rail's mark no longer says what is so: a tab out of
+    /// sight starts or ends a statement without redrawing anything itself.
+    pub(super) fn sync_rail_mark(&mut self, cx: &mut Context<Self>) {
+        if self.query_in_flight(cx) != self.rail_running.get() {
+            cx.notify();
+        }
+    }
+
     /// The view rail at the window's left edge: Database and Scripts.
     /// Clicking the view in front again hides the sidebar.
     pub(super) fn render_rail(&self, cx: &mut Context<Self>) -> AnyElement {
@@ -26,10 +43,16 @@ impl Workspace {
                 .shortcut(action, None)
                 .on_click(cx.listener(move |this, _, _, cx| this.rail_click(view, cx)))
         };
-        // About Jnana first in the rail (board "rail-mark", Top): the brand
-        // glyph at 28px, every line as wide as a row gap, full strength.
-        let mark = jnana_ui::BrandMark::new("brand-mark-glyph", px(28.)).lines(jnana_ui::MarkLines::Wide);
-        let about = IconButton::brand_in_rail("brand-mark", "About Jnana", mark).on_click(|_, window, cx| crate::preferences::open_about(window, cx));
+        // About Jnana first in the rail (board "rail-mark", Soft): the brand
+        // glyph at 28px, three equal faces, its ink and blue eased. While a
+        // query is in flight the blue part travels round (board
+        // "running-mark"), still with reduced motion; the name says so.
+        let running = self.query_in_flight(cx);
+        self.rail_running.set(running);
+        let mark = jnana_ui::BrandMark::new("brand-mark-glyph", px(28.)).lines(jnana_ui::MarkLines::Even).shade(jnana_ui::MarkShade::Soft);
+        let mark = if running && !cx.reduce_motion() { mark.loading() } else { mark };
+        let label = if running { "About Jnana: a query is running" } else { "About Jnana" };
+        let about = IconButton::brand_in_rail("brand-mark", label, mark).on_click(|_, window, cx| crate::preferences::open_about(window, cx));
         v_flex()
             .id("sidebar-rail")
             .test_support()

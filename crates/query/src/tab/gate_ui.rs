@@ -269,8 +269,8 @@ impl QueryTab {
     }
 
     /// Shows a refused run: nothing of it was sent. The user reads it as a
-    /// row in the tab's docked Activity, which opens on it; the agent reads
-    /// the same words through `messages` (phase 23).
+    /// block in the tab's Activity, which comes forward on it; the agent
+    /// reads the same words through `messages` (phase 23).
     pub(super) fn show_refusal(&mut self, refusal: &Refusal, cx: &mut Context<Self>) {
         let message = messages::for_refusal(refusal);
         // The gate refused it: it was never sent, so it is the tab's own

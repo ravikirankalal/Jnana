@@ -7,21 +7,22 @@
 //! session. Those have no run row to hide under, and dropping them would
 //! leave the user told nothing.
 //!
-//! So the tab keeps its own rows and draws them above the scoped Activity
-//! pane in the docked panel, as [`jnana_ui::system::ActivityRunRow::not_sent`]:
-//! Jnana's words in sans, the statement that wasn't sent in mono and muted,
-//! the fixed outcome "Not sent" (or "Not run"), no time and no row count.
-//! They are **never** written to the [`jnana_connections::StatementLog`]:
-//! that log is every statement Jnana *sent*, and a row there for something
-//! unsent would make ⌘J's Activity claim what never happened.
+//! So the tab keeps its own rows, and its Activity shows them as blocks
+//! among the statements ([`super::log_ui`]): Jnana's words, the statement
+//! that wasn't sent muted, the fixed outcome "Not sent" (or "Not run"), no
+//! duration and no row count. They are **never** written to the
+//! [`jnana_connections::StatementLog`]: that log is every statement Jnana
+//! *sent*, and a row there for something unsent would claim what never
+//! happened.
 //!
-//! They belong to the newest run only (cleared with the run's messages), so
-//! putting them above the pane's newest-first rows is the right order and
-//! not a special case.
+//! The list here is the newest run's (cleared with the run's messages, and
+//! what an agent is told); a row of an earlier run stays in Activity's
+//! history ([`super::log`]).
 
-use gpui_kit::{AnyElement, Context, IntoElement as _, SharedString};
+use gpui_kit::{Context, SharedString};
+use jnana_connections::StatementLog;
 use jnana_ui::AppIcon;
-use jnana_ui::system::{ActivityRunRow, NoteTone, TxnEnding};
+use jnana_ui::system::{NoteTone, TxnEnding};
 
 use super::QueryTab;
 
@@ -35,7 +36,7 @@ pub(crate) enum Act {
 }
 
 impl Act {
-    fn parts(self) -> (&'static str, AppIcon, &'static str) {
+    pub(super) fn parts(self) -> (&'static str, AppIcon, &'static str) {
         match self {
             Act::ReconnectAndRun => ("not-sent-reconnect-run", AppIcon::Reconnect, "Reconnect and run again"),
             Act::Reconnect => ("not-sent-reconnect", AppIcon::Reconnect, "Reconnect"),
@@ -43,7 +44,7 @@ impl Act {
     }
 
     /// Whether it sends the run again once the session is open.
-    fn runs_again(self) -> bool {
+    pub(super) fn runs_again(self) -> bool {
         matches!(self, Act::ReconnectAndRun)
     }
 }
@@ -143,11 +144,27 @@ pub(crate) struct NotSentRow {
     /// Rows of one kind replace each other instead of piling up, so
     /// "Reconnecting…" becomes "Reconnected" on the same row.
     pub key: SharedString,
+    /// The statement log's last entry when the row was written: where its
+    /// block sits in Activity.
+    pub anchor: u64,
+    /// When it was written ("14:30:21").
+    pub at: SharedString,
 }
 
 impl NotSentRow {
     pub fn new(key: impl Into<SharedString>, tone: NoteTone, title: impl Into<SharedString>, sentence: impl Into<SharedString>) -> Self {
-        Self { kind: RowKind::NotSent, tone, title: title.into(), statement: None, sentence: sentence.into(), act: None, not_run: false, key: key.into() }
+        Self {
+            kind: RowKind::NotSent,
+            tone,
+            title: title.into(),
+            statement: None,
+            sentence: sentence.into(),
+            act: None,
+            not_run: false,
+            key: key.into(),
+            anchor: 0,
+            at: SharedString::default(),
+        }
     }
 
     /// A transaction's own end — never "Not sent": its ending is the one
@@ -187,29 +204,39 @@ impl QueryTab {
         self.add_not_sent(row, true, cx);
     }
 
-    /// [`Self::push_not_sent`], saying whether the panel opens on it.
-    /// Everything that went wrong opens it, so the user is told without
-    /// having to look; what they asked for and got (a commit) is recorded
-    /// without interrupting them.
-    pub(super) fn add_not_sent(&mut self, row: NotSentRow, open: bool, cx: &mut Context<Self>) {
+    /// [`Self::push_not_sent`], saying whether Activity comes forward on
+    /// it. Everything that went wrong brings it forward, so the user is told
+    /// without having to look (never off the tab they are on for an agent's
+    /// run); what they asked for and got (a commit) is recorded without
+    /// interrupting them.
+    pub(super) fn add_not_sent(&mut self, mut row: NotSentRow, open: bool, cx: &mut Context<Self>) {
         // A table tab says what its load ran into in place of the grid
         // (TT12); these rows are the query tab's answer.
         if self.is_table_tab() {
             return;
         }
+        self.place_row(&mut row, cx);
         match self.not_sent.iter().position(|r| r.key == row.key) {
             Some(at) => self.not_sent[at] = row,
             None => self.not_sent.insert(0, row),
         }
-        if open {
-            self.docked_open = true;
+        if open && self.run_by.is_none() {
+            self.front_activity(cx);
         }
         cx.notify();
     }
 
-    /// Clears them (a new run starts, as `messages` is cleared).
+    /// Where the row sits in Activity, and when it was written.
+    fn place_row(&mut self, row: &mut NotSentRow, cx: &gpui_kit::App) {
+        row.anchor = StatementLog::try_global(cx).map_or(0, |log| log.read(cx).activity().last_seq());
+        row.at = chrono::Local::now().format("%H:%M:%S").to_string().into();
+    }
+
+    /// Clears them (a new run starts, as `messages` is cleared); Activity
+    /// keeps them.
     pub(super) fn clear_not_sent(&mut self) {
-        self.not_sent.clear();
+        let rows: Vec<_> = self.not_sent.drain(..).collect();
+        self.log.archive(rows);
     }
 
     /// The text of statement `ix` (0-based) as the editor holds it.
@@ -280,7 +307,8 @@ impl QueryTab {
                 Some(not_run(ix + 1, sql, why))
             })
             .collect();
-        for row in rows {
+        for mut row in rows {
+            self.place_row(&mut row, cx);
             match self.not_sent.iter().position(|r| r.key == row.key) {
                 Some(at) => self.not_sent[at] = row,
                 None => self.not_sent.push(row),
@@ -290,49 +318,10 @@ impl QueryTab {
         // callers interleave, and "Statement 5" above "Statement 3" would
         // reasonably be read as the order they were in.
         self.not_sent.sort_by_key(|r| statement_number(&r.key));
-        self.docked_open = true;
+        if self.run_by.is_none() {
+            self.front_activity(cx);
+        }
         cx.notify();
-    }
-
-    /// The tab's own rows, drawn above the Activity pane in the docked
-    /// panel. Their index continues past the pane's rows only in id terms:
-    /// they are their own list.
-    pub(super) fn render_not_sent(&self, cx: &mut Context<Self>) -> Vec<AnyElement> {
-        self.not_sent
-            .iter()
-            .enumerate()
-            .map(|(ix, row)| {
-                let mut ui = match row.kind {
-                    RowKind::NotSent => ActivityRunRow::not_sent(ix, row.tone, row.title.clone()),
-                    RowKind::Txn(ending) => ActivityRunRow::transaction(ix, ending, row.title.clone()),
-                };
-                // A committed transaction undid nothing, so it has nothing
-                // to say past its title: no empty line under it.
-                if !row.sentence.is_empty() {
-                    ui = ui.sentence(row.sentence.clone());
-                }
-                // Only a not-sent row has a statement to show or a "Not
-                // run" outcome; the component refuses both on a transaction
-                // row, so the kind decides here rather than being asserted
-                // there.
-                if row.kind == RowKind::NotSent {
-                    if let Some(sql) = &row.statement {
-                        ui = ui.statement(sql.clone());
-                    }
-                    if row.not_run {
-                        ui = ui.not_run();
-                    }
-                }
-                if let Some(act) = row.act {
-                    let (id, icon, label) = act.parts();
-                    let me = cx.entity().downgrade();
-                    ui = ui.action(format!("{id}-{ix}"), icon, label, move |_, window, cx| {
-                        _ = me.update(cx, |this, cx| this.reconnect(act.runs_again(), window, cx));
-                    });
-                }
-                ui.into_any_element()
-            })
-            .collect()
     }
 }
 

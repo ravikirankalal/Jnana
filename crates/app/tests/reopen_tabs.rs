@@ -247,11 +247,11 @@ fn quitting_keeps_untitled_text_of_open_connections_as_drafts(cx: &mut TestAppCo
             .map(|d| d.flatten().map(|f| f.path()).filter_map(|p| std::fs::read_to_string(&p).ok().map(|t| (p, t))).collect())
             .unwrap_or_default()
     };
-    ui.act(cx, |_, cx| ui.workspace.update(cx, |ws, cx| ws.keep_drafts_for_leaving(cx)));
+    ui.act(cx, |_, cx| _ = ui.workspace.update(cx, |ws, cx| ws.keep_drafts_for_leaving(cx)));
     let first: Vec<_> = read_drafts(&ui, cx).into_iter().filter(|(_, t)| *t == text).collect();
     assert_eq!(first.len(), 1, "written once");
     // A quit that was cancelled, then another: the draft is replaced, not doubled.
-    ui.act(cx, |_, cx| ui.workspace.update(cx, |ws, cx| ws.keep_drafts_for_leaving(cx)));
+    ui.act(cx, |_, cx| _ = ui.workspace.update(cx, |ws, cx| ws.keep_drafts_for_leaving(cx)));
     let second: Vec<_> = read_drafts(&ui, cx).into_iter().filter(|(_, t)| *t == text).collect();
     assert_eq!(second.len(), 1, "one draft per tab");
     assert!(!first[0].0.exists() || first[0].0 == second[0].0, "the first one is gone");

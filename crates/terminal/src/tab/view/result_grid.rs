@@ -16,16 +16,15 @@
 //!
 //! Not here: the grid's own behaviour (`jnana-query`), the printed result's
 //! surface and the other Show as forms (`view.rs`, `tab/show_as.rs`), the
-//! block's head and statement, the words of the no-rows line
-//! (`tab/words.rs`).
+//! block's head and statement, how the bar, the grid's box and the lines
+//! under it are drawn and the rows rule (`jnana_ui::system`, shared with a
+//! query tab's Activity).
 
-use gpui_kit::Role;
-use jnana_ui::system::{Caption, SegmentedChoice};
+use jnana_ui::system::{CappedLine, GridBox, NoRows, ResultBar, RowReveal, ShowAllLine};
 
 use super::*;
 use crate::block::ShowAs;
 use crate::grid_host::{MountedGrid, ResultGridFactory};
-use crate::tab::words::NO_RESULTS;
 
 /// Rows (Raw: lines) a result shows before its "Show all" line. There is no
 /// scrolling inside a block: the transcript's own is the only one.
@@ -35,9 +34,8 @@ pub(super) const RESULT_ROWS: usize = 10;
 /// larger result would cost every frame; past this the block says so
 /// (`result_capped`) and Open in grid has the rest.
 pub(super) const SHOW_ALL_LIMIT: usize = 500;
-/// The space above the no-rows line: what the block leaves under it, so the
-/// line is in the middle between the grid's header and the next block.
-const EMPTY_ABOVE: f32 = BLOCK_BOTTOM;
+/// The shared rule of a result's rows, at the Terminal's ten.
+const REVEAL: RowReveal = RowReveal { limit: RESULT_ROWS, cap: SHOW_ALL_LIMIT };
 
 impl TerminalTab {
     /// How the block's result shows now: a block left on the default Grid
@@ -55,7 +53,7 @@ impl TerminalTab {
     pub(super) fn rows_hidden(&self, block: &Block) -> Option<usize> {
         let rows = block.table.as_ref()?.rows.len();
         let shows_rows = matches!(self.result_view(block), ShowAs::Grid | ShowAs::Table);
-        (rows > RESULT_ROWS && shows_rows && !block.is_running() && !self.expanded_blocks.contains(&block.id)).then(|| rows - RESULT_ROWS)
+        REVEAL.hidden(rows, self.expanded_blocks.contains(&block.id)).filter(|_| shows_rows && !block.is_running())
     }
 
     /// What the "Show all" line says (its text, then its accessible label).
@@ -63,53 +61,26 @@ impl TerminalTab {
     /// more says exactly that and names the rows it will not draw; every
     /// other result (and Raw, which prints every line) says "all".
     pub(super) fn show_all_words(total: usize, hidden: usize, grid: bool) -> (String, String) {
-        if grid && total > SHOW_ALL_LIMIT {
-            let more = SHOW_ALL_LIMIT - RESULT_ROWS;
-            let left = total - SHOW_ALL_LIMIT;
-            (
-                format!("Show {SHOW_ALL_LIMIT} of {total} rows"),
-                format!("Show {SHOW_ALL_LIMIT} of {total} rows ({more} more); the other {left} are not shown here, Open in grid has all of them"),
-            )
-        } else {
-            (format!("Show all {total} rows"), format!("Show all {total} rows ({hidden} more)"))
-        }
+        REVEAL.show_all_words(total, hidden, grid, "Open in grid has all of them")
     }
 
     /// The last line of a limited result, on the text line and across the
     /// block: a real button; one click shows every row in place.
     pub(super) fn result_more(&self, block: &Block, hidden: usize, cx: &Context<Self>) -> AnyElement {
-        let theme = cx.theme();
         let id = block.id;
         let total = block.table.as_ref().map_or(0, |t| t.rows.len());
         let tab = cx.weak_entity();
-        let (text, aria) = Self::show_all_words(total, hidden, self.result_view(block) == ShowAs::Grid);
-        h_flex()
-            .id(SharedString::from(format!("terminal-block-show-all-{id}")))
-            .test_support()
-            .role(Role::Button)
-            .aria_label(aria)
-            .ml(rems(-1.))
-            .mr(rems(-1.))
-            .px_4()
-            .py(rems(0.3))
-            .items_center()
-            .gap_1p5()
-            .cursor_pointer()
-            .text_xs()
-            .text_color(theme.muted_foreground)
-            .hover(|s| s.text_color(theme.foreground))
-            .child(Icon::new(AppIcon::Expanded).small())
-            .child(text)
-            .on_click(move |_, _, cx| {
-                _ = tab.update(cx, |t, cx| t.expand_result(id, cx));
-            })
-            .into_any_element()
+        let words = Self::show_all_words(total, hidden, self.result_view(block) == ShowAs::Grid);
+        ShowAllLine::new(SharedString::from(format!("terminal-block-show-all-{id}")), words, move |_, _, cx| {
+            _ = tab.update(cx, |t, cx| t.expand_result(id, cx));
+        })
+        .into_any_element()
     }
 
     /// How many rows block `id`'s grid draws: the first [`RESULT_ROWS`], or
     /// after "Show all" up to [`SHOW_ALL_LIMIT`].
     pub(super) fn rows_drawn(&self, id: u64) -> usize {
-        if self.expanded_blocks.contains(&id) { SHOW_ALL_LIMIT } else { RESULT_ROWS }
+        REVEAL.drawn(self.expanded_blocks.contains(&id))
     }
 
     /// How many rows of a finished Grid result stay undrawn after "Show all":
@@ -119,32 +90,16 @@ impl TerminalTab {
     /// lines that stand in for an unmounted grid stop at the same row.
     pub(super) fn rows_cut(&self, block: &Block) -> Option<usize> {
         let rows = block.table.as_ref()?.rows.len();
-        (rows > SHOW_ALL_LIMIT && self.expanded_blocks.contains(&block.id) && !block.is_running() && self.result_view(block) == ShowAs::Grid)
-            .then(|| rows - SHOW_ALL_LIMIT)
+        REVEAL.cut(rows, self.expanded_blocks.contains(&block.id)).filter(|_| !block.is_running() && self.result_view(block) == ShowAs::Grid)
     }
 
     /// After "Show all" on a result of more than [`SHOW_ALL_LIMIT`] rows: the
     /// line that says the grid stops there, and where the rest is.
-    pub(super) fn result_capped(&self, block: &Block, cx: &Context<Self>) -> Option<AnyElement> {
+    pub(super) fn result_capped(&self, block: &Block) -> Option<AnyElement> {
         let cut = self.rows_cut(block)?;
         let rows = SHOW_ALL_LIMIT + cut;
-        let theme = cx.theme();
         let words = format!("Showing the first {SHOW_ALL_LIMIT} of {rows} rows; the other {cut} are not shown here. Select the block and choose Open in grid for all of them.");
-        Some(
-            h_flex()
-                .id(("terminal-block-capped", block.id))
-                .test_support()
-                .role(Role::Label)
-                .aria_label(words.clone())
-                .ml(rems(-1.))
-                .mr(rems(-1.))
-                .px_4()
-                .py(rems(0.3))
-                .text_xs()
-                .text_color(theme.muted_foreground)
-                .child(words)
-                .into_any_element(),
-        )
+        Some(CappedLine::new(("terminal-block-capped", block.id), words).into_any_element())
     }
 
     /// Shows every row of block `id` in place (its grid is built again with
@@ -222,7 +177,6 @@ impl TerminalTab {
     /// The thin bar under the statement, across the block: the row count and
     /// Grid | Raw.
     pub(super) fn result_bar(&self, block: &Block, cx: &Context<Self>) -> AnyElement {
-        let theme = cx.theme();
         let id = block.id;
         let grid = self.result_view(block) == ShowAs::Grid;
         let rows = block.table.as_ref().map_or(0, |t| t.rows.len());
@@ -231,32 +185,11 @@ impl TerminalTab {
             count = format!("{rows} rows · first {SHOW_ALL_LIMIT} shown, {cut} not");
         }
         let tab = cx.weak_entity();
-        h_flex()
-            .id(("terminal-block-result-bar", id))
-            .test_support()
-            .role(Role::Label)
-            .aria_label(format!("Result bar: {count}, shown as {}", if grid { "Grid" } else { "Raw" }))
-            .ml(rems(-1.))
-            .mr(rems(-1.))
-            .mt(rems(0.4))
-            .px_4()
-            .py_1()
-            .items_center()
-            .justify_between()
-            .child(
-                div()
-                    .id(("terminal-block-result-count", id))
-                    .test_support()
-                    .role(Role::Label)
-                    .aria_label(count.clone())
-                    .text_xs()
-                    .text_color(theme.muted_foreground)
-                    .child(count),
-            )
-            .child(SegmentedChoice::new(SharedString::from(format!("terminal-block-result-view-{id}")), if grid { 0 } else { 1 }, move |ix, _, cx| {
-                _ = tab.update(cx, |t, cx| t.choose_result_view(id, ix == 0, cx));
-            }).option("Grid").option("Raw"))
-            .into_any_element()
+        ResultBar::new(("terminal-block-result-bar", id), format!("terminal-block-result-view-{id}"), count, !grid, move |ix, _, cx| {
+            _ = tab.update(cx, |t, cx| t.choose_result_view(id, ix == 0, cx));
+        })
+        .count_id(("terminal-block-result-count", id))
+        .into_any_element()
     }
 
     /// The grid across the block's full width, as tall as the rows it shows
@@ -276,18 +209,7 @@ impl TerminalTab {
             self.refit.set(true);
         }
         let what = if shown < rows { format!("first {shown} of {rows} rows") } else { format!("{rows} row{}", if rows == 1 { "" } else { "s" }) };
-        div()
-            .id(("terminal-block-grid", id))
-            .test_support()
-            .role(Role::Label)
-            .aria_label(format!("Result grid, {what}, columns {names}"))
-            .relative()
-            .ml(rems(-1.))
-            .mr(rems(-1.))
-            .h(height)
-            .overflow_hidden()
-            .child(grid.element())
-            .into_any_element()
+        GridBox::new(("terminal-block-grid", id), format!("Result grid, {what}, columns {names}"), height, grid.element()).into_any_element()
     }
 
     /// The row under the grid's header when the result has no rows. It is a
@@ -298,14 +220,6 @@ impl TerminalTab {
     /// for a grid, already say it in the client's words (psql: "(0 rows)").
     pub(super) fn result_empty(&self, block: &Block) -> Option<AnyElement> {
         let no_rows = block.table.as_ref().is_some_and(|t| !t.is_empty() && t.rows.is_empty());
-        no_rows.then(|| {
-            h_flex()
-                .ml(rems(-1.))
-                .mr(rems(-1.))
-                .pt(rems(EMPTY_ABOVE))
-                .justify_center()
-                .child(Caption::new(format!("terminal-block-empty-{}", block.id), NO_RESULTS))
-                .into_any_element()
-        })
+        no_rows.then(|| NoRows::new(format!("terminal-block-empty-{}", block.id)).into_any_element())
     }
 }

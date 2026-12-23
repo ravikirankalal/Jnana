@@ -397,10 +397,9 @@ impl ResultsControls {
             .into_any_element()
     }
 
-    /// "+ Add row" under the rows in edit mode, then the paging line. A
-    /// table tab gives the line's `end` (its Activity toggle, Q22-7) and
-    /// always has the line.
-    pub fn render_below(&mut self, end: Option<AnyElement>, cx: &mut Context<Self>) -> AnyElement {
+    /// "+ Add row" under the rows in edit mode, then the paging line, which
+    /// is there whenever a grid is.
+    pub fn render_below(&mut self, cx: &mut Context<Self>) -> AnyElement {
         let add_row = self.editing.then(|| {
             h_flex()
                 .flex_none()
@@ -418,8 +417,7 @@ impl ResultsControls {
         let has_grid = self.grid().is_some();
         let grouped = has_grid && self.applied.group.is_some() && self.shown.as_ref().is_some_and(|s| s.from_table);
         let more = has_grid && self.shows_paging();
-        let always = end.is_some();
-        let paging = (more || grouped || always).then(|| {
+        let paging = has_grid.then(|| {
             let rows = self.grid().map(|g| g.read(cx).delegate().fetched_rows()).unwrap_or(0);
             // "4 groups · double-click one to see its rows" (Q22-4).
             let count = has_grid.then(|| {
@@ -459,7 +457,7 @@ impl ResultsControls {
                     )
                 }
             };
-            BottomLine::new().count(count).hint(hint).paging(paging).end(end)
+            BottomLine::new().count(count).hint(hint).paging(paging)
         });
         let note = self.render_agent_note(cx);
         v_flex().flex_none().w_full().children(note).children(add_row).children(paging).into_any_element()

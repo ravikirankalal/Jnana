@@ -21,6 +21,8 @@ mod frequently_opened;
 mod grid;
 mod import;
 mod layout_memory;
+mod leaving;
+mod menus;
 mod merge;
 mod palette;
 mod palette_focus;

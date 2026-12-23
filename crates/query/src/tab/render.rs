@@ -32,15 +32,6 @@ impl QueryTab {
             } else {
                 cx.propagate();
             }
-        } else if self.docked_open {
-            // The panel's header promises "Esc closes", and until phase 23's
-            // QA that was true only with the keyboard inside it — which it
-            // usually is not, since every row the tab writes opens the panel
-            // without taking focus. So a user following the hint cancelled
-            // their run instead. Now the first Esc closes the panel from
-            // anywhere in the tab and starts no cancel; the second, with the
-            // panel closed, cancels as it always did (the user's decision).
-            self.toggle_docked(window, cx);
         } else if self.waiting.is_some() {
             self.end_wait(cx);
         } else if self.running.is_some() || self.pending.is_some() {
@@ -88,28 +79,20 @@ impl Render for QueryTab {
         }
         let theme = cx.theme().clone();
         let rem = window.rem_size();
-        let raw = if self.output_kind == OutputKind::Results && self.raw { self.render_raw(window, cx) } else { None };
+        let front = self.activity_front;
+        let raw = if !front && self.output_kind == OutputKind::Results && self.raw { self.render_raw(window, cx) } else { None };
         let output = match self.output_kind {
+            _ if front => self.render_log(window, cx),
             OutputKind::Results => match raw {
                 Some(raw) => raw,
                 None => {
                     let body = self.render_results(cx).into_any_element();
-                    // The same lower pane as a table tab (phase 23): the
-                    // bottom line ends with this tab's Activity toggle, and
-                    // the panel docks between the grid and the line.
-                    let toggle = self.render_docked_toggle(window, cx);
-                    let panel = self.docked_panel(window, cx);
                     let stale = self.stale_rows();
                     let (above, below) = self.results_ui.update(cx, |c, cx| {
                         c.set_stale(stale);
-                        (c.render_above(cx), c.render_below(Some(toggle), cx))
+                        (c.render_above(cx), c.render_below(cx))
                     });
-                    v_flex()
-                        .size_full()
-                        .child(above)
-                        .child(div().flex_1().min_h_0().child(jnana_ui::docked_split("query-grid", body).panel(panel)))
-                        .child(below)
-                        .into_any_element()
+                    v_flex().size_full().child(above).child(div().flex_1().min_h_0().child(body)).child(below).into_any_element()
                 }
             },
             OutputKind::Plan => match &self.plan {

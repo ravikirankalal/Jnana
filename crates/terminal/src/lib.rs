@@ -33,6 +33,8 @@ use jnana_ui::actions::key_binding;
 
 pub use block::{Affected, Block, RanAs, BlockAgent, BlockName, CodeRunStep, CopyFormat, CopyPart, Line, LineKind, Mark, NameBy, RunBy, ShowAs, Table};
 pub use search::HistorySearch;
+/// The prompt's highlighting of a statement, shared with a tab's Activity.
+pub use tab::statement_styles;
 /// Test support: what a chosen whole query shows at the prompt.
 #[cfg(any(test, feature = "test-support"))]
 pub use tab::ReplaceShown;

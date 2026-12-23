@@ -229,10 +229,11 @@ async fn run_sql(
             let request = record::named(record::request(&title, token, q.file.clone()), q.name.as_ref(), reason);
             let (handle, done) = session.start_console_typed(text, typed.as_deref(), row_limit, request);
             let sent = Instant::now();
-            this.update(cx, |t, _| {
+            this.update(cx, |t, cx| {
                 if let Some(r) = t.running.as_mut().filter(|r| r.block == id) {
                     r.handle = Some(handle);
                     r.sent.get_or_insert(sent);
+                    cx.notify();
                 }
             })
             .ok()?;
@@ -246,7 +247,17 @@ async fn run_sql(
                 Err(_) => return Some(Flow::Stop),
             }
         }
-        None => simulated(this, text, cx).await?,
+        None => {
+            // A headless run's statement is sent too.
+            this.update(cx, |t, cx| {
+                if let Some(r) = t.running.as_mut().filter(|r| r.block == id) {
+                    r.sent.get_or_insert(Instant::now());
+                    cx.notify();
+                }
+            })
+            .ok()?;
+            simulated(this, text, cx).await?
+        }
     };
     let in_txn = session.as_ref().is_some_and(|s| s.snapshot().txn.is_some());
     match gated {

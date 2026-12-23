@@ -41,7 +41,7 @@ impl QueryTab {
         self.cancel_requests
     }
 
-    /// The tab's own rows in its docked Activity, as title and sentence —
+    /// The tab's own rows in its Activity, as title and sentence —
     /// what Messages used to hold (phase 23).
     pub fn not_sent_text_for_test(&self, _cx: &mut Context<Self>) -> Vec<String> {
         self.not_sent.iter().map(|r| format!("{} {}", r.title, r.sentence)).collect()

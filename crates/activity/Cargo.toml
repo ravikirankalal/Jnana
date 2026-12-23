@@ -1,6 +1,6 @@
 [package]
 name = "jnana-activity"
-description = "The Activity view: every statement sent to a server, by you or by Jnana."
+description = "What the statement log's entries say: server lines, one row per query, and the go-to-query action."
 version.workspace = true
 edition.workspace = true
 rust-version.workspace = true
@@ -10,15 +10,11 @@ license.workspace = true
 gpui-kit.workspace = true
 jnana-db.workspace = true
 jnana-ui = { path = "../ui" }
-anyhow.workspace = true
 uuid.workspace = true
-chrono.workspace = true
-serde_json.workspace = true
-jnana-connections = { path = "../connections" }
 
 [dev-dependencies]
-gpui-kit = { workspace = true, features = ["test-support"] }
-# A failed row's excerpt is tested against what the driver really writes
-# (`pg_error_for_test`, `ActivityEntry::failed_for_test`), never a
+chrono.workspace = true
+# A failed statement's excerpt is tested against what the driver really
+# writes (`pg_error_for_test`, `ActivityEntry::failed_for_test`), never a
 # hand-written error string (QA 24d).
 jnana-db = { workspace = true, features = ["test-support"] }

@@ -8,7 +8,6 @@ pub use accents::Accent;
 mod agent_source;
 pub mod agent_status;
 pub mod intent;
-pub mod panes;
 mod assets;
 mod brand;
 mod components;

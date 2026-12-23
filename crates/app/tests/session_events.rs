@@ -136,9 +136,9 @@ fn a_lost_transaction_says_what_the_server_undid(cx: &mut TestAppContext) {
     assert!(text.starts_with("shop (test) lost its session at "), "{text}");
     assert!(text.ends_with(", so its 3 writes (42 rows) are undone. Jnana reconnected; nothing has run since."), "{text}");
     ui.look(cx, |window, _| assert!(window.try_find("lost-strip-activity").is_some()));
-    // Phase 23: Activity is the tab's docked panel; the strip's link opens it.
+    // Activity is the output's first tab; the strip's link brings it forward.
     ui.click(cx, "lost-strip-activity");
-    assert!(tab.read_with(cx, |t, _| t.docked_open()), "the strip's Activity link opens the tab's Activity");
+    assert!(tab.read_with(cx, |t, _| t.activity_front()), "the strip's Activity link brings the tab's Activity forward");
 }
 
 #[gpui_kit::test]

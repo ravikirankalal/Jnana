@@ -22,19 +22,15 @@
 //!
 //! Not here: the statement, its result and the block's frame, selection and
 //! transaction line (`view.rs`), what the transaction state is
-//! (`block::txn_state`), the agent's details popover (`identity.rs`).
+//! (`block::txn_state`), the agent's details popover (`identity.rs`), how
+//! the head is drawn (`jnana_ui::system::BlockHead`, shared with a query
+//! tab's Activity).
 
 use gpui_kit::Role;
-use jnana_ui::{Accent, MarkKind, StateMark, YouMark, tabular_figures};
+use jnana_ui::system::{BlockHead, BlockOutcome, BlockTime, StatusWord, WhoMark};
+use jnana_ui::{MarkKind, StateMark, Tone as MarkTone, YouMark};
 
 use super::*;
-
-/// Font option B (approved 20 Dec 2026), as the board's `Faces::chosen`: the
-/// name Inter 0.875 rem semibold, the reason Inter 0.8125 rem, the times
-/// JetBrains Mono 0.6875 rem.
-const NAME_SIZE: f32 = 0.875;
-const REASON_SIZE: f32 = 0.8125;
-const TIME_SIZE: f32 = 0.6875;
 
 /// The outcome icon, its word (hover) and what assistive tech hears.
 struct Outcome {
@@ -65,105 +61,65 @@ impl TerminalTab {
         let has_who = who.is_some();
         let (title, reason) = self.head_words(block, by);
         let renaming = self.renaming.as_ref().filter(|(b, ..)| *b == id);
-        let middle = match renaming {
-            Some((_, field, _)) => h_flex()
-                .flex_1()
-                .min_w_0()
-                .gap_2()
-                .items_center()
-                .child(div().w(rems(20.)).min_w_0().child(Input::new(field).xsmall()))
-                .child(
-                    Button::new(("terminal-name-jnana", id as usize))
-                        .ghost()
-                        .xsmall()
-                        .label("Let Jnana name it")
-                        .on_click(cx.listener(move |this, _, window, cx| {
-                            this.renaming = None;
-                            this.rename_block(id, None, cx);
-                            this.focus_prompt(window, cx);
-                        })),
-                ),
-            None => {
-                let name = title.clone().map(|t| {
-                    div()
-                        .id(("terminal-block-title", id))
-                        .test_support()
-                        .role(Role::Label)
-                        .aria_label(t.clone())
-                        .flex_none()
-                        .max_w_full()
-                        .truncate()
-                        .text_color(theme.foreground)
-                        .font_family(UI_FACE)
-                        .text_size(rems(NAME_SIZE))
-                        .font_weight(FontWeight::SEMIBOLD)
-                        .child(t)
-                });
-                h_flex()
-                    .flex_1()
-                    .min_w_0()
-                    .overflow_hidden()
-                    .gap(rems(0.8))
-                    .whitespace_nowrap()
-                    .children(name)
-                    .children(reason.map(|r| div().min_w_0().truncate().font_family(UI_FACE).text_size(rems(REASON_SIZE)).text_color(theme.muted_foreground).child(r)))
+        let mut head = BlockHead::new(("terminal-block-head", id));
+        if let Some(who) = who {
+            head = head.who(who);
+        }
+        match renaming {
+            Some((_, field, _)) => {
+                head = head.editing(
+                    h_flex()
+                        .flex_1()
+                        .min_w_0()
+                        .gap_2()
+                        .items_center()
+                        .child(div().w(rems(20.)).min_w_0().child(Input::new(field).xsmall()))
+                        .child(
+                            Button::new(("terminal-name-jnana", id as usize))
+                                .ghost()
+                                .xsmall()
+                                .label("Let Jnana name it")
+                                .on_click(cx.listener(move |this, _, window, cx| {
+                                    this.renaming = None;
+                                    this.rename_block(id, None, cx);
+                                    this.focus_prompt(window, cx);
+                                })),
+                        ),
+                );
             }
-        };
+            None => {
+                if let Some(t) = title.clone() {
+                    head = head.name(("terminal-block-title", id), t);
+                }
+                if let Some(r) = reason {
+                    head = head.reason(None, r);
+                }
+            }
+        }
         // Rename stays beside the right edge for your own named statements.
-        let rename = (by == RunBy::You && title.is_some() && renaming.is_none()).then(|| {
-            Button::new(("terminal-name-rename", id as usize)).ghost().xsmall().text_color(theme.muted_foreground).child("Rename").on_click(cx.listener(move |this, _, window, cx| {
-                cx.stop_propagation();
-                this.start_rename(id, window, cx);
-            }))
+        if by == RunBy::You && title.is_some() && renaming.is_none() {
+            head = head.command(Button::new(("terminal-name-rename", id as usize)).ghost().xsmall().text_color(theme.muted_foreground).child("Rename").on_click(cx.listener(
+                move |this, _, window, cx| {
+                    cx.stop_propagation();
+                    this.start_rename(id, window, cx);
+                },
+            )));
+        }
+        if let Some(at) = block.finished {
+            head = head.time(BlockTime::finished(("terminal-block-at", id), at.format("%H:%M:%S").to_string()));
+        }
+        if let Some(took) = self.time_taken(block) {
+            head = head.time(took);
+        }
+        head = head.outcome(match self.block_outcome(ix, block, cx) {
+            Some(Outcome { kind, tip, said }) => BlockOutcome::new(("terminal-block-state", id), kind, tip, said),
+            None => BlockOutcome::none(),
         });
-        let at = block.finished.map(|at| {
-            let said = at.format("%H:%M:%S").to_string();
-            div()
-                .id(("terminal-block-at", id))
-                .test_support()
-                .role(Role::Label)
-                .aria_label(format!("finished at {said}"))
-                .flex_none()
-                .font_family(MONO_FACE)
-                .text_size(rems(TIME_SIZE))
-                .font_features(tabular_figures())
-                .text_color(theme.muted_foreground)
-                .child(said)
-        });
-        let outcome = self.block_outcome(ix, block, cx);
-        let first = prose_text(h_flex(), theme)
-            .id(("terminal-block-head", id))
-            .test_support()
-            .w_full()
-            .min_w_0()
-            .items_center()
-            .gap_1()
-            // The icon line: the who mark, the statement's ❯ and the result's
-            // left edge stand on it. The column is kept without a mark, so
-            // the name always starts on the text line.
-            .child(div().flex_none().min_w(rems(1.)).flex().justify_center().children(who))
-            .child(middle)
-            .children(rename)
-            .children(at)
-            .children(self.time_taken(block, cx))
-            .child(match outcome {
-                Some(Outcome { kind, tip, said }) => div()
-                    .id(("terminal-block-state", id))
-                    .test_support()
-                    .role(Role::Image)
-                    .aria_label(said)
-                    .flex_none()
-                    .tooltip(move |window, cx| gpui_kit::component::tooltip::Tooltip::new(tip.clone()).build(window, cx))
-                    .child(StateMark::new(kind).tight())
-                    .into_any_element(),
-                // Nothing to say yet: a filler keeps the last item an icon.
-                None => StateMark::new(MarkKind::Filler).tight().into_any_element(),
-            });
         // The second line: the step, what you decided, and a card waiting.
         let step = if has_who && matches!(by, RunBy::Agent | RunBy::Assisted) { self.step_link(block, cx) } else { None };
         let decided = block.decided.clone().map(|d| {
-            let ink = if block.mark == Mark::Cancelled && d.starts_with(super::super::approval::DENIED_WORD) { theme.danger } else { theme.muted_foreground };
-            div().id(("terminal-block-decided", id)).test_support().role(Role::Label).aria_label(d.clone()).flex_none().text_color(ink).font_weight(FontWeight::MEDIUM).child(d)
+            let tone = if block.mark == Mark::Cancelled && d.starts_with(super::super::approval::DENIED_WORD) { MarkTone::Danger } else { MarkTone::Muted };
+            StatusWord::new(("terminal-block-decided", id), d, tone)
         });
         // Its outcome already is Waiting for you when the card asks about
         // this very statement (it hasn't run): never the line twice.
@@ -176,22 +132,16 @@ impl TerminalTab {
                 .aria_label("Waiting for you")
                 .child(StateMark::new(MarkKind::Waiting).with_word("Waiting for you", theme.warning))
         });
-        let second = (step.is_some() || decided.is_some() || waiting.is_some()).then(|| {
-            meta_text(h_flex(), theme)
-                .w_full()
-                .min_w_0()
-                .items_center()
-                .gap(rems(0.8))
-                .whitespace_nowrap()
-                .overflow_hidden()
-                .text_color(theme.muted_foreground)
-                // Starts on the text line: the 1 rem column and its gap.
-                .pl(rems(1.25))
-                .children(step)
-                .children(decided)
-                .children(waiting)
-        });
-        v_flex().w_full().min_w_0().gap(rems(0.1333)).child(first).children(second).into_any_element()
+        if let Some(step) = step {
+            head = head.second(step);
+        }
+        if let Some(decided) = decided {
+            head = head.second(decided);
+        }
+        if let Some(waiting) = waiting {
+            head = head.second(waiting);
+        }
+        head.into_any_element()
     }
 
     /// Who ran it, as a bare mark: the person's, the agent's (it opens
@@ -202,9 +152,7 @@ impl TerminalTab {
     /// The bare You and Agent marks sit in a wrapper the tree reads
     /// (`terminal-block-who-<id>`, an image named "You" / the agent).
     pub(super) fn who_mark(&self, block: &Block, by: RunBy, _kinds: bool, cx: &Context<Self>) -> Option<AnyElement> {
-        let named = |label: String, mark: AnyElement| {
-            div().id(("terminal-block-who", block.id)).test_support().role(Role::Image).aria_label(label).flex_none().child(mark).into_any_element()
-        };
+        let named = |label: String, mark: AnyElement| WhoMark::new(("terminal-block-who", block.id), label, mark).into_any_element();
         // 17i, Run 7 (B2): the registered name the block was made under
         // ("RaviBot"), a guest's included, never the program's.
         let name = block
@@ -289,13 +237,12 @@ impl TerminalTab {
     /// waited, with the server's own time and where the rest went in its
     /// tooltip (Run 8). While it runs or waits on your transaction it is the
     /// ticking clock.
-    fn time_taken(&self, block: &Block, cx: &Context<Self>) -> Option<AnyElement> {
-        let time = Accent::RunTime.color(cx);
+    fn time_taken(&self, block: &Block) -> Option<BlockTime> {
         let text = |id: &'static str, said: String, tip: Option<String>, shown: String| {
-            let d = div().id((id, block.id)).test_support().role(Role::Label).aria_label(said).flex_none().font_family(MONO_FACE).text_size(rems(TIME_SIZE)).font_features(tabular_figures()).text_color(time).child(shown);
+            let time = BlockTime::taken((id, block.id), shown).said(said);
             match tip {
-                Some(tip) => d.tooltip(move |window, cx| gpui_kit::component::tooltip::Tooltip::new(tip.clone()).build(window, cx)).into_any_element(),
-                None => d.into_any_element(),
+                Some(tip) => time.tip(tip),
+                None => time,
             }
         };
         if block.mark == Mark::Running {

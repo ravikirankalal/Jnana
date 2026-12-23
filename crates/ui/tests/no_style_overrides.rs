@@ -156,9 +156,30 @@ const COMPONENTS: &[(&str, &[&str])] = &[
     // Phase 29, board "result-activity": a log block and the output's tabs.
     (
         "LogBlock::new",
-        &["by", "name", "reason", "finished", "took", "outcome", "note", "running", "line", "error_line", "rows", "grid", "row_limit", "show_all", "unsent", "selected", "on_select", "action"],
+        &[
+            "by", "who", "styles", "name", "reason", "finished", "took", "outcome", "note", "running", "line", "error_line", "scroll", "rows", "grid", "raw_line", "row_limit",
+            "show_all", "capped", "unsent", "selected", "on_select", "offer", "action",
+        ],
     ),
-    ("ResultTabs::new", &["statements", "running", "failed", "result", "trailing"]),
+    // The parts a log block is drawn from, shared with the Terminal.
+    ("BlockFrame::new", &["selected", "on_select", "menu", "beside", "head", "content", "faded", "after", "commands"]),
+    ("BlockHead::new", &["who", "name", "reason", "editing", "command", "time", "outcome", "second"]),
+    ("BlockTime::finished", &["said", "tip"]),
+    ("BlockTime::taken", &["said", "tip"]),
+    ("BlockOutcome::new", &[]),
+    ("BlockOutcome::none", &[]),
+    ("WhoMark::new", &[]),
+    ("StatusWord::new", &[]),
+    ("BlockLine::new", &["indented", "labelled"]),
+    ("StatementLines::new", &["labelled"]),
+    ("ResultBar::new", &["count_id"]),
+    ("GridBox::new", &[]),
+    ("NoRows::new", &[]),
+    ("ShowAllLine::new", &[]),
+    ("CappedLine::new", &[]),
+    ("OutputSurface::new", &["lines", "more", "copy", "said_as", "cancelled", "wide", "prose", "on_scroll"]),
+    ("BlockCommands::new", &["command"]),
+    ("ResultTabs::new", &["statements", "running", "failed", "result", "view", "trailing"]),
 ];
 
 /// Chaining these is always fine on any component: they turn it into an

@@ -619,6 +619,11 @@ impl Transactions {
         self.busy.contains_key(&connection)
     }
 
+    /// Whether any connection's commit or rollback is in flight.
+    pub fn any_busy(&self) -> bool {
+        !self.busy.is_empty()
+    }
+
     /// Follows Connections' projection of each session: the only way
     /// transaction state enters the UI.
     fn on_connections_event(&mut self, connections: &Entity<ConnectionRegistry>, event: &RegistryEvent, cx: &mut Context<Self>) {

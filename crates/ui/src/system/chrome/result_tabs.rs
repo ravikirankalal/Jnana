@@ -29,7 +29,8 @@ pub struct ResultTabs {
     statements: usize,
     running: bool,
     failed: bool,
-    results: Vec<(SharedString, usize)>,
+    /// Name and rows (`None`: a view without rows, the plan).
+    results: Vec<(SharedString, Option<usize>)>,
     trailing: Option<AnyElement>,
     on_select: OnSelect,
 }
@@ -61,7 +62,13 @@ impl ResultTabs {
 
     /// A result set: its name and how many rows it has.
     pub fn result(mut self, name: impl Into<SharedString>, rows: usize) -> Self {
-        self.results.push((name.into(), rows));
+        self.results.push((name.into(), Some(rows)));
+        self
+    }
+
+    /// A tab after the results that counts nothing (the plan).
+    pub fn view(mut self, name: impl Into<SharedString>) -> Self {
+        self.results.push((name.into(), None));
         self
     }
 
@@ -87,7 +94,10 @@ impl RenderOnce for ResultTabs {
             activity_name.push_str(&format!(", {word}"));
         }
         let names: Vec<String> = std::iter::once(activity_name.clone())
-            .chain(self.results.iter().map(|(name, rows)| format!("{name}, {rows} row{}", if *rows == 1 { "" } else { "s" })))
+            .chain(self.results.iter().map(|(name, rows)| match rows {
+                Some(rows) => format!("{name}, {rows} row{}", if *rows == 1 { "" } else { "s" }),
+                None => name.to_string(),
+            }))
             .collect();
         let chosen = names.get(self.selected).cloned().unwrap_or_default();
         let said = format!("{chosen} selected, of {}", names.join("; "));
@@ -112,10 +122,10 @@ impl RenderOnce for ResultTabs {
         let selected = self.selected;
         let results = TabBar::new(SharedString::from(format!("{id}-results")))
             .w_full()
-            .when(selected > 0, |bar| bar.selected_index(selected - 1))
+            .when(selected > 0 && selected <= self.results.len(), |bar| bar.selected_index(selected - 1))
             .on_click(move |ix, window, cx| on_result(*ix + 1, window, cx))
             .children(self.results.iter().zip(names.iter().skip(1)).map(|((name, rows), said)| {
-                Tab::new().aria_label(said.clone()).suffix(h_flex().gap_1p5().items_center().px_2().child(div().max_w(rems(14.)).truncate().text_sm().child(name.clone())).child(count(*rows)))
+                Tab::new().aria_label(said.clone()).suffix(h_flex().gap_1p5().items_center().px_2().child(div().max_w(rems(14.)).truncate().text_sm().child(name.clone())).children(rows.map(&count)))
             }))
             .when_some(self.trailing, |bar, trailing| bar.suffix(trailing));
 

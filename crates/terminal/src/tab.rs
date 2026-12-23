@@ -75,6 +75,7 @@ pub(crate) use collab::sql_key;
 pub(crate) use suggest_ui::{Mode as PromptMode, mode as prompt_mode};
 #[cfg(any(test, feature = "test-support"))]
 pub use suggest_ui::ReplaceShown;
+pub use view::statement_styles;
 
 use std::cell::RefCell;
 use std::collections::{HashMap, VecDeque};
@@ -636,6 +637,10 @@ impl TerminalTab {
             e.lsp_mut().completion_provider = Some(Rc::new(crate::complete::TerminalCompletions::new(weak)));
         });
         let saved = store::load(id, cx);
+        // What was typed and not run when Jnana last quit (phase 30).
+        if let Some(input) = saved.input.clone() {
+            editor.update(cx, |e, cx| e.set_value(input, window, cx));
+        }
         // A new terminal starts from Preferences › Terminal for its engine;
         // a restored one comes back with the settings it had (#76).
         let mut console = Console::new_with(engine, jnana_ui::AppPrefs::global(cx).prefs().terminal.for_engine(engine));
@@ -840,6 +845,13 @@ impl TerminalTab {
 
     pub fn is_running(&self) -> bool {
         self.running.is_some()
+    }
+
+    /// Whether the running block's statement has been handed to the server:
+    /// not while it waits for the connection to open (a password, say) or
+    /// for an answer to Jnana's question.
+    pub fn statement_in_flight(&self) -> bool {
+        self.confirm.is_none() && self.running.as_ref().is_some_and(|r| r.sent.is_some())
     }
 
     /// The app's word on block `block`'s running statement (an agent's):
@@ -1123,7 +1135,7 @@ impl TerminalTab {
 
     /// Headless tests: the running statement started `by` earlier (its
     /// clock reads the wall clock, which tests don't move).
-    #[cfg(feature = "test-support")]
+    #[cfg(any(test, feature = "test-support"))]
     pub fn age_running_for_test(&mut self, by: Duration) {
         if let Some(r) = self.running.as_mut() {
             r.started = r.started.checked_sub(by).unwrap_or(r.started);

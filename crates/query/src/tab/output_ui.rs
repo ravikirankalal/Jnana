@@ -1,5 +1,5 @@
-//! The output area's own drawing: the output bar (Results / Plan tabs, the
-//! run's status, the panel controls), the receipt with its Raw / Copy /
+//! The output area's own drawing: the output bar (the row of tabs of
+//! [`super::output_tabs`], the run's status, the panel controls), the receipt with its Raw / Copy /
 //! Export commands, the Raw view, the results body and the start commands of
 //! a fresh tab.
 //!
@@ -9,16 +9,12 @@
 use super::*;
 
 impl QueryTab {
-    pub(super) fn render_output_bar(&self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+    pub(super) fn render_output_bar(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let theme = cx.theme().clone();
-        // The Messages and Activity badge counts are gone with their tabs
-        // (phase 23); the Activity count now rides on the bottom line's
-        // toggle, where the panel it counts actually is.
-        let selected = match self.output_kind {
-            OutputKind::Results => 0,
-            OutputKind::Plan => 1,
-        };
-        let entity = cx.entity().downgrade();
+        let tabs = self.result_tabs(cx);
+        // The receipt and find belong to a result: not while Activity is in
+        // front.
+        let results = !self.activity_front && self.output_kind == OutputKind::Results;
         let waiting = self.render_waiting_status(cx);
         let status = match &self.running {
             _ if waiting.is_some() => waiting,
@@ -26,36 +22,19 @@ impl QueryTab {
             None if self.explaining.is_some() => Some(
                 div().text_xs().text_color(theme.muted_foreground).child("Explaining…").into_any_element(),
             ),
-            None if self.output_kind == OutputKind::Results => self.render_receipt(cx).map(|r| r.into_any_element()),
-            None if self.output_kind == OutputKind::Plan => self.render_plan_receipt(cx).map(|r| r.into_any_element()),
+            None if results => self.render_receipt(cx).map(|r| r.into_any_element()),
+            None if !self.activity_front && self.output_kind == OutputKind::Plan => self.render_plan_receipt(cx).map(|r| r.into_any_element()),
             None => None,
         };
-        // The same tab bar as the query tabs above: full width, one hairline.
-        TabBar::new("output-kind")
-            .w_full()
-            .selected_index(selected)
-            .child(Tab::new().label("Results"))
-            // Messages and Activity are gone (phase 23): what the server
-            // said sits under its own run in the docked panel, and that
-            // panel is this tab's Activity. Plan still needs a tab of its
-            // own, so Results keeps one as the way back to it.
-            .when(self.plan.is_some(), |bar| bar.child(Tab::new().label("Plan")))
-            .on_click(move |ix, _, cx| {
-                let kind = match ix {
-                    0 => OutputKind::Results,
-                    _ => OutputKind::Plan,
-                };
-                _ = entity.update(cx, |this, cx| this.set_output_kind(kind, cx));
-            })
-            .suffix(
-                h_flex()
-                    .gap_1()
-                    .px_1p5()
-                    .items_center()
-                    .when(self.output_kind == OutputKind::Results, |this| this.child(self.results_ui.read(cx).find_bar().clone()))
-                    .children(status)
-                    .child(self.render_panel_controls(cx)),
-            )
+        tabs.trailing(
+            h_flex()
+                .gap_1()
+                .px_1p5()
+                .items_center()
+                .when(results, |this| this.child(self.results_ui.read(cx).find_bar().clone()))
+                .children(status)
+                .child(self.render_panel_controls(cx)),
+        )
     }
 
     /// The panel's options ("⋯": where it docks), then maximize (or restore)
@@ -451,6 +430,8 @@ impl QueryTab {
                     .test_support()
                     .key_context(RESULTS_CONTEXT)
                     .on_action(cx.listener(Self::copy_cell))
+                    // The menu bar's Edit › Copy (phase 30).
+                    .on_action(cx.listener(|this, _: &gpui_kit::component::input::Copy, window, cx| this.copy_cell(&CopyCell, window, cx)))
                     .on_action(cx.listener(Self::copy_row))
                     .on_action(cx.listener(Self::toggle_pin_column))
                     .on_action(cx.listener(|this, _: &jnana_ui::actions::FindInResults, window, cx| {
@@ -487,7 +468,7 @@ impl QueryTab {
                 "output-outcome",
                 AppIcon::Error,
                 jnana_ui::system::Tone::Danger,
-                "The statement failed. The server’s words are on its row in Activity, below.",
+                "The statement failed. The server’s words are on its row in Activity.",
             )
             .into_any_element(),
             OutputBody::Pending => loading_state("output-waiting", "Waiting for the server…").into_any_element(),

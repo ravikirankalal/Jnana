@@ -1,0 +1,292 @@
+//! What a tab's Activity holds (phase 29): the statement log's entries of
+//! this tab's runs, the tab's own unsent and transaction rows, and the rows
+//! each result returned, assembled oldest first into blocks.
+//!
+//! "This tab's" entries are every statement a run the tab started sent: the
+//! user's and an agent's runs, paging, grid edits, and Jnana's own
+//! statements around them. Each run's request carries the tab's tag
+//! ([`QueryTab::activity_tag`]) and the log keeps it on every row. The log
+//! keeps outcomes as words, never rows, so the tab keeps each result's first
+//! rows itself, in memory, gone with the tab.
+//!
+//! Not here: drawing the blocks ([`super::log_ui`]), what was never sent
+//! ([`super::not_sent`]), the log itself (`jnana_connections`).
+
+use std::cell::RefCell;
+use std::collections::{BTreeMap, HashMap, HashSet, VecDeque};
+use std::rc::Rc;
+
+use gpui_kit::{App, Context, EntityId, FocusHandle, ScrollHandle, Subscription};
+use jnana_activity::groups::Own;
+use jnana_connections::{LogEvent, StatementLog};
+use jnana_db::{ActivityEntry, Origin, TxnId};
+use jnana_terminal::grid_host::MountedGrid;
+use jnana_ui::system::TxnEnding;
+
+use super::not_sent::NotSentRow;
+use super::{OutputBody, QueryTab};
+
+/// Statements a tab's Activity keeps.
+const KEPT_ENTRIES: usize = 500;
+/// Results whose rows are kept (older blocks keep their words).
+const KEPT_RESULTS: usize = 50;
+/// Rows kept of each result.
+pub(super) const KEPT_ROWS: usize = 500;
+/// Rows of earlier runs that were never sent.
+const KEPT_PAST: usize = 200;
+
+/// How each transaction this tab saw ended. The tab writes it when the news
+/// arrives; a block reads it while drawing, so there is one copy of the fact.
+pub(super) type TxnEndings = Rc<RefCell<HashMap<TxnId, TxnEnding>>>;
+
+/// The first rows of one result.
+pub(super) struct KeptResult {
+    pub(super) columns: Vec<jnana_db::Column>,
+    pub(super) cells: Vec<Option<Box<str>>>,
+    /// Rows the result had, kept or not.
+    pub(super) total: usize,
+}
+
+/// A result waiting for its log entry to be read.
+struct Pending {
+    /// The log's last entry before its run.
+    since: u64,
+    sql: String,
+    rows: KeptResult,
+}
+
+/// A block's identity, stable across draws.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub(super) enum Key {
+    /// A statement of the log.
+    Entry(u64),
+    /// Jnana's own statements folded, by the first of them.
+    Reads(u64),
+    /// A row never sent: where it sits and its key.
+    Unsent(u64, String),
+}
+
+/// One block, oldest first.
+pub(super) enum Block<'a> {
+    Entry(&'a ActivityEntry),
+    /// Jnana's own statements while folded.
+    Reads(Vec<&'a ActivityEntry>),
+    /// `current`: the row's index among the newest run's own rows.
+    Unsent { row: &'a NotSentRow, current: Option<usize> },
+}
+
+impl Block<'_> {
+    pub(super) fn key(&self) -> Key {
+        match self {
+            Block::Entry(e) => Key::Entry(e.seq),
+            Block::Reads(list) => Key::Reads(list[0].seq),
+            Block::Unsent { row, .. } => Key::Unsent(row.anchor, row.key.to_string()),
+        }
+    }
+}
+
+/// The state of a tab's Activity.
+pub(super) struct TabLog {
+    /// Oldest first.
+    entries: VecDeque<ActivityEntry>,
+    /// The last log entry read.
+    cursor: u64,
+    /// The log's last entry when the current run began.
+    pub(super) run_since: u64,
+    /// The grids of the current run whose rows are kept already.
+    kept_grids: HashSet<EntityId>,
+    pending: Vec<Pending>,
+    pub(super) results: BTreeMap<u64, KeptResult>,
+    /// The grids the blocks draw, made when first drawn.
+    pub(super) grids: HashMap<u64, MountedGrid>,
+    /// A grid drew past its box this frame: draw once more.
+    pub(super) refit: std::cell::Cell<bool>,
+    /// Results opened past their first rows.
+    pub(super) opened: HashSet<u64>,
+    /// Results shown as text.
+    pub(super) raw: HashSet<u64>,
+    /// Folds of Jnana's own statements the user opened, by their first one.
+    pub(super) reads_open: HashSet<u64>,
+    /// Unsent rows of earlier runs.
+    past: VecDeque<NotSentRow>,
+    pub(super) selected: Option<Key>,
+    pub(super) focus: FocusHandle,
+    pub(super) scroll: ScrollHandle,
+    /// How many blocks were last drawn: a new one scrolls to the end.
+    pub(super) drawn: usize,
+    pub(super) find: Option<super::log_ui::Find>,
+    pub(super) endings: TxnEndings,
+    pub(super) _subscription: Option<Subscription>,
+}
+
+impl TabLog {
+    pub(super) fn new(cx: &mut Context<QueryTab>) -> Self {
+        // Bare test apps have no log; a tab then has its own rows alone.
+        let subscription = StatementLog::try_global(cx).map(|log| {
+            cx.subscribe(&log, |this, _, event: &LogEvent, cx| {
+                match event {
+                    LogEvent::Cleared => this.log.clear(),
+                    LogEvent::Appended { .. } => {}
+                }
+                this.sync_log(cx);
+                cx.notify();
+            })
+        });
+        Self {
+            entries: VecDeque::new(),
+            cursor: 0,
+            run_since: 0,
+            kept_grids: HashSet::new(),
+            pending: Vec::new(),
+            results: BTreeMap::new(),
+            grids: HashMap::new(),
+            refit: Default::default(),
+            opened: HashSet::new(),
+            raw: HashSet::new(),
+            reads_open: HashSet::new(),
+            past: VecDeque::new(),
+            selected: None,
+            focus: cx.focus_handle(),
+            scroll: ScrollHandle::new(),
+            drawn: 0,
+            find: None,
+            endings: Default::default(),
+            _subscription: subscription,
+        }
+    }
+
+    fn clear(&mut self) {
+        self.entries.clear();
+        self.pending.clear();
+        self.results.clear();
+        self.grids.clear();
+        self.past.clear();
+        self.selected = None;
+    }
+
+    /// A row of the run that just ended moves to the history of the log.
+    pub(super) fn archive(&mut self, rows: impl IntoIterator<Item = NotSentRow>) {
+        for mut row in rows {
+            // Nothing of an earlier run is offered again from here.
+            row.act = None;
+            self.past.push_back(row);
+        }
+        while self.past.len() > KEPT_PAST {
+            self.past.pop_front();
+        }
+    }
+
+    /// The blocks, oldest first: entries and unsent rows in the order they
+    /// happened, Jnana's own statements folded unless `show_reads` (a failed
+    /// one is never folded).
+    pub(super) fn blocks<'a>(&'a self, current: &'a [NotSentRow], show_reads: bool) -> Vec<Block<'a>> {
+        let mut rows: Vec<(&NotSentRow, Option<usize>)> =
+            self.past.iter().map(|r| (r, None)).chain(current.iter().enumerate().map(|(ix, r)| (r, Some(ix)))).collect();
+        // Stable: rows added at the same point keep the tab's order.
+        rows.sort_by_key(|(r, _)| r.anchor);
+        let mut rows = rows.into_iter().peekable();
+        let mut out: Vec<Block<'a>> = Vec::new();
+        let folds = |e: &ActivityEntry| !show_reads && e.origin == Origin::Internal && e.status.is_ok();
+        for e in &self.entries {
+            while let Some((row, current)) = rows.next_if(|(r, _)| r.anchor < e.seq) {
+                out.push(Block::Unsent { row, current });
+            }
+            if folds(e) && !self.reads_open.contains(&e.seq) {
+                match out.last_mut() {
+                    Some(Block::Reads(list)) if Own::heading_for(list[0]) == Own::heading_for(e) => list.push(e),
+                    _ => out.push(Block::Reads(vec![e])),
+                }
+            } else {
+                out.push(Block::Entry(e));
+            }
+        }
+        out.extend(rows.map(|(row, current)| Block::Unsent { row, current }));
+        out
+    }
+
+    fn resolve(&mut self) {
+        let mut waiting = Vec::new();
+        for p in std::mem::take(&mut self.pending) {
+            let found = self.entries.iter().find(|e| e.seq > p.since && !self.results.contains_key(&e.seq) && same_statement(&e.sql, &p.sql));
+            match found {
+                Some(e) => {
+                    self.results.insert(e.seq, p.rows);
+                }
+                None => waiting.push(p),
+            }
+        }
+        let over = waiting.len().saturating_sub(KEPT_RESULTS);
+        waiting.drain(..over);
+        self.pending = waiting;
+        while self.results.len() > KEPT_RESULTS {
+            if let Some((seq, _)) = self.results.pop_first() {
+                self.grids.remove(&seq);
+            }
+        }
+    }
+}
+
+/// Whether the log's statement is the one a result came from.
+fn same_statement(logged: &str, ran: &str) -> bool {
+    let trim = |s: &str| s.trim().trim_end_matches(';').trim_end().to_string();
+    trim(logged) == trim(ran)
+}
+
+impl QueryTab {
+    /// The tag every run of this tab carries into Activity.
+    pub fn activity_tag(&self) -> u64 {
+        self.me.as_u64()
+    }
+
+    /// A transaction this tab's runs wrote in has ended: its blocks say so,
+    /// matched by the transaction itself, never by SQL text or time.
+    pub(super) fn mark_txn_ended(&mut self, txn: TxnId, ending: TxnEnding, cx: &mut Context<Self>) {
+        self.log.endings.borrow_mut().insert(txn, ending);
+        cx.notify();
+    }
+
+    /// How the transaction `e` ran in ended, if this tab saw it end.
+    pub fn txn_ending_of(&self, e: &ActivityEntry) -> Option<TxnEnding> {
+        e.txn.and_then(|txn| self.log.endings.borrow().get(&txn).copied())
+    }
+
+    /// The log's last entry now: what a run's entries come after.
+    pub(super) fn mark_run_start(&mut self, cx: &App) {
+        self.log.run_since = StatementLog::try_global(cx).map_or(0, |log| log.read(cx).activity().last_seq());
+    }
+
+    /// Reads what the log has that the tab has not.
+    pub(super) fn sync_log(&mut self, cx: &App) {
+        let Some(log) = StatementLog::try_global(cx) else { return };
+        let log = log.read(cx).activity().clone();
+        let tag = self.activity_tag();
+        let fresh = log.since(self.log.cursor);
+        self.log.cursor = log.last_seq();
+        self.log.entries.extend(fresh.into_iter().filter(|e| e.tab == Some(tag)));
+        while self.log.entries.len() > KEPT_ENTRIES {
+            self.log.entries.pop_front();
+        }
+        self.log.resolve();
+    }
+
+    /// Keeps the first rows of each result the run returned.
+    pub(super) fn keep_results(&mut self, cx: &App) {
+        for output in &self.outputs {
+            let OutputBody::Rows(table) = &output.body else { continue };
+            if !self.log.kept_grids.insert(table.entity_id()) {
+                continue;
+            }
+            let (columns, cells, total) = table.read(cx).delegate().first_rows(KEPT_ROWS);
+            let since = self.log.run_since;
+            self.log.pending.push(Pending { since, sql: output.sql.clone(), rows: KeptResult { columns, cells, total } });
+        }
+        self.sync_log(cx);
+    }
+
+    /// How many statements Activity holds.
+    pub(super) fn log_count(&mut self, cx: &App) -> usize {
+        self.sync_log(cx);
+        let show_reads = jnana_ui::AppPrefs::global(cx).is_show_internal();
+        self.log.blocks(&self.not_sent, show_reads).len()
+    }
+}

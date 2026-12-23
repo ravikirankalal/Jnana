@@ -30,9 +30,11 @@ fn main() {
     }
     // Crash reports: hooked before the app starts, so a startup panic is kept.
     jnana::reporting::capture();
-    gpui_kit::application()
-        .with_assets(jnana_ui::JnanaAssets)
-        .run(move |cx: &mut App| {
+    // One window: closing it quits (after saving), and the Dock icon brings it
+    // forward.
+    let application = gpui_kit::application().with_assets(jnana_ui::JnanaAssets).with_quit_mode(gpui_kit::QuitMode::LastWindowClosed);
+    application.on_reopen(jnana::reopen);
+    application.run(move |cx: &mut App| {
             gpui_kit::init(cx);
             jnana::init(cx);
             // Before the window: the first launch's question needs it.
@@ -58,5 +60,5 @@ fn main() {
             // Checks for a newer release now and daily, where this copy can.
             jnana::update::start(cx);
             cx.activate(true);
-        });
+    });
 }

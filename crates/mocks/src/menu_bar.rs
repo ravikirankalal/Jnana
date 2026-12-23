@@ -22,7 +22,8 @@
 
 use gpui_kit::component::{ActiveTheme as _, h_flex, label::Label, v_flex};
 use gpui_kit::{
-    AnyElement, App, InteractiveElement as _, IntoElement, ParentElement as _, SharedString, Styled as _, TestSupportExt as _, Window, div, rems,
+    AnyElement, App, InteractiveElement as _, IntoElement, ParentElement as _, Role, SharedString, StatefulInteractiveElement as _, Styled as _,
+    TestSupportExt as _, Window, div, rems,
 };
 use jnana_ui::system::{MenuRow, divider};
 
@@ -62,7 +63,7 @@ const APP: &[Line] = &[
     On("About Jnana", ""),
     On("Check for Updates…", ""),
     Sep,
-    On("Settings…", "⌘,"),
+    On("Preferences…", "⌘,"),
     Sep,
     On("Services", "▸"),
     Sep,
@@ -214,6 +215,8 @@ fn menu(id: &'static str, title: &'static str, lines: &'static [Line], cx: &App)
     });
     v_flex()
         .id(SharedString::from(format!("{id}-menu")))
+        .role(Role::Menu)
+        .aria_label(title)
         .w(rems(19.))
         .gap_1()
         .items_start()
