@@ -46,7 +46,7 @@ pub(super) struct Driver {
     pub(super) grid: Option<Entity<TableState<ResultsGrid>>>,
     pub(super) txn: Option<OpenEdits>,
     /// The open transaction's way to the database.
-    db: Option<Arc<dyn EditDb>>,
+    pub(super) db: Option<Arc<dyn EditDb>>,
     /// A step is in flight.
     pub(super) busy: bool,
     /// Roll back was pressed: the statement in flight is to be stopped.
