@@ -11,7 +11,7 @@
 //! Not here: the blocks, the bar and the line themselves
 //! (`jnana_ui::system`), the grid (the query crate's `ResultsGrid`).
 
-use gpui_kit::component::v_flex;
+use gpui_kit::component::{Sizable as _, v_flex};
 use gpui_kit::{AnyElement, App, InteractiveElement as _, IntoElement, ParentElement as _, ScrollHandle, Styled as _, TestSupportExt as _, Window, div, rems};
 use jnana_ui::AppIcon;
 use jnana_ui::system::{
