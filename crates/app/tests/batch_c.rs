@@ -7,6 +7,7 @@
 
 
 use crate::common::*;
+use gpui_kit::test::TestWindowExt as _;
 use gpui_kit::{AppContext as _, Entity, TestAppContext};
 use jnana_connections::StatementLog;
 use jnana_query::{QueryTab, ReviewPanel, ReviewView};
