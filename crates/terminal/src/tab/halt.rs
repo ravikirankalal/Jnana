@@ -65,6 +65,16 @@ impl TerminalTab {
         of_run(self.block_code_run(block), run).then_some(block)
     }
 
+    /// Whether block `block`, stopped, ended with an outcome nobody knows.
+    pub fn outcome_unknown(&self, block: u64) -> bool {
+        self.collab.unknown_block == Some(block)
+    }
+
+    /// The statements of block `block`'s input that a stop left unsent.
+    pub fn stopped_left(&self, block: u64) -> Vec<String> {
+        self.collab.stopped_left.as_ref().filter(|(id, _)| *id == block).map(|(_, left)| left.clone()).unwrap_or_default()
+    }
+
     /// The statement in the user's prompt that waits for their Run, when
     /// one does.
     pub fn waiting_ask_sql(&self) -> Option<String> {

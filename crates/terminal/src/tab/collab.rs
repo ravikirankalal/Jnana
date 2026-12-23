@@ -147,6 +147,14 @@ pub(crate) struct Collab {
     /// A card was answered or ended: the prompt comes back, and takes the
     /// focus back if the tab had it (render does it, with the window).
     pub refocus_prompt: bool,
+    /// The block the last stop reached and the statements of its input it
+    /// left unsent.
+    pub stopped_left: Option<(u64, Vec<String>)>,
+    /// The stopped block whose statement's outcome is unknown.
+    pub unknown_block: Option<u64>,
+    /// A test's stop that arrives after the next statement answered.
+    #[cfg(feature = "test-support")]
+    pub late_stop: bool,
     /// The write card came while the user's focus or text was in the prompt:
     /// the prompt stays shown under the card, as they left it.
     pub prompt_kept: bool,

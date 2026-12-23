@@ -16,6 +16,9 @@ impl TerminalTab {
             block,
             handle: None,
             cancelling: false,
+            unknown: false,
+            watch: false,
+            left: Vec::new(),
             outcome: Mark::Ok,
             started: Instant::now(),
             server: None,
@@ -226,19 +229,50 @@ impl TerminalTab {
         self.identity.agent.as_ref().map(|i| i.name.to_string()).filter(|n| !n.is_empty()).map(|n| CancelledBy::Agent(n.into()))
     }
 
-    pub(super) fn cancel_with(&mut self, by: Option<CancelledBy>, cx: &mut Context<Self>) {
-        // Stopping a Reset stops its remaining commands too, and a split
-        // input its remaining statements.
+    /// What a stop does to the run here, before the server is asked: a
+    /// Reset's remaining commands and a split input's remaining statements
+    /// are dropped (kept to say so), and the run is stopping. Whether it
+    /// already was.
+    fn mark_stopping(&mut self) -> bool {
         self.settings_queue.clear();
-        self.rest.clear();
+        let dropped = self.drop_rest();
+        let Some(running) = self.running.as_mut() else { return false };
+        running.left.extend(dropped);
+        std::mem::replace(&mut running.cancelling, true)
+    }
+
+    /// For the headless tests: the next statement's answer is held until a
+    /// stop (the user's or an agent's) arrives, as one that reaches a server
+    /// which already ran it.
+    #[cfg(feature = "test-support")]
+    pub fn hold_answer_for_stop_for_test(&mut self) {
+        self.collab.late_stop = true;
+    }
+
+    /// Whether that answer is still held: no stop has arrived.
+    #[cfg(feature = "test-support")]
+    pub(super) fn holds_answer_for_stop(&mut self) -> bool {
+        let held = self.collab.late_stop && self.running.as_ref().is_some_and(|r| !r.cancelling);
+        self.collab.late_stop &= held;
+        held
+    }
+
+    pub(super) fn cancel_with(&mut self, by: Option<CancelledBy>, cx: &mut Context<Self>) {
         // An agent's stop, or any stop while its statement is on its way:
         // that statement is not sent either.
         if matches!(by, Some(CancelledBy::Agent(_))) || self.collab.send_pending {
             self.halt_agent_send();
         }
+        let again = self.mark_stopping();
         let Some(running) = self.running.as_mut() else { return };
-        running.cancelling = true;
+        // The statement's answer is here, or being followed up: it ran, and
+        // the run ends by itself saying so. A second stop ends it at once.
+        let answered = !again && !running.watch && running.sent.is_some();
         match &running.handle {
+            Some(handle) if handle.is_finished() && answered => {}
+            // A test's held answer: the run ends by itself once it is taken.
+            #[cfg(feature = "test-support")]
+            None if self.collab.late_stop => {}
             Some(handle) if !handle.is_finished() => {
                 let canceller = handle.canceller();
                 // Here, not when the request reaches the database thread:
@@ -259,6 +293,7 @@ impl TerminalTab {
                 let id = running.block;
                 let sent = running.handle.is_some();
                 let Some(running) = self.running.take() else { return };
+                self.collab.stopped_left = Some((id, running.left.clone()));
                 self.stamp_times(&running);
                 // Stopped while still waiting for the connection: say so,
                 // not just "Cancelled.".
@@ -268,7 +303,10 @@ impl TerminalTab {
                 {
                     b.lines.push(Line::new(LineKind::Refused, text));
                 }
-                self.end_block(id, Mark::Cancelled, cx);
+                // A second stop while a finished statement is followed up:
+                // it ran.
+                let ran = running.sent.is_some() && running.handle.is_some() && running.outcome == Mark::Ok && !running.watch;
+                self.end_block(id, if ran { Mark::Ok } else { Mark::Cancelled }, cx);
             }
         }
         cx.notify();

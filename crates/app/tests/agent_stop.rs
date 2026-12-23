@@ -13,6 +13,7 @@ use std::time::Duration;
 use crate::common::*;
 use gpui_kit::{Entity, Task, TestAppContext};
 use jnana_connections::ConnectionRegistry;
+use jnana_db::{Gated, Outcome, StatementKind, StatementResult};
 use jnana_terminal::TerminalTab;
 use serde_json::{Value, json};
 
@@ -130,6 +131,73 @@ fn a_stop_after_the_statement_was_sent_says_so(cx: &mut TestAppContext) {
     assert!(stop.get("block").is_some_and(|b| !b.is_null()), "what became of it is said: {stop}");
     let ran = answer(&ui, cx, run);
     assert!(!ran["message"].as_str().is_some_and(|m| m.contains("Not sent")), "it was sent: {ran}");
+}
+
+/// The server answers every statement, and a stop arrives after it ran the
+/// next one, before its answer is taken.
+fn answers_before_the_stop(ui: &Ui, cx: &mut TestAppContext, tab: &Entity<TerminalTab>, sent: &Sent, outcome: Outcome) {
+    let seen = sent.clone();
+    ui.act(cx, |_, cx| {
+        tab.update(cx, |t, _| {
+            t.simulate(Rc::new(move |sql: &str| {
+                seen.borrow_mut().push(sql.to_string());
+                Some(Gated::Ran(StatementResult {
+                    sql: sql.to_string(),
+                    outcome: outcome.clone(),
+                    elapsed: Duration::from_millis(3),
+                    error_kind: None,
+                    note: None,
+                    kind: StatementKind::Write,
+                    warnings: 0,
+                    sent: None,
+                }))
+            }));
+            t.hold_answer_for_stop_for_test();
+        })
+    });
+}
+
+/// A stop that came after the server ran the statement: never "Cancelled.",
+/// and what it left unsent is listed.
+#[gpui_kit::test]
+fn a_statement_that_ran_before_the_stop_is_told_as_ran(cx: &mut TestAppContext) {
+    let ui = boot(cx);
+    let (tab, sent) = setup(&ui, cx);
+    answers_before_the_stop(&ui, cx, &tab, &sent, Outcome::Affected(1));
+    let task = call(&ui, cx, "run", json!({ "sql": "update accounts set status = 'x'; update accounts set status = 'y';", "reason": "Freeze", "preview_ms": 0 }));
+    pump(&ui, cx, |cx| tab.read_with(cx, |t, _| t.awaits_approval()));
+    allow(&ui, cx, &tab);
+    pump(&ui, cx, |_| !sent.borrow().is_empty());
+    let stop = call(&ui, cx, "stop", json!({}));
+    let stop = answer(&ui, cx, stop);
+    assert_eq!((stop["stopped"].clone(), stop["status"].clone(), stop["rows_changed"].clone()), (json!(false), json!("ok"), json!(1)), "{stop}");
+    let said = stop["message"].as_str().unwrap_or_default();
+    assert!(said.contains("already run before the stop: 1 row changed") && said.contains("Nothing more of it is sent"), "{stop}");
+    let ran = answer(&ui, cx, task);
+    let block = &ran["blocks"][0];
+    assert_eq!(block["status"], "ok", "{ran}");
+    let output = block["output"].as_str().unwrap_or_default();
+    assert!(output.contains("UPDATE 1") && !output.contains("Cancelled"), "{ran}");
+    assert!(output.contains("the rest of the input was not run (1 step)"), "{ran}");
+    assert_eq!(ran["not_run"], json!(["update accounts set status = 'y';"]), "{ran}");
+    assert_eq!(sent.borrow().len(), 1, "nothing more was sent: {:?}", sent.borrow());
+}
+
+/// An unknown outcome is never told as cancelled, which would say it didn't
+/// happen.
+#[gpui_kit::test]
+fn an_unknown_outcome_is_not_told_as_cancelled(cx: &mut TestAppContext) {
+    let ui = boot(cx);
+    let (tab, sent) = setup(&ui, cx);
+    answers_before_the_stop(&ui, cx, &tab, &sent, Outcome::Unknown("Outcome unknown. The connection dropped.".into()));
+    let task = card_up(&ui, cx, &tab);
+    allow(&ui, cx, &tab);
+    pump(&ui, cx, |_| !sent.borrow().is_empty());
+    // The user's Esc.
+    ui.press(cx, "escape");
+    let ran = answer(&ui, cx, task);
+    assert_ne!(ran["blocks"][0]["status"], "cancelled", "{ran}");
+    assert!(ran.to_string().contains("Outcome unknown"), "{ran}");
 }
 
 /// The stop is never held by the card it cancels.

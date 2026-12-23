@@ -79,6 +79,7 @@ pub(super) fn handed_over_json(id: CodeRunId, cx: &App) -> Vec<Value> {
             let t = tab.read(cx);
             let b = t.block_by_id(*block)?;
             let outcome = match b.mark {
+                _ if t.outcome_unknown(*block) => "not known",
                 jnana_terminal::Mark::Running => "not known yet",
                 jnana_terminal::Mark::Ok => "ran",
                 jnana_terminal::Mark::Cancelled => "cancelled by the server",

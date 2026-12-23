@@ -23,7 +23,13 @@ impl TerminalTab {
 
     pub(super) fn finish(&mut self, id: u64, window: &mut Window, cx: &mut Context<Self>) {
         let Some(running) = self.running.take_if(|r| r.block == id) else { return };
-        let mark = if running.cancelling {
+        let stopped = running.cancelling;
+        // A stop that came too late: what was sent answered, so the block
+        // says what the server did, never "Cancelled." of a statement that
+        // ran.
+        let ran = running.sent.is_some() && running.outcome == Mark::Ok && !running.watch;
+        // Nor of one whose outcome nobody knows.
+        let mark = if stopped && !ran && !running.unknown {
             Mark::Cancelled
         } else if self.confirm.as_ref().is_some_and(|c| c.block == id) {
             Mark::Refused
@@ -32,6 +38,15 @@ impl TerminalTab {
         };
         // Run 8: what the user waited, the server's time kept beside it.
         self.stamp_times(&running);
+        if stopped {
+            let left = running.left.len();
+            if left > 0 && mark != Mark::Cancelled {
+                let line = format!("Stopped; the rest of the input was not run ({left} {}).", plural(left, "step", "steps"));
+                self.push_lines(id, vec![Line::muted(line)], Mark::Ok, cx);
+            }
+            self.collab.stopped_left = Some((id, running.left.clone()));
+            self.collab.unknown_block = running.unknown.then_some(id);
+        }
         self.end_block(id, mark, cx);
         // Canvas P12–P14: your one-write transaction's end joins its block.
         let by_bar = self.end_by_bar.take();
@@ -57,7 +72,8 @@ impl TerminalTab {
         }
         // The next statement of a split input (not after Esc or a stop:
         // those cleared it).
-        if mark != Mark::Cancelled
+        if !stopped
+            && mark != Mark::Cancelled
             && let Some(next) = self.rest.pop_front()
         {
             self.launch_pending(next, window, cx);
@@ -72,7 +88,8 @@ impl TerminalTab {
         // this run (e.g. a statement the user said Run anyway to).
         let waited = self.auto_commit.is_some();
         if waited {
-            self.auto_commit_after(id, mark == Mark::Ok, window, cx);
+            // After a stop nothing more is sent, a waiting COMMIT included.
+            self.auto_commit_after(id, mark == Mark::Ok && !stopped, window, cx);
         }
         // 13 Dec: "Always allow my commits" is gone from the terminal; the
         // prompt's Autocommit checkbox (Confirm commits off) is the switch.
@@ -316,6 +333,9 @@ impl TerminalTab {
     /// what to do next.
     pub(super) fn take_result(&mut self, id: u64, r: &StatementResult, expanded: bool, in_txn: bool, cx: &mut Context<Self>) -> (Vec<Line>, Mark, OnError) {
         let failed = matches!(r.outcome, Outcome::Error(_) | Outcome::Unknown(_));
+        if let Some(run) = self.running.as_mut().filter(|run| run.block == id) {
+            run.unknown |= matches!(r.outcome, Outcome::Unknown(_));
+        }
         let on_error = self.console.observe(r, in_txn);
         let formatted = self.console.format_lines(r, expanded);
         // "Ran as: …" (Oracle's LIMIT rewrite) says what was sent, so it

@@ -424,6 +424,13 @@ async fn run_tool_now(client: ClientId, tool: &str, args: &Value, t: &Target, cx
                 })
             });
             let mut out = with_cancelled(stop_answer(running, shown.as_ref()), cancelled);
+            // What the stop left unsent, and a transaction still open: said,
+            // with how to end it.
+            cx.update(|cx| {
+                let t = tab.read(cx);
+                let left = block.map(|id| t.stopped_left(id)).unwrap_or_default();
+                say_left_after_stop(&mut out, &left, transaction_in(t, cx));
+            });
             if pending {
                 out["stopped"] = json!(true);
                 out["message"] = json!("Your statement had not been sent yet: it was kept back and won't be sent.");
@@ -1223,6 +1230,15 @@ pub(super) async fn run_input(client: ClientId, args: &Value, t: &Target, cx: &m
     } else if let Some((agent, since)) = &commits_allowed {
         commit::commit_allowed_write(&mut out, agent, since, timed_out, step, last, &tab, t, cx).await;
     }
+    // What a stop left unsent of this call's input.
+    let left: Vec<String> = cx.update(|cx| {
+        let t = tab.read(cx);
+        let blocks = out["blocks"].as_array().into_iter().flatten();
+        blocks.filter_map(|b| b["block"].as_u64()).flat_map(|id| t.stopped_left(id)).collect()
+    });
+    if !left.is_empty() {
+        out["not_run"] = json!(left);
+    }
     // What didn't run is always listed, as [] when everything ran (live
     // retest: a run with nothing left out had no not_run).
     if out.get("not_run").is_none_or(Value::is_null) && !timed_out {
@@ -1339,6 +1355,39 @@ fn stop_answer(stopped: bool, block: Option<&Value>) -> Value {
         }
     }
     out
+}
+
+/// Completes `stop`'s answer: the statements it left unsent (`not_run`), and
+/// the transaction still open (`transaction`), with how to end it.
+fn say_left_after_stop(out: &mut Value, left: &[String], transaction: Option<Value>) {
+    let mut said = out["message"].as_str().map(str::to_string).unwrap_or_default();
+    let mut add = |words: &str| {
+        if !said.is_empty() {
+            said.push(' ');
+        }
+        said.push_str(words);
+    };
+    if !left.is_empty() {
+        out["not_run"] = json!(left);
+        add(&format!("{} after it {} not sent (not_run).", if left.len() == 1 { "1 statement".to_string() } else { format!("{} statements", left.len()) }, if left.len() == 1 { "was" } else { "were" }));
+    }
+    let too_late = out["stopped"] == json!(false) && out["block"].is_number();
+    if too_late {
+        add("Nothing more of it is sent.");
+    }
+    if let Some(transaction) = transaction.filter(|t| t["open"] == json!(true)) {
+        if out["block"].is_number() {
+            add(if transaction["opened_by"] == json!("user") {
+                "The user's transaction is still open and nothing in it is saved: it is theirs to end."
+            } else {
+                "The transaction is still open and nothing in it is saved: send COMMIT to keep it or ROLLBACK to undo it."
+            });
+        }
+        out["transaction"] = transaction;
+    }
+    if !said.is_empty() {
+        out["message"] = json!(said);
+    }
 }
 
 /// How long `stop` waits, once the run ended, for the server's error.

@@ -235,6 +235,13 @@ struct Running {
     block: u64,
     handle: Option<RunHandle>,
     cancelling: bool,
+    /// A statement's outcome is unknown (the link dropped, or a stop gave
+    /// up waiting): never told as cancelled, which says it didn't happen.
+    unknown: bool,
+    /// A `\watch`: a stop ends it, whatever its rounds answered.
+    watch: bool,
+    /// The statements of the input a stop left unsent.
+    left: Vec<String>,
     /// The worst outcome so far: Ok, then Refused, then Error.
     outcome: Mark,
     started: Instant,
