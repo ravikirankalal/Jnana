@@ -30,7 +30,7 @@ fn temp_dir(what: &str) -> PathBuf {
     dir
 }
 
-fn setup(cx: &mut TestAppContext) {
+pub(super) fn setup(cx: &mut TestAppContext) {
     static CONFIG: OnceLock<PathBuf> = OnceLock::new();
     CONFIG.get_or_init(|| {
         let dir = temp_dir("config");

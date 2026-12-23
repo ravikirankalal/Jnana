@@ -60,6 +60,7 @@ impl ResultsGrid {
     pub fn append_rows(&mut self, cells: Vec<Option<Box<str>>>, truncated: bool) {
         let n = self.columns.len().max(1);
         let first = self.cells.len() / n;
+        let cells = self.without_held(cells);
         Arc::make_mut(&mut self.cells).extend(cells);
         let last = self.cells.len() / n;
         if self.compact.is_none() && last > 0 {
@@ -105,6 +106,7 @@ impl ResultsGrid {
     /// limit); the sort, filter, pins and widths stay.
     pub fn replace_rows(&mut self, cells: Vec<Option<Box<str>>>, truncated: bool) {
         self.fetch = Fetch::Whole;
+        self.saved = Default::default();
         self.cells = Arc::new(cells);
         self.truncated = truncated;
         self.picked.clear();

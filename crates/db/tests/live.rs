@@ -951,6 +951,14 @@ async fn table_query_and_edits(engine: Engine, target: jnana_db::sql::TableRef, 
     let applied = step("apply", conn.apply_edits(&target, &columns, &[0], &changes)).await.expect("apply edits");
     assert_eq!(applied.statements, 3);
     assert!(!conn.in_transaction());
+    // The updated and the inserted row come back as the server has them.
+    assert_eq!(applied.unread, None);
+    let read: Vec<_> = applied
+        .saved
+        .iter()
+        .map(|s| (s.change, s.cells.as_ref().and_then(|c| c.get(1).cloned().flatten()).map(String::from)))
+        .collect();
+    assert_eq!(read, [(0, Some("cancelled".to_string())), (2, Some("it's new".to_string()))]);
     let all = TableQuery { sorts: vec![(name(0), false)], ..TableQuery::default() };
     let r = one(&conn, &table_query(engine, &target, &all), 100).await;
     let rs = rows(&r);
@@ -1019,6 +1027,65 @@ fn live_table_query_and_edits() {
                 "INSERT INTO jnana_edit_test VALUES (3, 'paid', 30)",
             ],
             "DROP TABLE jnana_edit_test",
+        )
+        .await;
+    });
+}
+
+/// A row inserted without its key: PostgreSQL returns it and MySQL or MariaDB
+/// say it in the reply, so it is read back; Oracle doesn't, and says so.
+async fn server_made_keys(engine: Engine, target: jnana_db::sql::TableRef, create: &str, drop: &str) {
+    use jnana_db::sql::{RowChange, TableQuery, table_query};
+    let conn = step("connect", Connection::open(profile(engine), ActivityLog::default())).await.expect("connect");
+    let _ = apply(&conn, drop).await;
+    let r = apply(&conn, create).await;
+    assert!(!matches!(r.outcome, Outcome::Error(_)), "{r:?}");
+    let r = one(&conn, &table_query(engine, &target, &TableQuery::default()), 10).await;
+    let columns = rows(&r).columns.clone();
+    let changes = [RowChange::Insert { values: vec![(1, Some("new".into()))] }];
+    let applied = step("apply", conn.apply_edits(&target, &columns, &[0], &changes)).await.expect("apply edits");
+    assert_eq!(applied.unread, None);
+    let saved = &applied.saved[0];
+    if engine == Engine::Oracle {
+        assert_eq!((&saved.key, &saved.cells), (&None, &None), "the key is the server's and unsaid");
+    } else {
+        assert_eq!(saved.key, Some(vec![Some("1".to_string())]));
+        let cells = saved.cells.as_ref().expect("read back");
+        assert_eq!(cells[1].as_deref(), Some("new"));
+    }
+    let _ = apply(&conn, drop).await;
+    step("close", conn.close()).await;
+}
+
+#[test]
+fn live_saved_rows_with_server_made_keys() {
+    if !enabled() {
+        return;
+    }
+    use jnana_db::sql::TableRef;
+    block_on(async {
+        server_made_keys(
+            Engine::Postgres,
+            TableRef::new("public", "jnana_made_keys"),
+            "CREATE TABLE jnana_made_keys (id serial PRIMARY KEY, note text)",
+            "DROP TABLE IF EXISTS jnana_made_keys",
+        )
+        .await;
+        server_made_keys(
+            Engine::MySql,
+            TableRef::new("shop", "jnana_made_keys"),
+            "CREATE TABLE jnana_made_keys (id int AUTO_INCREMENT PRIMARY KEY, note varchar(40))",
+            "DROP TABLE IF EXISTS jnana_made_keys",
+        )
+        .await;
+        if !oracle_up() {
+            return;
+        }
+        server_made_keys(
+            Engine::Oracle,
+            TableRef::new("JNANA", "JNANA_MADE_KEYS"),
+            "CREATE TABLE jnana_made_keys (id NUMBER GENERATED ALWAYS AS IDENTITY PRIMARY KEY, note VARCHAR2(40))",
+            "DROP TABLE jnana_made_keys",
         )
         .await;
     });

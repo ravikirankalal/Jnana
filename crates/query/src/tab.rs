@@ -126,9 +126,13 @@ mod run_commands;
 mod tab_api;
 mod table_api;
 #[cfg(test)]
+mod saved_rows_tests;
+#[cfg(test)]
 mod ui_tests;
 #[cfg(any(test, feature = "test-support"))]
 pub mod test_support;
+#[cfg(test)]
+mod cell_tab_tests;
 
 /// Numbers "Query N" titles across the app's tabs.
 static NEXT_QUERY_NUMBER: AtomicUsize = AtomicUsize::new(1);

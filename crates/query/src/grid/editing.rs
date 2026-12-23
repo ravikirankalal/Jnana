@@ -84,7 +84,7 @@ impl ResultsGrid {
         let Some(session) = &self.edit else { return };
         let (cell, text) = match self.order.get(row) {
             Some(&r) => {
-                if session.is_deleted(r) {
+                if session.is_deleted(r) || self.is_locked(r) {
                     return;
                 }
                 let text = match session.edited(r, c) {
@@ -138,6 +138,7 @@ impl ResultsGrid {
 
     pub(super) fn set_edit_value(&mut self, cell: EditCell, value: Option<String>) {
         let original = match cell {
+            EditCell::Fetched(r, _) if self.is_locked(r) => return,
             EditCell::Fetched(r, c) => self.cell(r, c).map(str::to_string),
             EditCell::New(..) => None,
         };
@@ -166,6 +167,9 @@ impl ResultsGrid {
             return false;
         }
         let Some(&r) = self.order.get(row) else { return false };
+        if self.is_locked(r) {
+            return false;
+        }
         self.set_edit_value(EditCell::Fetched(r, c), value);
         true
     }
@@ -204,7 +208,7 @@ impl ResultsGrid {
 
     /// Marks every shown row for deletion, or none.
     pub(super) fn set_all_deleted(&mut self, deleted: bool) {
-        let rows: Vec<usize> = self.order.iter().copied().collect();
+        let rows: Vec<usize> = self.order.iter().copied().filter(|r| !self.is_locked(*r)).collect();
         if let Some(session) = self.edit.as_mut() {
             for r in rows {
                 session.set_deleted(r, deleted);
@@ -213,6 +217,8 @@ impl ResultsGrid {
     }
 
     pub(super) fn all_deleted(&self) -> bool {
-        self.edit.as_ref().is_some_and(|s| !self.order.is_empty() && self.order.iter().all(|r| s.is_deleted(*r)))
+        self.edit
+            .as_ref()
+            .is_some_and(|s| !self.order.is_empty() && self.order.iter().all(|r| s.is_deleted(*r) || self.is_locked(*r)))
     }
 }

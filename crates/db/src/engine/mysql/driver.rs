@@ -193,6 +193,9 @@ impl MySession {
             match item {
                 Either::Left(done) => {
                     sink.add_warnings(done.warnings());
+                    if done.last_insert_id() > 0 {
+                        sink.set_insert_id(done.last_insert_id());
+                    }
                     if !first_ended {
                         affected += done.rows_affected();
                         first_ended = sink.has_columns() || call;

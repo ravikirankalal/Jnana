@@ -1,13 +1,18 @@
 //! Ending and replaying on a user session: the user's Commit and Rollback,
 //! the COMMIT / ROLLBACK the session asks for, the reviewed grid edits that
-//! run in one transaction, and the replay of the settings a reconnect did
-//! not restore.
+//! run in one transaction (and the read of the saved rows after it), and the
+//! replay of the settings a reconnect did not restore.
 //!
 //! Not here: the transaction state machine ([`crate::session`]), the gate
 //! that approves the statements ([`super::gating`]), closing the session
 //! (`user.rs`).
 
 use super::*;
+use crate::SavedRow;
+use crate::bind::{Bind, BoundStatement};
+
+/// Each updated or inserted row's change and its whole key, if it is known.
+type SavedKeys = Vec<(usize, Option<Vec<Bind>>)>;
 
 impl UserSession {
     /// Runs the user's session settings the last reconnect did not restore
@@ -142,6 +147,10 @@ impl UserSession {
     /// transaction of its own; each step must change exactly one row (a
     /// MySQL update 0 or 1); any failure rolls everything back. Waits for a
     /// run of the session to finish.
+    ///
+    /// Once committed, the updated and inserted rows are read back by their
+    /// keys in one SELECT on this session; a failure there leaves the edits
+    /// committed and says why in [`AppliedEdits::unread`].
     pub async fn apply_edits(&self, plan: &sql::EditPlan) -> Result<AppliedEdits> {
         self.apply_edits_for(plan, None).await
     }
@@ -163,7 +172,7 @@ impl UserSession {
 
     async fn apply_edits_in_transaction(&self, plan: &sql::EditPlan) -> Result<AppliedEdits> {
         if plan.is_empty() {
-            return Ok(AppliedEdits { statements: 0 });
+            return Ok(AppliedEdits::default());
         }
         if plan.engine != self.engine() {
             anyhow::bail!("These changes were reviewed for another engine, so they were not applied.");
@@ -181,24 +190,84 @@ impl UserSession {
         // BEGIN, every edit and COMMIT on the session the gate approved: a
         // reconnect meanwhile refuses the rest rather than run it in
         // autocommit.
-        APPROVED.scope(approved, self.send_edits(plan)).await?;
-        Ok(AppliedEdits { statements: plan.steps.len() })
+        APPROVED
+            .scope(approved, async {
+                let keys = self.send_edits(plan).await?;
+                Ok::<_, anyhow::Error>(self.read_saved(plan, keys).await)
+            })
+            .await
     }
 
-    async fn send_edits(&self, plan: &sql::EditPlan) -> Result<()> {
+    /// The saved rows as the server has them, read by their keys.
+    async fn read_saved(&self, plan: &sql::EditPlan, keys: SavedKeys) -> AppliedEdits {
+        let mut applied = AppliedEdits {
+            statements: plan.steps.len(),
+            saved: keys
+                .iter()
+                .map(|(change, key)| SavedRow { change: *change, key: key.as_ref().map(|k| k.iter().map(|b| b.value.clone()).collect()), cells: None })
+                .collect(),
+            columns: Vec::new(),
+            unread: None,
+        };
+        let known: Vec<(usize, Vec<Bind>)> = keys.into_iter().filter_map(|(change, key)| Some((change, key?))).collect();
+        if known.is_empty() {
+            return applied;
+        }
+        let read = plan.read_back(&known);
+        match self.run_bound(&read, known.len() + 1).await.0.outcome {
+            Outcome::Rows(rs) => {
+                let width = rs.columns.len();
+                // The first column is `jnana_row`, the change's index.
+                applied.columns = rs.columns.iter().skip(1).map(|c| c.name.clone()).collect();
+                for row in rs.cells.chunks(width.max(1)) {
+                    let Some(change) = row.first().and_then(|c| c.as_deref()).and_then(|c| c.parse::<usize>().ok()) else { continue };
+                    if let Some(saved) = applied.saved.iter_mut().find(|s| s.change == change) {
+                        saved.cells = Some(row[1..].to_vec());
+                    }
+                }
+            }
+            Outcome::Error(e) | Outcome::Unknown(e) => applied.unread = Some(e),
+            Outcome::Affected(_) => applied.unread = Some("the server returned no rows".into()),
+        }
+        applied
+    }
+
+    /// MySQL and MariaDB: the table's AUTO_INCREMENT column, whose value an
+    /// INSERT's reply carries.
+    async fn auto_increment_column(&self, table: &sql::TableRef) -> Option<String> {
+        let literal = |s: &str| crate::sql::quote_literal(s, Engine::MySql);
+        let text = format!(
+            "SELECT COLUMN_NAME FROM information_schema.COLUMNS WHERE TABLE_SCHEMA = {} AND TABLE_NAME = {} AND EXTRA LIKE '%auto_increment%'",
+            literal(&table.schema),
+            literal(&table.name)
+        );
+        match self.run_one(&text, 1, Origin::Internal, gate::Source::Internal).await.outcome {
+            Outcome::Rows(rs) => rs.cell(0, 0).map(str::to_string),
+            _ => None,
+        }
+    }
+
+    async fn send_edits(&self, plan: &sql::EditPlan) -> Result<SavedKeys> {
         if self.in_transaction() {
             anyhow::bail!(
                 "A transaction is open on this connection. Commit or roll it back first, so these changes run on their own."
             );
         }
         let caps = plan.engine.capabilities();
+        // Read before BEGIN, so it is no part of the transaction.
+        let made = plan.engine == Engine::MySql && plan.steps.iter().any(|s| s.row_key.iter().any(Option::is_none));
+        let auto = if made { self.auto_increment_column(&plan.target).await } else { None };
+        let mut keys: SavedKeys = Vec::new();
         if caps.begins_explicitly
             && let Outcome::Error(e) | Outcome::Unknown(e) = self.run_one("BEGIN", 0, Origin::User, gate::Source::Generated).await.outcome
         {
             anyhow::bail!(e);
         }
         for step in &plan.steps {
-            let problem = match self.run_bound(&step.statement).await.outcome {
+            // A RETURNING insert answers with its one row.
+            let (result, insert_id) = self.run_bound(&step.statement, 1).await;
+            let mut row_key = step.row_key.clone();
+            let problem = match result.outcome {
                 Outcome::Error(e) | Outcome::Unknown(e) => Some(e),
                 Outcome::Affected(n) => match step.verb {
                     "INSERT" => None,
@@ -207,32 +276,51 @@ impl UserSession {
                     verb if n == 0 => Some(format!("{verb} matched no row: it was changed or deleted since it was fetched.")),
                     verb => Some(format!("{verb} matched {n} rows instead of one.")),
                 },
-                Outcome::Rows(_) => None,
+                Outcome::Rows(rs) => {
+                    for ((key, column), cell) in row_key.iter_mut().zip(&plan.key_columns).zip(&rs.cells) {
+                        *key = Some(Bind { value: cell.as_deref().map(str::to_string), ..column.clone() });
+                    }
+                    None
+                }
             };
             if let Some(problem) = problem {
                 self.roll_back_edits().await;
                 anyhow::bail!(problem);
+            }
+            if insert_id > 0 {
+                for (key, column) in row_key.iter_mut().zip(&plan.key_columns) {
+                    if key.is_none() && auto.as_deref().is_some_and(|a| a.eq_ignore_ascii_case(&column.column)) {
+                        *key = Some(Bind { value: Some(insert_id.to_string()), ..column.clone() });
+                    }
+                }
+            }
+            if step.verb != "DELETE" {
+                keys.push((step.change, row_key.into_iter().collect()));
             }
         }
         if let Outcome::Error(e) | Outcome::Unknown(e) = self.run_one("COMMIT", 0, Origin::User, gate::Source::Generated).await.outcome {
             self.roll_back_edits().await;
             anyhow::bail!(e);
         }
-        Ok(())
+        Ok(keys)
     }
 
-    /// Runs one generated statement with its bound values (grid edits only).
-    async fn run_bound(&self, stmt: &crate::bind::BoundStatement) -> StatementResult {
-        let mut sink = stream::Sink::collect(0);
+    /// Runs one generated statement with its bound values (grid edits only),
+    /// keeping at most `rows` of its result; also the AUTO_INCREMENT value
+    /// its reply carried (0: none).
+    async fn run_bound(&self, stmt: &BoundStatement, rows: usize) -> (StatementResult, u64) {
+        let mut sink = stream::Sink::collect(rows);
         let r = self.exec(Stmt::from(stmt), &mut sink, Origin::User, gate::Source::Generated, session::Purpose::Statement).await;
         let warnings = sink.warnings();
+        let insert_id = sink.insert_id();
         let outcome = match r.outcome {
             StreamOutcome::Rows { .. } => Outcome::Rows(sink.into_result_set()),
             StreamOutcome::Affected(n) => Outcome::Affected(n),
             StreamOutcome::Error(e) => Outcome::Error(e),
             StreamOutcome::Unknown(e) => Outcome::Unknown(e),
         };
-        StatementResult { sql: stmt.sql.clone(), outcome, elapsed: r.elapsed, error_kind: r.kind, note: r.note, kind: self.engine().dialect().statement_kind(&stmt.sql), warnings, sent: None }
+        let result = StatementResult { sql: stmt.sql.clone(), outcome, elapsed: r.elapsed, error_kind: r.kind, note: r.note, kind: self.engine().dialect().statement_kind(&stmt.sql), warnings, sent: None };
+        (result, insert_id)
     }
 
     async fn roll_back_edits(&self) {

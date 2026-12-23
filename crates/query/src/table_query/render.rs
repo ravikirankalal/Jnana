@@ -352,6 +352,11 @@ impl ResultsControls {
                 (false, Some(why)) => Some(why.hint()),
                 (false, None) => None,
             };
+            // What a save left that the query would not show this way.
+            let hint = match (hint, self.saved_words(cx)) {
+                (Some(hint), Some(saved)) => Some(SharedString::from(format!("{hint} · {saved}"))),
+                (hint, saved) => hint.or(saved.map(SharedString::from)),
+            };
             let hint = match (hint, took) {
                 (Some(hint), Some(took)) => Some(SharedString::from(format!("{hint} · {took}"))),
                 (hint, took) => hint.or(took),

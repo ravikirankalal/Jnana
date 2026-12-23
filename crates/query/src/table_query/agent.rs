@@ -297,6 +297,9 @@ impl ResultsControls {
                 return Err(format!("the tab shows {shown} rows; row {row} is past them (rows are 0-based)"));
             }
             let c = columns.iter().position(|n| n.eq_ignore_ascii_case(&column)).ok_or_else(|| format!("no column {column} in the table"))?;
+            if grid.read(cx).delegate().is_locked_row(row) {
+                return Err(format!("row {row} was saved but its key or values aren't known: run the table query before editing it"));
+            }
             if value.is_none() && not_null.iter().any(|n| n.eq_ignore_ascii_case(&columns[c])) {
                 return Err(not_null_error(&columns[c]));
             }
