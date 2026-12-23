@@ -188,6 +188,11 @@ const COMPONENTS: &[(&str, &[&str])] = &[
     ("ResultItem::view", &["rows"]),
     // Board "table-query-bar".
     ("QueryBar::new", &["expand", "views", "condition", "add", "limit", "on_clear", "run", "elsewhere"]),
+    // Board "saved-rows".
+    ("SavedMark::bar", &[]),
+    ("SavedMark::cell", &[]),
+    ("SavedMark::row", &[]),
+    ("SavedMark::number", &[]),
 ];
 
 /// Chaining these is always fine on any component: they turn it into an
