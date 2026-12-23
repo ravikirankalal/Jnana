@@ -2,8 +2,8 @@
 //!
 //! A view is what the table query bar and the grid's columns say: the
 //! filters (All of / Any of), sort and group, and the pinned, hidden and
-//! ordered columns. Not part of it: widths, the limit, Pills or SQL, the
-//! paging position, the scroll.
+//! ordered columns. Not part of it: widths, the limit, the paging position,
+//! the scroll.
 //!
 //! The last [`KEPT`] unique views per connection + schema.table are kept,
 //! newest first, in `table-views.json` beside `column-pins.json`. A view is
@@ -127,7 +127,7 @@ impl TableView {
     }
 
     fn to_json(&self) -> Value {
-        let state = TableState { filters: self.filters.clone(), any: self.any, sorts: self.sorts.clone(), limit: None, sql_view: false, group: None };
+        let state = TableState { filters: self.filters.clone(), any: self.any, sorts: self.sorts.clone(), limit: None, group: None };
         let mut v = json!({
             "query": state.to_line(),
             "pinned": self.pinned,

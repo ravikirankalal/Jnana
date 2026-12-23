@@ -461,6 +461,7 @@ mistake a SQL client allows, so the bar spends its colour only there.
 
 - Bar buttons (`IconButton::in_bar`) are 24 px squares, icon only. The label slides out (`RevealLabel`) on hover or focus: 120 ms hover intent, 150 ms ease-out, 100 ms back; with reduced motion it shows without sliding. Name and shortcut sit in the tooltip; a disabled button gives its reason there.
 - The docked Activity panel is gone (phase 29, below).
+- The query block (`QueryBar`, board `table-query-bar`) sits above the tab row: the table query read-only in SQL colours, with no label, box or caret, over its controls; one hairline under the block. Run's dot is the one "not yet run" mark.
 
 ## Activity beside the results (phase 29, board `result-activity`)
 

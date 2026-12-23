@@ -4,6 +4,8 @@ Phase 22 builds what the user approved on the canvas "Jnana phase 22: table tab"
 
 Status: **built on branch `phase22/table-tab`, QA screenshots taken** (see "Status" at the end). Branch `fix/run8-leftovers` also carries the Run 8–10 fixes (see "Also on this branch").
 
+Since changed (board `table-query-bar`): the query bar is now a block above the Activity | Rows tabs, with the table query always shown read-only over the filters. The Pills / SQL switch is gone, and running never changes which of those tabs is in front. Where this page says "query bar" or "Pills | SQL", read it so.
+
 ## Why
 A table tab exists to look at a table's data. Its SQL editor duplicated the query bar, which already shows the query as pills and as SQL. Viewing and editing schema is out of scope here (Table details ⌘I stays; a schema tab comes later); the most a table tab says about schema is each column's type.
 

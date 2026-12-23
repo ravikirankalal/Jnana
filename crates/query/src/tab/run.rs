@@ -308,6 +308,9 @@ impl QueryTab {
         let (tx, mut rx) = tokio::sync::mpsc::channel::<StreamEvent>(16);
         // The table query is Jnana's SQL, not the user's: Activity, not History.
         let unrecorded = kind == RunKind::Table;
+        if kind == RunKind::Table {
+            self.results_ui.update(cx, |c, cx| c.table_run_sent(cx));
+        }
         // What the log gets after this is this run's.
         self.mark_run_start(cx);
         let (handle, work) = if unrecorded {
@@ -399,6 +402,9 @@ impl QueryTab {
                     return;
                 }
                 self.show_refusal(&refusal, cx);
+                if relaunch.kind == RunKind::Table {
+                    self.results_ui.update(cx, |c, cx| c.table_run_failed(cx));
+                }
                 // A refusal partway through a file stops the rest, and
                 // `complete_run`'s "Not run" rows are only written when a
                 // statement *failed* — nothing here did, so without this the
@@ -686,11 +692,18 @@ impl QueryTab {
         // A run's results are the next thing to read.
         self.output_kind = OutputKind::Results;
         self.keep_results(cx);
+        // A table query that failed or was cancelled was not run: Run says so.
+        if failed && self.run_kind == Some(RunKind::Table) {
+            self.results_ui.update(cx, |c, cx| c.table_run_failed(cx));
+        }
         // Your run: its rows come forward, else Activity, where the server's
-        // words are (a table tab says what its load ran into in place of the
-        // grid). An agent's run never moves you off the tab you are on.
+        // words are. A table tab never moves: its query block runs from
+        // either tab, and it says what its load ran into in place of the
+        // grid. An agent's run never moves you off the tab you are on.
         if self.run_by.is_none() {
-            self.activity_front = !self.is_table_tab() && (failed || last_rows.is_none());
+            if !self.is_table_tab() {
+                self.activity_front = failed || last_rows.is_none();
+            }
             // You watched your own run: its entries are not "new".
             self.tab_row.seen_your_run();
         }

@@ -1,13 +1,13 @@
-//! Drawing the results controls: the Edit toggle, the edit strip, the table
-//! query bar (pills or SQL, Run, the Pills / SQL switch) over the grid, and
-//! the "+ Add row" and paging line under it.
+//! Drawing the results controls: the Edit toggle, the edit strip, a table
+//! tab's query block (the library's `QueryBar`), a query tab's pills bar over
+//! the grid, and the "+ Add row" and paging line under it.
 //!
 //! Not here: the filter popover's own rows (`filter_panel`), the Views and
 //! column menus (`views_ui`, `column_menu`), the agent's note (`agent`), and
 //! what the controls do when clicked (the parent, `edit`, `paging`).
 
 use super::*;
-use jnana_ui::system::SegmentedChoice;
+use jnana_ui::system::QueryBar;
 
 impl ResultsControls {
     /// The Edit toggle in the output bar, with its separator when `divider`
@@ -57,7 +57,7 @@ impl ResultsControls {
         )
     }
 
-    /// The edit strip and the table query bar, over the grid.
+    /// The edit strip and, in a query tab, its pills bar, over the grid.
     pub fn render_above(&mut self, cx: &mut Context<Self>) -> AnyElement {
         v_flex()
             .flex_none()
@@ -95,17 +95,61 @@ impl ResultsControls {
         )
     }
 
-    /// The table query bar; in a regular tab only while it sorts or filters.
+    /// A table tab's query block, above its output tabs: `None` in a query
+    /// tab. `load_failed`: what the query says was not loaded (Run keeps its
+    /// dot).
+    pub fn render_query_block(&mut self, load_failed: bool, cx: &mut Context<Self>) -> Option<AnyElement> {
+        let sql = self.shown_sql()?;
+        let pending = load_failed || self.is_query_pending();
+        let current = self.query.limit;
+        let me = cx.entity().downgrade();
+        let pick = me.clone();
+        let mut bar = QueryBar::new("table-query-bar", sql)
+            .expand(self.query_open, move |open, _, cx| {
+                _ = me.update(cx, |this, cx| {
+                    this.query_open = open;
+                    cx.notify();
+                });
+            })
+            .limit(
+                current.map(|n| SharedString::from(limit_label(Some(n)))),
+                LIMIT_CHOICES.into_iter().map(|limit| SharedString::from(limit_label(limit))).collect(),
+                move |ix, window, cx| {
+                    if let Some(limit) = LIMIT_CHOICES.get(ix).copied() {
+                        _ = pick.update(cx, |this, cx| this.set_limit(limit, window, cx));
+                    }
+                },
+            )
+            .run(pending, cx.listener(|this, _, window, cx| this.run_table(window, cx)));
+        // Views at the start of the controls (TT7).
+        if let Some(views) = self.render_views(cx) {
+            bar = bar.views(views);
+        }
+        for chip in self.chips(cx) {
+            bar = bar.condition(chip);
+        }
+        bar = bar.add(self.filter_popover(cx));
+        if self.query.is_refined() {
+            bar = bar.on_clear(cx.listener(|this, _, window, cx| this.clear_all(window, cx)));
+        }
+        if let Some(statement) = self.shown.as_ref().filter(|s| !s.from_table).map(|s| s.statement) {
+            let said = match statement {
+                Some(n) => format!("Showing statement {}", n + 1),
+                None => "Showing your results".to_string(),
+            };
+            bar = bar.elsewhere(said, cx.listener(|this, _, window, cx| this.run_table(window, cx)));
+        }
+        Some(bar.into_any_element())
+    }
+
+    /// A query tab's pills bar, only while it sorts or filters, or while
+    /// "Filter…" opens its popover. A table tab has its query block instead.
     fn render_bar(&mut self, cx: &mut Context<Self>) -> Option<AnyElement> {
-        let is_table = self.table.is_some();
-        // A regular tab shows it once it sorts or filters, or while "Filter…"
-        // opens its popover.
-        if !is_table && !self.query.is_refined() && !self.filters_open {
+        if self.table.is_some() || (!self.query.is_refined() && !self.filters_open) {
             return None;
         }
         let theme = cx.theme().clone();
-        let user_statement = self.shown.as_ref().filter(|s| is_table && !s.from_table).map(|s| s.statement);
-        let main = if self.sql_mode && is_table { self.render_sql(cx) } else { self.render_pills(cx) };
+        let main = self.render_pills(cx);
         Some(
             h_flex()
                 .id("table-query-bar")
@@ -119,73 +163,18 @@ impl ResultsControls {
                 .items_center()
                 .border_b_1()
                 .border_color(theme.border)
-                .when_some(user_statement, |this, statement| {
-                    this.child(
-                        h_flex()
-                            .id("showing-statement")
-                            .flex_none()
-                            .gap_1p5()
-                            .pr_1p5()
-                            .text_xs()
-                            .text_color(theme.muted_foreground)
-                            .child(match statement {
-                                Some(n) => format!("Showing statement {}", n + 1),
-                                None => "Showing your results".to_string(),
-                            })
-                            .child("·")
-                            .child(
-                                Button::new("show-table")
-                                    .ghost()
-                                    .compact()
-                                    .text_color(theme.primary)
-                                    .xsmall()
-                                    .label("Show table")
-                                    .on_click(cx.listener(|this, _, window, cx| this.run_table(window, cx))),
-                            )
-                            .child(jnana_ui::Shortcut::new(Box::new(RunTableQuery), Some(QUERY_CONTEXT))),
-                    )
-                })
-                .child(
-                    h_flex()
-                        .flex_1()
-                        .min_w_0()
-                        .gap_1p5()
-                        .items_center()
-                        .when(user_statement.is_some(), |this| this.opacity(0.5))
-                        .child(main),
-                )
-                .when(is_table, |this| this.child(self.render_bar_end(cx)))
+                .child(h_flex().flex_1().min_w_0().gap_1p5().items_center().child(main))
                 .into_any_element(),
         )
     }
 
-    fn render_pills(&mut self, cx: &mut Context<Self>) -> AnyElement {
-        let theme = cx.theme().clone();
-        let is_table = self.table.is_some();
-        let refined = self.query.is_refined();
+    /// The filters, sort, grouping and (in a table tab) hidden columns, as
+    /// pills.
+    fn chips(&mut self, cx: &mut Context<Self>) -> Vec<Chip> {
         // Pills an agent set (17l) carry its tint while the bar still shows
         // its query; the user's own change makes them plain again.
         let pill_tone = if self.agent_pills() { Tone::Agent } else { Tone::Muted };
-        let mut row = h_flex().flex_1().min_w_0().gap_1p5().items_center().overflow_hidden();
-        // Views at the bar's start (TT7).
-        if is_table {
-            row = row.children(self.render_views(cx));
-        }
-        if is_table && !refined {
-            let name = self.table.as_ref().map(|t| t.target.display()).unwrap_or_default();
-            let name = SharedString::from(name);
-            row = row.child(
-                div()
-                    .id("table-name")
-                    .test_support()
-                    .aria_label(name.clone())
-                    .px_1()
-                    .font_family(theme.mono_font_family.clone())
-                    .text_xs()
-                    .text_color(theme.muted_foreground)
-                    .child(name),
-            );
-        }
+        let mut chips = Vec::new();
         for (ix, f) in self.query.filters.iter().enumerate() {
             let kind = f.kind();
             let op = f.op.label(kind);
@@ -197,11 +186,11 @@ impl ResultsControls {
                 .on_click(cx.listener(|this, _, window, cx| this.open_filters(None, window, cx)))
                 .removable(cx.listener(move |this, _, window, cx| this.remove_filter(ix, window, cx)))
                 .remove_label(format!("Remove filter on {column}"));
-            row = row.child(if f.op.takes_value() { chip.value(f.value_label()) } else { chip });
+            chips.push(if f.op.takes_value() { chip.value(f.value_label()) } else { chip });
         }
         if let Some((column, desc)) = self.query.sorts.first().cloned() {
             let sort_column = column.clone();
-            row = row.child(
+            chips.push(
                 Chip::new("sort-chip", column.clone())
                     .icon(if desc { AppIcon::SortDown } else { AppIcon::SortUp })
                     .tone(pill_tone)
@@ -220,7 +209,7 @@ impl ResultsControls {
         }
         // Grouped (Q22-4): the count per value of one column.
         if let Some(group) = self.query.group.clone() {
-            row = row.child(
+            chips.push(
                 Chip::new("group-chip", group)
                     .lead("Grouped by")
                     .tone(pill_tone)
@@ -233,8 +222,8 @@ impl ResultsControls {
         }
         // Hidden columns (Q22-4): how many, and × shows them all again.
         let hidden = self.grid().map(|g| g.read(cx).delegate().hidden_count()).unwrap_or(0);
-        if is_table && hidden > 0 {
-            row = row.child(
+        if self.table.is_some() && hidden > 0 {
+            chips.push(
                 Chip::new("hidden-chip", format!("{hidden} hidden"))
                     .tone(pill_tone)
                     .removable(cx.listener(|this, _, _, cx| {
@@ -245,65 +234,45 @@ impl ResultsControls {
                     .remove_label("Show hidden columns"),
             );
         }
+        chips
+    }
+
+    /// "+ Filter" and its popover.
+    fn filter_popover(&self, cx: &mut Context<Self>) -> AnyElement {
         let me = cx.entity().downgrade();
         let panel = self.filters.clone();
         let open = self.filters_open;
-        row = row.child(
-            Popover::new("add-filter-popover")
-                .anchor(Anchor::TopLeft)
-                .open(open)
-                .on_open_change(move |open, window, cx| {
-                    _ = me.update(cx, |this, cx| {
-                        if *open {
-                            this.open_filters(None, window, cx);
-                        } else {
-                            this.close_filters(cx);
-                        }
-                    });
-                })
-                .trigger(
-                    jnana_ui::IconButton::labelled("add-filter", AppIcon::Add, "Filter").pressed(open),
-                )
-                .content(move |_, _, _| panel.clone()),
-        );
-        if is_table {
-            let me = cx.entity().downgrade();
-            let current = self.query.limit;
-            row = row.child(
-                Button::new("table-limit")
-                    .ghost()
-                    .xsmall()
-                    .bg(theme.muted)
-                    .text_color(theme.muted_foreground)
-                    .tooltip("Row limit")
-                    .child(
-                        h_flex()
-                            .gap_1()
-                            .items_center()
-                            .child(if current.is_some() { "Limit" } else { "" })
-                            .child(
-                                div()
-                                    .font_family(theme.mono_font_family.clone())
-                                    .text_color(theme.foreground)
-                                    .child(limit_label(current)),
-                            )
-                            .child(Icon::new(IconName::ChevronDown).xsmall()),
-                    )
-                    .dropdown_menu(move |mut menu: PopupMenu, _, _| {
-                        for limit in LIMIT_CHOICES {
-                            let me = me.clone();
-                            menu = menu.item(PopupMenuItem::new(limit_label(limit)).checked(limit == current).on_click(
-                                move |_, window, cx| {
-                                    _ = me.update(cx, |this, cx| this.set_limit(limit, window, cx));
-                                },
-                            ));
-                        }
-                        menu
-                    }),
-            );
-        }
-        row = row.child(div().flex_1());
-        if !is_table && refined {
+        Popover::new("add-filter-popover")
+            .anchor(Anchor::TopLeft)
+            .open(open)
+            .on_open_change(move |open, window, cx| {
+                _ = me.update(cx, |this, cx| {
+                    if *open {
+                        this.open_filters(None, window, cx);
+                    } else {
+                        this.close_filters(cx);
+                    }
+                });
+            })
+            .trigger(jnana_ui::IconButton::labelled("add-filter", AppIcon::Add, "Filter").pressed(open))
+            .content(move |_, _, _| panel.clone())
+            .into_any_element()
+    }
+
+    /// A query tab's pills: what sorts and filters the fetched rows.
+    fn render_pills(&mut self, cx: &mut Context<Self>) -> AnyElement {
+        let theme = cx.theme().clone();
+        let refined = self.query.is_refined();
+        let mut row = h_flex()
+            .flex_1()
+            .min_w_0()
+            .gap_1p5()
+            .items_center()
+            .overflow_hidden()
+            .children(self.chips(cx))
+            .child(self.filter_popover(cx))
+            .child(div().flex_1());
+        if refined {
             let fetched = self.grid().map(|g| g.read(cx).delegate().fetched_rows()).unwrap_or(0);
             let note = SharedString::from(format!(
                 "on {} fetched {}",
@@ -320,8 +289,6 @@ impl ResultsControls {
                     .text_color(theme.muted_foreground)
                     .child(note),
             );
-        }
-        if refined {
             row = row.child(
                 Button::new("clear-table-query")
                     .ghost()
@@ -332,70 +299,6 @@ impl ResultsControls {
             );
         }
         row.into_any_element()
-    }
-
-    fn render_sql(&mut self, cx: &mut Context<Self>) -> AnyElement {
-        let theme = cx.theme().clone();
-        let Some(table) = &self.table else { return div().into_any_element() };
-        let sql = self.table_sql().unwrap_or_default();
-        let highlights = crate::edit::sql_highlights(&sql, table.engine, cx);
-        let copy = sql.clone();
-        let tip = SharedString::from(sql.clone());
-        h_flex()
-            .flex_1()
-            .min_w_0()
-            .gap_1()
-            .items_center()
-            .child(
-                div()
-                    .id("table-query-sql")
-                    .flex_1()
-                    .min_w_0()
-                    .pl_1()
-                    .truncate()
-                    .font_family(theme.mono_font_family.clone())
-                    // 12.5 px, as the board's bar.
-                    .text_size(rems(0.8333))
-                    .text_color(theme.foreground)
-                    .tooltip(move |window, cx| Tooltip::new(tip.clone()).build(window, cx))
-                    .child(gpui_kit::StyledText::new(SharedString::from(sql)).with_highlights(highlights)),
-            )
-            .child(
-                jnana_ui::IconButton::in_bar("copy-table-query", AppIcon::Copy, "Copy query").on_click(move |_, _, cx| cx.write_to_clipboard(ClipboardItem::new_string(copy.clone()))),
-            )
-            .into_any_element()
-    }
-
-    /// Run, and the Pills / SQL switch.
-    fn render_bar_end(&self, cx: &mut Context<Self>) -> AnyElement {
-        let sql_mode = self.sql_mode;
-        let pending = self.run_pending || self.query != self.applied;
-        h_flex()
-            .flex_none()
-            .gap_1()
-            .items_center()
-            .child(
-                // The dot: what the bar says isn't what the grid shows (TT7).
-                jnana_ui::IconButton::in_bar("run-table-query", AppIcon::Run, "Run")
-                    .primary()
-                    .dot(pending)
-                    .tooltip(if pending { "Run, not yet run" } else { "Run" })
-                    // ⌘↵ lives in the table tab's context (⌘0 in a query tab's).
-                    .shortcut(Box::new(RunTableQuery), Some(jnana_ui::actions::TABLE_CONTEXT))
-                    .on_click(cx.listener(|this, _, window, cx| this.run_table(window, cx))),
-            )
-            .child({
-                let entity = cx.entity().downgrade();
-                SegmentedChoice::new("table-query-view", usize::from(sql_mode), move |ix, _, cx| {
-                    _ = entity.update(cx, |this, cx| {
-                        this.sql_mode = ix == 1;
-                        cx.notify();
-                    });
-                })
-                .icon_option("Pills", gpui_kit::assets::IconName::Pill)
-                .icon_option("SQL", gpui_kit::assets::IconName::Code)
-            })
-            .into_any_element()
     }
 
     /// "+ Add row" under the rows in edit mode, then the line under the

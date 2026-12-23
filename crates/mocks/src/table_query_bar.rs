@@ -1,30 +1,31 @@
-//! Board `table-query-bar`: in a table tab the query bar moves above the
-//! output tabs and is there whichever of Activity and the result is in front.
-//! It edits the table's query, not a result.
+//! Board `table-query-bar`: a table tab's query, always shown read-only, with
+//! its controls, as one block above the output tabs.
 //!
 //! Design plan (the frontend-design process, inside Jnana's tokens):
-//! - Colour: none new. Today's chips, the accent on Run, the warning dot for
-//!   "not yet run".
-//! - Type: unchanged (12 px chips, mono for names and values).
+//! - Colour: none new. The query takes the editor's and the log's SQL colours:
+//!   the one patch of colour in a table tab. Accent on Run, the warning dot
+//!   for "not yet run".
+//! - Type: the query in the code face, 12.5 px; chips unchanged.
 //! - Layout, top to bottom: path row (with the result's commands, only while
-//!   the result is in front), query bar, Activity | Rows, then what is in
-//!   front; the row count and loading more stay under the grid.
-//! - One idea: place says what a control acts on. Above the tabs, the table's
-//!   query; below them, the rows that came back.
+//!   the result is in front), query, controls, Activity | Rows, what is in
+//!   front.
+//! - One idea: the query reads as the heading of the chips under it. No label,
+//!   box or caret; one hairline, between the query's block and its rows.
 //!
-//! Reviewed against the defaults it could fall into: a labelled "Query"
-//! header or a card around the bar would add chrome to say what the place
-//! already says, so neither; the quieter option only takes a hairline away.
+//! Reviewed against the defaults it could fall into: a "Query" label, a
+//! bordered code box or a tinted panel would each read as a field to type in,
+//! so none; the query shares no row with the path, which is the app's and is
+//! already full while the result is in front.
 //!
-//! Not here: the bar, the tab row, the blocks and the line under the rows
-//! (`jnana_ui::system`), the grid (the query crate's `ResultsGrid`), the path
-//! row (the app's; drawn here as words and its bar buttons).
+//! Not here: the query bar, the tab row, the blocks and the line under the
+//! rows (`jnana_ui::system`), the grid (the query crate's `ResultsGrid`), the
+//! path row (the app's; drawn here as words and its bar buttons).
 
 use gpui_kit::component::label::Label;
 use gpui_kit::component::{ActiveTheme as _, h_flex, v_flex};
 use gpui_kit::{AnyElement, App, InteractiveElement as _, IntoElement, ParentElement as _, SharedString, Styled as _, TestSupportExt as _, Window, div, rems};
+use jnana_ui::AppIcon;
 use jnana_ui::system::{BottomLine, Chip, IconButton, LogBlock, MarkKind, Paging, QueryBar, ResultItem, ResultStrip, SectionHeader};
-use jnana_ui::{AppIcon, ProgressBar};
 
 use crate::result_activity::grid;
 use crate::{Board, EntryPoint};
@@ -32,25 +33,24 @@ use crate::{Board, EntryPoint};
 pub const TABLE_QUERY_BAR: Board = Board {
     id: "table-query-bar",
     phase: "30",
-    title: "A table tab's query bar, above Activity | Rows",
-    note: "The bar no longer sits inside the result: it is above the output tabs and edits the table's query. From the top: the result in front; Activity in front with the same bar; a filter changed and not yet run (its run was cancelled), Activity in front; running; a narrow window; no filters; the bar as SQL and while the grid shows your own statement; the quieter option (no line between bar and tabs).",
+    title: "A table tab's query and filter bar, above Activity | Rows",
+    note: "The query is always shown, read-only, and is what Run will send; there is no Pills | SQL switch. Query and filters are one block, with one line between the block and the tabs. A long query is cut, or opened to its lines.",
     entry_points: &[
-        EntryPoint { place: "the bar's Filter button, a filter chip, its ×, Clear all", opens: "the filter popover, or removes; runs the table query. With Activity in front: Activity stays and gets the new entry", new: true },
-        EntryPoint { place: "the bar's sort, group and hidden-columns chips", opens: "turns the sort, removes it, stops grouping, shows hidden columns. With Activity in front: Activity stays", new: true },
-        EntryPoint { place: "the bar's Limit menu", opens: "the limit choices; runs the table query. With Activity in front: Activity stays", new: true },
-        EntryPoint { place: "the bar's Views button and its list; ⌥⌘[ and ⌥⌘] (Alt+[ and Alt+] off macOS)", opens: "a recent view; runs the table query if its rows differ. With Activity in front: Activity stays (keys existed there; the button is new there)", new: false },
-        EntryPoint { place: "the bar's Run; ⌘↵ and ⌘0; palette \"Run table\"", opens: "runs the table query. With Activity in front: Activity stays (today it moves you to the result). The button is new there", new: false },
-        EntryPoint { place: "the bar's Pills | SQL switch and Copy query", opens: "the query as SQL, or copies it; nothing runs. With Activity in front: new there", new: true },
-        EntryPoint { place: "\"Show table\" on the bar, after running a statement from the list", opens: "runs the table query. With Activity in front: Activity stays", new: false },
-        EntryPoint { place: "a column header's ⌄ menu: Sort ascending / descending, Filter…, Group by / Stop grouping, Hide, Pin", opens: "changes the query (Filter… opens the bar's popover). Result in front only: the header is not there with Activity", new: false },
-        EntryPoint { place: "a column header's sort and filter marks; right-click on the header", opens: "cycles the sort, opens the filter popover, the same menu. Result in front only", new: false },
-        EntryPoint { place: "a cell's right-click menu: Filter by this value, Exclude this value", opens: "adds a filter and runs. Result in front only", new: false },
-        EntryPoint { place: "an empty grid's \"Clear filters\"; double-click on a group's row", opens: "clears the filters; opens the group as a filter. Result in front only", new: false },
-        EntryPoint { place: "⌘F (Ctrl+F); palette \"Find in results\"", opens: "result in front: find in the fetched rows. Activity in front: find in Activity (⌘F, as today)", new: false },
-        EntryPoint { place: "Retry, where the grid was after a failed load", opens: "runs the table query again. Result in front only; Run on the bar does the same from Activity", new: false },
-        EntryPoint { place: "an agent setting filters in the tab", opens: "the bar's chips in the agent's tint, seen with Activity in front too; never moves you off the tab", new: false },
+        EntryPoint { place: "the query line", opens: "nothing to open: it shows the query, always, with Activity or the result in front; its text can be selected, the whole of it is in its tooltip", new: true },
+        EntryPoint { place: "the chevron at the query line's end", opens: "the whole query on its lines; again: one line", new: true },
+        EntryPoint { place: "Copy query, at the query line's end (no shortcut: ⌘⇧C copies results)", opens: "copies the query shown", new: false },
+        EntryPoint { place: "\"Copy SQL\" in the tab's right-click menu and the title bar's ⋯ menu", opens: "copies the same query", new: false },
+        EntryPoint { place: "\"Open as query\": the path row, the same two menus, the palette", opens: "the same query in a new query tab, not run", new: false },
+        EntryPoint { place: "the bar's Filter button, a filter chip, its ×, Clear all", opens: "the filter popover, or removes; the query line changes and runs. With Activity in front: Activity stays", new: true },
+        EntryPoint { place: "the bar's sort, group and hidden-columns chips", opens: "turns or removes the sort, stops grouping, shows hidden columns (the query does not change: it reads every column)", new: true },
+        EntryPoint { place: "the bar's Limit menu", opens: "the limit choices. With Activity in front: Activity stays", new: true },
+        EntryPoint { place: "the bar's Views button; ⌥⌘[ and ⌥⌘] (Alt+[ and Alt+] off macOS)", opens: "a recent view. With Activity in front: Activity stays", new: false },
+        EntryPoint { place: "the bar's Run; ⌘↵ and ⌘0; palette \"Run table\"", opens: "runs the query shown. With Activity in front: Activity stays. Refused or not sent, Run keeps its dot", new: false },
+        EntryPoint { place: "\"Show table\" on the query line, after running a statement from the list", opens: "runs the query shown", new: false },
+        EntryPoint { place: "a column header's ⌄ menu, marks and right-click; a cell's Filter by / Exclude this value; an empty grid's Clear filters; double-click on a group's row", opens: "changes the query and runs it. Result in front only", new: false },
+        EntryPoint { place: "an agent changing filters in the tab", opens: "the query and the chips change in plain sight; never moves you off the tab", new: false },
     ],
-    size: (1100., 3650.),
+    size: (1100., 2700.),
     root: "table-query-bar",
     render,
 };
@@ -63,14 +63,19 @@ const ROWS: &[&[&str]] = &[
     &["5023", "held", "176.40", "2026-12-15"],
     &["5009", "held", "140.50", "2026-12-09"],
 ];
-/// What the table held before the filter on total.
-const OLD_ROWS: &[&[&str]] = &[
-    &["5047", "held", "313.60", "2026-12-21"],
-    &["5042", "held", "91.00", "2026-12-20"],
-    &["5034", "held", "64.10", "2026-12-18"],
-    &["5023", "held", "76.40", "2026-12-15"],
-    &["5009", "held", "140.50", "2026-12-09"],
+/// The table with no filters.
+const ALL_ROWS: &[&[&str]] = &[
+    &["5001", "paid", "58.20", "2026-12-07"],
+    &["5002", "shipped", "91.00", "2026-12-07"],
+    &["5003", "held", "64.10", "2026-12-08"],
+    &["5004", "paid", "212.75", "2026-12-08"],
+    &["5005", "refunded", "18.90", "2026-12-08"],
 ];
+
+const ALL_SQL: &str = "SELECT * FROM public.orders LIMIT 500;";
+const HELD_SQL: &str = "SELECT * FROM public.orders WHERE status = 'held' ORDER BY placed_at DESC LIMIT 500;";
+const TOTAL_SQL: &str = "SELECT * FROM public.orders WHERE status = 'held' AND total > 100 ORDER BY placed_at DESC LIMIT 500;";
+const LONG_SQL: &str = "SELECT * FROM public.orders WHERE status = 'held' AND total > 100 AND shipping_region_code IN ('north', 'north-east', 'central') AND fulfilment_channel = 'marketplace' AND placed_at BETWEEN '2026-01-01' AND '2026-12-23' AND customer_reference_note ILIKE '%priority%' ORDER BY placed_at DESC LIMIT 500;";
 
 /// The height of what is in front, the same for every state.
 const BODY: f32 = 14.75;
@@ -89,7 +94,7 @@ fn path(id: &'static str, result: bool, cx: &App) -> AnyElement {
             .child(Label::new("12 ms").id(part(id, "took")).text_xs().font_family(theme.mono_font_family.clone()).text_color(theme.muted_foreground))
             .child(IconButton::in_bar(part(id, "edit"), AppIcon::Write, "Edit"))
             .child(IconButton::in_bar(part(id, "raw"), AppIcon::RawText, "Raw"))
-            .child(IconButton::in_bar(part(id, "copy"), AppIcon::Copy, "Copy"))
+            .child(IconButton::in_bar(part(id, "copy-rows"), AppIcon::Copy, "Copy"))
             .child(IconButton::in_bar(part(id, "export"), AppIcon::Export, "Export…"))
     });
     h_flex()
@@ -107,41 +112,39 @@ fn path(id: &'static str, result: bool, cx: &App) -> AnyElement {
         .into_any_element()
 }
 
-fn views(id: &'static str) -> IconButton {
-    IconButton::in_bar(part(id, "views"), AppIcon::History, "Views")
-}
-
-fn filter(id: &'static str) -> IconButton {
-    IconButton::labelled(part(id, "add"), AppIcon::Add, "Filter")
-}
-
 fn choices() -> Vec<SharedString> {
     ["100", "500", "1,000", "10,000", "No limit"].into_iter().map(SharedString::from).collect()
 }
 
-/// The bar with nothing set: the table's name.
-fn plain(id: &'static str) -> QueryBar {
-    QueryBar::new(part(id, "bar"))
-        .views(views(id))
-        .table("public.orders")
-        .add(filter(id))
+/// The bar with nothing set.
+fn plain(id: &'static str, sql: &'static str) -> QueryBar {
+    QueryBar::new(part(id, "bar"), sql)
+        .expand(false, |_, _, _| {})
+        .views(IconButton::in_bar(part(id, "views"), AppIcon::History, "Views"))
+        .add(IconButton::labelled(part(id, "add"), AppIcon::Add, "Filter"))
         .limit(Some("500".into()), choices(), |_, _, _| {})
         .run(false, |_, _, _| {})
-        .on_switch(|_, _, _| {})
 }
 
-/// The bar with a filter on status, a second on total and the sort.
-fn filtered(id: &'static str, pending: bool) -> QueryBar {
-    QueryBar::new(part(id, "bar"))
-        .views(views(id))
-        .condition(Chip::new(part(id, "status"), "status").detail("=").value("'held'").on_click(|_, _, _| {}).removable(|_, _, _| {}))
-        .condition(Chip::new(part(id, "total"), "total").detail(">").value("100").on_click(|_, _, _| {}).removable(|_, _, _| {}))
+/// A condition's chip, editable and removable.
+fn chip(id: &str, column: &'static str, is: &'static str, value: &'static str) -> Chip {
+    Chip::new(part(id, column), column).detail(is).value(value).on_click(|_, _, _| {}).removable(|_, _, _| {})
+}
+
+/// The bar with its conditions and sort.
+fn conditions(id: &'static str, bar: QueryBar) -> QueryBar {
+    bar.condition(chip(id, "status", "=", "'held'"))
+        .condition(chip(id, "total", ">", "100"))
         .condition(Chip::new(part(id, "sort"), "placed_at").icon(AppIcon::SortDown).on_click(|_, _, _| {}).removable(|_, _, _| {}))
-        .add(filter(id))
-        .limit(Some("500".into()), choices(), |_, _, _| {})
         .on_clear(|_, _, _| {})
-        .run(pending, |_, _, _| {})
-        .on_switch(|_, _, _| {})
+}
+
+/// The long query's further conditions.
+fn more_conditions(id: &'static str, bar: QueryBar) -> QueryBar {
+    conditions(id, bar)
+        .condition(chip(id, "shipping_region_code", "in", "3 values"))
+        .condition(chip(id, "fulfilment_channel", "=", "'marketplace'"))
+        .condition(chip(id, "customer_reference_note", "contains", "'priority'"))
 }
 
 /// The output tabs; 0 is Activity.
@@ -158,115 +161,74 @@ fn result(id: &'static str, rows: &'static [&'static [&'static str]], window: &m
     v_flex().size_full().child(div().w_full().flex_1().min_h_0().child(table)).child(line).into_any_element()
 }
 
-/// A statement of this tab's Activity.
-fn read(id: &'static str, what: &str, sql: &'static str, at: &'static str) -> LogBlock {
-    LogBlock::new(part(id, what), sql).name("orders").finished(at).took("12 ms").outcome(MarkKind::Read, "Read").line("500 rows")
-}
-
-const FIRST_SQL: &str = "SELECT * FROM public.orders LIMIT 500;";
-const HELD_SQL: &str = "SELECT * FROM public.orders WHERE status = 'held' ORDER BY placed_at DESC LIMIT 500;";
-const TOTAL_SQL: &str = "SELECT * FROM public.orders WHERE status = 'held' AND total > 100 ORDER BY placed_at DESC LIMIT 500;";
-
-/// One table tab in a frame: path row, bar, tabs, what is in front.
-fn tab(id: &'static str, front_is_result: bool, bar: QueryBar, strip: ResultStrip, body: AnyElement, running: bool, cx: &App) -> AnyElement {
-    let theme = cx.theme();
-    // The id keeps one frame's line under the rows apart from the next's.
-    v_flex()
-        .id(part(id, "tab"))
-        .w_full()
-        .border_1()
-        .border_color(theme.border)
-        .child(path(id, front_is_result, cx))
-        .child(bar)
-        .child(strip)
-        .child(
-            div()
-                .relative()
-                .w_full()
-                .h(rems(BODY))
-                .overflow_hidden()
-                .child(body)
-                .children(running.then(|| div().absolute().top_0().left_0().right_0().child(ProgressBar::new(part(id, "progress"), "Running")))),
-        )
-        .into_any_element()
-}
-
-/// Activity: its blocks, newest at the bottom.
-fn log(blocks: Vec<LogBlock>) -> AnyElement {
-    v_flex().w_full().h_full().justify_end().children(blocks).into_any_element()
-}
-
-fn result_front(window: &mut Window, cx: &mut App) -> AnyElement {
-    let id = "tq-result";
-    let body = result("tq-result-grid", ROWS, window, cx);
-    tab(id, true, filtered(id, false), tabs(id, 1, 2), body, false, cx)
-}
-
-fn activity_front(id: &'static str, joined: bool, cx: &App) -> AnyElement {
-    let body = log(vec![read(id, "a", HELD_SQL, "18:41:02"), read(id, "b", TOTAL_SQL, "18:42:07")]);
-    let bar = filtered(id, false);
-    let bar = if joined { bar.joined() } else { bar };
-    tab(id, false, bar, tabs(id, 0, 3), body, false, cx)
-}
-
-/// A filter added, its run cancelled: the bar says it has not been run.
-fn pending(cx: &App) -> AnyElement {
-    let id = "tq-pending";
-    let cancelled = LogBlock::new(part(id, "b"), TOTAL_SQL)
+/// A filter added, its run cancelled: Activity, its newest block at the bottom.
+fn cancelled(id: &'static str) -> AnyElement {
+    let read = LogBlock::new(part(id, "a"), HELD_SQL).name("orders").finished("18:41:02").took("12 ms").outcome(MarkKind::Read, "Read").line("500 rows");
+    let stopped = LogBlock::new(part(id, "b"), TOTAL_SQL)
         .name("orders")
         .finished("18:42:19")
         .took("12.0 s")
         .outcome(MarkKind::NotRun, "Cancelled")
         .note("Stopped by you")
         .error_line("ERROR:  canceling statement due to user request");
-    let body = log(vec![read(id, "a", HELD_SQL, "18:41:02"), cancelled]);
-    tab(id, false, filtered(id, true), tabs(id, 0, 3), body, false, cx)
+    v_flex().w_full().h_full().justify_end().child(read).child(stopped).into_any_element()
 }
 
-fn running(cx: &App) -> AnyElement {
-    let id = "tq-running";
-    let going = LogBlock::new(part(id, "b"), TOTAL_SQL).name("orders").took("0:04").outcome(MarkKind::Running, "Running").running("Still running · Esc cancels");
-    let body = log(vec![read(id, "a", HELD_SQL, "18:41:02"), going]);
-    tab(id, false, filtered(id, false), tabs(id, 0, 3).running(), body, true, cx)
+/// One table tab in a frame: path row, query and controls, tabs, what is in
+/// front.
+fn tab(id: &'static str, front_is_result: bool, bar: QueryBar, strip: ResultStrip, body: AnyElement, cx: &App) -> AnyElement {
+    let border = cx.theme().border;
+    // The id keeps one frame's line under the rows apart from the next's.
+    v_flex()
+        .id(part(id, "tab"))
+        .w_full()
+        .border_1()
+        .border_color(border)
+        .child(path(id, front_is_result, cx))
+        .child(bar)
+        .child(strip)
+        .child(div().w_full().h(rems(BODY)).overflow_hidden().child(body))
+        .into_any_element()
+}
+
+/// Result in front.
+fn front(id: &'static str, grid_id: &'static str, window: &mut Window, cx: &mut App) -> AnyElement {
+    let body = result(grid_id, ROWS, window, cx);
+    tab(id, true, conditions(id, plain(id, TOTAL_SQL)), tabs(id, 1, 2), body, cx)
+}
+
+/// Activity in front, the changed query not yet run.
+fn pending(id: &'static str, cx: &App) -> AnyElement {
+    let bar = conditions(id, plain(id, TOTAL_SQL)).run(true, |_, _, _| {});
+    tab(id, false, bar, tabs(id, 0, 3), cancelled(id), cx)
+}
+
+/// The long query, on one line or opened.
+fn long(id: &'static str, grid_id: &'static str, open: bool, window: &mut Window, cx: &mut App) -> AnyElement {
+    let body = result(grid_id, ROWS, window, cx);
+    let bar = more_conditions(id, plain(id, LONG_SQL)).expand(open, |_, _, _| {});
+    tab(id, true, bar, tabs(id, 1, 2), body, cx)
+}
+
+fn none(window: &mut Window, cx: &mut App) -> AnyElement {
+    let id = "tq-none";
+    let body = result("tq-none-grid", ALL_ROWS, window, cx);
+    tab(id, true, plain(id, ALL_SQL), tabs(id, 1, 1), body, cx)
 }
 
 fn narrow(window: &mut Window, cx: &mut App) -> AnyElement {
     let id = "tq-narrow";
     let body = result("tq-narrow-grid", ROWS, window, cx);
-    let bar = filtered(id, false)
-        .condition(Chip::new(part(id, "group"), "region").lead("Grouped by").removable(|_, _, _| {}))
-        .condition(Chip::new(part(id, "hidden"), "3 hidden").removable(|_, _, _| {}));
-    let frame = tab(id, true, bar, tabs(id, 1, 2), body, false, cx);
-    div().w(rems(36.)).child(frame).into_any_element()
+    let bar = conditions(id, plain(id, TOTAL_SQL)).condition(Chip::new(part(id, "hidden"), "3 hidden").removable(|_, _, _| {}));
+    div().w(rems(36.)).child(tab(id, true, bar, tabs(id, 1, 2), body, cx)).into_any_element()
 }
 
-fn none(window: &mut Window, cx: &mut App) -> AnyElement {
-    let id = "tq-none";
-    let body = result("tq-none-grid", OLD_ROWS, window, cx);
-    tab(id, true, plain(id), tabs(id, 1, 1), body, false, cx)
-}
-
-/// The bar's two other faces, on their own.
-fn faces(cx: &App) -> AnyElement {
+/// The grid showing statement 2's rows.
+fn statement(cx: &App) -> AnyElement {
     let border = cx.theme().border;
-    let sql = QueryBar::new("tq-sql-bar").views(views("tq-sql")).sql(TOTAL_SQL).run(false, |_, _, _| {}).on_switch(|_, _, _| {});
-    let elsewhere = plain("tq-else").elsewhere("Showing statement 2", |_, _, _| {});
-    v_flex().w_full().gap_2().border_1().border_color(border).child(sql).child(elsewhere).into_any_element()
-}
-
-fn quiet(window: &mut Window, cx: &mut App) -> AnyElement {
-    let id = "tq-quiet";
-    let body = result("tq-quiet-grid", ROWS, window, cx);
-    let first = tab(id, true, filtered(id, false).joined(), tabs(id, 1, 2), body, false, cx);
-    let second = activity_front("tq-quiet-log", true, cx);
-    v_flex().w_full().gap(rems(0.6)).child(first).child(second).into_any_element()
-}
-
-/// The first load of the tab, before any filter: only its entry.
-fn first_load(cx: &App) -> AnyElement {
-    let id = "tq-first";
-    let body = log(vec![read(id, "a", FIRST_SQL, "18:40:55")]);
-    tab(id, false, plain(id), tabs(id, 0, 1), body, false, cx)
+    let id = "tq-else";
+    let bar = conditions(id, plain(id, TOTAL_SQL)).elsewhere("Showing statement 2", |_, _, _| {});
+    div().w_full().border_1().border_color(border).child(bar).into_any_element()
 }
 
 fn section(id: &'static str, title: &'static str, meta: &'static str, content: AnyElement) -> AnyElement {
@@ -274,29 +236,25 @@ fn section(id: &'static str, title: &'static str, meta: &'static str, content: A
 }
 
 fn render(window: &mut Window, cx: &mut App) -> AnyElement {
-    let one = result_front(window, cx);
-    let two = activity_front("tq-activity", false, cx);
-    let three = pending(cx);
-    let four = running(cx);
-    let five = narrow(window, cx);
-    let six = none(window, cx);
-    let seven = first_load(cx);
-    let eight = faces(cx);
-    let nine = quiet(window, cx);
+    let in_front = front("tq-result", "tq-result-grid", window, cx);
+    let not_run = pending("tq-pending", cx);
+    let cut = long("tq-cut", "tq-cut-grid", false, window, cx);
+    let opened = long("tq-open", "tq-open-grid", true, window, cx);
+    let empty = none(window, cx);
+    let small = narrow(window, cx);
+    let other = statement(cx);
     v_flex()
         .id(TABLE_QUERY_BAR.root)
         .w_full()
         .gap(rems(0.6))
         .pb(rems(1.))
-        .child(section("tq-s1", "Result in front", "filters, sort, limit", one))
-        .child(section("tq-s2", "Activity in front", "the same bar", two))
-        .child(section("tq-s3", "Changed, not yet run", "Activity in front", three))
-        .child(section("tq-s4", "Running", "Activity stays in front", four))
-        .child(section("tq-s5", "Narrow window", "the chips give way", five))
-        .child(section("tq-s6", "No filters", "result in front", six))
-        .child(section("tq-s7", "No filters", "Activity in front", seven))
-        .child(section("tq-s8", "SQL, and your own statement's rows", "the bar alone", eight))
-        .child(section("tq-s9", "Quieter option", "no line between bar and tabs", nine))
+        .child(section("tq-s1", "Result in front", "the query and its filters", in_front))
+        .child(section("tq-s2", "Activity in front", "a changed filter, not yet run", not_run))
+        .child(section("tq-s3", "A long query", "cut", cut))
+        .child(section("tq-s4", "A long query", "opened", opened))
+        .child(section("tq-s5", "No filters", "the plain table", empty))
+        .child(section("tq-s6", "Narrow window", "the chips give way", small))
+        .child(section("tq-s7", "Your own statement", "the grid shows its rows", other))
         .test_support()
         .into_any_element()
 }

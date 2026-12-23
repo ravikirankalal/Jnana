@@ -1,6 +1,7 @@
 //! A table tab's table query as the session keeps it (14l): its filters
-//! (all or any), sorts, limit and whether the bar shows pills or SQL, so a
-//! table tab comes back the way it was left when its connection is reopened.
+//! (all or any), sorts and limit, so a table tab comes back the way it was
+//! left when its connection is reopened. States saved before the query was
+//! always shown also hold `view=pills|sql`; it is skipped.
 //!
 //! [`TableState::to_line`] writes one line of tab-separated `key=value`
 //! fields, escaped so it never holds a newline. [`TableState::from_line`]
@@ -8,7 +9,7 @@
 //! keeping the defaults for fields that are missing (an older one's):
 //!
 //! ```text
-//! limit=100	any=0	view=pills	sort=total|desc	filter=status|text|eq|paid|
+//! limit=100	any=0	sort=total|desc	filter=status|text|eq|paid|
 //! ```
 //!
 //! Inside a field, `|` separates parts; `\` escapes `\`, `|`, tab, newline
@@ -27,26 +28,23 @@ pub struct TableState {
     pub sorts: Vec<(String, bool)>,
     /// `None` is "No limit".
     pub limit: Option<usize>,
-    /// The bar shows the SQL instead of pills.
-    pub sql_view: bool,
     /// The column the rows are grouped by (phase 22).
     pub group: Option<String>,
 }
 
 impl Default for TableState {
     fn default() -> Self {
-        Self::from_query(&TableQuery::default(), false)
+        Self::from_query(&TableQuery::default())
     }
 }
 
 impl TableState {
-    pub fn from_query(query: &TableQuery, sql_view: bool) -> Self {
+    pub fn from_query(query: &TableQuery) -> Self {
         Self {
             filters: query.filters.clone(),
             any: query.any,
             sorts: query.sorts.clone(),
             limit: query.limit,
-            sql_view,
             group: query.group.clone(),
         }
     }
@@ -72,7 +70,6 @@ impl TableState {
         let mut fields = vec![
             format!("limit={}", self.limit.map_or_else(|| "none".to_string(), |l| l.to_string())),
             format!("any={}", u8::from(self.any)),
-            format!("view={}", if self.sql_view { "sql" } else { "pills" }),
         ];
         if let Some(group) = &self.group {
             fields.push(format!("group={}", escape(group)));
@@ -116,7 +113,6 @@ impl TableState {
                     let parts = split_parts(value);
                     state.group = parts.into_iter().next().filter(|c| !c.is_empty());
                 }
-                "view" => state.sql_view = value.trim() == "sql",
                 "sort" => {
                     let parts = split_parts(value);
                     let Some(column) = parts.first().filter(|c| !c.is_empty()) else { continue };
@@ -246,7 +242,6 @@ mod tests {
             any: true,
             sorts: vec![("total".into(), true), ("id".into(), false)],
             limit: Some(500),
-            sql_view: true,
             group: Some("status|x".into()),
         }
     }
@@ -281,7 +276,14 @@ mod tests {
     #[test]
     fn query_round_trip() {
         let state = sample();
-        assert_eq!(TableState::from_query(&state.to_query(), true), state);
+        assert_eq!(TableState::from_query(&state.to_query()), state);
+    }
+
+    /// A state saved by a Jnana with the Pills / SQL switch still loads.
+    #[test]
+    fn a_saved_sql_view_still_loads() {
+        let state = TableState::from_line("limit=100\tany=0\tview=sql\tsort=id|desc");
+        assert_eq!((state.limit, state.sorts), (Some(100), vec![("id".to_string(), true)]));
     }
 
     #[test]
@@ -304,7 +306,7 @@ mod tests {
     fn missing_fields_keep_defaults() {
         let state = TableState::from_line("sort=total|desc");
         assert_eq!(state.limit, Some(DEFAULT_TABLE_LIMIT));
-        assert!(!state.any && !state.sql_view);
+        assert!(!state.any);
         assert_eq!(state.sorts, vec![("total".to_string(), true)]);
     }
 
