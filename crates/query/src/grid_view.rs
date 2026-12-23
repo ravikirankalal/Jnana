@@ -25,10 +25,16 @@
 //! A block's grid its log moves is still even with the focus or a selection.
 //! While its own rows or columns scroll, any grid is that still picture,
 //! whatever is at it, with the table's scrollbars and its hold on the wheel
-//! laid over: until the scroll has rested, and at once on a pointer move, a
-//! press or a key. A scroll is a changed offset since the last draw; not one
-//! a key or a click made, nor a drag of the scrollbar. A grid with edit mode, an agent's
-//! marks or an open header menu stays live ([`can_be_still`]).
+//! laid over: until the scroll has rested, and at once on a press or a key (a
+//! pointer move too, but not in the middle of a wheel gesture). A scroll is a
+//! changed offset since the last draw, within the table's ends; not one a key
+//! or a click made, nor a drag of the scrollbar. A grid with edit mode, an
+//! agent's marks or an open header menu stays live ([`can_be_still`]).
+//!
+//! A block's grid is as tall as its rows and scrolls none of them: its live
+//! table covers only the part that shows (the child [`windowed`]), and a
+//! vertical wheel over that part makes it still and is dispatched again, so
+//! the log takes it.
 //!
 //! A block's grid with none of its place on screen is not drawn at all
 //! (`jnana_ui::system::WhenSeen`), unless the user is at it.
@@ -50,8 +56,8 @@ use gpui_kit::component::table::{DataTable, TableState};
 use gpui_kit::component::{ActiveTheme as _, Sizable as _, Theme};
 use gpui_kit::{
     AnyElement, App, AppContext as _, Axis, Context, Entity, Focusable as _, InteractiveElement as _, IntoElement, KeystrokeEvent, MouseUpEvent,
-    ParentElement as _, Pixels, PlatformInput, Render, RenderOnce, StyleRefinement, Styled as _, Subscription, Window, div, prelude::FluentBuilder as _,
-    px, rems,
+    ParentElement as _, Pixels, PlatformInput, Render, RenderOnce, ScrollEvent, StyleRefinement, Styled as _, Subscription, Window, div, point,
+    prelude::FluentBuilder as _, px, rems,
 };
 use jnana_ui::AppPrefs;
 use jnana_ui::system::WhenSeen;
@@ -59,7 +65,9 @@ use jnana_ui::system::WhenSeen;
 use crate::grid::{ResultsGrid, StillGrid, Wake, barred, can_be_still, clamp_sideways, fixed_width, still_headers};
 
 mod pointing;
-use pointing::{Pointing, follow};
+use pointing::{Pointing, follow, gestures};
+mod windowed;
+use windowed::{Wheel, Windowed};
 
 /// Where a grid sits: the two differ in their header and name.
 #[derive(Clone, Copy)]
@@ -131,6 +139,13 @@ thread_local! {
     static DRAWS: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
     static DRAWN_AT: std::cell::RefCell<Vec<gpui_kit::Bounds<Pixels>>> = const { std::cell::RefCell::new(Vec::new()) };
     static WIDTH_FRAMES: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
+    static DISPATCHED_AGAIN: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
+}
+
+/// Wheels taken from a live table and dispatched again, on this test's thread.
+#[cfg(test)]
+pub(crate) fn dispatched_again() -> usize {
+    DISPATCHED_AGAIN.with(std::cell::Cell::get)
 }
 
 /// Where grids were drawn since this was last asked, on this test's thread.
@@ -216,9 +231,12 @@ fn draw_live(window: &mut Window, cx: &mut App) {
     }
 }
 
-/// How far the table is scrolled, sideways and down.
+/// How far the table is scrolled, sideways and down. Down, within its ends:
+/// at an end the live list adds each wheel to its offset and takes it off
+/// again only when next drawn, which is no scroll.
 fn scrolled_to(table: &TableState<ResultsGrid>) -> (Pixels, Pixels) {
-    (table.horizontal_scroll_handle.offset().x, table.vertical_scroll_handle.0.borrow().base_handle.offset().y)
+    let down = table.vertical_scroll_handle.0.borrow().base_handle.clone();
+    (table.horizontal_scroll_handle.offset().x, down.offset().y.clamp(-down.max_offset().y, px(0.)))
 }
 
 /// The height of a query or table tab's header: 30 px, one line of names; two
@@ -236,11 +254,12 @@ fn tab_header(grid: &ResultsGrid, cx: &App) -> Pixels {
 }
 
 /// What a scrolling still grid keeps of the table around it: its scrollbars,
-/// and its hold on the wheel while there is room to scroll.
-fn scroll_layers(table: &TableState<ResultsGrid>, header: Pixels, cx: &App) -> Vec<AnyElement> {
+/// and its hold on the wheel while there is room to scroll. `down` for a grid
+/// that scrolls its own rows.
+fn scroll_layers(table: &TableState<ResultsGrid>, header: Pixels, own_rows: bool, cx: &App) -> Vec<AnyElement> {
     let (down, sideways) = (&table.vertical_scroll_handle, &table.horizontal_scroll_handle);
     let mut layers = vec![ScrollableMask::new(Axis::Horizontal, sideways).into_any_element()];
-    let rows = table.delegate().row_count() > 0;
+    let rows = own_rows && table.delegate().row_count() > 0;
     if rows {
         let base = down.0.borrow().base_handle.clone();
         layers.push(ScrollableMask::new(Axis::Vertical, &base).into_any_element());
@@ -271,9 +290,16 @@ fn scroll_layers(table: &TableState<ResultsGrid>, header: Pixels, cx: &App) -> V
 }
 
 /// Makes a still grid's press or sideways wheel count: the grid goes live,
-/// is drawn, and gets it.
+/// is drawn, and gets it. A sideways drift in a gesture that began up or down
+/// is left to what scrolls that way.
 fn wake(pointing: Entity<Pointing>) -> Wake {
     Rc::new(move |input: PlatformInput, released: Rc<Cell<Option<MouseUpEvent>>>, window: &mut Window, cx: &mut App| {
+        if matches!(input, PlatformInput::Scroll(_)) {
+            if pointing.read(cx).down() {
+                return;
+            }
+            cx.stop_propagation();
+        }
         pointing.update(cx, |p, cx| p.set(true, cx));
         window.defer(cx, move |window, cx| {
             draw_live(window, cx);
@@ -285,10 +311,30 @@ fn wake(pointing: Entity<Pointing>) -> Wake {
     })
 }
 
+/// Takes a vertical wheel from a part of a table: the grid goes still, is
+/// drawn, and the wheel is dispatched again, to whatever is around it.
+fn wheeled(pointing: Entity<Pointing>) -> Wheel {
+    Rc::new(move |event: ScrollEvent, window: &mut Window, cx: &mut App| {
+        pointing.update(cx, |p, cx| p.wheeled(window, cx));
+        // The still picture takes no wheel up or down, so this is heard once.
+        window.defer(cx, move |window, cx| {
+            #[cfg(test)]
+            DISPATCHED_AGAIN.with(|n| n.set(n.get() + 1));
+            draw_live(window, cx);
+            window.dispatch_event(PlatformInput::Scroll(event), cx);
+        });
+    })
+}
+
 impl Render for GridView {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         #[cfg(test)]
         DRAWS.with(|d| d.set(d.get() + 1));
+        if matches!(self.host, Host::Block { .. }) {
+            // A block's rows never scroll; undo what the live list added.
+            let down = self.table.read(cx).vertical_scroll_handle.0.borrow().base_handle.clone();
+            down.set_offset(point(down.offset().x, px(0.)));
+        }
         let now = scrolled_to(self.table.read(cx));
         let asked = self.keyed || self.pointing.read(cx).clicked;
         if !asked && self.scrolled_to.is_some_and(|was| was != now) {
@@ -301,8 +347,9 @@ impl Render for GridView {
         let menu = self.table.read(cx).delegate().holds_menu(window, cx);
         let still_able = !menu && can_be_still(self.table.read(cx), cx);
         let scrolling = still_able && !a11y && self.pointing.read(cx).scrolling();
-        // A block's grid its log moves: the wheel stays the log's.
-        let carried = still_able && !a11y && self.pointing.read(cx).carried();
+        // A block's grid its log moves: the wheel stays the log's. A wheel
+        // taken from a part of a table makes it still whatever it shows.
+        let carried = self.pointing.read(cx).taken() || (still_able && !a11y && self.pointing.read(cx).carried());
         let block = matches!(self.host, Host::Block { .. });
         self.pointing.update(cx, |p, _| p.used = block && used);
         let live = !scrolling
@@ -322,16 +369,20 @@ impl Render for GridView {
         // The row numbers need no edge in a tab; pinned columns do.
         let edge_line = matches!(self.host, Host::Block { .. }) || self.table.read(cx).delegate().has_pins();
         let grid = if live {
-            let table = DataTable::new(&self.table)
-                .with_size(self.table.read(cx).delegate().row_size())
-                // The grid stripes its own rows (`render_tr`), so the space
-                // under the last row stays plain.
-                .stripe(false)
-                .bordered(false)
-                .header_row_height(header);
             match self.host {
-                Host::Tab => table.fixed_cols_border(edge_line).accessibility_label("Query results").into_any_element(),
-                Host::Block { .. } => table.accessibility_label("Result grid").into_any_element(),
+                Host::Tab => DataTable::new(&self.table)
+                    .with_size(self.table.read(cx).delegate().row_size())
+                    // The grid stripes its own rows (`render_tr`), so the
+                    // space under the last row stays plain.
+                    .stripe(false)
+                    .bordered(false)
+                    .header_row_height(header)
+                    // The still picture has none: live and still must agree.
+                    .scroll_bounce(false)
+                    .fixed_cols_border(edge_line)
+                    .accessibility_label("Query results")
+                    .into_any_element(),
+                Host::Block { .. } => Windowed::new(&self.table, header, &self.pointing, wheeled(self.pointing.clone())).into_any_element(),
             }
         } else {
             if let Some(width) = self.width.filter(|_| scrolling) {
@@ -345,11 +396,11 @@ impl Render for GridView {
                 .track_focus(&self.table.focus_handle(cx))
                 .child(StillGrid::new(&self.table, header, edge_line, wake(self.pointing.clone())))
                 .children(still_headers(table, header, self.width, cx))
-                .when(scrolling, |this| this.children(scroll_layers(table, header, cx)))
+                .when(scrolling, |this| this.children(scroll_layers(table, header, !block, cx)))
                 .into_any_element()
         };
         let view = cx.entity();
-        div().relative().size_full().child(grid).child(follow(&self.pointing)).on_prepaint(move |bounds, window, cx| {
+        div().relative().size_full().child(gestures(&self.pointing)).child(grid).child(follow(&self.pointing)).on_prepaint(move |bounds, window, cx| {
             #[cfg(test)]
             DRAWN_AT.with(|d| d.borrow_mut().push(bounds));
             let width = Some(bounds.size.width);

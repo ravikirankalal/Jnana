@@ -250,6 +250,9 @@ pub struct ResultsGrid {
     live: bool,
     /// When the last fetch into this grid completed ([`Self::loaded_at`]).
     loaded_at: Option<chrono::DateTime<chrono::Local>>,
+    /// What a block's box was short of for its rows, as its live table last
+    /// found (`crate::grid_view`); the block grows the box by it.
+    pub(crate) overflow: Rc<std::cell::Cell<Pixels>>,
 }
 
 impl ResultsGrid {
@@ -297,6 +300,7 @@ impl ResultsGrid {
             menu_focus: Rc::default(),
             live: true,
             loaded_at: None,
+            overflow: Rc::default(),
         }
     }
 

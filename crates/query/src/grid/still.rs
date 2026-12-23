@@ -151,6 +151,11 @@ impl Face {
         self
     }
 
+    /// `text` shaped, whole: for what the live table never cuts.
+    fn whole(&self, text: SharedString, window: &Window, cx: &App) -> ShapedLine {
+        self.shape(text, px(f32::MAX), window, cx)
+    }
+
     /// `text` shaped, cut with "…" when it is wider than `max`.
     fn shape(&self, text: SharedString, max: Pixels, window: &Window, cx: &App) -> ShapedLine {
         let run = TextRun { len: text.len(), font: self.font.clone(), color: self.color, ..Default::default() };
@@ -236,7 +241,7 @@ fn lay(table: &TableState<ResultsGrid>, header: Pixels, edge_line: bool, bounds:
         match grid.data_col(i) {
             None => {
                 let muted = Face::new(&base, base.font_family.clone(), small, theme.muted_foreground, rem);
-                let line = muted.shape("#".into(), width, window, cx);
+                let line = muted.whole("#".into(), window, cx);
                 said = "#".into();
                 let y = top + (inner - muted.line) / 2.;
                 scene.text(clip, line.clone(), point(start + width - line.width(), y), muted.line);
@@ -329,6 +334,9 @@ fn lay(table: &TableState<ResultsGrid>, header: Pixels, edge_line: bool, bounds:
             let clip = rect(from, y, (at + w).min(right) - from, height).intersect(&body);
             let (start, width) = (at + pad.left, w - pad.left - pad.right);
             let middle = |line: Pixels| y + pad.top + (height - pad.top - pad.bottom - line) / 2.;
+            // As the live cell: a value is cut to its column; a row number
+            // and NULL run whole into its padding.
+            let mut cut = false;
             let (words, look, at_right): (SharedString, Face, bool) = match grid.data_col(i) {
                 None => ((r + 1).to_string().into(), Face { font: number.font.clone(), ..number }, true),
                 Some(c) => {
@@ -338,6 +346,7 @@ fn lay(table: &TableState<ResultsGrid>, header: Pixels, edge_line: bool, bounds:
                     match grid.value(r, c) {
                         None => ("NULL".into(), Face::new(&base, family, size, theme.muted_foreground, rem).italic(), at_right),
                         Some(v) => {
+                            cut = true;
                             let text: SharedString = match display_text(v, DISPLAY_CHARS) {
                                 Some(short) => short.into(),
                                 None => SharedString::from(v.to_string()),
@@ -347,7 +356,6 @@ fn lay(table: &TableState<ResultsGrid>, header: Pixels, edge_line: bool, bounds:
                     }
                 }
             };
-            record(|| (format!("table-cell{}{r}:{i}", if i < fixed { ":" } else { "-" }), rect(at, y, w, height), words.to_string()));
             let cell = rect(at, y, w, height);
             // A find match tints its whole cell, under the words.
             if let (Some(find), Some(c), Some(data_row)) = (&grid.find, grid.data_col(i), grid.order.get(r).copied())
@@ -356,9 +364,19 @@ fn lay(table: &TableState<ResultsGrid>, header: Pixels, edge_line: bool, bounds:
                 let current = find.current() == Some((data_row, c));
                 scene.quad(clip, cell, theme.warning.opacity(if current { 0.5 } else { 0.24 }));
             }
-            let line = look.shape(words, width, window, cx);
+            let line = if cut { look.shape(words.clone(), width, window, cx) } else { look.whole(words.clone(), window, cx) };
+            // A number as it is painted, so that a test sees one cut short.
+            record(|| {
+                let painted = if at_right { line.text.to_string() } else { words.to_string() };
+                (format!("table-cell{}{r}:{i}", if i < fixed { ":" } else { "-" }), cell, painted)
+            });
             let text_x = if at_right { start + width - line.width() } else { start };
-            scene.text(clip, line, point(text_x, middle(look.line)), look.line);
+            // NULL is clipped inside the padding, a row number at the column.
+            let within = match grid.data_col(i) {
+                Some(_) if !cut => clip.intersect(&rect(start, y, width, height)),
+                _ => clip,
+            };
+            scene.text(within, line, point(text_x, middle(look.line)), look.line);
             // The selected cell, and the one a menu was opened on, over them.
             if picked_cell == Some((r, i)) {
                 let ring = fill(cell, theme.tokens.table_active).border_widths(px(1.)).border_color(theme.table_active_border);
@@ -488,7 +506,7 @@ impl Element for StillGrid {
         window.on_mouse_event(move |e: &ScrollEvent, phase, window, cx| {
             let delta = e.delta.pixel_delta(window.line_height());
             if phase == DispatchPhase::Bubble && wide && seen.contains(&e.position) && delta.x.abs() > delta.y.abs() {
-                cx.stop_propagation();
+                // It keeps the wheel from what is around, or leaves it.
                 wake(PlatformInput::Scroll(e.clone()), Default::default(), window, cx);
             }
         });
