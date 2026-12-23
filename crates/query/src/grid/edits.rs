@@ -54,6 +54,8 @@ pub(super) struct GridEdits {
     /// Rows whose delete is committed: they stay, struck, until edit mode
     /// ends.
     pub(super) gone: BTreeSet<usize>,
+    /// What each column can take, by data column.
+    pub(super) rules: Vec<ColumnRule>,
     /// New rows that can't be typed into (their key isn't known).
     pub(super) frozen: BTreeSet<usize>,
     /// Typed since the last [`ResultsGrid::take_typed`].

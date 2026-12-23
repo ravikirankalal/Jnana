@@ -26,8 +26,10 @@
 //! - edits: what edit mode holds: the marks over cells and rows, committed
 //!   values, ticks
 //! - new_rows: the rows edit mode adds, and the ones that leave the view
+//! - rules: what each column can take, told before anything is sent
+//! - open: drawing the cell being typed into, and its keys
 //! - saved: what an edit that ran does to the rows, and what is kept of them
-//! - tab_edit: Tab and Shift-Tab from the cell being typed into
+//! - tab_edit: Tab, Enter and the arrows from the cell being typed into
 //! - header: a table tab's marked header and the column menu
 //! - delegate: the `TableDelegate` impl, drawing columns, headers, cells, rows
 //! - still: a grid as one element while nothing is at it or while it scrolls
@@ -43,7 +45,7 @@ use std::rc::Rc;
 use std::sync::Arc;
 
 use gpui_kit::component::{ActiveTheme as _, Size};
-use gpui_kit::component::input::{Input, InputEvent, InputState};
+use gpui_kit::component::input::{InputEvent, InputState};
 use gpui_kit::component::menu::{ContextMenuExt as _, PopupMenu, PopupMenuItem};
 use gpui_kit::component::table::{Column, ColumnSort, TableDelegate, TableState};
 use gpui_kit::component::tooltip::Tooltip;
@@ -80,7 +82,10 @@ mod editing;
 mod edits;
 mod header;
 mod new_rows;
+mod open;
 mod rows;
+mod rules;
+pub(crate) use rules::{ColumnRule, Takes};
 mod saved;
 mod still;
 mod tab_edit;

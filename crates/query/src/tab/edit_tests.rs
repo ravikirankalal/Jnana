@@ -419,6 +419,70 @@ fn commit_sends_the_row_still_typed_unless_it_lacks_a_value(cx: &mut TestAppCont
 }
 
 #[gpui_kit::test]
+fn enter_and_the_arrows_keep_the_value_and_open_the_next_row(cx: &mut TestAppContext) {
+    let (_tab, controls, _db, mut vcx) = editing(cx);
+    open_cell(&controls, &mut vcx, 0, 1);
+    type_in(&mut vcx, "q");
+    press(&mut vcx, "enter");
+    type_in(&mut vcx, "r");
+    press(&mut vcx, "down");
+    type_in(&mut vcx, "s");
+    // Nothing below the last row: the value is kept, the field closed.
+    press(&mut vcx, "enter");
+    assert_eq!(open_changes(&controls, &mut vcx), ["0 name a>q ran", "1 name b>r ran", "2 name c>s ran"]);
+    assert!(!found(&mut vcx, "open-cell"));
+}
+
+#[gpui_kit::test]
+fn a_selected_cell_opens_on_enter_or_a_character_and_takes_null(cx: &mut TestAppContext) {
+    let (tab, controls, db, mut vcx) = editing(cx);
+    select(&tab, &mut vcx, 0, NAME);
+    press(&mut vcx, "z");
+    press(&mut vcx, "enter");
+    assert_eq!(open_changes(&controls, &mut vcx), ["0 name a>z ran"]);
+    select(&tab, &mut vcx, 1, NAME);
+    press(&mut vcx, "f2");
+    assert!(found(&mut vcx, "open-cell"));
+    press(&mut vcx, "escape");
+    assert!(!found(&mut vcx, "open-cell"));
+    select(&tab, &mut vcx, 1, NAME + 1);
+    press(&mut vcx, if cfg!(target_os = "macos") { "cmd-shift-n" } else { "ctrl-shift-n" });
+    assert!(db.statements()[1].contains("note = NULL"), "{:?}", db.statements());
+}
+
+/// The id column is a whole number.
+#[gpui_kit::test]
+fn a_value_the_column_cant_take_is_not_sent_and_rolls_nothing_back(cx: &mut TestAppContext) {
+    let (_tab, controls, db, mut vcx) = editing(cx);
+    set(&controls, &mut vcx, 0, 1, "A");
+    set(&controls, &mut vcx, 1, 0, "abc");
+    assert_eq!(db.statements().len(), 1, "{:?}", db.calls());
+    assert!(!db.calls().contains(&"roll back".to_string()));
+    click(&mut vcx, "edit-commit");
+    assert!(!db.calls().contains(&"commit".to_string()), "it would be left out unseen");
+    let words = label(&mut vcx, "edit-band-words");
+    assert!(words.contains("id is a whole number"), "{words}");
+    click(&mut vcx, "edit-band-act");
+    assert_eq!(shown(&controls, &mut vcx)[1], "2,b,x");
+    click(&mut vcx, "edit-commit");
+    assert!(db.calls().contains(&"commit".to_string()));
+}
+
+#[gpui_kit::test]
+fn a_row_a_trigger_fills_can_be_added_anyway(cx: &mut TestAppContext) {
+    let (_tab, controls, db, mut vcx) = editing(cx);
+    controls.update(&mut vcx, |c, _| c.set_required_for_test(vec!["name".into()]));
+    click(&mut vcx, "edit-add-row");
+    type_in(&mut vcx, "9");
+    press(&mut vcx, "enter");
+    click(&mut vcx, "edit-commit");
+    assert!(db.calls().is_empty(), "{:?}", db.calls());
+    click(&mut vcx, "edit-band-act");
+    let sent = db.statements();
+    assert!(sent.len() == 1 && sent[0].starts_with("INSERT"), "{sent:?}");
+}
+
+#[gpui_kit::test]
 fn a_refused_delete_is_kept_and_can_be_given_up(cx: &mut TestAppContext) {
     let (tab, controls, db, mut vcx) = editing(cx);
     db.fail_next("run", EditFailureKind::Refused, "ERROR: still referenced");

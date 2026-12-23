@@ -11,8 +11,11 @@ use super::*;
 /// Something the user was told about a row, shown in the band.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(super) enum Told {
-    /// This new row lacks a value it needs.
+    /// This new row lacks a value it needs, or holds one its column can't
+    /// take.
     Missing(usize),
+    /// Commit found a value its column can't take.
+    Wrong,
     /// This many rows can't be deleted: their keys aren't known.
     Unkeyed(usize),
 }
@@ -69,6 +72,12 @@ impl ResultsControls {
                 true => delegate.cell(row, column).map(str::to_string),
                 false => delegate.committed_value(row, column),
             };
+            // A value its column can't take is never sent: a statement that
+            // failed would roll back what already ran.
+            if delegate.misfit(column, value.as_deref()).is_some() {
+                self.edits.journal.push_wrong(target, column, value, was);
+                continue;
+            }
             self.edits.journal.push(vec![Change::Cell { row: target, column, value, was }], keyed);
         }
         true
@@ -92,7 +101,7 @@ impl ResultsControls {
             if at == current || (current.is_none() && typing) {
                 continue;
             }
-            if self.missing_in(id, cx).is_some() {
+            if self.held_back(id, cx).is_some() {
                 if self.edits.told != Some(Told::Missing(id)) {
                     self.edits.told = Some(Told::Missing(id));
                     cx.notify();
@@ -104,8 +113,42 @@ impl ResultsControls {
         released
     }
 
-    /// Why new row `id` can't be inserted yet.
-    pub(super) fn missing_in(&self, id: usize, cx: &App) -> Option<String> {
+    /// Why new row `id` is not sent yet, and whether the user may send it as
+    /// it is (a column with no default may be filled by a trigger; a value
+    /// its column can't take is refused whatever fills the others).
+    pub(super) fn held_back(&self, id: usize, cx: &App) -> Option<(String, bool)> {
+        let grid = self.edits.grid.as_ref()?.read(cx).delegate();
+        let row = grid.new_row_at(id)?;
+        let unfit = grid.given_values(row).into_iter().find_map(|(c, v)| grid.misfit(c, v.as_deref()));
+        if let Some(unfit) = unfit {
+            return Some((format!("The new row is not added yet: {unfit}."), false));
+        }
+        if self.edits.anyway.contains(&id) {
+            return None;
+        }
+        self.missing_in(id, cx).map(|words| (words, true))
+    }
+
+    /// "Add it anyway": the row goes as it is.
+    pub(super) fn add_anyway(&mut self, id: usize, cx: &mut Context<Self>) {
+        self.edits.anyway.insert(id);
+        self.edits.told = None;
+        self.edits.journal.release(id);
+        self.drive(cx);
+        cx.notify();
+    }
+
+    /// Gives up the values their columns can't take.
+    pub(super) fn drop_wrong(&mut self, cx: &mut Context<Self>) {
+        self.edits.journal.drop_wrong();
+        self.edits.told = None;
+        self.drive(cx);
+        self.settled(cx);
+        self.tab_changed(cx);
+    }
+
+    /// The columns new row `id` has no value for and needs one.
+    fn missing_in(&self, id: usize, cx: &App) -> Option<String> {
         let TableMeta::Ready { required, .. } = &self.meta else { return None };
         let grid = self.edits.grid.as_ref()?.read(cx).delegate();
         let row = grid.new_row_at(id)?;
@@ -146,12 +189,13 @@ impl ResultsControls {
         let Some(grid) = self.grid() else { return };
         grid.update(cx, |t, cx| {
             let Some(row) = t.delegate().new_row_at(id).and_then(|r| t.delegate().view_row(r)) else { return };
-            let col = t.delegate().lead();
-            t.set_selected_cell(row, col, cx);
-            t.scroll_to_row(row, cx);
-            t.scroll_to_col(col, cx);
-            t.delegate_mut().begin_edit(row, col, window, cx);
-            cx.notify();
+            // The first cell that takes typing.
+            let lead = t.delegate().lead();
+            for col in lead..lead + t.delegate().columns().len() {
+                if ResultsGrid::open_at(t, row, col, window, cx) {
+                    break;
+                }
+            }
         });
     }
 
@@ -194,21 +238,14 @@ impl ResultsControls {
             if delegate.is_gone(row) {
                 continue;
             }
-            let unknown = match target {
-                Target::New(id) => match self.edits.journal.new_row(id) {
-                    NewRow::Inserted(None) => true,
-                    NewRow::Running => !keyed,
-                    NewRow::Inserted(Some(_)) => false,
-                    NewRow::Unsent => {
-                        drafts.push(id);
-                        false
-                    }
-                },
-                Target::Fetched(_) => delegate.is_lost(row),
-            };
-            if unknown {
+            if self.delete_blocked(delegate, target) {
                 unkeyed += 1;
                 continue;
+            }
+            if let Target::New(id) = target
+                && self.edits.journal.new_row(id) == NewRow::Unsent
+            {
+                drafts.push(id);
             }
             changes.push(Change::Delete { row: target });
         }
@@ -223,6 +260,18 @@ impl ResultsControls {
         self.drive(cx);
         self.settled(cx);
         self.tab_changed(cx);
+    }
+
+    /// Whether `target` can't be deleted: nothing is known to find it by.
+    pub(super) fn delete_blocked(&self, grid: &ResultsGrid, target: Target) -> bool {
+        match target {
+            Target::New(id) => match self.edits.journal.new_row(id) {
+                NewRow::Inserted(None) => true,
+                NewRow::Running => !self.says_keys(),
+                NewRow::Inserted(Some(_)) | NewRow::Unsent => false,
+            },
+            Target::Fetched(row) => grid.is_lost(row),
+        }
     }
 
     /// Clears the ticks ("Clear selection").

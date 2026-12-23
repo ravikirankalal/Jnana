@@ -9,7 +9,7 @@ use std::time::{Duration, Instant};
 
 use jnana_ui::system::{Band, CommitGuard, EditStrip, OpenLine};
 
-use super::edit_rows::Told;
+use super::edit_rows::{Told, row_of};
 use super::journal::{Counts, Stop, StopCause};
 use super::*;
 use crate::txn::Transactions;
@@ -47,6 +47,13 @@ fn stop_words(stop: &Stop, refused: Option<&str>, kept: usize, limit: Option<Dur
     format!("{said}{yours}")
 }
 
+/// What the band's button does.
+#[derive(Clone, Copy)]
+enum BandAct {
+    AddAnyway(usize),
+    DropWrong,
+}
+
 /// What the guard at Commit asks, and what else commits with a delete.
 fn guard_words(counts: Counts, target: &str) -> (String, Option<String>) {
     use jnana_ui::system::ChangeCounts;
@@ -70,6 +77,26 @@ impl ResultsControls {
             return Vec::new();
         }
         [self.render_strip(cx), self.render_open_line(cx), self.render_band(cx)].into_iter().flatten().collect()
+    }
+
+    /// For the line under the rows, in edit mode: what the cell typed into
+    /// held and the keys that matter, or how to open the selected one.
+    pub(super) fn edit_hint(&self, cx: &App) -> Option<String> {
+        let grid = self.grid().filter(|_| self.editing)?;
+        let table = grid.read(cx);
+        let Some(cell) = table.delegate().typing(cx) else {
+            return table.selected_cell().map(|_| "↵ edit · type to replace · arrows move".to_string());
+        };
+        let null = if cfg!(target_os = "macos") { "⌘⇧N" } else { "Ctrl+Shift+N" };
+        let was: String = cell.was.as_deref().unwrap_or("NULL").chars().take(40).collect();
+        const KEYS: &str = "Tab right · ↵ below · Esc undo";
+        Some(match cell.misfit {
+            Some(why) => format!("{why} · was {was} · Esc undo"),
+            None if cell.new && !cell.given && cell.empty => format!("default: the database fills it · {KEYS}"),
+            None if !cell.new && cell.empty && !cell.changed && cell.was.is_none() => format!("NULL now; typing nothing keeps it · {null} NULL · Esc undo"),
+            None if !cell.new && cell.changed => format!("was {was} · {KEYS}"),
+            None => KEYS.to_string(),
+        })
     }
 
     /// The profile of the connection whose rows are edited.
@@ -152,39 +179,71 @@ impl ResultsControls {
 
     /// What the band says and in which tone: why the transaction stopped,
     /// else why a row was left out.
-    fn band_words(&self, cx: &App) -> Option<(String, Tone)> {
+    fn band_words(&self, cx: &App) -> Option<(String, Tone, Option<BandAct>)> {
         if let Some(stop) = self.edits.journal.stop() {
             let limit = self.edit_profile(cx).and_then(|p| p.auto_rollback);
             let tone = if stop.cause == StopCause::Refused || stop.cause == StopCause::CommitRefused { Tone::Danger } else { Tone::Warning };
-            return Some((stop_words(stop, self.edits.refused.as_deref(), self.edits.journal.kept(), limit), tone));
+            return Some((stop_words(stop, self.edits.refused.as_deref(), self.edits.journal.kept(), limit), tone, None));
         }
-        let words = match self.edits.told? {
-            // Only while the row is still waiting for it.
-            Told::Missing(id) => self.edits.journal.open_rows().contains(&id).then(|| self.missing_in(id, cx)).flatten()?,
-            Told::Unkeyed(1) => "1 row can’t be deleted: the server didn’t say its key. Run the query again first.".to_string(),
-            Told::Unkeyed(n) => format!("{n} rows can’t be deleted: the server didn’t say their keys. Run the query again first."),
+        let (words, act) = match self.edits.told? {
+            // Only while the row is still waiting.
+            Told::Missing(id) => {
+                let (words, anyway) = self.edits.journal.open_rows().contains(&id).then(|| self.held_back(id, cx)).flatten()?;
+                (words, anyway.then_some(BandAct::AddAnyway(id)))
+            }
+            Told::Wrong => (self.wrong_words(cx)?, Some(BandAct::DropWrong)),
+            Told::Unkeyed(1) => ("1 row can’t be deleted: the server didn’t say its key. Run the query again first.".to_string(), None),
+            Told::Unkeyed(n) => (format!("{n} rows can’t be deleted: the server didn’t say their keys. Run the query again first."), None),
         };
-        Some((words, Tone::Warning))
+        Some((words, Tone::Warning, act))
+    }
+
+    /// Why Commit was not sent: "Row 5003: qty is a whole number…".
+    fn wrong_words(&self, cx: &App) -> Option<String> {
+        let (target, column, value) = self.edits.journal.wrong()?;
+        let grid = self.edits.grid.as_ref()?.read(cx).delegate();
+        let row = row_of(grid, target)?;
+        let key: Vec<String> = grid.key_columns().iter().map(|&k| grid.committed_value(row, k).unwrap_or_else(|| "NULL".into())).collect();
+        let why = grid.misfit(column, value.as_deref())?;
+        Some(format!("Not committed. Row {}: {why}. Change it, or drop it.", key.join(", ")))
     }
 
     fn render_band(&self, cx: &mut Context<Self>) -> Option<AnyElement> {
-        let (words, tone) = self.band_words(cx)?;
+        let (words, tone, act) = self.band_words(cx)?;
         let words = SharedString::from(words);
+        let button = act.map(|act| {
+            let label = match act {
+                BandAct::AddAnyway(_) => "Add it anyway",
+                BandAct::DropWrong => "Drop it",
+            };
+            Button::new("edit-band-act").outline().xsmall().flex_none().label(label).on_click(cx.listener(move |this, _, _, cx| match act {
+                BandAct::AddAnyway(id) => this.add_anyway(id, cx),
+                BandAct::DropWrong => this.drop_wrong(cx),
+            }))
+        });
         Some(
             Band::sub_header("edit-band")
                 .tone(tone)
                 .child(
-                    div()
-                        .id("edit-band-words")
-                        .test_support()
-                        .role(gpui_kit::Role::Alert)
-                        .aria_label(words.clone())
+                    h_flex()
                         .w_full()
+                        .gap_3()
                         .px_1()
                         .py_1()
-                        .text_xs()
-                        .font_weight(gpui_kit::FontWeight::MEDIUM)
-                        .child(words),
+                        .items_center()
+                        .justify_between()
+                        .child(
+                            div()
+                                .id("edit-band-words")
+                                .test_support()
+                                .role(gpui_kit::Role::Alert)
+                                .aria_label(words.clone())
+                                .min_w_0()
+                                .text_xs()
+                                .font_weight(gpui_kit::FontWeight::MEDIUM)
+                                .child(words),
+                        )
+                        .children(button),
                 )
                 .into_any_element(),
         )

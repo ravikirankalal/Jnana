@@ -1374,7 +1374,7 @@ mod pending_edits {
         controls.update_in(&mut vcx, |c, window, cx| {
             c.set_edit_stand_in_for_test(&crate::table_query::StandInEdits::default());
             c.edit_for_test(vec!["id".into()], window, cx);
-            c.set_not_null_for_test(vec!["email".into()]);
+            c.set_not_null_for_test(vec!["email".into()], cx);
         });
         vcx.run_until_parked();
         (tab, controls, vcx)

@@ -11,6 +11,19 @@ use super::*;
 /// A cell being typed into: data row, data column.
 pub(super) type EditCell = (usize, usize);
 
+/// The cell being typed into, as the line under the rows tells it.
+pub(crate) struct Typing {
+    /// Why the column can't take what is typed.
+    pub misfit: Option<String>,
+    pub changed: bool,
+    pub was: Option<String>,
+    pub empty: bool,
+    pub not_null: bool,
+    /// In a new row, and whether a value was given for it.
+    pub new: bool,
+    pub given: bool,
+}
+
 pub(super) struct CellEditor {
     pub(super) cell: EditCell,
     /// The field's text as it was filled with the cell's value (NULL: empty;
@@ -62,7 +75,7 @@ impl ResultsGrid {
             return;
         }
         let Some(&r) = self.order.get(row) else { return };
-        if self.is_locked(r) {
+        if self.is_locked(r) || self.rule(c).generated {
             return;
         }
         let text = self.current_value(r, c);
@@ -110,6 +123,77 @@ impl ResultsGrid {
         self.editor = None;
     }
 
+    /// Opens the cell at table row and column for typing, selects it and
+    /// brings it into view; false when it takes no typing.
+    pub(crate) fn open_at(table: &mut TableState<Self>, row: usize, col: usize, window: &mut Window, cx: &mut Context<TableState<Self>>) -> bool {
+        table.delegate_mut().begin_edit(row, col, window, cx);
+        if !table.delegate().is_typing() {
+            return false;
+        }
+        table.set_selected_cell(row, col, cx);
+        table.scroll_to_row(row, cx);
+        table.scroll_to_col(col, cx);
+        cx.notify();
+        true
+    }
+
+    /// Opens the selected cell with `text` in place of its value: a character
+    /// typed on a selected cell.
+    pub(crate) fn type_over(table: &mut TableState<Self>, text: &str, window: &mut Window, cx: &mut Context<TableState<Self>>) -> bool {
+        let Some((row, col)) = table.selected_cell() else { return false };
+        if !Self::open_at(table, row, col, window, cx) {
+            return false;
+        }
+        let Some(editor) = table.delegate_mut().editor.as_mut() else { return false };
+        editor.touched = true;
+        let text = SharedString::from(text.to_string());
+        editor.input.update(cx, |input, cx| input.replace(text, window, cx));
+        true
+    }
+
+    /// NULL for the cell typed into, else the selected one; the field closes.
+    pub(crate) fn null_here(table: &mut TableState<Self>, window: &mut Window, cx: &mut Context<TableState<Self>>) {
+        let Some((row, col)) = table.delegate().editor_position().or_else(|| table.selected_cell()) else { return };
+        if table.delegate().is_typing() {
+            table.delegate_mut().cancel_edit();
+            table.focus_handle(cx).focus(window, cx);
+        }
+        table.delegate_mut().set_cell_null(row, col);
+        cx.notify();
+    }
+
+    /// "default" for a cell of a new row: the database fills it.
+    pub(crate) fn default_here(table: &mut TableState<Self>, window: &mut Window, cx: &mut Context<TableState<Self>>) {
+        let Some((row, col)) = table.delegate().editor_position() else { return };
+        table.delegate_mut().cancel_edit();
+        table.focus_handle(cx).focus(window, cx);
+        let grid = table.delegate_mut();
+        if let (Some(row), Some(col)) = (grid.data_row(row), grid.data_col(col)) {
+            grid.leave_default(row, col);
+        }
+        cx.notify();
+    }
+
+    /// The cell being typed into, for the line under the rows: what its
+    /// column can't take of it, the value committed there, and whether it is
+    /// empty.
+    pub(crate) fn typing(&self, cx: &App) -> Option<Typing> {
+        let editor = self.editor.as_ref()?;
+        let (row, col) = editor.cell;
+        let text = editor.input.read(cx).value().to_string();
+        let checked = editor.touched || self.mark(row, col).is_some();
+        let new = self.is_new(row);
+        Some(Typing {
+            misfit: checked.then(|| self.misfit(col, Some(&text))).flatten(),
+            changed: (editor.touched && text != editor.opened) || self.mark(row, col).is_some(),
+            was: self.committed_value(row, col),
+            empty: text.is_empty(),
+            new,
+            given: new && self.is_given(row, col),
+            not_null: self.rule(col).not_null,
+        })
+    }
+
     /// What a data cell shows: what is typed for it, else the row's value.
     pub(crate) fn current_value(&self, row: usize, col: usize) -> Option<String> {
         match self.mark(row, col).and_then(|m| m.typed.as_ref()) {
@@ -125,7 +209,12 @@ impl ResultsGrid {
         // A new row's untouched cell takes the column's default, so NULL
         // said of it is a value.
         let said = self.is_new(row) && !self.is_given(row, col) && value.is_none();
-        if self.is_locked(row) || (self.current_value(row, col) == value && !said) {
+        if self.is_locked(row) || self.rule(col).generated || (self.current_value(row, col) == value && !said) {
+            return;
+        }
+        // NULL where the column takes none isn't offered for a row of the
+        // table; a new row may hold it until it is sent.
+        if value.is_none() && self.rule(col).not_null && !self.is_new(row) {
             return;
         }
         let Some(edit) = self.edit.as_mut() else { return };

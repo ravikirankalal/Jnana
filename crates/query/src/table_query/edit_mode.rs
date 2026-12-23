@@ -11,6 +11,7 @@ use super::edit_driver::After;
 use super::edit_leave::{self, Choice, Question};
 use super::journal::ActionState;
 use super::*;
+use crate::grid::{ColumnRule, Takes};
 
 /// What leaving would do, for the question's words.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -121,9 +122,24 @@ impl ResultsControls {
         if grid.read(cx).delegate().is_editing() || self.edits.grid.as_ref().is_some_and(|g| *g != grid) {
             return;
         }
+        let rules = self.column_rules(grid.read(cx).delegate());
         grid.update(cx, |t, cx| {
-            ResultsGrid::relayout(t, cx, |g| g.set_edit_mode(Some(keys)));
+            ResultsGrid::relayout(t, cx, |g| {
+                g.set_edit_mode(Some(keys));
+                g.set_rules(rules);
+            });
         });
+    }
+
+    /// What each of the grid's columns can take, as the edit check read the
+    /// table.
+    fn column_rules(&self, grid: &ResultsGrid) -> Vec<ColumnRule> {
+        let (Some(table), TableMeta::Ready { not_null, generated, .. }) = (&self.table, &self.meta) else { return Vec::new() };
+        let has = |names: &[String], name: &str| names.iter().any(|n| n.eq_ignore_ascii_case(name));
+        grid.columns()
+            .iter()
+            .map(|c| ColumnRule { takes: Takes::of(table.engine, &c.type_name), not_null: has(not_null, &c.name), generated: has(generated, &c.name) })
+            .collect()
     }
 
     pub(super) fn stop_editing(&mut self, cx: &mut Context<Self>) {
@@ -168,7 +184,7 @@ impl ResultsControls {
     /// tests have no server to ask).
     #[cfg(any(test, feature = "test-support"))]
     pub fn edit_for_test(&mut self, keys: Vec<String>, window: &mut Window, cx: &mut Context<Self>) {
-        self.meta = TableMeta::Ready { is_view: false, keys, bind_types: Vec::new(), not_null: Vec::new(), required: Vec::new() };
+        self.meta = TableMeta::Ready { is_view: false, keys, bind_types: Vec::new(), not_null: Vec::new(), required: Vec::new(), generated: Vec::new() };
         if let Some(shown) = self.shown.as_mut() {
             shown.from_table = true;
         }
@@ -177,9 +193,14 @@ impl ResultsControls {
 
     /// The table's NOT NULL columns, as the edit check would read them.
     #[cfg(any(test, feature = "test-support"))]
-    pub fn set_not_null_for_test(&mut self, columns: Vec<String>) {
+    pub fn set_not_null_for_test(&mut self, columns: Vec<String>, cx: &mut Context<Self>) {
         if let TableMeta::Ready { not_null, .. } = &mut self.meta {
             *not_null = columns;
+        }
+        // Edit mode is on: the grid takes the rule too.
+        if let Some(grid) = self.grid() {
+            let rules = self.column_rules(grid.read(cx).delegate());
+            grid.update(cx, |t, _| t.delegate_mut().set_rules(rules));
         }
     }
 
@@ -231,6 +252,47 @@ impl ResultsControls {
             t.delegate_mut().begin_edit(row, col, window, cx);
             cx.notify();
         });
+    }
+
+    /// The grid, while it is in edit mode and has the keyboard itself (not a
+    /// cell's field).
+    fn grid_with_keys(&self, window: &Window, cx: &App) -> Option<Entity<TableState<ResultsGrid>>> {
+        let grid = self.grid().filter(|_| self.editing)?;
+        grid.read(cx).focus_handle(cx).is_focused(window).then_some(grid)
+    }
+
+    /// ↵ or F2 on the selected cell. False when this is not edit mode, so the
+    /// key means what it does elsewhere.
+    pub(crate) fn edit_selected_cell(&mut self, window: &mut Window, cx: &mut Context<Self>) -> bool {
+        if !self.editing {
+            return false;
+        }
+        if let Some(grid) = self.grid_with_keys(window, cx) {
+            grid.update(cx, |t, cx| {
+                if let Some((row, col)) = t.selected_cell() {
+                    ResultsGrid::open_at(t, row, col, window, cx);
+                }
+            });
+        }
+        true
+    }
+
+    /// A key typed on the selected cell: a character opens it with that in
+    /// place of its value. True when the key was taken.
+    pub(crate) fn type_over_cell(&mut self, key: &gpui_kit::Keystroke, window: &mut Window, cx: &mut Context<Self>) -> bool {
+        let held = key.modifiers;
+        if held.control || held.alt || held.platform || held.function {
+            return false;
+        }
+        let Some(text) = key.key_char.as_deref().filter(|t| !t.chars().any(char::is_control)) else { return false };
+        let Some(grid) = self.grid_with_keys(window, cx) else { return false };
+        grid.update(cx, |t, cx| ResultsGrid::type_over(t, text, window, cx))
+    }
+
+    /// ⌘⇧N: NULL for the cell typed into, else the selected one.
+    pub(crate) fn set_null_here(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let Some(grid) = self.grid().filter(|_| self.editing) else { return };
+        grid.update(cx, |t, cx| ResultsGrid::null_here(t, window, cx));
     }
 
     /// Edit mode's "Set to NULL" for a cell; a NOT NULL column is left as it

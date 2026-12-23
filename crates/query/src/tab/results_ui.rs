@@ -7,6 +7,8 @@
 //! buttons, the Raw view's chrome: [`super::output_ui`]), the run that
 //! produced the output ([`super::run`]).
 
+use std::collections::BTreeSet;
+
 use super::*;
 
 /// Which rows a copy takes.
@@ -226,14 +228,14 @@ impl QueryTab {
         FormatOptions { header: self.copy_header, null_as_empty: self.copy_null_as_empty, ..FormatOptions::default() }
     }
 
-    /// The shown result's rows (with its source table for INSERTs) and the
-    /// selected view rows.
-    fn shown_rows(&self, with_cell: bool, cx: &App) -> Option<(ResultRows, Vec<usize>)> {
+    /// The shown result's rows (with its source table for INSERTs), the
+    /// selected view rows, and the struck rows, which are left out.
+    fn shown_rows(&self, with_cell: bool, cx: &App) -> Option<(ResultRows, Vec<usize>, BTreeSet<usize>)> {
         let table = self.selected_table()?;
         let output = self.outputs.get(self.selected_output)?;
         let state = table.read(cx);
         let rows = state.delegate().export_rows().with_source(export_table_name(&output.sql, output.engine), output.engine);
-        Some((rows, selected_rows(state, with_cell)))
+        Some((rows, selected_rows(state, with_cell), state.delegate().struck_rows()))
     }
 
     /// Copies the shown result as `format` (else the format last chosen,
@@ -244,7 +246,7 @@ impl QueryTab {
             self.copy_format = format;
         }
         let format = self.copy_format;
-        let Some((rows, selected)) = self.shown_rows(scope == CopyScope::Selected, cx) else { return };
+        let Some((rows, selected, struck)) = self.shown_rows(scope == CopyScope::Selected, cx) else { return };
         let use_selected = match scope {
             CopyScope::Selected => true,
             CopyScope::Remembered => self.copy_selected && !selected.is_empty(),
@@ -257,6 +259,7 @@ impl QueryTab {
         } else {
             rows
         };
+        let rows = rows.without(&struck);
         let text = rows.render(format, &self.copy_options());
         cx.write_to_clipboard(ClipboardItem::new_string(text));
         self.show_copied(rows.len(), format, cx);
@@ -351,8 +354,8 @@ impl QueryTab {
         if self.raw_key.as_ref() == Some(&key) {
             return;
         }
-        let Some((rows, _)) = self.shown_rows(false, cx) else { return };
-        let text = rows.render(self.raw_format, &key.options);
+        let Some((rows, _, struck)) = self.shown_rows(false, cx) else { return };
+        let text = rows.without(&struck).render(self.raw_format, &key.options);
         self.raw_bytes = text.len();
         editor.update(cx, |editor, cx| editor.set_value(text, window, cx));
         self.raw_key = Some(key);
@@ -360,7 +363,8 @@ impl QueryTab {
 
     /// Copy all in the Raw view: the text shown.
     pub(super) fn copy_raw(&mut self, cx: &mut Context<Self>) {
-        let Some((rows, _)) = self.shown_rows(false, cx) else { return };
+        let Some((rows, _, struck)) = self.shown_rows(false, cx) else { return };
+        let rows = rows.without(&struck);
         let format = self.raw_format;
         cx.write_to_clipboard(ClipboardItem::new_string(rows.render(format, &self.copy_options())));
         self.show_copied(rows.len(), format, cx);
@@ -374,7 +378,14 @@ impl QueryTab {
             return;
         }
         let Some(output) = self.outputs.get(self.selected_output) else { return };
-        let rows = table.read(cx).delegate().export_rows().with_source(export_table_name(&output.sql, output.engine), output.engine);
+        let grid = table.read(cx).delegate();
+        let rows = grid.export_rows().without(&grid.struck_rows()).with_source(export_table_name(&output.sql, output.engine), output.engine);
+        // The file holds what is shown, so it says what isn't in the table yet.
+        let uncommitted = match grid.uncommitted_rows() {
+            0 => String::new(),
+            1 => ", 1 with changes not committed".to_string(),
+            n => format!(", {} with changes not committed", fmt::count(n as u64)),
+        };
         let directory = std::env::var_os("HOME").map(PathBuf::from).or_else(|| std::env::current_dir().ok()).unwrap_or_default();
         let name = format!("{}.{}", file_stem(&self.title), format.extension());
         let path = cx.prompt_for_new_path(&directory, Some(&name));
@@ -391,7 +402,7 @@ impl QueryTab {
                     let rows = count;
                     Some(match written {
                         Ok(path) => Notification::success(format!(
-                            "Exported {} row{} to {}",
+                            "Exported {} row{} to {}{uncommitted}",
                             fmt::count(rows as u64),
                             if rows == 1 { "" } else { "s" },
                             path.display()
@@ -411,7 +422,7 @@ impl QueryTab {
                         .await;
                     Some(match written {
                         Ok(path) => Notification::success(format!(
-                            "Exported {} row{} to {}",
+                            "Exported {} row{} to {}{uncommitted}",
                             fmt::count(count as u64),
                             if count == 1 { "" } else { "s" },
                             path.display()
@@ -439,7 +450,7 @@ impl QueryTab {
         let grid = state.delegate();
         let text = match state.selected_cell() {
             Some((row, col)) => match grid.data_col(col) {
-                Some(c) => grid.value(row, c).unwrap_or_default().to_string(),
+                Some(c) => grid.shown_value(row, c).unwrap_or_default(),
                 None => grid.row_tsv(row),
             },
             None => match state.selected_row() {

@@ -107,6 +107,18 @@ impl ResultsGrid {
         self.refresh_find();
     }
 
+    /// Leaves column `col` of new row `row` to the database.
+    pub(crate) fn leave_default(&mut self, row: usize, col: usize) {
+        let n = self.columns.len();
+        let Some(new) = self.added.rows.get_mut(&row) else { return };
+        new.given.remove(&col);
+        if let Some(cell) = Arc::make_mut(&mut self.cells).get_mut(row * n + col) {
+            *cell = None;
+        }
+        self.revision += 1;
+        self.refresh_find();
+    }
+
     /// The columns given for new row `row`, with their values.
     pub(crate) fn given_values(&self, row: usize) -> Vec<(usize, Option<String>)> {
         let Some(new) = self.added.rows.get(&row) else { return Vec::new() };

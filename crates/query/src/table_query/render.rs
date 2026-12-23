@@ -324,6 +324,11 @@ impl ResultsControls {
                 (Some(hint), Some(took)) => Some(SharedString::from(format!("{hint} · {took}"))),
                 (hint, took) => hint.or(took),
             };
+            // Edit mode's words come first: they are about the keys in hand.
+            let hint = match (self.edit_hint(cx), hint) {
+                (Some(edit), Some(hint)) => Some(SharedString::from(format!("{edit} · {hint}"))),
+                (edit, hint) => edit.map(SharedString::from).or(hint),
+            };
             let paging = match (loading, more) {
                 (true, _) => Paging::Loading,
                 (false, false) => Paging::None,

@@ -28,6 +28,8 @@ actions!(
         CopyCell,
         CopyRow,
         DeleteRows,
+        EditCell,
+        SetCellNull,
         TogglePinColumn,
         ShowHistory,
         ExplainStatement,
@@ -311,6 +313,11 @@ pub(crate) fn bind_keys(cx: &mut App) {
         // Edit mode: delete the ticked rows, or the selected cell's.
         key_binding("secondary-backspace", Box::new(DeleteRows), Some(RESULTS_CONTEXT), cx),
         key_binding("secondary-delete", Box::new(DeleteRows), Some(RESULTS_CONTEXT), cx),
+        // Edit mode: type into the selected cell (F2 is Rename tab outside
+        // the grid), and set NULL.
+        key_binding("enter", Box::new(EditCell), Some(RESULTS_CONTEXT), cx),
+        key_binding("f2", Box::new(EditCell), Some(RESULTS_CONTEXT), cx),
+        key_binding("secondary-shift-n", Box::new(SetCellNull), Some(RESULTS_CONTEXT), cx),
         key_binding("secondary-shift-c", Box::new(CopyRow), Some(RESULTS_CONTEXT), cx),
         // Anywhere in a query tab; in a result grid CopyRow (above) answers
         // the same keys and copies the same way.
@@ -441,6 +448,8 @@ pub fn shortcut_reference() -> Vec<(&'static str, Box<dyn Action>, Option<&'stat
         ("Show activity", Box::new(ToggleActivity), None),
         ("Copy cell", Box::new(CopyCell), Some(RESULTS_CONTEXT)),
         ("Delete rows (edit mode)", Box::new(DeleteRows), Some(RESULTS_CONTEXT)),
+        ("Edit the selected cell (edit mode)", Box::new(EditCell), Some(RESULTS_CONTEXT)),
+        ("Set the cell to NULL (edit mode)", Box::new(SetCellNull), Some(RESULTS_CONTEXT)),
         ("Find in results", Box::new(FindInResults), Some(RESULTS_CONTEXT)),
         ("Previous view (table tabs)", Box::new(PreviousView), Some(TABLE_CONTEXT)),
         ("Next view (table tabs)", Box::new(NextView), Some(TABLE_CONTEXT)),

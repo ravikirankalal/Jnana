@@ -51,6 +51,8 @@ impl Change {
 pub(crate) enum ActionState {
     /// A new row still being typed: not sent until the row is left.
     Open,
+    /// A typed value its column can't take: kept and shown, never sent.
+    Wrong,
     Waiting,
     Running,
     /// In the open transaction: not committed.
@@ -64,7 +66,7 @@ pub(crate) enum ActionState {
 impl ActionState {
     /// Never sent, or sent and rolled back: free to change or drop.
     fn unsent(self) -> bool {
-        matches!(self, ActionState::Open | ActionState::Waiting | ActionState::NotRun | ActionState::Failed)
+        matches!(self, ActionState::Open | ActionState::Wrong | ActionState::Waiting | ActionState::NotRun | ActionState::Failed)
     }
 }
 
@@ -230,7 +232,7 @@ impl Journal {
         match change {
             Change::Cell { row, column, value, was } => {
                 let (row, column) = (*row, *column);
-                self.strip(|c| c.is_cell(row, column), |s| matches!(s, ActionState::NotRun | ActionState::Failed));
+                self.strip(|c| c.is_cell(row, column), |s| matches!(s, ActionState::NotRun | ActionState::Failed | ActionState::Wrong));
                 // What the transaction will hold here without this change.
                 let sent = self.last_value(row, column, |s| matches!(s, ActionState::Running | ActionState::Ran)).unwrap_or(was);
                 if value == sent {
@@ -242,11 +244,38 @@ impl Journal {
             }
             Change::Delete { row } => {
                 let row = *row;
-                self.strip(|c| c.row() == row && matches!(c, Change::Cell { .. }), |s| matches!(s, ActionState::NotRun | ActionState::Failed));
+                self.strip(|c| c.row() == row && matches!(c, Change::Cell { .. }), |s| matches!(s, ActionState::NotRun | ActionState::Failed | ActionState::Wrong));
                 !self.actions.iter().flat_map(|a| &a.changes).any(|c| *c == Change::Delete { row })
             }
             Change::Insert { new_id } => matches!(self.new_row(*new_id), NewRow::Unsent) && !self.actions.iter().flat_map(|a| &a.changes).any(|c| c == change),
         }
+    }
+
+    /// A cell's value its column can't take: kept in the cell's place (the
+    /// value before it, sent or not, stays as it was) and never sent.
+    pub fn push_wrong(&mut self, row: Target, column: usize, value: Option<String>, was: Option<String>) {
+        self.strip(|c| c.is_cell(row, column), |s| matches!(s, ActionState::NotRun | ActionState::Failed | ActionState::Wrong));
+        self.drop_empty();
+        self.settle_stop();
+        self.last_id += 1;
+        let changes = vec![Change::Cell { row, column, value, was }];
+        self.actions.push(Action { id: self.last_id, changes, state: ActionState::Wrong, by: None });
+        self.recount();
+    }
+
+    /// The first value its column can't take: the row, the column and the
+    /// value.
+    pub fn wrong(&self) -> Option<(Target, usize, Option<String>)> {
+        self.actions.iter().filter(|a| a.state == ActionState::Wrong).flat_map(|a| &a.changes).find_map(|c| match c {
+            Change::Cell { row, column, value, .. } => Some((*row, *column, value.clone())),
+            _ => None,
+        })
+    }
+
+    /// Gives up the values their columns can't take.
+    pub fn drop_wrong(&mut self) {
+        self.actions.retain(|a| a.state != ActionState::Wrong);
+        self.recount();
     }
 
     /// A new row the user began to type: counted and asked about, not sent
@@ -334,9 +363,14 @@ impl Journal {
     /// Nothing unrun is left: there is nothing to be stopped over, and what
     /// had run can be committed again.
     fn settle_stop(&mut self) {
-        if !self.actions.iter().any(|a| a.state.unsent()) {
+        if !self.has_kept() {
             self.stop = None;
         }
+    }
+
+    /// Whether a change waits to be run or given up.
+    fn has_kept(&self) -> bool {
+        self.actions.iter().any(|a| matches!(a.state, ActionState::Waiting | ActionState::NotRun | ActionState::Failed))
     }
 
     pub fn new_row(&self, new_id: usize) -> NewRow {
@@ -475,7 +509,7 @@ impl Journal {
             // itself: the user presses it again.
             Some(InFlight::Commit | InFlight::RollBack) => self.rollback_asked = false,
         }
-        for action in self.actions.iter_mut().filter(|a| !matches!(a.state, ActionState::Ran | ActionState::Open)) {
+        for action in self.actions.iter_mut().filter(|a| !matches!(a.state, ActionState::Ran | ActionState::Open | ActionState::Wrong)) {
             action.state = ActionState::NotRun;
         }
         self.commit_upto = None;
@@ -572,8 +606,9 @@ impl Journal {
 
     fn keep(&mut self, stop: Stop, refused: Option<ActionId>) {
         self.forget_open_keys();
-        // A row still being typed was in no transaction: it stays as it is.
-        for action in self.actions.iter_mut().filter(|a| a.state != ActionState::Open) {
+        // A row still being typed, or a value never to be sent, was in no
+        // transaction: it stays as it is.
+        for action in self.actions.iter_mut().filter(|a| !matches!(a.state, ActionState::Open | ActionState::Wrong)) {
             action.state = if Some(action.id) == refused && stop.cause == StopCause::Refused { ActionState::Failed } else { ActionState::NotRun };
         }
         self.commit_upto = None;
@@ -606,7 +641,7 @@ impl Journal {
             Some(_) => {}
         }
         self.stop = None;
-        for action in self.actions.iter_mut().filter(|a| a.state.unsent() && a.state != ActionState::Open) {
+        for action in self.actions.iter_mut().filter(|a| a.state.unsent() && !matches!(a.state, ActionState::Open | ActionState::Wrong)) {
             action.state = ActionState::Waiting;
         }
         self.recount();
@@ -644,7 +679,8 @@ impl Journal {
     pub fn ask_commit(&mut self) -> bool {
         // Kept changes are run or given up first. A stop with none kept is a
         // COMMIT that was never sent: pressing again sends it.
-        if (self.stop.is_some() && self.actions.iter().any(|a| a.state.unsent())) || self.rollback_asked || self.actions.is_empty() {
+        // A value that can't be sent would be left out unseen.
+        if (self.stop.is_some() && self.has_kept()) || self.wrong().is_some() || self.rollback_asked || self.actions.is_empty() {
             return false;
         }
         self.stop = None;
@@ -1016,6 +1052,22 @@ mod tests {
         j.ran(id, Vec::new());
         j.ended_elsewhere(stop(StopCause::Ended));
         assert_eq!(states(&j), [ActionState::NotRun]);
+    }
+
+    #[test]
+    fn a_value_that_cant_fit_is_never_sent_and_stops_commit_only() {
+        let mut j = Journal::default();
+        let a = push(&mut j, cell(1, "x"));
+        run(&mut j);
+        j.ran(a, Vec::new());
+        j.push_wrong(Target::Fetched(2), 2, Some("abc".into()), Some("1".into()));
+        assert_eq!(j.take_step(), None, "nothing is sent for it, and nothing is rolled back");
+        assert_eq!(states(&j), [ActionState::Ran, ActionState::Wrong]);
+        assert!(!j.ask_commit(), "it would be left out unseen");
+        // Retyped, it goes like any value.
+        let b = push(&mut j, cell(2, "5"));
+        assert_eq!(states(&j), [ActionState::Ran, ActionState::Waiting]);
+        assert_eq!(run(&mut j), b);
     }
 
     #[test]

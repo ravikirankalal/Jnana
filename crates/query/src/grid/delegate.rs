@@ -9,7 +9,6 @@
 
 use super::*;
 use gpui_kit::component::checkbox::Checkbox;
-use gpui_kit::component::input::{Enter, IndentInline, OutdentInline};
 use jnana_ui::system::{EditLook, MarkKind, SavedMark, StateMark};
 
 #[cfg(test)]
@@ -309,14 +308,14 @@ impl TableDelegate for ResultsGrid {
             .into_any_element()
     }
 
-    fn render_td(&mut self, row_ix: usize, col_ix: usize, _: &mut Window, cx: &mut Context<TableState<Self>>) -> impl IntoElement {
+    fn render_td(&mut self, row_ix: usize, col_ix: usize, window: &mut Window, cx: &mut Context<TableState<Self>>) -> impl IntoElement {
         #[cfg(test)]
         count(1);
         // Only what a cell is drawn with: the theme itself is many KB, and
         // this runs for every cell.
-        let (mono, muted, primary, warning, danger, success) = {
+        let (mono, muted, warning, danger, success) = {
             let theme = cx.theme();
-            (theme.mono_font_family.clone(), theme.muted_foreground, theme.primary, theme.warning, theme.danger, theme.success)
+            (theme.mono_font_family.clone(), theme.muted_foreground, theme.warning, theme.danger, theme.success)
         };
         let data_row = self.order.get(row_ix).copied();
         // The cell's own padding, for layers that fill the whole cell.
@@ -379,58 +378,8 @@ impl TableDelegate for ResultsGrid {
         let (Some(c), Some(r)) = (self.data_col(col_ix), data_row) else { return div().into_any_element() };
         let kind = self.columns[c].kind;
         // The cell being typed into.
-        if let Some(editor) = &self.editor {
-            if editor.cell == (r, c) {
-                let input = editor.input.clone();
-                // A 24 px field with a 1 px accent border over the whole cell;
-                // Esc is caught before the field so it never keeps the text.
-                return h_flex()
-                    .absolute()
-                    .inset_0()
-                    .items_center()
-                    .px(rems(0.1333))
-                    // Enter is the grid's too: the field passes a plain one on
-                    // to the platform, which types a newline over the selected
-                    // value. ⌘↵ goes on, to run the query.
-                    .capture_action(cx.listener(|table, enter: &Enter, window, cx| {
-                        table.delegate_mut().commit_edit(cx);
-                        table.focus_handle(cx).focus(window, cx);
-                        cx.notify();
-                        if !enter.secondary {
-                            cx.stop_propagation();
-                        }
-                    }))
-                    // Tab and Shift-Tab are the grid's while a cell is typed
-                    // into: ahead of the field and of Root's focus moves.
-                    .capture_action(cx.listener(|table, _: &IndentInline, window, cx| {
-                        cx.stop_propagation();
-                        Self::tab_from_cell(table, false, window, cx);
-                    }))
-                    .capture_action(cx.listener(|table, _: &OutdentInline, window, cx| {
-                        cx.stop_propagation();
-                        Self::tab_from_cell(table, true, window, cx);
-                    }))
-                    .capture_key_down(cx.listener(|table, e: &KeyDownEvent, window, cx| {
-                        if e.keystroke.key == "escape" {
-                            cx.stop_propagation();
-                            table.delegate_mut().cancel_edit();
-                            table.focus_handle(cx).focus(window, cx);
-                            cx.notify();
-                        }
-                    }))
-                    .child(
-                        Input::new(&input)
-                            .xsmall()
-                            .w_full()
-                            // Inside a compact row, under its hairline.
-                            .h(rems(if self.row_size() == COMPACT_ROW { 4. / 3. } else { 1.6 }))
-                            .border_color(primary)
-                            .aria_label(SharedString::from(format!("Edit {}", self.columns[c].name)))
-                            .when(self.right_aligned(kind), |i| i.text_right())
-                            .font_family(mono.clone()),
-                    )
-                    .into_any_element();
-            }
+        if self.editor.as_ref().is_some_and(|e| e.cell == (r, c)) {
+            return self.render_open_cell(c, window, cx);
         }
         // What the cell shows: a typed value over the row's.
         let mark = self.mark(r, c);
@@ -449,8 +398,17 @@ impl TableDelegate for ResultsGrid {
             RowState::NotRun => Some(EditLook::NotRun),
             RowState::Refused => Some(EditLook::Refused),
         });
+        // A new row's value its column can't take, before anything is sent.
+        let unfit = self.is_new(r)
+            && row_mark.is_none_or(|m| matches!(m.insert, None | Some(RowState::NotRun)))
+            && self.is_given(r, c)
+            && self.misfit(c, self.cell(r, c)).is_some();
         // A deleted row's values are struck, whatever was open over them.
-        let look = if struck { Some(EditLook::DeleteKept) } else { mark.map(|m| m.look).or(new_look) };
+        let look = match (struck, unfit) {
+            (true, _) => Some(EditLook::DeleteKept),
+            (false, true) => Some(EditLook::Refused),
+            (false, false) => mark.map(|m| m.look).or(new_look),
+        };
         let find = self.find.as_ref();
         let hit = find.is_some_and(|f| f.is_hit(r, c));
         let current = hit && find.and_then(|f| f.current()) == Some((r, c));
@@ -594,6 +552,8 @@ impl TableDelegate for ResultsGrid {
                     Some(mark) => Some(match mark.look {
                         EditLook::OnItsWay => "on its way",
                         EditLook::NotRun => "not run",
+                        // A value the column can't take was never sent.
+                        EditLook::Refused if mark.typed.as_ref().is_some_and(|v| self.misfit(c, v.as_deref()).is_some()) => "can’t be sent",
                         EditLook::Refused => "refused",
                         _ => "not committed",
                     }),
@@ -608,10 +568,7 @@ impl TableDelegate for ResultsGrid {
     }
 
     fn cell_text(&self, row_ix: usize, col_ix: usize, _: &App) -> String {
-        self.data_col(col_ix)
-            .and_then(|c| self.value(row_ix, c))
-            .unwrap_or_default()
-            .to_string()
+        self.data_col(col_ix).and_then(|c| self.shown_value(row_ix, c)).unwrap_or_default()
     }
 
     fn visible_rows_changed(&mut self, _: Range<usize>, _: &mut Window, _: &mut Context<TableState<Self>>) {}

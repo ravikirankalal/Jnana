@@ -16,9 +16,18 @@ pub(super) enum TableMeta {
     Loading,
     /// `bind_types`: the catalog's base type per column name, for the
     /// placeholders of bound edits (PostgreSQL; `None` elsewhere).
-    /// `required`: NOT NULL with no default and not the key (a server often
-    /// makes a key), so a new row needs a value for it.
-    Ready { is_view: bool, keys: Vec<String>, bind_types: Vec<(String, Option<String>)>, not_null: Vec<String>, required: Vec<String> },
+    /// `required`: NOT NULL with nothing for the server to fill it with, so a
+    /// new row needs a value for it (a trigger may still fill it: the user
+    /// can add the row anyway). `generated`: computed by the server, never
+    /// typed into.
+    Ready {
+        is_view: bool,
+        keys: Vec<String>,
+        bind_types: Vec<(String, Option<String>)>,
+        not_null: Vec<String>,
+        required: Vec<String>,
+        generated: Vec<String>,
+    },
     Failed(String),
 }
 
@@ -97,7 +106,8 @@ impl ResultsControls {
                         keys: columns.iter().filter(|c| c.primary_key).map(|c| c.name.clone()).collect(),
                         bind_types: columns.iter().map(|c| (c.name.clone(), c.bind_type.clone())).collect(),
                         not_null: columns.iter().filter(|c| !c.nullable).map(|c| c.name.clone()).collect(),
-                        required: columns.iter().filter(|c| !c.nullable && !c.primary_key && c.default.is_none()).map(|c| c.name.clone()).collect(),
+                        required: columns.iter().filter(|c| !c.nullable && c.default.is_none() && !c.generated).map(|c| c.name.clone()).collect(),
+                        generated: columns.iter().filter(|c| c.generated).map(|c| c.name.clone()).collect(),
                     },
                     Err(MetaError::Superseded) => {
                         this.meta_superseded = true;

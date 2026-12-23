@@ -418,6 +418,22 @@ impl QueryTab {
                     .on_action(cx.listener(|this, _: &jnana_ui::actions::DeleteRows, _, cx| {
                         this.results_ui.update(cx, |c, cx| c.delete_selected(cx));
                     }))
+                    // ↵ and F2 open the selected cell in edit mode; else they
+                    // go on (F2 renames the tab).
+                    .on_action(cx.listener(|this, _: &jnana_ui::actions::EditCell, window, cx| {
+                        if !this.results_ui.update(cx, |c, cx| c.edit_selected_cell(window, cx)) {
+                            cx.propagate();
+                        }
+                    }))
+                    .on_action(cx.listener(|this, _: &jnana_ui::actions::SetCellNull, window, cx| {
+                        this.results_ui.update(cx, |c, cx| c.set_null_here(window, cx));
+                    }))
+                    // A character typed on a selected cell replaces its value.
+                    .capture_key_down(cx.listener(|this, e: &gpui_kit::KeyDownEvent, window, cx| {
+                        if this.results_ui.update(cx, |c, cx| c.type_over_cell(&e.keystroke, window, cx)) {
+                            cx.stop_propagation();
+                        }
+                    }))
                     .on_action(cx.listener(|this, _: &jnana_ui::actions::FindInResults, window, cx| {
                         this.results_ui.update(cx, |c, cx| c.open_find(window, cx));
                     }))

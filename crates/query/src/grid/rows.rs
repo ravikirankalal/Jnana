@@ -256,9 +256,11 @@ impl ResultsGrid {
         self.view.iter().position(|v| *v == c).map(|ix| ix + self.lead())
     }
 
-    /// A view row as tab-separated text, in the server's column order.
+    /// A view row as tab-separated text, in the server's column order, as the
+    /// grid shows it.
     pub fn row_tsv(&self, row: usize) -> String {
-        tsv_row((0..self.columns.len()).map(|c| self.value(row, c)))
+        let values: Vec<Option<String>> = (0..self.columns.len()).map(|c| self.shown_value(row, c)).collect();
+        tsv_row(values.iter().map(Option::as_deref))
     }
 
     /// The column names as tab-separated text.
@@ -268,8 +270,38 @@ impl ResultsGrid {
 
     /// The rows in the order shown, shared rather than copied, so an export
     /// can be written off the UI thread. A later sort or append copies on write.
+    /// Values typed and not yet run are in them, as the grid shows them (only
+    /// then are the cells copied).
     pub fn export_rows(&self) -> ResultRows {
-        ResultRows::new(self.columns.clone(), self.cells.clone(), self.order.clone())
+        let n = self.columns.len();
+        let mut cells = self.cells.clone();
+        for ((row, col), mark) in self.marked_cells() {
+            if let Some(typed) = &mark.typed
+                && let Some(cell) = Arc::make_mut(&mut cells).get_mut(row * n + col)
+            {
+                *cell = typed.as_deref().map(Box::from);
+            }
+        }
+        ResultRows::new(self.columns.clone(), cells, self.order.clone())
+    }
+
+    /// The data rows a delete struck: shown, and left out of what is copied
+    /// or exported.
+    pub(crate) fn struck_rows(&self) -> BTreeSet<usize> {
+        let Some(edit) = &self.edit else { return BTreeSet::new() };
+        edit.row_marks.iter().filter(|(_, m)| m.delete.is_some()).map(|(r, _)| *r).chain(edit.gone.iter().copied()).collect()
+    }
+
+    /// The rows shown, not struck, that hold something not committed.
+    pub(crate) fn uncommitted_rows(&self) -> usize {
+        let struck = self.struck_rows();
+        let rows: BTreeSet<usize> = self
+            .marked_cells()
+            .map(|((row, _), _)| row)
+            .chain(self.order.iter().copied().filter(|r| self.is_new(*r)))
+            .filter(|r| !struck.contains(r))
+            .collect();
+        rows.len()
     }
 
     /// Changes whenever the rows or their order do.
@@ -278,9 +310,15 @@ impl ResultsGrid {
     }
 
     /// A data column's values in the order shown, one per line (NULL as an
-    /// empty line), as "Copy column" puts them on the clipboard.
+    /// empty line), as "Copy column" puts them on the clipboard; struck rows
+    /// are left out.
     pub fn column_text(&self, c: usize) -> String {
-        (0..self.row_count()).map(|r| self.value(r, c).unwrap_or_default()).collect::<Vec<_>>().join("\n")
+        let struck = self.struck_rows();
+        (0..self.row_count())
+            .filter(|&r| self.data_row(r).is_none_or(|d| !struck.contains(&d)))
+            .map(|r| self.shown_value(r, c).unwrap_or_default())
+            .collect::<Vec<_>>()
+            .join("\n")
     }
 
     pub fn column_name(&self, c: usize) -> Option<&str> {

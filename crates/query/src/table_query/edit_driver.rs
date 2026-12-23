@@ -57,6 +57,8 @@ pub(super) struct Driver {
     pub(super) refused: Option<String>,
     /// What the band says about a row no statement was sent for.
     pub(super) told: Option<Told>,
+    /// New rows the user sends as they are, lacking a column.
+    pub(super) anyway: BTreeSet<usize>,
     /// Commit's question is open at its button.
     pub(super) guard_open: bool,
     /// The agent waiting on this transaction.
@@ -212,12 +214,10 @@ impl ResultsControls {
         self.edits.busy = true;
         let plan = match self.plan_for(&changes, cx) {
             Ok(plan) => plan,
-            // A value that can't be bound: refused before anything is sent,
-            // and the transaction is rolled back as for any refused edit.
+            // A value that can't be bound: nothing is sent, and what had run
+            // stays in the transaction.
             Err(words) => {
-                self.undo_open(cx);
-                let change = Some(0);
-                self.answered(Answer::Ran(action, Err(EditFailure { kind: EditFailureKind::Refused, error: words, change })), cx);
+                self.answered(Answer::Ran(action, Err(not_run(words))), cx);
                 return;
             }
         };
@@ -462,7 +462,7 @@ impl ResultsControls {
                 let mut rows: BTreeMap<usize, RowMark> = BTreeMap::new();
                 for action in journal.actions() {
                     let row_state = match action.state {
-                        ActionState::Open => None,
+                        ActionState::Open | ActionState::Wrong => None,
                         ActionState::Waiting | ActionState::Running => Some(RowState::OnItsWay),
                         ActionState::Ran => Some(RowState::Ran),
                         ActionState::NotRun => Some(RowState::NotRun),
@@ -476,7 +476,7 @@ impl ResultsControls {
                                     ActionState::Open | ActionState::Waiting | ActionState::Running => (Some(value.clone()), EditLook::OnItsWay),
                                     ActionState::Ran => (None, EditLook::Ran),
                                     ActionState::NotRun => (Some(value.clone()), EditLook::NotRun),
-                                    ActionState::Failed => (Some(value.clone()), EditLook::Refused),
+                                    ActionState::Failed | ActionState::Wrong => (Some(value.clone()), EditLook::Refused),
                                 };
                                 marks.insert((row, *column), CellMark { typed, look });
                             }
@@ -527,8 +527,15 @@ impl ResultsControls {
         // The new rows still being typed go in first. One that lacks a value
         // stops the Commit: it would be left out unseen.
         let open = self.edits.journal.open_rows();
-        if let Some(&id) = open.iter().find(|&&id| self.missing_in(id, cx).is_some()) {
+        if let Some(&id) = open.iter().find(|&&id| self.held_back(id, cx).is_some()) {
             self.edits.told = Some(Told::Missing(id));
+            self.edits.after = None;
+            cx.notify();
+            return;
+        }
+        // Nor is a value its column can't take left out unseen.
+        if self.edits.journal.wrong().is_some() {
+            self.edits.told = Some(Told::Wrong);
             self.edits.after = None;
             cx.notify();
             return;
