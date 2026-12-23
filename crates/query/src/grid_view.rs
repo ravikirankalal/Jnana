@@ -208,7 +208,7 @@ impl Render for GridView {
                 .into_any_element(),
             host => {
                 let table = DataTable::new(&self.table)
-                    .small()
+                    .with_size(self.table.read(cx).delegate().row_size())
                     // The grid stripes its own rows (`render_tr`), so the
                     // space under the last row stays plain.
                     .stripe(false)

@@ -819,7 +819,8 @@ fn an_opened_result_in_the_terminal_folds_back(cx: &mut TestAppContext) {
             .update_window(window, |_, window, cx| {
                 tab.update(cx, |t, cx| t.open_copy_menu(1, None, window, cx));
                 window.render_frame(cx);
-                let said = window.try_find_by_label(label).is_some();
+                // The menu's own item: the result's bar says "Show less" too.
+                let said = window.find_all_by_role(gpui_kit::Role::MenuItem).iter().any(|item| item.label() == Some(label));
                 window.press("escape", cx);
                 said
             })

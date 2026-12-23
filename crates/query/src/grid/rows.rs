@@ -22,6 +22,16 @@ impl ResultsGrid {
         self.truncated
     }
 
+    /// The table size the rows are drawn at.
+    pub(crate) fn row_size(&self) -> Size {
+        if self.compact == Some(true) { COMPACT_ROW } else { Size::Small }
+    }
+
+    /// For a host that says how tall the rows are (a block's grid).
+    pub(crate) fn set_compact(&mut self, compact: bool) {
+        self.compact = Some(compact);
+    }
+
     pub(crate) fn fetch(&self) -> Fetch {
         self.fetch
     }
@@ -52,6 +62,9 @@ impl ResultsGrid {
         let first = self.cells.len() / n;
         Arc::make_mut(&mut self.cells).extend(cells);
         let last = self.cells.len() / n;
+        if self.compact.is_none() && last > 0 {
+            self.compact = Some(last > COMPACT_OVER);
+        }
         self.truncated = truncated;
         if self.local.as_ref().is_some_and(|q| !q.filters.is_empty()) {
             self.rebuild_order();

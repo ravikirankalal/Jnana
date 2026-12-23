@@ -11,7 +11,6 @@
 use std::cell::Cell;
 
 use gpui_kit::assets::IconNamed as _;
-use gpui_kit::component::Size;
 use gpui_kit::component::scroll::ScrollbarMode;
 use gpui_kit::{
     Bounds, ContentMask, DispatchPhase, Element, ElementId, Font, FontStyle, GlobalElementId, Hitbox, HitboxBehavior, Hsla, InspectorElementId, LayoutId,
@@ -134,8 +133,8 @@ fn lay(table: &TableState<ResultsGrid>, header: Pixels, bounds: Bounds<Pixels>, 
     let theme = cx.theme();
     let rem = window.rem_size();
     let base = window.text_style();
-    let pad = Size::Small.table_cell_padding();
-    let row_height = Size::Small.table_row_height();
+    let pad = grid.row_size().table_cell_padding();
+    let row_height = grid.row_size().table_row_height();
     let widths = widths(table, cx);
     let lead = grid.lead();
     let fixed = (lead + grid.view.iter().take_while(|c| grid.is_pinned(**c)).count()).min(widths.len());
@@ -155,7 +154,7 @@ fn lay(table: &TableState<ResultsGrid>, header: Pixels, bounds: Bounds<Pixels>, 
         x += w;
     }
 
-    let text_size = rems(0.875).to_pixels(rem);
+    let text_size = rems(if grid.row_size() == COMPACT_ROW { 0.75 } else { 0.875 }).to_pixels(rem);
     let small = rems(0.75).to_pixels(rem);
     let compact = rems(COMPACT_TEXT).to_pixels(rem);
     let mono = theme.mono_font_family.clone();
@@ -187,9 +186,9 @@ fn lay(table: &TableState<ResultsGrid>, header: Pixels, bounds: Bounds<Pixels>, 
                 let color = if sorted.is_some() { theme.primary } else { theme.table_head_foreground };
                 let name = Face::new(&base, base.font_family.clone(), compact, color, rem).bold();
                 let kind = Face::new(&base, mono.clone(), small, theme.muted_foreground, rem);
-                // The ⌄ button's place stays empty.
-                let (button, gap, icon) = (rems(1.25).to_pixels(rem), rems(0.25).to_pixels(rem), rems(0.75).to_pixels(rem));
-                let name_row = name.line.max(button);
+                // The ⌄ button lies over the name's row and takes no room.
+                let (gap, icon) = (rems(0.25).to_pixels(rem), rems(0.75).to_pixels(rem));
+                let name_row = name.line;
                 let total = name_row + if show_types { kind.line } else { px(0.) };
                 let y = top + (inner - total) / 2.;
                 let mut marks: Vec<(SharedString, Hsla)> = Vec::new();
@@ -201,14 +200,15 @@ fn lay(table: &TableState<ResultsGrid>, header: Pixels, bounds: Bounds<Pixels>, 
                     marks.push((AppIcon::Pin.path(), theme.muted_foreground));
                 }
                 let marks_width = (icon + gap) * marks.len() as f32;
-                let free = width - gap - button;
                 said = column.name.clone().into();
-                let line = name.shape(column.name.replace('\n', " ").into(), free - marks_width, window, cx);
-                let name_width = line.width().ceil().min(free - marks_width);
-                let group = if at_right { start + free - name_width - marks_width } else { start };
-                let name_x = if at_right { group + name_width - line.width() } else { group };
-                scene.text(clip, line, point(name_x, y + (name_row - name.line) / 2.), name.line);
-                let mut mark_x = group + name_width + gap;
+                let line = name.shape(column.name.replace('\n', " ").into(), width - marks_width, window, cx);
+                let name_width = line.width().ceil().min(width - marks_width);
+                // The marks on the name's inner side: a right-aligned name
+                // stays on its values' right edge.
+                let (name_x, mut mark_x) =
+                    if at_right { (start + width - line.width(), start + width - name_width - marks_width) } else { (start, start + name_width + gap) };
+                record(|| (format!("column-name:{c}"), rect(name_x, y, line.width(), name.line), column.name.clone()));
+                scene.text(clip, line, point(name_x, y), name.line);
                 for (path, color) in marks {
                     scene.0.push((clip, Draw::Icon { path, at: rect(mark_x, y + (name_row - icon) / 2., icon, icon), color }));
                     mark_x += icon + gap;

@@ -2198,11 +2198,19 @@ mod query_results {
         events
     }
 
-    /// What the bottom line says now, of `words`.
+    /// Whether the bottom line says `words` now. A button is named by its
+    /// label; plain words are a label's value, and the line joins what it
+    /// says of the rows to the run's time with " · ".
     fn line_says(vcx: &mut VisualTestContext, words: &'static str) -> bool {
         vcx.update(|window, cx| {
             window.render_frame(cx);
-            window.try_find_by_label(words).is_some()
+            if window.try_find("paging").is_none() {
+                return false;
+            }
+            window.within("paging").elements().iter().any(|e| {
+                e.label() == Some(words)
+                    || (e.role() == Some(gpui_kit::Role::Label) && e.value().is_some_and(|said| said.split(" · ").any(|part| part == words)))
+            })
         })
     }
 
@@ -2346,10 +2354,23 @@ mod query_results {
     /// the tab is a table tab, else the editor's statement.
     fn ran_rows(tab: &Entity<QueryTab>, vcx: &mut VisualTestContext, sql: &str, n: usize) {
         let events = run_of(sql, n);
-        tab.update_in(vcx, |t, window, cx| match t.is_table_tab() {
-            true => t.replay_table_run(Engine::Postgres, events, window, cx),
-            false => t.replay_run(Engine::Postgres, 1, events, window, cx),
+        if !tab.read_with(vcx, |t, _| t.is_table_tab()) {
+            tab.update_in(vcx, |t, window, cx| t.replay_run(Engine::Postgres, 1, events, window, cx));
+            vcx.run_until_parked();
+            return;
+        }
+        let (handle, _probe) = jnana_db::RunHandle::for_test(jnana_db::SessionId::FIRST);
+        tab.update_in(vcx, |t, _, cx| {
+            t.pending = None;
+            t.simulate_running(handle, false, cx);
+            t.run_kind = Some(crate::tab::RunKind::Table);
         });
+        // Each event in an update of its own, as the run's stream delivers
+        // them: the result line watches the grid from the one that makes it.
+        for event in events {
+            tab.update_in(vcx, |t, window, cx| t.play_events(Engine::Postgres, vec![event], window, cx));
+        }
+        tab.update_in(vcx, |t, window, cx| t.finish(1, window, cx));
         vcx.run_until_parked();
     }
 
@@ -2394,18 +2415,75 @@ mod query_results {
         let (tab, vcx) = open(cx, move |window, cx| QueryTab::new_table(conn, TableTarget::new("public", "orders"), window, cx));
         let sql = "SELECT * FROM public.orders LIMIT 1000;";
         ran_rows(&tab, vcx, sql, 1000);
-        vcx.update(|window, cx| {
-            window.render_frame(cx);
-            for said in ["First 1,000 rows", "Load 1,000 more", "Load all"] {
-                assert!(window.try_find_by_label(said).is_some(), "the bottom line says {said:?}");
-            }
-        });
+        for said in ["First 1,000 rows", "Load 1,000 more", "Load all"] {
+            assert!(line_says(vcx, said), "the bottom line says {said:?}");
+        }
         ran_rows(&tab, vcx, sql, 150);
+        assert!(line_says(vcx, "150 rows"), "all of them: the count alone");
+        assert!(!line_says(vcx, "Load 1,000 more"));
+    }
+
+    /// From the first row's top to the second's, in the grid on show.
+    fn row_pitch(tab: &Entity<QueryTab>, vcx: &mut VisualTestContext) -> gpui_kit::Pixels {
+        settle(tab, vcx);
         vcx.update(|window, cx| {
             window.render_frame(cx);
-            assert!(window.try_find_by_label("150 rows").is_some(), "all of them: the count alone");
-            assert!(window.try_find_by_label("Load 1,000 more").is_none());
+            window.find("table-cell:1:0").bounds().top() - window.find("table-cell:0:0").bounds().top()
+        })
+    }
+
+    /// Board `compact-rows`: more than 50 rows are compact, 50 are not.
+    #[gpui_kit::test]
+    fn a_result_of_more_than_50_rows_is_compact(cx: &mut TestAppContext) {
+        let (tab, mut vcx) = file_tab(cx);
+        ran_rows(&tab, &mut vcx, "SELECT 1;", 51);
+        assert_eq!(row_pitch(&tab, &mut vcx), gpui_kit::px(22.));
+        ran_rows(&tab, &mut vcx, "SELECT 1;", 50);
+        assert_eq!(row_pitch(&tab, &mut vcx), gpui_kit::px(30.));
+    }
+
+    /// The first rows decide: more arriving change nothing, and neither does
+    /// Load more.
+    #[gpui_kit::test]
+    fn the_row_height_stays_as_the_first_rows_decided_it(cx: &mut TestAppContext) {
+        let conn = Uuid::new_v4();
+        let (tab, vcx) = open(cx, move |window, cx| QueryTab::new_table(conn, TableTarget::new("public", "orders"), window, cx));
+        let sql = "SELECT * FROM public.orders LIMIT 1000;";
+        let (handle, _probe) = jnana_db::RunHandle::for_test(jnana_db::SessionId::FIRST);
+        tab.update_in(vcx, |t, _, cx| {
+            t.pending = None;
+            t.simulate_running(handle, false, cx);
+            t.run_kind = Some(crate::tab::RunKind::Table);
         });
+        for event in arriving(sql, 40) {
+            tab.update_in(vcx, |t, window, cx| t.play_events(Engine::Postgres, vec![event], window, cx));
+        }
+        assert_eq!(row_pitch(&tab, vcx), gpui_kit::px(30.));
+        let more = arriving(sql, 340).pop().expect("the rows");
+        tab.update_in(vcx, |t, window, cx| t.play_events(Engine::Postgres, vec![more], window, cx));
+        assert_eq!(row_pitch(&tab, vcx), gpui_kit::px(30.), "380 rows by now");
+
+        ran_rows(&tab, vcx, sql, 1000);
+        assert_eq!(row_pitch(&tab, vcx), gpui_kit::px(22.));
+        let controls = tab.read_with(vcx, |t, _| t.results_controls().clone());
+        controls.update(vcx, |c, cx| c.page_for_test(1000, run_of(sql, 50), cx));
+        assert!(line_says(vcx, "1,050 rows"));
+        assert_eq!(row_pitch(&tab, vcx), gpui_kit::px(22.));
+    }
+
+    /// Activity's results are compact whatever their count.
+    #[gpui_kit::test]
+    fn activity_results_are_compact(cx: &mut TestAppContext) {
+        let (tab, mut vcx) = file_tab(cx);
+        vcx.update(|_, cx| jnana_terminal::init(cx));
+        log_statements(&tab, &mut vcx, 1);
+        tab.update_in(&mut vcx, |t, window, cx| t.show_activity(window, cx));
+        settle_log(&tab, &mut vcx, 1);
+        crate::grid::take_painted();
+        vcx.update(|window, cx| window.render_frame(cx));
+        let painted = crate::grid::take_painted();
+        let top = |id: &str| painted.iter().find(|p| p.0 == id).unwrap_or_else(|| panic!("{id} is painted")).1.top();
+        assert_eq!(top("table-cell:1:0") - top("table-cell:0:0"), gpui_kit::px(22.));
     }
 
     /// A run with rows brings its result forward; a failed one brings
@@ -2967,12 +3045,18 @@ mod query_results {
         assert!(tab.read_with(vcx, |t, _| t.log.measured.len()) >= n, "every block has its height");
     }
 
+    thread_local! {
+        /// Next-frame callbacks the wheel steps have run on this thread.
+        static NEXT_FRAME: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
+    }
+
     /// One wheel step at `at`, and the frame a platform would bring after it.
     /// No `render_frame`: it would redraw everything.
     fn wheel(vcx: &mut VisualTestContext, at: gpui_kit::Point<gpui_kit::Pixels>, by: f32) {
         let delta = gpui_kit::ScrollDelta::Pixels(gpui_kit::point(gpui_kit::px(0.), gpui_kit::px(by)));
         vcx.simulate_event(gpui_kit::ScrollEvent { position: at, delta, ..Default::default() });
-        vcx.update(|window, cx| window.simulate_next_frame(cx));
+        let asked = vcx.update(|window, cx| window.simulate_next_frame(cx));
+        NEXT_FRAME.with(|n| n.set(n.get() + asked));
         vcx.run_until_parked();
     }
 
@@ -3126,23 +3210,32 @@ mod query_results {
             });
             settle(&tab, &mut vcx);
             let table = tab.read_with(&vcx, |t, _| t.shown_results()).expect("the result's grid");
-            table.update(&mut vcx, |t, cx| t.scroll_to_row(ROWS - 1, cx));
-            settle(&tab, &mut vcx);
-            let grid = vcx.update(|window, _| window.find("results-grid").bounds());
-            let (frames, grids, parts) = (pane.read_with(&vcx, |p, _| p.renders), crate::grid_view::draws(), crate::grid::drawn_parts());
-            let (median, worst, [drawn, windows]) = time_wheel(
-                &mut vcx,
-                grid.center(),
-                &|vcx| table.read_with(vcx, |t, _| f32::from(t.vertical_scroll_handle.0.borrow().base_handle.offset().y)),
-                &|vcx| [crate::grid_view::draws(), pane.read_with(vcx, |p, _| p.renders)],
-            );
-            eprintln!("a {ROWS}-row result in front (grid {:.0} px tall): median {median:.2} ms a step, worst {worst:.2} ms", f32::from(grid.size.height));
-            eprintln!(
-                "    a step draws the window {:.2} times, grids {:.2}; the worst step drew {drawn} grids in {windows} window frames",
-                (pane.read_with(&vcx, |p, _| p.renders) - frames) as f64 / 200.,
-                (crate::grid_view::draws() - grids) as f64 / 200.,
-            );
-            eprintln!("{}", parts_a_step(parts));
+            // Today's 30 px rows, then the compact ones a result this long
+            // gets.
+            for (compact, height) in [(false, 30), (true, 22)] {
+                table.update(&mut vcx, |t, cx| {
+                    t.delegate_mut().set_compact(compact);
+                    cx.notify();
+                });
+                settle(&tab, &mut vcx);
+                table.update(&mut vcx, |t, cx| t.scroll_to_row(ROWS - 1, cx));
+                settle(&tab, &mut vcx);
+                let grid = vcx.update(|window, _| window.find("results-grid").bounds());
+                let (frames, grids, parts) = (pane.read_with(&vcx, |p, _| p.renders), crate::grid_view::draws(), crate::grid::drawn_parts());
+                let (median, worst, [drawn, windows]) = time_wheel(
+                    &mut vcx,
+                    grid.center(),
+                    &|vcx| table.read_with(vcx, |t, _| f32::from(t.vertical_scroll_handle.0.borrow().base_handle.offset().y)),
+                    &|vcx| [crate::grid_view::draws(), pane.read_with(vcx, |p, _| p.renders)],
+                );
+                eprintln!("a {ROWS}-row result in front, {height} px rows (grid {:.0} px tall): median {median:.2} ms a step, worst {worst:.2} ms", f32::from(grid.size.height));
+                eprintln!(
+                    "    a step draws the window {:.2} times, grids {:.2}; the worst step drew {drawn} grids in {windows} window frames",
+                    (pane.read_with(&vcx, |p, _| p.renders) - frames) as f64 / 200.,
+                    (crate::grid_view::draws() - grids) as f64 / 200.,
+                );
+                eprintln!("{}", parts_a_step(parts));
+            }
         }
 
         for n in [10, 64] {
@@ -3176,32 +3269,43 @@ mod query_results {
                     let logs = log_renders(&tab, vcx);
                     tab.read_with(vcx, |t, _| (window, t.log.work.tabs, logs, grids, t.log.work.tab_spent, t.log.work.spent))
                 };
-                let before = counts(&vcx);
-                let extra = |vcx: &VisualTestContext| (crate::grid_view::width_frames(), tab.read_with(vcx, |t, _| t.log.work.refits));
-                let asked = extra(&vcx);
-                let parts = crate::grid::drawn_parts();
-                let (median, worst, [mounted, drawn, frames]) = time_wheel(&mut vcx, at, &|vcx| log_offset(&tab, vcx).0, &|vcx| {
-                    [tab.read_with(vcx, |t, _| t.log.mounts), crate::grid_view::draws(), pane.read_with(vcx, |p, _| p.renders)]
-                });
-                let after = counts(&vcx);
-                let (width, refit) = extra(&vcx);
-                let built = tab.read_with(&vcx, |t, _| t.log.work.built);
-                let per = |n: usize| n as f64 / 200.;
-                eprintln!("{n} statements, {what}: median {median:.2} ms a step, worst {worst:.2} ms");
-                eprintln!(
-                    "    a step draws the window {:.2} times, the tab {:.2}, the log {:.2}, grids {:.2}; the tab's render {:.3} ms, render_log {:.3} ms; {built} blocks built",
-                    per(after.0 - before.0),
-                    per(after.1 - before.1),
-                    per(after.2 - before.2),
-                    per(after.3 - before.3),
-                    (after.4 - before.4).as_secs_f64() * 5.,
-                    (after.5 - before.5).as_secs_f64() * 5.,
-                );
-                eprintln!("    the worst step mounted {mounted} grids, drew {drawn}, in {frames} window frames");
-                eprintln!("    frames asked for in 200 steps: {} for a grid's new width, {} for its height", width - asked.0, refit - asked.1);
-                eprintln!("{}", parts_a_step(parts));
-                let tall = tab.read_with(&vcx, |t, _| t.log.scroll.bounds().size.height);
-                eprintln!("    the log is {:.0} px tall", f32::from(tall));
+                // Twice over the same log: what only the first pass asks for
+                // (a grid made as its block first comes near) ends with it.
+                for pass in ["first", "second"] {
+                    let before = counts(&vcx);
+                    let extra = |vcx: &VisualTestContext| {
+                        let (spacers, next) = (crate::tab::log_ui::SPACER_FRAMES.with(std::cell::Cell::get), NEXT_FRAME.with(std::cell::Cell::get));
+                        let (mounts, refits) = tab.read_with(vcx, |t, _| (t.log.mounts, t.log.work.refits));
+                        [crate::grid_view::width_frames(), refits, spacers, next, mounts]
+                    };
+                    let asked = extra(&vcx);
+                    let parts = crate::grid::drawn_parts();
+                    let (median, worst, [mounted, drawn, frames]) = time_wheel(&mut vcx, at, &|vcx| log_offset(&tab, vcx).0, &|vcx| {
+                        [tab.read_with(vcx, |t, _| t.log.mounts), crate::grid_view::draws(), pane.read_with(vcx, |p, _| p.renders)]
+                    });
+                    let after = counts(&vcx);
+                    let now = extra(&vcx);
+                    let [width, refits, spacers, next, mounts] = std::array::from_fn(|i| now[i] - asked[i]);
+                    let built = tab.read_with(&vcx, |t, _| t.log.work.built);
+                    let per = |n: usize| n as f64 / 200.;
+                    eprintln!("{n} statements, {what}, {pass} pass: median {median:.2} ms a step, worst {worst:.2} ms");
+                    eprintln!(
+                        "    a step draws the window {:.2} times, the tab {:.2}, the log {:.2}, grids {:.2}; the tab's render {:.3} ms, render_log {:.3} ms; {built} blocks built",
+                        per(after.0 - before.0),
+                        per(after.1 - before.1),
+                        per(after.2 - before.2),
+                        per(after.3 - before.3),
+                        (after.4 - before.4).as_secs_f64() * 5.,
+                        (after.5 - before.5).as_secs_f64() * 5.,
+                    );
+                    eprintln!("    the worst step mounted {mounted} grids, drew {drawn}, in {frames} window frames");
+                    eprintln!(
+                        "    in 200 steps: {mounts} grids made; {next} next-frame callbacks; frames asked for: {width} for a grid's new width, {refits} by the log (a grid's height or one made on screen), {spacers} by a spacer on screen",
+                    );
+                    eprintln!("{}", parts_a_step(parts));
+                    let tall = tab.read_with(&vcx, |t, _| t.log.scroll.bounds().size.height);
+                    eprintln!("    the log is {:.0} px tall", f32::from(tall));
+                }
             }
 
             // Its 10 rows of 20, and 5 a result to compare with Activity.
@@ -3237,22 +3341,30 @@ mod query_results {
                 }
                 // The left half of the window is the Terminal's.
                 let at = vcx.update(|window, _| gpui_kit::point(window.viewport_size().width * 0.25, window.viewport_size().height * 0.5));
-                let (frames, grids) = (pane.read_with(&vcx, |p, _| p.renders), crate::grid_view::draws());
-                let parts = crate::grid::drawn_parts();
-                let (median, worst, [drawn, windows]) = time_wheel(
-                    &mut vcx,
-                    at,
-                    &|vcx| terminal.read_with(vcx, |t, _| f32::from(t.scroll_offsets_for_test(0).0.y)),
-                    &|vcx| [crate::grid_view::draws(), pane.read_with(vcx, |p, _| p.renders)],
-                );
-                let rows = returned.min(10);
-                eprintln!("{n} statements, Terminal tab ({rows} rows a result): median {median:.2} ms a step, worst {worst:.2} ms");
-                eprintln!(
-                    "    a step draws the window {:.2} times, grids {:.2}; the worst step drew {drawn} grids in {windows} window frames",
-                    (pane.read_with(&vcx, |p, _| p.renders) - frames) as f64 / 200.,
-                    (crate::grid_view::draws() - grids) as f64 / 200.,
-                );
-                eprintln!("{}", parts_a_step(parts));
+                for pass in ["first", "second"] {
+                    let (frames, grids) = (pane.read_with(&vcx, |p, _| p.renders), crate::grid_view::draws());
+                    let (next, width) = (NEXT_FRAME.with(std::cell::Cell::get), crate::grid_view::width_frames());
+                    let parts = crate::grid::drawn_parts();
+                    let (median, worst, [drawn, windows]) = time_wheel(
+                        &mut vcx,
+                        at,
+                        &|vcx| terminal.read_with(vcx, |t, _| f32::from(t.scroll_offsets_for_test(0).0.y)),
+                        &|vcx| [crate::grid_view::draws(), pane.read_with(vcx, |p, _| p.renders)],
+                    );
+                    let rows = returned.min(10);
+                    eprintln!("{n} statements, Terminal tab ({rows} rows a result), {pass} pass: median {median:.2} ms a step, worst {worst:.2} ms");
+                    eprintln!(
+                        "    a step draws the window {:.2} times, grids {:.2}; the worst step drew {drawn} grids in {windows} window frames",
+                        (pane.read_with(&vcx, |p, _| p.renders) - frames) as f64 / 200.,
+                        (crate::grid_view::draws() - grids) as f64 / 200.,
+                    );
+                    eprintln!(
+                        "    in 200 steps: {} next-frame callbacks, {} frames for a grid's new width",
+                        NEXT_FRAME.with(std::cell::Cell::get) - next,
+                        crate::grid_view::width_frames() - width,
+                    );
+                    eprintln!("{}", parts_a_step(parts));
+                }
             }
         }
 
@@ -3271,6 +3383,86 @@ mod query_results {
         }
         let each = began.elapsed().as_secs_f64() * 1000. / 20.;
         eprintln!("a new highlighter and one statement: {each:.2} ms; for 10 blocks drawn, {:.1} ms a frame", each * 10.);
+    }
+
+    /// A Terminal tab, its real grid installed, that answers any statement
+    /// with five rows.
+    fn answering_terminal(cx: &mut TestAppContext) -> (Entity<jnana_terminal::TerminalTab>, VisualTestContext) {
+        use jnana_db::{Gated, Outcome, ResultSet, StatementResult};
+        setup(cx);
+        cx.executor().allow_parking();
+        cx.update(|cx| {
+            jnana_terminal::init(cx);
+            jnana_terminal::grid_host::ResultGridFactory::new(crate::mounted_grid).install(cx);
+        });
+        let (view, _pane, mut vcx) = beside(cx, |window, cx| cx.new(|cx| jnana_terminal::TerminalTab::new(Uuid::new_v4(), Uuid::new_v4(), true, window, cx)).into());
+        let terminal = view.downcast::<jnana_terminal::TerminalTab>().ok().expect("the terminal");
+        terminal.update(&mut vcx, |t, _| {
+            t.simulate(std::rc::Rc::new(|text: &str| {
+                let (columns, mut cells) = page();
+                cells.truncate(5 * columns.len());
+                Some(Gated::Ran(StatementResult {
+                    sql: text.into(),
+                    outcome: Outcome::Rows(ResultSet { columns, cells, truncated: false }),
+                    elapsed: Duration::ZERO,
+                    error_kind: None,
+                    note: None,
+                    kind: jnana_db::StatementKind::Read,
+                    warnings: 0,
+                    sent: None,
+                }))
+            }))
+        });
+        vcx.update(|window, cx| window.render_frame(cx));
+        (terminal, vcx)
+    }
+
+    /// One statement run at the prompt, and the draw that shows it.
+    fn submit_and_draw(terminal: &Entity<jnana_terminal::TerminalTab>, vcx: &mut VisualTestContext, i: usize) {
+        terminal.update_in(vcx, |t, window, cx| t.submit(&ordered(i), window, cx));
+        vcx.run_until_parked();
+        vcx.update(|window, cx| window.render_frame(cx));
+    }
+
+    /// Running statement after statement builds no highlighter: the prompt
+    /// keeps its own through being emptied, and the blocks share one.
+    #[gpui_kit::test]
+    fn each_statement_run_in_a_terminal_builds_no_highlighter(cx: &mut TestAppContext) {
+        let (terminal, mut vcx) = answering_terminal(cx);
+        submit_and_draw(&terminal, &mut vcx, 0);
+        assert_eq!(jnana_ui::sql_hl::counters().0, 2, "the prompt's and the blocks'");
+        for i in 1..6 {
+            submit_and_draw(&terminal, &mut vcx, i);
+        }
+        assert_eq!(jnana_ui::sql_hl::counters().0, 2);
+    }
+
+    /// What adding one result to a Terminal costs. No real text shaping or
+    /// GPU here, so compare runs, don't quote them. The highlighter count is
+    /// only of those Jnana builds (`jnana_ui::sql_hl`).
+    ///
+    /// cargo test -p jnana-query time_submitting -- --ignored --nocapture
+    #[gpui_kit::test]
+    #[ignore = "a timing, read by eye"]
+    fn time_submitting_to_a_terminal(cx: &mut TestAppContext) {
+        let (terminal, mut vcx) = answering_terminal(cx);
+        submit_and_draw(&terminal, &mut vcx, 0);
+        let (built, spent) = jnana_ui::sql_hl::counters();
+        let mut times: Vec<f64> = (1..=20)
+            .map(|i| {
+                let began = std::time::Instant::now();
+                submit_and_draw(&terminal, &mut vcx, i);
+                began.elapsed().as_secs_f64() * 1000.
+            })
+            .collect();
+        let (now_built, now_spent) = jnana_ui::sql_hl::counters();
+        times.sort_by(f64::total_cmp);
+        eprintln!("submit and draw, 20 statements: median {:.2} ms, worst {:.2} ms", times[10], times[19]);
+        eprintln!(
+            "    {} highlighters built; {:.3} ms a submit in highlight_with",
+            now_built - built,
+            (now_spent - spent).as_secs_f64() * 1000. / 20.,
+        );
     }
 
     /// Scrolling a long Activity highlights no statement again, mounts no
@@ -3321,7 +3513,13 @@ mod query_results {
     fn a_long_activity_draws_the_grids_that_show(cx: &mut TestAppContext) {
         const N: usize = 30;
         let (tab, mut vcx) = file_tab(cx);
-        vcx.update(|_, cx| jnana_terminal::init(cx));
+        vcx.update(|_, cx| {
+            jnana_terminal::init(cx);
+            // The log's scrollbar fades in over 300 ms of the clock, asking a
+            // frame of its own each time, which draws the log again. That is
+            // not what a step is counted for here.
+            cx.set_reduce_motion(true);
+        });
         let seqs = log_statements(&tab, &mut vcx, N);
         tab.update_in(&mut vcx, |t, window, cx| t.show_activity(window, cx));
         settle_log(&tab, &mut vcx, N);
@@ -3539,11 +3737,13 @@ mod query_results {
                 window.render_frame(cx);
                 // On the statement: the grid has menus of its own.
                 window.right_click(SharedString::from(format!("log-{target}-sql")), cx);
-                window.render_frame(cx);
-                let said = window.try_find_by_label(label).is_some();
-                window.press("escape", cx);
-                said
-            })
+            });
+            // The menu is built once the press is over.
+            vcx.run_until_parked();
+            let items = menu_items(vcx);
+            vcx.update(|window, cx| window.press("escape", cx));
+            vcx.run_until_parked();
+            items.iter().any(|item| item == label)
         };
         assert!(menu_says(&mut vcx, "Show all rows"));
         settle(&tab, &mut vcx);
@@ -4197,10 +4397,30 @@ mod still_grid {
     }
 
     fn element(id: &str) -> ElementId {
-        match id.strip_prefix("col-header:").and_then(|i| i.parse::<usize>().ok()) {
-            Some(i) => ElementId::from(("col-header", i)),
+        let numbered = |prefix: &'static str| id.strip_prefix(prefix).and_then(|i| i.strip_prefix(':')).and_then(|i| i.parse::<usize>().ok()).map(|i| (prefix, i));
+        match numbered("col-header").or_else(|| numbered("column-name")) {
+            Some(numbered) => ElementId::from(numbered),
             None => ElementId::Name(id.to_string().into()),
         }
+    }
+
+    /// A short number column (`id`) is as wide as its name and values need,
+    /// not its header's menu, and the name ends where the values do.
+    #[gpui_kit::test]
+    fn a_narrow_number_column_s_name_ends_on_its_values(cx: &mut TestAppContext) {
+        let (tab, cx) = open(cx, |window, cx| QueryTab::new(None, "SELECT id, name FROM t".into(), false, window, cx));
+        let events = rows(0, "SELECT id, name FROM t", &[("id", "int4"), ("name", "text")], &[&[Some("1"), Some("Ada")]], false);
+        tab.update_in(cx, |t, window, cx| t.replay_run(Engine::Postgres, 1, events, window, cx));
+        cx.run_until_parked();
+        take_painted();
+        cx.update(|window, cx| window.render_frame(cx));
+        let painted = take_painted();
+        let at = |id: &str| painted.iter().find(|p| p.0 == id).unwrap_or_else(|| panic!("{id} is painted")).1;
+        let (id, name) = (at("col-header:1"), at("column-name:0"));
+        assert!(id.size.width <= px(60.), "no room kept for the menu: {:?}", id.size.width);
+        assert!(id.size.width < at("col-header:2").size.width);
+        // The values end one cell pad inside the column, and so does the name.
+        assert!((id.right() - name.right() - px(6.)).abs() < px(1.), "name {name:?} in {id:?}");
     }
 
     fn live(vcx: &mut VisualTestContext) -> bool {
@@ -4213,8 +4433,25 @@ mod still_grid {
 
     #[gpui_kit::test]
     fn a_still_grid_s_cells_sit_where_the_live_one_s_do(cx: &mut TestAppContext) {
-        let (_, mut vcx) = blocked(cx);
+        cells_stay_put_going_live(cx, false);
+    }
+
+    /// Compact rows (board `compact-rows`) too: same height, header and text
+    /// boxes still and live.
+    #[gpui_kit::test]
+    fn a_compact_still_grid_s_cells_sit_where_the_live_one_s_do(cx: &mut TestAppContext) {
+        cells_stay_put_going_live(cx, true);
+    }
+
+    fn cells_stay_put_going_live(cx: &mut TestAppContext, compact: bool) {
+        let (table, mut vcx) = blocked(cx);
+        table.update(&mut vcx, |t, cx| {
+            t.delegate_mut().set_compact(compact);
+            cx.notify();
+        });
         let still = painted(&mut vcx);
+        let top = |id: &str| still.iter().find(|p| p.0 == id).unwrap_or_else(|| panic!("{id} is painted")).1.top();
+        assert_eq!(top("table-cell:1:0") - top("table-cell:0:0"), if compact { px(22.) } else { px(30.) });
         assert!(!live(&mut vcx), "nothing is at it");
         let words = |id: &str| still.iter().find(|p| p.0 == id).map(|p| p.2.clone());
         // Row numbers, then the pinned column, fixed at the left.

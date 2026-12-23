@@ -22,6 +22,8 @@ const COMPONENTS: &[(&str, &[&str])] = &[
     ("SectionHeader::new", &["meta", "foldable", "band", "large"]),
     ("LoadingRow::new", &["id", "detail", "elapsed"]),
     ("LinkButton::new", &["detail", "on_click"]),
+    ("CommitBar::new", &["prompt", "narrow", "waiting", "left", "keeps", "on_roll_back", "on_commit"]),
+    ("RollbackClock::new", &["if_left_open", "margin", "keeps"]),
     (
         "IconButton::new",
         &[
@@ -157,7 +159,7 @@ const COMPONENTS: &[(&str, &[&str])] = &[
     (
         "LogBlock::new",
         &[
-            "by", "who", "styles", "name", "reason", "finished", "took", "outcome", "note", "sent", "running", "line", "error_line", "scroll", "rows", "grid", "raw_line", "row_limit",
+            "by", "who", "styles", "name", "reason", "finished", "took", "outcome", "note", "running", "line", "error_line", "scroll", "rows", "grid", "raw_line", "row_limit",
             "row_cap", "show_all", "show_less", "show_less_from_bar", "show_all_focus", "capped", "unsent", "selected", "on_select", "offer", "action",
         ],
     ),

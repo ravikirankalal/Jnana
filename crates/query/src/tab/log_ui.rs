@@ -62,6 +62,12 @@ pub(super) fn timing_on() -> bool {
     *ON.get_or_init(|| std::env::var_os("JNANA_TIMING").is_some_and(|v| !v.is_empty()))
 }
 
+#[cfg(test)]
+thread_local! {
+    /// Frames Activity's spacers asked for on this test's thread.
+    pub(super) static SPACER_FRAMES: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
+}
+
 fn millis(since: Instant) -> f64 {
     since.elapsed().as_secs_f64() * 1000.
 }
@@ -751,7 +757,10 @@ impl QueryTab {
                     Key::Unsent(anchor, row) => format!("activity-spacer-{anchor}-{row}"),
                 });
                 // A spacer found on screen redraws the log's own view.
-                drawn_blocks.push(spacer(id, key.clone(), *height, &self.log.scroll, &self.log.seen, window.current_view(), |_| {}));
+                drawn_blocks.push(spacer(id, key.clone(), *height, &self.log.scroll, &self.log.seen, window.current_view(), |_| {
+                    #[cfg(test)]
+                    SPACER_FRAMES.with(|n| n.set(n.get() + 1));
+                }));
                 continue;
             }
             let selected = self.log.selected.as_ref() == Some(key);

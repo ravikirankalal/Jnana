@@ -631,7 +631,9 @@ impl TerminalTab {
                 .placeholder(placeholder(engine))
         });
         let weak = cx.weak_entity();
-        editor.update(cx, |e, _| {
+        editor.update(cx, |e, cx| {
+            // Each ↵ empties the prompt: keep its highlighter through that.
+            e.set_highlighter_factory(jnana_ui::sql_hl::kept_highlighter(), cx);
             e.lsp_mut().completion_provider = Some(Rc::new(crate::complete::TerminalCompletions::new(weak)));
         });
         let saved = store::load(id, cx);

@@ -10,31 +10,31 @@ use gpui_kit::{App, AppContext as _, IntoElement as _, Pixels, Window, rems};
 use jnana_db::ResultSet;
 use jnana_terminal::grid_host::MountedGrid;
 
-use crate::grid::ResultsGrid;
+use crate::grid::{COMPACT_ROW, ResultsGrid};
 use crate::grid_view::CachedGrid;
 
-/// The header and row heights a block's grid is drawn with.
-fn measures(rem: Pixels) -> (Pixels, Pixels) {
-    // Two lines of header: the name and, under it, its type.
-    // The small table's row height is a pixel size of the kit's.
-    (rems(2.5).to_pixels(rem), gpui_kit::component::Size::Small.table_row_height())
+/// A block's header: two lines, the name and, under it, its type.
+fn header_height(rem: Pixels) -> Pixels {
+    rems(2.5).to_pixels(rem)
 }
 
 /// The box a grid of `rows` rows will need, held until it is made.
 pub(crate) fn estimated_height(rows: usize, rem: Pixels) -> Pixels {
-    let (header, row) = measures(rem);
-    header + row * rows as f32
+    header_height(rem) + COMPACT_ROW.table_row_height() * rows as f32
 }
 
-/// A grid for `rows`, whose box the block sizes to the rows it shows.
+/// A grid for `rows`, whose box the block sizes to the rows it shows. Its
+/// rows are compact whatever their count.
 pub fn mounted_grid(rows: ResultSet, window: &mut Window, cx: &mut App) -> MountedGrid {
     let mut grid = ResultsGrid::new(rows, window, cx);
+    grid.set_compact(true);
+    let row = grid.row_size().table_row_height();
     // A result with no rows: the block says "No results found" itself, in a
     // row under the grid's box, so the grid draws its header and no "No
     // rows" body.
     grid.set_empty_state(false);
     let table = cx.new(|cx| TableState::new(grid, window, cx).cell_selectable(true).row_selectable(true).row_header(false).col_selectable(false).sortable(true));
-    let (header, row) = measures(window.rem_size());
+    let header = header_height(window.rem_size());
     // What the table's own scroller reports it cannot fit: the block grows
     // the box by it, so a wrong estimate never clips a row.
     let scroll = table.read(cx).vertical_scroll_handle.clone();
