@@ -30,6 +30,13 @@ pub fn lift_kept_results(limit: Option<usize>) {
 }
 
 impl QueryTab {
+    /// A run starts now: the statements logged from here on are its own, as a
+    /// launch marks it. A replay needs it where a statement's text repeats,
+    /// else its rows go to an older entry of the same text.
+    pub fn run_starts_for_test(&mut self, cx: &gpui_kit::App) {
+        self.log.run_since = jnana_connections::StatementLog::try_global(cx).map_or(0, |log| log.read(cx).activity().last_seq());
+    }
+
     /// How many results Activity keeps rows of, and how many rows in all.
     pub fn kept_results_for_test(&self) -> (usize, usize) {
         let rows = self.log.results.values().map(|r| r.cells.len().checked_div(r.columns.len()).unwrap_or(0)).sum();

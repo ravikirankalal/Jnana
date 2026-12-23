@@ -5,14 +5,21 @@
 //! cargo test -p jnana-query --features test-support --profile release-local \
 //!   --test result_memory -- --ignored --nocapture --test-threads=1 [filter]
 //!
-//! A case is `<shape>_<mix>_<load>`: shapes `small`, `rows500`, `wide`,
-//! `long`; mixes `distinct`, `tenth`, `same`; loads `1k`, `5k`, `10k`; and
-//! `big_distinct_100k`, `big_same_100k`. Half a load's results are query tabs'
-//! (100 a tab: 80 runs and one script of 20, so 20 result tabs; Activity
-//! keeps all of them, its limit lifted), half are Terminal blocks (100 a tab).
+//! `typical_<load>` cases come first in judging: a few tables of a large
+//! database queried again and again, results of several shapes (`data.rs`;
+//! its proportions are assumptions), and again as `typical_less_<load>` and
+//! `typical_more_<load>` (less and more repeated). Every run and result is
+//! generated here, in a fresh temporary config folder: nothing of the user's
+//! is read. The others are `<shape>_<mix>_<load>`:
+//! shapes `small`, `rows500`, `wide`, `long`; mixes `distinct`, `tenth`,
+//! `same`; and `big_distinct_100k`, `big_same_100k`. Loads are `1k`, `5k`,
+//! `10k`. Half a load's results are query tabs' (100 a tab: 80 runs and one
+//! script of 20, so 20 result tabs), half are Terminal blocks (100 a tab).
 //!
 //! `JNANA_BENCH_RUNS` (3) is the runs a case; `JNANA_BENCH_MAX_GB` (10) skips
-//! a case whose estimated heap is larger.
+//! a case whose estimated heap is larger. Activity keeps the rows of every
+//! result, its limit lifted; `JNANA_BENCH_SHIPPED_LIMIT=1` leaves the shipped
+//! limit of 50 a tab.
 //!
 //! Columns: held_MB the heap the load added (held16_MB with each allocation
 //! rounded to 16 bytes), allocs_k its live allocations, rss_MB the process's
@@ -31,13 +38,14 @@ mod counting;
 mod data;
 mod report;
 
+use std::collections::HashSet;
 use std::sync::{Mutex, PoisonError};
 
 use gpui_kit::TestAppContext;
 
 use bench::{Bench, timed};
 use counting::{heap, resident_mb};
-use data::{Mix, Shape};
+use data::{HOT_SHARE, HOT_SHARE_LESS, HOT_SHARE_MORE, Load, Mix, Run, Shape, Source, typical_shown};
 use report::{Col, Report};
 
 #[global_allocator]
@@ -45,20 +53,26 @@ static ALLOCATOR: counting::Counting = counting::Counting;
 
 /// Results a tab holds.
 const PER_TAB: usize = 100;
+/// Results whose rows Activity keeps a tab, as shipped (`KEPT_RESULTS` in
+/// `tab/log.rs`; the check after each tab's load catches a change).
+const SHIPPED_KEPT_RESULTS: usize = 50;
 /// Copies of a result the app makes, for the estimate.
 const COPIES: usize = 4;
 const MB: f64 = 1024. * 1024.;
 
 struct Case {
     name: &'static str,
-    shape: Shape,
-    mix: Mix,
+    load: Load,
     query_results: usize,
     terminal_results: usize,
 }
 
 fn from_env(name: &str, default: usize) -> usize {
     std::env::var(name).ok().and_then(|v| v.parse().ok()).unwrap_or(default)
+}
+
+fn shipped_limit() -> bool {
+    from_env("JNANA_BENCH_SHIPPED_LIMIT", 0) != 0
 }
 
 fn run(case: Case, cx: &mut TestAppContext) {
@@ -68,13 +82,13 @@ fn run(case: Case, cx: &mut TestAppContext) {
 
     let total = case.query_results + case.terminal_results;
     let budget = from_env("JNANA_BENCH_MAX_GB", 10);
-    let estimate = (case.shape.bytes_of_one() * total * COPIES) as f64 / (MB * 1024.);
+    let estimate = (case.load.bytes_of_one() * total * COPIES) as f64 / (MB * 1024.);
     if estimate > budget as f64 {
         println!("\nBENCH {} SKIPPED: about {estimate:.1} GB, over the budget of {budget} GB (JNANA_BENCH_MAX_GB)", case.name);
         return;
     }
     let runs = from_env("JNANA_BENCH_RUNS", 3).max(1);
-    let mut bench = Bench::new(cx, total.max(PER_TAB) * 2);
+    let mut bench = Bench::new(cx, (!shipped_limit()).then_some(total.max(PER_TAB) * 2));
     let mut report = Report::default();
     for n in 0..runs {
         one_run(&case, n, &mut bench, &mut report);
@@ -84,20 +98,19 @@ fn run(case: Case, cx: &mut TestAppContext) {
 
 /// Fills the load, takes every number once, closes everything.
 fn one_run(case: &Case, n: usize, bench: &mut Bench, report: &mut Report) {
-    let &Case { shape, mix, query_results, terminal_results, .. } = case;
-    let samples = if shape == Shape::Big { 3 } else { 5 };
-    let mut next = 0usize;
-    let mut id = || {
-        next += 1;
-        mix.id(next - 1)
-    };
+    let &Case { load, query_results, terminal_results, .. } = case;
+    let samples = if matches!(load, Load::Uniform(Shape::Big, _)) { 3 } else { 5 };
+    // A typical run's shape varies: more samples where one run is one sample.
+    let typical = matches!(load, Load::Typical(_));
+    let one_offs = if typical { 20 } else { samples };
+    let mut source = Source::new(load);
 
     // Rows to first draw, nothing else held.
     bench.show(None);
-    for _ in 0..samples {
+    for _ in 0..one_offs {
         let tab = bench.query_tab();
         bench.show(Some(tab.clone().into()));
-        let prepared = bench.prepare(&tab, shape, &[1]);
+        let prepared = bench.prepare(&tab, &[source.probe()]);
         report.add(
             Col::Arrive,
             n,
@@ -114,7 +127,7 @@ fn one_run(case: &Case, n: usize, bench: &mut Bench, report: &mut Report) {
     {
         let terminal = bench.terminal();
         bench.show(Some(terminal.tab.clone().into()));
-        let sql = bench.prepare_block(&terminal, shape, 1);
+        let sql = bench.prepare_block(&terminal, &source.probe());
         bench.submit(&terminal, &sql);
         bench.settle();
         bench.show(None);
@@ -123,6 +136,12 @@ fn one_run(case: &Case, n: usize, bench: &mut Bench, report: &mut Report) {
     }
 
     // The load.
+    let mut contents = HashSet::new();
+    let mut next = |source: &mut Source| {
+        let run = source.next();
+        contents.insert((run.id, run.version));
+        run
+    };
     let before = heap();
     let mut queries = Vec::new();
     let mut left = query_results;
@@ -131,17 +150,23 @@ fn one_run(case: &Case, n: usize, bench: &mut Bench, report: &mut Report) {
         left -= here;
         let tab = bench.query_tab();
         let script = here / 5;
+        // Each result's rows as Activity keeps them, oldest first.
+        let mut kept_rows = Vec::new();
         for _ in 0..here - script {
-            let ids = [id()];
-            let prepared = bench.prepare(&tab, shape, &ids);
+            let one = next(&mut source);
+            kept_rows.push(one.shape.rows().min(500));
+            let prepared = bench.prepare(&tab, &[one]);
             bench.play(&tab, prepared);
         }
         if script > 0 {
-            let ids: Vec<u64> = (0..script).map(|_| id()).collect();
-            let prepared = bench.prepare(&tab, shape, &ids);
+            let runs: Vec<Run> = (0..script).map(|_| next(&mut source)).collect();
+            kept_rows.extend(runs.iter().map(|r| r.shape.rows().min(500)));
+            let prepared = bench.prepare(&tab, &runs);
             bench.play(&tab, prepared);
         }
-        assert_eq!(bench.kept(&tab), (here, here * shape.rows().min(500)), "Activity keeps every result's first rows");
+        let results = if shipped_limit() { here.min(SHIPPED_KEPT_RESULTS) } else { here };
+        let rows: usize = kept_rows[here - results..].iter().sum();
+        assert_eq!(bench.kept(&tab), (results, rows), "Activity keeps the newest results' first rows");
         queries.push(tab);
     }
     let mut terminals = Vec::new();
@@ -151,11 +176,15 @@ fn one_run(case: &Case, n: usize, bench: &mut Bench, report: &mut Report) {
         left -= here;
         let terminal = bench.terminal();
         for _ in 0..here {
-            let sql = bench.prepare_block(&terminal, shape, id());
+            let one = next(&mut source);
+            let sql = bench.prepare_block(&terminal, &one);
             bench.submit(&terminal, &sql);
         }
         assert_eq!(bench.tables(&terminal), here, "every block holds its result");
         terminals.push(terminal);
+    }
+    if n == 0 {
+        println!("\nMIX {}: {} results, {} different contents", case.name, query_results + terminal_results, contents.len());
     }
 
     // The user looks at each: Activity's grids and the blocks' grids exist.
@@ -197,6 +226,11 @@ fn one_run(case: &Case, n: usize, bench: &mut Bench, report: &mut Report) {
     // Scroll, sort and find on the last tabs.
     let tab = queries.last().expect("a query tab").clone();
     bench.show(Some(tab.clone().into()));
+    if typical {
+        // The same 500 rows every time, whatever ran last.
+        let prepared = bench.prepare(&tab, &[typical_shown()]);
+        bench.play(&tab, prepared);
+    }
     bench.show_results(&tab);
     bench.settle();
     let at = bench.grid_centre();
@@ -224,12 +258,11 @@ fn one_run(case: &Case, n: usize, bench: &mut Bench, report: &mut Report) {
     // its script's twenty result tabs: not timed.
     let tab = queries[0].clone();
     bench.show(Some(tab.clone().into()));
-    let prepared = bench.prepare(&tab, shape, &[1]);
+    let prepared = bench.prepare(&tab, &[source.probe()]);
     bench.play(&tab, prepared);
     bench.draw();
-    for _ in 0..samples {
-        let ids = [id()];
-        let prepared = bench.prepare(&tab, shape, &ids);
+    for _ in 0..one_offs {
+        let prepared = bench.prepare(&tab, &[source.next()]);
         report.add(
             Col::AddQuery,
             n,
@@ -243,8 +276,8 @@ fn one_run(case: &Case, n: usize, bench: &mut Bench, report: &mut Report) {
     let terminal = &terminals[0];
     bench.show(Some(terminal.tab.clone().into()));
     bench.settle();
-    for _ in 0..samples {
-        let sql = bench.prepare_block(terminal, shape, id());
+    for _ in 0..one_offs {
+        let sql = bench.prepare_block(terminal, &source.next());
         report.add(
             Col::AddTerminal,
             n,
@@ -276,57 +309,71 @@ fn one_run(case: &Case, n: usize, bench: &mut Bench, report: &mut Report) {
 }
 
 macro_rules! cases {
-    ($($name:ident: $shape:ident, $mix:ident, $query:expr, $terminal:expr;)*) => {$(
+    ($($name:ident: $load:expr, $query:expr, $terminal:expr;)*) => {$(
         #[gpui_kit::test]
         #[ignore = "a benchmark: run by name, in release-local"]
         fn $name(cx: &mut TestAppContext) {
-            let case = Case { name: stringify!($name), shape: Shape::$shape, mix: Mix::$mix, query_results: $query, terminal_results: $terminal };
+            let case = Case { name: stringify!($name), load: $load, query_results: $query, terminal_results: $terminal };
             run(case, cx);
         }
     )*};
 }
 
+use Load::{Typical, Uniform};
+use Mix::{Distinct, Same, Tenth};
+use Shape::{Big, Long, Rows500, Small, Wide};
+
 cases! {
-    small_distinct_1k: Small, Distinct, 500, 500;
-    small_distinct_5k: Small, Distinct, 2_500, 2_500;
-    small_distinct_10k: Small, Distinct, 5_000, 5_000;
-    small_tenth_1k: Small, Tenth, 500, 500;
-    small_tenth_5k: Small, Tenth, 2_500, 2_500;
-    small_tenth_10k: Small, Tenth, 5_000, 5_000;
-    small_same_1k: Small, Same, 500, 500;
-    small_same_5k: Small, Same, 2_500, 2_500;
-    small_same_10k: Small, Same, 5_000, 5_000;
+    typical_1k: Typical(HOT_SHARE), 500, 500;
+    typical_5k: Typical(HOT_SHARE), 2_500, 2_500;
+    typical_10k: Typical(HOT_SHARE), 5_000, 5_000;
+    typical_less_1k: Typical(HOT_SHARE_LESS), 500, 500;
+    typical_less_5k: Typical(HOT_SHARE_LESS), 2_500, 2_500;
+    typical_less_10k: Typical(HOT_SHARE_LESS), 5_000, 5_000;
+    typical_more_1k: Typical(HOT_SHARE_MORE), 500, 500;
+    typical_more_5k: Typical(HOT_SHARE_MORE), 2_500, 2_500;
+    typical_more_10k: Typical(HOT_SHARE_MORE), 5_000, 5_000;
 
-    rows500_distinct_1k: Rows500, Distinct, 500, 500;
-    rows500_distinct_5k: Rows500, Distinct, 2_500, 2_500;
-    rows500_distinct_10k: Rows500, Distinct, 5_000, 5_000;
-    rows500_tenth_1k: Rows500, Tenth, 500, 500;
-    rows500_tenth_5k: Rows500, Tenth, 2_500, 2_500;
-    rows500_tenth_10k: Rows500, Tenth, 5_000, 5_000;
-    rows500_same_1k: Rows500, Same, 500, 500;
-    rows500_same_5k: Rows500, Same, 2_500, 2_500;
-    rows500_same_10k: Rows500, Same, 5_000, 5_000;
+    small_distinct_1k: Uniform(Small, Distinct), 500, 500;
+    small_distinct_5k: Uniform(Small, Distinct), 2_500, 2_500;
+    small_distinct_10k: Uniform(Small, Distinct), 5_000, 5_000;
+    small_tenth_1k: Uniform(Small, Tenth), 500, 500;
+    small_tenth_5k: Uniform(Small, Tenth), 2_500, 2_500;
+    small_tenth_10k: Uniform(Small, Tenth), 5_000, 5_000;
+    small_same_1k: Uniform(Small, Same), 500, 500;
+    small_same_5k: Uniform(Small, Same), 2_500, 2_500;
+    small_same_10k: Uniform(Small, Same), 5_000, 5_000;
 
-    wide_distinct_1k: Wide, Distinct, 500, 500;
-    wide_distinct_5k: Wide, Distinct, 2_500, 2_500;
-    wide_distinct_10k: Wide, Distinct, 5_000, 5_000;
-    wide_tenth_1k: Wide, Tenth, 500, 500;
-    wide_tenth_5k: Wide, Tenth, 2_500, 2_500;
-    wide_tenth_10k: Wide, Tenth, 5_000, 5_000;
-    wide_same_1k: Wide, Same, 500, 500;
-    wide_same_5k: Wide, Same, 2_500, 2_500;
-    wide_same_10k: Wide, Same, 5_000, 5_000;
+    rows500_distinct_1k: Uniform(Rows500, Distinct), 500, 500;
+    rows500_distinct_5k: Uniform(Rows500, Distinct), 2_500, 2_500;
+    rows500_distinct_10k: Uniform(Rows500, Distinct), 5_000, 5_000;
+    rows500_tenth_1k: Uniform(Rows500, Tenth), 500, 500;
+    rows500_tenth_5k: Uniform(Rows500, Tenth), 2_500, 2_500;
+    rows500_tenth_10k: Uniform(Rows500, Tenth), 5_000, 5_000;
+    rows500_same_1k: Uniform(Rows500, Same), 500, 500;
+    rows500_same_5k: Uniform(Rows500, Same), 2_500, 2_500;
+    rows500_same_10k: Uniform(Rows500, Same), 5_000, 5_000;
 
-    long_distinct_1k: Long, Distinct, 500, 500;
-    long_distinct_5k: Long, Distinct, 2_500, 2_500;
-    long_distinct_10k: Long, Distinct, 5_000, 5_000;
-    long_tenth_1k: Long, Tenth, 500, 500;
-    long_tenth_5k: Long, Tenth, 2_500, 2_500;
-    long_tenth_10k: Long, Tenth, 5_000, 5_000;
-    long_same_1k: Long, Same, 500, 500;
-    long_same_5k: Long, Same, 2_500, 2_500;
-    long_same_10k: Long, Same, 5_000, 5_000;
+    wide_distinct_1k: Uniform(Wide, Distinct), 500, 500;
+    wide_distinct_5k: Uniform(Wide, Distinct), 2_500, 2_500;
+    wide_distinct_10k: Uniform(Wide, Distinct), 5_000, 5_000;
+    wide_tenth_1k: Uniform(Wide, Tenth), 500, 500;
+    wide_tenth_5k: Uniform(Wide, Tenth), 2_500, 2_500;
+    wide_tenth_10k: Uniform(Wide, Tenth), 5_000, 5_000;
+    wide_same_1k: Uniform(Wide, Same), 500, 500;
+    wide_same_5k: Uniform(Wide, Same), 2_500, 2_500;
+    wide_same_10k: Uniform(Wide, Same), 5_000, 5_000;
 
-    big_distinct_100k: Big, Distinct, 1, 1;
-    big_same_100k: Big, Same, 1, 1;
+    long_distinct_1k: Uniform(Long, Distinct), 500, 500;
+    long_distinct_5k: Uniform(Long, Distinct), 2_500, 2_500;
+    long_distinct_10k: Uniform(Long, Distinct), 5_000, 5_000;
+    long_tenth_1k: Uniform(Long, Tenth), 500, 500;
+    long_tenth_5k: Uniform(Long, Tenth), 2_500, 2_500;
+    long_tenth_10k: Uniform(Long, Tenth), 5_000, 5_000;
+    long_same_1k: Uniform(Long, Same), 500, 500;
+    long_same_5k: Uniform(Long, Same), 2_500, 2_500;
+    long_same_10k: Uniform(Long, Same), 5_000, 5_000;
+
+    big_distinct_100k: Uniform(Big, Distinct), 1, 1;
+    big_same_100k: Uniform(Big, Same), 1, 1;
 }

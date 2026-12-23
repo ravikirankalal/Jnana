@@ -24,7 +24,10 @@ use jnana_scripts::{SaveNewMode, Scripts};
 use jnana_terminal::TerminalTab;
 use uuid::Uuid;
 
-use crate::data::{Shape, events};
+use crate::data::{Run, events};
+
+/// The one connection every Terminal is on.
+const CONNECTION: Uuid = Uuid::from_u128(0x4A4E_414E_4100_0031);
 
 /// The window: the tab in front, or nothing.
 struct Host {
@@ -70,7 +73,9 @@ pub fn timed(work: impl FnOnce()) -> f64 {
 }
 
 impl Bench {
-    pub fn new(cx: &mut TestAppContext, kept_results: usize) -> Self {
+    /// `kept_results`: how many results a tab's Activity keeps the rows of
+    /// (`None`: as shipped).
+    pub fn new(cx: &mut TestAppContext, kept_results: Option<usize>) -> Self {
         static CONFIG: OnceLock<PathBuf> = OnceLock::new();
         CONFIG.get_or_init(|| {
             let dir = temp_dir("config");
@@ -85,7 +90,7 @@ impl Bench {
             dir
         });
         cx.executor().allow_parking();
-        jnana_query::test_support::lift_kept_results(Some(kept_results));
+        jnana_query::test_support::lift_kept_results(kept_results);
         let (window, host) = cx.update(|cx| {
             gpui_kit::init(cx);
             jnana_ui::init(cx);
@@ -136,7 +141,7 @@ impl Bench {
     }
 
     pub fn terminal(&mut self) -> Terminal {
-        let tab = self.vcx.update(|window, cx| cx.new(|cx| TerminalTab::new(Uuid::new_v4(), Uuid::new_v4(), true, window, cx)));
+        let tab = self.vcx.update(|window, cx| cx.new(|cx| TerminalTab::new(Uuid::new_v4(), CONNECTION, true, window, cx)));
         let next: Rc<RefCell<Option<ResultSet>>> = Rc::default();
         let feed = next.clone();
         tab.update(&mut self.vcx, |t, _| {
@@ -163,21 +168,22 @@ impl Bench {
         format!("SELECT * FROM bench_{};", self.statement)
     }
 
-    /// Makes a run returning the results `ids`, one a statement, and logs its
-    /// statements as `tab`'s, as the session would.
-    pub fn prepare(&mut self, tab: &Entity<QueryTab>, shape: Shape, ids: &[u64]) -> Prepared {
+    /// Makes a run of `runs`, one a statement, and logs its statements as
+    /// `tab`'s, as the session would.
+    pub fn prepare(&mut self, tab: &Entity<QueryTab>, runs: &[Run]) -> Prepared {
         let tag = tab.read_with(&self.vcx, |t, _| t.activity_tag());
+        tab.update(&mut self.vcx, |t, cx| t.run_starts_for_test(cx));
         let mut all = Vec::new();
-        for (stmt, id) in ids.iter().enumerate() {
-            let sql = self.sql();
-            all.extend(events(stmt, &sql, shape, *id));
+        for (stmt, run) in runs.iter().enumerate() {
+            let sql = run.sql.clone().unwrap_or_else(|| self.sql());
+            all.extend(events(stmt, &sql, run));
             self.vcx.update(|_, cx| {
                 let log = jnana_connections::StatementLog::try_global(cx).expect("the statement log");
                 let entry = ActivityEntry { sql, origin: Origin::User, engine: Some(Engine::Postgres), tab: Some(tag), ..Default::default() };
                 log.read(cx).activity().push(entry);
             });
         }
-        Prepared { statements: ids.len(), events: all }
+        Prepared { statements: runs.len(), events: all }
     }
 
     /// The rows arrive in `tab`.
@@ -186,10 +192,11 @@ impl Bench {
         self.vcx.run_until_parked();
     }
 
-    /// Puts result `id` in place for the Terminal's next statement.
-    pub fn prepare_block(&mut self, terminal: &Terminal, shape: Shape, id: u64) -> String {
-        *terminal.next.borrow_mut() = Some(ResultSet { columns: shape.columns(), cells: shape.cells(id), truncated: false });
-        self.sql()
+    /// Puts `run`'s result in place for the Terminal's next statement, and
+    /// gives that statement.
+    pub fn prepare_block(&mut self, terminal: &Terminal, run: &Run) -> String {
+        *terminal.next.borrow_mut() = Some(ResultSet { columns: run.shape.columns(), cells: run.cells(), truncated: false });
+        run.sql.clone().unwrap_or_else(|| self.sql())
     }
 
     /// The statement is typed and its block filled.
