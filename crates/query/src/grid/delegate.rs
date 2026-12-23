@@ -140,7 +140,7 @@ impl TableDelegate for ResultsGrid {
         let metrics = Metrics::new(window, cx);
         let rows = self.row_count().min(FIT_MAX_ROWS);
         let name = header_name_width(&self.columns[c].name, window, cx);
-        Some(self.content_width(c, rows, DISPLAY_CHARS, name, &metrics))
+        Some(whole_pixels(self.content_width(c, rows, DISPLAY_CHARS, name, &metrics), window))
     }
 
     fn render_th(&mut self, col_ix: usize, window: &mut Window, cx: &mut Context<TableState<Self>>) -> impl IntoElement {

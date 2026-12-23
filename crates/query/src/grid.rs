@@ -81,7 +81,7 @@ mod still;
 #[cfg(test)]
 pub(crate) use still::take_painted;
 pub(crate) use still::{StillGrid, Wake, barred, can_be_still, clamp_sideways, fixed_width, still_headers};
-use columns::{Metrics, header_name_width};
+use columns::{Metrics, header_name_width, whole_pixels};
 use editing::{CellEditor, EditCell};
 #[cfg(test)]
 use editing::typed_value;
