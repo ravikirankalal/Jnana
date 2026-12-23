@@ -393,7 +393,9 @@ impl UserSession {
                 }
                 // On PostgreSQL the read is behind a savepoint of its own
                 // (`exec`), so a failed one never costs the edits.
-                let applied = self.read_saved(plan, keys).await;
+                // Where a row count can't say a row is gone (MySQL counts
+                // changed rows), the read must see the rows as they are now.
+                let applied = self.read_saved(plan, keys, plan.engine.capabilities().counts_changed_rows).await;
                 if self.stopped(txn) {
                     return Err(stop());
                 }

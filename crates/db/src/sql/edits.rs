@@ -279,22 +279,38 @@ impl EditPlan {
     /// not binds: PostgreSQL and MySQL answer a statement with binds in
     /// binary, and these rows must read as the table query's do, in text.
     pub fn read_back(&self, saved: &[(usize, Vec<Bind>)], style: LiteralStyle) -> String {
-        let d = self.engine.dialect();
         let table = self.target.qualified(self.engine);
         let selects: Vec<String> = saved
             .iter()
-            .map(|(change, key)| {
-                let parts: Vec<String> = key
-                    .iter()
-                    .map(|b| match b.value {
-                        Some(_) => format!("{} = {}", d.quote_ident(&b.column), d.literal(&b.type_name, b.value.as_deref(), style)),
-                        None => format!("{} IS NULL", d.quote_ident(&b.column)),
-                    })
-                    .collect();
-                format!("SELECT {change} AS jnana_row, t.* FROM {table} t WHERE {}", parts.join(" AND "))
-            })
+            .map(|(change, key)| format!("SELECT {change} AS jnana_row, t.* FROM {table} t WHERE {}", self.key_match(key, style)))
             .collect();
         selects.join("\nUNION ALL\n")
+    }
+
+    /// [`Self::read_back`] as MySQL and MariaDB read the rows as they are now
+    /// inside a transaction: a plain SELECT there sees the transaction's
+    /// snapshot, a row another session has deleted included. One SELECT, as
+    /// `FOR UPDATE` doesn't go on each part of a UNION; by the primary key's
+    /// index, so it locks only the rows it reads.
+    pub fn read_back_current(&self, saved: &[(usize, Vec<Bind>)], style: LiteralStyle) -> String {
+        let table = self.target.qualified(self.engine);
+        let matches: Vec<(usize, String)> = saved.iter().map(|(change, key)| (*change, self.key_match(key, style))).collect();
+        let whens: Vec<String> = matches.iter().map(|(change, m)| format!("WHEN {m} THEN {change}")).collect();
+        let any: Vec<String> = matches.iter().map(|(_, m)| format!("({m})")).collect();
+        format!("SELECT CASE {} END AS jnana_row, t.* FROM {table} t FORCE INDEX (PRIMARY) WHERE {} FOR UPDATE", whens.join(" "), any.join(" OR "))
+    }
+
+    /// The condition that finds the row with `key`.
+    fn key_match(&self, key: &[Bind], style: LiteralStyle) -> String {
+        let d = self.engine.dialect();
+        let parts: Vec<String> = key
+            .iter()
+            .map(|b| match b.value {
+                Some(_) => format!("{} = {}", d.quote_ident(&b.column), d.literal(&b.type_name, b.value.as_deref(), style)),
+                None => format!("{} IS NULL", d.quote_ident(&b.column)),
+            })
+            .collect();
+        parts.join(" AND ")
     }
 
     /// The statements' SQL with placeholders, in order (what the gate sees).
@@ -466,6 +482,19 @@ mod tests {
             p.steps[0].statement.sql,
             "DELETE FROM `public`.`orders` WHERE (`id` = ? AND `placed_at` = ?) OR (`id` = ? AND `placed_at` IS NULL)"
         );
+    }
+
+    /// Inside a transaction MySQL reads the rows as they are now: one SELECT
+    /// by the primary key, `FOR UPDATE`, classed as a read.
+    #[test]
+    fn mysql_reads_past_its_snapshot_as_one_locking_select() {
+        let t = TableRef::new("shop", "orders");
+        let p = plan(Engine::MySql, &t, &columns(), &[0], &[RowChange::Delete { key: vec![Some("1".into())] }]);
+        let key = |id: &str| vec![Bind::new("id", "int4", Some(id.to_string()))];
+        let sql = p.read_back_current(&[(0, key("11")), (1, key("12"))], LiteralStyle::default());
+        assert!(sql.starts_with("SELECT CASE WHEN `id` = "), "{sql}");
+        assert!(sql.contains(" THEN 0 WHEN ") && sql.ends_with(" FOR UPDATE") && sql.contains("FORCE INDEX (PRIMARY)") && !sql.contains("UNION"), "{sql}");
+        assert_eq!(crate::safety::classify(&sql, Engine::MySql), crate::StatementClass::Read);
     }
 
     #[test]

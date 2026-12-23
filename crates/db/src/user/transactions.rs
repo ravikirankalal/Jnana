@@ -220,13 +220,14 @@ impl UserSession {
         APPROVED
             .scope(approved, async {
                 let keys = self.send_edits(plan).await?;
-                Ok::<_, anyhow::Error>(self.read_saved(plan, keys).await)
+                Ok::<_, anyhow::Error>(self.read_saved(plan, keys, false).await)
             })
             .await
     }
 
-    /// The saved rows as the server has them, read by their keys.
-    pub(super) async fn read_saved(&self, plan: &sql::EditPlan, keys: SavedKeys) -> AppliedEdits {
+    /// The saved rows as the server has them, read by their keys. `current`:
+    /// inside a transaction on MySQL or MariaDB, past its snapshot.
+    pub(super) async fn read_saved(&self, plan: &sql::EditPlan, keys: SavedKeys, current: bool) -> AppliedEdits {
         let mut applied = AppliedEdits {
             statements: plan.steps.len(),
             saved: keys
@@ -240,7 +241,9 @@ impl UserSession {
         if known.is_empty() {
             return applied;
         }
-        let read = BoundStatement { sql: plan.read_back(&known, self.literal_style()), binds: Vec::new() };
+        let style = self.literal_style();
+        let sql = if current { plan.read_back_current(&known, style) } else { plan.read_back(&known, style) };
+        let read = BoundStatement { sql, binds: Vec::new() };
         match self.run_bound(&read, known.len() + 1).await.0.outcome {
             Outcome::Rows(rs) => {
                 let width = rs.columns.len();
