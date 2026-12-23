@@ -299,3 +299,16 @@ A step is applied if memory or one of the times is clearly better, beyond the
 spread between runs, and no time is clearly worse in any mix, "all different"
 above all: looking for a match must cost next to nothing when there is none. A
 step that fails this is dropped, and its numbers are written here.
+
+### Step 1: dropped (23 Dec 2026)
+
+`adde04da` against the unchanged `114da909`, run in turn, three runs each, in a
+Linux cloud container (4 cores), `release-local`. Held memory, median:
+`handwritten` 10k 939 to 913 MB, `dashboards` 10k 716 to 697 MB (2 to 3 %). First
+draw, adding a result, opening and closing a tab: no difference beyond the one
+between two runs of the unchanged code. No action got faster, so it is not
+merged, and by the rule above no further sharing is built.
+
+What the baseline does show as slow: adding a result to a Terminal took about
+80 to 100 ms at every load, against about 10 ms in a query tab. That is the
+next number to look at, on code that has the scrolling work of phase 29.
