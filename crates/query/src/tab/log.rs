@@ -242,6 +242,9 @@ pub(super) struct TabLog {
     pub(super) refit: std::cell::Cell<bool>,
     /// Results opened past their first rows.
     pub(super) opened: HashSet<u64>,
+    /// The result last folded back, and its "Show all" line's focus.
+    pub(super) folded: Option<u64>,
+    pub(super) fold_focus: FocusHandle,
     /// Results shown as text.
     pub(super) raw: HashSet<u64>,
     /// Folds of Jnana's own statements the user opened, by their first one.
@@ -310,6 +313,8 @@ impl TabLog {
             grids: HashMap::new(),
             refit: Default::default(),
             opened: HashSet::new(),
+            folded: None,
+            fold_focus: cx.focus_handle(),
             raw: HashSet::new(),
             reads_open: HashSet::new(),
             past: VecDeque::new(),
@@ -351,6 +356,13 @@ impl TabLog {
         self.measured.clear();
         self.styles.borrow_mut().1.clear();
         self.selected = None;
+        self.folded = None;
+    }
+
+    /// The next draw leaves the view where it is, at the foot too.
+    pub(super) fn hold(&mut self) {
+        self.scrolls += 1;
+        self.aimed = true;
     }
 
     /// The next draw is at the foot.

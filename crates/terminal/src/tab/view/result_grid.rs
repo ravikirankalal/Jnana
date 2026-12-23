@@ -7,7 +7,9 @@
 //! (`raw_blocks`, `expanded_blocks`): a result shows its first ten rows
 //! (Raw: ten lines), then a "Show all N rows" button line that opens every
 //! row in place (the grid draws at most `SHOW_ALL_LIMIT` rows; past that a
-//! line says so and that a copy has every row). Nothing scrolls up and down
+//! line says so and that a copy has every row). An opened result (and a
+//! printed one opened with "Show more") folds back with "Show less", under it,
+//! in its bar and in the block's menu. Nothing scrolls up and down
 //! inside a block: the grid's box starts at an estimate of its rows' height
 //! and grows by whatever the grid itself says it cannot fit. A result with
 //! columns and no rows is the same bar and grid header, and one row under
@@ -20,10 +22,10 @@
 //! under it are drawn and the rows rule (`jnana_ui::system`, shared with a
 //! query tab's Activity).
 
-use jnana_ui::system::{CappedLine, GridBox, NoRows, ResultBar, RowReveal, ShowAllLine};
+use jnana_ui::system::{CappedLine, GridBox, NoRows, ResultBar, RowReveal, ShowAllLine, fold_in_place};
 
 use super::*;
-use crate::block::ShowAs;
+use crate::block::{PAGE_LINES, ShowAs};
 use crate::grid_host::{MountedGrid, ResultGridFactory};
 
 /// Rows (Raw: lines) a result shows before its "Show all" line. There is no
@@ -71,10 +73,68 @@ impl TerminalTab {
         let total = block.table.as_ref().map_or(0, |t| t.rows.len());
         let tab = cx.weak_entity();
         let words = Self::show_all_words(total, hidden, self.result_view(block) == ShowAs::Grid);
-        ShowAllLine::new(SharedString::from(format!("terminal-block-show-all-{id}")), words, move |_, _, cx| {
+        let line = ShowAllLine::new(SharedString::from(format!("terminal-block-show-all-{id}")), words, move |_, _, cx| {
             _ = tab.update(cx, |t, cx| t.expand_result(id, cx));
+        });
+        let line = if self.folded == Some(id) { line.focus(&self.fold_focus) } else { line };
+        line.into_any_element()
+    }
+
+    /// Whether the block's result is opened past its first rows: there is
+    /// something to fold back.
+    pub(super) fn rows_opened(&self, block: &Block) -> bool {
+        self.expanded_blocks.contains(&block.id)
+            && !block.is_running()
+            && matches!(self.result_view(block), ShowAs::Grid | ShowAs::Table)
+            && block.table.as_ref().is_some_and(|t| t.rows.len() > RESULT_ROWS)
+    }
+
+    /// Whether "Show more" has opened the block's printed result past its
+    /// first [`PAGE_LINES`] lines.
+    pub(super) fn lines_opened(&self, block: &Block) -> bool {
+        matches!(self.result_view(block), ShowAs::Grid | ShowAs::Table) && block.shown > PAGE_LINES && block.lines.len() > PAGE_LINES
+    }
+
+    /// What the block's menu offers for its result: `Some(true)` "Show
+    /// less", `Some(false)` "Show all rows", `None` neither.
+    pub(super) fn fold_offer(&self, block: &Block) -> Option<bool> {
+        if self.rows_opened(block) || self.lines_opened(block) {
+            Some(true)
+        } else {
+            self.rows_hidden(block).map(|_| false)
+        }
+    }
+
+    /// The line under an opened result that folds it back, in the place
+    /// "Show all" had.
+    pub(super) fn result_less(&self, block: &Block, cx: &Context<Self>) -> AnyElement {
+        let id = block.id;
+        let words = if self.rows_opened(block) {
+            REVEAL.show_less_words()
+        } else {
+            ("Show less".into(), format!("Show less: the first {PAGE_LINES} lines"))
+        };
+        let tab = cx.weak_entity();
+        ShowAllLine::less(SharedString::from(format!("terminal-block-show-less-{id}")), words, move |_, window, cx| {
+            _ = tab.update(cx, |t, cx| t.fold_result(id, true, window, cx));
         })
         .into_any_element()
+    }
+
+    /// Block `id`'s result back to its first rows (printed: lines). From its
+    /// foot (or the menu) a head above the view comes to the top; from its
+    /// bar nothing scrolls. The rows and lines stay, and nothing runs.
+    pub(super) fn fold_result(&mut self, id: u64, from_foot: bool, window: &mut Window, cx: &mut Context<Self>) {
+        self.expanded_blocks.remove(&id);
+        self.grids.remove(&id);
+        if let Some(block) = self.block_by_id_mut(id) {
+            block.shown = PAGE_LINES;
+        }
+        self.folded = Some(id);
+        // This frame leaves the view where it is, at the foot too.
+        self.scroll_aimed = true;
+        fold_in_place(&self.scroll, &self.block_items, &id, &mut self.spacers_seen.borrow_mut(), from_foot, &self.fold_focus, window, cx);
+        cx.notify();
     }
 
     /// How many rows block `id`'s grid draws: the first [`RESULT_ROWS`], or
@@ -103,8 +163,8 @@ impl TerminalTab {
     }
 
     /// Shows every row of block `id` in place (its grid is built again with
-    /// them all); the line is gone and nothing folds them back.
-    fn expand_result(&mut self, id: u64, cx: &mut Context<Self>) {
+    /// them all); "Show less" ([`Self::fold_result`]) folds them back.
+    pub(super) fn expand_result(&mut self, id: u64, cx: &mut Context<Self>) {
         self.expanded_blocks.insert(id);
         self.grids.remove(&id);
         cx.notify();
@@ -185,11 +245,17 @@ impl TerminalTab {
             count = format!("{rows} rows · first {SHOW_ALL_LIMIT} shown, {cut} not");
         }
         let tab = cx.weak_entity();
-        ResultBar::new(("terminal-block-result-bar", id), format!("terminal-block-result-view-{id}"), count, !grid, move |ix, _, cx| {
+        let mut bar = ResultBar::new(("terminal-block-result-bar", id), format!("terminal-block-result-view-{id}"), count, !grid, move |ix, _, cx| {
             _ = tab.update(cx, |t, cx| t.choose_result_view(id, ix == 0, cx));
         })
-        .count_id(("terminal-block-result-count", id))
-        .into_any_element()
+        .count_id(("terminal-block-result-count", id));
+        if self.rows_opened(block) {
+            let tab = cx.weak_entity();
+            bar = bar.less(REVEAL.show_less_words().1, move |_, window, cx| {
+                _ = tab.update(cx, |t, cx| t.fold_result(id, false, window, cx));
+            });
+        }
+        bar.into_any_element()
     }
 
     /// The grid across the block's full width, as tall as the rows it shows

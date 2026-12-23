@@ -410,6 +410,10 @@ pub struct TerminalTab {
     /// The blocks whose "Show all N rows" line was clicked (every row shows
     /// in place). Per result, in memory only.
     expanded_blocks: std::collections::HashSet<u64>,
+    /// The block whose result was last folded back, and the focus of its
+    /// "Show all" line.
+    folded: Option<u64>,
+    fold_focus: FocusHandle,
     /// A grid reported rows past its box this frame: ask for one more frame
     /// at the height it now has.
     refit: std::cell::Cell<bool>,
@@ -695,6 +699,8 @@ impl TerminalTab {
             build_parts: std::cell::Cell::new((Duration::ZERO, Duration::ZERO)),
             raw_blocks: std::collections::HashSet::new(),
             expanded_blocks: std::collections::HashSet::new(),
+            folded: None,
+            fold_focus: cx.focus_handle(),
             refit: std::cell::Cell::new(false),
             recall: saved.recall,
             editor,

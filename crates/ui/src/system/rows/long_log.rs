@@ -2,7 +2,8 @@
 //! shared by the Terminal tab's transcript and a tab's Activity: which
 //! blocks are far enough out of view to be drawn as spacers, the spacer
 //! itself, a drawn block's grid that is not drawn while none of it shows
-//! ([`WhenSeen`]), and the follow-the-foot rule.
+//! ([`WhenSeen`]), the follow-the-foot rule, and keeping the place when a
+//! block gets shorter ([`fold_in_place`]).
 //!
 //! The screen says which blocks are always drawn, and gives each spacer its
 //! id.
@@ -17,8 +18,8 @@ use std::rc::Rc;
 
 use gpui_kit::base::{ElementExt as _, TestSupportExt as _};
 use gpui_kit::{
-    AnyElement, App, AvailableSpace, Bounds, Element, ElementId, EntityId, GlobalElementId, InspectorElementId, InteractiveElement as _, IntoElement, LayoutId,
-    ParentElement as _, Pixels, ScrollHandle, Style, Styled as _, Window, div, px, relative, size,
+    AnyElement, App, AvailableSpace, Bounds, Element, ElementId, EntityId, FocusHandle, GlobalElementId, InspectorElementId, InteractiveElement as _,
+    IntoElement, LayoutId, ParentElement as _, Pixels, ScrollHandle, Style, Styled as _, Window, div, point, px, relative, size,
 };
 
 /// Whether a view that ended the last frame here follows what is appended
@@ -96,6 +97,52 @@ pub fn spacer<K: Clone + Eq + Hash + 'static>(
             }
         })
         .into_any_element()
+}
+
+/// Call before block `of` gets shorter (an opened result folded back):
+///
+/// - the blocks within a view of it go into `seen`, so the next frame draws
+///   them in full where they move up into view, never as blank spacers;
+/// - with `head_to_top` (folded from its foot), a head above the view comes
+///   to the top; otherwise nothing scrolls;
+/// - `line`, the folded result's "Show all" line, gets the focus once the
+///   press, or the menu that asked for it, is done with it.
+#[allow(clippy::too_many_arguments)]
+pub fn fold_in_place<K: Clone + Eq + Hash>(
+    scroll: &ScrollHandle,
+    items: &[(K, usize)],
+    of: &K,
+    seen: &mut HashSet<K>,
+    head_to_top: bool,
+    line: &FocusHandle,
+    window: &mut Window,
+    cx: &mut App,
+) {
+    let line = line.clone();
+    // Twice: a menu hands the focus back in an effect of its own, queued
+    // after the click that runs this.
+    window.defer(cx, move |window, cx| window.defer(cx, move |window, cx| window.focus(&line, cx)));
+    let Some(at) = items.iter().position(|(key, _)| key == of) else { return };
+    let view = scroll.bounds();
+    let mut near = |side: &mut dyn Iterator<Item = &(K, usize)>| {
+        let mut covered = px(0.);
+        for (key, item) in side {
+            seen.insert(key.clone());
+            covered += scroll.bounds_for_item(*item).map_or(px(0.), |b| b.size.height);
+            if covered > view.size.height {
+                break;
+            }
+        }
+    };
+    near(&mut items[at + 1..].iter());
+    near(&mut items[..at].iter().rev());
+    if head_to_top && let Some(b) = scroll.bounds_for_item(items[at].1) {
+        // Bounds are recorded before the offset applies.
+        let offset = scroll.offset();
+        if b.top() + offset.y < view.top() {
+            scroll.set_offset(point(offset.x, view.top() - b.top()));
+        }
+    }
 }
 
 /// Content that fills a box of a known height (a result's grid) and is laid

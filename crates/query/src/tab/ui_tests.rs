@@ -3161,6 +3161,111 @@ mod query_results {
         assert!(max + offset <= gpui_kit::px(2.), "at the foot: {offset:?} of {max:?}");
     }
 
+    /// Board `result-collapse`: an opened result folds back from its foot
+    /// (its head comes to the top) and from its bar (nothing scrolls); the
+    /// "Show all" line takes the focus and Enter opens it again. A short
+    /// result has neither line.
+    #[gpui_kit::test]
+    fn an_opened_result_in_activity_folds_back(cx: &mut TestAppContext) {
+        use crate::tab::log::KeptResult;
+        let (tab, mut vcx) = file_tab(cx);
+        let seqs: Vec<u64> = (0..12).map(|_| logged(&tab, &mut vcx)).collect();
+        let (target, short) = (seqs[4], seqs[5]);
+        tab.update_in(&mut vcx, |t, window, cx| {
+            for seq in &seqs {
+                // The target is taller than the view once opened; the ones
+                // after it fill more than a view, so its head can reach the top.
+                let n = if *seq == target { 100 } else if *seq == short { 3 } else { 5 };
+                let cells = (0..n).map(|i| Some(i.to_string().into_boxed_str())).collect();
+                t.log.results.insert(*seq, KeptResult { columns: vec![jnana_db::Column::new("id", "int4")], cells, total: n });
+            }
+            t.show_activity(window, cx);
+        });
+        settle(&tab, &mut vcx);
+        let part = |name: &str| SharedString::from(format!("log-{target}{name}"));
+        let ix = 4;
+        // Where the block's head and foot are on screen, and the view's edges.
+        let place = |vcx: &mut VisualTestContext| {
+            tab.read_with(vcx, |t, _| {
+                let (b, view, y) = (t.log.scroll.bounds_for_item(ix).expect("the block"), t.log.scroll.bounds(), t.log.scroll.offset().y);
+                (b.top() + y, b.bottom() + y, view.top(), view.bottom())
+            })
+        };
+        let click = |vcx: &mut VisualTestContext, id: SharedString| {
+            vcx.update(|window, cx| {
+                window.render_frame(cx);
+                window.click(id, cx);
+            });
+            settle(&tab, vcx);
+        };
+        let there = |vcx: &mut VisualTestContext, id: SharedString| vcx.update(|window, _| window.try_find(id).is_some());
+        tab.update(&mut vcx, |t, cx| {
+            t.log.to_block(ix);
+            cx.notify();
+        });
+        settle(&tab, &mut vcx);
+        assert!(!there(&mut vcx, part("-show-less")) && !there(&mut vcx, part("-view-less")), "folded: nothing to fold");
+        assert!(!there(&mut vcx, SharedString::from(format!("log-{short}-show-all"))), "three rows: no Show all");
+        assert!(!there(&mut vcx, SharedString::from(format!("log-{short}-show-less"))), "nor Show less");
+        click(&mut vcx, part("-show-all"));
+        assert!(tab.read_with(&vcx, |t, _| t.log.opened.contains(&target)));
+
+        // From the foot, with the head above the view.
+        tab.update(&mut vcx, |t, cx| {
+            let b = t.log.scroll.bounds_for_item(ix).expect("the block");
+            t.log.scroll.set_offset(gpui_kit::point(gpui_kit::px(0.), t.log.scroll.bounds().bottom() - b.bottom()));
+            cx.notify();
+        });
+        settle(&tab, &mut vcx);
+        let (head, _, top, _) = place(&mut vcx);
+        assert!(head < top, "the head is above the view");
+        click(&mut vcx, part("-show-less"));
+        let (head, _, top, _) = place(&mut vcx);
+        assert!((head - top).abs() <= gpui_kit::px(1.), "the head comes to the top: {head:?} {top:?}");
+        assert!(tab.read_with(&vcx, |t, _| !t.log.opened.contains(&target) && t.log.results[&target].cells.len() == 100), "folded, no row dropped");
+        assert!(vcx.update(|window, cx| tab.read(cx).log.fold_focus.is_focused(window)), "the focus is on Show all");
+        vcx.update(|window, cx| {
+            window.render_frame(cx);
+            window.press("enter", cx);
+        });
+        settle(&tab, &mut vcx);
+        assert!(tab.read_with(&vcx, |t, _| t.log.opened.contains(&target)), "Enter opens it again");
+
+        // From the bar, nothing scrolls.
+        tab.update(&mut vcx, |t, cx| {
+            t.log.to_block(ix);
+            cx.notify();
+        });
+        settle(&tab, &mut vcx);
+        let before = tab.read_with(&vcx, |t, _| t.log.scroll.offset().y);
+        click(&mut vcx, part("-view-less"));
+        assert!(tab.read_with(&vcx, |t, _| !t.log.opened.contains(&target)));
+        assert_eq!(tab.read_with(&vcx, |t, _| t.log.scroll.offset().y), before, "nothing scrolls");
+
+        // The block's menu offers the one that applies.
+        let menu_says = |vcx: &mut VisualTestContext, label: &'static str| {
+            vcx.update(|window, cx| {
+                window.render_frame(cx);
+                // On the statement: the grid has menus of its own.
+                window.right_click(SharedString::from(format!("log-{target}-sql")), cx);
+                window.render_frame(cx);
+                let said = window.try_find_by_label(label).is_some();
+                window.press("escape", cx);
+                said
+            })
+        };
+        assert!(menu_says(&mut vcx, "Show all rows"));
+        settle(&tab, &mut vcx);
+        tab.update(&mut vcx, |t, cx| {
+            t.log.opened.insert(target);
+            t.log.grids.remove(&target);
+            t.log.to_block(ix);
+            cx.notify();
+        });
+        settle(&tab, &mut vcx);
+        assert!(menu_says(&mut vcx, "Show less"));
+    }
+
     /// Activity takes the terminal's keys: ⌘↑ / ⌘↓ step through its blocks
     /// and bring them into view.
     #[gpui_kit::test]

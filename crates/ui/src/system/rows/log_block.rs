@@ -18,8 +18,8 @@ use gpui_kit::component::button::Button;
 use gpui_kit::component::menu::{PopupMenu, PopupMenuItem};
 use gpui_kit::component::{ActiveTheme as _, Sizable as _, h_flex};
 use gpui_kit::{
-    AnyElement, App, ClickEvent, Context, ElementId, IntoElement, ParentElement as _, Pixels, RenderOnce, ScrollHandle, SharedString, Styled as _, Window, div,
-    rems,
+    AnyElement, App, ClickEvent, Context, ElementId, FocusHandle, IntoElement, ParentElement as _, Pixels, RenderOnce, ScrollHandle, SharedString,
+    Styled as _, Window, div, rems,
 };
 
 use crate::system::{
@@ -72,6 +72,8 @@ pub struct LogBlock {
     raw_text: Vec<SharedString>,
     show_all: Option<(usize, bool, OnClick)>,
     show_less: Option<OnClick>,
+    less_from_bar: Option<OnClick>,
+    show_all_focus: Option<FocusHandle>,
     capped: Option<SharedString>,
     row_limit: usize,
     unsent: bool,
@@ -105,6 +107,8 @@ impl LogBlock {
             raw_text: Vec::new(),
             show_all: None,
             show_less: None,
+            less_from_bar: None,
+            show_all_focus: None,
             capped: None,
             row_limit: ROW_LIMIT,
             unsent: false,
@@ -235,6 +239,20 @@ impl LogBlock {
         self
     }
 
+    /// What the bar's "Show less" does where it differs from the line's
+    /// (folding from the bar leaves the place alone). Needs [`Self::show_less`].
+    pub fn show_less_from_bar(mut self, on_click: impl Fn(&ClickEvent, &mut Window, &mut App) + 'static) -> Self {
+        self.less_from_bar = Some(Rc::new(on_click));
+        self
+    }
+
+    /// Makes the "Show all" line a tab stop on `focus`, which the screen can
+    /// give it (a result just folded back).
+    pub fn show_all_focus(mut self, focus: &FocusHandle) -> Self {
+        self.show_all_focus = Some(focus.clone());
+        self
+    }
+
     /// The opened result is not drawn whole: what says so.
     pub fn capped(mut self, words: impl Into<SharedString>) -> Self {
         self.capped = Some(words.into());
@@ -358,6 +376,7 @@ impl RenderOnce for LogBlock {
             let count = format!("{rows} row{}", if rows == 1 { "" } else { "s" });
             let mut bar = ResultBar::new(eid("bar"), part("view"), count, raw, move |ix, window, cx| on_view(ix, window, cx));
             if let Some(fold) = self.show_less.clone() {
+                let fold = self.less_from_bar.clone().unwrap_or(fold);
                 bar = bar.less(RowReveal { limit, cap: ROW_CAP }.show_less_words().1, move |e, window, cx| fold(e, window, cx));
             }
             frame = frame.content(bar);
@@ -391,7 +410,11 @@ impl RenderOnce for LogBlock {
             let reveal = RowReveal { limit, cap: ROW_CAP };
             if let Some(hidden) = reveal.hidden(total, false) {
                 let words = reveal.show_all_words(total, hidden, grid, "only the first 500 are kept here");
-                frame = frame.content(ShowAllLine::new(eid("show-all"), words, move |e, window, cx| on_click(e, window, cx)));
+                let mut line = ShowAllLine::new(eid("show-all"), words, move |e, window, cx| on_click(e, window, cx));
+                if let Some(focus) = &self.show_all_focus {
+                    line = line.focus(focus);
+                }
+                frame = frame.content(line);
             }
         }
         if let Some(words) = self.capped {
@@ -483,6 +506,43 @@ mod tests {
             assert!(window.try_find("log-view-less").is_some(), "and in the bar");
             assert!(window.try_find("log-show-all").is_none());
         });
+    }
+
+    /// The bar's "Show less" can do something else than the line's, and the
+    /// "Show all" line can be given the focus, which Enter then presses.
+    #[gpui_kit::test]
+    fn the_bar_folds_its_own_way_and_show_all_takes_the_focus(cx: &mut TestAppContext) {
+        let from = Rc::new(std::cell::RefCell::new(Vec::new()));
+        let (line, bar) = (from.clone(), from.clone());
+        let opened = harness::mount_sized(cx, 760., 400., move |_, _| {
+            let (line, bar) = (line.clone(), bar.clone());
+            LogBlock::new("log", "SELECT 1;")
+                .rows(128, false, |_, _, _| {})
+                .show_less(move |_, _, _| line.borrow_mut().push("line"))
+                .show_less_from_bar(move |_, _, _| bar.borrow_mut().push("bar"))
+                .into_any_element()
+        });
+        harness::act(cx, opened, |window, cx| {
+            window.render_frame(cx);
+            window.click("log-view-less", cx);
+            window.render_frame(cx);
+            window.click("log-show-less", cx);
+        });
+        assert_eq!(*from.borrow(), ["bar", "line"]);
+
+        let focus = cx.update(|cx| cx.focus_handle());
+        let (asked, at) = (from.clone(), focus.clone());
+        let folded = harness::mount_sized(cx, 760., 400., move |_, _| {
+            let asked = asked.clone();
+            LogBlock::new("log", "SELECT 1;").show_all(128, true, move |_, _, _| asked.borrow_mut().push("all")).show_all_focus(&at).into_any_element()
+        });
+        harness::act(cx, folded, move |window, cx| {
+            window.render_frame(cx);
+            window.focus(&focus, cx);
+            window.render_frame(cx);
+            window.press("enter", cx);
+        });
+        assert_eq!(from.borrow().last(), Some(&"all"));
     }
 
     /// The number of rows shown is the screen's: the line appears only past

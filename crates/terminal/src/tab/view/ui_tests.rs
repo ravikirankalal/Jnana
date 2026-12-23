@@ -10,7 +10,7 @@
 use std::cell::RefCell;
 use std::rc::Rc;
 
-use gpui_kit::test::TestWindowExt as _;
+use gpui_kit::test::{TestQueryExt as _, TestWindowExt as _};
 use gpui_kit::{AppContext as _, Bounds, ElementId, TestAppContext, Window, WindowBounds, WindowOptions, px, size};
 use jnana_connections::ConnectionRegistry;
 use uuid::Uuid;
@@ -722,6 +722,156 @@ fn a_result_of_over_ten_rows_always_has_its_show_all_button(cx: &mut TestAppCont
     });
 }
 
+/// Board `result-collapse`: an opened result folds back from its foot (its
+/// head comes to the top) and from its bar (nothing scrolls); the "Show all"
+/// line takes the focus and Enter opens it again. A short result has neither
+/// line. Written, not run.
+#[gpui_kit::test]
+fn an_opened_result_in_the_terminal_folds_back(cx: &mut TestAppContext) {
+    let (window, tab) = open_tab(cx);
+    install_grid(cx);
+    let (target, short) = tab.update(cx, |t, cx| {
+        t.blocks.clear();
+        push_result(t, 25, cx);
+        push_result(t, 100, cx);
+        let target = t.blocks[1].id;
+        push_result(t, 3, cx);
+        let short = t.blocks[2].id;
+        // More than a view after it, so its head can reach the top.
+        for _ in 0..4 {
+            push_result(t, 25, cx);
+        }
+        cx.notify();
+        (target, short)
+    });
+    let draw = |cx: &mut TestAppContext| {
+        for _ in 0..3 {
+            tab.update(cx, |_, cx| cx.notify());
+            cx.run_until_parked();
+            cx.update_window(window, |_, window, cx| {
+                window.render_frame(cx);
+                window.simulate_next_frame(cx);
+            })
+            .expect("the test window is open");
+        }
+    };
+    let part = |name: &str, id: u64| ElementId::from(gpui_kit::SharedString::from(format!("terminal-block-{name}-{id}")));
+    let bar_less = || ElementId::from(gpui_kit::SharedString::from(format!("terminal-block-result-view-{target}-less")));
+    let there = |cx: &mut TestAppContext, id: ElementId| cx.update_window(window, |_, window, _| window.try_find(id).is_some()).expect("the test window is open");
+    let click = |cx: &mut TestAppContext, id: ElementId| {
+        cx.update_window(window, |_, window, cx| {
+            window.render_frame(cx);
+            window.click(id, cx);
+        })
+        .expect("the test window is open");
+        draw(cx);
+    };
+    // Where the block's head is on screen, and the view's top and bottom.
+    let place = |cx: &mut TestAppContext| {
+        tab.read_with(cx, |t, _| {
+            let item = t.block_items.iter().find(|(id, _)| *id == target).expect("the block").1;
+            let (b, view, y) = (t.scroll.bounds_for_item(item).expect("its bounds"), t.scroll.bounds(), t.scroll.offset().y);
+            (b.top() + y, b.bottom() + y, view.top(), view.bottom())
+        })
+    };
+    // The block's head, or its foot, at the view's.
+    let scroll_to = |cx: &mut TestAppContext, foot: bool| {
+        draw(cx);
+        let (head, end, top, bottom) = place(cx);
+        tab.update(cx, |t, cx| {
+            let y = t.scroll.offset().y + if foot { bottom - end } else { top - head };
+            t.scroll.set_offset(gpui_kit::point(px(0.), y));
+            cx.notify();
+        });
+        draw(cx);
+    };
+
+    scroll_to(cx, false);
+    assert!(!there(cx, part("show-less", target)) && !there(cx, bar_less()), "folded: nothing to fold");
+    assert!(!there(cx, part("show-all", short)) && !there(cx, part("show-less", short)), "three rows: neither");
+    click(cx, part("show-all", target));
+    assert!(tab.read_with(cx, |t, _| t.expanded_blocks.contains(&target)));
+
+    // From the foot, with the head above the view.
+    scroll_to(cx, true);
+    let (head, _, top, _) = place(cx);
+    assert!(head < top, "the head is above the view");
+    click(cx, part("show-less", target));
+    let (head, _, top, _) = place(cx);
+    assert!((head - top).abs() <= px(1.), "the head comes to the top: {head:?} {top:?}");
+    tab.read_with(cx, |t, _| {
+        assert!(!t.expanded_blocks.contains(&target));
+        assert_eq!(t.blocks[1].table.as_ref().map(|t| t.rows.len()), Some(100), "no row dropped");
+    });
+    cx.update_window(window, |_, window, cx| {
+        assert!(tab.read(cx).fold_focus.is_focused(window), "the focus is on Show all");
+        window.render_frame(cx);
+        window.press("enter", cx);
+    })
+    .expect("the test window is open");
+    draw(cx);
+    assert!(tab.read_with(cx, |t, _| t.expanded_blocks.contains(&target)), "Enter opens it again");
+
+    // From the bar, nothing scrolls.
+    scroll_to(cx, false);
+    let before = tab.read_with(cx, |t, _| t.scroll.offset().y);
+    click(cx, bar_less());
+    assert!(tab.read_with(cx, |t, _| !t.expanded_blocks.contains(&target)));
+    assert_eq!(tab.read_with(cx, |t, _| t.scroll.offset().y), before, "nothing scrolls");
+
+    // The block's menu offers the one that applies.
+    let menu_says = |cx: &mut TestAppContext, label: &'static str| {
+        let said = cx
+            .update_window(window, |_, window, cx| {
+                tab.update(cx, |t, cx| t.open_copy_menu(1, None, window, cx));
+                window.render_frame(cx);
+                let said = window.try_find_by_label(label).is_some();
+                window.press("escape", cx);
+                said
+            })
+            .expect("the test window is open");
+        draw(cx);
+        said
+    };
+    assert!(menu_says(cx, "Show all rows"));
+    tab.update(cx, |t, cx| t.expand_result(target, cx));
+    draw(cx);
+    assert!(menu_says(cx, "Show less"));
+}
+
+/// A printed result opened with "Show more" folds back to its first lines.
+/// Written, not run.
+#[gpui_kit::test]
+fn a_printed_result_folds_back_to_its_first_lines(cx: &mut TestAppContext) {
+    let (window, tab) = open_tab(cx);
+    let id = tab.update(cx, |t, cx| {
+        t.blocks.clear();
+        push_result(t, 500, cx);
+        // No table: printed lines alone, paged.
+        t.blocks[0].table = None;
+        cx.notify();
+        t.blocks[0].id
+    });
+    let less = ElementId::from(gpui_kit::SharedString::from(format!("terminal-block-show-less-{id}")));
+    let draw = |cx: &mut TestAppContext| {
+        cx.run_until_parked();
+        cx.update_window(window, |_, window, cx| window.render_frame(cx)).expect("the test window is open");
+    };
+    let there = |cx: &mut TestAppContext, id: ElementId| cx.update_window(window, |_, window, _| window.try_find(id).is_some()).expect("the test window is open");
+    draw(cx);
+    assert!(!there(cx, less.clone()), "not opened: no Show less");
+    tab.update(cx, |t, cx| {
+        t.blocks[0].show_more();
+        cx.notify();
+    });
+    draw(cx);
+    assert!(there(cx, less.clone()));
+    cx.update_window(window, |_, window, cx| tab.update(cx, |t, cx| t.fold_result(id, true, window, cx))).expect("the test window is open");
+    draw(cx);
+    tab.read_with(cx, |t, _| assert_eq!(t.blocks[0].shown, crate::block::PAGE_LINES));
+    assert!(!there(cx, less.clone()));
+}
+
 /// The "Show all" button says exactly what the grid will draw: 25 and 500
 /// rows are shown whole; 1,200 shows 500 and names the 700 it does not
 /// draw. Written, not run.
@@ -1316,7 +1466,6 @@ fn a_guest_is_named_by_its_registered_name_everywhere(cx: &mut TestAppContext) {
 #[gpui_kit::test]
 fn one_click_on_the_card_s_caret_opens_its_menu(cx: &mut TestAppContext) {
     use gpui_kit::Focusable as _;
-    use gpui_kit::test::TestQueryExt as _;
     let (window, tab) = open_tab(cx);
     cx.update_window(window, |_, window, cx| {
         tab.update(cx, |t, cx| {

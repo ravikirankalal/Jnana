@@ -274,7 +274,7 @@ impl TerminalTab {
     pub(super) fn open_copy_menu(&mut self, ix: usize, at: Option<Point<Pixels>>, window: &mut Window, cx: &mut Context<Self>) {
         let Some(block) = self.blocks.get(ix) else { return };
         let (format, has_table) = (self.copy_format, block.table.is_some());
-        let shown = (Some(block.id), Some(block.show_as));
+        let shown = (Some(block.id), Some(block.show_as), self.fold_offer(block));
         let rename = block.statements.iter().any(|s| !crate::names::is_command(s));
         let tab = cx.weak_entity();
         let menu = PopupMenu::build(window, cx, move |menu, window, cx| copy_menu(menu, tab.clone(), ix, format, has_table, shown, rename, window, cx));
@@ -682,7 +682,7 @@ impl TerminalTab {
         // outcome icon says it, and the result shows the count.
         let block_id = block.id;
         let (format, has_table) = (self.copy_format, block.table.is_some());
-        let menu_block = (Some(block.id), Some(block.show_as));
+        let menu_block = (Some(block.id), Some(block.show_as), self.fold_offer(block));
         let rename = block.statements.iter().any(|s| !crate::names::is_command(s));
         let menu_tab = cx.weak_entity();
         // The result surface (6, style A): the client's output on the
@@ -698,6 +698,9 @@ impl TerminalTab {
         // Board `terminal-zero-row`: a grid with no rows says so under its header.
         let grid_empty = mounted.and_then(|_| self.result_empty(block));
         let has_output = mounted.is_none() && (shaped.is_some() || !lines.is_empty() || hidden > 0);
+        // "Show less": under opened rows, or under a printed result that
+        // "Show more" has opened.
+        let less = (self.rows_opened(block) || (has_output && shaped.is_none() && self.lines_opened(block))).then(|| self.result_less(block, cx));
         let surface = has_output.then(|| {
             let tone = match block.mark {
                 Mark::Error => Some(jnana_ui::Tone::Danger),
@@ -767,6 +770,7 @@ impl TerminalTab {
             surface.map(IntoElement::into_any_element),
             more_hidden.map(|hidden| self.result_more(block, hidden, cx)),
             self.result_capped(block),
+            less,
             note.map(IntoElement::into_any_element),
         ]
         .into_iter()
@@ -1270,16 +1274,29 @@ fn copy_menu(
     has_table: bool,
     // The block's id and how it shows: read by the caller, as the tab may
     // be the one opening this menu (Run 8: reading it here panicked).
-    (block_id, shown_as): (Option<u64>, Option<block::ShowAs>),
+    // And what its result offers ([`TerminalTab::fold_offer`]).
+    (block_id, shown_as, fold): (Option<u64>, Option<block::ShowAs>, Option<bool>),
     rename: bool,
     window: &mut Window,
     cx: &mut Context<PopupMenu>,
 ) -> PopupMenu {
     let show_tab = tab.clone();
     let rename_tab = tab.clone();
+    let fold_tab = tab.clone();
     // A query's block can be renamed (phase 12d); commands can't.
     let rename_id = block_id.filter(|_| rename);
     copy_items(menu, tab, ix, format, has_table, window, cx)
+        .when_some(block_id.zip(fold), |menu, (id, opened)| {
+            menu.item(PopupMenuItem::new(if opened { "Show less" } else { "Show all rows" }).on_click(move |_, window, cx| {
+                _ = fold_tab.update(cx, |t, cx| {
+                    if opened {
+                        t.fold_result(id, true, window, cx);
+                    } else {
+                        t.expand_result(id, cx);
+                    }
+                });
+            }))
+        })
         .separator()
         .when_some(rename_id, |menu, id| {
             menu.item(PopupMenuItem::new("Rename query…").on_click(move |_, window, cx| {

@@ -34,7 +34,7 @@ use jnana_terminal::block::step_selection;
 use jnana_terminal::{NextBlock, OpenBlockMenu, PrevBlock};
 use jnana_ui::actions::{CancelRun, CopyCell, CopyRow, FindInResults, RESULTS_CONTEXT};
 use jnana_ui::sql_hl::Styles;
-use jnana_ui::system::{AgentTrigger, LogActor, LogBlock, MarkKind, NoteTone, RowReveal, TxnEnding, WhoMark, follows, offscreen_spacers, spacer};
+use jnana_ui::system::{AgentTrigger, LogActor, LogBlock, MarkKind, NoteTone, RowReveal, TxnEnding, WhoMark, fold_in_place, follows, offscreen_spacers, spacer};
 use jnana_ui::{AppIcon, AppPrefs, IconButton};
 
 use super::log::{Block, BlockText, KEPT_ENTRIES, KEPT_ROWS, Key, KeptResult};
@@ -485,16 +485,44 @@ impl QueryTab {
         if !opened {
             let tab = cx.weak_entity();
             block = block.show_all(total, !raw, move |_, _, cx| {
-                _ = tab.update(cx, |this, cx| {
-                    this.log.opened.insert(seq);
-                    this.log.grids.remove(&seq);
-                    cx.notify();
-                });
+                _ = tab.update(cx, |this, cx| this.open_log_result(seq, cx));
             });
-        } else if total > kept {
-            block = block.capped(format!("Showing the first {kept} of {total} rows; the other {} are not kept here.", total - kept));
+            if self.log.folded == Some(seq) {
+                block = block.show_all_focus(&self.log.fold_focus);
+            }
+        } else {
+            let (foot, bar) = (cx.weak_entity(), cx.weak_entity());
+            block = block
+                .show_less(move |_, window, cx| {
+                    _ = foot.update(cx, |this, cx| this.fold_log_result(seq, true, window, cx));
+                })
+                .show_less_from_bar(move |_, window, cx| {
+                    _ = bar.update(cx, |this, cx| this.fold_log_result(seq, false, window, cx));
+                });
+            if total > kept {
+                block = block.capped(format!("Showing the first {kept} of {total} rows; the other {} are not kept here.", total - kept));
+            }
         }
         block
+    }
+
+    /// Every kept row of the result of statement `seq`.
+    fn open_log_result(&mut self, seq: u64, cx: &mut Context<Self>) {
+        self.log.opened.insert(seq);
+        self.log.grids.remove(&seq);
+        cx.notify();
+    }
+
+    /// The result back to its first rows. From its foot (or the menu) a head
+    /// above the view comes to the top; from its bar nothing scrolls. The
+    /// kept rows stay, and nothing runs.
+    fn fold_log_result(&mut self, seq: u64, from_foot: bool, window: &mut Window, cx: &mut Context<Self>) {
+        self.log.opened.remove(&seq);
+        self.log.grids.remove(&seq);
+        self.log.folded = Some(seq);
+        self.log.hold();
+        fold_in_place(&self.log.scroll, &self.log.items, &Key::Entry(seq), &mut self.log.seen.borrow_mut(), from_foot, &self.log.fold_focus, window, cx);
+        cx.notify();
     }
 
     /// Jnana's own statements, folded.
@@ -578,7 +606,10 @@ impl QueryTab {
         // The rows' text is made when asked for, not every frame.
         let seq = seq.unwrap_or_default();
         let (one, two) = (cx.weak_entity(), cx.weak_entity());
-        block
+        // Opening and folding the result, after the copies: only where there
+        // is something to fold.
+        let fold = (result.total > ROWS_SHOWN).then(|| (self.log.opened.contains(&seq), cx.weak_entity()));
+        let block = block
             .action(label_result, move |_, _, cx| {
                 if let Some(rows) = one.upgrade().and_then(|tab| tab.read(cx).log_result_text(seq)) {
                     cx.write_to_clipboard(ClipboardItem::new_string(rows));
@@ -588,7 +619,16 @@ impl QueryTab {
                 if let Some(rows) = two.upgrade().and_then(|tab| tab.read(cx).log_result_text(seq)) {
                     cx.write_to_clipboard(ClipboardItem::new_string(format!("{}\n\n{rows}", text.copied)));
                 }
-            })
+            });
+        match fold {
+            None => block,
+            Some((true, tab)) => block.action("Show less", move |_, window, cx| {
+                _ = tab.update(cx, |this, cx| this.fold_log_result(seq, true, window, cx));
+            }),
+            Some((false, tab)) => block.action("Show all rows", move |_, _, cx| {
+                _ = tab.update(cx, |this, cx| this.open_log_result(seq, cx));
+            }),
+        }
     }
 
     /// The tab's Activity, in the place of a result.

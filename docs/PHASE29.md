@@ -69,6 +69,17 @@ failed result's words ("on its row in Activity"). On the row: a result tab,
 ← → and Enter, the counts at either end, and the tooltip; ⌘F in the grid
 opens find on the line under the results.
 
+## Folding a result back (board `result-collapse`)
+
+An opened result says "Show less" under its rows and in its result bar, in
+Activity (back to 5 rows) and the Terminal tab (back to 10); a printed result
+opened with "Show more" says it under its lines (back to 200). The block's
+menu has "Show all rows" or "Show less" after the copies. Folded from the foot
+or the menu with the block's head above the view, the head comes to the top;
+folded from the bar, nothing scrolls. The focus lands on the "Show all" line.
+A sort and a selection do not survive; rows are never dropped and nothing
+runs. To see on screen: that neither fold jumps or flashes.
+
 ## QA (not yet done)
 
 On screen, on each engine: the tab row beside maximize and hide; block spacing
