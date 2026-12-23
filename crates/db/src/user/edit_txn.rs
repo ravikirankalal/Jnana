@@ -85,6 +85,45 @@ const FOREIGN_TXN: &str = "A transaction is open on this connection. Commit or r
 const USERS_CHANGES: &str = "The user has changes of their own in this transaction, so it is theirs: nothing was run.";
 const ENDED: &str = "The transaction these changes ran in has ended.";
 const STOPPED: &str = "Stopped.";
+const GONE_ROW: &str = "UPDATE matched no row: it was changed or deleted since it was fetched.";
+
+/// One action or undo under way. Dropped before it is done (its tab closed,
+/// its task cancelled), part of it may have run: the transaction is marked so
+/// that nothing of it can be committed, and is rolled back. (A tab that goes
+/// also hands its connection back to the pool, which closes one holding a
+/// transaction.)
+struct Running<'a> {
+    session: &'a UserSession,
+    txn: TxnId,
+    by: EditBy,
+    done: bool,
+}
+
+impl<'a> Running<'a> {
+    fn start(session: &'a UserSession, txn: TxnId, by: EditBy) -> Self {
+        session.edits.lock().running = Some(txn);
+        Self { session, txn, by, done: false }
+    }
+}
+
+impl Drop for Running<'_> {
+    fn drop(&mut self) {
+        let mut edits = self.session.edits.lock();
+        edits.running = None;
+        if self.done {
+            return;
+        }
+        edits.stopped = Some(self.txn);
+        drop(edits);
+        let (txn, by) = (self.txn, std::mem::take(&mut self.by));
+        if let Some(session) = self.session.shared.session(self.session.id) {
+            crate::runtime().spawn(async move {
+                let _lock = session.run_lock.lock().await;
+                crate::as_run_of(by.agent, by.tab, UNRECORDED.scope((), session.undo_all(txn))).await;
+            });
+        }
+    }
+}
 
 /// The name of the savepoint numbered `n`.
 fn savepoint_name(n: u32) -> String {
@@ -160,13 +199,10 @@ impl UserSession {
         if plan.engine != self.engine() {
             return Err(EditFailure::new(EditFailureKind::NotRun, "These changes were made for another engine, so they were not run."));
         }
-        {
-            let mut edits = self.edits.lock();
-            edits.running = Some(txn);
-            if !agent {
-                edits.open = Some((txn, true));
-            }
+        if !agent {
+            self.edits.lock().open = Some((txn, true));
         }
+        let mut running = Running::start(self, txn, by.clone());
         let action = async {
             let result = self.edit_action(txn, plan, savepoint).await;
             if let Err(failure) = &result
@@ -177,7 +213,7 @@ impl UserSession {
             result
         };
         let result = crate::as_run_of(by.agent, by.tab, UNRECORDED.scope((), action)).await;
-        self.edits.lock().running = None;
+        running.done = true;
         result
     }
 
@@ -188,14 +224,21 @@ impl UserSession {
         let agent = by.agent.is_some();
         let _lock = self.run_lock.lock().await;
         self.check_edit_txn(txn, agent)?;
+        let mut running = Running::start(self, txn, by.clone());
         let undo = async {
+            if self.stopped(txn) {
+                self.undo_all(txn).await;
+                return Err(EditFailure::new(EditFailureKind::Stopped, STOPPED));
+            }
             let result = self.savepoint_statement(format!("ROLLBACK TO SAVEPOINT {}", savepoint_name(savepoint))).await;
             if result.is_err() {
                 self.undo_all(txn).await;
             }
             result
         };
-        crate::as_run_of(by.agent, by.tab, UNRECORDED.scope((), undo)).await
+        let result = crate::as_run_of(by.agent, by.tab, UNRECORDED.scope((), undo)).await;
+        running.done = true;
+        result
     }
 
     /// Commits edit transaction `txn`.
@@ -205,21 +248,32 @@ impl UserSession {
         let _lock = self.run_lock.lock().await;
         self.check_edit_txn(txn, agent)?;
         let commit = async {
+            // A stop, or a call that was dropped part-way: never committed.
+            if self.stopped(txn) {
+                self.undo_all(txn).await;
+                return Err(EditFailure::new(EditFailureKind::Stopped, STOPPED));
+            }
             // PostgreSQL answers a COMMIT of an aborted block with ROLLBACK:
             // never read as committed.
             if self.snapshot().txn.is_some_and(|t| t.aborted()) {
                 self.undo_all(txn).await;
                 return Err(EditFailure::new(EditFailureKind::Refused, "A statement in the transaction had failed, so it was rolled back."));
             }
-            match self.end_txn(txn, session::TxnEnd::Commit, Origin::User).await {
-                Ok(()) => Ok(()),
-                Err(TxnError::Gone) => Err(EditFailure::new(EditFailureKind::Ended, ENDED)),
-                Err(e @ TxnError::Lost { .. }) => Err(EditFailure::new(EditFailureKind::ConnectionLost, e.to_string())),
-                Err(TxnError::Failed(e)) if e == COMMIT_UNKNOWN => Err(EditFailure::new(EditFailureKind::CommitUnknown, e)),
-                Err(TxnError::Failed(e)) => {
+            match self.ask_to_end(txn, session::TxnEnd::Commit) {
+                Ok(()) => {}
+                Err(TxnError::Gone) => return Err(EditFailure::new(EditFailureKind::Ended, ENDED)),
+                Err(e) => return Err(EditFailure::new(EditFailureKind::ConnectionLost, e.to_string())),
+            }
+            // Told by the outcome itself, never by its words.
+            let r = self.exec_end(txn, session::TxnEnd::Commit, Origin::User).await;
+            match r.outcome {
+                StreamOutcome::Unknown(e) => Err(EditFailure::new(EditFailureKind::CommitUnknown, crate::CommitUnknown(e).to_string())),
+                StreamOutcome::Error(e) => {
                     self.undo_all(txn).await;
-                    Err(EditFailure::new(EditFailureKind::CommitRefused, e))
+                    Err(EditFailure::new(EditFailureKind::CommitRefused, crate::error::without_position(&e).into_owned()))
                 }
+                _ if r.end_gone => Err(EditFailure::new(EditFailureKind::Ended, ENDED)),
+                _ => Ok(()),
             }
         };
         crate::as_run_of(by.agent, by.tab, UNRECORDED.scope((), commit)).await
@@ -312,47 +366,55 @@ impl UserSession {
                     self.savepoint_statement(format!("SAVEPOINT {}", savepoint_name(n))).await?;
                 }
                 let mut keys: Vec<(usize, Option<Vec<Bind>>)> = Vec::new();
+                let mut unchanged = Vec::new();
                 for step in &plan.steps {
                     if self.stopped(txn) {
                         return Err(stop());
                     }
                     self.still(txn)?;
                     match self.run_edit_step(plan, step, auto.as_deref()).await {
-                        Ok(key) => keys.extend(key),
+                        Ok(done) => {
+                            keys.extend(done.saved);
+                            if done.unchanged {
+                                unchanged.push(step.change);
+                            }
+                        }
                         Err(failed) => {
                             let mut kind = kind_of(plan.engine, &failed.error, failed.lost);
                             if self.stopped(txn) {
                                 kind = EditFailureKind::Stopped;
                             }
                             let error = crate::error::without_position(&failed.error).into_owned();
-                            return Err(EditFailure { kind, error, change: Some(step.change) });
+                            // A batch can't say which of its rows.
+                            return Err(EditFailure { kind, error, change: (step.rows == 1).then_some(step.change) });
                         }
                     }
                     self.still(txn)?;
                 }
-                let applied = self.read_saved_in_txn(plan, keys).await?;
+                // On PostgreSQL the read is behind a savepoint of its own
+                // (`exec`), so a failed one never costs the edits.
+                let applied = self.read_saved(plan, keys).await;
                 if self.stopped(txn) {
                     return Err(stop());
                 }
                 self.still(txn)?;
+                // An UPDATE that changed nothing and whose row isn't there
+                // did not do what was asked.
+                if let Some(change) = unchanged.into_iter().find(|c| {
+                    applied.unread.is_some() || applied.saved.iter().any(|s| s.change == *c && s.cells.is_none())
+                }) {
+                    return Err(EditFailure { kind: EditFailureKind::Refused, error: GONE_ROW.into(), change: Some(change) });
+                }
                 Ok(applied)
             })
             .await
     }
 
-    /// The read of the saved rows. A failed read aborts a PostgreSQL
-    /// transaction, so there it runs behind a savepoint of its own: a read
-    /// never costs the edits.
-    async fn read_saved_in_txn(&self, plan: &sql::EditPlan, keys: Vec<(usize, Option<Vec<Bind>>)>) -> Result<AppliedEdits, EditFailure> {
-        let guarded = plan.engine == Engine::Postgres;
-        if guarded {
-            self.savepoint_statement("SAVEPOINT jnana_read".to_string()).await?;
-        }
-        let applied = self.read_saved(plan, keys).await;
-        if guarded && applied.unread.is_some() {
-            self.savepoint_statement("ROLLBACK TO SAVEPOINT jnana_read".to_string()).await?;
-        }
-        Ok(applied)
+    /// Whether a statement now runs in the open edit transaction.
+    pub(super) fn in_edit_txn(&self) -> bool {
+        let open = self.snapshot().txn.map(|t| t.id);
+        let edit = self.edits.lock().open.map(|(id, _)| id);
+        open.is_some() && open == edit
     }
 
     /// Sends a savepoint statement: in the session's counts, not listed in

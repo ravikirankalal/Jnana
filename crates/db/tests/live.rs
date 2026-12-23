@@ -1077,6 +1077,272 @@ async fn edit_transaction(engine: Engine, target: jnana_db::sql::TableRef, creat
     step("close", other.close()).await;
 }
 
+/// What one engine's scratch objects are for [`edit_transaction_hard_cases`].
+struct Scratch {
+    engine: Engine,
+    schema: &'static str,
+    /// `(id int primary key, status text not null, total numeric(10,2),
+    /// note text)`, named `jnana_edit_hard`.
+    create: &'static [&'static str],
+    /// `(a, b, primary key (a, b))`, named `jnana_edit_pairs`, and the
+    /// statement that fills it with (1, 1..=1500).
+    pairs: &'static str,
+    fill: &'static str,
+    drop: &'static [&'static str],
+}
+
+/// The plan's hard cases for the edit transaction (docs/PHASE32.md): what
+/// triggers and rounding made of a value before COMMIT, a row that is gone,
+/// batched deletes by a composite key, a deadlock, a stop while waiting on
+/// another's lock, and a call that is dropped.
+async fn edit_transaction_hard_cases(s: Scratch) {
+    use jnana_db::EditFailureKind;
+    use jnana_db::sql::{RowChange, TableQuery, TableRef, table_query};
+    let conn = step("connect", Connection::open(profile(s.engine), ActivityLog::default())).await.expect("connect");
+    let other = step("connect", Connection::open(profile(s.engine), ActivityLog::default())).await.expect("connect");
+    for sql in s.drop {
+        let _ = apply(&conn, sql).await;
+    }
+    for sql in s.create.iter().chain([&s.pairs, &s.fill]) {
+        let r = apply(&conn, sql).await;
+        assert!(!matches!(r.outcome, Outcome::Error(_)), "{r:?}");
+    }
+    let named = |name: &str| {
+        let name = if s.engine == Engine::Oracle { name.to_uppercase() } else { name.to_string() };
+        TableRef::new(s.schema, &name)
+    };
+    let hard = named("jnana_edit_hard");
+    let pairs = named("jnana_edit_pairs");
+    let table = hard.qualified(s.engine);
+    for id in 1..=4 {
+        apply(&conn, &format!("INSERT INTO {table} (id, status, total) VALUES ({id}, 'new', 1)")).await;
+    }
+    let shown = one(&conn, &table_query(s.engine, &hard, &TableQuery::default()), 100).await;
+    let columns = rows(&shown).columns.clone();
+    commit_open(&conn).await;
+    let key = |id: &str| vec![Some(id.to_string())];
+    let set = |id: &str, column: usize, to: &str| RowChange::Update { key: key(id), values: vec![(column, Some(to.to_string()))] };
+    let plan = async |changes: Vec<RowChange>| conn.edit_plan(&hard, &columns, &[0], &changes).await.expect("plan");
+    let user = conn.s1();
+
+    // The server's value, rounding and trigger included, before COMMIT.
+    let txn = step("begin", user.begin_edits(None)).await.expect("begin");
+    let applied = step("run", user.run_edits(txn, &plan(vec![set("1", 2, "1.005")]).await, Some(1), None)).await.expect("run");
+    let cells = applied.saved[0].cells.as_ref().expect("read back");
+    assert_eq!((cells[2].as_deref().map(|v| v.starts_with("1.01")), cells[3].as_deref()), (Some(true), Some("by trigger")), "{cells:?}");
+
+    // A row another session deleted: a failure, whatever the engine counts.
+    apply(&other, &format!("DELETE FROM {table} WHERE id = 4")).await;
+    let gone = step("gone", user.run_edits(txn, &plan(vec![set("4", 1, "late")]).await, Some(2), None)).await.expect_err("the row is gone");
+    assert_eq!((gone.kind, gone.change), (EditFailureKind::Refused, Some(0)), "{gone}");
+    assert!(gone.error.contains("changed or deleted"), "{gone}");
+    assert!(!conn.in_transaction());
+
+    // A deadlock: one of the two is told, and its changes are rolled back.
+    let txn = step("begin", user.begin_edits(None)).await.expect("begin");
+    step("run", user.run_edits(txn, &plan(vec![set("1", 1, "mine")]).await, None, None)).await.expect("run");
+    one(&other, &format!("UPDATE {table} SET status = 'theirs' WHERE id = 2"), 1).await;
+    let their_sql = format!("UPDATE {table} SET status = 'theirs' WHERE id = 1");
+    let cross = plan(vec![set("2", 1, "mine")]).await;
+    let (theirs, mine) = tokio::join!(step("theirs", other.run_script(&their_sql, 1, RunRequest::default())), async {
+        tokio::time::sleep(Duration::from_millis(500)).await;
+        step("mine", user.run_edits(txn, &cross, None, None)).await
+    });
+    match mine {
+        Err(failure) => {
+            assert_eq!(failure.kind, EditFailureKind::Deadlock, "{failure}");
+            assert!(!conn.in_transaction(), "all of it rolled back");
+        }
+        Ok(_) => {
+            let Gated::Ran(results) = theirs else { panic!("their update: {theirs:?}") };
+            assert!(matches!(results[0].outcome, Outcome::Error(_)), "one of the two is the victim: {results:?}");
+            step("roll back", user.roll_back_edits(txn, None)).await.expect("roll back");
+        }
+    }
+    if let Some(t) = other.snapshot().txn {
+        step("their rollback", other.rollback(t.id)).await.expect("rollback");
+    }
+
+    // Waiting on another's lock, then Stop: rolled back.
+    one(&other, &format!("UPDATE {table} SET status = 'locked' WHERE id = 3"), 1).await;
+    let txn = step("begin", user.begin_edits(None)).await.expect("begin");
+    let blocked = plan(vec![set("3", 1, "waits")]).await;
+    let (stopped, ()) = tokio::join!(step("blocked", user.run_edits(txn, &blocked, None, None)), async {
+        tokio::time::sleep(Duration::from_millis(500)).await;
+        user.stop_edits(txn).await;
+    });
+    assert_eq!(stopped.expect_err("stopped").kind, EditFailureKind::Stopped);
+    assert!(!conn.in_transaction());
+
+    // A dropped call commits nothing.
+    let txn = step("begin", user.begin_edits(None)).await.expect("begin");
+    let dropped = tokio::time::timeout(Duration::from_millis(500), user.run_edits(txn, &blocked, None, None)).await;
+    assert!(dropped.is_err(), "still waiting on the lock: {dropped:?}");
+    let t = other.snapshot().txn.expect("their lock").id;
+    step("their rollback", other.rollback(t)).await.expect("rollback");
+    step("commit", user.commit_edits(txn, None)).await.expect_err("nothing of a dropped call is committed");
+
+    // 1,200 rows go by composite key in two statements; one missing fails all.
+    let listed = one(&conn, &table_query(s.engine, &pairs, &TableQuery::default()), 10).await;
+    let pair_columns = rows(&listed).columns.clone();
+    commit_open(&conn).await;
+    let delete = |from: u32, to: u32| (from..=to).map(|b| RowChange::Delete { key: vec![Some("1".into()), Some(b.to_string())] }).collect::<Vec<_>>();
+    let count = async || {
+        let r = one(&other, &format!("SELECT COUNT(*) FROM {}", pairs.qualified(s.engine)), 5).await;
+        let v = rows(&r).cell(0, 0).map(str::to_string);
+        commit_open(&other).await;
+        v
+    };
+    let with_missing = conn.edit_plan(&pairs, &pair_columns, &[0, 1], &delete(302, 1501)).await.expect("plan");
+    assert_eq!(with_missing.steps.len(), 2);
+    let txn = step("begin", user.begin_edits(None)).await.expect("begin");
+    let missing = step("delete", user.run_edits(txn, &with_missing, Some(1), None)).await.expect_err("one row isn't there");
+    assert_eq!((missing.kind, missing.change), (EditFailureKind::Refused, None), "{missing}");
+    assert_eq!(count().await.as_deref(), Some("1500"));
+    let all = conn.edit_plan(&pairs, &pair_columns, &[0, 1], &delete(1, 1200)).await.expect("plan");
+    let txn = step("begin", user.begin_edits(None)).await.expect("begin");
+    step("delete", user.run_edits(txn, &all, Some(1), None)).await.expect("delete");
+    step("commit", user.commit_edits(txn, None)).await.expect("commit");
+    assert_eq!(count().await.as_deref(), Some("300"));
+
+    for sql in s.drop {
+        let _ = apply(&conn, sql).await;
+    }
+    step("close", conn.close()).await;
+    step("close", other.close()).await;
+}
+
+#[test]
+fn live_edit_transaction_hard_cases() {
+    if !enabled() {
+        return;
+    }
+    block_on(async {
+        edit_transaction_hard_cases(Scratch {
+            engine: Engine::Postgres,
+            schema: "public",
+            create: &[
+                "CREATE TABLE jnana_edit_hard (id int PRIMARY KEY, status text NOT NULL, total numeric(10,2), note text)",
+                "CREATE OR REPLACE FUNCTION jnana_edit_note() RETURNS trigger LANGUAGE plpgsql AS $$ BEGIN NEW.note := 'by trigger'; RETURN NEW; END $$",
+                "CREATE TRIGGER jnana_edit_note BEFORE UPDATE ON jnana_edit_hard FOR EACH ROW EXECUTE FUNCTION jnana_edit_note()",
+            ],
+            pairs: "CREATE TABLE jnana_edit_pairs (a int, b int, PRIMARY KEY (a, b))",
+            fill: "INSERT INTO jnana_edit_pairs SELECT 1, g FROM generate_series(1, 1500) g",
+            drop: &["DROP TABLE IF EXISTS jnana_edit_hard", "DROP TABLE IF EXISTS jnana_edit_pairs", "DROP FUNCTION IF EXISTS jnana_edit_note"],
+        })
+        .await;
+        edit_transaction_hard_cases(Scratch {
+            engine: Engine::MySql,
+            schema: "shop",
+            create: &[
+                "CREATE TABLE jnana_edit_hard (id int PRIMARY KEY, status varchar(20) NOT NULL, total decimal(10,2), note varchar(20))",
+                "CREATE TRIGGER jnana_edit_note BEFORE UPDATE ON jnana_edit_hard FOR EACH ROW SET NEW.note = 'by trigger'",
+            ],
+            pairs: "CREATE TABLE jnana_edit_pairs (a int, b int, PRIMARY KEY (a, b))",
+            fill: "INSERT INTO jnana_edit_pairs (a, b) WITH RECURSIVE s(n) AS (SELECT 1 UNION ALL SELECT n + 1 FROM s WHERE n < 1500) SELECT 1, n FROM s",
+            drop: &["DROP TABLE IF EXISTS jnana_edit_hard", "DROP TABLE IF EXISTS jnana_edit_pairs"],
+        })
+        .await;
+        if !oracle_up() {
+            return;
+        }
+        edit_transaction_hard_cases(Scratch {
+            engine: Engine::Oracle,
+            schema: "JNANA",
+            create: &[
+                "CREATE TABLE jnana_edit_hard (id NUMBER PRIMARY KEY, status VARCHAR2(20) NOT NULL, total NUMBER(10,2), note VARCHAR2(20))",
+                "CREATE OR REPLACE TRIGGER jnana_edit_note BEFORE UPDATE ON jnana_edit_hard FOR EACH ROW BEGIN :NEW.note := 'by trigger'; END;",
+            ],
+            pairs: "CREATE TABLE jnana_edit_pairs (a NUMBER, b NUMBER, PRIMARY KEY (a, b))",
+            fill: "INSERT INTO jnana_edit_pairs SELECT 1, LEVEL FROM dual CONNECT BY LEVEL <= 1500",
+            drop: &["DROP TABLE jnana_edit_hard", "DROP TABLE jnana_edit_pairs"],
+        })
+        .await;
+    });
+}
+
+/// A killed session, a deferred constraint refused at COMMIT and a failed
+/// read in the middle of an edit, each on the engines that have them.
+#[test]
+fn live_edit_transaction_lost_refused_and_read() {
+    if !enabled() {
+        return;
+    }
+    use jnana_db::EditFailureKind;
+    use jnana_db::sql::{RowChange, TableQuery, TableRef, table_query};
+    block_on(async {
+        for engine in [Engine::Postgres, Engine::MySql, Engine::Oracle] {
+            if engine == Engine::Oracle && !oracle_up() {
+                continue;
+            }
+            let (schema, name, create) = match engine {
+                Engine::Postgres => ("public", "jnana_edit_lost", "CREATE TABLE jnana_edit_lost (id int PRIMARY KEY, status text UNIQUE DEFERRABLE INITIALLY DEFERRED)"),
+                Engine::MySql => ("shop", "jnana_edit_lost", "CREATE TABLE jnana_edit_lost (id int PRIMARY KEY, status varchar(20))"),
+                Engine::Oracle => ("JNANA", "JNANA_EDIT_LOST", "CREATE TABLE jnana_edit_lost (id NUMBER PRIMARY KEY, status VARCHAR2(20) UNIQUE DEFERRABLE INITIALLY DEFERRED)"),
+            };
+            let drop = if engine == Engine::Oracle { "DROP TABLE jnana_edit_lost" } else { "DROP TABLE IF EXISTS jnana_edit_lost" };
+            let conn = step("connect", Connection::open(profile(engine), ActivityLog::default())).await.expect("connect");
+            let other = step("connect", Connection::open(profile(engine), ActivityLog::default())).await.expect("connect");
+            let _ = apply(&conn, drop).await;
+            apply(&conn, create).await;
+            let target = TableRef::new(schema, name);
+            let table = target.qualified(engine);
+            for (id, status) in [(1, "a"), (2, "b")] {
+                apply(&conn, &format!("INSERT INTO {table} (id, status) VALUES ({id}, '{status}')")).await;
+            }
+            let shown = one(&conn, &table_query(engine, &target, &TableQuery::default()), 10).await;
+            let columns = rows(&shown).columns.clone();
+            commit_open(&conn).await;
+            let change = |id: &str, to: &str| RowChange::Update { key: vec![Some(id.into())], values: vec![(1, Some(to.into()))] };
+            let plan = async |c: RowChange| conn.edit_plan(&target, &columns, &[0], &[c]).await.expect("plan");
+            let status = async |id: u32| {
+                let r = one(&other, &format!("SELECT status FROM {table} WHERE id = {id}"), 5).await;
+                let v = rows(&r).cell(0, 0).map(str::to_string);
+                commit_open(&other).await;
+                v
+            };
+            let user = conn.s1();
+
+            // A deferred constraint: refused at COMMIT, nothing changed.
+            if engine != Engine::MySql {
+                let txn = step("begin", user.begin_edits(None)).await.expect("begin");
+                step("run", user.run_edits(txn, &plan(change("2", "a")).await, None, None)).await.expect("checked at commit");
+                let refused = step("commit", user.commit_edits(txn, None)).await.expect_err("duplicate");
+                assert_eq!(refused.kind, EditFailureKind::CommitRefused, "{refused}");
+                assert!(!conn.in_transaction());
+                assert_eq!(status(2).await.as_deref(), Some("b"));
+            }
+
+            // A failed read mid-edit costs no edit (PostgreSQL would abort).
+            let txn = step("begin", user.begin_edits(None)).await.expect("begin");
+            step("run", user.run_edits(txn, &plan(change("1", "kept")).await, Some(1), None)).await.expect("run");
+            let bad = if engine == Engine::Oracle { "SELECT 1/0 FROM dual" } else { "SELECT * FROM jnana_no_such_table" };
+            let r = one(&conn, bad, 5).await;
+            assert!(matches!(r.outcome, Outcome::Error(_)), "{r:?}");
+            step("commit", user.commit_edits(txn, None)).await.expect("commit");
+            assert_eq!(status(1).await.as_deref(), Some("kept"));
+
+            // The session is killed: the server rolled back, and it's told.
+            if engine != Engine::Oracle {
+                let txn = step("begin", user.begin_edits(None)).await.expect("begin");
+                step("run", user.run_edits(txn, &plan(change("1", "lost")).await, None, None)).await.expect("run");
+                let id = user.server_session_id().expect("its server id");
+                let kill = if engine == Engine::Postgres { format!("SELECT pg_terminate_backend({id})") } else { format!("KILL {id}") };
+                one(&other, &kill, 5).await;
+                commit_open(&other).await;
+                tokio::time::sleep(Duration::from_millis(500)).await;
+                let lost = step("after", user.run_edits(txn, &plan(change("2", "lost")).await, None, None)).await.expect_err("lost");
+                assert!(matches!(lost.kind, EditFailureKind::ConnectionLost | EditFailureKind::Ended), "{lost:?}");
+                assert_eq!(status(1).await.as_deref(), Some("kept"));
+            }
+
+            let _ = apply(&other, drop).await;
+            step("close", conn.close()).await;
+            step("close", other.close()).await;
+        }
+    });
+}
+
 #[test]
 fn live_edit_transaction() {
     if !enabled() {

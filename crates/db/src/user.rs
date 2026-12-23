@@ -501,7 +501,26 @@ impl UserSession {
                     } else {
                         None
                     };
+                    // A failed read aborts a PostgreSQL transaction: one in
+                    // the grid's edit transaction runs behind a savepoint,
+                    // so it never costs the edits (docs/PHASE32.md).
+                    let guarded_read = engine == Engine::Postgres
+                        && class == StatementClass::Read
+                        && purpose == session::Purpose::Statement
+                        && source != gate::Source::Internal
+                        && self.in_edit_txn();
+                    if guarded_read {
+                        let mut s = stream::Sink::collect(0);
+                        let set = Box::pin(self.exec(Stmt::from(SET_READ_POINT), &mut s, Origin::Internal, gate::Source::Internal, session::Purpose::Statement));
+                        let _ = UNLISTED.scope((), set).await;
+                    }
                     let (mut outcome, kind) = self.send(input, sink, class, origin, purpose, &mut end_gone, &mut said).await;
+                    if guarded_read && self.actor.usable() {
+                        let end = if matches!(outcome, StreamOutcome::Error(_)) { UNDO_READ } else { KEEP_READ };
+                        let mut s = stream::Sink::collect(0);
+                        let ended = Box::pin(self.exec(Stmt::from(end), &mut s, Origin::Internal, gate::Source::Internal, session::Purpose::Statement));
+                        let _ = UNLISTED.scope((), ended).await;
+                    }
                     // A read Jnana wrapped that tried to write: say how to
                     // run it.
                     if guard == gate::Guard::ReadTxn
@@ -1198,9 +1217,15 @@ fn closes_guard(purpose: session::Purpose, stmt: &str) -> bool {
     match purpose {
         session::Purpose::Guard => sql::first_keyword(stmt) == "ROLLBACK",
         session::Purpose::End { end, .. } => end == session::TxnEnd::Rollback(RollbackCause::Failed),
-        session::Purpose::Statement => false,
+        // A stopped read still leaves the edit transaction usable.
+        session::Purpose::Statement => stmt == UNDO_READ,
     }
 }
+
+/// The savepoint a read in the grid's edit transaction runs behind.
+const SET_READ_POINT: &str = "SAVEPOINT jnana_read";
+const UNDO_READ: &str = "ROLLBACK TO SAVEPOINT jnana_read";
+const KEEP_READ: &str = "RELEASE SAVEPOINT jnana_read";
 
 /// Whether the transaction open after a guarded statement failed is the one
 /// Jnana's BEGIN opened for it (`same`, `Confirming`) and holds no write

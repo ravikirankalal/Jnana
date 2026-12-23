@@ -60,8 +60,11 @@ impl From<&Column> for EditColumn {
 /// One statement of a plan.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct EditStep {
-    /// Index into the changes given to [`edit_plan`].
+    /// Index into the changes given to [`edit_plan`] (a batched DELETE: its
+    /// first).
     pub change: usize,
+    /// The rows the statement must change: 1, or a batched DELETE's keys.
+    pub rows: usize,
     pub verb: &'static str,
     pub statement: BoundStatement,
     /// The row's key once the statement has run, in the order of the key
@@ -92,8 +95,12 @@ pub fn edit_order(changes: &[RowChange]) -> Vec<usize> {
     order
 }
 
+/// The most keys one DELETE takes (Oracle's limit for an IN list).
+pub const DELETE_BATCH: usize = 1000;
+
 /// The plan for `changes`: updates, then deletes, then inserts; an update
-/// that sets nothing is skipped. A value the engine can't bind is an error
+/// that sets nothing is skipped. Two or more deletes go by key in statements
+/// of up to [`DELETE_BATCH`] rows. A value the engine can't bind is an error
 /// before anything is sent.
 pub fn edit_plan(
     engine: Engine,
@@ -103,7 +110,22 @@ pub fn edit_plan(
     changes: &[RowChange],
 ) -> Result<EditPlan, BindError> {
     let mut steps = Vec::with_capacity(changes.len());
-    for i in edit_order(changes) {
+    let order = edit_order(changes);
+    let deletes: Vec<usize> = order.iter().copied().filter(|&i| matches!(changes[i], RowChange::Delete { .. })).collect();
+    let batched = deletes.len() > 1;
+    for i in order {
+        if batched && matches!(changes[i], RowChange::Delete { .. }) {
+            // All of them, where the first one falls.
+            if deletes.first() == Some(&i) {
+                for chunk in deletes.chunks(DELETE_BATCH) {
+                    let keys: Vec<&[Option<String>]> =
+                        chunk.iter().filter_map(|&c| if let RowChange::Delete { key } = &changes[c] { Some(key.as_slice()) } else { None }).collect();
+                    let statement = delete_batch(engine, target, columns, key_columns, &keys)?;
+                    steps.push(EditStep { change: chunk[0], rows: chunk.len(), verb: "DELETE", statement, row_key: Vec::new() });
+                }
+            }
+            continue;
+        }
         if let Some(mut statement) = edit_step(engine, target, columns, key_columns, &changes[i])? {
             let row_key = row_key(columns, key_columns, &changes[i]);
             // PostgreSQL says what key it gave the new row; MySQL and MariaDB
@@ -115,7 +137,7 @@ pub fn edit_plan(
                 statement.sql.push_str(" RETURNING ");
                 statement.sql.push_str(&names.join(", "));
             }
-            steps.push(EditStep { change: i, verb: changes[i].verb(), statement, row_key });
+            steps.push(EditStep { change: i, rows: 1, verb: changes[i].verb(), statement, row_key });
         }
     }
     let keys = key_columns.iter().map(|&k| column_bind(columns, k, None)).collect();
@@ -146,6 +168,53 @@ fn row_key(columns: &[EditColumn], key_columns: &[usize], change: &RowChange) ->
     }
 }
 
+/// Value `v` of column `i` as the next bind; its placeholder.
+fn placeholder(engine: Engine, columns: &[EditColumn], i: usize, v: Option<&str>, binds: &mut Vec<Bind>) -> Result<String, BindError> {
+    let d = engine.dialect();
+    let b = column_bind(columns, i, v.map(str::to_string));
+    d.check_bind(&b)?;
+    let p = d.placeholder(binds.len() + 1, &b);
+    binds.push(b);
+    Ok(p)
+}
+
+/// One DELETE of the rows with `keys`: `IN (…)` on a single key column,
+/// otherwise an OR of each row's key (also when a key holds NULL).
+fn delete_batch(
+    engine: Engine,
+    target: &TableRef,
+    columns: &[EditColumn],
+    key_columns: &[usize],
+    keys: &[&[Option<String>]],
+) -> Result<BoundStatement, BindError> {
+    let d = engine.dialect();
+    let name = |i: usize| columns.get(i).map(|c| d.quote_ident(&c.name)).unwrap_or_default();
+    let mut binds = Vec::new();
+    let single = key_columns.len() == 1 && keys.iter().all(|k| k.first().is_some_and(Option::is_some));
+    let w = if single {
+        let i = key_columns[0];
+        let mut list = Vec::with_capacity(keys.len());
+        for key in keys {
+            list.push(placeholder(engine, columns, i, key[0].as_deref(), &mut binds)?);
+        }
+        format!("{} IN ({})", name(i), list.join(", "))
+    } else {
+        let mut rows = Vec::with_capacity(keys.len());
+        for key in keys {
+            let mut parts = Vec::with_capacity(key.len());
+            for (&i, v) in key_columns.iter().zip(key.iter()) {
+                parts.push(match v {
+                    Some(v) => format!("{} = {}", name(i), placeholder(engine, columns, i, Some(v), &mut binds)?),
+                    None => format!("{} IS NULL", name(i)),
+                });
+            }
+            rows.push(format!("({})", parts.join(" AND ")));
+        }
+        rows.join(" OR ")
+    };
+    Ok(BoundStatement { sql: format!("DELETE FROM {} WHERE {w}", target.qualified(engine)), binds })
+}
+
 /// One change as a bound statement; `None` for an update that sets nothing.
 fn edit_step(
     engine: Engine,
@@ -156,22 +225,9 @@ fn edit_step(
 ) -> Result<Option<BoundStatement>, BindError> {
     let d = engine.dialect();
     let table = target.qualified(engine);
-    let col = |i: usize| columns.get(i);
-    let name = |i: usize| col(i).map(|c| d.quote_ident(&c.name)).unwrap_or_default();
+    let name = |i: usize| columns.get(i).map(|c| d.quote_ident(&c.name)).unwrap_or_default();
     let mut binds: Vec<Bind> = Vec::new();
-    let mut ph = |i: usize, v: Option<&str>, binds: &mut Vec<Bind>| -> Result<String, BindError> {
-        let c = col(i);
-        let b = Bind::new(
-            c.map(|c| c.name.clone()).unwrap_or_default(),
-            c.map(|c| c.type_name.clone()).unwrap_or_default(),
-            v.map(str::to_string),
-        )
-        .with_bind_type(c.and_then(|c| c.bind_type.clone()));
-        d.check_bind(&b)?;
-        let p = d.placeholder(binds.len() + 1, &b);
-        binds.push(b);
-        Ok(p)
-    };
+    let mut ph = |i: usize, v: Option<&str>, binds: &mut Vec<Bind>| placeholder(engine, columns, i, v, binds);
     let key_where = |key: &[Option<String>], binds: &mut Vec<Bind>, ph: &mut dyn FnMut(usize, Option<&str>, &mut Vec<Bind>) -> Result<String, BindError>| -> Result<String, BindError> {
         let mut parts = Vec::with_capacity(key.len());
         for (&i, v) in key_columns.iter().zip(key) {
@@ -391,6 +447,25 @@ mod tests {
         assert_eq!(p.literal_script(LiteralStyle::default()), "DELETE FROM T.T WHERE ID = 1;\nCOMMIT;");
         let empty = RowChange::Update { key: vec![Some("1".into())], values: vec![] };
         assert!(one(Engine::Postgres, &t, &cols, &[0], empty).is_none());
+    }
+
+    /// Many rows go by key in one statement, 1,000 at a time; a composite
+    /// key, or a NULL in one, as an OR of rows.
+    #[test]
+    fn deletes_are_batched_by_key() {
+        let t = TableRef::new("public", "orders");
+        let delete = |keys: &[&str]| RowChange::Delete { key: keys.iter().map(|k| (*k != "-").then(|| k.to_string())).collect() };
+        let p = plan(Engine::Postgres, &t, &columns(), &[0], &[delete(&["1"]), delete(&["2"])]);
+        assert_eq!(p.steps.len(), 1);
+        assert_eq!((p.steps[0].rows, p.steps[0].statement.sql.as_str()), (2, "DELETE FROM public.orders WHERE id IN ($1, $2)"));
+        let many: Vec<RowChange> = (0..2500).map(|i| delete(&[&i.to_string()])).collect();
+        let p = plan(Engine::Oracle, &t, &columns(), &[0], &many);
+        assert_eq!(p.steps.iter().map(|s| (s.change, s.rows)).collect::<Vec<_>>(), [(0, 1000), (1000, 1000), (2000, 500)]);
+        let p = plan(Engine::MySql, &t, &columns(), &[0, 4], &[delete(&["1", "a"]), delete(&["2", "-"])]);
+        assert_eq!(
+            p.steps[0].statement.sql,
+            "DELETE FROM `public`.`orders` WHERE (`id` = ? AND `placed_at` = ?) OR (`id` = ? AND `placed_at` IS NULL)"
+        );
     }
 
     #[test]

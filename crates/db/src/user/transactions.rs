@@ -14,6 +14,15 @@ use crate::bind::{Bind, BoundStatement};
 /// Each updated or inserted row's change and its whole key, if it is known.
 type SavedKeys = Vec<(usize, Option<Vec<Bind>>)>;
 
+/// What one step of an edit plan did.
+pub(super) struct StepDone {
+    /// The change and the row's key after it; `None` for a DELETE.
+    pub(super) saved: Option<(usize, Option<Vec<Bind>>)>,
+    /// An UPDATE that changed no row on an engine that counts changed rows:
+    /// the row is as asked already, or gone. Only a read of it can tell.
+    pub(super) unchanged: bool,
+}
+
 /// Why one step of an edit plan did not do what it was made to.
 pub(super) struct StepFailure {
     pub(super) error: String,
@@ -118,6 +127,12 @@ impl UserSession {
     /// Asks the session to end `txn`, then sends the statement. The caller
     /// holds the run lock.
     pub(super) async fn end_txn(&self, txn: TxnId, end: session::TxnEnd, origin: Origin) -> Result<(), TxnError> {
+        self.ask_to_end(txn, end)?;
+        self.send_end(txn, end, origin).await
+    }
+
+    /// Asks the session to end `txn`: `Ok` when the statement may be sent.
+    pub(super) fn ask_to_end(&self, txn: TxnId, end: session::TxnEnd) -> Result<(), TxnError> {
         let input = match end {
             session::TxnEnd::Commit => session::Input::Commit { txn },
             session::TxnEnd::Rollback(cause) => session::Input::Rollback { txn, cause },
@@ -129,24 +144,29 @@ impl UserSession {
         if applied.gone {
             return Err(TxnError::Gone);
         }
-        self.send_end(txn, end, origin).await
+        Ok(())
     }
 
     /// Sends the COMMIT / ROLLBACK that ends `txn`, once the session asked
     /// for it (a command above, or its automatic rollback).
     pub(crate) async fn send_end(&self, txn: TxnId, end: session::TxnEnd, origin: Origin) -> Result<(), TxnError> {
-        let stmt = match end {
-            session::TxnEnd::Commit => "COMMIT",
-            session::TxnEnd::Rollback(_) => "ROLLBACK",
-        };
-        let mut sink = stream::Sink::collect(0);
-        let r = self.exec(Stmt::from(stmt), &mut sink, origin, gate::Source::Internal, session::Purpose::End { txn, end }).await;
+        let r = self.exec_end(txn, end, origin).await;
         match r.outcome {
             StreamOutcome::Unknown(_) if matches!(end, session::TxnEnd::Commit) => Err(TxnError::Failed(COMMIT_UNKNOWN.into())),
             StreamOutcome::Error(e) | StreamOutcome::Unknown(e) => Err(TxnError::Failed(e)),
             _ if r.end_gone => Err(TxnError::Gone),
             _ => Ok(()),
         }
+    }
+
+    /// The COMMIT / ROLLBACK of `txn` itself, with what became of it.
+    pub(super) async fn exec_end(&self, txn: TxnId, end: session::TxnEnd, origin: Origin) -> Executed {
+        let stmt = match end {
+            session::TxnEnd::Commit => "COMMIT",
+            session::TxnEnd::Rollback(_) => "ROLLBACK",
+        };
+        let mut sink = stream::Sink::collect(0);
+        self.exec(Stmt::from(stmt), &mut sink, origin, gate::Source::Internal, session::Purpose::End { txn, end }).await
     }
 
     /// Runs `plan` (the one the Review dialog showed) in one transaction of
@@ -272,7 +292,7 @@ impl UserSession {
         }
         for step in &plan.steps {
             match self.run_edit_step(plan, step, auto.as_deref()).await {
-                Ok(key) => keys.extend(key),
+                Ok(done) => keys.extend(done.saved),
                 Err(failed) => {
                     self.roll_back_failed_apply().await;
                     anyhow::bail!(failed.error);
@@ -311,26 +331,24 @@ impl UserSession {
         (result, insert_id)
     }
 
-    /// Runs step `step` of `plan` and checks it changed its one row: the
-    /// change and the row's key after it (`None` for a DELETE). `auto`:
-    /// MySQL's AUTO_INCREMENT column.
-    pub(super) async fn run_edit_step(
-        &self,
-        plan: &sql::EditPlan,
-        step: &sql::EditStep,
-        auto: Option<&str>,
-    ) -> Result<Option<(usize, Option<Vec<Bind>>)>, StepFailure> {
+    /// Runs step `step` of `plan` and checks it changed its row (a batched
+    /// DELETE: its rows). `auto`: MySQL's AUTO_INCREMENT column.
+    pub(super) async fn run_edit_step(&self, plan: &sql::EditPlan, step: &sql::EditStep, auto: Option<&str>) -> Result<StepDone, StepFailure> {
         let caps = plan.engine.capabilities();
         // A RETURNING insert answers with its one row.
         let (result, insert_id) = self.run_bound(&step.statement, 1).await;
         let lost = matches!(result.outcome, Outcome::Unknown(_)) || matches!(result.error_kind, Some(ErrorKind::SessionLost | ErrorKind::OutcomeUnknown));
         let mut row_key = step.row_key.clone();
+        let unchanged = step.verb == "UPDATE" && caps.counts_changed_rows && matches!(result.outcome, Outcome::Affected(0));
         let problem = match result.outcome {
             Outcome::Error(e) | Outcome::Unknown(e) => Some(e),
             Outcome::Affected(n) => match step.verb {
                 "INSERT" => None,
                 "UPDATE" if n == 0 && caps.counts_changed_rows => None,
-                _ if n == 1 => None,
+                _ if n == step.rows as u64 => None,
+                verb if step.rows > 1 => {
+                    Some(format!("{verb} matched {n} rows instead of {}: some were changed or deleted since they were fetched.", step.rows))
+                }
                 verb if n == 0 => Some(format!("{verb} matched no row: it was changed or deleted since it was fetched.")),
                 verb => Some(format!("{verb} matched {n} rows instead of one.")),
             },
@@ -351,7 +369,7 @@ impl UserSession {
                 }
             }
         }
-        Ok((step.verb != "DELETE").then(|| (step.change, row_key.into_iter().collect())))
+        Ok(StepDone { saved: (step.verb != "DELETE").then(|| (step.change, row_key.into_iter().collect())), unchanged })
     }
 
     async fn roll_back_failed_apply(&self) {
