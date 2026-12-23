@@ -17,7 +17,7 @@ use std::collections::{BTreeMap, HashMap, HashSet, VecDeque};
 use std::rc::Rc;
 use std::time::Instant;
 
-use gpui_kit::{App, Context, EntityId, FocusHandle, ScrollHandle, Subscription};
+use gpui_kit::{App, Context, EntityId, FocusHandle, ScrollHandle, SharedString, Subscription};
 use jnana_activity::groups::Own;
 use jnana_connections::{LogEvent, StatementLog};
 use jnana_db::{ActivityEntry, Engine, Origin, TxnId};
@@ -49,6 +49,42 @@ pub(super) struct KeptResult {
     pub(super) total: usize,
 }
 
+/// What a statement's block and menu say that takes work to make: made once
+/// (an entry never changes) and shared by every draw.
+pub(super) struct BlockText {
+    pub(super) sql: SharedString,
+    pub(super) name: Option<SharedString>,
+    /// The statement as "Copy statement" writes it.
+    pub(super) copied: SharedString,
+    /// A bound statement written with its values.
+    pub(super) literal: Option<SharedString>,
+}
+
+/// A kept result's words, made once (kept rows never change).
+#[derive(Default)]
+pub(super) struct ResultText {
+    /// The grid's spoken name, with the rows shown and whether the grid was
+    /// there.
+    pub(super) said: Option<(usize, bool, SharedString)>,
+    /// Raw: that many first rows as a text table's lines.
+    pub(super) raw: Option<(usize, Rc<[SharedString]>)>,
+}
+
+/// What drawing Activity has cost, for the headless tests of scrolling.
+#[cfg(test)]
+#[derive(Default)]
+pub(super) struct Work {
+    /// Statements coloured since the tab opened.
+    pub(super) styled: std::cell::Cell<usize>,
+    /// Blocks built in full by the last draw.
+    pub(super) built: usize,
+    /// Time spent in `render_log` since the tab opened.
+    pub(super) spent: std::time::Duration,
+    /// Draws of the tab itself, and the time its own `render` took.
+    pub(super) tabs: usize,
+    pub(super) tab_spent: std::time::Duration,
+}
+
 /// A result waiting for its log entry to be read.
 struct Pending {
     /// The log's last entry before its run.
@@ -77,7 +113,43 @@ pub(super) enum Block<'a> {
     Unsent { row: &'a NotSentRow, current: Option<usize> },
 }
 
-impl Block<'_> {
+impl<'a> Block<'a> {
+    /// The blocks, oldest first: the entries, the tab's rows among them by
+    /// where each was written, and, unless shown, runs of Jnana's own
+    /// statements folded into one by what they are (a failed or cancelled
+    /// one is never folded). Of the log's fields alone, so a draw can change
+    /// the others while it holds the list.
+    pub(super) fn list(
+        entries: &'a VecDeque<ActivityEntry>,
+        past: &'a VecDeque<NotSentRow>,
+        reads_open: &HashSet<u64>,
+        current: &'a [NotSentRow],
+        show_reads: bool,
+    ) -> Vec<Block<'a>> {
+        let mut rows: Vec<(&NotSentRow, Option<usize>)> =
+            past.iter().map(|r| (r, None)).chain(current.iter().enumerate().map(|(ix, r)| (r, Some(ix)))).collect();
+        // Stable: rows added at the same point keep the tab's order.
+        rows.sort_by_key(|(r, _)| r.anchor);
+        let mut rows = rows.into_iter().peekable();
+        let mut out: Vec<Block<'a>> = Vec::new();
+        let folds = |e: &ActivityEntry| !show_reads && e.origin == Origin::Internal && e.status.is_ok();
+        for e in entries {
+            while let Some((row, current)) = rows.next_if(|(r, _)| r.anchor < e.seq) {
+                out.push(Block::Unsent { row, current });
+            }
+            if folds(e) && !reads_open.contains(&e.seq) {
+                match out.last_mut() {
+                    Some(Block::Reads(list)) if Own::heading_for(list[0]) == Own::heading_for(e) => list.push(e),
+                    _ => out.push(Block::Reads(vec![e])),
+                }
+            } else {
+                out.push(Block::Entry(e));
+            }
+        }
+        out.extend(rows.map(|(row, current)| Block::Unsent { row, current }));
+        out
+    }
+
     pub(super) fn key(&self) -> Key {
         match self {
             Block::Entry(e) => Key::Entry(e.seq),
@@ -140,10 +212,20 @@ impl QueryTab {
     }
 }
 
+/// The tab row's last count of the blocks, and what it was counted from.
+struct Count {
+    /// The entries' number and ends; the earlier rows' number, the folds
+    /// opened, whether reads show, and how many blocks were seen.
+    of: ((usize, Option<u64>, Option<u64>), (usize, usize, bool, usize)),
+    past: Option<NotSentRow>,
+    current: Vec<NotSentRow>,
+    said: (usize, bool),
+}
+
 /// The state of a tab's Activity.
 pub(super) struct TabLog {
     /// Oldest first.
-    entries: VecDeque<ActivityEntry>,
+    pub(super) entries: VecDeque<ActivityEntry>,
     /// The last log entry read.
     cursor: u64,
     /// The log's last entry when the current run began.
@@ -163,7 +245,13 @@ pub(super) struct TabLog {
     /// Folds of Jnana's own statements the user opened, by their first one.
     pub(super) reads_open: HashSet<u64>,
     /// Unsent rows of earlier runs.
-    past: VecDeque<NotSentRow>,
+    pub(super) past: VecDeque<NotSentRow>,
+    count: Option<Count>,
+    /// Each drawn statement's and result's words, by entry.
+    pub(super) texts: RefCell<HashMap<u64, Rc<BlockText>>>,
+    pub(super) words: RefCell<HashMap<u64, ResultText>>,
+    #[cfg(test)]
+    pub(super) work: Work,
     pub(super) selected: Option<Key>,
     pub(super) focus: FocusHandle,
     pub(super) scroll: ScrollHandle,
@@ -182,7 +270,7 @@ pub(super) struct TabLog {
     pub(super) measured: HashSet<Key>,
     /// Each statement's colours and whether it only reads, made once per
     /// text, engine and theme (the first field is the theme's).
-    pub(super) styles: RefCell<(usize, HashMap<(Engine, String), (Rc<Styles>, bool)>)>,
+    pub(super) styles: RefCell<(usize, HashMap<(Engine, SharedString), (Rc<Styles>, bool)>)>,
     /// Grids made since the tab opened: a second look makes none.
     pub(super) mounts: usize,
     /// When Activity was last brought forward, until its frame is drawn
@@ -223,6 +311,11 @@ impl TabLog {
             raw: HashSet::new(),
             reads_open: HashSet::new(),
             past: VecDeque::new(),
+            count: None,
+            texts: Default::default(),
+            words: Default::default(),
+            #[cfg(test)]
+            work: Default::default(),
             selected: None,
             focus: cx.focus_handle(),
             scroll: ScrollHandle::new(),
@@ -248,6 +341,9 @@ impl TabLog {
         self.results.clear();
         self.grids.clear();
         self.past.clear();
+        self.count = None;
+        self.texts.borrow_mut().clear();
+        self.words.borrow_mut().clear();
         self.items.clear();
         self.seen.borrow_mut().clear();
         self.measured.clear();
@@ -284,28 +380,7 @@ impl TabLog {
     /// happened, Jnana's own statements folded unless `show_reads` (a failed
     /// one is never folded).
     pub(super) fn blocks<'a>(&'a self, current: &'a [NotSentRow], show_reads: bool) -> Vec<Block<'a>> {
-        let mut rows: Vec<(&NotSentRow, Option<usize>)> =
-            self.past.iter().map(|r| (r, None)).chain(current.iter().enumerate().map(|(ix, r)| (r, Some(ix)))).collect();
-        // Stable: rows added at the same point keep the tab's order.
-        rows.sort_by_key(|(r, _)| r.anchor);
-        let mut rows = rows.into_iter().peekable();
-        let mut out: Vec<Block<'a>> = Vec::new();
-        let folds = |e: &ActivityEntry| !show_reads && e.origin == Origin::Internal && e.status.is_ok();
-        for e in &self.entries {
-            while let Some((row, current)) = rows.next_if(|(r, _)| r.anchor < e.seq) {
-                out.push(Block::Unsent { row, current });
-            }
-            if folds(e) && !self.reads_open.contains(&e.seq) {
-                match out.last_mut() {
-                    Some(Block::Reads(list)) if Own::heading_for(list[0]) == Own::heading_for(e) => list.push(e),
-                    _ => out.push(Block::Reads(vec![e])),
-                }
-            } else {
-                out.push(Block::Entry(e));
-            }
-        }
-        out.extend(rows.map(|(row, current)| Block::Unsent { row, current }));
-        out
+        Block::list(&self.entries, &self.past, &self.reads_open, current, show_reads)
     }
 
     fn resolve(&mut self) {
@@ -325,6 +400,7 @@ impl TabLog {
         while self.results.len() > KEPT_RESULTS {
             if let Some((seq, _)) = self.results.pop_first() {
                 self.grids.remove(&seq);
+                self.words.borrow_mut().remove(&seq);
             }
         }
     }
@@ -369,11 +445,14 @@ impl QueryTab {
         let Some(log) = StatementLog::try_global(cx) else { return };
         let log = log.read(cx).activity().clone();
         let tag = self.activity_tag();
-        let fresh = log.since(self.log.cursor);
+        let fresh: Vec<ActivityEntry> = log.since(self.log.cursor).into_iter().filter(|e| e.tab == Some(tag)).collect();
         self.log.cursor = log.last_seq();
-        self.log.entries.extend(fresh.into_iter().filter(|e| e.tab == Some(tag)));
+        self.colour_logged(&fresh, cx);
+        self.log.entries.extend(fresh);
         while self.log.entries.len() > KEPT_ENTRIES {
-            self.log.entries.pop_front();
+            if let Some(old) = self.log.entries.pop_front() {
+                self.log.texts.borrow_mut().remove(&old.seq);
+            }
         }
         self.log.resolve();
     }
@@ -398,12 +477,28 @@ impl QueryTab {
     pub(super) fn log_count(&mut self, seen: usize, cx: &App) -> (usize, bool) {
         self.sync_log(cx);
         let show_reads = jnana_ui::AppPrefs::global(cx).is_show_internal();
-        let blocks = self.log.blocks(&self.not_sent, show_reads);
+        // Kept: the tab row asks on every draw of the tab.
+        let log = &self.log;
+        let of = (
+            (log.entries.len(), log.entries.front().map(|e| e.seq), log.entries.back().map(|e| e.seq)),
+            (log.past.len(), log.reads_open.len(), show_reads, seen),
+        );
+        if let Some(count) = &log.count
+            && count.of == of
+            && count.past.as_ref() == log.past.back()
+            && count.current == self.not_sent
+        {
+            return count.said;
+        }
+        let blocks = log.blocks(&self.not_sent, show_reads);
         let bad = blocks.iter().skip(seen).any(|block| match block {
             Block::Entry(e) => !e.status.is_ok(),
             Block::Unsent { row, .. } => !matches!(row.tone, NoteTone::Info),
             Block::Reads(_) => false,
         });
-        (blocks.len(), bad)
+        let said = (blocks.len(), bad);
+        drop(blocks);
+        self.log.count = Some(Count { of, past: self.log.past.back().cloned(), current: self.not_sent.clone(), said });
+        said
     }
 }

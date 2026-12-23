@@ -2671,6 +2671,266 @@ mod query_results {
         eprintln!("  the grids drawn {} times in {FRAMES} keys", crate::grid_view::draws() - before);
     }
 
+    /// The `i`th logged statement of the scrolling tests.
+    fn ordered(i: usize) -> String {
+        format!("SELECT id, name, total, status, city, created_at\nFROM orders\nWHERE id > {i}\nORDER BY id;")
+    }
+
+    /// Forty statements over some three hundred lines.
+    fn script() -> String {
+        (0..40).map(|i| format!("-- report {i}\nSELECT o.id, o.total,\n       c.name, c.city\nFROM orders o\nJOIN customers c ON c.id = o.customer_id\nWHERE o.id > {i}\nORDER BY o.id;\n\n")).collect()
+    }
+
+    /// Twenty rows of six columns.
+    fn page() -> (Vec<jnana_db::Column>, Vec<Option<Box<str>>>) {
+        ((1..=6).map(|c| jnana_db::Column::new(format!("column_{c}"), "text")).collect(), vec![Some("a value here".into()); 120])
+    }
+
+    /// `n` statements of the user's in the tab's log, the newest fifty with
+    /// their rows (as many as a tab keeps).
+    fn log_statements(tab: &Entity<QueryTab>, vcx: &mut VisualTestContext, n: usize) -> Vec<u64> {
+        let tag = tab.read_with(vcx, |t, _| t.activity_tag());
+        let seqs: Vec<u64> = vcx.update(|_, cx| {
+            let log = jnana_connections::StatementLog::try_global(cx).expect("the statement log");
+            (0..n)
+                .map(|i| {
+                    let entry = jnana_db::ActivityEntry { sql: ordered(i), origin: jnana_db::Origin::User, engine: Some(Engine::Postgres), tab: Some(tag), ..Default::default() };
+                    log.read(cx).activity().push(entry)
+                })
+                .collect()
+        });
+        tab.update(vcx, |t, _| {
+            for seq in seqs.iter().skip(n.saturating_sub(50)) {
+                let (columns, cells) = page();
+                t.log.results.insert(*seq, crate::tab::log::KeptResult { columns, cells, total: 20 });
+            }
+        });
+        seqs
+    }
+
+    /// Frames until every one of `n` blocks has been built once.
+    fn settle_log(tab: &Entity<QueryTab>, vcx: &mut VisualTestContext, n: usize) {
+        for _ in 0..40 {
+            settle(tab, vcx);
+            if tab.read_with(vcx, |t, _| t.log.measured.len()) >= n {
+                break;
+            }
+        }
+        assert!(tab.read_with(vcx, |t, _| t.log.measured.len()) >= n, "every block has its height");
+    }
+
+    /// One wheel step at `at`, and the frame a platform would bring after it.
+    /// No `render_frame`: it would redraw everything.
+    fn wheel(vcx: &mut VisualTestContext, at: gpui_kit::Point<gpui_kit::Pixels>, by: f32) {
+        let delta = gpui_kit::ScrollDelta::Pixels(gpui_kit::point(gpui_kit::px(0.), gpui_kit::px(by)));
+        vcx.simulate_event(gpui_kit::ScrollWheelEvent { position: at, delta, ..Default::default() });
+        vcx.update(|window, cx| window.simulate_next_frame(cx));
+        vcx.run_until_parked();
+    }
+
+    /// The log's scroll offset and how far it can go, in pixels.
+    fn log_offset(tab: &Entity<QueryTab>, vcx: &VisualTestContext) -> (f32, f32) {
+        tab.read_with(vcx, |t, _| (f32::from(t.log.scroll.offset().y), f32::from(t.log.scroll.max_offset().y)))
+    }
+
+    /// A hundred wheel steps from the foot to the top and a hundred back,
+    /// each timed (median and worst, in ms). Fails unless the wheel moved
+    /// what `offset` reads all the way both times.
+    fn time_wheel(vcx: &mut VisualTestContext, at: gpui_kit::Point<gpui_kit::Pixels>, offset: &dyn Fn(&mut VisualTestContext) -> f32) -> (f64, f64) {
+        vcx.simulate_mouse_move(at, None, gpui_kit::Modifiers::default());
+        let foot = offset(vcx);
+        assert!(foot < -50., "there is something to scroll: {foot}");
+        let step = -foot / 100.;
+        let mut times = Vec::new();
+        for (by, end) in [(step, 0.), (-step, foot)] {
+            for _ in 0..100 {
+                let began = std::time::Instant::now();
+                wheel(vcx, at, by);
+                times.push(began.elapsed().as_secs_f64() * 1000.);
+            }
+            let now = offset(vcx);
+            assert!((now - end).abs() < -foot / 10., "the wheel moved the view: at {now}, wanted {end}");
+        }
+        times.sort_by(f64::total_cmp);
+        (times[times.len() / 2], times[times.len() - 1])
+    }
+
+    /// What a wheel step costs over a long Activity and over a Terminal tab
+    /// with the same statements. No real text shaping or GPU here, so
+    /// compare the lines with each other, don't quote them.
+    ///
+    /// cargo test -p jnana-query time_scrolling -- --ignored --nocapture
+    #[gpui_kit::test]
+    #[ignore = "a timing, read by eye"]
+    fn time_scrolling_a_long_activity(cx: &mut TestAppContext) {
+        use jnana_db::{Gated, Outcome, ResultSet, StatementResult};
+        use jnana_terminal::TerminalTab;
+
+        /// What differs from the plain case: a 300-line script, five rows
+        /// a result, the output under the editor.
+        #[derive(Clone, Copy, PartialEq)]
+        enum Variant {
+            Plain,
+            Maximized,
+            OneLineFile,
+            AllRows,
+            Raw,
+            NoResults,
+        }
+
+        setup(cx);
+        cx.executor().allow_parking();
+        cx.update(|cx| {
+            jnana_terminal::init(cx);
+            jnana_terminal::grid_host::ResultGridFactory::new(crate::mounted_grid).install(cx);
+        });
+        for n in [10, 64] {
+            for (what, variant) in [
+                ("Activity under a 300-line script", Variant::Plain),
+                ("Activity, output maximized (no editor)", Variant::Maximized),
+                ("Activity under a one-line file", Variant::OneLineFile),
+                ("Activity, all 20 rows shown", Variant::AllRows),
+                ("Activity, every result Raw", Variant::Raw),
+                ("Activity, no results", Variant::NoResults),
+            ] {
+                let text = if variant == Variant::OneLineFile { FILE.to_string() } else { script() };
+                let (view, pane, mut vcx) = beside(cx, move |window, cx| cx.new(|cx| QueryTab::new(None, text.into(), false, window, cx)).into());
+                let tab = view.downcast::<QueryTab>().ok().expect("the query tab");
+                let seqs = log_statements(&tab, &mut vcx, n);
+                tab.update_in(&mut vcx, |t, window, cx| {
+                    match variant {
+                        Variant::AllRows => t.log.opened.extend(seqs.iter().copied()),
+                        Variant::Raw => t.log.raw.extend(seqs.iter().copied()),
+                        Variant::NoResults => t.log.results.clear(),
+                        Variant::Maximized => t.toggle_maximize_output(cx),
+                        Variant::Plain | Variant::OneLineFile => {}
+                    }
+                    t.show_activity(window, cx);
+                });
+                settle_log(&tab, &mut vcx, n);
+                let at = tab.read_with(&vcx, |t, _| t.log.scroll.bounds().center());
+                let counts = |vcx: &VisualTestContext| {
+                    let window = pane.read_with(vcx, |p, _| p.renders);
+                    let grids = crate::grid_view::draws();
+                    let logs = log_renders(&tab, vcx);
+                    tab.read_with(vcx, |t, _| (window, t.log.work.tabs, logs, grids, t.log.work.tab_spent, t.log.work.spent))
+                };
+                let before = counts(&vcx);
+                let (median, worst) = time_wheel(&mut vcx, at, &|vcx| log_offset(&tab, vcx).0);
+                let after = counts(&vcx);
+                let built = tab.read_with(&vcx, |t, _| t.log.work.built);
+                let per = |n: usize| n as f64 / 200.;
+                eprintln!("{n} statements, {what}: median {median:.2} ms a step, worst {worst:.2} ms");
+                eprintln!(
+                    "    a step draws the window {:.2} times, the tab {:.2}, the log {:.2}, grids {:.2}; the tab's render {:.3} ms, render_log {:.3} ms; {built} blocks built",
+                    per(after.0 - before.0),
+                    per(after.1 - before.1),
+                    per(after.2 - before.2),
+                    per(after.3 - before.3),
+                    (after.4 - before.4).as_secs_f64() * 5.,
+                    (after.5 - before.5).as_secs_f64() * 5.,
+                );
+            }
+
+            let (view, pane, mut vcx) = beside(cx, |window, cx| cx.new(|cx| TerminalTab::new(Uuid::new_v4(), Uuid::new_v4(), true, window, cx)).into());
+            let terminal = view.downcast::<TerminalTab>().ok().expect("the terminal");
+            terminal.update(&mut vcx, |t, _| {
+                t.simulate(std::rc::Rc::new(|text: &str| {
+                    let (columns, cells) = page();
+                    Some(Gated::Ran(StatementResult {
+                        sql: text.into(),
+                        outcome: Outcome::Rows(ResultSet { columns, cells, truncated: false }),
+                        elapsed: Duration::ZERO,
+                        error_kind: None,
+                        note: None,
+                        kind: jnana_db::StatementKind::Read,
+                        warnings: 0,
+                        sent: None,
+                    }))
+                }))
+            });
+            for i in 0..n {
+                terminal.update_in(&mut vcx, |t, window, cx| t.submit(&ordered(i), window, cx));
+                vcx.run_until_parked();
+            }
+            for _ in 0..20 {
+                vcx.update(|window, cx| {
+                    window.render_frame(cx);
+                    window.simulate_next_frame(cx);
+                });
+                vcx.run_until_parked();
+            }
+            // The left half of the window is the Terminal's.
+            let at = vcx.update(|window, _| gpui_kit::point(window.viewport_size().width * 0.25, window.viewport_size().height * 0.5));
+            let (frames, grids) = (pane.read_with(&vcx, |p, _| p.renders), crate::grid_view::draws());
+            let (median, worst) = time_wheel(&mut vcx, at, &|vcx| terminal.read_with(vcx, |t, _| f32::from(t.scroll_offsets_for_test(0).0.y)));
+            eprintln!("{n} statements, Terminal tab (10 rows a result): median {median:.2} ms a step, worst {worst:.2} ms");
+            eprintln!(
+                "    a step draws the window {:.2} times, grids {:.2}",
+                (pane.read_with(&vcx, |p, _| p.renders) - frames) as f64 / 200.,
+                (crate::grid_view::draws() - grids) as f64 / 200.,
+            );
+        }
+
+        // What the build before 861fed50 did besides, for every block it
+        // drew, every frame.
+        let theme = cx.update(|cx| {
+            use gpui_kit::component::ActiveTheme as _;
+            cx.theme().highlight_theme.clone()
+        });
+        let sql = ordered(1);
+        let began = std::time::Instant::now();
+        for _ in 0..20 {
+            let mut highlighter = gpui_kit::component::highlighter::SyntaxHighlighter::new("sql");
+            highlighter.update(None, &gpui_kit::component::input::Rope::from(sql.as_str()), None);
+            std::hint::black_box(highlighter.styles(&(0..sql.len()), &*theme));
+        }
+        let each = began.elapsed().as_secs_f64() * 1000. / 20.;
+        eprintln!("a new highlighter and one statement: {each:.2} ms; for 10 blocks drawn, {:.1} ms a frame", each * 10.);
+    }
+
+    /// Scrolling a long Activity highlights no statement again, mounts no
+    /// grid it already had and builds only the blocks near the view.
+    #[gpui_kit::test]
+    fn scrolling_a_long_activity_repeats_no_work(cx: &mut TestAppContext) {
+        const N: usize = 60;
+        let (tab, mut vcx) = file_tab(cx);
+        vcx.update(|_, cx| jnana_terminal::init(cx));
+        log_statements(&tab, &mut vcx, N);
+        tab.update_in(&mut vcx, |t, window, cx| t.show_activity(window, cx));
+        settle_log(&tab, &mut vcx, N);
+        let at = tab.read_with(&vcx, |t, _| t.log.scroll.bounds().center());
+        vcx.simulate_mouse_move(at, None, gpui_kit::Modifiers::default());
+
+        // To the top and back; the most blocks any draw built.
+        let pass = |vcx: &mut VisualTestContext| {
+            let mut most = 0;
+            for by in [150., -150.] {
+                for _ in 0..600 {
+                    let (offset, max) = log_offset(&tab, vcx);
+                    if (by > 0. && offset >= -1.) || (by < 0. && offset <= 1. - max) {
+                        break;
+                    }
+                    wheel(vcx, at, by);
+                    most = most.max(tab.read_with(vcx, |t, _| t.log.work.built));
+                }
+                let (offset, max) = log_offset(&tab, vcx);
+                assert!(if by > 0. { offset >= -1. } else { offset <= 1. - max }, "the wheel reaches the end: {offset} of {max}");
+            }
+            most
+        };
+        let work = |vcx: &VisualTestContext| tab.read_with(vcx, |t, _| (t.log.work.styled.get(), t.log.mounts, t.log.grids.len()));
+
+        let drawn = log_renders(&tab, &vcx);
+        pass(&mut vcx);
+        assert!(log_renders(&tab, &vcx) > drawn, "the wheel draws the log");
+        let first = work(&vcx);
+        assert_eq!(first, (N, 50, 50), "each statement coloured once, and each kept result's grid made once");
+        let most = pass(&mut vcx);
+        assert_eq!(work(&vcx), first, "a second look colours and mounts nothing");
+        assert!(most > 0 && most <= N / 2, "only blocks near the view are built: {most} of {N}");
+    }
+
     /// A long log draws only what is near the view and makes only the grids
     /// shown there; no block on screen is a blank; and it follows new
     /// blocks only from its foot.

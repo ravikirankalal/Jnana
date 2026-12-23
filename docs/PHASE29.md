@@ -83,6 +83,21 @@ frame with its box held. Grids and statement colours are kept across tab
 switches. A first look builds the newest 16 blocks and measures the older
 ones eight a frame. `JNANA_TIMING=1` logs the switch and every draw.
 
+A draw builds the block list once, and works only for blocks near the view:
+each statement's words (its text, the bound values written out, the grid's
+spoken name, a Raw result's lines) are made once and kept with the entry, a
+height is guessed only for a block never built, and the tab row keeps its
+count of the blocks until what it counts changes. New statements of the
+user's and the agent's are coloured as they are logged, the newest sixteen of
+a batch, so the switch to Activity finds them made. `JNANA_TIMING=1` also logs
+the whole frame, from the tab's render to after its paint.
+
+A wheel step draws more than the log: gpui marks a scrolled view's parents
+dirty, so the query tab around it (the editor, its gutter, the toolbar and the
+result tabs) is drawn again. `time_scrolling_a_long_activity` (ignored, in
+`tab/ui_tests.rs`) measures that share; `scrolling_a_long_activity_repeats_no_work`
+pins that a scroll repeats no work.
+
 gpui draws the whole window for a notify or hover anywhere in it, so Activity
 is its own view, embedded cached (`query/src/tab/log_view.rs`): a frame
 provoked elsewhere reuses what it drew, the tab's own editor included: on a

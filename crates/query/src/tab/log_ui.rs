@@ -24,7 +24,7 @@ use gpui_kit::component::scroll::Scrollbar;
 use gpui_kit::component::{ActiveTheme as _, Sizable as _, h_flex, v_flex};
 use gpui_kit::prelude::FluentBuilder as _;
 use gpui_kit::{
-    AnyElement, AppContext as _, ClipboardItem, Context, DismissEvent, Entity, Focusable as _, InteractiveElement as _, IntoElement, ParentElement as _, Pixels, SharedString,
+    AnyElement, App, AppContext as _, ClipboardItem, Context, DismissEvent, Entity, Focusable as _, InteractiveElement as _, IntoElement, ParentElement as _, Pixels, SharedString,
     StatefulInteractiveElement as _, Styled as _, Subscription, Window, div, px, rems,
 };
 use jnana_activity::OpenActivityQuery;
@@ -37,7 +37,7 @@ use jnana_ui::sql_hl::Styles;
 use jnana_ui::system::{AgentTrigger, LogActor, LogBlock, MarkKind, NoteTone, RowReveal, TxnEnding, WhoMark, follows, offscreen_spacers, spacer};
 use jnana_ui::{AppIcon, AppPrefs, IconButton};
 
-use super::log::{Block, KEPT_ENTRIES, KEPT_ROWS, Key, KeptResult};
+use super::log::{Block, BlockText, KEPT_ENTRIES, KEPT_ROWS, Key, KeptResult};
 use super::not_sent::{NotSentRow, RowKind};
 use super::{OpenMenu, QueryTab, empty_state};
 use crate::formats::{FormatOptions, ResultRows, TextFormat};
@@ -57,7 +57,7 @@ const SCREEN: usize = 5;
 const BACKFILL: usize = 8;
 
 /// Whether `JNANA_TIMING` is set.
-fn timing_on() -> bool {
+pub(super) fn timing_on() -> bool {
     static ON: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
     *ON.get_or_init(|| std::env::var_os("JNANA_TIMING").is_some_and(|v| !v.is_empty()))
 }
@@ -104,33 +104,23 @@ impl QueryTab {
         Some(f32::from(view.top() - (b.bottom() + shift)).max(f32::from(b.top() + shift - view.bottom())).max(0.))
     }
 
-    /// Makes every grid on screen now, and the first few of the others
-    /// (`wanted`: on screen or not, and the entry); the rest come in the
-    /// frames that follow.
-    fn mount_log_grids(&mut self, wanted: Vec<(bool, u64)>, window: &mut Window, cx: &mut Context<Self>) {
-        let mut others = 0;
-        for (shown, seq) in wanted {
-            if !shown {
-                others += 1;
-                if others > GRIDS_PER_FRAME {
-                    self.log.refit.set(true);
-                    continue;
-                }
+    /// Colours new statements as they are logged, so the switch to Activity
+    /// finds them made (the first also compiles the highlighter). The newest
+    /// screenful alone: a long script's others are coloured when drawn.
+    pub(super) fn colour_logged(&self, fresh: &[ActivityEntry], cx: &App) {
+        let engine = self.engine(cx);
+        for e in fresh.iter().rev().filter(|e| e.origin != Origin::Internal).take(TAIL) {
+            if let Some(engine) = e.engine.or(engine) {
+                self.log_styles(&self.block_text(e).sql, engine, cx);
             }
-            let Some(r) = self.log.results.get(&seq) else { continue };
-            let rows = REVEAL.drawn(self.log.opened.contains(&seq)).min(r.cells.len() / r.columns.len());
-            let rows = ResultSet { columns: r.columns.clone(), cells: r.cells[..rows * r.columns.len()].to_vec(), truncated: false };
-            let grid = crate::mounted_grid(rows, window, cx);
-            self.log.grids.insert(seq, grid);
-            self.log.mounts += 1;
         }
     }
 
     /// `sql`'s colours and whether it only reads, made once.
-    fn log_styles(&self, sql: &str, engine: Engine, cx: &Context<Self>) -> (Rc<Styles>, bool) {
+    fn log_styles(&self, sql: &SharedString, engine: Engine, cx: &App) -> (Rc<Styles>, bool) {
         let theme = cx.theme();
         let themed = Arc::as_ptr(&theme.highlight_theme) as *const () as usize;
-        let key = (engine, sql.to_string());
+        let key = (engine, sql.clone());
         let mut cache = self.log.styles.borrow_mut();
         if cache.0 != themed || cache.1.len() > 2 * KEPT_ENTRIES {
             *cache = (themed, Default::default());
@@ -139,6 +129,8 @@ impl QueryTab {
             .1
             .entry(key)
             .or_insert_with(|| {
+                #[cfg(test)]
+                self.log.work.styled.set(self.log.work.styled.get() + 1);
                 let styles = Rc::new(jnana_terminal::statement_styles(sql, engine, theme));
                 (styles, engine.dialect().statement_kind(sql) == crate::StatementKind::Read)
             })
@@ -150,6 +142,53 @@ impl QueryTab {
         let result = self.log.results.get(&seq).filter(|r| !r.columns.is_empty())?;
         let options = FormatOptions { header: self.copy_header, ..FormatOptions::default() };
         Some(text_of(result, result.cells.len() / result.columns.len(), self.copy_format, &options))
+    }
+
+    /// An entry's words for its block and menu, made the first time.
+    fn block_text(&self, e: &ActivityEntry) -> Rc<BlockText> {
+        let mut texts = self.log.texts.borrow_mut();
+        let text = texts.entry(e.seq).or_insert_with(|| {
+            Rc::new(BlockText {
+                sql: e.sql.clone().into(),
+                name: e.name.clone().map(SharedString::from),
+                copied: e.copied_sql().into(),
+                literal: e.literal_sql().map(SharedString::from),
+            })
+        });
+        text.clone()
+    }
+
+    /// The grid's spoken name for `shown` rows, made when they change.
+    fn grid_said(&self, seq: u64, result: &KeptResult, shown: usize, there: bool) -> SharedString {
+        let mut words = self.log.words.borrow_mut();
+        let kept = words.entry(seq).or_default();
+        if let Some((rows, made, said)) = &kept.said
+            && (*rows, *made) == (shown, there)
+        {
+            return said.clone();
+        }
+        let total = result.total;
+        let what = if shown < total { format!("first {shown} of {total} rows") } else { format!("{total} row{}", if total == 1 { "" } else { "s" }) };
+        let names = result.columns.iter().map(|c| c.name.to_string()).collect::<Vec<_>>().join(", ");
+        let loading = if there { "" } else { " loading" };
+        let said = SharedString::from(format!("Result grid{loading}, {what}, columns {names}"));
+        kept.said = Some((shown, there, said.clone()));
+        said
+    }
+
+    /// The first `shown` rows as a text table's lines, formatted once.
+    fn raw_lines(&self, seq: u64, result: &KeptResult, shown: usize) -> Rc<[SharedString]> {
+        let mut words = self.log.words.borrow_mut();
+        let kept = words.entry(seq).or_default();
+        if let Some((rows, lines)) = &kept.raw
+            && *rows == shown
+        {
+            return lines.clone();
+        }
+        let text = text_of(result, shown, TextFormat::TextTable, &FormatOptions::default());
+        let lines: Rc<[SharedString]> = text.lines().map(|l| SharedString::from(l.to_string())).collect();
+        kept.raw = Some((shown, lines.clone()));
+        lines
     }
 
     /// The height a block not built yet is guessed to have.
@@ -322,13 +361,13 @@ impl QueryTab {
     }
 
     /// One logged statement.
-    fn entry_block(&self, e: &ActivityEntry, engine: Option<Engine>, colour: bool, rem: Pixels, cx: &Context<Self>) -> LogBlock {
+    fn entry_block(&self, e: &ActivityEntry, text: &BlockText, engine: Option<Engine>, colour: bool, rem: Pixels, cx: &Context<Self>) -> LogBlock {
         let seq = e.seq;
         let id = SharedString::from(format!("log-{seq}"));
         let engine = e.engine.or(engine);
-        let mut block = LogBlock::new(id.clone(), e.sql.clone()).row_limit(ROWS_SHOWN);
+        let mut block = LogBlock::new(id.clone(), text.sql.clone()).row_limit(ROWS_SHOWN);
         // A block built only to be measured has no colours to make.
-        let known = engine.filter(|_| colour).map(|engine| self.log_styles(&e.sql, engine, cx));
+        let known = engine.filter(|_| colour).map(|engine| self.log_styles(&text.sql, engine, cx));
         if let Some((styles, _)) = &known {
             block = block.styles(styles.clone());
         } else if !colour {
@@ -348,7 +387,7 @@ impl QueryTab {
         } else if e.origin == Origin::Internal {
             block = block.by(LogActor::Jnana).name(Own::heading_for(e));
         }
-        if let Some(name) = &e.name {
+        if let Some(name) = &text.name {
             block = block.name(name.clone());
         }
         block = block
@@ -430,22 +469,18 @@ impl QueryTab {
             });
         });
         if raw {
-            for line in text_of(result, shown, TextFormat::TextTable, &FormatOptions::default()).lines() {
-                block = block.raw_line(line.to_string());
+            for line in self.raw_lines(seq, result, shown).iter() {
+                block = block.raw_line(line.clone());
             }
+        } else if let Some(grid) = self.log.grids.get(&seq) {
+            let (height, grew) = grid.height(shown);
+            if grew {
+                self.log.refit.set(true);
+            }
+            block = block.grid(self.grid_said(seq, result, shown, true), height, grid.element());
         } else {
-            let what = if shown < total { format!("first {shown} of {total} rows") } else { format!("{total} row{}", if total == 1 { "" } else { "s" }) };
-            let names = result.columns.iter().map(|c| c.name.to_string()).collect::<Vec<_>>().join(", ");
-            if let Some(grid) = self.log.grids.get(&seq) {
-                let (height, grew) = grid.height(shown);
-                if grew {
-                    self.log.refit.set(true);
-                }
-                block = block.grid(format!("Result grid, {what}, columns {names}"), height, grid.element());
-            } else {
-                // Its turn comes in a frame or two: its box is held.
-                block = block.grid(format!("Result grid loading, {what}, columns {names}"), crate::mounted::estimated_height(shown, rem), div());
-            }
+            // Its turn comes in a frame or two: its box is held.
+            block = block.grid(self.grid_said(seq, result, shown, false), crate::mounted::estimated_height(shown, rem), div());
         }
         if !opened {
             let tab = cx.weak_entity();
@@ -514,26 +549,31 @@ impl QueryTab {
 
     /// A block's commands (its right-click menu). `literal` is a bound
     /// statement written with its values.
-    #[allow(clippy::too_many_arguments)]
-    fn with_actions(&self, mut block: LogBlock, sql: String, name: Option<String>, copied: String, literal: Option<String>, seq: Option<u64>, cx: &Context<Self>) -> LogBlock {
-        if copied.is_empty() {
+    fn with_actions(&self, mut block: LogBlock, text: Rc<BlockText>, seq: Option<u64>, cx: &Context<Self>) -> LogBlock {
+        if text.copied.is_empty() {
             return block;
         }
         let tab = cx.weak_entity();
+        let of = text.clone();
         block = block.action("Go to statement", move |_, window, cx| {
-            _ = tab.update(cx, |this, cx| this.go_to_logged(&sql, name.clone(), window, cx));
+            _ = tab.update(cx, |this, cx| this.go_to_logged(&of.sql, of.name.as_ref().map(|n| n.to_string()), window, cx));
         });
-        let statement = copied.clone();
-        block = block.action("Copy statement", move |_, _, cx| cx.write_to_clipboard(ClipboardItem::new_string(statement.clone())));
-        if let Some(literal) = literal {
-            block = block.action("Copy as literal SQL", move |_, _, cx| cx.write_to_clipboard(ClipboardItem::new_string(literal.clone())));
+        let of = text.clone();
+        block = block.action("Copy statement", move |_, _, cx| cx.write_to_clipboard(ClipboardItem::new_string(of.copied.to_string())));
+        if text.literal.is_some() {
+            let of = text.clone();
+            block = block.action("Copy as literal SQL", move |_, _, cx| {
+                if let Some(literal) = &of.literal {
+                    cx.write_to_clipboard(ClipboardItem::new_string(literal.to_string()));
+                }
+            });
         }
         let Some(result) = seq.and_then(|seq| self.log.results.get(&seq)).filter(|r| !r.columns.is_empty()) else { return block };
         let kept = result.cells.len() / result.columns.len();
-        let (label_result, label_both) = if result.total > kept {
-            (format!("Copy first {kept} rows"), format!("Copy statement and first {kept} rows"))
+        let (label_result, label_both): (SharedString, SharedString) = if result.total > kept {
+            (format!("Copy first {kept} rows").into(), format!("Copy statement and first {kept} rows").into())
         } else {
-            ("Copy result".to_string(), "Copy both".to_string())
+            ("Copy result".into(), "Copy both".into())
         };
         // The rows' text is made when asked for, not every frame.
         let seq = seq.unwrap_or_default();
@@ -546,7 +586,7 @@ impl QueryTab {
             })
             .action(label_both, move |_, _, cx| {
                 if let Some(rows) = two.upgrade().and_then(|tab| tab.read(cx).log_result_text(seq)) {
-                    cx.write_to_clipboard(ClipboardItem::new_string(format!("{copied}\n\n{rows}")));
+                    cx.write_to_clipboard(ClipboardItem::new_string(format!("{}\n\n{rows}", text.copied)));
                 }
             })
     }
@@ -575,20 +615,19 @@ impl QueryTab {
         if following {
             self.log.scroll.scroll_to_bottom();
         }
-        let (keys, seqs, estimates): (Vec<Key>, Vec<Option<u64>>, Vec<Pixels>) = {
-            let blocks = self.log.blocks(&self.not_sent, show_reads);
-            (
-                blocks.iter().map(Block::key).collect(),
-                blocks.iter().map(|b| if let Block::Entry(e) = b { Some(e.seq) } else { None }).collect(),
-                blocks.iter().map(|b| self.log_estimate(b, rem)).collect(),
-            )
-        };
+        // Built once a draw. It borrows the entries and rows alone, so the
+        // log's other fields change while it is held.
+        let blocks = Block::list(&self.log.entries, &self.log.past, &self.log.reads_open, &self.not_sent, show_reads);
+        let keys: Vec<Key> = blocks.iter().map(Block::key).collect();
         let mut spacers = offscreen_spacers(&self.log.scroll, &self.log.items, &self.log.seen.borrow(), &[keys.last().cloned(), self.log.selected.clone()]);
         self.log.seen.borrow_mut().clear();
         // Blocks never built: the older ones of a first look stand in at a
         // guessed height, and are built a few a frame to learn the real one
         // (only from the foot, where a height changing above moves nothing).
-        let had: std::collections::HashSet<&Key> = self.log.items.iter().map(|(k, _)| k).collect();
+        let had: std::collections::HashSet<&Key> = match keys.iter().all(|k| self.log.measured.contains(k)) {
+            true => Default::default(),
+            false => self.log.items.iter().map(|(k, _)| k).collect(),
+        };
         let mut measuring = std::collections::HashSet::new();
         let mut unmeasured = 0;
         for (ix, key) in keys.iter().enumerate().rev() {
@@ -597,7 +636,7 @@ impl QueryTab {
             }
             if !had.contains(key) {
                 if ix + TAIL < keys.len() {
-                    spacers.insert(key.clone(), estimates[ix]);
+                    spacers.insert(key.clone(), self.log_estimate(&blocks[ix], rem));
                     unmeasured += 1;
                 }
             } else if following && spacers.contains_key(key) {
@@ -615,11 +654,12 @@ impl QueryTab {
         }
         let mut wanted: Vec<(bool, f32, usize, u64)> = keys
             .iter()
-            .zip(&seqs)
+            .zip(&blocks)
             .enumerate()
             .filter(|(_, (key, _))| !spacers.contains_key(*key) && !measuring.contains(*key))
-            .filter_map(|(ix, (key, seq))| {
-                let seq = seq.filter(|seq| self.wants_log_grid(*seq))?;
+            .filter_map(|(ix, (key, block))| {
+                let Block::Entry(e) = block else { return None };
+                let seq = Some(e.seq).filter(|seq| self.wants_log_grid(*seq))?;
                 let away = self.log_distance(key);
                 let shown = away == Some(0.) || (following && ix + SCREEN >= keys.len());
                 Some((shown, away.unwrap_or(0.), ix, seq))
@@ -628,7 +668,24 @@ impl QueryTab {
         // On screen first, then the nearest; among equals, the newest.
         wanted.sort_by(|a, b| b.0.cmp(&a.0).then(a.1.total_cmp(&b.1)).then(b.2.cmp(&a.2)));
         let mounted_before = self.log.mounts;
-        self.mount_log_grids(wanted.into_iter().map(|w| (w.0, w.3)).collect(), window, cx);
+        // Every grid on screen now, and the first few of the others; the
+        // rest come in the frames that follow.
+        let mut others = 0;
+        for (shown, _, _, seq) in wanted {
+            if !shown {
+                others += 1;
+                if others > GRIDS_PER_FRAME {
+                    self.log.refit.set(true);
+                    continue;
+                }
+            }
+            let Some(r) = self.log.results.get(&seq) else { continue };
+            let rows = REVEAL.drawn(self.log.opened.contains(&seq)).min(r.cells.len() / r.columns.len());
+            let rows = ResultSet { columns: r.columns.clone(), cells: r.cells[..rows * r.columns.len()].to_vec(), truncated: false };
+            let grid = crate::mounted_grid(rows, window, cx);
+            self.log.grids.insert(seq, grid);
+            self.log.mounts += 1;
+        }
         // Whether a new grid holds its rows is known once it has painted:
         // one more frame, as nothing else redraws the log for it.
         if self.log.mounts > mounted_before {
@@ -637,29 +694,29 @@ impl QueryTab {
         self.log.measured.extend(keys.iter().filter(|k| !spacers.contains_key(*k)).cloned());
         self.log.items = keys.iter().cloned().zip(0..).collect();
         let (total, spaced) = (keys.len(), spacers.len());
-        let mut blocks: Vec<AnyElement> = Vec::new();
+        let mut drawn_blocks: Vec<AnyElement> = Vec::new();
         let mut past = 0;
         let mut commands = None;
-        for block in self.log.blocks(&self.not_sent, show_reads) {
-            let key = block.key();
-            if let Some(height) = spacers.get(&key) {
+        for (block, key) in blocks.iter().zip(&keys) {
+            if let Some(height) = spacers.get(key) {
                 if matches!(block, Block::Unsent { current: None, .. }) {
                     past += 1;
                 }
-                let id = SharedString::from(match &key {
+                let id = SharedString::from(match key {
                     Key::Entry(seq) | Key::Reads(seq) => format!("activity-spacer-{seq}"),
                     Key::Unsent(anchor, row) => format!("activity-spacer-{anchor}-{row}"),
                 });
                 // A spacer found on screen redraws the log's own view.
-                blocks.push(spacer(id, key, *height, &self.log.scroll, &self.log.seen, window.current_view(), |_| {}));
+                drawn_blocks.push(spacer(id, key.clone(), *height, &self.log.scroll, &self.log.seen, window.current_view(), |_| {}));
                 continue;
             }
-            let selected = self.log.selected.as_ref() == Some(&key);
-            let colour = !measuring.contains(&key);
-            let drawn = match &block {
+            let selected = self.log.selected.as_ref() == Some(key);
+            let colour = !measuring.contains(key);
+            let drawn = match block {
                 Block::Entry(e) => {
-                    let drawn = self.entry_block(e, engine, colour, rem, cx);
-                    self.with_actions(drawn, e.sql.clone(), e.name.clone(), e.copied_sql(), e.literal_sql(), Some(e.seq), cx)
+                    let text = self.block_text(e);
+                    let drawn = self.entry_block(e, &text, engine, colour, rem, cx);
+                    self.with_actions(drawn, text, Some(e.seq), cx)
                 }
                 Block::Reads(list) => {
                     let drawn = self.reads_block(list);
@@ -681,15 +738,17 @@ impl QueryTab {
                         }
                     };
                     let drawn = self.unsent_block(row, *current, id.into(), engine, colour, cx);
-                    let sql = row.statement.as_ref().map(|s| s.to_string()).unwrap_or_default();
-                    self.with_actions(drawn, sql.clone(), None, sql, None, None, cx)
+                    let sql = row.statement.clone().unwrap_or_default();
+                    let text = BlockText { sql: sql.clone(), name: None, copied: sql, literal: None };
+                    self.with_actions(drawn, Rc::new(text), None, cx)
                 }
             };
             if selected {
                 commands = drawn.command_menu();
             }
             let tab = cx.weak_entity();
-            blocks.push(
+            let key = key.clone();
+            drawn_blocks.push(
                 drawn
                     .selected(selected)
                     .on_select(move |_, _, cx| {
@@ -702,6 +761,10 @@ impl QueryTab {
             );
         }
         self.log.commands = commands;
+        #[cfg(test)]
+        {
+            self.log.work.built = total - spaced;
+        }
         // A grid found its rows past its box, or waits its turn: another
         // frame draws it.
         if self.log.refit.replace(false) {
@@ -722,7 +785,7 @@ impl QueryTab {
                 ::log::warn!("activity render {renders}, {why}: built in {:.0} ms: {what}", millis(began));
             }
         }
-        let body = if blocks.is_empty() {
+        let body = if drawn_blocks.is_empty() {
             empty_state("activity-empty", AppIcon::Activity, jnana_ui::system::Tone::Muted, "Nothing has run in this tab yet.").into_any_element()
         } else {
             let scroll = self.log.scroll.clone();
@@ -735,11 +798,15 @@ impl QueryTab {
                         .size_full()
                         .overflow_y_scroll()
                         .track_scroll(&scroll)
-                        .children(blocks),
+                        .children(drawn_blocks),
                 )
                 .child(div().absolute().inset_0().child(Scrollbar::vertical(&scroll)))
                 .into_any_element()
         };
+        #[cfg(test)]
+        {
+            self.log.work.spent += began.elapsed();
+        }
         v_flex()
             .id("activity-log")
             .test_support()

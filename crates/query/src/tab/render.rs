@@ -7,6 +7,7 @@
 //! siblings), a table tab's own layout ([`super::table_tab`]).
 
 use super::*;
+use gpui_kit::AnyElement;
 use jnana_ui::system::BottomLine;
 
 impl QueryTab {
@@ -53,6 +54,29 @@ impl Focusable for QueryTab {
 
 impl Render for QueryTab {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        let began = std::time::Instant::now();
+        // `JNANA_TIMING`: the whole frame too. Activity's own "built in"
+        // leaves out layout, text, paint and the rest of the window.
+        let timed = self.activity_front && super::log_ui::timing_on();
+        if timed {
+            window.defer(cx, move |_, _| ::log::warn!("activity frame: {:.0} ms from the tab's render to after its paint", began.elapsed().as_secs_f64() * 1000.));
+        }
+        let element = self.composed(window, cx);
+        if timed {
+            ::log::warn!("activity frame: the tab's own render took {:.1} ms", began.elapsed().as_secs_f64() * 1000.);
+        }
+        #[cfg(test)]
+        {
+            self.log.work.tabs += 1;
+            self.log.work.tab_spent += began.elapsed();
+        }
+        element
+    }
+}
+
+impl QueryTab {
+    /// The tab laid out: what [`Render`] draws.
+    fn composed(&mut self, window: &mut Window, cx: &mut Context<Self>) -> AnyElement {
         // A table tab is its result section (phase 22): no editor at all.
         if self.is_table_tab() {
             return self.render_table_tab(window, cx).into_any_element();
