@@ -18,25 +18,26 @@ use std::time::Instant;
 
 use gpui_kit::base::TestSupportExt as _;
 use gpui_kit::component::input::{Input, InputEvent, InputState};
+use gpui_kit::component::menu::PopupMenu;
 use gpui_kit::component::scroll::Scrollbar;
 use gpui_kit::component::{ActiveTheme as _, Sizable as _, h_flex, v_flex};
 use gpui_kit::prelude::FluentBuilder as _;
 use gpui_kit::{
-    AnyElement, AppContext as _, ClipboardItem, Context, Entity, Focusable as _, InteractiveElement as _, IntoElement, ParentElement as _, Pixels, SharedString,
+    AnyElement, AppContext as _, ClipboardItem, Context, DismissEvent, Entity, Focusable as _, InteractiveElement as _, IntoElement, ParentElement as _, Pixels, SharedString,
     StatefulInteractiveElement as _, Styled as _, Subscription, Window, div, px, rems,
 };
 use jnana_activity::OpenActivityQuery;
 use jnana_activity::groups::{self, Own};
 use jnana_db::{ActivityEntry, Engine, Origin, ResultSet, fmt};
 use jnana_terminal::block::step_selection;
-use jnana_terminal::{NextBlock, PrevBlock};
+use jnana_terminal::{NextBlock, OpenBlockMenu, PrevBlock};
 use jnana_ui::actions::{CancelRun, CopyCell, CopyRow, FindInResults, RESULTS_CONTEXT};
 use jnana_ui::system::{AgentTrigger, LogActor, LogBlock, MarkKind, NoteTone, RowReveal, TxnEnding, WhoMark, follows, offscreen_spacers, spacer};
 use jnana_ui::{AppIcon, AppPrefs, IconButton};
 
 use super::log::{Block, KEPT_ENTRIES, KEPT_ROWS, Key, KeptResult};
 use super::not_sent::{NotSentRow, RowKind};
-use super::{QueryTab, empty_state};
+use super::{OpenMenu, QueryTab, empty_state};
 use crate::formats::{FormatOptions, ResultRows, TextFormat};
 
 /// Rows a result shows in Activity before its "Show all" line (the user's:
@@ -209,6 +210,28 @@ impl QueryTab {
             self.log.aimed = true;
             self.log.scroll.scroll_to_item(ix);
         }
+        cx.notify();
+    }
+
+    /// ↵ or Shift+F10 with the log itself focused: the chosen block's menu,
+    /// under the block, as a right-click opens it.
+    fn open_log_block_menu(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let chosen = self.log.selected.as_ref();
+        let ix = chosen.and_then(|chosen| self.log.items.iter().position(|(key, _)| key == chosen));
+        let (true, Some(ix), Some(commands)) = (self.log.focus.is_focused(window), ix, self.log.commands.clone()) else {
+            // A grid's or the find field's own ↵.
+            cx.propagate();
+            return;
+        };
+        let menu = PopupMenu::build(window, cx, move |menu, window, cx| commands(menu, window, cx));
+        menu.focus_handle(cx).focus(window, cx);
+        let subscription = cx.subscribe_in(&menu, window, |this, _, _: &DismissEvent, window, cx| {
+            this.context_menu = None;
+            this.log.focus.focus(window, cx);
+            cx.notify();
+        });
+        let position = self.log.scroll.bounds_for_item(ix).map(|b| gpui_kit::point(b.left() + rems(2.).to_pixels(window.rem_size()), b.bottom())).unwrap_or_default();
+        self.context_menu = Some(OpenMenu { menu, position, _subscription: subscription });
         cx.notify();
     }
 
@@ -482,21 +505,21 @@ impl QueryTab {
         block
     }
 
-    /// The chosen block's commands. `literal` is a bound statement written
-    /// with its values.
+    /// A block's commands (its right-click menu). `literal` is a bound
+    /// statement written with its values.
     #[allow(clippy::too_many_arguments)]
     fn with_actions(&self, mut block: LogBlock, sql: String, name: Option<String>, copied: String, literal: Option<String>, seq: Option<u64>, cx: &Context<Self>) -> LogBlock {
         if copied.is_empty() {
             return block;
         }
         let tab = cx.weak_entity();
-        block = block.action("activity-go", "Go to statement", move |_, window, cx| {
+        block = block.action("Go to statement", move |_, window, cx| {
             _ = tab.update(cx, |this, cx| this.go_to_logged(&sql, name.clone(), window, cx));
         });
         let statement = copied.clone();
-        block = block.action("activity-copy-statement", "Copy statement", move |_, _, cx| cx.write_to_clipboard(ClipboardItem::new_string(statement.clone())));
+        block = block.action("Copy statement", move |_, _, cx| cx.write_to_clipboard(ClipboardItem::new_string(statement.clone())));
         if let Some(literal) = literal {
-            block = block.action("activity-copy-literal", "Copy as literal SQL", move |_, _, cx| cx.write_to_clipboard(ClipboardItem::new_string(literal.clone())));
+            block = block.action("Copy as literal SQL", move |_, _, cx| cx.write_to_clipboard(ClipboardItem::new_string(literal.clone())));
         }
         let Some(result) = seq.and_then(|seq| self.log.results.get(&seq)).filter(|r| !r.columns.is_empty()) else { return block };
         let kept = result.cells.len() / result.columns.len();
@@ -509,12 +532,12 @@ impl QueryTab {
         let seq = seq.unwrap_or_default();
         let (one, two) = (cx.weak_entity(), cx.weak_entity());
         block
-            .action("activity-copy-result", label_result, move |_, _, cx| {
+            .action(label_result, move |_, _, cx| {
                 if let Some(rows) = one.upgrade().and_then(|tab| tab.read(cx).log_result_text(seq)) {
                     cx.write_to_clipboard(ClipboardItem::new_string(rows));
                 }
             })
-            .action("activity-copy-both", label_both, move |_, _, cx| {
+            .action(label_both, move |_, _, cx| {
                 if let Some(rows) = two.upgrade().and_then(|tab| tab.read(cx).log_result_text(seq)) {
                     cx.write_to_clipboard(ClipboardItem::new_string(format!("{copied}\n\n{rows}")));
                 }
@@ -602,6 +625,7 @@ impl QueryTab {
         let (total, spaced) = (keys.len(), spacers.len());
         let mut blocks: Vec<AnyElement> = Vec::new();
         let mut past = 0;
+        let mut commands = None;
         for block in self.log.blocks(&self.not_sent, show_reads) {
             let key = block.key();
             if let Some(height) = spacers.get(&key) {
@@ -620,13 +644,13 @@ impl QueryTab {
             let drawn = match &block {
                 Block::Entry(e) => {
                     let drawn = self.entry_block(e, engine, colour, rem, cx);
-                    if selected { self.with_actions(drawn, e.sql.clone(), e.name.clone(), e.copied_sql(), e.literal_sql(), Some(e.seq), cx) } else { drawn }
+                    self.with_actions(drawn, e.sql.clone(), e.name.clone(), e.copied_sql(), e.literal_sql(), Some(e.seq), cx)
                 }
                 Block::Reads(list) => {
                     let drawn = self.reads_block(list);
                     let seqs: Vec<u64> = list.iter().map(|e| e.seq).collect();
                     let tab = cx.weak_entity();
-                    drawn.action("activity-show-reads", "Show them", move |_, _, cx| {
+                    drawn.action("Show them", move |_, _, cx| {
                         _ = tab.update(cx, |this, cx| {
                             this.log.reads_open.extend(seqs.iter().copied());
                             cx.notify();
@@ -643,9 +667,12 @@ impl QueryTab {
                     };
                     let drawn = self.unsent_block(row, *current, id.into(), engine, colour, cx);
                     let sql = row.statement.as_ref().map(|s| s.to_string()).unwrap_or_default();
-                    if selected { self.with_actions(drawn, sql.clone(), None, sql, None, None, cx) } else { drawn }
+                    self.with_actions(drawn, sql.clone(), None, sql, None, None, cx)
                 }
             };
+            if selected {
+                commands = drawn.command_menu();
+            }
             let tab = cx.weak_entity();
             blocks.push(
                 drawn
@@ -659,6 +686,7 @@ impl QueryTab {
                     .into_any_element(),
             );
         }
+        self.log.commands = commands;
         // A grid found its rows past its box, or waits its turn: another
         // frame draws it.
         if self.log.refit.replace(false) {
@@ -710,6 +738,7 @@ impl QueryTab {
             .on_action(cx.listener(|this, _: &CopyRow, _, cx| this.copy_log_statement(cx)))
             .on_action(cx.listener(|this, _: &PrevBlock, _, cx| this.step_log_block(true, cx)))
             .on_action(cx.listener(|this, _: &NextBlock, _, cx| this.step_log_block(false, cx)))
+            .on_action(cx.listener(|this, _: &OpenBlockMenu, window, cx| this.open_log_block_menu(window, cx)))
             .on_action(cx.listener(|this, _: &FindInResults, window, cx| this.open_log_find(window, cx)))
             .on_action(cx.listener(|this, action: &CancelRun, window, cx| {
                 if this.log.find.is_some() {

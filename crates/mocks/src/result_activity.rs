@@ -39,8 +39,8 @@ pub const RESULT_ACTIVITY: Board = Board {
         EntryPoint { place: "⌘↵ / ⌘⇧↵ / the gutter run mark, rows returned", opens: "the last result's tab; Activity records each statement", new: false },
         EntryPoint { place: "a run that fails, is refused, is not sent or returns no rows", opens: "the Activity tab, on its newest block", new: true },
         EntryPoint { place: "a result tab", opens: "that statement's grid", new: true },
-        EntryPoint { place: "a chosen block's \"Go to statement\"", opens: "the statement in the editor (table tab: the query bar's SQL)", new: true },
-        EntryPoint { place: "a chosen block's \"Copy\"", opens: "Copy statement, result or both, as in the Terminal tab", new: false },
+        EntryPoint { place: "a block's right-click menu (chosen: also ↵ or Shift+F10), \"Go to statement\"", opens: "the statement in the editor (table tab: the query bar's SQL)", new: true },
+        EntryPoint { place: "the same menu, its Copy items", opens: "copies the statement, the result or both, as the Terminal tab's menu does", new: false },
         EntryPoint { place: "agent: run_file / run in a tab", opens: "its blocks in this tab's Activity, under its mark and name; never steals your tab", new: false },
         EntryPoint { place: "⌘F with Activity in front", opens: "find in the log's statements", new: true },
     ],
@@ -99,7 +99,7 @@ fn activity(window: &mut Window, cx: &mut App) -> AnyElement {
                 .reason("6 statements, hidden")
                 .finished("18:38:50")
                 .outcome(MarkKind::Ran, "Ran")
-                .action("ra-reads-show", "Show them", |_, _, _| {}),
+                .action("Show them", |_, _, _| {}),
         )
         .child(
             LogBlock::new("ra-error", "SELECT id, amout FROM refunds WHERE status = 'open';")
@@ -158,8 +158,8 @@ fn activity(window: &mut Window, cx: &mut App) -> AnyElement {
                 .rows(REFUND_ROWS.len(), false, |_, _, _| {})
                 .grid("Result grid, 3 rows", open.0, open.1)
                 .selected(true)
-                .action("ra-go", "Go to statement", |_, _, _| {})
-                .action("ra-copy", "Copy", |_, _, _| {}),
+                .action("Go to statement", |_, _, _| {})
+                .action("Copy statement", |_, _, _| {}),
         )
         .child(
             LogBlock::new("ra-second", "SELECT status, count(*) AS refunds, sum(amount) AS total\nFROM refunds GROUP BY status;")

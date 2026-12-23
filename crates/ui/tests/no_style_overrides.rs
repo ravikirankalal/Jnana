@@ -162,7 +162,7 @@ const COMPONENTS: &[(&str, &[&str])] = &[
         ],
     ),
     // The parts a log block is drawn from, shared with the Terminal.
-    ("BlockFrame::new", &["selected", "on_select", "menu", "beside", "head", "content", "faded", "after", "commands"]),
+    ("BlockFrame::new", &["selected", "on_select", "menu", "beside", "head", "content", "faded", "after"]),
     ("BlockHead::new", &["who", "name", "reason", "editing", "command", "time", "outcome", "second"]),
     ("BlockTime::finished", &["said", "tip"]),
     ("BlockTime::taken", &["said", "tip"]),
@@ -178,7 +178,6 @@ const COMPONENTS: &[(&str, &[&str])] = &[
     ("ShowAllLine::new", &[]),
     ("CappedLine::new", &[]),
     ("OutputSurface::new", &["lines", "more", "copy", "said_as", "cancelled", "wide", "prose", "on_scroll"]),
-    ("BlockCommands::new", &["command"]),
     ("ResultTabs::new", &["statements", "running", "failed", "result", "view", "trailing"]),
     // Board "result-tabs".
     ("ResultStrip::named", &["statements", "running", "failed", "unseen", "item", "hidden", "trailing"]),

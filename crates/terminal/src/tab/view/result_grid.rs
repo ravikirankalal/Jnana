@@ -7,7 +7,7 @@
 //! (`raw_blocks`, `expanded_blocks`): a result shows its first ten rows
 //! (Raw: ten lines), then a "Show all N rows" button line that opens every
 //! row in place (the grid draws at most `SHOW_ALL_LIMIT` rows; past that a
-//! line says so and points to Open in grid). Nothing scrolls up and down
+//! line says so and that a copy has every row). Nothing scrolls up and down
 //! inside a block: the grid's box starts at an estimate of its rows' height
 //! and grows by whatever the grid itself says it cannot fit. A result with
 //! columns and no rows is the same bar and grid header, and one row under
@@ -32,7 +32,7 @@ pub(super) const RESULT_ROWS: usize = 10;
 /// The most rows "Show all" draws as the grid. The kit's table draws every
 /// row of a box this tall (it cannot know the transcript clips it), so a
 /// larger result would cost every frame; past this the block says so
-/// (`result_capped`) and Open in grid has the rest.
+/// (`result_capped`); a copy of the result has the rest.
 pub(super) const SHOW_ALL_LIMIT: usize = 500;
 /// The shared rule of a result's rows, at the Terminal's ten.
 const REVEAL: RowReveal = RowReveal { limit: RESULT_ROWS, cap: SHOW_ALL_LIMIT };
@@ -61,7 +61,7 @@ impl TerminalTab {
     /// more says exactly that and names the rows it will not draw; every
     /// other result (and Raw, which prints every line) says "all".
     pub(super) fn show_all_words(total: usize, hidden: usize, grid: bool) -> (String, String) {
-        REVEAL.show_all_words(total, hidden, grid, "Open in grid has all of them")
+        REVEAL.show_all_words(total, hidden, grid, "copy the result for all of them")
     }
 
     /// The last line of a limited result, on the text line and across the
@@ -98,7 +98,7 @@ impl TerminalTab {
     pub(super) fn result_capped(&self, block: &Block) -> Option<AnyElement> {
         let cut = self.rows_cut(block)?;
         let rows = SHOW_ALL_LIMIT + cut;
-        let words = format!("Showing the first {SHOW_ALL_LIMIT} of {rows} rows; the other {cut} are not shown here. Select the block and choose Open in grid for all of them.");
+        let words = format!("Showing the first {SHOW_ALL_LIMIT} of {rows} rows; the other {cut} are not shown here. Copy the result to get all of them, or run it in a query tab.");
         Some(CappedLine::new(("terminal-block-capped", block.id), words).into_any_element())
     }
 

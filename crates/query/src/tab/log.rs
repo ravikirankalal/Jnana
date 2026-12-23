@@ -23,7 +23,7 @@ use jnana_connections::{LogEvent, StatementLog};
 use jnana_db::{ActivityEntry, Engine, Origin, TxnId};
 use jnana_terminal::grid_host::MountedGrid;
 use jnana_ui::sql_hl::Styles;
-use jnana_ui::system::TxnEnding;
+use jnana_ui::system::{BlockCommandMenu, TxnEnding};
 
 use super::not_sent::NotSentRow;
 use super::{OutputBody, QueryTab};
@@ -134,6 +134,8 @@ pub(super) struct TabLog {
     pub(super) switched: Option<Instant>,
     /// When Activity last drew (`JNANA_TIMING`).
     pub(super) drew_at: Option<Instant>,
+    /// The chosen block's menu as last drawn, for opening it by keyboard.
+    pub(super) commands: Option<BlockCommandMenu>,
     pub(super) find: Option<super::log_ui::Find>,
     pub(super) endings: TxnEndings,
     pub(super) _subscription: Option<Subscription>,
@@ -176,6 +178,7 @@ impl TabLog {
             mounts: 0,
             switched: None,
             drew_at: None,
+            commands: None,
             find: None,
             endings: Default::default(),
             _subscription: subscription,

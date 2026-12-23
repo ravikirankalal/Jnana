@@ -2,8 +2,8 @@
 //! Terminal tab's blocks and a tab's Activity ([`super::LogBlock`]): the
 //! block's frame, its head line and second line, the statement, the result
 //! bar, the grid's box and its "Show all" line, the client's output surface,
-//! the quiet status lines and the chosen block's command bar, with the type
-//! they share and the rule for how many rows a result shows.
+//! the quiet status lines, with the type they share and the rule for how many
+//! rows a result shows.
 //!
 //! The screen says every id, so its accessibility tree is its own.
 //!
@@ -810,42 +810,6 @@ impl RenderOnce for OutputSurface {
     }
 }
 
-/// The chosen block's commands, floating at its top right.
-#[derive(IntoElement, Default)]
-pub struct BlockCommands {
-    commands: Vec<AnyElement>,
-}
-
-impl BlockCommands {
-    pub fn new() -> Self {
-        Self::default()
-    }
-
-    pub fn command(mut self, command: impl IntoElement) -> Self {
-        self.commands.push(command.into_any_element());
-        self
-    }
-}
-
-impl RenderOnce for BlockCommands {
-    fn render(self, _: &mut Window, cx: &mut App) -> impl IntoElement {
-        let theme = cx.theme();
-        h_flex()
-            .absolute()
-            .top(rems(0.4))
-            .right(rems(0.6667))
-            .gap(rems(0.1333))
-            .p(rems(0.1333))
-            .rounded(theme.radius_lg)
-            .bg(theme.popover)
-            .border_1()
-            .border_color(theme.border)
-            .font_family(theme.font_family.clone())
-            .line_height(rems(1.25))
-            .children(self.commands)
-    }
-}
-
 type BlockMenu = Box<dyn Fn(PopupMenu, &mut Window, &mut Context<PopupMenu>) -> PopupMenu>;
 
 /// One block: a hairline above, the head over its content, the fill when
@@ -861,12 +825,11 @@ pub struct BlockFrame {
     content: Vec<AnyElement>,
     faded: bool,
     after: Vec<AnyElement>,
-    commands: Option<AnyElement>,
 }
 
 impl BlockFrame {
     pub fn new(id: impl Into<ElementId>) -> Self {
-        Self { id: id.into(), selected: false, on_click: None, menu: None, under: Vec::new(), head: None, content: Vec::new(), faded: false, after: Vec::new(), commands: None }
+        Self { id: id.into(), selected: false, on_click: None, menu: None, under: Vec::new(), head: None, content: Vec::new(), faded: false, after: Vec::new() }
     }
 
     pub fn selected(mut self, selected: bool) -> Self {
@@ -914,12 +877,6 @@ impl BlockFrame {
         self.after.push(element.into_any_element());
         self
     }
-
-    /// The commands at the top right ([`BlockCommands`]).
-    pub fn commands(mut self, commands: impl IntoElement) -> Self {
-        self.commands = Some(commands.into_any_element());
-        self
-    }
 }
 
 impl RenderOnce for BlockFrame {
@@ -941,8 +898,7 @@ impl RenderOnce for BlockFrame {
             .when(self.selected, |d| d.bg(theme.muted))
             .when_some(self.on_click, |d, f| d.on_click(move |e, window, cx| f(e, window, cx)))
             .children(self.under)
-            .child(body)
-            .children(self.commands);
+            .child(body);
         match self.menu {
             Some(menu) => frame.context_menu(move |m, window, cx| menu(m, window, cx)).into_any_element(),
             None => frame.into_any_element(),

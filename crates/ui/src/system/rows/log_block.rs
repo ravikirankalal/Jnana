@@ -15,14 +15,15 @@ use std::rc::Rc;
 use gpui_kit::{InteractiveElement as _, StatefulInteractiveElement as _};
 use gpui_kit::base::TestSupportExt as _;
 use gpui_kit::component::button::{Button, ButtonVariants as _};
+use gpui_kit::component::menu::{PopupMenu, PopupMenuItem};
 use gpui_kit::component::{ActiveTheme as _, Sizable as _, h_flex};
 use gpui_kit::{
-    AnyElement, App, ClickEvent, ElementId, IntoElement, ParentElement as _, Pixels, RenderOnce, ScrollHandle, SharedString, Styled as _, Window, div,
-    prelude::FluentBuilder as _, rems,
+    AnyElement, App, ClickEvent, Context, ElementId, IntoElement, ParentElement as _, Pixels, RenderOnce, ScrollHandle, SharedString, Styled as _, Window, div,
+    rems,
 };
 
 use crate::system::{
-    AgentMark, BlockCommands, BlockFrame, BlockHead, BlockLine, BlockOutcome, BlockTime, CappedLine, GridBox, MarkKind, NoRows, OnClick, OutputSurface, ResultBar, RowReveal,
+    AgentMark, BlockFrame, BlockHead, BlockLine, BlockOutcome, BlockTime, CappedLine, GridBox, MarkKind, NoRows, OnClick, OutputSurface, ResultBar, RowReveal,
     ShowAllLine, StatementLines, StatementRow, Tone, WhoMark, YouMark,
 };
 use crate::sql_hl::{self, Styles};
@@ -34,6 +35,9 @@ const ROW_LIMIT: usize = 10;
 const ROW_CAP: usize = 500;
 
 type OnView = Rc<dyn Fn(usize, &mut Window, &mut App)>;
+
+/// Fills a menu with a block's commands.
+pub type BlockCommandMenu = Rc<dyn Fn(PopupMenu, &mut Window, &mut Context<PopupMenu>) -> PopupMenu>;
 
 /// Who ran a statement.
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -73,7 +77,7 @@ pub struct LogBlock {
     selected: bool,
     on_select: Option<OnClick>,
     offers: Vec<(SharedString, SharedString, OnClick)>,
-    actions: Vec<(SharedString, SharedString, OnClick)>,
+    actions: Vec<(SharedString, OnClick)>,
 }
 
 impl LogBlock {
@@ -234,7 +238,7 @@ impl LogBlock {
         self
     }
 
-    /// The chosen block: its fill, and its actions at the top right.
+    /// The chosen block: its fill.
     pub fn selected(mut self, selected: bool) -> Self {
         self.selected = selected;
         self
@@ -252,10 +256,25 @@ impl LogBlock {
         self
     }
 
-    /// A command of the selected block ("Go to statement").
-    pub fn action(mut self, id: impl Into<SharedString>, label: impl Into<SharedString>, on_click: impl Fn(&ClickEvent, &mut Window, &mut App) + 'static) -> Self {
-        self.actions.push((id.into(), label.into(), Rc::new(on_click)));
+    /// A command of the block ("Go to statement"), in its right-click menu.
+    pub fn action(mut self, label: impl Into<SharedString>, on_click: impl Fn(&ClickEvent, &mut Window, &mut App) + 'static) -> Self {
+        self.actions.push((label.into(), Rc::new(on_click)));
         self
+    }
+
+    /// The block's commands as a menu, for a screen that opens it itself
+    /// (from the keyboard). `None` without any.
+    pub fn command_menu(&self) -> Option<BlockCommandMenu> {
+        if self.actions.is_empty() {
+            return None;
+        }
+        let actions = self.actions.clone();
+        Some(Rc::new(move |menu, _, _| {
+            actions.iter().fold(menu, |menu, (label, run)| {
+                let run = run.clone();
+                menu.item(PopupMenuItem::new(label.clone()).on_click(move |e, window, cx| run(e, window, cx)))
+            })
+        }))
     }
 }
 
@@ -281,6 +300,7 @@ impl RenderOnce for LogBlock {
         let id = self.id.clone();
         let part = |name: &str| SharedString::from(format!("{id}-{name}"));
         let eid = |name: &str| ElementId::from(part(name));
+        let commands = self.command_menu();
 
         let who = self.who.unwrap_or_else(|| {
             let (said, mark): (SharedString, AnyElement) = match &self.by {
@@ -375,12 +395,10 @@ impl RenderOnce for LogBlock {
                 self.offers.into_iter().map(|(id, label, f)| Button::new(id).outline().xsmall().label(label).on_click(move |e, window, cx| f(e, window, cx))),
             ));
         }
-        frame.when(self.selected && !self.actions.is_empty(), |frame| {
-            let bar = self.actions.into_iter().fold(BlockCommands::new(), |bar, (id, label, f)| {
-                bar.command(Button::new(id).ghost().xsmall().label(label).on_click(move |e, window, cx| f(e, window, cx)))
-            });
-            frame.commands(bar)
-        })
+        match commands {
+            Some(commands) => frame.menu(move |menu, window, cx| commands(menu, window, cx)),
+            None => frame,
+        }
     }
 }
 
@@ -404,12 +422,24 @@ mod tests {
             .rows(128, false, |_, _, _| {})
             .show_all(128, true, |_, _, _| {})
             .selected(selected)
-            .action("log-go", "Go to statement", |_, _, _| {})
+            .action("Go to statement", |_, _, _| {})
             .into_any_element()
     }
 
+    /// A block draws no commands, chosen or not: a right-click opens them.
+    #[gpui_kit::test]
+    fn a_blocks_commands_are_in_its_right_click_menu(cx: &mut TestAppContext) {
+        let window = harness::mount_sized(cx, 760., 400., |_, _| agent_block(true));
+        harness::look(cx, window, |window, _| assert!(window.try_find_by_label("Go to statement").is_none(), "no bar"));
+        harness::act(cx, window, |window, cx| {
+            window.render_frame(cx);
+            window.right_click("log", cx);
+        });
+        harness::look(cx, window, |window, _| assert!(window.try_find_by_label("Go to statement").is_some()));
+    }
+
     /// Who ran it, why, when, how it ended and what came back are all in the
-    /// tree; the block's commands show only while it is chosen.
+    /// tree.
     #[gpui_kit::test]
     fn a_block_says_who_what_and_how_it_ended(cx: &mut TestAppContext) {
         let window = harness::mount_sized(cx, 760., 400., |_, _| agent_block(false));
@@ -422,11 +452,6 @@ mod tests {
             assert_eq!(window.find("log-sql").label(), Some("SELECT *\nFROM orders;"));
             assert_eq!(window.find("log-bar").label(), Some("Result bar: 128 rows, shown as Grid"));
             assert_eq!(window.find("log-show-all").label(), Some("Show all 128 rows (118 more)"));
-            assert!(window.try_find_by_label("Go to statement").is_none(), "not chosen");
-        });
-        let chosen = harness::mount_sized(cx, 760., 400., |_, _| agent_block(true));
-        harness::look(cx, chosen, |window, _| {
-            assert!(window.try_find_by_label("Go to statement").is_some());
         });
     }
 

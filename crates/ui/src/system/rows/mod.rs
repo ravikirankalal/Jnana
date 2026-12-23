@@ -48,9 +48,9 @@ pub use group_row::GroupRow;
 pub use header_marks::{ColumnHeader, MarkWords, SortMark, mark_words};
 pub use list_row::ListRow;
 pub use loading_row::LoadingRow;
-pub use log_block::{LogActor, LogBlock};
+pub use log_block::{BlockCommandMenu, LogActor, LogBlock};
 pub use log_parts::{
-    BLOCK_BOTTOM, BlockCommands, BlockFrame, BlockHead, BlockLine, BlockOutcome, BlockTime, CappedLine, GridBox, META_LEADING, META_SIZE, MONO_FACE, NO_RESULTS, NoRows,
+    BLOCK_BOTTOM, BlockFrame, BlockHead, BlockLine, BlockOutcome, BlockTime, CappedLine, GridBox, META_LEADING, META_SIZE, MONO_FACE, NO_RESULTS, NoRows,
     OutputSurface, PROSE_LEADING, PROSE_SIZE, RESULT_SCALE, ResultBar, RowReveal, ShowAllLine, StatementLines, StatementRow, StatusWord, UI_FACE, WhoMark, meta_type, prose_type,
     query_type, result_type, rule_color,
 };

@@ -109,8 +109,6 @@ pub enum TerminalEvent {
     StateChanged,
     /// `\e`, `EDIT`: open the statement in the connection's scratch tab.
     EditInScratch { connection: Uuid, text: String },
-    /// Open in grid: a query tab running `sql`.
-    OpenInGrid { connection: Uuid, sql: String },
     /// A file a block links was clicked.
     OpenFile(PathBuf),
     /// `\q`, `quit`, `EXIT`: close this tab (asking first with a
@@ -970,8 +968,16 @@ impl TerminalTab {
     // commit waiter, chip, rolled-back note): `agent_state.rs`.
 
     // -----------------------------------------------------------------------
-    // Copy, Open in grid, Show history
+    // Copy, the block's menu, Show history
     // -----------------------------------------------------------------------
+
+    /// Shift+F10: the chosen block's menu, as a right-click opens it.
+    fn on_open_block_menu(&mut self, _: &crate::OpenBlockMenu, window: &mut Window, cx: &mut Context<Self>) {
+        match self.selected {
+            Some(ix) => self.open_copy_menu(ix, None, window, cx),
+            None => cx.propagate(),
+        }
+    }
 
     fn on_copy_block(&mut self, _: &crate::CopyBlock, window: &mut Window, cx: &mut Context<Self>) {
         let has_text_selection = !self.editor.read(cx).selected_text().to_string().is_empty();
@@ -1036,13 +1042,6 @@ impl TerminalTab {
 
     pub fn copy_format(&self) -> CopyFormat {
         self.copy_format
-    }
-
-    /// Open in grid: the block's last statement in a query tab.
-    pub fn open_in_grid(&mut self, ix: usize, cx: &mut Context<Self>) {
-        let Some(sql) = self.blocks.get(ix).and_then(|b| b.statements.last().cloned()) else { return };
-        self.copy_menu = None;
-        cx.emit(TerminalEvent::OpenInGrid { connection: self.connection, sql });
     }
 
     // The commit gate, Jnana's questions and the agent's Autocommit mode:

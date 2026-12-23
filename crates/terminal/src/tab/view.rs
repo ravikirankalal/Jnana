@@ -54,7 +54,7 @@ use gpui_kit::{
 };
 use jnana_connections::ConnectionRegistry;
 use jnana_db::Engine;
-use jnana_ui::system::{BlockCommands, BlockFrame, BlockLine, IconButton, OutputSurface, StatementLines, StatementRow, offscreen_spacers, spacer};
+use jnana_ui::system::{BlockFrame,BlockLine, IconButton, OutputSurface, StatementLines, StatementRow, offscreen_spacers, spacer};
 use jnana_ui::{AgentTrigger, AppIcon};
 
 use super::words::{
@@ -269,15 +269,15 @@ fn key(mac: &str, other: &str) -> String {
 }
 
 impl TerminalTab {
-    /// Opens the copy menu of block `ix` (⌘C, or the block's menu), under
-    /// the block or at `at`.
+    /// Opens the menu of block `ix` (⌘C, Shift+F10), under the block or at
+    /// `at`.
     pub(super) fn open_copy_menu(&mut self, ix: usize, at: Option<Point<Pixels>>, window: &mut Window, cx: &mut Context<Self>) {
         let Some(block) = self.blocks.get(ix) else { return };
-        let (format, has_table, has_sql) = (self.copy_format, block.table.is_some(), !block.statements.is_empty());
+        let (format, has_table) = (self.copy_format, block.table.is_some());
         let shown = (Some(block.id), Some(block.show_as));
         let rename = block.statements.iter().any(|s| !crate::names::is_command(s));
         let tab = cx.weak_entity();
-        let menu = PopupMenu::build(window, cx, move |menu, window, cx| copy_menu(menu, tab.clone(), ix, format, has_table, has_sql, shown, rename, window, cx));
+        let menu = PopupMenu::build(window, cx, move |menu, window, cx| copy_menu(menu, tab.clone(), ix, format, has_table, shown, rename, window, cx));
         menu.focus_handle(cx).focus(window, cx);
         let sub = cx.subscribe_in(&menu, window, |this, _, _: &DismissEvent, window, cx| {
             this.copy_menu = None;
@@ -681,32 +681,10 @@ impl TerminalTab {
         // and committed.", "Rolled back. Nothing changed …"): the head's
         // outcome icon says it, and the result shows the count.
         let block_id = block.id;
-        let (format, has_table, has_sql) = (self.copy_format, block.table.is_some(), !block.statements.is_empty());
+        let (format, has_table) = (self.copy_format, block.table.is_some());
         let menu_block = (Some(block.id), Some(block.show_as));
         let rename = block.statements.iter().any(|s| !crate::names::is_command(s));
         let menu_tab = cx.weak_entity();
-        // The selected block's bar (phase 7 board 7.2): Open in grid and ⋯,
-        // the block's menu. Phase 19 (the user, live QA 13 Dec): its Copy ▾
-        // is gone; the result's own ⎘ ▾ copies, and ⋯ keeps Copy statement
-        // and Copy both.
-        let bar = selected.then(|| {
-            let (grid_tab, more_tab) = (cx.weak_entity(), cx.weak_entity());
-            BlockCommands::new()
-                .command(
-                    Button::new(("terminal-block-grid", block_id as usize))
-                        .ghost()
-                        .xsmall()
-                        .label("Open in grid")
-                        .disabled(!has_sql || !has_table)
-                        .on_click(move |_, _, cx| {
-                            _ = grid_tab.update(cx, |t, cx| t.open_in_grid(ix, cx));
-                        }),
-                )
-                .command(
-                    IconButton::new(format!("terminal-block-more-{block_id}"), AppIcon::More, "More")
-                        .dropdown_menu(move |menu, window, cx| copy_menu(menu, more_tab.clone(), ix, format, has_table, has_sql, menu_block, rename, window, cx)),
-                )
-        });
         // The result surface (6, style A): the client's output on the
         // title bar's surface with a hairline, radius 6, 12 px in; the row
         // count, Show more and Time: inside it. Errors on a danger tint
@@ -821,12 +799,9 @@ impl TerminalTab {
         if let Some(side_bar) = side_bar {
             frame = frame.beside(side_bar);
         }
-        if let Some(bar) = bar {
-            frame = frame.commands(bar);
-        }
         frame
             .on_select(cx.listener(move |this, _, _, cx| this.select_block(Some(ix), cx)))
-            .menu(move |menu, window, cx| copy_menu(menu, menu_tab.clone(), ix, format, has_table, has_sql, menu_block, rename, window, cx))
+            .menu(move |menu, window, cx| copy_menu(menu, menu_tab.clone(), ix, format, has_table, menu_block, rename, window, cx))
             .into_any_element()
     }
 
@@ -1284,8 +1259,8 @@ fn prose_only(lines: &[Line]) -> bool {
     !lines.is_empty() && lines.iter().all(|l| matches!(l.kind, LineKind::Refused | LineKind::Muted | LineKind::Note) && l.look.is_plain() && l.link.is_none())
 }
 
-/// The block's menu (⋯, right-click, ⌘C): Copy statement / result (in a
-/// format) / both, then Rename query…, Open in grid and Show as.
+/// The block's menu (right-click, Shift+F10, ⌘C): Copy statement / result
+/// (in a format) / both, then Rename query… and Show as.
 #[allow(clippy::too_many_arguments)]
 fn copy_menu(
     menu: PopupMenu,
@@ -1293,7 +1268,6 @@ fn copy_menu(
     ix: usize,
     format: CopyFormat,
     has_table: bool,
-    has_sql: bool,
     // The block's id and how it shows: read by the caller, as the tab may
     // be the one opening this menu (Run 8: reading it here panicked).
     (block_id, shown_as): (Option<u64>, Option<block::ShowAs>),
@@ -1301,7 +1275,6 @@ fn copy_menu(
     window: &mut Window,
     cx: &mut Context<PopupMenu>,
 ) -> PopupMenu {
-    let grid_tab = tab.clone();
     let show_tab = tab.clone();
     let rename_tab = tab.clone();
     // A query's block can be renamed (phase 12d); commands can't.
@@ -1313,9 +1286,6 @@ fn copy_menu(
                 _ = rename_tab.update(cx, |t, cx| t.start_rename(id, window, cx));
             }))
         })
-        .item(PopupMenuItem::new("Open in grid").disabled(!has_sql || !has_table).on_click(move |_, _, cx| {
-            _ = grid_tab.update(cx, |t, cx| t.open_in_grid(ix, cx));
-        }))
         .when(has_table, |menu| {
             let show_tab = show_tab.clone();
             menu.submenu("Show as", window, cx, move |mut submenu, _, _| {
@@ -1333,8 +1303,8 @@ fn copy_menu(
         })
 }
 
-/// Copy statement / result (in a format) / both: the block bar's Copy ▾,
-/// and the head of the block's menu.
+/// Copy statement / result (in a format) / both: the head of the block's
+/// menu.
 fn copy_items(
     menu: PopupMenu,
     tab: WeakEntity<TerminalTab>,
@@ -1379,7 +1349,7 @@ impl TerminalTab {
     /// box: ⎘ copies at once in the chosen format; ▾, attached, picks the
     /// format and Include header row. Shown while the result is hovered or
     /// its block selected (⌘C copies the same way), and while it says
-    /// "Copied as TSV". The block's ⋯ menu keeps every copy too.
+    /// "Copied as TSV". The block's menu keeps every copy too.
     fn result_copy(&self, ix: usize, block: &Block, selected: bool, group: SharedString, cx: &Context<Self>) -> Option<AnyElement> {
         if !block.has_result() || block.is_running() {
             return None;
@@ -1864,6 +1834,7 @@ impl TerminalTab {
             .on_action(cx.listener(Self::on_next_block))
             .on_action(cx.listener(Self::on_search_history))
             .on_action(cx.listener(Self::on_copy_block))
+            .on_action(cx.listener(Self::on_open_block_menu))
             // The menu bar's Edit › Copy (phase 30): the selected block.
             .on_action(cx.listener(|this, _: &gpui_kit::component::input::Copy, window, cx| this.on_copy_block(&crate::CopyBlock, window, cx)))
             .on_action(cx.listener(|this, _: &crate::OpenSettings, window, cx| this.open_settings(window, cx)))

@@ -2278,6 +2278,24 @@ mod query_results {
         assert!(max + offset <= gpui_kit::px(2.), "the newest goes to the foot: {offset:?} of {max:?}");
     }
 
+    /// A chosen block draws no bar; its commands are in a menu ↵ opens (a
+    /// right-click opens the same: the library's test).
+    #[gpui_kit::test]
+    fn the_chosen_blocks_commands_open_from_the_keyboard(cx: &mut TestAppContext) {
+        let (tab, mut vcx) = file_tab(cx);
+        vcx.update(|_, cx| jnana_terminal::init(cx));
+        logged(&tab, &mut vcx);
+        tab.update_in(&mut vcx, |t, window, cx| t.show_activity(window, cx));
+        settle(&tab, &mut vcx);
+        vcx.simulate_keystrokes("secondary-up");
+        settle(&tab, &mut vcx);
+        let offers = |vcx: &mut VisualTestContext| vcx.update(|window, _| window.try_find_by_label("Go to statement").is_some());
+        assert!(!offers(&mut vcx), "no bar on the chosen block");
+        vcx.simulate_keystrokes("enter");
+        settle(&tab, &mut vcx);
+        assert!(offers(&mut vcx), "the menu");
+    }
+
     /// Switching to Activity: the newest entries and their grids are there
     /// in the first frame, and a second switch makes no grid and no colours
     /// again.

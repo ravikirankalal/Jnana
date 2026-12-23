@@ -38,8 +38,10 @@ statements showed only the last result with rows.
 2. Each block's result is kept in memory (first 500 rows, the last 50 results
    per tab), gone when the tab closes; older blocks keep their words.
 3. No grouping: one block per run.
-4. "Run it" is removed. "Open" is "Go to statement". A chosen block copies the
-   statement, the result or both (and literal SQL for bound values).
+4. "Run it" is removed. "Open" is "Go to statement". A block copies the
+   statement, the result or both (and literal SQL for bound values). No bar on
+   a chosen block (the user, 23 Dec): these are in its right-click menu, which
+   ↵ or Shift+F10 opens for the block chosen with ⌘↑ / ⌘↓.
 5. Jnana's own reads are one folded block, "N statements, hidden", with "Show
    them"; with the "show Jnana's reads" preference on they are unfolded. A
    failed one is never folded.

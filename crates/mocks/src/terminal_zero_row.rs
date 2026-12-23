@@ -39,7 +39,7 @@ pub const ZERO_ROW: Board = Board {
            (4) The query tab and the table tab say \"No rows\" in the same place (under the grid's header: \"No rows\" / \"The query ran and matched nothing. The columns it would return are above.\"; the table tab \"orders is empty\" or \"No rows match these filters\"). The terminal's words are the user's, \"No results found\"; decide whether the tabs should share one wording. \
            (5) A write that affects 0 rows (UPDATE 0) has no columns and keeps its own line in the engine client's words; not drawn, unchanged. \
            Rejected: the one-line bar (\"No rows · 3 columns: id, status, amount\", the bar alone): the user preferred to keep the grid's shape, so a zero-row result looks like every other result with its header, and only its body says it is empty. \
-           For the code: the grid is still mounted for 0 rows, but its box is sized to 0 rows today (header only), which is why nothing showed under the header; the terminal adds the message's line and the space above it, drawn outside the grid's sideways scroll. Open in grid shows the query tab's own \"No rows\" under the same header. \
+           For the code: the grid is still mounted for 0 rows, but its box is sized to 0 rows today (header only), which is why nothing showed under the header; the terminal adds the message's line and the space above it, drawn outside the grid's sideways scroll. \
            Open question for the user: a transcript could find text in results; not part of this change. Today the terminal's only search is ⌃R over History (statements, their names and tables), never result text, so nothing here changes what can be found.",
     entry_points: &[
         EntryPoint { place: "your statement in a terminal (⌘↵, ⌘⇧↵) that returns no rows", opens: "the block with the header and the message row", new: false },
@@ -48,7 +48,6 @@ pub const ZERO_ROW: Board = Board {
         EntryPoint { place: "the bar's Grid | Raw", opens: "Raw: the printed header, rule and (0 rows), no message row; Grid: the header and the message row", new: false },
         EntryPoint { place: "Show as by name, or an agent's show_as", opens: "the same; CSV, JSON or Summary of the empty result as today", new: false },
         EntryPoint { place: "the block's Copy and Export", opens: "the header line only, as today", new: false },
-        EntryPoint { place: "the block's Open in grid", opens: "the query tab's grid with its own \"No rows\" under the header", new: false },
         EntryPoint { place: "⌃R History search", opens: "finds the statement, never its result (unchanged)", new: false },
     ],
     size: (760., 1500.),

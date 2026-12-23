@@ -174,10 +174,10 @@ pub struct Block {
     pub input: String,
     pub mark: Mark,
     pub lines: Vec<Line>,
-    /// The last result, for Copy result and Open in grid.
+    /// The last result, for its grid and Copy result.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub table: Option<Table>,
-    /// The statements it sent (Copy statement, Open in grid).
+    /// The statements it sent (Copy statement).
     #[serde(default)]
     pub statements: Vec<String>,
     /// Run 8: what the user waited, from ↵ (an agent's: from when it was

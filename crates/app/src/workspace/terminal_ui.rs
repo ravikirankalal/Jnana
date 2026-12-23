@@ -477,8 +477,6 @@ impl Workspace {
         match event {
             // Decision 6: only `\e` and EDIT put a statement in the scratch tab.
             TerminalEvent::EditInScratch { connection, text } => self.open_in_scratch(*connection, text, false, window, cx),
-            // Decision 3: a result opens in a query tab, which runs it.
-            TerminalEvent::OpenInGrid { connection, sql } => self.open_sql_on(*connection, sql.clone(), true, window, cx),
             TerminalEvent::OpenFile(path) => {
                 let sql = path.extension().is_some_and(|e| e.eq_ignore_ascii_case("sql"));
                 let connection = tab.read(cx).connection();
