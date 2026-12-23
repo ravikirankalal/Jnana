@@ -772,16 +772,17 @@ fn another_agents_connection_is_refused_by_name(cx: &mut TestAppContext) {
     assert!(db.calls().is_empty(), "{:?}", db.calls());
 }
 
-/// A code run whose `table_edit` waits on its card answers paused, saying so.
+/// A code run whose `table_edit` waits on its card answers paused, saying so,
+/// and the strip of the user's tab, which this run is the first to work in,
+/// names the run and can stop it.
 #[gpui_kit::test]
 fn a_code_run_pauses_on_the_table_card(cx: &mut TestAppContext) {
     let ui = boot(cx);
     let (tab, db) = setup(&ui, cx);
-    call(&ui, cx, &tab, "table_read", json!({}));
     let (window, workspace) = (ui.window, ui.workspace.clone());
+    let file = tab.entity_id().as_u64();
     let code = format!(
-        "async () => jnana.table_edit({{ file: {}, cells: [{{ row: 0, column: 'name', value: 'x' }}], reason: 'Fix the name' }})",
-        tab.entity_id().as_u64()
+        "async () => {{ await jnana.table_read({{ file: {file} }}); return await jnana.table_edit({{ file: {file}, cells: [{{ row: 0, column: 'name', value: 'x' }}], reason: 'Fix the name' }}); }}"
     );
     let task = cx.update(|cx| jnana::agents::call_tool_for_test(window, workspace, "codemode", json!({ "code": code, "reason": "Fix the name", "wait_ms": 4000 }), cx));
     let controls = tab.read_with(cx, |t, _| t.results_controls().clone());
@@ -790,6 +791,7 @@ fn a_code_run_pauses_on_the_table_card(cx: &mut TestAppContext) {
     let out = finish(&ui, cx, task);
     assert_eq!((out["status"].as_str(), out["pending"][0]["waits_for"].as_str()), (Some("paused"), Some("approval")), "{out}");
     assert_eq!(out["pending"][0]["request"]["card"], "table_card", "{out}");
+    ui.look(cx, |window, _| assert!(window.try_find("query-agent-stop-run").is_some(), "the strip can stop the run"));
     assert!(db.calls().is_empty(), "{:?}", db.calls());
     let (window, workspace) = (ui.window, ui.workspace.clone());
     let task = cx.update(|cx| jnana::agents::call_tool_for_test(window, workspace, "stop", json!({ "run": out["run"] }), cx));

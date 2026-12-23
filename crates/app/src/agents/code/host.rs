@@ -498,6 +498,40 @@ pub(crate) fn join_run(args: &Value, tab: &gpui_kit::Entity<jnana_terminal::Term
     });
 }
 
+/// While a step works in a file or table tab: a tab of the user's it is the
+/// first to work in became the session's after the step began, so it joins
+/// the run now. Its strip names the run and stops it, and its card is what
+/// the run waits for.
+pub(super) fn join_tabs(id: CodeRunId, cx: &mut gpui_kit::App) {
+    let (Some(hub), Some(runs)) = (Hub::try_global(cx), CodeRuns::try_global(cx)) else { return };
+    let Some((client, n, chip, started, note)) = runs.read(cx).get(id).and_then(|run| {
+        let n = run.steps.last().filter(|s| s.ended.is_none() && works_in_tab(&s.tool))?.n;
+        let note = jnana_db::AgentNote {
+            name: run.client_name.as_str().into(),
+            reason: Some(run.reason.as_str().into()),
+            agent_name: Some(run.agent.as_str().into()),
+            code: CodeSha::parse(&run.sha).map(|sha| CodeStepRef { run: id, step: n, sha, saved: None }),
+        };
+        Some((run.client, n, run.chip(), run.started_at, note))
+    }) else {
+        return;
+    };
+    let known: Vec<_> = runs.read(cx).get(id).map(|run| run.files.iter().map(|w| w.entity_id()).collect()).unwrap_or_default();
+    let new: Vec<_> = hub.read(cx).files(client).into_iter().filter(|f| !known.contains(&f.entity_id())).collect();
+    for f in new {
+        f.update(cx, |f, cx| {
+            f.set_agent_note(Some(note.clone()));
+            f.set_code_run_step(Some(jnana_query::CodeRunStep { run: id.to_string(), step: n, chip: Some(chip.clone()) }), cx);
+            f.set_code_run_started(Some(started), cx);
+        });
+        runs.update(cx, |r, _| {
+            if let Some(run) = r.get_mut(id) {
+                run.files.push(f.downgrade());
+            }
+        });
+    }
+}
+
 /// After a step: terminals it opened join the run (connections, home).
 fn tag_tabs_quietly(client: ClientId, id: CodeRunId, cx: &mut gpui_kit::App) {
     let Some(hub) = Hub::try_global(cx) else { return };
