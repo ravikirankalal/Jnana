@@ -551,7 +551,14 @@ rows"). Savepoint statements are not listed. History is unchanged.
 
 ## 10. Speed
 
-- The grid never waits: a queued cell shows its value, muted, until its answer.
+- The grid never waits: a queued cell shows its value, muted, until its answer,
+  with a still clock by the row number.
+- **Nothing animates per frame** while an edit, a lock wait or a commit goes on:
+  no spinner in the grid or the strip, no `loading` button ("Committing…" is
+  disabled and still). An edit can wait minutes on a lock, and one spinner
+  redraws the whole window every frame (93% CPU measured on a board, debug).
+  The rollback clock ticks once a second and redraws only itself (its own
+  view). The rail's mark already shows that something runs.
 - A single edit costs three round trips (savepoint, statement, read). At 50 ms
   that is 150 ms behind the typing, never in front of it.
 - A 1,000-row delete is one action: `DELETE … WHERE key IN (…)` in chunks of

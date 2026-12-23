@@ -26,7 +26,6 @@ use std::time::Duration;
 
 use gpui_kit::component::button::{Button, ButtonVariants as _};
 use gpui_kit::component::checkbox::Checkbox;
-use gpui_kit::component::spinner::Spinner;
 use gpui_kit::component::{ActiveTheme as _, Disableable as _, Sizable as _, h_flex, v_flex};
 use gpui_kit::{
     AnyElement, App, FontWeight, InteractiveElement as _, IntoElement, ParentElement as _, SharedString, Styled as _, TestSupportExt as _, Window, div,
@@ -34,7 +33,7 @@ use gpui_kit::{
 };
 use jnana_ui::system::{
     AgentLine, AgentMark, Band, ChangeCounts, ConfirmPopover, DiffCell, DiffKind, DiffRow, DiffTable, EntryKind, IconButton, LineWho, MarkKind,
-    RollbackClock, SavedMark, SectionHeader, SegmentedChoice, WriteCard,
+    RollbackClock, SavedMark, SectionHeader, SegmentedChoice, StateMark, WriteCard,
 };
 use jnana_ui::{AppIcon, Tone};
 
@@ -226,7 +225,6 @@ pub(crate) fn strip(id: &'static str, state: State, view: usize, narrow: bool, c
             .xsmall()
             .label(if busy { "Committing…" } else { "Commit" })
             .accessibility_label(ChangeCounts::action(edits, inserts, deletes))
-            .loading(busy)
             .disabled(busy)
             // Danger while a delete is among them.
             .danger();
@@ -321,7 +319,8 @@ pub(crate) fn line(id: &'static str, at: usize, (row, values): &Line, cx: &App) 
         Row::KeptNew => div().text_color(theme.muted_foreground).child("+").into_any_element(),
         Row::Added => SavedMark::added(part(id, "number", at), at + 1).into_any_element(),
         Row::Gone => SavedMark::deleted(part(id, "number", at), at + 1).into_any_element(),
-        Row::Sending => Spinner::new().xsmall().color(theme.muted_foreground).into_any_element(),
+        // A still clock: nothing here animates, however long a lock holds it.
+        Row::Sending => h_flex().gap_1().items_center().child(StateMark::new(MarkKind::Filler).tight()).child(count()).into_any_element(),
         Row::ByAgent | Row::AgentTicked => h_flex().gap_1().items_center().child(AgentMark::new(part(id, "by", at), "RaviBot").xsmall()).child(count()).into_any_element(),
         _ => count().into_any_element(),
     };
