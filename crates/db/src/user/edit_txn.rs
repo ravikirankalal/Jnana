@@ -17,11 +17,16 @@ use crate::{AgentNote, DbError};
 pub struct EditBy {
     pub tab: Option<u64>,
     pub agent: Option<AgentNote>,
+    /// Jnana is running again, after its own undo, a change that undo took
+    /// back with it. Only Jnana's undo sets it, never a tool's arguments, and
+    /// [`UserSession::run_edits`] believes it only for a plan it saw run and
+    /// then rolled back in this same transaction.
+    pub replay: bool,
 }
 
 impl From<Option<u64>> for EditBy {
     fn from(tab: Option<u64>) -> Self {
-        Self { tab, agent: None }
+        Self { tab, agent: None, replay: false }
     }
 }
 
@@ -79,6 +84,10 @@ pub(super) struct EditState {
     stopped: Option<TxnId>,
     /// An action of it is running now.
     running: Option<TxnId>,
+    /// What has run in it, in order, each with its savepoint.
+    ran: Vec<(Option<u32>, sql::EditPlan)>,
+    /// What an undo rolled back, each of which may run once more.
+    undone: Vec<sql::EditPlan>,
 }
 
 const FOREIGN_TXN: &str = "A transaction is open on this connection. Commit or roll it back first, so these changes run on their own.";
@@ -182,7 +191,12 @@ impl UserSession {
                 .await
         };
         let id = crate::as_run_of(by.agent, by.tab, UNRECORDED.scope((), begin)).await?;
-        self.edits.lock().open = Some((id, false));
+        {
+            let mut edits = self.edits.lock();
+            edits.open = Some((id, false));
+            edits.ran.clear();
+            edits.undone.clear();
+        }
         Ok(id)
     }
 
@@ -191,11 +205,20 @@ impl UserSession {
     /// updated and inserted rows are read back inside the transaction. On
     /// any failure the whole transaction has been rolled back before this
     /// returns.
+    ///
+    /// An agent's edit is refused while the transaction holds the user's
+    /// changes, except a replay ([`EditBy::replay`]) of exactly a plan that
+    /// ran in this transaction and that [`Self::undo_to`] has since rolled
+    /// back: it was there, among the user's changes, before their Undo.
     pub async fn run_edits(&self, txn: TxnId, plan: &sql::EditPlan, savepoint: Option<u32>, by: impl Into<EditBy>) -> Result<AppliedEdits, EditFailure> {
         let by = by.into();
         let agent = by.agent.is_some();
         let _lock = self.run_lock.lock().await;
-        self.check_edit_txn(txn, agent)?;
+        let replay = by.replay && self.edits.lock().undone.contains(plan);
+        self.check_edit_txn(txn, agent && !replay)?;
+        if by.replay && self.snapshot().txn.is_some_and(|t| t.aborted()) {
+            return Err(EditFailure::new(EditFailureKind::NotRun, "A statement in the transaction had failed, so nothing is run in it again."));
+        }
         if plan.engine != self.engine() {
             return Err(EditFailure::new(EditFailureKind::NotRun, "These changes were made for another engine, so they were not run."));
         }
@@ -203,8 +226,21 @@ impl UserSession {
             self.edits.lock().open = Some((txn, true));
         }
         let mut running = Running::start(self, txn, by.clone());
+        if replay {
+            let mut edits = self.edits.lock();
+            if let Some(at) = edits.undone.iter().position(|p| p == plan) {
+                edits.undone.remove(at);
+            }
+        }
         let action = async {
+            // Listed in Activity beside its statements, under their author.
+            if replay {
+                self.tracer.record(Origin::User, "-- Running again after an undo", Instant::now(), Ok("re-run".into()));
+            }
             let result = self.edit_action(txn, plan, savepoint).await;
+            if result.is_ok() {
+                self.edits.lock().ran.push((savepoint, plan.clone()));
+            }
             if let Err(failure) = &result
                 && failure.kind != EditFailureKind::Ended
             {
@@ -218,8 +254,9 @@ impl UserSession {
     }
 
     /// Takes transaction `txn` back to savepoint `savepoint`: what ran after
-    /// it is undone, and the rows it locked before it stay locked.
-    pub async fn undo_to(&self, txn: TxnId, savepoint: u32, by: impl Into<EditBy>) -> Result<(), EditFailure> {
+    /// it is undone, and the rows it locked before it stay locked. Activity
+    /// lists it as "Undone: {what}".
+    pub async fn undo_to(&self, txn: TxnId, savepoint: u32, what: &str, by: impl Into<EditBy>) -> Result<(), EditFailure> {
         let by = by.into();
         let agent = by.agent.is_some();
         let _lock = self.run_lock.lock().await;
@@ -233,6 +270,16 @@ impl UserSession {
             let result = self.savepoint_statement(format!("ROLLBACK TO SAVEPOINT {}", savepoint_name(savepoint))).await;
             if result.is_err() {
                 self.undo_all(txn).await;
+            } else {
+                {
+                    let mut edits = self.edits.lock();
+                    if let Some(at) = edits.ran.iter().position(|(s, _)| *s == Some(savepoint)) {
+                        let gone = edits.ran.split_off(at);
+                        edits.undone.extend(gone.into_iter().map(|(_, plan)| plan));
+                    }
+                }
+                let line = format!("-- Undone: {}", what.replace(['\r', '\n'], " "));
+                self.tracer.record(Origin::User, &line, Instant::now(), Ok("undone".into()));
             }
             result
         };

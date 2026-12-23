@@ -1038,16 +1038,27 @@ async fn edit_transaction(engine: Engine, target: jnana_db::sql::TableRef, creat
     assert_eq!(ended.kind, EditFailureKind::Ended);
 
     // A savepoint undoes the later action alone.
+    let agent_edit = || EditBy { agent: Some(AgentNote { name: "Test".into(), reason: None, agent_name: None, code: None }), ..Default::default() };
     let txn = step("begin", user.begin_edits(None)).await.expect("begin");
     step("run", user.run_edits(txn, &plan(update("2", "kept")).await, Some(1), None)).await.expect("run");
     step("delete", user.run_edits(txn, &plan(RowChange::Delete { key: key("3") }).await, Some(2), None)).await.expect("delete");
-    step("undo", user.undo_to(txn, 2, None)).await.expect("undo");
+    step("undo", user.undo_to(txn, 2, "delete of 1 row", None)).await.expect("undo");
+    // Only what an undo rolled back runs again as a replay: an agent's replay
+    // of anything else is refused beside the user's changes.
+    let replay = || EditBy { replay: true, ..agent_edit() };
+    let other_plan = plan(update("1", "unseen")).await;
+    let refused = step("not a replay", user.run_edits(txn, &other_plan, Some(3), replay())).await.expect_err("never ran here");
+    assert_eq!(refused.kind, EditFailureKind::NotRun);
+    step("replay", user.run_edits(txn, &plan(RowChange::Delete { key: key("3") }).await, Some(3), replay())).await.expect("rolled back by the undo");
+    let refused = step("once", user.run_edits(txn, &plan(RowChange::Delete { key: key("3") }).await, Some(4), replay())).await.expect_err("once");
+    assert_eq!(refused.kind, EditFailureKind::NotRun);
+    step("undo again", user.undo_to(txn, 3, "delete of 1 row", None)).await.expect("undo");
     step("commit", user.commit_edits(txn, None)).await.expect("commit");
     assert_eq!((status(&other, 2).await.as_deref(), status(&other, 3).await.as_deref()), (Some("kept"), Some("new")));
 
     // An agent never edits on top of the user's changes, and nothing of
     // theirs is touched by the refusal.
-    let agent = || EditBy { tab: None, agent: Some(AgentNote { name: "Test".into(), reason: None, agent_name: None, code: None }) };
+    let agent = agent_edit;
     let txn = step("begin", user.begin_edits(None)).await.expect("begin");
     step("run", user.run_edits(txn, &plan(update("1", "mine")).await, None, None)).await.expect("run");
     let refused = step("agent", user.run_edits(txn, &plan(update("2", "theirs")).await, None, agent())).await.expect_err("not the agent's");

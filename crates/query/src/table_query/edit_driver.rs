@@ -232,7 +232,7 @@ impl ResultsControls {
         };
         self.tab_changed(cx);
         let agent = self.edits.journal.actions().iter().find(|a| a.id == action).and_then(|a| a.by.as_ref().map(|b| b.note.clone()));
-        let by = EditBy { tab: Some(self.tab.entity_id().as_u64()), agent };
+        let by = EditBy { tab: Some(self.tab.entity_id().as_u64()), agent, ..Default::default() };
         let open = self.edits.txn.map(|t| t.id);
         cx.spawn(async move |this, cx| {
             // The lease is held until the statement has answered; the open
@@ -289,7 +289,7 @@ impl ResultsControls {
             self.answered(answer, cx);
             return;
         };
-        let by = EditBy { tab: Some(self.tab.entity_id().as_u64()), agent: self.edits.agent.ender.take() };
+        let by = EditBy { tab: Some(self.tab.entity_id().as_u64()), agent: self.edits.agent.ender.take(), ..Default::default() };
         self.tab_changed(cx);
         cx.spawn(async move |this, cx| {
             let answer = if commit {
