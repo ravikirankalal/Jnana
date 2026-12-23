@@ -22,7 +22,8 @@ use jnana_ui::{AppIcon, BrandMark, MarkLines};
 use crate::{Board, EntryPoint};
 
 /// What starts the motion and what stops it. It is one rule in the app: it
-/// moves while any connection's session has a statement in flight.
+/// moves while any connection's session has a statement in flight, in whole
+/// turns, so one that ends in milliseconds is seen too.
 const OPENS: &[EntryPoint] = &[
     EntryPoint { place: "Run (⌘↵), run script (⌘⇧↵), Run file, Explain", opens: "starts it, in any tab, front or not", new: true },
     EntryPoint { place: "a table or view tab loading rows", opens: "starts it", new: true },
@@ -30,7 +31,7 @@ const OPENS: &[EntryPoint] = &[
     EntryPoint { place: "an agent's query", opens: "starts it, like the user's", new: true },
     EntryPoint { place: "waiting on a row lock (the statement was sent)", opens: "keeps it moving", new: true },
     EntryPoint { place: "waiting for you: a confirmation, a password, Review", opens: "does not move: nothing was sent", new: true },
-    EntryPoint { place: "done, an error, cancel (Esc, ⌃C) or a lost connection", opens: "back to rest, once no other statement runs", new: true },
+    EntryPoint { place: "done, an error, cancel (Esc, ⌃C) or a lost connection", opens: "finishes its turn and rests, once no other statement runs", new: true },
     EntryPoint { place: "reduced motion", opens: "stays at rest", new: true },
 ];
 

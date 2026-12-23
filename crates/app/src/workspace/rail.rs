@@ -7,6 +7,18 @@
 
 use super::*;
 
+/// What moves the rail's mark. Most statements end in milliseconds, so it
+/// moves in whole turns, not only while one is in flight.
+#[derive(Default)]
+pub(super) struct RailMark {
+    /// Whether a query was in flight when last looked.
+    running: Cell<bool>,
+    /// The turn going on, until it is over and nothing asks for another.
+    turn: Option<gpui_kit::Task<()>>,
+    /// A statement started during this turn: one more after it.
+    again: bool,
+}
+
 impl Workspace {
     /// Whether any tab's statement is at a server now, the user's or an
     /// agent's, on any connection, or a commit or rollback is. Background
@@ -18,11 +30,38 @@ impl Workspace {
     }
 
     /// Redraws when the rail's mark no longer says what is so: a tab out of
-    /// sight starts or ends a statement without redrawing anything itself.
+    /// sight starts or ends a statement without redrawing anything itself. A
+    /// statement that starts gives the mark a whole turn, however soon it
+    /// ends; one that starts during a turn, the next.
     pub(super) fn sync_rail_mark(&mut self, cx: &mut Context<Self>) {
-        if self.query_in_flight(cx) != self.rail_running.get() {
-            cx.notify();
+        let running = self.query_in_flight(cx);
+        if self.rail_mark.running.replace(running) == running {
+            return;
         }
+        cx.notify();
+        if !running {
+            return;
+        }
+        if self.rail_mark.turn.is_some() {
+            self.rail_mark.again = true;
+            return;
+        }
+        self.rail_mark.turn = Some(cx.spawn(async move |this, cx| {
+            loop {
+                cx.background_executor().timer(jnana_ui::LOADING_TURN).await;
+                let goes_on = this.update(cx, |this, cx| {
+                    let goes_on = std::mem::take(&mut this.rail_mark.again) || this.query_in_flight(cx);
+                    if !goes_on {
+                        this.rail_mark.turn = None;
+                        cx.notify();
+                    }
+                    goes_on
+                });
+                if !matches!(goes_on, Ok(true)) {
+                    break;
+                }
+            }
+        }));
     }
 
     /// The view rail at the window's left edge: Database and Scripts.
@@ -44,13 +83,17 @@ impl Workspace {
                 .on_click(cx.listener(move |this, _, _, cx| this.rail_click(view, cx)))
         };
         // About Jnana first in the rail (board "rail-mark", Soft): the brand
-        // glyph at 28px, three equal faces, its ink and blue eased. While a
-        // query is in flight the blue part travels round (board
-        // "running-mark"), still with reduced motion; the name says so.
+        // glyph at 28px, three equal faces, its ink and blue eased. A query
+        // sends the blue part round (board "running-mark"), in whole turns;
+        // still with reduced motion. The name says "running" only while one is.
         let running = self.query_in_flight(cx);
-        self.rail_running.set(running);
+        if !running {
+            // A tab closed with its statement tells nobody.
+            self.rail_mark.running.set(false);
+        }
+        let moving = running || self.rail_mark.turn.is_some();
         let mark = jnana_ui::BrandMark::new("brand-mark-glyph", px(28.)).lines(jnana_ui::MarkLines::Even).shade(jnana_ui::MarkShade::Soft);
-        let mark = if running && !cx.reduce_motion() { mark.loading() } else { mark };
+        let mark = if moving && !cx.reduce_motion() { mark.loading() } else { mark };
         let label = if running { "About Jnana: a query is running" } else { "About Jnana" };
         let about = IconButton::brand_in_rail("brand-mark", label, mark).on_click(|_, window, cx| crate::preferences::open_about(window, cx));
         v_flex()
