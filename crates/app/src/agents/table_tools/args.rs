@@ -236,7 +236,7 @@ fn new_number(name: &str) -> Option<usize> {
 
 /// What a `table_edit` call asks for.
 pub(super) struct Asked {
-    edit: AgentEdit,
+    pub(super) edit: AgentEdit,
     /// The shown rows it names, for the tab's version.
     pub(super) rows: Vec<usize>,
     /// Some are named by number, which a new query would move.

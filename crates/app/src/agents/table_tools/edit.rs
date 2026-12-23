@@ -138,6 +138,9 @@ pub(super) async fn table_edit(client: ClientId, args: &Value, t: &Target, cx: &
             }
             under.held.set(true);
             cx.update(|cx| tab.update(cx, |f, cx| f.set_commit_waiter(Some(me.clone().into()), None, cx)));
+            // The line over the grid that says this call waits; dropped
+            // before the redraw below.
+            let line = cx.update(|cx| controls.update(cx, |c, cx| c.agent_hold(note.clone(), &asked_for.edit, step, cx)));
             let held = loop {
                 if let Some(why) = stopped(cx) {
                     break Some(why);
@@ -151,6 +154,7 @@ pub(super) async fn table_edit(client: ClientId, args: &Value, t: &Target, cx: &
                 sleep(cx, POLL).await;
             };
             under.held.set(false);
+            drop(line);
             cx.update(|cx| tab.update(cx, |f, cx| f.set_commit_waiter(None, None, cx)));
             if let Some(why) = held {
                 let next = match why {
