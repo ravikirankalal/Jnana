@@ -342,6 +342,7 @@ impl QueryTab {
             }
         });
         self.begin_outputs();
+        self.front_for_run(total, cx);
         self.run_kind = Some(kind);
         self.run_base = base;
         self.file_marks = matches!(kind, RunKind::Script | RunKind::Range(..)) || (self.file_marks && self.stmt_offset > 0);
@@ -696,12 +697,15 @@ impl QueryTab {
         if failed && self.run_kind == Some(RunKind::Table) {
             self.results_ui.update(cx, |c, cx| c.table_run_failed(cx));
         }
-        // Your run: its rows come forward, else Activity, where the server's
-        // words are. A table tab never moves: its query block runs from
-        // either tab, and it says what its load ran into in place of the
-        // grid. An agent's run never moves you off the tab you are on.
+        // Your run of one statement: its rows come forward, else Activity,
+        // where the server's words are. Several brought Activity forward as
+        // they began (`front_for_run`): you stay where you are now. A table
+        // tab never moves: its query block runs from either tab, and it says
+        // what its load ran into in place of the grid. An agent's run never
+        // moves you off the tab you are on.
         if self.run_by.is_none() {
-            if !self.is_table_tab() {
+            let several = total > 1 || self.outputs.len() > 1;
+            if !self.is_table_tab() && (failed || last_rows.is_none() || !several) {
                 self.activity_front = failed || last_rows.is_none();
             }
             // You watched your own run: its entries are not "new".

@@ -75,6 +75,18 @@ impl QueryTab {
         cx.notify();
     }
 
+    /// Your run of `total` statements begins. With several, Activity comes
+    /// forward, the one place that shows them all; where you go from there
+    /// while they run is yours. A table tab never moves.
+    pub(super) fn front_for_run(&mut self, total: usize, cx: &mut Context<Self>) {
+        // A file run that stops at a question, or goes on after one, sends
+        // its statements in parts.
+        let several = total > 1 || self.stmt_offset > 0 || self.confirm_stop.is_some();
+        if several && self.run_by.is_none() && !self.is_table_tab() {
+            self.front_activity(cx);
+        }
+    }
+
     /// Activity forward, with the keyboard in it.
     pub fn show_activity(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         self.front_activity(cx);

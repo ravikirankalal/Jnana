@@ -348,6 +348,7 @@ impl QueryTab {
             self.results_ui.update(cx, |c, cx| c.table_run_sent(cx));
         }
         self.begin_outputs();
+        self.front_for_run(total, cx);
         self.run_kind = Some(kind);
         self.run_base = base;
         self.file_marks = matches!(kind, super::RunKind::Script | super::RunKind::Range(..)) || (self.file_marks && self.stmt_offset > 0);

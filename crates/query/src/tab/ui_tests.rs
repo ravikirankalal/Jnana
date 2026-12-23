@@ -2631,6 +2631,26 @@ mod query_results {
         });
     }
 
+    /// Several statements bring Activity forward, which shows them all, with
+    /// a result tab for each; one alone brings its result.
+    #[gpui_kit::test]
+    fn several_statements_bring_activity_forward(cx: &mut TestAppContext) {
+        use crate::tab::RunKind;
+        let (tab, mut vcx) = file_tab_with(cx, "SELECT 1;\nSELECT 2;\n");
+        let answer: super::super::test_support::SimulatedRuns = std::rc::Rc::new(|script: &str, _, _| {
+            let statements = script.lines().filter(|l| !l.trim().is_empty());
+            Some(jnana_db::Gated::Ran(statements.enumerate().flat_map(|(ix, sql)| rows(ix, sql, &[("n", "int4")], &[&[Some("1")]], false)).collect()))
+        });
+        let run = |vcx: &mut VisualTestContext, kind: RunKind| {
+            tab.update_in(vcx, |t, window, cx| t.start_simulated(kind, answer.clone(), window, cx));
+            vcx.run_until_parked();
+            tab.read_with(vcx, |t, cx| (t.activity_front(), t.output_receipts(cx).0.len()))
+        };
+        assert_eq!(run(&mut vcx, RunKind::Script), (true, 2), "the whole file");
+        assert_eq!(run(&mut vcx, RunKind::Numbered(1)), (false, 1), "one statement: its rows");
+        assert_eq!(run(&mut vcx, RunKind::Range(0, 1)), (true, 2), "a few of them");
+    }
+
     /// A result's tab says its statement, rows and whether more wait on the
     /// server; its Raw, Copy and Export are on the line under it, also when
     /// the statement only changed rows.
