@@ -52,6 +52,10 @@ fn stop_words(stop: &Stop, refused: Option<&str>, kept: usize, limit: Option<Dur
 enum BandAct {
     AddAnyway(usize),
     DropWrong,
+    /// Stop the slow statement: everything rolls back, the values kept.
+    Stop,
+    /// Read the rows again after a lost COMMIT, to see what is there.
+    Reload,
 }
 
 /// What the guard at Commit asks, and what else commits with a delete.
@@ -131,6 +135,13 @@ impl ResultsControls {
                 .not_run(self.edits.journal.kept())
                 .on_again(act(|this, window, cx| this.run_edits_again(window, cx)))
                 .on_forget(act(|this, _, cx| this.forget_kept_edits(cx)));
+            if self.edits.journal.stop().is_some_and(|s| s.cause == StopCause::ConnectionLost) {
+                strip = strip.reconnects();
+            }
+            // A statement never sent left what ran in the transaction.
+            if self.edits.txn.is_some() {
+                strip = strip.on_rollback(act(|this, _, cx| this.roll_back_edits(cx)));
+            }
         } else if !self.edits.journal.is_empty() {
             strip = strip
                 .changes(counts.edits, counts.inserts, counts.deletes)
@@ -201,10 +212,20 @@ impl ResultsControls {
     /// What the band says and in which tone: why the transaction stopped,
     /// else why a row was left out.
     fn band_words(&self, cx: &App) -> Option<(String, Tone, Option<BandAct>)> {
+        // Run again is bringing the connection back.
+        let down = self.connection.is_some_and(|id| ConnectionRegistry::global(cx).read(cx).connection(id).is_none());
+        if self.edits.reconnecting && down && self.edits.journal.stop().is_some() {
+            return Some(("Reconnecting. Run again once connected.".to_string(), Tone::Warning, None));
+        }
         if let Some(stop) = self.edits.journal.stop() {
             let limit = self.edit_profile(cx).and_then(|p| p.auto_rollback);
             let tone = if stop.cause == StopCause::Refused || stop.cause == StopCause::CommitRefused { Tone::Danger } else { Tone::Warning };
-            return Some((stop_words(stop, self.edits.refused.as_deref(), self.edits.journal.kept(), limit), tone, None));
+            let act = (stop.cause == StopCause::CommitUnknown).then_some(BandAct::Reload);
+            return Some((stop_words(stop, self.edits.refused.as_deref(), self.edits.journal.kept(), limit), tone, act));
+        }
+        if let Some(locked) = self.edits.slow {
+            let words = if locked { "Waiting for a lock held by another session." } else { "This change is still running on the server." };
+            return Some((words.to_string(), Tone::Warning, Some(BandAct::Stop)));
         }
         let (words, act) = match self.edits.told? {
             // Only while the row is still waiting.
@@ -239,10 +260,14 @@ impl ResultsControls {
             let label = match act {
                 BandAct::AddAnyway(_) => "Add it anyway",
                 BandAct::DropWrong => "Drop it",
+                BandAct::Stop => "Stop and roll back",
+                BandAct::Reload => "Reload",
             };
-            Button::new("edit-band-act").outline().xsmall().flex_none().label(label).on_click(cx.listener(move |this, _, _, cx| match act {
+            Button::new("edit-band-act").outline().xsmall().flex_none().label(label).on_click(cx.listener(move |this, _, window, cx| match act {
                 BandAct::AddAnyway(id) => this.add_anyway(id, cx),
                 BandAct::DropWrong => this.drop_wrong(cx),
+                BandAct::Stop => this.stop_slow(cx),
+                BandAct::Reload => this.run_table(window, cx),
             }))
         });
         Some(

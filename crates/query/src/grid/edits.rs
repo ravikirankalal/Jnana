@@ -62,6 +62,8 @@ pub(super) struct GridEdits {
     pub(super) frozen: BTreeSet<usize>,
     /// Typed since the last [`ResultsGrid::take_typed`].
     pub(super) typed: Vec<(usize, usize, Option<String>)>,
+    /// Changes of an open field so far: the user is here.
+    pub(super) strokes: u64,
 }
 
 impl ResultsGrid {
@@ -93,6 +95,18 @@ impl ResultsGrid {
     /// The values typed since the last call, for the journal.
     pub(crate) fn take_typed(&mut self) -> Vec<(usize, usize, Option<String>)> {
         self.edit.as_mut().map(|e| std::mem::take(&mut e.typed)).unwrap_or_default()
+    }
+
+    /// How often an open field has changed; it moves as the user types.
+    pub(crate) fn strokes(&self) -> u64 {
+        self.edit.as_ref().map_or(0, |e| e.strokes)
+    }
+
+    /// An open field changed.
+    pub(super) fn typed_in_field(&mut self) {
+        if let Some(edit) = self.edit.as_mut() {
+            edit.strokes += 1;
+        }
     }
 
     /// The marks as the journal has them now.

@@ -606,6 +606,70 @@ fn a_table_without_a_primary_key_takes_no_edits(cx: &mut TestAppContext) {
     assert!(db.calls().is_empty() && open_changes(&controls, &mut vcx).is_empty());
 }
 
+/// Lets `secs` pass for the screen's timers.
+fn pass(vcx: &mut VisualTestContext, secs: u64) {
+    vcx.executor().advance_clock(std::time::Duration::from_secs(secs));
+    vcx.run_until_parked();
+}
+
+#[gpui_kit::test]
+fn typing_in_a_cell_keeps_the_transaction_open(cx: &mut TestAppContext) {
+    let (_tab, controls, db, mut vcx) = editing(cx);
+    set(&controls, &mut vcx, 0, 1, "A");
+    assert!(!db.calls().contains(&"keep open".to_string()));
+    open_cell(&controls, &mut vcx, 1, 1);
+    type_in(&mut vcx, "z");
+    type_in(&mut vcx, "z");
+    assert_eq!(db.calls().iter().filter(|c| *c == "keep open").count(), 1, "once in a while, not per key: {:?}", db.calls());
+}
+
+#[gpui_kit::test]
+fn a_statement_waiting_for_a_lock_is_said_and_stop_keeps_the_values(cx: &mut TestAppContext) {
+    let (_tab, controls, db, mut vcx) = editing(cx);
+    set(&controls, &mut vcx, 0, 1, "A");
+    db.hold();
+    db.lock_rows();
+    db.fail_next("run", EditFailureKind::Stopped, "");
+    set(&controls, &mut vcx, 1, 1, "B");
+    pass(&mut vcx, 1);
+    assert!(!found(&mut vcx, "edit-band"), "not at once");
+    pass(&mut vcx, 3);
+    assert_eq!(label(&mut vcx, "edit-band-words"), "Waiting for a lock held by another session.");
+    click(&mut vcx, "edit-band-act");
+    assert!(db.calls().contains(&"stop".to_string()), "{:?}", db.calls());
+    db.release_all();
+    vcx.run_until_parked();
+    let words = label(&mut vcx, "edit-band-words");
+    assert!(words.starts_with("Stopped and rolled back.") && words.contains("2 changes are kept"), "{words}");
+}
+
+#[gpui_kit::test]
+fn a_statement_never_sent_still_offers_roll_back(cx: &mut TestAppContext) {
+    let (_tab, controls, db, mut vcx) = editing(cx);
+    set(&controls, &mut vcx, 0, 1, "A");
+    db.fail_next("run", EditFailureKind::NotRun, "The connection is busy.");
+    set(&controls, &mut vcx, 1, 1, "B");
+    assert!(found(&mut vcx, "edit-again") && found(&mut vcx, "edit-rollback") && !found(&mut vcx, "edit-commit"));
+    click(&mut vcx, "edit-rollback");
+    assert_eq!(db.calls().last().map(String::as_str), Some("roll back"));
+    assert!(open_changes(&controls, &mut vcx).is_empty());
+}
+
+#[gpui_kit::test]
+fn a_lost_commit_offers_reload(cx: &mut TestAppContext) {
+    let (tab, controls, db, mut vcx) = editing(cx);
+    set(&controls, &mut vcx, 0, 1, "A");
+    db.fail_next("commit", EditFailureKind::CommitUnknown, "");
+    click(&mut vcx, "edit-commit");
+    let words = label(&mut vcx, "edit-band-words");
+    assert!(words.contains("may or may not have committed"), "{words}");
+    let (before, sent) = (runs(&tab, &mut vcx), db.statements().len());
+    click(&mut vcx, "edit-band-act");
+    assert_eq!(runs(&tab, &mut vcx), before + 1);
+    assert_eq!(db.statements().len(), sent, "reading sends no change");
+    assert_eq!(open_changes(&controls, &mut vcx), ["0 name a>A not run"]);
+}
+
 /// ⌘Z (Ctrl elsewhere).
 const UNDO: &str = if cfg!(target_os = "macos") { "cmd-z" } else { "ctrl-z" };
 

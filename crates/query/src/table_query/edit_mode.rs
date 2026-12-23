@@ -9,7 +9,6 @@
 
 use super::edit_driver::After;
 use super::edit_leave::{self, Choice, Question};
-use super::journal::ActionState;
 use super::*;
 use crate::grid::{ColumnRule, Takes};
 
@@ -44,10 +43,10 @@ impl ResultsControls {
         !self.edits.journal.is_empty()
     }
 
-    /// Changes run in the open transaction, not committed, and changes kept.
+    /// Changes run in the open transaction, not committed, and changes that
+    /// haven't run (kept, queued or still typed).
     pub fn uncommitted_changes(&self) -> (usize, usize) {
-        let ran = self.edits.journal.actions().iter().filter(|a| a.state == ActionState::Ran).map(|a| a.changes.len()).sum();
-        (ran, self.edits.journal.kept())
+        self.edits.journal.ran_and_not_run()
     }
 
     /// Calls `then` once no change is open: at once without any, else after

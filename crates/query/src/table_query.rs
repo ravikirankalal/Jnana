@@ -31,6 +31,7 @@
 //! - edit_driver: running the edits one at a time, Commit and Roll back
 //! - edit_rows: typed values into the journal, deleting and adding rows
 //! - edit_undo: taking one change back
+//! - edit_watch: typing keeps the transaction open; a slow statement is said
 //! - edit_reread: the changes following their rows when the query runs again
 //! - edit_diff: the open changes as the diff table, in the grid's place
 //! - journal: the order edits run in, and what is kept when they fail
@@ -84,6 +85,7 @@ mod edit_mode;
 mod edit_reread;
 mod edit_rows;
 mod edit_undo;
+mod edit_watch;
 #[cfg(any(test, feature = "test-support"))]
 mod edit_stand_in;
 mod edit_view;

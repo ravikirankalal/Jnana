@@ -11,7 +11,7 @@ use std::pin::Pin;
 use std::sync::Arc;
 
 use jnana_db::sql::EditPlan;
-use jnana_db::{AppliedEdits, EditBy, EditFailure, EditFailureKind, TxnId, UserSession};
+use jnana_db::{AppliedEdits, BlockedBy, Connection, EditBy, EditFailure, EditFailureKind, TxnId, UserSession};
 
 use super::journal::{ActionId, Journal, Key, Stop, StopCause};
 
@@ -29,6 +29,11 @@ pub(crate) trait EditDb: Send + Sync + 'static {
     fn undo(&self, txn: TxnId, savepoint: ActionId, what: String, by: EditBy) -> Call<()>;
     /// Cancels the edit statement running in `txn`; it then fails.
     fn stop(&self, txn: TxnId) -> Call<()>;
+    /// Starts the idle limit of `txn` again; nothing is sent.
+    fn keep_open(&self, txn: TxnId);
+    /// Whether the statement running waits for another session's lock, asked
+    /// on `connection`. False when the server can't say.
+    fn blocked(&self, connection: Option<Arc<Connection>>) -> Call<bool>;
     /// Whether its futures need the database runtime (a stand-in's don't).
     fn on_database_runtime(&self) -> bool {
         true
@@ -69,6 +74,20 @@ impl EditDb for SessionDb {
         Box::pin(async move {
             session.stop_edits(txn).await;
             Ok(())
+        })
+    }
+
+    fn keep_open(&self, txn: TxnId) {
+        self.0.keep_open(txn);
+    }
+
+    fn blocked(&self, connection: Option<Arc<Connection>>) -> Call<bool> {
+        let session = self.0.clone();
+        Box::pin(async move {
+            Ok(match connection {
+                Some(connection) => matches!(connection.blocked_by(&session).await, BlockedBy::Ids(_)),
+                None => false,
+            })
         })
     }
 }

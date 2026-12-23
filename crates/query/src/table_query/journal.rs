@@ -940,6 +940,16 @@ impl Journal {
         self.counts
     }
 
+    /// Changes run or running in the transaction, and changes that are in no
+    /// database: kept, queued, or still being typed. For the ways out, which
+    /// say what rolls back and what is lost.
+    pub fn ran_and_not_run(&self) -> (usize, usize) {
+        let count = |matching: fn(ActionState) -> bool| self.actions.iter().filter(|a| matching(a.state)).map(|a| a.changes.len()).sum::<usize>();
+        let ran = count(|s| matches!(s, ActionState::Running | ActionState::Ran));
+        let queued = count(|s| matches!(s, ActionState::Waiting | ActionState::Open | ActionState::Wrong));
+        (ran, self.kept + queued)
+    }
+
     /// Changes (a cell, a delete, a new row) kept and not run.
     pub fn kept(&self) -> usize {
         self.kept

@@ -78,7 +78,9 @@ impl ResultsGrid {
             InputEvent::Change => {
                 if let Some(editor) = table.delegate_mut().editor.as_mut() {
                     editor.touched = true;
-                    // The line under the rows reads the field.
+                    table.delegate_mut().typed_in_field();
+                    // The line under the rows reads the field, and the idle
+                    // limit starts again.
                     cx.notify();
                 }
             }

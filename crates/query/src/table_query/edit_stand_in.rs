@@ -21,6 +21,7 @@ struct State {
     fail: Vec<(&'static str, EditFailureKind, String)>,
     server: VecDeque<Vec<String>>,
     txn: u64,
+    locked: bool,
 }
 
 /// The statements of a literal script, each on one line: its own line breaks
@@ -94,6 +95,11 @@ impl StandInEdits {
         self.state().fail.push((call, kind, words.to_string()));
     }
 
+    /// Asked who a slow statement waits for: another session.
+    pub fn lock_rows(&self) {
+        self.state().locked = true;
+    }
+
     /// The row the next statement reads back, every column.
     pub fn answer_row(&self, cells: &[&str]) {
         self.state().server.push_back(cells.iter().map(|c| c.to_string()).collect());
@@ -165,6 +171,16 @@ impl EditDb for StandInEdits {
 
     fn stop(&self, _: TxnId) -> Call<()> {
         self.answer("stop", vec!["stop".into()], ())
+    }
+
+    fn keep_open(&self, _: TxnId) {
+        self.state().calls.push("keep open".into());
+    }
+
+    // Answered at once, also while the statements are held.
+    fn blocked(&self, _: Option<Arc<jnana_db::Connection>>) -> Call<bool> {
+        let locked = self.state().locked;
+        Box::pin(async move { Ok(locked) })
     }
 
     fn on_database_runtime(&self) -> bool {

@@ -44,6 +44,7 @@ pub struct EditStrip {
     note: Option<(SharedString, Tone)>,
     hidden: usize,
     not_run: Option<usize>,
+    reconnects: bool,
     committing: bool,
     narrow: bool,
     guard: Option<CommitGuard>,
@@ -80,6 +81,7 @@ impl EditStrip {
             note: None,
             hidden: 0,
             not_run: None,
+            reconnects: false,
             committing: false,
             narrow: false,
             guard: None,
@@ -123,6 +125,12 @@ impl EditStrip {
     /// Rolled back: this many typed changes are kept, not run.
     pub fn not_run(mut self, changes: usize) -> Self {
         self.not_run = Some(changes);
+        self
+    }
+
+    /// The connection dropped: Run again brings it back first, and says so.
+    pub fn reconnects(mut self) -> Self {
+        self.reconnects = true;
         self
     }
 
@@ -203,7 +211,9 @@ impl RenderOnce for EditStrip {
             end = end
                 .child(div().font_weight(FontWeight::MEDIUM).child(format!("{n} {} not run", if n == 1 { "change" } else { "changes" })))
                 .child(button(&id, "forget", &self.on_forget).ghost().label("Forget them"))
-                .child(button(&id, "again", &self.on_again).primary().label("Run again"))
+                // While what ran before is still open, it can be rolled back.
+                .children(self.on_rollback.is_some().then(|| button(&id, "rollback", &self.on_rollback).ghost().label("Roll back")))
+                .child(button(&id, "again", &self.on_again).primary().label(if self.reconnects { "Reconnect and run again" } else { "Run again" }))
                 .child(hairline());
         } else if total > 0 {
             let counts = ChangeCounts::new(SharedString::from(format!("{id}-counts")), edits, inserts, deletes);
@@ -384,11 +394,12 @@ mod tests {
             assert!(window.try_find("quiet-commit").is_none() && window.try_find("quiet-rollback").is_none());
             assert_eq!(window.find("open-commit").label(), Some("Commit 3 edits, 1 insert and 2 deletes"));
             assert!(window.try_find("kept-commit").is_none(), "kept values are not committable");
+            assert_eq!(window.find("kept-again").label(), Some("Run again"));
         });
-        for click in ["quiet-delete", "quiet-done", "open-rollback", "open-commit", "kept-again", "kept-forget", "busy-commit", "busy-rollback", "busy-done"] {
+        for click in ["quiet-delete", "quiet-done", "open-rollback", "open-commit", "kept-again", "kept-forget", "kept-rollback", "busy-commit", "busy-rollback", "busy-done"] {
             harness::act(cx, window, |window, cx| window.click(click, cx));
         }
-        assert_eq!(*said.borrow(), ["delete", "done", "rollback", "commit", "again", "forget"], "nothing answers while it commits");
+        assert_eq!(*said.borrow(), ["delete", "done", "rollback", "commit", "again", "forget", "rollback"], "nothing answers while it commits");
     }
 
     /// A guarded Commit asks at its button before it commits.

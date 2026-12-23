@@ -80,6 +80,16 @@ pub(super) struct Driver {
     pub(super) read_after: Option<super::edit_reread::Again>,
     /// When this transaction first read the rows (MySQL reads them as of then).
     pub(super) as_of: Option<String>,
+    /// The number of the statement sent last.
+    pub(super) step: u64,
+    /// The statement in flight is slow; true when it waits for a lock.
+    pub(super) slow: Option<bool>,
+    /// The open field's changes seen, and when typing last kept the
+    /// transaction open.
+    pub(super) strokes: u64,
+    pub(super) kept_at: Option<std::time::Instant>,
+    /// Run again, asked for while the connection was down.
+    pub(super) reconnecting: bool,
 }
 
 impl Driver {
@@ -122,7 +132,7 @@ fn not_run(error: impl Into<String>) -> EditFailure {
     EditFailure { kind: EditFailureKind::NotRun, error: error.into(), change: None }
 }
 
-async fn call<T: Send + 'static>(db: &Arc<dyn EditDb>, work: Call<T>, cx: &gpui_kit::AsyncApp) -> Result<T, EditFailure> {
+pub(super) async fn call<T: Send + 'static>(db: &Arc<dyn EditDb>, work: Call<T>, cx: &gpui_kit::AsyncApp) -> Result<T, EditFailure> {
     if db.on_database_runtime() { jnana_ui::on_tokio(cx, work).await } else { work.await }
 }
 
@@ -153,6 +163,7 @@ impl ResultsControls {
     /// Takes what was typed into the grid and the new rows left, and sends
     /// what is next. Called as the grid changes.
     pub(super) fn take_typed(&mut self, cx: &mut Context<Self>) {
+        self.keep_awake(cx);
         let typed = self.journal_typed(cx);
         let left = self.release_left_rows(cx);
         if typed || left {
@@ -236,6 +247,12 @@ impl ResultsControls {
     }
 
     fn way(&self, cx: &mut Context<Self>) -> Result<Way, String> {
+        // The tab is read as the app's way reads it, stand-in or not: a test
+        // must meet what the app would.
+        #[cfg(any(test, feature = "test-support"))]
+        if let Some(tab) = self.tab.upgrade() {
+            _ = tab.read(cx).connection(cx);
+        }
         if let Some(db) = &self.edits.stand_in {
             return Ok(Way::Ready(db.clone()));
         }
@@ -247,6 +264,7 @@ impl ResultsControls {
 
     fn send_run(&mut self, action: ActionId, changes: Vec<Change>, cx: &mut Context<Self>) {
         self.edits.busy = true;
+        self.edits.step += 1;
         let plan = match self.plan_for(&changes, cx) {
             Ok(plan) => plan,
             // A value that can't be bound: nothing is sent, and what had run
@@ -327,6 +345,7 @@ impl ResultsControls {
         if self.edits.stop_asked {
             self.stop_statement(cx);
         }
+        self.watch_step(self.edits.step, cx);
         cx.notify();
         self.tab_changed(cx);
     }
@@ -437,6 +456,7 @@ impl ResultsControls {
         self.journal_typed(cx);
         self.edits.busy = false;
         self.edits.stop_asked = false;
+        self.edits.slow = None;
         match answer {
             Answer::Ran(action, Ok(applied)) => {
                 let sent = std::mem::take(&mut self.edits.sent);
@@ -727,6 +747,15 @@ impl ResultsControls {
         true
     }
 
+    /// The slow statement's Stop: it is cancelled, the server rolls back and
+    /// every value is kept, a Commit pressed meanwhile with them.
+    pub(super) fn stop_slow(&mut self, cx: &mut Context<Self>) {
+        if self.edits.busy && self.edits.slow.is_some() {
+            self.edits.stop_asked = true;
+            self.stop_statement(cx);
+        }
+    }
+
     /// Roll everything back. A statement still running is stopped.
     pub fn roll_back_edits(&mut self, cx: &mut Context<Self>) {
         // What is being typed goes with the rest, on the user's word.
@@ -772,6 +801,19 @@ impl ResultsControls {
 
     fn run_again_now(&mut self, confirmed: bool, cx: &mut Context<Self>) {
         self.close_cell(cx);
+        // A connection that is down is brought back first: nothing is sent
+        // into it, and the changes stay kept.
+        if self.edits.stand_in.is_none()
+            && self.edits.journal.stop().is_some_and(|s| s.cause == StopCause::ConnectionLost)
+            && let Some(id) = self.connection
+            && ConnectionRegistry::global(cx).read(cx).connection(id).is_none()
+        {
+            ConnectionRegistry::global(cx).update(cx, |c, cx| c.connect(id, cx));
+            self.edits.reconnecting = true;
+            cx.notify();
+            return;
+        }
+        self.edits.reconnecting = false;
         if self.edits.journal.run_again(confirmed) {
             self.edits.refused = None;
             self.drive(cx);
