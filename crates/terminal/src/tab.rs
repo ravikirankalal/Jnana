@@ -545,6 +545,9 @@ pub struct TerminalTab {
     /// (a simulated run has no session to ask).
     #[cfg(feature = "test-support")]
     simulated_txn_open: bool,
+    /// Headless tests: the time left before the automatic rollback.
+    #[cfg(feature = "test-support")]
+    simulated_rollback_in: Option<Duration>,
     /// Headless tests: what `link_state` answers, ahead of `simulated`.
     #[cfg(feature = "test-support")]
     forced_link: Option<LinkState>,
@@ -750,6 +753,8 @@ impl TerminalTab {
             simulated: None,
             #[cfg(feature = "test-support")]
             simulated_txn_open: false,
+            #[cfg(feature = "test-support")]
+            simulated_rollback_in: None,
             #[cfg(feature = "test-support")]
             forced_link: None,
             agent: None,
@@ -1163,6 +1168,23 @@ impl TerminalTab {
     #[cfg(feature = "test-support")]
     pub fn simulate_txn_open(&mut self, open: bool) {
         self.simulated_txn_open = open;
+    }
+
+    /// Headless tests: the time left before the automatic rollback, which a
+    /// simulated transaction has no session to say.
+    #[cfg(feature = "test-support")]
+    pub fn simulate_rollback_in(&mut self, left: Option<Duration>) {
+        self.simulated_rollback_in = left;
+    }
+
+    /// Time left before the open transaction rolls back by itself; `None`
+    /// with none open or Auto-rollback off.
+    pub(crate) fn rollback_in(&self) -> Option<Duration> {
+        #[cfg(feature = "test-support")]
+        if self.simulated_rollback_in.is_some() {
+            return self.simulated_rollback_in;
+        }
+        self.session().and_then(|s| s.auto_rollback_in())
     }
 
     /// The transaction at the prompt as the transaction line reads it: a

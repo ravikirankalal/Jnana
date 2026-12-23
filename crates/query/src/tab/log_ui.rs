@@ -417,9 +417,13 @@ impl QueryTab {
                 }
                 _ if read => block.outcome(MarkKind::Read, "Read"),
                 _ if e.txn.is_some() => block.outcome(MarkKind::InTransaction, "In transaction"),
-                // Oracle has no autocommit: never said of its statements.
-                _ if e.origin == Origin::Internal || engine == Some(Engine::Oracle) => block.outcome(MarkKind::Ran, "Ran"),
-                _ => block.outcome(MarkKind::Autocommitted, "Autocommitted"),
+                // DDL the database commits itself, and what can't run in a
+                // transaction. Nothing autocommits: the log holds only this
+                // run of Jnana, so no older row needs the old word.
+                _ if e.origin != Origin::Internal && engine.is_some_and(|x| jnana_db::gate::takes_effect_at_once(&e.sql, x).is_some()) => {
+                    block.outcome(MarkKind::Committed, "Committed at once")
+                }
+                _ => block.outcome(MarkKind::Ran, "Ran"),
             }
         };
         if let Some((_, note)) = &e.note {

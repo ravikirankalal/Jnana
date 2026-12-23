@@ -95,6 +95,14 @@ impl UserSession {
         UNRECORDED.scope((), self.end_txn(txn, session::TxnEnd::Rollback(RollbackCause::User), Origin::User)).await
     }
 
+    /// Starts `txn`'s automatic-rollback countdown again; nothing is sent to
+    /// the server, and the new deadline is published. The user's control
+    /// only: no agent tool calls it. False when there was nothing to keep
+    /// (see [`session::Input::KeepOpen`]).
+    pub fn keep_open(&self, txn: TxnId) -> bool {
+        !self.actor.apply(session::Input::KeepOpen { txn }).gone
+    }
+
     /// Asks the session to end `txn`, then sends the statement. The caller
     /// holds the run lock.
     async fn end_txn(&self, txn: TxnId, end: session::TxnEnd, origin: Origin) -> Result<(), TxnError> {

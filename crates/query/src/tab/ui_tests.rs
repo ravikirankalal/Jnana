@@ -1260,6 +1260,13 @@ fn an_open_transaction_shows_the_commit_bar_without_confirm_commits(cx: &mut Tes
     };
     assert!(found(cx, "commit-strip-commit") && found(cx, "commit-strip-rollback"), "Commit and Roll back show");
     assert!(!found(cx, "commit-strip-always"), "no Always allow where commits don't wait");
+    cx.update(|window, cx| {
+        window.render_frame(cx);
+        // The deadline is the real clock's, so not to the second.
+        let clock = window.find("commit-strip-clock").label().unwrap_or_default().to_string();
+        assert!(clock.starts_with("Rolls back in ") && clock.ends_with(" if left open"), "{clock}");
+        assert_eq!(window.find("commit-strip-clock-keep").label(), Some("Keep open 5 min"));
+    });
     tab.update(cx, |t, cx| t.set_panel(super::PanelSize::Collapsed, cx));
     assert!(found(cx, "commit-strip-commit"), "still there with the output collapsed");
     assert!(tab.update(cx, |t, cx| t.show_commit_bar(cx)));

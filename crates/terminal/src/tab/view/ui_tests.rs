@@ -56,6 +56,29 @@ fn the_commit_bar_sits_under_the_transactions_last_row() {
     assert_eq!(super::txn_last_block(Some(4), &[]), None);
 }
 
+/// The Commit card says when the transaction rolls back by itself, and
+/// Roll back no longer carries the time.
+#[gpui_kit::test]
+fn the_commit_card_says_when_the_transaction_rolls_back(cx: &mut TestAppContext) {
+    let (window, tab) = open_tab(cx);
+    cx.update(|cx| {
+        tab.update(cx, |t, cx| {
+            t.simulate_txn_open(true);
+            t.simulate_rollback_in(Some(std::time::Duration::from_secs(252)));
+            t.set_commit_waiter(Some("Qa21Bot".into()), cx);
+        })
+    });
+    cx.run_until_parked();
+    cx.update_window(window, |_, window, cx| {
+        window.render_frame(cx);
+        assert_eq!(window.find("terminal-clock").label(), Some("Rolls back in 4:12"));
+        assert_eq!(window.find("terminal-rollback").label(), Some("Roll back"));
+        assert!(window.try_find("terminal-commit").is_some());
+        assert!(window.try_find("terminal-txn-countdown").is_none(), "said once, on the card");
+    })
+    .expect("the window is open");
+}
+
 fn agent_block(id: u64, step: Option<u32>) -> Block {
     let mut b = Block::new(id, "shop=#".into(), "SELECT 1;".into());
     b.mark = Mark::Ok;

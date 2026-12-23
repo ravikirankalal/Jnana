@@ -20,20 +20,6 @@ pub(super) fn failed_txn_what(write: Option<(String, u64)>) -> String {
     }
 }
 
-/// Roll back's label with the time left before Jnana rolls the transaction
-/// back by itself ("Roll back · 4:12"), and whether it is the last minute.
-/// No timer when Auto-rollback is off.
-pub(super) fn rollback_label(left: Option<std::time::Duration>) -> (String, bool) {
-    match left {
-        None => ("Roll back".into(), false),
-        Some(d) => {
-            // Round up, so it reads 0:01 until the rollback, never 0:00.
-            let s = d.as_secs() + u64::from(d.subsec_nanos() > 0);
-            (format!("Roll back · {}:{:02}", s / 60, s % 60), s <= 60)
-        }
-    }
-}
-
 /// Which Commit bar shows under the transaction, if any.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(super) enum CommitBar {
@@ -65,22 +51,6 @@ pub(super) fn txn_count_line(writes: usize, uncounted: bool, rows: u64, failed: 
         (false, true) => w,
         (false, false) => format!("{w} · {}", crate::write_report::rows_word(rows)),
     }
-}
-
-/// Canvas TX3: the rose margin line in the automatic rollback's last
-/// minute, "rolls back in 0:42"; none before it, or with Auto-rollback off.
-pub(super) fn rollback_countdown(left: Option<std::time::Duration>) -> Option<String> {
-    let d = left?;
-    // Round up, so it reads 0:01 until the rollback, never 0:00.
-    let s = d.as_secs() + u64::from(d.subsec_nanos() > 0);
-    (s <= 60).then(|| format!("rolls back in {}:{:02}", s / 60, s % 60))
-}
-
-/// Roll back's tooltip while the countdown shows.
-pub(super) fn rollback_tip(left: Option<std::time::Duration>) -> String {
-    let (label, _) = rollback_label(left);
-    let at = label.trim_start_matches("Roll back · ");
-    format!("Jnana rolls this transaction back in {at} if it stays open (Auto-rollback, in Edit connection). Any statement you run restarts it.")
 }
 
 /// What each engine calls a session's server id.

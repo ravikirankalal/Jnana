@@ -13,7 +13,7 @@ use std::time::Duration;
 
 use gpui_kit::base::TestSupportExt as _;
 use gpui_kit::component::button::{Button, ButtonVariants as _};
-use gpui_kit::component::{ActiveTheme as _, Icon, Sizable as _, h_flex, v_flex};
+use gpui_kit::component::{ActiveTheme as _, Disableable as _, Icon, Sizable as _, h_flex, v_flex};
 use gpui_kit::{
     App, ClickEvent, FontWeight, HighlightStyle, InteractiveElement as _, IntoElement, ParentElement as _, RenderOnce, SharedString, StatefulInteractiveElement as _, Styled as _, StyledText, Window,
     div, prelude::FluentBuilder as _, rems,
@@ -104,7 +104,8 @@ impl RenderOnce for RollbackClock {
             (false, false) => cx.theme().foreground,
         };
         let text = self.words();
-        let keep = self.keep.map(|(limit, handler)| {
+        // At 0:00 the rollback is on its way: nothing is left to keep.
+        let keep = self.keep.filter(|_| !self.left.is_zero()).map(|(limit, handler)| {
             let label = keep_words(limit);
             let tip = format!(
                 "Starts the countdown again at {}. Running any statement in the transaction does the same.",
@@ -140,6 +141,7 @@ pub struct CommitBar {
     body: SharedString,
     prompt: bool,
     narrow: bool,
+    busy: bool,
     waiting: Option<(SharedString, SharedString)>,
     left: Option<Duration>,
     keep: Option<(Duration, OnClick)>,
@@ -157,6 +159,7 @@ impl CommitBar {
             body: body.into(),
             prompt: false,
             narrow: false,
+            busy: false,
             waiting: None,
             left: None,
             keep: None,
@@ -175,6 +178,13 @@ impl CommitBar {
     /// The pane is narrow: the buttons and the time go under the words.
     pub fn narrow(mut self, narrow: bool) -> Self {
         self.narrow = narrow;
+        self
+    }
+
+    /// Its Commit or Roll back is on its way: both wait, and there is
+    /// nothing to keep open.
+    pub fn busy(mut self, busy: bool) -> Self {
+        self.busy = busy;
         self
     }
 
@@ -235,7 +245,7 @@ impl RenderOnce for CommitBar {
         let clock = self.left.map(|left| {
             let clock = RollbackClock::new(Self::clock_id(&self.id), left);
             let clock = if self.prompt { clock } else { clock.if_left_open() };
-            match self.keep.filter(|_| !failed) {
+            match self.keep.filter(|_| !failed && !self.busy) {
                 Some((limit, handler)) => clock.keeps(limit, move |e, w, cx| handler(e, w, cx)),
                 None => clock,
             }
@@ -245,14 +255,25 @@ impl RenderOnce for CommitBar {
             .map(|b| if failed { b.primary() } else { b.outline() })
             .label("Roll back")
             .accessibility_label("Roll back")
+            .disabled(self.busy)
             .when_some(self.on_roll_back, |b, f| b.on_click(move |e, w, cx| f(e, w, cx)));
+        let busy = self.busy;
         let commit = self.on_commit.map(|f| {
-            Button::new(Self::commit_id(&self.id)).warning().small().label("Commit").accessibility_label("Commit").on_click(move |e, w, cx| f(e, w, cx))
+            Button::new(Self::commit_id(&self.id)).warning().small().label("Commit").accessibility_label("Commit").disabled(busy).on_click(move |e, w, cx| f(e, w, cx))
         });
         let buttons = h_flex().flex_none().gap_1p5().child(roll_back).children(commit);
         let tone = if failed { Tone::Danger } else { Tone::Warning };
         let icon = Icon::new(AppIcon::Warning).small().text_color(tone.fg(cx));
-        let root = div().id(self.id.clone()).test_support().aria_label(spoken).flex_none().w_full();
+        let prompt = self.prompt;
+        // The strip appears above the output unasked, so it is an alert; the
+        // terminal's card is a line of the transcript.
+        let root = div()
+            .id(self.id.clone())
+            .test_support()
+            .aria_label(spoken)
+            .map(|d| if prompt { d } else { d.role(gpui_kit::Role::Alert) })
+            .flex_none()
+            .w_full();
 
         if !self.prompt {
             let head_len = self.head.len();
@@ -361,6 +382,31 @@ mod tests {
             assert!(window.try_find("off-clock").is_none() && window.try_find("off-clock-keep").is_none());
             assert!(window.try_find("failed-clock-keep").is_none() && window.try_find("failed-commit").is_none());
         });
+    }
+
+    #[gpui_kit::test]
+    fn an_ending_or_expired_transaction_offers_nothing_to_keep(cx: &mut TestAppContext) {
+        let ended = Rc::new(Cell::new(0));
+        let e = ended.clone();
+        let window = harness::mount_sized(cx, 900., 300., move |_, _| {
+            let commit = e.clone();
+            v_flex()
+                .child(
+                    CommitBar::new("busy", "Not committed yet.", "x")
+                        .left(Some(FIVE))
+                        .keeps(FIVE, |_, _, _| {})
+                        .busy(true)
+                        .on_commit(move |_, _, _| commit.set(commit.get() + 1)),
+                )
+                .child(CommitBar::new("due", "Not committed yet.", "x").left(Some(Duration::ZERO)).keeps(FIVE, |_, _, _| {}).on_commit(|_, _, _| {}))
+                .into_any_element()
+        });
+        harness::look(cx, window, |window, _| {
+            assert!(window.try_find("busy-clock-keep").is_none());
+            assert!(window.try_find("due-clock").is_some() && window.try_find("due-clock-keep").is_none());
+        });
+        harness::act(cx, window, |window, cx| window.click("busy-commit", cx));
+        assert_eq!(ended.get(), 0, "Commit waits for the one on its way");
     }
 
     #[gpui_kit::test]

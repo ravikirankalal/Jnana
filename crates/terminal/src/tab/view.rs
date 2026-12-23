@@ -42,7 +42,7 @@ use std::rc::Rc;
 use std::sync::Arc;
 
 use gpui_kit::base::{TestSupportExt as _, TestTextExt as _};
-use gpui_kit::component::button::{Button, ButtonCustomVariant, ButtonVariants as _};
+use gpui_kit::component::button::{Button, ButtonVariants as _};
 use gpui_kit::component::input::{Editor, Input};
 use gpui_kit::component::menu::{PopupMenu, PopupMenuItem};
 use gpui_kit::component::{ActiveTheme as _, Icon, Sizable as _, Theme, h_flex, v_flex};
@@ -57,7 +57,7 @@ use jnana_ui::system::{BlockFrame,BlockLine, IconButton, OutputSurface, Statemen
 use jnana_ui::{AgentTrigger, AppIcon};
 
 use super::words::{
-    CommitBar, commit_bar, failed_txn_what, pid_word, rollback_countdown, rollback_label, rollback_tip, short_version_line, txn_count_line,
+    CommitBar, commit_bar, failed_txn_what, pid_word, short_version_line, txn_count_line,
 };
 use super::{TerminalEvent, TerminalTab};
 use crate::block::{self, Block, CodeRunStep, CopyFormat, CopyPart, Faint, LabelTone, Line, LineKind, Look, Mark, RunBy, SpanKind, faint_ranges};
@@ -895,7 +895,7 @@ impl TerminalTab {
         // says which agent waits, and for what.
         let held = self.held_write_title(cx).zip(self.agent_display_name());
         let waiting = |failed: bool| {
-            let text = match (&held, &self.commit_waiter) {
+            match (&held, &self.commit_waiter) {
                 (Some((title, agent)), _) => Some((agent.to_string(), prompt::held_write_text(agent, title, failed))),
                 (None, Some(agent)) => {
                     // Its registered name (Qa19Bot), never its client's.
@@ -904,66 +904,27 @@ impl TerminalTab {
                     Some((agent.clone(), prompt::commit_wait_text(&agent, failed)))
                 }
                 (None, None) => None,
-            };
-            text.map(|(agent, text)| {
-                h_flex()
-                    .mt_1()
-                    .gap(rems(0.4))
-                    .items_center()
-                    .text_size(rems(META_SIZE))
-                    .text_color(theme.foreground)
-                    .child(jnana_ui::AgentMark::new("terminal-commit-wait-mark", agent))
-                    .child(div().font_weight(FontWeight::MEDIUM).child(text))
-            })
+            }
         };
-        // Roll back is rose (phase 19): an outline on the open bar, filled
-        // on the failed one, where it is the only way on.
-        let rose = jnana_ui::Accent::RolledBack.color(cx);
-        // 13 Dec (canvas fT): Roll back counts down to Jnana's automatic
-        // rollback; in its last minute it fills rose. The tab repaints every
-        // second while a transaction is open (`ensure_ticking`).
-        let left = self.session().and_then(|s| s.auto_rollback_in());
-        let (rb_label, last) = rollback_label(left);
-        let roll_back = |filled: bool| {
-            let b = Button::new("terminal-rollback").label(rb_label.clone()).small();
-            let b = match left {
-                Some(_) => b.tooltip(rollback_tip(left)),
-                None => b,
-            };
-            let b = if filled || last {
-                let ink = if theme.is_dark() { theme.background } else { theme.primary_foreground };
-                // Solid at rest (the custom variant rests at a 20 % tint).
-                b.custom(ButtonCustomVariant::new(cx).color(rose).foreground(ink).hover(rose.opacity(0.9)).active(rose.opacity(0.8))).bg(rose)
-            } else {
-                b.outline().text_color(rose).border_color(rose.opacity(0.6))
-            };
-            b.on_click(cx.listener(|this, _, window, cx| this.end_transaction(false, window, cx))).into_any_element()
-        };
-        // Phase 18 (8): the popover surface with the tone's hairline
-        // (ochre: it waits on you; red: danger), no tinted fill.
-        // QA pass 3: narrow, the text wraps and the buttons fold under it
-        // (as the agent's card does), right-aligned.
+        // Phase 18 (8): the popover surface with the tone's hairline, no
+        // tinted fill. QA pass 3: narrow, the text wraps and the buttons
+        // fold under it (as the agent's card does), right-aligned.
         let narrow = self.narrow();
-        let bar = |danger: bool, title: String, note: String, buttons: Vec<AnyElement>| {
-            let wait = if self.confirm.is_none() { waiting(danger) } else { None };
-            let top = wait.is_some();
-            let (glyph, line) = if danger { (theme.danger, jnana_ui::Tone::Danger.line(cx)) } else { (theme.warning, jnana_ui::Tone::Warning.line(cx)) };
+        let question = |title: String, note: String, buttons: Vec<AnyElement>| {
             let text = h_flex()
-                .when(top || narrow, |d| d.items_start())
-                .when(narrow, |d| d.w_full())
+                .when(narrow, |d| d.items_start().w_full())
                 .min_w_0()
                 .gap_3()
-                .child(Icon::new(AppIcon::Warning).small().text_color(glyph))
+                .child(Icon::new(AppIcon::Warning).small().text_color(theme.warning))
                 .child(
                     v_flex()
                         .flex_1()
                         .min_w_0()
                         .child(div().text_color(theme.foreground).font_weight(FontWeight::MEDIUM).child(title))
-                        .child(div().text_size(rems(META_SIZE)).text_color(theme.muted_foreground).child(note))
-                        .children(wait),
+                        .child(div().text_size(rems(META_SIZE)).text_color(theme.muted_foreground).child(note)),
                 );
             let buttons = h_flex().flex_none().gap_3().when(narrow, |d| d.w_full().justify_end()).children(buttons);
-            let surface = if narrow { v_flex().gap_2().child(text).child(buttons) } else { h_flex().when(top, |d| d.items_start()).gap_3().child(text.flex_1()).child(buttons) };
+            let surface = if narrow { v_flex().gap_2().child(text).child(buttons) } else { h_flex().gap_3().child(text.flex_1()).child(buttons) };
             surface
                 .flex_none()
                 // QA pass 4 N5: as wide as the result surface above it.
@@ -974,7 +935,7 @@ impl TerminalTab {
                 .py(rems(0.6667))
                 .rounded(rems(0.5333))
                 .border_1()
-                .border_color(line)
+                .border_color(jnana_ui::Tone::Warning.line(cx))
                 .bg(theme.popover)
                 .font_family(theme.font_family.clone())
                 .text_size(rems(PROSE_SIZE))
@@ -985,8 +946,7 @@ impl TerminalTab {
         if let Some(c) = &self.confirm {
             return Some((
                 Some(c.block),
-                bar(
-                    false,
+                question(
                     "Jnana asks before running this.".into(),
                     "Run anyway sends it as typed; Esc leaves it.".into(),
                     vec![
@@ -996,6 +956,35 @@ impl TerminalTab {
                 ),
             ));
         }
+        // The Commit card: `CommitBar`, with the automatic rollback's time
+        // and "Keep open" (not once it failed: only Roll back is left).
+        let left = self.rollback_in();
+        let limit = self.keep_limit(cx);
+        let card = |title: String, note: String, failed: bool| {
+            let mut bar = jnana_ui::system::CommitBar::new("terminal", title, note)
+                .prompt()
+                .narrow(narrow)
+                .left(left)
+                .on_roll_back(cx.listener(|this, _, window, cx| this.end_transaction(false, window, cx)));
+            if let Some((agent, what)) = waiting(failed) {
+                bar = bar.waiting(agent, what);
+            }
+            if !failed {
+                bar = bar.on_commit(cx.listener(|this, _, window, cx| this.end_transaction(true, window, cx)));
+                if let Some(limit) = limit {
+                    bar = bar.keeps(limit, cx.listener(|this, _, _, cx| this.keep_open(cx)));
+                }
+            }
+            div()
+                .flex_none()
+                .w_full()
+                .mt(rems(0.5333))
+                .mb(rems(0.1333))
+                .font_family(theme.font_family.clone())
+                .whitespace_normal()
+                .child(bar)
+                .into_any_element()
+        };
         // Live QA (12 Dec, the user's call): under the transaction's last
         // row, not the BEGIN that opened it, so none of it sits below the bar
         // (as the auto rollback's line already does).
@@ -1016,11 +1005,10 @@ impl TerminalTab {
             // Phase 19: only Roll back is left (Commit would roll back too).
             return Some((
                 under,
-                bar(
-                    true,
+                card(
                     format!("Transaction failed, so {what} can’t be committed."),
                     format!("{} stopped it at the error. Roll back undoes it, then carry on, or type ROLLBACK;", self.engine.label()),
-                    vec![roll_back(true)],
+                    true,
                 ),
             ));
         }
@@ -1032,10 +1020,7 @@ impl TerminalTab {
         let txn = self.txn(cx).or(simulated)?;
         let production = self.is_production(cx);
         // No Always allow here (the user's call): an agent's commits are
-        // covered by its Always allow writes, and yours by the prompt's
-        // Autocommit checkbox.
-        let mut buttons = vec![roll_back(false)];
-        buttons.push(Button::new("terminal-commit").label("Commit").small().warning().on_click(cx.listener(|this, _, window, cx| this.end_transaction(true, window, cx))).into_any_element());
+        // covered by its Always allow writes.
         // Phase 19: a standing summary. You keep running reads and writes
         // in it; one Commit commits them all.
         let where_ = if production { format!(" in {name} (Production)") } else { format!(" in {name}") };
@@ -1046,7 +1031,20 @@ impl TerminalTab {
         } else {
             "Keep running reads and writes; Commit commits them all. Or type COMMIT; or ROLLBACK;".to_string()
         };
-        Some((under, bar(false, title, note, buttons)))
+        Some((under, card(title, note, false)))
+    }
+
+    /// Whether the Commit card shows ([`Self::render_gate`]): it then holds
+    /// the countdown, and the prompt's margin doesn't say it twice.
+    fn commit_card_shows(&self, cx: &Context<Self>) -> bool {
+        let held = self.held_write_title(cx).is_some() && self.agent_display_name().is_some();
+        self.confirm.is_none()
+            && commit_bar(
+                held || self.commit_waiter.is_some(),
+                self.txn_shown(cx) == TxnShown::Failed,
+                self.txn(cx).is_some() || self.simulated_txn(),
+            )
+            .is_some()
     }
 
     /// Which of the input's display rows start a line (the others are a
@@ -1140,8 +1138,7 @@ impl TerminalTab {
             margin.push(h_flex().h(rems(1.4667)).gap(rems(0.4)).items_center().children(tags).into_any_element());
         }
         // Canvas P1, P3, TX1, TX3 (the user's call): no Commit bar for your
-        // own transaction; the margin says what it holds under its tag, and
-        // in the automatic rollback's last minute, when it rolls back. You
+        // own transaction; the margin says what it holds under its tag. You
         // end it by typing COMMIT; or ROLLBACK;.
         if self.render_offline_lead(cx).is_none()
             && let Some(txn) = self.txn(cx)
@@ -1149,10 +1146,18 @@ impl TerminalTab {
             let failed = w.txn == TxnShown::Failed;
             let color = if failed { theme.danger } else { theme.muted_foreground };
             margin.push(margin_line(theme).id("terminal-txn-count").text_color(color).child(div().truncate().child(txn_count_line(txn.writes, txn.uncounted, txn.rows, failed))).test_support().into_any_element());
-            if let Some(left) = rollback_countdown(self.session().and_then(|s| s.auto_rollback_in())) {
-                let rose = jnana_ui::Accent::RolledBack.color(cx);
-                margin.push(margin_line(theme).id("terminal-txn-countdown").text_color(rose).child(left).test_support().into_any_element());
+        }
+        // The whole time it is open, when it rolls back by itself and "Keep
+        // open" (board `commit-extend`), unless the Commit card says both.
+        if (self.txn(cx).is_some() || self.simulated_txn())
+            && let Some(left) = self.rollback_in()
+            && !self.commit_card_shows(cx)
+        {
+            let mut clock = jnana_ui::system::RollbackClock::new("terminal-txn-countdown", left).margin();
+            if w.txn != TxnShown::Failed && let Some(limit) = self.keep_limit(cx) {
+                clock = clock.keeps(limit, cx.listener(|this, _, _, cx| this.keep_open(cx)));
             }
+            margin.push(clock.into_any_element());
         }
         let caret = if self.render_offline_lead(cx).is_some() { rule_color(theme) } else { cursor };
         let first = h_flex().child(cursor_mark(caret, true));
@@ -1882,17 +1887,6 @@ mod tests {
     use crate::tab::words::rows_word;
     use jnana_db::Engine;
 
-    #[test]
-    fn roll_back_counts_down_to_the_auto_rollback() {
-        use std::time::Duration;
-        assert_eq!(super::rollback_label(None), ("Roll back".into(), false));
-        assert_eq!(super::rollback_label(Some(Duration::from_secs(252))), ("Roll back · 4:12".into(), false));
-        assert_eq!(super::rollback_label(Some(Duration::from_millis(60_500))), ("Roll back · 1:01".into(), false));
-        assert_eq!(super::rollback_label(Some(Duration::from_secs(60))), ("Roll back · 1:00".into(), true));
-        assert_eq!(super::rollback_label(Some(Duration::from_millis(200))), ("Roll back · 0:01".into(), true));
-        assert!(super::rollback_tip(Some(Duration::from_secs(42))).contains("back in 0:42 if"));
-    }
-
     /// Canvas P1, P3, P9, TX1: no Commit bar for your own transaction, open
     /// or failed; only while an agent waits on it (its held write, its
     /// wait_transaction).
@@ -1906,20 +1900,13 @@ mod tests {
         assert_eq!(commit_bar(true, false, false), None, "nothing open");
     }
 
-    /// Canvas P1, P3, TX1, TX3: the margin's count line and the countdown
-    /// in the automatic rollback's last minute only.
+    /// Canvas P1, P3, TX1: the margin's count line.
     #[test]
     fn the_margin_says_what_the_transaction_holds() {
-        use std::time::Duration;
         assert_eq!(super::txn_count_line(2, false, 3, false), "2 writes · 3 rows");
         assert_eq!(super::txn_count_line(1, false, 1, false), "1 write · 1 row");
         assert_eq!(super::txn_count_line(0, true, 0, false), "writes not counted");
         assert_eq!(super::txn_count_line(1, false, 4, true), "1 write · can’t commit");
-        assert_eq!(super::rollback_countdown(None), None, "Auto-rollback off");
-        assert_eq!(super::rollback_countdown(Some(Duration::from_secs(252))), None, "not in its last minute");
-        assert_eq!(super::rollback_countdown(Some(Duration::from_secs(61))), None);
-        assert_eq!(super::rollback_countdown(Some(Duration::from_secs(60))).as_deref(), Some("rolls back in 1:00"));
-        assert_eq!(super::rollback_countdown(Some(Duration::from_millis(41_200))).as_deref(), Some("rolls back in 0:42"));
     }
 
     #[test]

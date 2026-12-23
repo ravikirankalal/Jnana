@@ -21,6 +21,23 @@ impl TerminalTab {
         }
     }
 
+    /// The user's "Keep open": the open transaction's automatic-rollback
+    /// countdown starts again. Nothing is sent or typed, and no agent tool
+    /// reaches it.
+    pub(super) fn keep_open(&mut self, cx: &mut Context<Self>) {
+        if let Some(session) = self.session()
+            && let Some(txn) = session.snapshot().txn
+        {
+            session.keep_open(txn.id);
+        }
+        cx.notify();
+    }
+
+    /// The connection's Auto-rollback time, which "Keep open" gives again.
+    pub(super) fn keep_limit(&self, cx: &App) -> Option<std::time::Duration> {
+        ConnectionRegistry::global(cx).read(cx).profile(self.connection).and_then(|p| p.auto_rollback)
+    }
+
     /// Canvas P12–P14: the block `id` that just ended your one-write
     /// transaction (COMMIT or ROLLBACK, typed or the bar's) joins the
     /// write's block, with its BEGIN when you typed one. Also while an

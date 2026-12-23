@@ -350,9 +350,10 @@ pub fn read_only_switch_message(name: &str) -> String {
     format!("{name} is read-only. This statement would turn read-only mode off, so it was not run.")
 }
 
-/// "{name} confirms commits. This statement would turn autocommit on, so it was not run." (D7)
+/// "In Jnana every edit waits for COMMIT. This statement would turn
+/// autocommit on for {name}, so it was not run." (D7)
 pub fn autocommit_switch_message(name: &str) -> String {
-    format!("{name} confirms commits. This statement would turn autocommit on, so it was not run.")
+    format!("In Jnana every edit waits for COMMIT. This statement would turn autocommit on for {name}, so it was not run.")
 }
 
 /// The refusal of a statement that cannot run in a transaction block while
@@ -1359,7 +1360,7 @@ mod tests {
         let r = |reason| refuse(reason, "x", NAME).message;
         assert!(r(RefuseReason::ReadOnly).starts_with("nfs-prod is read-only. This statement writes"));
         assert_eq!(r(RefuseReason::ReadOnlySwitch), "nfs-prod is read-only. This statement would turn read-only mode off, so it was not run.");
-        assert_eq!(r(RefuseReason::AutocommitSwitch), "nfs-prod confirms commits. This statement would turn autocommit on, so it was not run.");
+        assert_eq!(r(RefuseReason::AutocommitSwitch), "In Jnana every edit waits for COMMIT. This statement would turn autocommit on for nfs-prod, so it was not run.");
         assert_eq!(r(RefuseReason::SessionLost), "nfs-prod lost its session. Reconnect to continue.");
         assert_eq!(format!("{}", refuse(RefuseReason::AnalyzeUnavailable, "x", NAME)), ANALYZE_UNAVAILABLE);
     }
