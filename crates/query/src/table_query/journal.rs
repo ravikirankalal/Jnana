@@ -1,16 +1,19 @@
 //! The journal of a table tab's edits (docs/PHASE32.md): every change in the
 //! order it was made, what has run, and the one step to send next, so that
-//! statements go one at a time, Commit waits for them, and a failure keeps
-//! every typed value as not run.
+//! statements go one at a time, Commit takes exactly what was there when it
+//! was pressed, and a failure keeps every typed value as not run.
 //!
 //! Not here: sending a step and building its statements (`edit_mode`,
 //! `jnana_db`), the values the grid shows (`crate::edit`), and drawing the
 //! strip and bands (`render`).
 
-use std::collections::BTreeSet;
+use std::collections::{BTreeMap, BTreeSet};
 
 /// An action's number: the savepoint set before it.
 pub(crate) type ActionId = u32;
+
+/// A row's primary key, as the server has it.
+pub(crate) type Key = Vec<Option<String>>;
 
 /// A row of the grid: a fetched one (its data row) or a new one (its own
 /// number, which survives a rollback and a new key).
@@ -23,11 +26,25 @@ pub(crate) enum Target {
 /// One change, as the user (or an agent) made it.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub(crate) enum Change {
-    /// A cell left with another value; `None` is NULL.
-    Cell { row: Target, column: usize, value: Option<String> },
+    /// A cell left with a value; `None` is NULL. `was`: what the database has
+    /// committed there (for a new row, what its insert wrote).
+    Cell { row: Target, column: usize, value: Option<String>, was: Option<String> },
     Delete { row: Target },
     /// A new row left: its values are read from the grid when it is sent.
     Insert { new_id: usize },
+}
+
+impl Change {
+    fn row(&self) -> Target {
+        match self {
+            Change::Cell { row, .. } | Change::Delete { row } => *row,
+            Change::Insert { new_id } => Target::New(*new_id),
+        }
+    }
+
+    fn is_cell(&self, at: Target, col: usize) -> bool {
+        matches!(self, Change::Cell { row, column, .. } if *row == at && *column == col)
+    }
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -42,12 +59,30 @@ pub(crate) enum ActionState {
     Failed,
 }
 
+impl ActionState {
+    /// Never sent, or sent and rolled back: free to change or drop.
+    fn unsent(self) -> bool {
+        matches!(self, ActionState::Waiting | ActionState::NotRun | ActionState::Failed)
+    }
+}
+
 /// What one gesture did: a cell, a delete of forty rows, a paste.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub(crate) struct Action {
     pub id: ActionId,
     pub changes: Vec<Change>,
     pub state: ActionState,
+}
+
+/// Where a new row's insert stands.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(crate) enum NewRow {
+    /// Not in the database: its values are still only the grid's.
+    Unsent,
+    Running,
+    /// Inserted (committed or not), under this key; `None` when the server
+    /// didn't say it, so the row can't be changed again.
+    Inserted(Option<Key>),
 }
 
 /// Why the transaction ended without the user asking. Every one but
@@ -101,20 +136,133 @@ pub(crate) struct Journal {
     actions: Vec<Action>,
     last_id: ActionId,
     in_flight: Option<InFlight>,
-    commit_asked: bool,
+    /// The last action Commit takes, as it stood when pressed.
+    commit_upto: Option<ActionId>,
     rollback_asked: bool,
     stop: Option<Stop>,
+    /// The keys the server gave inserted rows, by their number.
+    keys: BTreeMap<usize, Option<Key>>,
     counts: Counts,
 }
 
 impl Journal {
-    /// Records one gesture. After a stop it is kept as not run.
-    pub fn push(&mut self, changes: Vec<Change>) -> ActionId {
-        self.last_id += 1;
-        let state = if self.stop.is_some() { ActionState::NotRun } else { ActionState::Waiting };
-        self.actions.push(Action { id: self.last_id, changes, state });
+    /// Records one gesture, and returns its action; `None` when there is
+    /// nothing to send. A new value replaces the unrun ones for its cell, a
+    /// cell set back before it ran is dropped, a row deleted before it was
+    /// inserted just goes. `keyed`: the server says a new row's key. After a
+    /// stop the action is kept as not run.
+    pub fn push(&mut self, changes: Vec<Change>, keyed: bool) -> Option<ActionId> {
+        let mut accepted = Vec::with_capacity(changes.len());
+        for change in changes {
+            if self.accept(&change, keyed) {
+                accepted.push(change);
+            }
+        }
+        self.drop_empty();
+        let id = (!accepted.is_empty()).then(|| {
+            self.last_id += 1;
+            let state = if self.stop.is_some() { ActionState::NotRun } else { ActionState::Waiting };
+            self.actions.push(Action { id: self.last_id, changes: accepted, state });
+            self.last_id
+        });
+        if self.actions.is_empty() {
+            self.stop = None;
+        }
         self.recount();
-        self.last_id
+        id
+    }
+
+    /// Makes room for `change` among the unrun ones; false when there is
+    /// nothing to send for it.
+    fn accept(&mut self, change: &Change, keyed: bool) -> bool {
+        let row = change.row();
+        if let Target::New(id) = row
+            && !matches!(change, Change::Insert { .. })
+        {
+            match self.new_row(id) {
+                NewRow::Unsent => {
+                    // The insert reads the grid's values when it is sent; a
+                    // deleted row is never inserted.
+                    if matches!(change, Change::Delete { .. }) {
+                        self.strip(|c| c.row() == row, ActionState::unsent);
+                    } else {
+                        self.unmark(|c| c.row() == row);
+                    }
+                    return false;
+                }
+                NewRow::Running if !keyed => return false,
+                NewRow::Inserted(None) => return false,
+                NewRow::Running | NewRow::Inserted(Some(_)) => {}
+            }
+        }
+        match change {
+            Change::Cell { row, column, value, was } => {
+                let (row, column) = (*row, *column);
+                self.strip(|c| c.is_cell(row, column), |s| matches!(s, ActionState::NotRun | ActionState::Failed));
+                // What the transaction will hold here without this change.
+                let sent = self.last_value(row, column, |s| matches!(s, ActionState::Running | ActionState::Ran)).unwrap_or(was);
+                if value == sent {
+                    self.strip(|c| c.is_cell(row, column), |s| s == ActionState::Waiting);
+                    return false;
+                }
+                // Already on its way or waiting with this value: once is enough.
+                self.last_value(row, column, |_| true) != Some(value)
+            }
+            Change::Delete { row } => {
+                let row = *row;
+                self.strip(|c| c.row() == row && matches!(c, Change::Cell { .. }), |s| matches!(s, ActionState::NotRun | ActionState::Failed));
+                !self.actions.iter().flat_map(|a| &a.changes).any(|c| *c == Change::Delete { row })
+            }
+            Change::Insert { new_id } => matches!(self.new_row(*new_id), NewRow::Unsent) && !self.actions.iter().flat_map(|a| &a.changes).any(|c| c == change),
+        }
+    }
+
+    /// The latest value set for a cell by an action in a matching state.
+    fn last_value(&self, row: Target, column: usize, state: impl Fn(ActionState) -> bool) -> Option<&Option<String>> {
+        self.actions
+            .iter()
+            .filter(|a| state(a.state))
+            .flat_map(|a| &a.changes)
+            .filter_map(|c| match c {
+                Change::Cell { row: r, column: col, value, .. } if *r == row && *col == column => Some(value),
+                _ => None,
+            })
+            .next_back()
+    }
+
+    /// Removes matching changes from actions in a matching state; an action
+    /// that loses its refused value is only not run.
+    fn strip(&mut self, matching: impl Fn(&Change) -> bool, state: impl Fn(ActionState) -> bool) {
+        for action in self.actions.iter_mut().filter(|a| state(a.state)) {
+            let before = action.changes.len();
+            action.changes.retain(|c| !matching(c));
+            if action.changes.len() != before && action.state == ActionState::Failed {
+                action.state = ActionState::NotRun;
+            }
+        }
+    }
+
+    /// The refused values matching were replaced in the grid.
+    fn unmark(&mut self, matching: impl Fn(&Change) -> bool) {
+        for action in &mut self.actions {
+            if action.state == ActionState::Failed && action.changes.iter().any(&matching) {
+                action.state = ActionState::NotRun;
+            }
+        }
+    }
+
+    fn drop_empty(&mut self) {
+        self.actions.retain(|a| !a.changes.is_empty());
+    }
+
+    pub fn new_row(&self, new_id: usize) -> NewRow {
+        let insert = self.actions.iter().find(|a| a.changes.contains(&Change::Insert { new_id }));
+        match (insert.map(|a| a.state), self.keys.get(&new_id)) {
+            (Some(ActionState::Running), _) => NewRow::Running,
+            (Some(ActionState::Ran) | None, Some(key)) => NewRow::Inserted(key.clone()),
+            (Some(ActionState::Ran), None) => NewRow::Inserted(None),
+            _ => NewRow::Unsent,
+        }
     }
 
     /// What to send now, if anything. The caller sends it and reports with
@@ -131,40 +279,48 @@ impl Journal {
         if self.stop.is_some() {
             return None;
         }
-        if let Some(action) = self.actions.iter_mut().find(|a| a.state == ActionState::Waiting) {
-            action.state = ActionState::Running;
-            self.in_flight = Some(InFlight::Run(action.id));
-            return Some(Step::Run { action: action.id, changes: action.changes.clone() });
-        }
-        if self.commit_asked {
+        if let Some(upto) = self.commit_upto {
+            if let Some(step) = self.run_next(upto) {
+                return Some(step);
+            }
             if self.actions.iter().any(|a| a.state == ActionState::Ran) {
                 self.in_flight = Some(InFlight::Commit);
                 return Some(Step::Commit);
             }
-            self.commit_asked = false;
+            // Everything it was to commit is gone.
+            self.commit_upto = None;
         }
-        None
+        self.run_next(ActionId::MAX)
     }
 
-    /// The running action ran.
-    pub fn ran(&mut self, id: ActionId) {
+    fn run_next(&mut self, upto: ActionId) -> Option<Step> {
+        let action = self.actions.iter_mut().find(|a| a.state == ActionState::Waiting && a.id <= upto)?;
+        action.state = ActionState::Running;
+        self.in_flight = Some(InFlight::Run(action.id));
+        Some(Step::Run { action: action.id, changes: action.changes.clone() })
+    }
+
+    /// The running action ran; `inserted` holds the key of each row it
+    /// inserted.
+    pub fn ran(&mut self, id: ActionId, inserted: Vec<(usize, Option<Key>)>) {
         if self.in_flight != Some(InFlight::Run(id)) {
             return;
         }
         self.in_flight = None;
+        self.keys.extend(inserted);
         if let Some(action) = self.actions.iter_mut().find(|a| a.id == id) {
             action.state = ActionState::Ran;
         }
     }
 
-    /// The COMMIT landed: what had run is written. Changes made since it was
-    /// sent stay, for a transaction of their own.
+    /// The COMMIT landed: what had run is written. What came after the press
+    /// stays, for a transaction of its own.
     pub fn committed(&mut self) {
         if self.in_flight != Some(InFlight::Commit) {
             return;
         }
         self.in_flight = None;
-        self.commit_asked = false;
+        self.commit_upto = None;
         self.actions.retain(|a| a.state != ActionState::Ran);
         self.recount();
     }
@@ -189,6 +345,23 @@ impl Journal {
         });
     }
 
+    /// The statement in flight was never sent: the transaction stands as it
+    /// was. What ran stays run; the rest is kept, and nothing commits until
+    /// the user has run it or rolled back.
+    pub fn not_sent(&mut self, stop: Stop) {
+        if !matches!(self.in_flight.take(), Some(InFlight::Run(_))) {
+            return;
+        }
+        if self.rollback_asked {
+            return;
+        }
+        for action in self.actions.iter_mut().filter(|a| a.state != ActionState::Ran) {
+            action.state = ActionState::NotRun;
+        }
+        self.commit_upto = None;
+        self.stop = Some(stop);
+    }
+
     /// The transaction ended from outside (the idle limit, a reconnect).
     /// With a step in flight its own answer says so instead.
     pub fn ended_elsewhere(&mut self, stop: Stop) {
@@ -198,50 +371,80 @@ impl Journal {
     }
 
     fn keep(&mut self, stop: Stop, refused: Option<ActionId>) {
+        self.forget_open_keys();
         for action in &mut self.actions {
             action.state = if Some(action.id) == refused && stop.cause == StopCause::Refused { ActionState::Failed } else { ActionState::NotRun };
         }
-        self.commit_asked = false;
+        self.commit_upto = None;
         self.stop = Some(stop);
     }
 
-    /// Run the kept changes again, in the order made, in a new transaction.
-    pub fn run_again(&mut self) {
-        if self.stop.take().is_none() {
-            return;
-        }
-        for action in &mut self.actions {
-            action.state = ActionState::Waiting;
-        }
+    /// Rows inserted in the transaction that is gone lose their keys.
+    fn forget_open_keys(&mut self) {
+        let open: BTreeSet<usize> = self
+            .actions
+            .iter()
+            .filter(|a| matches!(a.state, ActionState::Ran | ActionState::Running))
+            .flat_map(|a| &a.changes)
+            .filter_map(|c| match c {
+                Change::Insert { new_id } => Some(*new_id),
+                _ => None,
+            })
+            .collect();
+        self.keys.retain(|id, _| !open.contains(id));
     }
 
-    /// Drops one change that has not run. False when it has, or is running.
+    /// Run the kept changes again, in the order made, in a new transaction.
+    /// After a lost COMMIT they may be in the database already, so it runs
+    /// only when the user was asked (`confirmed`). False when nothing ran.
+    pub fn run_again(&mut self, confirmed: bool) -> bool {
+        match &self.stop {
+            None => return false,
+            Some(stop) if stop.cause == StopCause::CommitUnknown && !confirmed => return false,
+            Some(_) => {}
+        }
+        self.stop = None;
+        for action in self.actions.iter_mut().filter(|a| a.state.unsent()) {
+            action.state = ActionState::Waiting;
+        }
+        true
+    }
+
+    /// Drops one action that has not run, with whatever depended on it. False
+    /// when it has run or is running.
     pub fn drop_unrun(&mut self, id: ActionId) -> bool {
-        let before = self.actions.len();
-        self.actions.retain(|a| a.id != id || !matches!(a.state, ActionState::Waiting | ActionState::NotRun | ActionState::Failed));
-        let dropped = self.actions.len() != before;
-        if dropped {
-            self.recount();
-            if self.actions.is_empty() {
-                self.stop = None;
+        let Some(at) = self.actions.iter().position(|a| a.id == id && a.state.unsent()) else { return false };
+        let dropped = self.actions.remove(at);
+        // Without its insert a new row has nothing to change.
+        for change in &dropped.changes {
+            if let Change::Insert { new_id } = change {
+                let row = Target::New(*new_id);
+                self.strip(|c| c.row() == row, ActionState::unsent);
             }
         }
-        dropped
+        self.drop_empty();
+        if self.actions.is_empty() {
+            self.stop = None;
+        }
+        self.recount();
+        true
     }
 
     /// Forgets every change (rolled back, or the kept values given up).
+    /// Rows committed before keep their keys.
     pub fn forget(&mut self) {
-        let last_id = self.last_id;
-        *self = Self { last_id, ..Self::default() };
+        self.forget_open_keys();
+        let (last_id, keys) = (self.last_id, std::mem::take(&mut self.keys));
+        *self = Self { last_id, keys, ..Self::default() };
     }
 
-    /// Commit once everything on its way has run. False after a stop: there
+    /// Commit what there is now, once it has run. False after a stop: there
     /// is nothing to commit.
     pub fn ask_commit(&mut self) -> bool {
         if self.stop.is_some() || self.rollback_asked || self.actions.is_empty() {
             return false;
         }
-        self.commit_asked = true;
+        self.commit_upto = Some(self.last_id);
         true
     }
 
@@ -249,7 +452,7 @@ impl Journal {
     /// is sent after this.
     pub fn ask_rollback(&mut self) {
         if !self.actions.is_empty() && self.in_flight != Some(InFlight::Commit) {
-            self.commit_asked = false;
+            self.commit_upto = None;
             self.rollback_asked = true;
         }
     }
@@ -268,7 +471,7 @@ impl Journal {
     }
 
     pub fn is_committing(&self) -> bool {
-        self.commit_asked
+        self.commit_upto.is_some()
     }
 
     /// Changes not yet answered: waiting or running.
@@ -284,17 +487,12 @@ impl Journal {
     fn recount(&mut self) {
         let (mut edited, mut inserted, mut deleted) = (BTreeSet::new(), BTreeSet::new(), BTreeSet::new());
         for change in self.actions.iter().flat_map(|a| &a.changes) {
-            match change {
-                Change::Cell { row, .. } => {
-                    edited.insert(*row);
-                }
-                Change::Insert { new_id } => {
-                    inserted.insert(Target::New(*new_id));
-                }
-                Change::Delete { row } => {
-                    deleted.insert(*row);
-                }
-            }
+            let set = match change {
+                Change::Cell { .. } => &mut edited,
+                Change::Insert { .. } => &mut inserted,
+                Change::Delete { .. } => &mut deleted,
+            };
+            set.insert(change.row());
         }
         inserted.retain(|r| !deleted.contains(r));
         edited.retain(|r| !deleted.contains(r) && !inserted.contains(r));
@@ -306,8 +504,24 @@ impl Journal {
 mod tests {
     use super::*;
 
+    fn set(row: Target, column: usize, value: &str, was: &str) -> Change {
+        Change::Cell { row, column, value: Some(value.into()), was: Some(was.into()) }
+    }
+
     fn cell(row: usize, value: &str) -> Vec<Change> {
-        vec![Change::Cell { row: Target::Fetched(row), column: 2, value: Some(value.into()) }]
+        vec![set(Target::Fetched(row), 2, value, "old")]
+    }
+
+    fn delete(row: Target) -> Vec<Change> {
+        vec![Change::Delete { row }]
+    }
+
+    fn insert(new_id: usize) -> Vec<Change> {
+        vec![Change::Insert { new_id }]
+    }
+
+    fn push(journal: &mut Journal, changes: Vec<Change>) -> ActionId {
+        journal.push(changes, true).expect("something to send")
     }
 
     fn stop(cause: StopCause) -> Stop {
@@ -325,69 +539,211 @@ mod tests {
         journal.actions().iter().map(|a| a.state).collect()
     }
 
+    fn values(journal: &Journal) -> Vec<&str> {
+        journal
+            .actions()
+            .iter()
+            .flat_map(|a| &a.changes)
+            .filter_map(|c| match c {
+                Change::Cell { value, .. } => value.as_deref(),
+                _ => None,
+            })
+            .collect()
+    }
+
     #[test]
     fn statements_go_one_at_a_time_and_commit_waits_for_them() {
         let mut j = Journal::default();
-        let (a, b) = (j.push(cell(1, "x")), j.push(cell(2, "y")));
+        let (a, b) = (push(&mut j, cell(1, "x")), push(&mut j, cell(2, "y")));
         assert_eq!(run(&mut j), a);
         assert_eq!(j.take_step(), None, "one in flight");
         assert!(j.ask_commit());
-        j.ran(a);
+        j.ran(a, Vec::new());
         assert_eq!(run(&mut j), b, "what is on its way goes first");
-        j.ran(b);
+        j.ran(b, Vec::new());
         assert_eq!(j.take_step(), Some(Step::Commit));
-        // Typed while the COMMIT was out: not part of it.
-        let c = j.push(cell(3, "z"));
+    }
+
+    #[test]
+    fn commit_takes_only_what_was_there_when_pressed() {
+        let mut j = Journal::default();
+        let a = push(&mut j, cell(1, "x"));
+        assert!(j.ask_commit());
+        let late = push(&mut j, delete(Target::Fetched(7)));
+        assert_eq!(run(&mut j), a);
+        j.ran(a, Vec::new());
+        assert_eq!(j.take_step(), Some(Step::Commit), "the delete made after the press waits");
         j.committed();
-        assert_eq!(run(&mut j), c);
+        assert_eq!(run(&mut j), late, "in a transaction of its own");
+        assert!(!j.is_committing());
     }
 
     #[test]
     fn a_refusal_keeps_every_value_marks_one_and_stops_until_run_again() {
         let mut j = Journal::default();
-        let a = j.push(cell(1, "x"));
-        j.push(cell(2, "y"));
-        j.push(cell(3, "z"));
-        let first = run(&mut j);
-        j.ran(first);
+        let a = push(&mut j, cell(1, "x"));
+        push(&mut j, cell(2, "y"));
+        push(&mut j, cell(3, "z"));
+        run(&mut j);
+        j.ran(a, Vec::new());
         run(&mut j);
         j.ask_commit();
         j.failed(stop(StopCause::Refused));
         assert_eq!(states(&j), [ActionState::NotRun, ActionState::Failed, ActionState::NotRun]);
         assert_eq!(j.counts(), Counts { edits: 3, inserts: 0, deletes: 0 }, "nothing typed is gone");
         assert!(!j.is_committing() && !j.ask_commit(), "nothing is committed after a failure");
-        j.push(cell(4, "w"));
+        push(&mut j, cell(4, "w"));
         assert_eq!(j.take_step(), None);
-        j.run_again();
+        assert!(j.run_again(false));
         assert_eq!(run(&mut j), a, "from the first, in order");
     }
 
     #[test]
-    fn a_lost_connection_marks_no_cell_and_a_lost_commit_says_so() {
+    fn a_retyped_refused_value_replaces_the_bad_one() {
         let mut j = Journal::default();
-        j.push(cell(1, "x"));
+        // A paste of two cells, refused.
+        push(&mut j, vec![set(Target::Fetched(1), 2, "bad", "old"), set(Target::Fetched(2), 2, "fine", "old")]);
         run(&mut j);
-        j.failed(stop(StopCause::ConnectionLost));
-        assert_eq!(states(&j), [ActionState::NotRun]);
-        j.run_again();
-        let id = run(&mut j);
-        j.ran(id);
+        j.failed(stop(StopCause::Refused));
+        push(&mut j, cell(1, "good"));
+        assert_eq!(values(&j), ["fine", "good"], "the bad value is never sent again");
+        assert_eq!(states(&j), [ActionState::NotRun, ActionState::NotRun]);
+        // Typed back to what the database has: nothing for that cell at all.
+        assert_eq!(j.push(cell(1, "old"), true), None);
+        assert_eq!(values(&j), ["fine"]);
+    }
+
+    #[test]
+    fn deleting_a_row_that_never_ran_drops_what_was_typed_for_it() {
+        let mut j = Journal::default();
+        push(&mut j, cell(1, "x"));
+        push(&mut j, insert(1));
+        run(&mut j);
+        j.failed(stop(StopCause::Refused));
+        push(&mut j, delete(Target::Fetched(1)));
+        assert_eq!(j.push(delete(Target::New(1)), true), None, "never inserted: it just goes");
+        assert_eq!(j.counts(), Counts { edits: 0, inserts: 0, deletes: 1 });
+        assert_eq!(j.actions().len(), 1);
+    }
+
+    #[test]
+    fn undoing_an_unrun_insert_takes_what_depended_on_it() {
+        let mut j = Journal::default();
+        let first = push(&mut j, cell(1, "x"));
+        let new = push(&mut j, insert(1));
+        run(&mut j);
+        j.ran(first, Vec::new());
+        run(&mut j);
+        // Typed while the insert was on its way.
+        push(&mut j, vec![set(Target::New(1), 1, "late", "")]);
+        j.failed(stop(StopCause::Deadlock));
+        assert!(j.drop_unrun(new));
+        assert_eq!(values(&j), ["x"]);
+        assert_eq!(j.counts(), Counts { edits: 1, inserts: 0, deletes: 0 });
+    }
+
+    #[test]
+    fn a_lost_commit_runs_again_only_when_asked() {
+        let mut j = Journal::default();
+        let a = push(&mut j, insert(1));
+        run(&mut j);
+        j.ran(a, vec![(1, Some(vec![Some("9".into())]))]);
         j.ask_commit();
         assert_eq!(j.take_step(), Some(Step::Commit));
         j.failed(stop(StopCause::CommitUnknown));
-        assert_eq!(j.stop().map(|s| s.cause), Some(StopCause::CommitUnknown));
         assert_eq!(states(&j), [ActionState::NotRun], "kept, never shown as committed");
+        assert!(!j.run_again(false), "the row may be there already");
+        assert_eq!(j.take_step(), None);
+        assert!(j.run_again(true));
+        assert_eq!(run(&mut j), a);
+    }
+
+    #[test]
+    fn a_new_row_is_changed_by_the_key_the_server_gave_it() {
+        let mut j = Journal::default();
+        let a = push(&mut j, insert(1));
+        assert_eq!(j.push(vec![set(Target::New(1), 1, "n", "")], true), None, "not inserted yet: the insert reads the grid");
+        run(&mut j);
+        j.ran(a, vec![(1, Some(vec![Some("9".into())]))]);
+        assert_eq!(j.new_row(1), NewRow::Inserted(Some(vec![Some("9".into())])));
+        push(&mut j, vec![set(Target::New(1), 1, "m", "n")]);
+        assert_eq!(j.counts(), Counts { edits: 0, inserts: 1, deletes: 0 });
+        // Rolled back: the row is in no database, its key is nothing.
+        run(&mut j);
+        j.failed(stop(StopCause::ConnectionLost));
+        assert_eq!(j.new_row(1), NewRow::Unsent);
+        assert!(j.run_again(false));
+        assert_eq!(run(&mut j), a);
+        // A server that doesn't say the key: the row can't be changed again.
+        j.ran(a, vec![(1, None)]);
+        assert_eq!(j.new_row(1), NewRow::Inserted(None));
+        assert_eq!(j.push(vec![set(Target::New(1), 1, "o", "n")], true), None);
+    }
+
+    #[test]
+    fn a_committed_new_row_keeps_its_key() {
+        let mut j = Journal::default();
+        let a = push(&mut j, insert(1));
+        run(&mut j);
+        j.ran(a, vec![(1, Some(vec![Some("9".into())]))]);
+        j.ask_commit();
+        j.take_step();
+        j.committed();
+        assert_eq!(j.new_row(1), NewRow::Inserted(Some(vec![Some("9".into())])));
+        push(&mut j, vec![set(Target::New(1), 1, "m", "n")]);
+        assert_eq!(j.counts(), Counts { edits: 1, inserts: 0, deletes: 0 });
+    }
+
+    #[test]
+    fn a_cell_set_back_sends_nothing_before_it_ran_and_a_statement_after() {
+        let mut j = Journal::default();
+        push(&mut j, cell(1, "x"));
+        assert_eq!(j.push(cell(1, "old"), true), None);
+        assert!(j.is_empty(), "nothing at all");
+        assert_eq!(j.push(cell(1, "old"), true), None, "an unchanged cell sends nothing");
+        let a = push(&mut j, cell(1, "x"));
+        run(&mut j);
+        j.ran(a, Vec::new());
+        push(&mut j, cell(1, "old"));
+        assert_eq!(values(&j), ["x", "old"], "the transaction holds x: it takes a statement");
+    }
+
+    #[test]
+    fn a_cell_edited_again_while_on_its_way_runs_after_it() {
+        let mut j = Journal::default();
+        let a = push(&mut j, cell(1, "x"));
+        assert_eq!(run(&mut j), a);
+        let b = push(&mut j, cell(1, "y"));
+        assert_eq!(j.push(cell(1, "y"), true), None, "already waiting with that value");
+        j.ran(a, Vec::new());
+        assert_eq!(run(&mut j), b);
+        assert_eq!(values(&j), ["x", "y"]);
+    }
+
+    #[test]
+    fn a_statement_never_sent_leaves_what_ran_and_commits_nothing() {
+        let mut j = Journal::default();
+        let a = push(&mut j, cell(1, "x"));
+        let b = push(&mut j, cell(2, "y"));
+        run(&mut j);
+        j.ran(a, Vec::new());
+        run(&mut j);
+        j.not_sent(stop(StopCause::Refused));
+        assert_eq!(states(&j), [ActionState::Ran, ActionState::NotRun]);
+        assert!(!j.ask_commit(), "not without the one the user thinks is in it");
+        assert!(j.run_again(false));
+        assert_eq!(run(&mut j), b, "what had run is not sent again");
     }
 
     #[test]
     fn roll_back_waits_for_the_statement_in_flight_then_forgets() {
         let mut j = Journal::default();
-        j.push(cell(1, "x"));
-        j.push(cell(2, "y"));
+        push(&mut j, cell(1, "x"));
+        push(&mut j, cell(2, "y"));
         let id = run(&mut j);
         j.ask_rollback();
         assert_eq!(j.take_step(), None);
-        j.ran(id);
+        j.ran(id, Vec::new());
         assert_eq!(j.take_step(), Some(Step::RollBack), "nothing more is sent first");
         j.rolled_back();
         assert!(j.is_empty());
@@ -397,22 +753,22 @@ mod tests {
     #[test]
     fn a_rollback_from_outside_keeps_what_had_run() {
         let mut j = Journal::default();
-        j.push(cell(1, "x"));
+        push(&mut j, cell(1, "x"));
         let id = run(&mut j);
         j.ended_elsewhere(stop(StopCause::Ended));
         assert!(j.stop().is_none(), "the statement's own answer tells");
-        j.ran(id);
+        j.ran(id, Vec::new());
         j.ended_elsewhere(stop(StopCause::Ended));
         assert_eq!(states(&j), [ActionState::NotRun]);
     }
 
     #[test]
-    fn an_unrun_change_can_be_dropped_and_a_run_one_cannot() {
+    fn a_run_change_cannot_be_dropped() {
         let mut j = Journal::default();
-        let a = j.push(cell(1, "x"));
-        let b = j.push(cell(2, "y"));
-        let id = run(&mut j);
-        j.ran(id);
+        let a = push(&mut j, cell(1, "x"));
+        let b = push(&mut j, cell(2, "y"));
+        run(&mut j);
+        j.ran(a, Vec::new());
         assert!(!j.drop_unrun(a));
         assert!(j.drop_unrun(b));
         assert_eq!(j.counts().edits, 1);
@@ -421,12 +777,11 @@ mod tests {
     #[test]
     fn rows_are_counted_once_by_what_happens_to_them() {
         let mut j = Journal::default();
-        j.push(cell(1, "x"));
-        j.push(cell(1, "y"));
-        j.push(vec![Change::Insert { new_id: 1 }]);
-        j.push(vec![Change::Cell { row: Target::New(1), column: 1, value: None }]);
-        j.push(cell(5, "z"));
-        j.push(vec![Change::Delete { row: Target::Fetched(5) }, Change::Delete { row: Target::Fetched(6) }]);
+        push(&mut j, cell(1, "x"));
+        push(&mut j, cell(1, "y"));
+        push(&mut j, insert(1));
+        push(&mut j, cell(5, "z"));
+        push(&mut j, vec![Change::Delete { row: Target::Fetched(5) }, Change::Delete { row: Target::Fetched(6) }]);
         assert_eq!(j.counts(), Counts { edits: 1, inserts: 1, deletes: 2 });
     }
 }
