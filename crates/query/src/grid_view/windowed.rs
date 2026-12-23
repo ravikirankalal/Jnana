@@ -36,14 +36,6 @@ impl Windowed {
     }
 }
 
-impl IntoElement for Windowed {
-    type Element = Self;
-
-    fn into_element(self) -> Self {
-        self
-    }
-}
-
 impl Element for Windowed {
     type RequestLayoutState = ();
     /// The table, and where its wheel is taken from it if only part shows.
