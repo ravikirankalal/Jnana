@@ -255,7 +255,8 @@ fn the_users_transaction_is_the_users(cx: &mut TestAppContext) {
     assert!(!db.calls().iter().any(|c| c.contains("commit") || c.contains("RaviBot")), "{:?}", db.calls());
 }
 
-/// The user's uncommitted changes are told truthfully, and a re-query waits.
+/// The user's uncommitted changes are told truthfully, and a re-query keeps
+/// them.
 #[gpui_kit::test]
 fn the_users_uncommitted_changes_are_told(cx: &mut TestAppContext) {
     let ui = boot(cx);
@@ -271,7 +272,123 @@ fn the_users_uncommitted_changes_are_told(cx: &mut TestAppContext) {
     assert_eq!(read["uncommitted_changes"][0]["old"], "a", "{read}");
     assert_eq!(read["tab_state"]["held_by"], "user", "{read}");
     let out = call(&ui, cx, &tab, "table_query", json!({ "limit": 5 }));
-    assert_eq!(out["code"], "unsaved_changes", "{out}");
+    assert_eq!((&out["code"], out["uncommitted_changes"].as_array().map(Vec::len)), (&Value::Null, Some(1)), "{out}");
+    assert_eq!((out["uncommitted_changes"][0]["by"].as_str(), out["uncommitted_changes"][0]["row"].as_u64()), (Some("user"), Some(0)), "{out}");
+}
+
+/// What the server returns from the next run of the table query on.
+fn returns(ui: &Ui, cx: &mut TestAppContext, tab: &Entity<QueryTab>, data: &'static [&'static [Option<&'static str>]]) {
+    ui.act(cx, |_, cx| tab.update(cx, |t, _| t.simulate(Rc::new(move |script: &str, _, _| Some(Gated::Ran(rows(0, script, COLUMNS, data, false)))))));
+}
+
+/// The user runs the table query again.
+fn run_again(ui: &Ui, cx: &mut TestAppContext, tab: &Entity<QueryTab>) {
+    ui.act(cx, |window, cx| tab.update(cx, |t, cx| t.run_table_query(window, cx)));
+    cx.run_until_parked();
+    ui.look(cx, |_, _| ());
+}
+
+/// Runs the agent's change of row `id=2` to "x" and leaves it uncommitted:
+/// the change's id.
+fn edited_second(ui: &Ui, cx: &mut TestAppContext, tab: &Entity<QueryTab>, db: &StandInEdits) -> Value {
+    let task = start(ui, cx, tab, "table_edit", json!({ "cells": [{ "key": { "id": "2" }, "column": "name", "value": "x" }], "reason": "r" }));
+    let controls = tab.read_with(cx, |t, _| t.results_controls().clone());
+    pump(ui, cx, |cx| controls.read_with(cx, |c, _| c.agent_asking()));
+    db.answer_row(&["2", "x"]);
+    ui.click(cx, "table-agent-card-allow");
+    let out = finish(ui, cx, task);
+    assert_eq!(out["status"], "ran", "{out}");
+    out["changes"][0]["id"].clone()
+}
+
+/// A query while an edit's statement is on its way waits for it, and answers
+/// with rows only once they are there.
+#[gpui_kit::test]
+fn a_query_waits_for_the_edits_statement(cx: &mut TestAppContext) {
+    let ui = boot(cx);
+    let (tab, db) = setup(&ui, cx);
+    let controls = tab.read_with(cx, |t, _| t.results_controls().clone());
+    db.hold();
+    ui.act(cx, |_, cx| controls.update(cx, |c, cx| c.set_cell_for_test(0, 1, "mine", cx)));
+    cx.run_until_parked();
+    let task = start(&ui, cx, &tab, "table_query", json!({ "limit": 5 }));
+    pump(&ui, cx, |cx| tab.read_with(cx, |t, cx| t.is_table_run_waiting(cx)));
+    db.release_all();
+    let out = finish(&ui, cx, task);
+    assert_eq!((&out["status"], out["shown"].as_u64()), (&Value::Null, Some(2)), "{out}");
+    assert_eq!(out["uncommitted_changes"].as_array().map(Vec::len), Some(1), "{out}");
+}
+
+/// Rows moved by a run between the card and the Allow: the row named by key
+/// is changed, and the answer tells its own values and its number now.
+#[gpui_kit::test]
+fn a_run_under_the_card_never_moves_the_change_to_another_row(cx: &mut TestAppContext) {
+    let ui = boot(cx);
+    let (tab, db) = setup(&ui, cx);
+    call(&ui, cx, &tab, "table_read", json!({}));
+    let task = start(&ui, cx, &tab, "table_edit", json!({ "cells": [{ "key": { "id": "2" }, "column": "name", "value": "x" }], "reason": "r" }));
+    let controls = tab.read_with(cx, |t, _| t.results_controls().clone());
+    pump(&ui, cx, |cx| controls.read_with(cx, |c, _| c.agent_asking()));
+    returns(&ui, cx, &tab, &[&[Some("2"), Some("b")], &[Some("1"), Some("a")]]);
+    run_again(&ui, cx, &tab);
+    db.answer_row(&["2", "x"]);
+    ui.click(cx, "table-agent-card-allow");
+    let out = finish(&ui, cx, task);
+    let change = &out["changes"][0];
+    assert_eq!((out["status"].as_str(), &change["key"], change["row"].as_u64()), (Some("ran"), &json!({ "id": "2" }), Some(0)), "{out}");
+    assert_eq!((&change["before"], &change["after"]), (&json!({ "name": "b" }), &json!({ "name": "x" })), "{out}");
+}
+
+/// What the card showed changed under it: the Allow runs nothing.
+#[gpui_kit::test]
+fn an_allow_never_covers_a_row_that_changed_under_the_card(cx: &mut TestAppContext) {
+    let ui = boot(cx);
+    let (tab, db) = setup(&ui, cx);
+    call(&ui, cx, &tab, "table_read", json!({}));
+    let task = start(&ui, cx, &tab, "table_edit", json!({ "cells": [{ "key": { "id": "2" }, "column": "name", "value": "x" }], "reason": "r" }));
+    let controls = tab.read_with(cx, |t, _| t.results_controls().clone());
+    pump(&ui, cx, |cx| controls.read_with(cx, |c, _| c.agent_asking()));
+    returns(&ui, cx, &tab, &[&[Some("1"), Some("a")], &[Some("2"), Some("theirs")]]);
+    run_again(&ui, cx, &tab);
+    ui.click(cx, "table-agent-card-allow");
+    let out = finish(&ui, cx, task);
+    assert_eq!(out["code"], "tab_changed", "{out}");
+    assert!(db.calls().is_empty(), "{:?}", db.calls());
+}
+
+/// A run of the query moves row numbers: a call by number is stopped, also
+/// after a later answer that gave no rows.
+#[gpui_kit::test]
+fn a_row_number_from_before_a_run_is_refused(cx: &mut TestAppContext) {
+    let ui = boot(cx);
+    let (tab, db) = setup(&ui, cx);
+    call(&ui, cx, &tab, "table_read", json!({}));
+    returns(&ui, cx, &tab, &[&[Some("2"), Some("b")], &[Some("1"), Some("a")]]);
+    run_again(&ui, cx, &tab);
+    call(&ui, cx, &tab, "table_mark", json!({ "rows": [] }));
+    let out = call(&ui, cx, &tab, "table_edit", set_name("x"));
+    assert_eq!(out["code"], "tab_changed", "{out}");
+    assert!(out.to_string().contains("ran again"), "{out}");
+    assert!(db.calls().is_empty(), "{:?}", db.calls());
+}
+
+/// A changed row the query no longer returns is told by its key, can't be
+/// named by it until shown, and is still the agent's to undo by id.
+#[gpui_kit::test]
+fn a_change_not_in_the_results_is_told_and_undone_by_id(cx: &mut TestAppContext) {
+    let ui = boot(cx);
+    let (tab, db) = setup(&ui, cx);
+    call(&ui, cx, &tab, "table_read", json!({}));
+    let id = edited_second(&ui, cx, &tab, &db);
+    returns(&ui, cx, &tab, &[&[Some("1"), Some("a")]]);
+    let out = call(&ui, cx, &tab, "table_query", json!({ "limit": 5 }));
+    let change = &out["uncommitted_changes"][0];
+    assert_eq!((&change["row"], &change["in_results"], &change["key"]), (&Value::Null, &json!(false), &json!({ "id": "2" })), "{out}");
+    assert_eq!(out["shown"].as_u64(), Some(1), "{out}");
+    let refused = call(&ui, cx, &tab, "table_edit", json!({ "cells": [{ "key": { "id": "2" }, "column": "name", "value": "y" }], "reason": "r" }));
+    assert_eq!(refused["code"], "bad_args", "{refused}");
+    let out = call(&ui, cx, &tab, "table_edit", json!({ "undo": [id.clone()], "reason": "r" }));
+    assert_eq!((out["status"].as_str(), &out["undid"]), (Some("ran"), &json!([id])), "{out}");
 }
 
 /// Point 3 and 5: more on the server is what the tab knows, and the queries

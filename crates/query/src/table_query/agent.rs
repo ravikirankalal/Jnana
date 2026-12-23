@@ -18,7 +18,7 @@ use gpui_kit::base::TestSupportExt as _;
 use gpui_kit::component::{ActiveTheme as _, h_flex, v_flex};
 use gpui_kit::prelude::FluentBuilder as _;
 use gpui_kit::{
-    AnyElement, App, Context, FontWeight, InteractiveElement as _, IntoElement as _, KeyDownEvent, ParentElement as _, StatefulInteractiveElement as _,
+    AnyElement, App, Context, EntityId, FontWeight, InteractiveElement as _,IntoElement as _, KeyDownEvent, ParentElement as _, StatefulInteractiveElement as _,
     Styled as _, Window, div, rems,
 };
 use jnana_db::AgentNote;
@@ -238,7 +238,8 @@ pub struct PendingChange {
     /// "update", "delete" or "insert".
     pub kind: &'static str,
     /// The view row (0-based, as `agent_rows` numbers them); `None` for a
-    /// row the local filter hides, or a new one.
+    /// row that isn't among those shown (the table query no longer returns
+    /// it).
     pub row: Option<usize>,
     /// The row's key as committed; empty for a new row.
     pub key: Vec<(String, Option<String>)>,
@@ -320,16 +321,7 @@ impl ResultsControls {
         if self.table.is_none() {
             return Err("not a table tab".into());
         }
-        // Running the query again replaces the grid and with it the changes
-        // on show: never behind the user's back.
-        let pending = self.pending_changes();
-        if pending > 0 {
-            return Err(format!(
-                "{} uncommitted {} in the grid; ask the user to Commit or Roll back first",
-                pending,
-                if pending == 1 { "change" } else { "changes" }
-            ));
-        }
+        // Open changes are kept: the run carries each to its row by key.
         let types: Vec<(String, String)> = self
             .grid()
             .map(|g| g.read(cx).delegate().columns().iter().map(|c| (c.name.clone(), c.type_name.clone())).collect())
@@ -371,6 +363,12 @@ impl ResultsControls {
     /// statement's), so the agent can filter and mark them.
     pub fn agent_ready(&self) -> bool {
         self.shown.as_ref().is_some_and(|s| s.from_table && s.table.upgrade().is_some())
+    }
+
+    /// Which grid is on show: every run of the table query makes a new one,
+    /// and with it row numbers may move.
+    pub fn agent_grid(&self) -> Option<EntityId> {
+        self.grid().map(|g| g.entity_id())
     }
 
     /// Shows the table's rows again (⌘0).
@@ -422,6 +420,15 @@ impl ResultsControls {
                 .map(|&k| (g.column_name(k).unwrap_or_default().to_string(), g.committed_value(row, k).or_else(|| g.is_new(row).then(|| g.current_value(row, k)).flatten())))
                 .collect()
         };
+        // While the table query runs again, the changes are still on the grid
+        // they were made in: the number is the row's on the grid shown.
+        let shown = self.grid();
+        let moved = shown.as_ref().filter(|s| *s != grid).map(|s| s.read(cx).delegate());
+        let view = |row: usize, key: &[(String, Option<String>)]| match (&shown, moved) {
+            (None, _) => None,
+            (Some(_), Some(other)) => (0..other.row_count()).find(|&r| other.data_row(r).is_some_and(|d| edit::holds(other, d, key))),
+            (Some(_), None) => g.view_row(row),
+        };
         // The last change of a cell is the one that stands.
         let mut out: BTreeMap<(Target, Option<usize>), PendingChange> = BTreeMap::new();
         for action in self.edits.journal.actions() {
@@ -440,7 +447,7 @@ impl ResultsControls {
                             (*at, Some(*column)),
                             PendingChange {
                                 kind: "update",
-                                row: g.view_row(row),
+                                row: view(row, &key(row)),
                                 key: key(row),
                                 column: g.column_name(*column).map(str::to_string),
                                 old: g.committed_value(row, *column),
@@ -460,7 +467,7 @@ impl ResultsControls {
                         let beside = matches!(at, Target::New(_)).then_some(usize::MAX);
                         (
                             (*at, beside),
-                            PendingChange { kind: "delete", row: g.view_row(row), key: key(row), column: None, old: None, new: None, state, by: by.clone(), session: session.clone(), id: action.id, new_row: g.new_row_id(row).filter(|_| g.is_new(row)) },
+                            PendingChange { kind: "delete", row: view(row, &key(row)), key: key(row), column: None, old: None, new: None, state, by: by.clone(), session: session.clone(), id: action.id, new_row: g.new_row_id(row).filter(|_| g.is_new(row)) },
                         )
                     }
                     Change::Insert { new_id } => {
@@ -471,7 +478,7 @@ impl ResultsControls {
                             (Target::New(*new_id), None),
                             PendingChange {
                                 kind: "insert",
-                                row: row.and_then(|r| g.view_row(r)),
+                                row: row.and_then(|r| view(r, &key(r))),
                                 key: row.filter(|_| given).map(|r| key(r)).unwrap_or_default(),
                                 column: None,
                                 old: None,

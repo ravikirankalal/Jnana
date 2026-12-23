@@ -74,11 +74,13 @@ pub(super) fn schema(tool: &str) -> Option<Value> {
             ("by", string.clone()),
             ("state", words(&["ran", "running", "not_run"])),
         ],
-        &[("added", string.clone())],
+        // A change whose row the table query no longer returns: no number,
+        // its key.
+        &[("added", string.clone()), ("key", any.clone()), ("in_results", boolean.clone())],
     ));
     // Key values are text or null.
     let keyed = json!({ "type": "object", "additionalProperties": { "type": ["string", "null"] } });
-    let listed = list(exact(&[("key", keyed.clone()), ("by", string.clone())], &[("row", int.clone())]));
+    let listed = list(exact(&[("key", keyed.clone()), ("by", string.clone())], &[("row", int.clone()), ("in_results", boolean.clone())]));
     // What a table tab is told as: only the version is always there.
     let tab_state = exact(
         &[("state_version", string.clone())],
@@ -102,7 +104,7 @@ pub(super) fn schema(tool: &str) -> Option<Value> {
     // `after` and its "new3"; its key and row are null when not known.
     let changed = list(exact(
         &[("id", string.clone()), ("kind", words(&["update", "delete", "insert"])), ("row", maybe_int.clone()), ("key", any.clone())],
-        &[("before", any.clone()), ("after", any.clone()), ("added", string.clone())],
+        &[("before", any.clone()), ("after", any.clone()), ("added", string.clone()), ("in_results", boolean.clone())],
     ));
     let after_save = exact(
         &[],
@@ -154,7 +156,7 @@ pub(super) fn schema(tool: &str) -> Option<Value> {
     Some(match tool {
         "table_read" => exact(&rows, &[&paging[..], &[("connection_status", string.clone())]].concat()),
         // Also while its query still runs, or failed: then no rows.
-        "table_query" => exact(&[], &[&rows[..], &paging[..], &[("status", words(&["running", "failed"])), message]].concat()),
+        "table_query" => exact(&[], &[&rows[..], &paging[..], &[("status", words(&["running", "failed", "not_run"])), message]].concat()),
         "table_mark" => exact(&[step, ("marked", int.clone())], &[("tab_state", tab_state.clone()), ("transaction", transaction.clone())]),
         // Not connected answers as any call does, so only the status is
         // always there.

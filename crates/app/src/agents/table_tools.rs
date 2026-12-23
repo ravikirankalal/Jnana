@@ -24,7 +24,7 @@ use serde_json::{Value, json};
 use super::access::AgentAccess;
 use super::errors::{AgentError, Code, bad_args, busy, err, tab_refusal, window_gone};
 use super::file_tools::{begin_step, finish, name_of, readable_file, show};
-use super::tab_state::{self, Call, RowKey, Snapshot, TabState, Versions, Waiting, Who};
+use super::tab_state::{self, Call, RowKey, Snapshot, TabChange, TabState, Versions, Waiting, Who};
 use super::table_end;
 use super::tools::{Res, sleep, str_arg};
 use super::{ClientId, Hub, Target};
@@ -56,7 +56,11 @@ pub(super) async fn run(client: ClientId, tool: &str, args: &Value, t: &Target, 
     // With no run of it on its way, the tab's next query is the user's.
     if let Ok(tab) = readable_file(client, args, t, cx) {
         cx.update(|cx| {
-            tab.update(cx, |t, _| t.end_agent_table_run());
+            // A run waiting for an edit's statement is still to come, and is
+            // still the agent's.
+            if !tab.read(cx).is_table_run_waiting(cx) {
+                tab.update(cx, |t, _| t.end_agent_table_run());
+            }
             refresh_stop(&tab, cx);
             // A refusal about a table tab says how the tab stands too.
             if let Err(e) = &mut result
@@ -110,7 +114,10 @@ fn table_tab_to_read(client: ClientId, args: &Value, t: &Target, cx: &mut AsyncA
     // A table query this call causes (shown, connected, reloaded) is the
     // agent's in Activity.
     cx.update(|cx| {
-        if let Some(note) = run_note(client, args, cx) {
+        // A run already waiting is whoever's asked for it.
+        if !tab.read(cx).is_table_run_waiting(cx)
+            && let Some(note) = run_note(client, args, cx)
+        {
             tab.update(cx, |t, _| t.set_agent_table_run(note));
         }
     });
@@ -125,17 +132,35 @@ fn table_tab_to_read(client: ClientId, args: &Value, t: &Target, cx: &mut AsyncA
     Ok(tab)
 }
 
+/// Whether a run of the tab is under way or to come: running, waiting for its
+/// connection, or waiting for an edit's statement. Its rows aren't there yet.
+fn on_the_way(tab: &Entity<QueryTab>, cx: &App) -> bool {
+    let tab = tab.read(cx);
+    tab.is_running() || tab.is_waiting_for_connection() || tab.is_table_run_waiting(cx)
+}
+
+/// Rows still on their way make row numbers and values unreliable: waits for
+/// them before anything is named or changed.
+async fn settled(tab: &Entity<QueryTab>, cx: &mut AsyncApp) -> Result<(), AgentError> {
+    let begun = Instant::now();
+    while cx.update(|cx| on_the_way(tab, cx)) {
+        if begun.elapsed() >= QUERY_WAIT {
+            return Err(busy("the table query hasn't finished (it runs, or waits for an edit's statement), so nothing was run; call again once table_read shows its rows"));
+        }
+        sleep(cx, POLL).await;
+    }
+    Ok(())
+}
+
 /// Waits for the tab's run, once it has started (or didn't within 800 ms).
-/// A run waiting for its connection counts as started.
+/// A run waiting for its connection or an edit's statement counts as
+/// started.
 async fn wait_run(tab: &Entity<QueryTab>, cx: &mut AsyncApp) {
     let begun = Instant::now();
     let mut started = false;
     loop {
         sleep(cx, Duration::from_millis(50)).await;
-        let running = cx.update(|cx| {
-            let tab = tab.read(cx);
-            tab.is_running() || tab.is_waiting_for_connection()
-        });
+        let running = cx.update(|cx| on_the_way(tab, cx));
         started |= running;
         if (started && !running) || (!started && begun.elapsed() > Duration::from_millis(800)) || begun.elapsed() > QUERY_WAIT {
             break;
@@ -228,6 +253,22 @@ fn rows_json(client: ClientId, tab: &Entity<QueryTab>, offset: usize, max: usize
     });
     out["tab_state"] = tab_state;
     out["transaction"] = cx.update(|cx| transaction_of(tab, &me, cx));
+    let coming = cx.update(|cx| on_the_way(tab, cx));
+    if coming {
+        out["rows_match_sql"] = json!(false);
+        out["note"] = json!("The table query hasn't finished (it runs, or waits for an edit's statement): don't act on these rows or their numbers, read again.");
+    } else {
+        for change in out.get_mut("uncommitted_changes").and_then(Value::as_array_mut).into_iter().flatten() {
+            if change["row"].is_null() {
+                change["in_results"] = json!(false);
+            }
+        }
+        // The row numbers this session holds are now these.
+        cx.update(|cx| {
+            let session = me_and_session(client, cx).1;
+            cx.default_global::<Watched>().0.entry(tab.entity_id()).or_default().0.gave_rows(&session);
+        });
+    }
     out
 }
 
@@ -254,6 +295,10 @@ fn pending_json(changes: &[PendingChange], me: &str) -> Value {
             });
             if let Some(id) = p.new_row {
                 change["added"] = json!(new_name(id));
+            }
+            // With no row number, its key names it.
+            if p.row.is_none() && !p.key.is_empty() {
+                change["key"] = object(&p.key);
             }
             change
         })
@@ -382,7 +427,7 @@ fn key_of(change: &PendingChange) -> RowKey {
 }
 
 fn waiting(change: &PendingChange) -> Waiting {
-    Waiting { kind: change.kind, row: change.row, key: key_of(change), by: who(change) }
+    Waiting { kind: change.kind, row: change.row, key: key_of(change), by: who(change), new_row: change.new_row }
 }
 
 fn snapshot(tab: &Entity<QueryTab>, cx: &App) -> Snapshot {
@@ -397,14 +442,17 @@ fn snapshot(tab: &Entity<QueryTab>, cx: &App) -> Snapshot {
         // Which server session the tab's connection slot is: another one in
         // the same slot is a reconnect.
         server: tab.read(cx).session_key_or_primary(cx).and_then(|key| Some((format!("{key:?}"), jnana_query::txn::session_pid(key, cx)?))),
+        grid: controls.agent_grid().map(|id| id.as_u64()),
     }
 }
 
 /// Takes note of what changed in the tab since the last look; what is gone
 /// is told as `by_gone`'s.
 fn observe(tab: &Entity<QueryTab>, by_gone: &Who, cx: &mut App) {
-    let now = snapshot(tab, cx);
+    let mut now = snapshot(tab, cx);
     let (versions, last) = cx.default_global::<Watched>().0.entry(tab.entity_id()).or_default();
+    // With no grid for a moment, the next one is still another.
+    now.grid = now.grid.or(last.grid);
     for (by, change) in tab_state::changed(last, &now, by_gone) {
         versions.record(by, change);
     }
@@ -478,11 +526,15 @@ pub(super) fn state_json(client: ClientId, tab: &Entity<QueryTab>, cx: &mut App)
 /// it.
 fn absorb(client: ClientId, tab: &Entity<QueryTab>, cx: &mut App) {
     let (name, session) = me_and_session(client, cx);
-    let now = snapshot(tab, cx);
+    let mut now = snapshot(tab, cx);
     let (versions, last) = cx.default_global::<Watched>().0.entry(tab.entity_id()).or_default();
+    now.grid = now.grid.or(last.grid);
     let me = Who::Agent { session, name };
-    for (_, change) in tab_state::changed(last, &now, &me) {
-        versions.record(me.clone(), change);
+    for (who, change) in tab_state::changed(last, &now, &me) {
+        // A run of the query may be the user's: it is never taken as known
+        // for row numbers.
+        let who = if change == TabChange::Rerun { who } else { me.clone() };
+        versions.record(who, change);
     }
     *last = now;
 }
@@ -583,13 +635,17 @@ fn page(out: &mut Value, offset: usize, shown: usize, cut: bool, limit: Option<u
     out["more_on_server"] = json!(cut);
 }
 
-/// `table_query` refuses while changes are uncommitted: the grid can't keep
-/// them across a new query yet.
-fn unsaved_refusal(pending: usize) -> Option<AgentError> {
-    (pending > 0).then(|| {
-        err(Code::UnsavedChanges, format!("{pending} uncommitted {} in this table, so its query isn't run again", if pending == 1 { "change is open" } else { "changes are open" }))
-            .hint("ask the user to Commit or Roll back, then query again")
-    })
+/// Waits for the user to leave the cell they are typing in: a query would
+/// close it under them.
+async fn cell_left(tab: &Entity<QueryTab>, cx: &mut AsyncApp) -> Result<(), AgentError> {
+    let begun = Instant::now();
+    while cx.update(|cx| tab.read(cx).results_controls().read(cx).agent_user_typing(cx)) {
+        if begun.elapsed() >= QUERY_WAIT {
+            return Err(err(Code::UnsavedChanges, "The user is typing in this table, so the query did not run.").hint("tell the user; call again once they have left the cell"));
+        }
+        sleep(cx, POLL).await;
+    }
+    Ok(())
 }
 
 fn filters_arg(args: &Value) -> Result<Option<(Vec<AgentFilter>, bool)>, AgentError> {
@@ -746,10 +802,10 @@ async fn table_query(client: ClientId, args: &Value, t: &Target, cx: &mut AsyncA
     // Nothing runs in a tab beside a run or a page of its rows.
     let (running, paging) = cx.update(|cx| {
         let t = tab.read(cx);
-        (t.is_running(), t.is_paging(cx))
+        (t.is_running() || t.is_table_run_waiting(cx), t.is_paging(cx))
     });
     if running {
-        return Err(busy("the tab is running a statement, so the query did not run; wait for it, then call again"));
+        return Err(busy("the tab is running a statement or a query of its table already waits, so this query did not run; wait for it, then call again"));
     }
     if paging {
         return Err(busy("the tab is still loading more rows, so the query did not run; wait for them (table_read says still_loading), or the user can stop it with Esc"));
@@ -757,20 +813,7 @@ async fn table_query(client: ClientId, args: &Value, t: &Target, cx: &mut AsyncA
     let filters = filters_arg(args)?;
     let sorts = sorts_arg(args)?;
     let limit = limit_arg(args)?;
-    // A query would close the editor under the user's typing: it waits for
-    // the cell to be left.
-    let begun = Instant::now();
-    while cx.update(|cx| tab.read(cx).results_controls().read(cx).agent_user_typing(cx)) {
-        if begun.elapsed() >= QUERY_WAIT {
-            return Err(err(Code::UnsavedChanges, "The user is typing in this table, so the query did not run.").hint("tell the user; call again once they have left the cell"));
-        }
-        sleep(cx, POLL).await;
-    }
-    // P0: re-running the query drops the grid's open changes; never silently.
-    let pending = cx.update(|cx| tab.read(cx).results_controls().read(cx).agent_pending(cx));
-    if let Some(refusal) = unsaved_refusal(pending) {
-        return Err(refusal);
-    }
+    cell_left(&tab, cx).await?;
     let reason = str_arg(args, "reason").unwrap_or("").to_string();
     let name = cx.update(|cx| name_of(&tab, cx));
     let what = match (&filters, &sorts) {
@@ -794,6 +837,13 @@ async fn table_query(client: ClientId, args: &Value, t: &Target, cx: &mut AsyncA
         return Err(e);
     }
     let controls = cx.update(|cx| tab.read(cx).results_controls().clone());
+    // They may have begun typing since: nothing is awaited between this and
+    // the query.
+    if let Err(e) = cell_left(&tab, cx).await {
+        finish(&tab, ix, Some("not run".into()), cx);
+        return Err(e);
+    }
+    let before = cx.update(|cx| controls.read(cx).agent_grid());
     let set = cx
         .update_window(t.window, |_, window, cx| controls.update(cx, |c, cx| c.agent_query(filters, sorts, limit, window, cx)))
         .map_err(window_gone)?;
@@ -804,17 +854,26 @@ async fn table_query(client: ClientId, args: &Value, t: &Target, cx: &mut AsyncA
     // The run starts on the next frame (deferred); then wait for it.
     wait_run(&tab, cx).await;
     // Not finished, or failed: no rows, which would be the last query's.
-    let (unfinished, problem) = cx.update(|cx| {
-        let tab = tab.read(cx);
-        (tab.is_running() || tab.is_waiting_for_connection(), tab.load_problem())
+    let (unfinished, held, problem, after) = cx.update(|cx| {
+        let f = tab.read(cx);
+        (on_the_way(&tab, cx), f.is_table_run_waiting(cx), f.load_problem(), controls.read(cx).agent_grid())
     });
     if unfinished {
         finish(&tab, ix, Some("still running".into()), cx);
-        return Ok(json!({ "step": step, "status": "running", "message": "The query hasn't finished: it runs or waits for its connection in the tab, and will show there. Read it with table_read; no rows are given until then." }));
+        let message = match held {
+            true => "The query waits for an edit's statement to finish, then runs by itself in the tab: it has not run yet. Read it with table_read.",
+            false => "The query hasn't finished: it runs or waits for its connection in the tab, and will show there. Read it with table_read; no rows are given until then.",
+        };
+        return Ok(json!({ "step": step, "status": "running", "message": message }));
     }
     if let Some(problem) = problem {
         finish(&tab, ix, Some("failed".into()), cx);
         return Ok(json!({ "step": step, "status": "failed", "message": problem.copy_text() }));
+    }
+    // No new rows came: never the old ones as this query's.
+    if after == before {
+        finish(&tab, ix, Some("not run".into()), cx);
+        return Ok(json!({ "step": step, "status": "not_run", "message": "The query did not run: something in the tab waits for the user (a question, or a reconnect). Its filter and sort are set; call again once that is answered." }));
     }
     // Its own change of the query never stops its next call.
     cx.update(|cx| absorb(client, &tab, cx));
@@ -879,6 +938,7 @@ async fn table_mark(client: ClientId, args: &Value, t: &Target, cx: &mut AsyncAp
         return answer;
     }
     ensure_rows(&tab, t, cx).await?;
+    settled(&tab, cx).await?;
     let named = rows_arg(args)?;
     let rows = cx.update(|cx| {
         let shown = tab.read(cx).results_controls().read(cx).agent_rows(usize::MAX, cx);
@@ -912,12 +972,32 @@ async fn table_mark(client: ClientId, args: &Value, t: &Target, cx: &mut AsyncAp
 /// The keys of shown rows `rows`, as the server has them.
 fn keys_of_rows(tab: &Entity<QueryTab>, rows: &[usize], cx: &App) -> Vec<RowKey> {
     let Some(shown) = tab.read(cx).results_controls().read(cx).agent_rows(usize::MAX, cx) else { return Vec::new() };
-    rows.iter()
-        .filter_map(|&row| {
-            let values = shown.rows.get(row)?;
-            Some(shown.keys.iter().filter_map(|k| shown.columns.iter().position(|c| c.eq_ignore_ascii_case(k)).map(|i| (shown.columns[i].clone(), values[i].clone()))).collect())
-        })
-        .collect()
+    rows.iter().filter_map(|&row| key_at(&shown, row)).collect()
+}
+
+/// The key of shown row `row`.
+fn key_at(shown: &TableRows, row: usize) -> Option<RowKey> {
+    let values = shown.rows.get(row)?;
+    Some(shown.keys.iter().filter_map(|k| shown.columns.iter().position(|c| c.eq_ignore_ascii_case(k)).map(|i| (shown.columns[i].clone(), values[i].clone()))).collect())
+}
+
+/// A row a call names, held by what stays the same when the table query runs
+/// again: its key, or an added row's number.
+enum RowRef {
+    Key(RowKey),
+    New(usize),
+    /// No key to hold it by (past the rows shown): left to the plan to refuse.
+    Number(usize),
+}
+
+fn row_ref(shown: &TableRows, row: usize) -> RowRef {
+    if let Some((_, id)) = shown.added.iter().find(|(at, _)| *at == row) {
+        return RowRef::New(*id);
+    }
+    match key_at(shown, row).filter(|k| !k.is_empty()) {
+        Some(key) => RowRef::Key(key),
+        None => RowRef::Number(row),
+    }
 }
 
 /// A JSON value as the grid holds it: text, or NULL.
@@ -957,6 +1037,42 @@ struct Asked {
     rows: Vec<usize>,
     /// Some are named by number, which a new query would move.
     by_number: bool,
+    /// Each row `edit` names by number, as it was when the call came.
+    named: Vec<(usize, RowRef)>,
+}
+
+impl Asked {
+    /// The call's changes on the rows as they are now: each row is found
+    /// again, never taken from its old place.
+    fn now(&self, tab: &Entity<QueryTab>, cx: &App) -> Result<AgentEdit, AgentError> {
+        let c = tab.read(cx).results_controls().read(cx);
+        let shown = c.agent_rows(usize::MAX, cx).ok_or_else(|| bad_args("cells", "the tab shows no rows yet"))?;
+        let gone = || err(Code::TabChanged, "A row this call names is no longer among the rows shown: nothing was run.").hint("read the rows with table_read, filtering for it if needed, and name it by key");
+        let at = |row: usize| -> Result<usize, AgentError> {
+            match self.named.iter().find(|(r, _)| *r == row).map(|(_, r)| r) {
+                Some(RowRef::Key(key)) => (0..shown.rows.len()).find(|&n| key_at(&shown, n).as_ref() == Some(key)).ok_or_else(gone),
+                Some(RowRef::New(id)) => c.agent_new_row(*id, cx).ok_or_else(gone),
+                Some(RowRef::Number(_)) | None => Ok(row),
+            }
+        };
+        let mut edit = self.edit.clone();
+        for cell in &mut edit.cells {
+            cell.row = at(cell.row)?;
+        }
+        for row in &mut edit.delete {
+            *row = at(*row)?;
+        }
+        Ok(edit)
+    }
+}
+
+/// The card's rows and the rows about to change are the same rows, holding
+/// the same: an Allow is never for anything else.
+fn as_on_card(card: &PlannedEdit, now: &PlannedEdit) -> bool {
+    card.cells.len() == now.cells.len()
+        && card.delete.len() == now.delete.len()
+        && card.cells.iter().zip(&now.cells).all(|(a, b)| a.key == b.key && a.column == b.column && a.before == b.before)
+        && card.delete.iter().zip(&now.delete).all(|(a, b)| a.key == b.key && a.values == b.values)
 }
 
 /// `table_edit`'s cells, added rows and deleted rows; each row named by its
@@ -1003,34 +1119,65 @@ fn edit_arg(args: &Value, tab: &Entity<QueryTab>, cx: &App) -> Result<Asked, Age
         let new = new.as_object().ok_or_else(|| bad_args("add", "each row of \"add\" is {column: value}"))?;
         edit.add.push(new.iter().map(|(c, v)| (c.clone(), value_of(v))).collect());
     }
-    Ok(Asked { edit, rows, by_number })
+    let named = rows.iter().map(|&row| (row, row_ref(&shown, row))).collect();
+    Ok(Asked { edit, rows, by_number, named })
 }
 
 fn object(values: &[(String, Option<String>)]) -> Value {
     Value::Object(values.iter().map(|(c, v)| (c.clone(), json!(v))).collect())
 }
 
+/// Where a call's changes are once they ran, each found by its row's key:
+/// never read by the place the row had when the call was planned.
+struct Ran {
+    /// Per planned cell: what it holds (`None`: it couldn't be read back).
+    after: Vec<Option<Option<String>>>,
+    /// Per planned cell, then per planned delete: the row's number now.
+    cell_rows: Vec<Option<usize>>,
+    delete_rows: Vec<Option<usize>>,
+    added: Vec<AgentAdded>,
+    /// The rows shown are complete, so a row without a number isn't in them.
+    settled: bool,
+}
+
 /// A call's changes, a row each, with what they held and hold: the cells
-/// changed (`after`, a value per planned cell), the rows deleted and the rows
-/// added. All carry the call's id, which `undo` takes.
-fn changes_json(id: u32, plan: &PlannedEdit, after: &[Option<String>], added: &[AgentAdded]) -> Value {
+/// changed, the rows deleted and the rows added. All carry the call's id,
+/// which `undo` takes.
+fn changes_json(id: u32, plan: &PlannedEdit, ran: &Ran) -> Value {
     let id = format!("c{id}");
-    let mut rows: Vec<(usize, &RowKey, serde_json::Map<String, Value>, serde_json::Map<String, Value>)> = Vec::new();
-    for (cell, now) in plan.cells.iter().zip(after) {
+    let mut rows: Vec<(usize, Option<usize>, &RowKey, serde_json::Map<String, Value>, serde_json::Map<String, Value>)> = Vec::new();
+    for ((cell, after), row) in plan.cells.iter().zip(&ran.after).zip(&ran.cell_rows) {
         let at = rows.iter().position(|r| r.0 == cell.row).unwrap_or_else(|| {
-            rows.push((cell.row, &cell.key, Default::default(), Default::default()));
+            rows.push((cell.row, *row, &cell.key, Default::default(), Default::default()));
             rows.len() - 1
         });
-        rows[at].2.insert(cell.column.clone(), json!(cell.before));
-        rows[at].3.insert(cell.column.clone(), json!(now));
+        rows[at].3.insert(cell.column.clone(), json!(cell.before));
+        if let Some(after) = after {
+            rows[at].4.insert(cell.column.clone(), json!(after));
+        }
     }
-    let updates = rows.into_iter().map(|(row, key, before, after)| json!({ "id": id, "kind": "update", "row": row, "key": object(key), "before": before, "after": after }));
-    let deletes = plan.delete.iter().map(|d| json!({ "id": id, "kind": "delete", "row": d.row, "key": object(&d.key), "before": object(&d.values) }));
+    let updates = rows.into_iter().map(|(_, row, key, before, after)| json!({ "id": id, "kind": "update", "row": row, "key": object(key), "before": before, "after": after }));
+    let deletes = plan.delete.iter().zip(&ran.delete_rows).map(|(d, row)| json!({ "id": id, "kind": "delete", "row": row, "key": object(&d.key), "before": object(&d.values) }));
     // A key the server didn't say is null: that row can't be changed again.
-    let inserts = added.iter().map(|a| {
+    let inserts = ran.added.iter().map(|a| {
         json!({ "id": id, "kind": "insert", "row": a.row, "added": new_name(a.id), "key": a.key.as_deref().map(object), "after": object(&a.values) })
     });
-    json!(updates.chain(deletes).chain(inserts).collect::<Vec<_>>())
+    let mut changes: Vec<Value> = updates.chain(deletes).chain(inserts).collect();
+    if ran.settled {
+        for change in changes.iter_mut().filter(|c| c["row"].is_null()) {
+            change["in_results"] = json!(false);
+        }
+    }
+    json!(changes)
+}
+
+/// The changes told as undone or taken back, numbered as their rows are now.
+fn renumbered(mut changes: Vec<PendingChange>, tab: &Entity<QueryTab>, cx: &App) -> Vec<PendingChange> {
+    let controls = tab.read(cx).results_controls().read(cx);
+    for change in &mut changes {
+        change.row = controls.agent_row_of_key(&change.key, cx);
+    }
+    changes
 }
 
 /// What a call's changes are, for its step's title: "Edited 2 cells of t".
@@ -1097,6 +1244,7 @@ async fn table_undo(client: ClientId, args: &Value, ids: Vec<u32>, tab: Entity<Q
             if let Some(refused) = refused {
                 failed["where"] = json!(refused);
             }
+            let held = cx.update(|cx| renumbered(held, &tab, cx));
             json!({ "status": "failed", "failed": failed, "rolled_back": true, "undone": pending_json(&held, &session), "not_run": [], "message": ALL_ROLLED_BACK })
         }
         _ => {
@@ -1142,6 +1290,7 @@ async fn table_edit(client: ClientId, args: &Value, t: &Target, cx: &mut AsyncAp
         return answer;
     }
     ensure_rows(&tab, t, cx).await?;
+    settled(&tab, cx).await?;
     let (access, production, connection, place) = cx.update(|cx| {
         let id = tab.read(cx).connection(cx);
         let profile = id.and_then(|id| jnana_connections::ConnectionRegistry::global(cx).read(cx).profile(id).cloned());
@@ -1162,10 +1311,11 @@ async fn table_edit(client: ClientId, args: &Value, t: &Target, cx: &mut AsyncAp
     if !undo.is_empty() {
         return table_undo(client, args, undo, tab, cx).await;
     }
-    let Asked { edit, rows: numbers, by_number } = cx.update(|cx| edit_arg(args, &tab, cx))?;
+    let asked_for = cx.update(|cx| edit_arg(args, &tab, cx))?;
+    let by_number = asked_for.by_number;
     // `me` is shown; `session` is who owns the changes.
     let ((me, session), program) = cx.update(|cx| (me_and_session(client, cx), Hub::global(cx).read(cx).client_name(client).unwrap_or_default()));
-    let keys = cx.update(|cx| keys_of_rows(&tab, &numbers, cx));
+    let keys = cx.update(|cx| keys_of_rows(&tab, &asked_for.rows, cx));
     cx.update(|cx| unchanged(client, args, &tab, Call::Edit { keys: &keys, by_number }, cx))?;
     let controls = cx.update(|cx| tab.read(cx).results_controls().clone());
     let refused = |r: jnana_query::AgentEditRefusal| {
@@ -1176,7 +1326,12 @@ async fn table_edit(client: ClientId, args: &Value, t: &Target, cx: &mut AsyncAp
             tab_refusal(message)
         }
     };
-    let plan = cx.update(|cx| controls.read(cx).agent_plan_edit(&edit, &session, cx)).map_err(refused)?;
+    // Planned from the rows as they are at that moment, every time.
+    let planned = |cx: &App| -> Result<PlannedEdit, AgentError> {
+        let edit = asked_for.now(&tab, cx)?;
+        tab.read(cx).results_controls().read(cx).agent_plan_edit(&edit, &session, cx).map_err(refused)
+    };
+    let plan = cx.update(|cx| planned(cx))?;
     let reason = str_arg(args, "reason").unwrap_or("").to_string();
     let note = cx.update(|cx| run_note(client, args, cx)).ok_or_else(super::errors::client_gone)?;
     let name = cx.update(|cx| name_of(&tab, cx));
@@ -1206,6 +1361,8 @@ async fn table_edit(client: ClientId, args: &Value, t: &Target, cx: &mut AsyncAp
     let mut allowed = cx.update(|cx| AppPrefs::global(cx).prefs().agents.allowed(&program, jnana_db::AllowKind::Writes).is_some());
     // Allowed before this call: no card will be shown, and the answer says why.
     let always = allowed;
+    // What the card showed: an Allow is for that and nothing else.
+    let mut on_card: Option<PlannedEdit> = None;
     let (ran, plan) = loop {
         // The terminal's rule: while the user's transaction is open the write
         // waits, with no card.
@@ -1240,21 +1397,43 @@ async fn table_edit(client: ClientId, args: &Value, t: &Target, cx: &mut AsyncAp
         // waits its turn behind another call's.
         if !allowed {
             let ticket = loop {
-                let asked = cx.update(|cx| {
-                    controls.update(cx, |c, cx| {
-                        let (columns, keys, rows) = c.agent_card_rows(&plan, cx);
-                        let card = AgentCard { agent: me.clone(), table: name.clone(), connection: place.clone(), production, columns, keys, rows, reason: reason.clone() };
-                        c.agent_ask(card, cx)
-                    })
-                });
-                let holder = match asked {
-                    Ok(ticket) => break ticket,
-                    Err(holder) => holder,
-                };
+                let mut holder = None;
+                // No card over rows still on their way.
+                if !cx.update(|cx| on_the_way(&tab, cx)) {
+                    let asked = cx.update(|cx| {
+                        let shown = planned(cx)?;
+                        let card = controls.update(cx, |c, cx| {
+                            let (columns, keys, rows) = c.agent_card_rows(&shown, cx);
+                            let card = AgentCard { agent: me.clone(), table: name.clone(), connection: place.clone(), production, columns, keys, rows, reason: reason.clone() };
+                            c.agent_ask(card, cx)
+                        });
+                        Ok::<_, AgentError>(card.map(|ticket| (ticket, shown)))
+                    });
+                    match asked {
+                        Ok(Ok((ticket, shown))) => {
+                            on_card = Some(shown);
+                            break ticket;
+                        }
+                        Ok(Err(ahead)) => holder = Some(ahead),
+                        Err(e) => {
+                            finish(&tab, ix, Some("not run".into()), cx);
+                            return Err(e);
+                        }
+                    }
+                }
                 let stop = stopped(cx);
                 if stop.is_some() || begun.elapsed() >= wait {
-                    let why = stop.unwrap_or("the card ahead of yours was still waiting");
-                    return ended("not_run", format!("Your write was held behind {holder}'s card, which waits for the user: nothing was run, because {why}."), why, cx);
+                    let (why, message) = match holder {
+                        Some(holder) => {
+                            let why = stop.unwrap_or("the card ahead of yours was still waiting");
+                            (why, format!("Your write was held behind {holder}'s card, which waits for the user: nothing was run, because {why}."))
+                        }
+                        None => {
+                            let why = stop.unwrap_or("the table query had not finished");
+                            (why, format!("Nothing was run: {why}."))
+                        }
+                    };
+                    return ended("not_run", message, why, cx);
                 }
                 sleep(cx, POLL).await;
             };
@@ -1301,6 +1480,10 @@ async fn table_edit(client: ClientId, args: &Value, t: &Target, cx: &mut AsyncAp
 
         // Checked again: an Allow never applies to a row that changed while
         // it waited.
+        if let Err(e) = settled(&tab, cx).await {
+            finish(&tab, ix, Some("not run".into()), cx);
+            return Err(e);
+        }
         if let Err(e) = cx.update(|cx| unchanged(client, args, &tab, Call::Edit { keys: &keys, by_number }, cx)) {
             finish(&tab, ix, Some("not run".into()), cx);
             return Err(e);
@@ -1312,13 +1495,17 @@ async fn table_edit(client: ClientId, args: &Value, t: &Target, cx: &mut AsyncAp
         if cx.update(|cx| controls.read(cx).agent_blocked(&session, cx)) {
             continue;
         }
-        let plan_now = match cx.update(|cx| controls.read(cx).agent_plan_edit(&edit, &session, cx)) {
+        let plan_now = match cx.update(|cx| planned(cx)) {
             Ok(plan) => plan,
             Err(e) => {
                 finish(&tab, ix, Some("not run".into()), cx);
-                return Err(refused(e));
+                return Err(e);
             }
         };
+        if on_card.as_ref().is_some_and(|card| !as_on_card(card, &plan_now)) {
+            finish(&tab, ix, Some("not run".into()), cx);
+            return Err(err(Code::TabChanged, "What a row on the card holds changed while it waited: nothing was run.").hint("read the rows with table_read, then call again"));
+        }
         let made = cx
             .update_window(t.window, |_, window, cx| controls.update(cx, |c, cx| c.agent_run_edit(&plan_now, note.clone(), &session, window, cx)))
             .map_err(window_gone)?;
@@ -1365,15 +1552,22 @@ async fn table_edit(client: ClientId, args: &Value, t: &Target, cx: &mut AsyncAp
     };
     let out = match outcome {
         AgentOutcome::Done => {
-            let (after, added) = cx.update(|cx| {
+            // A run that waited for this statement moves the rows: its
+            // numbers are given. Not finishing in time only leaves them out.
+            let is_settled = settled(&tab, cx).await.is_ok();
+            let told = cx.update(|cx| {
                 let c = controls.read(cx);
-                let after: Vec<_> = plan.cells.iter().map(|cell| c.agent_value(cell, cx)).collect();
-                let added: Vec<_> = ran.added.iter().enumerate().map(|(nth, new)| c.agent_added(*new, &plan, nth, cx)).collect();
-                (after, added)
+                Ran {
+                    after: plan.cells.iter().map(|cell| c.agent_value(cell, cx)).collect(),
+                    cell_rows: plan.cells.iter().map(|cell| c.agent_row_of_key(&cell.key, cx)).collect(),
+                    delete_rows: plan.delete.iter().map(|d| c.agent_row_of_key(&d.key, cx)).collect(),
+                    added: ran.added.iter().enumerate().map(|(nth, new)| c.agent_added(*new, &plan, nth, cx)).collect(),
+                    settled: is_settled,
+                }
             });
             finish(&tab, ix, Some("uncommitted".into()), cx);
             calm_strip_table(client, &tab, step, cx);
-            let mut out = json!({ "status": "ran", "changes": changes_json(id, &plan, &after, &added), "not_run": [] });
+            let mut out = json!({ "status": "ran", "changes": changes_json(id, &plan, &told), "not_run": [] });
             if always {
                 out["by"] = json!("always_allow");
             }
@@ -1399,7 +1593,7 @@ async fn table_edit(client: ClientId, args: &Value, t: &Target, cx: &mut AsyncAp
                 if let Some(at) = cx.update(|cx| controls.read(cx).agent_refused_change().cloned()) {
                     failed["id"] = json!(format!("c{id}"));
                     failed["kind"] = json!(at.kind);
-                    failed["row"] = json!(at.row);
+                    failed["row"] = json!(cx.update(|cx| controls.read(cx).agent_row_of_key(&at.key, cx)));
                     failed["key"] = object(&at.key);
                     if let Some(column) = at.column {
                         failed["column"] = json!(column);
@@ -1410,6 +1604,7 @@ async fn table_edit(client: ClientId, args: &Value, t: &Target, cx: &mut AsyncAp
                 // this call is kept nowhere: all of it is undone.
                 let mut undone = before.clone();
                 undone.extend(changes.into_iter().filter(|c| !before.contains(c)));
+                let undone = cx.update(|cx| renumbered(undone, &tab, cx));
                 let message = match under.by_user.get() {
                     true => format!("The user chose Stop. {ALL_ROLLED_BACK}"),
                     false => ALL_ROLLED_BACK.to_string(),
@@ -1542,7 +1737,7 @@ pub fn tool_list() -> Vec<Value> {
     vec![
         json!({
             "name": "table_query",
-            "description": "Filters, sorts and limits a table tab with its own table query (the user sees the filter pills change), runs it and returns the first rows (max_rows, default 50) as table_read does. Omitted parts stay as they are; filters [] clears the filters and keeps the sort. contains, not_contains, starts_with and ends_with ignore case. Refused with unsaved_changes while the table has uncommitted changes: commit or roll back your own first, or ask the user to. While the user is typing in a cell it waits for them to leave it. Throws tab_changed if the filter, sort or limit changed since you looked.",
+            "description": "Filters, sorts and limits a table tab with its own table query (the user sees the filter pills change), runs it and returns the first rows (max_rows, default 50) as table_read does. Omitted parts stay as they are; filters [] clears the filters and keeps the sort. contains, not_contains, starts_with and ends_with ignore case. Uncommitted changes are kept: each follows its row by primary key, so row numbers may move, and one the query no longer returns stays uncommitted. With an edit's statement on its way it waits for that first. While the user is typing in a cell it waits for them to leave it. Throws tab_changed if the filter, sort or limit changed since you looked.",
             "inputSchema": { "type": "object", "properties": {
                 "file": file,
                 "filters": { "type": "array", "items": { "type": "object", "properties": {
@@ -1559,7 +1754,7 @@ pub fn tool_list() -> Vec<Value> {
         }),
         json!({
             "name": "table_read",
-            "description": "The rows a table tab shows, its SQL, its uncommitted changes and tab_state. Rows are numbered from 0 as shown. Cell values are text (\"3\", \"true\") or null. uncommitted_changes: each change, old to new, whose it is (by: you, user or an agent) and state: ran (in the open transaction, not committed), running, or not_run (kept, in no transaction). added: which rows are new ones, by row number (\"new3\"). last_end: how the last transaction ended and by whom. more_in_tab with next_offset: read the rest with offset; more_on_server: the server likely has more (raise or drop limit with table_query). still_loading: rows are still arriving; stopped_early: the load was stopped. rows_match_sql false (with after_edit): these are not what sql returns now.",
+            "description": "The rows a table tab shows, its SQL, its uncommitted changes and tab_state. Rows are numbered from 0 as shown. Cell values are text (\"3\", \"true\") or null. uncommitted_changes: each change, old to new, whose it is (by: you, user or an agent) and state: ran (in the open transaction, not committed), running, or not_run (kept, in no transaction); in_results false (with key, no row): the table query no longer returns that row. added: which rows are new ones, by row number (\"new3\"). last_end: how the last transaction ended and by whom. more_in_tab with next_offset: read the rest with offset; more_on_server: the server likely has more (raise or drop limit with table_query). still_loading: rows are still arriving; stopped_early: the load was stopped. rows_match_sql false (with after_edit): these are not what sql returns now.",
             "inputSchema": { "type": "object", "properties": {
                 "file": file,
                 "offset": { "type": "integer", "description": "First row to return (0-based, as shown; default 0)." },
@@ -1604,15 +1799,6 @@ pub fn tool_list() -> Vec<Value> {
 #[cfg(test)]
 mod tests {
     use super::*;
-
-    /// Uncommitted changes are never dropped by a re-query.
-    #[test]
-    fn a_requery_with_uncommitted_changes_is_refused() {
-        let e = unsaved_refusal(2).unwrap();
-        assert_eq!(e.code, Code::UnsavedChanges);
-        assert!(e.hint.as_deref().unwrap().contains("Commit or Roll back"));
-        assert!(unsaved_refusal(0).is_none());
-    }
 
     /// Rows cut to max_rows say so; a reached limit means more on the server.
     #[test]

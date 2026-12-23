@@ -14,7 +14,7 @@ use jnana_ui::system::DiffKind;
 
 use super::{AgentOutcome, AgentRunRefused, CardRow, named, not_null_error, why};
 use crate::grid::ResultsGrid;
-use crate::table_query::edit_rows::target_of;
+use crate::table_query::edit_rows::{row_of, target_of};
 use crate::table_query::journal::{ActionState, Author, Change, NewRow, Target};
 use crate::table_query::{EditAvailability, ResultsControls, TableMeta};
 
@@ -109,6 +109,15 @@ fn theirs_stand(message: impl Into<String>) -> AgentEditRefusal {
     AgentEditRefusal { message: message.into(), users: true }
 }
 
+/// Whether data row `row` of `g` is the one with `key`: how a row is found
+/// again once the table query has moved it.
+pub(super) fn holds(g: &ResultsGrid, row: usize, key: &[(String, Option<String>)]) -> bool {
+    !key.is_empty()
+        && key.iter().all(|(name, value)| {
+            value.is_some() && g.columns().iter().position(|c| c.name == *name).is_some_and(|col| g.committed_value(row, col).or_else(|| g.current_value(row, col)) == *value)
+        })
+}
+
 impl ResultsControls {
     /// Checks a call by the agent `session`: all of it can be made, or none
     /// of it is.
@@ -117,6 +126,11 @@ impl ResultsControls {
             return Err(refused("this table's rows can't be edited (it needs a primary key, and a table rather than a view)"));
         }
         let grid = self.grid().ok_or_else(|| refused("the tab shows no rows yet"))?;
+        // While the rows are read again the open changes are on the old grid:
+        // nothing is matched by position across the two.
+        if !self.edits.journal.is_empty() && self.edits.grid.as_ref() != Some(&grid) {
+            return Err(refused("the rows shown aren't the ones the open changes are on: read them again, and if it stays the user commits or rolls back first"));
+        }
         let g = grid.read(cx).delegate();
         // The very cell, or row, the user is typing in: refused. Typing
         // elsewhere only makes the call wait ([`Self::agent_blocked`]).
@@ -345,9 +359,32 @@ impl ResultsControls {
         Ok(Some(AgentRan { action, added }))
     }
 
-    /// The value the cell of `cell` holds now: the server's once it ran.
-    pub fn agent_value(&self, cell: &PlannedCell, cx: &App) -> Option<String> {
-        self.grid()?.read(cx).delegate().current_value(cell.data_row, cell.col)
+    /// The shown row with `key`; `None` when the table query no longer
+    /// returns it.
+    pub fn agent_row_of_key(&self, key: &[(String, Option<String>)], cx: &App) -> Option<usize> {
+        let grid = self.grid()?;
+        let g = grid.read(cx).delegate();
+        (0..g.row_count()).find(|&row| g.data_row(row).is_some_and(|d| holds(g, d, key)))
+    }
+
+    /// The data row with `key` in `g`, among the rows a change is on (some
+    /// are not shown) and then the rows shown.
+    fn data_row_with(&self, g: &ResultsGrid, key: &[(String, Option<String>)]) -> Option<usize> {
+        let changed = self.edits.journal.rows().into_iter().filter_map(|t| row_of(g, t));
+        let shown = (0..g.row_count()).filter_map(|row| g.data_row(row));
+        changed.chain(shown).find(|&d| holds(g, d, key))
+    }
+
+    /// The value the cell of `cell` holds now, the server's once it ran,
+    /// found by its row's key; `None` when the row can't be found (never
+    /// another row's value). `Some(None)` is NULL.
+    pub fn agent_value(&self, cell: &PlannedCell, cx: &App) -> Option<Option<String>> {
+        [self.edits.grid.clone(), self.grid()].into_iter().flatten().find_map(|grid| {
+            let g = grid.read(cx).delegate();
+            let col = g.columns().iter().position(|c| c.name == cell.column)?;
+            let row = self.data_row_with(g, &cell.key)?;
+            Some(g.current_value(row, col))
+        })
     }
 
     /// The view row of added row `id`, to name it by.
@@ -362,19 +399,24 @@ impl ResultsControls {
         let given = || -> Vec<(String, Option<String>)> {
             plan.add.get(nth).map(|a| a.given.iter().map(|(_, c, v)| (c.clone(), v.clone())).collect()).unwrap_or_default()
         };
-        let Some(g) = self.grid().map(|grid| grid.read(cx).delegate()) else {
+        let Some(grid) = self.edits.grid.clone().or_else(|| self.grid()) else {
             return AgentAdded { id, row: None, key: None, values: given() };
         };
-        let data_row = g.new_row_at(id);
+        let g = grid.read(cx).delegate();
         let key: Option<Vec<(String, Option<String>)>> = match self.edits.journal.new_row(id) {
             NewRow::Inserted(Some(values)) => Some(g.key_columns().iter().map(|&k| g.column_name(k).unwrap_or_default().to_string()).zip(values).collect()),
             _ => None,
         };
-        let values = match data_row.filter(|_| key.is_some()) {
+        let data_row = key.as_ref().and_then(|key| self.data_row_with(g, key).or_else(|| g.new_row_at(id)));
+        let values = match data_row {
             Some(row) => g.columns().iter().enumerate().map(|(c, column)| (column.name.clone(), g.current_value(row, c))).collect(),
             None => given(),
         };
-        AgentAdded { id, row: data_row.and_then(|row| g.view_row(row)), key, values }
+        let row = match &key {
+            Some(key) => self.agent_row_of_key(key, cx),
+            None => self.agent_new_row(id, cx),
+        };
+        AgentAdded { id, row, key, values }
     }
 
     /// Takes back the agent `session`'s own changes `ids`, all or none: one

@@ -1436,12 +1436,13 @@ mod pending_edits {
     }
 
     #[gpui_kit::test]
-    fn agent_query_refuses_while_changes_are_uncommitted(cx: &mut TestAppContext) {
+    fn agent_query_runs_and_keeps_uncommitted_changes(cx: &mut TestAppContext) {
         let (_tab, controls, mut vcx) = editing(cx);
         controls.update(&mut vcx, |c, cx| c.set_cell_for_test(0, 1, "mine", cx));
         vcx.run_until_parked();
         let answer = controls.update_in(&mut vcx, |c, window, cx| c.agent_query(Some((Vec::new(), false)), None, None, window, cx));
-        assert!(answer.as_ref().is_err_and(|e| e.contains("1 uncommitted change")), "{answer:?}");
+        assert_eq!(answer, Ok(()));
+        vcx.run_until_parked();
         assert_eq!(pending(&controls, &mut vcx), 1, "the edit is kept");
     }
 

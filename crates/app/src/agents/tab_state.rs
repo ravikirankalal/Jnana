@@ -75,6 +75,8 @@ pub enum TabChange {
     EditModeOff,
     Done,
     Reconnected,
+    /// The table query ran again: rows may have other numbers, keys hold.
+    Rerun,
 }
 
 /// What a call depends on.
@@ -103,7 +105,7 @@ impl Call<'_> {
                 let edit = matches!(self, Call::Edit { .. });
                 match change {
                     Cell { key, .. } | Row { key, .. } => keys.contains(key),
-                    Query(_) | Committed { deleted_rows: true } | Ended { deleted_rows: true, .. } | RowsRemoved | Done => by_number,
+                    Query(_) | Rerun | Committed { deleted_rows: true } | Ended { deleted_rows: true, .. } | RowsRemoved | Done => by_number,
                     // What it believes is written isn't.
                     RolledBack | Ended { deleted_rows: false, .. } | Failed | EditModeOff | Reconnected => edit,
                     Committed { deleted_rows: false } => false,
@@ -119,6 +121,9 @@ pub struct Versions {
     version: u64,
     log: VecDeque<(u64, Who, TabChange)>,
     seen: HashMap<String, u64>,
+    /// The version each session was last given rows at: where its row
+    /// numbers come from.
+    numbered: HashMap<String, u64>,
 }
 
 impl Versions {
@@ -141,6 +146,11 @@ impl Versions {
         self.seen.insert(session.to_string(), self.version);
     }
 
+    /// `session` was just given the rows: its row numbers are these.
+    pub fn gave_rows(&mut self, session: &str) {
+        self.numbered.insert(session.to_string(), self.version);
+    }
+
     /// Whether `call` by the agent of `session` may run: `Err` says what
     /// changed since it looked (`expect` overrides what Jnana remembers).
     /// Either way the answer carries `tab_state`, so the session has now seen
@@ -161,8 +171,13 @@ impl Versions {
         if self.log.front().is_some_and(|(first, ..)| seen.saturating_add(1) < *first) {
             return Err(vec!["much has changed".into()]);
         }
+        // A query run again since the rows were given moves their numbers,
+        // though a later answer without rows told of the tab since.
+        let by_number = matches!(call, Call::Edit { by_number: true, .. } | Call::Mark { by_number: true, .. });
+        let numbered = self.numbered.get(session).copied().filter(|_| by_number && expect.is_none());
+        let since = |v: u64, change: &TabChange| v > seen || (matches!(change, TabChange::Rerun) && numbered.is_some_and(|n| v > n));
         let mut changed: Vec<String> = Vec::new();
-        for (_, who, change) in self.log.iter().filter(|(v, who, _)| *v > seen && !matches!(who, Who::Agent { session: by, .. } if by == session)) {
+        for (_, who, change) in self.log.iter().filter(|(v, who, change)| since(*v, change) && !matches!(who, Who::Agent { session: by, .. } if by == session)) {
             // The user's transaction ending says nothing of what an agent
             // wrote, unless rows moved: its held write goes on.
             let not_its_own = !matches!(call, Call::End)
@@ -174,7 +189,14 @@ impl Versions {
                 }
             }
         }
-        if changed.is_empty() { Ok(()) } else { Err(changed) }
+        if changed.is_empty() {
+            return Ok(());
+        }
+        // Told now: the same call passes next, as the refusal says what moved.
+        if numbered.is_some() {
+            self.gave_rows(session);
+        }
+        Err(changed)
     }
 }
 
@@ -200,6 +222,7 @@ fn words(who: &Who, me: &str, change: &TabChange) -> String {
         TabChange::EditModeOff => "edit mode was turned off".into(),
         TabChange::Done => "edit mode ended".into(),
         TabChange::Reconnected => "the tab reconnected".into(),
+        TabChange::Rerun => "the table query ran again, so row numbers may have moved: read the rows, or name them by key".into(),
     }
 }
 
@@ -219,6 +242,8 @@ pub struct Snapshot {
     /// The tab's connection slot and the server's id of the session in it,
     /// when known.
     pub server: Option<(String, String)>,
+    /// Which grid is on show: each run of the table query makes a new one.
+    pub grid: Option<u64>,
 }
 
 /// What differs from `before` to `after`, and who did it. A change that is
@@ -226,7 +251,15 @@ pub struct Snapshot {
 /// `by_gone`'s: the tab doesn't say who.
 pub fn changed(before: &Snapshot, after: &Snapshot, by_gone: &Who) -> Vec<(Who, TabChange)> {
     let mut out = Vec::new();
-    let place = |c: &(Waiting, Option<String>, Option<String>)| (c.0.kind, c.0.key.clone(), c.0.row, c.1.clone());
+    // A row's number is not where a change is: a query run again moves it.
+    // An added row is its number, its key coming only once it is inserted.
+    let place = |c: &(Waiting, Option<String>, Option<String>)| {
+        let key = if c.0.new_row.is_some() { Vec::new() } else { c.0.key.clone() };
+        (c.0.kind, key, c.0.new_row, c.1.clone())
+    };
+    if before.grid.zip(after.grid).is_some_and(|(a, b)| a != b) {
+        out.push((Who::User, TabChange::Rerun));
+    }
     for now in &after.changes {
         if before.changes.iter().any(|was| place(was) == place(now) && was.2 == now.2) {
             continue;
@@ -285,6 +318,8 @@ pub struct Waiting {
     pub row: Option<usize>,
     pub key: RowKey,
     pub by: Who,
+    /// An added row's number (`new3`).
+    pub new_row: Option<usize>,
 }
 
 /// A table tab as an agent is told of it. Only `state_version` is always in
@@ -331,7 +366,7 @@ impl TabState {
                 *counts.entry(w.kind).or_default().entry(w.by.told(me)).or_default() += 1;
             }
             let mut uncommitted = json!(counts);
-            listed(&mut uncommitted, &self.uncommitted, me);
+            listed(&mut uncommitted, &self.uncommitted, me, self.running != Some("query"));
             out.insert("uncommitted".into(), uncommitted);
         }
         if !self.not_run.is_empty() {
@@ -339,7 +374,7 @@ impl TabState {
             if let Some(because) = self.not_run_because {
                 not_run["because"] = json!(because);
             }
-            listed(&mut not_run, &self.not_run, me);
+            listed(&mut not_run, &self.not_run, me, self.running != Some("query"));
             out.insert("not_run".into(), not_run);
         }
         if let Some((key, column)) = &self.typing {
@@ -369,11 +404,13 @@ fn key_json(key: &RowKey) -> Value {
     Value::Object(key.iter().map(|(c, v)| (c.clone(), json!(v))).collect())
 }
 
-/// `rows` (one entry per row and author, at most [`LISTED`]) and `more`.
-fn listed(into: &mut Value, changes: &[Waiting], me: &str) {
+/// `rows` (one entry per row and author, at most [`LISTED`]) and `more`. A
+/// row with no number isn't in the results, said once they are all there
+/// (`settled`).
+fn listed(into: &mut Value, changes: &[Waiting], me: &str, settled: bool) {
     let mut rows: Vec<&Waiting> = Vec::new();
     for w in changes {
-        if !rows.iter().any(|r| r.key == w.key && r.row == w.row && r.by == w.by) {
+        if !rows.iter().any(|r| r.key == w.key && r.row == w.row && r.new_row == w.new_row && r.by == w.by) {
             rows.push(w);
         }
     }
@@ -383,8 +420,10 @@ fn listed(into: &mut Value, changes: &[Waiting], me: &str) {
         .take(LISTED)
         .map(|w| {
             let mut row = json!({ "key": key_json(&w.key), "by": w.by.told(me) });
-            if let Some(n) = w.row {
-                row["row"] = json!(n);
+            match w.row {
+                Some(n) => row["row"] = json!(n),
+                None if settled => row["in_results"] = json!(false),
+                None => {}
             }
             row
         })
@@ -457,7 +496,7 @@ mod tests {
     /// back, or struck rows leaving at Done, move the numbers.
     #[test]
     fn an_undo_is_told_as_one_and_moved_rows_stop_numbers() {
-        let insert = (Waiting { kind: "insert", row: Some(2), key: Vec::new(), by: bot("s") }, None, None);
+        let insert = (Waiting { kind: "insert", row: Some(2), key: Vec::new(), by: bot("s"), new_row: Some(1) }, None, None);
         let held = |changes, ends, editing, struck| Snapshot { changes, ends, editing, struck, ..Default::default() };
         let undone = changed(&held(vec![insert.clone()], 0, true, 0), &held(Vec::new(), 0, true, 0), &Who::User);
         assert!(undone.iter().any(|(_, c)| *c == TabChange::RowsRemoved), "{undone:?}");
@@ -481,7 +520,7 @@ mod tests {
     #[test]
     fn what_is_empty_is_left_out_and_rows_are_counted_and_capped() {
         assert_eq!(TabState { version: 7, ..Default::default() }.json("s"), json!({ "state_version": "7" }));
-        let change = |n: usize, by: Who| Waiting { kind: "update", row: Some(n), key: key(&n.to_string()), by };
+        let change = |n: usize, by: Who| Waiting { kind: "update", row: Some(n), key: key(&n.to_string()), by, new_row: None };
         let mut uncommitted: Vec<Waiting> = (0..25).map(|n| change(n, bot("s"))).collect();
         uncommitted.push(change(0, Who::User));
         let told = TabState { uncommitted, ..Default::default() }.json("s");
