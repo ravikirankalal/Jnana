@@ -3,7 +3,7 @@
 //! Not here: how the boards draw (`crates/mocks`).
 
 use crate::common::*;
-use gpui_kit::test::{TestQueryExt as _, TestWindowExt as _};
+use gpui_kit::test::TestWindowExt as _;
 use gpui_kit::{AnyWindowHandle, AppContext as _, TestAppContext, px, size};
 
 /// "Show mocks", as the palette runs it.
