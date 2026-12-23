@@ -1,12 +1,14 @@
-//! A block's grid while nothing is at it: one element that paints the live
-//! table's header and cells from its state, with no element, id or listener
-//! per cell, at the same places, so nothing moves when the two swap. A wheel
-//! up or down passes to the log; a press or a sideways wheel is handed on to
-//! the live grid.
+//! A grid while nothing is at it, or while it scrolls: one element that paints
+//! the live table's header, cells and selection from its state, with no
+//! element, id or listener per row or cell, at the same places, so nothing
+//! moves when the two swap. A table tab's marked headers are the library's own,
+//! plain ([`still_headers`]). A wheel up or down is left to whoever is around
+//! it; a press or a sideways wheel is handed on to the live grid.
 //!
-//! Not here: when a grid is live (`crate::grid_view`), the live cells
-//! (`delegate`), what only a table tab, find or edit mode shows (such a grid
-//! is never still, [`can_be_still`]).
+//! Not here: when a grid is still, and its scrollbars and wheel while it
+//! scrolls (`crate::grid_view`), the live cells (`delegate`), what only edit
+//! mode or an agent's marks show (such a grid is never still,
+//! [`can_be_still`]).
 
 use std::cell::Cell;
 
@@ -39,22 +41,82 @@ pub(crate) fn take_painted() -> Vec<(String, Bounds<Pixels>, String)> {
     PAINTED.with(std::cell::RefCell::take)
 }
 
-/// Whether the grid in `table`, last drawn `width` wide, shows nothing at
-/// rest that only the live table draws.
-pub(crate) fn can_be_still(table: &TableState<ResultsGrid>, width: Option<Pixels>, rem: Pixels, cx: &App) -> bool {
+/// Whether the grid in `table` shows nothing that only the live table draws.
+pub(crate) fn can_be_still(table: &TableState<ResultsGrid>, cx: &App) -> bool {
     let grid = table.delegate();
-    let plain = grid.marks.is_none()
-        && grid.edit.is_none()
+    grid.edit.is_none()
         && grid.editor.is_none()
-        && grid.find.is_none()
         && grid.marked.is_empty()
         && grid.agent_cells.is_empty()
         && grid.header_menu.is_none()
-        && !grid.has_picked_rows()
-        && (!grid.empty_state_shown() || grid.rows_count(cx) > 0);
-    // A scrollbar that always shows is the live table's.
-    let barred = cx.theme().scrollbar_mode == ScrollbarMode::Always && width.is_some_and(|width| widths(table, cx).into_iter().sum::<Pixels>() + rems(LAST_EMPTY_COL).to_pixels(rem) > width);
-    plain && !barred
+        && (!grid.empty_state_shown() || grid.rows_count(cx) > 0)
+}
+
+/// The columns and the space after them, when they are wider than `width`: by
+/// how much.
+fn overflow(table: &TableState<ResultsGrid>, width: Pixels, rem: Pixels, cx: &App) -> Pixels {
+    (widths(table, cx).into_iter().sum::<Pixels>() + rems(LAST_EMPTY_COL).to_pixels(rem) - width).max(px(0.))
+}
+
+/// Whether a grid `width` wide has a scrollbar that always shows: at rest
+/// that is the live table's.
+pub(crate) fn barred(table: &TableState<ResultsGrid>, width: Option<Pixels>, rem: Pixels, cx: &App) -> bool {
+    cx.theme().scrollbar_mode == ScrollbarMode::Always && width.is_some_and(|width| overflow(table, width, rem, cx) > px(0.))
+}
+
+/// Keeps a still grid's sideways offset within its columns, as the live table
+/// does when it draws.
+pub(crate) fn clamp_sideways(table: &TableState<ResultsGrid>, width: Pixels, rem: Pixels, cx: &App) {
+    let offset = table.horizontal_scroll_handle.offset();
+    let x = offset.x.clamp(-overflow(table, width, rem, cx), px(0.));
+    if x != offset.x {
+        table.horizontal_scroll_handle.set_offset(point(x, offset.y));
+    }
+}
+
+/// How many table columns stay at the left: the leading ones and the pinned.
+fn fixed_count(grid: &ResultsGrid, columns: usize) -> usize {
+    (grid.lead() + grid.view.iter().take_while(|c| grid.is_pinned(**c)).count()).min(columns)
+}
+
+/// The width of the columns that stay at the left.
+pub(crate) fn fixed_width(table: &TableState<ResultsGrid>, cx: &App) -> Pixels {
+    let widths = widths(table, cx);
+    let fixed = fixed_count(table.delegate(), widths.len());
+    widths[..fixed].iter().copied().sum()
+}
+
+/// A table tab's headers over its still grid: the library's own, plain, at the
+/// columns in view. `None` for a grid without header marks.
+pub(crate) fn still_headers(table: &TableState<ResultsGrid>, header: Pixels, width: Option<Pixels>, cx: &App) -> Option<gpui_kit::AnyElement> {
+    let grid = table.delegate();
+    grid.header_marks()?;
+    let widths = widths(table, cx);
+    let fixed = fixed_count(grid, widths.len());
+    let edge: Pixels = widths[..fixed].iter().copied().sum();
+    let offset_x = table.horizontal_scroll_handle.offset().x;
+    let (mut held, mut moving) = (Vec::new(), Vec::new());
+    let mut x = px(0.);
+    for (i, w) in widths.iter().copied().enumerate() {
+        let (at, group, from) = if i < fixed { (x, &mut held, px(0.)) } else { (x + offset_x - edge, &mut moving, edge) };
+        x += w;
+        let Some(c) = grid.data_col(i) else { continue };
+        if at + w > px(0.) && width.is_none_or(|width| at < width - from) {
+            group.push(div().absolute().top_0().left(at).w(w).h(header - px(1.)).child(grid.plain_header(c)));
+        }
+    }
+    let clip = || div().absolute().top_0().h(header).overflow_hidden();
+    Some(
+        div()
+            .absolute()
+            .top_0()
+            .left_0()
+            .w_full()
+            .h(header)
+            .child(clip().left_0().w(edge).children(held))
+            .child(clip().left(edge).right_0().children(moving))
+            .into_any_element(),
+    )
 }
 
 /// Each table column's width, as the live table lays them out.
@@ -127,8 +189,9 @@ fn rect(x: Pixels, y: Pixels, w: Pixels, h: Pixels) -> Bounds<Pixels> {
 }
 
 /// Lays out the grid in `table` over `bounds`, its header `header` tall, as
-/// the live table and its delegate draw it.
-fn lay(table: &TableState<ResultsGrid>, header: Pixels, bounds: Bounds<Pixels>, window: &Window, cx: &App) -> Scene {
+/// the live table and its delegate draw it; `edge_line` draws the line after
+/// the columns that stay at the left.
+fn lay(table: &TableState<ResultsGrid>, header: Pixels, edge_line: bool, bounds: Bounds<Pixels>, window: &Window, cx: &App) -> Scene {
     let grid = table.delegate();
     let theme = cx.theme();
     let rem = window.rem_size();
@@ -136,8 +199,7 @@ fn lay(table: &TableState<ResultsGrid>, header: Pixels, bounds: Bounds<Pixels>, 
     let pad = grid.row_size().table_cell_padding();
     let row_height = grid.row_size().table_row_height();
     let widths = widths(table, cx);
-    let lead = grid.lead();
-    let fixed = (lead + grid.view.iter().take_while(|c| grid.is_pinned(**c)).count()).min(widths.len());
+    let fixed = fixed_count(grid, widths.len());
     let (left, top, right) = (bounds.left(), bounds.top(), bounds.right());
     let offset_x = table.horizontal_scroll_handle.offset().x;
     let offset_y = table.vertical_scroll_handle.0.borrow().base_handle.offset().y;
@@ -178,6 +240,12 @@ fn lay(table: &TableState<ResultsGrid>, header: Pixels, bounds: Bounds<Pixels>, 
                 said = "#".into();
                 let y = top + (inner - muted.line) / 2.;
                 scene.text(clip, line.clone(), point(start + width - line.width(), y), muted.line);
+            }
+            // A table tab's: the elements [`still_headers`] lays over.
+            Some(c) if grid.header_marks().is_some() => {
+                said = grid.columns[c].name.clone().into();
+                // The resize handle's hairline.
+                scene.quad(clip, rect(at + w - px(1.), top, px(1.), inner), theme.table_row_border);
             }
             Some(c) => {
                 let column = &grid.columns[c];
@@ -225,9 +293,13 @@ fn lay(table: &TableState<ResultsGrid>, header: Pixels, bounds: Bounds<Pixels>, 
         record(|| (format!("col-header:{i}"), cell, said.to_string()));
     }
     scene.quad(bounds, rect(left, top + inner, bounds.size.width, px(1.)), theme.border);
-    if fixed > 0 {
+    let edge_line = edge_line && fixed > 0;
+    if edge_line {
         scene.quad(bounds, rect(edge - px(1.), top, px(1.), header), theme.border);
     }
+    let (picked_cell, clicked_cell) = (table.selected_cell(), table.right_clicked_cell());
+    let (picked_row, clicked_row) = (table.selected_row(), table.right_clicked_row());
+    let row_bg = if theme.list.active_highlight { theme.tokens.table_active } else { theme.tokens.accent };
 
     let rows = grid.rows_count(cx);
     let body = rect(left, top + header, bounds.size.width, (bounds.size.height - header).max(px(0.)));
@@ -241,9 +313,16 @@ fn lay(table: &TableState<ResultsGrid>, header: Pixels, bounds: Bounds<Pixels>, 
         if y >= seen.bottom() {
             break;
         }
-        let bordered = r + 1 < rows || !filled;
+        let selected = picked_row == Some(r);
+        let bordered = selected || r + 1 < rows || !filled;
         let height = if bordered { row_height - px(1.) } else { row_height };
-        if r % 2 == 1 {
+        if selected {
+            scene.quad(body, rect(left, y, bounds.size.width, height), row_bg);
+        }
+        // Over the row's own background, as `render_tr` lays it.
+        if grid.is_picked(r) {
+            scene.quad(body, rect(left, y, bounds.size.width, height), theme.table_active);
+        } else if r % 2 == 1 {
             scene.quad(body, rect(left, y, bounds.size.width, height), theme.table_even);
         }
         for &(i, at, w, from) in &columns {
@@ -269,15 +348,38 @@ fn lay(table: &TableState<ResultsGrid>, header: Pixels, bounds: Bounds<Pixels>, 
                 }
             };
             record(|| (format!("table-cell{}{r}:{i}", if i < fixed { ":" } else { "-" }), rect(at, y, w, height), words.to_string()));
+            let cell = rect(at, y, w, height);
+            // A find match tints its whole cell, under the words.
+            if let (Some(find), Some(c), Some(data_row)) = (&grid.find, grid.data_col(i), grid.order.get(r).copied())
+                && find.is_hit(data_row, c)
+            {
+                let current = find.current() == Some((data_row, c));
+                scene.quad(clip, cell, theme.warning.opacity(if current { 0.5 } else { 0.24 }));
+            }
             let line = look.shape(words, width, window, cx);
             let text_x = if at_right { start + width - line.width() } else { start };
             scene.text(clip, line, point(text_x, middle(look.line)), look.line);
+            // The selected cell, and the one a menu was opened on, over them.
+            if picked_cell == Some((r, i)) {
+                let ring = fill(cell, theme.tokens.table_active).border_widths(px(1.)).border_color(theme.table_active_border);
+                scene.0.push((clip, Draw::Quad(ring)));
+            } else if clicked_cell == Some((r, i)) {
+                let ring = fill(cell, gpui_kit::transparent_black()).border_widths(px(1.)).border_color(theme.table_active_border.opacity(0.5));
+                scene.0.push((clip, Draw::Quad(ring)));
+            }
         }
-        if fixed > 0 {
+        if edge_line {
             scene.quad(body, rect(edge - px(1.), y, px(1.), height), theme.border);
         }
-        if bordered {
+        if bordered && clicked_row != Some(r) {
             scene.quad(body, rect(left, y + height, bounds.size.width, px(1.)), theme.table_row_border);
+        }
+        if clicked_row == Some(r) {
+            let top = if r == 0 { y } else { y - px(1.) };
+            let ring = fill(rect(left, top, bounds.size.width, y + row_height - top), gpui_kit::transparent_black())
+                .border_widths(px(1.))
+                .border_color(theme.selection);
+            scene.0.push((body, Draw::Quad(ring)));
         }
     }
     scene
@@ -291,16 +393,18 @@ fn record(cell: impl FnOnce() -> (String, Bounds<Pixels>, String)) {
 #[cfg(not(test))]
 fn record(_: impl FnOnce() -> (String, Bounds<Pixels>, String)) {}
 
-/// The still grid, filling its block's box.
+/// The still grid, filling its box.
 pub(crate) struct StillGrid {
     table: Entity<TableState<ResultsGrid>>,
     header: Pixels,
+    /// Whether the columns that stay at the left have a line after them.
+    edge_line: bool,
     wake: Wake,
 }
 
 impl StillGrid {
-    pub(crate) fn new(table: &Entity<TableState<ResultsGrid>>, header: Pixels, wake: Wake) -> Self {
-        Self { table: table.clone(), header, wake }
+    pub(crate) fn new(table: &Entity<TableState<ResultsGrid>>, header: Pixels, edge_line: bool, wake: Wake) -> Self {
+        Self { table: table.clone(), header, edge_line, wake }
     }
 }
 
@@ -332,7 +436,7 @@ impl Element for StillGrid {
         cx: &mut App,
     ) -> Self::PrepaintState {
         let hitbox = window.insert_hitbox(bounds, HitboxBehavior::Normal);
-        (hitbox, lay(self.table.read(cx), self.header, bounds, window, cx))
+        (hitbox, lay(self.table.read(cx), self.header, self.edge_line, bounds, window, cx))
     }
 
     fn paint(
@@ -362,8 +466,10 @@ impl Element for StillGrid {
         let released = Rc::new(Cell::new(None::<MouseUpEvent>));
         let (hitbox, wake) = (hitbox.clone(), self.wake.clone());
         let (down, held) = (pressed.clone(), released.clone());
+        // In the capture phase: a scrollbar over it must not take the press,
+        // the live grid's takes it.
         window.on_mouse_event(move |e: &MouseDownEvent, phase, window, cx| {
-            if phase == DispatchPhase::Bubble && hitbox.is_hovered(window) {
+            if phase == DispatchPhase::Capture && hitbox.is_hovered(window) {
                 down.set(true);
                 cx.stop_propagation();
                 wake(PlatformInput::MouseDown(e.clone()), held.clone(), window, cx);

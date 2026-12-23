@@ -26,7 +26,7 @@
 //! - editing: edit mode, typing into cells, deleted rows, the agent's marks
 //! - header: a table tab's marked header and the column menu
 //! - delegate: the `TableDelegate` impl, drawing columns, headers, cells, rows
-//! - still: a block's grid as one element while nothing is at it
+//! - still: a grid as one element while nothing is at it or while it scrolls
 //!
 //! Not here: the table query bar and paging (`crate::table_query`), the edit
 //! session and Review (`crate::edit`), find's matcher (`crate::find`).
@@ -80,7 +80,7 @@ mod rows;
 mod still;
 #[cfg(test)]
 pub(crate) use still::take_painted;
-pub(crate) use still::{StillGrid, Wake, can_be_still};
+pub(crate) use still::{StillGrid, Wake, barred, can_be_still, clamp_sideways, fixed_width, still_headers};
 use columns::{Metrics, header_name_width};
 use editing::{CellEditor, EditCell};
 #[cfg(test)]

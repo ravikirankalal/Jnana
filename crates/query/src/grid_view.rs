@@ -9,7 +9,8 @@
 //!   grid is live, a view inside this one;
 //! - a hover, the scrollbar, the cell editor's input and the header's menu,
 //!   which notify views inside this one;
-//! - whether the pointer is at it (the child [`pointing`]);
+//! - whether the pointer is at it and whether it scrolls (the child
+//!   [`pointing`]);
 //! - the preferences (types under the headers) and the theme, observed here;
 //! - its size and place, and the frames gpui redraws whole (a focus change,
 //!   a tooltip, keys after the pointer).
@@ -20,6 +21,14 @@
 //! tooltips), and a block's grid is not a table at all but a still picture of
 //! it (`crate::grid`'s `StillGrid`), which hands a press or a sideways wheel
 //! on to the live one.
+//!
+//! A block's grid its log moves is still even with the focus or a selection.
+//! While its own rows or columns scroll, any grid is that still picture,
+//! whatever is at it, with the table's scrollbars and its hold on the wheel
+//! laid over: until the scroll has rested, and at once on a pointer move, a
+//! press or a key. A scroll is a changed offset since the last draw; not one
+//! a key or a click made, nor a drag of the scrollbar. A grid with edit mode, an agent's
+//! marks or an open header menu stays live ([`can_be_still`]).
 //!
 //! A block's grid with none of its place on screen is not drawn at all
 //! (`jnana_ui::system::WhenSeen`), unless the user is at it.
@@ -36,16 +45,18 @@ use std::cell::Cell;
 use std::rc::Rc;
 
 use gpui_kit::base::ElementExt as _;
+use gpui_kit::component::scroll::{ScrollableMask, Scrollbar};
 use gpui_kit::component::table::{DataTable, TableState};
 use gpui_kit::component::{ActiveTheme as _, Sizable as _, Theme};
 use gpui_kit::{
-    App, AppContext as _, Context, Entity, Focusable as _, InteractiveElement as _, IntoElement, MouseUpEvent, ParentElement as _, Pixels,
-    PlatformInput, Render, RenderOnce, StyleRefinement, Styled as _, Subscription, Window, div, px, rems,
+    AnyElement, App, AppContext as _, Axis, Context, Entity, Focusable as _, InteractiveElement as _, IntoElement, KeystrokeEvent, MouseUpEvent,
+    ParentElement as _, Pixels, PlatformInput, Render, RenderOnce, StyleRefinement, Styled as _, Subscription, Window, div, prelude::FluentBuilder as _,
+    px, rems,
 };
 use jnana_ui::AppPrefs;
 use jnana_ui::system::WhenSeen;
 
-use crate::grid::{ResultsGrid, StillGrid, Wake, can_be_still};
+use crate::grid::{ResultsGrid, StillGrid, Wake, barred, can_be_still, clamp_sideways, fixed_width, still_headers};
 
 mod pointing;
 use pointing::{Pointing, follow};
@@ -148,12 +159,21 @@ struct GridView {
     width: Option<Pixels>,
     /// The width the live table was last drawn at: what it knows.
     table_width: Option<Pixels>,
-    _watch: [Subscription; 4],
+    /// How far it was scrolled when it was last drawn.
+    scrolled_to: Option<(Pixels, Pixels)>,
+    /// A key reached it since then: a scroll it made is not a scrolling grid.
+    keyed: bool,
+    _watch: [Subscription; 5],
 }
 
 impl GridView {
     fn new(table: Entity<TableState<ResultsGrid>>, host: Host, cx: &mut Context<Self>) -> Self {
         let pointing = cx.new(|_| Pointing::default());
+        // A still grid has no table to take a key, so it goes live first.
+        let view = cx.weak_entity();
+        let keys = cx.intercept_keystrokes(move |event, window, cx| {
+            _ = view.update(cx, |this, cx| this.key(event, window, cx));
+        });
         // A cached view is not drawn for what it reads outside itself; a
         // still grid has no table inside it.
         let watch = [
@@ -161,9 +181,93 @@ impl GridView {
             cx.observe_global::<Theme>(|_, cx| cx.notify()),
             cx.observe(&table, |_, _, cx| cx.notify()),
             cx.observe(&pointing, |_, _, cx| cx.notify()),
+            keys,
         ];
-        Self { table, host, pointing, width: None, table_width: None, _watch: watch }
+        Self { table, host, pointing, width: None, table_width: None, scrolled_to: None, keyed: false, _watch: watch }
     }
+
+    /// A key with the grid focused: a scrolling grid is drawn live at once
+    /// and then given it.
+    fn key(&mut self, event: &KeystrokeEvent, window: &mut Window, cx: &mut Context<Self>) {
+        if !self.table.focus_handle(cx).contains_focused(window, cx) {
+            return;
+        }
+        self.keyed = true;
+        let pointing = self.pointing.read(cx);
+        if !pointing.scrolling() && !pointing.carried() {
+            return;
+        }
+        self.pointing.update(cx, |p, cx| p.set(p.on(), cx));
+        cx.stop_propagation();
+        let keystroke = event.keystroke.clone();
+        window.defer(cx, move |window, cx| {
+            draw_live(window, cx);
+            window.dispatch_keystroke(keystroke, cx);
+        });
+    }
+}
+
+/// Draws the window now, for input that must reach a grid gone live.
+fn draw_live(window: &mut Window, cx: &mut App) {
+    // Twice: the kit lays a new table's header out from the frame before.
+    for _ in 0..2 {
+        window.refresh();
+        window.draw(cx).clear(cx);
+    }
+}
+
+/// How far the table is scrolled, sideways and down.
+fn scrolled_to(table: &TableState<ResultsGrid>) -> (Pixels, Pixels) {
+    (table.horizontal_scroll_handle.offset().x, table.vertical_scroll_handle.0.borrow().base_handle.offset().y)
+}
+
+/// The height of a query or table tab's header: 30 px, one line of names; two
+/// lines when types show under them. A table tab's headers: the marks' two
+/// lines, types always (DS22).
+fn tab_header(grid: &ResultsGrid, cx: &App) -> Pixels {
+    let header = if grid.header_marks().is_some() {
+        rems(3.25)
+    } else if AppPrefs::global(cx).is_show_column_types() {
+        rems(2.5)
+    } else {
+        rems(2.)
+    };
+    header.to_pixels(cx.theme().font_size)
+}
+
+/// What a scrolling still grid keeps of the table around it: its scrollbars,
+/// and its hold on the wheel while there is room to scroll.
+fn scroll_layers(table: &TableState<ResultsGrid>, header: Pixels, cx: &App) -> Vec<AnyElement> {
+    let (down, sideways) = (&table.vertical_scroll_handle, &table.horizontal_scroll_handle);
+    let mut layers = vec![ScrollableMask::new(Axis::Horizontal, sideways).into_any_element()];
+    let rows = table.delegate().row_count() > 0;
+    if rows {
+        let base = down.0.borrow().base_handle.clone();
+        layers.push(ScrollableMask::new(Axis::Vertical, &base).into_any_element());
+    }
+    layers.push(
+        div()
+            .absolute()
+            .left(fixed_width(table, cx))
+            .right_0()
+            .bottom_0()
+            .h(Scrollbar::width())
+            .child(Scrollbar::horizontal(sideways).viewport_from_layout())
+            .into_any_element(),
+    );
+    if rows {
+        layers.push(
+            div()
+                .absolute()
+                .top(header)
+                .right_0()
+                .bottom_0()
+                .w(Scrollbar::width())
+                .child(Scrollbar::vertical(down).viewport_from_layout())
+                .into_any_element(),
+        );
+    }
+    layers
 }
 
 /// Makes a still grid's press or sideways wheel count: the grid goes live,
@@ -172,12 +276,7 @@ fn wake(pointing: Entity<Pointing>) -> Wake {
     Rc::new(move |input: PlatformInput, released: Rc<Cell<Option<MouseUpEvent>>>, window: &mut Window, cx: &mut App| {
         pointing.update(cx, |p, cx| p.set(true, cx));
         window.defer(cx, move |window, cx| {
-            // Twice: the kit lays a new table's header out from the frame
-            // before.
-            for _ in 0..2 {
-                window.refresh();
-                window.draw(cx).clear(cx);
-            }
+            draw_live(window, cx);
             window.dispatch_event(input, cx);
             if let Some(up) = released.take() {
                 window.dispatch_event(PlatformInput::MouseUp(up), cx);
@@ -190,53 +289,64 @@ impl Render for GridView {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         #[cfg(test)]
         DRAWS.with(|d| d.set(d.get() + 1));
-        let at_it = self.pointing.read(cx).on() || window.is_a11y_active() || in_use(&self.table, window, cx);
-        let live = match self.host {
-            // The large grid is always a table; its headers are plain.
-            Host::Tab => {
-                self.table.update(cx, |t, _| t.delegate_mut().set_live(at_it));
-                true
-            }
-            Host::Block { .. } => at_it || !can_be_still(self.table.read(cx), self.width, window.rem_size(), cx),
+        let now = scrolled_to(self.table.read(cx));
+        let asked = self.keyed || self.pointing.read(cx).clicked;
+        if !asked && self.scrolled_to.is_some_and(|was| was != now) {
+            self.pointing.update(cx, |p, cx| p.scrolled(window, cx));
+        }
+        let a11y = window.is_a11y_active();
+        let used = in_use(&self.table, window, cx);
+        let at_it = self.pointing.read(cx).on() || a11y || used;
+        // Not under an open menu: it lives in the live table.
+        let menu = self.table.read(cx).delegate().holds_menu(window, cx);
+        let still_able = !menu && can_be_still(self.table.read(cx), cx);
+        let scrolling = still_able && !a11y && self.pointing.read(cx).scrolling();
+        // A block's grid its log moves: the wheel stays the log's.
+        let carried = still_able && !a11y && self.pointing.read(cx).carried();
+        let block = matches!(self.host, Host::Block { .. });
+        self.pointing.update(cx, |p, _| p.used = block && used);
+        let live = !scrolling
+            && !carried
+            && match self.host {
+                // The large grid is a table at rest; its headers are plain.
+                Host::Tab => {
+                    self.table.update(cx, |t, _| t.delegate_mut().set_live(at_it));
+                    true
+                }
+                Host::Block { .. } => at_it || !still_able || barred(self.table.read(cx), self.width, window.rem_size(), cx),
+            };
+        let header = match self.host {
+            Host::Tab => tab_header(self.table.read(cx).delegate(), cx),
+            Host::Block { header } => header,
         };
-        let grid = match self.host {
-            Host::Block { header } if !live => div()
+        // The row numbers need no edge in a tab; pinned columns do.
+        let edge_line = matches!(self.host, Host::Block { .. }) || self.table.read(cx).delegate().has_pins();
+        let grid = if live {
+            let table = DataTable::new(&self.table)
+                .with_size(self.table.read(cx).delegate().row_size())
+                // The grid stripes its own rows (`render_tr`), so the space
+                // under the last row stays plain.
+                .stripe(false)
+                .bordered(false)
+                .header_row_height(header);
+            match self.host {
+                Host::Tab => table.fixed_cols_border(edge_line).accessibility_label("Query results").into_any_element(),
+                Host::Block { .. } => table.accessibility_label("Result grid").into_any_element(),
+            }
+        } else {
+            if let Some(width) = self.width.filter(|_| scrolling) {
+                clamp_sideways(self.table.read(cx), width, window.rem_size(), cx);
+            }
+            let table = self.table.read(cx);
+            div()
                 .size_full()
+                .relative()
                 // The keyboard lands on it, which makes it live.
                 .track_focus(&self.table.focus_handle(cx))
-                .child(StillGrid::new(&self.table, header, wake(self.pointing.clone())))
-                .into_any_element(),
-            host => {
-                let table = DataTable::new(&self.table)
-                    .with_size(self.table.read(cx).delegate().row_size())
-                    // The grid stripes its own rows (`render_tr`), so the
-                    // space under the last row stays plain.
-                    .stripe(false)
-                    .bordered(false);
-                match host {
-                    Host::Tab => {
-                        let grid = self.table.read(cx).delegate();
-                        let has_pins = grid.has_pins();
-                        // 30 px, one line of names; two lines when types
-                        // show under them. A table tab's headers: the marks'
-                        // two lines, types always (DS22).
-                        let header = if grid.header_marks().is_some() {
-                            rems(3.25)
-                        } else if AppPrefs::global(cx).is_show_column_types() {
-                            rems(2.5)
-                        } else {
-                            rems(2.)
-                        };
-                        table
-                            .header_row_height(header.to_pixels(cx.theme().font_size))
-                            // The row numbers need no edge; pinned columns do.
-                            .fixed_cols_border(has_pins)
-                            .accessibility_label("Query results")
-                            .into_any_element()
-                    }
-                    Host::Block { header } => table.header_row_height(header).accessibility_label("Result grid").into_any_element(),
-                }
-            }
+                .child(StillGrid::new(&self.table, header, edge_line, wake(self.pointing.clone())))
+                .children(still_headers(table, header, self.width, cx))
+                .when(scrolling, |this| this.children(scroll_layers(table, header, cx)))
+                .into_any_element()
         };
         let view = cx.entity();
         div().relative().size_full().child(grid).child(follow(&self.pointing)).on_prepaint(move |bounds, window, cx| {
@@ -245,11 +355,16 @@ impl Render for GridView {
             let width = Some(bounds.size.width);
             let again = view.update(cx, |this, cx| {
                 let moved = std::mem::replace(&mut this.width, width) != width;
+                // Read after the table drew: a scroll it made itself (to a
+                // row asked for) is in here, so only input's is seen as one.
+                this.scrolled_to = Some(scrolled_to(this.table.read(cx)));
+                this.keyed = false;
+                this.pointing.update(cx, |p, _| p.clicked = false);
                 if live {
                     std::mem::replace(&mut this.table_width, width) != width
                 } else {
-                    // A scrollbar that must show makes it live.
-                    moved && !can_be_still(this.table.read(cx), width, window.rem_size(), cx)
+                    // A scrollbar that must show makes a resting grid live.
+                    moved && !scrolling && barred(this.table.read(cx), width, window.rem_size(), cx)
                 }
             });
             if again {
