@@ -4504,6 +4504,7 @@ dependencies = [
  "jnana-explorer",
  "jnana-mocks",
  "jnana-query",
+ "jnana-report",
  "jnana-scripts",
  "jnana-terminal",
  "jnana-ui",
@@ -4565,6 +4566,7 @@ dependencies = [
  "chrono",
  "dirs 7.0.0",
  "futures",
+ "jnana-report",
  "keyring",
  "libc",
  "log",
@@ -4632,6 +4634,19 @@ dependencies = [
 ]
 
 [[package]]
+name = "jnana-report"
+version = "0.1.0-alpha.18"
+dependencies = [
+ "chrono",
+ "libc",
+ "log",
+ "serde",
+ "serde_json",
+ "tempfile",
+ "uuid",
+]
+
+[[package]]
 name = "jnana-scripts"
 version = "0.1.0-alpha.18"
 dependencies = [
@@ -4677,6 +4692,7 @@ dependencies = [
  "gpui-kit",
  "jnana-connections",
  "jnana-db",
+ "jnana-report",
  "jnana-ui",
  "log",
  "lsp-types",

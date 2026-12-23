@@ -145,8 +145,11 @@ const COMPONENTS: &[(&str, &[&str])] = &[
     ("SegmentedChoice::new", &["option", "icon_option", "fill"]),
     // Board "app-update": the card that offers an action, and the command to
     // copy.
-    ("ActionCard::popover", &["app_mark", "line", "ends", "link", "quiet", "on_quiet", "primary", "on_primary"]),
-    ("ActionCard::dialog", &["app_mark", "line", "ends", "link", "quiet", "on_quiet", "primary", "on_primary"]),
+    ("ActionCard::popover", &["app_mark", "hero", "line", "field", "tiles", "ends", "link", "more", "on_more", "quiet", "on_quiet", "primary", "on_primary", "ready", "working"]),
+    ("ActionCard::dialog", &["app_mark", "hero", "line", "field", "tiles", "ends", "link", "more", "on_more", "quiet", "on_quiet", "primary", "on_primary", "ready", "working"]),
+    // Board "crash-reports".
+    ("IconTiles::new", &["caption", "tile", "never"]),
+    ("ExactText::new", &[]),
     ("CopyLine::new", &[]),
 ];
 

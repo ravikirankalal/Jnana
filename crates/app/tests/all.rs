@@ -25,6 +25,7 @@ mod merge;
 mod palette;
 mod palette_focus;
 mod reconnect;
+mod reporting;
 mod reopen_tabs;
 mod scratch;
 mod session_events;

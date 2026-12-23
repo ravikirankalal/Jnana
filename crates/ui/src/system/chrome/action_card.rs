@@ -5,7 +5,10 @@
 //! body and a confirmation dialog's. In a dialog the quiet button takes the
 //! focus when the card appears, so Return never confirms by accident. A card
 //! about Jnana itself can lead with its mark, large and centred above the
-//! title, with everything under it centred too.
+//! title, with everything under it centred too. A card that asks or tells
+//! one thing leads with a `hero` glyph in the mark's place (board
+//! "crash-reports"); a card can also hold a field, a row of `IconTiles` and
+//! one quiet button that shows more.
 //!
 //! Not here: a destructive command's own popover with its trigger
 //! (`ConfirmPopover`), opening and closing the popover or dialog (the
@@ -13,14 +16,14 @@
 
 use gpui_kit::component::button::{Button, ButtonVariants as _};
 use gpui_kit::component::link::Link;
-use gpui_kit::component::{ActiveTheme as _, Sizable as _, h_flex, v_flex};
+use gpui_kit::component::{ActiveTheme as _, Disableable as _, Icon, Sizable as _, h_flex, v_flex};
 use gpui_kit::{
-    App, FontWeight, InteractiveElement as _, IntoElement, ParentElement as _, RenderOnce, Role, SharedString, StatefulInteractiveElement as _, Styled as _,
+    AnyElement, App, FontWeight, InteractiveElement as _, IntoElement, ParentElement as _, RenderOnce, Role, SharedString, StatefulInteractiveElement as _, Styled as _,
     TestSupportExt as _, Window, div, prelude::FluentBuilder as _, rems,
 };
 
-use crate::BrandMark;
-use crate::system::{OnClick, words};
+use crate::system::{IconTiles, OnClick, Tone, words};
+use crate::{AppIcon, BrandMark};
 
 /// Where the card sits.
 #[derive(Clone, Copy, PartialEq, Eq)]
@@ -36,16 +39,24 @@ pub struct ActionCard {
     place: Place,
     title: SharedString,
     app_mark: bool,
+    hero: Option<(AppIcon, Tone)>,
+    field: Option<AnyElement>,
+    tiles: Option<IconTiles>,
+    more: Option<(SharedString, Option<OnClick>)>,
     lines: Vec<SharedString>,
     ends: Vec<(SharedString, SharedString)>,
     link: Option<(SharedString, SharedString)>,
     quiet: Option<(SharedString, Option<OnClick>)>,
     primary: Option<(SharedString, Option<OnClick>)>,
+    ready: bool,
+    working: bool,
 }
 
 impl ActionCard {
     fn new(id: impl Into<SharedString>, place: Place, title: impl Into<SharedString>) -> Self {
-        Self { id: id.into(), place, title: title.into(), app_mark: false, lines: Vec::new(), ends: Vec::new(), link: None, quiet: None, primary: None }
+        let (id, title) = (id.into(), title.into());
+        let (lines, ends) = (Vec::new(), Vec::new());
+        Self { id, place, title, app_mark: false, hero: None, field: None, tiles: None, more: None, lines, ends, link: None, quiet: None, primary: None, ready: true, working: false }
     }
 
     /// The body of a popover.
@@ -61,6 +72,38 @@ impl ActionCard {
     /// Jnana's mark leading the card: it is about Jnana itself.
     pub fn app_mark(mut self) -> Self {
         self.app_mark = true;
+        self
+    }
+
+    /// A large glyph saying what the card is about, over a centred title.
+    pub fn hero(mut self, icon: AppIcon, tone: Tone) -> Self {
+        self.hero = Some((icon, tone));
+        self
+    }
+
+    /// What the user fills in, under the lines.
+    pub fn field(mut self, field: impl IntoElement) -> Self {
+        self.field = Some(field.into_any_element());
+        self
+    }
+
+    /// Things named by glyph, under the field.
+    pub fn tiles(mut self, tiles: IconTiles) -> Self {
+        self.tiles = Some(tiles);
+        self
+    }
+
+    /// A quiet button that shows more, without answering the card.
+    pub fn more(mut self, label: impl Into<SharedString>) -> Self {
+        self.more = Some((label.into(), None));
+        self
+    }
+
+    /// The more button's click.
+    pub fn on_more(mut self, handler: impl Fn(&gpui_kit::ClickEvent, &mut Window, &mut App) + 'static) -> Self {
+        if let Some((_, on)) = &mut self.more {
+            *on = Some(std::rc::Rc::new(handler));
+        }
         self
     }
 
@@ -103,6 +146,18 @@ impl ActionCard {
         self
     }
 
+    /// Whether the primary action can be taken yet (something to send).
+    pub fn ready(mut self, ready: bool) -> Self {
+        self.ready = ready;
+        self
+    }
+
+    /// The primary action is under way: it spins and takes no click.
+    pub fn working(mut self, working: bool) -> Self {
+        self.working = working;
+        self
+    }
+
     /// The primary button's click.
     pub fn on_primary(mut self, handler: impl Fn(&gpui_kit::ClickEvent, &mut Window, &mut App) + 'static) -> Self {
         if let Some((_, on)) = &mut self.primary {
@@ -112,7 +167,7 @@ impl ActionCard {
     }
 
     /// The id of a part: "{id}-quiet", "{id}-primary", "{id}-title",
-    /// "{id}-mark".
+    /// "{id}-mark", "{id}-hero", "{id}-more".
     pub fn part(id: &str, part: &str) -> SharedString {
         format!("{id}-{part}").into()
     }
@@ -123,7 +178,8 @@ impl RenderOnce for ActionCard {
         let id = self.id;
         let focus = window.use_keyed_state(ActionCard::part(&id, "quiet-focus"), cx, |_, cx| cx.focus_handle()).read(cx).clone();
         let shown = window.use_keyed_state(ActionCard::part(&id, "shown"), cx, |_, _| false);
-        if self.place == Place::Dialog && !*shown.read(cx) {
+        // A card with something to fill in leaves the focus to its owner.
+        if self.place == Place::Dialog && self.field.is_none() && !*shown.read(cx) {
             let focus = focus.clone();
             window.defer(cx, move |window, cx| focus.focus(window, cx));
             shown.update(cx, |shown, _| *shown = true);
@@ -153,17 +209,32 @@ impl RenderOnce for ActionCard {
                 .track_focus(&focus)
                 .when_some(on, |b, f| b.on_click(move |e, w, cx| f(e, w, cx)))
         });
+        let (off, working) = (!self.ready, self.working);
         let primary = self.primary.map(|(label, on)| {
-            Button::new(part("primary")).primary().small().label(label).when_some(on, |b, f| b.on_click(move |e, w, cx| f(e, w, cx)))
+            Button::new(part("primary"))
+                .primary()
+                .small()
+                .label(label)
+                .disabled(off || working)
+                .loading(working)
+                .when_some(on, |b, f| b.on_click(move |e, w, cx| f(e, w, cx)))
         });
         let link = self.link.map(|(label, url)| {
             Link::new(part("link")).href(url.to_string()).text_xs().child(words(label).id(part("link-words")))
         });
+        let size = if self.place == Place::Dialog { 6. } else { 5. };
         let mark = self.app_mark.then(|| {
-            let height = window.rem_size() * if self.place == Place::Dialog { 6. } else { 5. };
+            let height = window.rem_size() * size;
             div().id(part("mark")).test_support().flex_none().child(BrandMark::new(part("mark-glyph"), height))
         });
-        let hero = self.app_mark;
+        let glyph = self.hero.map(|(icon, tone)| {
+            let glyph = Icon::new(icon).size(rems(size / 2.)).text_color(tone.fg(cx));
+            h_flex().id(part("hero")).test_support().flex_none().size(rems(size)).justify_center().rounded_full().bg(theme.muted).child(glyph)
+        });
+        let more = self.more.map(|(label, on)| {
+            Button::new(part("more")).ghost().small().label(label).when_some(on, |b, f| b.on_click(move |e, w, cx| f(e, w, cx)))
+        });
+        let hero = mark.is_some() || glyph.is_some();
         let title = words(self.title.clone())
             .id(part("title"))
             .font_weight(FontWeight::SEMIBOLD)
@@ -173,6 +244,7 @@ impl RenderOnce for ActionCard {
             .gap_3()
             .when(hero, |h| h.items_center().text_center())
             .children(mark)
+            .children(glyph)
             .child(div().min_w_0().child(title));
         v_flex()
             .id(id.clone())
@@ -192,8 +264,11 @@ impl RenderOnce for ActionCard {
             .shadow_md()
             .child(heading)
             .children(lines.map(|line| div().w_full().when(hero, |d| d.flex().justify_center().text_center()).child(line)))
+            .children(self.field)
+            .children(self.tiles)
             .children(ends)
             .children(link.map(|l| h_flex().when(hero, |d| d.justify_center()).child(l)))
+            .children(more.map(|m| h_flex().w_full().map(|d| if hero { d.justify_center() } else { d.justify_end() }).child(m)))
             .child(h_flex().w_full().map(|d| if hero { d.justify_center() } else { d.justify_end() }).gap_2().children(quiet).children(primary))
     }
 }
@@ -208,6 +283,45 @@ mod tests {
 
     use super::*;
     use crate::system::harness;
+
+    #[gpui_kit::test]
+    fn a_hero_stands_over_the_question_and_more_does_not_answer_it(cx: &mut TestAppContext) {
+        let shown = Rc::new(Cell::new(0));
+        let s = shown.clone();
+        let window = harness::mount(cx, move |_, _| {
+            let s = s.clone();
+            ActionCard::dialog("ask", "Send crash reports?")
+                .hero(AppIcon::Bug, Tone::Normal)
+                .tiles(IconTiles::new("never").tile(AppIcon::Query, "SQL").never())
+                .more("See a report")
+                .on_more(move |_, _, _| s.set(s.get() + 1))
+                .quiet("Don't send")
+                .primary("Send reports")
+                .into_any_element()
+        });
+        harness::look(cx, window, |window, _| {
+            let (hero, card) = (window.find("ask-hero").bounds(), window.find("ask").bounds());
+            assert!((hero.center().x - card.center().x).abs() < gpui_kit::px(2.), "centred");
+            assert_eq!(harness::labels(window), ["Send crash reports?", "SQL"]);
+        });
+        harness::act(cx, window, |window, cx| window.click("ask-more", cx));
+        assert_eq!(shown.get(), 1);
+    }
+
+    #[gpui_kit::test]
+    fn the_primary_takes_no_click_until_it_is_ready_or_while_it_works(cx: &mut TestAppContext) {
+        for (ready, working, clicks) in [(true, false, 1), (false, false, 0), (true, true, 0)] {
+            let taken = Rc::new(Cell::new(0));
+            let t = taken.clone();
+            // Wider than the card: its button sits at the right edge.
+            let window = harness::mount_sized(cx, 600., 400., move |_, _| {
+                let t = t.clone();
+                ActionCard::dialog("send", "Report a problem").primary("Send").ready(ready).working(working).on_primary(move |_, _, _| t.set(t.get() + 1)).into_any_element()
+            });
+            harness::act(cx, window, |window, cx| window.click("send-primary", cx));
+            assert_eq!(taken.get(), clicks, "ready = {ready}, working = {working}");
+        }
+    }
 
     #[gpui_kit::test]
     fn it_says_what_ends_and_each_button_does_its_own_thing(cx: &mut TestAppContext) {

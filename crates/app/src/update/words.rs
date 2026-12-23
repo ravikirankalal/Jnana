@@ -153,7 +153,7 @@ fn unavailable(why: &Unavailable) -> Row {
 }
 
 /// "today at 09:12", "19 Dec at 18:40".
-fn when(at: DateTime<Utc>, now: DateTime<Local>) -> String {
+pub(crate) fn when(at: DateTime<Utc>, now: DateTime<Local>) -> String {
     let at = at.with_timezone(&Local);
     let day = if at.date_naive() == now.date_naive() {
         "today".to_string()

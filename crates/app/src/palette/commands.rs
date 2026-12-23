@@ -294,6 +294,10 @@ pub fn commands(connection: Option<&str>, dark: bool) -> Vec<PaletteCommand> {
             keywords: "upgrade new version release",
             ..command("check-updates", "Check for updates", AppIcon::Refresh, Route::Shell(C::CheckForUpdates), None)
         },
+        PaletteCommand {
+            keywords: "bug crash feedback send",
+            ..command("report-problem", "Report a problem", AppIcon::Bug, Route::Shell(C::ReportProblem), None)
+        },
     ];
     // The Mocks window, a dev tool: only in a debug build with the `mocks`
     // feature, so the palette never offers a command that cannot run.

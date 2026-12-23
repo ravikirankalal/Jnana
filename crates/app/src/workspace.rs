@@ -181,6 +181,8 @@ pub enum ShellCommand {
     /// Preferences > About, checking for an update at once. It has no GPUI
     /// action on purpose: nothing outside the window can ask for it.
     CheckForUpdates,
+    /// The Report a problem dialog. No GPUI action, for the same reason.
+    ReportProblem,
 }
 
 /// The view the sidebar shows: the schema tree or the connection's scripts.
@@ -693,6 +695,9 @@ impl Workspace {
         subscriptions.push(cx.subscribe_in(&updater, window, |this, _, _: &crate::update::RestartRequested, window, cx| {
             this.restart_to_update(window, cx)
         }));
+        // Crash reports: the question, until it is answered (once the
+        // window is up).
+        cx.defer_in(window, |_, window, cx| crate::reporting::ask(window, cx));
         // The scan's progress in the status bar and the dot on +.
         if let Some(discovery) = jnana_connections::Discovery::try_global(cx) {
             subscriptions.push(cx.observe(&discovery, |_, _, cx| cx.notify()));
@@ -1477,6 +1482,7 @@ impl Workspace {
                 crate::preferences::open_about(window, cx);
                 crate::update::updater(cx).update(cx, |u, cx| u.check_now(cx));
             }
+            ShellCommand::ReportProblem => crate::reporting::report_problem(window, cx),
             ShellCommand::ShowMocks => {
                 #[cfg(all(feature = "mocks", debug_assertions))]
                 crate::mocks_view::open(cx);

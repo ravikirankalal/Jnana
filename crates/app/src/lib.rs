@@ -30,6 +30,7 @@ pub mod mocks_view;
 pub mod dbeaver;
 pub mod dialogs;
 pub mod import_dbeaver;
+pub mod reporting;
 pub mod merge;
 mod nav;
 mod palette;
@@ -70,6 +71,8 @@ pub fn init(cx: &mut App) {
     scratch::init(cx);
     // In-place updates: nothing is requested until `update::start`.
     update::init(cx);
+    // Crash reports: off until `reporting::start`.
+    reporting::init(cx);
     // A tab's docked Activity, its own entries only (tabs embed it through
     // the shell: they don't depend on the Activity crate). There is no
     // Activity of every tab at once.

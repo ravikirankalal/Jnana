@@ -25,6 +25,7 @@ use chrono::{DateTime, Utc};
 use gpui_kit::{App, AppContext as _, Context, Entity, EventEmitter, Global, Task};
 use jnana_update::{Blocked, CheckError, PUBLIC_KEY, Release, StageError, Staged, System, Version, check, stage};
 
+pub(crate) use words::when;
 pub use words::{Control, INSTALL_COMMAND, INSTALL_SAYS, Row, release_page};
 
 /// A check is due this long after the last attempt.

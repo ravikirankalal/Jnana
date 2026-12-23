@@ -50,6 +50,7 @@ impl UserSession {
                 }),
                 // Settings never need a question; a bug if they do.
                 Err(GateStop::Confirm(c)) => {
+                    jnana_report::fault(jnana_report::Fault::ReplayAskedConfirmation);
                     debug_assert!(false, "a replayed setting asked for a confirmation: {:?}", c.reasons);
                     results.push(StatementResult {
                         kind: self.engine().dialect().statement_kind(&stmt),
@@ -164,6 +165,7 @@ impl UserSession {
             Ok(epoch) => epoch,
             Err(GateStop::Refused(r)) => return Err(r.into()),
             Err(GateStop::Confirm(c)) => {
+                jnana_report::fault(jnana_report::Fault::EditsAskedConfirmation);
                 debug_assert!(false, "grid edits asked for a confirmation: {:?}", c.reasons);
                 anyhow::bail!("These changes need a confirmation, so they were not applied.");
             }
