@@ -42,11 +42,17 @@ fn main() {
             // Before the window: the first launch's question needs it.
             jnana::reporting::start(cx);
 
-            // Window geometry is a physical boundary: the default size matches the
-            // design canvas and the minimum keeps the editor, grid and sidebar usable.
-            let bounds = Bounds::centered(None, size(px(1440.), px(900.)), cx);
+            // Window geometry is a physical boundary: the window opens filling the
+            // screen beside the menu bar and the Dock or taskbar (not full
+            // screen), and the minimum keeps the editor, grid and sidebar usable.
+            // macOS opens it at that size: `Maximized` would open it small and
+            // then grow it in view.
+            let bounds = match cx.primary_display() {
+                Some(display) if cfg!(target_os = "macos") => WindowBounds::Windowed(display.visible_bounds()),
+                _ => WindowBounds::Maximized(Bounds::centered(None, size(px(1440.), px(900.)), cx)),
+            };
             let options = WindowOptions {
-                window_bounds: Some(WindowBounds::Windowed(bounds)),
+                window_bounds: Some(bounds),
                 window_min_size: Some(size(px(880.), px(560.))),
                 ..TitleBar::window_options()
             };
