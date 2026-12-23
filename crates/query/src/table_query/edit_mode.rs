@@ -289,6 +289,14 @@ impl ResultsControls {
         grid.update(cx, |t, cx| ResultsGrid::type_over(t, text, window, cx))
     }
 
+    /// ⌥↓ and ⌥↑ with the grid focused: the next or previous change. False
+    /// when this is not edit mode's grid with the keyboard.
+    pub(crate) fn step_change(&mut self, forward: bool, window: &mut Window, cx: &mut Context<Self>) -> bool {
+        let Some(grid) = self.grid_with_keys(window, cx) else { return false };
+        grid.update(cx, |t, cx| ResultsGrid::step_change(t, forward, window, cx));
+        true
+    }
+
     /// ⌘⇧N: NULL for the cell typed into, else the selected one.
     pub(crate) fn set_null_here(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         let Some(grid) = self.grid().filter(|_| self.editing) else { return };

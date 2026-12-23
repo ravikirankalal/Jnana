@@ -5,10 +5,13 @@
 //!
 //! It fills its parent and draws on its edges, so the caller puts it over the
 //! rows' own area: clear of the header, the pinned columns, the lines under
-//! the rows and the scrollbars. Only the buttons take the pointer.
+//! the rows and the scrollbars. Only the buttons take the pointer, and a press
+//! on one never reaches the rows beneath; the wheel passes through.
 //!
 //! Above and below count changed rows, by kind; left and right count changed
 //! columns. The caller counts; an edge with nothing past it draws nothing.
+//! The ticks of a long table are made once ([`EdgeTrack`]) and drawn from
+//! that, however often the caller redraws.
 //!
 //! Not here: which rows and columns are out of view, and going to one (the
 //! grid); the counts on the edit strip (`ChangeCounts`).
@@ -40,6 +43,22 @@ type Kinds = (usize, usize, usize);
 /// The most ticks drawn: rows closer together than this share one.
 const BUCKETS: usize = 200;
 
+/// The ticks of a table's changed rows: at most [`BUCKETS`] of them.
+pub struct EdgeTrack {
+    total: usize,
+    changed: usize,
+    marks: Vec<(f32, DiffKind)>,
+}
+
+impl EdgeTrack {
+    /// The changed rows' places in a table of `total` rows.
+    pub fn new(total: usize, rows: impl IntoIterator<Item = (usize, DiffKind)>) -> Self {
+        let mut changed = 0;
+        let marks = ticks(total, rows.into_iter().inspect(|_| changed += 1));
+        Self { total, changed, marks }
+    }
+}
+
 #[derive(IntoElement)]
 pub struct EdgeJumps {
     id: SharedString,
@@ -47,7 +66,7 @@ pub struct EdgeJumps {
     below: Kinds,
     left: usize,
     right: usize,
-    track: Option<(usize, Vec<(usize, DiffKind)>)>,
+    track: Option<Rc<EdgeTrack>>,
     on_go: Option<OnGo>,
 }
 
@@ -63,26 +82,21 @@ fn tone((edits, _, deletes): Kinds) -> Tone {
 }
 
 /// One tick per bucket of the table, the worst kind in it winning.
-fn ticks(total: usize, rows: &[(usize, DiffKind)]) -> Vec<(f32, Tone)> {
+fn ticks(total: usize, rows: impl Iterator<Item = (usize, DiffKind)>) -> Vec<(f32, DiffKind)> {
     let rank = |kind: DiffKind| match kind {
         DiffKind::Delete => 2,
         DiffKind::Edit => 1,
         DiffKind::Insert => 0,
     };
     let mut buckets = std::collections::BTreeMap::new();
-    for &(row, kind) in rows {
+    for (row, kind) in rows {
         let at = row.min(total.saturating_sub(1)) * BUCKETS / total.max(1);
         let held = buckets.entry(at).or_insert(kind);
         if rank(kind) > rank(*held) {
             *held = kind;
         }
     }
-    let tone = |kind| match kind {
-        DiffKind::Delete => Tone::Danger,
-        DiffKind::Edit => Tone::Warning,
-        DiffKind::Insert => Tone::Success,
-    };
-    buckets.into_iter().map(|(at, kind)| (at as f32 / BUCKETS as f32, tone(kind))).collect()
+    buckets.into_iter().map(|(at, kind)| (at as f32 / BUCKETS as f32, kind)).collect()
 }
 
 impl EdgeJumps {
@@ -115,8 +129,13 @@ impl EdgeJumps {
     }
 
     /// Ticks at the changed rows' places in a table of `total` rows.
-    pub fn track(mut self, total: usize, rows: impl IntoIterator<Item = (usize, DiffKind)>) -> Self {
-        self.track = Some((total, rows.into_iter().collect()));
+    pub fn track(self, total: usize, rows: impl IntoIterator<Item = (usize, DiffKind)>) -> Self {
+        self.track_of(Rc::new(EdgeTrack::new(total, rows)))
+    }
+
+    /// [`Self::track`] with the ticks already made.
+    pub fn track_of(mut self, track: Rc<EdgeTrack>) -> Self {
+        self.track = Some(track);
         self
     }
 
@@ -140,7 +159,7 @@ impl RenderOnce for EdgeJumps {
                 Edge::Right => "right",
             };
             let on_go = on_go.clone();
-            div().flex_none().rounded(theme.radius).bg(theme.popover).border_1().border_color(tone.fg(cx)).shadow_sm().child(
+            div().flex_none().block_mouse_except_scroll().rounded(theme.radius).bg(theme.popover).border_1().border_color(tone.fg(cx)).shadow_sm().child(
                 Button::new(SharedString::from(format!("{id}-{key}")))
                     .xsmall()
                     .compact()
@@ -174,19 +193,24 @@ impl RenderOnce for EdgeJumps {
         };
         let (above, below) = (rows(Edge::Above, self.above, cx), rows(Edge::Below, self.below, cx));
         let (left, right) = (columns(Edge::Left, self.left, cx), columns(Edge::Right, self.right, cx));
-        let track = self.track.map(|(total, changed)| {
-            let marks = ticks(total, &changed);
+        let track = self.track.map(|track| {
+            let EdgeTrack { total, changed, ref marks } = *track;
+            let color = |kind: DiffKind| match kind {
+                DiffKind::Delete => Tone::Danger,
+                DiffKind::Edit => Tone::Warning,
+                DiffKind::Insert => Tone::Success,
+            };
             div()
                 .id(SharedString::from(format!("{id}-track")))
                 .test_support()
                 .role(Role::Image)
-                .aria_label(format!("{} changed {} marked along {total}", changed.len(), if changed.len() == 1 { "row" } else { "rows" }))
+                .aria_label(format!("{changed} changed {} marked along {total}", if changed == 1 { "row" } else { "rows" }))
                 .absolute()
                 .top_0()
                 .bottom_0()
                 .right_0()
                 .w(px(4.))
-                .children(marks.into_iter().map(|(at, tone)| div().absolute().left_0().right_0().top(relative(at)).h(px(2.)).bg(tone.fg(cx))))
+                .children(marks.iter().map(|&(at, kind)| div().absolute().left_0().right_0().top(relative(at)).h(px(2.)).bg(color(kind).fg(cx))))
         });
         let row_edge = || h_flex().absolute().left_0().right_0().justify_center();
         let column_edge = || v_flex().absolute().top_0().bottom_0().justify_center();
@@ -241,6 +265,26 @@ mod tests {
         harness::act(cx, window, |window, cx| window.click("e-below", cx));
         harness::act(cx, window, |window, cx| window.click("e-right", cx));
         assert_eq!(*went.borrow(), [Edge::Below, Edge::Right]);
+    }
+
+    /// A press on a button is the button's alone: the row under it doesn't
+    /// hear it, even in the capture phase, where the grid picks rows.
+    #[gpui_kit::test]
+    fn a_press_on_a_button_never_reaches_what_is_under_it(cx: &mut TestAppContext) {
+        let heard = Rc::new(RefCell::new(0));
+        let seen = heard.clone();
+        let window = harness::mount_sized(cx, 400., 200., move |_, _| {
+            let seen = seen.clone();
+            div()
+                .relative()
+                .size_full()
+                .child(div().size_full().capture_any_mouse_down(move |_, _, _| *seen.borrow_mut() += 1))
+                .child(EdgeJumps::new("e").below(1, 0, 0).on_go(|_, _, _| {}))
+                .into_any_element()
+        });
+        harness::look(cx, window, |window, _| assert!(window.try_find("e-below").is_some()));
+        harness::act(cx, window, |window, cx| window.click("e-below", cx));
+        assert_eq!(*heard.borrow(), 0);
     }
 
     /// Rows that share a bucket draw one tick, a delete winning.

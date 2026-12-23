@@ -444,6 +444,18 @@ impl QueryTab {
                             cx.propagate();
                         }
                     }))
+                    // ⌥↓ and ⌥↑: the next and previous change; while a cell is
+                    // typed into they go on.
+                    .on_action(cx.listener(|this, _: &jnana_ui::actions::NextChange, window, cx| {
+                        if !this.results_ui.update(cx, |c, cx| c.step_change(true, window, cx)) {
+                            cx.propagate();
+                        }
+                    }))
+                    .on_action(cx.listener(|this, _: &jnana_ui::actions::PreviousChange, window, cx| {
+                        if !this.results_ui.update(cx, |c, cx| c.step_change(false, window, cx)) {
+                            cx.propagate();
+                        }
+                    }))
                     // A character typed on a selected cell replaces its value.
                     .capture_key_down(cx.listener(|this, e: &gpui_kit::KeyDownEvent, window, cx| {
                         if this.results_ui.update(cx, |c, cx| c.type_over_cell(&e.keystroke, window, cx)) {

@@ -151,6 +151,12 @@ impl ResultsGrid {
         self.update_view();
     }
 
+    /// Shows the hidden columns `keep_hidden` says no to.
+    pub(crate) fn show_columns(&mut self, keep_hidden: impl Fn(usize) -> bool) {
+        self.hidden.retain(|&c| keep_hidden(c));
+        self.update_view();
+    }
+
     pub fn hidden_count(&self) -> usize {
         self.hidden.len()
     }

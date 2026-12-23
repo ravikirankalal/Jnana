@@ -200,13 +200,21 @@ impl ResultsControls {
         if grid.hidden_count() == 0 {
             return 0;
         }
-        grid.marked_cells().filter(|((_, c), _)| grid.table_col(*c).is_none()).count()
+        let places = grid.places();
+        grid.hidden_columns().into_iter().map(|c| places.changes_in(c)).sum()
     }
 
-    /// "n in a hidden column": every column back.
-    pub(super) fn show_hidden_columns(&mut self, cx: &mut Context<Self>) {
+    /// "n in a hidden column": the columns holding a change come back, and the
+    /// grid goes to the first of them.
+    pub(super) fn show_hidden_columns(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         if let Some(grid) = self.grid() {
-            grid.update(cx, |t, cx| ResultsGrid::relayout(t, cx, ResultsGrid::show_all_columns));
+            grid.update(cx, |t, cx| {
+                let delegate = t.delegate();
+                let Some((row, col)) = delegate.first_hidden_change() else { return };
+                let places = delegate.places();
+                ResultsGrid::relayout(t, cx, |g| g.show_columns(|c| places.changes_in(c) == 0));
+                ResultsGrid::go_to(t, row, Some(col), window, cx);
+            });
         }
         cx.notify();
     }

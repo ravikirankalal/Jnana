@@ -26,6 +26,8 @@
 //! - edits: what edit mode holds: the marks over cells and rows, committed
 //!   values, ticks
 //! - new_rows: the rows edit mode adds, and the ones that leave the view
+//! - carry: the changed rows taken into the grid of a query run again
+//! - places: where the changes stand among the rows, and going to one
 //! - rules: what each column can take, told before anything is sent
 //! - open: drawing the cell being typed into, and its keys
 //! - field: the open cell's field, of one line or of several that keep breaks
@@ -88,6 +90,8 @@ use field::Field;
 mod header;
 mod new_rows;
 mod open;
+mod places;
+pub(crate) use places::{Kinds, Places, Spot};
 mod rows;
 mod rules;
 pub(crate) use rules::{ColumnRule, Takes};
@@ -96,7 +100,7 @@ mod still;
 mod tab_edit;
 #[cfg(test)]
 pub(crate) use still::take_painted;
-pub(crate) use still::{StillGrid, Wake, barred, can_be_still, clamp_sideways, fixed_width, still_headers};
+pub(crate) use still::{StillGrid, Wake, barred, can_be_still, clamp_sideways, fixed_width, still_headers, widths as column_widths};
 pub(crate) use saved::SavedRowValues;
 use saved::SavedRows;
 pub(crate) use edits::{CellMark, RowMark, RowState};
@@ -240,6 +244,8 @@ pub struct ResultsGrid {
     /// Bumped whenever the rows or their order change, so text made from
     /// them (the Raw view) knows when to be made again.
     revision: u64,
+    /// The changes' places at a revision (see [`Self::places`]).
+    places: RefCell<Option<(u64, Rc<Places>)>>,
     find: Option<FindMatches>,
     edit: Option<GridEdits>,
     editor: Option<CellEditor>,
@@ -312,6 +318,7 @@ impl ResultsGrid {
             picked: BTreeSet::new(),
             anchor: None,
             revision: 0,
+            places: RefCell::default(),
             find: None,
             edit: None,
             editor: None,

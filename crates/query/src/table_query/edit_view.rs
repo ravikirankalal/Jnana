@@ -149,7 +149,7 @@ impl ResultsControls {
                 .on_rollback(act(|this, _, cx| this.roll_back_edits(cx)));
             let hidden = self.hidden_edits(cx);
             if hidden > 0 {
-                strip = strip.hidden_changes(hidden).on_hidden(act(|this, _, cx| this.show_hidden_columns(cx)));
+                strip = strip.hidden_changes(hidden).on_hidden(act(|this, window, cx| this.show_hidden_columns(window, cx)));
             }
             let running = self.edits.journal.on_their_way();
             if self.edits.journal.is_committing() {

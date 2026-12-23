@@ -48,7 +48,7 @@ pub use commit_bar::{CommitBar, RollbackClock};
 pub use confirm_popover::ConfirmPopover;
 pub use disclosure::Disclosure;
 pub use docked_panel::{DOCKED_CONTEXT, DOCKED_DEFAULT, DOCKED_MIN, DockedPanel, DockedSplit, docked_split};
-pub use edge_jumps::{Edge, EdgeJumps};
+pub use edge_jumps::{Edge, EdgeJumps, EdgeTrack};
 pub use edit_strip::{CommitGuard, EditStrip, OpenLine};
 pub use folder_picker::{FolderPicker, FolderRow, open_folder_picker};
 pub use hidden_tabs_chip::{HiddenTabsChip, StripSide, hidden_tabs};

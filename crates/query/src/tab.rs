@@ -133,6 +133,8 @@ mod ui_tests;
 pub mod test_support;
 #[cfg(test)]
 mod cell_tab_tests;
+#[cfg(test)]
+mod edge_tests;
 
 /// Numbers "Query N" titles across the app's tabs.
 static NEXT_QUERY_NUMBER: AtomicUsize = AtomicUsize::new(1);
