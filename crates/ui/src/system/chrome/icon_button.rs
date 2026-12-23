@@ -52,7 +52,7 @@ use gpui_kit::{
 };
 
 use crate::system::{CountBadge, OnClick, ProgressBar, RevealLabel, Tone, words};
-use crate::AppIcon;
+use crate::{AppIcon, BrandMark};
 
 /// Where the button sits; each fixes its variant and size.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -123,6 +123,8 @@ pub struct IconButton {
     toggle: bool,
     /// The bar-end role: never slides its label out.
     fixed: bool,
+    /// Drawn in place of the icon (the rail only).
+    mark: Option<BrandMark>,
 }
 
 impl IconButton {
@@ -158,6 +160,7 @@ impl IconButton {
             under_way: None,
             toggle: false,
             fixed: false,
+            mark: None,
         }
     }
 
@@ -172,6 +175,12 @@ impl IconButton {
     /// `pressed` marks the view that is shown.
     pub fn in_rail(id: impl Into<SharedString>, icon: AppIcon, label: impl Into<SharedString>) -> Self {
         Self { role: Role::Rail, ..Self::new(id, icon, label) }
+    }
+
+    /// The rail button that holds the Jnana mark itself in place of an icon
+    /// (About Jnana, at the rail's foot): the same 36 px square.
+    pub fn brand_in_rail(id: impl Into<SharedString>, label: impl Into<SharedString>, mark: BrandMark) -> Self {
+        Self { mark: Some(mark), ..Self::in_rail(id, AppIcon::Brand, label) }
     }
 
     /// Shown only while the row that holds it is hovered (the row's
@@ -561,8 +570,14 @@ impl RenderOnce for IconButton {
         // only when it means something (the kit's own ink otherwise).
         let tinted = matches!(role, Role::Inline | Role::Header) || self.tone != Tone::Normal;
         let icon = Icon::new(self.icon).when(tinted, |i| i.text_color(self.tone.fg(cx))).when(role == Role::Rail, |i| i.size(crate::RAIL_ICON));
-        let button = Button::new(id.clone())
-            .icon(icon)
+        let button = Button::new(id.clone());
+        let button = match self.mark {
+            // Without the padding the kit gives a button with children: it
+            // clips what doesn't fit, so a mark wider than the rest lost its sides.
+            Some(mark) => button.px_0().child(mark),
+            None => button.icon(icon),
+        };
+        let button = button
             .accessibility_label(name)
             .selected(pressed)
             .disabled(!enabled)
@@ -818,6 +833,32 @@ mod tests {
             window.click("copy-all", cx);
         });
         assert_eq!(clicks.get(), 1);
+    }
+
+    /// The mark in the rail is whole at every size: the Button's own side
+    /// padding would leave it a narrower box that cuts its sides off. The
+    /// mark's edge strips are visible only where nothing cuts them.
+    #[gpui_kit::test]
+    fn the_mark_in_the_rail_is_not_cut_at_the_sides(cx: &mut TestAppContext) {
+        let window = harness::mount(cx, |_, _| {
+            gpui_kit::div()
+                .children([24., 28., 32.].map(|h| {
+                    IconButton::brand_in_rail(format!("about-{h}"), "About Jnana", BrandMark::new(format!("mark-{h}"), gpui_kit::px(h)))
+                }))
+                .into_any_element()
+        });
+        harness::look(cx, window, |window, _| {
+            for h in [24., 28., 32.] {
+                let button = window.find(SharedString::from(format!("about-{h}"))).bounds();
+                assert_eq!((button.size.width, button.size.height), (gpui_kit::px(36.), gpui_kit::px(36.)));
+                let mark = window.find(SharedString::from(format!("mark-{h}"))).bounds();
+                eprintln!("{h}: mark laid out {:?}", mark.size);
+                assert_eq!(mark.size.height, gpui_kit::px(h));
+                for side in ["left", "right"] {
+                    assert!(window.find(SharedString::from(format!("mark-{h}-{side}-edge"))).visible(), "{h}: the {side} edge is cut off");
+                }
+            }
+        });
     }
 
     /// An inline button can open a menu and tell its owner when it opens.

@@ -147,8 +147,8 @@ fn paint_mark(origin: gpui_kit::Point<Pixels>, h: f32, tail: f32, ink: Hsla, lit
 }
 
 /// How wide the mark's lines are at rest. The brand's drawing has thinner
-/// lines where the faces meet than between the rows; the other two make every
-/// line alike, and are proposals (board "rail-mark").
+/// lines where the faces meet than between the rows; the other makes every
+/// line alike, and is a proposal (board "rail-mark").
 #[derive(Clone, Copy, PartialEq, Eq, Debug, Default)]
 pub enum MarkLines {
     /// The brand file's drawing.
@@ -156,8 +156,6 @@ pub enum MarkLines {
     Brand,
     /// Every line as wide as the gap between rows; the top face gives up the room.
     Wide,
-    /// Every line as thin as a seam; three equal rows fill the same outline.
-    Thin,
 }
 
 impl MarkLines {
@@ -166,7 +164,6 @@ impl MarkLines {
         match self {
             Self::Brand => ("brand/mark-ink.svg", "brand/mark-lit.svg"),
             Self::Wide => ("brand/mark-wide-ink.svg", "brand/mark-wide-lit.svg"),
-            Self::Thin => ("brand/mark-thin-ink.svg", "brand/mark-thin-lit.svg"),
         }
     }
 }
@@ -217,7 +214,18 @@ impl RenderOnce for BrandMark {
         let (ink, lit) = (self.ink.unwrap_or(cx.theme().foreground), cx.theme().primary);
         let h = self.height;
         let id = self.id.clone();
-        let frame = div().id(self.id).test_support().flex_none().relative().w(h * COS30).h(h);
+        // Empty strips at the box's two sides: a test sees them vanish when a
+        // parent cuts the sides off, which the box's own bounds don't show.
+        let edge = |side: &str| div().id(ElementId::from(SharedString::from(format!("{id}-{side}-edge")))).test_support().absolute().top_0().bottom_0().w(px(1.));
+        let frame = div()
+            .id(self.id)
+            .test_support()
+            .flex_none()
+            .relative()
+            .w(h * COS30)
+            .h(h)
+            .child(edge("left").left_0())
+            .child(edge("right").right_0());
         if self.loading {
             let turning = div().size_full().with_animation(id, Animation::new(LOADING_TURN).repeat(), move |el, t| {
                 el.child(Self::canvas(h, REST + 4.0 * t, ink, lit))
@@ -292,19 +300,17 @@ mod tests {
         widths
     }
 
-    /// The brand drawing has two line widths; each proposal has one. The
+    /// The brand drawing has two line widths; the proposal has one. The
     /// eight lines are twelve straight segments: two under the top face, the
     /// front edge in three, the split, and six of row gap (the split halves
     /// the two on the left).
     #[test]
-    fn the_proposals_make_every_line_alike() {
-        for (lines, expected) in [(MarkLines::Wide, 10.50), (MarkLines::Thin, 6.0)] {
-            let (ink, lit) = lines.assets();
-            let widths = line_widths([ink, lit]);
-            eprintln!("{lines:?}: {widths:?}");
-            assert_eq!(widths.len(), 12, "{lines:?}: {widths:?}");
-            assert!(widths.iter().all(|w| (w - expected).abs() < 0.02), "{lines:?}: {widths:?}");
-        }
+    fn the_proposal_makes_every_line_alike() {
+        let (ink, lit) = MarkLines::Wide.assets();
+        let widths = line_widths([ink, lit]);
+        eprintln!("Wide: {widths:?}");
+        assert_eq!(widths.len(), 12, "{widths:?}");
+        assert!(widths.iter().all(|w| (w - 10.5).abs() < 0.02), "{widths:?}");
         let (ink, lit) = MarkLines::Brand.assets();
         let today = line_widths([ink, lit]);
         eprintln!("Brand: {today:?}");
@@ -345,7 +351,7 @@ mod tests {
         assert_eq!(layers, brand_sorted);
 
         // And GPUI's rasterizer draws them, partly covering pixels on the edges.
-        for path in [MarkLines::Brand, MarkLines::Wide, MarkLines::Thin].into_iter().flat_map(|l| <[_; 2]>::from(l.assets())) {
+        for path in [MarkLines::Brand, MarkLines::Wide].into_iter().flat_map(|l| <[_; 2]>::from(l.assets())) {
             let bytes = crate::JnanaAssets.load(path).expect("loads").expect("there");
             let drawn = cx.update(|cx| cx.svg_renderer().render_single_frame(&bytes, 0.25)).expect("the asset rasterizes");
             let alpha: Vec<u8> = drawn.as_bytes(0).expect("a frame").iter().skip(3).step_by(4).copied().collect();

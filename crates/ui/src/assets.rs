@@ -43,12 +43,9 @@ const OWN: &[(&str, &[u8])] = &[
     // takes its own colour: the paths of `brand/logo/jnana-mark.svg`.
     ("brand/mark-ink.svg", include_bytes!("../assets/brand/mark-ink.svg")),
     ("brand/mark-lit.svg", include_bytes!("../assets/brand/mark-lit.svg")),
-    // Proposals (board "rail-mark"): every line as wide as a row gap, or as
-    // thin as a seam.
+    // A proposal (board "rail-mark"): every line as wide as a row gap.
     ("brand/mark-wide-ink.svg", include_bytes!("../assets/brand/mark-wide-ink.svg")),
     ("brand/mark-wide-lit.svg", include_bytes!("../assets/brand/mark-wide-lit.svg")),
-    ("brand/mark-thin-ink.svg", include_bytes!("../assets/brand/mark-thin-ink.svg")),
-    ("brand/mark-thin-lit.svg", include_bytes!("../assets/brand/mark-thin-lit.svg")),
     ("icons/jnana-mark.svg", include_bytes!("../assets/icons/jnana-mark.svg")),
     ("icons/jnana-materialized-view.svg", include_bytes!("../assets/icons/jnana-materialized-view.svg")),
     // A filled stop square, as the Run file button draws it while a file runs.

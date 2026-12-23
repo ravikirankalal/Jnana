@@ -28,7 +28,7 @@ pub const RAIL_MARK: Board = Board {
     id: "rail-mark",
     phase: "28",
     title: "The mark at the rail's foot: the width of its lines",
-    note: "B2 at 28 px, full strength. As drawn today the lines where faces meet (6 units of 256) are thinner than the gaps between rows (10.5). Wide: all at 10.5. Thin: all at 6. Both depart from the brand file.",
+    note: "B2 at 28 px, full strength. As drawn today the lines where faces meet (6 units of 256) are thinner than the gaps between rows (10.5). Wide: all at 10.5, which departs from the brand file. Now is the app's button, which cuts the mark's sides to 17 px.",
     entry_points: OPENS,
     size: (1440., 640.),
     root: "rail-mark",
@@ -64,14 +64,14 @@ fn foot(way: Way) -> f32 {
 fn rail(way: Way, key: &str, hover: bool, cx: &App) -> AnyElement {
     let theme = cx.theme();
     let id = |part: &str| SharedString::from(format!("{key}-{part}"));
-    let about = div().flex_none().mb(px(foot(way))).rounded(theme.radius).bg(if hover { theme.accent } else { theme.transparent }).child(
-        Button::new(id("about"))
-            .ghost()
-            .w(jnana_ui::RAIL_BUTTON)
-            .h(jnana_ui::RAIL_BUTTON)
-            .accessibility_label("About Jnana")
-            .child(mark(way, id("mark"), 1., hover, cx)),
-    );
+    // "Now" is the app's own button, side padding and all, so it shows what
+    // the app shows; the proposals are the library's, which cuts nothing.
+    let glyph = mark(way, id("mark"), 1., hover, cx);
+    let button = match way {
+        Way::Now => Button::new(id("about")).ghost().w(jnana_ui::RAIL_BUTTON).h(jnana_ui::RAIL_BUTTON).accessibility_label("About Jnana").child(glyph).into_any_element(),
+        Way::Bare(_) => IconButton::brand_in_rail(id("about"), "About Jnana", glyph).into_any_element(),
+    };
+    let about = div().flex_none().mb(px(foot(way))).rounded(theme.radius).bg(if hover { theme.accent } else { theme.transparent }).child(button);
     let column = v_flex()
         .id(id("rail"))
         .test_support()
@@ -150,7 +150,6 @@ fn rail_mark(_: &mut Window, cx: &mut App) -> AnyElement {
         .child(option(Way::Now, "rail-mark-now", "Now", cx))
         .child(option(Way::Bare(MarkLines::Brand), "rail-mark-b2", "B2", cx))
         .child(option(Way::Bare(MarkLines::Wide), "rail-mark-wide", "B2 wide", cx))
-        .child(option(Way::Bare(MarkLines::Thin), "rail-mark-thin", "B2 thin", cx))
         .into_any_element()
 }
 
@@ -186,7 +185,7 @@ mod tests {
         cx.run_until_parked();
         cx.update_window(window.into(), |_, window, cx| {
             window.render_frame(cx);
-            for key in ["now", "b2", "wide", "thin"] {
+            for key in ["now", "b2", "wide"] {
                 let find = |part: &str| window.find(SharedString::from(format!("rail-mark-{key}-rest-{part}"))).bounds();
                 let (icon, mark, rail) = (find("scripts"), find("mark"), find("rail"));
                 let off = f32::from(mark.center().x - icon.center().x);
@@ -195,11 +194,14 @@ mod tests {
                 eprintln!("{key}: mark {:?}, {side} beside, {below} below", mark.size);
                 if key != "now" {
                     assert!((side - below).abs() <= 1.5, "{key}: {side} beside, {below} below");
+                    for edge in ["mark-left-edge", "mark-right-edge"] {
+                        assert!(window.find(SharedString::from(format!("rail-mark-{key}-rest-{edge}"))).visible(), "{key}: the mark's sides are cut off");
+                    }
                     let big = window.find(SharedString::from(format!("rail-mark-{key}-big"))).bounds();
                     assert!(big.size.height >= px(128.), "{key}: enlarged to {:?}", big.size);
                 }
             }
-            let last = window.find("rail-mark-thin-title").bounds();
+            let last = window.find("rail-mark-wide-title").bounds();
             assert!(last.right() <= px(RAIL_MARK.size.0), "the last column ends at {:?}", last.right());
         })
         .expect("the window is open");
