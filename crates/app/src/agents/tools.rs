@@ -56,8 +56,9 @@ pub(super) use transaction::{ABORTED, ended_in_run, since_word, transaction_in, 
 use transaction::last_ending;
 #[cfg(test)]
 use transaction::{aborted_transaction, agents_own_transaction, ended_transaction, open_transaction, users_transaction};
+use block_json::INCOMPLETE_NEXT;
 #[cfg(test)]
-use block_json::{INCOMPLETE_NEXT, cast_hint, error_line, error_position, is_position_line};
+use block_json::{cast_hint, error_line, error_position, is_position_line};
 
 /// Phase 8's tools, in the order `tools/list` gives them (phase 9's follow,
 /// [`super::collab_tools::TOOLS`]).
