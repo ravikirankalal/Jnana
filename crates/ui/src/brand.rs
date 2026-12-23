@@ -448,6 +448,53 @@ mod tests {
         }
     }
 
+    /// In both themes the found part is painted opaque in the accent, and
+    /// stands off the surfaces under it and off the ink beside it; round the
+    /// turn it keeps its size except while it is behind the cube.
+    #[gpui_kit::test]
+    fn the_found_part_stands_out_in_both_themes_all_round(cx: &mut gpui_kit::TestAppContext) {
+        use gpui_kit::component::{ActiveTheme as _, Theme, ThemeMode};
+
+        fn luminance(c: Hsla) -> f32 {
+            let c = c.to_rgb();
+            let linear = |v: f32| if v <= 0.040_45 { v / 12.92 } else { ((v + 0.055) / 1.055).powf(2.4) };
+            0.2126 * linear(c.r) + 0.7152 * linear(c.g) + 0.0722 * linear(c.b)
+        }
+        let contrast = |a: Hsla, b: Hsla| (luminance(a).max(luminance(b)) + 0.05) / (luminance(a).min(luminance(b)) + 0.05);
+        let hex = |c: Hsla| {
+            let c = c.to_rgb();
+            format!("#{:02X}{:02X}{:02X} a={}", (c.r * 255.).round() as u8, (c.g * 255.).round() as u8, (c.b * 255.).round() as u8, c.a)
+        };
+        cx.update(|cx| {
+            gpui_kit::init(cx);
+            crate::init(cx);
+        });
+        for mode in [ThemeMode::Light, ThemeMode::Dark] {
+            cx.update(|cx| {
+                Theme::change(mode, None, cx);
+                let theme = cx.theme();
+                let (lit, ink, rail, page) = (theme.primary, theme.foreground, theme.sidebar, theme.background);
+                let (on_rail, on_page, on_ink) = (contrast(lit, rail), contrast(lit, page), contrast(lit, ink));
+                eprintln!("{mode:?}: lit {} ink {} rail {} page {}; lit:rail {on_rail:.2} lit:page {on_page:.2} lit:ink {on_ink:.2}", hex(lit), hex(ink), hex(rail), hex(page));
+                assert!(lit.a == 1. && ink.a == 1., "{mode:?}");
+                assert!(on_rail >= 3. && on_page >= 3. && on_ink >= 2., "{mode:?}: {on_rail} {on_page} {on_ink}");
+            });
+        }
+        // The lit area in device pixels at the rail's size at 2x (48 wide).
+        let device = (48.0_f32 / 180.133).powi(2);
+        let area = |p: &[Pt]| (0..p.len()).map(|i| p[i].0 * p[(i + 1) % p.len()].1 - p[(i + 1) % p.len()].0 * p[i].1).sum::<f32>().abs() / 2.;
+        for lines in [MarkLines::Wide, MarkLines::Even] {
+            let lit: Vec<f32> = (0..64)
+                .map(|n| crate::mark_faces(lines, n as f32 / 64.).iter().filter(|f| f.1).map(|f| area(&f.0)).sum::<f32>() * device)
+                .collect();
+            let shown = lit.iter().filter(|a| **a >= lit[0] * 0.25).count();
+            eprintln!("{lines:?}: lit at rest {:.0} px^2, most {:.0}; at least a quarter of rest for {shown}/64 of the turn; {:?}", lit[0], lit.iter().copied().fold(0., f32::max), lit.iter().step_by(4).map(|a| a.round()).collect::<Vec<_>>());
+            let gone = lit.iter().filter(|a| **a < 1.).count();
+            eprintln!("{lines:?}: nothing lit for {gone}/64 of the turn");
+            assert!(lit[0] > 180. && gone <= 15, "{lines:?}: {} {gone}", lit[0]);
+        }
+    }
+
     /// The brand drawing has two line widths; the proposal has one. The
     /// eight lines are twelve straight segments: two under the top face, the
     /// front edge in three, the split, and six of row gap (the split halves
