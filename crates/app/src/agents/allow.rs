@@ -254,8 +254,7 @@ pub fn take_back_agent(agent: &str, at: Option<Uuid>, cx: &mut App) {
 /// What terminal `tab`'s agent runs without asking now: its kinds, the
 /// same on every connection (board AC). Jnana's safety questions never ask
 /// on an agent's statement (the user, 16 Dec, item 3), so nothing is
-/// "covered". The user's own commits have no Always allow: the Autocommit
-/// tick is their control.
+/// "covered". The user's own commits have no Always allow: they commit.
 pub fn tab_allowances(tab: &gpui_kit::Entity<jnana_terminal::TerminalTab>, cx: &App) -> jnana_terminal::TabAllowances {
     let t = tab.read(cx);
     let prefs = &AppPrefs::global(cx).prefs().agents;

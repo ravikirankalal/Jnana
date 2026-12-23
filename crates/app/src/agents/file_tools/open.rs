@@ -59,6 +59,18 @@ pub(super) async fn open_table(client: ClientId, args: &Value, t: &Target, cx: &
     // Every connection is open to agents (16 Dec): reads run, writes ask.
     let (connection, _) = tab_connection(client, args, cx)?;
     cx.update(|cx| crate::agents::check_hold(client, connection, cx))?;
+    // A connection not open yet is connected: the agent's call asks for it
+    // (the table's schema is read from it).
+    let idle = cx.update(|cx| {
+        let registry = jnana_connections::ConnectionRegistry::global(cx).read(cx);
+        !registry.is_lost(connection)
+            && !registry.waits_for_keychain(connection)
+            && matches!(registry.status(connection), jnana_connections::ConnStatus::Idle | jnana_connections::ConnStatus::Failed(_))
+            && registry.metadata(connection).is_none()
+    });
+    if idle && let Some(e) = crate::agents::reconnect::connect_for_call(client, connection, &reason, cx).await {
+        return Err(e);
+    }
     // Stuck fix: never a table query on a lost or connecting connection.
     if let Some(answer) = cx.update(|cx| crate::agents::tools::connection_not_connected(connection, json!([{ "table": table, "why": "not connected: nothing was sent" }]), cx)) {
         return Ok(answer);

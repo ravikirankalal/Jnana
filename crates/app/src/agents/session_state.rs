@@ -23,7 +23,7 @@ const TERMINAL_TOOLS: [&str; 5] = ["run", "ask_to_run", "read_terminal", "stop",
 const FILE_TOOLS: [&str; 7] = ["run_file", "open_table", "table_query", "table_read", "table_edit", "table_mark", "table_review"];
 
 /// What a lost session means for writes, never more than Jnana knows.
-const LOST_NOTE: &str = "The session is lost: the server rolls back what wasn't committed. A COMMIT or autocommit write sent as it dropped may or may not have taken effect: check before running it again.";
+const LOST_NOTE: &str = "The session is lost: the server rolls back what wasn't committed. A COMMIT, or a statement that commits by itself, sent as it dropped may or may not have taken effect: check before running it again.";
 const RUNNING_NOTE: &str = "A statement is still running: whether it leaves a transaction open is known once it ends.";
 
 /// The tab an answer is about.
@@ -42,7 +42,7 @@ pub(super) fn stamp(client: ClientId, tool: &str, args: &Value, result: &mut Res
     }
     let Some(about) = about(client, tool, args, result, t, cx) else { return };
     let (state, transaction) = cx.update(|cx| match &about {
-        About::Terminal(tab) => (terminal_state(client, tab, cx), terminal_transaction(tab, cx)),
+        About::Terminal(tab) => (terminal_state(tab, cx), terminal_transaction(tab, cx)),
         About::File(tab) => match tab.read(cx).connection(cx) {
             Some(connection) => (file_state(tab, connection, cx), file_transaction(tab, connection, cx)),
             None => (Value::Null, Value::Null),
@@ -74,7 +74,7 @@ pub(super) fn stamp(client: ClientId, tool: &str, args: &Value, result: &mut Res
 
 fn about(client: ClientId, tool: &str, args: &Value, result: &Res, t: &Target, cx: &mut AsyncApp) -> Option<About> {
     let named = |key: &str| args.get(key).filter(|v| !v.is_null());
-    let terminal = TERMINAL_TOOLS.contains(&tool) || (tool == "set_autocommit" && named("file").is_none());
+    let terminal = TERMINAL_TOOLS.contains(&tool);
     if tool == "ask_to_run" {
         return super::collab_tools::ask_target(client, args, t, cx).ok().map(|(tab, _)| About::Terminal(tab));
     }
@@ -85,15 +85,15 @@ fn about(client: ClientId, tool: &str, args: &Value, result: &Res, t: &Target, c
     if terminal {
         return super::tools::readable_terminal(client, args, t, cx).ok().map(About::Terminal);
     }
-    if !FILE_TOOLS.contains(&tool) && tool != "set_autocommit" {
+    if !FILE_TOOLS.contains(&tool) {
         return None;
     }
     let file = named("file").cloned().or_else(|| result.as_ref().ok().and_then(|v| v.get("file")).filter(|v| !v.is_null()).cloned())?;
     super::file_tools::readable_file(client, &json!({ "file": file }), t, cx).ok().map(About::File)
 }
 
-/// `{name, state, why?, read_only, autocommit?}` of `connection`.
-fn state_json(connection: Uuid, state: &str, why: Option<String>, autocommit: Option<bool>, cx: &App) -> Value {
+/// `{name, state, why?, read_only}` of `connection`.
+fn state_json(connection: Uuid, state: &str, why: Option<String>, cx: &App) -> Value {
     let profile = ConnectionRegistry::global(cx).read(cx).profile(connection);
     let mut out = json!({
         "name": profile.map(|p| p.display_name()),
@@ -103,15 +103,11 @@ fn state_json(connection: Uuid, state: &str, why: Option<String>, autocommit: Op
     if let Some(why) = why {
         out["why"] = json!(why);
     }
-    if let Some(on) = autocommit {
-        out["autocommit"] = json!(on);
-    }
     out
 }
 
-/// The connection's own state, for a file or table tab (`held`: restored
-/// and waiting for the user's Connect).
-fn connection_word(connection: Uuid, held: bool, cx: &App) -> (&'static str, Option<String>) {
+/// The connection's own state, for a file or table tab.
+fn connection_word(connection: Uuid, cx: &App) -> (&'static str, Option<String>) {
     let registry = ConnectionRegistry::global(cx).read(cx);
     if registry.is_lost(connection) {
         return ("lost", None);
@@ -119,11 +115,9 @@ fn connection_word(connection: Uuid, held: bool, cx: &App) -> (&'static str, Opt
     if registry.waits_for_keychain(connection) {
         return ("waiting_for_keychain", None);
     }
-    let production = registry.profile(connection).is_some_and(|p| p.environment == Some(jnana_db::Environment::Production));
     match registry.status(connection) {
         ConnStatus::Connected => ("connected", None),
         ConnStatus::Connecting => ("connecting", None),
-        ConnStatus::Idle if held || production => ("waits_for_user_connect", None),
         ConnStatus::Idle => ("not_connected", None),
         ConnStatus::Failed(e) => ("failed", Some(e)),
     }
@@ -137,26 +131,21 @@ fn terminal_word(tab: &TerminalTab, cx: &App) -> (&'static str, Option<String>) 
         LinkState::Lost => ("lost", None),
         LinkState::Connecting { .. } | LinkState::Closed if keychain => ("waiting_for_keychain", None),
         LinkState::Connecting { .. } => ("connecting", None),
-        LinkState::Closed if tab.is_held() => ("waits_for_user_connect", None),
         LinkState::Closed => ("not_connected", None),
         LinkState::Failed(e) => ("failed", Some(e)),
     }
 }
 
-pub(super) fn terminal_state(client: ClientId, tab: &Entity<TerminalTab>, cx: &App) -> Value {
+pub(super) fn terminal_state(tab: &Entity<TerminalTab>, cx: &App) -> Value {
     let t = tab.read(cx);
-    let who = t.agent_name().map(str::to_string).or_else(|| Hub::global(cx).read(cx).client_name(client)).unwrap_or_default();
     let (state, why) = terminal_word(t, cx);
-    state_json(t.connection(), state, why, Some(t.agent_autocommit(&who, cx)), cx)
+    state_json(t.connection(), state, why, cx)
 }
 
 fn file_state(tab: &Entity<QueryTab>, connection: Uuid, cx: &App) -> Value {
     let f = tab.read(cx);
-    let (state, why) = connection_word(connection, f.is_held(), cx);
-    // Oracle never commits a write by itself, whatever the tick says.
-    let autocommits =
-        ConnectionRegistry::global(cx).read(cx).profile(connection).is_none_or(|p| !p.confirms_commits() && p.engine != jnana_db::Engine::Oracle);
-    let mut out = state_json(connection, state, why, Some(autocommits), cx);
+    let (state, why) = connection_word(connection, cx);
+    let mut out = state_json(connection, state, why, cx);
     if f.waiting_for().is_some() {
         out["waiting_for_free_connection"] = json!(true);
     }
@@ -206,13 +195,14 @@ pub(super) fn closed_terminal_answer(tab: &Entity<TerminalTab>, sql: &str, cx: &
     let connection = t.connection();
     let profile = ConnectionRegistry::global(cx).read(cx).profile(connection);
     let name = profile.map(|p| p.display_name()).unwrap_or_default();
-    let production = profile.is_some_and(|p| p.environment == Some(jnana_db::Environment::Production));
     let why = match t.link_state() {
         LinkState::Failed(e) => format!("its connect failed ({e})"),
         _ => "it isn't connected".to_string(),
     };
-    let (next, needs) = if held || production {
-        ("Only the user can connect it: ask them to click Connect in that terminal, then run again.", Some("user_connect"))
+    let (next, needs) = if jnana_connections::password_prompt::needs_password(connection, cx) {
+        ("It needs its password, which only the user gives: ask them to click Connect in that terminal, then run again.", Some("password"))
+    } else if t.stopped_by_user() {
+        ("The user stopped its connect, so Jnana doesn't restart it: ask them to click Retry, then run again.", Some("user_connect"))
     } else {
         ("Call reconnect (or open_terminal), then run again.", None)
     };
@@ -230,30 +220,37 @@ pub(super) fn closed_terminal_answer(tab: &Entity<TerminalTab>, sql: &str, cx: &
 }
 
 /// The answer for a file's or table's run that can't start: lost or
-/// connecting, or a connection only the user connects (Production, or a
-/// restored tab waiting for Connect). `None` when it is connected, or when
-/// the run connects it itself.
+/// connecting, one that needs its password, or one still waiting to be
+/// connected (`reconnect::connect_tab` connects those first). `None` when
+/// it is connected, or when the run connects it itself.
 pub(super) fn tab_not_connected(tab: &Entity<QueryTab>, not_run: Value, cx: &App) -> Option<Value> {
     let f = tab.read(cx);
     let connection = f.connection(cx)?;
     if let Some(answer) = super::tools::connection_not_connected(connection, not_run.clone(), cx) {
         return Some(answer);
     }
-    let (state, _) = connection_word(connection, f.is_held(), cx);
-    let profile = ConnectionRegistry::global(cx).read(cx).profile(connection);
-    let production = profile.is_some_and(|p| p.environment == Some(jnana_db::Environment::Production));
-    // A failed Production connect (or a held tab's) is the user's to retry.
-    if state != "waits_for_user_connect" && !(state == "failed" && (f.is_held() || production)) {
+    let (state, _) = connection_word(connection, cx);
+    let password = jnana_connections::password_prompt::needs_password(connection, cx);
+    // A held tab never opens its own session: it must be released first.
+    if state == "connected" || !(password || f.is_held()) {
         return None;
     }
-    let name = profile.map(|p| p.display_name()).unwrap_or_default();
-    Some(json!({
+    let name = ConnectionRegistry::global(cx).read(cx).profile(connection).map(|p| p.display_name()).unwrap_or_default();
+    let (needs, next) = if password {
+        (Some("password"), "it needs its password, which only the user gives: ask them to click Connect in Jnana, then call again.")
+    } else {
+        (None, "call reconnect on it, then call again.")
+    };
+    let mut out = json!({
         "status": "not_connected",
-        "needs": "user_connect",
         "connection": name,
-        "message": format!("{name} isn't connected and only the user connects it. Nothing was sent and nothing will run later: ask them to click Connect in Jnana, then call again."),
+        "message": format!("{name} isn't connected: nothing was sent and nothing will run later. Next: {next}"),
         "not_run": not_run,
-    }))
+    });
+    if let Some(needs) = needs {
+        out["needs"] = json!(needs);
+    }
+    Some(out)
 }
 
 /// What a session hears on its first answer (again after a reconnect or a
@@ -285,8 +282,8 @@ pub(super) fn app_state(client: ClientId, resumed: bool, ws: Option<Entity<Works
             others += 1;
             continue;
         }
-        let (state, why) = connection_word(id, false, cx);
-        let mut entry = state_json(id, state, why, None, cx);
+        let (state, why) = connection_word(id, cx);
+        let mut entry = state_json(id, state, why, cx);
         entry["id"] = json!(id.to_string());
         // Every open transaction on it, and whose.
         let mut open = Vec::new();
@@ -312,7 +309,7 @@ pub(super) fn app_state(client: ClientId, resumed: bool, ws: Option<Entity<Works
             .map(|tab| {
                 let handle = Hub::global(cx).update(cx, |h, _| h.handle(client, Kind::Terminal, tab.entity_id().as_u64()));
                 let x = tab.read(cx);
-                let mut v = json!({ "handle": handle, "connection_state": terminal_state(client, tab, cx), "running": x.is_running() });
+                let mut v = json!({ "handle": handle, "connection_state": terminal_state(tab, cx), "running": x.is_running() });
                 if x.awaits_approval() {
                     v["waits_for_user"] = json!("a write card");
                 }

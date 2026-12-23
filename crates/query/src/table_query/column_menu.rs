@@ -141,7 +141,7 @@ impl ResultsControls {
             return;
         };
         // The user's run, in this tab's Activity; Jnana's own SQL.
-        let request = RunRequest { tab: Some(self.tab.entity_id().as_u64()), table_read: true, ..RunRequest::default() };
+        let request = RunRequest { tab: Some(self.tab.entity_id().as_u64()), ..RunRequest::default() };
         let task_key = key.clone();
         let task = cx.spawn_in(window, async move |this, cx| {
             let result = match acquire.await {

@@ -39,7 +39,7 @@ use crate::stream::{self, StreamEvent, StreamOutcome, StreamSummary};
 use crate::{
     APPROVED, AppliedEdits, COMMIT_UNKNOWN, ConnectError, Engine, ErrorKind, Exec, Executed, GateStop, Origin, Outcome,
     ReconnectMode, SESSION_LOST, ServerInfo, SessionBackend, SessionId, SessionSchema, Shared, Stage, StageState,
-    RUN_NAMES, RUN_SOURCE, RUN_STATEMENT, StatementClass, StatementResult, TABLE_READ, Tracer, UNRECORDED, gate, in_flight_of, safety, sql,
+    RUN_NAMES, RUN_SOURCE, RUN_STATEMENT, StatementClass, StatementResult, Tracer, UNRECORDED, gate, in_flight_of, safety, sql,
 };
 use crate::gate::{Confirmation, Gated, Reason, RefuseReason, Refusal, RunRequest};
 use crate::plan::Plan;
@@ -441,10 +441,7 @@ impl UserSession {
             let guard = if source == gate::Source::Internal {
                 gate::Guard::None
             } else {
-                let guard = gate::guard(self.mode(), engine, gate::guard_class(stmt, class), in_txn);
-                // A table tab's own read, marked by the caller, never told
-                // from the text.
-                if TABLE_READ.try_with(|t| *t).unwrap_or(false) { gate::table_read_guard(guard, engine) } else { guard }
+                gate::guard(self.mode(), engine, stmt, gate::guard_class(stmt, class), in_txn)
             };
             let (before, after) = gate::guard_statements(guard, engine);
             let opened = match before {
@@ -489,7 +486,14 @@ impl UserSession {
                     } else {
                         None
                     };
-                    let (outcome, kind) = self.send(input, sink, class, origin, purpose, &mut end_gone, &mut said).await;
+                    let (mut outcome, kind) = self.send(input, sink, class, origin, purpose, &mut end_gone, &mut said).await;
+                    // A read Jnana wrapped that tried to write: say how to
+                    // run it.
+                    if guard == gate::Guard::ReadTxn
+                        && let StreamOutcome::Error(e) = &mut outcome
+                    {
+                        gate::explain_read_only_refusal(e);
+                    }
                     // `send` refuses (sends nothing) on a replaced session.
                     sent = kind != Some(ErrorKind::Refused);
                     if let Some(a) = after

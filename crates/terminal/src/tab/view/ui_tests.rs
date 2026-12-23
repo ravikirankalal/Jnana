@@ -252,7 +252,6 @@ fn the_write_card_waits_alone_and_its_outcome_is_the_block_s_state(cx: &mut Test
             assert!(t.card_waits());
             let a = t.collab.approval.as_ref().expect("its card");
             assert_eq!(a.reason, "The courier confirmed 1042 left");
-            assert_eq!(a.tick, None, "no profile here: no tick, as on Production or read-only");
             assert_eq!(t.card_agent_shown().as_deref(), Some("Qa21Bot"), "the guest's card");
         });
     })
@@ -266,7 +265,6 @@ fn the_write_card_waits_alone_and_its_outcome_is_the_block_s_state(cx: &mut Test
         assert_eq!(t.approval_answer(), Some(ApprovalAnswer::Run));
         assert!(t.collab.approval.is_none() && t.collab.answers.is_empty(), "the card goes and keeps nothing");
         assert!(t.collab.pending_decided.as_deref().is_some_and(|d| d.starts_with("Allowed · ")), "the run's margin will say Allowed");
-        assert_eq!(t.card_autocommit(), None, "no tick, no tick's answer");
     });
     assert!(!drawn(cx, window, "terminal-approval"));
     assert!(drawn(cx, window, "terminal-prompt-line"), "the prompt is back");
@@ -295,29 +293,25 @@ fn the_write_card_waits_alone_and_its_outcome_is_the_block_s_state(cx: &mut Test
     .expect("the test window is open");
 }
 
-/// WC: the tick as it shows at Allow decides that write, and the app
-/// reads it after (card_autocommit); ⌘↵ is Always allow writes.
+/// The card says allowing doesn't commit (no tick: every write waits for
+/// COMMIT); ⌘↵ is Always allow writes.
 #[gpui_kit::test]
-fn the_card_s_tick_decides_the_write_and_cmd_enter_always_allows(cx: &mut TestAppContext) {
+fn the_card_says_the_write_waits_and_cmd_enter_always_allows(cx: &mut TestAppContext) {
     let (window, tab) = open_tab(cx);
     cx.update_window(window, |_, window, cx| {
         tab.update(cx, |t, cx| {
             window.focus(&t.focus, cx);
             t.set_agent(jnana_db::AgentSession { name: "Claude Code".into(), read_only: false, ask_writes: true }, cx);
             t.ask_approval("delete from t where id = 9;", "r", None, ApprovalKind::Real { commits: false }, None, None, window, cx).expect("the card waits");
-            // As if the connection showed a tick, started on; the user unticks it.
-            t.collab.approval.as_mut().expect("its card").tick = Some(true);
-            t.set_card_tick(false, cx);
         });
         window.render_frame(cx);
+        assert_eq!(window.find("approval-commit-words").label(), Some("Allow runs it. It commits when Claude Code sends COMMIT."));
         window.dispatch_action(Box::new(crate::CardAlwaysAllow), cx);
     })
     .expect("the test window is open");
     cx.run_until_parked();
     tab.read_with(cx, |t, _| {
         assert!(matches!(t.approval_answer(), Some(ApprovalAnswer::RunAlways(_))), "⌘↵: Always allow writes");
-        assert_eq!(t.card_autocommit(), Some(false), "what the tick showed");
-        assert_eq!(t.collab.tick_for_next_run, Some(false), "and the allowed run takes it");
         assert!(t.collab.pending_decided.as_deref().is_some_and(|d| d.starts_with("Always allowed · ")));
     });
 }
@@ -1364,34 +1358,6 @@ fn a_run_box_statement_you_change_is_marked_edited(cx: &mut TestAppContext) {
     .expect("the test window is open");
 }
 
-/// Run 8 item 5: the user's tick changes the connection's default, and
-/// an agent's mode in effect never follows it. Attaching, being asked
-/// about a write, or running one pins the agent's mode here; the
-/// default flipping after that changes nothing for it.
-#[gpui_kit::test]
-fn the_user_s_tick_never_changes_an_agent_s_autocommit(cx: &mut TestAppContext) {
-    let (window, tab) = open_tab(cx);
-    cx.update_window(window, |_, window, cx| {
-        tab.update(cx, |t, cx| {
-            // No profile here: the default is Autocommit (Confirm commits off).
-            t.set_agent(jnana_db::AgentSession { name: "Claude Code".into(), read_only: false, ask_writes: true }, cx);
-            let before = t.own_agent_autocommit(cx);
-            assert_eq!(t.agent_autocommit.get("Claude Code").copied(), before, "pinned when it attached");
-            // The user ticks: the default flips (Confirm commits on).
-            assert_eq!(super::super::autocommit_of(&t.agent_autocommit, "Claude Code", true), before.expect("an agent"), "its own mode stays");
-            assert_eq!(super::super::autocommit_of(&t.agent_autocommit, "Claude Code", false), before.expect("an agent"));
-            // A guest's mode is pinned when its write is asked about.
-            t.agent = None;
-            t.ask_approval("update t set n = 1 where id = 1;", "r", None, ApprovalKind::Real { commits: false }, None, Some("Codex"), window, cx).expect("the card waits");
-            assert!(t.agent_autocommit.contains_key("Codex"), "the guest's mode is its own from its first card");
-            // The agent itself still changes it.
-            t.set_agent_autocommit("Codex", false, cx).expect("no transaction of its own");
-            assert_eq!(t.agent_autocommit("Codex", cx), false);
-        });
-    })
-    .expect("the test window is open");
-}
-
 /// Run 8: an Esc that closes a menu cancels nothing. With a statement
 /// running (waiting on a lock), Esc in the block's open menu closes the
 /// menu; Esc on the tab while the menu is still open closes it too; only
@@ -1659,7 +1625,6 @@ fn steps_test(cx: &mut TestAppContext, window: gpui_kit::AnyWindowHandle, tab: g
             ask_name: None,
             always_allowed: None,
             sent_by: None,
-            autocommit: None,
             code_run: None,
         });
         let mut b = Block::new(5, "shop=#".into(), "SELECT 5;".into());

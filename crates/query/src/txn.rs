@@ -41,8 +41,7 @@ use jnana_db::{ConnectionProfile, Engine, RollbackCause, TxnError, TxnId, TxnInf
 /// parser couldn't count (14n); the terminal's `prompt::NOT_COUNTED`.
 pub const NOT_COUNTED: &str = "writes not counted";
 
-/// Whether runs on `profile` wait for Commit: Production always does, and
-/// any connection with "Confirm commits" on.
+/// Whether runs on `profile` wait for Commit: every connection does.
 pub fn confirms_commits(profile: &ConnectionProfile) -> bool {
     profile.confirms_commits()
 }
@@ -1498,11 +1497,8 @@ mod tests {
     fn production_confirms_commits() {
         let mut p = ConnectionProfile::new(Engine::Postgres);
         p.name = "nfs-prod".into();
-        assert!(!confirms_commits(&p));
+        assert!(confirms_commits(&p), "every connection does");
         assert_eq!(connection_label(&p), "nfs-prod");
-        p.confirm_commits = true;
-        assert!(confirms_commits(&p));
-        p.confirm_commits = false;
         p.environment = Some(Environment::Production);
         assert!(confirms_commits(&p));
         assert_eq!(connection_label(&p), "nfs-prod (Production)");

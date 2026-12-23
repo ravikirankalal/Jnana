@@ -9,7 +9,6 @@
 
 use gpui_kit::base::{TestSupportExt as _, TestTextExt as _};
 use gpui_kit::component::button::{Button, ButtonCustomVariant, ButtonVariants as _, DropdownButton};
-use gpui_kit::component::checkbox::Checkbox;
 use gpui_kit::component::input::{Input, InputState};
 use gpui_kit::component::{ActiveTheme as _, Disableable as _, Sizable as _, h_flex, v_flex};
 use gpui_kit::prelude::FluentBuilder as _;
@@ -86,12 +85,16 @@ fn held_title(sent: Option<String>, known: Option<String>, sql: &str) -> String 
 
 /// The card's foot line (phase 19): what Allow does, or why it waits.
 /// Allow is permission to write, never to commit (canvas WR1–WR2): the
-/// write commits with the agent's Autocommit, or when it sends COMMIT.
-fn foot_line(held: bool, agent: &str) -> String {
+/// write commits when the agent sends COMMIT; `implicit`: it holds a
+/// statement that commits by itself (DDL on MySQL and Oracle), which
+/// can't wait.
+fn foot_line(held: bool, agent: &str, implicit: bool) -> String {
     if held {
         "Waits for your transaction: Commit or Roll back, then Allow.".into()
+    } else if implicit {
+        "Allow runs it. It commits by itself and can’t be rolled back.".into()
     } else {
-        format!("Allow runs it. It commits with Autocommit, or when {agent} sends COMMIT.")
+        format!("Allow runs it. It commits when {agent} sends COMMIT.")
     }
 }
 
@@ -135,10 +138,6 @@ pub(crate) struct Approval {
     /// The agent's reason: the card's one line (WC, crisp), not repeated
     /// beside the statement's title above it.
     pub reason: String,
-    /// The card's Autocommit tick (WC): starts at the agent's mode in this
-    /// terminal; what it shows at Allow decides that write. `None` on
-    /// Production and read-only connections (no tick).
-    pub tick: Option<bool>,
 }
 
 impl Approval {
@@ -188,15 +187,6 @@ pub(crate) fn run_title(agent: &str) -> String {
     format!("{agent} asks you to run this")
 }
 
-/// The write card's tick's tooltip: what it decides for this write.
-fn card_tick_tip(on: bool) -> &'static str {
-    if on {
-        "This write commits as it runs. Untick to keep it open until the agent sends COMMIT."
-    } else {
-        "This write stays open until the agent sends COMMIT. Tick to commit it as it runs."
-    }
-}
-
 /// A button's key hint ("↵", "Esc"), faded beside its label.
 fn key_hint(key: &'static str) -> gpui_kit::Div {
     div().ml(rems(0.4667)).opacity(0.72).text_size(rems(0.7333)).child(key)
@@ -229,9 +219,8 @@ fn card_box(line: gpui_kit::Hsla, theme: &gpui_kit::component::Theme) -> gpui_ki
         .overflow_hidden()
 }
 
-/// The card's tag row: the tag, the one title, and the Autocommit tick at
-/// its end when there is one.
-fn card_header(tag: AnyElement, title: String, tick: Option<AnyElement>, theme: &gpui_kit::component::Theme) -> gpui_kit::Div {
+/// The card's tag row: the tag and the one title.
+fn card_header(tag: AnyElement, title: String, theme: &gpui_kit::component::Theme) -> gpui_kit::Div {
     h_flex()
         .gap_2()
         .items_center()
@@ -240,7 +229,6 @@ fn card_header(tag: AnyElement, title: String, tick: Option<AnyElement>, theme: 
         .pb(rems(0.4))
         .child(tag)
         .child(div().flex_1().min_w_0().truncate().font_weight(FontWeight::MEDIUM).text_color(theme.foreground).child(title.clone()).test_text(title))
-        .children(tick.map(|t| div().flex_none().child(t)))
 }
 
 /// The card's foot: a hairline, one muted line (the agent's reason,
@@ -340,13 +328,6 @@ impl TerminalTab {
         }
         // Shown whole: the card asks about it now.
         self.collab.line = Some(AgentLine::new(text.trim_end().to_string(), None));
-        // WC: the tick starts at the agent's mode here; none where the
-        // prompt has none (Production, read-only).
-        let agent = self.card_agent().unwrap_or_default();
-        if !agent.is_empty() {
-            self.pin_agent_autocommit(&agent, cx);
-        }
-        let tick = self.shows_autocommit_tick(cx).then(|| self.agent_autocommit(&agent, cx));
         self.collab.approval = Some(Approval {
             sql: text.trim_end().to_string(),
             step,
@@ -355,11 +336,8 @@ impl TerminalTab {
             typed: typed.clone(),
             code_run: self.collab.code_run.clone(),
             reason: reason.trim().to_string(),
-            tick,
         });
         self.collab.approval_answer = None;
-        self.collab.card_autocommit = None;
-        self.collab.tick_for_next_run = None;
         // While the card waits the prompt line is hidden (WC, AN): the keys
         // go to the card (↵ Allow, ⌘↵ Always allow writes, Esc Deny), so a
         // focused prompt hands its focus to the tab.
@@ -371,18 +349,10 @@ impl TerminalTab {
         Ok(())
     }
 
-    /// What the write card's Autocommit tick showed when the user answered
-    /// Allow or Always allow (WC: it decided whether that write committed
-    /// at once); `None` when the card had no tick (Production, read-only)
-    /// or was denied. Readable after the card goes, until the next card.
-    pub fn card_autocommit(&self) -> Option<bool> {
-        self.collab.card_autocommit
-    }
-
-    /// Whether this connection shows an Autocommit tick at all: not on
-    /// Production (it always confirms) nor a read-only connection.
-    pub(super) fn shows_autocommit_tick(&self, cx: &App) -> bool {
-        jnana_connections::ConnectionRegistry::global(cx).read(cx).profile(self.connection).is_some_and(|p| !p.read_only && p.autocommit_tick().is_some())
+    /// Whether a statement of `sql` commits by itself on this engine (DDL
+    /// on MySQL and Oracle), so it can't wait for COMMIT.
+    fn commits_by_itself(&self, sql: &str) -> bool {
+        jnana_db::sql::split_statements(sql, self.engine).iter().any(|s| jnana_db::commits_implicitly(s, self.engine))
     }
 
     /// Whether the prompt's editor has the keyboard.
@@ -412,18 +382,7 @@ impl TerminalTab {
         }
     }
 
-    /// The waiting card's tick, flipped by the user.
-    pub(super) fn set_card_tick(&mut self, on: bool, cx: &mut Context<Self>) {
-        if let Some(a) = self.collab.approval.as_mut()
-            && a.tick.is_some()
-        {
-            a.tick = Some(on);
-            cx.notify();
-        }
-    }
-
-    /// Whether a card (the write card or the Run box) waits: the prompt
-    /// line's Autocommit tick moves into it (WC, AN7).
+    /// Whether a card (the write card or the Run box) waits.
     pub fn card_waits(&self) -> bool {
         self.collab.approval.is_some() || self.collab.ask.is_some()
     }
@@ -631,9 +590,6 @@ impl TerminalTab {
         // 18:40", "Always allowed · 18:41", "⊘ Denied · 18:42"), and the
         // prompt comes back.
         if run {
-            // The tick as it showed decides this write (WC).
-            self.collab.card_autocommit = a.tick;
-            self.collab.tick_for_next_run = a.tick;
             self.collab.pending_decided = Some(decided(if always.is_some() { ALWAYS_ALLOWED_WORD } else { ALLOWED_WORD }));
         } else {
             // Live QA (13 Dec): the denied statement stays as the agent's
@@ -803,21 +759,17 @@ impl TerminalTab {
         let color = kind.color(cx);
         let line = color.opacity(0.5);
         let (_, button) = title_and_button(a.kind);
-        // Board WC (crisp): the tag, one title, and the Autocommit tick at
-        // the row's end (not on Production or read-only).
+        // Board WC (crisp): the tag and one title.
         let title = write_title(&name, &connection);
         let tag = jnana_ui::system::Tag::new(kind.word()).tone(jnana_ui::Tone::Warning).into_any_element();
-        let tick = a.tick.map(|on| {
-            Checkbox::new("approval-autocommit")
-                .label("Autocommit")
-                .checked(on)
-                .small()
-                .tooltip(card_tick_tip(on))
-                .on_change(cx.listener(|this, v: &bool, _, cx| this.set_card_tick(*v, cx)))
-                .into_any_element()
-        });
-        let header = card_header(tag, title, tick, theme);
+        let header = card_header(tag, title, theme);
         let mut rows: Vec<AnyElement> = Vec::new();
+        // The card says what allowing does: it doesn't save, unless the
+        // statement commits by itself.
+        if !held {
+            let words = foot_line(false, &name, self.commits_by_itself(&a.sql));
+            rows.push(div().id("approval-commit-words").text_color(theme.muted_foreground).child(words.clone()).aria_label(words).test_support().into_any_element());
+        }
         if let (Some(typed), Some(want)) = (a.typed.clone(), a.confirm_name.clone()) {
             rows.push(
                 h_flex()
@@ -841,7 +793,7 @@ impl TerminalTab {
         };
         // Board WC (crisp): one line, the agent's reason (truncated); why it
         // waits while your transaction holds it.
-        let foot = if held { foot_line(held, &name) } else { a.reason.clone() };
+        let foot = if held { foot_line(held, &name, false) } else { a.reason.clone() };
         // 16 Dec (the user's call): Deny (Esc), then one kit DropdownButton,
         // Allow (↵) with ▾ "Always allow writes ⌘↵". Deny keeps its red
         // outline; Allow is the write colour.
@@ -910,7 +862,7 @@ impl TerminalTab {
         let color = PromptKind::Write.color(cx);
         let line = color.opacity(0.5);
         let tag = jnana_ui::system::Tag::new("Run").tone(jnana_ui::Tone::Warning).into_any_element();
-        let header = card_header(tag, run_title(&name), self.render_autocommit(cx), theme);
+        let header = card_header(tag, run_title(&name), theme);
         let run = Button::new("ask-run")
             .small()
             .label("Run")
@@ -966,8 +918,9 @@ mod tests {
         // The user's call: Edit, Delete, Schema change and Code block are
         // one write card, with one foot line.
         assert_eq!(PromptKind::Write.word(), "Write");
-        assert_eq!(foot_line(false, "Qa21Bot"), "Allow runs it. It commits with Autocommit, or when Qa21Bot sends COMMIT.");
-        assert!(!foot_line(false, "Qa21Bot").contains("Code blocks"));
+        assert_eq!(foot_line(false, "Qa21Bot", false), "Allow runs it. It commits when Qa21Bot sends COMMIT.");
+        assert_eq!(foot_line(false, "Qa21Bot", true), "Allow runs it. It commits by itself and can’t be rolled back.");
+        assert!(!foot_line(false, "Qa21Bot", false).contains("Code blocks"));
     }
 
     #[test]

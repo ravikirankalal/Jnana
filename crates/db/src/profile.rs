@@ -57,12 +57,9 @@ pub struct ConnectionProfile {
     /// engine supports it.
     pub read_only: bool,
     /// Runs with writes stay in a transaction until Commit or Roll back:
-    /// the Autocommit tick unticked (board AC). No longer a setting in the
-    /// connection dialog; the terminal's and editor's Autocommit tick sets
-    /// it and it is kept so the tick reopens as the user left it. Older
-    /// profiles that set Confirm commits in the dialog open unticked.
-    /// Production has no tick and always confirms (see
-    /// [`ConnectionProfile::confirms_commits`], [`ConnectionProfile::autocommit_tick`]).
+    /// an older setting, kept so saved files round-trip. It no longer
+    /// changes anything: every connection confirms commits
+    /// ([`ConnectionProfile::confirms_commits`]).
     pub confirm_commits: bool,
     /// Per-connection row limit; `None` uses the app preference.
     pub row_limit: Option<usize>,
@@ -664,16 +661,11 @@ impl ConnectionProfile {
         if self.host.contains(':') { format!("[{}]", self.host) } else { self.host.clone() }
     }
 
-    /// Whether runs with writes wait for Commit: always for Production.
+    /// Whether runs with writes wait for Commit: always, on every
+    /// connection, for users and agents (the user's rule: an edit is not
+    /// saved until COMMIT). The saved [`Self::confirm_commits`] is ignored.
     pub fn confirms_commits(&self) -> bool {
-        self.confirm_commits || self.environment == Some(Environment::Production)
-    }
-
-    /// The Autocommit tick a terminal or editor opens with: ticked
-    /// (`Some(true)`) unless the user unticked it ([`Self::confirm_commits`]);
-    /// `None` on Production, which has no tick and always confirms.
-    pub fn autocommit_tick(&self) -> Option<bool> {
-        (self.environment != Some(Environment::Production)).then_some(!self.confirm_commits)
+        true
     }
 
     /// Query connections this connection's pool may hold: `max_sessions`,
@@ -905,19 +897,14 @@ mod opt_millis {
 mod tests {
     use super::*;
 
-    /// Board AC: commits follow the Autocommit tick; Production has none.
+    /// Every connection holds writes for COMMIT, whatever was saved.
     #[test]
-    fn the_autocommit_tick_follows_confirm_commits_and_production_has_none() {
-        let mut p = ConnectionProfile::new(Engine::Postgres);
-        assert_eq!(p.autocommit_tick(), Some(true), "ticked by default");
-        p.confirm_commits = true;
-        assert_eq!(p.autocommit_tick(), Some(false), "unticked, as left (or an older dialog setting)");
-        p.environment = Some(Environment::Production);
-        assert_eq!(p.autocommit_tick(), None);
-        p.confirm_commits = false;
-        assert!(p.confirms_commits(), "Production always confirms");
-        let old: ConnectionProfile = serde_json::from_str(r#"{"id":"6f1c3b1e-1111-4a3c-9d9f-0123456789ab","engine":"MySql","confirm_commits":true}"#).unwrap();
-        assert_eq!(old.autocommit_tick(), Some(false));
+    fn every_connection_confirms_commits() {
+        for engine in [Engine::Postgres, Engine::MySql, Engine::Oracle] {
+            assert!(ConnectionProfile::new(engine).confirms_commits(), "{engine:?}");
+        }
+        let old: ConnectionProfile = serde_json::from_str(r#"{"id":"6f1c3b1e-1111-4a3c-9d9f-0123456789ab","engine":"MySql","confirm_commits":false}"#).unwrap();
+        assert!(old.confirms_commits(), "an old autocommit profile too");
     }
 
     #[test]

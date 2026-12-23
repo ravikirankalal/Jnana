@@ -84,13 +84,19 @@ async fn wait_run(tab: &Entity<QueryTab>, cx: &mut AsyncApp) {
 }
 
 /// The not_connected answer when the tab's rows aren't loaded and can't be
-/// without the user, or while its connection is lost or connecting.
-fn cannot_load(tab: &Entity<QueryTab>, cx: &mut AsyncApp) -> Option<Value> {
+/// without the user, or while its connection is lost or connecting. A tab
+/// waiting to be connected is connected first: the agent's call asks.
+async fn cannot_load(client: ClientId, args: &Value, tab: &Entity<QueryTab>, cx: &mut AsyncApp) -> Option<Res> {
+    if !cx.update(|cx| tab.read(cx).results_controls().read(cx).agent_ready())
+        && let Some(e) = super::reconnect::connect_tab(client, tab, str_arg(args, "reason").unwrap_or(""), cx).await
+    {
+        return Some(Err(e));
+    }
     cx.update(|cx| {
         if tab.read(cx).results_controls().read(cx).agent_ready() {
             return None;
         }
-        super::session_state::tab_not_connected(tab, json!([{ "read": "the table's rows", "why": "not connected: nothing was sent" }]), cx)
+        super::session_state::tab_not_connected(tab, json!([{ "read": "the table's rows", "why": "not connected: nothing was sent" }]), cx).map(Ok)
     })
 }
 
@@ -377,6 +383,10 @@ async fn table_query(client: ClientId, args: &Value, t: &Target, cx: &mut AsyncA
         (_, Some(s)) if !s.is_empty() => format!("Sorted {name}"),
         _ => format!("Queried {name}"),
     };
+    // Waiting to be connected: the call connects it.
+    if let Some(e) = super::reconnect::connect_tab(client, &tab, &reason, cx).await {
+        return Err(e);
+    }
     // Nothing to run it on: said at once, the table left as it is (never
     // the old rows as this query's).
     if let Some(answer) = cx.update(|cx| super::session_state::tab_not_connected(&tab, json!([{ "read": "this table query", "why": "not connected: nothing was sent" }]), cx)) {
@@ -423,6 +433,11 @@ async fn table_read(client: ClientId, args: &Value, t: &Target, cx: &mut AsyncAp
     // Stuck fix: on a lost or connecting connection, rows already in the
     // tab are read from it, said as such; only a new fetch answers
     // not_connected or reconnecting at once, never a silent wait.
+    if !cx.update(|cx| tab.read(cx).results_controls().read(cx).agent_ready())
+        && let Some(e) = super::reconnect::connect_tab(client, &tab, str_arg(args, "reason").unwrap_or(""), cx).await
+    {
+        return Err(e);
+    }
     let down = cx.update(|cx| super::session_state::tab_not_connected(&tab, json!([{ "read": "the table's rows", "why": "not connected: nothing was sent" }]), cx));
     if let Some(answer) = down {
         if cx.update(|cx| tab.read(cx).results_controls().read(cx).agent_ready()) {
@@ -444,7 +459,7 @@ pub(crate) fn loaded_rows_note(down: &Value, at: Option<chrono::DateTime<chrono:
     let name = down["connection"].as_str().unwrap_or("the connection");
     let state = if down["status"] == "reconnecting" {
         "reconnecting"
-    } else if down["needs"] == "user_connect" {
+    } else if down["needs"].is_string() {
         "not connected"
     } else {
         "lost"
@@ -462,8 +477,8 @@ fn max_rows(args: &Value) -> usize {
 
 async fn table_mark(client: ClientId, args: &Value, t: &Target, cx: &mut AsyncApp) -> Res {
     let tab = table_tab(client, args, t, cx)?;
-    if let Some(answer) = cannot_load(&tab, cx) {
-        return Ok(answer);
+    if let Some(answer) = cannot_load(client, args, &tab, cx).await {
+        return answer;
     }
     ensure_rows(&tab, t, cx).await?;
     let rows = rows_arg(args)?;
@@ -481,8 +496,8 @@ async fn table_mark(client: ClientId, args: &Value, t: &Target, cx: &mut AsyncAp
 
 async fn table_edit(client: ClientId, args: &Value, t: &Target, cx: &mut AsyncApp) -> Res {
     let tab = table_tab(client, args, t, cx)?;
-    if let Some(answer) = cannot_load(&tab, cx) {
-        return Ok(answer);
+    if let Some(answer) = cannot_load(client, args, &tab, cx).await {
+        return answer;
     }
     ensure_rows(&tab, t, cx).await?;
     let access = cx.update(|cx| {

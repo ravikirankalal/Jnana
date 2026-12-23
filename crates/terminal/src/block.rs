@@ -629,11 +629,9 @@ pub struct BlockAgent {
     /// session, one name: `TerminalTab::set_agent_identity`).
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub display: Option<String>,
-    /// The agent's Autocommit mode in this terminal when it ran (phase 19,
-    /// canvas P8, P25, WR1–WR2): on, Jnana commits each write (its COMMIT
-    /// says "committed by Jnana · Autocommit"); off, a write leaves the
-    /// agent's own transaction open for it to end. `None` in blocks saved
-    /// before it, and on the user's runs.
+    /// A record from before every write waited for COMMIT: the agent's
+    /// Autocommit mode when the block ran, kept so saved blocks still read
+    /// as they were. `None` in every block made now.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub autocommit: Option<bool>,
 }
@@ -642,14 +640,6 @@ pub struct BlockAgent {
 /// the agent's Autocommit: "Jnana, on Qa19Bot's Autocommit".
 pub fn autocommit_end_by(agent: &str) -> String {
     format!("Jnana, on {agent}'s Autocommit")
-}
-
-impl BlockAgent {
-    /// It ran with the agent's Autocommit off: its write left the agent's
-    /// own transaction open.
-    pub fn manual_commit(&self) -> bool {
-        self.autocommit == Some(false)
-    }
 }
 
 impl BlockAgent {

@@ -20,17 +20,6 @@ pub(super) fn failed_txn_what(write: Option<(String, u64)>) -> String {
     }
 }
 
-/// The Autocommit checkbox's tooltip. Board AC: it is the one control for
-/// your commits (Confirm commits left the connection dialog), so it names
-/// no other setting.
-pub(super) fn autocommit_tip(on: bool) -> &'static str {
-    if on {
-        "Each write commits as it runs. Untick to keep writes open until you Commit. BEGIN still opens a transaction you end."
-    } else {
-        "Writes wait for your Commit. Tick to commit each write as it runs, from your next statement."
-    }
-}
-
 /// Roll back's label with the time left before Jnana rolls the transaction
 /// back by itself ("Roll back · 4:12"), and whether it is the last minute.
 /// No timer when Auto-rollback is off.
@@ -64,11 +53,6 @@ pub(super) fn commit_bar(waiting: bool, failed: bool, open: bool) -> Option<Comm
         (true, false, true) => Some(CommitBar::Open),
         (true, false, false) => None,
     }
-}
-
-/// The agent's Autocommit mode on its strip: "Autocommit", "Manual commit".
-pub(super) fn autocommit_word(on: bool) -> &'static str {
-    if on { "Autocommit" } else { "Manual commit" }
 }
 
 /// Canvas P1, P3, TX1: the margin's count line under the transaction tag:

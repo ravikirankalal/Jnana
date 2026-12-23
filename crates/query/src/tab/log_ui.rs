@@ -411,7 +411,8 @@ impl QueryTab {
                 }
                 _ if read => block.outcome(MarkKind::Read, "Read"),
                 _ if e.txn.is_some() => block.outcome(MarkKind::InTransaction, "In transaction"),
-                _ if e.origin == Origin::Internal => block.outcome(MarkKind::Ran, "Ran"),
+                // Oracle has no autocommit: never said of its statements.
+                _ if e.origin == Origin::Internal || engine == Some(Engine::Oracle) => block.outcome(MarkKind::Ran, "Ran"),
                 _ => block.outcome(MarkKind::Autocommitted, "Autocommitted"),
             }
         };

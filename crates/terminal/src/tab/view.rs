@@ -43,7 +43,6 @@ use std::sync::Arc;
 
 use gpui_kit::base::{TestSupportExt as _, TestTextExt as _};
 use gpui_kit::component::button::{Button, ButtonCustomVariant, ButtonVariants as _};
-use gpui_kit::component::checkbox::Checkbox;
 use gpui_kit::component::input::{Editor, Input};
 use gpui_kit::component::menu::{PopupMenu, PopupMenuItem};
 use gpui_kit::component::{ActiveTheme as _, Icon, Sizable as _, Theme, h_flex, v_flex};
@@ -58,7 +57,7 @@ use jnana_ui::system::{BlockFrame,BlockLine, IconButton, OutputSurface, Statemen
 use jnana_ui::{AgentTrigger, AppIcon};
 
 use super::words::{
-    CommitBar, autocommit_tip, autocommit_word, commit_bar, failed_txn_what, pid_word, rollback_countdown, rollback_label, rollback_tip, short_version_line, txn_count_line,
+    CommitBar, commit_bar, failed_txn_what, pid_word, rollback_countdown, rollback_label, rollback_tip, short_version_line, txn_count_line,
 };
 use super::{TerminalEvent, TerminalTab};
 use crate::block::{self, Block, CodeRunStep, CopyFormat, CopyPart, Faint, LabelTone, Line, LineKind, Look, Mark, RunBy, SpanKind, faint_ranges};
@@ -1064,33 +1063,6 @@ impl TerminalTab {
         (0..rows).map(|r| r == 0 || map.display_row_to_buffer_line(r) != map.display_row_to_buffer_line(r - 1)).collect()
     }
 
-    /// The prompt's Autocommit checkbox, the one control for your commits
-    /// (board AC): ticked when the profile's `confirm_commits` is off.
-    /// Ticking it turns that off (saved, from the next statement); a
-    /// transaction already open still waits for Commit or Roll back, and
-    /// BEGIN still opens one that is yours to end. None on Production
-    /// (always confirms, no checkbox) and while there is no profile.
-    pub(super) fn render_autocommit(&self, cx: &Context<Self>) -> Option<AnyElement> {
-        let profile = ConnectionRegistry::global(cx).read(cx).profile(self.connection)?.clone();
-        if profile.read_only {
-            return None;
-        }
-        // db's tick: None on Production (always confirms, no checkbox).
-        let on = profile.autocommit_tick()?;
-        let id = profile.id;
-        Some(
-            Checkbox::new("terminal-autocommit")
-                .label("Autocommit")
-                .checked(on)
-                .small()
-                .tooltip(autocommit_tip(on))
-                .on_change(move |v: &bool, _, cx| {
-                    jnana_connections::ProfileStore::global(cx).update(cx, |s, cx| s.set_confirm_commits(id, !*v, cx));
-                })
-                .into_any_element(),
-        )
-    }
-
     /// The live prompt (variant D): the next line of the transcript after
     /// the last output. Joined tinted pills at collapse `level` and `❯`
     /// (primary, danger once the transaction is aborted), then the input in
@@ -1140,15 +1112,6 @@ impl TerminalTab {
             )
         } else {
             self.last_run.map(|(mark, elapsed, _)| last_status(mark, prompt::duration(elapsed), theme))
-        };
-        // 13 Dec (canvas Permissions, proposal B, the user's pick): the
-        // Autocommit checkbox at the line's end, Confirm commits' opposite,
-        // from the next statement. Never on Production (it always confirms).
-        // While a card waits the tick moves into it (WC, AN7).
-        let autocommit = if self.card_waits() { None } else { self.render_autocommit(cx) };
-        let right: Option<AnyElement> = match (right, autocommit) {
-            (Some(r), Some(a)) => Some(h_flex().items_center().gap_4().child(r).child(a).into_any_element()),
-            (r, a) => r.or(a),
         };
         // Phase 18 (9): the engine and user@db as two muted margin lines,
         // the transaction and Production tags under them. Canvas "terminal
@@ -1472,7 +1435,11 @@ impl TerminalTab {
                 }
             }
         }
-        block::txn_state(block, self.block_writes(block), after)
+        let (state, bar) = block::txn_state(block, self.block_writes(block), after);
+        // No session autocommits: what commits by itself (DDL) is
+        // Committed. Blocks recorded when one did still say so.
+        let state = state.map(|s| if s == block::TxnState::Autocommitted && !block.autocommit { block::TxnState::Committed } else { s });
+        (state, bar)
     }
 
     /// Every block's piece of the transaction line (TL1–TL14) and the open

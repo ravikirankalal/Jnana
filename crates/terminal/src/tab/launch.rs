@@ -117,7 +117,6 @@ impl TerminalTab {
         block.from_settings = from_settings;
         self.stamp_block(&mut block);
         block.at = Some(self.block_at(cx));
-        block.autocommit = self.session_autocommits(cx);
         let mut queued: VecDeque<Queued> = steps.into_iter().zip(plan.names).map(|(s, n)| Queued::named(s, n)).collect();
         // Several statements in one go: one block each, with its own name;
         // the rest wait for the block before them.
@@ -155,7 +154,6 @@ impl TerminalTab {
         block.agent = next.agent;
         block.name = next.name;
         block.at = Some(self.block_at(cx));
-        block.autocommit = self.session_autocommits(cx);
         self.blocks.push(block);
         self.selected = None;
         self.run_queued(id, next.steps, window, cx);
@@ -174,7 +172,6 @@ impl TerminalTab {
         let mut block = Block::new(id, self.native_prompt(cx), input);
         self.stamp_block(&mut block);
         block.at = Some(self.block_at(cx));
-        block.autocommit = self.session_autocommits(cx);
         self.blocks.push(block);
         self.selected = None;
         self.run_queued(id, steps.into_iter().map(Queued::typed).collect(), window, cx);

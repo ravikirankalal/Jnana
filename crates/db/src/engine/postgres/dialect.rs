@@ -119,7 +119,7 @@ impl Dialect for PgDialect {
             Guard::None => (None, None),
             Guard::ReadTxn => (Some("BEGIN READ ONLY"), Some("ROLLBACK")),
             Guard::Begin => (Some("BEGIN"), None),
-            // Autocommit ends a read ([`crate::gate::table_read_guard`]).
+            // Never chosen here: autocommit ends a bare read ([`crate::gate::guard`]).
             Guard::EndRead => (None, None),
         }
     }

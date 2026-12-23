@@ -503,10 +503,6 @@ pub struct TerminalTab {
     /// block runs, for its joined line's note (canvas P12–P14): "your
     /// Commit" rather than "typed by you".
     end_by_bar: Option<bool>,
-    /// Phase 19 (canvas P8, P25, WR1–WR2): each agent's own Autocommit
-    /// mode here, by its name, once it set one (`open_terminal`'s
-    /// `autocommit`, `set_autocommit`); until then the connection's.
-    agent_autocommit: HashMap<String, bool>,
     /// Repaints the running time and the transaction's age while either
     /// shows.
     ticking: bool,
@@ -742,7 +738,6 @@ impl TerminalTab {
             suggest: suggest_ui::PromptSuggest::default(),
             txn_block: None,
             end_by_bar: None,
-            agent_autocommit: HashMap::new(),
             ticking: false,
             // A restored terminal keeps its own; a new one starts from
             // Preferences › Terminal.
@@ -929,6 +924,19 @@ impl TerminalTab {
             if std::mem::take(&mut self.open_on_release) {
                 self.ensure_open(cx);
             }
+            cx.emit(TerminalEvent::StateChanged);
+            cx.notify();
+        }
+    }
+
+    /// An agent's call on a held terminal is a request to connect (the
+    /// user, 23 Dec): it no longer waits for Connect, and opens as the
+    /// call asks. One whose connection needs its password stays held: the
+    /// password is the user's.
+    pub fn release_for_agent(&mut self, cx: &mut Context<Self>) {
+        if self.held && !self.held_for_password(cx) {
+            self.held = false;
+            self.open_on_release = false;
             cx.emit(TerminalEvent::StateChanged);
             cx.notify();
         }

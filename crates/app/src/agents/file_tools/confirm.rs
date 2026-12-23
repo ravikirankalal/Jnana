@@ -149,8 +149,8 @@ pub(super) fn possible_reasons(stmt: &str, engine: jnana_db::Engine) -> Vec<jnan
     if let Some((verb, table)) = jnana_db::gate::unbounded_write(stmt) {
         reasons.push(jnana_db::Reason::UnboundedWrite { verb, table });
     }
-    if jnana_db::safety::implicit_commit(stmt, engine) {
-        reasons.push(jnana_db::Reason::ImplicitCommit { verb: jnana_db::gate::implicit_commit_verb(stmt), engine });
+    if let Some(verb) = jnana_db::gate::takes_effect_at_once(stmt, engine) {
+        reasons.push(jnana_db::Reason::ImplicitCommit { verb, engine });
     }
     reasons
 }

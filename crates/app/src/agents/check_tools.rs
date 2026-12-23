@@ -58,12 +58,12 @@ pub fn verdict(sql: &str, rules: Rules) -> Verdict {
     let kind = jnana_db::check_kind(sql, rules.engine);
     let ok = |needs: &'static str, why: Option<String>| Verdict { kind, allowed: true, needs, why, code: None };
     let refuse = |code: Code, why: String| Verdict { kind, allowed: false, needs: "ask_to_run", why: Some(why), code: Some(code) };
-    // PostgreSQL statements that can't run inside a transaction: refused on
-    // a Confirm commits connection, where every run is in one.
-    if rules.confirms_commits
+    // PostgreSQL statements that can't run inside a transaction: refused
+    // while one is open; outside one they take effect at once (below).
+    if rules.gate.txn.is_some()
         && let Some(verb) = jnana_db::safety::outside_transaction_verb(sql, rules.engine)
     {
-        return refuse(Code::TransactionOpen, format!("{verb} can't run inside a transaction, and Confirm commits keeps one open here"));
+        return refuse(Code::TransactionOpen, format!("{verb} can't run inside a transaction, and one is open here: COMMIT or ROLLBACK first"));
     }
     // A procedural block or a procedure call may write whatever its
     // statements say (a COMMIT inside, autonomous transactions, sequences,
@@ -83,13 +83,14 @@ pub fn verdict(sql: &str, rules: Rules) -> Verdict {
         CheckKind::Read | CheckKind::Command => ok("nothing", None),
         CheckKind::Transaction => ok(
             "nothing",
-            rules.confirms_commits.then(|| "Your COMMIT or ROLLBACK ends a transaction of your own (your BEGIN, or a write with your Autocommit off); one holding the user's writes waits for their Commit bar: call wait_transaction".to_string()),
+            rules.confirms_commits.then(|| "Your COMMIT or ROLLBACK ends a transaction of your own (your BEGIN, or a write that left it open); one holding the user's writes waits for their Commit bar: call wait_transaction".to_string()),
         ),
         CheckKind::Write | CheckKind::Ddl => {
             // A statement that commits by itself can't be rolled back: say so.
             let commits = kind == CheckKind::Ddl && jnana_db::commits_implicitly(sql, rules.engine);
             let implicit = commits.then(|| {
-                format!("{} commits by itself on {} and can't be rolled back", jnana_db::gate::implicit_commit_verb(sql), engine_name(rules.mark))
+                let verb = jnana_db::gate::takes_effect_at_once(sql, rules.engine).unwrap_or_else(|| jnana_db::gate::implicit_commit_verb(sql));
+                format!("{verb} commits by itself on {} and can't be rolled back", engine_name(rules.mark))
             });
             let v = match rules.access {
                 AgentAccess::ReadOnly => refuse(Code::ReadOnly, "this connection is read only: your writes are refused here (ask_to_run only if you want the user to run it)".into()),
@@ -505,9 +506,14 @@ mod tests {
         let commit = verdict("commit", always(false, true));
         assert_eq!((commit.kind, commit.allowed), (CheckKind::Transaction, true));
         assert!(commit.why.unwrap().contains("wait_transaction"));
-        let vacuum = verdict("vacuum orders", always(false, true));
-        assert_eq!((vacuum.allowed, vacuum.code), (false, Some(Code::TransactionOpen)));
-        assert!(verdict("vacuum orders", always(false, false)).allowed);
+        // VACUUM takes effect at once: said on the card, refused only while
+        // a transaction is open.
+        let vacuum = verdict("vacuum orders", rules(AgentAccess::AskWrites, false, true));
+        assert_eq!((vacuum.allowed, vacuum.needs), (true, "approval"));
+        assert!(vacuum.why.unwrap().contains("VACUUM commits by itself on PostgreSQL and can't be rolled back"));
+        let open = jnana_db::gate::GateState { txn: Some(jnana_db::TxnId::for_test(1)), ..idle() };
+        let inside = verdict("vacuum orders", Rules { gate: open, ..always(false, true) });
+        assert_eq!((inside.allowed, inside.code), (false, Some(Code::TransactionOpen)));
     }
 
     #[test]

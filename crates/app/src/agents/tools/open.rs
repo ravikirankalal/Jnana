@@ -16,33 +16,20 @@ use jnana_ui::AppPrefs;
 use serde_json::{Value, json};
 
 use super::{
-    OPEN_TERMINAL_WAIT, Pick, Res, TERMINAL_CONNECT, adoptable, connection_status, engine_word, linked, mark_taken, own_terminal, pick_terminal, prompt_shown,
+    OPEN_TERMINAL_WAIT, Pick, Res, TERMINAL_CONNECT, adoptable, connection_status, engine_word, linked, mark_taken, pick_terminal, prompt_shown,
     reopens_message, resolve_connection, show_tab, sleep, str_arg, tab_block_json, too_many_terminals, with_keychain_wait, with_open_wait, workspace,
 };
 use crate::agents::access::AgentAccess;
-use crate::agents::errors::{AgentError, Code, bad_args, client_gone, err, window_gone};
+use crate::agents::errors::{Code,bad_args, client_gone, err, window_gone};
 use crate::agents::{ClientId, Hub, Target};
 
 /// `open_terminal`: a terminal of the agent's own on any connection (board
 /// AN: no agent mode; allowing the agent once is the permission).
 pub(super) async fn open_terminal(client: ClientId, args: &Value, t: &Target, cx: &mut AsyncApp) -> Res {
     let mut out = open_terminal_inner(client, args, t, cx).await?;
-    // Phase 19: `autocommit` sets the agent's own Autocommit mode in the
-    // terminal it got (as set_autocommit does, without a step of its own).
-    if let Some(on) = args.get("autocommit").and_then(Value::as_bool)
-        && out.get("id").is_some_and(Value::is_u64)
-    {
-        let set = cx.update(|cx| {
-            let tab = own_terminal(client, &json!({ "terminal": out["id"].clone() }), cx)?;
-            Ok::<_, AgentError>(tab.update(cx, |tb, cx| {
-                let agent = tb.agent_name().unwrap_or_default().to_string();
-                tb.set_agent_autocommit(&agent, on, cx).map(|_| tb.agent_autocommit(&agent, cx))
-            }))
-        })?;
-        match set {
-            Ok(now) => out["autocommit"] = json!(now),
-            Err(m) => out["autocommit_refused"] = json!({ "code": "transaction_open", "message": m }),
-        }
+    // An autocommit asked for is answered, never ignored.
+    if args.get("autocommit").is_some_and(|v| !v.is_null()) {
+        out["autocommit_refused"] = json!({ "code": "not_offered", "message": crate::agents::tools::NO_AUTOCOMMIT });
     }
     Ok(out)
 }
@@ -201,6 +188,15 @@ pub(super) fn opening(profile: &ConnectionProfile) -> crate::agent_steps::AgentS
 async fn wait_open(tab: &Entity<TerminalTab>, wait: Duration, cx: &mut AsyncApp) -> Duration {
     let started = Instant::now();
     let mut kicked = Instant::now();
+    // A terminal waiting for Connect: the agent's call asks for it.
+    cx.update(|cx| {
+        tab.update(cx, |t, cx| {
+            if t.is_held() && !t.stopped_by_user() {
+                t.release_for_agent(cx);
+                t.open_now(cx);
+            }
+        })
+    });
     loop {
         // Live retest 4 (P0): a taken-over or reused terminal whose session
         // was opened for another agent session or access is never "ready"
@@ -309,9 +305,6 @@ fn terminal_answer(client: ClientId, tab: &Entity<TerminalTab>, profile: &Connec
         "connection": profile.name,
         "engine": engine_word(profile.engine),
         "access": access.word(),
-        // Phase 19: your own Autocommit mode here (set_autocommit, or
-        // open_terminal's autocommit); it starts as the connection's.
-        "autocommit": t.own_agent_autocommit(cx).unwrap_or_else(|| t.agent_autocommit(t.agent_name().unwrap_or_default(), cx)),
         // The tab's own session is open, as run and read_terminal say it
         // (live retest 5: open_terminal said false while they said true).
         // `connection_status` is the connection's, as list_connections
@@ -335,7 +328,7 @@ fn terminal_answer(client: ClientId, tab: &Entity<TerminalTab>, profile: &Connec
         answer["message"] = json!(reopens_message(false, false));
     } else if t.is_held() && t.session().is_none() {
         answer["waiting_for"] = json!("user");
-        answer["message"] = json!("This terminal is closed or waits for the user's Connect; call open_terminal with new: true for a fresh one.");
+        answer["message"] = json!("This terminal is closed or waits for the password, which only the user gives; call open_terminal with new: true for a fresh one.");
     } else if !linked(t) && t.stopped_by_user() {
         stopped_by_user_answer(&mut answer, t.open_error());
     } else if !linked(t)

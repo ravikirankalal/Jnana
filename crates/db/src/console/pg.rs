@@ -421,14 +421,12 @@ fn command(c: &mut Console, line: &str, before: String, steps: &mut Vec<Step>) {
                 Some((n, _)) if matches!(n.text.as_str(), "PROMPT1" | "PROMPT2" | "PROMPT3") => {
                     steps.push(Step::Unsupported { command: format!("\\set {}", n.text) });
                 }
-                // psql's AUTOCOMMIT off (BEGIN before each statement) is not
-                // implemented: say so rather than keep a value that does
-                // nothing. Statements commit as they run; BEGIN opens a
-                // transaction.
-                Some((n, values))
-                    if n.text == "AUTOCOMMIT" && !super::truthy(&values.iter().map(|a| a.text.as_str()).collect::<String>()) =>
-                {
-                    steps.push(Step::Unsupported { command: "\\set AUTOCOMMIT off".into() });
+                // Every write waits for COMMIT, which is what AUTOCOMMIT off
+                // asks for; on is refused, never silently ignored.
+                Some((n, values)) if n.text == "AUTOCOMMIT" => {
+                    if super::truthy(&values.iter().map(|a| a.text.as_str()).collect::<String>()) {
+                        steps.push(Step::Unsupported { command: "\\set AUTOCOMMIT on".into() });
+                    }
                 }
                 Some((n, values)) => {
                     let v: String = values.iter().map(|a| a.text.as_str()).collect();

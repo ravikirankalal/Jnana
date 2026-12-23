@@ -55,7 +55,6 @@ fn jnanas_lines_for_an_agent_say_what_it_did() {
     assert_eq!(b.line_note("COMMIT;").unwrap().note, format!("committed by Jnana · Autocommit · {at}"));
     assert_eq!(b.copy(CopyPart::Statement), format!("update t set a = 1 where id = 1;\nCOMMIT;  -- committed by Jnana · Autocommit · {at}"));
     assert_eq!(autocommit_end_by("Qa19Bot"), "Jnana, on Qa19Bot's Autocommit");
-    assert!(!b.agent.as_ref().unwrap().manual_commit());
 
     assert_eq!(jnana_line_note("SELECT * FROM t WHERE id = 2;"), "sent by Jnana");
     assert_eq!(jnana_line_note("ROLLBACK;"), "rolled back by Jnana");
@@ -76,7 +75,6 @@ fn a_manual_commit_agents_commit_joins_its_write() {
     let n = b.line_note("COMMIT;").expect("noted");
     assert_eq!((n.by, n.faded()), (LineBy::Agent, false));
     assert_eq!(b.copy(CopyPart::Statement), "update t set a = 1 where id = 1;\nCOMMIT;  -- sent by Qa19Bot · 16:31:00");
-    assert!(b.agent.as_ref().unwrap().manual_commit());
     assert_eq!(txn_state(b, b.writes(PG), TxnShown::Idle).0, Some(TxnState::Committed));
 }
 

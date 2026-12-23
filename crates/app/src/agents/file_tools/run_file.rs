@@ -42,8 +42,12 @@ pub(super) async fn run_file(client: ClientId, args: &Value, t: &Target, cx: &mu
     if let Some(name) = keychain {
         return Err(crate::agents::tools::keychain_wait_on(&name));
     }
-    // Stuck fix: a lost or connecting connection, or one only the user
-    // connects, answers at once, the file's statements as not run.
+    // An agent's call connects a connection that waits to be connected.
+    if let Some(e) = crate::agents::reconnect::connect_tab(client, &file, &reason, cx).await {
+        return Err(e);
+    }
+    // Stuck fix: a lost or connecting connection, or one that needs its
+    // password, answers at once, the file's statements as not run.
     if let Some(answer) = cx.update(|cx| {
         let text = file.read(cx).sql(cx);
         crate::agents::session_state::tab_not_connected(&file, json!([{ "sql": text, "why": "not connected: nothing was sent" }]), cx)
@@ -291,10 +295,11 @@ pub(super) async fn run_file(client: ClientId, args: &Value, t: &Target, cx: &mu
         connecting_answer(&mut out, &statements, &all, first, last);
     }
     out["naming"] = names_json(&answers, &jnana_named);
-    // Confirm commits held the agent's COMMIT (never sent behind the
-    // user's back): it and the statements after it are listed as not run.
+    // The agent's COMMIT was held, as the open transaction holds the user's
+    // writes too (never sent behind the user's back): it and the statements
+    // after it are listed as not run.
     if let Some(h) = &all.held {
-        let mut not_run: Vec<Value> = vec![json!({ "statement": h.statement + 1, "sql": h.sql, "why": "Confirm commits held this COMMIT for the user's Commit bar" })];
+        let mut not_run: Vec<Value> = vec![json!({ "statement": h.statement + 1, "sql": h.sql, "why": "this COMMIT would also commit the user's writes, so it is held for the user's Commit bar" })];
         not_run.extend(
             statements
                 .iter()
@@ -316,7 +321,7 @@ pub(super) async fn run_file(client: ClientId, args: &Value, t: &Target, cx: &mu
             "sql": h.sql,
             "held": true,
             "status": "waits_for_user",
-            "message": "Confirm commits is on for this connection, so your COMMIT wasn't run (nor anything after it): its transaction waits for the user's Commit. Call wait_transaction with this file.",
+            "message": "The open transaction holds the user's writes too, so your COMMIT wasn't run (nor anything after it): it waits for the user's Commit. Call wait_transaction with this file.",
             "next": "wait_transaction",
         });
     }
@@ -387,11 +392,11 @@ pub(super) async fn run_file(client: ClientId, args: &Value, t: &Target, cx: &mu
         });
         let id = file.entity_id().as_u64();
         out["transaction"] = file_transaction(txn, id);
-        // Writes that ran and left nothing open: saved at once (autocommit).
-        let wrote = out["statements"].as_array().is_some_and(|ss| {
-            ss.iter().any(|s| s["status"] == "done" && s["sql"].as_str().is_some_and(|q| jnana_db::safety::is_write(q, engine)))
+        // A statement that commits by itself (DDL) left nothing open.
+        let implicit = out["statements"].as_array().is_some_and(|ss| {
+            ss.iter().any(|s| s["status"] == "done" && s["sql"].as_str().is_some_and(|q| jnana_db::commits_implicitly(q, engine)))
         });
-        crate::agents::tools::say_autocommit(&mut out, wrote, engine);
+        crate::agents::tools::say_committed(&mut out, implicit);
         // A ROLLBACK that ran says what it undid, not its "0 rows".
         if let Some((writes, rows)) = open_before
             && let Some(ss) = out["statements"].as_array_mut()

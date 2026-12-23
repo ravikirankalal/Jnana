@@ -27,9 +27,10 @@ pub(crate) fn since_clock(stamp: &str) -> String {
 }
 
 /// What the agent hears about a transaction its run left open: nothing is
-/// saved until it ends. With Confirm commits on (`confirms`), ending it is
-/// the user's (the Commit bar), so the agent waits; otherwise it may send
-/// COMMIT or ROLLBACK itself.
+/// saved until it ends. Where the connection confirms commits (`confirms`,
+/// every connection), ending one that isn't only the agent's is the user's
+/// (the Commit bar), so the agent waits; [`agents_own_transaction`] says
+/// otherwise for its own.
 /// `uncounted` (phase 14n): the server holds writes the parser couldn't
 /// count, so `writes` is null and the message doesn't give a number.
 pub(in crate::agents) fn open_transaction(writes: usize, uncounted: bool, rows: u64, confirms: bool) -> Value {
@@ -51,7 +52,7 @@ pub(in crate::agents) fn open_transaction(writes: usize, uncounted: bool, rows: 
         format!("{} not committed yet ({} changed)", if writes == 1 { "1 write is".to_string() } else { format!("{writes} writes are") }, jnana_terminal::write_report::rows_word(rows))
     };
     let message = if confirms {
-        format!("{what}. Confirm commits is on for this connection, so the user commits or rolls back in Jnana (the Commit bar). Nothing is saved until then; don't send COMMIT yourself unless the user asks. Call wait_transaction to learn how it ended.")
+        format!("{what}. Writes wait for COMMIT here and this transaction is not only yours, so the user commits or rolls back in Jnana (the Commit bar). Nothing is saved until then; don't send COMMIT yourself unless the user asks. Call wait_transaction to learn how it ended.")
     } else {
         format!("{what}. Send COMMIT to save it or ROLLBACK to undo it.")
     };
@@ -107,7 +108,15 @@ pub(in crate::agents) fn transaction_of(key: Option<jnana_connections::SessionKe
     let txn = registry.txn(key?)?;
     let confirms = registry.profile(connection).is_some_and(|p| p.confirms_commits());
     let open = open_transaction(txn.writes.len(), txn.uncounted(), txn.rows_changed, confirms);
-    Some(if txn.aborted() { aborted_transaction(open) } else { open })
+    // A query tab's runs record who wrote: only agents' writes make it the
+    // agent's own to end.
+    let agents = key.is_some_and(|k| {
+        jnana_query::txn::Transactions::try_global(cx)
+            .and_then(|t| t.read(cx).pending(k).map(|p| !p.writers().is_empty() && p.writers().iter().all(Option::is_some)))
+            .unwrap_or(false)
+    });
+    let open = if txn.aborted() { aborted_transaction(open) } else { open };
+    Some(if agents { agents_own_transaction(open) } else { open })
 }
 
 /// The open transaction in terminal `t`, for a tool's answer: as
@@ -147,7 +156,7 @@ pub(in crate::agents) fn agents_own_transaction(mut open: Value) -> Value {
         None => "writes".to_string(),
     };
     open["message"] = json!(format!(
-        "This transaction is yours (you began it, or your write opened it with your Autocommit off), so it is yours to end ({writes}, not committed yet): send COMMIT to save it or ROLLBACK to undo it. The user isn't asked to commit it, and nothing is saved until you do; Jnana's automatic rollback of idle transactions still applies to it."
+        "This transaction is yours (you began it, or your write left it open), so it is yours to end ({writes}, not committed yet): send COMMIT to save it or ROLLBACK to undo it. The user isn't asked to commit it, and nothing is saved until you do; Jnana's automatic rollback of idle transactions still applies to it."
     ));
     open["next"] = json!("COMMIT");
     open

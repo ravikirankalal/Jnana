@@ -39,7 +39,7 @@ fn a_terminal_that_cannot_run_answers_not_run(cx: &mut TestAppContext) {
     let (state, transaction) = cx.update(|cx| jnana::agents::run_state_for_test(&terminal, cx));
     assert_eq!(state["state"], "connected", "{state}");
     assert_eq!(state["read_only"], false, "{state}");
-    assert!(state["autocommit"].is_boolean(), "{state}");
+    assert!(state.get("autocommit").is_none(), "there is no autocommit: {state}");
     assert_eq!(transaction["open"], false, "{transaction}");
     for (link, word, status) in [
         (LinkState::Lost, "lost", "not_connected"),
@@ -74,6 +74,7 @@ fn a_file_or_table_tab_that_cannot_run_answers_not_run(cx: &mut TestAppContext) 
         cx.update(|cx| ConnectionRegistry::global(cx).update(cx, |r, cx| r.fail_for_test(id, "refused", std::time::SystemTime::now(), cx)));
         assert_eq!(cx.update(|cx| jnana::agents::tab_not_connected_for_test(tab, cx)), None, "the run connects it");
     }
+    // Production is no different: the agent's call connects it.
     cx.update(|cx| {
         let mut production = profile().clone();
         production.environment = Some(jnana_db::Environment::Production);
@@ -82,8 +83,16 @@ fn a_file_or_table_tab_that_cannot_run_answers_not_run(cx: &mut TestAppContext) 
     cx.run_until_parked();
     cx.update(|cx| ConnectionRegistry::global(cx).update(cx, |r, cx| r.fail_for_test(id, "refused", std::time::SystemTime::now(), cx)));
     for tab in [&query, &table] {
-        let answer = cx.update(|cx| jnana::agents::tab_not_connected_for_test(tab, cx)).expect("Production: the user's");
-        assert_eq!((answer["status"].as_str(), answer["needs"].as_str()), (Some("not_connected"), Some("user_connect")), "{answer}");
+        assert_eq!(cx.update(|cx| jnana::agents::tab_not_connected_for_test(tab, cx)), None, "the run connects it");
+    }
+    // A tab still held never opens its own session: it says what to do,
+    // never that only the user may.
+    for tab in [&query, &table] {
+        tab.update(cx, |t, cx| t.set_held(true, cx));
+        let answer = cx.update(|cx| jnana::agents::tab_not_connected_for_test(tab, cx)).expect("held");
+        assert_eq!(answer["status"], "not_connected", "{answer}");
+        assert!(answer.get("needs").is_none(), "{answer}");
+        assert!(answer["message"].as_str().is_some_and(|m| m.contains("call reconnect")), "{answer}");
     }
 }
 

@@ -110,10 +110,10 @@ pub fn tab_not_connected_for_test(tab: &Entity<jnana_query::QueryTab>, cx: &App)
 }
 
 /// The `connection_state` and `transaction` an answer about terminal `tab`
-/// carries for [`hold_for_test`]'s agent.
+/// carries.
 #[doc(hidden)]
 pub fn run_state_for_test(tab: &Entity<TerminalTab>, cx: &App) -> (Value, Value) {
-    (session_state::terminal_state(TEST_CLIENT, tab, cx), session_state::terminal_transaction(tab, cx))
+    (session_state::terminal_state(tab, cx), session_state::terminal_transaction(tab, cx))
 }
 
 /// The `app_state` of the first answer of [`hold_for_test`]'s agent.

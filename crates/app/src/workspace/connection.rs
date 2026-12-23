@@ -183,8 +183,8 @@ impl Workspace {
         for id in self.open_connections() {
             let Some(profile) = connections.profile(id) else { continue };
             let mut now = profile.clone();
-            // Confirm commits applies from the next statement (13 Dec: the
-            // prompt's Autocommit checkbox), so it never asks to reconnect.
+            // Confirm commits is an older setting that no longer changes
+            // anything, so it never asks to reconnect.
             // Nor does the unused Keep results flag (phase 23).
             if let Some(then) = self.applied.get(&id) {
                 now.keep_results = then.keep_results;

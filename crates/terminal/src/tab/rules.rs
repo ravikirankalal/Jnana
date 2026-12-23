@@ -150,31 +150,18 @@ pub(super) fn waiter_name(waiter: &str, client: Option<&str>, display: Option<&s
     }
 }
 
-/// An agent's Autocommit mode from the ones set (`set`, by agent name):
-/// its own, else the connection's (`confirms`: Confirm commits on, that
-/// is Autocommit unticked).
-pub(super) fn autocommit_of(set: &HashMap<String, bool>, agent: &str, confirms: bool) -> bool {
-    set.get(agent).copied().unwrap_or(!confirms)
-}
-
-/// Why agent `agent` can't change its Autocommit mode now: its own
-/// transaction (`own`, whose it is) is open.
-pub(super) fn autocommit_refusal(own: Option<&str>, agent: &str) -> Option<String> {
-    (own == Some(agent)).then(|| "your own transaction is open here: send COMMIT or ROLLBACK first, then change Autocommit".to_string())
-}
-
 /// [`TerminalTab::agent_own_txn`] over the blocks since the transaction
 /// opened: the first one that begins it on purpose, or that wrote in it
-/// with the agent's Autocommit off (phase 19), is an agent's, and none of
-/// yours wrote in it.
+/// (every write waits for COMMIT), is an agent's, and none of yours wrote
+/// in it.
 pub(super) fn agent_began<'a>(blocks: impl Iterator<Item = &'a crate::Block> + Clone, engine: jnana_db::Engine) -> Option<String> {
     if writers(blocks.clone(), engine).1 {
         return None;
     }
     let begins = |b: &crate::Block| engine != jnana_db::Engine::Oracle && b.statements.iter().any(|s| begins_txn(s.trim()));
-    let manual = |b: &crate::Block| b.agent.as_ref().is_some_and(|a| a.manual_commit()) && b.statements.iter().any(|s| jnana_db::safety::is_write(s, engine));
+    let writes = |b: &crate::Block| b.run_by == block::RunBy::Agent && b.statements.iter().any(|s| jnana_db::safety::is_write(s, engine));
     let mut blocks = blocks;
-    let opener = blocks.find(|b| begins(b) || manual(b))?;
+    let opener = blocks.find(|b| begins(b) || writes(b))?;
     let agent = opener.agent.as_ref()?;
     (opener.run_by == block::RunBy::Agent).then(|| agent.name.clone())
 }

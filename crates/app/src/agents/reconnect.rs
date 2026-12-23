@@ -156,8 +156,8 @@ pub enum Outcome {
     /// Not run: the password was refused at `refused_at` and hasn't
     /// changed since.
     PasswordRefused { refused_at: SystemTime },
-    /// Not run: a Production connection waits for the user's Connect.
-    WaitsForConnect,
+    /// Not run: the connection needs its password, which the user gives.
+    NeedsPassword,
 }
 
 /// "16:44:51".
@@ -218,9 +218,9 @@ pub fn answer(outcome: &Outcome, name: &str) -> Res {
                 "note": note,
             })))
         }
-        Outcome::WaitsForConnect => {
-            let note = format!("Not run: {name} is Production and waits for the user's Connect. Nothing ran.");
-            Err(err(Code::NeedsUser, note.clone()).with(json!({ "status": "not_run", "reason": "waits_for_connect", "note": note })))
+        Outcome::NeedsPassword => {
+            let note = format!("Not run: {name} needs its password, which the user gives (Connect, then Enter password). Nothing ran.");
+            Err(err(Code::NeedsUser, note.clone()).with(json!({ "status": "not_run", "reason": "needs_password", "needs": "password", "note": note })))
         }
     }
 }
@@ -302,11 +302,18 @@ pub(super) async fn before_run(client: ClientId, tab: &Entity<TerminalTab>, reas
     // QA N1 (recheck 3): connected only when the terminal's own session
     // answers a round trip now; a session found lost or not answering,
     // and a terminal whose connection closed or failed, reconnect first.
-    // Still opening (just opened) or a Production terminal waiting for the
-    // user's Connect: the run says so itself.
+    // Still opening (just opened), a password to give, or a connect the
+    // user stopped: the run says so itself. A terminal waiting for Connect
+    // is connected: the agent's run asks for it.
     let (session, skip) = cx.update(|cx| {
-        let t = tab.read(cx);
-        (t.session().cloned(), t.is_opening() || t.is_held())
+        tab.update(cx, |t, cx| {
+            let password = t.session().is_none() && jnana_connections::password_prompt::needs_password(t.connection(), cx);
+            let stopped = t.stopped_by_user();
+            if !stopped {
+                t.release_for_agent(cx);
+            }
+            (t.session().cloned(), t.is_opening() || t.is_held() || stopped || password)
+        })
     });
     let reconnect_first = match session {
         Some(s) => live_pid(&s, cx).await.is_err(),
@@ -326,6 +333,50 @@ pub(super) async fn before_run(client: ClientId, tab: &Entity<TerminalTab>, reas
             Err(e)
         }
     })
+}
+
+/// Before an agent's run in a query file or table tab, or a table open, on
+/// `connection`: connects it when the call can't do that by itself, as an
+/// agent's call on any connection does (the user, 23 Dec), in plain sight
+/// (status bar, Activity). Never over a password prompt, a refused
+/// password or the keychain's. `Some`: it didn't connect, and why.
+pub(super) async fn connect_for_call(client: ClientId, connection: Uuid, reason: &str, cx: &mut AsyncApp) -> Option<super::errors::AgentError> {
+    let agent = cx.update(|cx| Hub::global(cx).read(cx).agent_label(client))?;
+    let why = if reason.trim().is_empty() { "to run its call".to_string() } else { format!("to run: {}", reason.trim()) };
+    let outcome = reconnect_connection(&agent, connection, &why, Vec::new(), cx).await;
+    let name = cx.update(|cx| name_of(connection, cx));
+    answer(&outcome, &name).err().map(|mut e| {
+        e.message = format!("Your call didn't run: {}", e.message);
+        e
+    })
+}
+
+/// [`connect_for_call`] for query or table tab `tab`, restored and waiting
+/// for Connect, on Production, or after a failed open. A tab that waited
+/// for Connect is released: the agent's call asked for it.
+pub(super) async fn connect_tab(client: ClientId, tab: &Entity<jnana_query::QueryTab>, reason: &str, cx: &mut AsyncApp) -> Option<super::errors::AgentError> {
+    let (connection, connect) = cx.update(|cx| {
+        let f = tab.read(cx);
+        let connection = f.connection(cx)?;
+        if jnana_connections::password_prompt::needs_password(connection, cx) {
+            return None;
+        }
+        let registry = ConnectionRegistry::global(cx).read(cx);
+        let production = registry.profile(connection).is_some_and(|p| p.environment == Some(jnana_db::Environment::Production));
+        let connect = !registry.is_lost(connection)
+            && !registry.waits_for_keychain(connection)
+            && match registry.status(connection) {
+                ConnStatus::Failed(_) => true,
+                ConnStatus::Idle => production || f.is_held(),
+                _ => false,
+            };
+        Some((connection, connect))
+    })?;
+    if connect && let Some(e) = connect_for_call(client, connection, reason, cx).await {
+        return Some(e);
+    }
+    cx.update(|cx| tab.update(cx, |t, cx| t.set_held(false, cx)));
+    None
 }
 
 fn name_of(connection: Uuid, cx: &App) -> String {
@@ -358,9 +409,17 @@ async fn reconnect_terminal(agent: &str, tab: &Entity<TerminalTab>, why: &str, t
         return outcome;
     }
     let lost = session;
-    cx.update(|cx| tab.update(cx, |t, cx| t.set_strip_note(None, cx)));
+    cx.update(|cx| {
+        tab.update(cx, |t, cx| {
+            t.set_strip_note(None, cx);
+            t.release_for_agent(cx);
+        })
+    });
     let early = cx.update(|cx| {
         let t = tab.read(cx);
+        if t.session().is_none() && jnana_connections::password_prompt::needs_password(connection, cx) {
+            return Some(Outcome::NeedsPassword);
+        }
         if matches!(t.offline(cx), Some(jnana_terminal::Offline::PasswordRefused)) {
             let refused_at = t.open_failed_at().or_else(|| ConnectionRegistry::global(cx).read(cx).failed_at(connection)).unwrap_or(now);
             let changed = ProfileStore::global(cx).read(cx).password_changed_at(connection);
@@ -386,6 +445,9 @@ async fn reconnect_terminal(agent: &str, tab: &Entity<TerminalTab>, why: &str, t
             });
             let sub = format!("The password was refused at {} and hasn’t changed since", jnana_ui::status::clock(at));
             record(agent, connection, Some(tab), &format!("{agent}’s reconnect: not run"), why, sub, &outcome, &name, true, cx);
+        } else if matches!(outcome, Outcome::NeedsPassword) {
+            let (title, sub) = activity_words(agent, &what, &outcome);
+            record(agent, connection, Some(tab), &title, why, sub, &outcome, &name, true, cx);
         } else {
             record(agent, connection, Some(tab), &format!("{agent}’s reconnect: not tried again yet"), why, "Called again before its retry_after · nothing ran".into(), &outcome, &name, true, cx);
         }
@@ -544,9 +606,8 @@ async fn reconnect_connection(agent: &str, id: Uuid, why: &str, lost_before: Vec
     let early = cx.update(|cx| {
         let registry = ConnectionRegistry::global(cx).read(cx);
         let status = registry.status(id);
-        let production = registry.profile(id).is_some_and(|p| p.environment == Some(jnana_db::Environment::Production));
-        if production && status == ConnStatus::Idle {
-            return Some(Outcome::WaitsForConnect);
+        if jnana_connections::password_prompt::needs_password(id, cx) {
+            return Some(Outcome::NeedsPassword);
         }
         if let ConnStatus::Failed(e) = &status
             && jnana_ui::status::is_refused_sign_in(e)
@@ -882,7 +943,7 @@ pub fn activity_words(agent: &str, what: &str, outcome: &Outcome) -> (String, St
             format!("{agent}’s reconnect: not run"),
             format!("The password was refused at {} and hasn’t changed since", jnana_ui::status::clock(*refused_at)),
         ),
-        Outcome::WaitsForConnect => (format!("{agent}’s reconnect: not run"), format!("{what} is Production and waits for your Connect")),
+        Outcome::NeedsPassword => (format!("{agent}’s reconnect: not run"), format!("{what} needs its password, which only you give")),
     }
 }
 
@@ -913,7 +974,7 @@ fn record(agent: &str, connection: Uuid, tab: Option<&Entity<TerminalTab>>, titl
 pub fn tool_list() -> Vec<Value> {
     vec![json!({
         "name": "reconnect",
-        "description": "Opens again the connection of one of your terminals (terminal; the latest you opened by default) or a connection (connection: its name or id) when it isn't connected. why is required: the user reads it in the terminal's strip and in Activity. Up to 3 attempts, 2 s then 5 s apart; the user sees each and can Stop them. Answers status connected {connection, pid, attempts, by}; or, in the error shape, not_connected {reason not_answering, detail, attempts, retry_after, note} (call again only after retry_after), stopped {by user, attempts, note}, or not_run {reason password_refused, refused_at, note}: a refused password is not tried again until the user changes it (Enter password…); you never enter or see it. run reconnects by itself, within the same limits, when your terminal's server wasn't answering.",
+        "description": "Opens again the connection of one of your terminals (terminal; the latest you opened by default) or a connection (connection: its name or id) when it isn't connected. why is required: the user reads it in the terminal's strip and in Activity. Up to 3 attempts, 2 s then 5 s apart; the user sees each and can Stop them. Answers status connected {connection, pid, attempts, by}; or, in the error shape, not_connected {reason not_answering, detail, attempts, retry_after, note} (call again only after retry_after), stopped {by user, attempts, note}, or not_run {reason password_refused, refused_at, note}: a refused password is not tried again until the user changes it (Enter password…); you never enter or see it; or not_run {reason needs_password}. It connects any connection, Production too. run reconnects by itself, within the same limits, when your terminal's server wasn't answering.",
         "inputSchema": { "type": "object", "properties": {
             "terminal": { "type": ["integer", "string"], "description": "One of your terminals (its handle like t1, id or title). Default: the latest you opened." },
             "connection": { "type": "string", "description": "A connection's name or id from list_connections, instead of a terminal." },
@@ -1037,7 +1098,7 @@ mod tests {
             Some("You stopped Claude Code’s reconnect after attempt 1 · nothing ran. Reconnect is yours.")
         );
         assert!(sub(Outcome::PasswordRefused { refused_at: later }).starts_with("The password was refused at "));
-        assert_eq!(sub(Outcome::WaitsForConnect), "Shop Proxy is Production and waits for your Connect");
+        assert_eq!(sub(Outcome::NeedsPassword), "Shop Proxy needs its password, which only you give");
         assert_eq!(gaps_words(1), "");
         assert_eq!(gaps_words(2), ", 2 s apart");
     }

@@ -32,15 +32,13 @@ pub(super) enum Approval {
     /// Not needed (a read, or access other than Ask before writes).
     NotNeeded,
     /// The user said run it: run it now, marked `how` ("approved by you",
-    /// "you typed shop-pg"); `commit`: add a COMMIT (Production that
-    /// confirms commits: one step, no Commit bar after).
+    /// "you typed shop-pg"). It never commits: the agent sends COMMIT.
     /// `kind`: the write's kind, for the answer's `by: "user_on_card"`;
     /// `always_since`: the card's Always allow was chosen, since then (live
     /// retest 5: card answers said neither). The card never carries Jnana's
     /// safety question: those never ask on an agent's statement (the user,
-    /// 16 Dec). `autocommit`: the card's Autocommit tick as the user left
-    /// it (board WC): it decided `commit`; `None` when the card had none.
-    Approved { how: String, commit: bool, kind: Option<jnana_db::AllowKind>, always_since: Option<String>, autocommit: Option<bool> },
+    /// 16 Dec).
+    Approved { how: String, kind: Option<jnana_db::AllowKind>, always_since: Option<String> },
     /// The user's Always allow for this agent's `kind` here (canvas
     /// agent-allow): it runs without a question, marked "Always allowed"
     /// (`how`), and its answer says `by: "always_allow"`. `since`: when the
@@ -209,28 +207,6 @@ pub(super) fn transaction_control(stmt: &str, engine: jnana_db::Engine) -> bool 
     }
 }
 
-/// Phase 19: whether Jnana ends the agent's allowed write with COMMIT. An
-/// agent's statements manage their own transactions: each write runs in its
-/// own and commits when it is allowed, so the agent never gets a Commit
-/// bar. Not when the agent's own SQL ends or opens one (BEGIN, COMMIT,
-/// ROLLBACK…): that is its to end. Only where a write stays open: under
-/// Confirm commits, and on Oracle, which never autocommits; elsewhere the
-/// session already commits each statement by itself.
-pub(super) fn commits_on_allow(sql: &str, engine: jnana_db::Engine, confirms_commits: bool) -> bool {
-    let own = jnana_db::sql::split_statements(sql, engine).iter().any(|s| transaction_control(s, engine));
-    !own && (confirms_commits || engine == jnana_db::Engine::Oracle)
-}
-
-/// Phase 19 (canvas WR1–WR2): whether Jnana appends its COMMIT to an
-/// agent's write that is allowed to run. An agent commits the way the user
-/// does: only under its own Autocommit (`autocommit`), where the session
-/// would leave the write open ([`commits_on_allow`]), and never inside its
-/// own transaction (`own_open`). Allow, Always allow and Read and write
-/// are permission to write, never to commit.
-pub(super) fn jnana_commits(sql: &str, engine: jnana_db::Engine, confirms_commits: bool, own_open: bool, autocommit: bool) -> bool {
-    autocommit && !own_open && commits_on_allow(sql, engine, confirms_commits)
-}
-
 /// What the agent asked for, for a card that ended without running it:
 /// the write and its kind.
 struct Asked<'a> {
@@ -280,12 +256,12 @@ pub(super) async fn approve(
     t: &Target,
     cx: &mut AsyncApp,
 ) -> Result<Approval, AgentError> {
-    let (access, confirms_commits, name) = cx.update(|cx| {
+    let (access, name) = cx.update(|cx| {
         let connection = tab.read(cx).connection();
         let profile = ConnectionRegistry::global(cx).read(cx).profile(connection).cloned();
         match profile {
-            Some(p) => (Some(super::access::access_of(&p)), p.confirms_commits(), p.display_name()),
-            None => (None, false, String::new()),
+            Some(p) => (Some(super::access::access_of(&p)), p.display_name()),
+            None => (None, String::new()),
         }
     });
     if access != Some(AgentAccess::AskWrites) {
@@ -374,24 +350,18 @@ pub(super) async fn approve(
     }
     // Nothing of the agent's runs until the user's Allow.
     // The real run (phase 19): Allow is permission to write, never to
-    // commit. Jnana commits it only under the agent's own Autocommit (where
-    // the session would leave it open); with its Autocommit off the write
-    // leaves the agent's own transaction open. While the user's transaction
-    // is open the card holds it (Allow off) until it ends. Never inside the
-    // agent's own transaction: its COMMIT ends that.
-    let commits = cx.update(|cx| {
-        let t = tab.read(cx);
-        jnana_commits(sql, engine, confirms_commits, t.agent_own_txn().is_some(), t.agent_autocommit(who.as_deref().unwrap_or_default(), cx))
-    });
+    // commit. The write leaves the agent's own transaction open and its
+    // COMMIT ends it. While the user's transaction is open the card holds
+    // it (Allow off) until it ends.
     cx.update_window(t.window, |_, window, cx| {
         tab.update(cx, |tab, cx| {
             // 16 Dec (the user): one write card, the same on Production (no
             // typed name) and for a code block (no card of its own).
             // Board AN5: in the user's terminal the card is the guest agent's.
-            // `guest` is the program: the terminal keys the agent's
-            // Autocommit by it (B2: its display name is the terminal's).
+            // `guest` is the program (B2: its display name is the
+            // terminal's).
             let guest = if tab.agent_name().is_none() { who.as_deref() } else { None };
-            tab.ask_approval(sql, reason, None, ApprovalKind::Real { commits }, None, guest, window, cx)?;
+            tab.ask_approval(sql, reason, None, ApprovalKind::Real { commits: false }, None, guest, window, cx)?;
             tab.label_approval_line(super::names::sent(args).into_iter().next(), reason, cx);
             Ok::<(), String>(())
         })
@@ -403,23 +373,8 @@ pub(super) async fn approve(
     set_state(tab, if held { AgentState::WaitingCommit(title.to_string()) } else { AgentState::WaitingOk(wanted.clone()) }, cx);
     call_user(t, &key, &format!("{agent} {} on {name}", wanted.trim_start_matches("It ")), cx);
     let answered = answer(tab, args, cx).await;
-    // Board WC/AN5: the card's Autocommit tick, as it showed when the user
-    // allowed, decides whether this write commits at once (their choice
-    // wins over the agent's mode; the answer says which applied). None: no
-    // tick (Production, read-only), the agent's rule stands.
-    let tick = cx.update(|cx| tab.read(cx).card_autocommit());
-    let commits = match tick {
-        Some(on) => cx.update(|cx| jnana_commits(sql, engine, confirms_commits, tab.read(cx).agent_own_txn().is_some(), on)),
-        None => commits,
-    };
     match answered {
-        Some(ApprovalAnswer::Run) => Ok(Approval::Approved {
-            how: "approved by you".into(),
-            commit: commits,
-            kind: write_kind,
-            always_since: None,
-            autocommit: tick,
-        }),
+        Some(ApprovalAnswer::Run) => Ok(Approval::Approved { how: "approved by you".into(), kind: write_kind, always_since: None }),
         // Canvas agent-allow: Always allow <agent>'s <kind> here (the card
         // offers it on every connection, never with Jnana's question): this
         // one runs, and from now on that kind runs without asking. Stored
@@ -432,10 +387,8 @@ pub(super) async fn approve(
             let since = cx.update(|cx| AppPrefs::global(cx).prefs().agents.allowed(&agent_name, kind).map(str::to_string));
             Ok(Approval::Approved {
                 how: format!("approved by you · Always allow {} from now on", super::allow::owned_kind(Some(&agent), kind)),
-                commit: commits,
                 kind: Some(kind),
                 always_since: Some(since.unwrap_or_else(|| chrono::Utc::now().to_rfc3339_opts(chrono::SecondsFormat::Secs, true))),
-                autocommit: tick,
             })
         }
         other => Ok(stopped(tab, other, "allow", Asked { sql, kind: write_kind }, cx)),
@@ -537,23 +490,6 @@ mod tests {
     use super::*;
 
     use jnana_db::Engine::{MySql, Oracle, Postgres};
-
-    /// Phase 19: Jnana commits an agent's allowed write only under the
-    /// agent's own Autocommit; off, the write stays in its own transaction.
-    #[test]
-    fn jnana_commits_only_under_the_agents_autocommit() {
-        let update = "UPDATE t SET a = 1 WHERE id = 1";
-        // Autocommit on: Jnana's COMMIT where the session leaves it open.
-        assert!(jnana_commits(update, Postgres, true, false, true), "Confirm commits on");
-        assert!(jnana_commits(update, Oracle, false, false, true), "Oracle never autocommits");
-        assert!(!jnana_commits(update, Postgres, false, false, true), "the session commits it by itself");
-        // Autocommit off: never, whatever let it run.
-        assert!(!jnana_commits(update, Postgres, true, false, false));
-        assert!(!jnana_commits(update, Oracle, false, false, false));
-        // Inside its own transaction its COMMIT ends it.
-        assert!(!jnana_commits(update, Postgres, true, true, true));
-        assert!(!jnana_commits("begin; update t set a = 1 where id = 1", Postgres, true, false, true), "its BEGIN");
-    }
 
     #[test]
     fn a_statement_with_no_verb_gets_no_card() {

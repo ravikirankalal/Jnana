@@ -231,13 +231,6 @@ impl TerminalTab {
 
     /// Who and where the prompt stands now, for its pills (variant D): the
     /// session's user, database and (when not the default) schema.
-    /// Whether the terminal's session commits each statement by itself:
-    /// its connection's Autocommit is ticked (Confirm commits off, and not
-    /// Production).
-    pub fn session_autocommits(&self, cx: &App) -> bool {
-        ConnectionRegistry::global(cx).read(cx).profile(self.connection).is_some_and(|p| !p.confirms_commits())
-    }
-
     pub fn block_at(&self, cx: &App) -> BlockAt {
         let state = self.prompt_state(cx);
         let schema = self.server_info(cx).map(|i| i.current_schema).unwrap_or_default();
