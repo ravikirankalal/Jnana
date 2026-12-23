@@ -361,6 +361,8 @@ struct StatementOutput {
     error: Option<String>,
     /// What the server said while it ran: notices, warnings, DBMS_OUTPUT.
     notices: Vec<jnana_db::Notice>,
+    /// The agent that ran it (`None`: the user), as its result tab marks it.
+    agent: Option<String>,
 }
 
 enum OutputBody {
@@ -537,6 +539,8 @@ pub struct QueryTab {
     log_view: Entity<log_view::LogView>,
     /// Activity is in front of the results, in the output area.
     activity_front: bool,
+    /// What the row of output tabs remembers between frames ([`output_tabs`]).
+    tab_row: output_tabs::TabRow,
     /// How many times a cancel has been asked for, counted the moment
     /// [`Self::cancel_by`] is entered. The request itself hops to a tokio
     /// thread (`jnana_ui::on_tokio`), which is outside gpui's deterministic
@@ -866,6 +870,7 @@ impl QueryTab {
             log: log::TabLog::new(cx),
             log_view,
             activity_front: false,
+            tab_row: Default::default(),
             cancel_requests: 0,
             explain_run: None,
             last_script: None,

@@ -1,7 +1,7 @@
 //! The output area's own drawing: the output bar (the row of tabs of
-//! [`super::output_tabs`], the run's status, the panel controls), the receipt with its Raw / Copy /
-//! Export commands, the Raw view, the results body and the start commands of
-//! a fresh tab.
+//! [`super::output_tabs`] and the panel controls), what the line under a
+//! result says and offers (the run's status, Raw / Copy / Export), the Raw
+//! view, the results body and the start commands of a fresh tab.
 //!
 //! Not here: the tab's `Render` composition (tab.rs), copying and exporting
 //! themselves ([`super::results_ui`]), the run itself ([`super::run`]).
@@ -10,31 +10,80 @@ use super::*;
 
 impl QueryTab {
     pub(super) fn render_output_bar(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
-        let theme = cx.theme().clone();
-        let tabs = self.result_tabs(cx);
-        // The receipt and find belong to a result: not while Activity is in
-        // front.
-        let results = !self.activity_front && self.output_kind == OutputKind::Results;
+        // The status is said under the results. With no line to say it on
+        // (Activity in front, the panel hidden) it stays on the row.
+        let status = if self.activity_front || self.panel == PanelSize::Collapsed { self.render_status(window, cx) } else { None };
+        let trailing = h_flex().gap_1().items_center().children(status).child(self.render_panel_controls(cx)).into_any_element();
+        self.result_tabs(Some(trailing), cx)
+    }
+
+    /// What the run is waiting for or doing, while it is.
+    pub(super) fn render_status(&self, window: &mut Window, cx: &mut Context<Self>) -> Option<gpui_kit::AnyElement> {
         let waiting = self.render_waiting_status(cx);
-        let status = match &self.running {
+        match &self.running {
             _ if waiting.is_some() => waiting,
             Some(running) => Some(self.render_running(running, window, cx).into_any_element()),
             None if self.explaining.is_some() => Some(
-                div().text_xs().text_color(theme.muted_foreground).child("Explaining…").into_any_element(),
+                div().text_xs().text_color(cx.theme().muted_foreground).child("Explaining…").into_any_element(),
             ),
-            None if results => self.render_receipt(cx).map(|r| r.into_any_element()),
-            None if !self.activity_front && self.output_kind == OutputKind::Plan => self.render_plan_receipt(cx).map(|r| r.into_any_element()),
             None => None,
-        };
-        tabs.trailing(
-            h_flex()
-                .gap_1()
-                .px_1p5()
-                .items_center()
-                .when(results, |this| this.child(self.results_ui.read(cx).find_bar().clone()))
-                .children(status)
-                .child(self.render_panel_controls(cx)),
-        )
+        }
+    }
+
+    /// What the line under a result says and offers besides the grid's row
+    /// count: how long it took, and at its end find, the status or the
+    /// outcome, and for rows the Edit toggle, Raw, Copy and Export.
+    pub(super) fn result_line(&mut self, window: &mut Window, cx: &mut Context<Self>) -> (Option<SharedString>, Option<gpui_kit::AnyElement>) {
+        let status = self.render_status(window, cx);
+        let theme = cx.theme().clone();
+        let find = self.results_ui.read(cx).find_bar().clone();
+        let mut end = h_flex().gap_1().items_center().child(find);
+        if let Some(status) = status {
+            return (None, Some(end.child(status).into_any_element()));
+        }
+        let Some(output) = self.outputs.get(self.selected_output) else { return (None, Some(end.into_any_element())) };
+        let mut took = Some(SharedString::from(fmt::duration(output.elapsed)));
+        match &output.body {
+            OutputBody::Rows(table) => {
+                let table = table.clone();
+                let grid = table.read(cx).delegate();
+                let n = grid.row_count();
+                // The fetch stopped at the row limit: the fetched rows, not the
+                // ones a local filter shows. The paging links say it instead
+                // when they offer more.
+                if let Some(note) = crate::table_query::limit_note(grid, self.results_ui.read(cx).shows_paging()) {
+                    end = end.child(
+                        h_flex()
+                            .px_1()
+                            .gap_1()
+                            .text_color(theme.warning)
+                            .child(Icon::new(AppIcon::Stop).xsmall())
+                            .child(SharedString::from(note)),
+                    );
+                }
+                let selected = selected_rows(table.read(cx), false).len();
+                end = end
+                    .children(self.results_ui.update(cx, |c, cx| c.render_edit_toggle(true, cx)))
+                    .child(
+                        jnana_ui::IconButton::labelled("raw-results", AppIcon::RawText, "Raw")
+                            .pressed(self.raw)
+                            .tooltip("Show raw results")
+                            .shortcut(Box::new(ToggleRawResults), Some(QUERY_CONTEXT))
+                            .on_click(cx.listener(|this, _, window, cx| this.toggle_raw(window, cx))),
+                    )
+                    .child(self.render_copy_button(n, selected, cx));
+                end = end.when(!self.is_narrow(cx), |row| row.child(self.render_export_button(cx)));
+            }
+            OutputBody::Affected(n) => {
+                let what = if *n == 1 { "row affected" } else { "rows affected" };
+                took = Some(SharedString::from(format!("{} {what} · {}", fmt::count(*n), fmt::duration(output.elapsed))));
+            }
+            OutputBody::Error => {
+                end = end.child(h_flex().px_1().gap_1().text_color(theme.danger).child(Icon::new(AppIcon::Error).xsmall()).child("Failed"));
+            }
+            OutputBody::Pending => took = None,
+        }
+        (took, Some(end.into_any_element()))
     }
 
     /// The panel's options ("⋯": where it docks), then maximize (or restore)
@@ -112,65 +161,6 @@ impl QueryTab {
     fn render_running(&self, running: &Running, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let label = running_label(running.cancelling, self.running_statement().map(|ix| ix + 1));
         div().px_1().text_size(rems(0.8)).text_color(cx.theme().muted_foreground).child(label)
-    }
-
-    /// "12 rows  1.90 ms", then for rows the Raw toggle, Copy and Export.
-    fn render_receipt(&self, cx: &mut Context<Self>) -> Option<impl IntoElement> {
-        let theme = cx.theme().clone();
-        let output = self.outputs.get(self.selected_output)?;
-        // 12 px on the 15 px base, as the mockup's receipt.
-        let small = rems(0.8);
-        let text = |value: String| div().px_1().child(value);
-        let duration = div().px_1().font_family(theme.mono_font_family.clone()).child(SharedString::from(fmt::duration(output.elapsed)));
-        let mut row = h_flex().gap_1().items_center().text_size(small).text_color(theme.muted_foreground);
-        match &output.body {
-            OutputBody::Rows(table) => {
-                let grid = table.read(cx).delegate();
-                let n = grid.row_count();
-                // The paging line under the grid counts the rows when it shows.
-                if !self.results_ui.read(cx).shows_paging() {
-                    row = row.child(text(format!("{} {}", fmt::count(n as u64), if n == 1 { "row" } else { "rows" })));
-                }
-                row = row.child(duration);
-                // The fetch stopped at the row limit: the fetched rows, not the
-                // ones a local filter shows. The paging line says it instead
-                // when it offers more.
-                if let Some(note) = crate::table_query::limit_note(grid, self.results_ui.read(cx).shows_paging()) {
-                    row = row.child(
-                        h_flex()
-                            .px_1()
-                            .gap_1()
-                            .text_color(theme.warning)
-                            .child(Icon::new(AppIcon::Stop).xsmall())
-                            .child(SharedString::from(note)),
-                    );
-                }
-                let selected = selected_rows(table.read(cx), false).len();
-                row = row
-                    // A hairline between the receipt and the commands (1 px by design).
-                    .child(div().mx_1().w(px(1.)).h(rems(1.0667)).bg(theme.border))
-                    .children(self.results_ui.update(cx, |c, cx| c.render_edit_toggle(true, cx)))
-                    .child(
-                        jnana_ui::IconButton::labelled("raw-results", AppIcon::RawText, "Raw")
-                            .pressed(self.raw)
-                            .tooltip("Show raw results")
-                            .shortcut(Box::new(ToggleRawResults), Some(QUERY_CONTEXT))
-                            .on_click(cx.listener(|this, _, window, cx| this.toggle_raw(window, cx))),
-                    )
-                    .child(self.render_copy_button(n, selected, cx));
-                row = row.when(!self.is_narrow(cx), |row| row.child(self.render_export_button(cx)));
-            }
-            OutputBody::Affected(n) => {
-                row = row.child(text(format!("{} {}", fmt::count(*n), if *n == 1 { "row affected" } else { "rows affected" }))).child(duration);
-            }
-            OutputBody::Error => {
-                row = row
-                    .child(h_flex().px_1().gap_1().text_color(theme.danger).child(Icon::new(AppIcon::Error).xsmall()).child("Failed"))
-                    .child(duration);
-            }
-            OutputBody::Pending => return None,
-        }
-        Some(row)
     }
 
     /// "Export…" and its formats.
@@ -405,7 +395,6 @@ impl QueryTab {
     }
 
     pub(super) fn render_results(&self, cx: &mut Context<Self>) -> impl IntoElement {
-        let theme = cx.theme().clone();
         let Some(output) = self.shown_output() else {
             if self.running.is_some() {
                 return loading_state("output-waiting", "Waiting for the server…").into_any_element();
@@ -415,16 +404,6 @@ impl QueryTab {
         match &output.body {
             OutputBody::Rows(table) => {
                 let at = self.right_click_at.clone();
-                let has_pins = table.read(cx).delegate().has_pins();
-                // 30 px, one line of names; two lines when types show under them.
-                // A table tab's headers: the marks' two lines, types always (DS22).
-                let header = if table.read(cx).delegate().header_marks().is_some() {
-                    rems(3.25)
-                } else if AppPrefs::global(cx).is_show_column_types() {
-                    rems(2.5)
-                } else {
-                    rems(2.)
-                };
                 div()
                     .id("results-grid")
                     .test_support()
@@ -439,18 +418,7 @@ impl QueryTab {
                     }))
                     .size_full()
                     .capture_any_mouse_down(move |e, _, _| at.set(e.position))
-                    .child(
-                        DataTable::new(table)
-                            .small()
-                            // The grid stripes its own rows (`render_tr`), so the
-                            // space under the last row stays plain.
-                            .stripe(false)
-                            .bordered(false)
-                            .header_row_height(header.to_pixels(theme.font_size))
-                            // The row numbers need no edge; pinned columns do.
-                            .fixed_cols_border(has_pins)
-                            .accessibility_label("Query results"),
-                    )
+                    .child(crate::grid_view::CachedGrid::tab(table))
                     .into_any_element()
             }
             OutputBody::Affected(n) => empty_state(

@@ -13,8 +13,14 @@ statements showed only the last result with rows.
 ## Now (board `result-activity`)
 
 - The output has a tab row: **Activity**, pinned at the left, then one tab per
-  result set of the last run, then Plan; the receipt and commands stay at the
-  right end while a result is in front.
+  result set of the last run, then Plan; the time, find, Raw, Copy and Export
+  are on the line under the result.
+- The row (board `result-tabs`, "go with option A, name tabs"): each result
+  is led by its statement number and named; rows as `500+` when the server
+  has more; marks for unsaved edits, kept rows and an agent's run; Activity
+  counts what is new and shows running or failed; hidden tabs are counted at
+  each end; ← → cross between Activity and results. A table tab's result is
+  "Rows", and its commands stay in the path row.
 - Activity reads as the Terminal tab does: one block per statement, oldest
   first, newest at the bottom; who ran it, name, reason, time, duration,
   outcome icon; the statement; the result, the client's words or the error.
@@ -59,7 +65,9 @@ statements showed only the last result with rows.
 
 The Activity tab, ⌘J and the palette's "Show activity", the lost-session
 strip's "Show in Activity", a failed or unsent run (it comes forward), and the
-failed result's words ("on its row in Activity").
+failed result's words ("on its row in Activity"). On the row: a result tab,
+← → and Enter, the counts at either end, and the tooltip; ⌘F in the grid
+opens find on the line under the results.
 
 ## QA (not yet done)
 
@@ -84,6 +92,13 @@ something inside it does, its size changes or gpui redraws the whole window
 (focus, a press on something clickable, a tooltip). While the accessibility
 tree is being read it is drawn each frame, as gpui leaves a reused view out of
 the tree. The Terminal's transcript is not cached.
+
+The results grid is cached the same way (`query/src/grid_view.rs`), wherever it
+is drawn: a query or table tab, a Terminal block, an Activity block. Its rows,
+edits, marks and columns live in its `TableState`, so **every change to the
+delegate must `cx.notify()` the table**; the preferences and the theme are
+observed. It draws one extra frame after its width changes, as the kit's header
+picks its columns from the width of the frame before.
 
 The spacer rule and the follow rule are the Terminal's own, shared
 (`ui/src/system/rows/long_log.rs`). Activity follows new blocks only when

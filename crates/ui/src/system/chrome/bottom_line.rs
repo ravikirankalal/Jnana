@@ -112,7 +112,11 @@ impl RenderOnce for BottomLine {
     fn render(self, _: &mut Window, cx: &mut App) -> impl IntoElement {
         let theme = cx.theme().clone();
         let more = !matches!(self.paging, Paging::None);
+        // In a narrow pane the words give way; the end's commands don't.
         let left = h_flex()
+            .min_w_0()
+            .overflow_hidden()
+            .whitespace_nowrap()
             .gap_1p5()
             .items_center()
             .children(self.count.map(|c| words(c).id("paging-count")))
@@ -145,7 +149,7 @@ impl RenderOnce for BottomLine {
             .border_t_1()
             .border_color(theme.border)
             .child(left)
-            .child(h_flex().items_center().children(self.end))
+            .child(h_flex().flex_none().items_center().children(self.end))
     }
 }
 

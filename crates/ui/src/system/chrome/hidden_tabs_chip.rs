@@ -3,14 +3,39 @@
 //! scrolls the strip one page toward it when clicked. Its words are the
 //! count and an arrow; its accessible name and tooltip say what it counts
 //! ("3 more tabs to the right"). Used by the tab strip and the
-//! `tabs-overflow` board (option B).
+//! `tabs-overflow` board (option B). [`hidden_tabs`] counts them for any
+//! strip from its scroll handle.
 //!
-//! Not here: counting the tabs (the strip counts them from its scroll
-//! offset and the tabs' widths), scrolling (the click handler's), and
-//! where it sits (the strip's edge). A side with nothing hidden draws no
-//! chip: the caller leaves it out.
+//! Not here: scrolling (the click handler's), when to count again (the
+//! strip's) and where the chip sits (the strip's edge). A side with nothing
+//! hidden draws no chip: the caller leaves it out.
 
-use gpui_kit::{App, ClickEvent, IntoElement, RenderOnce, SharedString, Window};
+use gpui_kit::{App, ClickEvent, IntoElement, RenderOnce, ScrollHandle, SharedString, Window, px};
+
+/// How many of a strip's `tabs` are not whole in view: `(left, right)`. A
+/// tab cut by an edge counts. From the strip's real scroll offset and the
+/// tabs' laid-out places (which are the unscrolled ones, so the offset is
+/// added), never from what was last drawn.
+pub fn hidden_tabs(scroll: &ScrollHandle, tabs: usize) -> (usize, usize) {
+    let view = scroll.bounds();
+    if view.size.width <= px(0.) {
+        return (0, 0);
+    }
+    // An offset left over from a narrower strip (the window grew, tabs
+    // closed) must not count tabs as hidden in a strip that now holds them
+    // all: it is held between the strip's start and its end.
+    let (dx, slack) = (scroll.offset().x.clamp(-scroll.max_offset().x, px(0.)), px(0.5));
+    let (mut left, mut right) = (0, 0);
+    for ix in 0..tabs {
+        let Some(tab) = scroll.bounds_for_item(ix) else { continue };
+        if tab.left() + dx < view.left() - slack {
+            left += 1;
+        } else if tab.right() + dx > view.right() + slack {
+            right += 1;
+        }
+    }
+    (left, right)
+}
 
 use crate::system::Chip;
 
@@ -79,7 +104,7 @@ mod tests {
 
     use gpui_kit::component::h_flex;
     use gpui_kit::test::TestWindowExt as _;
-    use gpui_kit::{ParentElement as _, Styled as _, TestAppContext, px};
+    use gpui_kit::{ParentElement as _, Styled as _, TestAppContext};
 
     use super::*;
     use crate::system::harness;

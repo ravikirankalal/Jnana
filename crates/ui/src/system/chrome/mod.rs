@@ -8,8 +8,7 @@
 //! (`HiddenTabsChip`) and what the strip draws while a tab is dragged
 //! (`TabDropMark`); the card that says what an action will do and offers it,
 //! in a popover or a dialog (`ActionCard`); the tab row of a tab's output,
-//! Activity pinned before the results (`ResultTabs`, and `ResultStrip`, the
-//! form proposed to replace it).
+//! Activity pinned before the results (`ResultStrip`).
 //!
 //! Not here: what a bar or panel shows (`rows/`, `agent/`), or a mark drawn
 //! on a control (`marks/`).
@@ -27,7 +26,6 @@ mod icon_button;
 mod link_button;
 mod panel_bar;
 mod result_strip;
-mod result_tabs;
 mod reveal_label;
 mod scan_strip;
 mod segmented_choice;
@@ -41,12 +39,11 @@ pub use confirm_popover::ConfirmPopover;
 pub use disclosure::Disclosure;
 pub use docked_panel::{DOCKED_CONTEXT, DOCKED_DEFAULT, DOCKED_MIN, DockedPanel, DockedSplit, docked_split};
 pub use folder_picker::{FolderPicker, FolderRow, open_folder_picker};
-pub use hidden_tabs_chip::{HiddenTabsChip, StripSide};
+pub use hidden_tabs_chip::{HiddenTabsChip, StripSide, hidden_tabs};
 pub use icon_button::{IconButton, REVEAL_INTENT};
 pub use link_button::LinkButton;
 pub use panel_bar::{PANEL_FILTER_CONTEXT, PanelBar, PanelFilter, PanelFilterField, panel_filter_button};
 pub use result_strip::{ResultItem, ResultStrip};
-pub use result_tabs::ResultTabs;
 pub use reveal_label::{REVEAL_IN, REVEAL_OUT, RevealLabel};
 pub use scan_strip::ScanStrip;
 pub use segmented_choice::SegmentedChoice;

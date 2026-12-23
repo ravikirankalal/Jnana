@@ -7,6 +7,7 @@
 //! siblings), a table tab's own layout ([`super::table_tab`]).
 
 use super::*;
+use jnana_ui::system::BottomLine;
 
 impl QueryTab {
     fn on_run_statement(&mut self, _: &RunStatement, window: &mut Window, cx: &mut Context<Self>) {
@@ -83,35 +84,55 @@ impl Render for QueryTab {
         let raw = if !front && self.output_kind == OutputKind::Results && self.raw { self.render_raw(window, cx) } else { None };
         let output = match self.output_kind {
             _ if front => self.log_element(window),
-            OutputKind::Results => match raw {
-                Some(raw) => raw,
-                None => {
-                    let body = self.render_results(cx).into_any_element();
-                    let stale = self.stale_rows();
-                    let (above, below) = self.results_ui.update(cx, |c, cx| {
-                        c.set_stale(stale);
-                        (c.render_above(cx), c.render_below(cx))
-                    });
-                    v_flex().size_full().child(above).child(div().flex_1().min_h_0().child(body)).child(below).into_any_element()
+            OutputKind::Results => {
+                // The line under the result: the grid's count and paging,
+                // then how long it took and the result's commands.
+                let (took, end) = self.result_line(window, cx);
+                match raw {
+                    Some(raw) => {
+                        let line = BottomLine::new().hint(took).end(end);
+                        v_flex().size_full().child(div().flex_1().min_h_0().child(raw)).child(line).into_any_element()
+                    }
+                    None => {
+                        let body = self.render_results(cx).into_any_element();
+                        let stale = self.stale_rows();
+                        let (above, below) = self.results_ui.update(cx, |c, cx| {
+                            c.set_stale(stale);
+                            (c.render_above(cx), c.render_below(took, end, cx))
+                        });
+                        v_flex().size_full().child(above).child(div().flex_1().min_h_0().child(body)).child(below).into_any_element()
+                    }
                 }
-            },
+            }
             OutputKind::Plan => match &self.plan {
-                Some(plan) if plan.show_raw => div()
-                    .id("plan-raw")
-                    .size_full()
-                    .overflow_scroll()
-                    .px_4()
-                    .py_3()
-                    .font_family(theme.mono_font_family.clone())
-                    .text_xs()
-                    .child(SelectableText::new("plan-raw-text", plan.raw.clone()))
-                    .into_any_element(),
-                Some(plan) => DataTable::new(&plan.table)
-                    .small()
-                    .stripe(true)
-                    .bordered(false)
-                    .accessibility_label("Execution plan")
-                    .into_any_element(),
+                Some(plan) => {
+                    let view = if plan.show_raw {
+                        div()
+                            .id("plan-raw")
+                            .size_full()
+                            .overflow_scroll()
+                            .px_4()
+                            .py_3()
+                            .font_family(theme.mono_font_family.clone())
+                            .text_xs()
+                            .child(SelectableText::new("plan-raw-text", plan.raw.clone()))
+                            .into_any_element()
+                    } else {
+                        DataTable::new(&plan.table)
+                            .small()
+                            .stripe(true)
+                            .bordered(false)
+                            .accessibility_label("Execution plan")
+                            .into_any_element()
+                    };
+                    let end = h_flex()
+                        .gap_2()
+                        .items_center()
+                        .children(self.render_status(window, cx))
+                        .children(self.render_plan_receipt(cx))
+                        .into_any_element();
+                    v_flex().size_full().child(div().flex_1().min_h_0().child(view)).child(BottomLine::new().end(Some(end))).into_any_element()
+                }
                 None => empty_state("plan-empty", AppIcon::Explain, jnana_ui::system::Tone::Muted, "Explain a statement to see its plan here.").into_any_element(),
             },
         };
@@ -138,8 +159,6 @@ impl Render for QueryTab {
                         .relative()
                         .flex_1()
                         .min_h_0()
-                        .border_t_1()
-                        .border_color(theme.border)
                         .children(lost_strip)
                         .children(commit_strip)
                         .child(div().flex_1().min_h_0().child(output))

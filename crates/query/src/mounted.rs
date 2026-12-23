@@ -5,13 +5,13 @@
 //! Not here: the grid's behaviour (`grid`), where it sits in a block and its
 //! bar (the screens).
 
-use gpui_kit::component::Sizable as _;
-use gpui_kit::component::table::{DataTable, TableState};
+use gpui_kit::component::table::TableState;
 use gpui_kit::{App, AppContext as _, IntoElement as _, Pixels, Window, rems};
 use jnana_db::ResultSet;
 use jnana_terminal::grid_host::MountedGrid;
 
 use crate::grid::ResultsGrid;
+use crate::grid_view::CachedGrid;
 
 /// The header and row heights a block's grid is drawn with.
 fn measures(rem: Pixels) -> (Pixels, Pixels) {
@@ -39,7 +39,7 @@ pub fn mounted_grid(rows: ResultSet, window: &mut Window, cx: &mut App) -> Mount
     // the box by it, so a wrong estimate never clips a row.
     let scroll = table.read(cx).vertical_scroll_handle.clone();
     MountedGrid::new(
-        move || DataTable::new(&table).small().stripe(false).bordered(false).header_row_height(header).accessibility_label("Result grid").into_any_element(),
+        move || CachedGrid::block(&table, header).into_any_element(),
         header,
         row,
         move || scroll.0.borrow().base_handle.max_offset().y,

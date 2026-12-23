@@ -450,7 +450,7 @@ impl QueryTab {
         match event {
             StreamEvent::Started { sql, stmt } => {
                 let statement = self.run_base.map(|base| base + stmt);
-                self.outputs.push(StatementOutput { sql, statement, engine, elapsed: Duration::ZERO, kind: None, body: OutputBody::Pending, error: None, notices: Vec::new() });
+                self.outputs.push(StatementOutput { sql, statement, engine, elapsed: Duration::ZERO, kind: None, body: OutputBody::Pending, error: None, notices: Vec::new(), agent: self.run_by.clone() });
             }
             StreamEvent::Columns { stmt, columns } => {
                 let stmt = stmt + self.stmt_offset;
@@ -660,6 +660,8 @@ impl QueryTab {
         // grid). An agent's run never moves you off the tab you are on.
         if self.run_by.is_none() {
             self.activity_front = !self.is_table_tab() && (failed || last_rows.is_none());
+            // You watched your own run: its entries are not "new".
+            self.tab_row.seen_your_run();
         }
 
         self.after_run(cx);

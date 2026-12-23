@@ -23,7 +23,7 @@ use jnana_connections::{LogEvent, StatementLog};
 use jnana_db::{ActivityEntry, Engine, Origin, TxnId};
 use jnana_terminal::grid_host::MountedGrid;
 use jnana_ui::sql_hl::Styles;
-use jnana_ui::system::{BlockCommandMenu, TxnEnding};
+use jnana_ui::system::{BlockCommandMenu, NoteTone, TxnEnding};
 
 use super::not_sent::NotSentRow;
 use super::{OutputBody, QueryTab};
@@ -392,10 +392,18 @@ impl QueryTab {
         self.sync_log(cx);
     }
 
-    /// How many statements Activity holds.
-    pub(super) fn log_count(&mut self, cx: &App) -> usize {
+    /// How many statements Activity holds, and whether any after the first
+    /// `seen` failed or was refused (what the tab row says of the ones not
+    /// looked at).
+    pub(super) fn log_count(&mut self, seen: usize, cx: &App) -> (usize, bool) {
         self.sync_log(cx);
         let show_reads = jnana_ui::AppPrefs::global(cx).is_show_internal();
-        self.log.blocks(&self.not_sent, show_reads).len()
+        let blocks = self.log.blocks(&self.not_sent, show_reads);
+        let bad = blocks.iter().skip(seen).any(|block| match block {
+            Block::Entry(e) => !e.status.is_ok(),
+            Block::Unsent { row, .. } => !matches!(row.tone, NoteTone::Info),
+            Block::Reads(_) => false,
+        });
+        (blocks.len(), bad)
     }
 }

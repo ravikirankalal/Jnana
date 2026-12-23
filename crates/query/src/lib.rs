@@ -12,6 +12,7 @@ mod file;
 mod find;
 mod formats;
 mod grid;
+mod grid_view;
 mod logic;
 mod messages;
 pub use messages::cancel_unavailable_copy;

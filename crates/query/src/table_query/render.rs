@@ -397,9 +397,10 @@ impl ResultsControls {
             .into_any_element()
     }
 
-    /// "+ Add row" under the rows in edit mode, then the paging line, which
-    /// is there whenever a grid is.
-    pub fn render_below(&mut self, cx: &mut Context<Self>) -> AnyElement {
+    /// "+ Add row" under the rows in edit mode, then the line under the
+    /// results, which is there whenever a grid is, or the tab has something
+    /// for it: `took` (how long the run took) and `end` (its commands).
+    pub fn render_below(&mut self, took: Option<SharedString>, end: Option<AnyElement>, cx: &mut Context<Self>) -> AnyElement {
         let add_row = self.editing.then(|| {
             h_flex()
                 .flex_none()
@@ -417,7 +418,7 @@ impl ResultsControls {
         let has_grid = self.grid().is_some();
         let grouped = has_grid && self.applied.group.is_some() && self.shown.as_ref().is_some_and(|s| s.from_table);
         let more = has_grid && self.shows_paging();
-        let paging = has_grid.then(|| {
+        let paging = (has_grid || took.is_some() || end.is_some()).then(|| {
             let rows = self.grid().map(|g| g.read(cx).delegate().fetched_rows()).unwrap_or(0);
             // "4 groups · double-click one to see its rows" (Q22-4).
             let count = has_grid.then(|| {
@@ -440,6 +441,10 @@ impl ResultsControls {
                 (false, Some(why)) => Some(why.hint()),
                 (false, None) => None,
             };
+            let hint = match (hint, took) {
+                (Some(hint), Some(took)) => Some(SharedString::from(format!("{hint} · {took}"))),
+                (hint, took) => hint.or(took),
+            };
             let paging = match (more, self.paging.is_some()) {
                 (false, _) => Paging::None,
                 (true, true) => Paging::Loading,
@@ -457,7 +462,7 @@ impl ResultsControls {
                     )
                 }
             };
-            BottomLine::new().count(count).hint(hint).paging(paging)
+            BottomLine::new().count(count).hint(hint).paging(paging).end(end)
         });
         let note = self.render_agent_note(cx);
         v_flex().flex_none().w_full().children(note).children(add_row).children(paging).into_any_element()

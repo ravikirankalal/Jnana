@@ -179,11 +179,9 @@ const COMPONENTS: &[(&str, &[&str])] = &[
     ("ShowAllLine::less", &["focus"]),
     ("CappedLine::new", &[]),
     ("OutputSurface::new", &["lines", "more", "copy", "said_as", "cancelled", "wide", "prose", "on_scroll"]),
-    ("ResultTabs::new", &["statements", "running", "failed", "result", "view", "trailing"]),
     // Board "result-tabs".
-    ("ResultStrip::named", &["statements", "running", "failed", "unseen", "item", "hidden", "trailing"]),
-    ("ResultStrip::numbered", &["statements", "running", "failed", "unseen", "item", "hidden", "trailing"]),
-    ("ResultItem::new", &["rows", "more", "agent", "edits", "as_of"]),
+    ("ResultStrip::named", &["statements", "running", "failed", "unseen", "item", "hidden", "scroll", "on_page", "trailing"]),
+    ("ResultItem::new", &["whole", "rows", "more", "agent", "edits", "as_of"]),
     ("ResultItem::view", &["rows"]),
 ];
 

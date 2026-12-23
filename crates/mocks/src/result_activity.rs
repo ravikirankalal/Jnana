@@ -1,7 +1,7 @@
 //! Phase 29: a tab's Activity moves from the docked panel to a tab beside
 //! the results, and reads as the Terminal tab does: one `LogBlock` per
 //! statement, oldest first, newest at the bottom, with no prompt. Activity
-//! is pinned at the left of the tab row (`ResultTabs`), one tab per result
+//! is pinned at the left of the tab row (`ResultStrip`), one tab per result
 //! set after it.
 //!
 //! Design: the Terminal tab's approved type and colours as they are; the one
@@ -18,7 +18,7 @@ use gpui_kit::{AnyElement, App, InteractiveElement as _, IntoElement, ParentElem
 use jnana_db::{Column, ResultSet};
 use jnana_query::ResultsGrid;
 use jnana_ui::AppIcon;
-use jnana_ui::system::{EmptyState, LogActor, LogBlock, MarkKind, ResultTabs, SectionHeader};
+use jnana_ui::system::{EmptyState, LogActor, LogBlock, MarkKind, ResultItem, ResultStrip, SectionHeader};
 
 use crate::{Board, EntryPoint};
 
@@ -91,7 +91,13 @@ fn activity(window: &mut Window, cx: &mut App) -> AnyElement {
     let orders = grid("ra-log-orders", ORDER_COLUMNS, ORDER_ROWS, window, cx);
     v_flex()
         .w_full()
-        .child(ResultTabs::new("ra-tabs", 0, |_, _, _| {}).statements(9).running().result("Open refunds", 3).result("Refund totals", 2))
+        .child(
+            ResultStrip::named("ra-tabs", 0, |_, _, _| {})
+                .statements(9)
+                .running()
+                .item(ResultItem::new(1, "Open refunds").rows(3))
+                .item(ResultItem::new(2, "Refund totals").rows(2)),
+        )
         .child(
             LogBlock::new("ra-reads", "")
                 .by(LogActor::Jnana)
@@ -189,9 +195,14 @@ fn activity(window: &mut Window, cx: &mut App) -> AnyElement {
 fn result(window: &mut Window, cx: &mut App) -> AnyElement {
     v_flex()
         .w_full()
-        .child(ResultTabs::new("ra-result-tabs", 2, |_, _, _| {}).statements(10).result("Open refunds", 3).result("Refund totals", 2))
+        .child(
+            ResultStrip::named("ra-result-tabs", 2, |_, _, _| {})
+                .statements(10)
+                .item(ResultItem::new(1, "Open refunds").rows(3))
+                .item(ResultItem::new(2, "Refund totals").rows(2)),
+        )
         .child(sized(grid("ra-totals", TOTAL_COLUMNS, TOTAL_ROWS, window, cx)))
-        .child(unchanged("ra-result-line", AppIcon::Table, "Bottom line (unchanged)", "2 rows. The receipt, Raw, Copy, Export and the panel controls sit at the tab row's right end, as today."))
+        .child(unchanged("ra-result-line", AppIcon::Table, "Line under the result", "2 rows, the time, Raw, Copy and Export (board result-tabs)."))
         .into_any_element()
 }
 
@@ -199,16 +210,16 @@ fn states() -> AnyElement {
     v_flex()
         .w_full()
         .gap(rems(0.6))
-        .child(ResultTabs::new("ra-quiet", 1, |_, _, _| {}).statements(9).result("Open refunds", 3))
-        .child(ResultTabs::new("ra-busy", 1, |_, _, _| {}).statements(9).running().result("Open refunds", 3))
-        .child(ResultTabs::new("ra-failed", 1, |_, _, _| {}).statements(10).failed().result("Open refunds · from 18:42", 3))
+        .child(ResultStrip::named("ra-quiet", 1, |_, _, _| {}).statements(9).item(ResultItem::new(1, "Open refunds").rows(3)))
+        .child(ResultStrip::named("ra-busy", 1, |_, _, _| {}).statements(9).running().item(ResultItem::new(1, "Open refunds").rows(3)))
+        .child(ResultStrip::named("ra-failed", 1, |_, _, _| {}).statements(10).failed().item(ResultItem::new(1, "Open refunds").rows(3).as_of("18:42")))
         .into_any_element()
 }
 
 fn table_tab(window: &mut Window, cx: &mut App) -> AnyElement {
     v_flex()
         .w_full()
-        .child(ResultTabs::new("ra-table-tabs", 1, |_, _, _| {}).statements(2).result("refunds", 3))
+        .child(ResultStrip::named("ra-table-tabs", 1, |_, _, _| {}).statements(2).item(ResultItem::new(1, "Rows").rows(3)))
         .child(unchanged("ra-table-bar", AppIcon::Filter, "Path and query bar (unchanged)", "shop.public.refunds, Views, Pills or SQL, Run"))
         .child(sized(grid("ra-table", REFUND_COLUMNS, REFUND_ROWS, window, cx)))
         .child(unchanged("ra-table-line", AppIcon::Table, "Bottom line (unchanged)", "3 rows, paging; the Activity toggle at its right end is gone"))
@@ -218,7 +229,7 @@ fn table_tab(window: &mut Window, cx: &mut App) -> AnyElement {
 fn empty() -> AnyElement {
     v_flex()
         .w_full()
-        .child(ResultTabs::new("ra-empty-tabs", 0, |_, _, _| {}))
+        .child(ResultStrip::named("ra-empty-tabs", 0, |_, _, _| {}))
         .child(
             div()
                 .w_full()

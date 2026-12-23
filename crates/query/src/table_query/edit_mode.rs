@@ -266,6 +266,8 @@ impl ResultsControls {
         let (Some(table), Some(grid)) = (self.table.clone(), self.grid()) else { return };
         let (changes, columns, keys) = grid.update(cx, |t, cx| {
             t.delegate_mut().commit_edit(cx);
+            // The grid is drawn again only for what it is told of.
+            cx.notify();
             let g = t.delegate();
             (g.edit_changes(), g.columns().to_vec(), g.edit_session().map(|s| s.key_columns().to_vec()).unwrap_or_default())
         });

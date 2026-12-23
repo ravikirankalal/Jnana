@@ -1,13 +1,56 @@
 //! Which output is in front (phase 29): Activity, one of the last run's
-//! results, or the plan; and the row of tabs that says and picks it.
+//! results, or the plan; and the row of tabs that says and picks it, with
+//! what that row remembers (its scroll, what is out of view, what of Activity
+//! has been looked at).
 //!
 //! Not here: what each shows (`log_ui`, `output_ui`), the run that decides
-//! which comes forward ([`super::run`]).
+//! which comes forward ([`super::run`]), how the row looks
+//! (`jnana_ui::system::ResultStrip`).
 
-use gpui_kit::{Context, SharedString, Window};
-use jnana_ui::system::ResultTabs;
+use std::cell::Cell;
+use std::rc::Rc;
+
+use gpui_kit::base::ElementExt as _;
+use gpui_kit::component::h_flex;
+use gpui_kit::{AnyElement, Context, ParentElement as _,ScrollHandle, SharedString, Styled as _, Window, div, point, px};
+use jnana_ui::system::{ResultItem, ResultStrip, hidden_tabs};
 
 use super::{OutputBody, OutputKind, PanelSize, QueryTab, StatementOutput};
+
+/// Characters a result tab's name keeps before it is cut in the middle.
+const NAME_CHARS: usize = 26;
+
+/// What the row of output tabs keeps between frames.
+#[derive(Default)]
+pub(super) struct TabRow {
+    /// Where the results' tabs are scrolled to.
+    scroll: ScrollHandle,
+    /// How many tabs out of view the row was last drawn with.
+    hidden: Rc<Cell<(usize, usize)>>,
+    /// The tab last brought into view, of how many.
+    revealed: Option<(usize, usize)>,
+    /// How many of Activity's blocks have been looked at.
+    seen: usize,
+    /// A run of the user's own just ended: they watched it.
+    watched: bool,
+}
+
+impl TabRow {
+    pub(super) fn seen_your_run(&mut self) {
+        self.watched = true;
+    }
+}
+
+/// A long name cut in its middle, so names that differ at either end stay
+/// apart.
+fn short(name: &str) -> Option<String> {
+    let chars: Vec<char> = name.chars().collect();
+    (chars.len() > NAME_CHARS).then(|| {
+        let head: String = chars[..16].iter().collect();
+        let tail: String = chars[chars.len() - 8..].iter().collect();
+        format!("{}…{}", head.trim_end(), tail.trim_start())
+    })
+}
 
 impl QueryTab {
     /// Activity is in front of the results.
@@ -47,33 +90,18 @@ impl QueryTab {
         cx.notify();
     }
 
-    /// The outputs that have a result tab, in order, with their names: the
-    /// ones with rows. After a failed run, the earlier rows the tab kept,
-    /// named with their time.
-    fn result_outputs(&self) -> Vec<(Option<usize>, SharedString, &StatementOutput)> {
-        let name = |output: &StatementOutput, ix: usize| -> SharedString {
-            if let Some(table) = &self.table {
-                return table.target.name().clone();
-            }
-            let at = output.statement.unwrap_or(ix);
-            match output.statement.and_then(|n| self.statements.get(n)).and_then(|s| s.name()) {
-                Some(name) => name.to_string().into(),
-                None => format!("Statement {}", at + 1).into(),
-            }
-        };
+    /// The outputs that have a result tab, in order: the ones with rows. After
+    /// a failed run, the earlier rows the tab kept.
+    fn result_outputs(&self) -> Vec<(Option<usize>, &StatementOutput)> {
         if self.stale
             && let Some(kept) = &self.kept
         {
-            let mut label = name(kept, 0).to_string();
-            if let Some(at) = &self.rows_at {
-                label = format!("{label} · from {at}");
-            }
-            return vec![(None, label.into(), kept)];
+            return vec![(None, kept)];
         }
-        self.outputs.iter().enumerate().filter(|(_, o)| matches!(o.body, OutputBody::Rows(_))).map(|(ix, o)| (Some(ix), name(o, ix), o)).collect()
+        self.outputs.iter().enumerate().filter(|(_, o)| matches!(o.body, OutputBody::Rows(_))).map(|(ix, o)| (Some(ix), o)).collect()
     }
 
-    /// The tab in front, as `ResultTabs` numbers them (0 is Activity; past
+    /// The tab in front, as `ResultStrip` numbers them (0 is Activity; past
     /// the last: none of them).
     fn selected_result_tab(&self) -> usize {
         if self.activity_front {
@@ -83,7 +111,7 @@ impl QueryTab {
         if self.output_kind == OutputKind::Plan {
             return results.len() + 1;
         }
-        results.iter().position(|(ix, ..)| ix.is_none_or(|ix| ix == self.selected_output)).map_or(usize::MAX, |at| at + 1)
+        results.iter().position(|(ix, _)| ix.is_none_or(|ix| ix == self.selected_output)).map_or(usize::MAX, |at| at + 1)
     }
 
     /// Chooses tab `n` of the row: Activity, the `n`th result, or after them
@@ -95,7 +123,7 @@ impl QueryTab {
         }
         let results = self.result_outputs();
         let count = results.len();
-        let picked = results.get(n - 1).map(|(ix, ..)| *ix);
+        let picked = results.get(n - 1).map(|(ix, _)| *ix);
         self.activity_front = false;
         self.log.find = None;
         match picked {
@@ -110,27 +138,106 @@ impl QueryTab {
         }
     }
 
-    /// The row of tabs, without what stands at its right end.
-    pub(super) fn result_tabs(&mut self, cx: &mut Context<Self>) -> ResultTabs {
-        let statements = self.log_count(cx);
-        let selected = self.selected_result_tab();
-        let me = cx.entity().downgrade();
-        let mut tabs = ResultTabs::new("output-kind", selected, move |n, window, cx| {
-            _ = me.update(cx, |this, cx| this.select_result_tab(n, window, cx));
-        })
-        .statements(statements);
-        if self.running.is_some() {
-            tabs = tabs.running();
-        } else if self.outputs.iter().any(|o| matches!(o.body, OutputBody::Error)) {
-            tabs = tabs.failed();
+    /// A count at an end of the row: one page of results that way.
+    fn page_result_tabs(&mut self, toward_end: bool, cx: &mut Context<Self>) {
+        let scroll = &self.tab_row.scroll;
+        let (page, at, max) = (scroll.bounds().size.width, scroll.offset(), scroll.max_offset().x);
+        let x = if toward_end { (at.x - page).max(-max) } else { (at.x + page).min(px(0.)) };
+        scroll.set_offset(point(x, at.y));
+        cx.notify();
+    }
+
+    /// One result's tab. `at`: its place among the run's outputs.
+    fn result_item(&self, at: usize, output: &StatementOutput, cx: &Context<Self>) -> Option<ResultItem> {
+        let OutputBody::Rows(table) = &output.body else { return None };
+        let number = output.statement.unwrap_or(at) + 1;
+        let name: SharedString = match &self.table {
+            Some(_) => "Rows".into(),
+            None => match output.statement.and_then(|n| self.statements.get(n)).and_then(|s| s.name()) {
+                Some(name) => name.to_string().into(),
+                None => format!("Statement {number}").into(),
+            },
+        };
+        let grid = table.read(cx).delegate();
+        let mut item = match short(&name) {
+            Some(cut) => ResultItem::new(number, cut).whole(name),
+            None => ResultItem::new(number, name),
         }
-        for (_, name, output) in self.result_outputs() {
-            if let OutputBody::Rows(table) = &output.body {
-                tabs = tabs.result(name, table.read(cx).delegate().row_count());
+        .rows(grid.fetched_rows());
+        if grid.truncated() {
+            item = item.more();
+        }
+        if grid.edit_session().is_some_and(|edits| edits.change_count() > 0) {
+            item = item.edits();
+        }
+        if let Some(agent) = &output.agent {
+            item = item.agent(agent.clone());
+        }
+        if self.stale
+            && let Some(at) = &self.rows_at
+        {
+            item = item.as_of(at.clone());
+        }
+        Some(item)
+    }
+
+    /// The row of tabs, with `trailing` at its right end.
+    pub(super) fn result_tabs(&mut self, trailing: Option<AnyElement>, cx: &mut Context<Self>) -> ResultStrip {
+        let (statements, bad) = self.log_count(self.tab_row.seen, cx);
+        // Looked at: Activity is in front, or the user is watching their run.
+        let looking = self.activity_front && self.panel != PanelSize::Collapsed;
+        let own_run = self.running.is_some() && self.run_by.is_none();
+        if std::mem::take(&mut self.tab_row.watched) || looking || own_run {
+            self.tab_row.seen = statements;
+        }
+        self.tab_row.seen = self.tab_row.seen.min(statements);
+        let unseen = statements - self.tab_row.seen;
+
+        let selected = self.selected_result_tab();
+        let results: Vec<ResultItem> =
+            self.result_outputs().into_iter().filter_map(|(ix, output)| self.result_item(ix.unwrap_or(0), output, cx)).collect();
+        let count = results.len() + usize::from(self.plan.is_some());
+        // A tab newly chosen, or a new set of them: bring it into view.
+        if self.tab_row.revealed != Some((selected, count)) {
+            self.tab_row.revealed = Some((selected, count));
+            if (1..=count).contains(&selected) {
+                self.tab_row.scroll.scroll_to_item(selected - 1);
             }
         }
+        let (before, after) = hidden_tabs(&self.tab_row.scroll, count);
+        self.tab_row.hidden.set((before, after));
+        // After the tabs' own layout this frame: when the counts differ from
+        // the ones drawn, draw the row again.
+        let (drawn, scroll, view) = (self.tab_row.hidden.clone(), self.tab_row.scroll.clone(), cx.entity_id());
+        let watch = div().absolute().size_0().on_prepaint(move |_, window, _| {
+            if hidden_tabs(&scroll, count) != drawn.get() {
+                window.on_next_frame(move |_, cx| cx.notify(view));
+            }
+        });
+
+        let me = cx.entity().downgrade();
+        let pager = me.clone();
+        let mut tabs = ResultStrip::named("output-kind", selected, move |n, window, cx| {
+            _ = me.update(cx, |this, cx| this.select_result_tab(n, window, cx));
+        })
+        .statements(statements)
+        .unseen(unseen)
+        .scroll(&self.tab_row.scroll)
+        .hidden(before, after)
+        .on_page(move |toward_end, _, cx| {
+            _ = pager.update(cx, |this, cx| this.page_result_tabs(toward_end, cx));
+        })
+        .trailing(h_flex().child(watch).children(trailing));
+        if self.running.is_some() {
+            tabs = tabs.running();
+        } else if (bad && unseen > 0) || self.outputs.iter().any(|o| matches!(o.body, OutputBody::Error)) {
+            tabs = tabs.failed();
+        }
+        for item in results {
+            tabs = tabs.item(item);
+        }
         if self.plan.is_some() {
-            tabs = tabs.view("Plan");
+            tabs = tabs.item(ResultItem::view("Plan"));
         }
         tabs
     }

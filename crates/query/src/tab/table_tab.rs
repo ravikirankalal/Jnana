@@ -127,7 +127,7 @@ impl QueryTab {
                 let pending = self.table_run_pending();
                 let (above, below) = self.results_ui.update(cx, |c, cx| {
                     c.set_run_pending(pending);
-                    (c.render_above(cx), c.render_below(cx))
+                    (c.render_above(cx), c.render_below(None, None, cx))
                 });
                 v_flex().size_full().child(above).child(div().flex_1().min_h_0().child(grid)).child(below).into_any_element()
             }
@@ -138,7 +138,7 @@ impl QueryTab {
             None => body,
         };
         let running = self.running.is_some();
-        let tabs = self.result_tabs(cx);
+        let tabs = self.result_tabs(None, cx);
         v_flex()
             .key_context(jnana_ui::actions::QUERY_CONTEXT)
             .size_full()

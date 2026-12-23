@@ -2185,6 +2185,73 @@ mod query_results {
         });
     }
 
+    /// A result's tab says its statement, rows and whether more wait on the
+    /// server; its Raw, Copy and Export are on the line under it, also when
+    /// the statement only changed rows.
+    #[gpui_kit::test]
+    fn the_row_names_the_result_and_its_commands_sit_under_it(cx: &mut TestAppContext) {
+        let (tab, mut vcx) = file_tab(cx);
+        let good = rows(0, "SELECT 1;", &[("?column?", "int4")], &[&[Some("1")]], true);
+        tab.update_in(&mut vcx, |t, window, cx| t.replay_run(Engine::Postgres, 1, good, window, cx));
+        settle(&tab, &mut vcx);
+        vcx.update(|window, _| {
+            assert_eq!(window.find("output-kind-value").label(), Some("Statement 1, more than 1 row selected"));
+            assert!(window.try_find("raw-results").is_some() && window.try_find("copy-results").is_some());
+        });
+
+        let write = affected(0, "UPDATE t SET a = 1 WHERE b;", 9);
+        tab.update_in(&mut vcx, |t, window, cx| {
+            t.replay_run(Engine::Postgres, 1, write, window, cx);
+            t.select_result_tab(1, window, cx);
+        });
+        settle(&tab, &mut vcx);
+        vcx.update(|window, _| {
+            assert!(window.try_find("raw-results").is_none(), "no rows to show raw or copy");
+        });
+    }
+
+    /// Forty results: the chosen one is brought into view and the ones out of
+    /// view are counted at the end they lie at.
+    #[gpui_kit::test]
+    fn many_results_scroll_to_the_chosen_one_and_count_the_rest(cx: &mut TestAppContext) {
+        let (tab, mut vcx) = file_tab(cx);
+        let many: Vec<_> = (0..40).flat_map(|n| rows(n, "SELECT 1;", &[("?column?", "int4")], &[&[Some("1")]], false)).collect();
+        tab.update_in(&mut vcx, |t, window, cx| t.replay_run(Engine::Postgres, 40, many, window, cx));
+        settle(&tab, &mut vcx);
+        vcx.update(|window, _| {
+            assert!(window.try_find("output-kind-before").is_some(), "the last one is chosen: the first are out of view");
+            assert!(window.try_find("output-kind-after").is_none());
+        });
+        tab.update_in(&mut vcx, |t, window, cx| t.select_result_tab(1, window, cx));
+        settle(&tab, &mut vcx);
+        vcx.update(|window, _| {
+            assert!(window.try_find("output-kind-after").is_some(), "now the last are");
+            assert!(window.try_find("output-kind-before").is_none());
+        });
+    }
+
+    /// What lands in Activity while a result is in front is counted as new on
+    /// its tab, and is not once Activity has been looked at.
+    #[gpui_kit::test]
+    fn the_activity_tab_counts_what_has_not_been_looked_at(cx: &mut TestAppContext) {
+        let (tab, mut vcx) = file_tab(cx);
+        let good = rows(0, "SELECT 1;", &[("?column?", "int4")], &[&[Some("1")]], false);
+        tab.update_in(&mut vcx, |t, window, cx| t.replay_run(Engine::Postgres, 1, good, window, cx));
+        settle(&tab, &mut vcx);
+        logged(&tab, &mut vcx);
+        settle(&tab, &mut vcx);
+        vcx.update(|window, _| {
+            window.find_by_label("Activity, 1 statement, 1 new");
+        });
+        tab.update_in(&mut vcx, |t, window, cx| t.select_result_tab(0, window, cx));
+        settle(&tab, &mut vcx);
+        tab.update_in(&mut vcx, |t, window, cx| t.select_result_tab(1, window, cx));
+        settle(&tab, &mut vcx);
+        vcx.update(|window, _| {
+            window.find_by_label("Activity, 1 statement");
+        });
+    }
+
     /// Draws a few frames, running what each asks for in the next.
     fn settle(tab: &Entity<QueryTab>, vcx: &mut VisualTestContext) {
         for _ in 0..4 {
@@ -2347,6 +2414,119 @@ mod query_results {
         });
     }
 
+    /// Two rows of two columns, in front as the result of a run.
+    fn with_a_result(tab: &Entity<QueryTab>, vcx: &mut VisualTestContext) {
+        tab.update_in(vcx, |t, window, cx| {
+            let data: [&[Option<&str>]; 2] = [&[Some("1"), Some("a")], &[Some("2"), Some("b")]];
+            t.replay_run(Engine::Postgres, 1, rows(0, "SELECT 1;", &[("id", "int4"), ("name", "text")], &data, false), window, cx);
+        });
+        settle(tab, vcx);
+    }
+
+    /// The grid is drawn once for what changes it: a frame provoked in
+    /// another part of the window, or typing in the tab's editor, reuses it.
+    /// Each step ends in `run_until_parked` alone: `render_frame` would
+    /// redraw everything.
+    #[gpui_kit::test]
+    fn the_result_grid_is_drawn_again_only_for_what_it_shows(cx: &mut TestAppContext) {
+        use crate::grid_view::draws;
+        setup(cx);
+        let (view, pane, mut vcx) = beside(cx, |window, cx| cx.new(|cx| QueryTab::new(None, FILE.into(), false, window, cx)).into());
+        let tab = view.downcast::<QueryTab>().ok().expect("the query tab");
+        with_a_result(&tab, &mut vcx);
+        let drawn = draws();
+        assert!(drawn > 0, "the grid is drawn by its own view");
+        let frames = pane.read_with(&vcx, |p, _| p.renders);
+        frame_beside(&pane, &mut vcx);
+        frame_beside(&pane, &mut vcx);
+        assert!(pane.read_with(&vcx, |p, _| p.renders) > frames, "the window drew again");
+        tab.update(&mut vcx, |_, cx| cx.notify());
+        vcx.run_until_parked();
+        assert_eq!(draws(), drawn, "neither a frame beside the tab nor the tab's notify draws the grid");
+
+        focus_editor(&tab, &mut vcx);
+        // The first key after the pointer redraws the whole window (gpui).
+        vcx.simulate_input("x");
+        settle(&tab, &mut vcx);
+        let drawn = draws();
+        let text = tab.read_with(&vcx, |t, cx| t.sql(cx));
+        vcx.simulate_input("select 2");
+        vcx.simulate_keystrokes("left left up");
+        vcx.run_until_parked();
+        assert_ne!(tab.read_with(&vcx, |t, cx| t.sql(cx)), text, "the editor took the typing");
+        assert_eq!(draws(), drawn, "typing and the cursor don't draw the grid");
+
+        let table = tab.read_with(&vcx, |t, _| t.shown_results()).expect("the result's grid");
+        let draws_again = |what: &str, vcx: &mut VisualTestContext, change: &dyn Fn(&mut VisualTestContext)| {
+            let before = draws();
+            change(vcx);
+            vcx.run_until_parked();
+            assert!(draws() > before, "{what} draws the grid");
+        };
+        draws_again("a change to its rows' marks", &mut vcx, &|vcx| {
+            table.update(vcx, |t, cx| {
+                t.delegate_mut().set_marked(&[1]);
+                cx.notify();
+            });
+        });
+        draws_again("a selected cell", &mut vcx, &|vcx| {
+            table.update(vcx, |t, cx| t.set_selected_cell(1, 1, cx));
+        });
+        draws_again("a preference", &mut vcx, &|vcx| {
+            vcx.update(|_, cx| jnana_ui::AppPrefs::update(cx, |p| p.show_column_types = !p.show_column_types));
+        });
+        draws_again("the theme", &mut vcx, &|vcx| {
+            vcx.update(|_, cx| {
+                let _ = cx.global_mut::<gpui_kit::component::Theme>();
+            });
+        });
+    }
+
+    /// A Terminal block's grid is reused too, when only something beside the
+    /// Terminal changes (its transcript itself is not cached).
+    #[gpui_kit::test]
+    fn a_frame_provoked_elsewhere_does_not_draw_a_terminal_blocks_grid_again(cx: &mut TestAppContext) {
+        use jnana_db::{Gated, Outcome, ResultSet, StatementResult};
+        use jnana_terminal::TerminalTab;
+        setup(cx);
+        cx.executor().allow_parking();
+        cx.update(|cx| {
+            jnana_terminal::init(cx);
+            jnana_terminal::grid_host::ResultGridFactory::new(crate::mounted_grid).install(cx);
+        });
+        let (view, pane, mut vcx) = beside(cx, |window, cx| cx.new(|cx| TerminalTab::new(Uuid::new_v4(), Uuid::new_v4(), true, window, cx)).into());
+        let terminal = view.downcast::<TerminalTab>().ok().expect("the terminal");
+        terminal.update(&mut vcx, |t, _| {
+            t.simulate(std::rc::Rc::new(|text: &str| {
+                let result = ResultSet { columns: vec![jnana_db::Column::new("id", "int4")], cells: vec![Some("1".into())], truncated: false };
+                Some(Gated::Ran(StatementResult {
+                    sql: text.into(),
+                    outcome: Outcome::Rows(result),
+                    elapsed: Duration::ZERO,
+                    error_kind: None,
+                    note: None,
+                    kind: jnana_db::StatementKind::Read,
+                    warnings: 0,
+                    sent: None,
+                }))
+            }))
+        });
+        terminal.update_in(&mut vcx, |t, window, cx| t.submit("select 1;", window, cx));
+        vcx.run_until_parked();
+        for _ in 0..10 {
+            vcx.update(|window, cx| {
+                window.render_frame(cx);
+                window.simulate_next_frame(cx);
+            });
+            vcx.run_until_parked();
+        }
+        let drawn = crate::grid_view::draws();
+        assert!(drawn > 0, "the block's grid is drawn by its own view");
+        frame_beside(&pane, &mut vcx);
+        frame_beside(&pane, &mut vcx);
+        assert_eq!(crate::grid_view::draws(), drawn, "and reused");
+    }
+
     /// Not a pin: what a frame costs with a long Activity, beside it and in
     /// it, with a result in front, and in the Terminal with as much behind
     /// it. No real text shaping or GPU here, so compare, don't quote.
@@ -2416,6 +2596,16 @@ mod query_results {
             });
             settle(&tab, &mut vcx);
             timed("result in front, a frame beside the tab", &mut vcx, |vcx| frame_beside(&pane, vcx));
+            focus_editor(&tab, &mut vcx);
+            // The first key after the pointer redraws the whole window.
+            vcx.simulate_input("x");
+            settle(&tab, &mut vcx);
+            let before = crate::grid_view::draws();
+            timed("result in front, a key in the editor", &mut vcx, |vcx| {
+                vcx.simulate_input("a");
+                vcx.run_until_parked();
+            });
+            eprintln!("  the grid drawn {} times in {FRAMES} keys", crate::grid_view::draws() - before);
             tab.update_in(&mut vcx, |t, window, cx| t.show_activity(window, cx));
             // Older blocks are measured over several frames.
             for _ in 0..10 {
