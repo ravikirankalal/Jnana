@@ -33,12 +33,12 @@ Pick the tab that fits; the user watches it. \
 Table tab (open_table): one table's data, to look at and edit. \
 Query tab (open_file): queries kept in a file, to explore, change data or write a migration, saved and run again. \
 Terminal tab (open_terminal, then run): live debugging with the user, for queries you won't need back. \
-codemode.describe(\"table tab\"), (\"query tab\") and (\"terminal tab\") say more.\n\
+codemode.describe(\"table tab\"), (\"query tab\") and (\"terminal tab\") say more. A table tab may be mid-edit: read tab_state; tab_changed means look again.\n\
 Writes: your access is the same on every connection, Production too (ask_writes, or read_only where the user marked it: writes refused), and you may work in any terminal, the user's included, under one set of rules. \
 Reads run at once; each write waits for the user's Allow or Deny on one write card (approved, declined, no_answer), and Always allow lets later ones run unasked. \
 Jnana's safety questions never stop your statements: the card or Always allow decides. \
 PL/SQL blocks, DO blocks and procedure calls are writes too. \
-There is no autocommit: every write waits for COMMIT, in your own transaction, until you send COMMIT or ROLLBACK. You never ask to commit: the Allow covers it (DDL on MySQL and Oracle saves at once). \
+There is no autocommit: every write waits for COMMIT, in your own transaction, until you send COMMIT or ROLLBACK (table tab: table_commit, table_rollback). You never ask to commit: the Allow covers it (DDL on MySQL and Oracle saves at once). \
 Only when you want the user to run a statement themselves, use ask_to_run.\n\
 Always give reason: the user reads it. Name your queries (name): short, sentence case; Jnana writes it above the query, and names those you leave out (named_by: jnana).\n\
 While the user is deciding (a card, a dialog, Preferences) your calls are held; past wait_ms they answer needs_user and nothing ran. not_connected or reconnecting: nothing was sent. stop is never held. Read connection_state and transaction on each answer.\n\

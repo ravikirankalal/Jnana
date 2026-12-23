@@ -82,6 +82,8 @@ pub(super) fn removed_dry_run(tool: &str, args: &Value) -> Option<AgentError> {
         Some(bad_args("autocommit", NO_AUTOCOMMIT))
     } else if tool == "dry_run" {
         Some(bad_args("tool", DRY_RUN_REMOVED))
+    } else if tool == "table_review" {
+        Some(bad_args("tool", super::table_end::REVIEW_REMOVED))
     } else if args.get("dry_run").is_some_and(|v| !v.is_null()) || in_steps {
         Some(bad_args("dry_run", DRY_RUN_REMOVED))
     } else {
@@ -93,7 +95,7 @@ pub(super) fn removed_dry_run(tool: &str, args: &Value) -> Option<AgentError> {
 /// a removed one (`dry_run`, `set_autocommit`), which still answers why it
 /// is gone.
 pub fn is_tool(name: &str) -> bool {
-    matches!(name, "dry_run" | "set_autocommit") || TOOLS.contains(&name) || super::code::TOOLS.contains(&name) || super::identity::TOOLS.contains(&name) || super::collab_tools::TOOLS.contains(&name) || super::object_tools::TOOLS.contains(&name) || super::file_tools::TOOLS.contains(&name) || super::result_tools::TOOLS.contains(&name) || super::table_tools::TOOLS.contains(&name) || super::wait_tools::TOOLS.contains(&name) || super::check_tools::TOOLS.contains(&name) || super::catalog_tools::TOOLS.contains(&name) || super::reconnect::TOOLS.contains(&name)
+    matches!(name, "dry_run" | "set_autocommit" | "table_review") || TOOLS.contains(&name) || super::code::TOOLS.contains(&name) || super::identity::TOOLS.contains(&name) || super::collab_tools::TOOLS.contains(&name) || super::object_tools::TOOLS.contains(&name) || super::file_tools::TOOLS.contains(&name) || super::result_tools::TOOLS.contains(&name) || super::table_tools::TOOLS.contains(&name) || super::wait_tools::TOOLS.contains(&name) || super::check_tools::TOOLS.contains(&name) || super::catalog_tools::TOOLS.contains(&name) || super::reconnect::TOOLS.contains(&name)
 }
 
 const OPEN_TIMEOUT: Duration = Duration::from_secs(30);
@@ -366,6 +368,12 @@ async fn run_tool_now(client: ClientId, tool: &str, args: &Value, t: &Target, cx
             }))
         }
         "stop" => {
+            // A table edit of its under way stops too: with no terminal
+            // named, that is the whole of it.
+            let table = cx.update(|cx| super::table_tools::stop(client, cx));
+            if table && args.get("terminal").is_none_or(Value::is_null) {
+                return Ok(json!({ "stopped": true, "message": "Your table edit is being stopped; its call says what became of it." }));
+            }
             let tab = cx.update(|cx| own_terminal(client, args, cx))?;
             // Phase 23: the stop is the agent's, by its registered name
             // ("Stopped by LedgerBot"), never the user's and never the

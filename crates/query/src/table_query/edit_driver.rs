@@ -17,7 +17,7 @@ use std::sync::Arc;
 
 use jnana_connections::SessionKey;
 use jnana_db::sql::{EditColumn, EditPlan, RowChange};
-use jnana_db::{AppliedEdits, EditFailure, EditFailureKind, TxnId, UserSession};
+use jnana_db::{AppliedEdits, EditBy, EditFailure, EditFailureKind, TxnId, UserSession};
 use jnana_ui::system::EditLook;
 
 use super::edit_db::{Call, EditDb, Reply, SessionDb, settle};
@@ -61,6 +61,8 @@ pub(super) struct Driver {
     pub(super) after: Option<(gpui_kit::AnyWindowHandle, After)>,
     /// The stand-in for the session (headless tests).
     pub(super) stand_in: Option<Arc<dyn EditDb>>,
+    /// An agent's card, and who asked to end the transaction.
+    pub(super) agent: super::agent::AgentWork,
 }
 
 /// Where a step is sent.
@@ -117,7 +119,7 @@ impl ResultsControls {
     }
 
     /// Sends what is next, if nothing is in flight.
-    fn drive(&mut self, cx: &mut Context<Self>) {
+    pub(super) fn drive(&mut self, cx: &mut Context<Self>) {
         while !self.edits.busy {
             match self.edits.journal.take_step() {
                 Some(Step::Run { action, changes }) => self.send_run(action, changes, cx),
@@ -201,7 +203,8 @@ impl ResultsControls {
             }
         };
         self.tab_changed(cx);
-        let tab = Some(self.tab.entity_id().as_u64());
+        let agent = self.edits.journal.actions().iter().find(|a| a.id == action).and_then(|a| a.by.clone());
+        let by = EditBy { tab: Some(self.tab.entity_id().as_u64()), agent };
         let open = self.edits.txn.map(|t| t.id);
         cx.spawn(async move |this, cx| {
             // The lease is held until the statement has answered; the open
@@ -222,7 +225,7 @@ impl ResultsControls {
             };
             let txn = match open {
                 Some(txn) => txn,
-                None => match call(&db, db.begin(tab), cx).await {
+                None => match call(&db, db.begin(by.clone()), cx).await {
                     Ok(txn) => txn,
                     Err(failure) => {
                         _ = this.update(cx, |this, cx| this.answered(Answer::Ran(action, Err(failure)), cx));
@@ -233,7 +236,7 @@ impl ResultsControls {
             if this.update(cx, |this, cx| this.began(txn, key, db.clone(), cx)).is_err() {
                 return;
             }
-            let result = call(&db, db.run(txn, plan, action, tab), cx).await;
+            let result = call(&db, db.run(txn, plan, action, by), cx).await;
             drop(lease);
             _ = this.update(cx, |this, cx| this.answered(Answer::Ran(action, result), cx));
         })
@@ -258,13 +261,13 @@ impl ResultsControls {
             self.answered(answer, cx);
             return;
         };
-        let tab = Some(self.tab.entity_id().as_u64());
+        let by = EditBy { tab: Some(self.tab.entity_id().as_u64()), agent: self.edits.agent.ender.take() };
         self.tab_changed(cx);
         cx.spawn(async move |this, cx| {
             let answer = if commit {
-                Answer::Committed(call(&db, db.commit(open.id, tab), cx).await)
+                Answer::Committed(call(&db, db.commit(open.id, by), cx).await)
             } else {
-                Answer::RolledBack(call(&db, db.roll_back(open.id, tab), cx).await)
+                Answer::RolledBack(call(&db, db.roll_back(open.id, by), cx).await)
             };
             _ = this.update(cx, |this, cx| this.answered(answer, cx));
         })
@@ -274,8 +277,8 @@ impl ResultsControls {
     /// Rolls back the open transaction without waiting for it.
     fn undo_open(&mut self, cx: &mut Context<Self>) {
         let (Some(open), Some(db)) = (self.edits.txn.take(), self.edits.db.take()) else { return };
-        let tab = Some(self.tab.entity_id().as_u64());
-        cx.spawn(async move |_, cx| _ = call(&db, db.roll_back(open.id, tab), cx).await).detach();
+        let by = EditBy::from(Some(self.tab.entity_id().as_u64()));
+        cx.spawn(async move |_, cx| _ = call(&db, db.roll_back(open.id, by), cx).await).detach();
     }
 
     /// Cancels the edit statement running on the server.
@@ -442,6 +445,7 @@ impl ResultsControls {
     pub fn commit_edits(&mut self, cx: &mut Context<Self>) {
         self.close_cell(cx);
         self.edits.guard_open = false;
+        self.edits.agent.ender = None;
         if self.edits.journal.ask_commit() {
             self.drive(cx);
         }
@@ -454,6 +458,7 @@ impl ResultsControls {
             grid.update(cx, |t, _| t.delegate_mut().cancel_edit());
         }
         self.take_typed(cx);
+        self.edits.agent.ender = None;
         self.edits.journal.ask_rollback();
         if self.edits.busy && !self.edits.journal.is_committing() {
             self.edits.stop_asked = true;

@@ -11,7 +11,7 @@ use std::pin::Pin;
 use std::sync::Arc;
 
 use jnana_db::sql::EditPlan;
-use jnana_db::{AppliedEdits, EditFailure, EditFailureKind, TxnId, UserSession};
+use jnana_db::{AppliedEdits, EditBy, EditFailure, EditFailureKind, TxnId, UserSession};
 
 use super::journal::{ActionId, Journal, Key, Stop, StopCause};
 
@@ -20,10 +20,10 @@ pub(crate) type Call<T> = Pin<Box<dyn Future<Output = Result<T, EditFailure>> + 
 /// An edit transaction on one query connection. `savepoint` is the action's
 /// number.
 pub(crate) trait EditDb: Send + Sync + 'static {
-    fn begin(&self, tab: Option<u64>) -> Call<TxnId>;
-    fn run(&self, txn: TxnId, plan: EditPlan, savepoint: ActionId, tab: Option<u64>) -> Call<AppliedEdits>;
-    fn commit(&self, txn: TxnId, tab: Option<u64>) -> Call<()>;
-    fn roll_back(&self, txn: TxnId, tab: Option<u64>) -> Call<()>;
+    fn begin(&self, by: EditBy) -> Call<TxnId>;
+    fn run(&self, txn: TxnId, plan: EditPlan, savepoint: ActionId, by: EditBy) -> Call<AppliedEdits>;
+    fn commit(&self, txn: TxnId, by: EditBy) -> Call<()>;
+    fn roll_back(&self, txn: TxnId, by: EditBy) -> Call<()>;
     /// Cancels the edit statement running in `txn`; it then fails.
     fn stop(&self, txn: TxnId) -> Call<()>;
     /// Whether its futures need the database runtime (a stand-in's don't).
@@ -36,24 +36,24 @@ pub(crate) trait EditDb: Send + Sync + 'static {
 pub(crate) struct SessionDb(pub Arc<UserSession>);
 
 impl EditDb for SessionDb {
-    fn begin(&self, tab: Option<u64>) -> Call<TxnId> {
+    fn begin(&self, by: EditBy) -> Call<TxnId> {
         let session = self.0.clone();
-        Box::pin(async move { session.begin_edits(tab).await })
+        Box::pin(async move { session.begin_edits(by).await })
     }
 
-    fn run(&self, txn: TxnId, plan: EditPlan, savepoint: ActionId, tab: Option<u64>) -> Call<AppliedEdits> {
+    fn run(&self, txn: TxnId, plan: EditPlan, savepoint: ActionId, by: EditBy) -> Call<AppliedEdits> {
         let session = self.0.clone();
-        Box::pin(async move { session.run_edits(txn, &plan, Some(savepoint), tab).await })
+        Box::pin(async move { session.run_edits(txn, &plan, Some(savepoint), by).await })
     }
 
-    fn commit(&self, txn: TxnId, tab: Option<u64>) -> Call<()> {
+    fn commit(&self, txn: TxnId, by: EditBy) -> Call<()> {
         let session = self.0.clone();
-        Box::pin(async move { session.commit_edits(txn, tab).await })
+        Box::pin(async move { session.commit_edits(txn, by).await })
     }
 
-    fn roll_back(&self, txn: TxnId, tab: Option<u64>) -> Call<()> {
+    fn roll_back(&self, txn: TxnId, by: EditBy) -> Call<()> {
         let session = self.0.clone();
-        Box::pin(async move { session.roll_back_edits(txn, tab).await })
+        Box::pin(async move { session.roll_back_edits(txn, by).await })
     }
 
     fn stop(&self, txn: TxnId) -> Call<()> {

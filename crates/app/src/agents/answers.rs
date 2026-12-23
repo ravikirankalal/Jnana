@@ -65,7 +65,7 @@ pub(super) fn schema(tool: &str) -> Option<Value> {
     let row = json!({ "type": ["integer", "string", "null"] });
     let pending = list(exact(
         &[
-            ("kind", words(&["update"])),
+            ("kind", words(&["update", "delete", "insert"])),
             ("row", row),
             ("column", text.clone()),
             ("old", text.clone()),
@@ -75,6 +75,24 @@ pub(super) fn schema(tool: &str) -> Option<Value> {
         ],
         &[],
     ));
+    // Key values are text or null.
+    let keyed = json!({ "type": "object", "additionalProperties": { "type": ["string", "null"] } });
+    let listed = list(exact(&[("key", keyed.clone()), ("by", string.clone())], &[("row", int.clone())]));
+    // What a table tab is told as: only the version is always there.
+    let tab_state = exact(
+        &[("state_version", string.clone())],
+        &[
+            ("held_by", string.clone()),
+            ("production", boolean.clone()),
+            ("edit_mode", boolean.clone()),
+            ("uncommitted", object(&[("rows", listed.clone())], &[("update", any.clone()), ("delete", any.clone()), ("insert", any.clone()), ("more", int.clone())])),
+            ("not_run", object(&[("count", int.clone()), ("rows", listed)], &[("because", words(&["failed", "idle", "disconnected", "deadlock", "commit_unknown"])), ("more", int.clone())])),
+            ("running", words(&["edit", "query", "load"])),
+            ("query", any.clone()),
+        ],
+    );
+    let transaction = exact(&[("open", boolean.clone())], &[("changes", any.clone()), ("waits_for_user", boolean.clone()), ("next", words(&["table_commit", "wait_transaction"]))]);
+    let changed = list(exact(&[("id", string.clone()), ("kind", words(&["update"])), ("row", int.clone()), ("key", keyed), ("before", any.clone()), ("after", any.clone())], &[]));
     let after_save = exact(
         &[],
         &[
@@ -99,10 +117,10 @@ pub(super) fn schema(tool: &str) -> Option<Value> {
         ("keys", strings.clone()),
         ("not_null", list(boolean.clone())),
         ("offset", int.clone()),
-        ("pending", list(boolean.clone())),
+        ("uncommitted", list(boolean.clone())),
         ("empty", text.clone()),
-        ("unsaved_changes", int.clone()),
-        ("pending_changes", pending),
+        ("uncommitted_changes", pending.clone()),
+        ("tab_state", tab_state.clone()),
         ("more_in_tab", boolean.clone()),
         ("next_offset", int.clone()),
         ("limit", maybe_int.clone()),
@@ -111,7 +129,7 @@ pub(super) fn schema(tool: &str) -> Option<Value> {
         ("still_loading", boolean.clone()),
         ("stopped_early", boolean.clone()),
         ("rows_match_sql", boolean.clone()),
-        ("after_save", after_save),
+        ("after_edit", after_save),
         ("note", string.clone()),
         ("step", int.clone()),
     ];
@@ -123,11 +141,19 @@ pub(super) fn schema(tool: &str) -> Option<Value> {
         "table_read" => exact(&rows, &[&paging[..], &[("connection_status", string.clone())]].concat()),
         // Also while its query still runs, or failed: then no rows.
         "table_query" => exact(&[], &[&rows[..], &paging[..], &[("status", words(&["running", "failed"])), message]].concat()),
-        "table_mark" => exact(&[step, ("marked", int.clone())], &[]),
-        // Being rebuilt: these only refuse.
-        "table_edit" | "table_review" => exact(&[], &[]),
+        "table_mark" => exact(&[step, ("marked", int.clone())], &[("tab_state", tab_state.clone())]),
+        // Not connected answers as any call does, so only the status is
+        // always there.
+        "table_edit" => object(
+            &[("status", words(&["ran", "declined", "no_answer", "failed", "not_run", "not_connected", "reconnecting"]))],
+            &[step, message, ("transaction", transaction.clone()), ("tab_state", tab_state.clone()), ("changes", changed), ("failed", any.clone()), ("rolled_back", boolean.clone()), ("undone", pending), ("not_run", list(any.clone()))],
+        ),
+        "table_commit" | "table_rollback" => object(
+            &[("status", words(&["committed", "rolled_back", "commit_failed", "unknown", "not_run"]))],
+            &[step, message, ("transaction", transaction), ("tab_state", tab_state.clone()), ("rolled_back", boolean.clone()), ("waits_for_user", boolean.clone()), ("next", string.clone())],
+        ),
         "open_table" => exact(
-            &[step, ("handle", text.clone()), ("file", int.clone()), ("table", string.clone()), ("rows", maybe_int.clone())],
+            &[step, ("handle", text.clone()), ("file", int.clone()), ("table", string.clone()), ("rows", maybe_int.clone()), ("tab_state", tab_state)],
             &[("truncated", boolean.clone()), ("columns", strings.clone()), message],
         ),
         "open_file" => object(&file, &[step, ("title", string.clone()), ("created", boolean.clone()), ("lines", int.clone()), ("statements", int.clone()), ("text", string.clone()), ("version", any.clone()), ("queries", list(any.clone()))]),
@@ -149,7 +175,7 @@ pub(super) fn schema(tool: &str) -> Option<Value> {
         ),
         "ask_to_run" => object(&[], &[status, step, message, ("sql", string.clone()), ("edited", boolean.clone()), ("block", any.clone()), ("request", string.clone()), ("not_run", list(any.clone()))]),
         "stop" => object(&[], &[("stopped", boolean.clone()), ("block", any.clone()), ("status", any.clone()), ("rows_changed", maybe_int.clone()), ("elapsed_ms", maybe_int.clone()), ("server_ms", maybe_int), message, ("next", string.clone()), ("cancelled_requests", strings), ("withdrawn_from_prompt", boolean)]),
-        "wait_transaction" => object(&[], &[status, message, ("request", string.clone())]),
+        "wait_transaction" => object(&[], &[status, message, ("request", string.clone()), ("tab_state", any.clone())]),
         "close_terminal" => object(&[], &[step, status, message]),
         _ => return None,
     })

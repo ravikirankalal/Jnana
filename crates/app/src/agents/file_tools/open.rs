@@ -136,6 +136,7 @@ pub(super) async fn open_table(client: ClientId, args: &Value, t: &Target, cx: &
             out["message"] = json!("The table's tab is open; its rows haven't shown yet. table_read reads them.");
         }
     }
+    out["tab_state"] = cx.update(|cx| crate::agents::table_tools::state_json(client, &file, cx));
     Ok(out)
 }
 

@@ -206,7 +206,8 @@ Every error is one shape, the JSON text of the MCP error result (`isError: true`
 | `db_error` | The database refused a statement or a catalog read. The message is the database's own line (such as "ORA-03405: …"), not the client's wrapper ("ERROR at line N:") |
 | `no_file` | No file open, or the file handle is unknown |
 | `user_prompt_open` | One of Jnana's questions is open and waits for the user (see Blocking confirmations); the answer has `prompt`, `request` and `next` |
-| `unsaved_changes` | A file has changes the user hasn't saved (`delete_file`), or a table tab has uncommitted changes (`table_query`) |
+| `unsaved_changes` | A file has changes the user hasn't saved (`delete_file`), a table tab has uncommitted changes (`table_query`), or the user's values or typing stand in the way (`table_edit`) |
+| `tab_changed` | The table tab changed since the agent looked; nothing was run (`tab_state`, `changed_since`) |
 
 `bad_args` also covers a name that breaks the naming rule, and a second `register` with another name.
 
@@ -371,11 +372,13 @@ Each answer carries `writes`, `rows_changed` and `ended_by` (`user`, `agent` or 
 - **`check` on Oracle.** A statement with LIMIT gets a note: Jnana runs it as FETCH FIRST n ROWS ONLY (with OFFSET m ROWS when there is an offset), and the block says `ran_as`.
 - **`describe`.** A column's `default` is JSON `null` for a NULL default, and the key is left out when there is none.
 - **Query-tab confirmations.** A file or query tab's question is read through the tab's own `confirming()` and `confirm_answer`, not by parsing text, so the agent's `confirmation` and `not_run` match what the user saw.
-- **`table_query`** is refused with `unsaved_changes` while the grid has uncommitted changes; the tab itself asks the user to Commit, Roll back or keep editing before it re-queries.
+- **`table_query`** is refused with `unsaved_changes` while the grid has uncommitted changes, anyone's: commit or roll back your own, or wait for the user.
 - **A table tab has no SQL editor (phase 22).** Editing its text is refused with "A table tab has no SQL editor: its query is the table query bar's. Open a query tab to write SQL."; use `table_query` for the table query, or a query tab for your own SQL. Every run an agent makes in a table tab (`table_query`, paging, Load all and its count) is tagged with that tab and appears, as the agent's, in the tab's own Activity (the toggle at the end of its paging line) as well as in the global one.
-- **`table_read`** shows the SQL, the user's uncommitted changes, each column's type, the keys and NOT NULL flags and the paging fields (`returned`, `shown`, `more_in_tab`, `next_offset`, `limit_reached`, `more_on_server`). Cell values are all text (`"3"`, `"true"`) or null. `more_on_server` comes from what the tab knows (false once Load all has fetched everything). Each of `pending_changes` is one cell: `row`, `column`, `old`, `new`, `by: "user"` and `state`: `ran` (in the user's open transaction, not committed), `running`, or `not_run` (kept after a rollback, in no transaction).
-- **`table_edit` and `table_review` run nothing** while table editing by agents is being rebuilt (docs/PHASE32.md): both answer `bad_args` saying so. `table_review` no longer exists as a screen.
-- **After the user's edits,** `after_save` (`message`, `no_longer_match`, `may_be_out_of_order`, `not_found`, `shows_typed_values`, `cannot_edit`), with `rows_match_sql: false` when `message` is there, says which rows are not what `sql` would return now.
+- **`table_read`** shows the SQL, the user's uncommitted changes, each column's type, the keys and NOT NULL flags and the paging fields (`returned`, `shown`, `more_in_tab`, `next_offset`, `limit_reached`, `more_on_server`) and `tab_state`. Cell values are all text (`"3"`, `"true"`) or null. `more_on_server` comes from what the tab knows (false once Load all has fetched everything). Each of `uncommitted_changes` is one change: `kind`, `row`, `column`, `old`, `new`, `by` (`you`, `user` or another agent's name) and `state`: `ran` (in the open transaction, not committed), `running`, or `not_run` (kept, in no transaction).
+- **`table_edit { file, cells, reason, wait_ms?, expect_version? }`** changes cells, all of one call or none, under the terminal's rules: a write card in the tab (Deny, Allow, Always allow writes) unless Always allow already covers it, then one action at once in the tab's transaction. A row is named by `row` or `key`. The answer is `ran` (each change's `before` and the server's `after`), `declined`, `no_answer`, `not_run`, or `failed` with everything in the transaction rolled back (`undone`). While the user's changes are uncommitted the write waits, with no card. Refused, with nothing run: the user's own value, or while they are typing or have changes kept (`unsaved_changes`); a read-only connection; a table with no primary key; a row past the end or a key not shown; NULL in a NOT NULL column; an unknown column; a tab that changed since you looked (`tab_changed`). `stop` cancels it. Adding and deleting rows isn't available yet.
+- **`table_commit` and `table_rollback { file, reason }`** end the agent's own transaction, with no card. All changes its own: `committed`, `rolled_back`, `commit_failed` (rolled back) or `unknown`. Otherwise not run, `waits_for_user: true`, `next: "wait_transaction"`; `wait_transaction { file }` accepts a table tab. An agent that leaves leaves its transaction open for the user; leaving never commits. `table_review` no longer exists: a call says so and runs nothing.
+- **`tab_state`** is in every answer about a table tab and on each table tab in `list_tabs`: `state_version`, `held_by`, `production`, `edit_mode`, `uncommitted` (counts by kind and author, up to 20 rows), `not_run`, `running`, `query`. A call is stopped (`tab_changed`, with `changed_since`) only by a change since the version you were last told that touches it; typing, scrolling and Load more never do. `expect_version` overrides the remembered one. An agent never told a tab's state is refused once, with it.
+- **After edits,** `after_edit` (`message`, `no_longer_match`, `may_be_out_of_order`, `not_found`, `shows_typed_values`, `cannot_edit`), with `rows_match_sql: false` when `message` is there, says which rows are not what `sql` would return now.
 
 ### Check, then run
 
@@ -554,19 +557,24 @@ The MCP `instructions` (`agents/bridge.rs`) hold only what an agent needs first,
 <!-- guide: table tab -->
 ### Table tab
 
-**Purpose.** Looking at one single table's data. The user edits it here; an agent can't yet (being rebuilt).
+**Purpose.** Looking at one single table's data and editing it.
 
-**Common uses.** Find rows by filtering and sorting; read a record; mark rows for the user with a note. To change data, use `run` with SQL.
+**Common uses.** Find rows by filtering and sorting; read a record; mark rows for the user with a note; fix a few values. To add or delete rows, use `run` with SQL.
 
 **Another tab fits better** when the work joins tables, is SQL you want to keep (query tab), or is a quick look or a live fix while talking with the user (terminal tab).
 
-**Functions.** `open_table`, `table_query`, `table_read`, `table_mark`, `list_tabs`.
+**Functions.** `open_table`, `table_query`, `table_read`, `table_mark`, `table_edit`, `table_commit`, `table_rollback`, `list_tabs`.
+
+Every answer has `tab_state`. Read it before changing anything: the user may be editing. A call throws `tab_changed`, running nothing, when something it depends on changed since you looked; data says what. Name rows by key.
+
+`table_edit` waits for the user's Allow on a write card (unless Always allow), then runs at once in the tab's transaction; nothing is saved until you `table_commit`. A failure rolls the whole transaction back.
 
 ```js
 async () => {
   const t = await jnana.open_table({ table: "public.orders", connection: "Shop", reason: "Look at the stuck orders" });
   await jnana.table_query({ file: t.handle, filters: [{ column: "status", op: "=", value: "stuck" }] });
-  return jnana.table_mark({ file: t.handle, rows: [0], note: "Stuck since Friday: queue it again?" });
+  await jnana.table_edit({ file: t.handle, cells: [{ key: { id: 5003 }, column: "status", value: "queued" }], reason: "Queue it again" });
+  return jnana.table_commit({ file: t.handle, reason: "Keep the fix" });
 }
 ```
 <!-- /guide -->
@@ -614,9 +622,9 @@ async () => {
 
 You see every saved connection, Production too, and your access is the same on each (`access`: `ask_writes`, or `read_only` where the user marked the connection read only, and there writes are refused). Once the user allowed you, you may work on any connection and in any terminal, the user's included, under one set of rules. You run your statements in your own terminal (`open_terminal`, then `run`) or in one of the user's (`run` with its `terminal`): your reads run at once; each write you run waits for the user's Allow or Deny on one write card, the same on every connection (`check` says beforehand what a write needs): `run` answers with status `approved`, `declined` or `no_answer`. The card's Always allow lets your later writes run without asking on every connection, Production too, until the user revokes it (a read-only connection still refuses them). Jnana's safety questions (no WHERE, TRUNCATE, a statement that commits by itself, EXPLAIN ANALYZE that runs) never stop your statements: the write card or Always allow writes decides.
 
-There is no autocommit, on any engine or connection: every write waits for COMMIT. A write of yours is not committed: it stays in your own transaction (the answer says so, `next: COMMIT`) until you send COMMIT, or ROLLBACK to undo it; Jnana rolls back a transaction left idle. A write the user allows carries permission to commit it: you never ask to commit, your COMMIT or ROLLBACK of your own writes runs without a card, and a statement that commits by itself (DDL on MySQL and Oracle) is saved at once and is covered by its write's Allow. PostgreSQL statements that can't run inside a transaction (VACUUM, CREATE INDEX CONCURRENTLY, CREATE DATABASE) also take effect at once, and are refused while a transaction is open: COMMIT or ROLLBACK first. While the user has a transaction of their own open in that terminal, your write waits until they commit or roll back. PL/SQL blocks, DO blocks and procedure calls are writes too: the same card, and Always allow writes covers them.
+There is no autocommit, on any engine or connection: every write waits for COMMIT. A write of yours is not committed: it stays in your own transaction (the answer says so, `next: COMMIT`) until you send COMMIT, or ROLLBACK to undo it (in a table tab: table_commit, table_rollback); Jnana rolls back a transaction left idle. A write the user allows carries permission to commit it: you never ask to commit, your COMMIT or ROLLBACK of your own writes runs without a card, and a statement that commits by itself (DDL on MySQL and Oracle) is saved at once and is covered by its write's Allow. PostgreSQL statements that can't run inside a transaction (VACUUM, CREATE INDEX CONCURRENTLY, CREATE DATABASE) also take effect at once, and are refused while a transaction is open: COMMIT or ROLLBACK first. While the user has a transaction of their own open in that terminal or table tab, your write waits until they commit or roll back. PL/SQL blocks, DO blocks and procedure calls are writes too: the same card, and Always allow writes covers them.
 
-A transaction of your own (your BEGIN, or a write of yours) is yours to end with COMMIT or ROLLBACK (`opened_by: agent`, `next: COMMIT`). When the answer says `waits_for_user` (`next: wait_transaction`), the user commits or rolls back in Jnana: call `wait_transaction` to learn how it ended.
+A transaction of your own (your BEGIN, or a write of yours) is yours to end with COMMIT or ROLLBACK (table tab: table_commit, table_rollback) (`opened_by: agent`, `next: COMMIT`). When the answer says `waits_for_user` (`next: wait_transaction`), the user commits or rolls back in Jnana: call `wait_transaction` to learn how it ended.
 <!-- /guide -->
 
 <!-- guide: waiting -->

@@ -1,13 +1,11 @@
-//! How an agent ends its own table transaction (docs/PHASE32.md section 8):
-//! whether `table_commit` / `table_rollback` may, and what they answer.
+//! What `table_commit` / `table_rollback` answer (docs/PHASE32.md section
+//! 8).
 //!
-//! Not here: the tab's state and version (`tab_state.rs`), the transaction
-//! itself (`jnana_db`'s edit transaction).
+//! Not here: whether they may (the transaction must be all the agent's,
+//! `jnana_query`), the transaction itself (`jnana_db`).
 
 use jnana_db::{EditFailure, EditFailureKind};
 use serde_json::{Value, json};
-
-use super::tab_state::Who;
 
 /// What `table_review` answers now that it is gone.
 pub const REVIEW_REMOVED: &str = "table_review no longer exists in Jnana: table_edit runs after the write card, and table_commit or table_rollback ends your own transaction. Nothing was run.";
@@ -15,17 +13,7 @@ pub const REVIEW_REMOVED: &str = "table_review no longer exists in Jnana: table_
 const NOT_ONLY_YOURS: &str = "This transaction is not only yours, so the user commits or rolls back. Nothing was run.";
 const ENDED: &str = "The transaction had already ended, so nothing was run now. tab_state says how it stands.";
 
-/// The agent `me` ends a transaction only when every change in it is its own.
-pub fn may_end<'a>(me: &str, authors: impl IntoIterator<Item = &'a Who>) -> bool {
-    let mut any = false;
-    let all = authors.into_iter().all(|who| {
-        any = true;
-        matches!(who, Who::Agent(name) if name == me)
-    });
-    any && all
-}
-
-/// The answer when it may not.
+/// The answer when the transaction is not only the agent's.
 pub fn not_yours() -> Value {
     json!({ "status": "not_run", "message": NOT_ONLY_YOURS, "waits_for_user": true, "next": "wait_transaction" })
 }
@@ -49,14 +37,6 @@ pub fn end_answer(commit: bool, result: Result<(), &EditFailure>) -> Value {
 #[cfg(test)]
 mod tests {
     use super::*;
-
-    #[test]
-    fn only_a_transaction_all_its_own() {
-        let me = Who::Agent("Bot".into());
-        assert!(may_end("Bot", [&me, &me]));
-        assert!(!may_end("Bot", [&me, &Who::User]));
-        assert!(!may_end("Bot", []));
-    }
 
     #[test]
     fn a_commit_never_reads_as_done_when_it_was_not() {

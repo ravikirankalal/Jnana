@@ -61,7 +61,6 @@ mod object_tools;
 mod result_tools;
 mod table_tools;
 pub mod tab_state;
-pub mod table_card;
 pub mod table_end;
 mod peer;
 mod prompts;

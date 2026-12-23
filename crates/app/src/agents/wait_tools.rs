@@ -492,6 +492,10 @@ async fn end_empty(key: SessionKey, txn: jnana_db::TxnId, why: &str, rollback: b
 
 async fn wait_file_transaction(client: ClientId, args: &Value, reason: &str, wait: Duration, t: &Target, cx: &mut AsyncApp) -> Res {
     let file = super::file_tools::readable_file(client, args, t, cx)?;
+    // A table tab's edit transaction is the grid's to watch.
+    if let Some(answer) = super::table_tools::wait_end(client, &file, wait, cx).await {
+        return Ok(answer);
+    }
     // Its session now, else the one its last run used (a file tab may give
     // its session back once nothing is open): how the last one ended.
     let id = file.entity_id();

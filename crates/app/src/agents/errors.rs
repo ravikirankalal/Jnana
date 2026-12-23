@@ -57,6 +57,8 @@ pub enum Code {
     Connecting,
     /// Edits wait unsaved in a table tab; the call would drop them.
     UnsavedChanges,
+    /// A table tab changed since the agent looked; nothing was run.
+    TabChanged,
     /// A confirmation (Run anyway, Run it, a typed name) blocks Jnana's
     /// window: nothing acts there until the user answers it.
     UserPromptOpen,
@@ -90,6 +92,7 @@ impl Code {
         Code::NoFile,
         Code::Connecting,
         Code::UnsavedChanges,
+        Code::TabChanged,
         Code::UserPromptOpen,
         Code::NeedsName,
         Code::NameTaken,
@@ -119,6 +122,7 @@ impl Code {
             Code::NoFile => "no_file",
             Code::Connecting => "connecting",
             Code::UnsavedChanges => "unsaved_changes",
+            Code::TabChanged => "tab_changed",
             Code::UserPromptOpen => "user_prompt_open",
             Code::NeedsName => "needs_name",
             Code::NameTaken => "name_taken",
@@ -333,6 +337,7 @@ mod tests {
                 "no_file",
                 "connecting",
                 "unsaved_changes",
+                "tab_changed",
                 "user_prompt_open",
                 "needs_name",
                 "name_taken",

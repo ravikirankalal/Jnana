@@ -1,6 +1,6 @@
-//! An agent in a table tab, through its tools: what it is told of the user's
-//! uncommitted changes, that its edits run nothing while they are being
-//! rebuilt, and whose its queries are in Activity. No database: the tab's runs
+//! An agent in a table tab, through its tools: its edits under the
+//! terminal's rules, what it is told of the user's uncommitted changes, and
+//! whose its queries are in Activity. No database: the tab's runs
 //! are simulated, edits go to a stand-in, and every answer is also held to its
 //! tool's declared shape (`call_tool_for_test`).
 //!
@@ -98,20 +98,72 @@ fn call(ui: &Ui, cx: &mut TestAppContext, tab: &Entity<QueryTab>, tool: &str, ar
     finish(ui, cx, task)
 }
 
-/// Editing by agents is being rebuilt: both tools say so, and nothing runs.
+fn set_name(value: &str) -> Value {
+    json!({ "cells": [{ "row": 0, "column": "name", "value": value }], "reason": "Fix the name" })
+}
+
+/// Starts an edit and waits for its write card.
+fn asked(ui: &Ui, cx: &mut TestAppContext, tab: &Entity<QueryTab>, value: &str) -> Task<Result<Value, Value>> {
+    let task = start(ui, cx, tab, "table_edit", set_name(value));
+    let controls = tab.read_with(cx, |t, _| t.results_controls().clone());
+    pump(ui, cx, |cx| controls.read_with(cx, |c, _| c.agent_asking()));
+    task
+}
+
+/// The terminal's rules in a table tab: nothing is sent before Allow; then it
+/// runs as the agent's, and the agent commits it with no card.
 #[gpui_kit::test]
-fn an_agents_edit_is_refused_and_runs_nothing(cx: &mut TestAppContext) {
+fn an_allowed_edit_runs_and_the_agent_commits_it(cx: &mut TestAppContext) {
     let ui = boot(cx);
     let (tab, db) = setup(&ui, cx);
-    for (tool, args) in [
-        ("table_edit", json!({ "cells": [{ "row": 0, "column": "name", "value": "x" }] })),
-        ("table_edit", json!({ "delete": [0] })),
-        ("table_review", json!({ "wait_ms": 500 })),
-    ] {
-        let out = call(&ui, cx, &tab, tool, args);
-        assert!(out["message"].as_str().is_some_and(|m| m.contains("being rebuilt") && m.contains("nothing was run")), "{out}");
-    }
+    call(&ui, cx, &tab, "table_read", json!({}));
+    let task = asked(&ui, cx, &tab, "x");
+    assert!(db.calls().is_empty(), "no transaction before Allow: {:?}", db.calls());
+    db.answer_row(&["1", "x"]);
+    ui.click(cx, "table-agent-card-allow");
+    let out = finish(&ui, cx, task);
+    assert_eq!((out["status"].as_str(), &out["changes"][0]["before"], &out["changes"][0]["after"]), (Some("ran"), &json!({ "name": "a" }), &json!({ "name": "x" })), "{out}");
+    assert_eq!(out["transaction"], json!({ "open": true, "changes": { "you": 1 }, "waits_for_user": false, "next": "table_commit" }), "{out}");
+    let out = call(&ui, cx, &tab, "table_commit", json!({ "reason": "Keep it" }));
+    assert_eq!(out["status"], "committed", "{out}");
+    let calls = db.calls();
+    assert_eq!((calls.first().map(String::as_str), calls.last().map(String::as_str)), (Some("begin for RaviBot"), Some("commit for RaviBot")), "{calls:?}");
+}
+
+/// Deny runs nothing, and `table_review` says it is gone.
+#[gpui_kit::test]
+fn a_denied_edit_runs_nothing(cx: &mut TestAppContext) {
+    let ui = boot(cx);
+    let (tab, db) = setup(&ui, cx);
+    call(&ui, cx, &tab, "table_read", json!({}));
+    let task = asked(&ui, cx, &tab, "x");
+    ui.click(cx, "table-agent-card-deny");
+    let out = finish(&ui, cx, task);
+    assert_eq!(out["status"], "declined", "{out}");
+    let out = call(&ui, cx, &tab, "table_review", json!({}));
+    assert!(out["message"].as_str().is_some_and(|m| m.contains("no longer exists") && m.contains("Nothing was run")), "{out}");
     assert!(db.calls().is_empty(), "{:?}", db.calls());
+}
+
+/// While the user's changes are uncommitted an agent's write waits with no
+/// card, and it never ends their transaction. A change under it since it
+/// looked stops the call.
+#[gpui_kit::test]
+fn the_users_transaction_is_the_users(cx: &mut TestAppContext) {
+    let ui = boot(cx);
+    let (tab, db) = setup(&ui, cx);
+    call(&ui, cx, &tab, "table_read", json!({}));
+    let controls = tab.read_with(cx, |t, _| t.results_controls().clone());
+    ui.act(cx, |_, cx| controls.update(cx, |c, cx| c.set_cell_for_test(0, 1, "mine", cx)));
+    cx.run_until_parked();
+    let out = call(&ui, cx, &tab, "table_edit", set_name("theirs"));
+    assert_eq!(out["code"], "tab_changed", "the row changed since it looked: {out}");
+    let mut held = json!({ "cells": [{ "row": 1, "column": "name", "value": "y" }], "reason": "r", "wait_ms": 300 });
+    let out = call(&ui, cx, &tab, "table_edit", held.take());
+    assert_eq!(out["status"], "not_run", "{out}");
+    let out = call(&ui, cx, &tab, "table_commit", json!({ "reason": "r" }));
+    assert_eq!((out["status"].as_str(), out["waits_for_user"].as_bool()), (Some("not_run"), Some(true)), "{out}");
+    assert!(!db.calls().iter().any(|c| c.contains("commit") || c.contains("RaviBot")), "{:?}", db.calls());
 }
 
 /// The user's uncommitted changes are told truthfully, and a re-query waits.
@@ -124,10 +176,11 @@ fn the_users_uncommitted_changes_are_told(cx: &mut TestAppContext) {
     cx.run_until_parked();
     let read = call(&ui, cx, &tab, "table_read", json!({}));
     assert_eq!(read["rows"], json!([["1", "mine"], ["2", "b"]]), "{read}");
-    assert_eq!(read["unsaved_changes"], 1, "{read}");
-    assert_eq!(read["pending_changes"][0]["by"], "user", "{read}");
-    assert_eq!(read["pending_changes"][0]["state"], "ran", "{read}");
-    assert_eq!(read["pending_changes"][0]["old"], "a", "{read}");
+    assert_eq!(read["uncommitted_changes"].as_array().map(Vec::len), Some(1), "{read}");
+    assert_eq!(read["uncommitted_changes"][0]["by"], "user", "{read}");
+    assert_eq!(read["uncommitted_changes"][0]["state"], "ran", "{read}");
+    assert_eq!(read["uncommitted_changes"][0]["old"], "a", "{read}");
+    assert_eq!(read["tab_state"]["held_by"], "user", "{read}");
     let out = call(&ui, cx, &tab, "table_query", json!({ "limit": 5 }));
     assert_eq!(out["code"], "unsaved_changes", "{out}");
 }

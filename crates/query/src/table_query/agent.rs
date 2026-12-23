@@ -1,18 +1,114 @@
 //! An agent in a table tab (phase 9c, board "The agent in a table tab"): it
 //! uses the tab's own filter, sort and limit, marks rows with a note, and
-//! reads the rows with their uncommitted changes. It doesn't edit rows here:
-//! table editing by agents is being rebuilt (docs/PHASE32.md).
+//! changes rows in the tab's transaction like the user, marked as its own
+//! (docs/PHASE32.md section 8): the write card over the grid, a line per call
+//! with its reason, and ending a transaction that holds only its changes.
 //!
-//! Not here: the tools and their answers (the app's `agents::table_tools`),
-//! the user's own editing (`edit_mode`, `edit_driver`).
+//! Not here: the tools, their answers and the permission rules (the app's
+//! `agents::table_tools`), sending the statements (`edit_driver`), the card's
+//! content (`table_card`).
 
-use gpui_kit::component::{ActiveTheme as _, h_flex};
-use gpui_kit::{AnyElement, App, Context, FontWeight, IntoElement as _, ParentElement as _, Styled as _, Window, div, rems};
+mod table_card;
+
+use std::collections::BTreeMap;
+
+use gpui_kit::component::{ActiveTheme as _, h_flex, v_flex};
+use gpui_kit::{
+    AnyElement, App, Context, FontWeight, InteractiveElement as _, IntoElement as _, KeyDownEvent, ParentElement as _, Styled as _, Window, div,
+    rems,
+};
+use jnana_db::AgentNote;
 use jnana_db::sql::{Filter, FilterOp};
-use jnana_ui::system::EditLook;
+use jnana_ui::system::{AgentLine, EntryKind, LineWho, MarkKind, WriteAnswer};
+use jnana_ui::{CardAllow, CardKeys};
+
+pub use table_card::{AgentCard, CardRow};
 
 use super::ResultsControls;
+use super::journal::{ActionState, Change, StopCause, Target};
 use crate::grid::Fetch;
+
+/// Calls shown over the grid, at most; earlier ones are counted.
+const LINES: usize = 3;
+
+/// The agent's side of the grid's edits.
+#[derive(Default)]
+pub(super) struct AgentWork {
+    /// The card waiting for the user, or just answered.
+    card: Option<Asking>,
+    /// The agent that asked for the COMMIT or ROLLBACK about to be sent.
+    pub(super) ender: Option<AgentNote>,
+    /// When each agent's action was made, for its line.
+    times: BTreeMap<u32, String>,
+}
+
+struct Asking {
+    card: AgentCard,
+    keys: CardKeys,
+    answer: Option<WriteAnswer>,
+}
+
+/// One cell an agent sets: a view row (0-based, as `agent_rows` numbers
+/// them), a column and its value (`None` is NULL).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct AgentCell {
+    pub row: usize,
+    pub column: String,
+    pub value: Option<String>,
+}
+
+/// A cell of a checked edit.
+#[derive(Debug, Clone)]
+pub struct PlannedCell {
+    data_row: usize,
+    col: usize,
+    pub row: usize,
+    pub column: String,
+    pub key: Vec<(String, Option<String>)>,
+    pub before: Option<String>,
+    pub value: Option<String>,
+}
+
+/// Why an edit can't be made: nothing of it is.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct AgentEditRefusal {
+    pub message: String,
+    /// The user's own values stand in the way.
+    pub users: bool,
+}
+
+/// Where one of the agent's actions, or its COMMIT or ROLLBACK, stands.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum AgentOutcome {
+    /// Waiting or at the server.
+    Sending,
+    /// Run in the open transaction (an action), or landed (an end).
+    Done,
+    /// Not run, or the transaction is gone: why ("refused", "deadlock",
+    /// "stopped", "commit_unknown"…) and the server's words.
+    Failed { why: &'static str, words: String, refused: Option<String> },
+    /// The user ended or gave up the change before Jnana could say.
+    Gone,
+}
+
+fn why(cause: StopCause) -> &'static str {
+    match cause {
+        StopCause::Refused => "refused",
+        StopCause::Deadlock => "deadlock",
+        StopCause::LockTimeout => "lock_timeout",
+        StopCause::ConnectionLost => "disconnected",
+        StopCause::Idle => "idle",
+        StopCause::Ended => "ended",
+        StopCause::NotSent => "not_sent",
+        StopCause::Stopped => "stopped",
+        StopCause::CommitRefused => "commit_refused",
+        StopCause::CommitUnknown => "commit_unknown",
+    }
+}
+
+fn named(agent: &AgentNote) -> &str {
+    agent.agent_name.as_deref().unwrap_or(&agent.name)
+}
 
 /// One filter, as an agent gives it.
 #[derive(Debug, Clone)]
@@ -62,18 +158,24 @@ pub enum PendingState {
     NotRun,
 }
 
-/// One uncommitted change of a cell, for an agent.
+/// One uncommitted change, for an agent.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct PendingChange {
+    /// "update", "delete" or "insert".
+    pub kind: &'static str,
     /// The view row (0-based, as `agent_rows` numbers them); `None` for a
-    /// row the local filter hides.
+    /// row the local filter hides, or a new one.
     pub row: Option<usize>,
-    pub column: String,
+    /// The row's key as committed; empty for a new row.
+    pub key: Vec<(String, Option<String>)>,
+    pub column: Option<String>,
     /// The value committed (`None` is NULL).
     pub old: Option<String>,
     /// The value the transaction holds, or would (`None` is NULL).
     pub new: Option<String>,
     pub state: PendingState,
+    /// The agent whose change it is; `None`: the user's.
+    pub by: Option<String>,
 }
 
 /// What the grid holds after edits that the table query would not.
@@ -231,19 +333,296 @@ impl ResultsControls {
     pub fn agent_pending_changes(&self, cx: &App) -> Vec<PendingChange> {
         let Some(grid) = self.edits.grid.as_ref() else { return Vec::new() };
         let g = grid.read(cx).delegate();
-        g.marked_cells()
-            .map(|((row, c), mark)| PendingChange {
-                row: g.view_row(row),
-                column: g.column_name(c).unwrap_or_default().to_string(),
-                old: g.committed_value(row, c),
-                new: g.current_value(row, c),
-                state: match mark.look {
-                    EditLook::OnItsWay => PendingState::Running,
-                    EditLook::NotRun | EditLook::Refused => PendingState::NotRun,
-                    _ => PendingState::Ran,
-                },
+        let key = |row: usize| -> Vec<(String, Option<String>)> {
+            g.key_columns().iter().map(|&k| (g.column_name(k).unwrap_or_default().to_string(), g.committed_value(row, k))).collect()
+        };
+        // The last change of a cell is the one that stands.
+        let mut out: BTreeMap<(Target, Option<usize>), PendingChange> = BTreeMap::new();
+        for action in self.edits.journal.actions() {
+            let state = match action.state {
+                ActionState::Ran => PendingState::Ran,
+                ActionState::Running | ActionState::Waiting => PendingState::Running,
+                _ => PendingState::NotRun,
+            };
+            let by = action.by.as_ref().map(|a| named(a).to_string());
+            for change in &action.changes {
+                let (at, change) = match change {
+                    Change::Cell { row: at @ Target::Fetched(row), column, .. } => (
+                        (*at, Some(*column)),
+                        PendingChange {
+                            kind: "update",
+                            row: g.view_row(*row),
+                            key: key(*row),
+                            column: g.column_name(*column).map(str::to_string),
+                            old: g.committed_value(*row, *column),
+                            new: g.current_value(*row, *column),
+                            state,
+                            by: by.clone(),
+                        },
+                    ),
+                    Change::Delete { row: at @ Target::Fetched(row) } => {
+                        ((*at, None), PendingChange { kind: "delete", row: g.view_row(*row), key: key(*row), column: None, old: None, new: None, state, by: by.clone() })
+                    }
+                    Change::Insert { new_id } => {
+                        ((Target::New(*new_id), None), PendingChange { kind: "insert", row: None, key: Vec::new(), column: None, old: None, new: None, state, by: by.clone() })
+                    }
+                    // A new row's cells and delete are its insert's.
+                    _ => continue,
+                };
+                out.insert(at, change);
+            }
+        }
+        out.into_values().collect()
+    }
+
+    /// Checks an edit of cells by the agent `me`: all of them can be made, or
+    /// none is.
+    pub fn agent_plan_edit(&self, cells: &[AgentCell], me: &str, cx: &App) -> Result<Vec<PlannedCell>, AgentEditRefusal> {
+        let refused = |message: String| AgentEditRefusal { message, users: false };
+        let users = |message: String| AgentEditRefusal { message, users: true };
+        if self.edit_availability(cx) != super::EditAvailability::Enabled {
+            return Err(refused("this table's rows can't be edited (it needs a primary key, and a table rather than a view)".into()));
+        }
+        let grid = self.grid().ok_or_else(|| refused("the tab shows no rows yet".into()))?;
+        let g = grid.read(cx).delegate();
+        if g.is_typing() {
+            return Err(users("the user is typing in this table".into()));
+        }
+        if self.edits.journal.stop().is_some() {
+            return Err(users("changes are kept and not run in this tab; the user runs or forgets them first".into()));
+        }
+        let keys = self.key_columns(cx).ok_or_else(|| refused("this table has no primary key".into()))?;
+        let theirs = self.agent_pending_changes(cx);
+        cells
+            .iter()
+            .map(|cell| {
+                let col = g
+                    .columns()
+                    .iter()
+                    .position(|c| c.name.eq_ignore_ascii_case(&cell.column))
+                    .ok_or_else(|| refused(format!("no column {} in the table", cell.column)))?;
+                let column = g.columns()[col].name.clone();
+                let data_row = g.data_row(cell.row).ok_or_else(|| refused(format!("row {} is past the rows shown (rows are 0-based)", cell.row)))?;
+                if cell.value.is_none() && self.is_not_null(&column) {
+                    return Err(refused(not_null_error(&column)));
+                }
+                if theirs.iter().any(|p| p.row == Some(cell.row) && p.by.as_deref() != Some(me) && (p.kind != "update" || p.column.as_deref() == Some(column.as_str()))) {
+                    return Err(users(format!("row {}, {column} holds a change that isn't yours", cell.row)));
+                }
+                Ok(PlannedCell {
+                    data_row,
+                    col,
+                    row: cell.row,
+                    key: keys.iter().map(|&k| (g.columns()[k].name.clone(), g.committed_value(data_row, k).or_else(|| g.current_value(data_row, k)))).collect(),
+                    before: g.current_value(data_row, col),
+                    value: cell.value.clone(),
+                    column,
+                })
             })
             .collect()
+    }
+
+    /// Whether edit mode is on.
+    pub fn agent_editing(&self) -> bool {
+        self.editing
+    }
+
+    /// Why changes are kept and not run, when they are.
+    pub fn agent_stop_cause(&self) -> Option<&'static str> {
+        self.edits.journal.stop().map(|s| why(s.cause))
+    }
+
+    /// Whether uncommitted changes that are not the agent `me`'s hold the
+    /// tab's transaction: its write waits for the user (kept, unrun values
+    /// hold no transaction).
+    pub fn agent_must_wait(&self, me: &str) -> bool {
+        self.edits
+            .journal
+            .actions()
+            .iter()
+            .any(|a| matches!(a.state, ActionState::Ran | ActionState::Running | ActionState::Waiting) && a.by.as_ref().map(named) != Some(me))
+    }
+
+    /// What the card for `cells` shows.
+    pub fn agent_card_rows(&self, cells: &[PlannedCell], cx: &App) -> (Vec<String>, Vec<usize>, Vec<CardRow>) {
+        let Some(grid) = self.grid() else { return Default::default() };
+        let g = grid.read(cx).delegate();
+        let columns: Vec<String> = g.columns().iter().map(|c| c.name.clone()).collect();
+        let mut rows: BTreeMap<usize, CardRow> = BTreeMap::new();
+        for cell in cells {
+            rows.entry(cell.row)
+                .or_insert_with(|| CardRow {
+                    kind: jnana_ui::system::DiffKind::Edit,
+                    values: (0..columns.len()).map(|c| g.current_value(cell.data_row, c)).collect(),
+                    set: BTreeMap::new(),
+                })
+                .set
+                .insert(cell.col, cell.value.clone());
+        }
+        (columns, self.key_columns(cx).unwrap_or_default(), rows.into_values().collect())
+    }
+
+    /// Runs a checked edit as one action of the agent's: edit mode comes on,
+    /// the values show at once and the statements go. `Ok(None)` when every
+    /// value is already what the cell holds.
+    pub fn agent_run_edit(&mut self, cells: &[PlannedCell], by: AgentNote, window: &mut Window, cx: &mut Context<Self>) -> Result<Option<u32>, String> {
+        if !self.editing {
+            self.toggle_edit(window, cx);
+        }
+        let Some(grid) = self.grid().filter(|_| self.editing) else { return Err("edit mode can't be turned on in this tab".into()) };
+        if self.edits.journal.is_empty() {
+            self.edits.grid = Some(grid.clone());
+        }
+        let changes = grid.update(cx, |t, cx| {
+            let g = t.delegate_mut();
+            let mut changes = Vec::new();
+            for cell in cells {
+                let was = g.committed_value(cell.data_row, cell.col);
+                let Some(view) = g.view_row(cell.data_row) else { continue };
+                if g.set_cell_value(view, cell.col, cell.value.clone()) {
+                    changes.push(Change::Cell { row: Target::Fetched(cell.data_row), column: cell.col, value: cell.value.clone(), was });
+                }
+            }
+            // The journal is told here, with whose they are.
+            _ = g.take_typed();
+            cx.notify();
+            changes
+        });
+        let Some(id) = self.edits.journal.push_by(changes, false, Some(by)) else { return Ok(None) };
+        self.edits.agent.times.insert(id, chrono::Local::now().format("%H:%M:%S").to_string());
+        self.drive(cx);
+        cx.notify();
+        Ok(Some(id))
+    }
+
+    /// Where action `id` stands.
+    pub fn agent_outcome(&self, id: u32) -> AgentOutcome {
+        match self.edits.journal.actions().iter().find(|a| a.id == id).map(|a| a.state) {
+            None => AgentOutcome::Gone,
+            Some(ActionState::Ran) => AgentOutcome::Done,
+            Some(ActionState::NotRun | ActionState::Failed) => self.agent_failure(),
+            Some(_) => AgentOutcome::Sending,
+        }
+    }
+
+    fn agent_failure(&self) -> AgentOutcome {
+        match self.edits.journal.stop() {
+            Some(stop) => AgentOutcome::Failed { why: why(stop.cause), words: stop.words.clone(), refused: self.edits.refused.clone() },
+            None => AgentOutcome::Gone,
+        }
+    }
+
+    /// The value the cell of `cell` holds now: the server's once it ran.
+    pub fn agent_value(&self, cell: &PlannedCell, cx: &App) -> Option<String> {
+        self.grid()?.read(cx).delegate().current_value(cell.data_row, cell.col)
+    }
+
+    /// After a failure was told to the agent: its kept values are dropped,
+    /// so they hold nobody (the user's own stay).
+    pub fn agent_drop_failed(&mut self, me: &str, cx: &mut Context<Self>) {
+        let ids: Vec<u32> = self
+            .edits
+            .journal
+            .actions()
+            .iter()
+            .filter(|a| matches!(a.state, ActionState::NotRun | ActionState::Failed) && a.by.as_ref().map(named) == Some(me))
+            .map(|a| a.id)
+            .collect();
+        for id in ids {
+            self.edits.journal.drop_unrun(id);
+        }
+        self.drive(cx);
+        cx.notify();
+    }
+
+    /// Whether every uncommitted change in the tab is the agent `me`'s.
+    pub fn agent_owns_all(&self, me: &str) -> bool {
+        !self.edits.journal.is_empty() && self.edits.journal.actions().iter().all(|a| a.by.as_ref().map(named) == Some(me))
+    }
+
+    /// Commits (or rolls back) the agent's own transaction; false when there
+    /// is nothing of only its own to end, or a change of it has not run.
+    pub fn agent_end(&mut self, commit: bool, by: AgentNote, cx: &mut Context<Self>) -> bool {
+        if !self.agent_owns_all(named(&by)) {
+            return false;
+        }
+        self.edits.agent.ender = Some(by);
+        if commit {
+            if !self.edits.journal.ask_commit() {
+                self.edits.agent.ender = None;
+                return false;
+            }
+        } else {
+            self.edits.journal.ask_rollback();
+        }
+        self.drive(cx);
+        cx.notify();
+        true
+    }
+
+    /// Where the COMMIT or ROLLBACK asked with [`Self::agent_end`] stands.
+    pub fn agent_end_outcome(&self) -> AgentOutcome {
+        if self.edits.journal.is_empty() && !self.edits.busy {
+            return AgentOutcome::Done;
+        }
+        if self.edits.journal.stop().is_some() {
+            return self.agent_failure();
+        }
+        AgentOutcome::Sending
+    }
+
+    /// The agent's Stop for its action: taken back before it is sent, or the
+    /// whole transaction rolled back when it holds only the agent's changes.
+    /// False when it runs beside the user's changes, which Stop would cost.
+    pub fn agent_stop_action(&mut self, id: u32, me: &str, cx: &mut Context<Self>) -> bool {
+        if self.agent_owns_all(me) {
+            self.roll_back_edits(cx);
+            return true;
+        }
+        let dropped = self.edits.journal.drop_unrun(id);
+        self.drive(cx);
+        cx.notify();
+        dropped
+    }
+
+    /// Puts the card over the grid.
+    pub fn agent_ask(&mut self, card: AgentCard, cx: &mut Context<Self>) {
+        self.edits.agent.card = Some(Asking { card, keys: CardKeys::new(cx), answer: None });
+        cx.notify();
+    }
+
+    /// Whether a card waits.
+    pub fn agent_asking(&self) -> bool {
+        self.edits.agent.card.as_ref().is_some_and(|a| a.answer.is_none())
+    }
+
+    /// The user's answer, once; the card goes with it.
+    pub fn agent_take_answer(&mut self) -> Option<WriteAnswer> {
+        let answer = self.edits.agent.card.as_ref()?.answer?;
+        self.edits.agent.card = None;
+        Some(answer)
+    }
+
+    /// Takes the card back: nothing of it runs.
+    pub fn agent_withdraw(&mut self, cx: &mut Context<Self>) {
+        self.edits.agent.card = None;
+        cx.notify();
+    }
+
+    /// The user's answer to the waiting card. Allow is off while the tab
+    /// holds changes of theirs.
+    pub fn agent_answer(&mut self, answer: WriteAnswer, cx: &mut Context<Self>) {
+        let blocked = self.users_changes();
+        if let Some(asking) = self.edits.agent.card.as_mut()
+            && (answer == WriteAnswer::Deny || !blocked)
+        {
+            asking.answer = Some(answer);
+            cx.notify();
+        }
+    }
+
+    fn users_changes(&self) -> bool {
+        self.edits.journal.actions().iter().any(|a| a.by.is_none())
     }
 
     /// What the grid holds after edits that the table query would not
@@ -294,7 +673,77 @@ impl ResultsControls {
         self.pending_changes()
     }
 
+    /// What an agent has to say over the grid: its note, the card that waits
+    /// and a line per call still uncommitted.
     pub(super) fn render_agent_note(&self, cx: &Context<Self>) -> Option<AnyElement> {
+        let note = self.render_note(cx);
+        let card = self.render_card(cx);
+        let lines = self.render_lines(cx);
+        if note.is_none() && card.is_none() && lines.is_none() {
+            return None;
+        }
+        Some(v_flex().flex_none().w_full().children(lines).children(card).children(note).into_any_element())
+    }
+
+    fn render_card(&self, cx: &Context<Self>) -> Option<AnyElement> {
+        let asking = self.edits.agent.card.as_ref().filter(|a| a.answer.is_none())?;
+        let me = cx.entity().downgrade();
+        let card = table_card::write_card("table-agent-card", &asking.card).on_answer(move |answer, _, cx| {
+            _ = me.update(cx, |this, cx| this.agent_answer(answer, cx));
+        });
+        let card = if self.users_changes() { card.blocked(table_card::USER_CHANGED) } else { card };
+        let (allow, decline) = (asking.keys.clone(), asking.keys.clone());
+        Some(
+            asking
+                .keys
+                .hold(div().w_full().px_3().py_1(), |_, _, _| {})
+                .on_action(cx.listener(move |this, _: &CardAllow, window, cx| {
+                    if allow.is_focused(window) {
+                        this.agent_answer(WriteAnswer::Allow, cx);
+                    }
+                }))
+                .on_key_down(cx.listener(move |this, e: &KeyDownEvent, window, cx| {
+                    if e.keystroke.key == "escape" && decline.has_focus(window, cx) {
+                        cx.stop_propagation();
+                        this.agent_answer(WriteAnswer::Deny, cx);
+                    }
+                }))
+                .child(card)
+                .into_any_element(),
+        )
+    }
+
+    /// The agents' calls not yet committed, each with its reason (board
+    /// "agent-reasons"), oldest first.
+    fn render_lines(&self, cx: &Context<Self>) -> Option<AnyElement> {
+        let calls: Vec<_> = self.edits.journal.actions().iter().filter_map(|a| a.by.as_ref().map(|by| (a, by))).collect();
+        if calls.is_empty() {
+            return None;
+        }
+        let earlier = calls.len().saturating_sub(LINES);
+        let more = (earlier > 0).then(|| {
+            let what = if earlier == 1 { "1 earlier call".to_string() } else { format!("{earlier} earlier calls") };
+            AgentLine::new("table-agent-earlier", EntryKind::Run, what, LineWho::Agent(named(calls[0].1).to_string().into()), "").quiet()
+        });
+        let lines = calls.into_iter().skip(earlier).enumerate().map(|(n, (action, by))| {
+            let cells = action.changes.len();
+            let noun = if cells == 1 { "change" } else { "changes" };
+            let time = self.edits.agent.times.get(&action.id).cloned().unwrap_or_default();
+            let who = named(by).to_string();
+            let line = AgentLine::new(format!("table-agent-line-{}", action.id), EntryKind::Run, format!("{who} made {cells} {noun}"), LineWho::Agent(who.into()), time)
+                .writes()
+                .reason(by.reason.as_deref().unwrap_or_default().to_string());
+            let line = if n > 0 || earlier > 0 { line.hairline() } else { line };
+            match action.state {
+                ActionState::Ran => line.state(MarkKind::Uncommitted, "Not committed"),
+                ActionState::NotRun | ActionState::Failed => line.state(MarkKind::NotRun, "Not run"),
+                _ => line,
+            }
+        });
+        Some(v_flex().w_full().bg(jnana_ui::Tone::Agent.faint(cx)).border_b_1().border_color(cx.theme().border).children(more).children(lines).into_any_element())
+    }
+
+    fn render_note(&self, cx: &Context<Self>) -> Option<AnyElement> {
         let (by, note) = self.agent_note.as_ref()?;
         let theme = cx.theme();
         Some(

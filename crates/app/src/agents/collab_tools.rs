@@ -398,7 +398,7 @@ fn list_tabs(client: ClientId, args: &Value, target: &Target, cx: &mut AsyncApp)
                         "unsaved": q.is_unsaved(cx) || (kind == "table" && q.results_controls().read(cx).agent_pending(cx) > 0),
                         // The file's write is pending (autosave): saved in a moment.
                         "saving": super::file_tools::saving(q, cx),
-                        "unsaved_changes": (kind == "table").then(|| q.results_controls().read(cx).agent_pending(cx)),
+                        "uncommitted": (kind == "table").then(|| q.results_controls().read(cx).agent_pending(cx)),
                         "running": q.is_running(),
                         // Its own session's open transaction, as run_file
                         // answers it ({open: false} when none).
@@ -410,6 +410,17 @@ fn list_tabs(client: ClientId, args: &Value, target: &Target, cx: &mut AsyncApp)
                 })
                 .collect()
         };
+        // Each table tab says its state: the user may be editing there.
+        let mut files = files;
+        let mut tables = Hub::global(cx).read(cx).files(client);
+        tables.extend(ws.as_ref().map(|w| w.read(cx).shared_files(cx)).unwrap_or_default());
+        tables.retain(|f| f.read(cx).is_table_tab());
+        for tab in tables {
+            let state = super::table_tools::state_json(client, &tab, cx);
+            if let Some(entry) = files.iter_mut().find(|f| f["id"] == json!(tab.entity_id().as_u64())) {
+                entry["tab_state"] = state;
+            }
+        }
         // Board AN: every tab is listed (no agent mode hides any).
         let mut out = json!({ "terminals": tabs, "files": files, "session": Hub::global(cx).read(cx).session_token(client) });
         // 14j: sessions of yours that no socket holds, to resume.

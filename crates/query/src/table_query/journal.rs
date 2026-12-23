@@ -72,6 +72,8 @@ pub(crate) struct Action {
     pub id: ActionId,
     pub changes: Vec<Change>,
     pub state: ActionState,
+    /// The agent that made it; `None`: the user.
+    pub by: Option<jnana_db::AgentNote>,
 }
 
 /// Where a new row's insert stands.
@@ -157,6 +159,11 @@ impl Journal {
     /// inserted just goes. `keyed`: the server says a new row's key. After a
     /// stop the action is kept as not run.
     pub fn push(&mut self, changes: Vec<Change>, keyed: bool) -> Option<ActionId> {
+        self.push_by(changes, keyed, None)
+    }
+
+    /// [`Self::push`] for the gesture of the agent `by` (`None`: the user's).
+    pub fn push_by(&mut self, changes: Vec<Change>, keyed: bool, by: Option<jnana_db::AgentNote>) -> Option<ActionId> {
         let mut accepted = Vec::with_capacity(changes.len());
         for change in changes {
             if self.accept(&change, keyed) {
@@ -168,7 +175,7 @@ impl Journal {
         let id = (!accepted.is_empty()).then(|| {
             self.last_id += 1;
             let state = if self.stop.is_some() { ActionState::NotRun } else { ActionState::Waiting };
-            self.actions.push(Action { id: self.last_id, changes: accepted, state });
+            self.actions.push(Action { id: self.last_id, changes: accepted, state, by });
             self.last_id
         });
         self.recount();

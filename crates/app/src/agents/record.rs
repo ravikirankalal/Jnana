@@ -255,6 +255,7 @@ pub(super) fn outcome_of(code: Code) -> String {
         Code::Busy => "its last run hadn’t ended",
         Code::NoFile => "no such file",
         Code::UnsavedChanges => "unsaved changes",
+        Code::TabChanged => "the tab changed",
         Code::TooManyTerminals => "too many terminals",
         Code::NoSession => "no session",
         Code::Connecting => "still connecting",

@@ -8,7 +8,7 @@ use std::collections::VecDeque;
 use std::sync::{Arc, Mutex, MutexGuard};
 
 use jnana_db::sql::EditPlan;
-use jnana_db::{AppliedEdits, EditFailure, EditFailureKind, LiteralStyle, SavedRow, TxnId};
+use jnana_db::{AppliedEdits, EditBy, EditFailure, EditFailureKind, LiteralStyle, SavedRow, TxnId};
 
 use super::edit_db::{Call, EditDb};
 use super::journal::ActionId;
@@ -98,17 +98,25 @@ impl StandInEdits {
     }
 }
 
+/// A call as recorded: the user's as it is, an agent's with its name.
+fn said(call: &str, by: &EditBy) -> String {
+    match &by.agent {
+        Some(agent) => format!("{call} for {}", agent.agent_name.as_deref().unwrap_or(&agent.name)),
+        None => call.to_string(),
+    }
+}
+
 impl EditDb for StandInEdits {
-    fn begin(&self, _: Option<u64>) -> Call<TxnId> {
+    fn begin(&self, by: EditBy) -> Call<TxnId> {
         let txn = {
             let mut state = self.state();
             state.txn += 1;
             state.txn
         };
-        self.answer("begin", vec!["begin".into()], TxnId::for_test(txn))
+        self.answer("begin", vec![said("begin", &by)], TxnId::for_test(txn))
     }
 
-    fn run(&self, _: TxnId, plan: EditPlan, _: ActionId, _: Option<u64>) -> Call<AppliedEdits> {
+    fn run(&self, _: TxnId, plan: EditPlan, _: ActionId, _: EditBy) -> Call<AppliedEdits> {
         let said = plan
             .literal_script(LiteralStyle::default())
             .lines()
@@ -126,12 +134,12 @@ impl EditDb for StandInEdits {
         self.answer("run", said, applied)
     }
 
-    fn commit(&self, _: TxnId, _: Option<u64>) -> Call<()> {
-        self.answer("commit", vec!["commit".into()], ())
+    fn commit(&self, _: TxnId, by: EditBy) -> Call<()> {
+        self.answer("commit", vec![said("commit", &by)], ())
     }
 
-    fn roll_back(&self, _: TxnId, _: Option<u64>) -> Call<()> {
-        self.answer("roll back", vec!["roll back".into()], ())
+    fn roll_back(&self, _: TxnId, by: EditBy) -> Call<()> {
+        self.answer("roll back", vec![said("roll back", &by)], ())
     }
 
     fn stop(&self, _: TxnId) -> Call<()> {

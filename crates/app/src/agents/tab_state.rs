@@ -63,6 +63,9 @@ pub enum TabChange {
     Query(QueryPart),
     Committed { deleted_rows: bool },
     RolledBack,
+    /// The transaction ended: the tab no longer says whether by COMMIT or
+    /// ROLLBACK.
+    Ended { deleted_rows: bool },
     Failed,
     EditModeOff,
     Done,
@@ -90,14 +93,14 @@ impl Call<'_> {
         match *self {
             Call::Read => false,
             Call::Query => matches!(change, Query(_)),
-            Call::End => matches!(change, Cell { .. } | Row { .. } | Committed { .. } | RolledBack | Failed),
+            Call::End => matches!(change, Cell { .. } | Row { .. } | Committed { .. } | RolledBack | Ended { .. } | Failed),
             Call::Edit { keys, by_number } | Call::Mark { keys, by_number } => {
                 let edit = matches!(self, Call::Edit { .. });
                 match change {
                     Cell { key, .. } | Row { key, .. } => keys.contains(key),
-                    Query(_) | Committed { deleted_rows: true } | Done => by_number,
+                    Query(_) | Committed { deleted_rows: true } | Ended { deleted_rows: true } | Done => by_number,
                     // What it believes is written isn't.
-                    RolledBack | Failed | EditModeOff | Reconnected => edit,
+                    RolledBack | Ended { deleted_rows: false } | Failed | EditModeOff | Reconnected => edit,
                     Committed { deleted_rows: false } => false,
                 }
             }
@@ -144,7 +147,11 @@ impl Versions {
             return Ok(());
         }
         let Some(seen) = seen else {
-            return Err(vec!["you have not seen this tab's state yet".into()]);
+            // A new query depends on nothing the agent has to have seen.
+            return match call {
+                Call::Query | Call::Mark { keys: [], .. } => Ok(()),
+                _ => Err(vec!["you have not seen this tab's state yet".into()]),
+            };
         };
         if self.log.front().is_some_and(|(first, ..)| seen.saturating_add(1) < *first) {
             return Err(vec!["much has changed".into()]);
@@ -178,11 +185,55 @@ fn words(who: &Who, me: &str, change: &TabChange) -> String {
         TabChange::Query(QueryPart::Limit) => "limit changed".into(),
         TabChange::Committed { .. } => format!("{who} committed"),
         TabChange::RolledBack => format!("{who} rolled back"),
+        TabChange::Ended { .. } => "the transaction ended (committed or rolled back)".into(),
         TabChange::Failed => "a change failed and everything was rolled back".into(),
         TabChange::EditModeOff => "edit mode was turned off".into(),
         TabChange::Done => "edit mode ended".into(),
         TabChange::Reconnected => "the tab reconnected".into(),
     }
+}
+
+/// What a tab held at one look, to tell what changed by the next.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct Snapshot {
+    /// The open changes, each with its column (`None` for a row's) and value.
+    pub changes: Vec<(Waiting, Option<String>, Option<String>)>,
+    /// The table query's filters, sort and limit, as text.
+    pub query: [String; 3],
+    pub editing: bool,
+}
+
+/// What differs from `before` to `after`, and who did it. A change that is
+/// gone is told as `by_gone`'s: the tab doesn't say who ended it.
+pub fn changed(before: &Snapshot, after: &Snapshot, by_gone: &Who) -> Vec<(Who, TabChange)> {
+    let mut out = Vec::new();
+    let place = |c: &(Waiting, Option<String>, Option<String>)| (c.0.kind, c.0.key.clone(), c.0.row, c.1.clone());
+    for now in &after.changes {
+        if before.changes.iter().any(|was| place(was) == place(now) && was.2 == now.2) {
+            continue;
+        }
+        let (w, column, _) = now;
+        let change = match w.kind {
+            "delete" => TabChange::Row { key: w.key.clone(), event: RowEvent::Deleted },
+            "insert" => TabChange::Row { key: w.key.clone(), event: RowEvent::Added },
+            _ => TabChange::Cell { key: w.key.clone(), column: column.clone().unwrap_or_default() },
+        };
+        out.push((w.by.clone(), change));
+    }
+    let gone: Vec<_> = before.changes.iter().filter(|was| !after.changes.iter().any(|now| place(was) == place(now))).collect();
+    if !gone.is_empty() {
+        let deleted_rows = gone.iter().any(|c| c.0.kind == "delete");
+        out.push((by_gone.clone(), TabChange::Ended { deleted_rows }));
+    }
+    for (i, part) in [QueryPart::Filter, QueryPart::Sort, QueryPart::Limit].into_iter().enumerate() {
+        if before.query[i] != after.query[i] {
+            out.push((Who::User, TabChange::Query(part)));
+        }
+    }
+    if before.editing && !after.editing {
+        out.push((Who::User, TabChange::EditModeOff));
+    }
+    out
 }
 
 /// One change waiting in the tab, uncommitted or not run.
