@@ -33,15 +33,10 @@ pub fn mounted_grid(rows: ResultSet, window: &mut Window, cx: &mut App) -> Mount
     // row under the grid's box, so the grid draws its header and no "No
     // rows" body.
     grid.set_empty_state(false);
+    // What the table's own scroller cannot fit: the block grows the box by
+    // it, so a wrong estimate never clips a row.
+    let overflow = grid.overflow.clone();
     let table = cx.new(|cx| TableState::new(grid, window, cx).cell_selectable(true).row_selectable(true).row_header(false).col_selectable(false).sortable(true));
     let header = header_height(window.rem_size());
-    // What the table's own scroller reports it cannot fit: the block grows
-    // the box by it, so a wrong estimate never clips a row.
-    let scroll = table.read(cx).vertical_scroll_handle.clone();
-    MountedGrid::new(
-        move || CachedGrid::block(&table, header).into_any_element(),
-        header,
-        row,
-        move || scroll.0.borrow().base_handle.max_offset().y,
-    )
+    MountedGrid::new(move || CachedGrid::block(&table, header).into_any_element(), header, row, move || overflow.get())
 }

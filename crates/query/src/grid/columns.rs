@@ -211,12 +211,12 @@ impl ResultsGrid {
                 let content = self.content_width(c, rows, WIDTH_MAX_CHARS, name, &metrics);
                 // A column of numbers is only as wide as they need.
                 let numbers = self.marks.is_none() && self.columns[c].kind.right_aligned();
-                (content + metrics.padding).max(if numbers { metrics.number_min_width } else { metrics.min_width })
+                whole_pixels((content + metrics.padding).max(if numbers { metrics.number_min_width } else { metrics.min_width }), window)
             })
             .collect();
         let digits = self.row_count().max(1).to_string().len().max(2);
-        self.row_number_width = metrics.mono * digits as f32 + metrics.padding;
-        self.check_width = rems(2.1333).to_pixels(window.rem_size());
+        self.row_number_width = whole_pixels(metrics.mono * digits as f32 + metrics.padding, window);
+        self.check_width = whole_pixels(rems(2.1333).to_pixels(window.rem_size()), window);
     }
 
     /// The width the header and the first `rows` values of data column `c` need,
@@ -260,6 +260,14 @@ pub(super) fn header_name_width(name: &str, window: &Window, cx: &App) -> Pixels
     header_font.weight = FontWeight::SEMIBOLD;
     let run = TextRun { len: name.len(), font: header_font, ..Default::default() };
     window.text_system().layout_line(name, rems(COMPACT_TEXT).to_pixels(window.rem_size()), &[run], None).width
+}
+
+/// `width`, up to the screen's next whole pixel. The kit's table rounds each
+/// header's width but adds the cells' up unrounded: a width with a fraction
+/// puts headers, cells and the still picture apart, more with every column.
+pub(super) fn whole_pixels(width: Pixels, window: &Window) -> Pixels {
+    let scale = window.scale_factor();
+    px((f32::from(width) * scale).ceil() / scale)
 }
 
 /// Text measurements for sizing columns, from the theme's fonts.

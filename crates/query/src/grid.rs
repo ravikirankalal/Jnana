@@ -26,7 +26,7 @@
 //! - editing: edit mode, typing into cells, deleted rows, the agent's marks
 //! - header: a table tab's marked header and the column menu
 //! - delegate: the `TableDelegate` impl, drawing columns, headers, cells, rows
-//! - still: a block's grid as one element while nothing is at it
+//! - still: a grid as one element while nothing is at it or while it scrolls
 //!
 //! Not here: the table query bar and paging (`crate::table_query`), the edit
 //! session and Review (`crate::edit`), find's matcher (`crate::find`).
@@ -80,8 +80,8 @@ mod rows;
 mod still;
 #[cfg(test)]
 pub(crate) use still::take_painted;
-pub(crate) use still::{StillGrid, Wake, can_be_still};
-use columns::{Metrics, header_name_width};
+pub(crate) use still::{StillGrid, Wake, barred, can_be_still, clamp_sideways, fixed_width, still_headers};
+use columns::{Metrics, header_name_width, whole_pixels};
 use editing::{CellEditor, EditCell};
 #[cfg(test)]
 use editing::typed_value;
@@ -250,6 +250,9 @@ pub struct ResultsGrid {
     live: bool,
     /// When the last fetch into this grid completed ([`Self::loaded_at`]).
     loaded_at: Option<chrono::DateTime<chrono::Local>>,
+    /// What a block's box was short of for its rows, as its live table last
+    /// found (`crate::grid_view`); the block grows the box by it.
+    pub(crate) overflow: Rc<std::cell::Cell<Pixels>>,
 }
 
 impl ResultsGrid {
@@ -297,6 +300,7 @@ impl ResultsGrid {
             menu_focus: Rc::default(),
             live: true,
             loaded_at: None,
+            overflow: Rc::default(),
         }
     }
 

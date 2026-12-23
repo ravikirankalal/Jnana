@@ -186,6 +186,8 @@ const COMPONENTS: &[(&str, &[&str])] = &[
     ("ResultStrip::named", &["statements", "running", "failed", "unseen", "item", "hidden", "scroll", "on_page", "trailing"]),
     ("ResultItem::new", &["whole", "rows", "more", "agent", "edits", "as_of"]),
     ("ResultItem::view", &["rows"]),
+    // Board "table-query-bar".
+    ("QueryBar::new", &["views", "table", "condition", "add", "limit", "on_clear", "run", "on_switch", "sql", "elsewhere", "joined"]),
 ];
 
 /// Chaining these is always fine on any component: they turn it into an

@@ -3576,6 +3576,113 @@ mod query_results {
         }
     }
 
+    /// A block's grid at its full height in a box that scrolls, as a long
+    /// result sits in its log.
+    struct Tall {
+        grid: jnana_terminal::grid_host::MountedGrid,
+        rows: usize,
+        scroll: gpui_kit::ScrollHandle,
+    }
+
+    impl gpui_kit::Render for Tall {
+        fn render(&mut self, _: &mut gpui_kit::Window, _: &mut gpui_kit::Context<Self>) -> impl gpui_kit::IntoElement {
+            use gpui_kit::{InteractiveElement as _, ParentElement as _, StatefulInteractiveElement as _, Styled as _};
+            let grid = gpui_kit::div().flex_none().w_full().h(self.grid.height(self.rows).0).child(self.grid.element());
+            gpui_kit::div().id("tall").size_full().overflow_y_scroll().track_scroll(&self.scroll).child(grid)
+        }
+    }
+
+    /// What a wheel step costs with the pointer resting over one grid of
+    /// 5,000 rows and 31 columns: a query tab's, scrolling its own rows, and a
+    /// block's at full height, scrolling in the box around it. Compare a run
+    /// with another of the same test, don't quote it.
+    ///
+    /// cargo test -p jnana-query time_scrolling_one_wide_grid -- --ignored --nocapture
+    #[gpui_kit::test]
+    #[ignore = "a timing, read by eye"]
+    fn time_scrolling_one_wide_grid(cx: &mut TestAppContext) {
+        const ROWS: usize = 5000;
+        const COLUMNS: usize = 31;
+        setup(cx);
+        let names: Vec<String> = (0..COLUMNS).map(|c| format!("column_{c}")).collect();
+
+        {
+            let (view, pane, mut vcx) = beside(cx, |window, cx| cx.new(|cx| QueryTab::new(None, "SELECT 1;".into(), false, window, cx)).into());
+            let tab = view.downcast::<QueryTab>().ok().expect("the query tab");
+            tab.update_in(&mut vcx, |t, window, cx| {
+                let header: Vec<(&str, &str)> = names.iter().map(|n| (n.as_str(), "text")).collect();
+                let line: Vec<Option<&str>> = vec![Some("a value here"); COLUMNS];
+                let all: Vec<&[Option<&str>]> = vec![&line[..]; ROWS];
+                t.replay_run(Engine::Postgres, 1, rows(0, "SELECT 1;", &header, &all, false), window, cx);
+            });
+            settle(&tab, &mut vcx);
+            let table = tab.read_with(&vcx, |t, _| t.shown_results()).expect("the result's grid");
+            table.update(&mut vcx, |t, cx| t.scroll_to_row(ROWS - 1, cx));
+            settle(&tab, &mut vcx);
+            let grid = vcx.update(|window, _| window.find("results-grid").bounds());
+            let parts = crate::grid::drawn_parts();
+            let (median, worst, _) = time_wheel(
+                &mut vcx,
+                grid.center(),
+                &|vcx| table.read_with(vcx, |t, _| f32::from(t.vertical_scroll_handle.0.borrow().base_handle.offset().y)),
+                &|vcx| [pane.read_with(vcx, |p, _| p.renders)],
+            );
+            eprintln!("a {ROWS} x {COLUMNS} result, the pointer over it: median {median:.2} ms a step, worst {worst:.2} ms");
+            eprintln!("{}", parts_a_step(parts));
+        }
+
+        {
+            let scroll = gpui_kit::ScrollHandle::new();
+            let held = scroll.clone();
+            let columns: Vec<jnana_db::Column> = names.iter().map(|n| jnana_db::Column::new(n.clone(), "text")).collect();
+            let (_view, pane, mut vcx) = beside(cx, move |window, cx| {
+                let cells = vec![Some(Box::from("a value here")); ROWS * COLUMNS];
+                let grid = crate::mounted_grid(jnana_db::ResultSet { columns, cells, truncated: false }, window, cx);
+                cx.new(|_| Tall { grid, rows: ROWS, scroll: held }).into()
+            });
+            scroll.set_offset(gpui_kit::point(gpui_kit::px(0.), -scroll.max_offset().y));
+            vcx.update(|window, cx| window.render_frame(cx));
+            let at = vcx.update(|_, _| scroll.bounds().center());
+            let parts = crate::grid::drawn_parts();
+            let (median, worst, _) = time_wheel(&mut vcx, at, &|_| f32::from(scroll.offset().y), &|vcx| [pane.read_with(vcx, |p, _| p.renders)]);
+            eprintln!("a {ROWS} x {COLUMNS} block scrolled in its box, the pointer over it: median {median:.2} ms a step, worst {worst:.2} ms");
+            eprintln!("{}", parts_a_step(parts));
+        }
+
+        // Flicks with 200 ms between them down an opened result: each pause
+        // draws it live again.
+        {
+            const OPENED: usize = 500;
+            let scroll = gpui_kit::ScrollHandle::new();
+            let held = scroll.clone();
+            let columns: Vec<jnana_db::Column> = names.iter().map(|n| jnana_db::Column::new(n.clone(), "text")).collect();
+            let (_view, _pane, mut vcx) = beside(cx, move |window, cx| {
+                let cells = vec![Some(Box::from("a value here")); OPENED * COLUMNS];
+                let grid = crate::mounted_grid(jnana_db::ResultSet { columns, cells, truncated: false }, window, cx);
+                cx.new(|_| Tall { grid, rows: OPENED, scroll: held }).into()
+            });
+            let at = vcx.update(|_, _| scroll.bounds().center());
+            vcx.simulate_mouse_move(at, None, gpui_kit::Modifiers::default());
+            let mut slowest = 0.0_f64;
+            let mut timed = |vcx: &mut VisualTestContext, step: &dyn Fn(&mut VisualTestContext)| {
+                let began = std::time::Instant::now();
+                step(vcx);
+                vcx.update(|window, cx| window.render_frame(cx));
+                slowest = slowest.max(began.elapsed().as_secs_f64() * 1000.);
+            };
+            for _ in 0..20 {
+                for _ in 0..5 {
+                    timed(&mut vcx, &|vcx| wheel(vcx, at, -60.));
+                }
+                timed(&mut vcx, &|vcx| {
+                    vcx.executor().advance_clock(Duration::from_millis(200));
+                    vcx.run_until_parked();
+                });
+            }
+            eprintln!("flicks down an opened {OPENED} x {COLUMNS} result: slowest frame {slowest:.2} ms");
+        }
+    }
+
     /// Scrolling a long Activity makes no grid live; the one that ends up
     /// resting under the pointer goes live without the mouse moving.
     #[gpui_kit::test]
@@ -4308,12 +4415,12 @@ mod empty_body {
 mod still_grid {
     use gpui_kit::component::table::TableState;
     use gpui_kit::{
-        AppContext as _, Bounds, Context, ElementId, IntoElement, Modifiers, MouseButton, ParentElement as _, Pixels, Render, Styled as _, Window,
-        point, px, rems,
+        AppContext as _, Bounds, Context, ElementId, InteractiveElement as _, IntoElement, Modifiers, MouseButton, ParentElement as _, Pixels, Render,
+        ScrollDelta, ScrollEvent, ScrollHandle, StatefulInteractiveElement as _, Styled as _, TouchPhase, Window, point, px, rems,
     };
 
     use super::*;
-    use crate::grid::{ResultsGrid, take_painted};
+    use crate::grid::{ResultsGrid, drawn_parts, take_painted};
     use crate::grid_view::CachedGrid;
 
     /// One grid of four rows in a box narrower than its columns: a block's,
@@ -4492,6 +4599,566 @@ mod still_grid {
         vcx.run_until_parked();
         vcx.update(|window, cx| window.render_frame(cx));
         assert!(!live(&mut vcx));
+    }
+
+    /// A grid of 200 rows in a box that itself scrolls, as in a log: a
+    /// query tab's (`large`), in a box of 120 px, or a block's, at the full
+    /// height of its rows.
+    struct Logged {
+        table: Entity<TableState<ResultsGrid>>,
+        header: Pixels,
+        large: bool,
+        log: ScrollHandle,
+    }
+
+    impl Render for Logged {
+        fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+            let grid = if self.large { CachedGrid::tab(&self.table) } else { CachedGrid::block(&self.table, self.header) };
+            let table = self.table.read(cx).delegate();
+            let rows = if self.large { px(120.) } else { table.row_size().table_row_height() * table.row_count() as f32 };
+            gpui_kit::div()
+                .id("log")
+                .w(px(500.))
+                .h(px(300.))
+                .overflow_y_scroll()
+                .track_scroll(&self.log)
+                .child(gpui_kit::div().flex_none().w_full().h(self.header + rows).child(grid))
+                .child(gpui_kit::div().flex_none().h(px(600.)))
+        }
+    }
+
+    /// Where the pointer rests: a cell of a [`Logged`] grid.
+    fn over() -> gpui_kit::Point<Pixels> {
+        point(px(100.), px(100.))
+    }
+
+    /// A [`Logged`] grid with the pointer resting over it: live. `marks`
+    /// gives it a table tab's headers.
+    fn pointed(cx: &mut TestAppContext, large: bool, marks: bool) -> (Entity<TableState<ResultsGrid>>, ScrollHandle, VisualTestContext) {
+        setup(cx);
+        let log = ScrollHandle::new();
+        let held = log.clone();
+        let (handle, host) = cx
+            .update(|cx| {
+                gpui_kit::open_window(Default::default(), cx, move |window, cx| {
+                    let columns = (0..12).map(|c| jnana_db::Column::new(format!("c{c}"), "int4")).collect();
+                    let cells = (0..200).flat_map(|r| (0..12).map(move |c| Some(format!("{r}.{c}").into_boxed_str()))).collect();
+                    let mut grid = ResultsGrid::new(jnana_db::ResultSet { columns, cells, truncated: false }, window, cx);
+                    grid.cycle_sort(0);
+                    if marks {
+                        grid.set_header_marks(Some(Default::default()));
+                    }
+                    let table = cx.new(|cx| {
+                        TableState::new(grid, window, cx).cell_selectable(true).row_selectable(true).row_header(false).col_selectable(false).sortable(true)
+                    });
+                    let header = rems(if marks { 3.25 } else { 2.5 }).to_pixels(window.rem_size());
+                    cx.new(|_| Logged { table, header, large, log: held })
+                })
+            })
+            .expect("open the test window");
+        let mut vcx = VisualTestContext::from_window(handle, cx);
+        vcx.run_until_parked();
+        let table = host.read_with(&vcx, |h, _| h.table.clone());
+        vcx.simulate_mouse_move(over(), None, Modifiers::default());
+        vcx.run_until_parked();
+        vcx.update(|window, cx| window.render_frame(cx));
+        assert!(live(&mut vcx), "pointed at, it is the table");
+        (table, log, vcx)
+    }
+
+    /// One wheel step over the grid, drawn.
+    fn turn(vcx: &mut VisualTestContext, by: f32) {
+        let delta = ScrollDelta::Pixels(point(px(0.), px(by)));
+        vcx.simulate_event(ScrollEvent { position: over(), delta, ..Default::default() });
+        vcx.run_until_parked();
+        vcx.update(|window, cx| window.render_frame(cx));
+    }
+
+    fn rest(vcx: &mut VisualTestContext) {
+        vcx.executor().advance_clock(std::time::Duration::from_millis(200));
+        vcx.run_until_parked();
+        vcx.update(|window, cx| window.render_frame(cx));
+    }
+
+    fn down(table: &Entity<TableState<ResultsGrid>>, vcx: &VisualTestContext) -> Pixels {
+        table.read_with(vcx, |t, _| t.vertical_scroll_handle.0.borrow().base_handle.offset().y)
+    }
+
+    /// A query tab's grid scrolls its own rows; a block's leaves the wheel to
+    /// its log.
+    fn scrolling_is_still(cx: &mut TestAppContext, large: bool) {
+        let (table, log, mut vcx) = pointed(cx, large, false);
+        let (rows, around) = if large { (1., 0.) } else { (0., 1.) };
+        for step in 1..=3 {
+            turn(&mut vcx, -60.);
+            assert!(!live(&mut vcx), "no live cells while it scrolls");
+            assert_eq!(down(&table, &vcx), px(-60. * step as f32 * rows), "a tab's rows move");
+            assert_eq!(log.offset().y, px(-60. * step as f32 * around), "a block's log moves");
+        }
+        let still = painted(&mut vcx);
+        assert!(still.iter().any(|p| p.2 == "10.0"), "the rows scrolled to are painted");
+        assert!(!still.iter().any(|p| p.2 == "0.0"), "the first is out of view");
+        rest(&mut vcx);
+        assert!(live(&mut vcx), "rested, it is the table again");
+        assert_eq!(down(&table, &vcx), px(-180. * rows));
+    }
+
+    /// The pointer resting over a block's grid: while its log moves it, it
+    /// is the still picture.
+    #[gpui_kit::test]
+    fn a_scrolling_block_grid_has_no_live_cells(cx: &mut TestAppContext) {
+        scrolling_is_still(cx, false);
+    }
+
+    /// A query tab's grid too.
+    #[gpui_kit::test]
+    fn a_scrolling_tab_grid_has_no_live_cells(cx: &mut TestAppContext) {
+        scrolling_is_still(cx, true);
+    }
+
+    /// At the grid's end the wheel goes on to what is around it, as over the
+    /// live table.
+    #[gpui_kit::test]
+    fn past_its_end_a_still_grid_gives_the_wheel_away(cx: &mut TestAppContext) {
+        let (_, log, mut vcx) = pointed(cx, true, false);
+        turn(&mut vcx, -100_000.);
+        assert_eq!(log.offset().y, px(0.));
+        turn(&mut vcx, -60.);
+        assert!(log.offset().y < px(0.), "the box around it scrolls");
+    }
+
+    /// Mid-scroll a press is the live grid's, on the cell under it; the
+    /// selection then stays through the next scroll, and a key moves it.
+    #[gpui_kit::test]
+    fn a_press_and_a_key_mid_scroll_reach_the_grid(cx: &mut TestAppContext) {
+        let (table, _, mut vcx) = pointed(cx, false, false);
+        turn(&mut vcx, -60.);
+        let cell = middle(&painted(&mut vcx), "table-cell-4:2");
+        vcx.simulate_mouse_down(cell, MouseButton::Left, Modifiers::default());
+        vcx.simulate_mouse_up(cell, MouseButton::Left, Modifiers::default());
+        vcx.run_until_parked();
+        assert_eq!(table.read_with(&vcx, |t, _| t.selected_cell()), Some((4, 2)));
+        assert!(live(&mut vcx), "a press makes it the table at once");
+
+        turn(&mut vcx, -22.);
+        assert!(!live(&mut vcx), "a selection does not keep a scrolling grid live");
+        assert_eq!(table.read_with(&vcx, |t, _| t.selected_cell()), Some((4, 2)));
+        vcx.simulate_keystrokes("down");
+        vcx.run_until_parked();
+        vcx.update(|window, cx| window.render_frame(cx));
+        assert_eq!(table.read_with(&vcx, |t, _| t.selected_cell()), Some((5, 2)), "the key reached the table");
+        assert!(live(&mut vcx));
+    }
+
+    /// A selection does not keep a block's grid live while its log moves it.
+    #[gpui_kit::test]
+    fn a_selected_grid_is_still_while_its_log_moves(cx: &mut TestAppContext) {
+        let (table, log, mut vcx) = pointed(cx, false, false);
+        vcx.simulate_mouse_down(over(), MouseButton::Left, Modifiers::default());
+        vcx.simulate_mouse_up(over(), MouseButton::Left, Modifiers::default());
+        vcx.run_until_parked();
+        let picked = table.read_with(&vcx, |t, _| t.selected_cell());
+        assert!(picked.is_some());
+        // Low in the grid: the box around it scrolls.
+        let delta = ScrollDelta::Pixels(point(px(0.), px(-30.)));
+        vcx.simulate_event(ScrollEvent { position: point(px(100.), px(250.)), delta, ..Default::default() });
+        vcx.run_until_parked();
+        vcx.update(|window, cx| {
+            window.render_frame(cx);
+            window.simulate_next_frame(cx);
+            window.render_frame(cx);
+        });
+        assert!(log.offset().y < px(0.));
+        assert!(!live(&mut vcx), "moving, it is the still picture");
+        assert_eq!(table.read_with(&vcx, |t, _| t.selected_cell()), picked);
+        rest(&mut vcx);
+        assert!(live(&mut vcx), "rested, the selection keeps it live");
+    }
+
+    /// A table tab's still headers put their marks where the live ones do.
+    #[gpui_kit::test]
+    fn a_scrolling_table_tab_keeps_its_headers(cx: &mut TestAppContext) {
+        let (_, _, mut vcx) = pointed(cx, true, true);
+        let mark = ElementId::NamedChild(std::sync::Arc::new(ElementId::Name("th-0-c0".into())), "sort".into());
+        let at = |vcx: &mut VisualTestContext| vcx.update(|window, _| window.try_find(mark.clone()).expect("the sort mark").bounds());
+        let live_at = at(&mut vcx);
+        turn(&mut vcx, -60.);
+        assert!(!live(&mut vcx));
+        let still_at = at(&mut vcx);
+        assert!((still_at.origin.x - live_at.origin.x).abs() < px(1.) && (still_at.origin.y - live_at.origin.y).abs() < px(1.), "{still_at:?} {live_at:?}");
+    }
+
+    /// A log 500 × 300 holding Terminal grids of 31 columns at their full
+    /// height, with room above and below them.
+    struct Long {
+        grids: Vec<Entity<TableState<ResultsGrid>>>,
+        above: Pixels,
+        below: Pixels,
+        log: ScrollHandle,
+    }
+
+    fn long_header(window: &Window) -> Pixels {
+        rems(2.5).to_pixels(window.rem_size())
+    }
+
+    impl Render for Long {
+        fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+            let header = long_header(window);
+            let grids: Vec<_> = self
+                .grids
+                .iter()
+                .map(|table| {
+                    let grid = table.read(cx).delegate();
+                    let rows = grid.row_size().table_row_height() * grid.row_count() as f32;
+                    gpui_kit::div().flex_none().w_full().h(header + rows).child(CachedGrid::block(table, header))
+                })
+                .collect();
+            gpui_kit::div()
+                .id("long-log")
+                .w(px(500.))
+                .h(px(300.))
+                .overflow_y_scroll()
+                .track_scroll(&self.log)
+                .child(gpui_kit::div().flex_none().h(self.above))
+                .children(grids)
+                .child(gpui_kit::div().flex_none().h(self.below))
+        }
+    }
+
+    /// Cell `r`, `c` of a [`Long`] grid is named `r.c`.
+    fn long(cx: &mut TestAppContext, sizes: &[usize], above: f32, below: f32) -> (Vec<Entity<TableState<ResultsGrid>>>, ScrollHandle, VisualTestContext) {
+        setup(cx);
+        let log = ScrollHandle::new();
+        let (held, sizes) = (log.clone(), sizes.to_vec());
+        let (handle, host) = cx
+            .update(|cx| {
+                gpui_kit::open_window(Default::default(), cx, move |window, cx| {
+                    let grids = sizes
+                        .iter()
+                        .map(|&rows| {
+                            let columns = (0..31).map(|c| jnana_db::Column::new(format!("c{c}"), "int4")).collect();
+                            let cells = (0..rows).flat_map(|r| (0..31).map(move |c| Some(format!("{r}.{c}").into_boxed_str()))).collect();
+                            let mut grid = ResultsGrid::new(jnana_db::ResultSet { columns, cells, truncated: false }, window, cx);
+                            grid.set_compact(true);
+                            cx.new(|cx| {
+                                TableState::new(grid, window, cx).cell_selectable(true).row_selectable(true).row_header(false).col_selectable(false).sortable(true)
+                            })
+                        })
+                        .collect();
+                    cx.new(|_| Long { grids, above: px(above), below: px(below), log: held })
+                })
+            })
+            .expect("open the test window");
+        let mut vcx = VisualTestContext::from_window(handle, cx);
+        vcx.run_until_parked();
+        vcx.update(|window, cx| window.render_frame(cx));
+        let grids = host.read_with(&vcx, |h, _| h.grids.clone());
+        (grids, log, vcx)
+    }
+
+    /// Scrolls the log as nothing with a wheel does, and draws.
+    fn log_to(vcx: &mut VisualTestContext, log: &ScrollHandle, y: Pixels) {
+        log.set_offset(point(px(0.), y));
+        vcx.update(|window, cx| window.render_frame(cx));
+        vcx.run_until_parked();
+    }
+
+    fn hover(vcx: &mut VisualTestContext, at: gpui_kit::Point<Pixels>) {
+        vcx.simulate_mouse_move(at, None, Modifiers::default());
+        vcx.run_until_parked();
+        vcx.update(|window, cx| window.render_frame(cx));
+    }
+
+    fn wheel_at(vcx: &mut VisualTestContext, at: gpui_kit::Point<Pixels>, by: gpui_kit::Point<Pixels>, phase: TouchPhase) {
+        vcx.simulate_event(ScrollEvent { position: at, delta: ScrollDelta::Pixels(by), touch_phase: phase, ..Default::default() });
+        vcx.run_until_parked();
+        vcx.update(|window, cx| window.render_frame(cx));
+    }
+
+    /// Where cell or header `id` is, live or still.
+    fn place(vcx: &mut VisualTestContext, id: &str) -> Bounds<Pixels> {
+        match vcx.update(|window, _| window.try_find(element(id)).map(|e| e.bounds())) {
+            Some(bounds) => bounds,
+            None => painted(vcx).into_iter().find(|p| p.0 == id).unwrap_or_else(|| panic!("{id} is shown")).1,
+        }
+    }
+
+    fn near(a: Bounds<Pixels>, b: Bounds<Pixels>) -> bool {
+        let close = |a: Pixels, b: Pixels| (a - b).abs() < px(1.);
+        close(a.origin.x, b.origin.x) && close(a.origin.y, b.origin.y) && close(a.size.width, b.size.width) && close(a.size.height, b.size.height)
+    }
+
+    /// Cells built by live tables while `f` ran.
+    fn built(vcx: &mut VisualTestContext, f: impl FnOnce(&mut VisualTestContext)) -> usize {
+        let before = drawn_parts()[1];
+        f(vcx);
+        drawn_parts()[1] - before
+    }
+
+    /// The most cells one drawn frame builds for a [`Long`] grid: the rows
+    /// that show (22 px each in 300 px) and two or three more, every column.
+    const SHOWN: usize = 19 * 32;
+
+    /// A wheel going on past an end of the log, over more than a rest: the
+    /// grid changes between live and still once each way, or not at all, and
+    /// nothing moves.
+    #[gpui_kit::test]
+    fn past_either_end_of_its_log_a_grid_does_not_flash(cx: &mut TestAppContext) {
+        for (rows, top, changes) in [(5, true, 0), (5, false, 0), (500, true, 2), (500, false, 2)] {
+            let (_, log, mut vcx) = long(cx, &[rows], if top { 0. } else { 600. }, if top { 600. } else { 0. });
+            if !top {
+                let end = -log.max_offset().y;
+                log_to(&mut vcx, &log, end);
+            }
+            let at = point(px(100.), px(if top { 100. } else { 200. }));
+            hover(&mut vcx, at);
+            assert!(live(&mut vcx), "pointed at, it is the table");
+            let cell = format!("table-cell-{}:2", if top { 0 } else { rows - 1 });
+            let (held, offset) = (place(&mut vcx, &cell), log.offset().y);
+            let (mut was, mut changed) = (true, 0);
+            for step in 0..20 {
+                vcx.executor().advance_clock(std::time::Duration::from_millis(20));
+                let phase = if step == 0 { TouchPhase::Started } else { TouchPhase::Moved };
+                wheel_at(&mut vcx, at, point(px(0.), px(if top { 10. } else { -10. })), phase);
+                let now = live(&mut vcx);
+                changed += usize::from(now != was);
+                was = now;
+                assert!(near(place(&mut vcx, &cell), held), "{rows} rows, top {top}, step {step}: the rows stay");
+                assert_eq!(log.offset().y, offset);
+            }
+            rest(&mut vcx);
+            changed += usize::from(live(&mut vcx) != was);
+            assert!(live(&mut vcx), "rested, it is the table");
+            assert_eq!(changed, changes, "{rows} rows, top {top}");
+        }
+    }
+
+    /// An opened result in the middle of its log: the wheel over it is the
+    /// log's, dispatched again once a gesture, and a sideways one still the
+    /// columns'. A gesture that began up or down stays the log's.
+    #[gpui_kit::test]
+    fn a_wheel_over_an_opened_grid_scrolls_the_log(cx: &mut TestAppContext) {
+        use crate::grid_view::dispatched_again;
+        let (grids, log, mut vcx) = long(cx, &[500], 300., 300.);
+        let table = &grids[0];
+        log_to(&mut vcx, &log, px(-400.));
+        let at = point(px(100.), px(100.));
+        hover(&mut vcx, at);
+        let again = dispatched_again();
+        for step in 1..=4 {
+            wheel_at(&mut vcx, at, point(px(0.), px(-60.)), TouchPhase::Moved);
+            assert_eq!(log.offset().y, px(-400. - 60. * step as f32));
+            assert_eq!(down(table, &vcx), px(0.), "its own rows never scroll");
+        }
+        assert_eq!(dispatched_again(), again + 1, "once, not for every wheel");
+        // A sideways drift in that gesture leaves the columns alone.
+        let across = |vcx: &VisualTestContext| table.read_with(vcx, |t, _| t.horizontal_scroll_handle.offset().x);
+        wheel_at(&mut vcx, at, point(px(-60.), px(0.)), TouchPhase::Moved);
+        assert_eq!(across(&vcx), px(0.));
+        // A new gesture, sideways.
+        rest(&mut vcx);
+        let held = log.offset().y;
+        wheel_at(&mut vcx, at, point(px(-60.), px(0.)), TouchPhase::Started);
+        assert!(across(&vcx) < px(0.), "the columns scroll");
+        assert_eq!(log.offset().y, held, "and not the log");
+    }
+
+    /// A grid that is never the still picture (an agent's marked rows, as
+    /// with a reader of the accessibility tree) costs what it shows, and
+    /// still gives its wheel to the log.
+    #[gpui_kit::test]
+    fn an_opened_grid_that_stays_live_builds_only_what_shows(cx: &mut TestAppContext) {
+        use crate::grid_view::dispatched_again;
+        let (grids, log, mut vcx) = long(cx, &[500], 0., 0.);
+        let table = &grids[0];
+        table.update(&mut vcx, |t, cx| {
+            t.delegate_mut().set_marked(&[0]);
+            cx.notify();
+        });
+        vcx.run_until_parked();
+        for y in [0., -22., -4000., -10_000.] {
+            let cells = built(&mut vcx, |vcx| {
+                log.set_offset(point(px(0.), px(y)));
+                vcx.update(|window, cx| window.render_frame(cx));
+            });
+            assert!(cells > 0 && cells <= SHOWN, "at {y}: {cells} cells");
+            assert!(live(&mut vcx), "it is never still");
+        }
+        let at = point(px(100.), px(100.));
+        hover(&mut vcx, at);
+        let (before, again) = (log.offset().y, dispatched_again());
+        wheel_at(&mut vcx, at, point(px(0.), px(-60.)), TouchPhase::Moved);
+        assert!(log.offset().y < before, "the log takes it");
+        assert_eq!(dispatched_again(), again + 1);
+        rest(&mut vcx);
+        assert!(live(&mut vcx));
+        // The block's box is not short of anything for the part drawn.
+        let end = -log.max_offset().y;
+        log_to(&mut vcx, &log, end);
+        let short = table.read_with(&vcx, |t, _| t.delegate().overflow.get());
+        assert!(short < px(22.), "{short:?}");
+    }
+
+    /// An opened result at rest under the pointer builds the rows that show,
+    /// after a hover, a press and a key too.
+    #[gpui_kit::test]
+    fn an_opened_grid_under_the_pointer_builds_only_what_shows(cx: &mut TestAppContext) {
+        let (grids, log, mut vcx) = long(cx, &[500], 0., 0.);
+        let table = &grids[0];
+        log_to(&mut vcx, &log, px(-4000.));
+        rest(&mut vcx);
+        let at = point(px(100.), px(100.));
+        hover(&mut vcx, at);
+        let frame = |vcx: &mut VisualTestContext| {
+            built(vcx, |vcx| {
+                vcx.update(|window, cx| window.render_frame(cx));
+            })
+        };
+        let cells = frame(&mut vcx);
+        assert!(cells > 0 && cells <= SHOWN, "pointed at: {cells} cells");
+        vcx.simulate_mouse_down(at, MouseButton::Left, Modifiers::default());
+        vcx.simulate_mouse_up(at, MouseButton::Left, Modifiers::default());
+        vcx.run_until_parked();
+        assert!(table.read_with(&vcx, |t, _| t.selected_cell()).is_some());
+        let cells = frame(&mut vcx);
+        assert!(cells > 0 && cells <= SHOWN, "selected: {cells} cells");
+        vcx.simulate_keystrokes("down");
+        vcx.run_until_parked();
+        let cells = frame(&mut vcx);
+        assert!(cells > 0 && cells <= SHOWN, "after a key: {cells} cells");
+    }
+
+    /// Rows, row numbers, stripes and the header are where they are in the
+    /// still picture, at the top, middle and end of an opened grid.
+    #[gpui_kit::test]
+    fn an_opened_grid_is_in_the_same_place_live_and_still(cx: &mut TestAppContext) {
+        let (_, log, mut vcx) = long(cx, &[500], 0., 0.);
+        let end = -log.max_offset().y;
+        for y in [px(0.), px(-5007.), end] {
+            hover(&mut vcx, point(px(900.), px(600.)));
+            log_to(&mut vcx, &log, y);
+            rest(&mut vcx);
+            let still = painted(&mut vcx);
+            assert!(!still.is_empty() && !live(&mut vcx), "at {y:?}, still");
+            hover(&mut vcx, point(px(100.), px(100.)));
+            assert!(live(&mut vcx));
+            for (id, at, _) in &still {
+                // Scrolled out of view, the header is where nothing sees it.
+                if y != px(0.) && !id.starts_with("table-cell") {
+                    continue;
+                }
+                let there = place(&mut vcx, id);
+                assert!(near(there, *at), "at {y:?}, {id}: still {at:?}, live {there:?}");
+            }
+        }
+    }
+
+    /// A click, a right click, the keyboard past the part drawn, a selection
+    /// across it: all on the right rows, and no row moves.
+    #[gpui_kit::test]
+    fn an_opened_grid_s_input_hits_the_right_rows(cx: &mut TestAppContext) {
+        let (grids, log, mut vcx) = long(cx, &[500], 0., 0.);
+        let table = &grids[0];
+        log_to(&mut vcx, &log, px(-4400.));
+        rest(&mut vcx);
+        hover(&mut vcx, point(px(100.), px(100.)));
+        let press = |vcx: &mut VisualTestContext, id: &str, button: MouseButton, held: Modifiers| {
+            let at = place(vcx, id).center();
+            vcx.simulate_mouse_down(at, button, held);
+            vcx.simulate_mouse_up(at, button, held);
+            vcx.run_until_parked();
+            vcx.update(|window, cx| window.render_frame(cx));
+        };
+        press(&mut vcx, "table-cell-205:2", MouseButton::Left, Modifiers::default());
+        assert_eq!(table.read_with(&vcx, |t, _| t.selected_cell()), Some((205, 2)));
+        let held = place(&mut vcx, "table-cell-205:2");
+        for _ in 0..30 {
+            vcx.simulate_keystrokes("down");
+            vcx.run_until_parked();
+            vcx.update(|window, cx| window.render_frame(cx));
+        }
+        assert_eq!(table.read_with(&vcx, |t, _| t.selected_cell()), Some((235, 2)), "past the part drawn");
+        assert_eq!(log.offset().y, px(-4400.));
+        assert!(near(place(&mut vcx, "table-cell-205:2"), held), "no row moves for the one out of view");
+        press(&mut vcx, "table-cell-204:2", MouseButton::Left, Modifiers::default());
+        log_to(&mut vcx, &log, px(-4600.));
+        rest(&mut vcx);
+        press(&mut vcx, "table-cell-214:2", MouseButton::Left, Modifiers::shift());
+        assert_eq!(table.read_with(&vcx, |t, _| t.delegate().picked_rows()), (204..=214).collect::<Vec<_>>());
+        press(&mut vcx, "table-cell-215:2", MouseButton::Right, Modifiers::default());
+        assert_eq!(table.read_with(&vcx, |t, _| t.right_clicked_cell()), Some((215, 2)));
+    }
+
+    /// Among several grids, one opened and one with a selection left from an
+    /// earlier press, none is live while the log scrolls under the pointer.
+    #[gpui_kit::test]
+    fn no_grid_of_a_scrolling_log_is_live(cx: &mut TestAppContext) {
+        let (grids, log, mut vcx) = long(cx, &[5, 500, 5, 5], 0., 0.);
+        grids[0].update(&mut vcx, |t, cx| t.set_selected_cell(1, 2, cx));
+        log_to(&mut vcx, &log, px(-400.));
+        rest(&mut vcx);
+        let at = point(px(100.), px(100.));
+        hover(&mut vcx, at);
+        for _ in 0..2 {
+            wheel_at(&mut vcx, at, point(px(0.), px(-60.)), TouchPhase::Moved);
+        }
+        let cells = built(&mut vcx, |vcx| {
+            for _ in 0..30 {
+                vcx.executor().advance_clock(std::time::Duration::from_millis(20));
+                wheel_at(vcx, at, point(px(0.), px(-60.)), TouchPhase::Moved);
+            }
+        });
+        assert_eq!(cells, 0);
+    }
+
+    /// The pointer stirring by a pixel between two wheels of a gesture wakes
+    /// nothing.
+    #[gpui_kit::test]
+    fn a_pointer_that_stirs_mid_gesture_wakes_no_grid(cx: &mut TestAppContext) {
+        let (_, log, mut vcx) = long(cx, &[500], 0., 0.);
+        log_to(&mut vcx, &log, px(-400.));
+        rest(&mut vcx);
+        let at = point(px(100.), px(100.));
+        hover(&mut vcx, at);
+        wheel_at(&mut vcx, at, point(px(0.), px(-60.)), TouchPhase::Started);
+        let cells = built(&mut vcx, |vcx| {
+            for step in 0..10 {
+                hover(vcx, point(px(100. + (step % 2) as f32), px(100.)));
+                wheel_at(vcx, at, point(px(0.), px(-60.)), TouchPhase::Moved);
+            }
+        });
+        assert_eq!(cells, 0);
+        rest(&mut vcx);
+        assert!(live(&mut vcx));
+    }
+
+    /// Row numbers that have outgrown their column are painted whole while
+    /// scrolling, as the live cells draw them, in both row heights.
+    #[gpui_kit::test]
+    fn a_still_grid_never_cuts_a_row_number(cx: &mut TestAppContext) {
+        for compact in [true, false] {
+            let (grids, log, mut vcx) = long(cx, &[5], 0., 0.);
+            grids[0].update(&mut vcx, |t, cx| {
+                let grid = t.delegate_mut();
+                grid.set_compact(compact);
+                // Its column stays as wide as five rows needed.
+                let more = (5..5002).flat_map(|r| (0..31).map(move |c| Some(format!("{r}.{c}").into_boxed_str()))).collect();
+                grid.append_rows(more, false);
+                cx.notify();
+            });
+            vcx.run_until_parked();
+            hover(&mut vcx, point(px(900.), px(600.)));
+            let end = -log.max_offset().y;
+            log_to(&mut vcx, &log, end);
+            rest(&mut vcx);
+            let still = painted(&mut vcx);
+            let numbers: Vec<_> = still.iter().filter(|p| p.0.starts_with("table-cell:") && p.0.ends_with(":0")).collect();
+            assert!(numbers.len() > 5, "rows in view");
+            for (id, _, words) in numbers {
+                let row: usize = id.split(':').nth(1).and_then(|r| r.parse().ok()).expect("its row");
+                assert_eq!(*words, (row + 1).to_string(), "compact {compact}");
+            }
+        }
     }
 
     /// A press that finds the grid still does what it does on the live one.

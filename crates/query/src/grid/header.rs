@@ -95,6 +95,26 @@ impl ResultsGrid {
             }))
     }
 
+    /// A table tab's header for data column `c` as a still grid shows it: the
+    /// active marks alone, at the places of [`Self::render_marked_th`], doing
+    /// nothing (the still grid takes the press).
+    pub(super) fn plain_header(&self, c: usize) -> jnana_ui::ColumnHeader {
+        let col = &self.columns[c];
+        let marks = self.marks.as_ref();
+        let sort = match self.sort_of(c) {
+            None => jnana_ui::SortMark::Off,
+            Some(false) => jnana_ui::SortMark::Asc,
+            Some(true) => jnana_ui::SortMark::Desc,
+        };
+        let condition = marks.and_then(|m| m.filters.iter().find(|(f, _)| *f == c)).map(|(_, text)| SharedString::from(text.clone()));
+        jnana_ui::ColumnHeader::new(format!("th-{c}-{}", col.name), col.name.clone(), col.type_name.to_ascii_lowercase())
+            .pin(self.is_pinned(c), |_, _| {})
+            .sort(sort, |_, _| {})
+            .filter(condition, |_, _| {})
+            .grouped(marks.is_some_and(|m| m.group == Some(c)))
+            .plain(true)
+    }
+
     /// A table tab's header for data column `c` (DS22 part 2): the marks in
     /// their fixed cells, shown on hover; the name and type right-aligned;
     /// ⌄ opens the column menu under it; right-click opens it where clicked.
