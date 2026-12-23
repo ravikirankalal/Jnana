@@ -17,7 +17,7 @@
 
 use std::time::Duration;
 
-use gpui_kit::component::ActiveTheme as _;
+use gpui_kit::component::{ActiveTheme as _, Colorize as _};
 use gpui_kit::{
     Animation, AnimationExt as _, App, ElementId, Hsla, InteractiveElement as _, IntoElement, ParentElement as _,
     PathBuilder, Pixels, RenderOnce, SharedString, Styled as _, TestSupportExt as _, Window, canvas, div, point, px, svg,
@@ -172,6 +172,32 @@ impl MarkLines {
     }
 }
 
+/// How strong the mark's two colours are. The softer ones dull the rows'
+/// ink toward the rail behind it and ease the found part the other way, so
+/// the two stay apart; proposals on board "rail-mark".
+#[derive(Clone, Copy, PartialEq, Eq, Debug, Default)]
+pub enum MarkShade {
+    /// The theme's ink and primary.
+    #[default]
+    Full,
+    Soft,
+    Softer,
+}
+
+impl MarkShade {
+    /// The rows' ink and the found part, in the current theme.
+    pub fn colours(self, cx: &App) -> (Hsla, Hsla) {
+        let theme = cx.theme();
+        // How much of each token is kept over the rail's colour.
+        let (ink, lit) = match self {
+            Self::Full => return (theme.foreground, theme.primary),
+            Self::Soft => (0.85, 0.80),
+            Self::Softer => (0.72, if theme.is_dark() { 0.70 } else { 0.75 }),
+        };
+        (theme.foreground.mix_oklab(theme.sidebar, ink), theme.primary.mix_oklab(theme.sidebar, lit))
+    }
+}
+
 /// The Jnana mark in the theme's ink and primary (lapis), sized by cube height.
 #[derive(IntoElement)]
 pub struct BrandMark {
@@ -181,6 +207,7 @@ pub struct BrandMark {
     ink: Option<Hsla>,
     lines: MarkLines,
     held: Option<f32>,
+    shade: MarkShade,
 }
 
 /// A wide-lined drawing painted as paths, `turn` of the way round.
@@ -208,7 +235,13 @@ const RUNNING_FPS: f32 = 30.;
 
 impl BrandMark {
     pub fn new(id: impl Into<ElementId>, height: Pixels) -> Self {
-        Self { id: id.into(), height, loading: false, ink: None, lines: MarkLines::Brand, held: None }
+        Self { id: id.into(), height, loading: false, ink: None, lines: MarkLines::Brand, held: None, shade: MarkShade::Full }
+    }
+
+    /// How strong its colours are.
+    pub fn shade(mut self, shade: MarkShade) -> Self {
+        self.shade = shade;
+        self
     }
 
     /// The animation stopped `turn` of the way round (0 is rest), for a
@@ -245,7 +278,8 @@ impl BrandMark {
 
 impl RenderOnce for BrandMark {
     fn render(self, _: &mut Window, cx: &mut App) -> impl IntoElement {
-        let (ink, lit) = (self.ink.unwrap_or(cx.theme().foreground), cx.theme().primary);
+        let (ink, lit) = self.shade.colours(cx);
+        let ink = self.ink.unwrap_or(ink);
         let h = self.height;
         let id = self.id.clone();
         // Empty strips at the box's two sides: a test sees them vanish when a
@@ -492,6 +526,39 @@ mod tests {
             let gone = lit.iter().filter(|a| **a < 1.).count();
             eprintln!("{lines:?}: nothing lit for {gone}/64 of the turn");
             assert!(lit[0] > 180. && gone <= 15, "{lines:?}: {} {gone}", lit[0]);
+        }
+    }
+
+    /// Each softer shade dulls the ink on the rail while the found part keeps
+    /// 3:1 against it; "Soft" holds the two as far apart as today.
+    #[gpui_kit::test]
+    fn softer_shades_dull_the_ink_and_keep_the_found_part(cx: &mut gpui_kit::TestAppContext) {
+        use gpui_kit::component::{Theme, ThemeMode};
+
+        fn luminance(c: Hsla) -> f32 {
+            let c = c.to_rgb();
+            let linear = |v: f32| if v <= 0.040_45 { v / 12.92 } else { ((v + 0.055) / 1.055).powf(2.4) };
+            0.2126 * linear(c.r) + 0.7152 * linear(c.g) + 0.0722 * linear(c.b)
+        }
+        let contrast = |a: Hsla, b: Hsla| (luminance(a).max(luminance(b)) + 0.05) / (luminance(a).min(luminance(b)) + 0.05);
+        cx.update(|cx| {
+            gpui_kit::init(cx);
+            crate::init(cx);
+        });
+        for mode in [ThemeMode::Light, ThemeMode::Dark] {
+            cx.update(|cx| {
+                Theme::change(mode, None, cx);
+                let rail = cx.theme().sidebar;
+                let shades = [MarkShade::Full, MarkShade::Soft, MarkShade::Softer].map(|shade| {
+                    let (ink, lit) = shade.colours(cx);
+                    let (ink_rail, lit_rail, apart) = (contrast(ink, rail), contrast(lit, rail), contrast(lit, ink));
+                    eprintln!("{mode:?} {shade:?}: ink {} lit {}; ink:rail {ink_rail:.2} lit:rail {lit_rail:.2} lit:ink {apart:.2}", ink.to_hex(), lit.to_hex());
+                    assert!(lit_rail >= 3. && ink_rail >= 4.5, "{mode:?} {shade:?}");
+                    (ink_rail, apart)
+                });
+                assert!(shades[0].0 > shades[1].0 && shades[1].0 > shades[2].0, "{mode:?}: each duller");
+                assert!(shades[1].1 >= shades[0].1 - 0.05, "{mode:?}: soft keeps them apart: {shades:?}");
+            });
         }
     }
 

@@ -41,13 +41,21 @@ written in — instead of a generic SaaS blue. Each pigment has a job.
 
 | Token | Light | Dark | Role |
 |---|---|---|---|
-| Paper (background) | `#F7F7F4` | `#17191E` | main surface |
+| Paper (background) | `#EDEDE8` | `#17191E` | main surface: editor and results |
+| Chrome | `#DFDFD9` | `#1B1E24` | rail, sidebar, tab, title and status bars |
 | Ink (foreground) | `#1E222B` | `#E4E2DC` | body text |
 | Lapis (primary) | `#2D56C8` | `#7D9BF0` | default commit, selection, focus ring |
-| Verdigris | `#2E8070` | `#6CC3A9` | strings · success |
-| Ochre | `#A86A12` | `#E0AE5C` | numbers · warning · open transaction |
-| Madder | `#B3362F` | `#F07C72` | danger · errors |
-| Lamp-black wash (muted) | `#ECECE7` | `#21242B` | sidebar, gutters, secondary surfaces |
+| Verdigris | `#22665A` | `#6CC3A9` | success |
+| Ochre | `#794C0B` | `#E0AE5C` | warning · open transaction |
+| Madder | `#9E2F29` | `#F07C72` | danger · errors |
+| Lamp-black wash (muted) | `#D8D8D1` | `#21242B` | secondary surfaces |
+
+The light theme is the dimmed paper (phase 28, board `light-theme`): the work
+is the lightest thing on screen and the chrome sits a step behind it. It is
+darker than the brand's paper (`brand/BRAND.md`), which is for print and the
+site. Text, states, syntax and the fixed accents read at 4.5:1 or more on every
+light surface; lapis used as link text is `#2850BD`. The values are
+`crates/ui/src/themes/jnana.json` and `crates/ui/src/accents.rs`.
 
 Syntax highlighting uses the same pigments: keywords lapis, strings
 verdigris, numbers ochre, comments muted ink italic, functions ink
@@ -91,7 +99,7 @@ Documented tab-strip sizes (phase 6, decision 17; one bar since phase 21):
 - **A tab** (board PR): 12px inset (`TAB_INSET`), the 16px kind icon (`TAB_ICON`; Lucide's stroke draws 1.33px at that size), 8px, the 13px title (`TAB_LABEL_SIZE`), the 16px state slot (`TAB_STATE_SLOT`), the close button. Behind the front tab they shrink to 120px, then the bar scrolls; the front tab keeps up to 260px. The scratch tab is the kit's icon-only tab and sits outside the scrolling list, so it never scrolls away.
   - The kit's Tab forces text_sm, so titles are children (`jnana_ui::tab_label`, with the tab's `aria_label`).
 - **Kind hues** (decision 10; `jnana_ui::TabKind::hue`, fixed accents `Accent::TabTerminal`, `TabQuery`, `TabTable`): the kind icon only. Terminal violet, Query and SQL file magenta, Table or view olive; scratch ink. A back tab's icon mixes 18 % toward `title_bar`.
-- **Identity colours** (phase 25, board `identity-colors`; fixed accents `Accent::You` and `Accent::Agent`, each used for nothing else): you are Emerald (dark `#5BD68B`, light `#1A7F43`), the agent is Violet (dark `#A58CFF`, light `#5B38C9`), at least 25° of hue apart. The agent's glyph is Lucide Sparkles (`AppIcon::Agent`). `Tone::Agent` derives from `Accent::Agent`, not from the theme's primary.
+- **Identity colours** (phase 25, board `identity-colors`; fixed accents `Accent::You` and `Accent::Agent`, each used for nothing else): you are Emerald (dark `#5BD68B`, light `#166B38`), the agent is Violet (dark `#A58CFF`, light `#5B38C9`), at least 25° of hue apart. The agent's glyph is Lucide Sparkles (`AppIcon::Agent`). `Tone::Agent` derives from `Accent::Agent`, not from the theme's primary.
 - **The state slot** holds the tab's one mark: the spinner while it runs, else the pin (transaction or held session), else the unsaved dot, else the unseen-results dot. The kind icon never changes. An agent's terminal adds the bare violet sparkles after its kind icon.
 - **The rail** (decision 12): 44px (`RAIL_WIDTH`), 36px buttons (`RAIL_BUTTON`) holding 18px icons (`RAIL_ICON`), all on the centre line. About Jnana is its first item (phase 28, board `rail-mark`): the brand glyph at 28px in ink and `primary`, every line as wide as a row gap, on the rail's own padding and gap; the rail's foot is empty. With the panel hidden (⌘B) the current connection's engine mark, its state dot over the corner, sits directly below it; a click opens the connection header as a popover.
 

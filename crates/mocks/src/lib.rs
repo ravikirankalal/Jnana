@@ -39,7 +39,6 @@ pub mod identity_colors;
 pub mod example;
 pub mod light_theme;
 pub mod list_rows_meta;
-pub mod palettes;
 pub mod marks;
 pub mod menu_rows_scan;
 pub mod q23;

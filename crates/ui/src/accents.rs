@@ -9,7 +9,7 @@
 //!
 //! Two of them are identities, each reserved for one actor and used for
 //! nothing else (phase 25, board `identity-colors`): [`Accent::You`] is
-//! Emerald (dark 0x5BD68B, light 0x1A7F43) and [`Accent::Agent`] is Violet
+//! Emerald (dark 0x5BD68B, light 0x166B38) and [`Accent::Agent`] is Violet
 //! (dark 0xA58CFF, light 0x5B38C9); they differ by at least 25° of hue.
 
 use gpui_kit::component::ActiveTheme as _;
@@ -52,21 +52,21 @@ impl Accent {
     pub fn hex(self, dark: bool) -> Hsla {
         let hex = match (self, dark) {
             (Accent::RunTime, true) => 0x8FB0D6,
-            (Accent::RunTime, false) => 0x3E6795,
+            (Accent::RunTime, false) => 0x3A608A,
             (Accent::RolledBack, true) => 0xE79BB8,
             (Accent::RolledBack, false) => 0xA1366A,
             (Accent::Schema, true) => 0xBFA5F2,
             (Accent::Schema, false) => 0x6A44B5,
             (Accent::CodeBlock, true) => 0x67C6CF,
-            (Accent::CodeBlock, false) => 0x0F7680,
+            (Accent::CodeBlock, false) => 0x0D6770,
             (Accent::TabTerminal, true) => 0xC39BF0,
             (Accent::TabTerminal, false) => 0x7444A6,
             (Accent::TabQuery, true) => 0xE89AD8,
             (Accent::TabQuery, false) => 0x962C84,
             (Accent::TabTable, true) => 0xC3D17A,
-            (Accent::TabTable, false) => 0x5C6B10,
+            (Accent::TabTable, false) => 0x4B570D,
             (Accent::You, true) => 0x5BD68B,
-            (Accent::You, false) => 0x1A7F43,
+            (Accent::You, false) => 0x166B38,
             // Known pairing (the user's pick, 20 Dec 2026): in the dark theme
             // this hue is ~7° from Schema (0xBFA5F2) and ~15° from TabTerminal.
             // If they must be told apart side by side, move Schema, not this.

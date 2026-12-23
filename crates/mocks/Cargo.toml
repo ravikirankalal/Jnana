@@ -25,8 +25,6 @@ jnana-db.workspace = true
 jnana-ui = { path = "../ui" }
 # The real results grid, for boards that show one (terminal-zero-row).
 jnana-query = { path = "../query" }
-# The candidate light palettes are the theme file with colours swapped.
-serde_json.workspace = true
 
 [dev-dependencies]
 # The same features crates/app's dev-dependencies already enable, so the

@@ -1,11 +1,10 @@
 //! Board "light-theme": one working screen (rail, database panel, tabs,
-//! editor, results, status bar, a popover), to judge the light palette on.
+//! editor, results, status bar, a popover), to judge the light theme on.
 //!
-//! Not here: the candidate palettes (`palettes.rs`) or choosing one (the
-//! Mocks window's switch).
+//! Not here: the theme's colours (`jnana-ui`'s `themes/jnana.json`).
 //!
 //! Design plan (the frontend-design process, inside Jnana's tokens):
-//! - Colour: the shipped neutral paper, ink and lapis; candidates only dim.
+//! - Colour: dimmed neutral paper (approved), ink and lapis.
 //! - Type: Jnana's own, at the app's sizes.
 //! - Layout: the app's shell, unchanged.
 //! - Principles: the work is the lightest thing on screen. Editor and results
@@ -27,14 +26,13 @@ use crate::{Board, EntryPoint};
 
 const OPENS: &[EntryPoint] = &[
     EntryPoint { place: "Preferences › Appearance: Light, or System on a light Mac", opens: "the light theme, on every screen", new: false },
-    EntryPoint { place: "this board's Now / A / B switch in the Mocks window", opens: "the whole app in that palette until you leave the board", new: true },
 ];
 
 pub const LIGHT_THEME: Board = Board {
-    id: crate::palettes::PALETTE_BOARD,
+    id: "light-theme",
     phase: "28",
-    title: "Light theme: is it too bright?",
-    note: "Switch Now, A and B above and maximise the window. Ink and lapis are the same in all three; only paper, chrome and secondary colours dim.",
+    title: "Light theme: the dimmed paper",
+    note: "The shipped light theme on a working screen: the editor and results are the lightest surface, the chrome a step behind. Press Light above.",
     entry_points: OPENS,
     size: (1100., 660.),
     root: "light-theme",

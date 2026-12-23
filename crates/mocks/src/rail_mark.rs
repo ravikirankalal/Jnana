@@ -1,24 +1,22 @@
-//! Phase 28, the mark in the rail (board "rail-mark"): the wide-lined mark
-//! the app draws beside a corrected one with three equal faces, each large
-//! under its construction lines and at true size first in the rail.
+//! Phase 28, the mark's ink in the rail (board "rail-mark"): the even mark
+//! as it is and in two softer shades, each large and at true size first in
+//! the rail. The Mocks window's Light and Dark switch shows both themes.
 //!
-//! Not here: the mark's drawing (`jnana_ui::BrandMark`), its construction
-//! lines (`MarkConstruction`) or the app's rail (the corrected mark is not
-//! used there before approval).
+//! Not here: the mark's drawing or its shades (`jnana_ui::BrandMark`,
+//! `MarkShade`), the app's rail (no shade is used there before approval),
+//! or the Dock icon and brand files, which this doesn't concern.
 //!
 //! Design plan (the frontend-design process, inside Jnana's tokens):
-//! - Colour: grey construction lines; amber only for the equal face, the one
-//!   thing to compare against.
-//! - Type: section headings and short captions of measured numbers.
-//! - Layout: two columns, so the top faces stand at one height.
-//! - Principles: one bold idea, the same amber face laid over all three of a
-//!   drawing's faces; where the ink falls short of it, the face is short.
+//! - Colour: each shade is the theme's ink and primary mixed toward the rail.
+//! - Type: section headings and one short line each.
+//! - Layout: three equal columns, the large mark over its rail.
+//! - Principles: change one thing across the board, so only strength differs.
 
 use gpui_kit::component::label::Label;
 use gpui_kit::component::{ActiveTheme as _, h_flex, v_flex};
 use gpui_kit::{AnyElement, App, InteractiveElement as _, IntoElement, ParentElement as _, SharedString, Styled as _, TestSupportExt as _, Window, div, px, rems};
-use jnana_ui::system::{IconButton, MarkConstruction, SectionHeader};
-use jnana_ui::{AppIcon, BrandMark, MarkLines};
+use jnana_ui::system::{IconButton, SectionHeader};
+use jnana_ui::{AppIcon, BrandMark, MarkLines, MarkShade};
 
 use crate::{Board, EntryPoint};
 
@@ -27,20 +25,19 @@ const OPENS: &[EntryPoint] = &[EntryPoint { place: "the rail's first item: About
 pub const RAIL_MARK: Board = Board {
     id: "rail-mark",
     phase: "28",
-    title: "The mark: is its top face as large as its sides?",
-    note: "Grey: the three axes, the hexagon and each row's edges. Amber: one face size, laid on all three. Now is in the app; Corrected is not, until approved.",
+    title: "The mark: softer ink",
+    note: "Now is the theme's ink. Soft dulls the ink and eases the blue the other way, keeping them as far apart. Softer goes further, and they close up. Switch Light and Dark above.",
     entry_points: OPENS,
-    size: (860., 780.),
+    size: (780., 520.),
     root: "rail-mark",
     render: rail_mark,
 };
 
-/// The rail's head at true size, as `workspace/rail.rs` draws it.
-fn rail(lines: MarkLines, key: &str, cx: &App) -> AnyElement {
+fn option(shade: MarkShade, key: &'static str, title: &'static str, cx: &App) -> AnyElement {
     let theme = cx.theme();
     let id = |part: &str| SharedString::from(format!("{key}-{part}"));
-    let mark = BrandMark::new(id("glyph"), px(28.)).lines(lines);
-    v_flex()
+    let mark = |part: &str, height| BrandMark::new(id(part), px(height)).lines(MarkLines::Even).shade(shade);
+    let rail = v_flex()
         .id(id("rail"))
         .test_support()
         .flex_none()
@@ -51,38 +48,38 @@ fn rail(lines: MarkLines, key: &str, cx: &App) -> AnyElement {
         .pb_1()
         .bg(theme.sidebar)
         .border_r_1()
-        .border_color(theme.border)
-        .child(IconButton::brand_in_rail(id("about"), "About Jnana", mark))
+        .border_color(theme.sidebar_border)
+        .child(IconButton::brand_in_rail(id("about"), "About Jnana", mark("glyph", 28.)))
         .child(IconButton::in_rail(id("connections"), AppIcon::Connections, "Connections"))
-        .child(IconButton::in_rail(id("database"), AppIcon::Database, "Database").pressed(true))
-        .into_any_element()
-}
-
-fn option(lines: MarkLines, key: &'static str, title: &'static str, facts: [&'static str; 2], cx: &App) -> AnyElement {
-    let muted = cx.theme().muted_foreground;
-    let fact = |n: usize| div().text_xs().text_color(muted).child(Label::new(facts[n]).id(SharedString::from(format!("{key}-fact-{n}"))));
+        .child(IconButton::in_rail(id("database"), AppIcon::Database, "Database").pressed(true));
     v_flex()
         .flex_none()
         .items_center()
-        .gap_2()
-        .child(SectionHeader::new(SharedString::from(format!("{key}-title")), title))
-        .child(MarkConstruction::new(SharedString::from(format!("{key}-plan")), lines))
-        .child(fact(0))
-        .child(fact(1))
-        .child(rail(lines, key, cx))
+        .gap_4()
+        .child(SectionHeader::new(id("title"), title))
+        // On the rail's own colour, as the shades are mixed for it.
+        .child(div().p_6().bg(theme.sidebar).child(mark("large", 180.)))
+        .child(rail)
         .into_any_element()
 }
 
 fn rail_mark(_: &mut Window, cx: &mut App) -> AnyElement {
-    h_flex()
+    v_flex()
         .id("rail-mark")
         .test_support()
         .size_full()
-        .items_start()
-        .justify_around()
         .p_3()
-        .child(option(MarkLines::Wide, "rail-mark-wide", "Now (wide lines)", ["Top edge 91.9, side slope 94.5, side height 97.1", "Rows 24.3 thick; all lines 10.5"], cx))
-        .child(option(MarkLines::Even, "rail-mark-even", "Corrected (equal faces)", ["Top edge, side slope and side height: all 94.5", "Rows 23.4 thick; all lines 10.5, both gaps in the blue too"], cx))
+        .gap_3()
+        .child(
+            h_flex()
+                .w_full()
+                .items_start()
+                .justify_around()
+                .child(option(MarkShade::Full, "rail-mark-now", "Now", cx))
+                .child(option(MarkShade::Soft, "rail-mark-soft", "Soft", cx))
+                .child(option(MarkShade::Softer, "rail-mark-softer", "Softer", cx)),
+        )
+        .child(div().text_xs().text_color(cx.theme().muted_foreground).child(Label::new("The app's mark only; the Dock icon and brand files stay.").id("rail-mark-scope")))
         .into_any_element()
 }
 
@@ -100,9 +97,9 @@ mod tests {
         }
     }
 
-    /// Both columns fit the frame, and each rail's mark is first and whole.
+    /// The three columns fit, and every mark, large and in its rail, is whole.
     #[gpui_kit::test]
-    fn both_drawings_fit_with_their_rail_marks_whole(cx: &mut TestAppContext) {
+    fn each_shade_fits_with_its_marks_whole(cx: &mut TestAppContext) {
         cx.update(|cx| {
             gpui_kit::init(cx);
             jnana_ui::init(cx);
@@ -117,13 +114,13 @@ mod tests {
         cx.run_until_parked();
         cx.update_window(window.into(), |_, window, cx| {
             window.render_frame(cx);
-            for key in ["rail-mark-wide", "rail-mark-even"] {
-                let find = |part: &str| window.find(SharedString::from(format!("{key}-{part}"))).bounds();
-                let (plan, rail, about, next) = (find("plan"), find("rail"), find("about"), find("connections"));
-                assert!(plan.right() <= px(w) && rail.bottom() <= px(h), "{key}: {plan:?} {rail:?}");
-                assert!(about.bottom() <= next.top(), "{key}: the mark is first");
-                for edge in ["glyph-left-edge", "glyph-right-edge"] {
-                    assert!(window.find(SharedString::from(format!("{key}-{edge}"))).visible(), "{key}: the mark is cut");
+            for key in ["rail-mark-now", "rail-mark-soft", "rail-mark-softer"] {
+                for part in ["large", "glyph"] {
+                    for edge in ["left", "right"] {
+                        let strip = window.find(SharedString::from(format!("{key}-{part}-{edge}-edge")));
+                        assert!(strip.visible(), "{key} {part}: cut on the {edge}");
+                        assert!(strip.bounds().right() <= px(w) && strip.bounds().bottom() <= px(h), "{key} {part}: outside the board");
+                    }
                 }
             }
         })
