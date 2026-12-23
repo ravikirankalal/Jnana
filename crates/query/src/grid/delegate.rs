@@ -443,11 +443,14 @@ impl TableDelegate for ResultsGrid {
             };
             let tick = SavedMark::cell(SharedString::from(format!("saved-cell-{r}-{c}")), value);
             let tick = if self.right_aligned(kind) { tick.numeric() } else { tick };
+            // A value an agent committed keeps its bar (board `saved-rows`).
+            let by_agent = self.agent_of_cell(r, c).is_some().then(|| agent_bar(cx));
             return div()
                 .absolute()
                 .inset_0()
                 .when(self.mono(kind), |this| this.font_family(mono.clone()).text_size(rems(COMPACT_TEXT)))
                 .child(tick)
+                .children(by_agent)
                 .into_any_element();
         }
         // Changes and find matches fill the whole cell: the content then lies

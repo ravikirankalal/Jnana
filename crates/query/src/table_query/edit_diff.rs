@@ -96,7 +96,13 @@ impl ResultsControls {
         let changed = self.changed_rows(grid);
         let keys = grid.key_columns().to_vec();
         // The columns that change, in the table's order; the key stands first.
-        let columns: Vec<usize> = changed.iter().flat_map(|(_, c)| c.columns.iter().copied()).filter(|c| !keys.contains(c)).collect::<BTreeSet<_>>().into_iter().collect();
+        // A row to delete sets none, so the first few others are shown to
+        // know it by, as on the write card.
+        let mut shown: BTreeSet<usize> = changed.iter().flat_map(|(_, c)| c.columns.iter().copied()).filter(|c| !keys.contains(c)).collect();
+        if changed.iter().any(|(_, c)| c.deleted) {
+            shown.extend((0..grid.columns().len()).filter(|c| !keys.contains(c)).take(super::agent::RECOGNISE));
+        }
+        let columns: Vec<usize> = shown.into_iter().collect();
         let name = |c: usize| SharedString::from(grid.column_name(c).unwrap_or_default().to_string());
         let mut names = vec![SharedString::from(keys.iter().map(|&k| name(k).to_string()).collect::<Vec<_>>().join(", "))];
         names.extend(columns.iter().map(|&c| name(c)));

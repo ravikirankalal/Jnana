@@ -2,6 +2,8 @@
 //! `edit-flow`): what is edited, the two views, the changes counted by kind,
 //! then what can be done with them: Roll back and Commit (which asks first
 //! where it is guarded), or, after a rollback, Run again and Forget them.
+//! Where the words don't fit it takes its narrow form by itself ("Editing",
+//! the changes as a total), and wraps rather than cut anything off.
 //! [`OpenLine`] is the line under it while a transaction is open: who waits,
 //! and the time left.
 //!
@@ -12,12 +14,13 @@
 use std::rc::Rc;
 use std::time::Duration;
 
-use gpui_kit::base::TestSupportExt as _;
+use gpui_kit::base::{ElementExt as _, TestSupportExt as _};
 use gpui_kit::component::button::{Button, ButtonVariants as _};
 use gpui_kit::component::{ActiveTheme as _, Disableable as _, Sizable as _, h_flex};
-use gpui_kit::{App, ClickEvent, FontWeight, InteractiveElement as _, IntoElement, ParentElement as _, RenderOnce, Role, SharedString, StatefulInteractiveElement as _, Styled as _, Window, div, px, rems};
+use gpui_kit::{App, ClickEvent, FontWeight, InteractiveElement as _, IntoElement, ParentElement as _, Pixels, RenderOnce, Role, SharedString, StatefulInteractiveElement as _, Styled as _, Window, div, prelude::FluentBuilder as _, px, rems};
 
 use crate::AppIcon;
+use crate::system::chrome::room::{keep_width, last_width, words_width};
 use crate::system::{ChangeCounts, ConfirmPopover, OnClick, RollbackClock, SegmentedChoice, Tone};
 
 type OnView = Rc<dyn Fn(usize, &mut Window, &mut App)>;
@@ -191,15 +194,63 @@ fn button(id: &SharedString, part: &str, handler: &Option<OnClick>) -> Button {
     })
 }
 
+impl EditStrip {
+    /// What the full form takes, near enough: its words, and the room its
+    /// buttons, marks and gaps add.
+    fn full_width(&self, window: &mut Window, cx: &App) -> Pixels {
+        let (edits, inserts, deletes) = self.changes;
+        let total = edits + inserts + deletes;
+        let mut words = vec![format!("Editing {}", self.table), "Done".to_string()];
+        // Buttons and other parts with room of their own around the words.
+        let mut buttons = 1;
+        if self.views.is_some() && (total > 0 || self.not_run.is_some()) {
+            words.push("Table Diff table".into());
+            buttons += 2;
+        }
+        if self.selected > 0 {
+            words.extend([format!("Delete {} rows", self.selected), "Clear selection".into()]);
+            buttons += 2;
+        }
+        if let Some(n) = self.not_run {
+            words.extend([format!("{n} changes not run"), "Forget them".into(), if self.reconnects { "Reconnect and run again" } else { "Run again" }.into()]);
+            buttons += 3;
+            if self.on_rollback.is_some() {
+                words.push("Roll back".into());
+                buttons += 1;
+            }
+        } else if total > 0 {
+            words.extend([ChangeCounts::text(edits, inserts, deletes), "Commit".into(), "Roll back".into()]);
+            // The counts' marks take a button's room each.
+            buttons += 2 + [edits, inserts, deletes].into_iter().filter(|n| *n > 0).count();
+            if let Some((note, _)) = &self.note {
+                words.push(note.to_string());
+                buttons += 1;
+            }
+            if self.hidden > 0 {
+                words.push(format!("{} in a hidden column", self.hidden));
+                buttons += 1;
+            }
+        }
+        let text = words.iter().fold(px(0.), |sum, w| sum + words_width(w, window, cx));
+        // Kept lean: a strip that is a little too full wraps, so the full
+        // form is given up only where it clearly can't stand.
+        text + rems(1.2 * buttons as f32 + 2.).to_pixels(window.rem_size())
+    }
+}
+
 impl RenderOnce for EditStrip {
-    fn render(self, _: &mut Window, cx: &mut App) -> impl IntoElement {
+    fn render(self, window: &mut Window, cx: &mut App) -> impl IntoElement {
+        let need = self.full_width(window, cx);
+        let (width, seen) = last_width(SharedString::from(format!("{}-width", self.id)), window, cx);
+        let narrow = self.narrow || seen.is_some_and(|w| w < need);
         let theme = cx.theme().clone();
         let id = self.id.clone();
         // A hairline between the groups (1 px by design).
         let hairline = || div().mx_1().w(px(1.)).h(rems(1.0667)).bg(theme.border);
         let (edits, inserts, deletes) = self.changes;
         let total = edits + inserts + deletes;
-        let mut end = h_flex().flex_none().gap_1p5().items_center();
+        // Narrow, the commands take a second line before any is cut off.
+        let mut end = h_flex().gap_1p5().items_center().when(!narrow, |end| end.flex_none()).when(narrow, |end| end.flex_1().min_w_0().flex_wrap().justify_end());
         if self.selected > 0 {
             let rows = self.selected;
             end = end
@@ -217,7 +268,7 @@ impl RenderOnce for EditStrip {
                 .child(hairline());
         } else if total > 0 {
             let counts = ChangeCounts::new(SharedString::from(format!("{id}-counts")), edits, inserts, deletes);
-            end = end.child(div().font_weight(FontWeight::MEDIUM).child(if self.narrow { counts.brief() } else { counts }));
+            end = end.child(div().font_weight(FontWeight::MEDIUM).child(if narrow { counts.brief() } else { counts }));
             if let Some((words, tone)) = &self.note {
                 let said = words.clone();
                 end = end.child(div().id(SharedString::from(format!("{id}-note"))).test_support().role(Role::Label).aria_label(said).text_color(tone.fg(cx)).child(words.clone()));
@@ -273,14 +324,17 @@ impl RenderOnce for EditStrip {
         let views = self.views.filter(|_| total > 0 || self.not_run.is_some()).map(|(selected, on_change)| {
             SegmentedChoice::new(SharedString::from(format!("{id}-views")), selected, move |ix, window, cx| on_change(ix, window, cx)).option("Table").option("Diff table")
         });
-        let edited: SharedString = if self.narrow { "Editing".into() } else { format!("Editing {}", self.table).into() };
+        let edited: SharedString = if narrow { "Editing".into() } else { format!("Editing {}", self.table).into() };
         h_flex()
             .id(id.clone())
             .test_support()
+            .on_prepaint(keep_width(width))
             .flex_none()
             .w_full()
-            // 34 px, as the board's strip.
-            .h(rems(2.2667))
+            // 34 px, as the board's strip; taller only where it must wrap.
+            .min_h(rems(2.2667))
+            .flex_wrap()
+            .when(narrow, |strip| strip.py_1())
             .gap_2()
             .pl_3()
             .pr(rems(0.4))
@@ -291,7 +345,7 @@ impl RenderOnce for EditStrip {
             .border_b_1()
             .border_color(theme.border)
             // The words give way first.
-            .child(div().flex_1().min_w_0().truncate().child(edited))
+            .child(div().min_w_0().truncate().when(narrow, |words| words.flex_none()).when(!narrow, |words| words.flex_auto()).child(edited))
             .children(views)
             .child(end.child(done))
     }
@@ -334,7 +388,9 @@ impl RenderOnce for OpenLine {
             .test_support()
             .flex_none()
             .w_full()
-            .gap_3()
+            // Narrow, the clock goes under the words: neither is cut.
+            .flex_wrap()
+            .gap_x_3()
             .px_3()
             .py_1()
             .text_xs()
@@ -349,7 +405,6 @@ impl RenderOnce for OpenLine {
                     .role(Role::Label)
                     .aria_label(words)
                     .min_w_0()
-                    .truncate()
                     .text_color(theme.warning)
                     .child(words),
             )
@@ -400,6 +455,29 @@ mod tests {
             harness::act(cx, window, |window, cx| window.click(click, cx));
         }
         assert_eq!(*said.borrow(), ["delete", "done", "rollback", "commit", "again", "forget", "rollback"], "nothing answers while it commits");
+    }
+
+    /// Where the words don't fit, the strip goes narrow by itself and keeps
+    /// every command inside it.
+    #[gpui_kit::test]
+    fn in_a_narrow_window_nothing_is_cut_off(cx: &mut TestAppContext) {
+        let said = Rc::new(RefCell::new(Vec::new()));
+        let seen = said.clone();
+        let window = harness::mount_sized(cx, 360., 300., move |_, _| {
+            strip(&seen, "thin").changes(3, 1, 2).note(Tone::Muted, "2 by RaviBot").views(0, |_, _, _| {}).into_any_element()
+        });
+        // The first frame says the width; the next is drawn for it.
+        for _ in 0..3 {
+            harness::look(cx, window, |_, _| {});
+        }
+        harness::look(cx, window, |window, _| {
+            let strip = window.find("thin").bounds();
+            assert_eq!(window.find("thin-counts").label(), Some("6 changes"));
+            for part in ["thin-rollback", "thin-commit", "thin-done", "thin-note"] {
+                let at = window.find(part).bounds();
+                assert!(at.left() >= strip.left() && at.right() <= strip.right() && at.bottom() <= strip.bottom(), "{part}: {at:?} in {strip:?}");
+            }
+        });
     }
 
     /// A guarded Commit asks at its button before it commits.

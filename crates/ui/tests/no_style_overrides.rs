@@ -108,7 +108,7 @@ const COMPONENTS: &[(&str, &[&str])] = &[
     ("ValueFooter::new", &["at"]),
     // Phase 23: the query tab's lines, shared with the table tab and the
     // Scripts panel.
-    ("BottomLine::new", &["count", "hint", "paging", "end", "text"]),
+    ("BottomLine::new", &["count", "hint", "short_hint", "paging", "end", "text"]),
     ("ActivityRunRow::new", &["server", "note", "ended", "selected", "on_select", "on_menu", "details", "shown_server", "not_sent_word", "is_loud"]),
     ("ActivityRunRow::not_sent", &["statement", "sentence", "action", "not_run", "selected", "on_select", "on_menu", "details", "not_sent_word", "is_loud"]),
     ("ActivityRunRow::transaction", &["sentence", "action", "time", "selected", "on_select", "on_menu", "details", "not_sent_word", "is_loud"]),
@@ -125,9 +125,9 @@ const COMPONENTS: &[(&str, &[&str])] = &[
     ("MarkConstruction::new", &[]),
     // Board "bands-notes-segments": the hairline bands, the muted note and
     // the segmented choice.
-    ("Band::header", &["filled", "tone", "child"]),
-    ("Band::sub_header", &["filled", "tone", "child"]),
-    ("Band::footer", &["filled", "tone", "child"]),
+    ("Band::header", &["filled", "tone", "words", "child"]),
+    ("Band::sub_header", &["filled", "tone", "words", "child"]),
+    ("Band::footer", &["filled", "tone", "words", "child"]),
     ("Caption::new", &[]),
     ("ListRow::new", &["selected", "quiet_selection", "leading", "meta", "trailing", "depth", "on_click", "tone", "mono", "after_title", "editing", "tooltip", "summary", "heading"]),
     // Board "connections-rows": the 1 rem column of a mark, and a group's or folder's line.

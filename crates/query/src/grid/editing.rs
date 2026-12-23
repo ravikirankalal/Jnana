@@ -17,6 +17,8 @@ pub(crate) struct Typing {
     pub misfit: Option<String>,
     pub changed: bool,
     pub was: Option<String>,
+    /// The value the cell held when it was opened.
+    pub holds: Option<String>,
     pub empty: bool,
     pub not_null: bool,
     /// In a new row, and whether a value was given for it.
@@ -24,6 +26,8 @@ pub(crate) struct Typing {
     pub given: bool,
     /// The field holds several lines.
     pub lines: bool,
+    /// The agent that set the value the cell holds.
+    pub agent: Option<SharedString>,
 }
 
 pub(super) struct CellEditor {
@@ -168,10 +172,12 @@ impl ResultsGrid {
             misfit: checked.then(|| self.misfit(col, Some(&text))).flatten(),
             changed: (editor.touched && text != editor.opened) || self.mark(row, col).is_some(),
             was: self.committed_value(row, col),
+            holds: self.current_value(row, col),
             empty: text.is_empty(),
             new,
             given: new && self.is_given(row, col),
             not_null: self.rule(col).not_null,
+            agent: self.agent_of_cell(row, col).cloned(),
         })
     }
 

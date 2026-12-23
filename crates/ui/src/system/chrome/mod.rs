@@ -37,6 +37,7 @@ mod panel_bar;
 mod query_bar;
 mod result_strip;
 mod reveal_label;
+mod room;
 mod scan_strip;
 mod segmented_choice;
 mod tab_drop_mark;

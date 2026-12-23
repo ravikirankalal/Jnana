@@ -219,13 +219,8 @@ fn open_line(id: &'static str, seconds: u64, _: &App) -> AnyElement {
 }
 
 /// A band under the strip: what happened, in Jnana's words, then the server's.
-fn band(id: &'static str, tone: Tone, words: &'static str, detail: Option<&'static str>, cx: &App) -> AnyElement {
-    let theme = cx.theme();
-    let detail = detail.map(|detail| div().font_family(theme.mono_font_family.clone()).child(detail));
-    Band::sub_header(id)
-        .tone(tone)
-        .child(v_flex().w_full().px_1().py_1().text_xs().child(div().font_weight(FontWeight::MEDIUM).child(words)).children(detail))
-        .into_any_element()
+fn band(id: &'static str, tone: Tone, words: &'static str, detail: Option<&'static str>) -> AnyElement {
+    Band::sub_header(id).tone(tone).words(words, detail.map(SharedString::from)).into_any_element()
 }
 
 /// An agent's call over the grid, as the Agent panel draws it.
@@ -459,7 +454,6 @@ fn render(_: &mut Window, cx: &mut App) -> AnyElement {
                     Tone::Danger,
                     "Rolled back: nothing in this table is changed. Row 5003, total was refused. Your changes are kept here, not run.",
                     Some("ERROR: new row for relation \"orders\" violates check constraint \"orders_total_check\""),
-                    cx,
                 ),
                 rows("ef-refused", REFUSED, cx),
             ],
@@ -470,7 +464,7 @@ fn render(_: &mut Window, cx: &mut App) -> AnyElement {
             "Rolled back after 5 minutes without activity",
             vec![
                 strip("ef-idled", State::Kept, TABLE, false, cx),
-                band("ef-idled-band", Tone::Warning, "Rolled back after 5 minutes without activity. Your changes are kept here, not run.", None, cx),
+                band("ef-idled-band", Tone::Warning, "Rolled back after 5 minutes without activity. Your changes are kept here, not run.", None),
                 rows("ef-idled", IDLED, cx),
             ],
             cx,
@@ -480,7 +474,7 @@ fn render(_: &mut Window, cx: &mut App) -> AnyElement {
             "COMMIT's reply was lost",
             vec![
                 strip("ef-unknown", State::Kept, TABLE, false, cx),
-                band("ef-unknown-band", Tone::Warning, "The connection dropped during COMMIT. It may or may not have committed.", Some("Check the data before you run these again."), cx),
+                band("ef-unknown-band", Tone::Warning, "The connection dropped during COMMIT. It may or may not have committed.", Some("Check the data before you run these again.")),
             ],
             cx,
         ))
@@ -491,18 +485,8 @@ fn render(_: &mut Window, cx: &mut App) -> AnyElement {
                 strip("ef-lock", State::Sending, TABLE, false, cx),
                 Band::sub_header("ef-lock-band")
                     .tone(Tone::Warning)
-                    .child(
-                        h_flex()
-                            .w_full()
-                            .px_1()
-                            .py_1()
-                            .gap_3()
-                            .text_xs()
-                            .items_center()
-                            .justify_between()
-                            .child("Waiting for a lock held by another session.")
-                            .child(Button::new("ef-lock-stop").outline().xsmall().label("Stop and roll back")),
-                    )
+                    .words("Waiting for a lock held by another session.", None)
+                    .child(Button::new("ef-lock-stop").outline().xsmall().flex_none().label("Stop and roll back"))
                     .into_any_element(),
             ],
             cx,
@@ -551,7 +535,7 @@ fn render(_: &mut Window, cx: &mut App) -> AnyElement {
             vec![
                 strip("ef-agent-failed", State::Quiet, TABLE, false, cx),
                 call("ef-agent-failed-call", "RaviBot’s edit failed; rolled back", MarkKind::RolledBack, "Rolled back", "Round the totals the carrier sent", cx),
-                band("ef-agent-failed-band", Tone::Danger, "Row 5003, total was refused. Nothing of yours was in the transaction.", Some("ERROR: numeric field overflow"), cx),
+                band("ef-agent-failed-band", Tone::Danger, "Row 5003, total was refused. Nothing of yours was in the transaction.", Some("ERROR: numeric field overflow")),
             ],
             cx,
         ))

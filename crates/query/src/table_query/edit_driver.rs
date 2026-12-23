@@ -90,6 +90,9 @@ pub(super) struct Driver {
     pub(super) kept_at: Option<std::time::Instant>,
     /// Run again, asked for while the connection was down.
     pub(super) reconnecting: bool,
+    /// What the last Commit wrote (rows changed or added, rows deleted), said
+    /// under the rows until the next edit.
+    pub(super) committed_said: Option<(usize, usize)>,
 }
 
 impl Driver {
@@ -532,7 +535,15 @@ impl ResultsControls {
         let nothing_sent = kind == EditFailureKind::NotRun;
         let rows = self.open_rows_changed();
         let had_txn = self.edits.txn.is_some();
+        // The agents' calls as they stood, to tell what became of them. A
+        // failure under the user's own Roll back is that Roll back.
+        let asked_back = self.edits.journal.rollback_asked();
+        let calls = self.agent_calls_open();
+        let server = failure.error.clone();
         settle(&mut self.edits.journal, Reply::Failed(failure));
+        if !asked_back {
+            self.agent_calls_failed(calls, kind, &server);
+        }
         if !self.edits.journal.actions().iter().any(|a| a.state == ActionState::Ran) {
             if had_txn {
                 self.note_failed_end(kind, rows);
@@ -605,6 +616,10 @@ impl ResultsControls {
         self.edits.snapshots.clear();
         self.edits.as_of = None;
         self.edits.refused = None;
+        let deleted: BTreeSet<usize> = done.deleted.iter().copied().collect();
+        let changed: BTreeSet<usize> = done.cells.iter().map(|(row, _)| *row).filter(|row| !deleted.contains(row)).collect();
+        let said = (changed.len() + done.added.len(), deleted.len());
+        self.edits.committed_said = (said != (0, 0)).then_some(said);
         if let Some(grid) = &self.edits.grid {
             grid.update(cx, |t, cx| {
                 t.delegate_mut().commit_cells(&done.cells, &done.deleted, &done.added);
@@ -642,7 +657,25 @@ impl ResultsControls {
                 let mut marks = BTreeMap::new();
                 let mut rows: BTreeMap<usize, RowMark> = BTreeMap::new();
                 let mut agents: BTreeMap<usize, SharedString> = BTreeMap::new();
+                // Whose value each cell holds: the last to have set it.
+                let mut agent_cells: BTreeMap<(usize, usize), SharedString> = BTreeMap::new();
                 for action in journal.actions() {
+                    let author = action.by.as_ref().map(|by| SharedString::from(by.note.agent_name.as_deref().unwrap_or(&by.note.name).to_string()));
+                    for change in &action.changes {
+                        let cells: Vec<(usize, usize)> = match change {
+                            Change::Cell { row, column, .. } => row_of(delegate, *row).map(|row| (row, *column)).into_iter().collect(),
+                            Change::Insert { new_id } if author.is_some() => {
+                                delegate.new_row_at(*new_id).map(|row| delegate.given_values(row).into_iter().map(|(c, _)| (row, c)).collect()).unwrap_or_default()
+                            }
+                            _ => Vec::new(),
+                        };
+                        for cell in cells {
+                            match &author {
+                                Some(name) => agent_cells.insert(cell, name.clone()),
+                                None => agent_cells.remove(&cell),
+                            };
+                        }
+                    }
                     if let Some(by) = &action.by {
                         let name = SharedString::from(by.note.agent_name.as_deref().unwrap_or(&by.note.name).to_string());
                         for change in &action.changes {
@@ -700,10 +733,16 @@ impl ResultsControls {
                 let held: BTreeSet<usize> = journal.rows().into_iter().filter_map(|row| row_of(delegate, row)).collect();
                 delegate.show_unheld(&held);
                 delegate.set_marks(marks);
-                delegate.set_agent_rows(agents);
+                delegate.set_agent_rows(agents, agent_cells);
                 delegate.set_row_marks(rows, frozen);
                 cx.notify();
             });
+        }
+        // The next edit: what failed has been seen, and the count of the last
+        // Commit is past.
+        if let Some(newest) = self.edits.journal.actions().iter().map(|a| a.id).max() {
+            self.edits.committed_said = None;
+            self.edits.agent.next_edit(newest);
         }
         if self.edits.journal.is_empty() && !self.edits.busy {
             self.edits.grid = None;

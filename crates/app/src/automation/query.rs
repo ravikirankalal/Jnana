@@ -358,9 +358,21 @@ pub(super) async fn grid_action(args: &Value, t: &Target, cx: &mut AsyncApp) -> 
     match action.as_str() {
         // As the strip's buttons, without Production's question.
         "edit_commit" | "edit_rollback" => {
-            cx.update(|cx| {
-                controls.update(cx, |c, cx| if action == "edit_commit" { c.commit_edits(cx) } else { c.roll_back_edits(cx) })
+            // A Commit that sent nothing answers with the band's words.
+            let held = cx.update(|cx| {
+                controls.update(cx, |c, cx| {
+                    if action == "edit_commit" {
+                        c.commit_edits(cx);
+                        c.commit_held(cx)
+                    } else {
+                        c.roll_back_edits(cx);
+                        None
+                    }
+                })
             });
+            if let Some(words) = held {
+                return Err(words);
+            }
             sleep(cx, Duration::from_millis(200)).await;
             return Ok(cx.update(|cx| read_query(&tab, args, cx)));
         }

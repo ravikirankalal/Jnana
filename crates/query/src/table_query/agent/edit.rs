@@ -350,9 +350,8 @@ impl ResultsControls {
         });
         let author = Author { note: by.clone(), session: session.to_string() };
         let keyed = self.says_keys();
-        let count = changes.len();
         let Some(action) = self.edits.journal.push_by(changes, keyed, Some(author)) else { return Ok(None) };
-        self.agent_line_made(action, by, count);
+        self.agent_line_made(action, by);
         self.drive(cx);
         self.tab_changed(cx);
         cx.notify();

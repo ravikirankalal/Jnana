@@ -60,6 +60,9 @@ pub(super) struct GridEdits {
     /// committed since (both marked by the row number).
     pub(super) agents: BTreeMap<usize, SharedString>,
     pub(super) agents_committed: BTreeMap<usize, SharedString>,
+    /// The cells an agent set, likewise.
+    pub(super) agent_cells: BTreeMap<(usize, usize), SharedString>,
+    pub(super) agent_cells_committed: BTreeMap<(usize, usize), SharedString>,
     /// What each column can take, by data column.
     pub(super) rules: Vec<ColumnRule>,
     /// New rows that can't be typed into (their key isn't known).
@@ -133,10 +136,18 @@ impl ResultsGrid {
     }
 
     /// The rows agents' open changes are in, as the journal has them now.
-    pub(crate) fn set_agent_rows(&mut self, rows: BTreeMap<usize, SharedString>) {
+    pub(crate) fn set_agent_rows(&mut self, rows: BTreeMap<usize, SharedString>, cells: BTreeMap<(usize, usize), SharedString>) {
         if let Some(edit) = self.edit.as_mut() {
             edit.agents = rows;
+            edit.agent_cells = cells;
         }
+    }
+
+    /// The agent whose value cell `row`, `col` holds: its open change, or
+    /// what it committed and nothing has changed since.
+    pub(crate) fn agent_of_cell(&self, row: usize, col: usize) -> Option<&SharedString> {
+        let edit = self.edit.as_ref()?;
+        edit.agent_cells.get(&(row, col)).or_else(|| edit.agent_cells_committed.get(&(row, col)).filter(|_| !edit.marks.contains_key(&(row, col))))
     }
 
     /// The agent whose change data row `row` shows.
@@ -229,6 +240,13 @@ impl ResultsGrid {
             let written = |row: usize| deleted.contains(&row) || inserted.contains(&row) || cells.iter().any(|(r, _)| *r == row);
             let agents: Vec<(usize, SharedString)> = edit.agents.iter().filter(|(row, _)| written(**row)).map(|(&row, name)| (row, name.clone())).collect();
             edit.agents_committed.extend(agents);
+            // The last to have set a committed cell is whose it is.
+            for cell in cells {
+                match edit.agent_cells.get(cell) {
+                    Some(name) => edit.agent_cells_committed.insert(*cell, name.clone()),
+                    None => edit.agent_cells_committed.remove(cell),
+                };
+            }
             self.revision += 1;
         }
     }

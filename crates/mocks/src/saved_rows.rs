@@ -20,23 +20,20 @@
 //! telling apart, and a ticked checkbox on a deleted row would offer to take
 //! back what is already committed; so none of them.
 //!
-//! The grid here stands in for the query crate's `ResultsGrid`, with today's
-//! looks copied from it and the committed marks from `jnana_ui::system`. The
-//! strip over it predates the built one (board `edit-flow`).
+//! The grid here stands in for the query crate's `ResultsGrid`, with its
+//! looks from `jnana_ui::system` (`EditLook`, the committed marks).
 //!
 //! Not here: the committed marks themselves (`jnana_ui::system::SavedMark`),
-//! the line under the rows (`BottomLine`); the edit strip is the query
-//! crate's, drawn here as words and buttons.
+//! the strip and the line under the rows (`EditStrip`, `BottomLine`).
 
-use gpui_kit::component::button::{Button, ButtonVariants as _};
 use gpui_kit::component::checkbox::Checkbox;
-use gpui_kit::component::{ActiveTheme as _, Sizable as _, h_flex, v_flex};
+use gpui_kit::component::{ActiveTheme as _, h_flex, v_flex};
 use gpui_kit::{
-    AnyElement, App, FontWeight, InteractiveElement as _, IntoElement, ParentElement as _, SharedString, Styled as _, TestSupportExt as _, Window, div,
+    AnyElement, App, InteractiveElement as _, IntoElement, ParentElement as _, SharedString, Styled as _, TestSupportExt as _, Window, div,
     prelude::FluentBuilder as _, px, rems,
 };
-use jnana_ui::Tone;
-use jnana_ui::system::{BottomLine, SavedMark, SectionHeader};
+use jnana_ui::system::{BottomLine, EditLook, EditStrip, IconButton, SavedMark, SectionHeader};
+use jnana_ui::{AppIcon, Tone};
 
 use crate::{Board, EntryPoint};
 
@@ -138,32 +135,15 @@ fn part(id: &str, what: &str, n: usize) -> SharedString {
     SharedString::from(format!("{id}-{what}-{n}"))
 }
 
-/// The strip over the grid while editing: with nothing open it has only Done;
-/// with changes, their count, Roll back and Commit.
-fn strip(id: &'static str, changes: Option<&'static str>, cx: &App) -> AnyElement {
-    let theme = cx.theme();
-    let mut end = h_flex().flex_none().gap_1p5().items_center();
-    if let Some(changes) = changes {
-        end = end
-            .child(div().pr_1().font_weight(FontWeight::MEDIUM).child(changes))
-            .child(Button::new(part(id, "rollback", 0)).ghost().xsmall().label("Roll back"))
-            .child(Button::new(part(id, "commit", 0)).primary().xsmall().label("Commit"))
-            .child(div().mx_1().w(px(1.)).h(rems(1.0667)).bg(theme.border));
+/// The app's strip: with nothing open it has only Done; with changes (edited,
+/// inserted, deleted rows), the two views, their counts, Roll back and Commit.
+fn strip(id: &'static str, changes: Option<(usize, usize, usize)>) -> AnyElement {
+    let strip = EditStrip::new(id, "public.orders");
+    match changes {
+        Some((edits, inserts, deletes)) => strip.views(0, |_, _, _| {}).changes(edits, inserts, deletes),
+        None => strip,
     }
-    h_flex()
-        .w_full()
-        .h(rems(2.2667))
-        .justify_between()
-        .gap_2()
-        .pl_3()
-        .pr(rems(0.4))
-        .text_xs()
-        .bg(theme.primary.opacity(0.16))
-        .border_b_1()
-        .border_color(theme.border)
-        .child(div().min_w_0().truncate().child("Editing public.orders. Changes run as they are made."))
-        .child(end.child(Button::new(part(id, "done", 0)).outline().xsmall().label("Done")))
-        .into_any_element()
+    .into_any_element()
 }
 
 fn cell_box(column: usize) -> gpui_kit::Div {
@@ -186,10 +166,14 @@ fn line(id: &'static str, at: usize, (row, cells): &Line, cx: &App) -> AnyElemen
     let marked = !matches!(row, Row::Deleted | Row::Unsaved);
     let edited = cells.iter().any(|(_, kind)| matches!(kind, Cell::Saved | Cell::SavedByAgent | Cell::SavedFound));
     let tint = match row {
-        Row::Deleted => Some(theme.danger.opacity(0.13)),
-        Row::Unsaved => Some(theme.success.opacity(0.13)),
         Row::Selected => Some(theme.table_active),
         _ if at % 2 == 1 => Some(theme.table_even),
+        _ => None,
+    };
+    // Run and not committed: the app's looks.
+    let row_look = match row {
+        Row::Deleted => Some(EditLook::Deleted),
+        Row::Unsaved => Some(EditLook::Inserted),
         _ => None,
     };
     let number = match row {
@@ -198,8 +182,13 @@ fn line(id: &'static str, at: usize, (row, cells): &Line, cx: &App) -> AnyElemen
         Row::Gone => SavedMark::deleted(part(id, "number", at), at + 1).into_any_element(),
         _ => div().text_color(theme.muted_foreground).child(SharedString::from((at + 1).to_string())).into_any_element(),
     };
-    // Nothing to untick on a row the database no longer has.
-    let checkbox = (!matches!(row, Row::Unsaved | Row::Gone)).then(|| Checkbox::new(part(id, "delete", at)).checked(row == Row::Deleted));
+    // Nothing to tick on a row the database no longer has; a row to be
+    // deleted has its Undo there.
+    let checkbox = match row {
+        Row::Unsaved | Row::Gone => None,
+        Row::Deleted => Some(IconButton::new(part(id, "undo", at), AppIcon::Reset, format!("Undo delete of row {}", at + 1)).into_any_element()),
+        _ => Some(Checkbox::new(part(id, "delete", at)).checked(row == Row::Selected).into_any_element()),
+    };
     let mut line = h_flex()
         .relative()
         .w_full()
@@ -207,6 +196,7 @@ fn line(id: &'static str, at: usize, (row, cells): &Line, cx: &App) -> AnyElemen
         .border_b_1()
         .border_color(theme.table_row_border)
         .children(tint.map(|tint| div().absolute().inset_0().bg(tint)))
+        .children(row_look.and_then(|look| look.wash(cx)))
         .child(cell_box(0).justify_end().child(number))
         .child(cell_box(1).justify_center().children(checkbox));
     for (i, (value, kind)) in cells.iter().enumerate() {
@@ -214,10 +204,15 @@ fn line(id: &'static str, at: usize, (row, cells): &Line, cx: &App) -> AnyElemen
         let kind = *kind;
         let value = SharedString::from(*value);
         let saved = marked && matches!(kind, Cell::Saved | Cell::SavedByAgent | Cell::SavedFound);
+        let look = match row {
+            Row::Deleted | Row::Gone => Some(EditLook::DeleteKept),
+            _ => (kind == Cell::Unsaved).then_some(EditLook::Ran),
+        };
         let cell = cell_box(column)
             .when(!is_text(column), |c| c.font_family(theme.mono_font_family.clone()))
-            .when(matches!(row, Row::Deleted | Row::Gone), |c| c.line_through().text_color(theme.muted_foreground))
-            .when(kind == Cell::Unsaved, |c| c.bg(theme.warning.opacity(0.16)))
+            .when_some(look.and_then(|l| l.ink(cx)), |c, ink| c.text_color(ink))
+            .when(look.is_some_and(EditLook::struck), |c| c.line_through())
+            .children(look.and_then(|l| l.wash(cx)))
             .when(kind == Cell::SavedFound, |c| c.bg(theme.warning.opacity(0.5)));
         let cell = if saved {
             let mark = SavedMark::cell(part(id, "cell", at * 10 + i), value);
@@ -236,14 +231,14 @@ fn line(id: &'static str, at: usize, (row, cells): &Line, cx: &App) -> AnyElemen
 
 /// One moment: its title, the strip, the grid and the line under it. Both
 /// hold nine rows the database has, and say the same of the Commit.
-fn moment(id: &'static str, title: &'static str, changes: Option<&'static str>, rows: &'static [Line], cx: &App) -> AnyElement {
+fn moment(id: &'static str, title: &'static str, changes: Option<(usize, usize, usize)>, rows: &'static [Line], cx: &App) -> AnyElement {
     let theme = cx.theme();
     let lines = rows.iter().enumerate().map(|(at, row)| line(id, at, row, cx)).collect::<Vec<_>>();
     let grid = v_flex()
         .w_full()
         .border_1()
         .border_color(theme.border)
-        .child(strip(id, changes, cx))
+        .child(strip(id, changes))
         .child(v_flex().w_full().text_xs().child(header(cx)).children(lines))
         .child(BottomLine::new().count(Some("9 rows".into())).hint(Some("7 rows committed, 1 deleted".into())));
     // The id keeps one moment's line under the rows apart from the other's.
@@ -259,7 +254,7 @@ fn render(_: &mut Window, cx: &mut App) -> AnyElement {
         .gap_3()
         .items_start()
         .child(moment("saved-just", "Just committed", None, JUST_APPLIED, cx))
-        .child(moment("saved-again", "Editing again", Some("6 changes"), EDITING_AGAIN, cx))
+        .child(moment("saved-again", "Editing again", Some((3, 1, 2)), EDITING_AGAIN, cx))
         .test_support()
         .into_any_element()
 }

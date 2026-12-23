@@ -315,20 +315,19 @@ impl ResultsControls {
                 (false, Some(why)) => Some(why.hint()),
                 (false, None) => None,
             };
-            // What the changes left that the query would not show this way.
-            let hint = match (hint, self.saved_words(cx)) {
-                (Some(hint), Some(saved)) => Some(SharedString::from(format!("{hint} · {saved}"))),
-                (hint, saved) => hint.or(saved.map(SharedString::from)),
+            // What the Commit wrote, then what the changes left that the
+            // query would not show this way.
+            let join = |a: Option<SharedString>, b: Option<SharedString>| match (a, b) {
+                (Some(a), Some(b)) => Some(SharedString::from(format!("{a} · {b}"))),
+                (a, b) => a.or(b),
             };
-            let hint = match (hint, took) {
-                (Some(hint), Some(took)) => Some(SharedString::from(format!("{hint} · {took}"))),
-                (hint, took) => hint.or(took),
-            };
+            let hint = join(hint, self.committed_words().map(SharedString::from));
+            let hint = join(hint, self.saved_words(cx).map(SharedString::from));
+            let hint = join(hint, took);
             // Edit mode's words come first: they are about the keys in hand.
-            let hint = match (self.edit_hint(cx), hint) {
-                (Some(edit), Some(hint)) => Some(SharedString::from(format!("{edit} · {hint}"))),
-                (edit, hint) => edit.map(SharedString::from).or(hint),
-            };
+            let (edit, edit_short) = self.edit_hint(cx).map(|(long, short)| (SharedString::from(long), SharedString::from(short))).unzip();
+            let short_hint = edit_short.and_then(|short| join(Some(short), hint.clone()));
+            let hint = join(edit, hint);
             let paging = match (loading, more) {
                 (true, _) => Paging::Loading,
                 (false, false) => Paging::None,
@@ -346,9 +345,9 @@ impl ResultsControls {
                     )
                 }
             };
-            BottomLine::new().count(count).hint(hint).paging(paging).end(end)
+            BottomLine::new().count(count).hint(hint).short_hint(short_hint).paging(paging).end(end)
         });
-        let note = self.render_agent_note(cx);
+        let note = self.render_note(cx);
         // Edit mode's "Add row", under the rows.
         let add = (self.editing && has_grid && !self.shows_diff()).then(|| {
             h_flex().w_full().px_1().py_0p5().child(

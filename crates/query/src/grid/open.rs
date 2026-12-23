@@ -82,6 +82,9 @@ impl ResultsGrid {
         if typing.misfit.is_some() {
             cell = cell.wrong();
         }
+        if typing.agent.is_some() {
+            cell = cell.agent();
+        }
         if typing.empty && !typing.not_null {
             let table = cx.entity().downgrade();
             cell = cell.offer("NULL", move |_, window, cx| _ = table.update(cx, |t, cx| Self::null_here(t, window, cx)));

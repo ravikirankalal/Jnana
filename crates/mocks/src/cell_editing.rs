@@ -259,7 +259,7 @@ fn render(_: &mut Window, cx: &mut App) -> AnyElement {
         state("ce-null", "NULL, open", &null, "NULL now; typing nothing keeps it · ⌘⇧N NULL · Esc undo", cx),
         state("ce-number", "A number, open", &number, "was 3 · Tab right · ↵ below · Esc undo", cx),
         state("ce-wrong", "A value the column can't take", &wrong, "qty is a whole number: “abc” won’t commit · was 3 · Esc undo", cx),
-        state("ce-agent", "An agent's value, opened", &agent, "was paid, set by the agent · Tab right · ↵ below · Esc keeps its value", cx),
+        state("ce-agent", "An agent's value, opened", &agent, "was paid, set by RaviBot · Tab right · ↵ below · Esc keeps its value", cx),
         state("ce-new", "A new row being filled", &new, "default: the database fills it · Tab right · ↵ below · Esc undo", cx),
         state("ce-last", "Last row, after ↵", &last, "↵ edit · type to replace · arrows move", cx),
     ];

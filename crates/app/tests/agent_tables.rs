@@ -603,6 +603,67 @@ fn the_end_and_the_users_typing_are_told(cx: &mut TestAppContext) {
     assert_eq!(read["tab_state"]["typing"], json!({ "key": { "id": "2" }, "column": "name" }), "{read}");
 }
 
+/// The words of every label drawn.
+fn said(window: &gpui_kit::Window) -> Vec<String> {
+    use gpui_kit::test::TestQueryExt as _;
+    window.find_all_by_role(gpui_kit::Role::Label).iter().filter_map(|e| e.value().map(str::to_string)).collect()
+}
+
+/// The strip says how many changed rows are the agent's, each row carries its
+/// mark, before and after Commit, and the line under the rows counts what was
+/// committed until the next edit.
+#[gpui_kit::test]
+fn an_agents_rows_are_marked_before_and_after_commit(cx: &mut TestAppContext) {
+    let ui = boot(cx);
+    let (tab, db) = setup(&ui, cx);
+    call(&ui, cx, &tab, "table_read", json!({}));
+    let task = start(&ui, cx, &tab, "table_edit", json!({ "cells": [{ "row": 0, "column": "name", "value": "x" }, { "row": 1, "column": "name", "value": "y" }], "reason": "r" }));
+    let controls = tab.read_with(cx, |t, _| t.results_controls().clone());
+    pump(&ui, cx, |cx| controls.read_with(cx, |c, _| c.agent_asking()));
+    ui.click(cx, "table-agent-card-allow");
+    let out = finish(&ui, cx, task);
+    assert_eq!(out["status"], "ran", "{out}");
+    ui.look(cx, |window, _| {
+        assert_eq!(window.find("edit-note").label(), Some("2 by RaviBot"));
+        assert_eq!(window.find("table-agent-line-1").label(), Some("RaviBot edited 2 cells"));
+        assert!(window.try_find("agent-row-0").is_some() && window.try_find("agent-row-1").is_some());
+    });
+    let out = call(&ui, cx, &tab, "table_commit", json!({ "reason": "Keep it" }));
+    assert_eq!(out["status"], "committed", "{out}");
+    assert_eq!(db.calls().last().map(String::as_str), Some("commit for RaviBot"), "{:?}", db.calls());
+    ui.look(cx, |window, _| {
+        assert!(window.try_find("agent-row-0").is_some() && window.try_find("agent-row-1").is_some(), "the marks stay after Commit");
+        assert_eq!(window.find("table-agent-line-1").label(), Some("RaviBot committed 2 cells"));
+        assert!(said(window).iter().any(|l| l.contains("2 rows committed")), "{:?}", said(window));
+    });
+    ui.act(cx, |_, cx| controls.update(cx, |c, cx| c.set_cell_for_test(0, 1, "mine", cx)));
+    cx.run_until_parked();
+    ui.look(cx, |window, _| assert!(!said(window).iter().any(|l| l.contains("rows committed")), "gone with the next edit"));
+}
+
+/// An agent's edit the server refuses: its line says it failed, the band gives
+/// the reason and the server's words, and both go with the next edit.
+#[gpui_kit::test]
+fn an_agents_failed_edit_is_seen(cx: &mut TestAppContext) {
+    let ui = boot(cx);
+    let (tab, db) = setup(&ui, cx);
+    call(&ui, cx, &tab, "table_read", json!({}));
+    db.fail_next("run", jnana_db::EditFailureKind::Refused, "ERROR: too long");
+    let task = asked(&ui, cx, &tab, "x");
+    ui.click(cx, "table-agent-card-allow");
+    let out = finish(&ui, cx, task);
+    assert_eq!(out["status"], "failed", "{out}");
+    ui.look(cx, |window, _| {
+        assert_eq!(window.find("table-agent-line-1").label(), Some("RaviBot’s edit failed; rolled back"));
+        assert_eq!(window.find("table-agent-failed-1-words").label(), Some("Row 1, name was refused. Nothing of yours was in the transaction."));
+        assert_eq!(window.find("table-agent-failed-1-detail").label(), Some("ERROR: too long"));
+    });
+    let controls = tab.read_with(cx, |t, _| t.results_controls().clone());
+    ui.act(cx, |_, cx| controls.update(cx, |c, cx| c.set_cell_for_test(1, 1, "mine", cx)));
+    cx.run_until_parked();
+    ui.look(cx, |window, _| assert!(window.try_find("table-agent-line-1").is_none() && window.try_find("table-agent-failed-1-words").is_none()));
+}
+
 /// The user rolls back between two calls: the commit is stopped, and
 /// wait_transaction says who ended it, not the tab's session.
 #[gpui_kit::test]

@@ -213,7 +213,8 @@ fn a_refusal_keeps_every_value_and_run_again_sends_the_retyped_one(cx: &mut Test
     set(&controls, &mut vcx, 1, 1, "bad");
     assert_eq!(open_changes(&controls, &mut vcx), ["0 name a>kept not run", "1 name b>bad not run"]);
     let words = label(&mut vcx, "edit-band-words");
-    assert!(words.contains("Row 2, name: ERROR: too long.") && words.contains("2 changes are kept"), "{words}");
+    assert!(words.contains("Row 2, name was refused.") && words.contains("2 changes are kept"), "{words}");
+    assert_eq!(label(&mut vcx, "edit-band-detail"), "ERROR: too long", "the server's words, on their own line");
     assert!(!found(&mut vcx, "edit-commit"), "kept values are not committable");
     let sent = db.statements().len();
     set(&controls, &mut vcx, 1, 1, "good");
@@ -502,8 +503,8 @@ fn the_diff_table_lists_only_what_changed_and_leads_back(cx: &mut TestAppContext
     });
     vcx.simulate_click(at, Default::default());
     vcx.run_until_parked();
-    assert_eq!(label(&mut vcx, "edit-diff-row-0"), "Edit: id 1, name a → A");
-    assert_eq!(label(&mut vcx, "edit-diff-row-1"), "Delete: id 3, name c");
+    assert_eq!(label(&mut vcx, "edit-diff-row-0"), "Edit: id 1, name a → A, note x");
+    assert_eq!(label(&mut vcx, "edit-diff-row-1"), "Delete: id 3, name c, note NULL");
     assert!(!found(&mut vcx, "edit-diff-row-2"), "only the changed rows");
     click(&mut vcx, "edit-diff-cell-0-1");
     assert!(!found(&mut vcx, "edit-diff") && found(&mut vcx, "results-grid"));
@@ -559,8 +560,8 @@ fn a_changed_row_not_in_the_results_stays_counted_and_in_the_diff(cx: &mut TestA
     });
     vcx.simulate_click(at, Default::default());
     vcx.run_until_parked();
-    assert_eq!(label(&mut vcx, "edit-diff-row-0"), "Edit: id 2, name b → B");
-    assert_eq!(label(&mut vcx, "edit-diff-row-1"), "Delete: id 3, name c");
+    assert_eq!(label(&mut vcx, "edit-diff-row-0"), "Edit: id 2, name b → B, note x");
+    assert_eq!(label(&mut vcx, "edit-diff-row-1"), "Delete: id 3, name c, note NULL");
     // Rolled back, the table has them as they were: they show again.
     click(&mut vcx, "edit-rollback");
     assert_eq!(db.calls().last().map(String::as_str), Some("roll back"));
@@ -753,7 +754,7 @@ fn a_refused_delete_is_kept_and_can_be_given_up(cx: &mut TestAppContext) {
     db.fail_next("run", EditFailureKind::Refused, "ERROR: still referenced");
     select(&tab, &mut vcx, 1, NAME);
     press(&mut vcx, DELETE);
-    let words = label(&mut vcx, "edit-band-words");
+    let words = label(&mut vcx, "edit-band-detail");
     assert!(words.contains("still referenced"), "{words}");
     assert!(!found(&mut vcx, "edit-commit"));
     click(&mut vcx, "edit-forget");

@@ -57,7 +57,7 @@ fn title(card: &AgentCard) -> String {
 }
 
 /// Columns besides the key shown so a row being deleted can be recognised.
-const RECOGNISE: usize = 4;
+pub(in crate::table_query) const RECOGNISE: usize = 4;
 
 /// The columns the card shows: the key's, then any a row of the call sets,
 /// and for a delete the first few others of the table's `total`.

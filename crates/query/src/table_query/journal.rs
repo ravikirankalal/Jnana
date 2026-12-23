@@ -784,6 +784,11 @@ impl Journal {
         self.recount();
     }
 
+    /// The number of the newest action made so far, gone ones included.
+    pub fn last_id(&self) -> ActionId {
+        self.last_id
+    }
+
     /// Why the agent's action `id` failed, when it is gone for that.
     pub fn dropped(&self, id: ActionId) -> Option<&Stop> {
         self.dropped.get(&id)

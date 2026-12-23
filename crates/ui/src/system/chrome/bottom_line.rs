@@ -3,15 +3,18 @@
 //! "4 groups · double-click one to see its rows"), Load more and Load all
 //! while there is more, and an end slot on the right for the tab's own
 //! control (its Activity toggle). One line for the table tab and the query
-//! tab, so both read the same.
+//! tab, so both read the same. Where the whole hint doesn't fit, the short
+//! one is shown, when there is one.
 
 use std::rc::Rc;
 
+use gpui_kit::base::ElementExt as _;
 use gpui_kit::component::button::{Button, ButtonVariants as _};
 use gpui_kit::component::{ActiveTheme as _, Sizable as _, h_flex};
 use gpui_kit::prelude::FluentBuilder as _;
-use gpui_kit::{AnyElement, App, ClickEvent, InteractiveElement as _, IntoElement, ParentElement as _, RenderOnce, SharedString, Styled as _, TestSupportExt as _, Window, rems};
+use gpui_kit::{AnyElement, App, ClickEvent, InteractiveElement as _, IntoElement, ParentElement as _, RenderOnce, SharedString, Styled as _, TestSupportExt as _, Window, px, rems};
 
+use crate::system::chrome::room::{keep_width, last_width, words_width};
 use crate::system::{OnClick, words};
 
 /// Whether there is more to load, and how.
@@ -48,13 +51,20 @@ impl Paging {
 pub struct BottomLine {
     count: Option<SharedString>,
     hint: Option<SharedString>,
+    short: Option<SharedString>,
     paging: Paging,
     end: Option<AnyElement>,
 }
 
 impl BottomLine {
     pub fn new() -> Self {
-        Self { count: None, hint: None, paging: Paging::None, end: None }
+        Self { count: None, hint: None, short: None, paging: Paging::None, end: None }
+    }
+
+    /// The hint's short form, shown where the whole one doesn't fit.
+    pub fn short_hint(mut self, short: Option<SharedString>) -> Self {
+        self.short = short;
+        self
     }
 
     /// What the grid holds: "1 row", "1,204 rows", "4 groups". None
@@ -109,18 +119,29 @@ fn link(id: &'static str, label: SharedString, on_click: OnClick, cx: &App) -> B
 }
 
 impl RenderOnce for BottomLine {
-    fn render(self, _: &mut Window, cx: &mut App) -> impl IntoElement {
+    fn render(self, window: &mut Window, cx: &mut App) -> impl IntoElement {
         let theme = cx.theme().clone();
         let more = !matches!(self.paging, Paging::None);
+        // The words' room, as the last frame gave it.
+        let (width, room) = last_width("paging-words-width".into(), window, cx);
+        let hint = match (&self.short, room) {
+            (Some(short), Some(room)) => {
+                let need = words_width(&self.text(), window, cx) + rems(0.5).to_pixels(window.rem_size());
+                if need > room && room > px(0.) { Some(short.clone()) } else { self.hint.clone() }
+            }
+            _ => self.hint.clone(),
+        };
         // In a narrow pane the words give way; the end's commands don't.
         let left = h_flex()
+            .flex_1()
             .min_w_0()
+            .on_prepaint(keep_width(width))
             .overflow_hidden()
             .whitespace_nowrap()
             .gap_1p5()
             .items_center()
             .children(self.count.map(|c| words(c).id("paging-count")))
-            .when_some(self.hint, |this, hint| this.child("·").child(words(hint).id("paging-hint")))
+            .when_some(hint, |this, hint| this.child("·").child(words(hint).id("paging-hint")))
             .when(more, |this| this.child("·"))
             .map(|this| match self.paging {
                 Paging::None => this,
@@ -171,6 +192,20 @@ mod tests {
         let more = Paging::more("Load 500 more", |_, _, _| {}, None, |_, _, _| {});
         assert_eq!(BottomLine::new().count(Some("500 rows".into())).paging(more).text(), "500 rows · Load 500 more · Load all");
         assert_eq!(BottomLine::new().text(), "", "no grid: only its end");
+    }
+
+    /// Where the whole hint doesn't fit, the short one is said.
+    #[gpui_kit::test]
+    fn a_narrow_line_says_the_short_hint(cx: &mut TestAppContext) {
+        const LONG: &str = "was paid · Tab right · ↵ below · Esc undo, and a great many more words than a thin pane holds";
+        let window = harness::mount_sized(cx, 240., 80., |_, _| BottomLine::new().count(Some("3 rows".into())).hint(Some(LONG.into())).short_hint(Some("was paid · Esc".into())).into_any_element());
+        for _ in 0..3 {
+            harness::look(cx, window, |_, _| {});
+        }
+        harness::look(cx, window, |window, _| {
+            let said = harness::labels(window);
+            assert!(said.iter().any(|l| l == "was paid · Esc") && !said.iter().any(|l| l == LONG), "{said:?}");
+        });
     }
 
     #[gpui_kit::test]
