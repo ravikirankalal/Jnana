@@ -37,6 +37,28 @@ pub(super) const KEPT_ROWS: usize = 500;
 /// Rows of earlier runs that were never sent.
 const KEPT_PAST: usize = 200;
 
+#[cfg(any(test, feature = "test-support"))]
+thread_local! {
+    static LIFTED: std::cell::Cell<Option<usize>> = const { std::cell::Cell::new(None) };
+}
+
+/// Results whose rows a tab keeps: [`KEPT_RESULTS`], except where a benchmark
+/// lifted it on its own thread ([`lift_kept_results`]).
+fn kept_results() -> usize {
+    #[cfg(any(test, feature = "test-support"))]
+    if let Some(limit) = LIFTED.get() {
+        return limit;
+    }
+    KEPT_RESULTS
+}
+
+/// Test support: keeps the rows of up to `limit` results a tab on this thread
+/// (`None`: the shipped limit).
+#[cfg(any(test, feature = "test-support"))]
+pub(super) fn lift_kept_results(limit: Option<usize>) {
+    LIFTED.set(limit);
+}
+
 /// How each transaction this tab saw ended. The tab writes it when the news
 /// arrives; a block reads it while drawing, so there is one copy of the fact.
 pub(super) type TxnEndings = Rc<RefCell<HashMap<TxnId, TxnEnding>>>;
@@ -396,10 +418,10 @@ impl TabLog {
                 None => waiting.push(p),
             }
         }
-        let over = waiting.len().saturating_sub(KEPT_RESULTS);
+        let over = waiting.len().saturating_sub(kept_results());
         waiting.drain(..over);
         self.pending = waiting;
-        while self.results.len() > KEPT_RESULTS {
+        while self.results.len() > kept_results() {
             if let Some((seq, _)) = self.results.pop_first() {
                 self.grids.remove(&seq);
                 self.words.borrow_mut().remove(&seq);

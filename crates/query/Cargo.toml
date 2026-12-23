@@ -33,6 +33,12 @@ trash = "5.2"
 # Fixtures for headless UI tests (QueryTab::replay_run); see src/tab/test_support.rs.
 test-support = []
 
+# The result-memory benchmark (phase 31, docs/PHASE31.md): a binary of its
+# own for its counting allocator; its cases are ignored.
+[[test]]
+name = "result_memory"
+required-features = ["test-support"]
+
 [dev-dependencies]
 jnana-connections = { path = "../connections", features = ["test-support"] }
 jnana-db = { workspace = true, features = ["test-support"] }

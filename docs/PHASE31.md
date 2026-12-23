@@ -1,6 +1,8 @@
 # Phase 31: one copy of a result in memory
 
-Planned, not started. It starts after alpha.20 is released.
+Started, in parallel with the alpha.20 release, on its own branch
+(`claude/phase-31-results`); it merges after that release. First batch: the
+benchmark, on unchanged storage. No step is applied yet.
 
 ## Decided (the user, 23 Dec 2026)
 
@@ -43,6 +45,49 @@ runs, median and worst.
 - **Numbers:** memory held; time from the rows' arrival to their first draw;
   time to add one more result when thousands are held; opening a tab; a scroll
   step; sort and find; closing a tab with many results.
+
+## Running the benchmark
+
+It is `crates/query/tests/result_memory/`: a test binary of its own, with a
+counting allocator, every case ignored. On the Mac, with no build running:
+
+```sh
+cargo test -p jnana-query --features test-support --profile release-local \
+  --test result_memory -- --ignored --nocapture --test-threads=1 rows500_distinct_1k
+```
+
+The last word filters by name. A case is `<shape>_<mix>_<load>`:
+
+- shapes: `small` (10 rows), `rows500`, `wide` (50 rows of 60 columns),
+  `long` (10 rows, two 2,000-character columns);
+- mixes: `distinct`, `tenth` (one in ten identical), `same` (49 in 50);
+- loads: `1k`, `5k`, `10k`;
+- and `big_distinct_100k`, `big_same_100k`.
+
+So `_1k` runs every 1,000 load, `rows500_` every 500-row case. Without a
+filter every case runs. `JNANA_BENCH_RUNS` (default 3) sets the runs a case,
+`JNANA_BENCH_MAX_GB` (default 10) the estimated heap above which a case is
+skipped with a line saying so.
+
+Each case prints one line starting `BENCH` (`| grep BENCH` keeps the table):
+each cell is median/worst over every sample, and ±the range of the runs'
+medians. The columns are explained at the top of `main.rs`. Keep the output of
+the unchanged code to compare each step with.
+
+What it does not see:
+
+- Real text shaping, the GPU and frame pacing: the test platform fakes them,
+  so compare its times with each other, never quote them.
+- The server, the stream's channel and tokio's thread: rows are handed to the
+  tab (`replay_run`) and the Terminal (`submit`) as the run would.
+- The workspace around the tabs (tab strip, Activity panel, restore, closed
+  tabs): one tab at a time shows in a bare window.
+- Table tabs (their rows are held by the same grid as a query tab's).
+- The allocator's own waste and fragmentation: `held_MB` counts bytes asked
+  for, `held16_MB` rounds each to 16; `rss_MB` is the whole process and does
+  not come down reliably between runs.
+- The counting itself costs a little time on every allocation, so a step that
+  removes allocations looks slightly faster than it will be.
 
 ## Keep or drop
 

@@ -23,7 +23,19 @@ use super::QueryTab;
 /// it is sent with the user's yes; `None` fails the run.
 pub type SimulatedRuns = std::rc::Rc<dyn Fn(&str, Option<usize>, bool) -> Option<Gated<Vec<StreamEvent>>>>;
 
+/// Lifts how many results a tab's Activity keeps the rows of, on this thread,
+/// for the result-memory benchmark (`None`: the shipped limit).
+pub fn lift_kept_results(limit: Option<usize>) {
+    super::log::lift_kept_results(limit);
+}
+
 impl QueryTab {
+    /// How many results Activity keeps rows of, and how many rows in all.
+    pub fn kept_results_for_test(&self) -> (usize, usize) {
+        let rows = self.log.results.values().map(|r| r.cells.len().checked_div(r.columns.len()).unwrap_or(0)).sum();
+        (self.log.results.len(), rows)
+    }
+
     /// The statements (1-based) the panel lists as **not run**, in the
     /// order it shows them. Summary rows are left out: the per-statement
     /// sentence differs by reason while the statements do not, so a test
