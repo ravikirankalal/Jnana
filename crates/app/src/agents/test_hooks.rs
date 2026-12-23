@@ -31,6 +31,19 @@ pub fn hold_for_test(name: &str, connection: uuid::Uuid, cx: &mut App) {
     });
 }
 
+/// For the headless tests: `connection` passes to another agent's session,
+/// named `name`, so [`hold_for_test`]'s agent finds it held.
+#[doc(hidden)]
+pub fn hold_by_another_for_test(name: &str, connection: uuid::Uuid, cx: &mut App) {
+    let Some(hub) = Hub::try_global(cx) else { return };
+    hub.update(cx, |h, _| {
+        let now = chrono::Utc::now();
+        h.sessions.release(connection, now);
+        let token = h.sessions.issue(name, "/other", TEST_CLIENT + 1, now);
+        h.sessions.hold(&token, connection, now);
+    });
+}
+
 /// The client id [`hold_for_test`]'s session is held by.
 const TEST_CLIENT: ClientId = 9_000;
 

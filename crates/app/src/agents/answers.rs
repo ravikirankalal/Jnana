@@ -96,7 +96,7 @@ pub(super) fn schema(tool: &str) -> Option<Value> {
     );
     let transaction = exact(
         &[("open", boolean.clone())],
-        &[("status", words(&["open"])), ("changes", any.clone()), ("waits_for_user", boolean.clone()), ("next", words(&["table_commit", "wait_transaction"])), ("rollback_in_s", int.clone())],
+        &[("status", words(&["open"])), ("changes", any.clone()), ("waits_for_user", boolean.clone()), ("next", words(&["table_commit", "wait_transaction"])), ("rollback_in_s", int.clone()), ("since", string.clone())],
     );
     // A row's update holds `before` and `after`, a delete `before`, an insert
     // `after` and its "new3"; its key and row are null when not known.
@@ -161,7 +161,7 @@ pub(super) fn schema(tool: &str) -> Option<Value> {
         "table_edit" => object(
             &[("status", words(&["ran", "declined", "no_answer", "failed", "not_run", "not_connected", "reconnecting", "pending"]))],
             // With async: true, first the request's id.
-            &[step, message, ("request", string.clone()), ("hint", string.clone()), ("transaction", transaction.clone()), ("tab_state", tab_state.clone()), ("changes", changed), ("failed", any.clone()), ("rolled_back", boolean.clone()), ("undone", pending), ("undid", strings.clone()), ("not_run", list(any.clone()))],
+            &[step, message, ("request", string.clone()), ("hint", string.clone()), ("by", words(&["always_allow"])), ("transaction", transaction.clone()), ("tab_state", tab_state.clone()), ("changes", changed), ("failed", any.clone()), ("rolled_back", boolean.clone()), ("undone", pending), ("undid", strings.clone()), ("not_run", list(any.clone()))],
         ),
         "table_commit" | "table_rollback" => object(
             &[("status", words(&["committed", "rolled_back", "commit_failed", "unknown", "not_run"]))],

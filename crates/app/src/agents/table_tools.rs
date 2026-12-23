@@ -394,6 +394,9 @@ fn snapshot(tab: &Entity<QueryTab>, cx: &App) -> Snapshot {
         editing: controls.agent_editing(),
         ends: controls.agent_ends(),
         struck: controls.agent_committed_shown(cx).1,
+        // Which server session the tab's connection slot is: another one in
+        // the same slot is a reconnect.
+        server: tab.read(cx).session_key_or_primary(cx).and_then(|key| Some((format!("{key:?}"), jnana_query::txn::session_pid(key, cx)?))),
     }
 }
 
@@ -488,10 +491,13 @@ fn absorb(client: ClientId, tab: &Entity<QueryTab>, cx: &mut App) {
 fn transaction_of(tab: &Entity<QueryTab>, me: &str, cx: &App) -> Value {
     let controls = tab.read(cx).results_controls().read(cx);
     let mut out = transaction_json(&controls.agent_pending_changes(cx), me, controls.agent_users_hand());
-    if out["open"] == json!(true)
-        && let Some(left) = controls.agent_rollback_in(cx)
-    {
-        out["rollback_in_s"] = json!(left.as_secs());
+    if out["open"] == json!(true) {
+        if let Some(left) = controls.agent_rollback_in(cx) {
+            out["rollback_in_s"] = json!(left.as_secs());
+        }
+        if let Some(since) = controls.agent_since(cx) {
+            out["since"] = json!(since);
+        }
     }
     out
 }
@@ -1198,6 +1204,8 @@ async fn table_edit(client: ClientId, args: &Value, t: &Target, cx: &mut AsyncAp
     };
 
     let mut allowed = cx.update(|cx| AppPrefs::global(cx).prefs().agents.allowed(&program, jnana_db::AllowKind::Writes).is_some());
+    // Allowed before this call: no card will be shown, and the answer says why.
+    let always = allowed;
     let (ran, plan) = loop {
         // The terminal's rule: while the user's transaction is open the write
         // waits, with no card.
@@ -1252,7 +1260,18 @@ async fn table_edit(client: ClientId, args: &Value, t: &Target, cx: &mut AsyncAp
             };
             super::collab_tools::front(t, true, cx);
             let asked = Instant::now();
+            // What the card's change builds on: the agent's own changes run
+            // in the open transaction.
+            let (ends, built_on) = cx.update(|cx| {
+                let c = controls.read(cx);
+                (c.agent_ends(), c.agent_pending_changes(cx).iter().any(|p| p.state == PendingState::Ran && p.session.as_deref() == Some(&session)))
+            });
             let answer = loop {
+                // They are rolled back (the idle limit, the server): the card
+                // goes, and nothing of it can run.
+                if built_on && cx.update(|cx| controls.read(cx).agent_ends() != ends && controls.read(cx).agent_last_end().is_some_and(|e| e.end != "committed")) {
+                    break Err(("not_run", "the transaction your earlier changes were in was rolled back while the card waited"));
+                }
                 if let Some(answer) = cx.update(|cx| controls.update(cx, |c, cx| c.agent_take_answer(&ticket, cx))) {
                     break Ok(answer);
                 }
@@ -1355,6 +1374,9 @@ async fn table_edit(client: ClientId, args: &Value, t: &Target, cx: &mut AsyncAp
             finish(&tab, ix, Some("uncommitted".into()), cx);
             calm_strip_table(client, &tab, step, cx);
             let mut out = json!({ "status": "ran", "changes": changes_json(id, &plan, &after, &added), "not_run": [] });
+            if always {
+                out["by"] = json!("always_allow");
+            }
             if under.by_user.get() {
                 out["message"] = json!("The user chose Stop, but this change had already run: it is in the transaction, uncommitted. table_rollback, or the user's Undo or Roll back, takes it back.");
             } else if left_running {

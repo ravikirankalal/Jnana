@@ -515,10 +515,32 @@ impl ResultsControls {
         self.edits.journal.users_hand()
     }
 
+    /// The session's word that the open transaction was rolled back for being
+    /// idle, for the headless tests.
+    #[cfg(any(test, feature = "test-support"))]
+    pub fn idle_rollback_for_test(&mut self, cx: &mut Context<Self>) {
+        let Some(txn) = self.edits.txn.as_ref().map(|t| t.id) else { return };
+        let event = crate::txn::TxEvent::RolledBack {
+            connection: jnana_connections::SessionKey::new(uuid::Uuid::nil(), jnana_db::SessionId::FIRST),
+            txn,
+            cause: jnana_db::RollbackCause::Timeout,
+            tab: None,
+            held: Default::default(),
+        };
+        self.edit_txn_event(&event, cx);
+    }
+
     /// How long until the open transaction is rolled back if left idle.
     pub fn agent_rollback_in(&self, cx: &App) -> Option<std::time::Duration> {
         let key = self.edits.txn.as_ref()?.key?;
         crate::txn::Transactions::try_global(cx)?.read(cx).open(key)?.remaining(std::time::Instant::now())
+    }
+
+    /// When the open transaction began ("14:02"), as the session says.
+    pub fn agent_since(&self, cx: &App) -> Option<String> {
+        let key = self.edits.txn.as_ref()?.key?;
+        let open = crate::txn::Transactions::try_global(cx)?.read(cx).open(key)?.opened_at();
+        Some((chrono::Local::now() - chrono::Duration::from_std(open.elapsed()).ok()?).format("%H:%M").to_string())
     }
 
     /// The change the server refused, when it named one.

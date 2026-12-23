@@ -216,6 +216,9 @@ pub struct Snapshot {
     /// Committed deletes still shown, struck: leaving edit mode takes them
     /// out, which moves the row numbers.
     pub struck: usize,
+    /// The tab's connection slot and the server's id of the session in it,
+    /// when known.
+    pub server: Option<(String, String)>,
 }
 
 /// What differs from `before` to `after`, and who did it. A change that is
@@ -252,6 +255,12 @@ pub fn changed(before: &Snapshot, after: &Snapshot, by_gone: &Who) -> Vec<(Who, 
             _ => None,
         });
         out.push((by_gone.clone(), TabChange::Ended { deleted_rows, of: of.collect() }));
+    }
+    if let (Some((slot, was)), Some((now_slot, is))) = (&before.server, &after.server)
+        && slot == now_slot
+        && was != is
+    {
+        out.push((Who::Jnana, TabChange::Reconnected));
     }
     for (i, part) in [QueryPart::Filter, QueryPart::Sort, QueryPart::Limit].into_iter().enumerate() {
         if before.query[i] != after.query[i] {
@@ -463,6 +472,10 @@ mod tests {
         }
         let keys = [key("5")];
         assert!(v.check("s", Call::Mark { keys: &keys, by_number: true }, None).is_err());
+        // Another server session in the same slot is a reconnect.
+        let on = |slot: &str, pid: &str| Snapshot { server: Some((slot.into(), pid.into())), ..Default::default() };
+        assert!(changed(&on("a", "1"), &on("a", "2"), &Who::User).iter().any(|(_, c)| *c == TabChange::Reconnected));
+        assert!(changed(&on("a", "1"), &on("b", "2"), &Who::User).is_empty(), "another slot is no reconnect");
     }
 
     #[test]

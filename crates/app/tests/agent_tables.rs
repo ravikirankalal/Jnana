@@ -24,7 +24,11 @@ const DATA: &[&[Option<&str>]] = &[&[Some("1"), Some("a")], &[Some("2"), Some("b
 /// public.users open in a table tab with two rows, `id` the key, in edit mode
 /// with a stand-in for the session, and the test agent registered.
 fn setup(ui: &Ui, cx: &mut TestAppContext) -> (Entity<QueryTab>, StandInEdits) {
-    let id = profile().id;
+    setup_on(ui, cx, profile().id)
+}
+
+/// [`setup`] on the saved connection `id`.
+fn setup_on(ui: &Ui, cx: &mut TestAppContext, id: uuid::Uuid) -> (Entity<QueryTab>, StandInEdits) {
     cx.update(|cx| ConnectionRegistry::global(cx).update(cx, |r, cx| r.simulate_session(id, cx)));
     let workspace = ui.workspace.clone();
     ui.act(cx, move |window, cx| {
@@ -479,6 +483,92 @@ fn the_end_and_the_users_typing_are_told(cx: &mut TestAppContext) {
     cx.run_until_parked();
     let read = call(&ui, cx, &tab, "table_read", json!({}));
     assert_eq!(read["tab_state"]["typing"], json!({ "key": { "id": "2" }, "column": "name" }), "{read}");
+}
+
+/// On a connection marked read only an agent's edit is refused, with no card.
+#[gpui_kit::test]
+fn a_read_only_connection_refuses_an_edit(cx: &mut TestAppContext) {
+    let ui = boot(cx);
+    let mut twin = profile().clone();
+    twin.id = uuid::Uuid::new_v4();
+    twin.name = "Shop read only".into();
+    twin.read_only = true;
+    let id = twin.id;
+    cx.update(|cx| jnana_connections::ProfileStore::global(cx).update(cx, |s, cx| s.save(twin, cx)));
+    cx.run_until_parked();
+    let (tab, db) = setup_on(&ui, cx, id);
+    let out = call(&ui, cx, &tab, "table_edit", set_name("x"));
+    assert_eq!(out["code"], "read_only", "{out}");
+    assert!(!tab.read_with(cx, |t, cx| t.results_controls().read(cx).agent_asking()) && db.calls().is_empty(), "{:?}", db.calls());
+}
+
+/// Always allow writes: the edit runs with no card, and says why.
+#[gpui_kit::test]
+fn an_always_allowed_edit_runs_with_no_card(cx: &mut TestAppContext) {
+    let ui = boot(cx);
+    let (tab, db) = setup(&ui, cx);
+    cx.update(|cx| jnana_ui::AppPrefs::update(cx, |p| p.agents.set_allowed(AGENT, jnana_db::AllowKind::Writes, true, "2026-12-23 10:00")));
+    call(&ui, cx, &tab, "table_read", json!({}));
+    db.answer_row(&["1", "x"]);
+    let out = call(&ui, cx, &tab, "table_edit", set_name("x"));
+    assert_eq!((out["status"].as_str(), out["by"].as_str()), (Some("ran"), Some("always_allow")), "{out}");
+    ui.look(cx, |window, _| assert!(window.try_find("table-agent-card-allow").is_none()));
+    cx.update(|cx| jnana_ui::AppPrefs::update(cx, |p| p.agents.set_allowed(AGENT, jnana_db::AllowKind::Writes, false, "")));
+}
+
+/// The idle limit rolls the agent's transaction back while its next card
+/// waits: the card goes, and nothing of it can run.
+#[gpui_kit::test]
+fn an_idle_rollback_takes_the_waiting_card_away(cx: &mut TestAppContext) {
+    let ui = boot(cx);
+    let (tab, db) = setup(&ui, cx);
+    call(&ui, cx, &tab, "table_read", json!({}));
+    let task = asked(&ui, cx, &tab, "x");
+    db.answer_row(&["1", "x"]);
+    ui.click(cx, "table-agent-card-allow");
+    finish(&ui, cx, task);
+    let task = asked(&ui, cx, &tab, "y");
+    let sent = db.calls().len();
+    let controls = tab.read_with(cx, |t, _| t.results_controls().clone());
+    ui.act(cx, |_, cx| controls.update(cx, |c, cx| c.idle_rollback_for_test(cx)));
+    let out = finish(&ui, cx, task);
+    assert_eq!(out["status"], "not_run", "{out}");
+    assert!(out["message"].as_str().is_some_and(|m| m.contains("rolled back while the card waited")), "{out}");
+    assert!(!controls.read_with(cx, |c, _| c.agent_asking()));
+    assert_eq!(db.calls().len(), sent, "{:?}", db.calls());
+}
+
+/// A connection another agent's session holds is its own: the refusal names it.
+#[gpui_kit::test]
+fn another_agents_connection_is_refused_by_name(cx: &mut TestAppContext) {
+    let ui = boot(cx);
+    let (tab, db) = setup(&ui, cx);
+    cx.update(|cx| jnana::agents::hold_by_another_for_test("OtherBot", profile().id, cx));
+    let out = call(&ui, cx, &tab, "table_edit", set_name("x"));
+    assert_eq!(out["code"], "connection_busy", "{out}");
+    assert!(out["message"].as_str().is_some_and(|m| m.contains("OtherBot")), "{out}");
+    assert!(db.calls().is_empty(), "{:?}", db.calls());
+}
+
+/// A code run whose `table_edit` waits on its card answers paused, saying so.
+#[gpui_kit::test]
+fn a_code_run_pauses_on_the_table_card(cx: &mut TestAppContext) {
+    let ui = boot(cx);
+    let (tab, db) = setup(&ui, cx);
+    call(&ui, cx, &tab, "table_read", json!({}));
+    let (window, workspace) = (ui.window, ui.workspace.clone());
+    let code = format!(
+        "async () => jnana.table_edit({{ file: {}, cells: [{{ row: 0, column: 'name', value: 'x' }}], reason: 'Fix the name' }})",
+        tab.entity_id().as_u64()
+    );
+    let task = cx.update(|cx| jnana::agents::call_tool_for_test(window, workspace, "codemode", json!({ "code": code, "reason": "Fix the name", "wait_ms": 3000 }), cx));
+    let out = finish(&ui, cx, task);
+    assert_eq!((out["status"].as_str(), out["pending"][0]["waits_for"].as_str()), (Some("paused"), Some("approval")), "{out}");
+    assert_eq!(out["pending"][0]["request"]["card"], "table_card", "{out}");
+    assert!(db.calls().is_empty(), "{:?}", db.calls());
+    let (window, workspace) = (ui.window, ui.workspace.clone());
+    let task = cx.update(|cx| jnana::agents::call_tool_for_test(window, workspace, "stop", json!({ "run": out["run"] }), cx));
+    finish(&ui, cx, task);
 }
 
 /// E7: an argument the tool doesn't take is named, and nothing runs.
