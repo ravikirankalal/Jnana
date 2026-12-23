@@ -975,7 +975,15 @@ impl ResultsControls {
         let sending = gone.iter().find(|(_, s)| *s == ActionState::Running).map(|(id, _)| *id);
         let Some(banded) = sending.or_else(|| gone.iter().map(|(id, _)| *id).max()) else { return };
         let after = journal.last_id();
-        let band = journal.stop().is_none().then(|| failed_words(kind, self.edits.refused.as_deref(), server));
+        let mut band = journal.stop().is_none().then(|| failed_words(kind, self.edits.refused.as_deref(), server));
+        // What had run before the call that failed went with it.
+        let earlier = gone.iter().filter(|(id, was)| sending.is_some() && sending != Some(*id) && *was == ActionState::Ran).count();
+        if let (Some((words, ..)), Some(line)) = (&mut band, self.edits.agent.lines.iter().find(|l| l.action == banded))
+            && earlier > 0
+        {
+            let edits = if earlier == 1 { "earlier edit".to_string() } else { format!("{earlier} earlier edits") };
+            words.push_str(&format!(" {}’s {edits} rolled back with it.", named(&line.by)));
+        }
         for line in &mut self.edits.agent.lines {
             let Some(&(_, was)) = gone.iter().find(|(id, _)| *id == line.action) else { continue };
             let (said, mark, word) = match kind {

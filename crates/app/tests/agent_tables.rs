@@ -666,6 +666,26 @@ fn an_agents_failed_edit_is_seen(cx: &mut TestAppContext) {
     ui.look(cx, |window, _| assert!(window.try_find("table-agent-line-1").is_none() && window.try_find("table-agent-failed-1-words").is_none()));
 }
 
+/// An agent's refused edit takes its earlier one with it: the band says both.
+#[gpui_kit::test]
+fn an_agents_earlier_edit_is_told_gone_too(cx: &mut TestAppContext) {
+    let ui = boot(cx);
+    let (tab, db) = setup(&ui, cx);
+    call(&ui, cx, &tab, "table_read", json!({}));
+    edited_second(&ui, cx, &tab, &db);
+    db.fail_next("run", jnana_db::EditFailureKind::Refused, "ERROR: too long");
+    let task = asked(&ui, cx, &tab, "y");
+    ui.click(cx, "table-agent-card-allow");
+    let out = finish(&ui, cx, task);
+    assert_eq!(out["status"], "failed", "{out}");
+    ui.look(cx, |window, _| {
+        assert_eq!(
+            window.find("table-agent-failed-2-words").label(),
+            Some("Row 1, name was refused. Nothing of yours was in the transaction. RaviBot’s earlier edit rolled back with it.")
+        );
+    });
+}
+
 /// The user rolls back between two calls: the commit is stopped, and
 /// wait_transaction says who ended it, not the tab's session.
 #[gpui_kit::test]
