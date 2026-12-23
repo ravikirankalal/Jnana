@@ -27,6 +27,7 @@ mod run_mark;
 mod stamp;
 mod status_header;
 mod step_rail;
+mod write_card;
 
 pub use activity_run_row::{ActivityRunRow, NOT_RUN, NOT_SENT, NoteTone, SERVER_FOLDED, TxnEnding};
 pub use agent_details::{AgentDetails, AgentTrigger, NAME_RULE};
@@ -48,3 +49,4 @@ pub use run_mark::RunMark;
 pub use stamp::Stamp;
 pub use status_header::StatusHeader;
 pub use step_rail::{RAIL_SLOTS, RunBand, SLOT_SECS, StepRail};
+pub use write_card::{WriteAnswer, WriteCard};

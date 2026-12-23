@@ -1,6 +1,6 @@
 //! Board `agent-reasons`: the reason an agent gives with each call, shown
 //! where the user reads what it did (the Agent panel's steps) and where the
-//! user decides (a table tab with the agent's edits waiting).
+//! user decides (a table tab with the agent's edits not committed).
 //!
 //! Design plan (the frontend-design process, inside Jnana's tokens):
 //! - Colour: none new. The reason is muted ink: it is commentary, not state.
@@ -19,18 +19,18 @@
 //! diff table of edit mode (`edit_flow`).
 
 use gpui_kit::component::{ActiveTheme as _, h_flex, v_flex};
-use gpui_kit::{AnyElement, App, FontWeight, InteractiveElement as _, IntoElement, ParentElement as _, Styled as _, TestSupportExt as _, Window, div, px, rems};
+use gpui_kit::{AnyElement, App, InteractiveElement as _, IntoElement, ParentElement as _, Styled as _, TestSupportExt as _, Window, px, rems};
 use jnana_ui::Tone;
-use jnana_ui::system::{AgentLine, AgentRun, Band, EntryKind, LineWho, MarkKind, SectionHeader};
+use jnana_ui::system::{AgentLine, AgentRun, EntryKind, LineWho, MarkKind, SectionHeader};
 
-use crate::edit_flow::{self, DIFF, State, TABLE, WAITING};
+use crate::edit_flow::{self, State, TABLE, WAITING};
 use crate::{Board, EntryPoint};
 
 pub const AGENT_REASONS: Board = Board {
     id: "agent-reasons",
     phase: "31",
     title: "Why the agent did it",
-    note: "Every step says the reason the agent gave, quoted, under what it did; a call with none says so. A code run says it once, at its head. In a table tab each waiting edit of the agent's keeps its reason, above the grid where you commit or discard.",
+    note: "Every step says the reason the agent gave, quoted, under what it did; a call with none says so. A code run says it once, at its head. In a table tab each uncommitted change of the agent's keeps its reason, above the grid where you commit or roll back.",
     entry_points: &[
         EntryPoint { place: "⌘⇧A; Palette: Show agent activity; the status bar's agent words", opens: "the Agent panel, each step with its reason", new: false },
         EntryPoint { place: "hover on a cut reason", opens: "the whole reason", new: true },
@@ -38,9 +38,8 @@ pub const AGENT_REASONS: Board = Board {
         EntryPoint { place: "⌘F with focus in the panel", opens: "the filter, which already matches reasons: what it matches can now be seen", new: false },
         EntryPoint { place: "an agent's table_edit or table_mark", opens: "in the table tab, a line per call above the grid, with its reason", new: true },
         EntryPoint { place: "a call's line in the table tab (click)", opens: "the Agent panel with that step selected", new: true },
-        EntryPoint { place: "an agent's table_review", opens: "the diff table, the strip and band saying who asks, the reason whole", new: false },
     ],
-    size: (940., 2400.),
+    size: (940., 2000.),
     root: "agent-reasons",
     render,
 };
@@ -116,15 +115,6 @@ fn waiting_calls(ids: [&'static str; 2], cx: &App) -> AnyElement {
     )
 }
 
-/// The ask: the reason is what the user decides on, so it is never cut.
-fn ask(id: &'static str, reason: &'static str) -> AnyElement {
-    let why = if reason.is_empty() { "No reason given".to_string() } else { format!("“{reason}”") };
-    Band::sub_header(id)
-        .tone(Tone::Agent)
-        .child(v_flex().w_full().px_1().py_1().text_xs().child(div().font_weight(FontWeight::MEDIUM).child("RaviBot asks you to commit 6 changes")).child(div().child(why)))
-        .into_any_element()
-}
-
 fn frame(id: &'static str, title: &'static str, width: f32, parts: Vec<AnyElement>, cx: &App) -> AnyElement {
     let body = v_flex().w_full().border_1().border_color(cx.theme().border).children(parts);
     v_flex().w(px(width)).child(SectionHeader::new(id, title)).child(body).into_any_element()
@@ -138,21 +128,9 @@ fn render(_: &mut Window, cx: &mut App) -> AnyElement {
         .gap_3()
         .child(frame(
             "ar-t1",
-            "Edited by an agent, not asked yet",
+            "Edited by an agent, not committed",
             900.,
-            vec![edit_flow::strip("ar-wait", State::Waiting, TABLE, false, cx), waiting_calls(["ar-w1", "ar-w2"], cx), edit_flow::rows("ar-wait", WAITING, None, cx)],
-            cx,
-        ))
-        .child(frame(
-            "ar-t2",
-            "It asks for the commit",
-            900.,
-            vec![
-                edit_flow::strip("ar-asked", State::Asked, DIFF, false, cx),
-                ask("ar-ask", "The two paid orders shipped on Friday, and the carrier's file has them at these totals"),
-                waiting_calls(["ar-a1", "ar-a2"], cx),
-                edit_flow::diff("ar-diff", false),
-            ],
+            vec![edit_flow::strip("ar-wait", State::Mixed, TABLE, false, cx), waiting_calls(["ar-w1", "ar-w2"], cx), edit_flow::rows("ar-wait", WAITING, cx)],
             cx,
         ))
         .child(frame(
@@ -171,8 +149,7 @@ fn render(_: &mut Window, cx: &mut App) -> AnyElement {
             ],
             cx,
         ))
-        .child(frame("ar-t4", "Narrow window", narrow, vec![waiting_calls(["ar-n1", "ar-n2"], cx)], cx))
-        .child(frame("ar-t5", "It asks and gives no reason", 900., vec![ask("ar-ask-bare", "")], cx));
+        .child(frame("ar-t4", "Narrow window", narrow, vec![waiting_calls(["ar-n1", "ar-n2"], cx)], cx));
     // Top to bottom: the panel (and its code runs beside it), then the tab.
     v_flex()
         .id(AGENT_REASONS.root)

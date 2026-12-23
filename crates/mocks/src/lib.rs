@@ -38,6 +38,7 @@ pub mod compact_rows;
 pub mod crash_reports;
 pub mod dialog_fields_pages;
 pub mod dots_adoption;
+pub mod edit_edges;
 pub mod edit_flow;
 pub mod error_note;
 pub mod identity_colors;
@@ -105,7 +106,7 @@ pub struct Board {
 
 /// Every board, in review order.
 pub fn boards() -> &'static [Board] {
-    &[example::SESSIONS, q23::RESULTS_CLOSED, q23::ACTIVITY_OPEN, q23::RUN_FAILED, q23::AGENT_IN_FILE, q23::AGENT_RELEASED, q23::NOT_SENT, q23::STOPPED_AT_CONFIRMATION, q23::TRANSACTION_NEWS, q23::TRANSACTION_NEWS_UNCOUNTED, q23::TRANSACTION_UNKNOWN, q23::MOVE_TO, agent_kinds::LIST, agent_kinds::RUN, agent_kinds::KEY, marks::MARKS, rows_headers::ROWS_HEADERS, bands_notes_segments::BANDS_NOTES_SEGMENTS, list_rows_meta::LIST_ROWS_META, menu_rows_scan::MENU_ROWS_SCAN, toolbar_buttons::TOOLBAR_BUTTONS, toolbar_buttons_more::TOOLBAR_BUTTONS_MORE, bar_buttons::BAR_BUTTONS, error_note::ERROR_NOTE, dots_adoption::DOTS_ADOPTION,chips_facts_headings::CHIPS_FACTS_HEADINGS, dialog_fields_pages::DIALOG_FIELDS_PAGES, terminal_line::LINE, terminal_line::NARROW, terminal_fonts::FONTS, connections_rows::ROWS, terminal_result_grid::GRID, terminal_zero_row::ZERO_ROW,identity_colors::IDENTITY_COLORS, tabs_overflow::TABS_OVERFLOW, tabs_reorder::TABS_REORDER, app_update::APP_UPDATE, crash_reports::CRASH_REPORTS, rail_mark::RAIL_MARK, light_theme::LIGHT_THEME,running_mark::RUNNING_MARK,update_progress::UPDATE_PROGRESS,result_activity::RESULT_ACTIVITY, result_tabs::RESULT_TABS, result_collapse::RESULT_COLLAPSE, menu_bar::MENU_BAR, compact_rows::COMPACT_ROWS, commit_extend::COMMIT_EXTEND, table_query_bar::TABLE_QUERY_BAR, statement_unit::STATEMENT_UNIT, saved_rows::SAVED_ROWS, edit_flow::EDIT_FLOW, cell_editing::CELL_EDITING, agent_reasons::AGENT_REASONS]
+    &[example::SESSIONS, q23::RESULTS_CLOSED, q23::ACTIVITY_OPEN, q23::RUN_FAILED, q23::AGENT_IN_FILE, q23::AGENT_RELEASED, q23::NOT_SENT, q23::STOPPED_AT_CONFIRMATION, q23::TRANSACTION_NEWS, q23::TRANSACTION_NEWS_UNCOUNTED, q23::TRANSACTION_UNKNOWN, q23::MOVE_TO, agent_kinds::LIST, agent_kinds::RUN, agent_kinds::KEY, marks::MARKS, rows_headers::ROWS_HEADERS, bands_notes_segments::BANDS_NOTES_SEGMENTS, list_rows_meta::LIST_ROWS_META, menu_rows_scan::MENU_ROWS_SCAN, toolbar_buttons::TOOLBAR_BUTTONS, toolbar_buttons_more::TOOLBAR_BUTTONS_MORE, bar_buttons::BAR_BUTTONS, error_note::ERROR_NOTE, dots_adoption::DOTS_ADOPTION,chips_facts_headings::CHIPS_FACTS_HEADINGS, dialog_fields_pages::DIALOG_FIELDS_PAGES, terminal_line::LINE, terminal_line::NARROW, terminal_fonts::FONTS, connections_rows::ROWS, terminal_result_grid::GRID, terminal_zero_row::ZERO_ROW,identity_colors::IDENTITY_COLORS, tabs_overflow::TABS_OVERFLOW, tabs_reorder::TABS_REORDER, app_update::APP_UPDATE, crash_reports::CRASH_REPORTS, rail_mark::RAIL_MARK, light_theme::LIGHT_THEME,running_mark::RUNNING_MARK,update_progress::UPDATE_PROGRESS,result_activity::RESULT_ACTIVITY, result_tabs::RESULT_TABS, result_collapse::RESULT_COLLAPSE, menu_bar::MENU_BAR, compact_rows::COMPACT_ROWS, commit_extend::COMMIT_EXTEND, table_query_bar::TABLE_QUERY_BAR, statement_unit::STATEMENT_UNIT, saved_rows::SAVED_ROWS, edit_flow::EDIT_FLOW, edit_edges::EDIT_EDGES, cell_editing::CELL_EDITING, agent_reasons::AGENT_REASONS]
 }
 
 /// The board by its id.

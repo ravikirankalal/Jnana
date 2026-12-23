@@ -196,6 +196,7 @@ const COMPONENTS: &[(&str, &[&str])] = &[
     // Board "edit-flow".
     ("ChangeCounts::new", &["brief"]),
     ("EdgeJumps::new", &["above", "below", "left", "right", "track", "on_go"]),
+    ("WriteCard::new", &["changes", "reason", "blocked", "on_answer"]),
     ("DiffTable::new", &["row", "on_undo", "on_cell"]),
     ("DiffRow::new", &["by", "also", "failed"]),
     // Board "cell-editing".
