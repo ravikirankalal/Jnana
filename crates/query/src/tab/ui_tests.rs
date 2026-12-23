@@ -2658,6 +2658,17 @@ mod query_results {
         }
         eprintln!("terminal blocks: {}", terminal.read_with(&vcx, |t, _| t.blocks().len()));
         timed("Terminal in front, a frame beside the tab", &mut vcx, |vcx| frame_beside(&pane, vcx));
+        terminal.update_in(&mut vcx, |t, window, cx| t.focus_prompt(window, cx));
+        vcx.run_until_parked();
+        // The first key after the pointer redraws the whole window.
+        vcx.simulate_input("x");
+        vcx.run_until_parked();
+        let before = crate::grid_view::draws();
+        timed("Terminal in front, a key in the prompt", &mut vcx, |vcx| {
+            vcx.simulate_input("a");
+            vcx.run_until_parked();
+        });
+        eprintln!("  the grids drawn {} times in {FRAMES} keys", crate::grid_view::draws() - before);
     }
 
     /// A long log draws only what is near the view and makes only the grids

@@ -91,7 +91,10 @@ notify of the tab the view compares everything the drawing reads (`LogFacts`,
 something inside it does, its size changes or gpui redraws the whole window
 (focus, a press on something clickable, a tooltip). While the accessibility
 tree is being read it is drawn each frame, as gpui leaves a reused view out of
-the tree. The Terminal's transcript is not cached.
+the tree. The Terminal's transcript is not cached: its last item is the live
+prompt, drawn from what you type, and it scrolls with the blocks above it; and
+a cached gpui view takes its size from the style it is given, not from its
+content, so the blocks alone cannot be one at their own height.
 
 The results grid is cached the same way (`query/src/grid_view.rs`), wherever it
 is drawn: a query or table tab, a Terminal block, an Activity block. Its rows,
