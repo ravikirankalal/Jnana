@@ -101,7 +101,7 @@ fn open_changes(controls: &Entity<ResultsControls>, vcx: &mut VisualTestContext)
                 PendingState::NotRun => "not run",
             };
             let value = |v: &Option<String>| v.clone().unwrap_or_else(|| "NULL".into());
-            format!("{} {} {}>{} {state}", c.row.unwrap_or_default(), c.column, value(&c.old), value(&c.new))
+            format!("{} {} {}>{} {state}", c.row.unwrap_or_default(), c.column.as_deref().unwrap_or(c.kind), value(&c.old), value(&c.new))
         })
         .collect()
 }

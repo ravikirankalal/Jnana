@@ -76,7 +76,7 @@ fn changes(controls: &Entity<ResultsControls>, vcx: &mut VisualTestContext) -> V
     let changes = controls.read_with(vcx, |c, cx| c.agent_pending_changes(cx));
     changes
         .iter()
-        .map(|c| format!("{} {}={}", c.row.unwrap_or_default(), c.column, c.new.as_deref().unwrap_or("NULL")))
+        .map(|c| format!("{} {}={}", c.row.unwrap_or_default(), c.column.as_deref().unwrap_or(c.kind), c.new.as_deref().unwrap_or("NULL")))
         .collect()
 }
 

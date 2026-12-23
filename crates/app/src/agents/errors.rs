@@ -70,7 +70,7 @@ pub enum Code {
 
 impl Code {
     /// Every code, in the order the plan lists them.
-    pub const ALL: [Code; 24] = [
+    pub const ALL: [Code; 25] = [
         Code::NoAccess,
         Code::ReadOnly,
         Code::NeedsUser,

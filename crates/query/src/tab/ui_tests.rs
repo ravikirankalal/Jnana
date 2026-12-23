@@ -1415,7 +1415,7 @@ mod pending_edits {
         let changes = controls.read_with(&vcx, |c, cx| c.agent_pending_changes(cx));
         assert_eq!(changes.len(), 1);
         let change = &changes[0];
-        assert_eq!((change.state, change.row, change.column.as_str()), (PendingState::Ran, Some(0), "email"));
+        assert_eq!((change.state, change.row, change.column.as_deref()), (PendingState::Ran, Some(0), Some("email")));
         assert_eq!((change.old.as_deref(), change.new.as_deref()), (Some("a@x.org"), Some("new@x.org")));
     }
 
@@ -1435,12 +1435,12 @@ mod pending_edits {
     fn set_to_null_leaves_a_not_null_column_of_a_fetched_row(cx: &mut TestAppContext) {
         let (_tab, controls, mut vcx) = editing(cx);
         assert!(controls.read_with(&vcx, |c, _| c.is_not_null("EMAIL") && !c.is_not_null("id")));
-        // Every table column of row 0, whatever the row-number column is.
-        controls.update(&mut vcx, |c, cx| (0..3).for_each(|col| c.set_null(0, col, cx)));
+        // Every table column of row 0, after the row numbers and checkboxes.
+        controls.update(&mut vcx, |c, cx| (0..4).for_each(|col| c.set_null(0, col, cx)));
         vcx.run_until_parked();
         let changes = controls.read_with(&vcx, |c, cx| c.agent_pending_changes(cx));
-        assert!(changes.iter().all(|c| c.column != "email"), "{changes:?}");
-        assert!(changes.iter().any(|c| c.column == "id" && c.new.is_none()), "a nullable column still takes NULL: {changes:?}");
+        assert!(changes.iter().all(|c| c.column.as_deref() != Some("email")), "{changes:?}");
+        assert!(changes.iter().any(|c| c.column.as_deref() == Some("id") && c.new.is_none()), "a nullable column still takes NULL: {changes:?}");
     }
 
     #[gpui_kit::test]
