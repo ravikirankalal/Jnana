@@ -281,6 +281,7 @@ mod shots {
             foreign_key,
             default: None,
             bind_type: None,
+            generated: false,
         };
         TableDetails {
             schema: "public".into(),

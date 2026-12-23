@@ -367,6 +367,7 @@ CREATE INDEX orders_placed_at_idx
             foreign_key,
             default: None,
             bind_type: None,
+            generated: false,
         };
         let mut full = TableDetails::empty("S", "T", ObjectKind::Table);
         full.columns = vec![column("ID", false), column("JOB_ID", true)];

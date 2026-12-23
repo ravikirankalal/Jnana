@@ -243,9 +243,10 @@ SELECT c.column_name,
        {default_column},
        c.default_length,
        (SELECT 'Y' FROM keys WHERE keys.column_name = c.column_name AND keys.constraint_type = 'R' AND ROWNUM = 1),
-       {identity_column}
-FROM all_tab_columns c
-WHERE c.owner = :3 AND c.table_name = :4
+       {identity_column},
+       c.virtual_column
+FROM all_tab_cols c
+WHERE c.owner = :3 AND c.table_name = :4 AND c.user_generated = 'YES'
 ORDER BY c.column_id"
         );
         let rows = self.meta_query_with(&sql, &[schema, table, schema, table], tracer).await?;
@@ -295,6 +296,8 @@ WHERE c.owner = :1 AND c.table_name = :2 AND c.default_length > 0{not_identity}"
                     nullable: r[7].as_deref() == Some("Y"),
                     default: default.map(|d| d.trim().to_string()),
                     bind_type: None,
+                    // Virtual columns are what Oracle computes itself.
+                    generated: r[13].as_deref() == Some("YES"),
                     name,
                 }
             })

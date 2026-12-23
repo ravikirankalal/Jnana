@@ -9,6 +9,7 @@ use tokio::sync::Mutex;
 
 use crate::{
     ColumnInfo, DbObject, Engine, ObjectKind, Origin, Tracer,
+    catalog::{PG_DEFAULT, PG_GENERATED},
     inspect::{self, ConstraintInfo, ConstraintKind, IndexInfo, PgColumnDef, TableDetails},
     engine::postgres::driver::describe_error,
     sql::{quote_ident, quote_literal},
@@ -88,11 +89,12 @@ ORDER BY 1, 2";
         let (s, t) = (quote_literal(schema, Engine::Postgres), quote_literal(table, Engine::Postgres));
         let sql = format!(
             "SELECT a.attname, format_type(a.atttypid, a.atttypmod), (NOT a.attnotnull)::text,
-       COALESCE(i.indisprimary, false)::text, pg_get_expr(d.adbin, d.adrelid),
+       COALESCE(i.indisprimary, false)::text, {PG_DEFAULT},
        CASE WHEN tn.nspname = 'pg_catalog' THEN format_type(a.atttypid, NULL)
             WHEN et.oid IS NOT NULL AND en.nspname = 'pg_catalog' THEN format_type(a.atttypid, NULL)
             WHEN et.oid IS NOT NULL THEN quote_ident(en.nspname) || '.' || quote_ident(et.typname) || '[]'
-            ELSE quote_ident(tn.nspname) || '.' || quote_ident(t.typname) END
+            ELSE quote_ident(tn.nspname) || '.' || quote_ident(t.typname) END,
+       {PG_GENERATED}
 FROM pg_attribute a
 JOIN pg_type t ON t.oid = a.atttypid
 JOIN pg_namespace tn ON tn.oid = t.typnamespace
@@ -116,6 +118,7 @@ ORDER BY a.attnum"
                 foreign_key: false,
                 default: r[4].clone(),
                 bind_type: r[5].clone(),
+                generated: r[6].as_deref() == Some("true"),
             })
             .collect())
     }
@@ -207,8 +210,12 @@ ORDER BY a.attnum"
                 nullable: !d.not_null,
                 primary_key: r[6].as_deref() == Some("true"),
                 foreign_key: false,
-                default: d.default.clone(),
+                default: d.default.clone().or_else(|| {
+                    let how = if d.identity? == 'a' { "ALWAYS" } else { "BY DEFAULT" };
+                    Some(format!("GENERATED {how} AS IDENTITY"))
+                }),
                 bind_type: r[7].clone(),
+                generated: d.generated.is_some(),
             })
             .collect();
 

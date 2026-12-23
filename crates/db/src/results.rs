@@ -275,7 +275,13 @@ pub struct ColumnInfo {
     /// Part of a foreign key, where the engine reads it with the columns
     /// (Oracle); elsewhere false, and the constraints tell.
     pub foreign_key: bool,
+    /// The column's default expression, and also set for a column the
+    /// server fills without one (identity, `auto_increment`): an insert may
+    /// leave out any column with `Some`.
     pub default: Option<String>,
+    /// The server computes it (`GENERATED ALWAYS AS (…)`, a virtual
+    /// column): no value is ever sent for it.
+    pub generated: bool,
     /// The base type a bound value is cast to, without modifiers
     /// (PostgreSQL: `format_type(atttypid, NULL)`); `None` elsewhere.
     pub bind_type: Option<String>,

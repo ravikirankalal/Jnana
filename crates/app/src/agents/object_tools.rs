@@ -182,6 +182,10 @@ pub(super) async fn describe_one(source: &MetaSource, all: &[DbObject], name: &s
             if let Some(d) = default_json(c.default.as_deref()) {
                 col["default"] = d;
             }
+            // The server computes it: no insert or update may set it.
+            if c.generated {
+                col["generated"] = json!(true);
+            }
             col
         }).collect::<Vec<_>>(),
         "indexes": d.indexes.iter().map(|i| json!({

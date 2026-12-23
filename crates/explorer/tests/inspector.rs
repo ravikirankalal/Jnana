@@ -42,6 +42,7 @@ fn column(name: &str) -> ColumnInfo {
         foreign_key: false,
         default: None,
         bind_type: None,
+        generated: false,
     }
 }
 
