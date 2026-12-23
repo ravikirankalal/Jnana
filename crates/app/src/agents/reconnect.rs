@@ -320,7 +320,10 @@ pub(super) async fn before_run(client: ClientId, tab: &Entity<TerminalTab>, reas
             if !stopped {
                 t.release_for_agent(cx);
             }
-            (t.session().cloned(), t.is_opening() || t.is_held() || stopped || password)
+            // `link_state` says whether it is up, not the session: a
+            // simulated terminal (headless tests) is open with none.
+            let open = matches!(t.link_state(), jnana_terminal::LinkState::Open);
+            (t.session().cloned(), open || t.is_opening() || t.is_held() || stopped || password)
         })
     });
     let reconnect_first = match session {
