@@ -364,7 +364,9 @@ impl ResultsControls {
                         this.review = None;
                         this.discard(cx);
                         this.last_review = Some(ReviewOutcome::new(ReviewResult::Applied, rows));
-                        // Fresh rows, still in edit mode.
+                        // Fresh rows, still in edit mode: they replace any
+                        // page still on its way.
+                        this.paging = None;
                         this.run_table(window, cx);
                     }
                     Err(e) => panel.update(cx, |p, cx| p.set_error(format!("{e:#}"), cx)),

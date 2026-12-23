@@ -369,6 +369,7 @@ impl ResultsControls {
     /// Run, and the Pills / SQL switch.
     fn render_bar_end(&self, cx: &mut Context<Self>) -> AnyElement {
         let sql_mode = self.sql_mode;
+        let pending = self.run_pending || self.query != self.applied;
         h_flex()
             .flex_none()
             .gap_1()
@@ -377,8 +378,8 @@ impl ResultsControls {
                 // The dot: what the bar says isn't what the grid shows (TT7).
                 jnana_ui::IconButton::in_bar("run-table-query", AppIcon::Run, "Run")
                     .primary()
-                    .dot(self.run_pending)
-                    .tooltip(if self.run_pending { "Run, not yet run" } else { "Run" })
+                    .dot(pending)
+                    .tooltip(if pending { "Run, not yet run" } else { "Run" })
                     // ⌘↵ lives in the table tab's context (⌘0 in a query tab's).
                     .shortcut(Box::new(RunTableQuery), Some(jnana_ui::actions::TABLE_CONTEXT))
                     .on_click(cx.listener(|this, _, window, cx| this.run_table(window, cx))),

@@ -286,7 +286,8 @@ impl Workspace {
     /// runs, Run file becomes Cancel (Esc). A single statement runs from the
     /// editor's gutter (⌘↵, ⌘1–⌘9).
     pub(super) fn render_run_commands(&self, cx: &mut Context<Self>) -> AnyElement {
-        let running = self.active_tab().is_some_and(|t| t.read(cx).is_running());
+        // Rows still loading hold the tab as a statement's run does.
+        let running = self.active_tab().is_some_and(|t| t.read(cx).is_running() || t.read(cx).is_paging(cx));
         let running_file = self.active_tab().is_some_and(|t| t.read(cx).is_running_file());
         // Why nothing can start now, in words for the disabled buttons' tooltips.
         let off = if running {

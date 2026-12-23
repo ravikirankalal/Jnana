@@ -136,9 +136,26 @@ impl ResultsControls {
     /// called while the tab itself is being updated).
     pub fn run_table(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         let Some(sql) = self.table_sql() else { return };
-        self.applied = self.query.clone();
-        let tab = self.tab.clone();
+        // More rows are still coming: the query waits, not run and not
+        // remembered. The bar keeps the change and Run says "not yet run".
+        if self.is_paging() {
+            cx.notify();
+            return;
+        }
+        let query = self.query.clone();
+        let (me, tab) = (cx.entity().downgrade(), self.tab.clone());
         window.defer(cx, move |window, cx| {
+            // Nor does it run beside a run of the tab: the same.
+            let running = tab.upgrade().is_none_or(|t| t.read(cx).is_running());
+            _ = me.update(cx, |this, cx| {
+                if !running {
+                    this.applied = query;
+                }
+                cx.notify();
+            });
+            if running {
+                return;
+            }
             _ = tab.update(cx, |tab, cx| {
                 tab.set_table_query_sql(sql, cx);
                 tab.run_table_query(window, cx);

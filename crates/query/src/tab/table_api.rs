@@ -102,6 +102,7 @@ impl QueryTab {
         // table tab): a gate's yes or no, a stopped run's Continue, an
         // agent's delete card, a run waiting for a connection or a reconnect.
         if self.running.is_some()
+            || self.is_paging(cx)
             || self.confirming.is_some()
             || self.confirm_stop.is_some()
             || self.delete_ask.is_some()

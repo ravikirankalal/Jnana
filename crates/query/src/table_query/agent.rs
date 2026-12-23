@@ -200,7 +200,7 @@ impl ResultsControls {
         // Live QA (12 Dec): a table tab showing 100 of 250 rows said
         // truncated: false. The grid's flag is only the row cap; the limit
         // leaving more to page through is the paging line's.
-        let still_loading = g.fetch() == Fetch::Arriving;
+        let still_loading = g.fetch() == Fetch::Arriving || self.is_paging();
         let stopped_early = g.fetch() == Fetch::Stopped;
         let truncated = g.truncated() || still_loading || self.shows_paging();
         Some(TableRows { columns, types, keys, not_null, rows, pending, shown, truncated, still_loading, stopped_early, empty })

@@ -41,6 +41,12 @@ impl QueryTab {
         self.running.is_some() || self.append_outputs
     }
 
+    /// Whether "Load more" or "Load all" is fetching. No run starts
+    /// meanwhile, and Cancel stops it.
+    pub fn is_paging(&self, cx: &App) -> bool {
+        self.results_ui.read(cx).is_paging()
+    }
+
     /// Whether a statement of the tab is at its server now: a run, an
     /// Explain, or reviewed edits being applied. Unlike [`Self::is_running`],
     /// a file run stopped between statements (its question waits for the

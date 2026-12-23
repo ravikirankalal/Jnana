@@ -128,12 +128,15 @@ pub(super) async fn run_file(client: ClientId, args: &Value, t: &Target, cx: &mu
         }
     }
     let wait = Duration::from_millis(args.get("wait_ms").and_then(Value::as_u64).unwrap_or(RUN_WAIT.as_millis() as u64));
-    let (running, count, name, before) = cx.update(|cx| {
+    let (running, paging, count, name, before) = cx.update(|cx| {
         let f = file.read(cx);
-        (f.is_running(), f.statement_count(), name_of(&file, cx), f.messages().len())
+        (f.is_running(), f.is_paging(cx), f.statement_count(), name_of(&file, cx), f.messages().len())
     });
     if running {
         return Err(busy("the file is running; wait for it"));
+    }
+    if paging {
+        return Err(busy("the file's tab is still loading more rows, so nothing ran; wait for them, or the user can stop it with Esc"));
     }
     if let Some(n) = statement
         && (n == 0 || n > count)

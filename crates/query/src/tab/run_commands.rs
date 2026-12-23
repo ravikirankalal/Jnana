@@ -186,7 +186,11 @@ impl QueryTab {
         if self.cancel_unavailable(cx).is_some() {
             return;
         }
-        let Some(running) = self.running.as_mut() else { return };
+        let Some(running) = self.running.as_mut() else {
+            // No run: what may be going is a page of more rows.
+            self.results_ui.update(cx, |c, cx| c.stop_page(cx));
+            return;
+        };
         if running.cancelling {
             return;
         }

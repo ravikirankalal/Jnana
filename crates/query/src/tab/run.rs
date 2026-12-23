@@ -40,6 +40,13 @@ impl QueryTab {
     pub(super) fn start(&mut self, kind: RunKind, window: &mut Window, cx: &mut Context<Self>) {
         // Every run (keys, buttons, the gutter) closes the suggestions.
         self.clear_suggestions(cx);
+        // While more rows load, nothing runs, and nothing of this press is
+        // kept for later.
+        if self.is_paging(cx) {
+            self.next_run_reason = None;
+            self.preconfirmed = None;
+            return;
+        }
         // A new run of its own: not the rest of a stopped file run.
         if self.running.is_none() && self.confirming.is_none() {
             self.confirm_stop = None;
@@ -85,7 +92,7 @@ impl QueryTab {
         self.dismiss_completions(cx);
         // While Reconnect (and run again) waits, a new run would replace the
         // statements it replays (and race the reconnect).
-        if self.running.is_some() || self.awaiting_reconnect.is_some() {
+        if self.running.is_some() || self.awaiting_reconnect.is_some() || self.is_paging(cx) {
             return;
         }
         let Some(id) = self.connection(cx) else {

@@ -441,7 +441,7 @@ impl ResultsControls {
         let subscription = cx.observe(table, |this, table, cx| {
             // A streamed fetch grows the grid: keep "Load more" honest and
             // the find count current.
-            let limit = this.query.limit;
+            let limit = this.applied.limit;
             if let Some(shown) = this.shown.as_mut()
                 && !shown.paged
             {

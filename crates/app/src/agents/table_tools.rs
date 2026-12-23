@@ -11,7 +11,7 @@ use super::access::AgentAccess;
 use jnana_query::{AgentFilter, QueryTab, filter_op};
 use serde_json::{Value, json};
 
-use super::errors::{AgentError, Code, bad_args, err, tab_refusal, window_gone};
+use super::errors::{AgentError, Code, bad_args, busy, err, tab_refusal, window_gone};
 use super::file_tools::{begin_step, finish, name_of, readable_file, show};
 use super::tools::{Res, sleep, str_arg};
 use super::{ClientId, Hub, Target};
@@ -333,6 +333,17 @@ fn table_query_unknown_args(args: &Value) -> Result<(), AgentError> {
 async fn table_query(client: ClientId, args: &Value, t: &Target, cx: &mut AsyncApp) -> Res {
     table_query_unknown_args(args)?;
     let tab = table_tab_to_read(client, args, t, cx)?;
+    // Nothing runs in a tab beside a run or a page of its rows.
+    let (running, paging) = cx.update(|cx| {
+        let t = tab.read(cx);
+        (t.is_running(), t.is_paging(cx))
+    });
+    if running {
+        return Err(busy("the tab is running a statement, so the query did not run; wait for it, then call again"));
+    }
+    if paging {
+        return Err(busy("the tab is still loading more rows, so the query did not run; wait for them (table_read says still_loading), or the user can stop it with Esc"));
+    }
     let filters = filters_arg(args)?;
     let sorts = sorts_arg(args)?;
     let limit = limit_arg(args)?;

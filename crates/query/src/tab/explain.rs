@@ -43,7 +43,7 @@ impl QueryTab {
     /// is refused where it can't be undone.
     fn explain_with(&mut self, analyze: bool, req: RunRequest, window: &mut Window, cx: &mut Context<Self>) {
         self.dismiss_completions(cx);
-        if self.running.is_some() || self.explaining.is_some() {
+        if self.running.is_some() || self.explaining.is_some() || self.is_paging(cx) {
             return;
         }
         let Some(id) = self.connection(cx) else {

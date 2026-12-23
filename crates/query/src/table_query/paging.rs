@@ -1,12 +1,13 @@
 //! Paging under the grid: whether the paging line offers more rows, "Load
-//! more" and "Load all" (with its confirmation above 100,000 rows), and the
-//! note when a fetch stopped at the row limit.
+//! more" and "Load all" (with its confirmation above 100,000 rows), stopping
+//! a page on its way, and the note when a fetch stopped at the row limit.
 //!
 //! Not here: drawing the paging line (`render`), the grid's rows
-//! ([`crate::grid`]).
+//! ([`crate::grid`]), when a tab may run or stop (`tab`).
 
 use super::*;
-use jnana_db::{StreamEvent, StreamOutcome};
+use jnana_db::{RunHandle, StreamEvent, StreamOutcome};
+use tokio::sync::mpsc::Receiver;
 
 /// Above this many rows, "Load all" asks first.
 const LOAD_ALL_CONFIRM_ROWS: u64 = 100_000;
@@ -25,8 +26,45 @@ impl ResultsControls {
         self.shown.as_ref().is_some_and(|s| s.has_more && (s.from_table || jnana_db::gate::is_plain_read(&s.sql, s.engine)))
     }
 
+    /// Whether a page (or "Load all"'s count) is on its way into the grid on
+    /// show: the tab starts no run meanwhile.
+    pub fn is_paging(&self) -> bool {
+        self.paging.is_some() && self.grid().is_some()
+    }
+
+    /// Whether the tab has a run of its own going or waiting to: no page
+    /// starts beside it.
+    fn tab_busy(&self, cx: &App) -> bool {
+        self.tab.upgrade().is_some_and(|tab| {
+            let tab = tab.read(cx);
+            tab.is_running() || tab.is_waiting_for_connection()
+        })
+    }
+
+    /// Stops the page on its way; `false` when none is. Dropping its task
+    /// drops the run's handle, which cancels the statement on the server, and
+    /// nothing more of it arrives. A table tab keeps the rows that came and
+    /// says they are not all; a statement's rows were not touched.
+    pub(crate) fn stop_page(&mut self, cx: &mut Context<Self>) -> bool {
+        if !self.is_paging() {
+            return false;
+        }
+        self.paging = None;
+        let grid = self.grid();
+        if let (Some(grid), Some(shown)) = (grid, self.shown.as_mut().filter(|s| s.from_table)) {
+            shown.paged = true;
+            shown.has_more = true;
+            grid.update(cx, |t, cx| {
+                t.delegate_mut().set_fetch(Fetch::Stopped);
+                cx.notify();
+            });
+        }
+        cx.notify();
+        true
+    }
+
     pub(super) fn load_more(&mut self, all: bool, agent: Option<jnana_db::AgentNote>, window: &mut Window, cx: &mut Context<Self>) {
-        if self.paging.is_some() {
+        if self.paging.is_some() || self.tab_busy(cx) {
             return;
         }
         let (Some(shown), Some(grid)) = (self.shown.as_ref(), self.grid()) else { return };
@@ -35,7 +73,8 @@ impl ResultsControls {
         let from_table = shown.from_table;
         let stmt = shown.sql.trim().trim_end_matches(';').to_string();
         let table = self.table.clone();
-        let query = self.query.clone();
+        // The query the rows on show came from: the bar may say another one.
+        let query = self.applied.clone();
         // What to run: the next page of the table query, or the statement
         // again with a larger row limit.
         let count_sql = match (&table, from_table) {
@@ -82,37 +121,16 @@ impl ResultsControls {
                 let grid_weak = grid_weak.clone();
                 let connection = connection.clone();
                 let request = request.clone();
-                move |rows: usize, cx: &mut App| {
+                move |rows: usize, cx: &mut App| -> Task<()> {
                     let _lease = &lease;
                     let me = me.clone();
                     let grid_weak = grid_weak.clone();
                     // A table tab's page streams into the grid as it arrives.
                     if from_table {
-                        let (tx, mut rx) = tokio::sync::mpsc::channel::<StreamEvent>(16);
+                        let (tx, rx) = tokio::sync::mpsc::channel::<StreamEvent>(16);
                         let (handle, work) = connection.start_streaming_unrecorded(&page_sql(fetched, rows), rows, request(), tx);
-                        cx.spawn(async move |cx| {
-                            // Dropping it cancels: the grid was replaced.
-                            let _handle = handle;
-                            let mut done = false;
-                            while let Some(event) = rx.recv().await {
-                                done |= matches!(event, StreamEvent::Done { .. });
-                                if !matches!(me.update(cx, |this, cx| this.page_event(&grid_weak, event, rows, everything, cx)), Ok(true)) {
-                                    return;
-                                }
-                            }
-                            let gated = work.await.unwrap_or(Gated::Ran(()));
-                            if !done {
-                                _ = me.update(cx, |this, cx| {
-                                    this.paging = None;
-                                    if let Gated::Refused(refusal) = gated {
-                                        say_error(&refusal.message, cx);
-                                    }
-                                    cx.notify();
-                                });
-                            }
-                        })
-                        .detach();
-                        return;
+                        let work = async move { work.await.unwrap_or(Gated::Ran(())) };
+                        return stream_page(me, grid_weak, handle, rx, work, rows, everything, cx);
                     }
                     // A statement runs again with a larger row limit.
                     let (handle, work) = connection.start_script_unrecorded(&page_sql(0, 0), fetched + rows, request());
@@ -148,7 +166,6 @@ impl ResultsControls {
                             cx.notify();
                         });
                     })
-                    .detach();
                 }
             };
             _ = this.update_in(cx, |this, window, cx| {
@@ -179,17 +196,20 @@ impl ResultsControls {
                                 .on_ok(move |_, window, cx| {
                                     if let Some(run) = run.borrow_mut().take() {
                                         _ = me.update(cx, |this, cx| {
-                                            this.paging = Some(Task::ready(()));
-                                            cx.notify();
+                                            // A run may have started behind the question.
+                                            if !this.tab_busy(cx) {
+                                                this.paging = Some(run(rows, cx));
+                                                cx.notify();
+                                            }
                                         });
                                         let _ = window;
-                                        run(rows, cx);
                                     }
                                     true
                                 })
                         });
                     }
-                    _ => run(rows, &mut **cx),
+                    // The page's task takes this one's place.
+                    _ => this.paging = Some(run(rows, &mut **cx)),
                 }
             });
         });
@@ -244,6 +264,58 @@ impl ResultsControls {
         }
         cx.notify();
     }
+
+    /// A page streaming on `handle`, fed by the sender returned (a test is the
+    /// server), as "Load 1,000 more" streams its own.
+    #[cfg(any(test, feature = "test-support"))]
+    pub fn page_stream_for_test(&mut self, handle: RunHandle, rows: usize, cx: &mut Context<Self>) -> Option<tokio::sync::mpsc::Sender<StreamEvent>> {
+        let grid = self.grid()?.downgrade();
+        let (tx, rx) = tokio::sync::mpsc::channel(16);
+        let me = cx.entity().downgrade();
+        self.paging = Some(stream_page(me, grid, handle, rx, async { Gated::Ran(()) }, rows, false, cx));
+        cx.notify();
+        Some(tx)
+    }
+}
+
+/// A table page on its way into `grid`, until it ends. The task holds the
+/// run's handle: dropping the task cancels the statement.
+#[allow(clippy::too_many_arguments)]
+fn stream_page(
+    me: WeakEntity<ResultsControls>,
+    grid: WeakEntity<TableState<ResultsGrid>>,
+    handle: RunHandle,
+    mut rx: Receiver<StreamEvent>,
+    work: impl std::future::Future<Output = Gated<()>> + 'static,
+    rows: usize,
+    everything: bool,
+    cx: &mut App,
+) -> Task<()> {
+    cx.spawn(async move |cx| {
+        let _handle = handle;
+        let mut done = false;
+        while let Some(event) = rx.recv().await {
+            done |= matches!(event, StreamEvent::Done { .. });
+            if !matches!(me.update(cx, |this, cx| this.page_event(&grid, event, rows, everything, cx)), Ok(true)) {
+                // Its grid is gone: no page is going any more.
+                _ = me.update(cx, |this, cx| {
+                    this.paging = None;
+                    cx.notify();
+                });
+                return;
+            }
+        }
+        let gated = work.await;
+        if !done {
+            _ = me.update(cx, |this, cx| {
+                this.paging = None;
+                if let Gated::Refused(refusal) = gated {
+                    say_error(&refusal.message, cx);
+                }
+                cx.notify();
+            });
+        }
+    })
 }
 
 /// A page's error, as a notification.

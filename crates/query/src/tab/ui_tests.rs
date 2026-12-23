@@ -2260,6 +2260,60 @@ mod query_results {
         assert!(line_says(vcx, "1,390 rows") && !line_says(vcx, "Load 1,000 more"), "that was the last of them");
     }
 
+    /// While a page loads nothing else runs in the tab; Cancel (Esc) cancels
+    /// it on the server, keeps what came, and the tab is free at once.
+    #[gpui_kit::test]
+    fn cancel_stops_a_page_which_holds_the_tab_until_then(cx: &mut TestAppContext) {
+        let conn = Uuid::new_v4();
+        let (tab, vcx) = open(cx, move |window, cx| QueryTab::new_table(conn, TableTarget::new("public", "orders"), window, cx));
+        let sql = "SELECT * FROM public.orders LIMIT 1000;";
+        ran_rows(&tab, vcx, sql, 1000);
+        let controls = tab.read_with(vcx, |t, _| t.results_controls().clone());
+        let (handle, probe) = jnana_db::RunHandle::for_test(jnana_db::SessionId::FIRST);
+        let server = controls.update(vcx, |c, cx| c.page_stream_for_test(handle, 1000, cx)).expect("a grid to page");
+        let mut events = arriving(sql, 340).into_iter();
+        for event in events.by_ref() {
+            server.try_send(event).expect("the page is listening");
+        }
+        vcx.run_until_parked();
+        assert!(line_says(vcx, "1,340 rows") && line_says(vcx, "Loading…"));
+        assert!(tab.read_with(vcx, |t, cx| t.is_paging(cx)));
+
+        let asked = tab.read_with(vcx, |t, _| t.run_requests().len());
+        tab.update_in(vcx, |t, window, cx| t.run_table_query(window, cx));
+        assert_eq!(tab.read_with(vcx, |t, _| t.run_requests().len()), asked, "blocked, and not queued");
+
+        tab.update(vcx, |t, cx| t.cancel(cx));
+        vcx.run_until_parked();
+        assert_eq!(probe.cancels(), 1, "cancelled on the server");
+        assert!(!tab.read_with(vcx, |t, cx| t.is_paging(cx)));
+        for words in ["First 1,340 rows", "stopped before the end", "Load 1,000 more"] {
+            assert!(line_says(vcx, words), "the bottom line says {words:?}");
+        }
+        let late = arriving(sql, 340).pop().expect("the rows");
+        assert!(server.try_send(late).is_err(), "nothing more of it can arrive");
+        assert_eq!(tab.read_with(vcx, |t, _| t.run_requests().len()), asked, "the blocked press never runs");
+        tab.update_in(vcx, |t, window, cx| t.run_table_query(window, cx));
+        assert_eq!(tab.read_with(vcx, |t, _| t.run_requests().len()), asked + 1, "the next run works straight away");
+    }
+
+    /// A query tab's page runs the statement again: stopping it leaves the
+    /// rows that were there as they were.
+    #[gpui_kit::test]
+    fn cancel_of_a_statements_page_leaves_its_rows(cx: &mut TestAppContext) {
+        let (tab, mut vcx) = file_tab(cx);
+        ran_rows(&tab, &mut vcx, "SELECT 1;", 3);
+        let controls = tab.read_with(&vcx, |t, _| t.results_controls().clone());
+        let (handle, probe) = jnana_db::RunHandle::for_test(jnana_db::SessionId::FIRST);
+        let _server = controls.update(&mut vcx, |c, cx| c.page_stream_for_test(handle, 1000, cx)).expect("a grid to page");
+        vcx.run_until_parked();
+        tab.update(&mut vcx, |t, cx| t.cancel(cx));
+        vcx.run_until_parked();
+        assert_eq!(probe.cancels(), 1);
+        assert!(!tab.read_with(&vcx, |t, cx| t.is_paging(cx)));
+        assert!(line_says(&mut vcx, "3 rows") && !line_says(&mut vcx, "stopped before the end"));
+    }
+
     /// Under a sort of the fetched rows, rows arriving slot in and the chosen
     /// cell goes with its value.
     #[gpui_kit::test]
