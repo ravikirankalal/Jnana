@@ -16,7 +16,7 @@ use std::rc::Rc;
 use std::time::{Duration, Instant};
 
 use gpui_kit::{App, AppContext as _, AsyncApp, Entity, EntityId, Global, WeakEntity};
-use jnana_query::{AgentCard, AgentCell, AgentFilter, AgentOutcome, AgentRunRefused, PendingChange, PendingState, PlannedCell, QueryTab, filter_op};
+use jnana_query::{AgentAdded, AgentCard, AgentCell, AgentEdit, AgentFilter, AgentOutcome, AgentRunRefused, PendingChange, PendingState, PlannedEdit, QueryTab, filter_op};
 use jnana_ui::AppPrefs;
 use jnana_ui::system::WriteAnswer;
 use serde_json::{Value, json};
@@ -191,6 +191,11 @@ fn rows_json(client: ClientId, tab: &Entity<QueryTab>, offset: usize, max: usize
                     "uncommitted_changes": pending_json(&c.agent_pending_changes(cx), &me),
                 });
                 page(&mut out, offset, r.shown, r.truncated, c.query().limit);
+                // Added rows are named too, by number "new3".
+                let added: serde_json::Map<String, Value> = r.added.iter().map(|(row, id)| (row.to_string(), json!(new_name(*id)))).collect();
+                if !added.is_empty() {
+                    out["added"] = Value::Object(added);
+                }
                 if let Some(after) = c.agent_after_save(cx) {
                     add_after_save(&mut out, &after);
                 }
@@ -215,20 +220,36 @@ fn rows_json(client: ClientId, tab: &Entity<QueryTab>, offset: usize, max: usize
 fn pending_json(changes: &[PendingChange], me: &str) -> Value {
     json!(changes
         .iter()
-        .map(|p| json!({
-            "kind": p.kind,
-            "row": p.row,
-            "column": p.column,
-            "old": p.old,
-            "new": p.new,
-            "by": who(p).told(me),
-            "state": match p.state {
-                PendingState::Ran => "ran",
-                PendingState::Running => "running",
-                PendingState::NotRun => "not_run",
-            },
-        }))
+        .map(|p| {
+            let mut change = json!({
+                "kind": p.kind,
+                "row": p.row,
+                "column": p.column,
+                "old": p.old,
+                "new": p.new,
+                "by": who(p).told(me),
+                "state": match p.state {
+                    PendingState::Ran => "ran",
+                    PendingState::Running => "running",
+                    PendingState::NotRun => "not_run",
+                },
+            });
+            if let Some(id) = p.new_row {
+                change["added"] = json!(new_name(id));
+            }
+            change
+        })
         .collect::<Vec<_>>())
+}
+
+/// How added row `id` is named to an agent.
+fn new_name(id: usize) -> String {
+    format!("new{id}")
+}
+
+/// The number in "new3".
+fn new_number(name: &str) -> Option<usize> {
+    name.trim().strip_prefix("new")?.parse().ok()
 }
 
 fn who(change: &PendingChange) -> Who {
@@ -748,50 +769,107 @@ fn value_of(v: &Value) -> Option<String> {
     }
 }
 
-/// `table_edit`'s cells, each row by its number or its key; and whether any
-/// is named by number.
-fn cells_arg(args: &Value, tab: &Entity<QueryTab>, cx: &App) -> Result<(Vec<AgentCell>, bool), AgentError> {
-    if let Some(other) = ["add", "delete", "undo"].into_iter().find(|k| args.get(*k).and_then(Value::as_array).is_some_and(|a| !a.is_empty())) {
-        return Err(bad_args(other, format!("\"{other}\" isn't available in a table tab yet: nothing was run. Change cells with \"cells\", or use run with SQL.")));
+/// The list `args` holds under `name`; empty when it is left out.
+fn list_arg<'a>(args: &'a Value, name: &str) -> Result<&'a [Value], AgentError> {
+    match args.get(name) {
+        None | Some(Value::Null) => Ok(&[]),
+        Some(Value::Array(list)) => Ok(list),
+        Some(_) => Err(bad_args(name, format!("\"{name}\" is a list"))),
     }
-    let list = args.get("cells").and_then(Value::as_array).filter(|l| !l.is_empty()).ok_or_else(|| bad_args("cells", "\"cells\" is a list of {row or key, column, value}"))?;
-    let shown = tab.read(cx).results_controls().read(cx).agent_rows(usize::MAX, cx).ok_or_else(|| bad_args("cells", "the tab shows no rows yet"))?;
-    let column = |name: &str| shown.columns.iter().position(|c| c.eq_ignore_ascii_case(name));
-    let mut by_number = false;
-    let cells = list
-        .iter()
-        .map(|cell| {
-            let name = cell.get("column").and_then(Value::as_str).ok_or_else(|| bad_args("cells", "each cell needs \"column\""))?;
-            let value = cell.get("value").ok_or_else(|| bad_args("cells", "each cell needs \"value\" (null for NULL)"))?;
-            let row = if let Some(row) = cell.get("row").and_then(Value::as_u64) {
-                by_number = true;
-                row as usize
-            } else {
-                let key = cell.get("key").and_then(Value::as_object).filter(|k| !k.is_empty()).ok_or_else(|| bad_args("cells", "each cell needs \"row\" or \"key\""))?;
-                let wanted: Vec<(usize, Option<String>)> = shown
-                    .keys
-                    .iter()
-                    .map(|k| {
-                        let given = key.iter().find(|(n, _)| n.eq_ignore_ascii_case(k)).ok_or_else(|| bad_args("cells", format!("\"key\" needs every key column: {}", shown.keys.join(", "))))?;
-                        Ok((column(k).ok_or_else(|| bad_args("cells", format!("no column {k} in the table")))?, value_of(given.1)))
-                    })
-                    .collect::<Result<_, AgentError>>()?;
-                shown
-                    .rows
-                    .iter()
-                    .position(|r| wanted.iter().all(|(i, v)| r.get(*i) == Some(v)))
-                    .ok_or_else(|| bad_args("cells", "not among the rows shown: filter for it first"))?
-            };
-            Ok(AgentCell { row, column: name.to_string(), value: value_of(value) })
-        })
-        .collect::<Result<Vec<_>, AgentError>>()?;
-    Ok((cells, by_number))
 }
 
-/// The cells of a call, a row each, with what they held and hold.
-fn changes_json(id: u32, plan: &[PlannedCell], after: &[Option<String>]) -> Value {
+/// The change ids of `undo` ("c3").
+fn undo_arg(args: &Value) -> Result<Vec<u32>, AgentError> {
+    let mut ids = Vec::new();
+    for id in list_arg(args, "undo")? {
+        let id = id.as_str().and_then(|s| s.trim().strip_prefix('c')).and_then(|s| s.parse().ok()).ok_or_else(|| bad_args("undo", "\"undo\" holds your change ids, \"c3\""))?;
+        if !ids.contains(&id) {
+            ids.push(id);
+        }
+    }
+    Ok(ids)
+}
+
+/// What a `table_edit` call asks for.
+struct Asked {
+    edit: AgentEdit,
+    /// The shown rows it names, for the tab's version.
+    rows: Vec<usize>,
+    /// Some are named by number, which a new query would move.
+    by_number: bool,
+}
+
+/// `table_edit`'s cells, added rows and deleted rows; each row named by its
+/// number, "new3" or its key.
+fn edit_arg(args: &Value, tab: &Entity<QueryTab>, cx: &App) -> Result<Asked, AgentError> {
+    let (cells, add, delete) = (list_arg(args, "cells")?, list_arg(args, "add")?, list_arg(args, "delete")?);
+    if cells.is_empty() && add.is_empty() && delete.is_empty() {
+        return Err(bad_args("cells", "give \"cells\" ({row or key, column, value}), \"add\" ({column: value} rows), \"delete\" (rows or keys) or \"undo\" (change ids)"));
+    }
+    let controls = tab.read(cx).results_controls().read(cx);
+    let shown = controls.agent_rows(usize::MAX, cx).ok_or_else(|| bad_args("cells", "the tab shows no rows yet"))?;
+    let column = |name: &str| shown.columns.iter().position(|c| c.eq_ignore_ascii_case(name));
+    let mut by_number = false;
+    // A row named by number, by "new3" or by {column: value} of its key.
+    let mut row_of = |field: &str, row: Option<&Value>, key: Option<&Value>| -> Result<usize, AgentError> {
+        if let Some(n) = row.and_then(Value::as_u64) {
+            by_number = true;
+            return Ok(n as usize);
+        }
+        if let Some(name) = row.and_then(Value::as_str) {
+            let id = new_number(name).ok_or_else(|| bad_args(field, format!("\"{name}\" names no row: give a shown row's number, new3 for an added one, or its key")))?;
+            return controls.agent_new_row(id, cx).ok_or_else(|| bad_args(field, format!("there is no added row {name} in this tab")));
+        }
+        let key = key.and_then(Value::as_object).filter(|k| !k.is_empty()).ok_or_else(|| bad_args(field, "each needs \"row\" or \"key\""))?;
+        let wanted: Vec<(usize, Option<String>)> = shown
+            .keys
+            .iter()
+            .map(|k| {
+                let given = key.iter().find(|(n, _)| n.eq_ignore_ascii_case(k)).ok_or_else(|| bad_args(field, format!("\"key\" needs every key column: {}", shown.keys.join(", "))))?;
+                Ok((column(k).ok_or_else(|| bad_args(field, format!("no column {k} in the table")))?, value_of(given.1)))
+            })
+            .collect::<Result<_, AgentError>>()?;
+        shown
+            .rows
+            .iter()
+            .position(|r| wanted.iter().all(|(i, v)| r.get(*i) == Some(v)))
+            .ok_or_else(|| bad_args(field, "not among the rows shown: filter for it first"))
+    };
+    let mut edit = AgentEdit::default();
+    let mut rows = Vec::new();
+    for cell in cells {
+        let name = cell.get("column").and_then(Value::as_str).ok_or_else(|| bad_args("cells", "each cell needs \"column\""))?;
+        let value = cell.get("value").ok_or_else(|| bad_args("cells", "each cell needs \"value\" (null for NULL)"))?;
+        let row = row_of("cells", cell.get("row"), cell.get("key"))?;
+        rows.push(row);
+        edit.cells.push(AgentCell { row, column: name.to_string(), value: value_of(value) });
+    }
+    for given in delete {
+        let row = match given {
+            Value::Object(o) => row_of("delete", o.get("row"), o.get("key"))?,
+            other => row_of("delete", Some(other), None)?,
+        };
+        rows.push(row);
+        edit.delete.push(row);
+    }
+    for new in add {
+        let new = new.as_object().ok_or_else(|| bad_args("add", "each row of \"add\" is {column: value}"))?;
+        edit.add.push(new.iter().map(|(c, v)| (c.clone(), value_of(v))).collect());
+    }
+    Ok(Asked { edit, rows, by_number })
+}
+
+fn object(values: &[(String, Option<String>)]) -> Value {
+    Value::Object(values.iter().map(|(c, v)| (c.clone(), json!(v))).collect())
+}
+
+/// A call's changes, a row each, with what they held and hold: the cells
+/// changed (`after`, a value per planned cell), the rows deleted and the rows
+/// added. All carry the call's id, which `undo` takes.
+fn changes_json(id: u32, plan: &PlannedEdit, after: &[Option<String>], added: &[AgentAdded]) -> Value {
+    let id = format!("c{id}");
     let mut rows: Vec<(usize, &RowKey, serde_json::Map<String, Value>, serde_json::Map<String, Value>)> = Vec::new();
-    for (cell, now) in plan.iter().zip(after) {
+    for (cell, now) in plan.cells.iter().zip(after) {
         let at = rows.iter().position(|r| r.0 == cell.row).unwrap_or_else(|| {
             rows.push((cell.row, &cell.key, Default::default(), Default::default()));
             rows.len() - 1
@@ -799,13 +877,47 @@ fn changes_json(id: u32, plan: &[PlannedCell], after: &[Option<String>]) -> Valu
         rows[at].2.insert(cell.column.clone(), json!(cell.before));
         rows[at].3.insert(cell.column.clone(), json!(now));
     }
-    json!(rows
-        .into_iter()
-        .map(|(row, key, before, after)| {
-            let key: serde_json::Map<String, Value> = key.iter().map(|(c, v)| (c.clone(), json!(v))).collect();
-            json!({ "id": format!("c{id}"), "kind": "update", "row": row, "key": key, "before": before, "after": after })
-        })
-        .collect::<Vec<_>>())
+    let updates = rows.into_iter().map(|(row, key, before, after)| json!({ "id": id, "kind": "update", "row": row, "key": object(key), "before": before, "after": after }));
+    let deletes = plan.delete.iter().map(|d| json!({ "id": id, "kind": "delete", "row": d.row, "key": object(&d.key), "before": object(&d.values) }));
+    // A key the server didn't say is null: that row can't be changed again.
+    let inserts = added.iter().map(|a| {
+        json!({ "id": id, "kind": "insert", "row": a.row, "added": new_name(a.id), "key": a.key.as_deref().map(object), "after": object(&a.values) })
+    });
+    json!(updates.chain(deletes).chain(inserts).collect::<Vec<_>>())
+}
+
+/// What a call's changes are, for its step's title: "Edited 2 cells of t".
+fn edit_title(plan: &PlannedEdit, table: &str) -> String {
+    let part = |n: usize, verb: &str, noun: &str| (n > 0).then(|| format!("{verb} {n} {noun}{}", if n == 1 { "" } else { "s" }));
+    let rows = [part(plan.cells.len(), "edited", "cell"), part(plan.add.len(), "added", "row"), part(plan.delete.len(), "deleted", "row")];
+    let mut said = rows.into_iter().flatten().collect::<Vec<_>>().join(", ");
+    if let Some(first) = said.get_mut(..1) {
+        first.make_ascii_uppercase();
+    }
+    format!("{said} of {table}")
+}
+
+/// `table_edit`'s `undo`: takes back changes of the agent's own that haven't
+/// run. Nothing is written, so there is no card.
+async fn table_undo(client: ClientId, args: &Value, ids: Vec<u32>, tab: Entity<QueryTab>, cx: &mut AsyncApp) -> Res {
+    if ["cells", "add", "delete"].into_iter().any(|k| args.get(k).and_then(Value::as_array).is_some_and(|a| !a.is_empty())) {
+        return Err(bad_args("undo", "\"undo\" goes alone: nothing was run. Send the other changes in their own call."));
+    }
+    cx.update(|cx| unchanged(client, args, &tab, Call::Edit { keys: &[], by_number: false }, cx))?;
+    let controls = cx.update(|cx| tab.read(cx).results_controls().clone());
+    let session = cx.update(|cx| me_and_session(client, cx).1);
+    let name = cx.update(|cx| name_of(&tab, cx));
+    let count = ids.len();
+    let title = format!("Undid {count} {} of {name}", if count == 1 { "change" } else { "changes" });
+    let reason = str_arg(args, "reason").unwrap_or("").to_string();
+    let (step, ix) = begin_step(client, &tab, &title, &reason, STRIP, AgentState::Idle, cx)?;
+    let undone = cx.update(|cx| controls.update(cx, |c, cx| c.agent_undo(&ids, &session, cx)));
+    finish(&tab, ix, undone.as_ref().err().map(|_| "not run".to_string()), cx);
+    let out = match undone {
+        Ok(()) => json!({ "status": "ran", "undid": ids.iter().map(|id| format!("c{id}")).collect::<Vec<_>>(), "not_run": [] }),
+        Err(why) => json!({ "status": "not_run", "message": format!("Nothing was undone: {why}."), "not_run": [{ "edit": title, "why": why }] }),
+    };
+    Ok(answered(client, &tab, step, out, cx))
 }
 
 /// A call's answer: its step, the transaction and `tab_state`.
@@ -848,10 +960,13 @@ async fn table_edit(client: ClientId, args: &Value, t: &Target, cx: &mut AsyncAp
             "this connection is read only, so its rows can't be edited. Mark the rows and say what to change (table_mark), so the user decides.",
         ));
     }
-    let (cells, by_number) = cx.update(|cx| cells_arg(args, &tab, cx))?;
+    let undo = undo_arg(args)?;
+    if !undo.is_empty() {
+        return table_undo(client, args, undo, tab, cx).await;
+    }
+    let Asked { edit, rows: numbers, by_number } = cx.update(|cx| edit_arg(args, &tab, cx))?;
     // `me` is shown; `session` is who owns the changes.
     let ((me, session), program) = cx.update(|cx| (me_and_session(client, cx), Hub::global(cx).read(cx).client_name(client).unwrap_or_default()));
-    let numbers: Vec<usize> = cells.iter().map(|c| c.row).collect();
     let keys = cx.update(|cx| keys_of_rows(&tab, &numbers, cx));
     cx.update(|cx| unchanged(client, args, &tab, Call::Edit { keys: &keys, by_number }, cx))?;
     let controls = cx.update(|cx| tab.read(cx).results_controls().clone());
@@ -863,12 +978,11 @@ async fn table_edit(client: ClientId, args: &Value, t: &Target, cx: &mut AsyncAp
             tab_refusal(message)
         }
     };
-    let plan = cx.update(|cx| controls.read(cx).agent_plan_edit(&cells, &session, cx)).map_err(refused)?;
+    let plan = cx.update(|cx| controls.read(cx).agent_plan_edit(&edit, &session, cx)).map_err(refused)?;
     let reason = str_arg(args, "reason").unwrap_or("").to_string();
     let note = cx.update(|cx| run_note(client, args, cx)).ok_or_else(super::errors::client_gone)?;
     let name = cx.update(|cx| name_of(&tab, cx));
-    let count = plan.len();
-    let title = format!("Edited {count} {} of {name}", if count == 1 { "cell" } else { "cells" });
+    let title = edit_title(&plan, &name);
     let ticket = cx.update(|cx| super::halt::ticket(client, args, &[], Some(&tab), cx));
     let under = cx.update(|cx| under_way(client, &tab, cx));
     let (step, ix) = begin_step(client, &tab, &title, &reason, STRIP, AgentState::Working("Editing a table".into()), cx)?;
@@ -883,7 +997,7 @@ async fn table_edit(client: ClientId, args: &Value, t: &Target, cx: &mut AsyncAp
     };
 
     let mut allowed = cx.update(|cx| AppPrefs::global(cx).prefs().agents.allowed(&program, jnana_db::AllowKind::Writes).is_some());
-    let id = loop {
+    let (ran, plan) = loop {
         // The terminal's rule: while the user's transaction is open the write
         // waits, with no card.
         if cx.update(|cx| controls.read(cx).agent_blocked(&session, cx)) {
@@ -970,7 +1084,7 @@ async fn table_edit(client: ClientId, args: &Value, t: &Target, cx: &mut AsyncAp
         if cx.update(|cx| controls.read(cx).agent_blocked(&session, cx)) {
             continue;
         }
-        let plan_now = match cx.update(|cx| controls.read(cx).agent_plan_edit(&cells, &session, cx)) {
+        let plan_now = match cx.update(|cx| controls.read(cx).agent_plan_edit(&edit, &session, cx)) {
             Ok(plan) => plan,
             Err(e) => {
                 finish(&tab, ix, Some("not run".into()), cx);
@@ -981,7 +1095,7 @@ async fn table_edit(client: ClientId, args: &Value, t: &Target, cx: &mut AsyncAp
             .update_window(t.window, |_, window, cx| controls.update(cx, |c, cx| c.agent_run_edit(&plan_now, note.clone(), &session, window, cx)))
             .map_err(window_gone)?;
         match made {
-            Ok(Some(id)) => break id,
+            Ok(Some(ran)) => break (ran, plan_now),
             Ok(None) => {
                 finish(&tab, ix, Some("nothing to change".into()), cx);
                 return Ok(answered(client, &tab, step, json!({ "status": "ran", "changes": [], "message": "Every cell already holds that value: nothing was sent." }), cx));
@@ -994,6 +1108,7 @@ async fn table_edit(client: ClientId, args: &Value, t: &Target, cx: &mut AsyncAp
         }
         sleep(cx, POLL).await;
     };
+    let id = ran.action;
     under.action.set(Some(id));
     // What the transaction holds of the agent's now: a failure undoes it.
     let before: Vec<PendingChange> = cx.update(|cx| controls.read(cx).agent_pending_changes(cx)).into_iter().filter(|c| c.session.as_deref() == Some(&session)).collect();
@@ -1012,10 +1127,15 @@ async fn table_edit(client: ClientId, args: &Value, t: &Target, cx: &mut AsyncAp
     };
     let out = match outcome {
         AgentOutcome::Done => {
-            let after = cx.update(|cx| plan.iter().map(|c| controls.read(cx).agent_value(c, cx)).collect::<Vec<_>>());
+            let (after, added) = cx.update(|cx| {
+                let c = controls.read(cx);
+                let after: Vec<_> = plan.cells.iter().map(|cell| c.agent_value(cell, cx)).collect();
+                let added: Vec<_> = ran.added.iter().enumerate().map(|(nth, new)| c.agent_added(*new, &plan, nth, cx)).collect();
+                (after, added)
+            });
             finish(&tab, ix, Some("uncommitted".into()), cx);
             calm_strip_table(client, &tab, step, cx);
-            let mut out = json!({ "status": "ran", "changes": changes_json(id, &plan, &after), "not_run": [] });
+            let mut out = json!({ "status": "ran", "changes": changes_json(id, &plan, &after, &added), "not_run": [] });
             if left_running {
                 out["message"] = json!("Stop came while the statement ran beside the user's changes, so it was not cancelled: it ran.");
             }
@@ -1175,14 +1295,17 @@ pub fn tool_list() -> Vec<Value> {
         }),
         json!({
             "name": "table_edit",
-            "description": "Changes cells of a table tab's rows, all of one call or none. Name a row by number or key; value null sets NULL. The call waits for the user's Allow on a write card unless they chose Always allow, then runs at once in the tab's transaction: nothing is saved until table_commit. If any change fails, everything in the transaction is rolled back. While the user's own changes are uncommitted it waits for their Commit or Roll back. Never changes the user's values. Needs a connection that isn't read only and a primary key. Adding and deleting rows isn't available yet. For SQL writes use run.",
+            "description": "Changes a table tab's rows, all of one call or none: cells to set, rows to add and rows to delete. Name a row by number, new3 (a row added here) or key; value null sets NULL; a column left out of an added row takes its default. The call waits for the user's Allow on a write card unless they chose Always allow, then runs at once in the tab's transaction: nothing is saved until table_commit. If any change fails, everything in the transaction is rolled back. While the user's own changes are uncommitted it waits for their Commit or Roll back. Never changes the user's values. A new row's key is null when the server didn't say it: that row can't be changed again. undo takes back your changes that have not run; a change that has run can't be undone by itself. Needs a connection that isn't read only and a primary key. For SQL writes use run.",
             "inputSchema": { "type": "object", "properties": {
                 "file": file,
                 "cells": { "type": "array", "items": { "type": "object", "properties": { "row": row, "key": key, "column": { "type": "string" }, "value": {} }, "required": ["column", "value"] } },
+                "add": { "type": "array", "description": "New rows, each {column: value}.", "items": { "type": "object" } },
+                "delete": { "type": "array", "description": "Rows to delete, each {row} or {key} (a number or new3 also does).", "items": { "type": ["integer", "string", "object"] } },
+                "undo": { "type": "array", "description": "Your change ids to take back (\"c3\"), alone in the call.", "items": { "type": "string" } },
                 "reason": reason,
                 "wait_ms": wait,
                 "expect_version": expect,
-            }, "required": ["file", "cells", "reason"] },
+            }, "required": ["file", "reason"] },
         }),
         json!({
             "name": "table_commit",
@@ -1309,6 +1432,7 @@ mod tests {
             state: jnana_query::PendingState::NotRun,
             by: None,
             session: None,
+            new_row: None,
         };
         let v = pending_json(&[change], "s1");
         assert_eq!(v[0], json!({ "kind": "update", "row": 2, "column": "note", "old": "a", "new": null, "by": "user", "state": "not_run" }));

@@ -5,9 +5,10 @@
 //! with its reason, and ending a transaction that holds only its changes.
 //!
 //! Not here: the tools, their answers and the permission rules (the app's
-//! `agents::table_tools`), sending the statements (`edit_driver`), the card's
-//! content (`table_card`).
+//! `agents::table_tools`), checking and making one call's changes (`edit`),
+//! sending the statements (`edit_driver`), the card's content (`table_card`).
 
+mod edit;
 mod table_card;
 
 use std::collections::BTreeMap;
@@ -23,10 +24,12 @@ use jnana_db::sql::{Filter, FilterOp};
 use jnana_ui::system::{AgentLine, EntryKind, LineWho, MarkKind, WriteAnswer};
 use jnana_ui::{CardAllow, CardKeys};
 
+pub use edit::{AgentAdded, AgentCell, AgentEdit, AgentEditRefusal, AgentRan, PlannedCell, PlannedDelete, PlannedEdit, PlannedRow};
 pub use table_card::{AgentCard, CardRow};
 
 use super::ResultsControls;
-use super::journal::{Action, ActionState, Author, Change, StopCause, Target};
+use super::edit_rows::row_of;
+use super::journal::{Action, ActionState, Change, NewRow, StopCause, Target};
 use crate::grid::Fetch;
 
 /// Calls shown over the grid, at most; earlier ones are counted.
@@ -52,35 +55,6 @@ struct Asking {
     card: AgentCard,
     keys: CardKeys,
     answer: Option<WriteAnswer>,
-}
-
-/// One cell an agent sets: a view row (0-based, as `agent_rows` numbers
-/// them), a column and its value (`None` is NULL).
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub struct AgentCell {
-    pub row: usize,
-    pub column: String,
-    pub value: Option<String>,
-}
-
-/// A cell of a checked edit.
-#[derive(Debug, Clone)]
-pub struct PlannedCell {
-    data_row: usize,
-    col: usize,
-    pub row: usize,
-    pub column: String,
-    pub key: Vec<(String, Option<String>)>,
-    pub before: Option<String>,
-    pub value: Option<String>,
-}
-
-/// Why an edit can't be made: nothing of it is.
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub struct AgentEditRefusal {
-    pub message: String,
-    /// The user's own values stand in the way.
-    pub users: bool,
 }
 
 /// Where one of the agent's actions, or its COMMIT or ROLLBACK, stands.
@@ -160,6 +134,8 @@ pub struct TableRows {
     pub rows: Vec<Vec<Option<String>>>,
     /// Per row in `rows`: it has uncommitted changes.
     pub pending: Vec<bool>,
+    /// The rows of `rows` added and not committed: (row, its number).
+    pub added: Vec<(usize, usize)>,
     /// Rows shown in all (more than `rows` when cut).
     pub shown: usize,
     /// The server had more than the limit fetched.
@@ -204,6 +180,8 @@ pub struct PendingChange {
     pub by: Option<String>,
     /// The agent's session, which is what owns it.
     pub session: Option<String>,
+    /// The number of the added row it is about (`new3`).
+    pub new_row: Option<usize>,
 }
 
 /// What the grid holds after edits that the table query would not.
@@ -345,6 +323,7 @@ impl ResultsControls {
         let n = shown.min(max);
         let rows = (0..n).map(|r| (0..columns.len()).map(|c| g.shown_value(r, c)).collect()).collect();
         let pending = (0..n).map(|r| g.data_row(r).is_some_and(|d| (0..columns.len()).any(|c| g.mark(d, c).is_some()))).collect();
+        let added = (0..n).filter_map(|r| g.data_row(r).filter(|d| g.is_new(*d)).and_then(|d| g.new_row_id(d)).map(|id| (r, id))).collect();
         let empty = (shown == 0).then(|| g.empty_text().title);
         // Live QA (12 Dec): a table tab showing 100 of 250 rows said
         // truncated: false. The grid's flag is only the row cap; the limit
@@ -354,15 +333,19 @@ impl ResultsControls {
         // What the tab knows of the server, not the limit's size: after Load
         // all nothing is left.
         let truncated = g.truncated() || still_loading || self.shown.as_ref().is_some_and(|s| s.has_more);
-        Some(TableRows { columns, types, keys, not_null, rows, pending, shown, truncated, still_loading, stopped_early, empty })
+        Some(TableRows { columns, types, keys, not_null, rows, pending, added, shown, truncated, still_loading, stopped_early, empty })
     }
 
     /// Every uncommitted change in the grid, cell by cell.
     pub fn agent_pending_changes(&self, cx: &App) -> Vec<PendingChange> {
         let Some(grid) = self.edits.grid.as_ref() else { return Vec::new() };
         let g = grid.read(cx).delegate();
+        // A new row has nothing committed: its key is what it holds.
         let key = |row: usize| -> Vec<(String, Option<String>)> {
-            g.key_columns().iter().map(|&k| (g.column_name(k).unwrap_or_default().to_string(), g.committed_value(row, k))).collect()
+            g.key_columns()
+                .iter()
+                .map(|&k| (g.column_name(k).unwrap_or_default().to_string(), g.committed_value(row, k).or_else(|| g.is_new(row).then(|| g.current_value(row, k)).flatten())))
+                .collect()
         };
         // The last change of a cell is the one that stands.
         let mut out: BTreeMap<(Target, Option<usize>), PendingChange> = BTreeMap::new();
@@ -376,80 +359,59 @@ impl ResultsControls {
             let session = action.by.as_ref().map(|a| a.session.clone());
             for change in &action.changes {
                 let (at, change) = match change {
-                    Change::Cell { row: at @ Target::Fetched(row), column, .. } => (
-                        (*at, Some(*column)),
-                        PendingChange {
-                            kind: "update",
-                            row: g.view_row(*row),
-                            key: key(*row),
-                            column: g.column_name(*column).map(str::to_string),
-                            old: g.committed_value(*row, *column),
-                            new: g.current_value(*row, *column),
-                            state,
-                            by: by.clone(),
-                            session: session.clone(),
-                        },
-                    ),
-                    Change::Delete { row: at @ Target::Fetched(row) } => {
-                        ((*at, None), PendingChange { kind: "delete", row: g.view_row(*row), key: key(*row), column: None, old: None, new: None, state, by: by.clone(), session: session.clone() })
+                    Change::Cell { row: at, column, .. } => {
+                        let Some(row) = row_of(g, *at) else { continue };
+                        (
+                            (*at, Some(*column)),
+                            PendingChange {
+                                kind: "update",
+                                row: g.view_row(row),
+                                key: key(row),
+                                column: g.column_name(*column).map(str::to_string),
+                                old: g.committed_value(row, *column),
+                                new: g.current_value(row, *column),
+                                state,
+                                by: by.clone(),
+                                session: session.clone(),
+                                new_row: g.new_row_id(row).filter(|_| g.is_new(row)),
+                            },
+                        )
+                    }
+                    Change::Delete { row: at } => {
+                        let Some(row) = row_of(g, *at) else { continue };
+                        // An added row holds its insert already, so its delete
+                        // stands beside that and not instead of it.
+                        let beside = matches!(at, Target::New(_)).then_some(usize::MAX);
+                        (
+                            (*at, beside),
+                            PendingChange { kind: "delete", row: g.view_row(row), key: key(row), column: None, old: None, new: None, state, by: by.clone(), session: session.clone(), new_row: g.new_row_id(row).filter(|_| g.is_new(row)) },
+                        )
                     }
                     Change::Insert { new_id } => {
-                        ((Target::New(*new_id), None), PendingChange { kind: "insert", row: None, key: Vec::new(), column: None, old: None, new: None, state, by: by.clone(), session: session.clone() })
+                        let row = g.new_row_at(*new_id);
+                        // The key is told only where the server gave one.
+                        let given = matches!(self.edits.journal.new_row(*new_id), NewRow::Inserted(Some(_)));
+                        (
+                            (Target::New(*new_id), None),
+                            PendingChange {
+                                kind: "insert",
+                                row: row.and_then(|r| g.view_row(r)),
+                                key: row.filter(|_| given).map(|r| key(r)).unwrap_or_default(),
+                                column: None,
+                                old: None,
+                                new: None,
+                                state,
+                                by: by.clone(),
+                                session: session.clone(),
+                                new_row: Some(*new_id),
+                            },
+                        )
                     }
-                    // A new row's cells and delete are its insert's.
-                    _ => continue,
                 };
                 out.insert(at, change);
             }
         }
         out.into_values().collect()
-    }
-
-    /// Checks an edit of cells by the agent `session`: all of them can be
-    /// made, or none is.
-    pub fn agent_plan_edit(&self, cells: &[AgentCell], session: &str, cx: &App) -> Result<Vec<PlannedCell>, AgentEditRefusal> {
-        let refused = |message: String| AgentEditRefusal { message, users: false };
-        let users = |message: String| AgentEditRefusal { message, users: true };
-        if self.edit_availability(cx) != super::EditAvailability::Enabled {
-            return Err(refused("this table's rows can't be edited (it needs a primary key, and a table rather than a view)".into()));
-        }
-        let grid = self.grid().ok_or_else(|| refused("the tab shows no rows yet".into()))?;
-        let g = grid.read(cx).delegate();
-        if g.is_typing() {
-            return Err(users("the user is typing in this table".into()));
-        }
-        if self.edits.journal.stop().is_some() {
-            return Err(users("changes are kept and not run in this tab; the user runs or forgets them first".into()));
-        }
-        let keys = self.key_columns(cx).ok_or_else(|| refused("this table has no primary key".into()))?;
-        let theirs = self.agent_pending_changes(cx);
-        cells
-            .iter()
-            .map(|cell| {
-                let col = g
-                    .columns()
-                    .iter()
-                    .position(|c| c.name.eq_ignore_ascii_case(&cell.column))
-                    .ok_or_else(|| refused(format!("no column {} in the table", cell.column)))?;
-                let column = g.columns()[col].name.clone();
-                let data_row = g.data_row(cell.row).ok_or_else(|| refused(format!("row {} is past the rows shown (rows are 0-based)", cell.row)))?;
-                if cell.value.is_none() && self.is_not_null(&column) {
-                    return Err(refused(not_null_error(&column)));
-                }
-                if theirs.iter().any(|p| p.row == Some(cell.row) && p.session.as_deref() != Some(session) && (p.kind != "update" || p.column.as_deref() == Some(column.as_str()))) {
-                    return Err(users(format!("row {}, {column} holds a change that isn't yours", cell.row)));
-                }
-                Ok(PlannedCell {
-                    data_row,
-                    col,
-                    row: cell.row,
-                    key: keys.iter().map(|&k| (g.columns()[k].name.clone(), g.committed_value(data_row, k).or_else(|| g.current_value(data_row, k)))).collect(),
-                    before: g.current_value(data_row, col),
-                    value: cell.value.clone(),
-                    column,
-                })
-            })
-            .collect()
     }
 
     /// Whether edit mode is on.
@@ -469,81 +431,10 @@ impl ResultsControls {
         self.edits.journal.actions().iter().any(|a| !matches!(a.state, ActionState::NotRun | ActionState::Failed) && owner(a) != Some(session))
     }
 
-    /// What the card for `cells` shows.
-    pub fn agent_card_rows(&self, cells: &[PlannedCell], cx: &App) -> (Vec<String>, Vec<usize>, Vec<CardRow>) {
-        let Some(grid) = self.grid() else { return Default::default() };
-        let g = grid.read(cx).delegate();
-        let columns: Vec<String> = g.columns().iter().map(|c| c.name.clone()).collect();
-        let mut rows: BTreeMap<usize, CardRow> = BTreeMap::new();
-        for cell in cells {
-            rows.entry(cell.row)
-                .or_insert_with(|| CardRow {
-                    kind: jnana_ui::system::DiffKind::Edit,
-                    values: (0..columns.len()).map(|c| g.current_value(cell.data_row, c)).collect(),
-                    set: BTreeMap::new(),
-                })
-                .set
-                .insert(cell.col, cell.value.clone());
-        }
-        (columns, self.key_columns(cx).unwrap_or_default(), rows.into_values().collect())
-    }
-
     /// Whether `session`'s write must wait for the user: their changes (or
     /// another agent's) are uncommitted, or they are typing in the grid.
     pub fn agent_blocked(&self, session: &str, cx: &App) -> bool {
         self.agent_must_wait(session) || self.agent_user_typing(cx)
-    }
-
-    /// Runs a checked edit as one action of `session`'s: edit mode comes on,
-    /// the values show at once and the statements go. `Ok(None)` when every
-    /// value is already what the cell holds. Checked and made in one update,
-    /// so the user can't come between: [`AgentRunRefused::Wait`] when their
-    /// changes are there, nothing of the call made.
-    pub fn agent_run_edit(
-        &mut self,
-        cells: &[PlannedCell],
-        by: AgentNote,
-        session: &str,
-        window: &mut Window,
-        cx: &mut Context<Self>,
-    ) -> Result<Option<u32>, AgentRunRefused> {
-        if !self.editing {
-            self.toggle_edit(window, cx);
-        }
-        let cannot = || AgentRunRefused::Cannot("edit mode can't be turned on in this tab".into());
-        if !self.editing {
-            return Err(cannot());
-        }
-        // What the user typed and nobody has taken yet is theirs first.
-        self.take_typed(cx);
-        if self.agent_blocked(session, cx) {
-            return Err(AgentRunRefused::Wait);
-        }
-        let grid = self.grid().ok_or_else(cannot)?;
-        if self.edits.journal.is_empty() {
-            self.edits.grid = Some(grid.clone());
-        }
-        let changes = grid.update(cx, |t, cx| {
-            let g = t.delegate_mut();
-            let mut changes = Vec::new();
-            for cell in cells {
-                let was = g.committed_value(cell.data_row, cell.col);
-                let Some(view) = g.view_row(cell.data_row) else { continue };
-                if g.set_cell_value(view, cell.col, cell.value.clone()) {
-                    changes.push(Change::Cell { row: Target::Fetched(cell.data_row), column: cell.col, value: cell.value.clone(), was });
-                }
-            }
-            // The journal is told here, with whose they are.
-            _ = g.take_typed();
-            cx.notify();
-            changes
-        });
-        let author = Author { note: by, session: session.to_string() };
-        let Some(id) = self.edits.journal.push_by(changes, false, Some(author)) else { return Ok(None) };
-        self.edits.agent.times.insert(id, chrono::Local::now().format("%H:%M:%S").to_string());
-        self.drive(cx);
-        cx.notify();
-        Ok(Some(id))
     }
 
     /// Where action `id` stands.
@@ -564,11 +455,6 @@ impl ResultsControls {
             Some(stop) => AgentOutcome::Failed { why: why(stop.cause), words: stop.words.clone(), refused: self.edits.refused.clone() },
             None => AgentOutcome::Gone,
         }
-    }
-
-    /// The value the cell of `cell` holds now: the server's once it ran.
-    pub fn agent_value(&self, cell: &PlannedCell, cx: &App) -> Option<String> {
-        self.grid()?.read(cx).delegate().current_value(cell.data_row, cell.col)
     }
 
     /// After a failure was told to the agent: its kept values are dropped,

@@ -45,12 +45,27 @@ fn title(card: &AgentCard) -> String {
     let rows = card.rows.len();
     let noun = if rows == 1 { "row" } else { "rows" };
     let production = if card.production { " (Production)" } else { "" };
-    format!("{agent} wants to change {rows} {noun} of {table} on {connection}{production}")
+    let all = |kind: DiffKind| card.rows.iter().all(|r| r.kind == kind);
+    let (verb, of) = if rows > 0 && all(DiffKind::Delete) {
+        ("delete", "of")
+    } else if rows > 0 && all(DiffKind::Insert) {
+        ("add", "to")
+    } else {
+        ("change", "of")
+    };
+    format!("{agent} wants to {verb} {rows} {noun} {of} {table} on {connection}{production}")
 }
 
-/// The columns the card shows: the key's, then any a row of the call sets.
-fn shown_columns(keys: &[usize], rows: &[CardRow]) -> Vec<usize> {
-    let set: BTreeSet<usize> = rows.iter().flat_map(|r| r.set.keys().copied()).filter(|c| !keys.contains(c)).collect();
+/// Columns besides the key shown so a row being deleted can be recognised.
+const RECOGNISE: usize = 4;
+
+/// The columns the card shows: the key's, then any a row of the call sets,
+/// and for a delete the first few others of the table's `total`.
+fn shown_columns(keys: &[usize], rows: &[CardRow], total: usize) -> Vec<usize> {
+    let mut set: BTreeSet<usize> = rows.iter().flat_map(|r| r.set.keys().copied()).filter(|c| !keys.contains(c)).collect();
+    if rows.iter().any(|r| r.kind == DiffKind::Delete) {
+        set.extend((0..total).filter(|c| !keys.contains(c)).take(RECOGNISE));
+    }
     keys.iter().copied().chain(set).collect()
 }
 
@@ -72,7 +87,7 @@ fn cells(row: &CardRow, columns: &[usize]) -> Vec<DiffCell> {
 
 /// `card` as the library's `WriteCard`; the caller adds `on_answer`.
 pub(super) fn write_card(id: &str, card: &AgentCard) -> WriteCard {
-    let shown = shown_columns(&card.keys, &card.rows);
+    let shown = shown_columns(&card.keys, &card.rows, card.columns.len());
     let names = shown.iter().map(|&c| SharedString::from(card.columns.get(c).cloned().unwrap_or_default())).collect();
     let table = card.rows.iter().fold(DiffTable::new(format!("{id}-changes"), names), |table, row| table.row(DiffRow::new(row.kind, cells(row, &shown))));
     WriteCard::new(id.to_string(), title(card)).changes(table).reason(card.reason.clone())
@@ -85,7 +100,9 @@ mod tests {
     #[test]
     fn the_card_names_the_rows_and_shows_the_key_and_what_is_set() {
         let row = |set: &[usize]| CardRow { kind: DiffKind::Edit, values: Vec::new(), set: set.iter().map(|&c| (c, None)).collect() };
-        assert_eq!(shown_columns(&[0], &[row(&[3]), row(&[2, 0])]), [0, 2, 3]);
+        assert_eq!(shown_columns(&[0], &[row(&[3]), row(&[2, 0])], 4), [0, 2, 3]);
+        let delete = CardRow { kind: DiffKind::Delete, ..row(&[]) };
+        assert_eq!(shown_columns(&[0], &[delete], 9), [0, 1, 2, 3, 4]);
         let card = |rows, production| AgentCard { agent: "RaviBot".into(), table: "t".into(), connection: "shop".into(), production, columns: Vec::new(), keys: vec![0], rows, reason: String::new() };
         assert_eq!(title(&card(vec![row(&[1])], false)), "RaviBot wants to change 1 row of t on shop");
         assert!(title(&card(vec![row(&[1]), row(&[2])], true)).ends_with("2 rows of t on shop (Production)"));

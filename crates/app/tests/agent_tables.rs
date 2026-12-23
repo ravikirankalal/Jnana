@@ -199,7 +199,7 @@ fn a_typed_value_is_never_lost_and_ownership_is_the_session(cx: &mut TestAppCont
     let (tab, _db) = setup(&ui, cx);
     let controls = tab.read_with(cx, |t, _| t.results_controls().clone());
     let note = || jnana_db::AgentNote { name: "Claude Code".into(), ..Default::default() };
-    let cell = |row, value: &str| [jnana_query::AgentCell { row, column: "name".into(), value: Some(value.into()) }];
+    let cell = |row, value: &str| jnana_query::AgentEdit { cells: vec![jnana_query::AgentCell { row, column: "name".into(), value: Some(value.into()) }], ..Default::default() };
     ui.act(cx, |window, cx| {
         controls.update(cx, |c, cx| {
             let plan = c.agent_plan_edit(&cell(0, "agent's"), "s1", cx).expect("planned");
@@ -331,6 +331,46 @@ fn a_cell_being_typed_in_keeps_the_keyboard(cx: &mut TestAppContext) {
         cx.run_until_parked();
     }
     assert!(terminal.read_with(cx, |t, _| t.card_waits() && t.approval_answer().is_none()), "a key in the grid answered the card");
+}
+
+/// Rows added and deleted are one call: one card, one action, the new row
+/// named "new…" with the server's key; a change that has run isn't undone by
+/// itself.
+#[gpui_kit::test]
+fn a_call_adds_and_deletes_rows_under_one_card(cx: &mut TestAppContext) {
+    let ui = boot(cx);
+    let (tab, db) = setup(&ui, cx);
+    call(&ui, cx, &tab, "table_read", json!({}));
+    let task = start(&ui, cx, &tab, "table_edit", json!({ "add": [{ "id": "3", "name": "c" }], "delete": [{ "key": { "id": "2" } }], "reason": "Replace a row" }));
+    let controls = tab.read_with(cx, |t, _| t.results_controls().clone());
+    pump(&ui, cx, |cx| controls.read_with(cx, |c, _| c.agent_asking()));
+    assert!(db.calls().is_empty(), "nothing before Allow: {:?}", db.calls());
+    ui.click(cx, "table-agent-card-allow");
+    let out = finish(&ui, cx, task);
+    assert_eq!(out["status"], "ran", "{out}");
+    let changes = out["changes"].as_array().expect("changes");
+    assert_eq!(changes.iter().map(|c| c["kind"].as_str()).collect::<Vec<_>>(), [Some("delete"), Some("insert")], "{out}");
+    assert_eq!(changes[0]["before"], json!({ "id": "2", "name": "b" }), "{out}");
+    assert!(changes[1]["added"].as_str().is_some_and(|n| n.starts_with("new")), "{out}");
+    assert_eq!(changes[0]["id"], changes[1]["id"], "one action: {out}");
+    let id = changes[0]["id"].clone();
+    let out = call(&ui, cx, &tab, "table_edit", json!({ "undo": [id], "reason": "Take it back" }));
+    assert_eq!(out["status"], "not_run", "{out}");
+    assert!(out["message"].as_str().is_some_and(|m| m.contains("table_rollback")), "{out}");
+}
+
+/// One row that can't be changed refuses the whole call: nothing is set.
+#[gpui_kit::test]
+fn a_call_with_one_bad_change_makes_none(cx: &mut TestAppContext) {
+    let ui = boot(cx);
+    let (tab, db) = setup(&ui, cx);
+    call(&ui, cx, &tab, "table_read", json!({}));
+    let out = call(&ui, cx, &tab, "table_edit", json!({ "cells": [{ "row": 0, "column": "name", "value": "x" }], "delete": [0], "reason": "r" }));
+    assert_eq!(out["code"], "bad_args", "{out}");
+    let out = call(&ui, cx, &tab, "table_edit", json!({ "add": [{ "nope": "1" }], "reason": "r" }));
+    assert_eq!(out["code"], "bad_args", "{out}");
+    let controls = tab.read_with(cx, |t, _| t.results_controls().clone());
+    assert!(controls.read_with(cx, |c, cx| c.agent_pending_changes(cx).is_empty()) && db.calls().is_empty(), "{:?}", db.calls());
 }
 
 /// E7: an argument the tool doesn't take is named, and nothing runs.

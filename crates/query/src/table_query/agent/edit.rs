@@ -1,0 +1,401 @@
+//! One `table_edit` call in the grid (docs/PHASE32.md section 8): cells to
+//! set, rows to add and rows to delete, checked together so that all of them
+//! are made or none is, and made as one action of the agent's.
+//!
+//! Not here: when a call may run (the app's `agents::table_tools`), sending
+//! the statements (`edit_driver`), the rules of rows the user adds and deletes
+//! (`edit_rows`), the card's look (`table_card`).
+
+use std::collections::BTreeMap;
+
+use gpui_kit::{App, Context, Window};
+use jnana_db::AgentNote;
+use jnana_ui::system::DiffKind;
+
+use super::{AgentRunRefused, CardRow, named, not_null_error};
+use crate::grid::ResultsGrid;
+use crate::table_query::edit_rows::target_of;
+use crate::table_query::journal::{Author, Change, NewRow, Target};
+use crate::table_query::{EditAvailability, ResultsControls, TableMeta};
+
+/// One cell an agent sets: a view row (0-based, as `agent_rows` numbers
+/// them), a column and its value (`None` is NULL).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct AgentCell {
+    pub row: usize,
+    pub column: String,
+    pub value: Option<String>,
+}
+
+/// One call's changes, as the agent asks for them.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct AgentEdit {
+    pub cells: Vec<AgentCell>,
+    /// New rows, each the columns it gives and their values.
+    pub add: Vec<Vec<(String, Option<String>)>>,
+    /// View rows to delete.
+    pub delete: Vec<usize>,
+}
+
+/// A cell of a checked edit.
+#[derive(Debug, Clone)]
+pub struct PlannedCell {
+    data_row: usize,
+    col: usize,
+    pub row: usize,
+    pub column: String,
+    pub key: Vec<(String, Option<String>)>,
+    pub before: Option<String>,
+    pub value: Option<String>,
+}
+
+/// A row a checked edit adds: data column, name and value.
+#[derive(Debug, Clone)]
+pub struct PlannedRow {
+    given: Vec<(usize, String, Option<String>)>,
+}
+
+/// A row a checked edit deletes.
+#[derive(Debug, Clone)]
+pub struct PlannedDelete {
+    data_row: usize,
+    pub row: usize,
+    pub key: Vec<(String, Option<String>)>,
+    /// What the row held.
+    pub values: Vec<(String, Option<String>)>,
+}
+
+/// A call's changes, checked.
+#[derive(Debug, Clone, Default)]
+pub struct PlannedEdit {
+    pub cells: Vec<PlannedCell>,
+    pub add: Vec<PlannedRow>,
+    pub delete: Vec<PlannedDelete>,
+}
+
+/// What a call made: its action, and the numbers of the rows it added.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct AgentRan {
+    pub action: u32,
+    pub added: Vec<usize>,
+}
+
+/// A row an agent's call added, as the tab has it now.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct AgentAdded {
+    /// Its number (`new3`).
+    pub id: usize,
+    pub row: Option<usize>,
+    /// The key the server gave it; `None` when it didn't say.
+    pub key: Option<Vec<(String, Option<String>)>>,
+    /// The row as the server returned it when the key is known, and otherwise
+    /// only the values the call gave.
+    pub values: Vec<(String, Option<String>)>,
+}
+
+/// Why an edit can't be made: nothing of it is.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct AgentEditRefusal {
+    pub message: String,
+    /// The user's own values stand in the way.
+    pub users: bool,
+}
+
+fn refused(message: impl Into<String>) -> AgentEditRefusal {
+    AgentEditRefusal { message: message.into(), users: false }
+}
+
+fn theirs_stand(message: impl Into<String>) -> AgentEditRefusal {
+    AgentEditRefusal { message: message.into(), users: true }
+}
+
+impl ResultsControls {
+    /// Checks a call by the agent `session`: all of it can be made, or none
+    /// of it is.
+    pub fn agent_plan_edit(&self, edit: &AgentEdit, session: &str, cx: &App) -> Result<PlannedEdit, AgentEditRefusal> {
+        if self.edit_availability(cx) != EditAvailability::Enabled {
+            return Err(refused("this table's rows can't be edited (it needs a primary key, and a table rather than a view)"));
+        }
+        let grid = self.grid().ok_or_else(|| refused("the tab shows no rows yet"))?;
+        let g = grid.read(cx).delegate();
+        if g.is_typing() {
+            return Err(theirs_stand("the user is typing in this table"));
+        }
+        if self.edits.journal.stop().is_some() {
+            return Err(theirs_stand("changes are kept and not run in this tab; the user runs or forgets them first"));
+        }
+        let keys = self.key_columns(cx).ok_or_else(|| refused("this table has no primary key"))?;
+        let theirs = self.agent_pending_changes(cx);
+        let (required, generated): (&[String], &[String]) = match &self.meta {
+            TableMeta::Ready { required, generated, .. } => (required, generated),
+            _ => (&[], &[]),
+        };
+        let column_of = |name: &str| {
+            g.columns()
+                .iter()
+                .position(|c| c.name.eq_ignore_ascii_case(name))
+                .ok_or_else(|| refused(format!("no column {name} in the table")))
+        };
+        // A value the column can never take, said before anyone is asked.
+        let fits = |col: usize, column: &str, value: Option<&str>| -> Result<(), AgentEditRefusal> {
+            if generated.iter().any(|c| c.eq_ignore_ascii_case(column)) {
+                return Err(refused(format!("{column} is computed by the server and can't be set")));
+            }
+            if value.is_none() && self.is_not_null(column) {
+                return Err(refused(not_null_error(column)));
+            }
+            match g.misfit(col, value) {
+                Some(why) => Err(refused(why)),
+                None => Ok(()),
+            }
+        };
+        let key_of = |data_row: usize| -> Vec<(String, Option<String>)> {
+            keys.iter().map(|&k| (g.columns()[k].name.clone(), g.committed_value(data_row, k).or_else(|| g.current_value(data_row, k)))).collect()
+        };
+        // The data row of view row `row`, when the agent may change it.
+        let changeable = |row: usize| -> Result<usize, AgentEditRefusal> {
+            let data_row = g.data_row(row).ok_or_else(|| refused(format!("row {row} is past the rows shown (rows are 0-based)")))?;
+            let on_row: Vec<_> = theirs.iter().filter(|p| p.row == Some(row)).collect();
+            if on_row.iter().any(|p| p.session.as_deref() != Some(session) && p.kind != "update") {
+                return Err(theirs_stand(format!("row {row} holds a change that isn't yours")));
+            }
+            if g.is_gone(data_row) || on_row.iter().any(|p| p.kind == "delete") {
+                return Err(refused(format!("row {row} is deleted")));
+            }
+            if g.new_row_id(data_row).is_some_and(|id| g.is_new(data_row) && self.edits.journal.new_row(id) == NewRow::Unsent) {
+                return Err(theirs_stand(format!("row {row} is still being added")));
+            }
+            if self.delete_blocked(g, target_of(g, data_row)) {
+                return Err(refused(format!("row {row} can't be changed again: the server didn't say its key")));
+            }
+            Ok(data_row)
+        };
+
+        let mut plan = PlannedEdit::default();
+        for cell in &edit.cells {
+            let col = column_of(&cell.column)?;
+            let column = g.columns()[col].name.clone();
+            let data_row = changeable(cell.row)?;
+            fits(col, &column, cell.value.as_deref())?;
+            if theirs.iter().any(|p| p.row == Some(cell.row) && p.session.as_deref() != Some(session) && p.column.as_deref() == Some(column.as_str())) {
+                return Err(theirs_stand(format!("row {}, {column} holds a change that isn't yours", cell.row)));
+            }
+            plan.cells.push(PlannedCell {
+                data_row,
+                col,
+                row: cell.row,
+                key: key_of(data_row),
+                before: g.current_value(data_row, col),
+                value: cell.value.clone(),
+                column,
+            });
+        }
+        for &row in &edit.delete {
+            if plan.delete.iter().any(|d| d.row == row) {
+                continue;
+            }
+            if plan.cells.iter().any(|c| c.row == row) {
+                return Err(refused(format!("row {row} is both changed and deleted in this call")));
+            }
+            let data_row = changeable(row)?;
+            // A delete takes the whole row, the user's cells with it.
+            if theirs.iter().any(|p| p.row == Some(row) && p.session.as_deref() != Some(session)) {
+                return Err(theirs_stand(format!("row {row} holds a change that isn't yours")));
+            }
+            let values = g.columns().iter().enumerate().map(|(c, column)| (column.name.clone(), g.current_value(data_row, c))).collect();
+            plan.delete.push(PlannedDelete { data_row, row, key: key_of(data_row), values });
+        }
+        for row in &edit.add {
+            let mut given: Vec<(usize, String, Option<String>)> = Vec::with_capacity(row.len());
+            for (name, value) in row {
+                let col = column_of(name)?;
+                let column = g.columns()[col].name.clone();
+                if given.iter().any(|(c, ..)| *c == col) {
+                    return Err(refused(format!("a new row gives {column} twice")));
+                }
+                fits(col, &column, value.as_deref())?;
+                given.push((col, column, value.clone()));
+            }
+            let lacking: Vec<&str> = required.iter().filter(|r| !given.iter().any(|(_, c, _)| c.eq_ignore_ascii_case(r))).map(String::as_str).collect();
+            if !lacking.is_empty() {
+                return Err(refused(format!("a new row needs a value for {}", lacking.join(", "))));
+            }
+            plan.add.push(PlannedRow { given });
+        }
+        Ok(plan)
+    }
+
+    /// What the card for `plan` shows: the columns, the key's, and each row.
+    pub fn agent_card_rows(&self, plan: &PlannedEdit, cx: &App) -> (Vec<String>, Vec<usize>, Vec<CardRow>) {
+        let Some(grid) = self.grid() else { return Default::default() };
+        let g = grid.read(cx).delegate();
+        let columns: Vec<String> = g.columns().iter().map(|c| c.name.clone()).collect();
+        let now = |data_row: usize| (0..columns.len()).map(|c| g.current_value(data_row, c)).collect::<Vec<_>>();
+        let mut edited: BTreeMap<usize, CardRow> = BTreeMap::new();
+        for cell in &plan.cells {
+            edited
+                .entry(cell.row)
+                .or_insert_with(|| CardRow { kind: DiffKind::Edit, values: now(cell.data_row), set: BTreeMap::new() })
+                .set
+                .insert(cell.col, cell.value.clone());
+        }
+        let mut rows: Vec<CardRow> = edited.into_values().collect();
+        rows.extend(plan.delete.iter().map(|d| CardRow { kind: DiffKind::Delete, values: now(d.data_row), set: BTreeMap::new() }));
+        rows.extend(plan.add.iter().map(|a| CardRow {
+            kind: DiffKind::Insert,
+            values: Vec::new(),
+            set: a.given.iter().map(|(c, _, v)| (*c, v.clone())).collect(),
+        }));
+        (columns, self.key_columns(cx).unwrap_or_default(), rows)
+    }
+
+    /// Why `plan` can't be put into the grid as a whole, looked at before
+    /// anything of it is set.
+    fn agent_cannot_make(&self, g: &ResultsGrid, plan: &PlannedEdit) -> Option<String> {
+        let gone = |row: usize, data_row: usize| {
+            let closed = g.view_row(data_row) != Some(row)
+                || g.is_gone(data_row)
+                || g.row_mark(data_row).is_some_and(|m| m.delete.is_some())
+                || self.delete_blocked(g, target_of(g, data_row));
+            closed.then(|| format!("row {row} is no longer shown as it was"))
+        };
+        plan.cells
+            .iter()
+            .find_map(|c| gone(c.row, c.data_row).or_else(|| g.misfit(c.col, c.value.as_deref())))
+            .or_else(|| plan.delete.iter().find_map(|d| gone(d.row, d.data_row)))
+            .or_else(|| plan.add.iter().flat_map(|a| &a.given).find_map(|(c, _, v)| g.misfit(*c, v.as_deref())))
+    }
+
+    /// Makes a checked call as one action of `session`'s: edit mode comes on,
+    /// the changes show at once and the statements go. `Ok(None)` when every
+    /// value is already what its cell holds. Checked and made in one update,
+    /// so the user can't come between: [`AgentRunRefused::Wait`] when their
+    /// changes are there, nothing of the call made.
+    pub fn agent_run_edit(
+        &mut self,
+        plan: &PlannedEdit,
+        by: AgentNote,
+        session: &str,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> Result<Option<AgentRan>, AgentRunRefused> {
+        if !self.editing {
+            self.toggle_edit(window, cx);
+        }
+        let cannot = || AgentRunRefused::Cannot("edit mode can't be turned on in this tab".into());
+        if !self.editing {
+            return Err(cannot());
+        }
+        // What the user typed and nobody has taken yet is theirs first.
+        self.take_typed(cx);
+        if self.agent_blocked(session, cx) {
+            return Err(AgentRunRefused::Wait);
+        }
+        let grid = self.grid().ok_or_else(cannot)?;
+        if let Some(why) = self.agent_cannot_make(grid.read(cx).delegate(), plan) {
+            return Err(AgentRunRefused::Cannot(format!("Nothing of this call was applied: {why}.")));
+        }
+        if self.edits.journal.is_empty() {
+            self.edits.grid = Some(grid.clone());
+        }
+        let (changes, added) = grid.update(cx, |t, cx| {
+            let g = t.delegate_mut();
+            let (mut changes, mut added) = (Vec::new(), Vec::new());
+            for cell in &plan.cells {
+                let target = target_of(g, cell.data_row);
+                // A row inserted in this transaction has nothing committed.
+                let was = match g.is_new(cell.data_row) {
+                    true => g.current_value(cell.data_row, cell.col),
+                    false => g.committed_value(cell.data_row, cell.col),
+                };
+                if g.set_cell_value(cell.row, cell.col, cell.value.clone()) {
+                    changes.push(Change::Cell { row: target, column: cell.col, value: cell.value.clone(), was });
+                }
+            }
+            for delete in &plan.delete {
+                changes.push(Change::Delete { row: target_of(g, delete.data_row) });
+            }
+            for new in &plan.add {
+                let (id, row) = g.add_new_row();
+                for (col, _, value) in &new.given {
+                    g.set_new_value(row, *col, value.clone());
+                }
+                changes.push(Change::Insert { new_id: id });
+                added.push(id);
+            }
+            // The journal is told here, with whose they are.
+            _ = g.take_typed();
+            cx.notify();
+            (changes, added)
+        });
+        let author = Author { note: by, session: session.to_string() };
+        let keyed = self.says_keys();
+        let Some(action) = self.edits.journal.push_by(changes, keyed, Some(author)) else { return Ok(None) };
+        self.edits.agent.times.insert(action, chrono::Local::now().format("%H:%M:%S").to_string());
+        self.drive(cx);
+        self.tab_changed(cx);
+        cx.notify();
+        Ok(Some(AgentRan { action, added }))
+    }
+
+    /// The value the cell of `cell` holds now: the server's once it ran.
+    pub fn agent_value(&self, cell: &PlannedCell, cx: &App) -> Option<String> {
+        self.grid()?.read(cx).delegate().current_value(cell.data_row, cell.col)
+    }
+
+    /// The view row of added row `id`, to name it by.
+    pub fn agent_new_row(&self, id: usize, cx: &App) -> Option<usize> {
+        let g = self.grid()?.read(cx).delegate();
+        let row = g.new_row_at(id)?;
+        g.view_row(row)
+    }
+
+    /// Added row `id` of `plan`'s `nth` addition, as it stands.
+    pub fn agent_added(&self, id: usize, plan: &PlannedEdit, nth: usize, cx: &App) -> AgentAdded {
+        let given = || -> Vec<(String, Option<String>)> {
+            plan.add.get(nth).map(|a| a.given.iter().map(|(_, c, v)| (c.clone(), v.clone())).collect()).unwrap_or_default()
+        };
+        let Some(g) = self.grid().map(|grid| grid.read(cx).delegate()) else {
+            return AgentAdded { id, row: None, key: None, values: given() };
+        };
+        let data_row = g.new_row_at(id);
+        let key: Option<Vec<(String, Option<String>)>> = match self.edits.journal.new_row(id) {
+            NewRow::Inserted(Some(values)) => Some(g.key_columns().iter().map(|&k| g.column_name(k).unwrap_or_default().to_string()).zip(values).collect()),
+            _ => None,
+        };
+        let values = match data_row.filter(|_| key.is_some()) {
+            Some(row) => g.columns().iter().enumerate().map(|(c, column)| (column.name.clone(), g.current_value(row, c))).collect(),
+            None => given(),
+        };
+        AgentAdded { id, row: data_row.and_then(|row| g.view_row(row)), key, values }
+    }
+
+    /// Takes back the agent `session`'s own changes `ids`, all or none. Only
+    /// a change that hasn't run can be: one step of an open transaction can't
+    /// be undone by itself.
+    pub fn agent_undo(&mut self, ids: &[u32], session: &str, cx: &mut Context<Self>) -> Result<(), String> {
+        for &id in ids {
+            let Some(action) = self.edits.journal.actions().iter().find(|a| a.id == id) else {
+                return Err(format!("c{id} is not an uncommitted change in this tab"));
+            };
+            match action.by.as_ref() {
+                Some(by) if by.session == session => {}
+                Some(by) => return Err(format!("c{id} is {}'s change, not yours", named(&by.note))),
+                None => return Err(format!("c{id} is the user's change, not yours")),
+            }
+            if matches!(action.state, crate::table_query::journal::ActionState::Ran | crate::table_query::journal::ActionState::Running) {
+                return Err(format!(
+                    "c{id} has run in the open transaction, and Jnana can't undo one step yet. Set old values back with cells, delete a row you added, or table_rollback takes back all of your changes"
+                ));
+            }
+        }
+        for &id in ids {
+            self.edits.journal.drop_unrun(id);
+        }
+        self.drop_unjournaled_rows(cx);
+        self.drive(cx);
+        self.tab_changed(cx);
+        cx.notify();
+        Ok(())
+    }
+}
