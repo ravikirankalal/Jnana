@@ -201,7 +201,7 @@ const COMPONENTS: &[(&str, &[&str])] = &[
     ("EditStrip::new", &["selected", "changes", "note", "hidden_changes", "not_run", "committing", "narrow", "guard", "views", "on_guard", "on_commit", "on_rollback", "on_done", "on_delete", "on_clear", "on_again", "on_forget", "on_hidden"]),
     ("OpenLine::new", &["keeps"]),
     ("DiffTable::new", &["row", "on_undo", "on_cell"]),
-    ("DiffRow::new", &["by", "also", "failed"]),
+    ("DiffRow::new", &["by", "also", "failed", "undo_label"]),
     // Board "cell-editing".
     ("OpenCell::new", &["numeric", "changed", "agent", "wrong", "offer"]),
 ];

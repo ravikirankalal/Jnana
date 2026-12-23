@@ -24,6 +24,9 @@ pub(crate) trait EditDb: Send + Sync + 'static {
     fn run(&self, txn: TxnId, plan: EditPlan, savepoint: ActionId, by: EditBy) -> Call<AppliedEdits>;
     fn commit(&self, txn: TxnId, by: EditBy) -> Call<()>;
     fn roll_back(&self, txn: TxnId, by: EditBy) -> Call<()>;
+    /// Takes `txn` back to the savepoint set before action `savepoint`.
+    /// `what` names what is undone, for Activity.
+    fn undo(&self, txn: TxnId, savepoint: ActionId, what: String, by: EditBy) -> Call<()>;
     /// Cancels the edit statement running in `txn`; it then fails.
     fn stop(&self, txn: TxnId) -> Call<()>;
     /// Whether its futures need the database runtime (a stand-in's don't).
@@ -54,6 +57,11 @@ impl EditDb for SessionDb {
     fn roll_back(&self, txn: TxnId, by: EditBy) -> Call<()> {
         let session = self.0.clone();
         Box::pin(async move { session.roll_back_edits(txn, by).await })
+    }
+
+    fn undo(&self, txn: TxnId, savepoint: ActionId, what: String, by: EditBy) -> Call<()> {
+        let session = self.0.clone();
+        Box::pin(async move { session.undo_to(txn, savepoint, &what, by).await })
     }
 
     fn stop(&self, txn: TxnId) -> Call<()> {

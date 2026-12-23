@@ -96,6 +96,27 @@ impl ResultsGrid {
         cx.notify();
     }
 
+    /// Data row `row`'s values as they are now, to put back should the
+    /// statement about to change them be undone.
+    pub(crate) fn row_values(&self, row: usize) -> Option<Vec<Option<Box<str>>>> {
+        let n = self.columns.len();
+        self.cells.get(row * n..(row + 1) * n).map(<[_]>::to_vec)
+    }
+
+    /// Puts `values` back into data row `row`: the statement that changed it
+    /// was undone, so nothing is known against it any more.
+    pub(crate) fn put_back_row(&mut self, row: usize, values: &[Option<Box<str>>]) {
+        let n = self.columns.len();
+        if values.len() != n {
+            return;
+        }
+        let Some(cells) = Arc::make_mut(&mut self.cells).get_mut(row * n..(row + 1) * n) else { return };
+        cells.clone_from_slice(values);
+        self.saved.forget(row);
+        self.revision += 1;
+        self.refresh_find();
+    }
+
     /// Whether data row `row` can't be edited.
     pub(super) fn is_locked(&self, row: usize) -> bool {
         self.saved.locked.contains(&row) || self.is_closed(row)

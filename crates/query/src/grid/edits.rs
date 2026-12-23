@@ -39,6 +39,8 @@ pub(crate) enum RowState {
 pub(crate) struct RowMark {
     pub delete: Option<RowState>,
     pub insert: Option<RowState>,
+    /// The other changes the delete's action holds, which its Undo takes too.
+    pub delete_with: usize,
 }
 
 /// Edit mode, while it is on. Cells are (data row, data column).

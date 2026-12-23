@@ -1,8 +1,8 @@
 //! Running the edits as they are made: what the grid was typed into goes to
 //! the journal, the journal's next step is sent on the tab's own query
 //! connection, one at a time, and its answer is put into the grid. Also the
-//! user's Commit, Roll back, Run again and Forget them, and a transaction
-//! ended from outside.
+//! user's Commit, Roll back, Run again and Forget them, an Undo's rollback to
+//! its savepoint with the rows put back, and a transaction ended from outside.
 //!
 //! Not here: the order of steps and what is kept (`journal`), the calls and
 //! what an answer means to the journal (`edit_db`), the rows an answer changes
@@ -70,7 +70,14 @@ pub(super) struct Driver {
     pub(super) stand_in: Option<Arc<dyn EditDb>>,
     /// An agent's card, and who asked to end the transaction.
     pub(super) agent: super::agent::AgentWork,
+    /// What the rows each action changed held before it, for its Undo.
+    snapshots: BTreeMap<ActionId, Vec<RowValues>>,
+    /// The agent whose undo is asked for; `None`: the user's.
+    pub(super) undo_by: Option<jnana_db::AgentNote>,
 }
+
+/// A data row and its values.
+type RowValues = (usize, Vec<Option<Box<str>>>);
 
 /// One change of the plan in flight, by its row in the grid.
 pub(super) enum Sent {
@@ -107,6 +114,9 @@ enum Answer {
     Ran(ActionId, Result<AppliedEdits, EditFailure>),
     Committed(Result<(), EditFailure>),
     RolledBack(Result<(), EditFailure>),
+    Undone(ActionId, Result<(), EditFailure>),
+    /// The transaction that was left with no change in it is closed.
+    Closed,
 }
 
 impl ResultsControls {
@@ -140,6 +150,7 @@ impl ResultsControls {
                 Some(Step::Run { action, changes }) => self.send_run(action, changes, cx),
                 Some(Step::Commit) => self.send_end(true, cx),
                 Some(Step::RollBack) => self.send_end(false, cx),
+                Some(Step::Undo { savepoint }) => self.send_undo(savepoint, cx),
                 None => break,
             }
         }
@@ -230,9 +241,18 @@ impl ResultsControls {
                 return;
             }
         };
+        // With no statement to send, "ran" would be a lie.
+        if plan.is_empty() {
+            self.answered(Answer::Ran(action, Err(not_run("The rows are no longer on show."))), cx);
+            return;
+        }
         self.tab_changed(cx);
-        let agent = self.edits.journal.actions().iter().find(|a| a.id == action).and_then(|a| a.by.as_ref().map(|b| b.note.clone()));
-        let by = EditBy { tab: Some(self.tab.entity_id().as_u64()), agent, ..Default::default() };
+        let done = self.edits.journal.actions().iter().find(|a| a.id == action);
+        let replay = done.is_some_and(|a| a.replay);
+        // An agent's change running again is told as the agent's. One of a new
+        // row may carry another key now, which only the user's own call passes.
+        let agent = done.filter(|a| !(a.replay && a.on_new_row())).and_then(|a| a.by.as_ref().map(|b| b.note.clone()));
+        let by = EditBy { tab: Some(self.tab.entity_id().as_u64()), agent, replay };
         let open = self.edits.txn.map(|t| t.id);
         cx.spawn(async move |this, cx| {
             // The lease is held until the statement has answered; the open
@@ -309,6 +329,71 @@ impl ResultsControls {
         cx.spawn(async move |_, cx| _ = call(&db, db.roll_back(open.id, by), cx).await).detach();
     }
 
+    fn send_undo(&mut self, savepoint: ActionId, cx: &mut Context<Self>) {
+        self.edits.busy = true;
+        let (Some(open), Some(db)) = (self.edits.txn, self.edits.db.clone()) else {
+            self.answered(Answer::Undone(savepoint, Err(not_run("No transaction is open."))), cx);
+            return;
+        };
+        let what = super::edit_undo::undo_words(self.edits.journal.undoing_changes());
+        let by = EditBy { tab: Some(self.tab.entity_id().as_u64()), agent: self.edits.undo_by.take(), ..Default::default() };
+        self.tab_changed(cx);
+        cx.spawn(async move |this, cx| {
+            let answer = Answer::Undone(savepoint, call(&db, db.undo(open.id, savepoint, what, by), cx).await);
+            _ = this.update(cx, |this, cx| this.answered(answer, cx));
+        })
+        .detach();
+    }
+
+    /// With every change taken back there is nothing left to commit: the
+    /// transaction is closed, so it holds no lock. What is typed meanwhile
+    /// waits its turn, and runs in a new one.
+    pub(super) fn close_empty(&mut self, cx: &mut Context<Self>) {
+        if !self.edits.journal.is_empty() || self.edits.busy {
+            return;
+        }
+        let (Some(open), Some(db)) = (self.edits.txn, self.edits.db.clone()) else { return };
+        self.edits.busy = true;
+        self.gone(cx);
+        let by = EditBy::from(Some(self.tab.entity_id().as_u64()));
+        cx.spawn(async move |this, cx| {
+            _ = call(&db, db.roll_back(open.id, by), cx).await;
+            _ = this.update(cx, |this, cx| this.answered(Answer::Closed, cx));
+        })
+        .detach();
+    }
+
+    /// Keeps what the rows of `sent` hold, before the server's values of
+    /// action `action` are put over them.
+    fn keep_rows(&mut self, action: ActionId, sent: &[Sent], cx: &App) {
+        let Some(grid) = &self.edits.grid else { return };
+        let grid = grid.read(cx).delegate();
+        let rows: Vec<RowValues> = sent
+            .iter()
+            .filter_map(|s| match s {
+                Sent::Update { row, .. } | Sent::Insert { row, .. } => Some(*row),
+                Sent::Delete { .. } => None,
+            })
+            .filter_map(|row| Some((row, grid.row_values(row)?)))
+            .collect();
+        self.edits.snapshots.insert(action, rows);
+    }
+
+    /// The rows as they were at `savepoint`: what ran from there on is put
+    /// back, the latest first.
+    fn put_back_from(&mut self, savepoint: ActionId, cx: &mut Context<Self>) {
+        let ran = self.edits.journal.ran_from(savepoint);
+        let rows: Vec<RowValues> = ran.iter().rev().filter_map(|id| self.edits.snapshots.remove(id)).flatten().collect();
+        if let Some(grid) = &self.edits.grid {
+            grid.update(cx, |t, cx| {
+                for (row, values) in &rows {
+                    t.delegate_mut().put_back_row(*row, values);
+                }
+                cx.notify();
+            });
+        }
+    }
+
     /// Cancels the edit statement running on the server.
     fn stop_statement(&mut self, cx: &mut Context<Self>) {
         let (Some(open), Some(db)) = (self.edits.txn, self.edits.db.clone()) else { return };
@@ -332,6 +417,7 @@ impl ResultsControls {
                     })
                     .collect();
                 let inserted = inserted_keys(&inserts, &applied);
+                self.keep_rows(action, &sent, cx);
                 self.show_applied(&sent, applied, cx);
                 settle(&mut self.edits.journal, Reply::Ran { action, inserted });
             }
@@ -349,6 +435,20 @@ impl ResultsControls {
                 Err(failure) => self.failed(failure, cx),
             },
             Answer::Ran(_, Err(failure)) | Answer::Committed(Err(failure)) => self.failed(failure, cx),
+            Answer::Undone(savepoint, Ok(())) => {
+                self.put_back_from(savepoint, cx);
+                let rows = self.edits.journal.undone(savepoint);
+                self.drop_rows(&rows, cx);
+                self.close_empty(cx);
+            }
+            Answer::Undone(_, Err(failure)) => {
+                let not_sent = failure.kind == EditFailureKind::NotRun;
+                self.failed(failure, cx);
+                if not_sent {
+                    self.edits.told = Some(Told::NotUndone);
+                }
+            }
+            Answer::Closed => {}
         }
         self.drive(cx);
         self.settled(cx);
@@ -400,6 +500,7 @@ impl ResultsControls {
     fn gone(&mut self, cx: &mut Context<Self>) {
         self.edits.txn = None;
         self.edits.db = None;
+        self.edits.snapshots.clear();
         if let Some(grid) = &self.edits.grid {
             grid.update(cx, |t, cx| {
                 t.delegate_mut().restore_rows();
@@ -427,6 +528,7 @@ impl ResultsControls {
     fn committed_rows(&mut self, done: Done, cx: &mut Context<Self>) {
         self.edits.txn = None;
         self.edits.db = None;
+        self.edits.snapshots.clear();
         self.edits.refused = None;
         if let Some(grid) = &self.edits.grid {
             grid.update(cx, |t, cx| {
@@ -486,7 +588,10 @@ impl ResultsControls {
                             }
                             Change::Delete { row } => {
                                 if let Some(row) = row_of(delegate, *row) {
-                                    rows.entry(row).or_default().delete = row_state;
+                                    let mark = rows.entry(row).or_default();
+                                    mark.delete = row_state;
+                                    // What an Undo of this one would also take.
+                                    mark.delete_with = action.changes.len() - 1;
                                 }
                             }
                             Change::Insert { new_id } => {

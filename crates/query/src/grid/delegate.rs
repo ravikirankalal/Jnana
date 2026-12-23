@@ -9,7 +9,7 @@
 
 use super::*;
 use gpui_kit::component::checkbox::Checkbox;
-use jnana_ui::system::{EditLook, MarkKind, SavedMark, StateMark};
+use jnana_ui::system::{EditLook, IconButton, MarkKind, SavedMark, StateMark};
 
 #[cfg(test)]
 thread_local! {
@@ -351,6 +351,25 @@ impl TableDelegate for ResultsGrid {
                 .into_any_element();
         }
         if col_ix == 1 && self.is_editing() {
+            // A struck row's Undo stands where its checkbox was.
+            if let (Some(r), Some(mark)) = (data_row, row_mark)
+                && mark.delete.is_some()
+                && !self.is_gone(r)
+            {
+                let label = match mark.delete_with {
+                    0 => format!("Undo delete of row {}", row_ix + 1),
+                    n => format!("Undo delete of row {} and {} more", row_ix + 1, jnana_db::fmt::count(n as u64)),
+                };
+                return div()
+                    .size_full()
+                    .flex()
+                    .items_center()
+                    .justify_center()
+                    .child(IconButton::new(SharedString::from(format!("undo-row-{r}")), AppIcon::Reset, label).on_click(cx.listener(move |table, _: &gpui_kit::ClickEvent, window, cx| {
+                        table.delegate().request(GridRequest::UndoDelete { row: r }, window, cx);
+                    })))
+                    .into_any_element();
+            }
             let Some(r) = data_row.filter(|r| self.can_tick(*r)) else { return div().into_any_element() };
             let picked = self.picked.contains(&r);
             return div()
@@ -537,7 +556,8 @@ impl TableDelegate for ResultsGrid {
             });
         }
         if col_ix == 1 && self.is_editing() {
-            return Some("Select".into());
+            let struck = self.data_row(row_ix).is_some_and(|r| !self.is_gone(r) && self.row_mark(r).is_some_and(|m| m.delete.is_some()));
+            return Some(if struck { "Undo delete".into() } else { "Select".into() });
         }
         match self.data_col(col_ix) {
             None => None,

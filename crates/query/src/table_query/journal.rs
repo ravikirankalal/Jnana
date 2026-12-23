@@ -45,6 +45,16 @@ impl Change {
     fn is_cell(&self, at: Target, col: usize) -> bool {
         matches!(self, Change::Cell { row, column, .. } if *row == at && *column == col)
     }
+
+    /// Whether `later` rests on this change: the same cell, its row deleted,
+    /// or anything done to the row this one inserted.
+    fn under(&self, later: &Change) -> bool {
+        match self {
+            Change::Cell { row, column, .. } => later.is_cell(*row, *column) || matches!(later, Change::Delete { row: r } if r == row),
+            Change::Delete { row } => later.row() == *row,
+            Change::Insert { new_id } => later.row() == Target::New(*new_id),
+        }
+    }
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -78,6 +88,16 @@ pub(crate) struct Action {
     pub state: ActionState,
     /// The agent that made it; `None`: the user.
     pub by: Option<Author>,
+    /// It ran, an earlier change was undone, and it runs again.
+    pub replay: bool,
+}
+
+impl Action {
+    /// Whether it changes a new row, whose key may be another one each time
+    /// it is inserted.
+    pub fn on_new_row(&self) -> bool {
+        self.changes.iter().any(|c| matches!(c.row(), Target::New(_)))
+    }
 }
 
 /// The agent behind an action: what Activity is told, and the session that
@@ -132,6 +152,8 @@ pub(crate) enum Step {
     Run { action: ActionId, changes: Vec<Change> },
     Commit,
     RollBack,
+    /// Take the transaction back to the savepoint before this action.
+    Undo { savepoint: ActionId },
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -139,6 +161,7 @@ enum InFlight {
     Run(ActionId),
     Commit,
     RollBack,
+    Undo(ActionId),
 }
 
 /// Rows by the kind of change made to them.
@@ -168,6 +191,12 @@ pub(crate) struct Journal {
     /// why that failed when the failure was only its own.
     ending: Option<String>,
     end_failed: Option<Stop>,
+    /// Run actions to take back, and the ones the step in flight takes.
+    undo: BTreeSet<ActionId>,
+    undoing: BTreeSet<ActionId>,
+    /// The user has undone something in this transaction, so it is no longer
+    /// only an agent's.
+    users_hand: bool,
 }
 
 impl Journal {
@@ -193,7 +222,7 @@ impl Journal {
         let id = (!accepted.is_empty()).then(|| {
             self.last_id += 1;
             let state = if self.stop.is_some() { ActionState::NotRun } else { ActionState::Waiting };
-            self.actions.push(Action { id: self.last_id, changes: accepted, state, by });
+            self.actions.push(Action { id: self.last_id, changes: accepted, state, by, replay: false });
             self.last_id
         });
         self.recount();
@@ -259,7 +288,7 @@ impl Journal {
         self.settle_stop();
         self.last_id += 1;
         let changes = vec![Change::Cell { row, column, value, was }];
-        self.actions.push(Action { id: self.last_id, changes, state: ActionState::Wrong, by: None });
+        self.actions.push(Action { id: self.last_id, changes, state: ActionState::Wrong, by: None, replay: false });
         self.recount();
     }
 
@@ -285,7 +314,7 @@ impl Journal {
             return false;
         }
         self.last_id += 1;
-        self.actions.push(Action { id: self.last_id, changes: vec![Change::Insert { new_id }], state: ActionState::Open, by: None });
+        self.actions.push(Action { id: self.last_id, changes: vec![Change::Insert { new_id }], state: ActionState::Open, by: None, replay: false });
         self.recount();
         true
     }
@@ -394,6 +423,10 @@ impl Journal {
             self.in_flight = Some(InFlight::RollBack);
             return Some(Step::RollBack);
         }
+        // Before anything else is sent: it would only be taken back with it.
+        if let Some(step) = self.undo_next() {
+            return Some(step);
+        }
         if self.stop.is_some() {
             return None;
         }
@@ -409,6 +442,136 @@ impl Journal {
             self.commit_upto = None;
         }
         self.run_next(ActionId::MAX)
+    }
+
+    /// The savepoint before the first run action asked to be taken back.
+    fn undo_next(&mut self) -> Option<Step> {
+        let actions = &self.actions;
+        self.undo.retain(|id| actions.iter().any(|a| a.id == *id && matches!(a.state, ActionState::Running | ActionState::Ran)));
+        let first = actions.iter().find(|a| a.state == ActionState::Ran && self.undo.contains(&a.id))?.id;
+        self.undoing = self.undo.clone();
+        self.in_flight = Some(InFlight::Undo(first));
+        Some(Step::Undo { savepoint: first })
+    }
+
+    /// Takes back the actions `ids`: one not run is dropped, one that ran is
+    /// rolled back to its savepoint next, and the ones after it run again.
+    /// False, doing nothing, while a COMMIT or ROLLBACK is asked for.
+    pub fn undo(&mut self, ids: &[ActionId]) -> bool {
+        if self.commit_upto.is_some() || self.rollback_asked {
+            return false;
+        }
+        let mut any = false;
+        for &id in ids {
+            if self.drop_unrun(id) {
+                any = true;
+            } else if self.actions.iter().any(|a| a.id == id && matches!(a.state, ActionState::Running | ActionState::Ran)) {
+                self.undo.insert(id);
+                any = true;
+            }
+        }
+        any
+    }
+
+    /// The transaction is back at `savepoint`: the actions asked for are
+    /// gone, and what ran after it waits to run again. The numbers of the new
+    /// rows that went with it.
+    pub fn undone(&mut self, savepoint: ActionId) -> Vec<usize> {
+        if self.in_flight != Some(InFlight::Undo(savepoint)) {
+            return Vec::new();
+        }
+        self.in_flight = None;
+        let gone = std::mem::take(&mut self.undoing);
+        let Some(from) = self.actions.iter().position(|a| a.id == savepoint) else { return Vec::new() };
+        // Rows inserted since then are in no database until they run again.
+        self.forget_keys_from(from);
+        let state = if self.stop.is_some() { ActionState::NotRun } else { ActionState::Waiting };
+        for action in self.actions.iter_mut().skip(from).filter(|a| a.state == ActionState::Ran) {
+            action.state = state;
+            action.replay = true;
+        }
+        let rows: Vec<usize> = self
+            .actions
+            .iter()
+            .filter(|a| gone.contains(&a.id))
+            .flat_map(|a| &a.changes)
+            .filter_map(|c| match c {
+                Change::Insert { new_id } => Some(*new_id),
+                _ => None,
+            })
+            .collect();
+        self.undo.retain(|id| !gone.contains(id));
+        self.actions.retain(|a| !gone.contains(&a.id));
+        for &new_id in &rows {
+            self.strip(|c| c.row() == Target::New(new_id), |_| true);
+        }
+        self.drop_empty();
+        // Asked while this was on its way: they are not sent again.
+        for id in std::mem::take(&mut self.undo) {
+            if !self.drop_unrun(id) {
+                self.undo.insert(id);
+            }
+        }
+        self.settle_stop();
+        self.recount();
+        rows
+    }
+
+    /// The run actions from place `from` on: the transaction no longer holds
+    /// their inserts.
+    fn forget_keys_from(&mut self, from: usize) {
+        let open: BTreeSet<usize> = self
+            .actions
+            .iter()
+            .skip(from)
+            .filter(|a| matches!(a.state, ActionState::Ran | ActionState::Running))
+            .flat_map(|a| &a.changes)
+            .filter_map(|c| match c {
+                Change::Insert { new_id } => Some(*new_id),
+                _ => None,
+            })
+            .collect();
+        self.keys.retain(|id, _| !open.contains(id));
+    }
+
+    /// The actions that ran from `savepoint` on, in the order run.
+    pub fn ran_from(&self, savepoint: ActionId) -> Vec<ActionId> {
+        self.actions.iter().skip_while(|a| a.id != savepoint).filter(|a| a.state == ActionState::Ran).map(|a| a.id).collect()
+    }
+
+    /// The actions with a change of this cell; with no `column`, of this row.
+    pub fn touching(&self, row: Target, column: Option<usize>) -> Vec<ActionId> {
+        self.ids(|c| match column {
+            Some(column) => c.is_cell(row, column),
+            None => c.row() == row,
+        })
+    }
+
+    /// The actions that delete this row.
+    pub fn deletes(&self, row: Target) -> Vec<ActionId> {
+        self.ids(|c| *c == Change::Delete { row })
+    }
+
+    fn ids(&self, matching: impl Fn(&Change) -> bool) -> Vec<ActionId> {
+        self.actions.iter().filter(|a| a.changes.iter().any(&matching)).map(|a| a.id).collect()
+    }
+
+    /// Whether someone other than its author has since changed something that
+    /// action `id` made.
+    pub fn built_on_by_others(&self, id: ActionId) -> bool {
+        let Some(at) = self.actions.iter().position(|a| a.id == id) else { return false };
+        let action = &self.actions[at];
+        let session = |a: &Action| a.by.as_ref().map(|b| b.session.clone());
+        self.actions[at + 1..].iter().filter(|later| session(later) != session(action)).any(|later| action.changes.iter().any(|c| later.changes.iter().any(|l| c.under(l))))
+    }
+
+    /// The user acted on this transaction by undoing something.
+    pub fn note_users_hand(&mut self) {
+        self.users_hand = true;
+    }
+
+    pub fn users_hand(&self) -> bool {
+        self.users_hand
     }
 
     fn run_next(&mut self, upto: ActionId) -> Option<Step> {
@@ -440,6 +603,7 @@ impl Journal {
         }
         self.in_flight = None;
         self.commit_upto = None;
+        self.users_hand = false;
         self.actions.retain(|a| a.state != ActionState::Ran);
         self.recount();
     }
@@ -468,7 +632,7 @@ impl Journal {
         }
         self.keep(stop, match sent {
             InFlight::Run(id) => Some(id),
-            InFlight::Commit | InFlight::RollBack => None,
+            InFlight::Commit | InFlight::RollBack | InFlight::Undo(_) => None,
         });
     }
 
@@ -476,12 +640,20 @@ impl Journal {
     /// was. What ran stays run; the rest is kept, and nothing commits until
     /// the user has run it or rolled back.
     pub fn not_sent(&mut self, stop: Stop) {
+        // An undo that was not sent undid nothing: the changes stay as run.
+        if let Some(InFlight::Undo(_)) = self.in_flight {
+            self.in_flight = None;
+            self.undo.clear();
+            self.undoing.clear();
+            return;
+        }
         // An agent's statement or COMMIT that was not sent is only the
         // agent's: the user's changes go on as they were.
         if let Some(sent) = self.in_flight {
             let agents = match sent {
                 InFlight::Run(id) => self.session_of(id),
                 InFlight::Commit | InFlight::RollBack => self.ending.clone(),
+                InFlight::Undo(_) => None,
             };
             if agents.is_some() {
                 self.in_flight = None;
@@ -496,13 +668,14 @@ impl Journal {
                         self.ending = None;
                         self.end_failed = Some(stop);
                     }
+                    InFlight::Undo(_) => {}
                 }
                 self.recount();
                 return;
             }
         }
         match self.in_flight.take() {
-            None => return,
+            None | Some(InFlight::Undo(_)) => return,
             Some(InFlight::Run(_)) if self.rollback_asked => return,
             Some(InFlight::Run(_)) => {}
             // A COMMIT or ROLLBACK that wasn't sent is not sent again by
@@ -533,6 +706,8 @@ impl Journal {
         }
         self.forget_open_keys();
         self.actions.retain(|a| a.state != ActionState::Ran);
+        self.undo.clear();
+        self.users_hand = false;
         self.commit_upto = None;
         self.rollback_asked = false;
         self.settle_stop();
@@ -548,9 +723,15 @@ impl Journal {
         self.settle_stop();
     }
 
-    /// The session that made action `id`, when an agent did.
+    /// The session that made action `id`, when an agent did. One running
+    /// again after an Undo is the undo's: its failure is everyone's to know.
     fn session_of(&self, id: ActionId) -> Option<String> {
-        self.actions.iter().find(|a| a.id == id)?.by.as_ref().map(|b| b.session.clone())
+        self.actions.iter().find(|a| a.id == id && !a.replay)?.by.as_ref().map(|b| b.session.clone())
+    }
+
+    /// The changes the undo in flight takes back.
+    pub fn undoing_changes(&self) -> impl Iterator<Item = &Change> {
+        self.actions.iter().filter(|a| self.undoing.contains(&a.id)).flat_map(|a| &a.changes)
     }
 
     /// The agent's session, when the step in flight was an agent's and the
@@ -559,6 +740,8 @@ impl Journal {
         let session = match sent {
             InFlight::Run(id) => self.session_of(id)?,
             InFlight::Commit | InFlight::RollBack => self.ending.clone()?,
+            InFlight::Undo(id) if !self.users_hand => self.session_of(id)?,
+            InFlight::Undo(_) => return None,
         };
         let others = self.actions.iter().any(|a| a.state == ActionState::Ran && a.by.as_ref().is_none_or(|b| b.session != session));
         (!others).then_some(session)
@@ -570,7 +753,7 @@ impl Journal {
         self.forget_open_keys();
         self.actions.retain(|a| a.by.as_ref().is_none_or(|b| b.session != session));
         match sent {
-            InFlight::Run(id) => {
+            InFlight::Run(id) | InFlight::Undo(id) => {
                 self.dropped.insert(id, stop);
             }
             InFlight::Commit | InFlight::RollBack => self.end_failed = Some(stop),
@@ -612,7 +795,14 @@ impl Journal {
             action.state = if Some(action.id) == refused && stop.cause == StopCause::Refused { ActionState::Failed } else { ActionState::NotRun };
         }
         self.commit_upto = None;
+        self.users_hand = false;
         self.stop = Some(stop);
+        // What the user had asked to take back is not kept to be run again.
+        let mut asked = std::mem::take(&mut self.undo);
+        asked.append(&mut self.undoing);
+        for id in asked {
+            self.drop_unrun(id);
+        }
         self.recount();
     }
 

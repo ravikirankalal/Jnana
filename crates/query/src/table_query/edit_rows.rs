@@ -18,6 +18,10 @@ pub(super) enum Told {
     Wrong,
     /// This many rows can't be deleted: their keys aren't known.
     Unkeyed(usize),
+    /// An Undo that was not sent: the change is as it was.
+    NotUndone,
+    /// Undo was asked for after Commit was pressed.
+    Committing,
 }
 
 /// How the journal names data row `row`.

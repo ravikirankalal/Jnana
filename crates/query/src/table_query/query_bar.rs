@@ -77,6 +77,7 @@ impl ResultsControls {
                 self.query_changed(window, cx);
             }
             GridRequest::OpenColumnMenu { column: c, at } => self.open_column_menu(c, at, window, cx),
+            GridRequest::UndoDelete { row } => _ = self.undo_delete(row, cx),
             // A group's rows: the grouping goes, its value becomes a filter.
             GridRequest::OpenGroup { column: c, value } => {
                 let Some(col) = column(c, cx) else { return };

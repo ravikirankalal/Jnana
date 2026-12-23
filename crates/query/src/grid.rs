@@ -146,6 +146,8 @@ pub enum GridRequest {
     OpenGroup { column: usize, value: Option<String> },
     /// A table tab's header ⌄: its column menu, under the mark at `at`.
     OpenColumnMenu { column: usize, at: gpui_kit::Bounds<Pixels> },
+    /// Edit mode: a struck row's Undo (a data row).
+    UndoDelete { row: usize },
 }
 
 /// Why a table tab's result has no rows, for the empty state (a regular

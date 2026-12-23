@@ -515,6 +515,69 @@ fn the_diff_table_lists_only_what_changed_and_leads_back(cx: &mut TestAppContext
     assert!(!found(&mut vcx, "edit-diff") && found(&mut vcx, "results-grid"));
 }
 
+/// ⌘Z (Ctrl elsewhere).
+const UNDO: &str = if cfg!(target_os = "macos") { "cmd-z" } else { "ctrl-z" };
+
+#[gpui_kit::test]
+fn undoing_an_earlier_change_runs_the_later_ones_again(cx: &mut TestAppContext) {
+    let (tab, controls, db, mut vcx) = editing(cx);
+    set(&controls, &mut vcx, 0, 1, "A");
+    set(&controls, &mut vcx, 1, 1, "B");
+    select(&tab, &mut vcx, 0, NAME);
+    press(&mut vcx, UNDO);
+    let calls = db.calls();
+    assert_eq!(calls.len(), 5, "{calls:?}");
+    assert_eq!(calls[3], "undo to 1: edit of 1 cell");
+    assert!(calls[4].contains("'B'"), "{calls:?}");
+    assert_eq!(shown(&controls, &mut vcx)[..2], ["1,a,x", "2,B,x"]);
+    assert_eq!(open_changes(&controls, &mut vcx), ["1 name b>B ran"]);
+    // Nothing left to undo there.
+    press(&mut vcx, UNDO);
+    assert_eq!(db.calls().len(), 5);
+}
+
+#[gpui_kit::test]
+fn a_struck_rows_undo_brings_it_back_and_closes_an_empty_transaction(cx: &mut TestAppContext) {
+    let (tab, controls, db, mut vcx) = editing(cx);
+    select(&tab, &mut vcx, 1, NAME);
+    press(&mut vcx, DELETE);
+    click(&mut vcx, "undo-row-1");
+    let calls = db.calls();
+    assert_eq!(&calls[2..], ["undo to 1: delete of 1 row", "roll back"], "{calls:?}");
+    assert!(open_changes(&controls, &mut vcx).is_empty());
+    assert!(found(&mut vcx, "pick-row-1") && !found(&mut vcx, "edit-open"));
+}
+
+#[gpui_kit::test]
+fn a_change_is_undone_from_the_diff_table(cx: &mut TestAppContext) {
+    let (_tab, controls, db, mut vcx) = editing(cx);
+    set(&controls, &mut vcx, 0, 1, "A");
+    set(&controls, &mut vcx, 1, 1, "B");
+    let at = vcx.update(|window, cx| {
+        window.render_frame(cx);
+        window.find_by_label("Diff table").bounds().center()
+    });
+    vcx.simulate_click(at, Default::default());
+    vcx.run_until_parked();
+    click(&mut vcx, "edit-diff-undo-1");
+    assert_eq!(db.calls().last().map(String::as_str), Some("undo to 2: edit of 1 cell"));
+    assert_eq!(shown(&controls, &mut vcx)[..2], ["1,A,x", "2,b,x"]);
+}
+
+#[gpui_kit::test]
+fn a_change_that_never_ran_is_just_removed(cx: &mut TestAppContext) {
+    let (tab, controls, db, mut vcx) = editing(cx);
+    db.fail_next("run", EditFailureKind::Refused, "ERROR: no");
+    set(&controls, &mut vcx, 1, 1, "bad");
+    let sent = db.calls().len();
+    select(&tab, &mut vcx, 1, NAME);
+    press(&mut vcx, UNDO);
+    assert_eq!(db.calls().len(), sent, "{:?}", db.calls());
+    assert!(open_changes(&controls, &mut vcx).is_empty());
+    assert_eq!(shown(&controls, &mut vcx)[1], "2,b,x");
+    assert!(!found(&mut vcx, "edit-band"));
+}
+
 #[gpui_kit::test]
 fn a_row_a_trigger_fills_can_be_added_anyway(cx: &mut TestAppContext) {
     let (_tab, controls, db, mut vcx) = editing(cx);

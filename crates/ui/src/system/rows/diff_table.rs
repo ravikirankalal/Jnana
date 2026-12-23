@@ -64,12 +64,13 @@ pub struct DiffRow {
     also: Option<SharedString>,
     by: Option<SharedString>,
     failed: bool,
+    undo_label: Option<SharedString>,
 }
 
 impl DiffRow {
     /// `cells`: one per column of the table.
     pub fn new(kind: DiffKind, cells: Vec<DiffCell>) -> Self {
-        Self { kind, cells, also: None, by: None, failed: false }
+        Self { kind, cells, also: None, by: None, failed: false, undo_label: None }
     }
 
     /// Who made the change, where more than one did ("You", "RaviBot").
@@ -81,6 +82,12 @@ impl DiffRow {
     /// What else a new row sets, in columns the table doesn't have.
     pub fn also(mut self, also: impl Into<SharedString>) -> Self {
         self.also = Some(also.into());
+        self
+    }
+
+    /// What this row's Undo takes back, when it is more than this row.
+    pub fn undo_label(mut self, label: impl Into<SharedString>) -> Self {
+        self.undo_label = Some(label.into());
         self
     }
 
@@ -236,9 +243,10 @@ fn draw(id: &SharedString, ix: usize, row: &DiffRow, columns: &[SharedString], (
         line = line.child(div().flex_none().w(rems(BY)).px_2().truncate().text_color(muted).child(words(row.by.clone().unwrap_or_default())));
     }
     if let Some(undo) = handlers.undo.clone() {
+        let label = row.undo_label.clone().unwrap_or_else(|| format!("Undo this {}", verb.to_lowercase()).into());
         line = line.child(
             h_flex().flex_none().w(rems(UNDO)).justify_center().child(
-                IconButton::new(SharedString::from(format!("{id}-undo-{ix}")), AppIcon::Reset, format!("Undo this {}", verb.to_lowercase()))
+                IconButton::new(SharedString::from(format!("{id}-undo-{ix}")), AppIcon::Reset, label)
                     .on_click(move |_, window, cx| undo(ix, window, cx)),
             ),
         );
@@ -342,11 +350,16 @@ mod tests {
             let (u, g) = (u.clone(), g.clone());
             DiffTable::new("t", vec![SharedString::from("id"), SharedString::from("note")])
                 .row(row(DiffKind::Edit, 1, DiffCell::Same(Some("x".into()))).by("RaviBot"))
+                .row(row(DiffKind::Delete, 2, DiffCell::Same(None)).undo_label("Undo this delete, and 1 more"))
                 .on_undo(move |ix, _, _| u.set(Some(ix)))
                 .on_cell(move |ix, column, _, _| g.set(Some((ix, column))))
                 .into_any_element()
         });
-        harness::look(cx, window, |window, _| assert!(harness::labels(window).iter().any(|l| l == "RaviBot")));
+        harness::look(cx, window, |window, _| {
+            assert!(harness::labels(window).iter().any(|l| l == "RaviBot"));
+            assert_eq!(window.find("t-undo-0").label(), Some("Undo this edit"));
+            assert_eq!(window.find("t-undo-1").label(), Some("Undo this delete, and 1 more"));
+        });
         harness::act(cx, window, |window, cx| {
             window.click("t-undo-0", cx);
             window.click("t-cell-0-1", cx);

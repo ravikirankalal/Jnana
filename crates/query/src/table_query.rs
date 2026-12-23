@@ -30,6 +30,7 @@
 //! - edit_mode: edit mode on and off, and asking before changes are left
 //! - edit_driver: running the edits one at a time, Commit and Roll back
 //! - edit_rows: typed values into the journal, deleting and adding rows
+//! - edit_undo: taking one change back
 //! - edit_diff: the open changes as the diff table, in the grid's place
 //! - journal: the order edits run in, and what is kept when they fail
 //! - edit_db: the journal's calls to the database, and their answers
@@ -80,6 +81,7 @@ mod edit_driver;
 mod edit_leave;
 mod edit_mode;
 mod edit_rows;
+mod edit_undo;
 #[cfg(any(test, feature = "test-support"))]
 mod edit_stand_in;
 mod edit_view;

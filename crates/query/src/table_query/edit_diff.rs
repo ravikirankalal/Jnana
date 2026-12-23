@@ -25,6 +25,8 @@ struct Changed {
     agent: Option<String>,
     /// The user made one.
     mine: bool,
+    /// The rows of the actions over this one: an Undo takes them all.
+    with: BTreeSet<usize>,
 }
 
 impl ResultsControls {
@@ -40,6 +42,15 @@ impl ResultsControls {
         let mut order = Vec::new();
         for action in self.edits.journal.actions() {
             let by = action.by.as_ref().map(|a| a.note.agent_name.as_deref().unwrap_or(&a.note.name).to_string());
+            // A delete of many rows, or an agent's call: one Undo for all.
+            let touched: BTreeSet<usize> = action
+                .changes
+                .iter()
+                .filter_map(|c| match c {
+                    Change::Cell { row, .. } | Change::Delete { row } => row_of(grid, *row),
+                    Change::Insert { new_id } => grid.new_row_at(*new_id),
+                })
+                .collect();
             for change in &action.changes {
                 let (target, column) = match change {
                     Change::Cell { row, column, .. } => (*row, Some(*column)),
@@ -58,6 +69,9 @@ impl ResultsControls {
                         entry.inserted = true;
                         entry.columns.extend(grid.given_values(row).into_iter().map(|(c, _)| c));
                     }
+                }
+                if touched.len() > 1 {
+                    entry.with.extend(touched.iter().copied().filter(|r| *r != row));
                 }
                 entry.refused |= action.state == ActionState::Failed;
                 match &by {
@@ -127,11 +141,30 @@ impl ResultsControls {
             if change.refused {
                 diff = diff.failed();
             }
+            if !change.with.is_empty() {
+                let more = jnana_db::fmt::count(change.with.len() as u64);
+                let rows = if change.with.len() == 1 { "row" } else { "rows" };
+                let what = match kind {
+                    DiffKind::Delete => "delete",
+                    DiffKind::Insert => "insert",
+                    DiffKind::Edit => "edit",
+                };
+                diff = diff.undo_label(format!("Undo this {what}, and what changed {more} other {rows} with it"));
+            }
             table = table.row(diff);
         }
         // A cell takes you back to it in the grid.
         let places: Vec<usize> = changed.iter().map(|(row, _)| *row).collect();
         let me = cx.entity().downgrade();
+        let (undoer, undone) = (me.clone(), places.clone());
+        // Nothing is undone once Commit is pressed.
+        if !self.edits.journal.is_committing() {
+            table = table.on_undo(move |at, _, cx| {
+                if let Some(&row) = undone.get(at) {
+                    _ = undoer.update(cx, |this, cx| this.undo_row(row, cx));
+                }
+            });
+        }
         let table = table.on_cell(move |at, column, window, cx| {
             let Some(&row) = places.get(at) else { return };
             // The first column is the key.

@@ -432,6 +432,18 @@ impl QueryTab {
                     .on_action(cx.listener(|this, _: &jnana_ui::actions::SetCellNull, window, cx| {
                         this.results_ui.update(cx, |c, cx| c.set_null_here(window, cx));
                     }))
+                    // ⌘Z, and the menu bar's Edit › Undo: the selected cell's
+                    // change.
+                    .on_action(cx.listener(|this, _: &jnana_ui::actions::UndoChange, _, cx| {
+                        if !this.results_ui.update(cx, |c, cx| c.undo_selected(cx)) {
+                            cx.propagate();
+                        }
+                    }))
+                    .on_action(cx.listener(|this, _: &gpui_kit::component::input::Undo, _, cx| {
+                        if !this.results_ui.update(cx, |c, cx| c.undo_selected(cx)) {
+                            cx.propagate();
+                        }
+                    }))
                     // A character typed on a selected cell replaces its value.
                     .capture_key_down(cx.listener(|this, e: &gpui_kit::KeyDownEvent, window, cx| {
                         if this.results_ui.update(cx, |c, cx| c.type_over_cell(&e.keystroke, window, cx)) {

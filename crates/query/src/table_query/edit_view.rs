@@ -215,6 +215,8 @@ impl ResultsControls {
             Told::Wrong => (self.wrong_words(cx)?, Some(BandAct::DropWrong)),
             Told::Unkeyed(1) => ("1 row can’t be deleted: the server didn’t say its key. Run the query again first.".to_string(), None),
             Told::Unkeyed(n) => (format!("{n} rows can’t be deleted: the server didn’t say their keys. Run the query again first."), None),
+            Told::NotUndone => ("Not undone: nothing was sent, and the change is still there, not committed.".to_string(), None),
+            Told::Committing => ("Nothing was undone: the Commit is under way.".to_string(), None),
         };
         Some((words, Tone::Warning, act))
     }

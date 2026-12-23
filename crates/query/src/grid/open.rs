@@ -7,7 +7,7 @@
 //! (`field`), the other cells (`delegate`), the words about the old value
 //! under the rows (`crate::table_query`).
 
-use gpui_kit::component::input::{Enter, IndentInline, Input, MoveDown, MoveUp, OutdentInline, Paste, Textarea};
+use gpui_kit::component::input::{Enter, Escape, IndentInline, Input, MoveDown, MoveUp, OutdentInline, Paste, Textarea};
 use jnana_ui::system::OpenCell;
 
 use super::field::has_breaks;
@@ -137,15 +137,18 @@ impl ResultsGrid {
                     Self::add_breaking(table, &text, window, cx);
                 }))
             })
-            // Esc is caught before the field, so it never keeps the text;
+            // Esc is caught as the field's own action, ahead of it, so it
+            // never keeps the text: a key listener would not see it, as the
+            // table's Escape (drop the selection) is bound around the field.
+            .capture_action(cx.listener(|table, _: &Escape, window, cx| {
+                cx.stop_propagation();
+                table.delegate_mut().cancel_edit();
+                table.focus_handle(cx).focus(window, cx);
+                cx.notify();
+            }))
             // Alt-Enter types a line break.
             .capture_key_down(cx.listener(|table, e: &KeyDownEvent, window, cx| {
-                if e.keystroke.key == "escape" {
-                    cx.stop_propagation();
-                    table.delegate_mut().cancel_edit();
-                    table.focus_handle(cx).focus(window, cx);
-                    cx.notify();
-                } else if e.keystroke.key == "enter" && e.keystroke.modifiers.alt {
+                if e.keystroke.key == "enter" && e.keystroke.modifiers.alt {
                     cx.stop_propagation();
                     Self::add_breaking(table, "\n", window, cx);
                 }

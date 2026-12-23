@@ -88,7 +88,8 @@ impl StandInEdits {
         }
     }
 
-    /// The next `call` ("run" or "commit") fails as `kind`, in `words`.
+    /// The next `call` ("run", "undo" or "commit") fails as `kind`, in
+    /// `words`.
     pub fn fail_next(&self, call: &'static str, kind: EditFailureKind, words: &str) {
         self.state().fail.push((call, kind, words.to_string()));
     }
@@ -156,6 +157,10 @@ impl EditDb for StandInEdits {
 
     fn roll_back(&self, _: TxnId, by: EditBy) -> Call<()> {
         self.answer("roll back", vec![said("roll back", &by)], ())
+    }
+
+    fn undo(&self, _: TxnId, savepoint: ActionId, what: String, by: EditBy) -> Call<()> {
+        self.answer("undo", vec![said(&format!("undo to {savepoint}: {what}"), &by)], ())
     }
 
     fn stop(&self, _: TxnId) -> Call<()> {

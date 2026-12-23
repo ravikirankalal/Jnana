@@ -165,6 +165,12 @@ impl QueryTab {
             );
             if let Some((row, col, not_null)) = null_cell {
                 let delete = controls.clone();
+                if controls.upgrade().is_some_and(|c| c.read(cx).can_undo_at(row, col, cx)) {
+                    let undo = controls.clone();
+                    menu = menu.item(PopupMenuItem::new("Undo change").on_click(move |_, _, cx| {
+                        _ = undo.update(cx, |c, cx| c.undo_at(row, col, cx));
+                    }));
+                }
                 let controls = controls.clone();
                 // A NOT NULL column of a fetched row: offered, but off (the
                 // server would refuse it).
