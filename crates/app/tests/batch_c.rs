@@ -142,7 +142,7 @@ fn an_activity_row_with_values_has_copy_as_literal_sql(cx: &mut TestAppContext) 
     // carry its tag (a run's `RunRequest::tab`, its entity id). A Tracer
     // outside a run tags nothing, so the rows are logged as the run would.
     let tag = tab.entity_id().as_u64();
-    cx.update(|cx| {
+    let (plain, bound) = cx.update(|cx| {
         let log = StatementLog::global(cx).read(cx).activity().clone();
         let row = |sql: &str, binds: Option<jnana_db::BoundStatement>| jnana_db::ActivityEntry {
             at: chrono::Local::now(),
@@ -155,7 +155,7 @@ fn an_activity_row_with_values_has_copy_as_literal_sql(cx: &mut TestAppContext) 
             tab: Some(tag),
             ..Default::default()
         };
-        log.push(row("SELECT 1", None));
+        let plain = log.push(row("SELECT 1", None));
         let stmt = jnana_db::BoundStatement {
             sql: "UPDATE public.orders SET status = $1 WHERE id = $2".into(),
             binds: vec![
@@ -163,17 +163,20 @@ fn an_activity_row_with_values_has_copy_as_literal_sql(cx: &mut TestAppContext) 
                 jnana_db::Bind::new("id", "int8", Some("10".into())),
             ],
         };
-        log.push(row(&stmt.sql.clone(), Some(stmt)));
+        let bound = log.push(row(&stmt.sql.clone(), Some(stmt)));
+        (plain, bound)
     });
     cx.executor().advance_clock(std::time::Duration::from_millis(16));
     cx.run_until_parked();
     ui.act(cx, move |window, cx| tab.update(cx, |t, cx| t.show_activity(window, cx)));
     ui.look(cx, |w, _| assert!(shown(w, "activity-log")));
-    // A chosen block shows its commands.
-    ui.click_label(cx, "SELECT 1");
+    // A right-click on a block opens its commands.
+    let block = |seq: u64| gpui_kit::SharedString::from(format!("log-{seq}"));
+    ui.act(cx, move |w, cx| w.right_click(block(plain), cx));
     ui.look(cx, |w, _| assert!(has_visible_label(w, "Copy statement"), "the block's commands"));
     ui.look(cx, |w, _| assert!(!has_visible_label(w, "Copy as literal SQL"), "nothing literal on a block without values (C3)"));
-    ui.click_label(cx, "UPDATE public.orders SET status = $1 WHERE id = $2");
+    ui.press(cx, "escape");
+    ui.act(cx, move |w, cx| w.right_click(block(bound), cx));
     ui.look(cx, |w, _| assert!(has_visible_label(w, "Copy as literal SQL"), "the bound block's commands"));
     ui.click_label(cx, "Copy as literal SQL");
     assert_eq!(ui.clipboard(cx).as_deref(), Some("UPDATE public.orders SET status = 'cancelled' WHERE id = 10"));

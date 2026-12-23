@@ -29,6 +29,10 @@ pub(super) struct TabRow {
     hidden: Rc<Cell<(usize, usize)>>,
     /// The tab last brought into view, of how many.
     revealed: Option<(usize, usize)>,
+    /// Still bringing it into view: a count that appears beside the row
+    /// narrows it and would cut the tab, so it is scrolled to again until a
+    /// frame keeps the counts it was drawn with.
+    revealing: Rc<Cell<bool>>,
     /// How many of Activity's blocks have been looked at.
     seen: usize,
     /// A run of the user's own just ended: they watched it.
@@ -140,6 +144,7 @@ impl QueryTab {
 
     /// A count at an end of the row: one page of results that way.
     fn page_result_tabs(&mut self, toward_end: bool, cx: &mut Context<Self>) {
+        self.tab_row.revealing.set(false);
         let scroll = &self.tab_row.scroll;
         let (page, at, max) = (scroll.bounds().size.width, scroll.offset(), scroll.max_offset().x);
         let x = if toward_end { (at.x - page).max(-max) } else { (at.x + page).min(px(0.)) };
@@ -200,18 +205,22 @@ impl QueryTab {
         // A tab newly chosen, or a new set of them: bring it into view.
         if self.tab_row.revealed != Some((selected, count)) {
             self.tab_row.revealed = Some((selected, count));
-            if (1..=count).contains(&selected) {
-                self.tab_row.scroll.scroll_to_item(selected - 1);
-            }
+            self.tab_row.revealing.set(true);
+        }
+        if self.tab_row.revealing.get() && (1..=count).contains(&selected) {
+            self.tab_row.scroll.scroll_to_item(selected - 1);
         }
         let (before, after) = hidden_tabs(&self.tab_row.scroll, count);
         self.tab_row.hidden.set((before, after));
         // After the tabs' own layout this frame: when the counts differ from
         // the ones drawn, draw the row again.
         let (drawn, scroll, view) = (self.tab_row.hidden.clone(), self.tab_row.scroll.clone(), cx.entity_id());
+        let revealing = self.tab_row.revealing.clone();
         let watch = div().absolute().size_0().on_prepaint(move |_, window, _| {
             if hidden_tabs(&scroll, count) != drawn.get() {
                 window.on_next_frame(move |_, cx| cx.notify(view));
+            } else {
+                revealing.set(false);
             }
         });
 
