@@ -75,7 +75,10 @@ fn cell(id: &'static str, width: f32, height: Option<f32>, caption: &'static str
         .w(rems(width))
         .gap_1p5()
         .child(
+            // Its own id, so that the same component in two cells doesn't
+            // give two nodes one id.
             div()
+                .id(SharedString::from(format!("{id}-cell")))
                 .w_full()
                 .when_some(height, |d, h| d.h(rems(h)))
                 .overflow_hidden()
