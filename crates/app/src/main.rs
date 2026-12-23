@@ -30,6 +30,8 @@ fn main() {
     }
     // Crash reports: hooked before the app starts, so a startup panic is kept.
     jnana::reporting::capture();
+    // Before AppKit starts: it reads these while it builds the menu bar.
+    jnana::menus::keep_menu_as_written();
     // One window: closing it quits (after saving), and the Dock icon brings it
     // forward.
     let application = gpui_kit::application().with_assets(jnana_ui::JnanaAssets).with_quit_mode(gpui_kit::QuitMode::LastWindowClosed);

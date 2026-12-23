@@ -459,6 +459,8 @@ impl Workspace {
             self.terminal_subscriptions.remove(&tab.entity_id());
             self.terminal_numbers.remove(&tab.entity_id());
             self.conns.clear_other(tab.entity_id().as_u64());
+            // Or Back stays live with nowhere to go.
+            self.nav.remove(tab.entity_id());
             tab.update(cx, |t, cx| t.close(keep, cx));
         }
     }

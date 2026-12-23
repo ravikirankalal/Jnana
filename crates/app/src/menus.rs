@@ -1,20 +1,23 @@
 //! The menu bar (phase 30, board "menu-bar"): the six menus macOS draws
 //! (Jnana, File, Edit, View, Window, Help) and the items the app answers
 //! itself (hide, appearance, release notes). macOS greys an item whose action
-//! has no handler where the focus is.
+//! has no handler where the focus is. Also what keeps AppKit from adding or
+//! renaming items, and the full-screen item's title.
 //!
 //! Not here: what the workspace answers and when (`workspace/menu_ui.rs`),
 //! quitting (`workspace/leaving.rs`), the actions and keys
 //! (`jnana_ui::actions`).
 
 use gpui_kit::component::input;
-use gpui_kit::{App, Menu, MenuItem, OsAction, SystemMenuType};
+use gpui_kit::{App, Context, Global, Menu, MenuItem, OsAction, SystemMenuType, Window};
 use jnana_db::ThemeMode;
 use jnana_ui::actions::*;
 
-/// The six menus, in order; `theme` is the appearance that carries the check.
-pub fn menus(theme: ThemeMode) -> Vec<Menu> {
+/// The six menus, in order; `theme` is the appearance that carries the check,
+/// `full_screen` whether the window is in full screen.
+pub fn menus(theme: ThemeMode, full_screen: bool) -> Vec<Menu> {
     use MenuItem as I;
+    let full_screen = if full_screen { "Exit Full Screen" } else { "Enter Full Screen" };
     let appearance = [("System", ThemeMode::System), ("Light", ThemeMode::Light), ("Dark", ThemeMode::Dark)]
         .map(|(name, mode)| I::action(name, SetAppearance(mode_key(mode))).checked(mode == theme));
     vec![
@@ -60,7 +63,7 @@ pub fn menus(theme: ThemeMode) -> Vec<Menu> {
             I::os_action("Select All", input::SelectAll, OsAction::SelectAll),
             I::action("Copy Results", CopyResults),
             I::separator(),
-            I::action("Find in SQL\u{2026}", input::Search),
+            I::action("Find in SQL\u{2026}", FindInSql),
             I::action("Find in Results\u{2026}", FindInResults),
             I::action("Filter Panel\u{2026}", FocusPanelFilter),
             I::separator(),
@@ -90,7 +93,7 @@ pub fn menus(theme: ThemeMode) -> Vec<Menu> {
             I::action("Clear Terminal", jnana_terminal::ClearBlocks),
             I::separator(),
             I::submenu(Menu::new("Appearance").items(appearance)),
-            I::action("Enter Full Screen", ToggleFullScreen),
+            I::action(full_screen, ToggleFullScreen),
         ]),
         // Named "Window", macOS adds the window list to it.
         Menu::new("Window").items([
@@ -150,16 +153,102 @@ pub fn init(cx: &mut App) {
         cx.open_url(&crate::update::release_page("", &version));
     });
     if cfg!(target_os = "macos") {
-        let mut theme = jnana_ui::AppPrefs::global(cx).prefs().theme;
-        cx.set_menus(menus(theme));
+        let theme = jnana_ui::AppPrefs::global(cx).prefs().theme;
+        cx.set_global(Drawn { theme, full_screen: false });
+        draw(cx);
         // The check follows the appearance, wherever it is changed.
-        cx.observe_global::<jnana_ui::AppPrefs>(move |cx| {
+        cx.observe_global::<jnana_ui::AppPrefs>(|cx| {
             let now = jnana_ui::AppPrefs::global(cx).prefs().theme;
-            if now != theme {
-                theme = now;
-                cx.set_menus(menus(theme));
+            if now != cx.global::<Drawn>().theme {
+                cx.global_mut::<Drawn>().theme = now;
+                draw(cx);
             }
         })
         .detach();
+    }
+}
+
+/// What the menu bar was last set from (macOS only).
+struct Drawn {
+    theme: ThemeMode,
+    full_screen: bool,
+}
+
+impl Global for Drawn {}
+
+fn draw(cx: &mut App) {
+    let drawn = cx.global::<Drawn>();
+    let menus = menus(drawn.theme, drawn.full_screen);
+    cx.set_menus(menus);
+}
+
+/// Keeps View's item reading "Enter" or "Exit Full Screen" for this window.
+pub fn follow_full_screen<T: 'static>(window: &mut Window, cx: &mut Context<T>) {
+    cx.observe_window_bounds(window, |_, window, cx| {
+        let now = window.is_fullscreen();
+        if cx.try_global::<Drawn>().is_some_and(|d| d.full_screen != now) {
+            cx.global_mut::<Drawn>().full_screen = now;
+            draw(cx);
+        }
+    })
+    .detach();
+}
+
+/// Has AppKit leave the menu bar as written: it adds no "Enter Full Screen"
+/// of its own to View (it does not know that ours toggles full screen), and
+/// does not rename "Preferences…" to "Settings…". The two defaults are only
+/// registered for this run, so nothing is written to disk. Call before the
+/// app launches.
+#[cfg(target_os = "macos")]
+pub fn keep_menu_as_written() {
+    mac::register_false(&[c"NSFullScreenMenuItemEverywhere", c"NSMenuShouldUpdateSettingsTitle"]);
+}
+
+/// Only macOS has a menu bar to keep.
+#[cfg(not(target_os = "macos"))]
+pub fn keep_menu_as_written() {}
+
+/// `NSUserDefaults`, through the Objective-C runtime (as `agents/activity.rs`
+/// reaches `NSProcessInfo`).
+#[cfg(target_os = "macos")]
+mod mac {
+    use std::ffi::{CStr, c_char, c_void};
+
+    type Id = *mut c_void;
+    type Sel = *const c_void;
+
+    #[link(name = "objc")]
+    unsafe extern "C" {
+        fn objc_getClass(name: *const c_char) -> Id;
+        fn sel_registerName(name: *const c_char) -> Sel;
+        fn objc_msgSend();
+        fn objc_autoreleasePoolPush() -> *mut c_void;
+        fn objc_autoreleasePoolPop(pool: *mut c_void);
+    }
+
+    #[link(name = "Foundation", kind = "framework")]
+    unsafe extern "C" {}
+
+    /// Registers `false` for each key, below anything the user has set.
+    pub fn register_false(keys: &[&CStr]) {
+        unsafe {
+            let pool = objc_autoreleasePoolPush();
+            let send = objc_msgSend as unsafe extern "C" fn();
+            let get: unsafe extern "C" fn(Id, Sel) -> Id = std::mem::transmute(send);
+            let text: unsafe extern "C" fn(Id, Sel, *const c_char) -> Id = std::mem::transmute(send);
+            let number: unsafe extern "C" fn(Id, Sel, bool) -> Id = std::mem::transmute(send);
+            let pair: unsafe extern "C" fn(Id, Sel, Id, Id) -> Id = std::mem::transmute(send);
+            let register: unsafe extern "C" fn(Id, Sel, Id) = std::mem::transmute(send);
+            let sel = |name: &CStr| sel_registerName(name.as_ptr());
+            let class = |name: &CStr| objc_getClass(name.as_ptr());
+            let defaults = get(class(c"NSUserDefaults"), sel(c"standardUserDefaults"));
+            for key in keys {
+                let key = text(class(c"NSString"), sel(c"stringWithUTF8String:"), key.as_ptr());
+                let no = number(class(c"NSNumber"), sel(c"numberWithBool:"), false);
+                let one = pair(class(c"NSDictionary"), sel(c"dictionaryWithObject:forKey:"), no, key);
+                register(defaults, sel(c"registerDefaults:"), one);
+            }
+            objc_autoreleasePoolPop(pool);
+        }
     }
 }

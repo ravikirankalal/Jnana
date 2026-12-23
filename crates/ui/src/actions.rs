@@ -37,6 +37,9 @@ actions!(
         MaximizeOutput,
         DockOutput,
         FormatSql,
+        /// The menu bar's Find in SQL. The kit's own `input::Search` is taken
+        /// by every text field, searchable or not, so it cannot grey an item.
+        FindInSql,
         ToggleWordWrap,
         NavigateBack,
         NavigateForward,
@@ -240,6 +243,9 @@ pub(crate) fn bind_keys(cx: &mut App) {
             key_binding("cmd-alt-h", Box::new(HideOthers), None, cx),
             key_binding("cmd-m", Box::new(Minimize), None, cx),
             key_binding("ctrl-cmd-f", Box::new(ToggleFullScreen), None, cx),
+            // Only for the menu to show: the editor's own ⌘F does the work,
+            // and no element has this context.
+            key_binding("cmd-f", Box::new(FindInSql), Some("MenuOnly"), cx),
         ]);
     }
     let bindings = vec![

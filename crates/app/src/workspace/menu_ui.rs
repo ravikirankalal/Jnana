@@ -39,6 +39,12 @@ impl Workspace {
         let root = command!(root, connected, AddFolder, AddFolder);
         let root = command!(root, connected, SaveAll, SaveAll);
         let root = command!(root, connected, CloseConnection, CloseConnection);
+        let root = root.when(connected, |el| {
+            el.on_action(cx.listener(|this, _: &jnana_terminal::OpenTerminal, window, cx| this.run_command(ShellCommand::NewTerminal, window, cx)))
+        });
+        let root = command!(root, connected, RefreshSidebar, RefreshSidebar);
+        let root = command!(root, connected, ToggleDetails, ToggleDetails);
+        let root = command!(root, query, ToggleActivity, ToggleActivity);
         // The switcher lists saved connections: it is a way in with none open.
         let root = command!(root, true, OpenSwitcher, OpenSwitcher);
         // With no connection these two views say how to get one (and the
@@ -51,7 +57,7 @@ impl Workspace {
         let root = command!(root, query, SaveScript, SaveScript);
         let root = command!(root, query && !scratch, SaveScriptAs, SaveScriptAs);
         let root = command!(root, query || terminal, CloseTab, CloseTab);
-        let root = command!(root, query, RenameTab, RenameTab);
+        let root = command!(root, query && !scratch, RenameTab, RenameTab);
         let root = command!(root, query, ToggleOutput, ToggleOutput);
         let root = command!(root, query, MaximizeOutput, MaximizeOutput);
         let root = command!(root, query, DockOutput, DockOutput);

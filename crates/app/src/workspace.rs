@@ -83,8 +83,7 @@ use jnana_db::fmt;
 use jnana_ui::actions::{
     CancelRun, CloseTab, ExplainAnalyze, ExplainStatement, FormatSql,
     NavigateBack, NavigateForward, NewConnection, NewTab, OpenPalette, OpenPreferences,
-    QUERY_CONTEXT, RenameTab, RunScript, RunStatement, ShowHistory, ToggleActivity,
-    ToggleDetails, ToggleSidebar, RefreshSidebar,
+    QUERY_CONTEXT, RenameTab, RunScript, RunStatement, ShowHistory, ToggleSidebar,
     ShowConnectionsView, ShowDatabaseView, ShowScriptsView, NewTableTab,
 };
 use jnana_ui::{AppIcon, AppPrefs, IconButton, PaneLayout, Shortcut};
@@ -789,6 +788,7 @@ impl Workspace {
         };
         // Phase 30: the close button and a Quit from a dialog ask this window.
         Self::watch_leaving(window, cx);
+        crate::menus::follow_full_screen(window, cx);
         // What was open comes back, without connecting by itself.
         this.restore_on_launch(window, cx);
         // Phase 15c: a pass at launch that ran before this window listened
@@ -2096,9 +2096,6 @@ impl Render for Workspace {
             .on_action(cx.listener(|this, a: &jnana_activity::OpenActivityQuery, window, cx| {
                 this.open_query_where_it_lives(a.connection, &a.sql, a.name.as_deref(), a.run, window, cx)
             }))
-            .on_action(cx.listener(|this, _: &jnana_terminal::OpenTerminal, window, cx| {
-                this.run_command(ShellCommand::NewTerminal, window, cx)
-            }))
             .on_action(cx.listener(|this, _: &NewConnection, window, cx| {
                 this.run_command(ShellCommand::NewConnection, window, cx)
             }))
@@ -2107,12 +2104,6 @@ impl Render for Workspace {
             }))
             .on_action(cx.listener(|this, _: &ToggleSidebar, window, cx| {
                 this.run_command(ShellCommand::ToggleSidebar, window, cx)
-            }))
-            .on_action(cx.listener(|this, _: &ToggleActivity, window, cx| {
-                this.run_command(ShellCommand::ToggleActivity, window, cx)
-            }))
-            .on_action(cx.listener(|this, _: &ToggleDetails, window, cx| {
-                this.run_command(ShellCommand::ToggleDetails, window, cx)
             }))
             .on_action(cx.listener(|this, _: &OpenPalette, window, cx| this.open_palette(window, cx)))
             // ⌘Y: Queries, the palette in its `!` scope (decision 8).
@@ -2150,9 +2141,6 @@ impl Render for Workspace {
             .on_action(cx.listener(|this, _: &jnana_ui::actions::OpenAsQuery, window, cx| this.open_as_query(window, cx)))
             .on_action(cx.listener(|this, action: &jnana_ui::actions::SwitchToConnection, window, cx| {
                 this.switch_to_connection_n(action.0, window, cx)
-            }))
-            .on_action(cx.listener(|this, _: &RefreshSidebar, window, cx| {
-                this.run_command(ShellCommand::RefreshSidebar, window, cx)
             }))
             // Quit, closing the window and the menu bar's other items:
             // `menu_handlers` and `leaving.rs`.

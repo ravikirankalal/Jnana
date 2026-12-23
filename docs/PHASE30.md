@@ -53,8 +53,12 @@ AppleScript or logout saves but cannot ask.
 - A menu named `Window` becomes the app's Windows menu: macOS adds the window
   list.
 - macOS adds by itself (check on a Mac): the search field in Help, Start
-  Dictation and Emoji & Symbols in Edit, possibly Enter Full Screen in View (if
-  it appears twice, ours goes).
+  Dictation and Emoji & Symbols in Edit. It also added its own Enter Full
+  Screen to View (it does not know ours toggles full screen) and renamed
+  "Preferences…" to "Settings…". Both are switched off by two defaults
+  registered at launch (`menus::keep_menu_as_written`:
+  `NSFullScreenMenuItemEverywhere`, `NSMenuShouldUpdateSettingsTitle`), so ours
+  is the only one and its title follows the window.
 - Hide, Hide Others, Show All, Minimize, Zoom and Full Screen are **not**
   automatic: each needs an action that calls `cx.hide()`,
   `cx.hide_other_apps()`, `cx.unhide_other_apps()`, `window.minimize_window()`,
@@ -90,7 +94,7 @@ build them by name.
 |---|---|---|---|
 | New Query Tab | ⌘T | `NewTab` | no connection open |
 | Open Table or View… | ⌥⌘T | `NewTableTab` | no connection open |
-| New Terminal | ⌃` | `jnana_terminal::OpenTerminal` | |
+| New Terminal | ⌃` | `jnana_terminal::OpenTerminal` | no connection open |
 | New Connection… | ⌘N | `NewConnection` | |
 | — | | | |
 | Open Script… | ⌘O | `OpenScriptFile` | no connection open |
@@ -121,13 +125,13 @@ when the scan could not read DBeaver.
 | Select All | ⌘A | kit `input::SelectAll` | as Undo |
 | Copy Results | ⇧⌘C | `CopyResults` | no query or table tab focused |
 | — | | | |
-| Find in SQL… | ⌘F | kit `input::Search` | the SQL editor not focused |
+| Find in SQL… | ⌘F | new `FindInSql` (every text field takes the kit's `input::Search`, so it cannot grey) | no query tab focused |
 | Find in Results… | ⌘F | `FindInResults` | no grid focused (table tab: always on) |
 | Filter Panel… | ⌘F | `FocusPanelFilter` | no left panel focused |
 | — | | | |
 | Format SQL | ⇧⌘F | `FormatSql` | no editor |
 | Show Suggestions | ⌥Esc | `ShowSuggestions` | no editor or terminal prompt |
-| Rename Tab… | F2 | `RenameTab` | no query tab |
+| Rename Tab… | F2 | `RenameTab` | no query tab, or the scratch tab |
 
 ### View
 
@@ -141,14 +145,14 @@ when the scan could not read DBeaver.
 | Database | ⇧⌘D | `ShowDatabaseView` | never (with no connection it says how to get one) |
 | Scripts | ⇧⌘E | `ShowScriptsView` | never (as Database) |
 | Agent Activity | ⇧⌘A | `ShowAgentActivity` | no agent connected or worked here |
-| Refresh | ⌘R (F5 still works) | `RefreshSidebar` | |
+| Refresh | ⌘R (F5 still works) | `RefreshSidebar` | no connection open |
 | — | | | |
 | Show Activity | ⌘J | `ToggleActivity` (Phase 29: to the Activity tab and back) | no query or table tab |
 | Toggle Results Panel | ⇧⌘J | `ToggleOutput` | no query tab |
 | Maximize Results Panel | ⇧⌘M | `MaximizeOutput` | no query tab |
 | Dock Results Right or Bottom | ⇧⌘\ | `DockOutput` | no query tab |
 | Raw Results | ⇧⌘R | `ToggleRawResults` | no results |
-| Toggle Table Details | ⌘I | `ToggleDetails` | |
+| Toggle Table Details | ⌘I | `ToggleDetails` | no connection open |
 | Toggle Word Wrap | | new `ToggleWordWrap` (exists, unhandled: add the handler) | no editor |
 | — | | | |
 | Clear Terminal | ⌘L | `jnana_terminal::ClearBlocks` | no terminal focused |
