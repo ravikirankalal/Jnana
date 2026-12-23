@@ -10,7 +10,7 @@
 //! in a popover or a dialog (`ActionCard`); the tab row of a tab's output,
 //! Activity pinned before the results (`ResultStrip`); the bar of a
 //! transaction that waits for Commit, with its countdown (`CommitBar`,
-//! `RollbackClock`).
+//! `RollbackClock`); the bar of a table tab's query (`QueryBar`).
 //!
 //! Not here: what a bar or panel shows (`rows/`, `agent/`), or a mark drawn
 //! on a control (`marks/`).
@@ -28,6 +28,7 @@ mod hidden_tabs_chip;
 mod icon_button;
 mod link_button;
 mod panel_bar;
+mod query_bar;
 mod result_strip;
 mod reveal_label;
 mod scan_strip;
@@ -47,6 +48,7 @@ pub use hidden_tabs_chip::{HiddenTabsChip, StripSide, hidden_tabs};
 pub use icon_button::{IconButton, REVEAL_INTENT};
 pub use link_button::LinkButton;
 pub use panel_bar::{PANEL_FILTER_CONTEXT, PanelBar, PanelFilter, PanelFilterField, panel_filter_button};
+pub use query_bar::QueryBar;
 pub use result_strip::{ResultItem, ResultStrip};
 pub use reveal_label::{REVEAL_IN, REVEAL_OUT, RevealLabel};
 pub use scan_strip::ScanStrip;
