@@ -190,9 +190,9 @@ const COMPONENTS: &[(&str, &[&str])] = &[
     ("QueryBar::new", &["expand", "views", "condition", "add", "limit", "on_clear", "run", "elsewhere"]),
     // Board "saved-rows".
     ("SavedMark::bar", &[]),
-    ("SavedMark::cell", &[]),
-    ("SavedMark::row", &[]),
-    ("SavedMark::number", &[]),
+    ("SavedMark::cell", &["numeric"]),
+    ("SavedMark::added", &[]),
+    ("SavedMark::deleted", &[]),
 ];
 
 /// Chaining these is always fine on any component: they turn it into an

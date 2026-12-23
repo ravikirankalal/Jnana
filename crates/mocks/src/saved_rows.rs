@@ -1,21 +1,24 @@
-//! Board `saved-rows`: a table tab in edit mode after Apply, its saved rows
-//! still marked until Done. Two options for the mark, on the same rows: A,
-//! the bar and a soft tint behind each changed cell; B, the bar and a fainter
-//! tint behind the whole row.
+//! Board `saved-rows`: a table tab in edit mode after Apply, what was saved
+//! still marked until Done. Two moments side by side: "Just applied"
+//! (nothing waits) and "Editing again" (new changes wait over the marks).
 //!
 //! Design plan (the frontend-design process, inside Jnana's tokens):
-//! - Colour: none new. Success green for saved, always weaker than an
-//!   unsaved new row's green; amber, red and the agent's violet keep their
-//!   meanings.
+//! - Colour: none new. The colour is the kind of change, waiting or saved:
+//!   edit amber, add green, delete red. The agent's violet bar says who set a
+//!   cell.
 //! - Type: the grid's own; numbers in the code face.
 //! - Layout: the edit strip, the grid at 22 px rows, the line under the rows,
-//!   which says in words what the tick means.
-//! - One idea: saved is a shape first (the bar, the tick by the row number)
-//!   and a colour second. An unsaved new row has "+", a saved one a tick.
+//!   which counts what was applied in words.
+//! - One idea: waiting is filled, saved is ticked. A saved edit has a tick in
+//!   its cell and no fill (a fainter amber fill read too close to the waiting
+//!   one, all the more in light and without colour); a whole row (added,
+//!   deleted) has its tick by the row number, which stays put when the grid
+//!   scrolls sideways, so only edited rows need the bar.
 //!
 //! Reviewed against the defaults it could fall into: a solid green cell reads
-//! as "selected" or "new", and a toast would be gone while the rows still
-//! need telling apart; so neither.
+//! as "selected" or "new", a toast would be gone while the rows still need
+//! telling apart, and a ticked checkbox on a deleted row would offer to take
+//! back what is already committed; so none of them.
 //!
 //! The grid here stands in for the query crate's `ResultsGrid`, with today's
 //! looks copied from it and the saved marks from `jnana_ui::system`.
@@ -39,17 +42,19 @@ use crate::{Board, EntryPoint};
 pub const SAVED_ROWS: Board = Board {
     id: "saved-rows",
     phase: "31",
-    title: "Saved rows stay marked until Done",
-    note: "The same eleven rows twice: plain, saved (one cell, two cells, then edited again), an unsaved row, one marked for deletion, a selected saved row, one an agent had edited, a find match on a saved cell, a saved new row and an unsaved new one. A: bar and changed cells. B: bar and whole row.",
+    title: "What was saved stays marked until Done",
+    note: "Colour is the kind of change, the tick says saved. Just applied: saved edits are ticked amber in their cells, a new row (5010) ticked green by its number, the deleted row (5004) stays, ticked red, struck through and without a checkbox. Editing again: row 5003 has a saved cell, a waiting one and a saved one edited again; 5002 (saved) and 5005 are ticked for deletion; 5010 is edited; 5011 is new and waits. 5006 is selected, 5007's total was set by an agent, find is on 5008.",
     entry_points: &[
-        EntryPoint { place: "Review › Apply (the strip's Review; an agent's table_review, the user applying)", opens: "the saved rows carry the mark", new: true },
-        EntryPoint { place: "a second Apply in the same edit session", opens: "its rows join the marked ones", new: true },
-        EntryPoint { place: "the strip's Done, the path row's Edit toggle, palette \"Edit rows\" (no key)", opens: "leaving edit mode takes the marks with it", new: false },
-        EntryPoint { place: "Run, a filter, a sort, a Views row", opens: "new rows, so no marks", new: false },
-        EntryPoint { place: "Load more, Load all", opens: "the marked rows stay marked; the ones loaded are plain", new: false },
-        EntryPoint { place: "⌘F in the rows", opens: "a match tints over the mark; the bar and tick stay", new: false },
+        EntryPoint { place: "Review › Apply (the strip's Review; an agent's table_review, the user applying)", opens: "Just applied: saved cells and rows are ticked, deleted rows stay struck through, the line counts them", new: true },
+        EntryPoint { place: "a cell, a row's checkbox, \"+ Add row\" after that", opens: "Editing again: what waits is amber, red or \"+\"; an edit back to the saved value brings the tick back", new: false },
+        EntryPoint { place: "a row the Apply deleted", opens: "nothing: no checkbox, no editing; it stays until Done", new: true },
+        EntryPoint { place: "a second Apply in the same edit session", opens: "its cells and rows are ticked too", new: true },
+        EntryPoint { place: "the strip's Done, the path row's Edit toggle, palette \"Edit rows\" (no key)", opens: "the ticks and the deleted rows go", new: false },
+        EntryPoint { place: "Run, a filter, a sort, a Views row", opens: "new rows, so no ticks", new: false },
+        EntryPoint { place: "Load more, Load all", opens: "the ticks stay; the rows loaded are plain", new: false },
+        EntryPoint { place: "⌘F in the rows", opens: "a match tints a saved cell; its tick stays", new: false },
     ],
-    size: (1100., 900.),
+    size: (1280., 500.),
     root: "saved-rows",
     render,
 };
@@ -69,90 +74,116 @@ enum Cell {
 
 #[derive(Clone, Copy, PartialEq)]
 enum Row {
-    Plain,
-    Saved,
-    /// Marked for deletion (today's red).
+    /// A fetched row: what its cells hold says the rest.
+    Fetched,
+    Selected,
+    /// Ticked for deletion, not applied (today's red).
     Deleted,
+    /// Deleted by an Apply: gone from the database, shown until Done.
+    Gone,
+    /// Added by an Apply.
+    Added,
     /// A new row, not applied (today's green and "+").
     Unsaved,
-    /// A saved row that is also the selected one.
-    Selected,
 }
 
-type Line = (Row, usize, [(&'static str, Cell); 4]);
+/// The row, then its cells: id, customer, status, total, note.
+type Line = (Row, [(&'static str, Cell); 5]);
 
 const P: Cell = Cell::Plain;
 const S: Cell = Cell::Saved;
+const U: Cell = Cell::Unsaved;
 
-const ROWS: &[Line] = &[
-    (Row::Plain, 1, [("5001", P), ("Asha Rao", P), ("paid", P), ("58.20", P)]),
-    (Row::Saved, 2, [("5002", P), ("Ben Ito", P), ("shipped", S), ("91.00", P)]),
-    (Row::Saved, 3, [("5003", P), ("Chen Wei", P), ("held", S), ("313.60", S)]),
-    (Row::Saved, 4, [("5004", P), ("Dana Cruz", S), ("paid", P), ("99.00", Cell::Unsaved)]),
-    (Row::Plain, 5, [("5005", P), ("Eli Noor", P), ("refunded", Cell::Unsaved), ("18.90", P)]),
-    (Row::Deleted, 6, [("5006", P), ("Farid Ali", P), ("held", P), ("24.00", P)]),
-    (Row::Selected, 7, [("5007", P), ("Gita Sen", P), ("shipped", S), ("140.50", P)]),
-    (Row::Saved, 8, [("5008", P), ("Hugo Blanc", P), ("paid", P), ("77.25", Cell::SavedByAgent)]),
-    (Row::Saved, 9, [("5009", P), ("Inés Vega", Cell::SavedFound), ("held", P), ("12.00", P)]),
-    // A saved new row has no changed cells to tint: all of them tinted would
-    // read as the green row still waiting.
-    (Row::Saved, 10, [("5010", P), ("Jun Park", P), ("new", P), ("45.00", P)]),
-    (Row::Unsaved, 11, [("5011", P), ("Kai Lund", P), ("new", P), ("30.00", P)]),
+/// Right after Apply: seven rows saved, row 5004 deleted.
+const JUST_APPLIED: &[Line] = &[
+    (Row::Fetched, [("5001", P), ("Asha Rao", P), ("paid", P), ("58.20", P), ("", P)]),
+    (Row::Fetched, [("5002", P), ("Ben Ito", P), ("shipped", S), ("91.00", P), ("", P)]),
+    (Row::Fetched, [("5003", P), ("Chen Wei", P), ("held", S), ("313.60", S), ("", P)]),
+    (Row::Gone, [("5004", P), ("Dana Cruz", P), ("paid", P), ("12.40", P), ("", P)]),
+    (Row::Fetched, [("5005", P), ("Eli Noor", P), ("refunded", P), ("18.90", P), ("", P)]),
+    (Row::Selected, [("5006", P), ("Gita Sen", P), ("shipped", S), ("140.50", P), ("", P)]),
+    (Row::Fetched, [("5007", P), ("Hugo Blanc", P), ("paid", P), ("77.25", Cell::SavedByAgent), ("", P)]),
+    (Row::Fetched, [("5008", P), ("Inés Vega", Cell::SavedFound), ("held", P), ("12.00", P), ("", P)]),
+    // A narrow column and a long value: cut before the tick.
+    (Row::Fetched, [("5009", P), ("Jun Park", P), ("new", P), ("45.00", P), ("leave at the side door", S)]),
+    (Row::Added, [("5010", P), ("Kai Lund", P), ("new", P), ("30.00", P), ("", P)]),
+];
+
+/// Later in the same edit session: six changes wait.
+const EDITING_AGAIN: &[Line] = &[
+    (Row::Fetched, [("5001", P), ("Asha Rao", P), ("paid", P), ("60.00", U), ("", P)]),
+    (Row::Deleted, [("5002", P), ("Ben Ito", P), ("shipped", S), ("91.00", P), ("", P)]),
+    // Saved, waiting, and saved then edited again, side by side.
+    (Row::Fetched, [("5003", P), ("Chen W. Li", U), ("held", S), ("320.00", U), ("", P)]),
+    (Row::Gone, [("5004", P), ("Dana Cruz", P), ("paid", P), ("12.40", P), ("", P)]),
+    (Row::Deleted, [("5005", P), ("Eli Noor", P), ("refunded", P), ("18.90", P), ("", P)]),
+    (Row::Fetched, [("5006", P), ("Gita Sen", P), ("shipped", S), ("140.50", P), ("", P)]),
+    (Row::Fetched, [("5007", P), ("Hugo Blanc", P), ("paid", P), ("77.25", S), ("", P)]),
+    (Row::Fetched, [("5008", P), ("Inés Vega", S), ("held", P), ("12.00", P), ("", P)]),
+    (Row::Fetched, [("5009", P), ("Jun Park", P), ("new", P), ("45.00", P), ("leave at the side door", S)]),
+    (Row::Added, [("5010", P), ("Kai Lund", P), ("packed", U), ("30.00", P), ("", P)]),
+    (Row::Unsaved, [("5011", P), ("Lia Moss", P), ("new", P), ("22.00", P), ("", P)]),
 ];
 
 /// The columns' widths (rem): number, checkbox, then the data.
-const WIDTHS: [f32; 6] = [3.6, 2.2, 6., 11., 9., 8.];
+const WIDTHS: [f32; 7] = [3.6, 2.2, 4., 8., 6.5, 6., 7.];
+
+/// The columns holding text; the others are numbers, aligned right.
+fn is_text(column: usize) -> bool {
+    matches!(column, 3 | 4 | 6)
+}
 
 fn part(id: &str, what: &str, n: usize) -> SharedString {
     SharedString::from(format!("{id}-{what}-{n}"))
 }
 
-/// The strip over the grid while editing, as the app draws it: four changes
-/// wait (two edited cells, a deletion, a new row).
-fn strip(id: &'static str, cx: &App) -> AnyElement {
+/// The strip over the grid while editing, as the app draws it: with nothing
+/// waiting it has only Done; with changes, their count, Discard and Review.
+fn strip(id: &'static str, changes: Option<&'static str>, cx: &App) -> AnyElement {
     let theme = cx.theme();
+    let mut end = h_flex().flex_none().gap_1p5().items_center();
+    if let Some(changes) = changes {
+        end = end
+            .child(div().pr_1().font_weight(FontWeight::MEDIUM).child(changes))
+            .child(Button::new(part(id, "discard", 0)).ghost().xsmall().label("Discard"))
+            .child(Button::new(part(id, "review", 0)).primary().xsmall().label("Review"))
+            .child(div().mx_1().w(px(1.)).h(rems(1.0667)).bg(theme.border));
+    }
     h_flex()
         .w_full()
         .h(rems(2.2667))
         .justify_between()
+        .gap_2()
         .pl_3()
         .pr(rems(0.4))
         .text_xs()
         .bg(theme.primary.opacity(0.16))
         .border_b_1()
         .border_color(theme.border)
-        .child("Editing public.orders. Changes are reviewed before they run.")
-        .child(
-            h_flex()
-                .gap_1p5()
-                .items_center()
-                .child(div().pr_1().font_weight(FontWeight::MEDIUM).child("4 changes"))
-                .child(Button::new(part(id, "discard", 0)).ghost().xsmall().label("Discard"))
-                .child(Button::new(part(id, "review", 0)).primary().xsmall().label("Review"))
-                .child(div().mx_1().w(px(1.)).h(rems(1.0667)).bg(theme.border))
-                .child(Button::new(part(id, "done", 0)).outline().xsmall().label("Done")),
-        )
+        .child(div().min_w_0().truncate().child("Editing public.orders. Changes are reviewed before they run."))
+        .child(end.child(Button::new(part(id, "done", 0)).outline().xsmall().label("Done")))
         .into_any_element()
 }
 
 fn cell_box(column: usize) -> gpui_kit::Div {
-    h_flex().relative().flex_none().h_full().w(rems(WIDTHS[column])).px_2().items_center()
+    h_flex().relative().flex_none().h_full().w(rems(WIDTHS[column])).px_2().items_center().when(!is_text(column), |c| c.justify_end())
 }
 
 fn header(cx: &App) -> AnyElement {
     let theme = cx.theme();
     let mut row = h_flex().w_full().h(px(28.)).bg(theme.table_head).border_b_1().border_color(theme.border).text_color(theme.table_head_foreground);
-    for (column, name) in ["#", "", "id", "customer", "status", "total"].into_iter().enumerate() {
-        row = row.child(cell_box(column).when(column != 3 && column != 4, |c| c.justify_end()).child(name));
+    for (column, name) in ["#", "", "id", "customer", "status", "total", "note"].into_iter().enumerate() {
+        row = row.child(cell_box(column).child(name));
     }
     row.into_any_element()
 }
 
-/// One row. `whole`: option B, the row tinted rather than its cells.
-fn line(id: &'static str, whole: bool, at: usize, (row, number, cells): &Line, cx: &App) -> AnyElement {
+fn line(id: &'static str, at: usize, (row, cells): &Line, cx: &App) -> AnyElement {
     let theme = cx.theme();
-    let (row, number) = (*row, *number);
-    let saved = matches!(row, Row::Saved | Row::Selected);
+    let row = *row;
+    // A row ticked for deletion carries no saved marks; unticked, they return.
+    let marked = !matches!(row, Row::Deleted | Row::Unsaved);
+    let edited = cells.iter().any(|(_, kind)| matches!(kind, Cell::Saved | Cell::SavedByAgent | Cell::SavedFound));
     let tint = match row {
         Row::Deleted => Some(theme.danger.opacity(0.13)),
         Row::Unsaved => Some(theme.success.opacity(0.13)),
@@ -162,10 +193,12 @@ fn line(id: &'static str, whole: bool, at: usize, (row, number, cells): &Line, c
     };
     let number = match row {
         Row::Unsaved => div().text_color(theme.success).child("+").into_any_element(),
-        _ if saved => SavedMark::number(part(id, "number", at), number).into_any_element(),
-        _ => div().text_color(theme.muted_foreground).child(SharedString::from(number.to_string())).into_any_element(),
+        Row::Added => SavedMark::added(part(id, "number", at), at + 1).into_any_element(),
+        Row::Gone => SavedMark::deleted(part(id, "number", at), at + 1).into_any_element(),
+        _ => div().text_color(theme.muted_foreground).child(SharedString::from((at + 1).to_string())).into_any_element(),
     };
-    let checkbox = (row != Row::Unsaved).then(|| Checkbox::new(part(id, "delete", at)).checked(row == Row::Deleted));
+    // Nothing to untick on a row the database no longer has.
+    let checkbox = (!matches!(row, Row::Unsaved | Row::Gone)).then(|| Checkbox::new(part(id, "delete", at)).checked(row == Row::Deleted));
     let mut line = h_flex()
         .relative()
         .w_full()
@@ -173,57 +206,58 @@ fn line(id: &'static str, whole: bool, at: usize, (row, number, cells): &Line, c
         .border_b_1()
         .border_color(theme.table_row_border)
         .children(tint.map(|tint| div().absolute().inset_0().bg(tint)))
-        .children((whole && saved).then(|| SavedMark::row(part(id, "row", at))))
         .child(cell_box(0).justify_end().child(number))
         .child(cell_box(1).justify_center().children(checkbox));
     for (i, (value, kind)) in cells.iter().enumerate() {
         let column = i + 2;
         let kind = *kind;
-        let by_agent = kind == Cell::SavedByAgent;
+        let value = SharedString::from(*value);
+        let saved = marked && matches!(kind, Cell::Saved | Cell::SavedByAgent | Cell::SavedFound);
         let cell = cell_box(column)
-            .when(column != 3 && column != 4, |c| c.justify_end())
-            .when(column != 3, |c| c.font_family(theme.mono_font_family.clone()))
-            .when(row == Row::Deleted, |c| c.line_through().text_color(theme.muted_foreground))
+            .when(!is_text(column), |c| c.font_family(theme.mono_font_family.clone()))
+            .when(matches!(row, Row::Deleted | Row::Gone), |c| c.line_through().text_color(theme.muted_foreground))
             .when(kind == Cell::Unsaved, |c| c.bg(theme.warning.opacity(0.16)))
-            .when(kind == Cell::SavedFound, |c| c.bg(theme.warning.opacity(0.5)))
-            .children((!whole && saved && matches!(kind, Cell::Saved | Cell::SavedByAgent)).then(|| SavedMark::cell(part(id, "cell", at * 10 + i))))
-            .children(by_agent.then(|| div().absolute().left_0().top_0().bottom_0().w(px(2.)).bg(Tone::Agent.fg(cx))))
-            .child(SharedString::from(*value));
-        line = line.child(cell);
+            .when(kind == Cell::SavedFound, |c| c.bg(theme.warning.opacity(0.5)));
+        let cell = if saved {
+            let mark = SavedMark::cell(part(id, "cell", at * 10 + i), value);
+            cell.child(if is_text(column) { mark } else { mark.numeric() })
+        } else {
+            cell.child(div().min_w_0().truncate().child(value))
+        };
+        let agent = (kind == Cell::SavedByAgent).then(|| div().absolute().left_0().top_0().bottom_0().w(px(2.)).bg(Tone::Agent.fg(cx)));
+        line = line.child(cell.children(agent));
     }
-    // Over the cells, so no tint hides it.
-    line.children(saved.then(|| SavedMark::bar(part(id, "bar", at)))).into_any_element()
+    // Over the cells, so no tint hides it. Edited rows only: an added or
+    // deleted row's tick is in the number column, which never scrolls away.
+    let bar = (marked && edited && row != Row::Added).then(|| SavedMark::bar(part(id, "bar", at)));
+    line.children(bar).into_any_element()
 }
 
-/// The strip, the grid and the line under it, with option A's or B's mark.
-fn tab(id: &'static str, whole: bool, cx: &App) -> AnyElement {
+/// One moment: its title, the strip, the grid and the line under it. Both
+/// hold nine rows the database has, and say the same of the Apply.
+fn moment(id: &'static str, title: &'static str, changes: Option<&'static str>, rows: &'static [Line], cx: &App) -> AnyElement {
     let theme = cx.theme();
-    let rows = ROWS.iter().enumerate().map(|(at, row)| line(id, whole, at, row, cx)).collect::<Vec<_>>();
-    v_flex()
-        .id(id)
+    let lines = rows.iter().enumerate().map(|(at, row)| line(id, at, row, cx)).collect::<Vec<_>>();
+    let grid = v_flex()
         .w_full()
         .border_1()
         .border_color(theme.border)
-        .child(strip(id, cx))
-        .child(v_flex().w_full().text_xs().child(header(cx)).children(rows))
-        .child(BottomLine::new().count(Some("10 rows".into())).hint(Some("7 rows saved, ticked until Done".into())))
-        .into_any_element()
-}
-
-fn section(id: &'static str, title: &'static str, meta: &'static str, content: AnyElement) -> AnyElement {
-    v_flex().w_full().child(SectionHeader::new(id, title).meta(meta)).child(div().w_full().px_3().child(content)).into_any_element()
+        .child(strip(id, changes, cx))
+        .child(v_flex().w_full().text_xs().child(header(cx)).children(lines))
+        .child(BottomLine::new().count(Some("9 rows".into())).hint(Some("7 rows saved, 1 deleted".into())));
+    v_flex().flex_1().min_w_0().child(SectionHeader::new(id, title)).child(grid).into_any_element()
 }
 
 fn render(_: &mut Window, cx: &mut App) -> AnyElement {
-    let a = tab("saved-a", false, cx);
-    let b = tab("saved-b", true, cx);
-    v_flex()
+    h_flex()
         .id(SAVED_ROWS.root)
         .w_full()
-        .gap(rems(0.6))
+        .px_3()
         .pb(rems(1.))
-        .child(section("saved-s1", "A (recommended)", "bar, tick and the changed cells", a))
-        .child(section("saved-s2", "B", "bar, tick and the whole row", b))
+        .gap_3()
+        .items_start()
+        .child(moment("saved-just", "Just applied", None, JUST_APPLIED, cx))
+        .child(moment("saved-again", "Editing again", Some("6 changes"), EDITING_AGAIN, cx))
         .test_support()
         .into_any_element()
 }
