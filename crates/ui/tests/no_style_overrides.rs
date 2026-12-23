@@ -153,6 +153,12 @@ const COMPONENTS: &[(&str, &[&str])] = &[
     ("IconTiles::new", &["caption", "tile", "never"]),
     ("ExactText::new", &[]),
     ("CopyLine::new", &[]),
+    // Phase 29, board "result-activity": a log block and the output's tabs.
+    (
+        "LogBlock::new",
+        &["by", "name", "reason", "finished", "took", "outcome", "note", "running", "line", "error_line", "rows", "grid", "row_limit", "show_all", "unsent", "selected", "on_select", "action"],
+    ),
+    ("ResultTabs::new", &["statements", "running", "failed", "result", "trailing"]),
 ];
 
 /// Chaining these is always fine on any component: they turn it into an

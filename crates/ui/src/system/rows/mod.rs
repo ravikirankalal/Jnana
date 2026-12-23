@@ -5,7 +5,8 @@
 //! (`ListRow`), a group's or folder's line (`GroupRow`), the muted " · " line of facts (`MetaLine`) and the menu item
 //! the kit's popup cannot draw (`MenuRow`: danger, a hint, a note) and a
 //! command to run elsewhere with its copy button (`CopyLine`) and a text
-//! shown as it is in the code face (`ExactText`).
+//! shown as it is in the code face (`ExactText`), and one statement of a log
+//! as the Terminal tab draws it (`LogBlock`).
 //!
 //! Not here: anything that is about an agent (`agent/`), commands and bars
 //! (`chrome/`), or a small mark (`marks/`).
@@ -22,6 +23,7 @@ mod group_row;
 mod header_marks;
 mod list_row;
 mod loading_row;
+mod log_block;
 mod menu_row;
 mod meta_line;
 mod number_setting;
@@ -42,6 +44,7 @@ pub use group_row::GroupRow;
 pub use header_marks::{ColumnHeader, MarkWords, SortMark, mark_words};
 pub use list_row::ListRow;
 pub use loading_row::LoadingRow;
+pub use log_block::{LogActor, LogBlock};
 pub use menu_row::MenuRow;
 pub use meta_line::MetaLine;
 pub use number_setting::NumberSetting;
