@@ -8,7 +8,9 @@
 //! (`HiddenTabsChip`) and what the strip draws while a tab is dragged
 //! (`TabDropMark`); the card that says what an action will do and offers it,
 //! in a popover or a dialog (`ActionCard`); the tab row of a tab's output,
-//! Activity pinned before the results (`ResultStrip`).
+//! Activity pinned before the results (`ResultStrip`); the bar of a
+//! transaction that waits for Commit, with its countdown (`CommitBar`,
+//! `RollbackClock`).
 //!
 //! Not here: what a bar or panel shows (`rows/`, `agent/`), or a mark drawn
 //! on a control (`marks/`).
@@ -17,6 +19,7 @@ mod action_card;
 mod band;
 mod bottom_line;
 mod chip;
+mod commit_bar;
 mod confirm_popover;
 mod disclosure;
 mod docked_panel;
@@ -35,6 +38,7 @@ pub use action_card::ActionCard;
 pub use band::Band;
 pub use bottom_line::{BottomLine, Paging};
 pub use chip::Chip;
+pub use commit_bar::{CommitBar, RollbackClock};
 pub use confirm_popover::ConfirmPopover;
 pub use disclosure::Disclosure;
 pub use docked_panel::{DOCKED_CONTEXT, DOCKED_DEFAULT, DOCKED_MIN, DockedPanel, DockedSplit, docked_split};
