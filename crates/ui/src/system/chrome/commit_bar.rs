@@ -15,8 +15,8 @@ use gpui_kit::base::TestSupportExt as _;
 use gpui_kit::component::button::{Button, ButtonVariants as _};
 use gpui_kit::component::{ActiveTheme as _, Icon, Sizable as _, h_flex, v_flex};
 use gpui_kit::{
-    App, ClickEvent, FontWeight, HighlightStyle, InteractiveElement as _, IntoElement, ParentElement as _, RenderOnce, SharedString, Styled as _, StyledText, Window, div,
-    prelude::FluentBuilder as _, rems,
+    App, ClickEvent, FontWeight, HighlightStyle, InteractiveElement as _, IntoElement, ParentElement as _, RenderOnce, SharedString, StatefulInteractiveElement as _, Styled as _, StyledText, Window,
+    div, prelude::FluentBuilder as _, rems,
 };
 
 use crate::system::{AgentMark, Band, OnClick, Tone, words};
@@ -264,7 +264,11 @@ impl RenderOnce for CommitBar {
                             .child(h_flex().w_full().flex_wrap().items_center().justify_between().gap_2().child(buttons).children(clock)),
                     )
                 } else {
-                    band.child(words_row).child(buttons).child(div().flex_1()).children(clock)
+                    let band = band.child(words_row).child(buttons).child(div().flex_1());
+                    match clock {
+                        Some(clock) => band.child(clock),
+                        None => band,
+                    }
                 })
                 .into_any_element();
         }
