@@ -23,11 +23,11 @@ pub const COMMIT_EXTEND: Board = Board {
     phase: "29",
     title: "Commit bar: keep the transaction open a while longer",
     note: "Every edit now waits for COMMIT, so the bar shows on every connection. Jnana still rolls back a transaction left idle. \"Keep open 5 min\" starts that countdown again at the connection's full Auto-rollback time, as running a statement does: any number of times, never adding up. It sits beside the time, away from Roll back, which no longer carries the time in its label. \
-           The words give the whole time from the press, not \"5 more\". In the last minute the time turns rose and the control is outlined; Commit stays the one filled button. A failed transaction has no such control. With Auto-rollback off there is no time and no control. A press that comes after the rollback does nothing, and the rollback's own record shows. Only you can press it: agents have no tool for it.",
+           The words give the whole time from the press, not \"5 more\". In the last minute the time turns rose; the control looks the same throughout. The terminal's margin shows both the whole time a transaction is open. Commit stays the one filled button. A failed transaction has no such control. With Auto-rollback off there is no time and no control. A press that comes after the rollback does nothing, and the rollback's own record shows. Only you can press it: agents have no tool for it.",
     entry_points: &[
         EntryPoint { place: "\"Keep open 5 min\" on the query tab's Commit strip", opens: "the countdown starts again at 5:00", new: true },
         EntryPoint { place: "the same on the terminal's Commit card, while an agent waits on your transaction", opens: "the countdown starts again at 5:00", new: true },
-        EntryPoint { place: "the same under the terminal margin's countdown, in the last minute", opens: "the countdown starts again at 5:00", new: true },
+        EntryPoint { place: "the same under the terminal margin's countdown, the whole time a transaction is open", opens: "the countdown starts again at 5:00", new: true },
         EntryPoint { place: "running any statement in the transaction (yours or an agent's)", opens: "the same restart, as today", new: false },
         EntryPoint { place: "palette, shortcuts", opens: "nothing: none for Commit or Roll back today, so none for this", new: false },
     ],
@@ -102,8 +102,8 @@ fn render(_: &mut Window, _: &mut App) -> AnyElement {
         .child(inset(card("ce-card", 42)))
         .child(SectionHeader::new("ce-s8", "No card: your own, or an agent's own").meta("terminal margin, last minute"))
         .child(inset(margin("ce-margin", 42)))
-        .child(SectionHeader::new("ce-s9", "Just extended").meta("the margin's countdown goes, as before the last minute"))
-        .child(inset(v_flex().w(rems(11.)).items_end().child(Caption::new("ce-margin-kept", "1 write · 42 rows"))))
+        .child(SectionHeader::new("ce-s9", "Just extended").meta("the margin's countdown starts again"))
+        .child(inset(margin("ce-margin-kept", 300)))
         .child(SectionHeader::new("ce-s10", "Narrow pane"))
         .child(h_flex().items_start().gap_4().px_4().child(div().w(rems(22.)).child(strip("ce-narrow", Some(252)).narrow(true))).child(div().w(rems(26.)).child(card("ce-narrow-card", 252).narrow(true))))
         .child(SectionHeader::new("ce-s11", "Auto-rollback off").meta("no time, nothing to keep"))

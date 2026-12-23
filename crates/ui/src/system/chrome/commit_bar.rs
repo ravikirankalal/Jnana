@@ -40,7 +40,7 @@ fn keep_words(limit: Duration) -> String {
 }
 
 /// The time left before the automatic rollback and, with `keeps`, the control
-/// that restarts it. Its words and control turn loud in the last minute.
+/// that restarts it. Its words turn rose in the last minute.
 #[derive(IntoElement)]
 pub struct RollbackClock {
     id: SharedString,
@@ -96,7 +96,13 @@ impl RollbackClock {
 impl RenderOnce for RollbackClock {
     fn render(self, _: &mut Window, cx: &mut App) -> impl IntoElement {
         let last = seconds(self.left) <= 60;
-        let ink = if last { Accent::RolledBack.color(cx) } else { cx.theme().muted_foreground };
+        // On the bar's tint muted ink is too faint; the margin's other facts
+        // are muted, and it stays with them.
+        let ink = match (last, self.margin) {
+            (true, _) => Accent::RolledBack.color(cx),
+            (false, true) => cx.theme().muted_foreground,
+            (false, false) => cx.theme().foreground,
+        };
         let text = self.words();
         let keep = self.keep.map(|(limit, handler)| {
             let label = keep_words(limit);
@@ -106,8 +112,8 @@ impl RenderOnce for RollbackClock {
             );
             Button::new(Self::keep_id(&self.id))
                 .xsmall()
-                // Quiet until it matters: a ghost, outlined in the last minute.
-                .map(|b| if last { b.outline() } else { b.ghost() })
+                // It can always be pressed, so it always looks like a button.
+                .outline()
                 .label(label.clone())
                 .accessibility_label(label)
                 .tooltip(tip)
