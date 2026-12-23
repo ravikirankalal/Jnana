@@ -29,6 +29,7 @@
 //! - paging: Load more / Load all, the row-limit note
 //! - edit_check: whether the table can be edited ([`EditAvailability`])
 //! - edit_mode: edit mode, pending changes, Review and Apply
+//! - saved: the saved rows put into the grid after Apply, and what is said of them
 //! - agent: an agent's filters, notes and edits in a table tab
 //! - column_menu, views_ui: the column menu and the recent Views list
 //!
@@ -73,6 +74,7 @@ mod filter_panel;
 mod paging;
 mod query_bar;
 mod render;
+mod saved;
 mod views_ui;
 pub use agent::{AgentFilter, PendingChange, PendingKind, TableRows, filter_op, not_null_error};
 pub use edit_check::EditAvailability;
@@ -202,6 +204,12 @@ pub struct ResultsControls {
     /// "Load more" or "Load all" fetching.
     paging: Option<Task<()>>,
     review: Option<Entity<ReviewPanel>>,
+    /// The grid and pending changes the Review's plan was made from.
+    reviewed: Option<(WeakEntity<TableState<ResultsGrid>>, EditSession)>,
+    /// Why the last saved rows weren't read back.
+    unread: Option<SharedString>,
+    /// A saved new row's key isn't known: nothing is paged past it.
+    unkeyed: bool,
     /// The last edit check was replaced in the metadata queue by another
     /// table tab's (it runs again when this tab is in front).
     meta_superseded: bool,
@@ -261,6 +269,9 @@ impl ResultsControls {
             filters_open: false,
             paging: None,
             review: None,
+            reviewed: None,
+            unread: None,
+            unkeyed: false,
             meta_superseded: false,
             agent_note: None,
             agent_set: None,
@@ -499,6 +510,8 @@ impl ResultsControls {
             _subscription: subscription,
         });
         self.paging = None;
+        self.unread = None;
+        self.unkeyed = false;
         // Your own results end edit mode (`allow_user_run` asked first).
         if !from_table {
             self.editing = false;

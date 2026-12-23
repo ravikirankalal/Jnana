@@ -2,7 +2,12 @@
 //! a [`BoundStatement`] with the engine's placeholders and its values sent
 //! separately (decision D6 reversed for edits, phase 4 step 6.2). The plan the
 //! Review dialog shows is the one that runs; its literal form
-//! ([`EditPlan::literal_script`]) is for copying only.
+//! ([`EditPlan::literal_script`]) is for copying only. Also the one SELECT
+//! that reads the saved rows back by their keys ([`EditPlan::read_back`]);
+//! on PostgreSQL an INSERT that leaves a key to the server returns it
+//! (`RETURNING`), shown in Review like the rest.
+//!
+//! Not here: running the plan and the read (`crate::user::transactions`).
 
 use super::TableRef;
 use crate::bind::{Bind, BindError, BoundStatement};
@@ -59,6 +64,9 @@ pub struct EditStep {
     pub change: usize,
     pub verb: &'static str,
     pub statement: BoundStatement,
+    /// The row's key once the statement has run, in the order of the key
+    /// columns: `None` where the server makes the value. Empty for a DELETE.
+    pub row_key: Vec<Option<Bind>>,
 }
 
 /// The statements of a set of grid edits, in the order they run.
@@ -67,6 +75,8 @@ pub struct EditPlan {
     pub engine: Engine,
     pub target: TableRef,
     pub steps: Vec<EditStep>,
+    /// The key columns as binds with no value, for a key the server makes.
+    pub key_columns: Vec<Bind>,
 }
 
 /// The order a plan runs `changes` in, as indexes into it: updates first,
@@ -94,11 +104,46 @@ pub fn edit_plan(
 ) -> Result<EditPlan, BindError> {
     let mut steps = Vec::with_capacity(changes.len());
     for i in edit_order(changes) {
-        if let Some(statement) = edit_step(engine, target, columns, key_columns, &changes[i])? {
-            steps.push(EditStep { change: i, verb: changes[i].verb(), statement });
+        if let Some(mut statement) = edit_step(engine, target, columns, key_columns, &changes[i])? {
+            let row_key = row_key(columns, key_columns, &changes[i]);
+            // PostgreSQL says what key it gave the new row; MySQL and MariaDB
+            // say it in the reply to the INSERT, Oracle not without out binds.
+            if engine == Engine::Postgres && matches!(changes[i], RowChange::Insert { .. }) && row_key.iter().any(Option::is_none) {
+                let d = engine.dialect();
+                // As text: a statement with binds answers in binary.
+                let names: Vec<String> = key_columns.iter().filter_map(|&k| columns.get(k).map(|c| format!("{}::text", d.quote_ident(&c.name)))).collect();
+                statement.sql.push_str(" RETURNING ");
+                statement.sql.push_str(&names.join(", "));
+            }
+            steps.push(EditStep { change: i, verb: changes[i].verb(), statement, row_key });
         }
     }
-    Ok(EditPlan { engine, target: target.clone(), steps })
+    let keys = key_columns.iter().map(|&k| column_bind(columns, k, None)).collect();
+    Ok(EditPlan { engine, target: target.clone(), steps, key_columns: keys })
+}
+
+/// A value of column `i` as a bind.
+fn column_bind(columns: &[EditColumn], i: usize, value: Option<String>) -> Bind {
+    let c = columns.get(i);
+    Bind::new(c.map(|c| c.name.clone()).unwrap_or_default(), c.map(|c| c.type_name.clone()).unwrap_or_default(), value)
+        .with_bind_type(c.and_then(|c| c.bind_type.clone()))
+}
+
+/// The key a changed row has after its statement (see [`EditStep::row_key`]).
+fn row_key(columns: &[EditColumn], key_columns: &[usize], change: &RowChange) -> Vec<Option<Bind>> {
+    let typed = |values: &[(usize, Option<String>)], i: usize| values.iter().find(|(c, _)| *c == i).map(|(_, v)| v.clone());
+    match change {
+        RowChange::Delete { .. } => Vec::new(),
+        RowChange::Update { key, values } => key_columns
+            .iter()
+            .zip(key)
+            .map(|(&i, old)| Some(column_bind(columns, i, typed(values, i).unwrap_or_else(|| old.clone()))))
+            .collect(),
+        // A column left out, or typed as NULL, is the server's to fill.
+        RowChange::Insert { values } => {
+            key_columns.iter().map(|&i| typed(values, i).flatten().map(|v| column_bind(columns, i, Some(v)))).collect()
+        }
+    }
 }
 
 /// One change as a bound statement; `None` for an update that sets nothing.
@@ -170,6 +215,30 @@ fn edit_step(
 impl EditPlan {
     pub fn is_empty(&self) -> bool {
         self.steps.is_empty()
+    }
+
+    /// One SELECT of the rows `saved` (the change's index and its whole key),
+    /// each row led by that index as `jnana_row`, so each is matched to its
+    /// change whatever the server made of the values. The keys are literals,
+    /// not binds: PostgreSQL and MySQL answer a statement with binds in
+    /// binary, and these rows must read as the table query's do, in text.
+    pub fn read_back(&self, saved: &[(usize, Vec<Bind>)], style: LiteralStyle) -> String {
+        let d = self.engine.dialect();
+        let table = self.target.qualified(self.engine);
+        let selects: Vec<String> = saved
+            .iter()
+            .map(|(change, key)| {
+                let parts: Vec<String> = key
+                    .iter()
+                    .map(|b| match b.value {
+                        Some(_) => format!("{} = {}", d.quote_ident(&b.column), d.literal(&b.type_name, b.value.as_deref(), style)),
+                        None => format!("{} IS NULL", d.quote_ident(&b.column)),
+                    })
+                    .collect();
+                format!("SELECT {change} AS jnana_row, t.* FROM {table} t WHERE {}", parts.join(" AND "))
+            })
+            .collect();
+        selects.join("\nUNION ALL\n")
     }
 
     /// The statements' SQL with placeholders, in order (what the gate sees).
@@ -265,12 +334,37 @@ mod tests {
             "BEGIN;\n\
              UPDATE public.orders SET status = 'cancelled' WHERE id = 10;\n\
              DELETE FROM public.orders WHERE id = 25;\n\
-             INSERT INTO public.orders (customer_id, status, total)\nVALUES (31677, 'pending', 58.22);\n\
+             INSERT INTO public.orders (customer_id, status, total)\nVALUES (31677, 'pending', 58.22) RETURNING id::text;\n\
              COMMIT;"
         );
         assert_eq!(edit_order(&changes), [2, 1, 0]);
         assert_eq!(p.steps.iter().map(|s| s.change).collect::<Vec<_>>(), [2, 1, 0]);
         assert_eq!(p.steps.iter().map(|s| s.verb).collect::<Vec<_>>(), ["UPDATE", "DELETE", "INSERT"]);
+    }
+
+    /// The read after a save: one SELECT, each row tagged with its change;
+    /// an updated key is read by its new value, a server-made key has none.
+    #[test]
+    fn saved_rows_are_read_back_by_key_in_one_statement() {
+        let changes = vec![
+            RowChange::Update { key: vec![Some("10".into())], values: vec![(0, Some("11".into()))] },
+            RowChange::Insert { values: vec![(2, Some("new".into()))] },
+        ];
+        for (engine, returns) in [(Engine::Postgres, true), (Engine::MySql, false)] {
+            let p = plan(engine, &TableRef::new("shop", "orders"), &columns(), &[0], &changes);
+            assert_eq!(p.steps[1].statement.sql.contains(" RETURNING "), returns, "{}", p.steps[1].statement.sql);
+            assert_eq!(p.steps[0].row_key.iter().map(|b| b.as_ref().and_then(|b| b.value.clone())).collect::<Vec<_>>(), [Some("11".to_string())]);
+            assert_eq!(p.steps[1].row_key, [None]);
+        }
+        let p = plan(Engine::MySql, &TableRef::new("shop", "orders"), &columns(), &[0], &changes);
+        let key = |v: &str| vec![Bind::new("id", "int8", Some(v.into()))];
+        assert_eq!(
+            p.read_back(&[(0, key("11")), (1, key("12"))], LiteralStyle::default()),
+            "SELECT 0 AS jnana_row, t.* FROM `shop`.`orders` t WHERE `id` = 11\nUNION ALL\nSELECT 1 AS jnana_row, t.* FROM `shop`.`orders` t WHERE `id` = 12"
+        );
+        // A key that is text is quoted, whatever it holds.
+        let odd = vec![Bind::new("code", "text", Some("a' OR '1'='1".into()))];
+        assert!(p.read_back(&[(0, odd)], LiteralStyle::default()).ends_with("`code` = 'a'' OR ''1''=''1'"));
     }
 
     #[test]

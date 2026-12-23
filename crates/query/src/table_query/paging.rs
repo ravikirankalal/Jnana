@@ -23,7 +23,7 @@ pub(crate) fn limit_note(grid: &ResultsGrid, paging: bool) -> Option<String> {
 impl ResultsControls {
     /// Whether the paging line shows: more rows can be fetched.
     pub fn shows_paging(&self) -> bool {
-        self.shown.as_ref().is_some_and(|s| s.has_more && (s.from_table || jnana_db::gate::is_plain_read(&s.sql, s.engine)))
+        !self.unkeyed && self.shown.as_ref().is_some_and(|s| s.has_more && (s.from_table || jnana_db::gate::is_plain_read(&s.sql, s.engine)))
     }
 
     /// Whether a page (or "Load all"'s count) is on its way into the grid on
@@ -71,6 +71,11 @@ impl ResultsControls {
         let Some(Ok(acquire)) = self.acquire(cx) else { return };
         let fetched = grid.read(cx).delegate().fetched_rows();
         let from_table = shown.from_table;
+        // Saved rows may have moved in the server's order: the next page
+        // overlaps the rows held by as many, and repeats are dropped by key
+        // (`grid::saved`).
+        let overlap = if from_table { grid.read(cx).delegate().moved_rows().min(fetched) } else { 0 };
+        let offset = fetched - overlap;
         let stmt = shown.sql.trim().trim_end_matches(';').to_string();
         let table = self.table.clone();
         // The query the rows on show came from: the bar may say another one.
@@ -128,7 +133,7 @@ impl ResultsControls {
                     // A table tab's page streams into the grid as it arrives.
                     if from_table {
                         let (tx, rx) = tokio::sync::mpsc::channel::<StreamEvent>(16);
-                        let (handle, work) = connection.start_streaming_unrecorded(&page_sql(fetched, rows), rows, request(), tx);
+                        let (handle, work) = connection.start_streaming_unrecorded(&page_sql(offset, rows), rows, request(), tx);
                         let work = async move { work.await.unwrap_or(Gated::Ran(())) };
                         return stream_page(me, grid_weak, handle, rx, work, rows, everything, cx);
                     }
@@ -170,8 +175,8 @@ impl ResultsControls {
             };
             _ = this.update_in(cx, |this, window, cx| {
                 let rows = match (all, total) {
-                    (false, _) => DEFAULT_TABLE_LIMIT,
-                    (true, Some(total)) => (total as usize).saturating_sub(if from_table { fetched } else { 0 }).max(1),
+                    (false, _) => DEFAULT_TABLE_LIMIT + overlap,
+                    (true, Some(total)) => (total as usize).saturating_sub(if from_table { offset } else { 0 }).max(1),
                     // The count failed: fetch up to the app's row limit.
                     (true, None) => ConnectionRegistry::global(cx).read(cx).row_limit(cx),
                 };

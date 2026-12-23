@@ -8,6 +8,8 @@
 //! the edit state its cells show (`editing`).
 
 use super::*;
+use gpui_kit::component::Disableable as _;
+use gpui_kit::component::input::{IndentInline, OutdentInline};
 
 #[cfg(test)]
 thread_local! {
@@ -352,6 +354,7 @@ impl TableDelegate for ResultsGrid {
                     Checkbox::new(("delete-row", r))
                         .accessibility_label(SharedString::from(format!("Mark row {} for deletion", row_ix + 1)))
                         .checked(deleted)
+                        .disabled(self.is_locked(r))
                         .on_click(cx.listener(move |table, checked: &bool, _, cx| {
                             if let Some(session) = table.delegate_mut().edit.as_mut() {
                                 session.set_deleted(r, *checked);
@@ -380,6 +383,16 @@ impl TableDelegate for ResultsGrid {
                     .inset_0()
                     .items_center()
                     .px(rems(0.1333))
+                    // Tab and Shift-Tab are the grid's while a cell is typed
+                    // into: ahead of the field and of Root's focus moves.
+                    .capture_action(cx.listener(|table, _: &IndentInline, window, cx| {
+                        cx.stop_propagation();
+                        Self::tab_from_cell(table, false, window, cx);
+                    }))
+                    .capture_action(cx.listener(|table, _: &OutdentInline, window, cx| {
+                        cx.stop_propagation();
+                        Self::tab_from_cell(table, true, window, cx);
+                    }))
                     .capture_key_down(cx.listener(|table, e: &KeyDownEvent, window, cx| {
                         if e.keystroke.key == "escape" {
                             cx.stop_propagation();

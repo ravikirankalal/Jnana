@@ -24,6 +24,8 @@
 //! - rows: the cells and their view order, sort, local filter, find, picked rows
 //! - columns: pins, hidden and moved columns, laying the table out, widths
 //! - editing: edit mode, typing into cells, deleted rows, the agent's marks
+//! - saved: what an applied Review does to the rows, and what is kept of them
+//! - tab_edit: Tab and Shift-Tab from the cell being typed into
 //! - header: a table tab's marked header and the column menu
 //! - delegate: the `TableDelegate` impl, drawing columns, headers, cells, rows
 //! - still: a grid as one element while nothing is at it or while it scrolls
@@ -77,10 +79,14 @@ pub(crate) use delegate::drawn_parts;
 mod editing;
 mod header;
 mod rows;
+mod saved;
 mod still;
+mod tab_edit;
 #[cfg(test)]
 pub(crate) use still::take_painted;
 pub(crate) use still::{StillGrid, Wake, barred, can_be_still, clamp_sideways, fixed_width, still_headers};
+pub(crate) use saved::SavedRowValues;
+use saved::SavedRows;
 use columns::{Metrics, header_name_width, whole_pixels};
 use editing::{CellEditor, EditCell};
 #[cfg(test)]
@@ -220,6 +226,8 @@ pub struct ResultsGrid {
     find: Option<FindMatches>,
     edit: Option<EditSession>,
     editor: Option<CellEditor>,
+    /// What is kept of the rows a Review saved into this grid.
+    saved: SavedRows,
     /// Data rows an agent marked (phase 9c): the agent's tint and bar (17l).
     marked: BTreeSet<usize>,
     /// Cells (data row, data column) whose pending value an agent set
@@ -287,6 +295,7 @@ impl ResultsGrid {
             find: None,
             edit: None,
             editor: None,
+            saved: SavedRows::default(),
             marked: BTreeSet::new(),
             agent_cells: BTreeSet::new(),
             empty_note: None,

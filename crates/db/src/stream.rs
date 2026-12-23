@@ -91,6 +91,8 @@ pub(crate) struct Sink<'a> {
     /// A query tab's run: the statement's server output (Oracle's
     /// DBMS_OUTPUT) is read right after it, before it is logged.
     reads_output: bool,
+    /// MySQL: the AUTO_INCREMENT value an INSERT's reply carries (0: none).
+    insert_id: u64,
 }
 
 /// Something the server said about a statement: a PostgreSQL notice
@@ -142,7 +144,16 @@ impl<'a> Sink<'a> {
             more: Vec::new(),
             notices: Vec::new(),
             reads_output: false,
+            insert_id: 0,
         }
+    }
+
+    pub fn set_insert_id(&mut self, id: u64) {
+        self.insert_id = id;
+    }
+
+    pub fn insert_id(&self) -> u64 {
+        self.insert_id
     }
 
     /// The same sink, reading the statement's server output (Oracle's

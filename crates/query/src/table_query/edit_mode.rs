@@ -288,6 +288,7 @@ impl ResultsControls {
             })
             .collect();
         let plan = jnana_db::sql::edit_plan(table.engine, &table.target, &edit_columns, &keys, &changes);
+        self.reviewed = grid.read(cx).delegate().edit_session().map(|s| (grid.downgrade(), s.clone()));
         let style = self.user_session(cx).map(|s| s.literal_style()).unwrap_or_default();
         let connection_name = self
             .connection
@@ -357,22 +358,65 @@ impl ResultsControls {
                 }
                 Err(e) => Err(anyhow::anyhow!(e)),
             };
-            _ = this.update_in(cx, |this, window, cx| {
-                match result {
-                    Ok(_) => {
-                        window.close_dialog(cx);
-                        this.review = None;
-                        this.discard(cx);
-                        this.last_review = Some(ReviewOutcome::new(ReviewResult::Applied, rows));
-                        // Fresh rows, still in edit mode: they replace any
-                        // page still on its way.
-                        this.paging = None;
-                        this.run_table(window, cx);
-                    }
-                    Err(e) => panel.update(cx, |p, cx| p.set_error(format!("{e:#}"), cx)),
+            _ = this.update_in(cx, |this, window, cx| match result {
+                Ok(applied) => {
+                    window.close_dialog(cx);
+                    this.finish_apply(applied, rows, cx);
                 }
+                Err(e) => this.apply_failed(&panel, format!("{e:#}"), cx),
             });
         })
         .detach();
+    }
+
+    /// Nothing was written: the Review says why, and the changes stay.
+    fn apply_failed(&mut self, panel: &Entity<ReviewPanel>, why: String, cx: &mut Context<Self>) {
+        panel.update(cx, |p, cx| p.set_error(why, cx));
+    }
+
+    /// [`Self::apply_failed`] for a test, on the open Review.
+    #[cfg(any(test, feature = "test-support"))]
+    pub fn fail_apply_for_test(&mut self, why: &str, cx: &mut Context<Self>) {
+        if let Some(panel) = self.review.clone() {
+            self.apply_failed(&panel, why.to_string(), cx);
+        }
+    }
+
+    /// Adds a new row holding `values` (data column, value), for tests.
+    #[cfg(any(test, feature = "test-support"))]
+    pub fn insert_row_for_test(&mut self, values: Vec<(usize, &str)>, cx: &mut Context<Self>) {
+        if let Some(grid) = self.grid() {
+            grid.update(cx, |t, cx| {
+                if let Some(s) = t.delegate_mut().edit_session_mut() {
+                    let ix = s.add_row();
+                    for (c, v) in values {
+                        s.set_new_value(ix, c, Some(v.to_string()), false);
+                    }
+                }
+                cx.notify();
+            });
+        }
+    }
+
+    /// The reviewed changes are committed: the grid takes them in place,
+    /// still in edit mode, and the table query is not run again.
+    fn finish_apply(&mut self, applied: jnana_db::AppliedEdits, rows: usize, cx: &mut Context<Self>) {
+        self.review = None;
+        self.show_saved(applied, cx);
+        self.discard(cx);
+        self.last_review = Some(ReviewOutcome::new(ReviewResult::Applied, rows));
+        cx.notify();
+    }
+
+    /// [`Self::finish_apply`] for a test, which has no server: as after the
+    /// Review of the pending changes, with what the server would answer.
+    #[cfg(any(test, feature = "test-support"))]
+    pub fn finish_apply_for_test(&mut self, applied: jnana_db::AppliedEdits, cx: &mut Context<Self>) {
+        let rows = self.pending_changes(cx);
+        if let Some(grid) = self.grid() {
+            grid.update(cx, |t, cx| t.delegate_mut().commit_edit(cx));
+            self.reviewed = grid.read(cx).delegate().edit_session().map(|s| (grid.downgrade(), s.clone()));
+        }
+        self.finish_apply(applied, rows, cx);
     }
 }
