@@ -2198,11 +2198,19 @@ mod query_results {
         events
     }
 
-    /// What the bottom line says now, of `words`.
+    /// Whether the bottom line says `words` now. A button is named by its
+    /// label; plain words are a label's value, and the line joins what it
+    /// says of the rows to the run's time with " · ".
     fn line_says(vcx: &mut VisualTestContext, words: &'static str) -> bool {
         vcx.update(|window, cx| {
             window.render_frame(cx);
-            window.try_find_by_label(words).is_some()
+            if window.try_find("paging").is_none() {
+                return false;
+            }
+            window.within("paging").elements().iter().any(|e| {
+                e.label() == Some(words)
+                    || (e.role() == Some(gpui_kit::Role::Label) && e.value().is_some_and(|said| said.split(" · ").any(|part| part == words)))
+            })
         })
     }
 
@@ -2394,18 +2402,12 @@ mod query_results {
         let (tab, vcx) = open(cx, move |window, cx| QueryTab::new_table(conn, TableTarget::new("public", "orders"), window, cx));
         let sql = "SELECT * FROM public.orders LIMIT 1000;";
         ran_rows(&tab, vcx, sql, 1000);
-        vcx.update(|window, cx| {
-            window.render_frame(cx);
-            for said in ["First 1,000 rows", "Load 1,000 more", "Load all"] {
-                assert!(window.try_find_by_label(said).is_some(), "the bottom line says {said:?}");
-            }
-        });
+        for said in ["First 1,000 rows", "Load 1,000 more", "Load all"] {
+            assert!(line_says(vcx, said), "the bottom line says {said:?}");
+        }
         ran_rows(&tab, vcx, sql, 150);
-        vcx.update(|window, cx| {
-            window.render_frame(cx);
-            assert!(window.try_find_by_label("150 rows").is_some(), "all of them: the count alone");
-            assert!(window.try_find_by_label("Load 1,000 more").is_none());
-        });
+        assert!(line_says(vcx, "150 rows"), "all of them: the count alone");
+        assert!(!line_says(vcx, "Load 1,000 more"));
     }
 
     /// A run with rows brings its result forward; a failed one brings
@@ -3346,7 +3348,13 @@ mod query_results {
     fn a_long_activity_draws_the_grids_that_show(cx: &mut TestAppContext) {
         const N: usize = 30;
         let (tab, mut vcx) = file_tab(cx);
-        vcx.update(|_, cx| jnana_terminal::init(cx));
+        vcx.update(|_, cx| {
+            jnana_terminal::init(cx);
+            // The log's scrollbar fades in over 300 ms of the clock, asking a
+            // frame of its own each time, which draws the log again. That is
+            // not what a step is counted for here.
+            cx.set_reduce_motion(true);
+        });
         let seqs = log_statements(&tab, &mut vcx, N);
         tab.update_in(&mut vcx, |t, window, cx| t.show_activity(window, cx));
         settle_log(&tab, &mut vcx, N);
@@ -3564,11 +3572,13 @@ mod query_results {
                 window.render_frame(cx);
                 // On the statement: the grid has menus of its own.
                 window.right_click(SharedString::from(format!("log-{target}-sql")), cx);
-                window.render_frame(cx);
-                let said = window.try_find_by_label(label).is_some();
-                window.press("escape", cx);
-                said
-            })
+            });
+            // The menu is built once the press is over.
+            vcx.run_until_parked();
+            let items = menu_items(vcx);
+            vcx.update(|window, cx| window.press("escape", cx));
+            vcx.run_until_parked();
+            items.iter().any(|item| item == label)
         };
         assert!(menu_says(&mut vcx, "Show all rows"));
         settle(&tab, &mut vcx);

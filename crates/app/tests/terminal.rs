@@ -288,7 +288,15 @@ fn a_result_with_no_rows_shows_the_header_and_the_terminal_s_own_line(cx: &mut T
     let id = tab.read_with(cx, |t, _| t.blocks().last().map(|b| b.id)).expect("the block");
     let line = gpui_kit::ElementId::from(gpui_kit::SharedString::from(format!("terminal-block-empty-{id}")));
     let grid = gpui_kit::ElementId::NamedInteger("terminal-block-grid".into(), id);
-    // The header is drawn once the table has been laid out.
+    // At rest the grid is one painted drawing, and its box names the columns.
+    ui.look(cx, |w, _| {
+        let said = w.find(grid.clone()).label().map(str::to_string).unwrap_or_default();
+        assert!(said.starts_with("Result grid, 0 rows, columns held_1, held_2"), "{said}");
+    });
+    // Under the pointer (or an accessibility client) it is the live table,
+    // whose header is in the tree; it is drawn once the table has been laid
+    // out.
+    ui.act(cx, |window, cx| window.hover(grid.clone(), cx));
     ui.look(cx, |_, _| {});
     ui.look(cx, |w, _| {
         let says = |words: &str| w.elements().iter().any(|e| e.label() == Some(words) || e.value() == Some(words));
