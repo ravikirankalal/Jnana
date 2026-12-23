@@ -197,6 +197,8 @@ const COMPONENTS: &[(&str, &[&str])] = &[
     ("ChangeCounts::new", &["brief"]),
     ("DiffTable::new", &["row"]),
     ("DiffRow::new", &["also", "failed"]),
+    // Board "cell-editing".
+    ("OpenCell::new", &["numeric", "changed", "agent", "wrong", "offer"]),
 ];
 
 /// Chaining these is always fine on any component: they turn it into an
