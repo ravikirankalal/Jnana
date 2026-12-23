@@ -13,8 +13,8 @@ use gpui_kit::component::input::{Input, InputState};
 use gpui_kit::component::{ActiveTheme as _, Disableable as _, Sizable as _, h_flex, v_flex};
 use gpui_kit::prelude::FluentBuilder as _;
 use gpui_kit::{
-    AnyElement, App, AppContext as _, Context, Entity, FontWeight, InteractiveElement as _, MouseButton, IntoElement as _, ParentElement as _, Pixels, Styled as _,
-    Window, div, rems,
+    AnyElement, App, AppContext as _, Context, Entity, FontWeight, InteractiveElement as _, MouseButton, IntoElement as _, ParentElement as _, Pixels,
+    StatefulInteractiveElement as _, Styled as _, Window, div, rems,
 };
 use jnana_db::console::{FileOp, Step};
 use jnana_db::StatementClass;
