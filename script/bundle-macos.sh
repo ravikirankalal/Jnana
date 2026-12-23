@@ -18,6 +18,19 @@ rm -rf dist && mkdir -p "$APP/Contents/MacOS" "$APP/Contents/Resources"
 cp "$BIN" "$APP/Contents/MacOS/Jnana"
 cp brand/icons/macos/Jnana.icns "$APP/Contents/Resources/Jnana.icns"
 
+# The layered icon for macOS 26 and later (light, dark, clear, tinted, with the
+# system's glass); Jnana.icns above stays for older macOS. In CI a release never
+# goes out without it; a local build without Xcode 26 keeps the .icns alone.
+ICON_NAME=""
+if script/macos-icon.sh compile dist/icon; then
+  cp dist/icon/Assets.car "$APP/Contents/Resources/Assets.car"
+  ICON_NAME="<key>CFBundleIconName</key><string>Jnana</string>"
+elif [ -n "${CI:-}" ]; then
+  exit 1
+else
+  echo "warning: bundling without the layered icon (Xcode 26 or newer needed)" >&2
+fi
+
 cat > "$APP/Contents/Info.plist" <<EOF
 <?xml version="1.0" encoding="UTF-8"?>
 <!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
@@ -28,6 +41,7 @@ cat > "$APP/Contents/Info.plist" <<EOF
   <key>CFBundleIdentifier</key><string>dev.jnana.app</string>
   <key>CFBundleExecutable</key><string>Jnana</string>
   <key>CFBundleIconFile</key><string>Jnana</string>
+  ${ICON_NAME}
   <key>CFBundlePackageType</key><string>APPL</string>
   <key>CFBundleShortVersionString</key><string>${VERSION%%-*}</string>
   <key>CFBundleVersion</key><string>${VERSION}</string>

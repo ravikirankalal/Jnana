@@ -50,6 +50,11 @@ jobs:
         with:
           ref: ${{ inputs.commit || github.sha }}
 
+      # The layered app icon needs actool from Xcode 26 or newer: fail here, not
+      # after the build.
+      - name: Check Xcode
+        run: script/macos-icon.sh check
+
       - name: Install Rust
         run: |
           rustup toolchain install "$RUSTUP_TOOLCHAIN" --profile minimal --target ${{ matrix.target }}

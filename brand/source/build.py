@@ -260,7 +260,75 @@ def mac_icon_a(size=1024):
     return svg(size, size, body)
 
 
+# The same icon as an Icon Composer document, for macOS 26 and later, which
+# masks, lights and shadows it itself: the artwork is flat, with no tile, corner,
+# shadow or gloss. Light is the brand's light theme (paper, ink, lapis); dark is
+# direction A's ink tile; the mono appearances (clear and tinted) have the found
+# part in white and the rows in grey. script/macos-icon.sh compiles it.
+MONO_ROWS, MONO_LIT = "extended-gray:0.65000,1.00000", "extended-gray:1.00000,1.00000"
+
+
+def _srgb(hexc):
+    r, g, b = (int(hexc[i:i + 2], 16) / 255 for i in (1, 3, 5))
+    return f"srgb:{r:.5f},{g:.5f},{b:.5f},1.00000"
+
+
+def _layer_svg(role):
+    """The faces of one role on a 1024 canvas that is the whole tile. The mark
+    keeps mac_icon_a's size relative to its 824 tile."""
+    size, k = 1024, 1024 / 824
+    cx, cy, h = size / 2, size / 2 - size * 0.004 * k, 470 * 1.32 * k
+    paths = []
+    for poly, face in _faces():
+        if face != role:
+            continue
+        pts = _inset([(cx + x * h / 2, cy + y * h / 2) for x, y in poly], SEAM * h / 2)
+        paths.append('<path fill="#000" d="M' + " L".join(f"{x:.2f} {y:.2f}" for x, y in pts) + 'Z"/>')
+    return (f'<svg xmlns="http://www.w3.org/2000/svg" width="{size}" height="{size}" '
+            f'viewBox="0 0 {size} {size}">{"".join(paths)}</svg>\n')
+
+
+def mac_icon_composer():
+    """icon.json. Groups are listed front to back; each is one plane of glass."""
+    light, dark = LIGHT, APP_ICON_A
+
+    def fills(default, in_dark, mono=None):
+        out = [{"value": {"solid": default}}, {"appearance": "dark", "value": {"solid": in_dark}}]
+        if mono:
+            out.append({"appearance": "tinted", "value": {"solid": mono}})
+        return out
+
+    def group(name, role, mono, translucent):
+        return {
+            "layers": [{
+                "fill-specializations": fills(_srgb(light[role]), _srgb(dark[role]), mono),
+                "glass": True,
+                "image-name": f"{name}.svg",
+                "name": name,
+            }],
+            "lighting": "individual",
+            "name": name,
+            "shadow": {"kind": "neutral", "opacity": 0.5},
+            "specular": True,
+            "translucency": {"enabled": translucent, "value": 0.2},
+        }
+
+    return {
+        "fill-specializations": fills(_srgb(light["bg"]), _srgb(dark["bg"])),
+        "groups": [group("Found", "lit", MONO_LIT, True), group("Rows", "ink", MONO_ROWS, False)],
+        "supported-platforms": {"squares": "shared"},
+    }
+
+
+def build_mac_icon_composer():
+    root = "icons/macos/Jnana.icon"
+    write(f"{root}/icon.json", json.dumps(mac_icon_composer(), indent=2) + "\n")
+    write(f"{root}/Assets/Found.svg", _layer_svg("lit"))
+    write(f"{root}/Assets/Rows.svg", _layer_svg("ink"))
+
+
 def build_icons():
+    build_mac_icon_composer()
     # macOS: 1024 canvas, 824 body (Apple's grid), continuous-corner radius ≈ 22.5%.
     # Direction A, the same drawing for the light and the dark Dock.
     for t in THEMES:
