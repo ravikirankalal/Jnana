@@ -261,8 +261,8 @@ fn drawn(cx: &mut TestAppContext, window: gpui_kit::AnyWindowHandle, id: &'stati
 /// Boards AN5, WC (16 Dec): an agent's write in your own terminal (no
 /// agent mode, no `set_agent`): the write card is the guest's, crisp
 /// ("Qa21Bot wants to write in …", its reason as the one line), the
-/// prompt line hidden while it waits; ↵ allows, and then the card goes,
-/// keeps nothing, and the prompt is back. Deny leaves the struck block
+/// prompt line hidden while it waits; ↵ allows only with the keyboard on
+/// the card, and then the card goes, keeps nothing, and the prompt is back. Deny leaves the struck block
 /// "Denied · time"; a wait that ends leaves "Not run · no answer".
 #[gpui_kit::test]
 fn the_write_card_waits_alone_and_its_outcome_is_the_block_s_state(cx: &mut TestAppContext) {
@@ -281,8 +281,22 @@ fn the_write_card_waits_alone_and_its_outcome_is_the_block_s_state(cx: &mut Test
     .expect("the test window is open");
     assert!(drawn(cx, window, "terminal-approval"), "the card");
     assert!(!drawn(cx, window, "terminal-prompt-line"), "the prompt line is hidden while the card waits");
-    // ↵ (the card's key) allows it.
-    cx.update_window(window, |_, window, cx| window.dispatch_action(Box::new(crate::CardAllow), cx)).expect("the test window is open");
+    // ↵ and Esc with the keyboard elsewhere in the tab answer nothing.
+    cx.update_window(window, |_, window, cx| {
+        for key in ["enter", "secondary-enter", "escape"] {
+            window.press(key, cx);
+        }
+    })
+    .expect("the test window is open");
+    cx.run_until_parked();
+    assert!(tab.read_with(cx, |t, _| t.card_waits() && t.approval_answer().is_none()), "a stray key answered the card");
+    // ↵ with the keyboard on the card allows it.
+    cx.update_window(window, |_, window, cx| {
+        tab.update(cx, |t, cx| window.focus(t.card_focus.handle(), cx));
+        window.render_frame(cx);
+        window.press("enter", cx);
+    })
+    .expect("the test window is open");
     cx.run_until_parked();
     tab.read_with(cx, |t, _| {
         assert_eq!(t.approval_answer(), Some(ApprovalAnswer::Run));
@@ -317,9 +331,9 @@ fn the_write_card_waits_alone_and_its_outcome_is_the_block_s_state(cx: &mut Test
 }
 
 /// The card says allowing doesn't commit (no tick: every write waits for
-/// COMMIT); ⌘↵ is Always allow writes.
+/// COMMIT); Always allow writes has no key, only its menu item.
 #[gpui_kit::test]
-fn the_card_says_the_write_waits_and_cmd_enter_always_allows(cx: &mut TestAppContext) {
+fn the_card_says_the_write_waits_and_always_allow_has_no_key(cx: &mut TestAppContext) {
     let (window, tab) = open_tab(cx);
     cx.update_window(window, |_, window, cx| {
         tab.update(cx, |t, cx| {
@@ -329,14 +343,107 @@ fn the_card_says_the_write_waits_and_cmd_enter_always_allows(cx: &mut TestAppCon
         });
         window.render_frame(cx);
         assert_eq!(window.find("approval-commit-words").label(), Some("Allow runs it. It commits when Claude Code sends COMMIT."));
+        // Not even with the keyboard on the card.
+        tab.update(cx, |t, cx| window.focus(t.card_focus.handle(), cx));
+        window.render_frame(cx);
+        window.press("secondary-enter", cx);
+        assert_eq!(tab.read(cx).approval_answer(), None, "⌘↵ answers nothing");
+        // The menu's item (a click).
         window.dispatch_action(Box::new(crate::CardAlwaysAllow), cx);
     })
     .expect("the test window is open");
     cx.run_until_parked();
     tab.read_with(cx, |t, _| {
-        assert!(matches!(t.approval_answer(), Some(ApprovalAnswer::RunAlways(_))), "⌘↵: Always allow writes");
+        assert!(matches!(t.approval_answer(), Some(ApprovalAnswer::RunAlways(_))), "the menu: Always allow writes");
         assert!(t.collab.pending_decided.as_deref().is_some_and(|d| d.starts_with("Always allowed · ")));
     });
+}
+
+/// A card that comes while the user types leaves their focus and words where
+/// they are and takes none of their keys; after a click on it, ↵ allows.
+#[gpui_kit::test]
+fn a_card_that_comes_mid_word_takes_no_key_until_clicked(cx: &mut TestAppContext) {
+    use gpui_kit::Focusable as _;
+    let (window, tab) = open_tab(cx);
+    cx.update_window(window, |_, window, cx| {
+        tab.update(cx, |t, cx| t.focus_prompt(window, cx));
+        window.render_frame(cx);
+        window.input("sel", cx);
+        tab.update(cx, |t, cx| {
+            t.ask_approval("delete from t where id = 9;", "r", None, ApprovalKind::Real { commits: false }, None, Some("Qa21Bot"), window, cx).expect("the card waits");
+        });
+        window.render_frame(cx);
+        assert!(tab.read(cx).editor.read(cx).focus_handle(cx).contains_focused(window, cx), "the focus stays in the prompt");
+        assert_eq!(tab.read(cx).input(cx), "sel", "and so do the words");
+        window.input("ect", cx);
+        for key in ["enter", "secondary-enter", "escape"] {
+            window.press(key, cx);
+            window.render_frame(cx);
+        }
+    })
+    .expect("the test window is open");
+    cx.run_until_parked();
+    assert!(tab.read_with(cx, |t, _| t.card_waits() && t.approval_answer().is_none()), "a key typed at the prompt answered the card");
+    cx.update_window(window, |_, window, cx| {
+        window.render_frame(cx);
+        window.click("approval-commit-words", cx);
+        window.render_frame(cx);
+        window.press("enter", cx);
+    })
+    .expect("the test window is open");
+    cx.run_until_parked();
+    assert_eq!(tab.read_with(cx, |t, _| t.approval_answer()), Some(ApprovalAnswer::Run));
+}
+
+/// Esc denies only with the keyboard on the card.
+#[gpui_kit::test]
+fn esc_denies_only_from_the_card(cx: &mut TestAppContext) {
+    let (window, tab) = open_tab(cx);
+    cx.update_window(window, |_, window, cx| {
+        tab.update(cx, |t, cx| {
+            t.ask_approval("delete from t where id = 9;", "r", None, ApprovalKind::Real { commits: false }, None, Some("Qa21Bot"), window, cx).expect("the card waits");
+        });
+        window.render_frame(cx);
+        window.click("approval-commit-words", cx);
+        window.render_frame(cx);
+        window.press("escape", cx);
+    })
+    .expect("the test window is open");
+    cx.run_until_parked();
+    assert_eq!(tab.read_with(cx, |t, _| t.approval_answer()), Some(ApprovalAnswer::DontRun));
+}
+
+/// An agent's statement put in the prompt runs on ↵ only once the user has
+/// clicked there, and is never put over words of theirs.
+#[gpui_kit::test]
+fn an_asked_statement_takes_no_enter_until_the_user_clicks(cx: &mut TestAppContext) {
+    let (window, tab) = open_tab(cx);
+    let sql = "update orders set status = 'paid' where id = 7;";
+    cx.update_window(window, |_, window, cx| {
+        tab.update(cx, |t, cx| t.focus_prompt(window, cx));
+        window.render_frame(cx);
+        window.input("sel", cx);
+        tab.update(cx, |t, cx| {
+            let refused = t.ask_to_run(sql, "Mark paid", "r", None, Some("Qa21Bot"), window, cx);
+            assert!(refused.is_err_and(|why| why.contains("unfinished input")), "never over the user's words");
+            assert_eq!(t.input(cx), "sel");
+            t.set_input("", window, cx);
+            t.ask_to_run(sql, "Mark paid", "r", None, Some("Qa21Bot"), window, cx).expect("the ask is in the prompt");
+        });
+        window.render_frame(cx);
+        // Unfinished now, so a ↵ that counted would break the line.
+        window.input(" and", cx);
+        let typed = tab.read(cx).input(cx);
+        window.press("enter", cx);
+        window.render_frame(cx);
+        assert_eq!(tab.read(cx).input(cx), typed, "the first ↵ does nothing");
+        window.click("terminal-prompt-line", cx);
+        window.render_frame(cx);
+        window.press("enter", cx);
+        window.render_frame(cx);
+        assert_ne!(tab.read(cx).input(cx), typed, "after the click it is theirs");
+    })
+    .expect("the test window is open");
 }
 
 /// A lab.cart_lines-shaped result: `rows` rows of 12 columns (ids,

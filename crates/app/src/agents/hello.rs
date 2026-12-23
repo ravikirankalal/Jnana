@@ -11,6 +11,7 @@ use std::os::unix::net::UnixStream;
 use gpui_kit::component::button::{Button, ButtonVariants as _};
 use gpui_kit::component::dialog::DialogFooter;
 use gpui_kit::component::{ActiveTheme as _, WindowExt as _, h_flex, v_flex};
+use gpui_kit::prelude::FluentBuilder as _;
 use gpui_kit::{App, Global, IntoElement, ParentElement as _, SharedString, Styled as _, Window, div, rems};
 use jnana_db::AllowedClient;
 use jnana_ui::AppPrefs;
@@ -86,6 +87,10 @@ fn ask_to_allow(name: String, path: String, peer: &HelloPeer, t: &Target, cx: &m
             if in_front {
                 return asks::needs_error("dialog_open", format!("A dialog is open in Jnana. Once the user closes it, call again and Jnana asks them to allow {name}."));
             }
+            // A dialog takes the keyboard: never from a user who is typing.
+            if t.window.update(cx, |_, window, cx| crate::typing::user_typing(window, cx)).unwrap_or(false) {
+                return asks::needs_error("user_typing", format!("The user is typing in Jnana. Call again and Jnana asks them to allow {name} once they pause."));
+            }
             cx.default_global::<asks::Asks>().start(&key);
             let shown = t.window.update(cx, |_, window, cx| approval_dialog(name.clone(), path, shown_as, key.clone(), window, cx));
             if shown.is_err() {
@@ -157,13 +162,18 @@ fn approval_dialog(name: String, path: String, shown_as: ShownAs, key: String, w
     let what: SharedString = words.what.into();
     let program_name: SharedString = format!("{} · ", words.program_name).into();
     let program: SharedString = if path.is_empty() { "Jnana couldn't read which program this is".into() } else { path.clone().into() };
-    window.open_dialog(cx, move |dialog, _, cx| {
+    // ↵ answers only on the button the user put the keyboard on (the dialog
+    // may land in someone's typing).
+    let (allow_key, deny_key) = (cx.focus_handle(), cx.focus_handle());
+    window.open_dialog(cx, move |dialog, window, cx| {
+        let enter_allows = allow_key.is_focused(window);
+        let (allow_focus, deny_focus) = (allow_key.clone(), deny_key.clone());
         // Each way of answering records once: a button, Esc or ↵.
         let record = |allow: bool| {
             let (key, name, path) = (key.clone(), name.clone(), path.clone());
             move |cx: &mut App| answer_client(allow, &key, &name, &path, cx)
         };
-        let (no, yes, no_key, yes_key) = (record(false), record(true), record(false), record(true));
+        let (no, yes, no_key, yes_key, enter_no) = (record(false), record(true), record(false), record(true), record(false));
         let theme = cx.theme();
         // Only its buttons and keys close it: the agent waits for an answer.
         dialog
@@ -175,9 +185,16 @@ fn approval_dialog(name: String, path: String, shown_as: ShownAs, key: String, w
                 no_key(cx);
                 true
             })
-            .on_ok(move |_, _, cx| {
-                yes_key(cx);
-                true
+            .on_ok(move |_, window, cx| {
+                if allow_focus.is_focused(window) {
+                    yes_key(cx);
+                    true
+                } else if deny_focus.is_focused(window) {
+                    enter_no(cx);
+                    true
+                } else {
+                    false
+                }
             })
             .title(h_flex().items_center().gap_2().child(title.clone()).child(jnana_ui::InfoMark::new("agent-allow-info", info.clone())))
             .child(
@@ -197,11 +214,11 @@ fn approval_dialog(name: String, path: String, shown_as: ShownAs, key: String, w
                 DialogFooter::new()
                     .w_full()
                     .child(div().flex_1())
-                    .child(Button::new("agent-deny").outline().label("Don’t allow").child(key_hint("Esc")).on_click(move |_, window, cx| {
+                    .child(Button::new("agent-deny").outline().label("Don’t allow").child(key_hint("Esc")).track_focus(&deny_key).on_click(move |_, window, cx| {
                         window.close_dialog(cx);
                         no(cx);
                     }))
-                    .child(Button::new("agent-allow").primary().label("Allow").child(key_hint("↵")).on_click(move |_, window, cx| {
+                    .child(Button::new("agent-allow").primary().label("Allow").when(enter_allows, |b| b.child(key_hint("↵"))).track_focus(&allow_key).on_click(move |_, window, cx| {
                         window.close_dialog(cx);
                         yes(cx);
                     })),

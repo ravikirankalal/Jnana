@@ -62,6 +62,16 @@ pub(super) fn deciding(t: &Target, cx: &mut AsyncApp) -> Option<Deciding> {
     cx.update_window(t.window, |_, window, cx| crate::Workspace::user_is_deciding(&ws, window, cx)).ok().flatten()
 }
 
+/// What holds `tool` now: what the user is deciding, or, for a call that
+/// opens a dialog (`table_review`), the user typing: a dialog takes the
+/// keyboard, so it waits for a pause.
+fn in_the_way(tool: &str, t: &Target, cx: &mut AsyncApp) -> Option<Deciding> {
+    deciding(t, cx).or_else(|| {
+        let typing = tool == "table_review" && cx.update_window(t.window, |_, window, cx| crate::typing::user_typing(window, cx)).unwrap_or(false);
+        typing.then(|| Deciding { what: "the user is typing".into(), waiting: "Waiting for you to pause typing".into() })
+    })
+}
+
 /// How a call came through the hold.
 #[derive(Debug, Clone, PartialEq)]
 pub(super) enum Hold {
@@ -102,7 +112,7 @@ pub(super) async fn hold(client: ClientId, tool: &str, args: &Value, t: &Target,
     if !holds(tool) {
         return Hold::Free;
     }
-    let Some(first) = deciding(t, cx) else { return Hold::Free };
+    let Some(first) = in_the_way(tool, t, cx) else { return Hold::Free };
     let wait = hold_wait(tool, args);
     let mut connections = cx.update(|cx| connections_of(client, args, cx));
     // Run 10: with no connection of its own (no argument, no terminal
@@ -130,7 +140,7 @@ pub(super) async fn hold(client: ClientId, tool: &str, args: &Value, t: &Target,
     log::debug!("hold: {tool} held ({}), wait {} ms", first.what, wait.as_millis());
     let clock = cx.background_executor().clone();
     let begun = clock.now();
-    let outcome = held(first, wait, |cx| deciding(t, cx), |d, cx| show(d, cx), cx).await;
+    let outcome = held(first, wait, |cx| in_the_way(tool, t, cx), |d, cx| show(d, cx), cx).await;
     let ms = clock.now().duration_since(begun).as_millis() as u64;
     log::debug!("hold: {tool} {} after {ms} ms", if outcome.is_some() { "answered user_deciding" } else { "goes on" });
     let for_what = shown.as_deref().map(|w| w.strip_prefix("Waiting for ").unwrap_or(w).to_string()).unwrap_or_default();

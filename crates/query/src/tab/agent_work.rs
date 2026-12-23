@@ -8,7 +8,8 @@
 //!   sidebar opens, with the agent's strip; its rows and columns once the
 //!   table query has shown them.
 //! - **The delete card** (`delete_file`, F7): "RaviBot wants to delete
-//!   reports/old_totals.sql", Don't delete (focused; Esc) and Delete. It
+//!   reports/old_totals.sql", Don't delete and Delete; no key and no focus
+//!   until the user puts it on the card (then Esc is Don't delete). It
 //!   asks like a write; Always allow never covers it (the app never
 //!   answers it). Delete moves the file to the system Trash.
 //! - **A code run's step on the strip**: "Code run c20, step 3: …" with the
@@ -210,6 +211,8 @@ pub(crate) struct DeleteAsk {
     reason: String,
     path: PathBuf,
     focus: FocusHandle,
+    /// The card itself: its keys work only with the keyboard on it.
+    card: jnana_ui::CardKeys,
     /// Delete was chosen; the move to the Trash is under way.
     deleting: bool,
     on_answer: Option<OnAnswer>,
@@ -443,11 +446,11 @@ impl QueryTab {
         )
     }
 
-    /// Whether Esc now answers the delete card (Don't delete): the card's
-    /// Don't delete or the tab's editor has the keyboard. Not from a popover
-    /// or any other overlay, which Esc closes instead.
+    /// Whether Esc now answers the delete card (Don't delete): only with
+    /// the keyboard on the card. An Esc from the editor, a popover or any
+    /// other overlay was meant for that.
     pub(super) fn delete_esc_answers(&self, window: &Window, cx: &App) -> bool {
-        self.delete_ask.as_ref().is_some_and(|ask| ask.focus.is_focused(window) || self.editor.focus_handle(cx).is_focused(window))
+        self.delete_ask.as_ref().is_some_and(|ask| ask.card.has_focus(window, cx) || ask.focus.is_focused(window))
     }
 
     /// The agent was renamed: an open delete card asks in its new name
@@ -485,7 +488,8 @@ impl QueryTab {
     /// Asks the user, in this tab, whether `agent` may delete its file
     /// (`delete_file`): the card "RaviBot wants to delete
     /// reports/old_totals.sql" (`shown`: the path as the user reads it),
-    /// the agent's `reason`, Don't delete (focused; Esc) and Delete.
+    /// the agent's `reason`, Don't delete and Delete. The card takes no
+    /// key and moves no focus until the user puts it there (a click, or Tab).
     /// Refused, nothing asked, when the file has unsaved changes or the
     /// user is typing in it. `on_answer` gets the answer once (never for
     /// a tab closed while it asks: the app counts that as no answer);
@@ -510,14 +514,13 @@ impl QueryTab {
             return Err(DeleteRefusal::UserTyping);
         }
         let focus = cx.focus_handle();
-        // Don't delete holds the keyboard: Return never deletes.
-        focus.focus(window, cx);
         self.delete_ask = Some(DeleteAsk {
             agent: agent.to_string(),
             shown: shown.to_string(),
             reason: reason.to_string(),
             path,
             focus,
+            card: jnana_ui::CardKeys::new(cx),
             deleting: false,
             on_answer: Some(Box::new(on_answer)),
         });
@@ -596,7 +599,8 @@ impl QueryTab {
         let deleting = ask.deleting;
         let reason = (!ask.reason.trim().is_empty()).then(|| text_line("query-delete-why", format!("Why: {}", ask.reason.trim())));
         Some(
-            v_flex()
+            ask.card
+                .hold(v_flex(), |_, _, _| {})
                 .id("query-delete-card")
                 .test_support()
                 .flex_none()

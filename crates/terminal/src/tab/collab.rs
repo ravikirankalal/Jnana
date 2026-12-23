@@ -147,6 +147,12 @@ pub(crate) struct Collab {
     /// A card was answered or ended: the prompt comes back, and takes the
     /// focus back if the tab had it (render does it, with the window).
     pub refocus_prompt: bool,
+    /// The write card came while the user's focus or text was in the prompt:
+    /// the prompt stays shown under the card, as they left it.
+    pub prompt_kept: bool,
+    /// The user clicked the prompt or the Run box since the ask came: only
+    /// then does ↵ in the prompt run it.
+    pub ask_armed: bool,
     /// The code-run step an approved statement was asked in, with its step
     /// number: its run keeps the "cN · step M" tag even when the code run
     /// ended while the card waited (QA pass 2).
@@ -566,9 +572,11 @@ impl TerminalTab {
 
     /// Puts `sql` in the user's prompt, its name above it as `-- jnana:
     /// <name>` (board TerminalAsk), with the agent's request above that.
-    /// What the user had typed goes to ↑ first. The prompt keeps focus where
-    /// it is: the agent brings Jnana to the front if it needs to. Run with
-    /// the name line unchanged, the name stays the agent's; edited, it is
+    /// Never over the user's unfinished input: a prompt holding any refuses
+    /// the ask. The prompt keeps focus where it is (the agent brings Jnana
+    /// to the front if it needs to), and ↵ there runs nothing until the
+    /// user has clicked the prompt or the Run box. Run with the name line
+    /// unchanged, the name stays the agent's; edited, it is
     /// the user's; deleted, Jnana names it.
     /// `guest`: the agent asking in your own terminal (board AN7: the Run
     /// box says its name; no `set_agent`).
@@ -580,10 +588,10 @@ impl TerminalTab {
         if self.collab.ask.is_some() {
             return Err("the user hasn't answered your last ask yet: call ask_to_run again with the same sql to keep waiting for it".into());
         }
-        let typed = self.input(cx);
-        if !typed.trim().is_empty() {
-            self.recall.push(&typed);
+        if !self.input(cx).trim().is_empty() {
+            return Err("the user has unfinished input in that prompt, so nothing was put there: ask again once it is empty".into());
         }
+        self.collab.ask_armed = false;
         self.collab.last_ask = None;
         self.collab.last_ask_for = None;
         let name = crate::names::clean(name);
@@ -638,7 +646,21 @@ impl TerminalTab {
         self.collab.take_ask_outcome()
     }
 
-    /// Run (⌘↵ or the card's button) or Don't run.
+    /// Whether an ask's statement sits in the prompt and the user hasn't put
+    /// the keyboard on it: ↵ there must not run it.
+    pub(super) fn ask_unarmed(&self, window: &Window, cx: &App) -> bool {
+        self.collab.ask.is_some() && !self.collab.ask_armed && !self.card_focus.has_focus(window, cx)
+    }
+
+    /// The user clicked the prompt or the Run box (`true`), or elsewhere.
+    pub(super) fn arm_ask(&mut self, armed: bool, cx: &mut Context<Self>) {
+        if self.collab.ask.is_some() && self.collab.ask_armed != armed {
+            self.collab.ask_armed = armed;
+            cx.notify();
+        }
+    }
+
+    /// Run (the Run box's button, or ↵ on it) or Don't run.
     pub fn answer_ask(&mut self, run: bool, window: &mut Window, cx: &mut Context<Self>) {
         if self.collab.ask.is_none() {
             return;

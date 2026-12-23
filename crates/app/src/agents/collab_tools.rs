@@ -13,7 +13,7 @@ use jnana_terminal::{AskOutcome, RunBy, TerminalTab};
 use jnana_ui::AppPrefs;
 use serde_json::{Value, json};
 
-use super::errors::{AgentError, bad_args, tab_refusal, window_gone};
+use super::errors::{AgentError, bad_args, busy, tab_refusal, window_gone};
 use super::tools::{Res, own_terminal, show_tab, sleep, str_arg};
 use super::{ClientId, Hub, Target};
 use crate::agent_steps::{AgentState, AgentSteps, Entry};
@@ -583,7 +583,7 @@ pub(super) fn ask_target(client: ClientId, args: &Value, t: &Target, cx: &mut As
 }
 
 /// Puts a statement in the user's prompt with the agent's request, under
-/// it the box with Run ↵ (board AN7); waits for Run. Nobody ran it by the
+/// it the box with Run (board AN7); waits for Run. Nobody ran it by the
 /// end of the wait: the box goes and the agent hears not_run, no_answer
 /// (AN9), never "waiting".
 async fn ask_to_run(client: ClientId, args: &Value, t: &Target, cx: &mut AsyncApp) -> Res {
@@ -625,6 +625,10 @@ async fn ask_to_run(client: ClientId, args: &Value, t: &Target, cx: &mut AsyncAp
             found
         }
         None => {
+            // Never over the user's words: said before any step is listed.
+            if cx.update(|cx| tab.read(cx).ask().is_none() && !tab.read(cx).input(cx).trim().is_empty()) {
+                return Err(busy("the user has unfinished input in that prompt, so nothing was put there: call again once it is empty, or ask them in your own chat"));
+            }
             let (step, ix) = begin_step(&tab, RunBy::Assisted, &sql, &reason, waiting, cx);
             super::record::claim_tab(args, &tab, ix, cx);
             name_step(&tab, ix, super::tools::step_name(&names), Some(sql.clone()), Some("waiting"), cx);

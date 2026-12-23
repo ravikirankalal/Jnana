@@ -500,6 +500,7 @@ impl Workspace {
     }
 
     pub fn new(window: &mut Window, cx: &mut Context<Self>) -> Self {
+        crate::typing::watch(cx);
         let explorer = cx.new(|cx| Explorer::new(window, cx));
         let inspector = cx.new(|cx| Inspector::new(window, cx));
         let scripts_view = cx.new(|cx| ScriptsView::new(window, cx));

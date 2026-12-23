@@ -14,6 +14,7 @@ mod agent_page;
 mod agent_prefs;
 #[cfg(unix)]
 mod agent_state;
+mod agent_keys;
 #[cfg(unix)]
 mod agent_stop;
 #[cfg(unix)]

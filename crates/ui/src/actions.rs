@@ -267,6 +267,9 @@ pub(crate) fn bind_keys(cx: &mut App) {
         // Outside a tab (the status bar's popover has focus): Esc closes the
         // topmost surface the window shows.
         key_binding("escape", Box::new(CancelRun), Some("Workspace"), cx),
+        // Only with the keyboard on a waiting card (`card_keys`). Always
+        // allow has no key.
+        key_binding("enter", Box::new(crate::CardAllow), Some(crate::CARD_CONTEXT), cx),
         // ⌘0 is the table query of a table tab (a no-op in regular tabs).
         key_binding("secondary-0", Box::new(RunTableQuery), Some(QUERY_CONTEXT), cx),
         // Phase 22 (decision 13): a table tab has no editor, so ⌘↵ re-runs

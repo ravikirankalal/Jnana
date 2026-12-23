@@ -13,7 +13,7 @@ use gpui_kit::component::input::{Input, InputState};
 use gpui_kit::component::{ActiveTheme as _, Disableable as _, Sizable as _, h_flex, v_flex};
 use gpui_kit::prelude::FluentBuilder as _;
 use gpui_kit::{
-    AnyElement, App, AppContext as _, Context, Entity, FontWeight, InteractiveElement as _, MouseButton, IntoElement as _, ParentElement as _, Pixels,
+    AnyElement, App, AppContext as _, Context, Entity, FontWeight, InteractiveElement as _, IntoElement as _, ParentElement as _, Pixels,
     StatefulInteractiveElement as _, Styled as _, Window, div, rems,
 };
 use jnana_db::console::{FileOp, Step};
@@ -322,10 +322,11 @@ impl TerminalTab {
             cx.new(|cx| InputState::new(window, cx).placeholder(placeholder))
         });
         if let Some(typed) = &typed {
+            // The user clicks into it: a card never takes the keyboard.
             cx.observe(typed, |_, _, cx| cx.notify()).detach();
-            // The name goes here, not into the prompt.
-            typed.update(cx, |s, cx| s.focus(window, cx));
         }
+        // Where the user's keyboard and words are, they stay.
+        self.collab.prompt_kept = self.prompt_focused(window, cx) || !self.input(cx).is_empty();
         // Shown whole: the card asks about it now.
         self.collab.line = Some(AgentLine::new(text.trim_end().to_string(), None));
         self.collab.approval = Some(Approval {
@@ -338,12 +339,9 @@ impl TerminalTab {
             reason: reason.trim().to_string(),
         });
         self.collab.approval_answer = None;
-        // While the card waits the prompt line is hidden (WC, AN): the keys
-        // go to the card (↵ Allow, ⌘↵ Always allow writes, Esc Deny), so a
-        // focused prompt hands its focus to the tab.
-        if typed.is_none() && self.prompt_focused(window, cx) {
-            window.focus(&self.focus, cx);
-        }
+        // The card takes no key until the user puts the keyboard on it (a
+        // click, or Tab to one of its buttons): then ↵ allows and Esc
+        // denies. Always allow has no key.
         self.follow(cx);
         cx.notify();
         Ok(())
@@ -374,9 +372,20 @@ impl TerminalTab {
         self.editor.read(cx).focus_handle(cx).contains_focused(window, cx)
     }
 
-    /// ↵ while a card waits: Allow on the write card, Run on the Run box.
+    /// Whether ↵ is the card's: the keyboard is on the card itself (or in
+    /// its name field), not on one of its buttons, which answers for itself.
+    fn card_has_enter(&self, window: &Window, cx: &App) -> bool {
+        use gpui_kit::Focusable as _;
+        let typing_name = self.collab.approval.as_ref().and_then(|a| a.typed.as_ref()).is_some_and(|t| t.read(cx).focus_handle(cx).is_focused(window));
+        self.card_focus.is_focused(window) || typing_name
+    }
+
+    /// ↵ on a waiting card: Allow on the write card, Run on the Run box.
     pub(super) fn on_card_allow(&mut self, _: &crate::CardAllow, window: &mut Window, cx: &mut Context<Self>) {
-        if self.collab.approval.is_some() {
+        if !self.card_has_enter(window, cx) {
+            // A focused button's own ↵.
+            cx.propagate();
+        } else if self.collab.approval.is_some() {
             self.answer_approval(true, cx);
         } else if self.collab.ask.is_some() {
             self.answer_ask(true, window, cx);
@@ -385,8 +394,7 @@ impl TerminalTab {
         }
     }
 
-    /// ⌘↵ while the write card waits: Always allow writes (its ▾ menu).
-    /// Elsewhere it is the usual ⌘↵.
+    /// The card's ▾ menu's "Always allow writes": a click only, no key.
     pub(super) fn on_card_always(&mut self, _: &crate::CardAlwaysAllow, _: &mut Window, cx: &mut Context<Self>) {
         if self.collab.approval.is_some() {
             self.answer_always(cx);
@@ -542,7 +550,9 @@ impl TerminalTab {
     }
 
     fn can_run_approved(&self, cx: &App) -> bool {
-        if self.approval_held(cx) {
+        // A statement of the user's running here (their prompt stayed under
+        // the card): the session runs one at a time.
+        if self.approval_held(cx) || self.running.is_some() {
             return false;
         }
         match self.collab.approval.as_ref() {
@@ -759,9 +769,18 @@ impl TerminalTab {
         Some(held_title(sent, self.approval_name(), sql))
     }
 
+    /// Makes `card` a place the keyboard can be put ([`jnana_ui::CardKeys`]):
+    /// a click there also lets ↵ in the prompt run a waiting ask.
+    fn card_keys(&self, card: gpui_kit::Div, cx: &Context<Self>) -> gpui_kit::Div {
+        self.card_focus.hold(card, cx.listener(|this, _, _, cx| this.arm_ask(true, cx)))
+    }
+
     /// The card under the agent's line.
-    pub(super) fn render_approval(&self, cx: &Context<Self>) -> Option<AnyElement> {
+    pub(super) fn render_approval(&self, window: &Window, cx: &Context<Self>) -> Option<AnyElement> {
         let a = self.collab.approval.as_ref()?;
+        // Each key's hint shows only while the key works.
+        let esc_works = self.card_focus.has_focus(window, cx);
+        let enter_works = self.card_has_enter(window, cx);
         let name = self.card_agent_shown()?;
         let theme = cx.theme();
         let connection = a.confirm_name.clone().unwrap_or_else(|| self.connection_name(cx));
@@ -809,18 +828,18 @@ impl TerminalTab {
         // Board WC (crisp): one line, the agent's reason (truncated); why it
         // waits while your transaction holds it.
         let foot = if held { foot_line(held, &name, false) } else { a.reason.clone() };
-        // 16 Dec (the user's call): Deny (Esc), then one kit DropdownButton,
-        // Allow (↵) with ▾ "Always allow writes ⌘↵". Deny keeps its red
-        // outline; Allow is the write colour.
+        // 16 Dec (the user's call): Deny, then one kit DropdownButton, Allow
+        // with ▾ "Always allow writes" (no key). Deny keeps its red outline;
+        // Allow is the write colour.
         let deny = Button::new("approval-decline")
             .outline()
             .small()
             .label(DENY)
-            .child(key_hint("Esc"))
+            .when(esc_works, |b| b.child(key_hint("Esc")))
             .text_color(theme.danger)
             .border_color(theme.danger.opacity(0.6))
             .on_click(cx.listener(|this, _, _, cx| this.answer_approval(false, cx)));
-        let run = Button::new("approval-run").small().label(button).child(key_hint("↵")).disabled(!ok);
+        let run = Button::new("approval-run").small().label(button).when(enter_works, |b| b.child(key_hint("↵"))).disabled(!ok);
         let run = run.custom(write_variant(color, cx)).when(ok, |b| b.bg(color));
         let run = run.on_click(cx.listener(|this, _, _, cx| this.answer_approval(true, cx)));
         let allow: AnyElement = match always_kind {
@@ -842,12 +861,9 @@ impl TerminalTab {
         };
         let footer = card_footer(foot, line, theme).child(deny).child(allow);
         Some(
-            h_flex()
+            self.card_keys(h_flex(), cx)
                 .id("terminal-approval")
                 .test_support()
-                // A click in the card stays in it (the transcript's click
-                // focuses the prompt).
-                .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
                 .items_start()
                 .gap_3()
                 .px_4()
@@ -868,10 +884,13 @@ impl TerminalTab {
     /// The Run box (board AN7): ask_to_run's request, under the statement
     /// in your prompt, in the write card's own box: the "Run" tag, "{agent}
     /// asks you to run this", your Autocommit tick at the row's end (it is
-    /// your run), the reason, and Run ↵ alone (Esc does nothing; leaving it
-    /// is the no). Gone once it is run or its wait ends.
-    pub(super) fn render_run_box(&self, cx: &Context<Self>) -> Option<AnyElement> {
+    /// your run), the reason, and Run alone (Esc does nothing; leaving it
+    /// is the no). ↵ runs it only once the user has clicked the box or the
+    /// prompt, and only then does the button say ↵. Gone once it is run or
+    /// its wait ends.
+    pub(super) fn render_run_box(&self, window: &Window, cx: &Context<Self>) -> Option<AnyElement> {
         let ask = self.ask()?;
+        let enter_works = !self.ask_unarmed(window, cx);
         let name = self.agent_display_name().or_else(|| ask.guest.as_deref().map(|g| self.shown_agent_name(g)))?;
         let theme = cx.theme();
         let color = PromptKind::Write.color(cx);
@@ -881,16 +900,15 @@ impl TerminalTab {
         let run = Button::new("ask-run")
             .small()
             .label("Run")
-            .child(key_hint("↵"))
+            .when(enter_works, |b| b.child(key_hint("↵")))
             .custom(write_variant(color, cx))
             .bg(color)
             .on_click(cx.listener(|this, _, window, cx| this.answer_ask(true, window, cx)));
         let footer = card_footer(ask.reason.clone(), line, theme).child(run);
         Some(
-            h_flex()
+            self.card_keys(h_flex(), cx)
                 .id("terminal-run-box")
                 .test_support()
-                .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
                 .items_start()
                 .gap_3()
                 .px_4()

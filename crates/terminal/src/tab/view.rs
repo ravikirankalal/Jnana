@@ -1180,6 +1180,7 @@ impl TerminalTab {
         h_flex()
             .id("terminal-prompt-line")
             .test_support()
+            .on_mouse_down(gpui_kit::MouseButton::Left, cx.listener(|this, _, _, cx| this.arm_ask(true, cx)))
             .relative()
             .items_start()
             .gap_3()
@@ -1710,7 +1711,10 @@ impl TerminalTab {
         self.ensure_ticking(cx);
         // A card was answered or ended: the prompt is back, with the keys if
         // the tab had them.
-        if std::mem::take(&mut self.collab.refocus_prompt) && self.collab.approval.is_none() && self.focus.is_focused(window) {
+        if std::mem::take(&mut self.collab.refocus_prompt)
+            && self.collab.approval.is_none()
+            && (self.focus.is_focused(window) || self.card_focus.has_focus(window, cx))
+        {
             cx.defer_in(window, |this, window, cx| this.focus_prompt(window, cx));
         }
         let (gate_block, mut gate) = match self.render_gate(cx) {
@@ -1784,15 +1788,16 @@ impl TerminalTab {
             transcript.push(h_flex().gap_3().px_4().pb_3().when(!self.narrow(), |d| d.child(margin_column(&theme))).child(div().flex_1().min_w_0().child(gate)).into_any_element());
         }
         transcript.extend(self.render_agent_line(line_h, cx));
-        transcript.extend(self.render_approval(cx));
+        transcript.extend(self.render_approval(window, cx));
         // Boards WC, AN (the user, 16 Dec): while the write card waits the
-        // terminal ends at it, the prompt line hidden; the Run box sits
-        // under the prompt that holds its statement. Once a card is
+        // terminal ends at it, the prompt line hidden, unless the user was at
+        // the prompt when it came (their keys and words stay there); the Run
+        // box sits under the prompt that holds its statement. Once a card is
         // answered or ends it goes, and the prompt is back.
-        if self.collab.approval.is_none() {
+        if self.collab.approval.is_none() || self.collab.prompt_kept {
             transcript.push(self.render_prompt_line(txn_lines.open.or_else(|| (!self.line_now(cx).is_idle()).then_some((txn_lines.next, block::LineTone::Open))), cx));
         }
-        transcript.extend(self.render_run_box(cx));
+        transcript.extend(self.render_run_box(window, cx));
         // Why ↵ didn't run while not connected, under the prompt, in the
         // opening lines' indent.
         if let Some(note) = self.render_offline_note(cx) {
@@ -1808,11 +1813,12 @@ impl TerminalTab {
         }
         let copy_menu = self.copy_menu.as_ref().map(|(menu, at, _)| deferred(anchored().position(*at).child(menu.clone())).with_priority(1));
         let search = self.search.as_ref().map(|(s, _)| s.clone());
-        // While a card waits its keys (↵, ⌘↵) outrank the tab's own.
-        let context = if self.card_waits() { format!("{} {}", crate::CONTEXT, crate::CARD_CONTEXT) } else { crate::CONTEXT.to_string() };
         v_flex()
-            .key_context(context.as_str())
+            .key_context(crate::CONTEXT)
             .track_focus(&self.focus)
+            // A click elsewhere takes the keyboard's claim off an ask (the
+            // prompt's and the Run box's own handlers give it back).
+            .capture_any_mouse_down(cx.listener(|this, _, _, cx| this.arm_ask(false, cx)))
             .on_action(cx.listener(Self::on_card_allow))
             .on_action(cx.listener(Self::on_card_always))
             .on_action(cx.listener(Self::on_submit))

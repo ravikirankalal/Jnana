@@ -181,6 +181,11 @@ fn a_failed_apply_is_told_and_kept(cx: &mut TestAppContext) {
     let controls = tab.read_with(cx, |t, _| t.results_controls().clone());
     call(&ui, cx, &tab, "table_edit", json!({ "cells": [{ "row": 0, "column": "name", "value": "x" }] }));
     let review = reviewing(&ui, cx, &tab);
+    // A ↵ meant for something else neither applies nor closes Review.
+    ui.press(cx, "enter");
+    cx.run_until_parked();
+    ui.look(cx, |w, _| assert!(w.try_find("review-apply").is_some(), "Review is still open"));
+    assert!(controls.read_with(cx, |c, _| c.agent_reviewing()));
     cx.update(|cx| controls.update(cx, |c, cx| c.fail_apply_for_test("ERROR 22P02: invalid input syntax", cx)));
     let out = finish(&ui, cx, review);
     assert_eq!(out["status"], "apply_failed", "{out}");
@@ -275,6 +280,54 @@ fn a_refusal_says_how_to_go_on(cx: &mut TestAppContext) {
     let out = finish(&ui, cx, task);
     assert!(out.to_string().contains("open_table { table, connection }"), "{out}");
     drop(tab);
+}
+
+/// A Review is a dialog, so an agent's waits while the user types.
+#[gpui_kit::test]
+fn review_waits_while_the_user_types(cx: &mut TestAppContext) {
+    let ui = boot(cx);
+    let tab = setup(&ui, cx);
+    let controls = tab.read_with(cx, |t, _| t.results_controls().clone());
+    call(&ui, cx, &tab, "table_edit", json!({ "cells": [{ "row": 0, "column": "name", "value": "x" }] }));
+    ui.act(cx, |window, cx| controls.update(cx, |c, cx| c.begin_typing_for_test(1, 1, window, cx)));
+    cx.run_until_parked();
+    ui.press(cx, "z");
+    let out = call(&ui, cx, &tab, "table_review", json!({ "wait_ms": 500 }));
+    assert_eq!(out["status"], "needs_user", "{out}");
+    assert!(out["open"].as_str().is_some_and(|w| w.contains("typing")), "{out}");
+    assert!(!controls.read_with(cx, |c, _| c.agent_reviewing()), "no dialog over their typing");
+}
+
+/// Typing in a cell: an agent's terminal opens behind, and its card is
+/// answered by no key pressed in the grid.
+#[gpui_kit::test]
+fn a_cell_being_typed_in_keeps_the_keyboard(cx: &mut TestAppContext) {
+    let ui = boot(cx);
+    let tab = setup(&ui, cx);
+    let controls = tab.read_with(cx, |t, _| t.results_controls().clone());
+    ui.act(cx, |window, cx| controls.update(cx, |c, cx| c.begin_typing_for_test(1, 1, window, cx)));
+    cx.run_until_parked();
+    ui.press(cx, "z");
+    let workspace = ui.workspace.clone();
+    let mut opened = None;
+    ui.act(cx, |window, cx| {
+        opened = workspace.update(cx, |w, cx| w.open_agent_terminal_for_test(profile().id, AGENT, true, window, cx));
+    });
+    cx.run_until_parked();
+    assert!(controls.read_with(cx, |c, cx| c.agent_user_typing(cx)), "the cell is still being typed in");
+    assert_eq!(ui.workspace.read_with(cx, |w, _| w.front_terminal()), None);
+    let terminal = opened.expect("the agent's terminal");
+    ui.act(cx, |window, cx| {
+        terminal.update(cx, |t, cx| {
+            t.ask_approval("delete from orders where id = 4", "void order 4", Some(1), jnana_terminal::ApprovalKind::Real { commits: false }, None, None, window, cx)
+                .expect("the card waits");
+        });
+    });
+    for key in ["enter", "secondary-enter"] {
+        ui.press(cx, key);
+        cx.run_until_parked();
+    }
+    assert!(terminal.read_with(cx, |t, _| t.card_waits() && t.approval_answer().is_none()), "a key in the grid answered the card");
 }
 
 /// E7: an argument the tool doesn't take is named, and nothing runs.

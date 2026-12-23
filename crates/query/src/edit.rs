@@ -15,7 +15,7 @@ use gpui_kit::component::button::{Button, ButtonVariants as _};
 use gpui_kit::component::dialog::DialogFooter;
 use gpui_kit::component::{ActiveTheme as _, Disableable as _, Icon, Sizable as _, WindowExt as _, h_flex, v_flex};
 use gpui_kit::{
-    App, Context, Entity, EventEmitter, FontWeight, InteractiveElement as _, IntoElement, ParentElement as _, Render, SharedString,
+    App, Context, Entity, EventEmitter, FocusHandle, FontWeight, InteractiveElement as _, IntoElement, ParentElement as _, Render, SharedString,
     StatefulInteractiveElement as _, Styled as _,
     Window, div, prelude::FluentBuilder as _, px, rems,
 };
@@ -300,6 +300,9 @@ pub struct ReviewPanel {
     error: Option<SharedString>,
     /// The error is of a COMMIT whose outcome never came.
     unknown: bool,
+    /// Apply's and Cancel's focus: ↵ answers only on the one the user put
+    /// the keyboard on (set when the dialog opens).
+    keys: Option<(FocusHandle, FocusHandle)>,
     /// The SQL box's text width, measured each frame: long lines wrap to
     /// it with a hanging indent (ReviewBinds). Zero until first drawn.
     sql_width: std::rc::Rc<std::cell::Cell<gpui_kit::Pixels>>,
@@ -325,6 +328,7 @@ impl ReviewPanel {
             applying: false,
             error: None,
             unknown: false,
+            keys: None,
             sql_width: Default::default(),
         }
     }
@@ -623,6 +627,7 @@ impl Render for ReviewPanel {
                             .outline()
                             .label("Cancel")
                             .disabled(self.applying)
+                            .when_some(self.keys.clone(), |b, (_, cancel)| b.track_focus(&cancel))
                             .on_click(cx.listener(|_, _, window, cx| {
                                 cx.emit(ReviewEvent::Cancel);
                                 window.close_dialog(cx);
@@ -634,6 +639,7 @@ impl Render for ReviewPanel {
                             .label("Apply")
                             .loading(self.applying)
                             .disabled(!can_apply)
+                            .when_some(self.keys.clone(), |b, (apply, _)| b.track_focus(&apply))
                             .on_click(cx.listener(|_, _, _, cx| cx.emit(ReviewEvent::Apply))),
                     ),
             )
@@ -642,10 +648,30 @@ impl Render for ReviewPanel {
 
 /// Opens the Review dialog over `panel`.
 pub fn open_review(panel: Entity<ReviewPanel>, window: &mut Window, cx: &mut App) {
+    let (apply_key, cancel_key) = panel.update(cx, |p, cx| p.keys.get_or_insert_with(|| (cx.focus_handle(), cx.focus_handle())).clone());
     window.open_dialog(cx, move |dialog, _, _| {
         // 640 px, as the board's dialog.
         let cancelled = panel.clone();
+        let (apply_key, cancel_key, answered) = (apply_key.clone(), cancel_key.clone(), panel.clone());
         dialog
+            // ↵ never applies by itself (a dialog an agent opens may land in
+            // someone's typing): it answers only on the button the user put
+            // the keyboard on.
+            .on_ok(move |_, window, cx| {
+                if apply_key.is_focused(window) {
+                    answered.update(cx, |p, cx| {
+                        if !p.applying && p.bind_error().is_none() {
+                            cx.emit(ReviewEvent::Apply);
+                        }
+                    });
+                    false
+                } else if cancel_key.is_focused(window) {
+                    answered.update(cx, |_, cx| cx.emit(ReviewEvent::Cancel));
+                    true
+                } else {
+                    false
+                }
+            })
             .w(px(640.))
             .centered()
             .close_button(false)

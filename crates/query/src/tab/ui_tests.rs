@@ -577,6 +577,12 @@ fn the_delete_card_asks_and_esc_is_dont_delete(cx: &mut TestAppContext) {
     assert_eq!(tab.read_with(cx, |t, _| t.delete_asking().map(str::to_string)), Some("RaviBot".into()));
     assert!(cx.update(|window, cx| !tab.read(cx).delete_esc_answers_for_test(window, cx)));
     drop(elsewhere);
+    // Nor from the editor: the card took no focus, and an Esc typed there
+    // was not meant for it.
+    focus_editor(&tab, cx);
+    cx.dispatch_action(jnana_ui::actions::CancelRun);
+    cx.run_until_parked();
+    assert!(answers.borrow().is_empty(), "an Esc in the editor is not Don't delete: {:?}", answers.borrow());
     // A rename while the card asks: it asks in the new name.
     tab.update(cx, |t, cx| t.rename_agent_strip("OpsBot", cx));
     assert_eq!(tab.read_with(cx, |t, _| t.delete_asking().map(str::to_string)), Some("OpsBot".into()));

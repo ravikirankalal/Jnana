@@ -31,6 +31,12 @@ impl TerminalTab {
             cx.propagate();
             return;
         }
+        // An agent's statement is in the prompt and the keyboard wasn't put
+        // on it since: this ↵ was meant for something else. Not even a line
+        // break.
+        if self.ask_unarmed(window, cx) {
+            return;
+        }
         // Enter runs what is typed, never a suggestion (phase 13c).
         self.suggest_key(crate::suggest::Key::Enter, window, cx);
         self.clear_suggestions(cx);
@@ -234,8 +240,6 @@ impl TerminalTab {
             self.cancel_reset(cx);
         } else if self.confirm.is_some() {
             self.dismiss_confirm_by(ConfirmBy::Esc, cx);
-        } else if self.awaits_approval() {
-            self.answer_approval(false, cx);
         } else if self.collab.ask.is_some() {
             // Board AN7: Esc does nothing on the Run box (there is no
             // Don't run: leaving it is the no).
@@ -256,7 +260,9 @@ impl TerminalTab {
 
     /// What Esc closes before it may cancel a run: the block's copy menu,
     /// the find bar, a rename, the reset dialog, Jnana's question, the
-    /// write card (its Deny). Whether one was open (and is now closed).
+    /// write card (its Deny, only while the keyboard is on the card: an Esc
+    /// from elsewhere was meant for something else). Whether one was open
+    /// (and is now closed).
     pub(super) fn close_open_surface(&mut self, window: &mut Window, cx: &mut Context<Self>) -> bool {
         if self.copy_menu.take().is_some() || self.search.take().is_some() {
             self.focus_prompt(window, cx);
@@ -267,7 +273,7 @@ impl TerminalTab {
             self.cancel_reset(cx);
         } else if self.running.is_some() && self.confirm.is_some() {
             self.dismiss_confirm_by(ConfirmBy::Esc, cx);
-        } else if self.running.is_some() && self.awaits_approval() {
+        } else if self.collab.approval.is_some() && self.card_focus.has_focus(window, cx) {
             self.answer_approval(false, cx);
         } else {
             return false;
