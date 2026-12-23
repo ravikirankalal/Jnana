@@ -2585,7 +2585,6 @@ mod query_results {
         to_activity(&tab, &mut vcx);
         assert!(said(&mut vcx, format!("log-{seq}-grid")).contains("3 rows"), "Activity's grid has the rows as sent");
         assert!(header(&mut vcx, &format!("log-{seq}-grid"), 0).starts_with("Sort by id"), "and no sort");
-        assert_eq!(kept(&tab, &vcx, seq).1, 2, "Activity's grid reads the kept cells");
         let raw = raw_of(&tab, &mut vcx, seq);
         assert!(raw.find("Bo") < raw.find("Ada") && raw.contains("Bo") && !raw.contains("Cy"), "{raw}");
     }
@@ -2598,10 +2597,9 @@ mod query_results {
         let seq = ran(&tab, &mut vcx, ORDERS, PEOPLE);
         to_activity(&tab, &mut vcx);
         let log_grid = format!("log-{seq}-grid");
-        assert_eq!(kept(&tab, &vcx, seq).1, 3, "Activity, its grid and the result grid hold one copy");
         click_header(&tab, &mut vcx, &log_grid, 0);
         assert!(header(&mut vcx, &log_grid, 0).contains("sorted ascending"), "Activity's grid is sorted");
-        assert_eq!(kept(&tab, &vcx, seq), (cells_of(PEOPLE), 3), "a sort copies nothing");
+        assert_eq!(kept(&tab, &vcx, seq), (cells_of(PEOPLE), 2), "one copy still, held by Activity and the result grid");
 
         to_result(&tab, &mut vcx);
         assert!(header(&mut vcx, "results-grid", 0).starts_with("Sort by id"), "the result has no sort");
@@ -2614,7 +2612,7 @@ mod query_results {
         });
         settle(&tab, &mut vcx);
         assert_eq!(value(&tab, &vcx, 3, 1).as_deref(), Some("Cy"));
-        assert_eq!(kept(&tab, &vcx, seq), (cells_of(PEOPLE), 2), "Activity and its grid keep the old copy");
+        assert_eq!(kept(&tab, &vcx, seq), (cells_of(PEOPLE), 1), "Activity keeps the old copy");
         to_activity(&tab, &mut vcx);
         assert!(said(&mut vcx, log_grid.clone()).contains("3 rows"));
         assert!(header(&mut vcx, &log_grid, 0).contains("sorted ascending"), "Activity's own sort stayed");
@@ -2634,8 +2632,7 @@ mod query_results {
 
     /// Up to the 500 rows Activity keeps, the copy is shared; a longer
     /// result's first 500 are copied, so that keeping them doesn't keep it
-    /// all. A grid of Activity's that shows fewer than it keeps has its own
-    /// few.
+    /// all.
     #[gpui_kit::test]
     fn a_result_longer_than_activity_keeps_is_not_shared(cx: &mut TestAppContext) {
         let (tab, mut vcx) = file_tab(cx);
@@ -2649,16 +2646,6 @@ mod query_results {
 
         let whole = ran(&tab, &mut vcx, "select * from orders limit 500", &data[..500]);
         assert_eq!(kept(&tab, &vcx, whole).1, 2, "500 rows are shared");
-        to_activity(&tab, &mut vcx);
-        assert_eq!(kept(&tab, &vcx, whole).1, 2, "its grid shows five, a copy of those");
-        // As "Show all" does.
-        tab.update(&mut vcx, |t, cx| {
-            t.log.opened.insert(whole);
-            t.log.grids.remove(&whole);
-            cx.notify();
-        });
-        settle(&tab, &mut vcx);
-        assert_eq!(kept(&tab, &vcx, whole).1, 3, "showing all of them, it reads the kept cells");
     }
 
     /// Two rows of two columns, in front as the result of a run.

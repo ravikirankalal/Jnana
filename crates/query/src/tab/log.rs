@@ -68,7 +68,7 @@ pub(super) type TxnEndings = Rc<RefCell<HashMap<TxnId, TxnEnding>>>;
 pub(super) struct KeptResult {
     pub(super) columns: Vec<jnana_db::Column>,
     /// A result kept whole shares these with its result grid, copy on write
-    /// ([`crate::grid::ResultsGrid::kept_rows`]).
+    /// ([`crate::grid::ResultsGrid::first_rows`]).
     pub(super) cells: Arc<Vec<Option<Box<str>>>>,
     /// Rows the result had, kept or not.
     pub(super) total: usize,
@@ -491,7 +491,7 @@ impl QueryTab {
             if !self.log.kept_grids.insert(table.entity_id()) {
                 continue;
             }
-            let (columns, cells, total) = table.read(cx).delegate().kept_rows(KEPT_ROWS);
+            let (columns, cells, total) = table.read(cx).delegate().first_rows(KEPT_ROWS);
             let since = self.log.run_since;
             self.log.pending.push(Pending { since, sql: output.sql.clone(), rows: KeptResult { columns, cells, total } });
         }

@@ -11,6 +11,20 @@ yet; step 1 is measured next.
 - Measure, change, measure again. A change is applied only if it improves the
   performance.
 - Checked with thousands of results at least.
+- The goal is to keep the "lightning fast" promise, wherever the speed comes
+  from, and the fewer changes it takes, the better. So:
+  - Every step is judged by speed the user feels: rows to first draw, adding a
+    result with thousands held, opening and closing a tab, scroll, sort, find.
+    Memory saved counts only where it makes one of those faster or avoids a
+    real memory problem at `handwritten`. A smaller number alone does not
+    justify a step.
+  - Step 1 is the smallest change that works, and work stops there: no code for
+    steps 2, 3 or 4 until the baseline and step 1 are measured. If the
+    baseline shows these actions are already fast with 5,000 results held, the
+    right outcome may be step 1 alone, or nothing, and this file says so.
+  - After that, the slow number in the baseline with the smallest fix is taken
+    next, even if it is none of the four steps.
+  - Each step reports the lines and files it changed next to its gain.
 
 ## What is kept today
 
@@ -100,9 +114,10 @@ worse.
 
 ## The steps, each judged on its own
 
-1. One shared copy per result. First slice: Activity's kept rows, and the grid
-   it draws from them, point at the result grid's cells when the result has 500
-   rows or fewer. Table tabs and the Terminal are not in this slice.
+1. One shared copy per result. First slice: Activity's kept rows are the result
+   grid's cells when the result has 500 rows or fewer. The grid Activity draws
+   still copies the rows it shows (five until "Show all"), and table tabs'
+   other copies and the Terminal are not in this slice.
 2. Compact storage: one block of text per result with offsets, not an
    allocation per cell.
 3. Identical results of the same statement share one copy, on an exact match of

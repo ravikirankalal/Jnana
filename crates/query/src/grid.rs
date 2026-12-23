@@ -263,6 +263,18 @@ impl ResultsGrid {
         }
     }
 
+    /// The first `max` rows as the server sent them, their columns and how
+    /// many rows there are (a tab's Activity keeps these). A result of `max`
+    /// rows or fewer is not copied: the cells are this grid's own, shared
+    /// until it appends (copy on write). A longer one's first rows are
+    /// copied, so that keeping them doesn't keep all of it.
+    pub(crate) fn first_rows(&self, max: usize) -> (Vec<jnana_db::Column>, Arc<Vec<Option<Box<str>>>>, usize) {
+        let width = self.columns.len();
+        let total = if width == 0 { 0 } else { self.cells.len() / width };
+        let cells = if total <= max { self.cells.clone() } else { Arc::new(self.cells[..max * width].to_vec()) };
+        (self.columns.clone(), cells, total)
+    }
+
     /// A fetch into this grid completed at `at` (its stream ended, a page
     /// came in, a refresh replaced the rows, the same rows included).
     pub fn mark_loaded(&mut self, at: chrono::DateTime<chrono::Local>) {
