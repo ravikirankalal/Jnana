@@ -440,7 +440,14 @@ impl ResultsControls {
             self.connection = connection;
             self.meta = TableMeta::Unknown;
         }
-        if self.shown.as_ref().is_some_and(|s| s.table == table.downgrade()) {
+        // The grid is attached when its columns arrive, with no rows yet, and
+        // again when the run is over: whether the server has more is judged
+        // by the rows there now, not by the observer having seen them arrive.
+        let limit = if from_table && self.table.is_some() { self.applied.limit } else { self.query.limit };
+        if let Some(shown) = self.shown.as_mut().filter(|s| s.table == table.downgrade()) {
+            if !shown.paged {
+                shown.has_more = more_on_server(table.read(cx).delegate(), shown.from_table, limit);
+            }
             return;
         }
         let me = cx.entity().downgrade();
