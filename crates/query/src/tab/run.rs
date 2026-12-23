@@ -220,7 +220,8 @@ impl QueryTab {
         if kind == RunKind::Table {
             let Some(sql) = self.table.as_ref().map(|t| t.sql.to_string()) else { return };
             self.ran_range.clear(cx);
-            let req = self.run_request(cx);
+            // The table's own query, composed by Jnana: nobody typed it.
+            let req = RunRequest { table_read: true, ..self.run_request(cx) };
             self.launch(sql, 1, kind, None, connection, Some(lease), row_limit, req, window, cx);
             return;
         }

@@ -13,6 +13,9 @@ tokio::task_local! {
     /// Set while running statements Jnana generated for the user (the table
     /// query bar, paging, grid edits): they reach Activity but not History.
     pub(crate) static UNRECORDED: ();
+    /// Whether the current run is a table tab's own read
+    /// ([`gate::RunRequest::table_read`]).
+    pub(crate) static TABLE_READ: bool;
     /// The session epoch the gate approved the current run for: a statement
     /// of it is never sent on a later session.
     pub(crate) static APPROVED: Epoch;

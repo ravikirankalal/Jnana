@@ -1011,6 +1011,68 @@ fn live_table_query_and_edits() {
     });
 }
 
+/// A table tab's read on a confirm-commits connection goes alone (PostgreSQL)
+/// or with only its ROLLBACK (MySQL): no transaction is left open, a later
+/// read sees others' commits, and the same request from typed text keeps the
+/// wrapper.
+#[test]
+fn live_table_reads_skip_the_read_only_wrapper() {
+    if !enabled() {
+        return;
+    }
+    block_on(async {
+        for engine in [Engine::Postgres, Engine::MySql] {
+            let admin = step("connect", Connection::open(profile(engine), ActivityLog::default())).await.expect("connect");
+            scratch(&admin, engine, "jnana_tr").await;
+            let mut p = profile(engine);
+            p.confirm_commits = true;
+            let log = ActivityLog::default();
+            let conn = step("connect", Connection::open(p, log.clone())).await.expect("connect");
+            let sql = "SELECT * FROM jnana_tr;";
+            let read = async || {
+                let req = RunRequest { table_read: true, ..RunRequest::default() };
+                let (handle, done) = conn.s1().start_script_unrecorded(sql, 10, req);
+                let mut results = step("table read", done).await.expect("ran").ran().expect("allowed");
+                drop(handle);
+                results.remove(0)
+            };
+            let sent = |after: u64| log.since(after).into_iter().map(|e| e.sql).collect::<Vec<_>>();
+
+            let before = log.last_seq();
+            assert_eq!(rows(&read().await).row_count(), 2);
+            let went = sent(before);
+            assert!(!went.iter().any(|s| s.starts_with("BEGIN") || s.starts_with("START")), "{went:?}");
+            assert_eq!(went.len(), if engine == Engine::Postgres { 1 } else { 2 }, "{went:?}");
+            assert!(conn.snapshot().txn.is_none());
+
+            // No snapshot is held: a refresh sees what was committed since.
+            one(&admin, "INSERT INTO jnana_tr (id, v) VALUES (3, 3)", 0).await;
+            if let Some(t) = admin.snapshot().txn {
+                step("commit", admin.commit(t.id)).await.expect("commit");
+            }
+            assert_eq!(rows(&read().await).row_count(), 3);
+
+            // Typed text keeps the wrapper, whatever its request says.
+            let before = log.last_seq();
+            let req = RunRequest { table_read: true, ..RunRequest::default() };
+            step("typed", conn.run_script(sql, 10, req)).await;
+            let went = sent(before);
+            assert!(went.iter().any(|s| s.ends_with("READ ONLY")), "{went:?}");
+
+            // Inside the user's own transaction nothing is rolled back.
+            one(&conn, "DELETE FROM jnana_tr WHERE id = 1", 0).await;
+            let t = open_txn(&conn);
+            assert_eq!(rows(&read().await).row_count(), 2);
+            assert_eq!(open_txn(&conn), t);
+            step("rollback", conn.rollback(t)).await.expect("rollback");
+
+            step("close", conn.close()).await;
+            one(&admin, "DROP TABLE jnana_tr", 0).await;
+            step("close", admin.close()).await;
+        }
+    });
+}
+
 // ---------------------------------------------------------------------------
 // Phase 3: staged connect, safety, transactions, keep-alive, pick database
 // ---------------------------------------------------------------------------

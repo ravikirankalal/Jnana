@@ -69,7 +69,9 @@ impl QueryTab {
 
     /// Sets the SQL ⌘0 runs (the grid's table query bar, after a filter,
     /// sort or limit changed). Nothing in a regular tab.
-    pub fn set_table_query_sql(&mut self, sql: impl Into<SharedString>, cx: &mut Context<Self>) {
+    /// This crate's alone: a table tab's run reads this without the read-only
+    /// transaction, so it only ever holds SQL composed from the table query.
+    pub(crate) fn set_table_query_sql(&mut self, sql: impl Into<SharedString>, cx: &mut Context<Self>) {
         if let Some(table) = self.table.as_mut() {
             table.sql = sql.into();
             cx.notify();

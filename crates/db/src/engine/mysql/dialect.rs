@@ -121,6 +121,7 @@ impl Dialect for MyDialect {
             Guard::None => (None, None),
             Guard::ReadTxn => (Some("START TRANSACTION READ ONLY"), Some("ROLLBACK")),
             Guard::Begin => (Some("START TRANSACTION"), None),
+            Guard::EndRead => (None, Some("ROLLBACK")),
         }
     }
 

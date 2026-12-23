@@ -96,9 +96,10 @@ impl UserSession {
         tx: tokio::sync::mpsc::Sender<StreamEvent>,
     ) -> (RunHandle, RunDone<Gated<()>>) {
         let script = script.to_string();
-        let (agent, tab) = (req.agent.clone(), req.tab);
+        let (agent, tab, table) = (req.agent.clone(), req.tab, req.table_read);
         self.start_owned(move |s| async move {
-            crate::as_run_of(agent, tab, UNRECORDED.scope((), s.stream_as(gate::Source::Generated, &script, row_limit, req, tx))).await
+            let run = UNRECORDED.scope((), s.stream_as(gate::Source::Generated, &script, row_limit, req, tx));
+            crate::as_run_of(agent, tab, TABLE_READ.scope(table, run)).await
         })
     }
 
@@ -207,9 +208,10 @@ impl UserSession {
         req: RunRequest,
     ) -> (RunHandle, RunDone<Gated<Vec<StatementResult>>>) {
         let script = script.to_string();
-        let (agent, tab) = (req.agent.clone(), req.tab);
+        let (agent, tab, table) = (req.agent.clone(), req.tab, req.table_read);
         self.start_owned(move |s| async move {
-            crate::as_run_of(agent, tab, UNRECORDED.scope((), s.script_as(gate::Source::Generated, &script, row_limit, req))).await
+            let run = UNRECORDED.scope((), s.script_as(gate::Source::Generated, &script, row_limit, req));
+            crate::as_run_of(agent, tab, TABLE_READ.scope(table, run)).await
         })
     }
 

@@ -206,6 +206,9 @@ pub enum Guard {
     /// PostgreSQL `BEGIN` / MySQL `START TRANSACTION`: the transaction
     /// waits for Commit (`TxnOrigin::Confirming`).
     Begin,
+    /// Nothing before the statement and `ROLLBACK` after it: a table tab's
+    /// read on MySQL ([`table_read_guard`]), whose autocommit is off.
+    EndRead,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -307,6 +310,13 @@ pub struct RunRequest {
     /// stamped on every Activity row the run logs
     /// ([`crate::ActivityEntry::tab`]). `None`: untagged.
     pub tab: Option<u64>,
+    /// The script is SQL Jnana composed from a table tab's own query (its
+    /// rows, a page of them or their count), never text someone typed: it is
+    /// read without the read-only transaction ([`table_read_guard`]). Only
+    /// the starts for Jnana's own statements
+    /// ([`crate::UserSession::start_streaming_unrecorded`],
+    /// [`crate::UserSession::start_script_unrecorded`]) heed it.
+    pub table_read: bool,
 }
 
 /// A statement's name for History (phase 12).
@@ -547,6 +557,20 @@ pub fn guard(mode: Mode, engine: Engine, class: StatementClass, in_txn: bool) ->
         // commit an empty transaction.
         StatementClass::Ddl if caps.transactional_ddl => Guard::Begin,
         StatementClass::Ddl | StatementClass::Transaction | StatementClass::Session => Guard::None,
+    }
+}
+
+/// What `guard` becomes for SQL Jnana composed from a table tab's own query
+/// ([`RunRequest::table_read`]), which is read without the read-only
+/// transaction around it: nothing at all on PostgreSQL (autocommit ends the
+/// read); on MySQL, where a bare SELECT holds a snapshot and locks until it
+/// ends, only the closing `ROLLBACK`. Every other guard is unchanged, so a
+/// transaction already open ([`Guard::None`]) is never rolled back.
+pub fn table_read_guard(guard: Guard, engine: Engine) -> Guard {
+    match (guard, engine) {
+        (Guard::ReadTxn, Engine::Postgres) => Guard::None,
+        (Guard::ReadTxn, Engine::MySql) => Guard::EndRead,
+        _ => guard,
     }
 }
 
@@ -884,6 +908,33 @@ mod tests {
 
     fn idle() -> GateState {
         GateState::idle(Epoch::FIRST)
+    }
+
+    /// A table tab's read drops the read-only wrapper (all but MySQL's
+    /// closing ROLLBACK); the same SELECT typed keeps it, and nothing is
+    /// rolled back inside a transaction.
+    #[test]
+    fn only_a_table_tabs_read_goes_without_the_read_only_wrapper() {
+        use Engine::{MySql, Oracle, Postgres};
+        let sent = |engine: Engine, table: bool, in_txn: bool, mode: Mode| {
+            let typed = guard(mode, engine, StatementClass::Read, in_txn);
+            guard_statements(if table { table_read_guard(typed, engine) } else { typed }, engine)
+        };
+        let none = (None, None);
+        for (engine, table, expect) in [
+            (Postgres, false, (Some("BEGIN READ ONLY"), Some("ROLLBACK"))),
+            (Postgres, true, none),
+            (MySql, false, (Some("START TRANSACTION READ ONLY"), Some("ROLLBACK"))),
+            (MySql, true, (None, Some("ROLLBACK"))),
+            (Oracle, false, none),
+            (Oracle, true, none),
+        ] {
+            assert_eq!(sent(engine, table, false, CC), expect, "{engine:?} table read: {table}");
+            assert_eq!(sent(engine, table, true, CC), none, "{engine:?} in a transaction, table read: {table}");
+            assert_eq!(sent(engine, table, false, RO), none, "{engine:?} read-only, table read: {table}");
+        }
+        // A write is never changed.
+        assert_eq!(table_read_guard(Guard::Begin, Postgres), Guard::Begin);
     }
 
     fn in_txn() -> GateState {
