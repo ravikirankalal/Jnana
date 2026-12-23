@@ -30,6 +30,7 @@
 //! - edit_check: whether the table can be edited ([`EditAvailability`])
 //! - edit_mode: edit mode, pending changes, Review and Apply
 //! - journal: the order edits run in, and what is kept when they fail
+//! - edit_db: the journal's four calls to the database, and their answers
 //! - saved: the saved rows put into the grid after Apply, and what is said of them
 //! - agent: an agent's filters, notes and edits in a table tab
 //! - column_menu, views_ui: the column menu and the recent Views list
@@ -72,7 +73,9 @@ mod column_menu;
 mod edit_check;
 mod edit_mode;
 mod filter_panel;
-// Not wired to the grid yet (phase 32, part 2a): only its tests use it.
+// Not wired to the grid yet (phase 32, part 2a): only their tests use them.
+#[cfg_attr(not(test), allow(dead_code))]
+mod edit_db;
 #[cfg_attr(not(test), allow(dead_code))]
 mod journal;
 mod paging;

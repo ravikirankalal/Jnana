@@ -159,15 +159,13 @@ impl Journal {
             }
         }
         self.drop_empty();
+        self.settle_stop();
         let id = (!accepted.is_empty()).then(|| {
             self.last_id += 1;
             let state = if self.stop.is_some() { ActionState::NotRun } else { ActionState::Waiting };
             self.actions.push(Action { id: self.last_id, changes: accepted, state });
             self.last_id
         });
-        if self.actions.is_empty() {
-            self.stop = None;
-        }
         self.recount();
         id
     }
@@ -253,6 +251,14 @@ impl Journal {
 
     fn drop_empty(&mut self) {
         self.actions.retain(|a| !a.changes.is_empty());
+    }
+
+    /// Nothing unrun is left: there is nothing to be stopped over, and what
+    /// had run can be committed again.
+    fn settle_stop(&mut self) {
+        if !self.actions.iter().any(|a| a.state.unsent()) {
+            self.stop = None;
+        }
     }
 
     pub fn new_row(&self, new_id: usize) -> NewRow {
@@ -423,9 +429,7 @@ impl Journal {
             }
         }
         self.drop_empty();
-        if self.actions.is_empty() {
-            self.stop = None;
-        }
+        self.settle_stop();
         self.recount();
         true
     }
@@ -733,6 +737,21 @@ mod tests {
         assert!(!j.ask_commit(), "not without the one the user thinks is in it");
         assert!(j.run_again(false));
         assert_eq!(run(&mut j), b, "what had run is not sent again");
+    }
+
+    #[test]
+    fn dropping_the_kept_changes_lets_what_ran_commit() {
+        let mut j = Journal::default();
+        let a = push(&mut j, cell(1, "x"));
+        let b = push(&mut j, cell(2, "y"));
+        run(&mut j);
+        j.ran(a, Vec::new());
+        run(&mut j);
+        j.not_sent(stop(StopCause::Refused));
+        assert!(j.drop_unrun(b));
+        assert!(j.stop().is_none(), "nothing kept: nothing to stop over");
+        assert!(j.ask_commit());
+        assert_eq!(j.take_step(), Some(Step::Commit));
     }
 
     #[test]
