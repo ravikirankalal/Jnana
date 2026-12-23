@@ -8,13 +8,19 @@
 //! the middle row, one turn per two seconds. Repeating animations render their
 //! start state when the platform asks for reduced motion, and the start state
 //! is the static mark.
+//!
+//! Two other ways of showing it (board "rail-mark", phase 28): `tiled`, on the
+//! app icon's rounded square, and `shaded`, its three faces in three tones.
+//!
+//! Not here: the splash or About screens that place it (the app), or the app
+//! icon files (`brand/`).
 
 use std::time::Duration;
 
-use gpui_kit::component::ActiveTheme as _;
+use gpui_kit::component::{ActiveTheme as _, Colorize as _};
 use gpui_kit::{
-    Animation, AnimationExt as _, App, ElementId, Hsla, IntoElement, ParentElement as _, PathBuilder, Pixels,
-    RenderOnce, Styled as _, Window, canvas, div, point, px,
+    Animation, AnimationExt as _, App, ElementId, Hsla, InteractiveElement as _, IntoElement, ParentElement as _,
+    PathBuilder, Pixels, RenderOnce, SharedString, Styled as _, TestSupportExt as _, Window, canvas, div, point, px,
 };
 
 const COS30: f32 = 0.866_025_4;
@@ -29,10 +35,45 @@ const REST: f32 = 0.5;
 /// One turn of the loading animation.
 pub const LOADING_TURN: Duration = Duration::from_secs(2);
 
+/// The app icon's corner and glyph size, as parts of the tile's side
+/// (`brand/source/build.py`, `mac_icon_a`).
+const TILE_RADIUS: f32 = 185.0 / 824.0;
+const TILE_GLYPH: f32 = 0.64;
+/// The strength of the two dimmer faces of a shaded mark.
+const SHADE_MID: f32 = 0.72;
+const SHADE_LOW: f32 = 0.48;
+
+/// What a face of the drawing is: which side of the cube, or the found part.
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
 enum Part {
-    Ink,
+    Top,
+    Left,
+    Right,
     Lit,
+}
+
+/// The colour of each part.
+#[derive(Clone, Copy)]
+struct Paint {
+    top: Hsla,
+    left: Hsla,
+    right: Hsla,
+    lit: Hsla,
+}
+
+impl Paint {
+    fn flat(ink: Hsla, lit: Hsla) -> Self {
+        Self { top: ink, left: ink, right: ink, lit }
+    }
+
+    fn of(&self, part: Part) -> Hsla {
+        match part {
+            Part::Top => self.top,
+            Part::Left => self.left,
+            Part::Right => self.right,
+            Part::Lit => self.lit,
+        }
+    }
 }
 
 type Pt = (f32, f32);
@@ -63,12 +104,12 @@ fn lit_intervals(tail: f32) -> Vec<(f32, f32)> {
 /// Every visible face of the mark, in unit coordinates, with the lit part's
 /// tail at band position `tail` (`REST` is the static mark).
 fn faces(tail: f32) -> Vec<(Vec<Pt>, Part)> {
-    let mut out = vec![(vec![project(0., 0., 1.), project(1., 0., 1.), project(1., 1., 1.), project(0., 1., 1.)], Part::Ink)];
+    let mut out = vec![(vec![project(0., 0., 1.), project(1., 0., 1.), project(1., 1., 1.), project(0., 1., 1.)], Part::Top)];
     for k in [0usize, 2] {
         let z0 = k as f32 * (ROW + GAP);
         let z1 = z0 + ROW;
-        out.push((vec![project(0., 1., z0), project(1., 1., z0), project(1., 1., z1), project(0., 1., z1)], Part::Ink));
-        out.push((vec![project(1., 0., z0), project(1., 1., z0), project(1., 1., z1), project(1., 0., z1)], Part::Ink));
+        out.push((vec![project(0., 1., z0), project(1., 1., z0), project(1., 1., z1), project(0., 1., z1)], Part::Left));
+        out.push((vec![project(1., 0., z0), project(1., 1., z0), project(1., 1., z1), project(1., 0., z1)], Part::Right));
     }
     let (z0, z1) = (ROW + GAP, 2.0 * ROW + GAP);
     let lit = lit_intervals(tail);
@@ -86,7 +127,8 @@ fn faces(tail: f32) -> Vec<(Vec<Pt>, Part)> {
                 continue;
             }
             let mid = (s0 + s1) / 2.0;
-            let part = if lit.iter().any(|&(lo, hi)| lo <= mid && mid <= hi) { Part::Lit } else { Part::Ink };
+            let side = if mid <= 1.0 { Part::Left } else { Part::Right };
+            let part = if lit.iter().any(|&(lo, hi)| lo <= mid && mid <= hi) { Part::Lit } else { side };
             out.push((vec![band_point(s0, z0), band_point(s1, z0), band_point(s1, z1), band_point(s0, z1)], part));
         }
     }
@@ -117,7 +159,7 @@ fn inset(poly: &[Pt], d: f32) -> Vec<Pt> {
 }
 
 /// Paths in pixels for a mark of cube height `h`, centred in a `h·cos30 × h` box at `origin`.
-fn paint_mark(origin: gpui_kit::Point<Pixels>, h: f32, tail: f32, ink: Hsla, lit: Hsla, window: &mut Window) {
+fn paint_mark(origin: gpui_kit::Point<Pixels>, h: f32, tail: f32, paint: Paint, window: &mut Window) {
     let k = h / 2.0;
     let (cx, cy) = (h * COS30 / 2.0, h / 2.0);
     let seam = SEAM * h;
@@ -135,7 +177,7 @@ fn paint_mark(origin: gpui_kit::Point<Pixels>, h: f32, tail: f32, ink: Hsla, lit
         let mut path = PathBuilder::fill();
         path.add_polygon(&pts, true);
         if let Ok(path) = path.build() {
-            window.paint_path(path, if part == Part::Lit { lit } else { ink });
+            window.paint_path(path, paint.of(part));
         }
     }
 }
@@ -147,11 +189,27 @@ pub struct BrandMark {
     height: Pixels,
     loading: bool,
     ink: Option<Hsla>,
+    tiled: bool,
+    shaded: bool,
 }
 
 impl BrandMark {
     pub fn new(id: impl Into<ElementId>, height: Pixels) -> Self {
-        Self { id: id.into(), height, loading: false, ink: None }
+        Self { id: id.into(), height, loading: false, ink: None, tiled: false, shaded: false }
+    }
+
+    /// On the app icon's rounded square, `height` its side: an ink tile on a
+    /// light theme, a paper one on a dark theme, so it stands out in both.
+    pub fn tiled(mut self) -> Self {
+        self.tiled = true;
+        self
+    }
+
+    /// The top, left and right faces in three tones, lit from above, so it
+    /// reads as a cube. The found part keeps its one colour.
+    pub fn shaded(mut self) -> Self {
+        self.shaded = true;
+        self
     }
 
     /// The rows' colour instead of `foreground` (phase 21, decision 13:
@@ -168,25 +226,52 @@ impl BrandMark {
         self
     }
 
-    fn canvas(height: Pixels, tail: f32, ink: Hsla, lit: Hsla) -> impl IntoElement {
+    fn canvas(height: Pixels, tail: f32, paint: Paint) -> impl IntoElement {
         let h = f32::from(height);
-        canvas(|_, _, _| (), move |bounds, _, window, _| paint_mark(bounds.origin, h, tail, ink, lit, window)).size_full()
+        canvas(|_, _, _| (), move |bounds, _, window, _| paint_mark(bounds.origin, h, tail, paint, window)).size_full()
+    }
+
+    fn paint(&self, cx: &App) -> Paint {
+        let theme = cx.theme();
+        let ink = self.ink.unwrap_or(if self.tiled { theme.background } else { theme.foreground });
+        // On the tile the lapis is mixed towards the page, or it would sink
+        // into the tile.
+        let lit = if self.tiled { theme.primary.mix_oklab(theme.background, 0.55) } else { theme.primary };
+        if !self.shaded {
+            return Paint::flat(ink, lit);
+        }
+        // Light falls from above: the top is the lightest tone on both themes.
+        let (mid, low) = (ink.opacity(SHADE_MID), ink.opacity(SHADE_LOW));
+        if theme.mode.is_dark() {
+            Paint { top: ink, left: mid, right: low, lit }
+        } else {
+            Paint { top: low, left: mid, right: ink, lit }
+        }
     }
 }
 
 impl RenderOnce for BrandMark {
     fn render(self, _: &mut Window, cx: &mut App) -> impl IntoElement {
-        let (ink, lit) = (self.ink.unwrap_or(cx.theme().foreground), cx.theme().primary);
-        let h = self.height;
-        let frame = div().flex_none().w(h * COS30).h(h);
-        if !self.loading {
-            return frame.child(Self::canvas(h, REST, ink, lit)).into_any_element();
+        let paint = self.paint(cx);
+        let h = if self.tiled { self.height * TILE_GLYPH } else { self.height };
+        let glyph_id = ElementId::from(SharedString::from(format!("{}-glyph", self.id)));
+        let glyph = div().id(glyph_id).test_support().flex_none().w(h * COS30).h(h);
+        let glyph = if self.loading {
+            glyph
+                .with_animation(self.id.clone(), Animation::new(LOADING_TURN).repeat(), move |el, t| {
+                    el.child(Self::canvas(h, REST + 4.0 * t, paint))
+                })
+                .into_any_element()
+        } else {
+            glyph.child(Self::canvas(h, REST, paint)).into_any_element()
+        };
+        let frame = div().id(self.id).test_support().flex().flex_none().items_center().justify_center();
+        if self.tiled {
+            let side = self.height;
+            frame.size(side).rounded(side * TILE_RADIUS).bg(cx.theme().foreground).child(glyph)
+        } else {
+            frame.w(h * COS30).h(h).child(glyph)
         }
-        frame
-            .with_animation(self.id, Animation::new(LOADING_TURN).repeat(), move |el, t| {
-                el.child(Self::canvas(h, REST + 4.0 * t, ink, lit))
-            })
-            .into_any_element()
     }
 }
 
@@ -206,10 +291,30 @@ mod tests {
     #[test]
     fn the_found_part_goes_behind_the_cube_and_comes_back() {
         // Tail at 2.2: the whole lit part is behind (2.2..3.7).
-        assert!(faces(2.2).iter().all(|(_, p)| *p == Part::Ink));
+        assert!(faces(2.2).iter().all(|(_, p)| *p != Part::Lit));
         // Tail at 3.5: it wraps round to the front-left face (0..1).
         assert!(faces(3.5).iter().any(|(_, p)| *p == Part::Lit));
         // A full turn returns to the rest pose.
         assert_eq!(lit_intervals(REST), lit_intervals(REST + 4.0));
+    }
+
+    #[gpui_kit::test]
+    fn the_tile_is_square_with_the_glyph_in_its_middle_and_shading_keeps_the_shape(cx: &mut gpui_kit::TestAppContext) {
+        use gpui_kit::test::TestWindowExt as _;
+        let window = crate::system::harness::mount(cx, |_, _| {
+            div()
+                .child(BrandMark::new("bare", px(20.)))
+                .child(BrandMark::new("shaded", px(20.)).shaded())
+                .child(BrandMark::new("tile", px(32.)).tiled())
+                .into_any_element()
+        });
+        crate::system::harness::look(cx, window, |window, _| {
+            let (bare, shaded, tile) = (window.find("bare").bounds(), window.find("shaded").bounds(), window.find("tile").bounds());
+            assert_eq!(bare.size, shaded.size);
+            assert!(bare.size.width < bare.size.height, "a cube seen from a corner is taller than wide");
+            assert_eq!((tile.size.width, tile.size.height), (px(32.), px(32.)));
+            let glyph = window.find("tile-glyph").bounds();
+            assert!((glyph.center().x - tile.center().x).abs() <= px(0.5) && (glyph.center().y - tile.center().y).abs() <= px(0.5));
+        });
     }
 }

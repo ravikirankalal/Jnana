@@ -22,7 +22,7 @@ use gpui_kit::{
     TestSupportExt as _, Window, div, prelude::FluentBuilder as _, rems,
 };
 
-use crate::system::{IconTiles, OnClick, Tone, words};
+use crate::system::{IconTiles, OnClick, ProgressBar, Tone, words};
 use crate::{AppIcon, BrandMark};
 
 /// Where the card sits.
@@ -50,13 +50,14 @@ pub struct ActionCard {
     primary: Option<(SharedString, Option<OnClick>)>,
     ready: bool,
     working: bool,
+    progress: Option<Option<f32>>,
 }
 
 impl ActionCard {
     fn new(id: impl Into<SharedString>, place: Place, title: impl Into<SharedString>) -> Self {
         let (id, title) = (id.into(), title.into());
         let (lines, ends) = (Vec::new(), Vec::new());
-        Self { id, place, title, app_mark: false, hero: None, field: None, tiles: None, more: None, lines, ends, link: None, quiet: None, primary: None, ready: true, working: false }
+        Self { id, place, title, app_mark: false, hero: None, field: None, tiles: None, more: None, lines, ends, link: None, quiet: None, primary: None, ready: true, working: false, progress: None }
     }
 
     /// The body of a popover.
@@ -158,6 +159,13 @@ impl ActionCard {
         self
     }
 
+    /// What the card is about is under way: a bar under the title, filled
+    /// to `fraction` (0 to 1), or sliding when that is unknown.
+    pub fn progress(mut self, fraction: Option<f32>) -> Self {
+        self.progress = Some(fraction);
+        self
+    }
+
     /// The primary button's click.
     pub fn on_primary(mut self, handler: impl Fn(&gpui_kit::ClickEvent, &mut Window, &mut App) + 'static) -> Self {
         if let Some((_, on)) = &mut self.primary {
@@ -246,6 +254,14 @@ impl RenderOnce for ActionCard {
             .children(mark)
             .children(glyph)
             .child(div().min_w_0().child(title));
+        let progress = self.progress.map(|fraction| {
+            let bar = ProgressBar::new(part("progress"), self.title.clone());
+            let bar = match fraction {
+                Some(fraction) => bar.value(fraction),
+                None => bar,
+            };
+            div().w_full().child(bar)
+        });
         v_flex()
             .id(id.clone())
             .role(Role::Group)
@@ -263,6 +279,7 @@ impl RenderOnce for ActionCard {
             .text_color(theme.popover_foreground)
             .shadow_md()
             .child(heading)
+            .children(progress)
             .children(lines.map(|line| div().w_full().when(hero, |d| d.flex().justify_center().text_center()).child(line)))
             .children(self.field)
             .children(self.tiles)
@@ -306,6 +323,17 @@ mod tests {
         });
         harness::act(cx, window, |window, cx| window.click("ask-more", cx));
         assert_eq!(shown.get(), 1);
+    }
+
+    #[gpui_kit::test]
+    fn work_under_way_draws_a_bar_named_by_the_title(cx: &mut TestAppContext) {
+        let window = harness::mount(cx, |_, _| ActionCard::popover("get", "Downloading Jnana").progress(Some(0.4)).line("18 of 42 MB").into_any_element());
+        harness::look(cx, window, |window, _| {
+            let (bar, card) = (window.find("get-progress"), window.find("get").bounds());
+            assert_eq!(bar.label(), Some("Downloading Jnana"));
+            assert!(bar.bounds().size.width > gpui_kit::px(0.) && card.contains(&bar.bounds().center()));
+            assert!(bar.bounds().bottom() <= window.find("get-line-0").bounds().top(), "the bar is over the words");
+        });
     }
 
     #[gpui_kit::test]

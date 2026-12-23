@@ -32,6 +32,8 @@
 //!   one (Find local databases on a first run);
 //! - `badge`: a short word of news after the label ("2 changed"), in the
 //!   warning tone;
+//! - `under_way`: a short progress bar after the words of a labelled button
+//!   (an update downloading): a share done, or sliding when unknown;
 //! - `pressed` also tells assistive technology that the button is a toggle
 //!   (Word wrap on or off), unless the button opens a menu or reports
 //!   `expanded`, where pressed only means "open".
@@ -49,7 +51,7 @@ use gpui_kit::{
     SharedString, StatefulInteractiveElement as _, Styled as _, Task, Window, div, prelude::FluentBuilder as _, rems,
 };
 
-use crate::system::{CountBadge, OnClick, RevealLabel, Tone, words};
+use crate::system::{CountBadge, OnClick, ProgressBar, RevealLabel, Tone, words};
 use crate::AppIcon;
 
 /// Where the button sits; each fixes its variant and size.
@@ -115,6 +117,7 @@ pub struct IconButton {
     keep_focus: bool,
     outlined: bool,
     badge: Option<SharedString>,
+    under_way: Option<Option<f32>>,
     /// `pressed` was called (not the popover's `selected`): the button is a
     /// toggle and says so.
     toggle: bool,
@@ -152,6 +155,7 @@ impl IconButton {
             keep_focus: false,
             outlined: false,
             badge: None,
+            under_way: None,
             toggle: false,
             fixed: false,
         }
@@ -351,6 +355,14 @@ impl IconButton {
     /// tone. For the inline and labelled roles.
     pub fn badge(mut self, text: impl Into<SharedString>) -> Self {
         self.badge = Some(text.into());
+        self
+    }
+
+    /// What it stands for is under way: a short bar after the words, filled
+    /// to `fraction` (0 to 1), or sliding when that is unknown. For the
+    /// labelled role.
+    pub fn under_way(mut self, fraction: Option<f32>) -> Self {
+        self.under_way = Some(fraction);
         self
     }
 
@@ -590,6 +602,17 @@ impl RenderOnce for IconButton {
             Some(text) => {
                 let news = words(text).id(SharedString::from(format!("{id}-badge"))).text_xs().text_color(Tone::Warning.fg(cx));
                 button.child(news)
+            }
+            None => button,
+        };
+        let button = match self.under_way.filter(|_| role == Role::Labelled) {
+            Some(fraction) => {
+                let bar = ProgressBar::new(SharedString::from(format!("{id}-bar")), self.label.clone());
+                let bar = match fraction {
+                    Some(fraction) => bar.value(fraction),
+                    None => bar,
+                };
+                button.child(div().flex_none().w(rems(48. / 15.)).child(bar))
             }
             None => button,
         };
@@ -925,6 +948,25 @@ mod tests {
     /// The labelled role's extras: a badge after the words stays inside the
     /// button, an outlined one and one the Tab key passes by are still
     /// clickable, and the badge's words are in the tree.
+    #[gpui_kit::test]
+    fn work_under_way_draws_a_bar_inside_the_labelled_button(cx: &mut TestAppContext) {
+        let window = harness::mount_sized(cx, 520., 200., |_, _| {
+            gpui_kit::component::h_flex()
+                .child(IconButton::labelled("get", AppIcon::Refresh, "Downloading 40%").under_way(Some(0.4)))
+                .child(IconButton::labelled("check", AppIcon::Refresh, "Checking update").under_way(None))
+                .into_any_element()
+        });
+        harness::look(cx, window, |window, _| {
+            for (id, words) in [("get", "Downloading 40%"), ("check", "Checking update")] {
+                let button = window.find(id).bounds();
+                let bar = window.find(SharedString::from(format!("{id}-bar")));
+                assert_eq!(bar.label(), Some(words));
+                let bar = bar.bounds();
+                assert!(bar.size.width > gpui_kit::px(0.) && bar.left() >= button.left() && bar.right() <= button.right(), "{bar:?} in {button:?}");
+            }
+        });
+    }
+
     #[gpui_kit::test]
     fn a_labelled_button_can_carry_a_badge_and_be_outlined(cx: &mut TestAppContext) {
         let clicks = Rc::new(Cell::new(0));
