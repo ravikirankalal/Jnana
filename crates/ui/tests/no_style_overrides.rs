@@ -158,7 +158,7 @@ const COMPONENTS: &[(&str, &[&str])] = &[
         "LogBlock::new",
         &[
             "by", "who", "styles", "name", "reason", "finished", "took", "outcome", "note", "running", "line", "error_line", "scroll", "rows", "grid", "raw_line", "row_limit",
-            "show_all", "capped", "unsent", "selected", "on_select", "offer", "action",
+            "show_all", "show_less", "capped", "unsent", "selected", "on_select", "offer", "action",
         ],
     ),
     // The parts a log block is drawn from, shared with the Terminal.
@@ -172,10 +172,11 @@ const COMPONENTS: &[(&str, &[&str])] = &[
     ("StatusWord::new", &[]),
     ("BlockLine::new", &["indented", "labelled"]),
     ("StatementLines::new", &["labelled"]),
-    ("ResultBar::new", &["count_id"]),
+    ("ResultBar::new", &["count_id", "less"]),
     ("GridBox::new", &[]),
     ("NoRows::new", &[]),
-    ("ShowAllLine::new", &[]),
+    ("ShowAllLine::new", &["focus"]),
+    ("ShowAllLine::less", &["focus"]),
     ("CappedLine::new", &[]),
     ("OutputSurface::new", &["lines", "more", "copy", "said_as", "cancelled", "wide", "prose", "on_scroll"]),
     ("ResultTabs::new", &["statements", "running", "failed", "result", "view", "trailing"]),

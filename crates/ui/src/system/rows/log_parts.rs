@@ -15,11 +15,12 @@ use std::ops::Range;
 use std::rc::Rc;
 
 use gpui_kit::base::{InteractiveElementExt as _, TestSupportExt as _};
+use gpui_kit::component::button::{Button, ButtonVariants as _};
 use gpui_kit::component::menu::{ContextMenuExt as _, PopupMenu};
 use gpui_kit::component::scroll::{Scrollbar, ScrollbarMode};
 use gpui_kit::component::{ActiveTheme as _, Icon, Sizable as _, Theme, h_flex, v_flex};
 use gpui_kit::{
-    AnyElement, App, ClickEvent, Context, ElementId, FontWeight, HighlightStyle, Hsla, InteractiveElement as _, IntoElement, ParentElement as _, Pixels, RenderOnce, Role,
+    AnyElement, App, ClickEvent, Context, ElementId, FocusHandle, FontWeight, HighlightStyle, Hsla, InteractiveElement as _, IntoElement, ParentElement as _, Pixels, RenderOnce, Role,
     ScrollHandle, SharedString, StatefulInteractiveElement as _, Styled, StyledText, Window, div, prelude::FluentBuilder as _, rems,
 };
 
@@ -96,6 +97,12 @@ impl RowReveal {
     /// Rows behind the "Show all" line: `None` when there is no line.
     pub fn hidden(&self, total: usize, expanded: bool) -> Option<usize> {
         (total > self.limit && !expanded).then(|| total - self.limit)
+    }
+
+    /// What folds an opened result back says (its text, then its accessible
+    /// label).
+    pub fn show_less_words(&self) -> (String, String) {
+        ("Show less".into(), format!("Show less: the first {} rows", self.limit))
     }
 
     /// Rows an opened grid leaves undrawn.
@@ -509,12 +516,23 @@ pub struct ResultBar {
     count: SharedString,
     raw: bool,
     on_view: OnView,
+    less: Option<(SharedString, OnPress)>,
 }
+
+type OnPress = Rc<dyn Fn(&ClickEvent, &mut Window, &mut App)>;
 
 impl ResultBar {
     /// `count` as said ("8 rows"); `on_view` is given 0 for Grid, 1 for Raw.
     pub fn new(id: impl Into<ElementId>, switch_id: impl Into<SharedString>, count: impl Into<SharedString>, raw: bool, on_view: impl Fn(usize, &mut Window, &mut App) + 'static) -> Self {
-        Self { id: id.into(), count_id: None, switch_id: switch_id.into(), count: count.into(), raw, on_view: Rc::new(on_view) }
+        Self { id: id.into(), count_id: None, switch_id: switch_id.into(), count: count.into(), raw, on_view: Rc::new(on_view), less: None }
+    }
+
+    /// The result is opened out: "Show less" beside Grid | Raw folds it, so
+    /// a tall one folds without going to its foot. `said` is what it does
+    /// ([`RowReveal::show_less_words`]).
+    pub fn less(mut self, said: impl Into<SharedString>, on_click: impl Fn(&ClickEvent, &mut Window, &mut App) + 'static) -> Self {
+        self.less = Some((said.into(), Rc::new(on_click)));
+        self
     }
 
     /// The count as its own label.
@@ -546,7 +564,22 @@ impl RenderOnce for ResultBar {
             .items_center()
             .justify_between()
             .child(shown)
-            .child(SegmentedChoice::new(self.switch_id, if raw { 1 } else { 0 }, move |ix, window, cx| on_view(ix, window, cx)).option("Grid").option("Raw"))
+            .child(
+                h_flex()
+                    .gap_2()
+                    .items_center()
+                    .when_some(self.less, |d, (said, on_click)| {
+                        d.child(
+                            Button::new(SharedString::from(format!("{}-less", self.switch_id)))
+                                .ghost()
+                                .xsmall()
+                                .label("Show less")
+                                .tooltip(said)
+                                .on_click(move |e, window, cx| on_click(e, window, cx)),
+                        )
+                    })
+                    .child(SegmentedChoice::new(self.switch_id.clone(), if raw { 1 } else { 0 }, move |ix, window, cx| on_view(ix, window, cx)).option("Grid").option("Raw")),
+            )
     }
 }
 
@@ -589,19 +622,35 @@ impl RenderOnce for NoRows {
     }
 }
 
-/// The last line of a limited result: a button that shows every row.
+/// The last line of a result that opens and folds: a button that shows every
+/// row, or goes back to the first ones.
 #[derive(IntoElement)]
 pub struct ShowAllLine {
     id: ElementId,
     text: SharedString,
     said: SharedString,
-    on_click: Rc<dyn Fn(&ClickEvent, &mut Window, &mut App)>,
+    folds: bool,
+    focus: Option<FocusHandle>,
+    on_click: OnPress,
 }
 
 impl ShowAllLine {
     /// `words`: [`RowReveal::show_all_words`].
     pub fn new(id: impl Into<ElementId>, words: (String, String), on_click: impl Fn(&ClickEvent, &mut Window, &mut App) + 'static) -> Self {
-        Self { id: id.into(), text: words.0.into(), said: words.1.into(), on_click: Rc::new(on_click) }
+        Self { id: id.into(), text: words.0.into(), said: words.1.into(), folds: false, focus: None, on_click: Rc::new(on_click) }
+    }
+
+    /// The same line under an opened result: it folds it back.
+    /// `words`: [`RowReveal::show_less_words`], or the screen's for text.
+    pub fn less(id: impl Into<ElementId>, words: (String, String), on_click: impl Fn(&ClickEvent, &mut Window, &mut App) + 'static) -> Self {
+        Self { folds: true, ..Self::new(id, words, on_click) }
+    }
+
+    /// Makes the line a tab stop on `focus`, which the screen can give it;
+    /// Enter and Space then press it.
+    pub fn focus(mut self, focus: &FocusHandle) -> Self {
+        self.focus = Some(focus.clone());
+        self
     }
 }
 
@@ -624,8 +673,11 @@ impl RenderOnce for ShowAllLine {
             .text_xs()
             .text_color(theme.muted_foreground)
             .hover(|s| s.text_color(theme.foreground))
-            .child(Icon::new(AppIcon::Expanded).small())
+            .child(Icon::new(if self.folds { AppIcon::Up } else { AppIcon::Expanded }).small())
             .child(self.text)
+            .when_some(self.focus, |d, focus| {
+                d.track_focus(&focus.tab_stop(true)).focus_visible(|s| s.text_color(theme.foreground).bg(theme.accent))
+            })
             .on_click(move |e, window, cx| on_click(e, window, cx))
     }
 }
@@ -924,6 +976,30 @@ mod tests {
         assert_eq!(five.drawn(false), 5);
         assert_eq!(five.show_all_words(8, 3, true, "").1, "Show all 8 rows (3 more)");
         assert_eq!(five.show_all_words(600, 595, true, "Open it").0, "Show 500 of 600 rows");
+    }
+
+    /// An opened result folds from its bar and from its foot, by the same
+    /// words; the foot's line can take the keyboard.
+    #[gpui_kit::test]
+    fn an_opened_result_folds_from_its_bar_and_its_foot(cx: &mut TestAppContext) {
+        use std::cell::Cell;
+        let folded = Rc::new(Cell::new(0));
+        let seen = folded.clone();
+        let window = harness::mount_sized(cx, 760., 400., move |_, _| {
+            let (top, foot) = (seen.clone(), seen.clone());
+            let words = RowReveal { limit: 10, cap: 500 }.show_less_words();
+            BlockFrame::new("b")
+                .content(ResultBar::new("b-bar", "b-view", "128 rows", false, |_, _, _| {}).less(words.1.clone(), move |_, _, _| top.set(top.get() + 1)))
+                .content(ShowAllLine::less("b-less", words, move |_, _, _| foot.set(foot.get() + 1)))
+                .into_any_element()
+        });
+        harness::look(cx, window, |window, _| assert_eq!(window.find("b-less").label(), Some("Show less: the first 10 rows")));
+        harness::act(cx, window, |window, cx| {
+            window.render_frame(cx);
+            window.click("b-view-less", cx);
+            window.click("b-less", cx);
+        });
+        assert_eq!(folded.get(), 2);
     }
 
     /// Each part is heard by the ids the screen gives it.

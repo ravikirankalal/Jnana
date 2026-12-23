@@ -71,6 +71,7 @@ pub struct LogBlock {
     grid: Option<(SharedString, Pixels, AnyElement)>,
     raw_text: Vec<SharedString>,
     show_all: Option<(usize, bool, OnClick)>,
+    show_less: Option<OnClick>,
     capped: Option<SharedString>,
     row_limit: usize,
     unsent: bool,
@@ -103,6 +104,7 @@ impl LogBlock {
             grid: None,
             raw_text: Vec::new(),
             show_all: None,
+            show_less: None,
             capped: None,
             row_limit: ROW_LIMIT,
             unsent: false,
@@ -223,6 +225,13 @@ impl LogBlock {
     /// says the rows are drawn as the grid.
     pub fn show_all(mut self, total: usize, grid: bool, on_click: impl Fn(&ClickEvent, &mut Window, &mut App) + 'static) -> Self {
         self.show_all = Some((total, grid, Rc::new(on_click)));
+        self
+    }
+
+    /// The result is opened out: "Show less" in its bar and under it, which
+    /// `on_click` answers by going back to the row limit.
+    pub fn show_less(mut self, on_click: impl Fn(&ClickEvent, &mut Window, &mut App) + 'static) -> Self {
+        self.show_less = Some(Rc::new(on_click));
         self
     }
 
@@ -347,7 +356,11 @@ impl RenderOnce for LogBlock {
         let no_rows = matches!(self.rows, Some((0, ..)));
         if let Some((rows, raw, on_view)) = self.rows {
             let count = format!("{rows} row{}", if rows == 1 { "" } else { "s" });
-            frame = frame.content(ResultBar::new(eid("bar"), part("view"), count, raw, move |ix, window, cx| on_view(ix, window, cx)));
+            let mut bar = ResultBar::new(eid("bar"), part("view"), count, raw, move |ix, window, cx| on_view(ix, window, cx));
+            if let Some(fold) = self.show_less.clone() {
+                bar = bar.less(RowReveal { limit, cap: ROW_CAP }.show_less_words().1, move |e, window, cx| fold(e, window, cx));
+            }
+            frame = frame.content(bar);
         }
         if let Some((said, height, grid)) = self.grid {
             frame = frame.content(GridBox::new(eid("grid"), said, height, grid));
@@ -383,6 +396,10 @@ impl RenderOnce for LogBlock {
         }
         if let Some(words) = self.capped {
             frame = frame.content(CappedLine::new(eid("capped"), words));
+        }
+        if let Some(fold) = self.show_less {
+            let words = RowReveal { limit, cap: ROW_CAP }.show_less_words();
+            frame = frame.content(ShowAllLine::less(eid("show-less"), words, move |e, window, cx| fold(e, window, cx)));
         }
         if !self.words.is_empty() {
             frame = frame.content(surface("output", self.words, None));
@@ -452,6 +469,19 @@ mod tests {
             assert_eq!(window.find("log-sql").label(), Some("SELECT *\nFROM orders;"));
             assert_eq!(window.find("log-bar").label(), Some("Result bar: 128 rows, shown as Grid"));
             assert_eq!(window.find("log-show-all").label(), Some("Show all 128 rows (118 more)"));
+        });
+    }
+
+    /// An opened result says how to fold it, in its bar and under it.
+    #[gpui_kit::test]
+    fn an_opened_result_offers_show_less(cx: &mut TestAppContext) {
+        let window = harness::mount_sized(cx, 760., 400., |_, _| {
+            LogBlock::new("log", "SELECT 1;").rows(128, false, |_, _, _| {}).row_limit(5).show_less(|_, _, _| {}).into_any_element()
+        });
+        harness::look(cx, window, |window, _| {
+            assert_eq!(window.find("log-show-less").label(), Some("Show less: the first 5 rows"));
+            assert!(window.try_find("log-view-less").is_some(), "and in the bar");
+            assert!(window.try_find("log-show-all").is_none());
         });
     }
 

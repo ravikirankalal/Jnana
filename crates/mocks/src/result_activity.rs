@@ -50,7 +50,7 @@ pub const RESULT_ACTIVITY: Board = Board {
 };
 
 /// The real grid with rows, sized to them: header 2.5 rem, rows 2 rem.
-fn grid(id: &'static str, columns: &'static [(&'static str, &'static str)], rows: &'static [&'static [&'static str]], window: &mut Window, cx: &mut App) -> (Pixels, AnyElement) {
+pub(crate) fn grid(id: &'static str, columns: &'static [(&'static str, &'static str)], rows: &'static [&'static [&'static str]], window: &mut Window, cx: &mut App) -> (Pixels, AnyElement) {
     let table = window.use_keyed_state(SharedString::from(id), cx, |window, cx| {
         let cells = rows.iter().flat_map(|r| r.iter().map(|v| Some((*v).into()))).collect();
         let set = ResultSet { columns: columns.iter().map(|(name, ty)| Column::new(*name, *ty)).collect(), cells, truncated: false };
@@ -81,7 +81,7 @@ fn sized((height, grid): (Pixels, AnyElement)) -> AnyElement {
 }
 
 /// What stands where the screen keeps something as it is.
-fn unchanged(id: &'static str, icon: AppIcon, what: &'static str, words: &'static str) -> AnyElement {
+pub(crate) fn unchanged(id: &'static str, icon: AppIcon, what: &'static str, words: &'static str) -> AnyElement {
     div().w_full().px(rems(1.)).py(rems(0.3)).child(EmptyState::new(id, icon, what).description(words).inline()).into_any_element()
 }
 
