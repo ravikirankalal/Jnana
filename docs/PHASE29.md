@@ -38,9 +38,10 @@ statements showed only the last result with rows.
   components (`crates/ui/src/system/rows/log_parts.rs`) that the Terminal and
   `LogBlock` both draw with.
 
-1. After your run, the last result with rows comes forward; Activity when it
-   failed, was refused, was not sent or returned none. An agent's run never
-   moves you off the tab you are on.
+1. After your run of one statement, its rows come forward; Activity when it
+   failed, was refused, was not sent or returned none. A run of several brings
+   Activity forward as it begins, since only it shows them all; a tab you pick
+   meanwhile stays. An agent's run never moves you off the tab you are on.
 2. Each block's result is kept in memory (first 500 rows, the last 50 results
    per tab), gone when the tab closes; older blocks keep their words.
 3. No grouping: one block per run.
