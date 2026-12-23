@@ -5,7 +5,7 @@
 //! Not here: Tab in a cell (`cell_tab_tests`), the statements on a server
 //! (`jnana_db`), the order rules (`table_query::journal`).
 
-use gpui_kit::test::TestWindowExt as _;
+use gpui_kit::test::{TestQueryExt as _, TestWindowExt as _};
 use gpui_kit::{AppContext as _, Entity, TestAppContext, VisualTestContext};
 use jnana_db::{ConnectionProfile, EditFailureKind, Engine, Environment};
 
@@ -466,6 +466,53 @@ fn a_value_the_column_cant_take_is_not_sent_and_rolls_nothing_back(cx: &mut Test
     assert_eq!(shown(&controls, &mut vcx)[1], "2,b,x");
     click(&mut vcx, "edit-commit");
     assert!(db.calls().contains(&"commit".to_string()));
+}
+
+/// A value of several lines keeps them, however it is typed into or pasted.
+#[gpui_kit::test]
+fn a_value_of_several_lines_keeps_its_breaks(cx: &mut TestAppContext) {
+    let (_tab, controls, db, mut vcx) = editing(cx);
+    // Pasted into a one-line cell: the field turns into several lines.
+    open_cell(&controls, &mut vcx, 0, 1);
+    vcx.update(|_, cx| cx.write_to_clipboard(gpui_kit::ClipboardItem::new_string("a\nb".into())));
+    press(&mut vcx, if cfg!(target_os = "macos") { "cmd-v" } else { "ctrl-v" });
+    press(&mut vcx, "enter");
+    assert!(db.statements()[0].contains("'a\nb'"), "{:?}", db.statements());
+    // Opened again and typed at its end.
+    open_cell(&controls, &mut vcx, 0, 1);
+    type_in(&mut vcx, "c");
+    press(&mut vcx, "enter");
+    assert!(db.statements()[1].contains("'a\nbc'"), "{:?}", db.statements());
+    // Opened and left: nothing.
+    open_cell(&controls, &mut vcx, 0, 1);
+    press(&mut vcx, "enter");
+    assert_eq!(db.statements().len(), 2);
+    // A break typed with Alt-Enter.
+    open_cell(&controls, &mut vcx, 1, 1);
+    type_in(&mut vcx, "x");
+    press(&mut vcx, "alt-enter");
+    type_in(&mut vcx, "y");
+    press(&mut vcx, "enter");
+    assert!(db.statements()[2].contains("'x\ny'"), "{:?}", db.statements());
+}
+
+#[gpui_kit::test]
+fn the_diff_table_lists_only_what_changed_and_leads_back(cx: &mut TestAppContext) {
+    let (tab, controls, _db, mut vcx) = editing(cx);
+    set(&controls, &mut vcx, 0, 1, "A");
+    select(&tab, &mut vcx, 2, NAME);
+    press(&mut vcx, DELETE);
+    let at = vcx.update(|window, cx| {
+        window.render_frame(cx);
+        window.find_by_label("Diff table").bounds().center()
+    });
+    vcx.simulate_click(at, Default::default());
+    vcx.run_until_parked();
+    assert_eq!(label(&mut vcx, "edit-diff-row-0"), "Edit: id 1, name a → A");
+    assert_eq!(label(&mut vcx, "edit-diff-row-1"), "Delete: id 3, name c");
+    assert!(!found(&mut vcx, "edit-diff-row-2"), "only the changed rows");
+    click(&mut vcx, "edit-diff-cell-0-1");
+    assert!(!found(&mut vcx, "edit-diff") && found(&mut vcx, "results-grid"));
 }
 
 #[gpui_kit::test]

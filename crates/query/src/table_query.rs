@@ -30,6 +30,7 @@
 //! - edit_mode: edit mode on and off, and asking before changes are left
 //! - edit_driver: running the edits one at a time, Commit and Roll back
 //! - edit_rows: typed values into the journal, deleting and adding rows
+//! - edit_diff: the open changes as the diff table, in the grid's place
 //! - journal: the order edits run in, and what is kept when they fail
 //! - edit_db: the journal's calls to the database, and their answers
 //! - edit_view: the edit strip, the open line and the band
@@ -74,6 +75,7 @@ mod agent;
 mod column_menu;
 mod edit_check;
 mod edit_db;
+mod edit_diff;
 mod edit_driver;
 mod edit_leave;
 mod edit_mode;

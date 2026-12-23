@@ -22,18 +22,18 @@ pub(crate) struct Typing {
     /// In a new row, and whether a value was given for it.
     pub new: bool,
     pub given: bool,
+    /// The field holds several lines.
+    pub lines: bool,
 }
 
 pub(super) struct CellEditor {
     pub(super) cell: EditCell,
-    /// The field's text as it was filled with the cell's value (NULL: empty;
-    /// a single-line field drops newlines and tabs, so this is what it holds,
-    /// not the value).
+    /// The field's text as it was filled with the cell's value (NULL: empty).
     opened: String,
     /// A keystroke or a paste changed the field.
-    touched: bool,
-    pub(super) input: Entity<InputState>,
-    _subscription: Subscription,
+    pub(super) touched: bool,
+    pub(super) field: Field,
+    pub(super) subscription: Subscription,
 }
 
 /// What typing into a cell changed: `None` when the text is what the field
@@ -79,30 +79,9 @@ impl ResultsGrid {
             return;
         }
         let text = self.current_value(r, c);
-        let input = cx.new(|cx| InputState::new(window, cx).default_value(text.unwrap_or_default()));
-        let opened = input.read(cx).value().to_string();
-        let subscription = cx.subscribe_in(&input, window, |table, _, event: &InputEvent, window, cx| match event {
-            InputEvent::Change => {
-                if let Some(editor) = table.delegate_mut().editor.as_mut() {
-                    editor.touched = true;
-                }
-            }
-            InputEvent::PressEnter { .. } => {
-                table.delegate_mut().commit_edit(cx);
-                table.focus_handle(cx).focus(window, cx);
-                cx.notify();
-            }
-            InputEvent::Blur => {
-                table.delegate_mut().commit_edit(cx);
-                cx.notify();
-            }
-            _ => {}
-        });
-        input.update(cx, |input, cx| {
-            input.focus(window, cx);
-            input.select_all(window, cx);
-        });
-        self.editor = Some(CellEditor { cell: (r, c), opened, touched: false, input, _subscription: subscription });
+        let (field, subscription) = Self::new_field(text.unwrap_or_default(), window, cx);
+        let opened = field.value(cx);
+        self.editor = Some(CellEditor { cell: (r, c), opened, touched: false, field, subscription });
     }
 
     /// Keeps what was typed into the cell being edited. A cell nothing was
@@ -112,7 +91,7 @@ impl ResultsGrid {
         if !editor.touched {
             return;
         }
-        let text = editor.input.read(cx).value().to_string();
+        let text = editor.field.value(cx);
         if let Some(value) = typed_value(Some(&editor.opened), &text) {
             self.set_edit_value(editor.cell, Some(value));
         }
@@ -145,9 +124,10 @@ impl ResultsGrid {
             return false;
         }
         let Some(editor) = table.delegate_mut().editor.as_mut() else { return false };
+        // A value of one line is replaced (all of it is selected); one of
+        // several keeps them, the character added at its end.
         editor.touched = true;
-        let text = SharedString::from(text.to_string());
-        editor.input.update(cx, |input, cx| input.replace(text, window, cx));
+        editor.field.clone().replace(text.to_string(), window, cx);
         true
     }
 
@@ -180,10 +160,11 @@ impl ResultsGrid {
     pub(crate) fn typing(&self, cx: &App) -> Option<Typing> {
         let editor = self.editor.as_ref()?;
         let (row, col) = editor.cell;
-        let text = editor.input.read(cx).value().to_string();
+        let text = editor.field.value(cx);
         let checked = editor.touched || self.mark(row, col).is_some();
         let new = self.is_new(row);
         Some(Typing {
+            lines: editor.field.is_lines(),
             misfit: checked.then(|| self.misfit(col, Some(&text))).flatten(),
             changed: (editor.touched && text != editor.opened) || self.mark(row, col).is_some(),
             was: self.committed_value(row, col),

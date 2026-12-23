@@ -28,6 +28,7 @@
 //! - new_rows: the rows edit mode adds, and the ones that leave the view
 //! - rules: what each column can take, told before anything is sent
 //! - open: drawing the cell being typed into, and its keys
+//! - field: the open cell's field, of one line or of several that keep breaks
 //! - saved: what an edit that ran does to the rows, and what is kept of them
 //! - tab_edit: Tab, Enter and the arrows from the cell being typed into
 //! - header: a table tab's marked header and the column menu
@@ -80,6 +81,8 @@ mod delegate;
 pub(crate) use delegate::drawn_parts;
 mod editing;
 mod edits;
+mod field;
+use field::Field;
 mod header;
 mod new_rows;
 mod open;

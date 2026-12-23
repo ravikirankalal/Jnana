@@ -350,7 +350,7 @@ impl ResultsControls {
         });
         let note = self.render_agent_note(cx);
         // Edit mode's "Add row", under the rows.
-        let add = (self.editing && has_grid).then(|| {
+        let add = (self.editing && has_grid && !self.shows_diff()).then(|| {
             h_flex().w_full().px_1().py_0p5().child(
                 jnana_ui::IconButton::labelled("edit-add-row", AppIcon::Add, "Add row")
                     .on_click(cx.listener(|this, _, window, cx| this.add_row_and_type(window, cx))),

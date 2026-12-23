@@ -4,7 +4,10 @@
 //! and a value longer than the column grows the field over its neighbours, to
 //! the right, or to the left for a number. It keeps the marks under it (a
 //! changed cell's amber, an agent's bar), turns danger for a value its column
-//! can't take, and offers NULL or the default at its free end.
+//! can't take, and offers NULL or the default at its free end. It is drawn
+//! after everything around it (deferred), so a table's cell, which clips what
+//! it holds, doesn't clip a field grown past it; a field of several lines
+//! grows down as well ([`OpenCell::tall`]).
 //!
 //! Not here: the text field itself (given), what the keys do and where the
 //! field may grow to (the grid), the words about the old value and the keys
@@ -16,7 +19,7 @@ use gpui_kit::component::button::{Button, ButtonVariants as _};
 use gpui_kit::component::{ActiveTheme as _, Icon, Sizable as _, h_flex};
 use gpui_kit::{
     AnyElement, App, ClickEvent, InteractiveElement as _, IntoElement, ParentElement as _, RenderOnce, SharedString, Styled as _, TestSupportExt as _, Window,
-    div, prelude::FluentBuilder as _, px, relative,
+    deferred, div, prelude::FluentBuilder as _, px, relative,
 };
 
 use crate::AppIcon;
@@ -30,6 +33,7 @@ pub struct OpenCell {
     changed: bool,
     agent: bool,
     wrong: bool,
+    tall: bool,
     offers: Vec<(SharedString, OnClick)>,
 }
 
@@ -38,7 +42,13 @@ impl OpenCell {
     /// own. Its parent is the positioned cell. Parts: `{id}-field`,
     /// `{id}-offer-{n}`.
     pub fn new(id: impl Into<SharedString>, field: impl IntoElement) -> Self {
-        Self { id: id.into(), field: field.into_any_element(), numeric: false, changed: false, agent: false, wrong: false, offers: Vec::new() }
+        Self { id: id.into(), field: field.into_any_element(), numeric: false, changed: false, agent: false, wrong: false, tall: false, offers: Vec::new() }
+    }
+
+    /// The field holds several lines: it grows down past the cell.
+    pub fn tall(mut self) -> Self {
+        self.tall = true;
+        self
     }
 
     /// A number: the value stays at the right and the field grows leftwards.
@@ -98,12 +108,14 @@ impl RenderOnce for OpenCell {
         let wrong = self.wrong.then(|| div().flex_none().text_color(Tone::Danger.fg(cx)).child(Icon::new(AppIcon::Error).xsmall()));
         // What isn't the value stands at the side the field grows to.
         let (before, after) = if numeric { (Some((offers, wrong)), None) } else { (None, Some((offers, wrong))) };
-        h_flex()
+        let tall = self.tall;
+        let cell = h_flex()
             .id(id.clone())
             .test_support()
             .absolute()
             .top_0()
-            .bottom_0()
+            .when(!tall, |cell| cell.bottom_0())
+            .when(tall, |cell| cell.min_h(relative(1.)))
             .when(numeric, |cell| cell.right_0())
             .when(!numeric, |cell| cell.left_0())
             .min_w(relative(1.))
@@ -118,7 +130,9 @@ impl RenderOnce for OpenCell {
             .child(field)
             .children(after.map(|(offers, wrong)| h_flex().flex_none().gap_1().items_center().children(wrong).children(offers)))
             // Laid over the edges: a border would move the value.
-            .child(div().absolute().inset_0().border_2().border_color(ring))
+            .child(div().absolute().inset_0().border_2().border_color(ring));
+        // Over whatever clips the cell, so what has grown past it shows.
+        deferred(cell)
     }
 }
 
@@ -153,6 +167,21 @@ mod tests {
             assert_eq!(bounds("long").left(), bounds("text").left());
             assert!(bounds("sum").left() < bounds("number").left());
             assert_eq!(bounds("sum").right(), bounds("number").right());
+        });
+    }
+
+    /// A field of several lines grows down past its cell.
+    #[gpui_kit::test]
+    fn a_tall_one_grows_down(cx: &mut TestAppContext) {
+        let window = harness::mount_sized(cx, 600., 200., |_, _| {
+            let cell = div().id("cell").test_support().relative().w(px(80.)).h(rems(1.4));
+            let lines = div().child("one").child("two").child("three");
+            cell.child(OpenCell::new("lines", lines).tall()).into_any_element()
+        });
+        harness::look(cx, window, |window, _| {
+            let bounds = |id: &'static str| window.find(id).bounds();
+            assert!(bounds("lines").bottom() > bounds("cell").bottom());
+            assert_eq!(bounds("lines").top(), bounds("cell").top());
         });
     }
 }

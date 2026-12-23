@@ -90,6 +90,12 @@ impl ResultsControls {
         let null = if cfg!(target_os = "macos") { "⌘⇧N" } else { "Ctrl+Shift+N" };
         let was: String = cell.was.as_deref().unwrap_or("NULL").chars().take(40).collect();
         const KEYS: &str = "Tab right · ↵ below · Esc undo";
+        // In several lines Enter still moves on; a break is typed with Alt.
+        if cell.lines {
+            let alt = if cfg!(target_os = "macos") { "⌥↵" } else { "Alt+↵" };
+            let was = if cell.changed && !cell.new { "changed · " } else { "" };
+            return Some(format!("{was}{alt} new line · ↵ below · Esc undo"));
+        }
         Some(match cell.misfit {
             Some(why) => format!("{why} · was {was} · Esc undo"),
             None if cell.new && !cell.given && cell.empty => format!("default: the database fills it · {KEYS}"),
@@ -130,6 +136,10 @@ impl ResultsControls {
                 .changes(counts.edits, counts.inserts, counts.deletes)
                 .on_commit(act(|this, _, cx| this.commit_edits(cx)))
                 .on_rollback(act(|this, _, cx| this.roll_back_edits(cx)));
+            let hidden = self.hidden_edits(cx);
+            if hidden > 0 {
+                strip = strip.hidden_changes(hidden).on_hidden(act(|this, _, cx| this.show_hidden_columns(cx)));
+            }
             let running = self.edits.journal.on_their_way();
             if self.edits.journal.is_committing() {
                 strip = strip.committing();
@@ -159,6 +169,17 @@ impl ResultsControls {
                     });
             }
         }
+        // "Table | Diff table" (the strip offers it only with changes open).
+        let chosen = me.clone();
+        strip = strip.views(usize::from(self.edits.diff), move |view, _, cx| {
+            _ = chosen.update(cx, |this, cx| {
+                // What is typed goes in first: the table lists it.
+                this.close_cell(cx);
+                this.edits.diff = view == 1;
+                cx.notify();
+                this.tab_changed(cx);
+            });
+        });
         Some(strip.into_any_element())
     }
 

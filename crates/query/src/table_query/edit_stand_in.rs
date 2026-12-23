@@ -23,6 +23,23 @@ struct State {
     txn: u64,
 }
 
+/// The statements of a literal script, each on one line: its own line breaks
+/// become spaces, those inside a quoted value stay.
+fn statements_of(script: &str) -> Vec<String> {
+    let mut statements = Vec::new();
+    let mut statement = String::new();
+    for line in script.lines() {
+        if !statement.is_empty() {
+            statement.push(if statement.matches('\'').count() % 2 == 1 { '\n' } else { ' ' });
+        }
+        statement.push_str(line);
+        if line.ends_with(';') && statement.matches('\'').count() % 2 == 0 {
+            statements.push(std::mem::take(&mut statement));
+        }
+    }
+    statements
+}
+
 fn is_statement(line: &str) -> bool {
     ["UPDATE", "DELETE", "INSERT"].iter().any(|verb| line.starts_with(verb))
 }
@@ -121,12 +138,7 @@ impl EditDb for StandInEdits {
     }
 
     fn run(&self, _: TxnId, plan: EditPlan, _: ActionId, _: EditBy) -> Call<AppliedEdits> {
-        let said = plan
-            .literal_script(LiteralStyle::default())
-            .lines()
-            .filter(|l| is_statement(l))
-            .map(str::to_string)
-            .collect();
+        let said = statements_of(&plan.literal_script(LiteralStyle::default())).into_iter().filter(|s| is_statement(s)).collect();
         let row = self.state().server.pop_front();
         let applied = AppliedEdits {
             saved: row

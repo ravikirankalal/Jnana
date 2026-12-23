@@ -59,6 +59,8 @@ pub(super) struct Driver {
     pub(super) told: Option<Told>,
     /// New rows the user sends as they are, lacking a column.
     pub(super) anyway: BTreeSet<usize>,
+    /// The diff table is chosen on the strip.
+    pub(super) diff: bool,
     /// Commit's question is open at its button.
     pub(super) guard_open: bool,
     /// The agent waiting on this transaction.
@@ -441,6 +443,8 @@ impl ResultsControls {
         }
         self.edits.refused = None;
         self.edits.guard_open = false;
+        // Nothing left to list: the grid is back.
+        self.edits.diff = false;
         if let Some((window, after)) = self.edits.after.take() {
             let me = cx.entity().downgrade();
             cx.defer(move |cx| {

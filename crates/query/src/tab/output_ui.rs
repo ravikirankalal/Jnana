@@ -403,6 +403,10 @@ impl QueryTab {
         };
         match &output.body {
             OutputBody::Rows(table) => {
+                // Edit mode's diff table takes the grid's place.
+                if let Some(diff) = self.results_ui.update(cx, |c, cx| c.render_diff(cx)) {
+                    return div().id("results-diff").test_support().size_full().child(diff).into_any_element();
+                }
                 let at = self.right_click_at.clone();
                 div()
                     .id("results-grid")
