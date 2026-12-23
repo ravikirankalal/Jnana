@@ -90,7 +90,7 @@ pub use profile::{
 pub use store::{
     ColumnPins, ConnectionLinks, FavoriteTable, FavoriteTables, HintKey, HintUses, MovedFavorites, NamePrefs, PasswordStorage, Preferences, RecentHost, RecentHosts, SecretClear, SidebarGroup,
     SuggestPrefs,
-    SidebarPrefs, SidebarSort, Store, ThemeMode,
+    SidebarPrefs, SidebarSort, Store, ThemeMode, EDITOR_FONT_SIZE,
 };
 pub use connect::{ConnectError, ConnectErrorKind, DatabaseInfo, Fix, SchemaInfo, Stage, StageState};
 pub use safety::{CheckKind, StatementClass, check_kind};

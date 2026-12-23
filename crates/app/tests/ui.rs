@@ -1045,6 +1045,15 @@ fn rail_mark(ui: &Ui, cx: &mut TestAppContext) -> (String, bool) {
 
 const AT_REST: (&str, bool) = ("About Jnana", true);
 const MOVING: (&str, bool) = ("About Jnana: a query is running", false);
+/// Nothing runs any more; the mark finishes its turn.
+const ENDING: (&str, bool) = ("About Jnana", false);
+
+/// Lets the mark's turn come to its end.
+fn turn_over(cx: &mut TestAppContext) {
+    cx.run_until_parked();
+    cx.executor().advance_clock(jnana_ui::LOADING_TURN);
+    cx.run_until_parked();
+}
 
 fn is(found: (String, bool), want: (&str, bool)) -> bool {
     (found.0.as_str(), found.1) == want
@@ -1065,7 +1074,11 @@ fn the_rail_mark_moves_while_a_query_is_in_flight(cx: &mut TestAppContext) {
     // Out of sight, behind a new tab, it still counts, and so does its end.
     ui.act(cx, |window, cx| ui.workspace.update(cx, |ws, cx| ws.new_tab(window, cx)));
     assert!(is(rail_mark(&ui, cx), MOVING), "a background tab");
+    turn_over(cx);
+    assert!(is(rail_mark(&ui, cx), MOVING), "a long query, another turn");
     tab.update(cx, |t, cx| t.leave_run(cx));
+    assert!(is(rail_mark(&ui, cx), ENDING), "{:?}", rail_mark(&ui, cx));
+    turn_over(cx);
     assert!(is(rail_mark(&ui, cx), AT_REST), "{:?}", rail_mark(&ui, cx));
 
     tab.update(cx, |t, cx| t.set_between_statements_for_test(None, cx));
@@ -1091,6 +1104,32 @@ fn the_rail_mark_moves_for_a_terminal_statement(cx: &mut TestAppContext) {
     ui.press(cx, "enter");
     assert!(is(rail_mark(&ui, cx), MOVING), "{:?}", rail_mark(&ui, cx));
     ui.press(cx, "ctrl-c");
+    assert!(is(rail_mark(&ui, cx), ENDING), "{:?}", rail_mark(&ui, cx));
+    turn_over(cx);
+    assert!(is(rail_mark(&ui, cx), AT_REST), "{:?}", rail_mark(&ui, cx));
+}
+
+/// A query over in milliseconds still sends the mark round once; one that
+/// starts during that turn gets the next.
+#[gpui_kit::test]
+fn a_quick_query_gives_the_rail_mark_a_whole_turn(cx: &mut TestAppContext) {
+    let ui = boot(cx);
+    ui.settle_connection(cx);
+    turn_over(cx);
+    let tab = ui.front(cx);
+    let quick = |cx: &mut TestAppContext| {
+        let (handle, _probe) = jnana_db::RunHandle::for_test(jnana_db::SessionId::FIRST);
+        tab.update(cx, |t, cx| t.simulate_running(handle, false, cx));
+        tab.update(cx, |t, cx| t.leave_run(cx));
+    };
+    assert!(is(rail_mark(&ui, cx), AT_REST));
+    quick(cx);
+    assert!(is(rail_mark(&ui, cx), ENDING), "over, and still turning");
+    cx.executor().advance_clock(jnana_ui::LOADING_TURN / 2);
+    quick(cx);
+    turn_over(cx);
+    assert!(is(rail_mark(&ui, cx), ENDING), "the second query's turn");
+    turn_over(cx);
     assert!(is(rail_mark(&ui, cx), AT_REST), "{:?}", rail_mark(&ui, cx));
 }
 

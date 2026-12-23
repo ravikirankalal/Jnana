@@ -156,10 +156,6 @@ const TABLE_TAB_CONTEXT: &str = jnana_ui::actions::TABLE_CONTEXT;
 /// How long the Copy button says what it copied.
 const COPIED_FOR: Duration = Duration::from_secs(2);
 
-/// The SQL editor's rows: 20 px for the default 13 px font, in proportion
-/// for other sizes.
-const EDITOR_LINE_HEIGHT: f32 = 20. / 13.;
-
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum QueryTabEvent {
     TitleChanged,

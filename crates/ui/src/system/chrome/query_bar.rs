@@ -27,11 +27,11 @@ use gpui_kit::component::tooltip::Tooltip;
 use gpui_kit::component::{ActiveTheme as _, Icon, IconName, Sizable as _, h_flex, v_flex};
 use gpui_kit::{
     AnyElement, App, ClipboardItem, InteractiveElement as _, IntoElement, ParentElement as _, RenderOnce, SharedString,
-    StatefulInteractiveElement as _, Styled as _, Window, div, prelude::FluentBuilder as _, rems,
+    StatefulInteractiveElement as _, Styled as _, Window, div, prelude::FluentBuilder as _, px, rems,
 };
 
 use crate::actions::{QUERY_CONTEXT, RunTableQuery, TABLE_CONTEXT};
-use crate::system::{Chip, IconButton, OnClick, words};
+use crate::system::{Chip, IconButton, OnClick, sql_type, words};
 use crate::{AppIcon, Shortcut};
 
 /// The limit's words when there is none.
@@ -166,6 +166,8 @@ impl RenderOnce for QueryBar {
                 .child(Shortcut::new(Box::new(RunTableQuery), Some(QUERY_CONTEXT)))
         });
 
+        // SQL's size; its line is closer than a block's, 18 px at 12.5.
+        let size = sql_type(cx).0;
         let highlights = crate::sql_hl::highlights(&self.sql, &theme).full_styles.clone();
         let (tip, copy) = (self.sql.clone(), self.sql.clone());
         let text = div()
@@ -175,9 +177,8 @@ impl RenderOnce for QueryBar {
             .flex_1()
             .min_w_0()
             .font_family(theme.mono_font_family.clone())
-            // 12.5 px on an 18 px line.
-            .text_size(rems(0.8333))
-            .line_height(rems(1.2))
+            .text_size(size)
+            .line_height(px(18.).max(size * 1.44))
             .text_color(theme.foreground)
             .when(dimmed, |d| d.opacity(0.5))
             .when(open, |d| d.max_h(rems(OPEN_MAX)).overflow_y_scroll())

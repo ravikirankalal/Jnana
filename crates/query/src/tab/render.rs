@@ -198,8 +198,8 @@ impl QueryTab {
                         }),
                 )
             });
-        // The font size is the user's preference, in points (13 by default).
-        let font_size = px(AppPrefs::global(cx).prefs().editor_font_size);
+        // SQL's size and line, the user's preference (12.5 px on 22 by default).
+        let (font_size, line) = jnana_ui::system::sql_type(cx);
         let gutter = self.render_gutter(window, cx);
         let ghost = self.render_ghost(window, cx);
         let suggestion_list = self.render_suggestion_list(window, cx);
@@ -221,7 +221,7 @@ impl QueryTab {
                         .bordered(false)
                         .h(relative(1.))
                         .text_size(font_size)
-                        .line_height(relative(EDITOR_LINE_HEIGHT))
+                        .line_height(line)
                         .context_menu(editor_context_menu(cx.entity().downgrade())),
                 )
                 // After the editor: its layout of this frame is known when

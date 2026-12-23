@@ -311,7 +311,7 @@ fn a_result_with_no_rows_shows_the_header_and_the_terminal_s_own_line(cx: &mut T
         // The block's bottom edge is the next block's hairline.
         let block = w.find(gpui_kit::ElementId::NamedInteger("terminal-block".into(), id)).bounds();
         let (above, below) = (line.top() - grid.bottom(), block.bottom() - line.bottom());
-        assert!(above > gpui_kit::px(4.) && (above - below).abs() <= gpui_kit::px(1.), "halfway between the header and the next block: {above:?} above, {below:?} below");
+        assert!(above >= gpui_kit::px(0.) && above < gpui_kit::px(8.) && below > gpui_kit::px(22.), "in the row under the header, over the last line: {above:?} above, {below:?} below");
         assert!((line.center().x - grid.center().x).abs() <= gpui_kit::px(1.), "centred on the block, not on the wide header: {line:?} under {grid:?}");
     });
     ui.click_label(cx, "Raw");

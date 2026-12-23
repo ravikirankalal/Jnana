@@ -18,7 +18,7 @@
 use std::rc::Rc;
 
 use gpui_kit::component::tab::{Tab, TabBar};
-use gpui_kit::component::{Icon, h_flex};
+use gpui_kit::component::{Icon, Sizable as _, h_flex};
 use gpui_kit::base::TestSupportExt as _;
 use gpui_kit::{App, InteractiveElement as _, IntoElement, ParentElement as _, RenderOnce, Role, SharedString, StatefulInteractiveElement as _, Styled as _, Window, div, prelude::FluentBuilder as _};
 
@@ -31,6 +31,7 @@ pub struct SegmentedChoice {
     options: Vec<(SharedString, Option<Icon>)>,
     selected: usize,
     fill: bool,
+    in_row: bool,
     on_change: OnChange,
 }
 
@@ -38,7 +39,13 @@ impl SegmentedChoice {
     /// `selected` is the index of the chosen option; `on_change` is given
     /// the index the user picked.
     pub fn new(id: impl Into<SharedString>, selected: usize, on_change: impl Fn(usize, &mut Window, &mut App) + 'static) -> Self {
-        Self { id: id.into(), options: Vec::new(), selected, fill: false, on_change: Rc::new(on_change) }
+        Self { id: id.into(), options: Vec::new(), selected, fill: false, in_row: false, on_change: Rc::new(on_change) }
+    }
+
+    /// It sits on a line of text or a 22 px row, and is no taller than it.
+    pub fn in_row(mut self) -> Self {
+        self.in_row = true;
+        self
     }
 
     /// An option shown as its words.
@@ -83,6 +90,7 @@ impl RenderOnce for SegmentedChoice {
                 // The words never clip; a filled row shares what is left.
                 if fill { tab.flex_grow_1().flex_shrink_0() } else { tab.flex_shrink_0() }
             }));
+        let bar = if self.in_row { bar.xsmall() } else { bar };
         let inner = if fill { bar.w_full().into_any_element() } else { h_flex().child(bar).into_any_element() };
         div().id(value_id).test_support().role(Role::Label).aria_label(said).when(fill, |d| d.w_full()).child(inner)
     }

@@ -139,7 +139,8 @@ impl PreferencesView {
     fn new(window: &mut Window, cx: &mut Context<Self>) -> Self {
         let prefs = AppPrefs::global(cx).prefs().clone();
         let row_limit = cx.new(|cx| InputState::new(window, cx).default_value(prefs.row_limit.to_string()));
-        let font_size = cx.new(|cx| InputState::new(window, cx).default_value(format!("{}", prefs.editor_font_size)));
+        // Half steps: SQL's size is 12.5 px unless changed.
+        let font_size = cx.new(|cx| InputState::new(window, cx).default_value(format!("{}", prefs.editor_font_size)).step(0.5).min(8.).max(32.));
         let range = jnana_db::AgentPrefs::TERMINALS_PER_CONNECTION;
         let agent_terminals = cx.new(|cx| {
             InputState::new(window, cx)
@@ -302,7 +303,7 @@ impl PreferencesView {
             .child(Form::new().child(
                 Field::new()
                     .label("Font size")
-                    .description("Size of SQL text in the editor, in points.")
+                    .description("Size of SQL everywhere: the editors, the Terminal, Activity and a table's query.")
                     .child(div().w(rems(10.)).child(NumberInput::new(&self.font_size))),
             ))
             // Phase 13: Suggestions (board Prefs).

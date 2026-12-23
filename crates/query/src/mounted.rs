@@ -5,22 +5,27 @@
 //! Not here: the grid's behaviour (`grid`), where it sits in a block and its
 //! bar (the screens).
 
+use gpui_kit::component::ActiveTheme as _;
 use gpui_kit::component::table::TableState;
 use gpui_kit::{App, AppContext as _, IntoElement as _, Pixels, Window, rems};
 use jnana_db::ResultSet;
 use jnana_terminal::grid_host::MountedGrid;
+use jnana_ui::AppPrefs;
+use jnana_ui::system::UNIT_ROW;
 
 use crate::grid::{COMPACT_ROW, ResultsGrid};
 use crate::grid_view::CachedGrid;
 
-/// A block's header: two lines, the name and, under it, its type.
-fn header_height(rem: Pixels) -> Pixels {
-    rems(2.5).to_pixels(rem)
+/// A block's header: one row of the block's, the names; with the column types
+/// preference, two lines, each name's type under it.
+pub(crate) fn block_header(cx: &App) -> Pixels {
+    let lines = if AppPrefs::global(cx).is_show_column_types() { 2.5 } else { UNIT_ROW };
+    rems(lines).to_pixels(cx.theme().font_size)
 }
 
 /// The box a grid of `rows` rows will need, held until it is made.
-pub(crate) fn estimated_height(rows: usize, rem: Pixels) -> Pixels {
-    header_height(rem) + COMPACT_ROW.table_row_height() * rows as f32
+pub(crate) fn estimated_height(rows: usize, cx: &App) -> Pixels {
+    block_header(cx) + COMPACT_ROW.table_row_height() * rows as f32
 }
 
 /// A grid for `rows`, whose box the block sizes to the rows it shows. Its
@@ -37,6 +42,5 @@ pub fn mounted_grid(rows: ResultSet, window: &mut Window, cx: &mut App) -> Mount
     // it, so a wrong estimate never clips a row.
     let overflow = grid.overflow.clone();
     let table = cx.new(|cx| TableState::new(grid, window, cx).cell_selectable(true).row_selectable(true).row_header(false).col_selectable(false).sortable(true));
-    let header = header_height(window.rem_size());
-    MountedGrid::new(move || CachedGrid::block(&table, header).into_any_element(), header, row, move || overflow.get())
+    MountedGrid::new(move || CachedGrid::block(&table).into_any_element(), block_header, row, move || overflow.get())
 }

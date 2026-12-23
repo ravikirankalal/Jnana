@@ -444,8 +444,7 @@ pub struct Workspace {
     /// the bar shows them in `bar_order`, among the other tabs.
     terminals: Vec<(Uuid, Entity<jnana_terminal::TerminalTab>)>,
     terminal_subscriptions: HashMap<EntityId, Subscription>,
-    /// What the rail's mark last drew: a query in flight, or at rest.
-    rail_running: Cell<bool>,
+    rail_mark: rail::RailMark,
     /// Each terminal's number on its connection ("Terminal 3"), given when
     /// it opens and kept for its whole life: closing another never renames it.
     terminal_numbers: HashMap<EntityId, usize>,
@@ -781,7 +780,7 @@ impl Workspace {
             query_subscriptions: HashMap::new(),
             terminals: Vec::new(),
             terminal_subscriptions: HashMap::new(),
-            rail_running: Cell::new(false),
+            rail_mark: Default::default(),
             terminal_numbers: HashMap::new(),
             bar_order: HashMap::new(),
             merged_open: HashMap::new(),

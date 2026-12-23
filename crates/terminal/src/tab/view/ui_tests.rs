@@ -580,7 +580,7 @@ fn push_answer(t: &mut TerminalTab, result: &jnana_db::StatementResult, cx: &mut
 fn install_grid(cx: &mut TestAppContext) {
     cx.update(|cx| {
         crate::grid_host::ResultGridFactory::new(|_, _, _| {
-            crate::grid_host::MountedGrid::new(|| gpui_kit::IntoElement::into_any_element(gpui_kit::div()), px(40.), px(30.), || px(0.))
+            crate::grid_host::MountedGrid::new(|| gpui_kit::IntoElement::into_any_element(gpui_kit::div()), |_| px(40.), px(30.), || px(0.))
         })
         .install(cx)
     });
@@ -618,11 +618,11 @@ fn result_shown(cx: &mut TestAppContext, window: gpui_kit::AnyWindowHandle, id: 
     .expect("the test window is open")
 }
 
-/// Board `terminal-zero-row`: a SELECT that matched nothing keeps its bar
-/// ("0 rows", Grid) and its grid's header, and one line under the header
-/// says "No results found", in the middle of the block's width and halfway
-/// between the header and the block's bottom edge. Raw drops the grid and
-/// the line: its printed result says it.
+/// Boards `terminal-zero-row` and `statement-unit`: a SELECT that matched
+/// nothing keeps its grid's header, one row under it that says "No results
+/// found" in the middle of the block's width, and the last line with Grid |
+/// Raw at its right and no count. Raw drops the grid and the row: its printed
+/// result says it.
 #[gpui_kit::test]
 fn a_result_with_no_rows_says_so_under_its_header(cx: &mut TestAppContext) {
     let (window, tab) = open_tab(cx);
@@ -641,7 +641,7 @@ fn a_result_with_no_rows_says_so_under_its_header(cx: &mut TestAppContext) {
     assert_eq!(words, "No results found");
     assert!(near(line.center().x, grid.center().x), "centred on the block: {line:?} under {grid:?}");
     let (above, below) = (line.top() - grid.bottom(), shown.block.bottom() - line.bottom());
-    assert!(above > px(4.) && near(above, below), "halfway between the header and the next block: {above:?} above, {below:?} below");
+    assert!(above >= px(0.) && above < px(8.) && below > px(22.), "in the row under the header, over the last line: {above:?} above, {below:?} below");
     assert!(!shown.printed, "the printed result is Raw's");
     // Raw: the printed result alone, which ends as the client ends it.
     tab.update(cx, |t, cx| {
@@ -737,6 +737,68 @@ fn a_result_of_over_ten_rows_always_has_its_show_all_button(cx: &mut TestAppCont
         assert_eq!(t.rows_hidden(&t.blocks[0]), None);
         assert!(t.rows_drawn(long) >= 25, "expanded: all 25 rows are drawn");
     });
+}
+
+/// Board `statement-unit`: a result's last line holds "Show all" at its left
+/// and the count and Grid | Raw at its right end, on one row; without "Show
+/// all", and in Raw, the right part stays there. Pressing the count opens
+/// nothing; "Show all" does, and the head then offers "Show less" too.
+#[gpui_kit::test]
+fn a_results_last_line_keeps_its_places(cx: &mut TestAppContext) {
+    let (window, tab) = open_tab(cx);
+    install_grid(cx);
+    let (long, short) = tab.update(cx, |t, cx| {
+        t.blocks.clear();
+        push_result(t, 25, cx);
+        push_result(t, 3, cx);
+        (t.blocks[0].id, t.blocks[1].id)
+    });
+    let named = |name: String| ElementId::from(gpui_kit::SharedString::from(name));
+    // The line, its count, its switch and its "Show all", if it has one.
+    let line = |cx: &mut TestAppContext, id: u64| {
+        cx.update_window(window, |_, window, cx| {
+            window.render_frame(cx);
+            let bar = window.find(ElementId::NamedInteger("terminal-block-result-bar".into(), id)).bounds();
+            let count = window.find(ElementId::NamedInteger("terminal-block-result-count".into(), id)).bounds();
+            let switch = window.find(named(format!("terminal-block-result-view-{id}-value"))).bounds();
+            let all = window.try_find(named(format!("terminal-block-show-all-{id}"))).map(|e| e.bounds());
+            (bar, count, switch, all)
+        })
+        .expect("the test window is open")
+    };
+    let near = |a: gpui_kit::Pixels, b: gpui_kit::Pixels| (a - b).abs() <= px(1.);
+    let placed = |cx: &mut TestAppContext, id: u64, opens: bool| {
+        let (bar, count, switch, all) = line(cx, id);
+        assert!(near(switch.right(), bar.right()), "{id}: the switch ends the line: {switch:?} in {bar:?}");
+        assert!(near(count.center().y, switch.center().y) && count.right() <= switch.left(), "{id}: the count beside it");
+        assert_eq!(all.is_some(), opens, "{id}");
+        if let Some(all) = all {
+            assert!(near(all.left(), bar.left()) && near(all.center().y, switch.center().y), "{id}: Show all at the left of the same row");
+        }
+    };
+    placed(cx, long, true);
+    placed(cx, short, false);
+    tab.update(cx, |t, cx| {
+        t.raw_blocks.insert(long);
+        t.raw_blocks.insert(short);
+        cx.notify();
+    });
+    placed(cx, long, true);
+    placed(cx, short, false);
+    cx.update_window(window, |_, window, cx| {
+        window.render_frame(cx);
+        window.click(ElementId::NamedInteger("terminal-block-result-count".into(), long), cx);
+    })
+    .expect("the test window is open");
+    assert!(tab.read_with(cx, |t, _| t.expanded_blocks.is_empty()), "the right part opens nothing");
+    cx.update_window(window, |_, window, cx| {
+        window.render_frame(cx);
+        window.click(named(format!("terminal-block-show-all-{long}")), cx);
+        window.render_frame(cx);
+        assert!(window.try_find(named(format!("terminal-block-result-view-{long}-less"))).is_some(), "on the head");
+        assert!(window.try_find(named(format!("terminal-block-show-less-{long}"))).is_some(), "and at the left of the last line");
+    })
+    .expect("the test window is open");
 }
 
 /// Board `result-collapse`: an opened result folds back from its foot (its

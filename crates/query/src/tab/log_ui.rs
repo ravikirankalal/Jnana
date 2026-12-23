@@ -34,7 +34,10 @@ use jnana_terminal::block::step_selection;
 use jnana_terminal::{NextBlock, OpenBlockMenu, PrevBlock};
 use jnana_ui::actions::{CancelRun, CopyCell, CopyRow, FindInResults, RESULTS_CONTEXT};
 use jnana_ui::sql_hl::Styles;
-use jnana_ui::system::{AgentTrigger, LogActor, LogBlock, MarkKind, NoteTone, RowReveal, TxnEnding, WhoMark, fold_in_place, follows, offscreen_spacers, spacer};
+use jnana_ui::system::{
+    AgentTrigger, LogActor, LogBlock, MarkKind, NoteTone, RowReveal, TxnEnding, UNIT_EDGE, UNIT_ROW, WhoMark, fold_in_place, follows, offscreen_spacers,
+    spacer, sql_type,
+};
 use jnana_ui::{AppIcon, AppPrefs, IconButton};
 
 use super::log::{Block, BlockText, KEPT_ENTRIES, KEPT_ROWS, Key, KeptResult};
@@ -197,15 +200,31 @@ impl QueryTab {
         lines
     }
 
-    /// The height a block not built yet is guessed to have.
-    fn log_estimate(&self, block: &Block, rem: Pixels) -> Pixels {
-        let (lines, result) = match block {
-            Block::Entry(e) => (e.sql.lines().count(), self.log.results.get(&e.seq).filter(|r| !r.columns.is_empty())),
-            Block::Reads(_) => (0, None),
-            Block::Unsent { row, .. } => (row.statement.as_ref().map_or(0, |s| s.lines().count()), None),
+    /// The height a block not built yet is guessed to have: its rows of the
+    /// block's, so that it does not jump when it is built (a wrapped line, an
+    /// error or a second note can still add to it).
+    pub(super) fn log_estimate(&self, block: &Block, rem: Pixels, cx: &App) -> Pixels {
+        let row = rem * UNIT_ROW;
+        // The statement's lines, the lines over them (an agent's reason, why
+        // one wasn't sent) and the client's one line under them.
+        let (lines, above, result, said) = match block {
+            Block::Entry(e) => {
+                let result = self.log.results.get(&e.seq).filter(|r| !r.columns.is_empty());
+                let reason = e.agent.as_ref().is_some_and(|a| a.reason.is_some());
+                (e.sql.lines().count(), usize::from(reason), result, result.is_none() && e.origin != Origin::Internal)
+            }
+            Block::Reads(_) => (0, 0, None, false),
+            Block::Unsent { row, .. } => (row.statement.as_ref().map_or(0, |s| s.lines().count()), 1, None, false),
         };
-        let grid = result.map_or(px(0.), |r| crate::mounted::estimated_height((r.cells.len() / r.columns.len()).min(ROWS_SHOWN), rem) + rem * 3.);
-        rem * (4. + 1.3 * lines as f32) + grid
+        // The hairline and the space in it, then the head.
+        let frame = px(1.) + rem * (2. * UNIT_EDGE) + row;
+        // The grid's header and first rows, and the result's last line.
+        let grid = result.map_or(px(0.), |r| {
+            let rows = r.cells.len() / r.columns.len();
+            let none = if rows == 0 { row } else { px(0.) };
+            crate::mounted::estimated_height(rows.min(ROWS_SHOWN), cx) + none + row
+        });
+        frame + row * (above + usize::from(said)) as f32 + sql_type(cx).1 * lines as f32 + grid
     }
 
     /// The blocks' keys that hold `query` in their statement, in order.
@@ -367,7 +386,7 @@ impl QueryTab {
     }
 
     /// One logged statement.
-    fn entry_block(&self, e: &ActivityEntry, text: &BlockText, engine: Option<Engine>, colour: bool, rem: Pixels, cx: &Context<Self>) -> LogBlock {
+    fn entry_block(&self, e: &ActivityEntry, text: &BlockText, engine: Option<Engine>, colour: bool, cx: &Context<Self>) -> LogBlock {
         let seq = e.seq;
         let id = SharedString::from(format!("log-{seq}"));
         let engine = e.engine.or(engine);
@@ -449,7 +468,7 @@ impl QueryTab {
             }
         }
         match self.log.results.get(&seq).filter(|r| !r.columns.is_empty()) {
-            Some(result) => block = self.with_result(block, seq, result, rem, cx),
+            Some(result) => block = self.with_result(block, seq, result, cx),
             None if e.status.is_ok() && e.origin != Origin::Internal => {
                 let said = groups::result_full(e);
                 if !said.is_empty() {
@@ -462,7 +481,7 @@ impl QueryTab {
     }
 
     /// The result bar and the grid (or its text), five rows until opened.
-    fn with_result(&self, mut block: LogBlock, seq: u64, result: &KeptResult, rem: Pixels, cx: &Context<Self>) -> LogBlock {
+    fn with_result(&self, mut block: LogBlock, seq: u64, result: &KeptResult, cx: &Context<Self>) -> LogBlock {
         let total = result.total;
         let kept = result.cells.len() / result.columns.len();
         let opened = self.log.opened.contains(&seq);
@@ -484,14 +503,14 @@ impl QueryTab {
                 block = block.raw_line(line.clone());
             }
         } else if let Some(grid) = self.log.grids.get(&seq) {
-            let (height, grew) = grid.height(shown);
+            let (height, grew) = grid.height(shown, cx);
             if grew {
                 self.log.refit.set(true);
             }
             block = block.grid(self.grid_said(seq, result, shown, true), height, grid.element());
         } else {
             // Its turn comes in a frame or two: its box is held.
-            block = block.grid(self.grid_said(seq, result, shown, false), crate::mounted::estimated_height(shown, rem), div());
+            block = block.grid(self.grid_said(seq, result, shown, false), crate::mounted::estimated_height(shown, cx), div());
         }
         if !opened {
             let tab = cx.weak_entity();
@@ -687,7 +706,7 @@ impl QueryTab {
             }
             if !had.contains(key) {
                 if ix + TAIL < keys.len() {
-                    spacers.insert(key.clone(), self.log_estimate(&blocks[ix], rem));
+                    spacers.insert(key.clone(), self.log_estimate(&blocks[ix], rem, cx));
                     unmeasured += 1;
                 }
             } else if following && spacers.contains_key(key) {
@@ -772,7 +791,7 @@ impl QueryTab {
             let drawn = match block {
                 Block::Entry(e) => {
                     let text = self.block_text(e);
-                    let drawn = self.entry_block(e, &text, engine, colour, rem, cx);
+                    let drawn = self.entry_block(e, &text, engine, colour, cx);
                     self.with_actions(drawn, text, Some(e.seq), cx)
                 }
                 Block::Reads(list) => {

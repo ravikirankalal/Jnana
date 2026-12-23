@@ -195,10 +195,10 @@ fn states(window: &mut Window, cx: &mut App) -> AnyElement {
 }
 
 /// An Activity block showing `shown` rows of `total`, its box sized as the
-/// app sizes a block's grid: the two-line header and the rows.
+/// app sizes a block's grid: the one-line header and the rows.
 fn block(part: &str, density: Rows, shown: usize, total: usize, window: &mut Window, cx: &mut App) -> LogBlock {
     let id = SharedString::from(format!("cr-{part}-{}", density.key()));
-    let header = rems(2.5).to_pixels(window.rem_size());
+    let header = rems(jnana_ui::system::UNIT_ROW).to_pixels(window.rem_size());
     let height = header + px(density.height()) * shown as f32;
     let grid = grid(SharedString::from(format!("{id}-grid")), density, SUMMARY, shown, header, false, window, cx);
     LogBlock::new(id, "SELECT id, status, total FROM orders ORDER BY placed_at;")

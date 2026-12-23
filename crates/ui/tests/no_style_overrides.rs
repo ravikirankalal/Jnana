@@ -146,7 +146,7 @@ const COMPONENTS: &[(&str, &[&str])] = &[
     ("TabDropMark::gap", &[]),
     ("TabDropMark::refused", &[]),
     ("TabDropMark::edge_scroll", &[]),
-    ("SegmentedChoice::new", &["option", "icon_option", "fill"]),
+    ("SegmentedChoice::new", &["option", "icon_option", "fill", "in_row"]),
     // Board "app-update": the card that offers an action, and the command to
     // copy.
     ("ActionCard::popover", &["app_mark", "hero", "line", "field", "tiles", "ends", "link", "more", "on_more", "quiet", "on_quiet", "primary", "on_primary", "ready", "working", "progress"]),
@@ -174,7 +174,7 @@ const COMPONENTS: &[(&str, &[&str])] = &[
     ("StatusWord::new", &[]),
     ("BlockLine::new", &["indented", "labelled"]),
     ("StatementLines::new", &["labelled"]),
-    ("ResultBar::new", &["count_id", "less"]),
+    ("ResultBar::new", &["count_id", "left", "quiet"]),
     ("GridBox::new", &[]),
     ("WhenSeen::new", &["keep"]),
     ("NoRows::new", &[]),

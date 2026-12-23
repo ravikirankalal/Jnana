@@ -1,10 +1,11 @@
 //! LogBlock: one statement of a tab's Activity, composed from the parts the
 //! Terminal tab's blocks are drawn from ([`super::log_parts`]): a head (who
-//! ran it, the query's name and the agent's reason, when it finished, the
-//! time taken, the outcome), a second line, the statement, and what came
-//! back: the client's words, the error on a danger surface, or the result
-//! bar over the grid with its "Show all" line. It has no prompt and takes no
-//! input.
+//! ran it, the query's name, when it finished, the time taken, the outcome),
+//! an agent's reason and a note on lines of their own, the statement, and
+//! what came back: the client's words, the error on a danger surface, or the
+//! grid over the result's last line ("Show all" or "Show less" at its left,
+//! the row count and Grid | Raw at its right). An opened result folds from
+//! its head too. It has no prompt and takes no input.
 //!
 //! Not here: where the blocks come from and their order (the screen that
 //! lists them), the parts themselves (`log_parts`), the grid (the query
@@ -14,7 +15,7 @@ use std::rc::Rc;
 
 use gpui_kit::{InteractiveElement as _, StatefulInteractiveElement as _};
 use gpui_kit::base::TestSupportExt as _;
-use gpui_kit::component::button::Button;
+use gpui_kit::component::button::{Button, ButtonVariants as _};
 use gpui_kit::component::menu::{PopupMenu, PopupMenuItem};
 use gpui_kit::component::{ActiveTheme as _, Sizable as _, h_flex};
 use gpui_kit::{
@@ -350,8 +351,24 @@ impl RenderOnce for LogBlock {
         if let Some(name) = self.name {
             head = head.name(eid("name"), name);
         }
+        // An agent's reason has a line of its own below, never cut short.
+        let mut reason_line = None;
         if let Some(reason) = self.reason {
-            head = head.reason(Some(eid("reason")), reason);
+            if matches!(self.by, LogActor::Agent(_)) {
+                reason_line = Some(reason);
+            } else {
+                head = head.reason(Some(eid("reason")), reason);
+            }
+        }
+        let limit = self.row_limit;
+        let no_rows = matches!(self.rows, Some((0, ..)));
+        // An opened result's foot may be far down: its head folds it too.
+        if self.rows.is_some()
+            && let Some(fold) = self.less_from_bar.clone().or_else(|| self.show_less.clone())
+            && self.show_less.is_some()
+        {
+            let said = RowReveal { limit, cap: ROW_CAP }.show_less_words().1;
+            head = head.command(Button::new(part("view-less")).ghost().xsmall().label("Show less").tooltip(said).on_click(move |e, window, cx| fold(e, window, cx)));
         }
         if let Some(at) = self.finished {
             head = head.time(BlockTime::finished(eid("at"), at));
@@ -368,6 +385,9 @@ impl RenderOnce for LogBlock {
         if let Some(f) = self.on_select {
             frame = frame.on_select(move |e, window, cx| f(e, window, cx));
         }
+        if let Some(reason) = reason_line {
+            frame = frame.content(BlockLine::new(eid("reason"), reason).indented().labelled());
+        }
         if let Some(note) = self.note {
             frame = frame.content(BlockLine::new(eid("note"), note).indented().labelled());
         }
@@ -377,18 +397,7 @@ impl RenderOnce for LogBlock {
             frame = frame.content(StatementLines::new(rows).labelled(eid("sql"), self.sql.clone()));
         }
         if let Some(running) = self.running {
-            frame = frame.content(BlockLine::new(eid("running"), running).labelled());
-        }
-        let limit = self.row_limit;
-        let no_rows = matches!(self.rows, Some((0, ..)));
-        if let Some((rows, raw, on_view)) = self.rows {
-            let count = format!("{rows} row{}", if rows == 1 { "" } else { "s" });
-            let mut bar = ResultBar::new(eid("bar"), part("view"), count, raw, move |ix, window, cx| on_view(ix, window, cx));
-            if let Some(fold) = self.show_less.clone() {
-                let fold = self.less_from_bar.clone().unwrap_or(fold);
-                bar = bar.less(RowReveal { limit, cap: ROW_CAP }.show_less_words().1, move |e, window, cx| fold(e, window, cx));
-            }
-            frame = frame.content(bar);
+            frame = frame.content(BlockLine::new(eid("running"), running).labelled().indented());
         }
         if let Some((said, height, grid)) = self.grid {
             frame = frame.content(GridBox::new(eid("grid"), said, height, grid));
@@ -415,24 +424,43 @@ impl RenderOnce for LogBlock {
         if !self.raw_text.is_empty() {
             frame = frame.content(surface("raw", self.raw_text, None));
         }
-        if let Some((total, grid, on_click)) = self.show_all {
-            let cap = self.row_cap;
-            let reveal = RowReveal { limit, cap };
-            if let Some(hidden) = reveal.hidden(total, false) {
-                let words = reveal.show_all_words(total, hidden, grid, &format!("only the first {cap} are kept here"));
-                let mut line = ShowAllLine::new(eid("show-all"), words, move |e, window, cx| on_click(e, window, cx));
-                if let Some(focus) = &self.show_all_focus {
-                    line = line.focus(focus);
-                }
-                frame = frame.content(line);
-            }
-        }
         if let Some(words) = self.capped {
             frame = frame.content(CappedLine::new(eid("capped"), words));
         }
+        // "Show all" or "Show less", at the left of the result's last line.
+        let mut open = self.show_all.and_then(|(total, grid, on_click)| {
+            let cap = self.row_cap;
+            let reveal = RowReveal { limit, cap };
+            let hidden = reveal.hidden(total, false)?;
+            let words = reveal.show_all_words(total, hidden, grid, &format!("only the first {cap} are kept here"));
+            let line = ShowAllLine::new(eid("show-all"), words, move |e, window, cx| on_click(e, window, cx));
+            Some(match &self.show_all_focus {
+                Some(focus) => line.focus(focus),
+                None => line,
+            })
+        });
         if let Some(fold) = self.show_less {
             let words = RowReveal { limit, cap: ROW_CAP }.show_less_words();
-            frame = frame.content(ShowAllLine::less(eid("show-less"), words, move |e, window, cx| fold(e, window, cx)));
+            open = Some(ShowAllLine::less(eid("show-less"), words, move |e, window, cx| fold(e, window, cx)));
+        }
+        match self.rows {
+            Some((rows, raw, on_view)) => {
+                let count = format!("{rows} row{}", if rows == 1 { "" } else { "s" });
+                let mut bar = ResultBar::new(eid("bar"), part("view"), count, raw, move |ix, window, cx| on_view(ix, window, cx)).count_id(eid("count"));
+                // No rows is said once, under the grid's header.
+                if rows == 0 {
+                    bar = bar.quiet();
+                }
+                if let Some(open) = open {
+                    bar = bar.left(open);
+                }
+                frame = frame.content(bar);
+            }
+            None => {
+                if let Some(open) = open {
+                    frame = frame.content(open);
+                }
+            }
         }
         if !self.words.is_empty() {
             frame = frame.content(surface("output", self.words, None));
@@ -513,7 +541,7 @@ mod tests {
         });
         harness::look(cx, window, |window, _| {
             assert_eq!(window.find("log-show-less").label(), Some("Show less: the first 5 rows"));
-            assert!(window.try_find("log-view-less").is_some(), "and in the bar");
+            assert!(window.try_find("log-view-less").is_some(), "and on the head");
             assert!(window.try_find("log-show-all").is_none());
         });
     }
@@ -573,6 +601,42 @@ mod tests {
         harness::look(cx, window, |window, _| {
             assert_eq!(window.find("log-show-all").label(), Some("Show 100 of 1000 rows (95 more); the other 900 are not shown here, only the first 100 are kept here"));
         });
+    }
+
+    /// The last line: "Show all" at its left, the count and Grid | Raw ending
+    /// it, the switch still choosing; the head has no "Show less" until the
+    /// result is opened, and an agent's reason has a line of its own.
+    #[gpui_kit::test]
+    fn a_result_ends_on_one_line_with_its_count_and_switch(cx: &mut TestAppContext) {
+        let chosen = Rc::new(std::cell::Cell::new(9));
+        let seen = chosen.clone();
+        let window = harness::mount_sized(cx, 760., 400., move |_, _| {
+            let seen = seen.clone();
+            LogBlock::new("log", "SELECT 1;")
+                .by(LogActor::Agent("LedgerBot".into()))
+                .reason("to check what shipped")
+                .rows(128, false, move |ix, _, _| seen.set(ix))
+                .show_all(128, true, |_, _, _| {})
+                .into_any_element()
+        });
+        harness::look(cx, window, |window, _| {
+            let (bar, all, count, switch) = (window.find("log-bar").bounds(), window.find("log-show-all").bounds(), window.find("log-count").bounds(), window.find("log-view-value").bounds());
+            let near = |a: Pixels, b: Pixels| (a - b).abs() <= gpui_kit::px(1.);
+            assert!(near(all.left(), bar.left()) && near(switch.right(), bar.right()), "{all:?} {switch:?} in {bar:?}");
+            assert!(near(all.center().y, switch.center().y) && near(count.center().y, switch.center().y), "one row");
+            assert!(all.right() <= count.right() && count.right() <= switch.left());
+            assert_eq!(window.find("log-count").label(), Some("128 rows"));
+            assert_eq!(window.find("log-reason").label(), Some("to check what shipped"));
+            assert!(window.find("log-reason").bounds().top() >= window.find("log-head").bounds().bottom(), "on its own line");
+            assert!(window.try_find("log-view-less").is_none(), "nothing to fold");
+        });
+        harness::act(cx, window, |window, cx| {
+            window.render_frame(cx);
+            // The second segment: Raw.
+            let switch = window.find("log-view-value").bounds();
+            window.click_at("log-view-value", gpui_kit::point(switch.size.width * 0.75, switch.size.height / 2.), cx);
+        });
+        assert_eq!(chosen.get(), 1, "Grid | Raw still chooses");
     }
 
     #[gpui_kit::test]

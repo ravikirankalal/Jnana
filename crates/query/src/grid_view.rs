@@ -74,8 +74,9 @@ use windowed::{Wheel, Windowed};
 enum Host {
     /// A query or table tab's output.
     Tab,
-    /// A Terminal block, which sized its box from this header.
-    Block { header: Pixels },
+    /// A Terminal block or Activity's, which sizes its box from the header
+    /// and the rows ([`crate::mounted`]).
+    Block,
 }
 
 /// The element a host draws each frame; the view it keeps lives as long as
@@ -91,8 +92,8 @@ impl CachedGrid {
         Self { table: table.clone(), host: Host::Tab }
     }
 
-    pub(crate) fn block(table: &Entity<TableState<ResultsGrid>>, header: Pixels) -> Self {
-        Self { table: table.clone(), host: Host::Block { header } }
+    pub(crate) fn block(table: &Entity<TableState<ResultsGrid>>) -> Self {
+        Self { table: table.clone(), host: Host::Block }
     }
 }
 
@@ -111,11 +112,11 @@ impl RenderOnce for CachedGrid {
         }
         // A block's grid is not drawn while none of it shows, unless the
         // user is at it.
-        let keep = matches!(host, Host::Block { .. }) && in_use(&held, window, cx);
+        let keep = matches!(host, Host::Block) && in_use(&held, window, cx);
         let cached = view.cached(StyleRefinement::default().size_full()).into_any_element();
         match host {
             Host::Tab => cached,
-            Host::Block { .. } => WhenSeen::new(cached).keep(keep).into_any_element(),
+            Host::Block => WhenSeen::new(cached).keep(keep).into_any_element(),
         }
     }
 }
@@ -330,7 +331,7 @@ impl Render for GridView {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         #[cfg(test)]
         DRAWS.with(|d| d.set(d.get() + 1));
-        if matches!(self.host, Host::Block { .. }) {
+        if matches!(self.host, Host::Block) {
             // A block's rows never scroll; undo what the live list added.
             let down = self.table.read(cx).vertical_scroll_handle.0.borrow().base_handle.clone();
             down.set_offset(point(down.offset().x, px(0.)));
@@ -350,7 +351,7 @@ impl Render for GridView {
         // A block's grid its log moves: the wheel stays the log's. A wheel
         // taken from a part of a table makes it still whatever it shows.
         let carried = self.pointing.read(cx).taken() || (still_able && !a11y && self.pointing.read(cx).carried());
-        let block = matches!(self.host, Host::Block { .. });
+        let block = matches!(self.host, Host::Block);
         self.pointing.update(cx, |p, _| p.used = block && used);
         let live = !scrolling
             && !carried
@@ -360,14 +361,14 @@ impl Render for GridView {
                     self.table.update(cx, |t, _| t.delegate_mut().set_live(at_it));
                     true
                 }
-                Host::Block { .. } => at_it || !still_able || barred(self.table.read(cx), self.width, window.rem_size(), cx),
+                Host::Block => at_it || !still_able || barred(self.table.read(cx), self.width, window.rem_size(), cx),
             };
         let header = match self.host {
             Host::Tab => tab_header(self.table.read(cx).delegate(), cx),
-            Host::Block { header } => header,
+            Host::Block => crate::mounted::block_header(cx),
         };
         // The row numbers need no edge in a tab; pinned columns do.
-        let edge_line = matches!(self.host, Host::Block { .. }) || self.table.read(cx).delegate().has_pins();
+        let edge_line = matches!(self.host, Host::Block) || self.table.read(cx).delegate().has_pins();
         let grid = if live {
             match self.host {
                 Host::Tab => DataTable::new(&self.table)
@@ -382,7 +383,7 @@ impl Render for GridView {
                     .fixed_cols_border(edge_line)
                     .accessibility_label("Query results")
                     .into_any_element(),
-                Host::Block { .. } => Windowed::new(&self.table, header, &self.pointing, wheeled(self.pointing.clone())).into_any_element(),
+                Host::Block => Windowed::new(&self.table, header, &self.pointing, wheeled(self.pointing.clone())).into_any_element(),
             }
         } else {
             if let Some(width) = self.width.filter(|_| scrolling) {

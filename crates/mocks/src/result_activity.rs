@@ -13,12 +13,12 @@
 //! table tab (unchanged, drawn as inline empty states), and the Agent panel.
 
 use gpui_kit::component::table::{DataTable, TableState};
-use gpui_kit::component::{Sizable as _, v_flex};
-use gpui_kit::{AnyElement, App, InteractiveElement as _, IntoElement, ParentElement as _, Pixels, SharedString, Styled as _, TestSupportExt as _, Window, div, rems};
+use gpui_kit::component::{Sizable as _, Size, v_flex};
+use gpui_kit::{AnyElement, App, InteractiveElement as _, IntoElement, ParentElement as _, Pixels, SharedString, Styled as _, TestSupportExt as _, Window, div, px, rems};
 use jnana_db::{Column, ResultSet};
 use jnana_query::ResultsGrid;
 use jnana_ui::AppIcon;
-use jnana_ui::system::{EmptyState, LogActor, LogBlock, MarkKind, ResultItem, ResultStrip, SectionHeader};
+use jnana_ui::system::{EmptyState, LogActor, LogBlock, MarkKind, ResultItem, ResultStrip, SectionHeader, UNIT_ROW};
 
 use crate::{Board, EntryPoint};
 
@@ -49,7 +49,7 @@ pub const RESULT_ACTIVITY: Board = Board {
     render,
 };
 
-/// The real grid with rows, sized to them: header 2.5 rem, rows 2 rem.
+/// The real grid with rows, sized to them.
 pub(crate) fn grid(id: &'static str, columns: &'static [(&'static str, &'static str)], rows: &'static [&'static [&'static str]], window: &mut Window, cx: &mut App) -> (Pixels, AnyElement) {
     let table = window.use_keyed_state(SharedString::from(id), cx, |window, cx| {
         let cells = rows.iter().flat_map(|r| r.iter().map(|v| Some((*v).into()))).collect();
@@ -57,9 +57,11 @@ pub(crate) fn grid(id: &'static str, columns: &'static [(&'static str, &'static 
         let grid = ResultsGrid::new(set, window, cx);
         TableState::new(grid, window, cx).cell_selectable(true).row_selectable(true).row_header(false).col_selectable(false).sortable(true)
     });
-    let height = rems(2.5 + 2. * rows.len() as f32 + 0.25).to_pixels(window.rem_size());
-    let element = DataTable::new(&table).small().stripe(false).bordered(false).header_row_height(rems(2.5).to_pixels(window.rem_size())).accessibility_label("Result grid");
-    (height, element.into_any_element())
+    // As a block holds it: a one-line header and compact rows, 22 px each.
+    let header = rems(UNIT_ROW).to_pixels(window.rem_size());
+    let height = header + px(22.) * rows.len() as f32;
+    let element = DataTable::new(&table).with_size(Size::Size(px(22.))).stripe(false).bordered(false).header_row_height(header).accessibility_label("Result grid");
+    (height, div().size_full().text_xs().child(element).into_any_element())
 }
 
 const REFUND_COLUMNS: &[(&str, &str)] = &[("id", "bigint"), ("status", "text"), ("amount", "numeric(8,2)")];
