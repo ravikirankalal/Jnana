@@ -763,7 +763,10 @@ fn a_code_run_pauses_on_the_table_card(cx: &mut TestAppContext) {
         "async () => jnana.table_edit({{ file: {}, cells: [{{ row: 0, column: 'name', value: 'x' }}], reason: 'Fix the name' }})",
         tab.entity_id().as_u64()
     );
-    let task = cx.update(|cx| jnana::agents::call_tool_for_test(window, workspace, "codemode", json!({ "code": code, "reason": "Fix the name", "wait_ms": 3000 }), cx));
+    let task = cx.update(|cx| jnana::agents::call_tool_for_test(window, workspace, "codemode", json!({ "code": code, "reason": "Fix the name", "wait_ms": 4000 }), cx));
+    let controls = tab.read_with(cx, |t, _| t.results_controls().clone());
+    // The code runs on a thread of its own, in real time.
+    pump(&ui, cx, |cx| controls.read_with(cx, |c, _| c.agent_asking()));
     let out = finish(&ui, cx, task);
     assert_eq!((out["status"].as_str(), out["pending"][0]["waits_for"].as_str()), (Some("paused"), Some("approval")), "{out}");
     assert_eq!(out["pending"][0]["request"]["card"], "table_card", "{out}");

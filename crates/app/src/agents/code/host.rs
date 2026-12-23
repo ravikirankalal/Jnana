@@ -393,6 +393,12 @@ fn saved_sha(run: &super::run::Run, saved: Option<&str>) -> String {
     saved.and_then(|name| run.saved.iter().rev().find(|(n, _)| n == name).map(|(_, sha)| sha.clone())).unwrap_or_else(|| run.sha.clone())
 }
 
+/// Whether `tool` works in a file or table tab, not in a terminal.
+pub(super) fn works_in_tab(tool: &str) -> bool {
+    use super::super::{file_tools, result_tools, table_tools};
+    file_tools::TOOLS.contains(&tool) || table_tools::TOOLS.contains(&tool) || result_tools::TOOLS.contains(&tool)
+}
+
 /// Tags the session's terminals (every block and card of the step says
 /// "code run c3, step 4", and its rows carry the step) and, for a step in
 /// a file or table tab, the session's tabs (their strip reads "Code run c3,
@@ -413,7 +419,7 @@ fn tag_tabs(client: ClientId, id: CodeRunId, n: u32, tool: &str, sha: String, sa
         });
         connections.push(tab.read(cx).connection());
     }
-    let in_tab = super::super::file_tools::TOOLS.contains(&tool) || super::super::table_tools::TOOLS.contains(&tool) || super::super::result_tools::TOOLS.contains(&tool);
+    let in_tab = works_in_tab(tool);
     let chip = CodeRuns::try_global(cx).and_then(|r| r.read(cx).get(id).map(|r| r.chip()));
     if in_tab {
         // The rows its runs make there carry the step (17f) and the name (17h).

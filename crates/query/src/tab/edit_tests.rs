@@ -287,8 +287,9 @@ fn the_idle_rollback_keeps_the_typed_values(cx: &mut TestAppContext) {
         tab: None,
         held: Default::default(),
     };
-    controls.update(&mut vcx, |c, cx| c.edit_txn_event(&event, cx));
+    tab.update(&mut vcx, |t, cx| t.on_tx_event(&event, cx));
     vcx.run_until_parked();
+    assert!(!tab.read_with(&vcx, |t, _| t.activity_front()), "the grid and its band stay in front");
     assert_eq!(open_changes(&controls, &mut vcx), ["1 name b>B not run"]);
     let words = label(&mut vcx, "edit-band-words");
     assert!(words.starts_with("Rolled back after 5 minutes without activity."), "{words}");

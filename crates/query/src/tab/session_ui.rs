@@ -768,8 +768,9 @@ impl QueryTab {
                     // A rollback the user didn't make: Activity comes
                     // forward on it (never off the tab they are on for an
                     // agent's run). Their own Roll back, and a commit, do not
-                    // interrupt them.
-                    if self.run_by.is_none() {
+                    // interrupt them. A table tab never moves: its band over
+                    // the grid says it, with the values kept.
+                    if self.run_by.is_none() && !self.is_table_tab() {
                         self.front_activity(cx);
                     }
                 }
@@ -807,8 +808,9 @@ impl QueryTab {
                 // line says exactly that while they are on screen.
                 self.rows_commit_unknown = self.shows_rows();
                 // News the user never asked for, so Activity comes forward,
-                // as it does on a rollback they didn't make.
-                if self.run_by.is_none() {
+                // as it does on a rollback they didn't make; a table tab's
+                // band says it over the grid.
+                if self.run_by.is_none() && !self.is_table_tab() {
                     self.front_activity(cx);
                 }
                 self.messages.push(Message::new(

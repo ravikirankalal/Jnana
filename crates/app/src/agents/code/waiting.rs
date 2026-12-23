@@ -145,11 +145,24 @@ fn tick_waits(id: CodeRunId, cx: &mut App) {
     let waiting = crate::agents::prompts::waiting_connections(cx);
     // Where it waits: its file with a delete card, else its terminal with
     // the card or the handed-over statement, else its home terminal.
-    let (terminals, files, home) = CodeRuns::global(cx)
+    let (terminals, mut files, home, in_tab) = CodeRuns::global(cx)
         .read(cx)
         .get(id)
-        .map(|r| (r.terminals.iter().filter_map(|w| w.upgrade()).collect::<Vec<_>>(), r.files.iter().filter_map(|w| w.upgrade()).collect::<Vec<_>>(), r.home.as_ref().and_then(|h| h.upgrade())))
+        .map(|r| {
+            // Whose step works in a file or table tab now.
+            let in_tab = r.steps.last().filter(|s| s.ended.is_none() && host::works_in_tab(&s.tool)).map(|_| r.client);
+            (r.terminals.iter().filter_map(|w| w.upgrade()).collect::<Vec<_>>(), r.files.iter().filter_map(|w| w.upgrade()).collect::<Vec<_>>(), r.home.as_ref().and_then(|h| h.upgrade()), in_tab)
+        })
         .unwrap_or_default();
+    // The tab this step is the first to work in became the session's after
+    // the step began: its card is the run's too.
+    if let (Some(client), Some(hub)) = (in_tab, crate::agents::Hub::try_global(cx)) {
+        for f in hub.read(cx).files(client) {
+            if !files.contains(&f) {
+                files.push(f);
+            }
+        }
+    }
     let deleting = files.iter().find(|f| f.read(cx).delete_asking().is_some()).map(|f| {
         let f = f.read(cx);
         f.file_path().and_then(|p| p.file_name()).map(|n| n.to_string_lossy().into_owned()).unwrap_or_else(|| f.title().to_string())
