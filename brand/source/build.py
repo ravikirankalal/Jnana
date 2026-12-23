@@ -260,7 +260,76 @@ def mac_icon_a(size=1024):
     return svg(size, size, body)
 
 
+# The same icon as an Icon Composer document, for macOS 26 and later, which
+# masks, lights and shadows it itself: the artwork is flat, with no tile, corner,
+# shadow or gloss. It is direction A's ink tile in light and in dark (the user's
+# choice); the mono appearances (clear and tinted) have the found part in white
+# and the rows in grey. Dark is spelled out with the same colours because a
+# colour left unsaid for dark is one macOS derives itself. script/macos-icon.sh
+# compiles it.
+MONO_ROWS, MONO_LIT = "extended-gray:0.65000,1.00000", "extended-gray:1.00000,1.00000"
+
+
+def _srgb(hexc):
+    r, g, b = (int(hexc[i:i + 2], 16) / 255 for i in (1, 3, 5))
+    return f"srgb:{r:.5f},{g:.5f},{b:.5f},1.00000"
+
+
+def _layer_svg(role):
+    """The faces of one role on a 1024 canvas that is the whole tile. The mark
+    keeps mac_icon_a's size relative to its 824 tile."""
+    size, k = 1024, 1024 / 824
+    cx, cy, h = size / 2, size / 2 - size * 0.004 * k, 470 * 1.32 * k
+    paths = []
+    for poly, face in _faces():
+        if face != role:
+            continue
+        pts = _inset([(cx + x * h / 2, cy + y * h / 2) for x, y in poly], SEAM * h / 2)
+        paths.append('<path fill="#000" d="M' + " L".join(f"{x:.2f} {y:.2f}" for x, y in pts) + 'Z"/>')
+    return (f'<svg xmlns="http://www.w3.org/2000/svg" width="{size}" height="{size}" '
+            f'viewBox="0 0 {size} {size}">{"".join(paths)}</svg>\n')
+
+
+def mac_icon_composer():
+    """icon.json. Groups are listed front to back; each is one plane of glass."""
+    def fills(role, mono=None):
+        colour = {"solid": _srgb(APP_ICON_A[role])}
+        out = [{"value": colour}, {"appearance": "dark", "value": colour}]
+        if mono:
+            out.append({"appearance": "tinted", "value": {"solid": mono}})
+        return out
+
+    def group(name, role, mono, translucent):
+        return {
+            "layers": [{
+                "fill-specializations": fills(role, mono),
+                "glass": True,
+                "image-name": f"{name}.svg",
+                "name": name,
+            }],
+            "lighting": "individual",
+            "name": name,
+            "shadow": {"kind": "neutral", "opacity": 0.5},
+            "specular": True,
+            "translucency": {"enabled": translucent, "value": 0.2},
+        }
+
+    return {
+        "fill-specializations": fills("bg"),
+        "groups": [group("Found", "lit", MONO_LIT, True), group("Rows", "ink", MONO_ROWS, False)],
+        "supported-platforms": {"squares": "shared"},
+    }
+
+
+def build_mac_icon_composer():
+    root = "icons/macos/Jnana.icon"
+    write(f"{root}/icon.json", json.dumps(mac_icon_composer(), indent=2) + "\n")
+    write(f"{root}/Assets/Found.svg", _layer_svg("lit"))
+    write(f"{root}/Assets/Rows.svg", _layer_svg("ink"))
+
+
 def build_icons():
+    build_mac_icon_composer()
     # macOS: 1024 canvas, 824 body (Apple's grid), continuous-corner radius ≈ 22.5%.
     # Direction A, the same drawing for the light and the dark Dock.
     for t in THEMES:
@@ -397,6 +466,17 @@ def build_palette():
 
 
 # ---------------------------------------------------------------- render + pack
+def check_mac_icon(path):
+    """The tile sits on Apple's grid and everything around it but its shadow is
+    clear. A render flattened onto white shows in macOS as a white square with
+    the tile inside it (shipped once, 15 Dec to 23 Dec 2026)."""
+    from PIL import Image
+    alpha = Image.open(path).convert("RGBA").getchannel("A")
+    tile = alpha.point(lambda a: 255 if a > 250 else 0).getbbox()
+    if alpha.getpixel((0, 0)) != 0 or tile != (100, 100, 924, 924):
+        raise SystemExit(f"{path}: not transparent around the tile (opaque area {tile})")
+
+
 def render_and_pack():
     jobs = os.path.join(HERE, ".jobs.json")
     with open(jobs, "w") as f:
@@ -411,6 +491,7 @@ def render_and_pack():
     mac = os.path.join(BRAND, "icons", "macos")
     for sfx in ("", "-dark"):
         Image.open(os.path.join(mac, f"png{sfx}", "jnana-1024.png")).save(os.path.join(mac, f"Jnana{sfx}.icns"))
+        check_mac_icon(os.path.join(mac, f"Jnana{sfx}.icns"))
     ico = [Image.open(os.path.join(BRAND, "web", ".ico", f"{s}.png")) for s in (48, 32, 16)]
     ico[0].save(os.path.join(BRAND, "web", "favicon.ico"), sizes=[i.size for i in ico], append_images=ico[1:])
     import shutil

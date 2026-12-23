@@ -55,6 +55,11 @@ impl Keycap {
         }
     }
 
+    /// What the cap reads, as drawn: for a row that says its shortcut.
+    pub(crate) fn words(&self) -> &SharedString {
+        &self.text
+    }
+
     /// Literal text on the cap: "↑↓", "esc", a prefix.
     #[track_caller]
     pub fn text(text: impl Into<SharedString>) -> Self {

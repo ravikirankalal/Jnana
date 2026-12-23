@@ -45,7 +45,8 @@ impl MountedGrid {
         Self { element: Rc::new(element), header, row, overflow: Rc::new(overflow), learned: Rc::new(Cell::new(px(0.))), last_seen: Rc::new(Cell::new(px(0.))) }
     }
 
-    pub(crate) fn element(&self) -> AnyElement {
+    /// The grid, to draw this frame.
+    pub fn element(&self) -> AnyElement {
         (self.element)()
     }
 
@@ -54,7 +55,7 @@ impl MountedGrid {
     /// new height). The estimate is only a start: whatever the grid says
     /// it cannot fit is added, so its inner scroller ends with nothing to
     /// scroll whatever the real header and row heights are.
-    pub(crate) fn height(&self, rows: usize) -> (Pixels, bool) {
+    pub fn height(&self, rows: usize) -> (Pixels, bool) {
         let over = (self.overflow)();
         let grew = over > px(0.5) && over != self.last_seen.get();
         self.last_seen.set(over);

@@ -15,21 +15,27 @@ use jnana_ui::AppIcon;
 use jnana_ui::system::{ActionCard, IconButton, Tone};
 
 use super::Workspace;
-use crate::update::{Phase, release_page, updater};
+use crate::update::{LATER, Phase, UnderWay, release_page, updater};
 use jnana_update::Staged;
 
 /// Something restarting would end, and what happens to it.
 type Ends = (String, &'static str);
 
 impl Workspace {
-    /// The status bar's "Update ready" item with its popover; nothing until
-    /// a verified update waits.
+    /// The status bar's update item with its popover (boards "app-update"
+    /// and "update-progress"): a ready update, else the download or its
+    /// check under way, else a download that didn't arrive; else nothing.
     pub(super) fn render_update_item(&self, cx: &mut Context<Self>) -> Option<AnyElement> {
         let state = updater(cx).read(cx);
-        let ready = state.ready()?;
-        if *state.phase() == Phase::Installing {
+        if *state.phase() == Phase::Installing || state.installed().is_some() {
             return None;
         }
+        let Some(ready) = state.ready() else {
+            if let Some(now) = state.under_way() {
+                return Some(self.render_update_under_way(now, cx));
+            }
+            return state.download_failed().map(|(title, why)| self.render_update_failed(title, why, cx));
+        };
         let version = ready.staged.version.clone();
         let url: SharedString = release_page(&ready.page, &version).into();
         let open = self.update_popover;
@@ -41,39 +47,82 @@ impl Workspace {
             .tooltip(title.clone())
             .named(format!("Update ready: Jnana {version}"));
         let me = cx.entity().downgrade();
-        let toggled = me.clone();
-        Some(
-            Popover::new("update-popover")
-                .anchor(Anchor::BottomRight)
-                .appearance(false)
-                .open(open)
-                .on_open_change(move |open, _, cx| {
-                    let open = *open;
-                    _ = toggled.update(cx, |this, cx| {
-                        this.update_popover = open;
+        Some(self.update_item_popover(item, cx, move || {
+            let (later, restart) = (me.clone(), me.clone());
+            ActionCard::popover("update-ready", title.clone())
+                .app_mark()
+                .link("What's new", url.clone())
+                .quiet("Later")
+                .on_quiet(move |_, _, cx| {
+                    _ = later.update(cx, |this, cx| {
+                        this.update_popover = false;
                         cx.notify();
                     });
                 })
-                .trigger(item)
-                .content(move |_, _, _| {
-                    let (later, restart) = (me.clone(), me.clone());
-                    ActionCard::popover("update-ready", title.clone())
-                        .app_mark()
-                        .link("What's new", url.clone())
-                        .quiet("Later")
-                        .on_quiet(move |_, _, cx| {
-                            _ = later.update(cx, |this, cx| {
-                                this.update_popover = false;
-                                cx.notify();
-                            });
-                        })
-                        .primary("Restart to update")
-                        .on_primary(move |_, window, cx| {
-                            _ = restart.update(cx, |this, cx| this.restart_to_update(window, cx));
-                        })
+                .primary("Restart to update")
+                .on_primary(move |_, window, cx| {
+                    _ = restart.update(cx, |this, cx| this.restart_to_update(window, cx));
                 })
-                .into_any_element(),
-        )
+        }))
+    }
+
+    /// A status bar update item and the popover it opens.
+    fn update_item_popover(&self, item: IconButton, cx: &mut Context<Self>, card: impl Fn() -> ActionCard + 'static) -> AnyElement {
+        let toggled = cx.entity().downgrade();
+        Popover::new("update-popover")
+            .anchor(Anchor::BottomRight)
+            .appearance(false)
+            .open(self.update_popover)
+            .on_open_change(move |open, _, cx| {
+                let open = *open;
+                _ = toggled.update(cx, |this, cx| {
+                    this.update_popover = open;
+                    cx.notify();
+                });
+            })
+            .trigger(item)
+            .content(move |_, _, _| card())
+            .into_any_element()
+    }
+
+    fn render_update_under_way(&self, now: UnderWay, cx: &mut Context<Self>) -> AnyElement {
+        let open = self.update_popover;
+        let item = IconButton::labelled("status-update", AppIcon::Refresh, now.item.clone()).under_way(now.share).pressed(open).expanded(open);
+        self.update_item_popover(item, cx, move || {
+            let mut card = ActionCard::popover("update-progress", now.title.clone()).app_mark().progress(now.share);
+            card = match &now.amount {
+                Some(amount) => card.line(amount.clone()).line(LATER),
+                None => card.line("Its signature and contents, before it can be installed."),
+            };
+            match &now.notes {
+                Some(url) => card.link("What's new", url.clone()),
+                None => card,
+            }
+        })
+    }
+
+    fn render_update_failed(&self, title: String, why: String, cx: &mut Context<Self>) -> AnyElement {
+        let open = self.update_popover;
+        let item = IconButton::labelled("status-update", AppIcon::Refresh, "Update failed").tone(Tone::Warning).pressed(open).expanded(open);
+        let me = cx.entity().downgrade();
+        self.update_item_popover(item, cx, move || {
+            let me = me.clone();
+            ActionCard::popover("update-failed", title.clone()).app_mark().line(why.clone()).primary("Try again").on_primary(move |_, _, cx| {
+                _ = me.update(cx, |this, cx| {
+                    this.update_popover = false;
+                    cx.notify();
+                });
+                updater(cx).update(cx, |u, cx| u.check_now(cx));
+            })
+        })
+    }
+
+    /// Whether the status bar has an update item for its popover to hang on.
+    pub(super) fn has_update_item(cx: &App) -> bool {
+        let state = updater(cx).read(cx);
+        *state.phase() != Phase::Installing
+            && state.installed().is_none()
+            && (state.ready().is_some() || state.under_way().is_some() || state.download_failed().is_some())
     }
 
     /// Restart to update: asks first only when something is open or running.

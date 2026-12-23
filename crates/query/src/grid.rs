@@ -26,24 +26,26 @@
 //! - editing: edit mode, typing into cells, deleted rows, the agent's marks
 //! - header: a table tab's marked header and the column menu
 //! - delegate: the `TableDelegate` impl, drawing columns, headers, cells, rows
+//! - still: a block's grid as one element while nothing is at it
 //!
 //! Not here: the table query bar and paging (`crate::table_query`), the edit
 //! session and Review (`crate::edit`), find's matcher (`crate::find`).
 
 use gpui_kit::base::TestSupportExt as _;
+use std::cell::RefCell;
 use std::collections::BTreeSet;
 use std::ops::Range;
 use std::rc::Rc;
 use std::sync::Arc;
 
-use gpui_kit::component::ActiveTheme as _;
+use gpui_kit::component::{ActiveTheme as _, Size};
 use gpui_kit::component::checkbox::Checkbox;
 use gpui_kit::component::input::{Input, InputEvent, InputState};
 use gpui_kit::component::menu::{ContextMenuExt as _, PopupMenu, PopupMenuItem};
 use gpui_kit::component::table::{Column, ColumnSort, TableDelegate, TableState};
 use gpui_kit::component::tooltip::Tooltip;
 use gpui_kit::{
-    App, AppContext as _, ClipboardItem, Context, Div, Entity, Focusable as _, FontWeight,
+    App, AppContext as _, ClipboardItem, Context, Div, Entity, FocusHandle, Focusable as _, FontWeight,
     InteractiveElement as _, IntoElement, KeyDownEvent, MouseButton, MouseDownEvent, ParentElement as _, Pixels,
     SharedString, Stateful, StatefulInteractiveElement as _, Styled as _, Subscription, TextRun, WeakEntity, Window, div,
     font, prelude::FluentBuilder as _, px, rems,
@@ -70,9 +72,15 @@ use crate::pins;
 
 mod columns;
 mod delegate;
+#[cfg(test)]
+pub(crate) use delegate::drawn_parts;
 mod editing;
 mod header;
 mod rows;
+mod still;
+#[cfg(test)]
+pub(crate) use still::take_painted;
+pub(crate) use still::{StillGrid, Wake, can_be_still};
 use columns::{Metrics, header_name_width};
 use editing::{CellEditor, EditCell};
 #[cfg(test)]
@@ -154,8 +162,29 @@ pub struct HeaderMarks {
     pub group: Option<usize>,
 }
 
+/// How far the fetch of a grid's rows got.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub(crate) enum Fetch {
+    /// It ended (or the grid was made from rows already here).
+    #[default]
+    Whole,
+    /// Rows are still arriving.
+    Arriving,
+    /// It was stopped part-way: these are only the rows that had come.
+    Stopped,
+}
+
+/// Compact rows (board `compact-rows`, B): the kit's own custom row size.
+pub(crate) const COMPACT_ROW: Size = Size::Size(px(22.));
+/// A result whose first rows are more than this many is compact.
+const COMPACT_OVER: usize = 50;
+
 pub struct ResultsGrid {
+    /// Whether the rows are compact: decided when the first rows are here,
+    /// then kept however many more come. `None` while there are none.
+    compact: Option<bool>,
     columns: Vec<jnana_db::Column>,
+    fetch: Fetch,
     /// Row-major cells, as in [`ResultSet::cells`]; `None` is SQL NULL.
     cells: Arc<Vec<Option<Box<str>>>>,
     /// View row → data row: the rows shown, in the order shown.
@@ -213,6 +242,12 @@ pub struct ResultsGrid {
     header_menu: Option<HeaderMenu>,
     /// The data column whose column menu (the controls') is open.
     menu_column: Option<usize>,
+    /// The focus of the last header menu opened here: the grid stays live
+    /// while it has the keyboard.
+    menu_focus: Rc<RefCell<Option<FocusHandle>>>,
+    /// Whether the headers carry their ⌄, menus' buttons and tooltips: false
+    /// while nothing is at a query or table tab's grid.
+    live: bool,
     /// When the last fetch into this grid completed ([`Self::loaded_at`]).
     loaded_at: Option<chrono::DateTime<chrono::Local>>,
 }
@@ -227,8 +262,10 @@ impl ResultsGrid {
     fn from_result(rs: ResultSet) -> Self {
         let rows = rs.row_count();
         Self {
+            compact: (rows > 0).then_some(rows > COMPACT_OVER),
             view: (0..rs.columns.len()).collect(),
             columns: rs.columns,
+            fetch: Fetch::Whole,
             cells: Arc::new(rs.cells),
             order: Arc::new((0..rows).collect()),
             sort: None,
@@ -257,8 +294,18 @@ impl ResultsGrid {
             hovered_header: None,
             header_menu: None,
             menu_column: None,
+            menu_focus: Rc::default(),
+            live: true,
             loaded_at: None,
         }
+    }
+
+    /// The first `max` rows as the server sent them, their columns and how
+    /// many rows there are (a tab's Activity keeps these).
+    pub(crate) fn first_rows(&self, max: usize) -> (Vec<jnana_db::Column>, Vec<Option<Box<str>>>, usize) {
+        let width = self.columns.len();
+        let total = if width == 0 { 0 } else { self.cells.len() / width };
+        (self.columns.clone(), self.cells[..max.min(total) * width].to_vec(), total)
     }
 
     /// A fetch into this grid completed at `at` (its stream ended, a page
@@ -283,6 +330,19 @@ impl ResultsGrid {
     /// revealed and its ⌄ shows no tooltip over the menu).
     pub fn set_menu_column(&mut self, column: Option<usize>) {
         self.menu_column = column;
+    }
+
+    /// Whether something is at the grid, so its headers carry their controls
+    /// (see [`crate::grid_view`]).
+    pub(crate) fn set_live(&mut self, live: bool) {
+        self.live = live;
+    }
+
+    /// Whether a header's menu is open here.
+    pub(crate) fn holds_menu(&self, window: &Window, cx: &App) -> bool {
+        self.header_menu.is_some()
+            || self.menu_column.is_some()
+            || self.menu_focus.borrow().as_ref().is_some_and(|menu| menu.contains_focused(window, cx))
     }
 
     /// Draws a table tab's headers and cells (see [`HeaderMarks`]); `None`

@@ -49,7 +49,6 @@ pub(super) const ACTS: &[&str] = &[
     "explain",
     "open_terminal",
     "close_terminal",
-    "set_autocommit",
     "ask_to_run",
     "annotate",
     "bring_to_front",

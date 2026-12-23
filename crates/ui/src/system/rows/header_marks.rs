@@ -19,7 +19,7 @@ use std::rc::Rc;
 use std::sync::Arc;
 
 use gpui_kit::base::TestSupportExt as _;
-use gpui_kit::component::{ActiveTheme as _, Icon, Sizable as _, Theme, v_flex};
+use gpui_kit::component::{ActiveTheme as _, Icon, Sizable as _, v_flex};
 use gpui_kit::{
     AnyElement, App, Bounds, ElementId, FocusHandle, FontWeight, Hsla, InteractiveElement as _, IntoElement, ParentElement as _, Pixels,
     RenderOnce, SharedString, StatefulInteractiveElement as _, Styled as _, Window, canvas, div, prelude::FluentBuilder as _, rems,
@@ -52,6 +52,7 @@ pub struct ColumnHeader {
     grouped: bool,
     revealed: bool,
     menu_open: bool,
+    plain: bool,
     focus: Option<FocusHandle>,
 }
 
@@ -70,6 +71,7 @@ impl ColumnHeader {
             grouped: false,
             revealed: false,
             menu_open: false,
+            plain: false,
             focus: None,
         }
     }
@@ -117,6 +119,13 @@ impl ColumnHeader {
     /// the menu's first item.
     pub fn menu_open(mut self, open: bool) -> Self {
         self.menu_open = open;
+        self
+    }
+
+    /// Nothing is at the grid: only the active marks are built, without
+    /// their tooltips, and no ⌄. Everything keeps its place.
+    pub fn plain(mut self, plain: bool) -> Self {
+        self.plain = plain;
         self
     }
 
@@ -181,9 +190,10 @@ struct Mark {
     quiet: bool,
 }
 
-fn cell(id: &SharedString, mark: Mark, shown: bool, window: &mut Window, cx: &mut App, theme: &Theme) -> AnyElement {
+fn cell(id: &SharedString, mark: Mark, shown: bool, window: &mut Window, cx: &mut App) -> AnyElement {
     let key = ElementId::NamedChild(Arc::new(ElementId::Name(id.clone())), mark.key.into());
     let focus = window.use_keyed_state(ElementId::NamedChild(Arc::new(key.clone()), "focus".into()), cx, |_, cx| cx.focus_handle()).read(cx).clone();
+    let theme = cx.theme();
     let focused = focus.is_focused(window);
     // Shown when active, when the header is revealed, or while focused.
     let active = mark.active;
@@ -234,7 +244,6 @@ fn cell(id: &SharedString, mark: Mark, shown: bool, window: &mut Window, cx: &mu
 
 impl RenderOnce for ColumnHeader {
     fn render(self, window: &mut Window, cx: &mut App) -> impl IntoElement {
-        let theme = cx.theme().clone();
         let active = self.active();
         let header_focused = self.focus.as_ref().is_some_and(|f| f.contains_focused(window, cx));
         let shown = self.revealed || header_focused;
@@ -266,13 +275,18 @@ impl RenderOnce for ColumnHeader {
             let quiet = self.menu_open;
             marks.push(Mark { key: "menu", left: 27., top: 25., icon: AppIcon::Expanded, active: false, words: "Column menu".into(), act, quiet });
         }
+        if self.plain && !shown {
+            marks.retain(|m| m.active);
+            marks.iter_mut().for_each(|m| m.quiet = true);
+        }
         // What shows on each line decides how far the words keep clear:
         // the name 33 / 15 / 0 px, the type 39 / 21 / 0 (DS22).
         let visible = |key: &str| marks.iter().any(|m| m.key == key && (shown || m.active));
         let name_pad = if visible("sort") { 33. } else if visible("pin") { 15. } else { 0. };
         let type_pad = if visible("menu") { 39. } else if visible("filter") { 21. } else { 0. };
-        let has_menu = self.menu.is_some();
-        let cells: Vec<AnyElement> = marks.into_iter().map(|m| cell(&self.id, m, shown, window, cx, &theme)).collect();
+        let has_menu = self.menu.is_some() && (!self.plain || shown);
+        let cells: Vec<AnyElement> = marks.into_iter().map(|m| cell(&self.id, m, shown, window, cx)).collect();
+        let theme = cx.theme();
         let name_color = if active { theme.primary } else { theme.foreground };
         v_flex()
             .id(SharedString::from(format!("{}-header", self.id)))
@@ -323,7 +337,7 @@ impl RenderOnce for ColumnHeader {
 
 #[cfg(test)]
 mod tests {
-    use gpui_kit::test::TestQueryExt as _;
+    use gpui_kit::test::{TestQueryExt as _, TestWindowExt as _};
     use gpui_kit::{TestAppContext, px};
 
     use super::*;
@@ -348,6 +362,25 @@ mod tests {
         assert_eq!(w.sort(SortMark::Desc), "Sorted descending · click to clear");
         assert_eq!(w.filter(None), "Filter qty");
         assert_eq!(w.filter(Some("qty >= 2")), "Edit filter on qty · qty >= 2");
+    }
+
+    /// Plain, a header builds its active marks alone and no ⌄, each where it
+    /// sits when live.
+    #[gpui_kit::test]
+    fn a_plain_header_keeps_its_active_marks_in_place(cx: &mut TestAppContext) {
+        let window = harness::mount(cx, |_, _| {
+            gpui_kit::component::h_flex()
+                .child(div().w(px(120.)).h(px(52.)).child(header(false, SortMark::Asc, None)))
+                .child(div().w(px(120.)).h(px(52.)).child(ColumnHeader::new("b", "qty", "smallint").sort(SortMark::Asc, |_, _| {}).menu(|_, _, _| {}).plain(true)))
+                .into_any_element()
+        });
+        harness::look(cx, window, |window, _| {
+            let live = window.find(ElementId::NamedChild(Arc::new(ElementId::Name("qty".into())), "sort".into())).bounds();
+            let plain = window.find(ElementId::NamedChild(Arc::new(ElementId::Name("b".into())), "sort".into())).bounds();
+            assert_eq!(plain.origin.x - live.origin.x, px(120.));
+            assert_eq!(plain.origin.y, live.origin.y);
+            assert!(window.try_find(ElementId::NamedChild(Arc::new(ElementId::Name("b".into())), "menu".into())).is_none(), "no ⌄ while plain");
+        });
     }
 
     /// At rest only active marks are drawn and the name keeps clear of

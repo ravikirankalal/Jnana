@@ -22,6 +22,8 @@ const COMPONENTS: &[(&str, &[&str])] = &[
     ("SectionHeader::new", &["meta", "foldable", "band", "large"]),
     ("LoadingRow::new", &["id", "detail", "elapsed"]),
     ("LinkButton::new", &["detail", "on_click"]),
+    ("CommitBar::new", &["prompt", "narrow", "busy", "waiting", "left", "keeps", "on_roll_back", "on_commit"]),
+    ("RollbackClock::new", &["if_left_open", "margin", "keeps"]),
     (
         "IconButton::new",
         &[
@@ -89,13 +91,14 @@ const COMPONENTS: &[(&str, &[&str])] = &[
         "IconButton::labelled",
         &[
             "primary", "tone", "pressed", "selected", "expanded", "disabled_because", "tooltip", "shortcut", "on_click", "dropdown_menu", "dropdown_menu_with_anchor",
-            "on_menu_open_change", "loading", "named", "tooltip_lines", "keep_focus_in_place", "outline", "badge",
+            "on_menu_open_change", "loading", "named", "tooltip_lines", "keep_focus_in_place", "outline", "badge", "under_way",
         ],
     ),
     ("IconButton::in_rail", &["tone", "pressed", "selected", "disabled_because", "tooltip", "shortcut", "on_click", "named"]),
+    ("IconButton::brand_in_rail", &["pressed", "selected", "disabled_because", "tooltip", "shortcut", "on_click", "named"]),
     ("CountBadge::new", &[]),
     ("RevealLabel::new", &["out", "strong", "hue"]),
-    ("ColumnHeader::new", &["pin", "sort", "filter", "menu", "grouped", "revealed", "menu_open", "focus"]),
+    ("ColumnHeader::new", &["pin", "sort", "filter", "menu", "grouped", "revealed", "menu_open", "plain", "focus"]),
     ("DockedPanel::new", &["context", "focus", "on_close", "child"]),
     ("docked_split", &["panel"]),
     ("ViewRow::new", &["time", "current", "selected", "on_click"]),
@@ -119,6 +122,7 @@ const COMPONENTS: &[(&str, &[&str])] = &[
     ("FormField::new", &["suffix", "hint", "message", "error", "fix", "quiet_action", "child"]),
     ("ErrorNote::new", &["body", "fix", "quiet_action"]),
     ("ProgressBar::new", &["value"]),
+    ("MarkConstruction::new", &[]),
     // Board "bands-notes-segments": the hairline bands, the muted note and
     // the segmented choice.
     ("Band::header", &["filled", "tone", "child"]),
@@ -145,12 +149,43 @@ const COMPONENTS: &[(&str, &[&str])] = &[
     ("SegmentedChoice::new", &["option", "icon_option", "fill"]),
     // Board "app-update": the card that offers an action, and the command to
     // copy.
-    ("ActionCard::popover", &["app_mark", "hero", "line", "field", "tiles", "ends", "link", "more", "on_more", "quiet", "on_quiet", "primary", "on_primary", "ready", "working"]),
-    ("ActionCard::dialog", &["app_mark", "hero", "line", "field", "tiles", "ends", "link", "more", "on_more", "quiet", "on_quiet", "primary", "on_primary", "ready", "working"]),
+    ("ActionCard::popover", &["app_mark", "hero", "line", "field", "tiles", "ends", "link", "more", "on_more", "quiet", "on_quiet", "primary", "on_primary", "ready", "working", "progress"]),
+    ("ActionCard::dialog", &["app_mark", "hero", "line", "field", "tiles", "ends", "link", "more", "on_more", "quiet", "on_quiet", "primary", "on_primary", "ready", "working", "progress"]),
     // Board "crash-reports".
     ("IconTiles::new", &["caption", "tile", "never"]),
     ("ExactText::new", &[]),
     ("CopyLine::new", &[]),
+    // Phase 29, board "result-activity": a log block and the output's tabs.
+    (
+        "LogBlock::new",
+        &[
+            "by", "who", "styles", "name", "reason", "finished", "took", "outcome", "note", "running", "line", "error_line", "scroll", "rows", "grid", "raw_line", "row_limit",
+            "row_cap", "show_all", "show_less", "show_less_from_bar", "show_all_focus", "capped", "unsent", "selected", "on_select", "offer", "action",
+        ],
+    ),
+    // The parts a log block is drawn from, shared with the Terminal.
+    ("BlockFrame::new", &["selected", "on_select", "menu", "beside", "head", "content", "faded", "after"]),
+    ("BlockHead::new", &["who", "name", "reason", "editing", "command", "time", "outcome", "second"]),
+    ("BlockTime::finished", &["said", "tip"]),
+    ("BlockTime::taken", &["said", "tip"]),
+    ("BlockOutcome::new", &[]),
+    ("BlockOutcome::none", &[]),
+    ("WhoMark::new", &[]),
+    ("StatusWord::new", &[]),
+    ("BlockLine::new", &["indented", "labelled"]),
+    ("StatementLines::new", &["labelled"]),
+    ("ResultBar::new", &["count_id", "less"]),
+    ("GridBox::new", &[]),
+    ("WhenSeen::new", &["keep"]),
+    ("NoRows::new", &[]),
+    ("ShowAllLine::new", &["focus"]),
+    ("ShowAllLine::less", &["focus"]),
+    ("CappedLine::new", &[]),
+    ("OutputSurface::new", &["lines", "more", "copy", "said_as", "cancelled", "wide", "prose", "on_scroll"]),
+    // Board "result-tabs".
+    ("ResultStrip::named", &["statements", "running", "failed", "unseen", "item", "hidden", "scroll", "on_page", "trailing"]),
+    ("ResultItem::new", &["whole", "rows", "more", "agent", "edits", "as_of"]),
+    ("ResultItem::view", &["rows"]),
 ];
 
 /// Chaining these is always fine on any component: they turn it into an

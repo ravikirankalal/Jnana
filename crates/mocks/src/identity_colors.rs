@@ -32,7 +32,7 @@ pub const IDENTITY_COLORS: Board = Board {
     note: "Top: every colour that already means something, with its hue in degrees (the theme's own tones, then the fixed accents). Today the agent is the theme's primary blue (shared with buttons and selection) and you are muted grey. Below: sixteen candidates around the colour wheel (and one neutral, Sand), each shown on the person mark and the agent mark in its colour, with the nearest taken colour and the hue distance to it. Pick one for you and one for the agent (any two, they are listed independently); the two must also differ from each other. \
            What to look at: the distance (the wheel is full: only one gap, 95°–137°, is 25° clear of every colour in use, so almost any pick shares a hue with something; you said the rest can change later, so pick freely and the colour it shares a hue with moves or merges afterwards; the board marks those, informationally), and the marks themselves at icon size. The ink is never the only signal: the marks keep their glyphs and labels. \
            Bottom: eight glyphs for the agent (today's Bot first), each at the mark's size and at 1.5 rem, in the ink, with what it says; the colour is chosen above, the glyph here, independently. \
-           Decision made: You = Emerald (dark 0x5BD68B, light 0x1A7F43), Agent = Violet (dark 0xA58CFF, light 0x5B38C9), and the agent's glyph is Sparkles. They are now `Accent::You` and `Accent::Agent`, replace the muted grey and the primary blue on the person and agent marks (and `Tone::Agent`), and a test keeps the two 25° or more apart; the candidates stay here for reference.",
+           Decision made: You = Emerald (dark 0x5BD68B, light 0x166B38, darkened for the dimmed light paper), Agent = Violet (dark 0xA58CFF, light 0x5B38C9), and the agent's glyph is Sparkles. They are now `Accent::You` and `Accent::Agent`, replace the muted grey and the primary blue on the person and agent marks (and `Tone::Agent`), and a test keeps the two 25° or more apart; the candidates stay here for reference.",
     entry_points: OPENS,
     size: (760., 1700.),
     root: "identity-colors",
@@ -56,7 +56,7 @@ const CANDIDATES: [Candidate; 16] = [
     Candidate { name: "Sand", dark: 0xD9C7A0, light: 0x7A6536 },
     Candidate { name: "Chartreuse", dark: 0xB4E05A, light: 0x5D8A0C },
     Candidate { name: "Lime", dark: 0x9BE564, light: 0x3F8A12 },
-    Candidate { name: "Emerald", dark: 0x5BD68B, light: 0x1A7F43 },
+    Candidate { name: "Emerald", dark: 0x5BD68B, light: 0x166B38 },
     Candidate { name: "Mint", dark: 0x6FE0B0, light: 0x14805A },
     Candidate { name: "Cyan", dark: 0x5FD6E8, light: 0x0B7A8C },
     Candidate { name: "Sky", dark: 0x7CC4FF, light: 0x1F6FB3 },

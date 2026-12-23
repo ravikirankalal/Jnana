@@ -52,17 +52,28 @@ impl fmt::Display for StageError {
     }
 }
 
+/// The zip's name inside a version's download folder.
+const ZIP: &str = "Jnana.zip";
+
+/// How many bytes of `version`'s zip are on disk so far (0 before the fetch
+/// starts and after it is unpacked).
+pub fn downloaded(updates: &Path, version: &Version) -> u64 {
+    fs::metadata(updates.join(version.to_string()).join(ZIP)).map_or(0, |m| m.len())
+}
+
 /// Downloads `release` into `updates/<version>/` and verifies it against
 /// `key`. The manifest's signature is checked before the zip is fetched.
+/// `checking` is called once the zip is here and its checks begin.
 pub fn stage(
     system: &dyn System,
     key: &[u8; 32],
     release: &Release,
     arch: &str,
     updates: &Path,
+    checking: &dyn Fn(),
 ) -> Result<Staged, StageError> {
     let dir = updates.join(release.version.to_string());
-    let staged = stage_in(system, key, release, arch, &dir);
+    let staged = stage_in(system, key, release, arch, &dir, checking);
     if staged.is_err() {
         // Best effort: the next attempt clears the folder again.
         let _ = fs::remove_dir_all(&dir);
@@ -76,6 +87,7 @@ fn stage_in(
     release: &Release,
     arch: &str,
     dir: &Path,
+    checking: &dyn Fn(),
 ) -> Result<Staged, StageError> {
     let download = |e: io::Error| StageError::Download(e.to_string());
     match fs::remove_dir_all(dir) {
@@ -97,8 +109,9 @@ fn stage_in(
         return Err(StageError::Manifest);
     }
 
-    let zip = dir.join("Jnana.zip");
+    let zip = dir.join(ZIP);
     system.fetch(&release.zip_url, &zip).map_err(download)?;
+    checking();
     let mut hasher = Sha256::new();
     io::copy(&mut fs::File::open(&zip).map_err(download)?, &mut hasher).map_err(download)?;
     let got: String = hasher.finalize().iter().map(|b| format!("{b:02x}")).collect();

@@ -1087,7 +1087,6 @@ impl Console {
                         }
                     }
                 }
-                (Engine::Oracle, Behaviour) => out.push(fixed("autocommit", Behaviour, "Autocommit", "OFF", "SET AUTOCOMMIT", "Jnana's")),
                 (Engine::Postgres, Display) => out.push(fixed("pager", Display, "Pager", "off", "\\pset pager", "Jnana pages in the block")),
                 (Engine::Postgres, Output) => out.push(match &spool {
                     Some(p) => entry(format!("output:{p}"), Output, "Output to", p.clone(), format!("\\o {p}")),
@@ -1097,7 +1096,8 @@ impl Console {
                     for (name, v) in self.vars.iter().filter(|(n, _)| !PG_ROW_VARS.contains(&n.as_str())) {
                         out.push(entry(format!("var:{name}"), Variables, name.as_str(), v.clone(), format!("\\set {name} {}", single_quoted(v))));
                     }
-                    out.push(fixed("var:AUTOCOMMIT", Variables, "AUTOCOMMIT", "on", "\\set AUTOCOMMIT", "Jnana's"));
+                    // Every write waits for COMMIT.
+                    out.push(fixed("var:AUTOCOMMIT", Variables, "AUTOCOMMIT", "off", "\\set AUTOCOMMIT", "Jnana's"));
                 }
                 (Engine::MySql, Display) => {
                     out.push(fixed("borders", Display, "Table borders", "+---+ boxes", "fixed by the client", "Fixed"));
@@ -1110,7 +1110,7 @@ impl Console {
                         None => fixed("tee", Output, "Tee to a file", "Off", "tee file … notee", "Default"),
                     });
                 }
-                (Engine::MySql, Behaviour) => out.push(fixed("autocommit", Behaviour, "Autocommit", "on", "SET autocommit", "Jnana's")),
+                (Engine::MySql, Behaviour) => out.push(fixed("autocommit", Behaviour, "Autocommit", "off", "SET autocommit", "Jnana's")),
                 _ => {}
             }
         }
@@ -1235,7 +1235,7 @@ mod tests {
         assert_eq!(find(&list, "verify").command, "SET VERIFY OFF");
         assert_eq!(find(&list, "nls_date_format").group, SettingGroup::Session);
         assert_eq!(find(&list, "nls_date_format").command, "ALTER SESSION SET NLS_DATE_FORMAT = 'YYYY-MM-DD HH24:MI:SS'");
-        assert_eq!(find(&list, "autocommit").read_only.as_deref(), Some("Jnana's"));
+        assert!(list.iter().all(|s| s.key != "autocommit"), "Oracle has no autocommit");
         assert_eq!(find(&list, "spool").read_only.as_deref(), Some("Default"));
         assert_eq!(c.session_setup(), [
             "ALTER SESSION SET NLS_DATE_FORMAT = 'YYYY-MM-DD HH24:MI:SS'",

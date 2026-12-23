@@ -37,6 +37,9 @@ actions!(
         MaximizeOutput,
         DockOutput,
         FormatSql,
+        /// The menu bar's Find in SQL. The kit's own `input::Search` is taken
+        /// by every text field, searchable or not, so it cannot grey an item.
+        FindInSql,
         ToggleWordWrap,
         NavigateBack,
         NavigateForward,
@@ -127,8 +130,42 @@ actions!(
         /// query tab handles it; the terminal's prompt binds the same keys to its
         /// own `SuggestOpen`.
         ShowSuggestions,
+        /// Phase 30, the menu bar: Preferences › About.
+        ShowAbout,
+        /// Phase 30: the menu bar's Hide Jnana, Hide Others and Show All.
+        HideApp,
+        HideOthers,
+        ShowAll,
+        /// Phase 30: add a folder of scripts to the connection in front.
+        AddFolder,
+        /// Phase 30: Close connection… on the connection in front.
+        CloseConnection,
+        /// Phase 30: Preferences › Keyboard shortcuts.
+        ShowShortcuts,
+        /// Phase 30: this version's page on GitHub.
+        OpenReleaseNotes,
+        /// Phase 30: the window.
+        Minimize,
+        Zoom,
+        ToggleFullScreen,
     ]
 );
+
+/// Preferences › About, checking at once (the menu bar). `no_register`:
+/// nothing outside the window can build it by name.
+#[derive(Clone, Copy, PartialEq, Eq, Debug, gpui_kit::Action)]
+#[action(namespace = jnana, no_json, no_register)]
+pub struct CheckForUpdates;
+
+/// The Report a problem dialog (the menu bar); `no_register` as above.
+#[derive(Clone, Copy, PartialEq, Eq, Debug, gpui_kit::Action)]
+#[action(namespace = jnana, no_json, no_register)]
+pub struct ReportProblem;
+
+/// The appearance: "system", "light" or "dark" (the menu bar).
+#[derive(Clone, Copy, PartialEq, Eq, Debug, gpui_kit::Action)]
+#[action(namespace = jnana, no_json)]
+pub struct SetAppearance(pub &'static str);
 
 /// [`ShowSuggestions`]: Ctrl+Space, or ⌥Esc on macOS (Ctrl+Space switches
 /// input sources there by default).
@@ -192,6 +229,25 @@ pub fn key_binding(keys: &str, action: Box<dyn Action>, context: Option<&str>, c
 }
 
 pub(crate) fn bind_keys(cx: &mut App) {
+    // The Mac menu bar shows an action's first binding (in-app menus show the
+    // last), so the ones it should show are bound first; and ⌘H, ⌥⌘H, ⌘M and
+    // ⌃⌘F exist only there.
+    if cfg!(target_os = "macos") {
+        cx.bind_keys([
+            key_binding("cmd-,", Box::new(OpenPreferences), None, cx),
+            key_binding("cmd-r", Box::new(RefreshSidebar), None, cx),
+            key_binding("cmd-shift-\\", Box::new(DockOutput), None, cx),
+            key_binding("cmd-shift-[", Box::new(PrevQueryTab), None, cx),
+            key_binding("cmd-shift-]", Box::new(NextQueryTab), None, cx),
+            key_binding("cmd-h", Box::new(HideApp), None, cx),
+            key_binding("cmd-alt-h", Box::new(HideOthers), None, cx),
+            key_binding("cmd-m", Box::new(Minimize), None, cx),
+            key_binding("ctrl-cmd-f", Box::new(ToggleFullScreen), None, cx),
+            // Only for the menu to show: the editor's own ⌘F does the work,
+            // and no element has this context.
+            key_binding("cmd-f", Box::new(FindInSql), Some("MenuOnly"), cx),
+        ]);
+    }
     let bindings = vec![
         key_binding("secondary-k", Box::new(OpenPalette), None, cx),
         key_binding("secondary-;", Box::new(OpenPreferences), None, cx),
@@ -332,7 +388,7 @@ pub(crate) fn bind_keys(cx: &mut App) {
 /// The keyboard reference shown in Preferences: label, action and the key
 /// context its binding lives in.
 pub fn shortcut_reference() -> Vec<(&'static str, Box<dyn Action>, Option<&'static str>)> {
-    vec![
+    let mut list: Vec<(&'static str, Box<dyn Action>, Option<&'static str>)> = vec![
         ("Command palette", Box::new(OpenPalette), None),
         ("Preferences", Box::new(OpenPreferences), None),
         ("Run statement at cursor", Box::new(RunStatement), Some(QUERY_CONTEXT)),
@@ -375,7 +431,7 @@ pub fn shortcut_reference() -> Vec<(&'static str, Box<dyn Action>, Option<&'stat
         ("Toggle output panel", Box::new(ToggleOutput), None),
         ("Maximize output panel", Box::new(MaximizeOutput), None),
         ("Dock output panel right or bottom", Box::new(DockOutput), None),
-        ("Toggle activity", Box::new(ToggleActivity), None),
+        ("Show activity", Box::new(ToggleActivity), None),
         ("Copy cell", Box::new(CopyCell), Some(RESULTS_CONTEXT)),
         ("Find in results", Box::new(FindInResults), Some(RESULTS_CONTEXT)),
         ("Previous view (table tabs)", Box::new(PreviousView), Some(TABLE_CONTEXT)),
@@ -385,7 +441,15 @@ pub fn shortcut_reference() -> Vec<(&'static str, Box<dyn Action>, Option<&'stat
         ("Show raw results", Box::new(ToggleRawResults), Some(QUERY_CONTEXT)),
         ("Pin or unpin column", Box::new(TogglePinColumn), Some(RESULTS_CONTEXT)),
         ("Quit", Box::new(Quit), None),
-    ]
+    ];
+    // The Mac menu bar's own keys: bound on macOS only.
+    if cfg!(target_os = "macos") {
+        list.push(("Hide Jnana (macOS only)", Box::new(HideApp), None));
+        list.push(("Hide others (macOS only)", Box::new(HideOthers), None));
+        list.push(("Minimize window (macOS only)", Box::new(Minimize), None));
+        list.push(("Full screen (macOS only)", Box::new(ToggleFullScreen), None));
+    }
+    list
 }
 
 #[cfg(test)]

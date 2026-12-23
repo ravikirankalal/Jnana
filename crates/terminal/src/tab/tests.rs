@@ -60,22 +60,15 @@ fn whose_writes_a_transaction_holds_comes_from_its_blocks() {
     assert_eq!(agent_began([&begin, &agent, &read].into_iter(), pg), Some("Claude Code".into()));
     assert_eq!(agent_began([&begin, &agent, &mine].into_iter(), pg), None, "your write makes it shared: yours to end");
     assert_eq!(agent_began([&your_begin, &agent].into_iter(), pg), None, "you began it");
-    assert_eq!(agent_began([&agent, &read].into_iter(), pg), None, "no BEGIN: Jnana's or Confirm commits' transaction");
-    assert_eq!(agent_began([&begin, &agent].into_iter(), Engine::Oracle), None, "Oracle's BEGIN is a block");
+    assert_eq!(agent_began([&read].into_iter(), pg), None, "a read opens nothing of its own");
+    // Every write waits for COMMIT: the agent's opens its own transaction
+    // (no Commit bar, its COMMIT ends it), on Oracle too.
+    assert_eq!(agent_began([&agent, &read].into_iter(), pg), Some("Claude Code".into()));
+    assert_eq!(agent_began([&agent].into_iter(), Engine::Oracle), Some("Claude Code".into()));
+    assert_eq!(agent_began([&mine, &agent].into_iter(), pg), None, "your write makes it yours to end");
     assert!(TerminalTab::input_begins_txn("begin; update t set a = 1 where id = 1; commit;", pg));
     assert!(TerminalTab::input_begins_txn("START TRANSACTION;\nDELETE FROM t WHERE id = 1;\nCOMMIT;", Engine::MySql));
     assert!(!TerminalTab::input_begins_txn("update t set a = 1 where id = 1; commit;", pg));
-
-    // Phase 19: a write with the agent's Autocommit off opens its own
-    // transaction (no Commit bar, its COMMIT ends it), on Oracle too.
-    let mut manual = block(7, "UPDATE t SET a = 3 WHERE id = 1", block::RunBy::Agent);
-    manual.agent.as_mut().unwrap().autocommit = Some(false);
-    assert_eq!(agent_began([&manual, &read].into_iter(), pg), Some("Claude Code".into()));
-    assert_eq!(agent_began([&manual].into_iter(), Engine::Oracle), Some("Claude Code".into()));
-    assert_eq!(agent_began([&manual, &mine].into_iter(), pg), None, "your write makes it yours to end");
-    let mut auto = manual.clone();
-    auto.agent.as_mut().unwrap().autocommit = Some(true);
-    assert_eq!(agent_began([&auto].into_iter(), pg), None, "Autocommit on: Jnana's COMMIT ends it");
 }
 
 /// Live check: the waiting bar names the agent by its registered name,
@@ -96,22 +89,6 @@ fn the_bars_end_notes_say_yours() {
     assert_eq!(end_note(None, Some(true), "19:05:58"), "your Commit · 19:05:58");
     assert_eq!(end_note(None, None, "19:05:58"), "typed by you · 19:05:58");
     assert_eq!(end_note(Some("Qa19Bot"), None, "19:05:58"), "sent by Qa19Bot · 19:05:58");
-}
-
-/// Phase 19: each agent's Autocommit starts as the connection's
-/// setting, is its own once set, and can't change while its own
-/// transaction is open.
-#[test]
-fn an_agents_autocommit_starts_from_the_connection() {
-    let mut set = HashMap::new();
-    assert!(autocommit_of(&set, "Claude Code", false), "Confirm commits off: Autocommit");
-    assert!(!autocommit_of(&set, "Claude Code", true), "Confirm commits on: manual commit");
-    set.insert("Claude Code".to_string(), false);
-    assert!(!autocommit_of(&set, "Claude Code", false), "its own, whatever the connection's");
-    assert!(autocommit_of(&set, "Codex", false), "another agent keeps the connection's");
-    assert!(autocommit_refusal(Some("Claude Code"), "Claude Code").is_some_and(|m| m.contains("COMMIT or ROLLBACK first")));
-    assert_eq!(autocommit_refusal(Some("Codex"), "Claude Code"), None);
-    assert_eq!(autocommit_refusal(None, "Claude Code"), None);
 }
 
 #[test]

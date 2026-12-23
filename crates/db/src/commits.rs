@@ -11,9 +11,9 @@ use crate::safety::{StatementClass, classify, implicit_commit, words};
 /// Whether `sql` (one statement) commits an open transaction by itself, so
 /// a rollback cannot undo it.
 ///
-/// - **PostgreSQL:** never; its DDL is transactional. (Statements that
-///   cannot run in a transaction at all, like VACUUM, fail instead; see
-///   [`crate::safety::outside_transaction_verb`].)
+/// - **PostgreSQL:** only statements that cannot run in a transaction, like
+///   VACUUM ([`crate::safety::outside_transaction_verb`]; refused inside
+///   one, sent as they are outside). Its DDL is transactional.
 /// - **MySQL/MariaDB:** DDL and `LOCK`/`UNLOCK TABLES` (as
 ///   [`implicit_commit`]), plus `BEGIN`/`START TRANSACTION`, `SET autocommit
 ///   = 1`, and the table maintenance and cache statements (`ANALYZE`,
@@ -28,7 +28,7 @@ pub fn commits_implicitly(sql: &str, engine: Engine) -> bool {
     let w = words(sql, engine);
     let at = |i: usize| w.get(i).map(String::as_str).unwrap_or("");
     match engine {
-        Engine::Postgres => false,
+        Engine::Postgres => crate::safety::outside_transaction_verb(sql, engine).is_some(),
         Engine::MySql => {
             let table_maintenance = matches!(at(0), "ANALYZE" | "CHECK" | "CHECKSUM")
                 && (at(1) == "TABLE" || (matches!(at(1), "NO_WRITE_TO_BINLOG" | "LOCAL") && at(2) == "TABLE"));

@@ -36,6 +36,18 @@ pub struct Saved {
     /// them; `None` in files from before them: the defaults.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub display: Option<Display>,
+    /// Text typed at the prompt and not yet run: back in the prompt after a
+    /// quit (phase 30).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub input: Option<String>,
+}
+
+/// The prompt text worth keeping: none when blank, or when it may carry a
+/// password, which is never written to disk.
+pub(crate) fn kept_input(text: &str) -> Option<String> {
+    let lower = text.to_lowercase();
+    let secret = ["password", "passwd", "identified"].iter().any(|w| lower.contains(w)) || lower.trim_start().starts_with("conn");
+    (!text.trim().is_empty() && !secret).then(|| text.to_string())
 }
 
 /// The terminal's own display settings, beside the client's (variant D).
@@ -88,7 +100,7 @@ pub fn save(id: Uuid, blocks: &[Block], recall: &Recall, cwd: Option<&PathBuf>, 
 pub fn snapshot(id: Uuid, blocks: &[Block], recall: &Recall, cwd: Option<&PathBuf>, console: Option<ConsoleState>, display: Display, cx: &App) -> (PathBuf, Saved) {
     let finished: Vec<&Block> = blocks.iter().filter(|b| !b.is_running()).collect();
     let skip = finished.len().saturating_sub(KEEP_BLOCKS);
-    let saved = Saved { blocks: finished.into_iter().skip(skip).cloned().collect(), recall: recall.clone(), cwd: cwd.cloned(), console, display: Some(display) };
+    let saved = Saved { blocks: finished.into_iter().skip(skip).cloned().collect(), recall: recall.clone(), cwd: cwd.cloned(), console, display: Some(display), input: None };
     (path(id, cx), saved)
 }
 

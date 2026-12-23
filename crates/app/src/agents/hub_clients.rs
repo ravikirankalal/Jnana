@@ -157,6 +157,8 @@ impl Hub {
             live.book = book;
         }
         sessions::save(&self.sessions);
+        // Its next answer says where the resumed session stands.
+        self.told_state.remove(&id);
         Ok(())
     }
 
@@ -167,6 +169,12 @@ impl Hub {
 
     pub(super) fn take_resumed(&mut self, id: ClientId) -> Option<Value> {
         self.resumed.remove(&id)
+    }
+
+    /// Whether this is `id`'s first answer since it connected or resumed:
+    /// true once.
+    pub(super) fn first_answer(&mut self, id: ClientId) -> bool {
+        self.told_state.insert(id)
     }
 
     /// 14m: the activity follows the clients and the calls running.

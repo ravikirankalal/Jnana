@@ -113,7 +113,7 @@ impl Workspace {
         // connection only: a Production one, or one whose password Jnana
         // doesn't keep, waits for the header's Connect; the others wait,
         // held, until they are switched to.
-        if let Some(session) = last_session.filter(|_| reopens_tabs(cx)) {
+        if let Some(session) = last_session {
             self.restore_at_launch(session, window, cx);
         }
     }
@@ -123,16 +123,27 @@ impl Workspace {
     /// wait for a click.
     fn restore_at_launch(&mut self, session: SavedSession, window: &mut Window, cx: &mut Context<Self>) {
         let known: Vec<Uuid> = ConnectionRegistry::global(cx).read(cx).profiles().iter().map(|p| p.id).collect();
+        // Reopening off: only untitled text comes back (it was never
+        // saved anywhere else, and quitting doesn't ask about it).
+        let all = reopens_tabs(cx);
         for saved in session.connections.iter().filter(|c| known.contains(&c.id)) {
-            if !self.conns.open(saved.id) {
+            let ix = self.remembered.iter().position(|r| r.saved.id == saved.id);
+            let has_draft = ix.is_some_and(|ix| self.remembered[ix].saved.tabs.iter().any(|t| matches!(t, SavedTab::Draft(_))));
+            if (!all && !has_draft) || !self.conns.open(saved.id) {
                 continue;
             }
             // What was remembered of it (its tabs, its front tab) comes back.
-            let Some(ix) = self.remembered.iter().position(|r| r.saved.id == saved.id) else {
+            let Some(ix) = ix else {
                 self.ensure_scratch_tab(saved.id, true, window, cx);
                 continue;
             };
-            let entry = self.remembered.remove(ix);
+            let mut entry = self.remembered.remove(ix);
+            if !all {
+                let mut kept = entry.saved.clone();
+                kept.tabs.retain(|t| matches!(t, SavedTab::Draft(_)));
+                forget_entry_except(&entry, &kept, cx);
+                (entry.saved, entry.front) = (kept, None);
+            }
             self.restore_connection(&entry.saved, entry.front, entry.ended, true, window, cx);
         }
         let Some(front) = session.front.filter(|f| self.conns.position(*f).is_some()).or_else(|| self.conns.active_id()) else { return };
@@ -407,8 +418,9 @@ impl Workspace {
     /// Quit (and window close): untitled query tabs with text are written
     /// to drafts, so they come back with their connection next launch
     /// (14l). Drafts written by an earlier quit that was cancelled are
-    /// replaced.
-    pub fn keep_drafts_for_leaving(&mut self, cx: &App) {
+    /// replaced. Returns how many couldn't be written.
+    pub fn keep_drafts_for_leaving(&mut self, cx: &App) -> usize {
+        let mut failed = 0;
         let tabs: Vec<(Uuid, Entity<QueryTab>)> =
             self.conns.tabs().iter().flat_map(|c| c.all().map(move |q| (c.id, q.clone()))).collect();
         let mut old = std::mem::take(&mut self.leave_drafts);
@@ -428,13 +440,17 @@ impl Workspace {
                 Ok(path) => {
                     self.leave_drafts.insert(q.entity_id(), path);
                 }
-                Err(e) => log::warn!("couldn’t keep an untitled tab’s text: {e}"),
+                Err(e) => {
+                    log::warn!("couldn’t keep an untitled tab’s text: {e}");
+                    failed += 1;
+                }
             }
         }
         // Tabs closed since: their drafts go.
         for path in old.into_values() {
             restore::drafts::remove(&path, cx);
         }
+        failed
     }
 
     /// Forgets `id`'s remembered tabs: their saved blocks and drafts go.

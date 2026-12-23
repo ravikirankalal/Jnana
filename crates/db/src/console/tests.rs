@@ -195,19 +195,19 @@ fn describe_of_a_missing_object_keeps_the_clients_wording() {
 }
 
 #[test]
-fn psql_autocommit_off_is_not_emulated() {
+fn psql_autocommit_on_is_refused_as_writes_wait_for_commit() {
     let mut c = pg();
+    // Off is what the terminal does anyway.
     for off in ["\\set AUTOCOMMIT off", "\\set AUTOCOMMIT 0", "\\set AUTOCOMMIT false"] {
-        match &c.parse(off)[..] {
-            [Step::Unsupported { command }] => {
-                assert_eq!(command, "\\set AUTOCOMMIT off");
-                assert_eq!(unsupported_message(command), super::AUTOCOMMIT_OFF);
-            }
-            other => panic!("{off}: {other:?}"),
-        }
+        assert!(c.parse(off).is_empty(), "{off}");
     }
-    // On is what the terminal does anyway.
-    assert!(c.parse("\\set AUTOCOMMIT on").is_empty());
+    match &c.parse("\\set AUTOCOMMIT on")[..] {
+        [Step::Unsupported { command }] => {
+            assert_eq!(command, "\\set AUTOCOMMIT on");
+            assert_eq!(unsupported_message(command), super::AUTOCOMMIT_ON);
+        }
+        other => panic!("{other:?}"),
+    }
 }
 
 #[test]

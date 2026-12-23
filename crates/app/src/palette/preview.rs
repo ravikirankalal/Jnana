@@ -381,7 +381,7 @@ pub fn preview(item: &Item, cx: &PreviewContext) -> Preview {
                 let on = |b: bool| if b { "on" } else { "off" };
                 out.facts.push(fact(
                     "Safety",
-                    format!("Read-only {}, Confirm commits {}", on(p.read_only), on(p.confirms_commits())),
+                    format!("Read-only {}", on(p.read_only)),
                 ));
             }
             let last = if item.current {

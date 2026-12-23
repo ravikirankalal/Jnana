@@ -6,7 +6,7 @@
 //! Phase 23 took away the Messages tab these were drawn in. They are not
 //! dead: a table tab still shows one in place of its grid, and in a query
 //! tab they are what the **agent** is told (`QueryTab::messages`), while
-//! the user reads the same news as rows in the docked Activity. Whatever
+//! the user reads the same news as blocks in the tab's Activity. Whatever
 //! goes to one goes to the other, in the same words — if they drift, the
 //! agent is told something the user cannot see.
 
@@ -29,7 +29,7 @@ pub enum Tone {
 
 /// What kind of trouble a message reports, for a table tab, which shows it
 /// in place of its grid rather than as a row (phase 22, TT12/TT13; a query
-/// tab's rows go to its docked Activity instead, phase 23).
+/// tab's go to its Activity instead).
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Problem {
     /// The server rejected or aborted the statement (its error verbatim).

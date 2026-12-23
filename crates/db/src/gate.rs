@@ -27,7 +27,7 @@ use crate::{ConnectionProfile, Engine, Environment, StatementClass, plan, safety
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct Mode {
     pub read_only: bool,
-    /// [`ConnectionProfile::confirms_commits`]: the flag, or Production.
+    /// [`ConnectionProfile::confirms_commits`]: true for every connection.
     pub confirm_commits: bool,
     pub production: bool,
 }
@@ -127,7 +127,7 @@ pub enum Reason {
     /// UPDATE / DELETE without a top-level WHERE; only when the preference
     /// asks for it, and only for typed SQL.
     UnboundedWrite { verb: String, table: Option<String> },
-    /// DDL or LOCK TABLES that commits at once (MySQL, Oracle) on a
+    /// A statement that takes effect at once ([`takes_effect_at_once`]) on a
     /// confirm-commits connection.
     ImplicitCommit { verb: String, engine: Engine },
     /// EXPLAIN ANALYZE of a statement that is not a plain read: it runs it.
@@ -166,8 +166,8 @@ pub enum RefuseReason {
     AnalyzeNeedsTxn,
     /// EXPLAIN ANALYZE on Oracle.
     AnalyzeUnavailable,
-    /// A PostgreSQL statement that cannot run in a transaction block, on a
-    /// confirm-commits connection (decision D3).
+    /// A PostgreSQL statement that cannot run in a transaction block, while
+    /// one is open.
     OutsideTransaction { verb: String },
     /// The run continues a session that a reconnect has since replaced.
     SessionReplaced { expected: Epoch, current: Epoch },
@@ -206,6 +206,9 @@ pub enum Guard {
     /// PostgreSQL `BEGIN` / MySQL `START TRANSACTION`: the transaction
     /// waits for Commit (`TxnOrigin::Confirming`).
     Begin,
+    /// Nothing before the statement and `ROLLBACK` after it: a MySQL read
+    /// that calls nothing that could write ([`guard`]); autocommit is off.
+    EndRead,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -347,14 +350,16 @@ pub fn read_only_switch_message(name: &str) -> String {
     format!("{name} is read-only. This statement would turn read-only mode off, so it was not run.")
 }
 
-/// "{name} confirms commits. This statement would turn autocommit on, so it was not run." (D7)
+/// "In Jnana every edit waits for COMMIT. This statement would turn
+/// autocommit on for {name}, so it was not run." (D7)
 pub fn autocommit_switch_message(name: &str) -> String {
-    format!("{name} confirms commits. This statement would turn autocommit on, so it was not run.")
+    format!("In Jnana every edit waits for COMMIT. This statement would turn autocommit on for {name}, so it was not run.")
 }
 
-/// Decision D3's refusal.
+/// The refusal of a statement that cannot run in a transaction block while
+/// one is open.
 pub fn outside_transaction_message(name: &str, verb: &str) -> String {
-    format!("{name} confirms commits, and {verb} can’t run inside a transaction. Run it on a connection without Confirm commits.")
+    format!("{verb} can’t run inside a transaction, and one is open on {name}. COMMIT or ROLLBACK first, then run it.")
 }
 
 /// EXPLAIN ANALYZE of a write outside a transaction (today's copy).
@@ -364,6 +369,20 @@ pub const ANALYZE_NEEDS_TXN: &str = "EXPLAIN ANALYZE runs the statement, and thi
 /// EXPLAIN ANALYZE on Oracle (today's copy).
 pub const ANALYZE_UNAVAILABLE: &str = "EXPLAIN ANALYZE is not available for Oracle: measured plans need \
      V$SQL_PLAN_STATISTICS_ALL access. The estimated plan works without it.";
+
+/// Added to the server's error when a read Jnana ran in a read-only
+/// transaction tried to write.
+pub const READ_ONLY_READ_HINT: &str = "Jnana ran this read in a read-only transaction. To let it write, run BEGIN first, \
+     then run it again: it waits for COMMIT.";
+
+/// Adds [`READ_ONLY_READ_HINT`] to `error` if it is the server's refusal of a
+/// write in a read-only transaction (PostgreSQL 25006, MySQL 1792).
+pub(crate) fn explain_read_only_refusal(error: &mut String) {
+    if error.starts_with("ERROR 25006:") || error.starts_with("ERROR 1792 ") {
+        error.push('\n');
+        error.push_str(READ_ONLY_READ_HINT);
+    }
+}
 
 /// A run that continued a transaction of a session since lost or replaced
 /// (approved copy, mockup "Refusals"). Without the transaction's number:
@@ -450,14 +469,14 @@ pub fn evaluate(
         {
             add(Reason::UnboundedWrite { verb, table });
         }
-        // It commits by itself: asked on a confirm-commits connection, and
-        // on any connection while a transaction is open (it would commit
+        // It takes effect at once: asked on a confirm-commits connection,
+        // and on any connection while a transaction is open (it would commit
         // that transaction's writes too).
         if (mode.confirm_commits || open_before)
             && matches!(source, Source::Typed | Source::Generated)
-            && safety::implicit_commit(stmt, engine)
+            && let Some(verb) = takes_effect_at_once(stmt, engine)
         {
-            add(Reason::ImplicitCommit { verb: implicit_commit_verb(stmt), engine });
+            add(Reason::ImplicitCommit { verb, engine });
         }
         open_before = fold(open_before, stmt, engine);
         if source == (Source::Explain { analyze: true }) && !plan::is_read_only(stmt, engine) {
@@ -508,13 +527,27 @@ pub fn refusal_for(
             return refuse(RefuseReason::AnalyzeNeedsTxn);
         }
     }
-    if mode.confirm_commits
+    // Outside a transaction it is asked about ([`evaluate`]) and sent as it
+    // is ([`guard`]).
+    if in_txn
         && matches!(source, Source::Typed | Source::Generated)
         && let Some(verb) = safety::outside_transaction_verb(stmt, engine)
     {
         return refuse(RefuseReason::OutsideTransaction { verb });
     }
     None
+}
+
+/// The verb of a statement that takes effect as soon as it runs and can't
+/// be rolled back: DDL and `LOCK TABLES` on MySQL and Oracle, and a
+/// PostgreSQL statement that cannot run in a transaction block (`VACUUM`,
+/// `CREATE INDEX CONCURRENTLY`, `CREATE DATABASE`…).
+pub fn takes_effect_at_once(stmt: &str, engine: Engine) -> Option<String> {
+    if safety::implicit_commit(stmt, engine) {
+        Some(implicit_commit_verb(stmt))
+    } else {
+        safety::outside_transaction_verb(stmt, engine)
+    }
 }
 
 /// Whether a transaction is open after `stmt` ran, from before.
@@ -527,20 +560,39 @@ fn fold(in_txn: bool, stmt: &str, engine: Engine) -> bool {
     }
 }
 
-/// The wrap for one statement now (pure; decisions D1 and D2).
+/// The wrap for one statement now (pure; decisions D1 and D2). `class` is
+/// [`guard_class`] of `stmt`.
 ///
 /// Only confirm-commits PostgreSQL and MySQL connections are wrapped
-/// (Oracle never autocommits), and only outside a transaction: reads run in
-/// a server read-only transaction, writes and PostgreSQL DDL open one that
-/// waits for Commit. Session and transaction statements run as they are (a
-/// PostgreSQL `SET` would be undone by the guard's ROLLBACK). A read-only
-/// connection has the server's read-only mode and needs no wrap.
-pub fn guard(mode: Mode, engine: Engine, class: StatementClass, in_txn: bool) -> Guard {
+/// (Oracle never autocommits), and only outside a transaction: writes and
+/// PostgreSQL DDL open one that waits for Commit. Session and transaction
+/// statements run as they are (a PostgreSQL `SET` would be undone by the
+/// guard's ROLLBACK), and so does a PostgreSQL statement that cannot run in a
+/// transaction block (`VACUUM`…: Jnana asks before it, as for DDL that
+/// commits by itself). A read-only connection has the server's read-only
+/// mode and needs no wrap.
+///
+/// A read pays no extra round trip when its text calls nothing that could
+/// write (keywords and listed built-ins only): PostgreSQL gets it alone, and
+/// MySQL, with autocommit off, gets it and then ROLLBACK (after the rows), so
+/// no snapshot or lock is held. Any other read runs in a server read-only
+/// transaction, so a write the classifier missed fails on the server. Known
+/// gap: a view (or operator, or cast) that hides a writing function commits
+/// that write on PostgreSQL; MySQL's ROLLBACK takes it back. One rule for
+/// typed SQL and Jnana's own, Production included.
+pub fn guard(mode: Mode, engine: Engine, stmt: &str, class: StatementClass, in_txn: bool) -> Guard {
     let caps = engine.capabilities();
     if !mode.confirm_commits || mode.read_only || !caps.begins_explicitly || in_txn {
         return Guard::None;
     }
+    if safety::outside_transaction_verb(stmt, engine).is_some() {
+        return Guard::None;
+    }
     match class {
+        StatementClass::Read if crate::bare_read::calls_nothing_that_writes(stmt, engine) => match engine {
+            Engine::MySql => Guard::EndRead,
+            Engine::Postgres | Engine::Oracle => Guard::None,
+        },
         StatementClass::Read => Guard::ReadTxn,
         StatementClass::Write => Guard::Begin,
         // MySQL DDL commits at once: a BEGIN before it would only open and
@@ -886,6 +938,82 @@ mod tests {
         GateState::idle(Epoch::FIRST)
     }
 
+    /// Every write waits for COMMIT: a plain connection (no environment,
+    /// Confirm commits never set) on PostgreSQL and MySQL begins a
+    /// transaction for a write and leaves it open.
+    #[test]
+    fn a_write_on_a_plain_connection_waits_for_commit() {
+        for engine in [Postgres, MySql] {
+            let mode = Mode::of(&ConnectionProfile::new(engine));
+            assert_eq!(guard(mode, engine, "UPDATE t SET a = 1", StatementClass::Write, false), Guard::Begin, "{engine:?}");
+            assert_eq!(guard(mode, engine, "UPDATE t SET a = 1", StatementClass::Write, true), Guard::None, "{engine:?}: already open");
+        }
+    }
+
+    /// A read that calls nothing that could write is sent bare (MySQL's
+    /// closing ROLLBACK aside); any other call keeps the read-only
+    /// transaction; nothing is rolled back inside a transaction.
+    #[test]
+    fn only_a_read_that_could_write_is_wrapped() {
+        use Engine::{MySql, Oracle, Postgres};
+        let sent = |engine: Engine, stmt: &str, in_txn: bool, mode: Mode| {
+            guard_statements(guard(mode, engine, stmt, safety::classify(stmt, engine), in_txn), engine)
+        };
+        let none = (None, None);
+        let bare = [
+            "SELECT 1",
+            "SELECT * FROM t WHERE a IN (1, 2) AND (b = 'f(' OR EXISTS (SELECT 1 FROM u))",
+            "SELECT status, COUNT(*) AS n, max(total) FROM orders GROUP BY status HAVING count(*) > (1)",
+            "SELECT COALESCE(lower(name), 'x'), CAST(a AS numeric(10, 2)) FROM t ORDER BY date_trunc('day', at)",
+            "WITH r AS (SELECT row_number() OVER (ORDER BY id) FROM t) SELECT * FROM r",
+            "(SELECT 1) UNION (SELECT 2)",
+            "SELECT 1 -- nextval(x)",
+        ];
+        for stmt in bare {
+            assert_eq!(sent(Postgres, stmt, false, CC), none, "{stmt}");
+            assert_eq!(sent(MySql, stmt, false, CC), (None, Some("ROLLBACK")), "{stmt}");
+        }
+        assert_eq!(sent(Postgres, "SELECT pg_catalog.lower('A')", false, CC), none);
+        let wrapped = [
+            "SELECT f()",
+            "SELECT nextval('s')",
+            "SELECT setval('s', 1)",
+            "SELECT count(*), my_fn(id) FROM t",
+            "SELECT pg_terminate_backend(1)",
+            "SELECT lo_unlink(1)",
+            "SELECT * FROM dblink('c', 'DELETE FROM t') AS d(a int)",
+            "SELECT public.lower('A')",
+            "SELECT \"lower\"('A')",
+            "SELECT app.pg_catalog.lower('A')",
+            "SELECT * FROM t WHERE CAST(nextval('s') AS int) > 0",
+        ];
+        for stmt in wrapped {
+            assert_eq!(sent(Postgres, stmt, false, CC), (Some("BEGIN READ ONLY"), Some("ROLLBACK")), "{stmt}");
+        }
+        for stmt in ["SELECT get_lock('a', 1)", "SELECT NEXT VALUE FOR s", "SELECT s.nextval", "SELECT /*!50000 f() */ 1", "SELECT `f`()"] {
+            assert_eq!(sent(MySql, stmt, false, CC), (Some("START TRANSACTION READ ONLY"), Some("ROLLBACK")), "{stmt}");
+        }
+        for stmt in ["SELECT 1", "SELECT f()"] {
+            for engine in [Postgres, MySql, Oracle] {
+                assert_eq!(sent(engine, stmt, true, CC), none, "{engine:?} in a transaction: {stmt}");
+                assert_eq!(sent(engine, stmt, false, RO), none, "{engine:?} read-only: {stmt}");
+            }
+            assert_eq!(sent(Oracle, stmt, false, CC), none, "{stmt}");
+        }
+    }
+
+    #[test]
+    fn a_refused_read_only_write_says_how_to_run_it() {
+        for server in ["ERROR 25006: cannot execute nextval() in a read-only transaction", "ERROR 1792 (25006): Cannot execute statement in a READ ONLY transaction."] {
+            let mut said = server.to_string();
+            explain_read_only_refusal(&mut said);
+            assert_eq!(said, format!("{server}\n{READ_ONLY_READ_HINT}"));
+        }
+        let mut other = "ERROR 42703: column \"x\" does not exist".to_string();
+        explain_read_only_refusal(&mut other);
+        assert_eq!(other, "ERROR 42703: column \"x\" does not exist");
+    }
+
     fn in_txn() -> GateState {
         GateState { epoch: Epoch::FIRST, txn: Some(TxnId::for_test(1)), open: Some((2, false)) }
     }
@@ -911,7 +1039,7 @@ mod tests {
     }
 
     fn guard_of(mode: Mode, engine: Engine, stmt: &str) -> Guard {
-        guard(mode, engine, safety::classify(stmt, engine), false)
+        guard(mode, engine, stmt, safety::classify(stmt, engine), false)
     }
 
     #[test]
@@ -950,7 +1078,9 @@ mod tests {
         assert_eq!(guard_of(CC, MySql, "CREATE TABLE x (a int)"), Guard::None);
         assert_eq!(guard_of(CC, Oracle, "SELECT 1 FROM dual"), Guard::None);
         assert_eq!(guard_of(mode(true, true), Postgres, "SELECT 1"), Guard::None, "the server is read-only");
-        assert_eq!(guard(CC, Postgres, StatementClass::Write, true), Guard::None, "inside a transaction");
+        assert_eq!(guard_of(CC, Postgres, "VACUUM t"), Guard::None, "can't run in a transaction");
+        assert_eq!(guard_of(CC, Postgres, "CREATE INDEX CONCURRENTLY i ON t (a)"), Guard::None);
+        assert_eq!(guard(CC, Postgres, "UPDATE t SET a = 1", StatementClass::Write, true), Guard::None, "inside a transaction");
         assert_eq!(guard_statements(Guard::ReadTxn, Postgres), (Some("BEGIN READ ONLY"), Some("ROLLBACK")));
         assert_eq!(guard_statements(Guard::ReadTxn, MySql), (Some("START TRANSACTION READ ONLY"), Some("ROLLBACK")));
         assert_eq!(guard_statements(Guard::Begin, MySql), (Some("START TRANSACTION"), None));
@@ -1186,17 +1316,22 @@ mod tests {
     }
 
     #[test]
-    fn outside_a_transaction_is_refused_on_confirm_commits() {
-        let v = eval(CC, Postgres, Source::Typed, "VACUUM t");
+    fn what_cannot_run_in_a_transaction_is_asked_about_and_refused_inside_one() {
+        for (stmt, verb) in [("VACUUM t", "VACUUM"), ("CREATE DATABASE d", "CREATE DATABASE")] {
+            assert_eq!(
+                eval(CC, Postgres, Source::Typed, stmt),
+                Verdict::Confirm(vec![Reason::ImplicitCommit { verb: verb.into(), engine: Postgres }]),
+                "{stmt}"
+            );
+        }
+        let v = eval_in(CC, Postgres, in_txn(), Source::Typed, "VACUUM t");
         assert_eq!(refused(&v), Some(RefuseReason::OutsideTransaction { verb: "VACUUM".into() }));
         if let Verdict::Refuse(r) = v {
-            assert_eq!(
-                r.message,
-                "nfs-prod confirms commits, and VACUUM can’t run inside a transaction. Run it on a connection without Confirm commits."
-            );
+            assert_eq!(r.message, "VACUUM can’t run inside a transaction, and one is open on nfs-prod. COMMIT or ROLLBACK first, then run it.");
             assert_eq!(r.statement, "VACUUM t");
         }
-        assert_eq!(eval(PLAIN, Postgres, Source::Typed, "VACUUM t"), Verdict::Allow);
+        // Opened earlier in the same script.
+        assert!(refused(&eval(CC, Postgres, Source::Typed, "BEGIN; VACUUM t")).is_some());
     }
 
     #[test]
@@ -1225,7 +1360,7 @@ mod tests {
         let r = |reason| refuse(reason, "x", NAME).message;
         assert!(r(RefuseReason::ReadOnly).starts_with("nfs-prod is read-only. This statement writes"));
         assert_eq!(r(RefuseReason::ReadOnlySwitch), "nfs-prod is read-only. This statement would turn read-only mode off, so it was not run.");
-        assert_eq!(r(RefuseReason::AutocommitSwitch), "nfs-prod confirms commits. This statement would turn autocommit on, so it was not run.");
+        assert_eq!(r(RefuseReason::AutocommitSwitch), "In Jnana every edit waits for COMMIT. This statement would turn autocommit on for nfs-prod, so it was not run.");
         assert_eq!(r(RefuseReason::SessionLost), "nfs-prod lost its session. Reconnect to continue.");
         assert_eq!(format!("{}", refuse(RefuseReason::AnalyzeUnavailable, "x", NAME)), ANALYZE_UNAVAILABLE);
     }

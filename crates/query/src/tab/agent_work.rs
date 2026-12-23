@@ -256,7 +256,8 @@ impl QueryTab {
         if !controls.agent_ready() {
             return None;
         }
-        let rows = controls.agent_rows(0, cx)?;
+        // Not opened until its rows are all in: a count part-way isn't one.
+        let rows = controls.agent_rows(0, cx).filter(|r| !r.still_loading)?;
         let table = if target.schema().is_empty() { target.name().to_string() } else { format!("{}.{}", target.schema(), target.name()) };
         Some(AgentTableOpened { table, rows: rows.shown, truncated: rows.truncated, columns: rows.columns })
     }

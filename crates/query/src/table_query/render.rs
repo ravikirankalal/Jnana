@@ -369,6 +369,7 @@ impl ResultsControls {
     /// Run, and the Pills / SQL switch.
     fn render_bar_end(&self, cx: &mut Context<Self>) -> AnyElement {
         let sql_mode = self.sql_mode;
+        let pending = self.run_pending || self.query != self.applied;
         h_flex()
             .flex_none()
             .gap_1()
@@ -377,8 +378,8 @@ impl ResultsControls {
                 // The dot: what the bar says isn't what the grid shows (TT7).
                 jnana_ui::IconButton::in_bar("run-table-query", AppIcon::Run, "Run")
                     .primary()
-                    .dot(self.run_pending)
-                    .tooltip(if self.run_pending { "Run, not yet run" } else { "Run" })
+                    .dot(pending)
+                    .tooltip(if pending { "Run, not yet run" } else { "Run" })
                     // ⌘↵ lives in the table tab's context (⌘0 in a query tab's).
                     .shortcut(Box::new(RunTableQuery), Some(jnana_ui::actions::TABLE_CONTEXT))
                     .on_click(cx.listener(|this, _, window, cx| this.run_table(window, cx))),
@@ -397,10 +398,10 @@ impl ResultsControls {
             .into_any_element()
     }
 
-    /// "+ Add row" under the rows in edit mode, then the paging line. A
-    /// table tab gives the line's `end` (its Activity toggle, Q22-7) and
-    /// always has the line.
-    pub fn render_below(&mut self, end: Option<AnyElement>, cx: &mut Context<Self>) -> AnyElement {
+    /// "+ Add row" under the rows in edit mode, then the line under the
+    /// results, which is there whenever a grid is, or the tab has something
+    /// for it: `took` (how long the run took) and `end` (its commands).
+    pub fn render_below(&mut self, took: Option<SharedString>, end: Option<AnyElement>, cx: &mut Context<Self>) -> AnyElement {
         let add_row = self.editing.then(|| {
             h_flex()
                 .flex_none()
@@ -418,8 +419,12 @@ impl ResultsControls {
         let has_grid = self.grid().is_some();
         let grouped = has_grid && self.applied.group.is_some() && self.shown.as_ref().is_some_and(|s| s.from_table);
         let more = has_grid && self.shows_paging();
-        let always = end.is_some();
-        let paging = (more || grouped || always).then(|| {
+        let fetch = self.grid().map(|g| g.read(cx).delegate().fetch()).unwrap_or_default();
+        // The result's own fetch, or a page of it, is still arriving.
+        let loading = fetch == Fetch::Arriving || (more && self.paging.is_some());
+        // A table tab with more on the server holds only the first rows.
+        let first = more && !loading && !grouped && self.stale.is_none() && self.table.is_some() && self.shown.as_ref().is_some_and(|s| s.from_table);
+        let paging = (has_grid || took.is_some() || end.is_some()).then(|| {
             let rows = self.grid().map(|g| g.read(cx).delegate().fetched_rows()).unwrap_or(0);
             // "4 groups · double-click one to see its rows" (Q22-4).
             let count = has_grid.then(|| {
@@ -429,6 +434,7 @@ impl ResultsControls {
                     (false, 1) => "1 row".to_string(),
                     (false, n) => format!("{} rows", jnana_db::fmt::count(n as u64)),
                 };
+                let count = if first { format!("First {count}") } else { count };
                 // Rows that are not to be read as current say so here
                 // (phase 23): keeping them on screen is only safe while
                 // nothing lets them pass for fresh ones.
@@ -438,17 +444,22 @@ impl ResultsControls {
                 }
             });
             let hint = match (grouped, &self.stale) {
+                _ if fetch == Fetch::Stopped => Some(SharedString::from("stopped before the end")),
                 (true, _) => Some(SharedString::from("double-click one to see its rows")),
                 (false, Some(why)) => Some(why.hint()),
                 (false, None) => None,
             };
-            let paging = match (more, self.paging.is_some()) {
-                (false, _) => Paging::None,
-                (true, true) => Paging::Loading,
-                (true, false) => {
+            let hint = match (hint, took) {
+                (Some(hint), Some(took)) => Some(SharedString::from(format!("{hint} · {took}"))),
+                (hint, took) => hint.or(took),
+            };
+            let paging = match (loading, more) {
+                (true, _) => Paging::Loading,
+                (false, false) => Paging::None,
+                (false, true) => {
                     let (on_more, on_all) = (cx.entity().downgrade(), cx.entity().downgrade());
                     Paging::more(
-                        format!("Load {PAGE_ROWS} more"),
+                        format!("Load {} more", jnana_db::fmt::count(DEFAULT_TABLE_LIMIT as u64)),
                         move |_, window, cx| {
                             _ = on_more.update(cx, |this, cx| this.load_more(false, None, window, cx));
                         },

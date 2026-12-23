@@ -7,6 +7,8 @@
 //! siblings), a table tab's own layout ([`super::table_tab`]).
 
 use super::*;
+use gpui_kit::AnyElement;
+use jnana_ui::system::BottomLine;
 
 impl QueryTab {
     fn on_run_statement(&mut self, _: &RunStatement, window: &mut Window, cx: &mut Context<Self>) {
@@ -32,18 +34,9 @@ impl QueryTab {
             } else {
                 cx.propagate();
             }
-        } else if self.docked_open {
-            // The panel's header promises "Esc closes", and until phase 23's
-            // QA that was true only with the keyboard inside it — which it
-            // usually is not, since every row the tab writes opens the panel
-            // without taking focus. So a user following the hint cancelled
-            // their run instead. Now the first Esc closes the panel from
-            // anywhere in the tab and starts no cancel; the second, with the
-            // panel closed, cancels as it always did (the user's decision).
-            self.toggle_docked(window, cx);
         } else if self.waiting.is_some() {
             self.end_wait(cx);
-        } else if self.running.is_some() || self.pending.is_some() {
+        } else if self.running.is_some() || self.pending.is_some() || self.is_paging(cx) {
             self.cancel(cx);
         } else {
             cx.propagate();
@@ -61,6 +54,29 @@ impl Focusable for QueryTab {
 
 impl Render for QueryTab {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        let began = std::time::Instant::now();
+        // `JNANA_TIMING`: the whole frame too. Activity's own "built in"
+        // leaves out layout, text, paint and the rest of the window.
+        let timed = self.activity_front && super::log_ui::timing_on();
+        if timed {
+            window.defer(cx, move |_, _| ::log::warn!("activity frame: {:.0} ms from the tab's render to after its paint", began.elapsed().as_secs_f64() * 1000.));
+        }
+        let element = self.composed(window, cx);
+        if timed {
+            ::log::warn!("activity frame: the tab's own render took {:.1} ms", began.elapsed().as_secs_f64() * 1000.);
+        }
+        #[cfg(test)]
+        {
+            self.log.work.tabs += 1;
+            self.log.work.tab_spent += began.elapsed();
+        }
+        element
+    }
+}
+
+impl QueryTab {
+    /// The tab laid out: what [`Render`] draws.
+    fn composed(&mut self, window: &mut Window, cx: &mut Context<Self>) -> AnyElement {
         // A table tab is its result section (phase 22): no editor at all.
         if self.is_table_tab() {
             return self.render_table_tab(window, cx).into_any_element();
@@ -88,47 +104,59 @@ impl Render for QueryTab {
         }
         let theme = cx.theme().clone();
         let rem = window.rem_size();
-        let raw = if self.output_kind == OutputKind::Results && self.raw { self.render_raw(window, cx) } else { None };
+        let front = self.activity_front;
+        let raw = if !front && self.output_kind == OutputKind::Results && self.raw { self.render_raw(window, cx) } else { None };
         let output = match self.output_kind {
-            OutputKind::Results => match raw {
-                Some(raw) => raw,
-                None => {
-                    let body = self.render_results(cx).into_any_element();
-                    // The same lower pane as a table tab (phase 23): the
-                    // bottom line ends with this tab's Activity toggle, and
-                    // the panel docks between the grid and the line.
-                    let toggle = self.render_docked_toggle(window, cx);
-                    let panel = self.docked_panel(window, cx);
-                    let stale = self.stale_rows();
-                    let (above, below) = self.results_ui.update(cx, |c, cx| {
-                        c.set_stale(stale);
-                        (c.render_above(cx), c.render_below(Some(toggle), cx))
-                    });
-                    v_flex()
-                        .size_full()
-                        .child(above)
-                        .child(div().flex_1().min_h_0().child(jnana_ui::docked_split("query-grid", body).panel(panel)))
-                        .child(below)
-                        .into_any_element()
+            _ if front => self.log_element(window),
+            OutputKind::Results => {
+                // The line under the result: the grid's count and paging,
+                // then how long it took and the result's commands.
+                let (took, end) = self.result_line(window, cx);
+                match raw {
+                    Some(raw) => {
+                        let line = BottomLine::new().hint(took).end(end);
+                        v_flex().size_full().child(div().flex_1().min_h_0().child(raw)).child(line).into_any_element()
+                    }
+                    None => {
+                        let body = self.render_results(cx).into_any_element();
+                        let stale = self.stale_rows();
+                        let (above, below) = self.results_ui.update(cx, |c, cx| {
+                            c.set_stale(stale);
+                            (c.render_above(cx), c.render_below(took, end, cx))
+                        });
+                        v_flex().size_full().child(above).child(div().flex_1().min_h_0().child(body)).child(below).into_any_element()
+                    }
                 }
-            },
+            }
             OutputKind::Plan => match &self.plan {
-                Some(plan) if plan.show_raw => div()
-                    .id("plan-raw")
-                    .size_full()
-                    .overflow_scroll()
-                    .px_4()
-                    .py_3()
-                    .font_family(theme.mono_font_family.clone())
-                    .text_xs()
-                    .child(SelectableText::new("plan-raw-text", plan.raw.clone()))
-                    .into_any_element(),
-                Some(plan) => DataTable::new(&plan.table)
-                    .small()
-                    .stripe(true)
-                    .bordered(false)
-                    .accessibility_label("Execution plan")
-                    .into_any_element(),
+                Some(plan) => {
+                    let view = if plan.show_raw {
+                        div()
+                            .id("plan-raw")
+                            .size_full()
+                            .overflow_scroll()
+                            .px_4()
+                            .py_3()
+                            .font_family(theme.mono_font_family.clone())
+                            .text_xs()
+                            .child(SelectableText::new("plan-raw-text", plan.raw.clone()))
+                            .into_any_element()
+                    } else {
+                        DataTable::new(&plan.table)
+                            .small()
+                            .stripe(true)
+                            .bordered(false)
+                            .accessibility_label("Execution plan")
+                            .into_any_element()
+                    };
+                    let end = h_flex()
+                        .gap_2()
+                        .items_center()
+                        .children(self.render_status(window, cx))
+                        .children(self.render_plan_receipt(cx))
+                        .into_any_element();
+                    v_flex().size_full().child(div().flex_1().min_h_0().child(view)).child(BottomLine::new().end(Some(end))).into_any_element()
+                }
                 None => empty_state("plan-empty", AppIcon::Explain, jnana_ui::system::Tone::Muted, "Explain a statement to see its plan here.").into_any_element(),
             },
         };
@@ -155,8 +183,6 @@ impl Render for QueryTab {
                         .relative()
                         .flex_1()
                         .min_h_0()
-                        .border_t_1()
-                        .border_color(theme.border)
                         .children(lost_strip)
                         .children(commit_strip)
                         .child(div().flex_1().min_h_0().child(output))
@@ -266,6 +292,7 @@ impl Render for QueryTab {
             .on_action(cx.listener(Self::on_explain))
             .on_action(cx.listener(Self::on_explain_analyze))
             .on_action(cx.listener(|this, _: &FormatSql, window, cx| this.format_sql(window, cx)))
+            .on_action(cx.listener(|this, _: &jnana_ui::actions::FindInSql, window, cx| this.open_find(window, cx)))
             .on_action(cx.listener(Self::on_copy_results))
             .on_action(cx.listener(|this, _: &ToggleRawResults, window, cx| this.toggle_raw(window, cx)))
             .size_full()

@@ -8,14 +8,15 @@ use gpui_kit::component::link::Link;
 use gpui_kit::component::{Sizable as _, WindowExt as _, h_flex, label::Label, switch::Switch, v_flex};
 use gpui_kit::{AnyElement, App, IntoElement, ParentElement as _, SharedString, Styled as _};
 use jnana_ui::AppIcon;
-use jnana_ui::system::{CopyLine, IconButton, SettingGroup, SettingRow};
+use jnana_ui::system::{CopyLine, IconButton, ProgressBar, SettingGroup, SettingRow};
 
 use crate::update::{Control, INSTALL_COMMAND, INSTALL_SAYS, RestartRequested, Updater, updater};
 
 pub(super) fn render(cx: &App) -> AnyElement {
     let state = updater(cx).read(cx);
     let row = state.row();
-    let mut status = SettingRow::new("prefs-update", row.title).hint(row.hint).hint_tone(row.tone);
+    let title = SharedString::from(row.title);
+    let mut status = SettingRow::new("prefs-update", title.clone()).hint(row.hint).hint_tone(row.tone);
     status = match row.control {
         Some(Control::Check { label, loading }) => status.control(
             IconButton::labelled("prefs-update-check", AppIcon::Refresh, label)
@@ -32,6 +33,13 @@ pub(super) fn render(cx: &App) -> AnyElement {
         )),
         None => status,
     };
+    if let Some(share) = row.progress {
+        let bar = ProgressBar::new("prefs-update-bar", title);
+        status = status.below(match share {
+            Some(share) => bar.value(share),
+            None => bar,
+        });
+    }
     if let Some((label, url)) = row.notes {
         status = status.below(h_flex().child(Link::new("prefs-update-notes").href(url).child(Label::new(SharedString::from(label)).id("prefs-update-notes-words"))));
     }

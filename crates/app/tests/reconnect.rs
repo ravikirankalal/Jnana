@@ -115,13 +115,17 @@ fn a_refused_password_is_not_tried_again_until_the_user_changes_it(cx: &mut Test
 }
 
 #[gpui_kit::test]
-fn a_production_connection_waiting_for_connect_is_not_reconnected(cx: &mut TestAppContext) {
+fn an_idle_production_connection_is_connected_by_an_agents_call_in_sight(cx: &mut TestAppContext) {
     let _ui = boot(cx);
     let id = own(cx, "Orders prod", |p| p.environment = Some(jnana_db::Environment::Production));
     let answer = start(cx, id, "count today's orders");
+    assert!(answer.borrow().is_none(), "connecting, not refused");
+    assert_eq!(cx.update(|cx| status_line(cx)).as_deref(), Some("Claude Code is reconnecting Orders prod · attempt 1 of 3"));
+    assert!(cx.update(|cx| stop(Key::Connection(id), cx)), "the user can stop it");
+    cx.executor().advance_clock(Duration::from_secs(1));
+    cx.run_until_parked();
     let v = json_of(&answer);
-    assert_eq!((v["status"].as_str(), v["reason"].as_str()), (Some("not_run"), Some("waits_for_connect")), "{v}");
-    assert_eq!(cx.update(|cx| ConnectionRegistry::global(cx).read(cx).status(id)), ConnStatus::Idle, "not connected behind the user's back");
+    assert_eq!((v["status"].as_str(), v["by"].as_str()), (Some("stopped"), Some("user")), "{v}");
     forget(cx, id);
 }
 

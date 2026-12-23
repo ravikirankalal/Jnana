@@ -83,8 +83,8 @@ fn output_panel_hides_and_a_run_or_an_output_tab_reopens_it(cx: &mut TestAppCont
     // So does picking one of the outputs.
     ui.click(cx, "panel-fold");
     assert!(tab.read_with(cx, |t, _| t.is_output_hidden()));
-    // Phase 23: Messages is gone; Results is the output tab every tab has.
-    ui.click_label(cx, "Results");
+    // Phase 29: each result has its own tab, named for its statement.
+    ui.click_label(cx, "Statement 1, 3 rows");
     tab.read_with(cx, |t, _| {
         assert!(!t.is_output_hidden());
         assert_eq!(t.output_kind(), OutputKind::Results);
@@ -1008,6 +1008,101 @@ fn the_rail_switches_views_and_the_active_one_hides_the_sidebar(cx: &mut TestApp
     assert_eq!(view(cx), (SidebarView::Database, true));
     ui.press(cx, "secondary-shift-e");
     assert_eq!(view(cx), (SidebarView::Scripts, true));
+}
+
+/// About Jnana is the rail's first item, its mark whole, and with the panel
+/// hidden the connection's engine mark sits between it and Connections.
+#[gpui_kit::test]
+fn about_jnana_heads_the_rail_with_the_connection_under_it(cx: &mut TestAppContext) {
+    let ui = boot(cx);
+    ui.look(cx, |w, _| {
+        let (rail, about, connections) = (w.find("sidebar-rail").bounds(), w.find("brand-mark").bounds(), w.find("rail-connections").bounds());
+        assert_eq!(w.find("brand-mark").label(), Some("About Jnana"));
+        assert!(about.top() >= rail.top() && about.bottom() <= connections.top(), "the mark is first: {about:?} {connections:?}");
+        assert_eq!(w.find("brand-mark-glyph").bounds().size.height, gpui_kit::px(28.));
+        for edge in ["brand-mark-glyph-left-edge", "brand-mark-glyph-right-edge"] {
+            assert!(w.find(edge).visible(), "the mark's sides are cut off");
+        }
+        // At rest: the two still layers, not the travelling drawing.
+        for layer in ["brand-mark-glyph-ink", "brand-mark-glyph-lit"] {
+            assert!(w.find(layer).visible(), "{layer}");
+        }
+        assert!(!shown(w, "rail-connection"), "the panel shows the connection");
+    });
+    ui.press(cx, "secondary-b");
+    ui.look(cx, |w, _| {
+        let (about, engine, connections) = (w.find("brand-mark").bounds(), w.find("rail-connection").bounds(), w.find("rail-connections").bounds());
+        assert!(about.bottom() <= engine.top() && engine.bottom() <= connections.top(), "Jnana, then the connection: {about:?} {engine:?} {connections:?}");
+    });
+}
+
+/// Whether the rail's mark moves, as the screen says it: its name, and the
+/// two still layers it is drawn from at rest.
+fn rail_mark(ui: &Ui, cx: &mut TestAppContext) -> (String, bool) {
+    cx.run_until_parked();
+    ui.look(cx, |w, _| (w.find("brand-mark").label().unwrap_or_default().to_string(), shown(w, "brand-mark-glyph-ink")))
+}
+
+const AT_REST: (&str, bool) = ("About Jnana", true);
+const MOVING: (&str, bool) = ("About Jnana: a query is running", false);
+
+fn is(found: (String, bool), want: (&str, bool)) -> bool {
+    (found.0.as_str(), found.1) == want
+}
+
+/// The rail's mark moves while any tab's statement is at the server, in
+/// front or not, and rests when it ends. A tab that waits (for the user, or
+/// for a connection) has sent nothing, so the mark rests.
+#[gpui_kit::test]
+fn the_rail_mark_moves_while_a_query_is_in_flight(cx: &mut TestAppContext) {
+    let ui = boot(cx);
+    ui.settle_connection(cx);
+    let tab = ui.front(cx);
+    assert!(is(rail_mark(&ui, cx), AT_REST));
+    let (handle, _probe) = jnana_db::RunHandle::for_test(jnana_db::SessionId::FIRST);
+    tab.update(cx, |t, cx| t.simulate_running(handle, false, cx));
+    assert!(is(rail_mark(&ui, cx), MOVING), "{:?}", rail_mark(&ui, cx));
+    // Out of sight, behind a new tab, it still counts, and so does its end.
+    ui.act(cx, |window, cx| ui.workspace.update(cx, |ws, cx| ws.new_tab(window, cx)));
+    assert!(is(rail_mark(&ui, cx), MOVING), "a background tab");
+    tab.update(cx, |t, cx| t.leave_run(cx));
+    assert!(is(rail_mark(&ui, cx), AT_REST), "{:?}", rail_mark(&ui, cx));
+
+    tab.update(cx, |t, cx| t.set_between_statements_for_test(None, cx));
+    assert!(is(rail_mark(&ui, cx), AT_REST), "a file waiting on your answer");
+    let waiting = ui.front(cx);
+    waiting.update(cx, |t, cx| t.simulate_waiting(profile().id, None, cx));
+    assert!(is(rail_mark(&ui, cx), AT_REST), "waiting for a free connection");
+}
+
+/// A terminal statement moves it too, until the terminal is closed or its
+/// statement is cancelled.
+#[gpui_kit::test]
+fn the_rail_mark_moves_for_a_terminal_statement(cx: &mut TestAppContext) {
+    let ui = boot(cx);
+    ui.settle_connection(cx);
+    ui.press(cx, "ctrl-`");
+    let terminal = ui.workspace.read_with(cx, |ws, _| ws.front_terminal()).expect("a terminal in front");
+    // A server that never answers.
+    ui.act(cx, |_, cx| terminal.update(cx, |t, _| t.simulate(std::rc::Rc::new(|_| None))));
+    ui.act(cx, |window, cx| terminal.update(cx, |t, cx| t.focus_prompt(window, cx)));
+    assert!(is(rail_mark(&ui, cx), AT_REST));
+    ui.type_text(cx, "select 1;");
+    ui.press(cx, "enter");
+    assert!(is(rail_mark(&ui, cx), MOVING), "{:?}", rail_mark(&ui, cx));
+    ui.press(cx, "ctrl-c");
+    assert!(is(rail_mark(&ui, cx), AT_REST), "{:?}", rail_mark(&ui, cx));
+}
+
+/// With reduced motion the mark stays still and its name says a query runs.
+#[gpui_kit::test]
+fn with_reduced_motion_the_rail_mark_holds_still(cx: &mut TestAppContext) {
+    let ui = boot(cx);
+    cx.update(|cx| cx.set_reduce_motion(true));
+    ui.settle_connection(cx);
+    let (handle, _probe) = jnana_db::RunHandle::for_test(jnana_db::SessionId::FIRST);
+    ui.front(cx).update(cx, |t, cx| t.simulate_running(handle, false, cx));
+    assert!(is(rail_mark(&ui, cx), ("About Jnana: a query is running", true)), "{:?}", rail_mark(&ui, cx));
 }
 
 #[gpui_kit::test]

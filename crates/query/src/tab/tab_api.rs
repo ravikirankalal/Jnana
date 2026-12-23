@@ -14,6 +14,11 @@ impl QueryTab {
         self.title.clone()
     }
 
+    /// Grid edits still waiting for Review and Apply.
+    pub fn has_unapplied_edits(&self, cx: &App) -> bool {
+        self.results_ui.read(cx).has_pending_changes(cx)
+    }
+
     /// Puts `text` into the editor at its cursor (replacing a selection) and
     /// gives the editor the keyboard back.
     /// Nothing in a table tab, which has no editor (phase 22).
@@ -34,6 +39,20 @@ impl QueryTab {
         // Between a file run's first statements and the one it stopped
         // at, it is still running.
         self.running.is_some() || self.append_outputs
+    }
+
+    /// Whether "Load more" or "Load all" is fetching. No run starts
+    /// meanwhile, and Cancel stops it.
+    pub fn is_paging(&self, cx: &App) -> bool {
+        self.results_ui.read(cx).is_paging()
+    }
+
+    /// Whether a statement of the tab is at its server now: a run, an
+    /// Explain, or reviewed edits being applied. Unlike [`Self::is_running`],
+    /// a file run stopped between statements (its question waits for the
+    /// user) is not, and neither is a run waiting for its connection.
+    pub fn statement_in_flight(&self, cx: &App) -> bool {
+        self.running.is_some() || self.explain_run.is_some() || self.results_ui.read(cx).is_applying(cx)
     }
 
     /// Whether a run an **agent** started is going here now (phase 23): a
@@ -331,18 +350,14 @@ impl QueryTab {
         self.selected_table().is_some()
     }
 
-    /// Whether this tab's own Activity is docked open under the grid.
-    pub fn docked_open(&self) -> bool {
-        self.docked_open
-    }
-
     /// The Messages entries, oldest first.
     pub fn messages(&self) -> &[Message] {
         &self.messages
     }
 
-    /// Shows one of the outputs (the shell's ⌘J shows Activity).
+    /// Shows one of the outputs, in front of Activity.
     pub fn set_output_kind(&mut self, kind: OutputKind, cx: &mut Context<Self>) {
+        self.activity_front = false;
         self.output_kind = kind;
         // Asking for an output shows it.
         if self.panel == PanelSize::Collapsed {

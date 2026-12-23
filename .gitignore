@@ -9,3 +9,6 @@
 
 # macOS app bundle and zip (script/bundle-macos.sh)
 /dist/
+
+# Python bytecode (brand/source)
+__pycache__/

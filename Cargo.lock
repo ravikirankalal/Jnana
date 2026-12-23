@@ -4521,13 +4521,10 @@ dependencies = [
 name = "jnana-activity"
 version = "0.1.0-alpha.19"
 dependencies = [
- "anyhow",
  "chrono",
  "gpui-kit",
- "jnana-connections",
  "jnana-db",
  "jnana-ui",
- "serde_json",
  "uuid",
 ]
 
@@ -4619,6 +4616,7 @@ dependencies = [
  "anyhow",
  "chrono",
  "gpui-kit",
+ "jnana-activity",
  "jnana-connections",
  "jnana-db",
  "jnana-scripts",
@@ -4713,6 +4711,7 @@ dependencies = [
  "log",
  "serde",
  "serde_json",
+ "tree-sitter",
  "uuid",
 ]
 

@@ -266,6 +266,8 @@ impl ResultsControls {
         let (Some(table), Some(grid)) = (self.table.clone(), self.grid()) else { return };
         let (changes, columns, keys) = grid.update(cx, |t, cx| {
             t.delegate_mut().commit_edit(cx);
+            // The grid is drawn again only for what it is told of.
+            cx.notify();
             let g = t.delegate();
             (g.edit_changes(), g.columns().to_vec(), g.edit_session().map(|s| s.key_columns().to_vec()).unwrap_or_default())
         });
@@ -316,6 +318,11 @@ impl ResultsControls {
         edit::open_review(panel, window, cx);
     }
 
+    /// Whether the reviewed changes are being applied now.
+    pub(crate) fn is_applying(&self, cx: &App) -> bool {
+        self.review.as_ref().is_some_and(|p| p.read(cx).is_applying())
+    }
+
     /// Applies the plan the Review panel holds.
     fn apply(&mut self, panel: Entity<ReviewPanel>, window: &mut Window, cx: &mut Context<Self>) {
         let Some(plan) = panel.read(cx).plan().cloned() else { return };
@@ -333,6 +340,9 @@ impl ResultsControls {
         // Its statements show in the tab's own Activity.
         let tab_tag = Some(self.tab.entity_id().as_u64());
         panel.update(cx, |p, cx| p.set_applying(true, cx));
+        // The tab's statements are in flight from here (the rail's mark).
+        let tab = self.tab.clone();
+        cx.defer(move |cx| _ = tab.update(cx, |_, cx| cx.notify()));
         cx.spawn_in(window, async move |this, cx| {
             // A query connection of the tab's (waiting while all are busy);
             // grid edits drain on it (no handle): a failure rolls them back.
@@ -354,7 +364,9 @@ impl ResultsControls {
                         this.review = None;
                         this.discard(cx);
                         this.last_review = Some(ReviewOutcome::new(ReviewResult::Applied, rows));
-                        // Fresh rows, still in edit mode.
+                        // Fresh rows, still in edit mode: they replace any
+                        // page still on its way.
+                        this.paging = None;
                         this.run_table(window, cx);
                     }
                     Err(e) => panel.update(cx, |p, cx| p.set_error(format!("{e:#}"), cx)),

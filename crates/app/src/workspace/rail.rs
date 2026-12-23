@@ -8,14 +8,31 @@
 use super::*;
 
 impl Workspace {
+    /// Whether any tab's statement is at a server now, the user's or an
+    /// agent's, on any connection, or a commit or rollback is. Background
+    /// schema and catalog reads are not statements of a tab.
+    fn query_in_flight(&self, cx: &App) -> bool {
+        self.all_query_tabs().iter().any(|t| t.read(cx).statement_in_flight(cx))
+            || self.terminals.iter().any(|(_, t)| t.read(cx).statement_in_flight())
+            || jnana_query::txn::Transactions::global(cx).read(cx).any_busy()
+    }
+
+    /// Redraws when the rail's mark no longer says what is so: a tab out of
+    /// sight starts or ends a statement without redrawing anything itself.
+    pub(super) fn sync_rail_mark(&mut self, cx: &mut Context<Self>) {
+        if self.query_in_flight(cx) != self.rail_running.get() {
+            cx.notify();
+        }
+    }
+
     /// The view rail at the window's left edge: Database and Scripts.
     /// Clicking the view in front again hides the sidebar.
     pub(super) fn render_rail(&self, cx: &mut Context<Self>) -> AnyElement {
         let theme = cx.theme().clone();
         let shown = self.shown_sidebar_view(cx);
-        // With the panel hidden (⌘B), the rail's top keeps the connection's
-        // engine mark, its state dot overlapping (decision 15); a click
-        // opens the header as a popover.
+        // With the panel hidden (⌘B), the rail keeps the connection's engine
+        // mark under Jnana's, its state dot overlapping (decision 15); a
+        // click opens the header as a popover.
         let connection_mark = if self.show_sidebar { None } else { self.render_rail_connection(cx) };
         // Phase 21 (decision 12): 18px icons in 36px buttons, on the rail's
         // centre line.
@@ -26,30 +43,16 @@ impl Workspace {
                 .shortcut(action, None)
                 .on_click(cx.listener(move |this, _, _, cx| this.rail_click(view, cx)))
         };
-        // About Jnana at the rail's foot (decision 13): the bare brand glyph
-        // at 24px in a 36px button, its rows muted at rest and ink on
-        // hover, the blue strip always lapis.
-        let about_ink = if self.about_hovered { theme.foreground } else { theme.muted_foreground };
-        let about = div()
-            .id("rail-about-hover")
-            .flex_none()
-            .mb(px(12.))
-            .on_hover(cx.listener(|this, hovered: &bool, _, cx| {
-                if this.about_hovered != *hovered {
-                    this.about_hovered = *hovered;
-                    cx.notify();
-                }
-            }))
-            .child(
-                Button::new("brand-mark")
-                    .ghost()
-                    .w(jnana_ui::RAIL_BUTTON)
-                    .h(jnana_ui::RAIL_BUTTON)
-                    .accessibility_label("About Jnana")
-                    .tooltip("About Jnana")
-                    .child(jnana_ui::BrandMark::new("brand-mark-glyph", px(24.)).ink(about_ink))
-                    .on_click(|_, window, cx| crate::preferences::open_about(window, cx)),
-            );
+        // About Jnana first in the rail (board "rail-mark", Soft): the brand
+        // glyph at 28px, three equal faces, its ink and blue eased. While a
+        // query is in flight the blue part travels round (board
+        // "running-mark"), still with reduced motion; the name says so.
+        let running = self.query_in_flight(cx);
+        self.rail_running.set(running);
+        let mark = jnana_ui::BrandMark::new("brand-mark-glyph", px(28.)).lines(jnana_ui::MarkLines::Even).shade(jnana_ui::MarkShade::Soft);
+        let mark = if running && !cx.reduce_motion() { mark.loading() } else { mark };
+        let label = if running { "About Jnana: a query is running" } else { "About Jnana" };
+        let about = IconButton::brand_in_rail("brand-mark", label, mark).on_click(|_, window, cx| crate::preferences::open_about(window, cx));
         v_flex()
             .id("sidebar-rail")
             .test_support()
@@ -62,6 +65,7 @@ impl Workspace {
             .bg(theme.sidebar)
             .border_r_1()
             .border_color(theme.border)
+            .child(about)
             .children(connection_mark)
             .child(button("rail-connections", AppIcon::Connections, "Connections", SidebarView::Connections, Box::new(ShowConnectionsView)))
             .child(button("rail-database", AppIcon::Database, "Database", SidebarView::Database, Box::new(ShowDatabaseView)))
@@ -80,8 +84,6 @@ impl Workspace {
                         .on_click(cx.listener(|this, _, _, cx| this.rail_click(SidebarView::Agent, cx))),
                 )
             })
-            .child(div().flex_1())
-            .child(about)
             .into_any_element()
     }
 

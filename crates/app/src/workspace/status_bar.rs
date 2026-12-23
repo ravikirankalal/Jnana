@@ -319,13 +319,8 @@ impl Workspace {
                             .child(text),
                     )
                 } else {
-                    // The connection's commit mode, as in the mockups (Production
-                    // always confirms).
-                    // Board AC: the user has no Always allow of their own;
-                    // the Autocommit tick is the one control.
-                    let confirm = connections.profile(id).is_some_and(|p| p.confirms_commits());
-                    let mode: SharedString = if confirm { "Confirm commits" } else { "Auto-commit" }.into();
-                    bar.left(segment(mode.clone()).id("status-commit-mode").test_support().aria_label(mode).text_color(muted).into_any_element())
+                    // No commit-mode word: every connection waits for COMMIT.
+                    bar
                 };
                 // The connection's query connections, which open the popover.
                 if let Some(pool) = self.render_pool_segment(id, me.clone(), cx) {

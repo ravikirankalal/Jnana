@@ -5,7 +5,10 @@
 //! (`ListRow`), a group's or folder's line (`GroupRow`), the muted " · " line of facts (`MetaLine`) and the menu item
 //! the kit's popup cannot draw (`MenuRow`: danger, a hint, a note) and a
 //! command to run elsewhere with its copy button (`CopyLine`) and a text
-//! shown as it is in the code face (`ExactText`).
+//! shown as it is in the code face (`ExactText`), and one statement of a log
+//! of a tab's Activity (`LogBlock`) with the parts it shares with the
+//! Terminal tab's blocks (`log_parts`), and how a long log of them is drawn
+//! and followed (`long_log`).
 //!
 //! Not here: anything that is about an agent (`agent/`), commands and bars
 //! (`chrome/`), or a small mark (`marks/`).
@@ -22,6 +25,9 @@ mod group_row;
 mod header_marks;
 mod list_row;
 mod loading_row;
+mod log_block;
+mod log_parts;
+mod long_log;
 mod menu_row;
 mod meta_line;
 mod number_setting;
@@ -42,6 +48,13 @@ pub use group_row::GroupRow;
 pub use header_marks::{ColumnHeader, MarkWords, SortMark, mark_words};
 pub use list_row::ListRow;
 pub use loading_row::LoadingRow;
+pub use log_block::{BlockCommandMenu, LogActor, LogBlock};
+pub use log_parts::{
+    BLOCK_BOTTOM, BlockFrame, BlockHead, BlockLine, BlockOutcome, BlockTime, CappedLine, GridBox, META_LEADING, META_SIZE, MONO_FACE, NO_RESULTS, NoRows,
+    OutputSurface, PROSE_LEADING, PROSE_SIZE, RESULT_SCALE, ResultBar, RowReveal, ShowAllLine, StatementLines, StatementRow, StatusWord, UI_FACE, WhoMark, meta_type, prose_type,
+    query_type, result_type, rule_color,
+};
+pub use long_log::{WhenSeen, fold_in_place, follows, offscreen_spacers, spacer};
 pub use menu_row::MenuRow;
 pub use meta_line::MetaLine;
 pub use number_setting::NumberSetting;

@@ -17,7 +17,7 @@ mod system;
 
 pub use install::{Blocked, InstallError, install, locate};
 pub use release::{CheckError, Release, check};
-pub use stage::{Staged, StageError, stage};
+pub use stage::{Staged, StageError, downloaded, stage};
 pub use system::{MacSystem, System};
 
 pub use semver::Version;

@@ -42,15 +42,10 @@ use std::rc::Rc;
 use std::sync::Arc;
 
 use gpui_kit::base::{TestSupportExt as _, TestTextExt as _};
-use gpui_kit::component::button::{Button, ButtonCustomVariant, ButtonVariants as _};
-use gpui_kit::component::checkbox::Checkbox;
-use gpui_kit::component::highlighter::SyntaxHighlighter;
-use gpui_kit::component::input::{Editor, Input, Rope};
-use gpui_kit::component::menu::{ContextMenuExt as _, PopupMenu, PopupMenuItem};
-use gpui_kit::base::InteractiveElementExt as _;
-use gpui_kit::base::ElementExt as _;
-use gpui_kit::component::scroll::{Scrollbar, ScrollbarMode};
-use gpui_kit::component::{ActiveTheme as _, Disableable as _, Icon, Sizable as _, Theme, h_flex, v_flex};
+use gpui_kit::component::button::{Button, ButtonVariants as _};
+use gpui_kit::component::input::{Editor, Input};
+use gpui_kit::component::menu::{PopupMenu, PopupMenuItem};
+use gpui_kit::component::{ActiveTheme as _, Icon, Sizable as _, Theme, h_flex, v_flex};
 use gpui_kit::{
     AnyElement, App, Context, DismissEvent, Focusable as _, FontStyle, FontWeight, HighlightStyle, Hsla, InteractiveElement as _, IntoElement,
     ParentElement as _, Pixels, Point, Render, SharedString, StatefulInteractiveElement as _, Styled, StyledText, WeakEntity, Window,
@@ -58,11 +53,11 @@ use gpui_kit::{
 };
 use jnana_connections::ConnectionRegistry;
 use jnana_db::Engine;
-use jnana_ui::system::IconButton;
+use jnana_ui::system::{BlockFrame,BlockLine, IconButton, OutputSurface, StatementLines, StatementRow, offscreen_spacers, spacer};
 use jnana_ui::{AgentTrigger, AppIcon};
 
 use super::words::{
-    CommitBar, autocommit_tip, autocommit_word, commit_bar, failed_txn_what, pid_word, rollback_countdown, rollback_label, rollback_tip, short_version_line, txn_count_line,
+    CommitBar, commit_bar, failed_txn_what, pid_word, short_version_line, txn_count_line,
 };
 use super::{TerminalEvent, TerminalTab};
 use crate::block::{self, Block, CodeRunStep, CopyFormat, CopyPart, Faint, LabelTone, Line, LineKind, Look, Mark, RunBy, SpanKind, faint_ranges};
@@ -95,54 +90,17 @@ const EDITOR_INSET: Pixels = gpui_kit::px(4.);
 /// Past this a running block adds its one quiet line: how to stop it.
 const STILL_RUNNING_AFTER: std::time::Duration = std::time::Duration::from_secs(1);
 
-/// Meta (the margin, tags' rows, the running line): Inter 12/18.
-const META_SIZE: f32 = 0.8;
-const META_LEADING: f32 = 1.2;
-/// Prose (Jnana's sentences, titles): Inter 13/20.
-const PROSE_SIZE: f32 = 0.8667;
-const PROSE_LEADING: f32 = 1.3333;
 /// The margin column (the ledger): 132 px.
 const MARGIN_WIDTH: f32 = 8.8;
-/// The space under a block's last line, down to the next block's hairline.
-/// The no-rows line (`view/result_grid.rs`) takes the same above it, so it
-/// stands in the middle.
-const BLOCK_BOTTOM: f32 = 0.75;
 /// The result surface's own padding and border, in result characters (for
 /// the right-edge fade: a line wider than the transcript less this scrolls).
 const RESULT_INSET_COLUMNS: usize = 2;
-/// The query: one step above the code font (14 on 13), leading 22.
-const QUERY_SCALE: f32 = 14. / 13.;
-const QUERY_LEADING: f32 = 22. / 14.;
-/// Result rows (font option B, approved 20 Dec 2026): JetBrains Mono at
-/// 12.5 on the code font's 13, leading 20 on 13 of its own size.
-const RESULT_SCALE: f32 = 12.5 / 13.;
-const RESULT_LEADING: f32 = 20. / 13.;
-/// The two faces of a block's head and result (both bundled): Inter for the
-/// name and reason, JetBrains Mono for the times and the result.
-pub(super) const UI_FACE: &str = "Inter";
-pub(super) const MONO_FACE: &str = "JetBrains Mono";
 
-/// The result's size and line height (they scale with each other).
-pub(super) fn result_type(theme: &Theme) -> (Pixels, Pixels) {
-    let size = theme.mono_font_size * RESULT_SCALE;
-    (size, size * RESULT_LEADING)
-}
-
-/// The query's size and line height.
-pub(super) fn query_type(theme: &Theme) -> (Pixels, Pixels) {
-    let size = theme.mono_font_size * QUERY_SCALE;
-    (size, size * QUERY_LEADING)
-}
-
-/// Inter 12/18.
-fn meta_text<E: Styled>(e: E, theme: &Theme) -> E {
-    e.font_family(theme.font_family.clone()).text_size(rems(META_SIZE)).line_height(rems(META_LEADING))
-}
-
-/// Inter 13/20.
-fn prose_text<E: Styled>(e: E, theme: &Theme) -> E {
-    e.font_family(theme.font_family.clone()).text_size(rems(PROSE_SIZE)).line_height(rems(PROSE_LEADING))
-}
+// The type and spacing of a block, shared with a tab's Activity.
+pub(super) use jnana_ui::system::{query_type, result_type};
+use jnana_ui::system::{
+    META_LEADING, META_SIZE, PROSE_LEADING, PROSE_SIZE, RESULT_SCALE, meta_type as meta_text, prose_type as prose_text, rule_color,
+};
 
 /// The margin column: 132 px of muted Inter 12 lines (the prompt's, the
 /// cards' and the agent's line's; a block has none, its head says it all).
@@ -284,12 +242,12 @@ fn binary_by_look(kind: SpanKind, value: &str) -> SpanKind {
 
 /// A statement in the editor's SQL colours, with `:var` / `&var` in the
 /// theme's `variable.special` (phase 18: the function rose, so ochre keeps
-/// meaning "waits on you").
-fn statement_styles(sql: &str, engine: jnana_db::Engine, theme: &Theme) -> SqlStyles {
-    let rope = Rope::from(sql);
-    let mut highlighter = SyntaxHighlighter::new("sql");
-    highlighter.update(None, &rope, None);
-    let base = highlighter.styles(&(0..sql.len()), &*theme.highlight_theme);
+/// meaning "waits on you"). A query tab's Activity draws its statements in
+/// the same.
+pub fn statement_styles(sql: &str, engine: jnana_db::Engine, theme: &Theme) -> Vec<(Range<usize>, HighlightStyle)> {
+    // The one highlighter kept for the whole app: compiling the grammar's
+    // query each time is the slow part.
+    let base = jnana_ui::sql_hl::highlight_with(sql, &*theme.highlight_theme);
     // QA Run 5 C8/C10: a COMMIT or ROLLBACK without its BEGIN in the same
     // text (a joined end after Autocommit off) is a keyword too, drawn as
     // the grammar draws one after a BEGIN.
@@ -310,15 +268,15 @@ fn key(mac: &str, other: &str) -> String {
 }
 
 impl TerminalTab {
-    /// Opens the copy menu of block `ix` (⌘C, or the block's menu), under
-    /// the block or at `at`.
+    /// Opens the menu of block `ix` (⌘C, Shift+F10), under the block or at
+    /// `at`.
     pub(super) fn open_copy_menu(&mut self, ix: usize, at: Option<Point<Pixels>>, window: &mut Window, cx: &mut Context<Self>) {
         let Some(block) = self.blocks.get(ix) else { return };
-        let (format, has_table, has_sql) = (self.copy_format, block.table.is_some(), !block.statements.is_empty());
-        let shown = (Some(block.id), Some(block.show_as));
+        let (format, has_table) = (self.copy_format, block.table.is_some());
+        let shown = (Some(block.id), Some(block.show_as), self.fold_offer(block));
         let rename = block.statements.iter().any(|s| !crate::names::is_command(s));
         let tab = cx.weak_entity();
-        let menu = PopupMenu::build(window, cx, move |menu, window, cx| copy_menu(menu, tab.clone(), ix, format, has_table, has_sql, shown, rename, window, cx));
+        let menu = PopupMenu::build(window, cx, move |menu, window, cx| copy_menu(menu, tab.clone(), ix, format, has_table, shown, rename, window, cx));
         menu.focus_handle(cx).focus(window, cx);
         let sub = cx.subscribe_in(&menu, window, |this, _, _: &DismissEvent, window, cx| {
             this.copy_menu = None;
@@ -560,7 +518,6 @@ impl TerminalTab {
         let rolled_back = block::fades(block, write_bar);
         // The query: mono 14/22 in the SQL palette, a faint ❯ before its
         // first line, further lines indented two characters.
-        let (query_size, query_h) = query_type(theme);
         // Canvas P8, P12–P14, P25, TX4, WR4: a line that isn't one of the
         // statements as typed (a joined BEGIN or end, a line Jnana added for
         // an agent: the COMMIT after an allowed write) ends with a
@@ -573,77 +530,46 @@ impl TerminalTab {
         let lines: Vec<&str> = shown.split('\n').collect();
         let styles = self.sql_styles(&shown, theme);
         let mut offset = 0;
-        // The ❯ is centred in the same 1 rem column as the head's who mark
-        // (the icon line); continuation lines keep an empty box, so every
-        // statement line's text starts on the text line.
-        let lead = |li: usize| div().flex_none().w(rems(1.)).flex().justify_center().whitespace_nowrap().text_color(rule_color(theme)).child(if li == 0 { prompt::CURSOR.to_string() } else { String::new() });
         let comment = HighlightStyle { color: Some(syntax(theme, "comment", theme.muted_foreground)), font_style: Some(FontStyle::Italic), ..Default::default() };
-        let statement = v_flex().flex_none().text_size(query_size).line_height(query_h).children(lines.iter().enumerate().map(|(li, text)| {
-            let range = offset..offset + text.len();
-            offset = range.end + 1;
-            let note = notes.get(li).cloned().flatten();
-            if note.as_ref().is_some_and(block::LineNote::faded) {
-                return h_flex().h(query_h).gap_1().whitespace_nowrap().text_color(rule_color(theme)).child(lead(li)).child(text.to_string()).into_any_element();
-            }
-            let text = if text.is_empty() { " ".to_string() } else { text.to_string() };
-            // A denied statement (never sent): struck through, muted.
-            if block.denied {
-                return h_flex()
-                    .w_full()
-                    .items_start()
-                    .gap_1()
-                    .text_color(theme.muted_foreground)
-                    .child(lead(li))
-                    .child(div().flex_1().min_w_0().whitespace_normal().line_through().child(text))
-                    .into_any_element();
-            }
-            let mut highlights = highlight::slice(&styles, range);
-            if let Some(n) = &note {
-                let tail = block::line_comment(&n.note).len();
-                let at = text.len().saturating_sub(tail);
-                highlights = highlight::overlay(&highlights, &[at..text.len()], comment);
-            }
-            // Each line wraps at the body's edge, hanging under its own text
-            // after its lead (QA pass 2 narrow; pass 4 N2 at every width).
-            h_flex()
-                .w_full()
-                .items_start()
-                .gap_1()
-                .text_color(theme.foreground)
-                .child(lead(li))
-                .child(div().flex_1().min_w_0().whitespace_normal().child(StyledText::new(text).with_highlights(highlights)))
-                .into_any_element()
-        }));
+        let mut rows: Vec<StatementRow> = lines
+            .iter()
+            .enumerate()
+            .map(|(li, text)| {
+                let range = offset..offset + text.len();
+                offset = range.end + 1;
+                let note = notes.get(li).cloned().flatten();
+                if note.as_ref().is_some_and(block::LineNote::faded) {
+                    return StatementRow::Faded(text.to_string());
+                }
+                let text = if text.is_empty() { " ".to_string() } else { text.to_string() };
+                // A denied statement (never sent): struck through, muted.
+                if block.denied {
+                    return StatementRow::Struck(text);
+                }
+                let mut highlights = highlight::slice(&styles, range);
+                if let Some(n) = &note {
+                    let tail = block::line_comment(&n.note).len();
+                    let at = text.len().saturating_sub(tail);
+                    highlights = highlight::overlay(&highlights, &[at..text.len()], comment);
+                }
+                // Each line wraps at the body's edge, hanging under its own
+                // text after its lead (QA pass 2 narrow; pass 4 N2 at every
+                // width).
+                StatementRow::Typed { text, highlights }
+            })
+            .collect();
+        // Board AN8: a statement the agent asked you to run says so, faded,
+        // above its Autocommit line. Not in its SQL either.
+        if let Some(note) = block.assisted_note() {
+            rows.push(StatementRow::Comment { id: ("terminal-assisted-note", block.id as usize).into(), said: Some(note.clone().into()), text: note.into() });
+        }
         // C2 (the user's call): a write the session autocommitted ends with
         // a faded comment-only line where a joined COMMIT would be: no
         // COMMIT was sent, so only the comment shows. Not in its SQL.
-        let autocommitted = block.autocommit_note(txn, self.block_writes(block)).map(|note| {
-            h_flex()
-                .id(("terminal-autocommit-note", block.id as usize))
-                .test_support()
-                .h(query_h)
-                .gap_1()
-                .whitespace_nowrap()
-                .text_color(rule_color(theme))
-                .child(lead(lines.len()))
-                .child(note)
-        });
-        // Board AN8: a statement the agent asked you to run says so, faded,
-        // above its Autocommit line. Not in its SQL either.
-        let assisted = block.assisted_note().map(|note| {
-            h_flex()
-                .id(("terminal-assisted-note", block.id as usize))
-                .test_support()
-                .aria_label(note.clone())
-                .h(query_h)
-                .gap_1()
-                .whitespace_nowrap()
-                .text_color(rule_color(theme))
-                .child(lead(lines.len()))
-                .child(note)
-        });
-        let statement = statement.children(assisted).children(autocommitted).w_full();
-        let input_rows = div().w_full().font_family(theme.mono_font_family.clone()).child(statement);
+        if let Some(note) = block.autocommit_note(txn, self.block_writes(block)) {
+            rows.push(StatementRow::Comment { id: ("terminal-autocommit-note", block.id as usize).into(), said: None, text: note.into() });
+        }
+        let input_rows = StatementLines::new(rows);
         lap(LAP_STATEMENT, lap_statement);
         // Past 1 s a running block adds one quiet line under the query: how
         // to stop it (ER5). The motion stays in the head: no second
@@ -658,9 +584,7 @@ impl TerminalTab {
             } else {
                 format!("Still running · {} or Esc cancels", key("⌃C", "Ctrl+C"))
             };
-            meta_text(h_flex().id(("terminal-still-running", block.id as usize)).test_support().aria_label(words.clone()).pt(rems(0.2667)), theme)
-                .text_color(theme.muted_foreground)
-                .child(words)
+            BlockLine::new(("terminal-still-running", block.id as usize), words)
         });
         let (visible, hidden) = block.visible();
         // A limited result under the bar (phase 25): Raw shows its first ten
@@ -678,7 +602,7 @@ impl TerminalTab {
         let tab = cx.weak_entity();
         // NULLs and the table's rules in the line-number grey (6).
         let faint = |_: Faint| HighlightStyle { color: Some(rule_color(theme)), ..Default::default() };
-        let (result_size, result_h) = result_type(theme);
+        let (_, result_h) = result_type(theme);
         // Rows the agent highlighted (phase 9), as indices into `lines`:
         // an ochre wash with ink, semibold text (6).
         // Run 9: the rows are found only when some are highlighted (they
@@ -756,43 +680,10 @@ impl TerminalTab {
         // and committed.", "Rolled back. Nothing changed …"): the head's
         // outcome icon says it, and the result shows the count.
         let block_id = block.id;
-        let (format, has_table, has_sql) = (self.copy_format, block.table.is_some(), !block.statements.is_empty());
-        let menu_block = (Some(block.id), Some(block.show_as));
+        let (format, has_table) = (self.copy_format, block.table.is_some());
+        let menu_block = (Some(block.id), Some(block.show_as), self.fold_offer(block));
         let rename = block.statements.iter().any(|s| !crate::names::is_command(s));
         let menu_tab = cx.weak_entity();
-        // The selected block's bar (phase 7 board 7.2): Open in grid and ⋯,
-        // the block's menu. Phase 19 (the user, live QA 13 Dec): its Copy ▾
-        // is gone; the result's own ⎘ ▾ copies, and ⋯ keeps Copy statement
-        // and Copy both.
-        let bar = selected.then(|| {
-            let (grid_tab, more_tab) = (cx.weak_entity(), cx.weak_entity());
-            h_flex()
-                .absolute()
-                .top(rems(0.4))
-                .right(rems(0.6667))
-                .gap(rems(0.1333))
-                .p(rems(0.1333))
-                .rounded(theme.radius_lg)
-                .bg(theme.popover)
-                .border_1()
-                .border_color(theme.border)
-                .font_family(theme.font_family.clone())
-                .line_height(rems(1.25))
-                .child(
-                    Button::new(("terminal-block-grid", block_id as usize))
-                        .ghost()
-                        .xsmall()
-                        .label("Open in grid")
-                        .disabled(!has_sql || !has_table)
-                        .on_click(move |_, _, cx| {
-                            _ = grid_tab.update(cx, |t, cx| t.open_in_grid(ix, cx));
-                        }),
-                )
-                .child(
-                    IconButton::new(format!("terminal-block-more-{block_id}"), AppIcon::More, "More")
-                        .dropdown_menu(move |menu, window, cx| copy_menu(menu, more_tab.clone(), ix, format, has_table, has_sql, menu_block, rename, window, cx)),
-                )
-        });
         // The result surface (6, style A): the client's output on the
         // title bar's surface with a hairline, radius 6, 12 px in; the row
         // count, Show more and Time: inside it. Errors on a danger tint
@@ -806,23 +697,19 @@ impl TerminalTab {
         // Board `terminal-zero-row`: a grid with no rows says so under its header.
         let grid_empty = mounted.and_then(|_| self.result_empty(block));
         let has_output = mounted.is_none() && (shaped.is_some() || !lines.is_empty() || hidden > 0);
+        // "Show less": under opened rows, or under a printed result that
+        // "Show more" has opened.
+        let less = (self.rows_opened(block) || (has_output && shaped.is_none() && self.lines_opened(block))).then(|| self.result_less(block, cx));
         let surface = has_output.then(|| {
             let tone = match block.mark {
                 Mark::Error => Some(jnana_ui::Tone::Danger),
                 Mark::Refused => Some(jnana_ui::Tone::Warning),
                 _ => None,
             };
-            let (bg, line) = match tone {
-                Some(t) => (t.faint(cx), t.line(cx)),
-                None => (theme.title_bar, theme.border),
-            };
-            let dashed = block.mark == Mark::Cancelled;
             // Board `terminal-line`, `result()`: a plain result is text with
             // no background, border, radius or margin. Only an error, a
             // refusal or a cancelled run keeps its tinted (or dashed)
             // surface, because the surface says what happened.
-            let plain = tone.is_none() && !dashed;
-            let bg = if plain { theme.background } else { bg };
             // Wider than the body: fade the right edge.
             // `columns` counts code-font characters; the result's are smaller.
             let room = ((self.columns as f32 / RESULT_SCALE) as usize).saturating_sub(RESULT_INSET_COLUMNS);
@@ -848,104 +735,53 @@ impl TerminalTab {
             // Prose wraps at the surface's edge, so its content is as wide as
             // the surface, not as its longest line.
             let prose = shaped.is_none() && prose_only(visible);
-            let wide = wide && !prose;
-            let content = v_flex()
-                .id(("terminal-block-x-content", block_id as usize))
-                .map(|d| if prose { d.flex_1().min_w_0().w_full() } else { d.flex_none().w_auto().min_w_full() })
-                .items_start()
-                // The result's text starts on the text line (the name's and
-                // the statement's): the 1 rem column and its gap, less the
-                // surface's 1 px border.
-                .when(plain, |d| d.pl(rems(1.25)).py(rems(0.2)))
-                .when(!plain, |d| d.pl(rems(1.1833)).pr_3().py(rems(0.4)))
-                // A wide result's scrollbar gets its own lane below the
-                // row count, never over it (QA build 5, width check).
-                .when(wide, |d| d.pb(rems(1.2)))
-                .font_family(MONO_FACE)
-                .text_size(result_size)
-                .line_height(result_h)
-                .map(|d| match shaped {
-                    Some(panel) => d.child(panel),
-                    None => d.children(lines),
-                })
-                .children(show_more);
             let group: SharedString = format!("terminal-result-{block_id}").into();
             let copy = self.result_copy(ix, block, selected, group.clone(), cx);
-            div()
-                .group(group)
-                .relative()
-                .flex()
-                .flex_row()
-                .w_full()
-                .when(!plain, |d| {
-                    d.mt(rems(0.4)).rounded(rems(0.4)).border_1().border_color(line).when(dashed, |d| d.border_dashed()).bg(bg)
+            // QA P20-10: one axis per gesture. A sideways gesture over a wide
+            // result is the grid's alone; an up-and-down one (or a plain
+            // wheel) scrolls the transcript; Shift+wheel sideways.
+            let over = x.clone();
+            OutputSurface::new(("terminal-block-x-content", block_id as usize), ("terminal-block-x", block_id as usize), ("terminal-block-x-bar", block_id as usize), group, &x)
+                .lines(match shaped {
+                    Some(panel) => vec![panel.into_any_element()],
+                    None => lines,
                 })
-                .overflow_hidden()
-                .children(copy)
-                .child(
-                    div()
-                        .id(("terminal-block-x", block_id as usize))
-                        .size_full()
-                        .flex()
-                        .flex_row()
-                        .track_scroll(&x)
-                        .overflow_x_scroll()
-                        .lock_scroll_axis()
-                        .child(content)
-                        .test_support(),
-                )
-                // QA P20-10: one axis per gesture. A sideways gesture over a
-                // wide result is the grid's alone; an up-and-down one (or a
-                // plain wheel) scrolls the transcript; Shift+wheel sideways.
-                .when(wide, |d| {
-                    let x = x.clone();
-                    d.on_scroll(cx.listener(move |this, ev: &gpui_kit::ScrollEvent, window, cx| this.scroll_over_result(block_id, &x, ev, window, cx)))
-                })
-                .when(wide, |d| {
-                    d.child(
-                        div().absolute().inset_0().child(
-                            Scrollbar::horizontal(&x).id(("terminal-block-x-bar", block_id as usize)).mode(ScrollbarMode::Always).viewport_from_layout(),
-                        ),
-                    )
-                })
-                .when(wide, |d| {
-                    d.child(
-                        div()
-                            .absolute()
-                            .top_0()
-                            .bottom_0()
-                            .right_0()
-                            .w(rems(3.))
-                            .bg(gpui_kit::linear_gradient(90., gpui_kit::linear_color_stop(bg.opacity(0.), 0.), gpui_kit::linear_color_stop(bg, 1.))),
-                    )
-                })
+                .more(show_more.map(IntoElement::into_any_element))
+                .copy(copy.map(IntoElement::into_any_element))
+                .said_as(tone)
+                .cancelled(block.mark == Mark::Cancelled)
+                .wide(wide)
+                .prose(prose)
+                .on_scroll(cx.listener(move |this, ev: &gpui_kit::ScrollEvent, window, cx| this.scroll_over_result(block_id, &over, ev, window, cx)))
         });
         lap(LAP_SURFACE, lap_surface);
         // The transaction line (TL1–TL14): this block's piece of its
         // transaction's one left line, replacing the per-block write bar.
         let side_bar = seg.map(|s| crate::txn_line::piece(format!("terminal-txn-{block_id}"), &s, crate::txn_line::Place::BLOCK, cx));
-        let shown = v_flex()
-            // Rolled back: the statement and its result greyed.
-            .when(rolled_back, |d| d.opacity(0.6))
-            .child(input_rows)
-            .children(running)
-            .children(result_bar)
-            .children(grid)
-            .children(grid_empty)
-            .children(surface)
-            .children(more_hidden.map(|hidden| self.result_more(block, hidden, cx)))
-            .children(self.result_capped(block, cx))
-            .children(note);
-        let body = v_flex()
-            .flex_1()
-            .min_w_0()
-            // The head stays at full strength on a rolled-back block: its
-            // outcome icon says so.
-            .child(div().pb(rems(0.2667)).child(head))
-            .child(shown)
-            // The commit gate, under the transaction's last block (board
-            // 6.2), never greyed with a rolled-back block (live QA 13 Dec).
-            .children(gate);
+        // Rolled back: the statement and its result greyed. The head stays at
+        // full strength (its outcome icon says so).
+        let mut frame = BlockFrame::new(("terminal-block", block_id as usize)).selected(selected).head(head).faded(rolled_back).content(input_rows);
+        for part in [
+            running.map(IntoElement::into_any_element),
+            result_bar,
+            grid,
+            grid_empty,
+            surface.map(IntoElement::into_any_element),
+            more_hidden.map(|hidden| self.result_more(block, hidden, cx)),
+            self.result_capped(block),
+            less,
+            note.map(IntoElement::into_any_element),
+        ]
+        .into_iter()
+        .flatten()
+        {
+            frame = frame.content(part);
+        }
+        // The commit gate, under the transaction's last block (board 6.2),
+        // never greyed with a rolled-back block (live QA 13 Dec).
+        if let Some(gate) = gate {
+            frame = frame.after(gate);
+        }
         // Phase 20 (EP6–EP8): arrived at from the Agent panel, the block
         // lights in the agent tint with a 1 px agent outline over its
         // selection fill, fading to the fill alone (steady under reduced
@@ -960,24 +796,15 @@ impl TerminalTab {
                 .border_1()
                 .border_color(jnana_ui::tokens::agent_line(cx).opacity(look.outline))
         });
-        h_flex()
-            .id(("terminal-block", block_id as usize))
-            .test_support()
-            .relative()
-            .items_start()
-            .gap_3()
-            .px_4()
-            .pt(rems(0.6667))
-            .pb(rems(BLOCK_BOTTOM))
-            .border_t_1()
-            .border_color(theme.border)
-            .when(selected, |d| d.bg(theme.muted))
-            .on_click(cx.listener(move |this, _, _, cx| this.select_block(Some(ix), cx)))
-            .children(arrival)
-            .children(side_bar)
-            .child(body)
-            .children(bar)
-            .context_menu(move |menu, window, cx| copy_menu(menu, menu_tab.clone(), ix, format, has_table, has_sql, menu_block, rename, window, cx))
+        if let Some(arrival) = arrival {
+            frame = frame.beside(arrival);
+        }
+        if let Some(side_bar) = side_bar {
+            frame = frame.beside(side_bar);
+        }
+        frame
+            .on_select(cx.listener(move |this, _, _, cx| this.select_block(Some(ix), cx)))
+            .menu(move |menu, window, cx| copy_menu(menu, menu_tab.clone(), ix, format, has_table, menu_block, rename, window, cx))
             .into_any_element()
     }
 
@@ -1068,7 +895,7 @@ impl TerminalTab {
         // says which agent waits, and for what.
         let held = self.held_write_title(cx).zip(self.agent_display_name());
         let waiting = |failed: bool| {
-            let text = match (&held, &self.commit_waiter) {
+            match (&held, &self.commit_waiter) {
                 (Some((title, agent)), _) => Some((agent.to_string(), prompt::held_write_text(agent, title, failed))),
                 (None, Some(agent)) => {
                     // Its registered name (Qa19Bot), never its client's.
@@ -1077,66 +904,27 @@ impl TerminalTab {
                     Some((agent.clone(), prompt::commit_wait_text(&agent, failed)))
                 }
                 (None, None) => None,
-            };
-            text.map(|(agent, text)| {
-                h_flex()
-                    .mt_1()
-                    .gap(rems(0.4))
-                    .items_center()
-                    .text_size(rems(META_SIZE))
-                    .text_color(theme.foreground)
-                    .child(jnana_ui::AgentMark::new("terminal-commit-wait-mark", agent))
-                    .child(div().font_weight(FontWeight::MEDIUM).child(text))
-            })
+            }
         };
-        // Roll back is rose (phase 19): an outline on the open bar, filled
-        // on the failed one, where it is the only way on.
-        let rose = jnana_ui::Accent::RolledBack.color(cx);
-        // 13 Dec (canvas fT): Roll back counts down to Jnana's automatic
-        // rollback; in its last minute it fills rose. The tab repaints every
-        // second while a transaction is open (`ensure_ticking`).
-        let left = self.session().and_then(|s| s.auto_rollback_in());
-        let (rb_label, last) = rollback_label(left);
-        let roll_back = |filled: bool| {
-            let b = Button::new("terminal-rollback").label(rb_label.clone()).small();
-            let b = match left {
-                Some(_) => b.tooltip(rollback_tip(left)),
-                None => b,
-            };
-            let b = if filled || last {
-                let ink = if theme.is_dark() { theme.background } else { theme.primary_foreground };
-                // Solid at rest (the custom variant rests at a 20 % tint).
-                b.custom(ButtonCustomVariant::new(cx).color(rose).foreground(ink).hover(rose.opacity(0.9)).active(rose.opacity(0.8))).bg(rose)
-            } else {
-                b.outline().text_color(rose).border_color(rose.opacity(0.6))
-            };
-            b.on_click(cx.listener(|this, _, window, cx| this.end_transaction(false, window, cx))).into_any_element()
-        };
-        // Phase 18 (8): the popover surface with the tone's hairline
-        // (ochre: it waits on you; red: danger), no tinted fill.
-        // QA pass 3: narrow, the text wraps and the buttons fold under it
-        // (as the agent's card does), right-aligned.
+        // Phase 18 (8): the popover surface with the tone's hairline, no
+        // tinted fill. QA pass 3: narrow, the text wraps and the buttons
+        // fold under it (as the agent's card does), right-aligned.
         let narrow = self.narrow();
-        let bar = |danger: bool, title: String, note: String, buttons: Vec<AnyElement>| {
-            let wait = if self.confirm.is_none() { waiting(danger) } else { None };
-            let top = wait.is_some();
-            let (glyph, line) = if danger { (theme.danger, jnana_ui::Tone::Danger.line(cx)) } else { (theme.warning, jnana_ui::Tone::Warning.line(cx)) };
+        let question = |title: String, note: String, buttons: Vec<AnyElement>| {
             let text = h_flex()
-                .when(top || narrow, |d| d.items_start())
-                .when(narrow, |d| d.w_full())
+                .when(narrow, |d| d.items_start().w_full())
                 .min_w_0()
                 .gap_3()
-                .child(Icon::new(AppIcon::Warning).small().text_color(glyph))
+                .child(Icon::new(AppIcon::Warning).small().text_color(theme.warning))
                 .child(
                     v_flex()
                         .flex_1()
                         .min_w_0()
                         .child(div().text_color(theme.foreground).font_weight(FontWeight::MEDIUM).child(title))
-                        .child(div().text_size(rems(META_SIZE)).text_color(theme.muted_foreground).child(note))
-                        .children(wait),
+                        .child(div().text_size(rems(META_SIZE)).text_color(theme.muted_foreground).child(note)),
                 );
             let buttons = h_flex().flex_none().gap_3().when(narrow, |d| d.w_full().justify_end()).children(buttons);
-            let surface = if narrow { v_flex().gap_2().child(text).child(buttons) } else { h_flex().when(top, |d| d.items_start()).gap_3().child(text.flex_1()).child(buttons) };
+            let surface = if narrow { v_flex().gap_2().child(text).child(buttons) } else { h_flex().gap_3().child(text.flex_1()).child(buttons) };
             surface
                 .flex_none()
                 // QA pass 4 N5: as wide as the result surface above it.
@@ -1147,7 +935,7 @@ impl TerminalTab {
                 .py(rems(0.6667))
                 .rounded(rems(0.5333))
                 .border_1()
-                .border_color(line)
+                .border_color(jnana_ui::Tone::Warning.line(cx))
                 .bg(theme.popover)
                 .font_family(theme.font_family.clone())
                 .text_size(rems(PROSE_SIZE))
@@ -1158,8 +946,7 @@ impl TerminalTab {
         if let Some(c) = &self.confirm {
             return Some((
                 Some(c.block),
-                bar(
-                    false,
+                question(
                     "Jnana asks before running this.".into(),
                     "Run anyway sends it as typed; Esc leaves it.".into(),
                     vec![
@@ -1169,6 +956,35 @@ impl TerminalTab {
                 ),
             ));
         }
+        // The Commit card: `CommitBar`, with the automatic rollback's time
+        // and "Keep open" (not once it failed: only Roll back is left).
+        let left = self.rollback_in();
+        let limit = self.keep_limit(cx);
+        let card = |title: String, note: String, failed: bool| {
+            let mut bar = jnana_ui::system::CommitBar::new("terminal", title, note)
+                .prompt()
+                .narrow(narrow)
+                .left(left)
+                .on_roll_back(cx.listener(|this, _, window, cx| this.end_transaction(false, window, cx)));
+            if let Some((agent, what)) = waiting(failed) {
+                bar = bar.waiting(agent, what);
+            }
+            if !failed {
+                bar = bar.on_commit(cx.listener(|this, _, window, cx| this.end_transaction(true, window, cx)));
+                if let Some(limit) = limit {
+                    bar = bar.keeps(limit, cx.listener(|this, _, _, cx| this.keep_open(cx)));
+                }
+            }
+            div()
+                .flex_none()
+                .w_full()
+                .mt(rems(0.5333))
+                .mb(rems(0.1333))
+                .font_family(theme.font_family.clone())
+                .whitespace_normal()
+                .child(bar)
+                .into_any_element()
+        };
         // Live QA (12 Dec, the user's call): under the transaction's last
         // row, not the BEGIN that opened it, so none of it sits below the bar
         // (as the auto rollback's line already does).
@@ -1189,11 +1005,10 @@ impl TerminalTab {
             // Phase 19: only Roll back is left (Commit would roll back too).
             return Some((
                 under,
-                bar(
-                    true,
+                card(
                     format!("Transaction failed, so {what} can’t be committed."),
                     format!("{} stopped it at the error. Roll back undoes it, then carry on, or type ROLLBACK;", self.engine.label()),
-                    vec![roll_back(true)],
+                    true,
                 ),
             ));
         }
@@ -1205,10 +1020,7 @@ impl TerminalTab {
         let txn = self.txn(cx).or(simulated)?;
         let production = self.is_production(cx);
         // No Always allow here (the user's call): an agent's commits are
-        // covered by its Always allow writes, and yours by the prompt's
-        // Autocommit checkbox.
-        let mut buttons = vec![roll_back(false)];
-        buttons.push(Button::new("terminal-commit").label("Commit").small().warning().on_click(cx.listener(|this, _, window, cx| this.end_transaction(true, window, cx))).into_any_element());
+        // covered by its Always allow writes.
         // Phase 19: a standing summary. You keep running reads and writes
         // in it; one Commit commits them all.
         let where_ = if production { format!(" in {name} (Production)") } else { format!(" in {name}") };
@@ -1219,7 +1031,20 @@ impl TerminalTab {
         } else {
             "Keep running reads and writes; Commit commits them all. Or type COMMIT; or ROLLBACK;".to_string()
         };
-        Some((under, bar(false, title, note, buttons)))
+        Some((under, card(title, note, false)))
+    }
+
+    /// Whether the Commit card shows ([`Self::render_gate`]): it then holds
+    /// the countdown, and the prompt's margin doesn't say it twice.
+    fn commit_card_shows(&self, cx: &Context<Self>) -> bool {
+        let held = self.held_write_title(cx).is_some() && self.agent_display_name().is_some();
+        self.confirm.is_none()
+            && commit_bar(
+                held || self.commit_waiter.is_some(),
+                self.txn_shown(cx) == TxnShown::Failed,
+                self.txn(cx).is_some() || self.simulated_txn(),
+            )
+            .is_some()
     }
 
     /// Which of the input's display rows start a line (the others are a
@@ -1234,33 +1059,6 @@ impl TerminalTab {
             return vec![true; lines];
         }
         (0..rows).map(|r| r == 0 || map.display_row_to_buffer_line(r) != map.display_row_to_buffer_line(r - 1)).collect()
-    }
-
-    /// The prompt's Autocommit checkbox, the one control for your commits
-    /// (board AC): ticked when the profile's `confirm_commits` is off.
-    /// Ticking it turns that off (saved, from the next statement); a
-    /// transaction already open still waits for Commit or Roll back, and
-    /// BEGIN still opens one that is yours to end. None on Production
-    /// (always confirms, no checkbox) and while there is no profile.
-    pub(super) fn render_autocommit(&self, cx: &Context<Self>) -> Option<AnyElement> {
-        let profile = ConnectionRegistry::global(cx).read(cx).profile(self.connection)?.clone();
-        if profile.read_only {
-            return None;
-        }
-        // db's tick: None on Production (always confirms, no checkbox).
-        let on = profile.autocommit_tick()?;
-        let id = profile.id;
-        Some(
-            Checkbox::new("terminal-autocommit")
-                .label("Autocommit")
-                .checked(on)
-                .small()
-                .tooltip(autocommit_tip(on))
-                .on_change(move |v: &bool, _, cx| {
-                    jnana_connections::ProfileStore::global(cx).update(cx, |s, cx| s.set_confirm_commits(id, !*v, cx));
-                })
-                .into_any_element(),
-        )
     }
 
     /// The live prompt (variant D): the next line of the transcript after
@@ -1313,15 +1111,6 @@ impl TerminalTab {
         } else {
             self.last_run.map(|(mark, elapsed, _)| last_status(mark, prompt::duration(elapsed), theme))
         };
-        // 13 Dec (canvas Permissions, proposal B, the user's pick): the
-        // Autocommit checkbox at the line's end, Confirm commits' opposite,
-        // from the next statement. Never on Production (it always confirms).
-        // While a card waits the tick moves into it (WC, AN7).
-        let autocommit = if self.card_waits() { None } else { self.render_autocommit(cx) };
-        let right: Option<AnyElement> = match (right, autocommit) {
-            (Some(r), Some(a)) => Some(h_flex().items_center().gap_4().child(r).child(a).into_any_element()),
-            (r, a) => r.or(a),
-        };
         // Phase 18 (9): the engine and user@db as two muted margin lines,
         // the transaction and Production tags under them. Canvas "terminal
         // not connected": while there is no session the margin holds what
@@ -1349,8 +1138,7 @@ impl TerminalTab {
             margin.push(h_flex().h(rems(1.4667)).gap(rems(0.4)).items_center().children(tags).into_any_element());
         }
         // Canvas P1, P3, TX1, TX3 (the user's call): no Commit bar for your
-        // own transaction; the margin says what it holds under its tag, and
-        // in the automatic rollback's last minute, when it rolls back. You
+        // own transaction; the margin says what it holds under its tag. You
         // end it by typing COMMIT; or ROLLBACK;.
         if self.render_offline_lead(cx).is_none()
             && let Some(txn) = self.txn(cx)
@@ -1358,10 +1146,18 @@ impl TerminalTab {
             let failed = w.txn == TxnShown::Failed;
             let color = if failed { theme.danger } else { theme.muted_foreground };
             margin.push(margin_line(theme).id("terminal-txn-count").text_color(color).child(div().truncate().child(txn_count_line(txn.writes, txn.uncounted, txn.rows, failed))).test_support().into_any_element());
-            if let Some(left) = rollback_countdown(self.session().and_then(|s| s.auto_rollback_in())) {
-                let rose = jnana_ui::Accent::RolledBack.color(cx);
-                margin.push(margin_line(theme).id("terminal-txn-countdown").text_color(rose).child(left).test_support().into_any_element());
+        }
+        // The whole time it is open, when it rolls back by itself and "Keep
+        // open" (board `commit-extend`), unless the Commit card says both.
+        if (self.txn(cx).is_some() || self.simulated_txn())
+            && let Some(left) = self.rollback_in()
+            && !self.commit_card_shows(cx)
+        {
+            let mut clock = jnana_ui::system::RollbackClock::new("terminal-txn-countdown", left).margin();
+            if w.txn != TxnShown::Failed && let Some(limit) = self.keep_limit(cx) {
+                clock = clock.keeps(limit, cx.listener(|this, _, _, cx| this.keep_open(cx)));
             }
+            margin.push(clock.into_any_element());
         }
         let caret = if self.render_offline_lead(cx).is_some() { rule_color(theme) } else { cursor };
         let first = h_flex().child(cursor_mark(caret, true));
@@ -1435,14 +1231,8 @@ fn prose_only(lines: &[Line]) -> bool {
     !lines.is_empty() && lines.iter().all(|l| matches!(l.kind, LineKind::Refused | LineKind::Muted | LineKind::Note) && l.look.is_plain() && l.link.is_none())
 }
 
-/// The colour of a table's rules and an ordinary block's gutter dot: the
-/// editor's line-number colour, fainter than muted text.
-fn rule_color(theme: &gpui_kit::component::Theme) -> Hsla {
-    theme.highlight_theme.style.editor_line_number.unwrap_or(theme.muted_foreground)
-}
-
-/// The block's menu (⋯, right-click, ⌘C): Copy statement / result (in a
-/// format) / both, then Rename query…, Open in grid and Show as.
+/// The block's menu (right-click, Shift+F10, ⌘C): Copy statement / result
+/// (in a format) / both, then Rename query… and Show as.
 #[allow(clippy::too_many_arguments)]
 fn copy_menu(
     menu: PopupMenu,
@@ -1450,29 +1240,37 @@ fn copy_menu(
     ix: usize,
     format: CopyFormat,
     has_table: bool,
-    has_sql: bool,
     // The block's id and how it shows: read by the caller, as the tab may
     // be the one opening this menu (Run 8: reading it here panicked).
-    (block_id, shown_as): (Option<u64>, Option<block::ShowAs>),
+    // And what its result offers ([`TerminalTab::fold_offer`]).
+    (block_id, shown_as, fold): (Option<u64>, Option<block::ShowAs>, Option<bool>),
     rename: bool,
     window: &mut Window,
     cx: &mut Context<PopupMenu>,
 ) -> PopupMenu {
-    let grid_tab = tab.clone();
     let show_tab = tab.clone();
     let rename_tab = tab.clone();
+    let fold_tab = tab.clone();
     // A query's block can be renamed (phase 12d); commands can't.
     let rename_id = block_id.filter(|_| rename);
     copy_items(menu, tab, ix, format, has_table, window, cx)
+        .when_some(block_id.zip(fold), |menu, (id, opened)| {
+            menu.item(PopupMenuItem::new(if opened { "Show less" } else { "Show all rows" }).on_click(move |_, window, cx| {
+                _ = fold_tab.update(cx, |t, cx| {
+                    if opened {
+                        t.fold_result(id, true, window, cx);
+                    } else {
+                        t.expand_result(id, cx);
+                    }
+                });
+            }))
+        })
         .separator()
         .when_some(rename_id, |menu, id| {
             menu.item(PopupMenuItem::new("Rename query…").on_click(move |_, window, cx| {
                 _ = rename_tab.update(cx, |t, cx| t.start_rename(id, window, cx));
             }))
         })
-        .item(PopupMenuItem::new("Open in grid").disabled(!has_sql || !has_table).on_click(move |_, _, cx| {
-            _ = grid_tab.update(cx, |t, cx| t.open_in_grid(ix, cx));
-        }))
         .when(has_table, |menu| {
             let show_tab = show_tab.clone();
             menu.submenu("Show as", window, cx, move |mut submenu, _, _| {
@@ -1490,8 +1288,8 @@ fn copy_menu(
         })
 }
 
-/// Copy statement / result (in a format) / both: the block bar's Copy ▾,
-/// and the head of the block's menu.
+/// Copy statement / result (in a format) / both: the head of the block's
+/// menu.
 fn copy_items(
     menu: PopupMenu,
     tab: WeakEntity<TerminalTab>,
@@ -1536,7 +1334,7 @@ impl TerminalTab {
     /// box: ⎘ copies at once in the chosen format; ▾, attached, picks the
     /// format and Include header row. Shown while the result is hovered or
     /// its block selected (⌘C copies the same way), and while it says
-    /// "Copied as TSV". The block's ⋯ menu keeps every copy too.
+    /// "Copied as TSV". The block's menu keeps every copy too.
     fn result_copy(&self, ix: usize, block: &Block, selected: bool, group: SharedString, cx: &Context<Self>) -> Option<AnyElement> {
         if !block.has_result() || block.is_running() {
             return None;
@@ -1601,38 +1399,19 @@ impl TerminalTab {
     /// selected one, one with its menu, the find bar's or a card's, nor
     /// any while the find bar is open (it scrolls to matches), nor one
     /// found on screen as a spacer last frame.
-    ///
-    /// Run 10: the scroll container records each block's bounds before its
-    /// scroll offset applies, so they are shifted by the offset here before
-    /// they are compared with the viewport (unshifted, every block two
-    /// viewports below the top of the transcript was a spacer wherever it
-    /// was scrolled: the blank gap above the last block at the foot).
+    /// The rule itself is the one a tab's Activity draws by
+    /// (`jnana_ui::system::offscreen_spacers`).
     pub(super) fn offscreen_spacers(&self) -> HashMap<u64, Pixels> {
         let mut out = HashMap::new();
         if self.draw_all_blocks || self.search.is_some() || self.blocks.len() < 2 {
             return out;
         }
-        let view = self.scroll.bounds();
-        if view.size.height <= gpui_kit::px(0.) {
-            return out;
-        }
-        let (top, bottom) = (view.top() - view.size.height, view.bottom() + view.size.height);
         let last = self.blocks.last().map(|b| b.id);
         let selected = self.selected.and_then(|i| self.blocks.get(i)).map(|b| b.id);
         let menu = self.copy_menu.as_ref().and_then(|_| self.selected).and_then(|i| self.blocks.get(i)).map(|b| b.id);
         let pending = self.pending_confirm().map(|(id, ..)| id);
         let running = self.running.as_ref().map(|r| r.block);
-        let seen = self.spacers_seen.borrow();
-        let shift = self.scroll.offset().y;
-        for (id, item) in &self.block_items {
-            if [last, selected, menu, pending, running].contains(&Some(*id)) || seen.contains(id) {
-                continue;
-            }
-            let Some(b) = self.scroll.bounds_for_item(*item) else { continue };
-            if b.size.height > gpui_kit::px(0.) && (b.bottom() + shift < top || b.top() + shift > bottom) {
-                out.insert(*id, b.size.height);
-            }
-        }
+        out.extend(offscreen_spacers(&self.scroll, &self.block_items, &self.spacers_seen.borrow(), &[last, selected, menu, pending, running]));
         out
     }
 
@@ -1661,7 +1440,11 @@ impl TerminalTab {
                 }
             }
         }
-        block::txn_state(block, self.block_writes(block), after)
+        let (state, bar) = block::txn_state(block, self.block_writes(block), after);
+        // No session autocommits: what commits by itself (DDL) is
+        // Committed. Blocks recorded when one did still say so.
+        let state = state.map(|s| if s == block::TxnState::Autocommitted && !block.autocommit { block::TxnState::Committed } else { s });
+        (state, bar)
     }
 
     /// Every block's piece of the transaction line (TL1–TL14) and the open
@@ -1954,37 +1737,15 @@ impl TerminalTab {
         for (ix, b) in self.blocks.iter().enumerate() {
             items.push((b.id, transcript.len()));
             if let Some(h) = spacers.get(&b.id) {
-                // Run 10: checked again where it is painted. A jump, a
-                // resize or a header that changed height since the bounds
-                // it was chosen from can bring it on screen: then it asks
-                // for one more frame, which draws it in full, so an idle
-                // terminal never keeps a blank where a block should be.
-                let (id, seen, scroll, tab) = (b.id, self.spacers_seen.clone(), self.scroll.clone(), cx.entity_id());
-                transcript.push(
-                    div()
-                        .id(("terminal-block-spacer", b.id))
-                        .test_support()
-                        .w_full()
-                        .h(*h)
-                        .flex_none()
-                        .on_prepaint(move |bounds, window, _| {
-                            let view = scroll.bounds();
-                            if bounds.bottom() > view.top() && bounds.top() < view.bottom() {
-                                let mut seen = seen.borrow_mut();
-                                if seen.is_empty() {
-                                    // (A frame that repeats this every time
-                                    // would never settle: the `JNANA_TIMING`
-                                    // log names it.)
-                                    if timing_on() {
-                                        log::warn!("terminal invalidated itself: spacer of block #{id} was on screen, asking one more frame");
-                                    }
-                                    window.on_next_frame(move |_, cx| cx.notify(tab));
-                                }
-                                seen.insert(id);
-                            }
-                        })
-                        .into_any_element(),
-                );
+                // Run 10: checked again where it is painted, and drawn in
+                // full next frame if it is on screen after all.
+                transcript.push(spacer(("terminal-block-spacer", b.id), b.id, *h, &self.scroll, &self.spacers_seen, cx.entity_id(), |id| {
+                    // (A frame that repeats this every time would never
+                    // settle: the `JNANA_TIMING` log names it.)
+                    if timing_on() {
+                        log::warn!("terminal invalidated itself: spacer of block #{id} was on screen, asking one more frame");
+                    }
+                }));
                 transcript.extend(self.render_answers(Some(b.id), line_h, cx));
                 continue;
             }
@@ -2062,6 +1823,9 @@ impl TerminalTab {
             .on_action(cx.listener(Self::on_next_block))
             .on_action(cx.listener(Self::on_search_history))
             .on_action(cx.listener(Self::on_copy_block))
+            .on_action(cx.listener(Self::on_open_block_menu))
+            // The menu bar's Edit › Copy (phase 30): the selected block.
+            .on_action(cx.listener(|this, _: &gpui_kit::component::input::Copy, window, cx| this.on_copy_block(&crate::CopyBlock, window, cx)))
             .on_action(cx.listener(|this, _: &crate::OpenSettings, window, cx| this.open_settings(window, cx)))
             .on_action(cx.listener(|this, _: &crate::ResetSettings, window, cx| this.reset_settings(window, cx)))
             // Phase 20 (EP7): a click anywhere ends a block's arrival (a
@@ -2123,17 +1887,6 @@ mod tests {
     use crate::tab::words::rows_word;
     use jnana_db::Engine;
 
-    #[test]
-    fn roll_back_counts_down_to_the_auto_rollback() {
-        use std::time::Duration;
-        assert_eq!(super::rollback_label(None), ("Roll back".into(), false));
-        assert_eq!(super::rollback_label(Some(Duration::from_secs(252))), ("Roll back · 4:12".into(), false));
-        assert_eq!(super::rollback_label(Some(Duration::from_millis(60_500))), ("Roll back · 1:01".into(), false));
-        assert_eq!(super::rollback_label(Some(Duration::from_secs(60))), ("Roll back · 1:00".into(), true));
-        assert_eq!(super::rollback_label(Some(Duration::from_millis(200))), ("Roll back · 0:01".into(), true));
-        assert!(super::rollback_tip(Some(Duration::from_secs(42))).contains("back in 0:42 if"));
-    }
-
     /// Canvas P1, P3, P9, TX1: no Commit bar for your own transaction, open
     /// or failed; only while an agent waits on it (its held write, its
     /// wait_transaction).
@@ -2147,20 +1900,13 @@ mod tests {
         assert_eq!(commit_bar(true, false, false), None, "nothing open");
     }
 
-    /// Canvas P1, P3, TX1, TX3: the margin's count line and the countdown
-    /// in the automatic rollback's last minute only.
+    /// Canvas P1, P3, TX1: the margin's count line.
     #[test]
     fn the_margin_says_what_the_transaction_holds() {
-        use std::time::Duration;
         assert_eq!(super::txn_count_line(2, false, 3, false), "2 writes · 3 rows");
         assert_eq!(super::txn_count_line(1, false, 1, false), "1 write · 1 row");
         assert_eq!(super::txn_count_line(0, true, 0, false), "writes not counted");
         assert_eq!(super::txn_count_line(1, false, 4, true), "1 write · can’t commit");
-        assert_eq!(super::rollback_countdown(None), None, "Auto-rollback off");
-        assert_eq!(super::rollback_countdown(Some(Duration::from_secs(252))), None, "not in its last minute");
-        assert_eq!(super::rollback_countdown(Some(Duration::from_secs(61))), None);
-        assert_eq!(super::rollback_countdown(Some(Duration::from_secs(60))).as_deref(), Some("rolls back in 1:00"));
-        assert_eq!(super::rollback_countdown(Some(Duration::from_millis(41_200))).as_deref(), Some("rolls back in 0:42"));
     }
 
     #[test]

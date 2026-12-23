@@ -12,6 +12,8 @@ mod common;
 
 mod agent_page;
 mod agent_prefs;
+#[cfg(unix)]
+mod agent_state;
 mod batch_c;
 mod clear_history;
 mod cli;
@@ -21,7 +23,11 @@ mod frequently_opened;
 mod grid;
 mod import;
 mod layout_memory;
+mod leaving;
+mod menus;
 mod merge;
+#[cfg(all(feature = "mocks", debug_assertions))]
+mod mocks_window;
 mod palette;
 mod palette_focus;
 mod reconnect;

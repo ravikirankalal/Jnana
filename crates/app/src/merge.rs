@@ -297,8 +297,7 @@ fn what_is_open(tabs: usize, terminals: usize) -> Option<String> {
 }
 
 /// A one-line summary of a copy's safety: "Read only." (Agent access is
-/// the same everywhere, and Confirm commits is the Autocommit tick, not a
-/// safety setting: board AC, 16 Dec.)
+/// the same everywhere, and every write waits for COMMIT.)
 pub fn safety_summary(s: &Safety) -> String {
     if s.read_only { "Read only.".into() } else { "Read and write.".into() }
 }

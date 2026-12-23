@@ -407,7 +407,7 @@ impl UserSession {
         // who stopped it (Activity's row; the drift note is added below).
         let mut said = crate::Said::default();
         let mut sent = false;
-        let closing_guard = purpose == session::Purpose::Guard && sql::first_keyword(stmt) == "ROLLBACK";
+        let closing_guard = closes_guard(purpose, stmt);
         if !closing_guard && !Self::run_may_send() {
             // The handle was dropped: nothing is sent or logged.
             return Executed {
@@ -441,7 +441,7 @@ impl UserSession {
             let guard = if source == gate::Source::Internal {
                 gate::Guard::None
             } else {
-                gate::guard(self.mode(), engine, gate::guard_class(stmt, class), in_txn)
+                gate::guard(self.mode(), engine, stmt, gate::guard_class(stmt, class), in_txn)
             };
             let (before, after) = gate::guard_statements(guard, engine);
             let opened = match before {
@@ -461,7 +461,15 @@ impl UserSession {
                 Err((e, kind)) => (StreamOutcome::Error(e), kind.or(Some(ErrorKind::Server))),
                 // Dropped between the guard and the statement: only the
                 // guard's ROLLBACK goes out.
-                Ok(()) if !Self::run_may_send() => {
+                Ok(()) if !closing_guard && !Self::run_may_send() => {
+                    // Jnana's own BEGIN, for a write that never went.
+                    if guard == gate::Guard::Begin
+                        && self.actor.usable()
+                        && let Some(t) = self.snapshot().txn
+                        && guard_rollback_due(true, t.opened_by, t.writes.len(), t.writes.uncounted())
+                    {
+                        let _ = Box::pin(self.send_end(t.id, session::TxnEnd::Rollback(RollbackCause::Failed), Origin::Internal)).await;
+                    }
                     if let Some(a) = after
                         && self.actor.usable()
                     {
@@ -486,7 +494,14 @@ impl UserSession {
                     } else {
                         None
                     };
-                    let (outcome, kind) = self.send(input, sink, class, origin, purpose, &mut end_gone, &mut said).await;
+                    let (mut outcome, kind) = self.send(input, sink, class, origin, purpose, &mut end_gone, &mut said).await;
+                    // A read Jnana wrapped that tried to write: say how to
+                    // run it.
+                    if guard == gate::Guard::ReadTxn
+                        && let StreamOutcome::Error(e) = &mut outcome
+                    {
+                        gate::explain_read_only_refusal(e);
+                    }
                     // `send` refuses (sends nothing) on a replaced session.
                     sent = kind != Some(ErrorKind::Refused);
                     if let Some(a) = after
@@ -651,7 +666,7 @@ impl UserSession {
         };
         // Reports the run finished if this future is dropped midway.
         let mut guard = session::RunGuard::new(&self.actor, run);
-        let closing_guard = purpose == session::Purpose::Guard && sql::first_keyword(stmt) == "ROLLBACK";
+        let closing_guard = closes_guard(purpose, stmt);
         if !RUN.try_with(|r| r.statement_started(run, closing_guard)).unwrap_or(true) {
             // Dropped since the last check: nothing is sent.
             return (StreamOutcome::Error(crate::RUN_STOPPED.into()), Some(ErrorKind::Refused));
@@ -1162,6 +1177,18 @@ pub(crate) fn cancel_unreached_message(name: &str) -> String {
         "Stopped waiting: the cancel could not reach {name}, so the connection was closed. \
          The statement may or may not have run; check before you run it again."
     )
+}
+
+/// Whether `stmt` only closes what Jnana's own guard opened: the ROLLBACK
+/// after a guarded read, or the one of a BEGIN whose write failed. It goes
+/// out even when the run's handle was dropped, else the session would stay
+/// in that transaction.
+fn closes_guard(purpose: session::Purpose, stmt: &str) -> bool {
+    match purpose {
+        session::Purpose::Guard => sql::first_keyword(stmt) == "ROLLBACK",
+        session::Purpose::End { end, .. } => end == session::TxnEnd::Rollback(RollbackCause::Failed),
+        session::Purpose::Statement => false,
+    }
 }
 
 /// Whether the transaction open after a guarded statement failed is the one

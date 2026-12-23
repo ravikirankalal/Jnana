@@ -214,6 +214,7 @@ impl Workspace {
             this.on_terminal_event(tab, event, window, cx)
         });
         self.terminal_subscriptions.insert(tab.entity_id(), subscription);
+        cx.observe(&tab, |this, _, cx| this.sync_rail_mark(cx)).detach();
         // Its number now, for its whole life.
         let number = self.next_terminal_number(connection);
         self.terminal_numbers.insert(tab.entity_id(), number);
@@ -458,6 +459,8 @@ impl Workspace {
             self.terminal_subscriptions.remove(&tab.entity_id());
             self.terminal_numbers.remove(&tab.entity_id());
             self.conns.clear_other(tab.entity_id().as_u64());
+            // Or Back stays live with nowhere to go.
+            self.nav.remove(tab.entity_id());
             tab.update(cx, |t, cx| t.close(keep, cx));
         }
     }
@@ -474,8 +477,6 @@ impl Workspace {
         match event {
             // Decision 6: only `\e` and EDIT put a statement in the scratch tab.
             TerminalEvent::EditInScratch { connection, text } => self.open_in_scratch(*connection, text, false, window, cx),
-            // Decision 3: a result opens in a query tab, which runs it.
-            TerminalEvent::OpenInGrid { connection, sql } => self.open_sql_on(*connection, sql.clone(), true, window, cx),
             TerminalEvent::OpenFile(path) => {
                 let sql = path.extension().is_some_and(|e| e.eq_ignore_ascii_case("sql"));
                 let connection = tab.read(cx).connection();

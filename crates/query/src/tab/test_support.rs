@@ -41,7 +41,7 @@ impl QueryTab {
         self.cancel_requests
     }
 
-    /// The tab's own rows in its docked Activity, as title and sentence —
+    /// The tab's own rows in its Activity, as title and sentence —
     /// what Messages used to hold (phase 23).
     pub fn not_sent_text_for_test(&self, _cx: &mut Context<Self>) -> Vec<String> {
         self.not_sent.iter().map(|r| format!("{} {}", r.title, r.sentence)).collect()
@@ -89,6 +89,15 @@ impl QueryTab {
             _ticker: Task::ready(()),
         });
         cx.notify();
+    }
+
+    /// Plays `events` into the run on the tab ([`Self::simulate_running`]),
+    /// which goes on: rows still arriving, or a statement ending.
+    pub fn play_events(&mut self, engine: Engine, events: Vec<StreamEvent>, window: &mut Window, cx: &mut Context<Self>) {
+        let row_limit = jnana_ui::AppPrefs::global(cx).row_limit();
+        for event in events {
+            self.apply_stream_event(engine, event, row_limit, window, cx);
+        }
     }
 
     /// Plays a finished run of `total` statements on `engine`, from its

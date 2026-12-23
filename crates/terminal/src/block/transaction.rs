@@ -329,6 +329,8 @@ pub fn txn_lines(blocks: &[Block], states: &[(Option<TxnState>, Option<WriteBar>
                 None => match (failed, tone) {
                     (true, _) | (_, LineTone::Failed) => "Write, failed".to_string(),
                     (_, LineTone::RolledBack) => "Write, rolled back".to_string(),
+                    // Oracle has no autocommit: its DDL committed.
+                    _ if engine == jnana_db::Engine::Oracle => "Write, committed".to_string(),
                     _ => "Write, autocommitted".to_string(),
                 },
                 Some(n) => {

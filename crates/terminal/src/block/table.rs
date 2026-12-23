@@ -1,5 +1,5 @@
 //! A result as text cells and what Copy makes of it: the `Table` kept for
-//! copy and Open in grid (TSV, CSV, raw, JSON, Markdown, INSERT, column
+//! the grid and copy (TSV, CSV, raw, JSON, Markdown, INSERT, column
 //! summary), the `CopyFormat`s the copy menu offers and what `CopyPart`
 //! puts on the clipboard.
 //!
@@ -8,7 +8,7 @@
 
 use super::*;
 
-/// A result as text cells, kept for copy and Open in grid.
+/// A result as text cells, kept for the grid and copy.
 #[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Table {
     pub columns: Vec<String>,

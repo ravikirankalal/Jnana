@@ -39,7 +39,9 @@ mod deciding;
 mod disconnect_ui;
 mod files;
 mod header_ui;
+pub(crate) mod leaving;
 mod menu_search;
+mod menu_ui;
 mod merge_ui;
 mod pool_ui;
 mod reopen_ui;
@@ -79,11 +81,10 @@ use jnana_connections::{ConnStatus, ConnectionRegistry, ProfileEvent, ProfileSto
 use jnana_ui::status::{ConnAction, ConnState, ConnWord, StatusMark};
 use jnana_db::fmt;
 use jnana_ui::actions::{
-    CancelRun, CloseTab, CloseWindow, DockOutput, ExplainAnalyze, ExplainStatement, FormatSql, MaximizeOutput,
-    NavigateBack, NavigateForward, NewConnection, NewTab, NextConnectionTab, NextQueryTab, OpenPalette, OpenPreferences,
-    PrevConnectionTab, PrevQueryTab, QUERY_CONTEXT, RenameTab, RunScript, RunStatement, ShowHistory, ToggleActivity,
-    ToggleDetails, ToggleOutput, ToggleSidebar, OpenScriptFile, RefreshSidebar, SaveAll, SaveScript, SaveScriptAs,
-    ShowAgentActivity, ShowConnectionsView, ShowDatabaseView, ShowScriptsView, Quit, NewTableTab, OpenSwitcher,
+    CancelRun, CloseTab, ExplainAnalyze, ExplainStatement, FormatSql,
+    NavigateBack, NavigateForward, NewConnection, NewTab, OpenPalette, OpenPreferences,
+    QUERY_CONTEXT, RenameTab, RunScript, RunStatement, ShowHistory, ToggleDetails, ToggleSidebar,
+    ShowConnectionsView, ShowDatabaseView, ShowScriptsView, NewTableTab,
 };
 use jnana_ui::{AppIcon, AppPrefs, IconButton, PaneLayout, Shortcut};
 use uuid::Uuid;
@@ -388,8 +389,6 @@ pub struct Workspace {
     /// Where each of `closed_tabs` stood in its bar (after the scratch
     /// tab, 0-based): ⌘⇧T puts it back there (board TB).
     closed_at: Vec<usize>,
-    /// The pointer is on About Jnana at the rail's foot (its rows go ink).
-    about_hovered: bool,
     /// The header open as a popover from the rail (panel hidden, decision 15).
     rail_header_open: bool,
     /// Each connection's state and how long it has lasted, for the tabs,
@@ -445,6 +444,8 @@ pub struct Workspace {
     /// the bar shows them in `bar_order`, among the other tabs.
     terminals: Vec<(Uuid, Entity<jnana_terminal::TerminalTab>)>,
     terminal_subscriptions: HashMap<EntityId, Subscription>,
+    /// What the rail's mark last drew: a query in flight, or at rest.
+    rail_running: Cell<bool>,
     /// Each terminal's number on its connection ("Terminal 3"), given when
     /// it opens and kept for its whole life: closing another never renames it.
     terminal_numbers: HashMap<EntityId, usize>,
@@ -518,8 +519,7 @@ impl Workspace {
             // transactions are still open, so the next launch says what the
             // quit rolled back (14j), then write nothing more.
             cx.on_app_quit(|this, cx| {
-                this.keep_drafts_for_leaving(cx);
-                this.persist_session(cx);
+                this.save_for_leaving(cx);
                 this.leaving = true;
                 async {}
             }),
@@ -691,13 +691,22 @@ impl Workspace {
         // A ready update shows in the status bar; Preferences asks to
         // restart into it.
         let updater = crate::update::updater(cx);
-        subscriptions.push(cx.observe(&updater, |_, _, cx| cx.notify()));
+        subscriptions.push(cx.observe(&updater, |this, _, cx| {
+            // With its item gone (a failed check, say), the popover is not
+            // open either: a flag left set would hold agents' actions back.
+            if !Self::has_update_item(cx) {
+                this.update_popover = false;
+            }
+            cx.notify();
+        }));
         subscriptions.push(cx.subscribe_in(&updater, window, |this, _, _: &crate::update::RestartRequested, window, cx| {
             this.restart_to_update(window, cx)
         }));
         // Crash reports: the question, until it is answered (once the
         // window is up).
         cx.defer_in(window, |_, window, cx| crate::reporting::ask(window, cx));
+        // The rail's mark: a commit or rollback in flight.
+        subscriptions.push(cx.observe(&jnana_query::txn::Transactions::global(cx), |this, _, cx| this.sync_rail_mark(cx)));
         // The scan's progress in the status bar and the dot on +.
         if let Some(discovery) = jnana_connections::Discovery::try_global(cx) {
             subscriptions.push(cx.observe(&discovery, |_, _, cx| cx.notify()));
@@ -748,7 +757,6 @@ impl Workspace {
             switcher_trigger: cx.focus_handle(),
             closed_tabs: Vec::new(),
             closed_at: Vec::new(),
-            about_hovered: false,
             rail_header_open: false,
             sessions: Default::default(),
             applied: HashMap::new(),
@@ -773,10 +781,14 @@ impl Workspace {
             query_subscriptions: HashMap::new(),
             terminals: Vec::new(),
             terminal_subscriptions: HashMap::new(),
+            rail_running: Cell::new(false),
             terminal_numbers: HashMap::new(),
             bar_order: HashMap::new(),
             merged_open: HashMap::new(),
         };
+        // Phase 30: the close button and a Quit from a dialog ask this window.
+        Self::watch_leaving(window, cx);
+        crate::menus::follow_full_screen(window, cx);
         // What was open comes back, without connecting by itself.
         this.restore_on_launch(window, cx);
         // Phase 15c: a pass at launch that ran before this window listened
@@ -1232,6 +1244,7 @@ impl Workspace {
     /// Follows a tab just put in the strip (a query tab or a scratch tab)
     /// and brings what shows it up to date.
     fn wire_tab(&mut self, tab: &Entity<QueryTab>, window: &mut Window, cx: &mut Context<Self>) {
+        cx.observe(tab, |this, _, cx| this.sync_rail_mark(cx)).detach();
         let subscription = cx.subscribe_in(tab, window, |this, tab, event: &QueryTabEvent, window, cx| {
             let tab = tab.clone();
             if let QueryTabEvent::CursorMoved { line, col } = event
@@ -1543,10 +1556,10 @@ impl Workspace {
             ShellCommand::MoveTabLeft => _ = self.move_front_tab(-1, cx),
             ShellCommand::MoveTabRight => _ = self.move_front_tab(1, cx),
             ShellCommand::ToggleActivity => {
-                // Phase 23: Activity is the tab's docked panel, opened and
-                // closed by the bottom line's toggle; this is that toggle.
+                // Phase 29: Activity is the first tab of the output; this
+                // goes to it, and back to the result.
                 if let Some(tab) = self.active_tab().cloned() {
-                    tab.update(cx, |tab, cx| tab.toggle_docked(window, cx));
+                    tab.update(cx, |tab, cx| tab.toggle_activity(window, cx));
                 }
             }
         }
@@ -2072,22 +2085,17 @@ impl Render for Workspace {
         let header = self.render_connection_header(window, cx);
         let sidebar = self.render_sidebar(cx);
 
-        v_flex()
+        let root = v_flex()
             .id("workspace")
             .key_context("Workspace")
             .track_focus(&self.focus_handle)
             .size_full()
             .bg(theme.background)
             .text_color(theme.foreground)
-            .on_action(cx.listener(|this, _: &NewTab, window, cx| this.run_command(ShellCommand::NewTab, window, cx)))
             // Phase 12: Activity's Open / Run it.
             .on_action(cx.listener(|this, a: &jnana_activity::OpenActivityQuery, window, cx| {
                 this.open_query_where_it_lives(a.connection, &a.sql, a.name.as_deref(), a.run, window, cx)
             }))
-            .on_action(cx.listener(|this, _: &jnana_terminal::OpenTerminal, window, cx| {
-                this.run_command(ShellCommand::NewTerminal, window, cx)
-            }))
-            .on_action(cx.listener(|this, _: &CloseTab, window, cx| this.run_command(ShellCommand::CloseTab, window, cx)))
             .on_action(cx.listener(|this, _: &NewConnection, window, cx| {
                 this.run_command(ShellCommand::NewConnection, window, cx)
             }))
@@ -2097,36 +2105,6 @@ impl Render for Workspace {
             .on_action(cx.listener(|this, _: &ToggleSidebar, window, cx| {
                 this.run_command(ShellCommand::ToggleSidebar, window, cx)
             }))
-            .on_action(cx.listener(|this, _: &ToggleActivity, window, cx| {
-                this.run_command(ShellCommand::ToggleActivity, window, cx)
-            }))
-            .on_action(cx.listener(|this, _: &ToggleDetails, window, cx| {
-                this.run_command(ShellCommand::ToggleDetails, window, cx)
-            }))
-            .on_action(cx.listener(|this, _: &ToggleOutput, window, cx| {
-                this.run_command(ShellCommand::ToggleOutput, window, cx)
-            }))
-            .on_action(cx.listener(|this, _: &MaximizeOutput, window, cx| {
-                this.run_command(ShellCommand::MaximizeOutput, window, cx)
-            }))
-            .on_action(cx.listener(|this, _: &DockOutput, window, cx| this.run_command(ShellCommand::DockOutput, window, cx)))
-            .on_action(cx.listener(|this, _: &NavigateBack, window, cx| {
-                this.run_command(ShellCommand::NavigateBack, window, cx)
-            }))
-            .on_action(cx.listener(|this, _: &NavigateForward, window, cx| {
-                this.run_command(ShellCommand::NavigateForward, window, cx)
-            }))
-            .on_action(cx.listener(|this, _: &RenameTab, window, cx| this.run_command(ShellCommand::RenameTab, window, cx)))
-            .on_action(cx.listener(|this, _: &PrevConnectionTab, window, cx| {
-                this.run_command(ShellCommand::PrevConnectionTab, window, cx)
-            }))
-            .on_action(cx.listener(|this, _: &NextConnectionTab, window, cx| {
-                this.run_command(ShellCommand::NextConnectionTab, window, cx)
-            }))
-            .on_action(cx.listener(|this, _: &PrevQueryTab, window, cx| this.run_command(ShellCommand::PrevQueryTab, window, cx)))
-            .on_action(cx.listener(|this, _: &NextQueryTab, window, cx| this.run_command(ShellCommand::NextQueryTab, window, cx)))
-            .on_action(cx.listener(|this, _: &jnana_ui::actions::MoveTabLeft, window, cx| this.run_command(ShellCommand::MoveTabLeft, window, cx)))
-            .on_action(cx.listener(|this, _: &jnana_ui::actions::MoveTabRight, window, cx| this.run_command(ShellCommand::MoveTabRight, window, cx)))
             .on_action(cx.listener(|this, _: &OpenPalette, window, cx| this.open_palette(window, cx)))
             // ⌘Y: Queries, the palette in its `!` scope (decision 8).
             .on_action(cx.listener(|this, _: &ShowHistory, window, cx| this.open_recent_queries(window, cx)))
@@ -2159,52 +2137,13 @@ impl Render for Workspace {
                 let handle = this.connections_page.read(cx).focus_handle(cx);
                 handle.focus(window, cx);
             }))
-            .on_action(cx.listener(|this, _: &NewTableTab, window, cx| this.run_command(ShellCommand::NewTableTab, window, cx)))
-            .on_action(cx.listener(|this, _: &jnana_ui::actions::ReopenClosedTab, window, cx| {
-                this.run_command(ShellCommand::ReopenClosedTab, window, cx)
-            }))
             // Phase 22: the palette's Open as query (table tabs only).
             .on_action(cx.listener(|this, _: &jnana_ui::actions::OpenAsQuery, window, cx| this.open_as_query(window, cx)))
             .on_action(cx.listener(|this, action: &jnana_ui::actions::SwitchToConnection, window, cx| {
                 this.switch_to_connection_n(action.0, window, cx)
             }))
-            .on_action(cx.listener(|this, _: &OpenSwitcher, window, cx| this.run_command(ShellCommand::OpenSwitcher, window, cx)))
-            .on_action(cx.listener(|this, _: &ShowDatabaseView, window, cx| {
-                this.run_command(ShellCommand::ShowDatabaseView, window, cx)
-            }))
-            .on_action(cx.listener(|this, _: &ShowScriptsView, window, cx| {
-                this.run_command(ShellCommand::ShowScriptsView, window, cx)
-            }))
-            .on_action(cx.listener(|this, _: &ShowAgentActivity, window, cx| {
-                this.run_command(ShellCommand::ShowAgentActivity, window, cx)
-            }))
-            .on_action(cx.listener(|this, _: &RefreshSidebar, window, cx| {
-                this.run_command(ShellCommand::RefreshSidebar, window, cx)
-            }))
-            .on_action(cx.listener(|this, _: &OpenScriptFile, window, cx| {
-                this.run_command(ShellCommand::OpenScriptFile, window, cx)
-            }))
-            .on_action(cx.listener(|this, _: &SaveScript, window, cx| this.run_command(ShellCommand::SaveScript, window, cx)))
-            .on_action(cx.listener(|this, _: &SaveScriptAs, window, cx| {
-                this.run_command(ShellCommand::SaveScriptAs, window, cx)
-            }))
-            .on_action(cx.listener(|this, _: &SaveAll, window, cx| this.run_command(ShellCommand::SaveAll, window, cx)))
-            // Quit and window close first write every pending edit; a
-            // never-saved tab in Ask mode asks, and Cancel stays.
-            .on_action(cx.listener(|this, _: &Quit, window, cx| {
-                this.flush_before_leaving(window, cx, Box::new(|_, go_on, _, cx| {
-                    if go_on {
-                        cx.quit();
-                    }
-                }));
-            }))
-            .on_action(cx.listener(|this, _: &CloseWindow, window, cx| {
-                this.flush_before_leaving(window, cx, Box::new(|_, go_on, window, _| {
-                    if go_on {
-                        window.remove_window();
-                    }
-                }));
-            }))
+            // Quit, closing the window and the menu bar's other items:
+            // `menu_handlers` and `leaving.rs`.
             .on_drop(cx.listener(|this, paths: &gpui_kit::ExternalPaths, window, cx| this.on_drop_paths(paths, window, cx)))
             // Phase 21 (decision PR): Production marks the one bar with a
             // 2 px red top edge and a red hairline under it, besides the red
@@ -2214,6 +2153,9 @@ impl Render for Workspace {
                 TitleBar::new()
                     // One 38px bar of large tabs (decision 9).
                     .h(jnana_ui::TITLE_BAR_HEIGHT)
+                    // Off macOS the bar draws the close button, which would
+                    // otherwise remove the window without saving.
+                    .on_close_window(cx.listener(|this, _, window, cx| this.request_quit(window, cx)))
                     // Full screen: the window buttons' 80px inset goes
                     // (decision 17); only the inset changes.
                     .when(window.is_fullscreen(), |bar| bar.pl(px(0.)))
@@ -2245,8 +2187,8 @@ impl Render for Workspace {
                 )),
             )
             .child(status_bar)
-            .relative()
-
+            .relative();
+        self.menu_handlers(root, window, cx)
     }
 }
 

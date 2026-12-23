@@ -48,10 +48,10 @@ pub(crate) struct Shared {
 }
 
 impl Shared {
-    /// Whether commits wait for the user's Commit now: the live flag, or
-    /// Production (always).
+    /// Whether commits wait for the user's Commit: always
+    /// ([`ConnectionProfile::confirms_commits`]).
     pub(crate) fn confirms_commits(&self) -> bool {
-        self.confirm_commits.load(std::sync::atomic::Ordering::Relaxed) || self.profile.environment == Some(Environment::Production)
+        self.profile.confirms_commits()
     }
 
     pub(crate) fn transport_alive(&self) -> bool {

@@ -1,7 +1,7 @@
 //! The commit gate and Jnana's questions: Commit or Roll back the open
 //! transaction, joining the block that ended it to the write's block, the
 //! "Run anyway or Cancel" confirmation and how it was answered, and whose
-//! transaction is open and in which Autocommit mode an agent runs.
+//! transaction is open.
 //!
 //! Not here: asking the user about an agent's write (`approval.rs`), the
 //! pure helpers (`begins_txn`, `writers`, `end_note`, ... in `tab.rs`), the
@@ -19,6 +19,23 @@ impl TerminalTab {
         if !was_running && self.running.is_some() {
             self.end_by_bar = Some(commit);
         }
+    }
+
+    /// The user's "Keep open": the open transaction's automatic-rollback
+    /// countdown starts again. Nothing is sent or typed, and no agent tool
+    /// reaches it.
+    pub(super) fn keep_open(&mut self, cx: &mut Context<Self>) {
+        if let Some(session) = self.session()
+            && let Some(txn) = session.snapshot().txn
+        {
+            session.keep_open(txn.id);
+        }
+        cx.notify();
+    }
+
+    /// The connection's Auto-rollback time, which "Keep open" gives again.
+    pub(super) fn keep_limit(&self, cx: &App) -> Option<std::time::Duration> {
+        ConnectionRegistry::global(cx).read(cx).profile(self.connection).and_then(|p| p.auto_rollback)
     }
 
     /// Canvas P12–P14: the block `id` that just ended your one-write
@@ -135,40 +152,12 @@ impl TerminalTab {
     }
 
     /// The agent whose own transaction is open here: it began it on
-    /// purpose (its BEGIN / START TRANSACTION), or its write opened it with
-    /// its Autocommit off, and you wrote nothing in it. The user's decision
-    /// (13 Dec): it is the agent's to end, Confirm commits or not: no
-    /// Commit bar for it, its COMMIT or ROLLBACK runs.
+    /// purpose (its BEGIN / START TRANSACTION), or its write opened it, and
+    /// you wrote nothing in it. The user's decision (13 Dec): it is the
+    /// agent's to end: no Commit bar for it, its COMMIT or ROLLBACK runs.
     pub fn agent_own_txn(&self) -> Option<String> {
         let from = self.txn_block?;
         agent_began(self.blocks.iter().filter(|b| b.id >= from), self.engine)
-    }
-
-    /// Agent `agent`'s Autocommit mode in this terminal (phase 19): the
-    /// one it set, else the connection's (Autocommit ticked, that is
-    /// Confirm commits off). Never the user's runs' mode.
-    pub fn agent_autocommit(&self, agent: &str, cx: &App) -> bool {
-        let confirms = ConnectionRegistry::global(cx).read(cx).profile(self.connection).is_some_and(|p| p.confirms_commits());
-        autocommit_of(&self.agent_autocommit, agent, confirms)
-    }
-
-    /// The terminal's own agent's Autocommit mode, for its strip and its
-    /// answers; `None` without one.
-    pub fn own_agent_autocommit(&self, cx: &App) -> Option<bool> {
-        self.agent.as_ref().map(|a| self.agent_autocommit(&a.name, cx))
-    }
-
-    /// The agent sets its Autocommit mode here, from its next statement.
-    /// Refused (`Err`, the reason) while its own transaction is open: it
-    /// ends that first. The connection's setting and the user's prompt
-    /// checkbox are never changed.
-    pub fn set_agent_autocommit(&mut self, agent: &str, on: bool, cx: &mut Context<Self>) -> Result<(), String> {
-        if let Some(why) = autocommit_refusal(self.agent_own_txn().as_deref(), agent) {
-            return Err(why);
-        }
-        self.agent_autocommit.insert(agent.to_string(), on);
-        cx.notify();
-        Ok(())
     }
 
     /// Whether `sql` (one input) begins a transaction on purpose before

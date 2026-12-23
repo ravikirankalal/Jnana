@@ -239,11 +239,6 @@ impl TerminalTab {
                 .text_size(rems(META_SIZE))
                 .when(copy.gone, |d| d.child(jnana_ui::StatusDot::new(jnana_ui::Tone::Muted).ring()))
                 .children(mark.map(|m| div().flex_none().child(m)))
-                // Phase 19 (canvas P8, WR1): the agent's own Autocommit mode
-                // here, a quiet word next to its name.
-                .children(self.own_agent_autocommit(cx).filter(|_| connected).map(|on| {
-                    div().id("terminal-strip-autocommit").flex_none().whitespace_nowrap().text_color(theme.muted_foreground).child(autocommit_word(on)).test_support()
-                }))
                 .child(
                     div()
                         .id("terminal-strip-words")

@@ -29,6 +29,10 @@ path = "tests/start_view.rs"
 name = "startup_restore"
 path = "tests/startup_restore.rs"
 
+[[test]]
+name = "reopen_off"
+path = "tests/reopen_off.rs"
+
 [dependencies]
 gpui-kit.workspace = true
 jnana-db.workspace = true

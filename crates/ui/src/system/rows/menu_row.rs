@@ -23,7 +23,7 @@ use gpui_kit::base::TestSupportExt as _;
 use gpui_kit::component::menu::PopupMenuItem;
 use gpui_kit::component::{ActiveTheme as _, Icon, IconName, Sizable as _, h_flex, v_flex};
 use gpui_kit::{
-    AnyElement, App, ClickEvent, InteractiveElement as _, IntoElement, ParentElement as _, RenderOnce, SharedString, StatefulInteractiveElement as _, Styled as _, Window,
+    AnyElement, App, ClickEvent, InteractiveElement as _, IntoElement, ParentElement as _, RenderOnce, Role, SharedString, StatefulInteractiveElement as _, Styled as _, Window,
     div, prelude::FluentBuilder as _, rems,
 };
 
@@ -49,6 +49,8 @@ pub struct MenuRow {
     checked: bool,
     disabled: bool,
     highlighted: bool,
+    /// Drawn inside a kit popup item, which gets no name of its own.
+    in_popup: bool,
     on_click: Option<OnClick>,
 }
 
@@ -68,6 +70,7 @@ impl MenuRow {
             checked: false,
             disabled: false,
             highlighted: false,
+            in_popup: false,
             on_click: None,
         }
     }
@@ -140,7 +143,8 @@ impl MenuRow {
     /// The kit draws the icon and check column, the highlight and the
     /// closing; this row's words, hint and note are the item's content.
     pub fn into_item(self, cx: &App) -> PopupMenuItem {
-        let content = self.clone();
+        let mut content = self.clone();
+        content.in_popup = true;
         let danger = self.tone.fg(cx);
         let mut item = PopupMenuItem::element(move |_, cx| content.content(cx)).checked(self.checked).disabled(self.disabled);
         if let Some(icon) = self.icon {
@@ -151,6 +155,13 @@ impl MenuRow {
             Some(handler) => item.on_click(move |e, w, cx| handler(e, w, cx)),
             None => item,
         }
+    }
+
+    /// What a screen reader reads after the row's name (which is the label
+    /// alone, so a row is found and spoken by what it does): the hint, or
+    /// the shortcut as drawn.
+    fn description(&self) -> Option<SharedString> {
+        self.hint.clone().or_else(|| self.keys.map(|k| Keycap::chord(k).words().clone()))
     }
 
     /// The words, hint and note: what both forms share.
@@ -174,6 +185,9 @@ impl MenuRow {
             .id(self.id.clone())
             .test_support()
             .aria_label(self.label.clone())
+            // In a popup the kit's own menu item node has no name (it names
+            // only its plain items), so the content says it.
+            .when(self.in_popup, |d| d.role(Role::Group).when_some(self.description(), |d, said| d.aria_description(said)))
             .w_full()
             .min_w_0()
             .gap_4()
@@ -207,7 +221,9 @@ impl RenderOnce for MenuRow {
         h_flex()
             .id(SharedString::from(format!("{}-row", self.id)))
             .test_support()
+            .role(Role::MenuItem)
             .aria_label(self.label.clone())
+            .when_some(self.description(), |d, said| d.aria_description(said))
             .w_full()
             .min_h(HEIGHT)
             .px(rems(0.5))
@@ -257,6 +273,26 @@ mod tests {
             assert_eq!(window.find("mr-plain-row").bounds().size.height, window.find("mr-hint-row").bounds().size.height, "every plain row is one height");
             // 1.625 rem is 24.375 px at the harness's 15 px rem; the window lays out on whole device pixels (2x), so 24.5 px is the same height.
             assert!((window.find("mr-plain-row").bounds().size.height - HEIGHT.to_pixels(window.rem_size())).abs() <= px(0.25), "a plain row is 1.625 rem tall");
+        });
+    }
+
+    #[gpui_kit::test]
+    fn every_row_is_a_menu_item_named_by_its_label_and_described_by_its_hint(cx: &mut TestAppContext) {
+        let window = harness::mount(cx, |_, _| {
+            v_flex()
+                .w(px(320.))
+                .child(MenuRow::new("mr-quit", "Quit Jnana").hint("⌘Q"))
+                .child(MenuRow::new("mr-about", "About Jnana"))
+                .into_any_element()
+        });
+        harness::look(cx, window, |window, _| {
+            use gpui_kit::test::TestQueryExt as _;
+            let said: Vec<(Option<String>, Option<String>)> = window
+                .find_all_by_role(Role::MenuItem)
+                .iter()
+                .map(|e| (e.label().map(str::to_string), e.description().map(str::to_string)))
+                .collect();
+            assert_eq!(said, [(Some("Quit Jnana".into()), Some("⌘Q".into())), (Some("About Jnana".into()), None)]);
         });
     }
 

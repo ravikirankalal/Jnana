@@ -4,7 +4,7 @@
 //! Not here: the transaction's own answers (`transaction.rs`), the rest of
 //! the run answer (`run_answer.rs`), or the approval card (`agents/approval.rs`).
 
-use std::time::{Duration, Instant};
+use std::time::Instant;
 
 use gpui_kit::{App, AppContext as _, AsyncApp, Entity};
 use jnana_connections::ConnectionRegistry;
@@ -189,8 +189,8 @@ pub(in crate::agents) async fn settle_held_commit(out: &mut Value, commit: &str,
 pub(in crate::agents) async fn commit_allowed_write(out: &mut Value, agent: &str, since: &str, timed_out: bool, step: u32, last: u64, tab: &Entity<TerminalTab>, t: &Target, cx: &mut AsyncApp) {
     let settled = !timed_out && !cx.update(|cx| tab.read(cx).confirming() || tab.read(cx).is_running());
     let open = out["transaction"]["open"] == json!(true) && out["transaction"]["writes"] != json!(0);
-    // Phase 19: a transaction the agent's write opened with its
-    // Autocommit off is its own too: Jnana never commits it.
+    // A transaction the agent's write opened is its own too: Jnana never
+    // commits it.
     let began = cx.update(|cx| tab.read(cx).began_txn() || tab.read(cx).agent_own_txn().is_some());
     if settled && open && !began && out["status"] != json!("declined") && out["status"] != json!("no_answer") {
         let done = commit_now(tab, "COMMIT", agent, since, Some(step), false, t, cx).await;
@@ -211,30 +211,11 @@ pub(in crate::agents) async fn commit_allowed_write(out: &mut Value, agent: &str
         out["transaction"]["waits_for_user"] = json!(false);
         out["transaction"]["auto_commit"] = json!({ "on": false, "why": "began_by_you" });
         out["transaction"]["message"] = json!(format!(
-            "This transaction is yours (you began it, or your write opened it with your Autocommit off), so Jnana won't commit it by itself even though the user always allows your writes here ({}). Send COMMIT when you're done (it runs without asking) or ROLLBACK.",
+            "This transaction is yours (you began it, or your write left it open), so Jnana won't commit it by itself even though the user always allows your writes here ({}). Send COMMIT when you're done (it runs without asking) or ROLLBACK.",
             since_word(since)
         ));
         out["transaction"]["next"] = json!("COMMIT");
     }
-}
-
-/// Phase 19: an agent's write runs in its own transaction. When it failed
-/// before Jnana's COMMIT and left that transaction open (PostgreSQL aborts
-/// it), Jnana rolls it back, so it never becomes the user's to end.
-pub(in crate::agents) async fn roll_back_failed_write(out: &mut Value, ended_by_jnana: bool, timed_out: bool, tab: &Entity<TerminalTab>, t: &Target, cx: &mut AsyncApp) {
-    if !(ended_by_jnana && !timed_out && out["transaction"]["open"] == json!(true)) {
-        return;
-    }
-    let connection = cx.update(|cx| tab.read(cx).connection());
-    let sent = cx.update_window(t.window, |_, window, cx| tab.update(cx, |tab, cx| tab.end_transaction(false, window, cx))).is_ok();
-    let begun = Instant::now();
-    while sent && cx.update(|cx| tab.read(cx).is_running()) && begun.elapsed() < Duration::from_secs(10) {
-        sleep(cx, Duration::from_millis(40)).await;
-    }
-    let still = cx.update(|cx| transaction_of(tab.read(cx).session_key(), connection, cx));
-    out["transaction"] = still.unwrap_or_else(|| json!({ "open": false }));
-    out["transaction"]["ended"] = json!("rolled_back");
-    out["transaction"]["message"] = json!("Your write failed before it committed, so Jnana rolled back its transaction: nothing from it was saved.");
 }
 
 /// Jnana's automatic COMMIT, on the agent's thread in the log (canvas
@@ -329,7 +310,7 @@ pub(in crate::agents) fn agents_own_commit(own_open: bool, open: bool, sql: &str
 pub(in crate::agents) fn commit_in_middle(commit: &str, agent: &str) -> AgentError {
     err(
         Code::NeedsUser,
-        format!("Confirm commits is on for this connection, so your {commit} isn't run: the user commits with the Commit bar. Nothing ran."),
+        format!("The open transaction holds the user's writes, so your {commit} isn't run: the user commits with the Commit bar. Nothing ran."),
     )
     .hint(format!("The open transaction is the user's, so {agent} can't commit it: send the statements before the COMMIT on their own, then call wait_transaction for the user's Commit."))
 }
@@ -344,7 +325,7 @@ pub(in crate::agents) fn held_commit_answer(commit: &str, transaction: Option<Va
     let mut v = json!({
         "commit": {
             "status": "waits_for_user",
-            "message": format!("Confirm commits is on for this connection, so your {commit} wasn't run: the transaction waits for the user's Commit or Roll back. Call wait_transaction to hear how it ends."),
+            "message": format!("The transaction holds the user's writes, so your {commit} wasn't run: it waits for the user's Commit or Roll back. Call wait_transaction to hear how it ends."),
             "next": "wait_transaction",
         },
         "not_run": [commit],
@@ -362,7 +343,7 @@ fn nothing_to_commit(commit: &str) -> Value {
     json!({
         "commit": {
             "status": "nothing_to_commit",
-            "message": format!("No transaction is open on this connection, so there was nothing to commit and your {commit} wasn't sent. What you ran before already ended: on Autocommit, Jnana commits each write when it ends (its block and the Activity list say how it ended). There is nothing to wait for."),
+            "message": format!("No transaction is open on this connection, so there was nothing to commit and your {commit} wasn't sent. What you ran before already ended (its block and the Activity list say how it ended). There is nothing to wait for."),
         },
         "transaction": { "open": false },
         "not_run": [commit],

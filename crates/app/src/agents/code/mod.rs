@@ -172,6 +172,7 @@ fn api() -> &'static Api {
         // Code written for the removed dry_run gets its answer from the tool
         // dispatcher, not a "not a function" error that hides why.
         specs.push(ToolSpec::new("dry_run", format!("Removed. {}", super::tools::DRY_RUN_REMOVED), json!({ "type": "object" })));
+        specs.push(ToolSpec::new("set_autocommit", format!("Removed. {}", super::tools::NO_AUTOCOMMIT), json!({ "type": "object" })));
         Api::new(specs)
     })
 }

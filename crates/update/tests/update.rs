@@ -5,7 +5,7 @@ use std::fs;
 use std::io;
 use std::path::Path;
 
-use jnana_update::{Blocked, Release, StageError, System, Version, check, install, locate, stage};
+use jnana_update::{Blocked, Release, StageError, System, Version, check, downloaded, install, locate, stage};
 use ring::signature::{Ed25519KeyPair, KeyPair};
 use sha2::{Digest, Sha256};
 
@@ -64,6 +64,7 @@ fn publish(fake: &mut Fake, version: &str) -> Release {
         version: Version::parse(version).unwrap(),
         page: String::new(),
         zip_url: format!("{version}/zip"),
+        zip_size: None,
         manifest_url: format!("{version}/manifest"),
         signature_url: format!("{version}/sig"),
     };
@@ -110,7 +111,13 @@ fn a_genuine_release_replaces_the_installed_app() {
     let mut fake = Fake::default();
     let release = publish(&mut fake, "0.1.0-alpha.18");
 
-    let staged = stage(&fake, &public(), &release, "arm64", &root.path().join("updates")).unwrap();
+    let updates = root.path().join("updates");
+    // Told once the whole zip is here, so its checks are what comes next.
+    let at_checking = std::cell::RefCell::new(Vec::new());
+    let checking = || at_checking.borrow_mut().push(downloaded(&updates, &release.version));
+    let staged = stage(&fake, &public(), &release, "arm64", &updates, &checking).unwrap();
+    assert_eq!(*at_checking.borrow(), ["0.1.0-alpha.18".len() as u64]);
+    assert_eq!(downloaded(&updates, &release.version), 0, "the zip is gone once unpacked");
     let found = locate(&app.join("Contents/MacOS/Jnana")).unwrap();
     install(&fake, &staged, &found).unwrap();
 
@@ -126,7 +133,7 @@ fn a_release_that_is_not_genuine_is_refused_and_its_download_deleted() {
     let mut fake = Fake::default();
     let release = publish(&mut fake, "0.1.0-alpha.18");
     let refused = |fake: &Fake, release: &Release| {
-        let error = stage(fake, &public(), release, "arm64", &updates).unwrap_err();
+        let error = stage(fake, &public(), release, "arm64", &updates, &|| {}).unwrap_err();
         assert!(!updates.join(release.version.to_string()).exists());
         error
     };
@@ -141,6 +148,21 @@ fn a_release_that_is_not_genuine_is_refused_and_its_download_deleted() {
     let old = publish(&mut fake, "0.1.0-alpha.16");
     let replayed = Release { version: Version::parse("0.1.0-alpha.19").unwrap(), ..old };
     assert!(matches!(refused(&fake, &replayed), StageError::Manifest));
+}
+
+#[test]
+fn the_zips_size_is_read_from_the_release_when_it_says() {
+    let work = tempfile::tempdir().unwrap();
+    let mut fake = Fake::default();
+    let current = Version::parse("0.1.0-alpha.1").unwrap();
+    let mut offered = |release: serde_json::Value| {
+        fake.files.insert("list".into(), serde_json::json!([release]).to_string().into_bytes());
+        check(&fake, &current, "arm64", work.path()).unwrap().expect("offered").zip_size
+    };
+    let mut release = listed("0.1.0-alpha.20", true);
+    assert_eq!(offered(release.clone()), None);
+    release["assets"][0]["size"] = 42_700_000.into();
+    assert_eq!(offered(release), Some(42_700_000));
 }
 
 #[test]

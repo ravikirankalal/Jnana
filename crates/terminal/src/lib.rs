@@ -29,10 +29,12 @@ mod warm;
 pub use jnana_db::console;
 
 use gpui_kit::{App, actions};
-use jnana_ui::actions::key_binding;
+use jnana_ui::actions::{RESULTS_CONTEXT, key_binding};
 
 pub use block::{Affected, Block, RanAs, BlockAgent, BlockName, CodeRunStep, CopyFormat, CopyPart, Line, LineKind, Mark, NameBy, RunBy, ShowAs, Table};
 pub use search::HistorySearch;
+/// The prompt's highlighting of a statement, shared with a tab's Activity.
+pub use tab::statement_styles;
 /// Test support: what a chosen whole query shows at the prompt.
 #[cfg(any(test, feature = "test-support"))]
 pub use tab::ReplaceShown;
@@ -77,6 +79,8 @@ actions!(
         /// ⌘↑ / ⌘↓: the block before or after.
         PrevBlock,
         NextBlock,
+        /// Shift+F10 (↵ too in a tab's Activity): the chosen block's menu.
+        OpenBlockMenu,
         /// ⌃R: search History.
         SearchHistory,
         /// ⌘C with a block selected: the copy menu.
@@ -121,6 +125,7 @@ pub fn init(cx: &mut App) {
             key_binding("secondary-l", Box::new(ClearBlocks), Some(context), cx),
             key_binding("secondary-up", Box::new(PrevBlock), Some(context), cx),
             key_binding("secondary-down", Box::new(NextBlock), Some(context), cx),
+            key_binding("shift-f10", Box::new(OpenBlockMenu), Some(context), cx),
             key_binding("ctrl-r", Box::new(SearchHistory), Some(context), cx),
             key_binding("escape", Box::new(Interrupt), Some(context), cx),
             // After CopyBlock: on Linux ⌃C is also ⌘C, and Interrupt answers
@@ -128,6 +133,15 @@ pub fn init(cx: &mut App) {
             key_binding("ctrl-c", Box::new(Interrupt), Some(context), cx),
         ]);
     }
+    // A query or table tab's Activity is a log of blocks too: the same keys
+    // step through it, and open a block's menu (↵ only there: a terminal's ↵
+    // is the prompt's).
+    bindings.extend([
+        key_binding("secondary-up", Box::new(PrevBlock), Some(RESULTS_CONTEXT), cx),
+        key_binding("secondary-down", Box::new(NextBlock), Some(RESULTS_CONTEXT), cx),
+        key_binding("enter", Box::new(OpenBlockMenu), Some(RESULTS_CONTEXT), cx),
+        key_binding("shift-f10", Box::new(OpenBlockMenu), Some(RESULTS_CONTEXT), cx),
+    ]);
     bindings.extend([
         key_binding("enter", Box::new(Submit), Some(PROMPT), cx),
         key_binding("shift-enter", Box::new(NewLine), Some(PROMPT), cx),

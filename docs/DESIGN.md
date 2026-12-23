@@ -41,13 +41,21 @@ written in — instead of a generic SaaS blue. Each pigment has a job.
 
 | Token | Light | Dark | Role |
 |---|---|---|---|
-| Paper (background) | `#F7F7F4` | `#17191E` | main surface |
+| Paper (background) | `#EDEDE8` | `#17191E` | main surface: editor and results |
+| Chrome | `#DFDFD9` | `#1B1E24` | rail, sidebar, tab, title and status bars |
 | Ink (foreground) | `#1E222B` | `#E4E2DC` | body text |
 | Lapis (primary) | `#2D56C8` | `#7D9BF0` | default commit, selection, focus ring |
-| Verdigris | `#2E8070` | `#6CC3A9` | strings · success |
-| Ochre | `#A86A12` | `#E0AE5C` | numbers · warning · open transaction |
-| Madder | `#B3362F` | `#F07C72` | danger · errors |
-| Lamp-black wash (muted) | `#ECECE7` | `#21242B` | sidebar, gutters, secondary surfaces |
+| Verdigris | `#22665A` | `#6CC3A9` | success |
+| Ochre | `#794C0B` | `#E0AE5C` | warning · open transaction |
+| Madder | `#9E2F29` | `#F07C72` | danger · errors |
+| Lamp-black wash (muted) | `#D8D8D1` | `#21242B` | secondary surfaces |
+
+The light theme is the dimmed paper (phase 28, board `light-theme`): the work
+is the lightest thing on screen and the chrome sits a step behind it. It is
+darker than the brand's paper (`brand/BRAND.md`), which is for print and the
+site. Text, states, syntax and the fixed accents read at 4.5:1 or more on every
+light surface; lapis used as link text is `#2850BD`. The values are
+`crates/ui/src/themes/jnana.json` and `crates/ui/src/accents.rs`.
 
 Syntax highlighting uses the same pigments: keywords lapis, strings
 verdigris, numbers ochre, comments muted ink italic, functions ink
@@ -74,7 +82,7 @@ Documented tab-strip sizes (phase 6, decision 17; one bar since phase 21):
 - **One bar** (phase 21, canvas "Jnana phase 21: tabs"): the title bar holds the current connection's tabs (scratch, query, table and terminal; the Result history tab was removed in phase 23). There is no connection strip and no second documents strip.
   - The scratch tab is pinned first, its icon alone, with no × and a hairline after it; ⌘W there says "The scratch tab stays open." in the status bar. It is the only pinned tab (16 Dec): after it, query, file, table and terminal tabs share one list in the order they opened, a new tab going after the last whatever its kind, so terminals no longer sit at the right end.
   - "+" opens a query tab; its ▾ offers Terminal (⌃\`), Query (⌘T) and Table or view… (⌘⌥T).
-  - The left end: the window buttons, then the sidebar toggle and Back / Forward (About moved to the rail's foot in phase 21).
+  - The left end: the window buttons, then the sidebar toggle and Back / Forward (About moved to the rail in phase 21).
   - The right end (phase 21, board PL f2, f3): the tab count (faint, how many tabs the connection has), the tab list (a search field "Find a tab on {connection}", every tab with its kind icon and live mark, the front one checked, then Recently closed, what ⌘⇧T reopens) and ⋯ (one menu for the front tab of any kind: Rename tab… F2, Duplicate tab, Copy SQL, Close other tabs, Close tabs to the right, Close tab ⌘W; what doesn't apply is disabled), a hairline, then Table details and the Preferences gear (canvas 7.13). Split and Pop out are not built.
   - The switcher opens with a search field, "Switch connection…": typing keeps the matching connected rows and every matching saved connection (under Saved), the first match selected; ↑↓ move, ↵ switches, Esc closes.
   - Restore after restart (phase 21): the connections open at quit come back with their tabs and front tab, and the one that was current reconnects. This replaces 11f's "Jnana never reconnects by itself" for the current connection only: a Production connection, or one whose password Jnana doesn't keep, shows its tabs and waits for the header's Connect (which asks for the password); the other connections stay held until switched to. With Preferences › General › Reopen a connection's tabs off, launch shows the start view as before.
@@ -91,9 +99,9 @@ Documented tab-strip sizes (phase 6, decision 17; one bar since phase 21):
 - **A tab** (board PR): 12px inset (`TAB_INSET`), the 16px kind icon (`TAB_ICON`; Lucide's stroke draws 1.33px at that size), 8px, the 13px title (`TAB_LABEL_SIZE`), the 16px state slot (`TAB_STATE_SLOT`), the close button. Behind the front tab they shrink to 120px, then the bar scrolls; the front tab keeps up to 260px. The scratch tab is the kit's icon-only tab and sits outside the scrolling list, so it never scrolls away.
   - The kit's Tab forces text_sm, so titles are children (`jnana_ui::tab_label`, with the tab's `aria_label`).
 - **Kind hues** (decision 10; `jnana_ui::TabKind::hue`, fixed accents `Accent::TabTerminal`, `TabQuery`, `TabTable`): the kind icon only. Terminal violet, Query and SQL file magenta, Table or view olive; scratch ink. A back tab's icon mixes 18 % toward `title_bar`.
-- **Identity colours** (phase 25, board `identity-colors`; fixed accents `Accent::You` and `Accent::Agent`, each used for nothing else): you are Emerald (dark `#5BD68B`, light `#1A7F43`), the agent is Violet (dark `#A58CFF`, light `#5B38C9`), at least 25° of hue apart. The agent's glyph is Lucide Sparkles (`AppIcon::Agent`). `Tone::Agent` derives from `Accent::Agent`, not from the theme's primary.
+- **Identity colours** (phase 25, board `identity-colors`; fixed accents `Accent::You` and `Accent::Agent`, each used for nothing else): you are Emerald (dark `#5BD68B`, light `#166B38`), the agent is Violet (dark `#A58CFF`, light `#5B38C9`), at least 25° of hue apart. The agent's glyph is Lucide Sparkles (`AppIcon::Agent`). `Tone::Agent` derives from `Accent::Agent`, not from the theme's primary.
 - **The state slot** holds the tab's one mark: the spinner while it runs, else the pin (transaction or held session), else the unsaved dot, else the unseen-results dot. The kind icon never changes. An agent's terminal adds the bare violet sparkles after its kind icon.
-- **The rail** (decision 12): 44px (`RAIL_WIDTH`), 36px buttons (`RAIL_BUTTON`) holding 18px icons (`RAIL_ICON`), all on the centre line. About Jnana sits at its foot, 12px above the status bar: the brand glyph at 24px, rows `muted_foreground` at rest and `foreground` on hover, the strip always `primary`. With the panel hidden (⌘B) the rail's top shows the current connection's engine mark with its state dot over the corner; a click opens the connection header as a popover.
+- **The rail** (decision 12): 44px (`RAIL_WIDTH`), 36px buttons (`RAIL_BUTTON`) holding 18px icons (`RAIL_ICON`), all on the centre line. About Jnana is its first item (phase 28, board `rail-mark`): the brand glyph at 28px (its blue part travels round the cube while any query is in flight, boards `running-mark`; still under reduced motion), every line as wide as a row gap and the three faces equal (`MarkLines::Even`), its ink and `primary` each mixed a little toward the rail's colour (`MarkShade::Soft`; only the rail, the other marks and the brand files stay at full strength), on the rail's own padding and gap; the rail's foot is empty. With the panel hidden (⌘B) the current connection's engine mark, its state dot over the corner, sits directly below it; a click opens the connection header as a popover.
 
 ## Icons
 
@@ -205,7 +213,8 @@ then comes back round. Nothing else moves.
 | Reduced motion | Show the static mark, not the animation (the SVG does this itself) |
 
 Where the mark is used (`jnana_ui::BrandMark`, theme ink and primary): the
-rail's foot, 24 px, opening About (phase 21; its rows muted at rest, ink on hover); the first-run
+top of the rail, 28 px, opening About (phase 28; there, and only there, every line is as wide as a
+row gap, where the brand drawing has thinner lines between faces); the first-run
 screen, 56 px above the heading; "No connection open", 36 px above the
 heading; Preferences › About, 48 px at the top. Not in empty query tabs,
 results, menus, dialogs or the status bar.
@@ -271,8 +280,8 @@ Sidebar workspace + document tabs (a "document workspace" shell).
   truncate their names; below 8 rem the strip scrolls and gets an overflow
   menu; narrow tabs show the close button only on the tab in front. Failed and
   lost read from the indicator's shape, with the words in the tooltip and the
-  sidebar and status bar. The brand mark heads the title bar's left end, above the
-  rail (it opens About); no search box: `⌘K` opens the palette, which also
+  sidebar and status bar. The brand mark heads the rail, under the title bar
+  (it opens About); no search box: `⌘K` opens the palette, which also
   lists the saved connections.
 * Each connection keeps its own query tabs and remembers which is in front;
   the query `+` and `Ctrl/⌘+T` add one to the connection in front, `Ctrl/⌘+W`
@@ -439,7 +448,7 @@ mistake a SQL client allows, so the bar spends its colour only there.
 
 - Inspector pane at the right edge (⌘I, toolbar toggle): Columns · Indexes · Constraints · DDL; follows the tree selection while open; resizable, 340px default.
 - Location row: `connection / database / schema ⌄`; the schema menu shows the exact switch statement. Right side: Format SQL (⇧⌘F), word wrap, find.
-- Output panel "⋯": Dock bottom / right / fill (⇧⌘\ dock, ⇧⌘M maximize, ⇧⌘J show/hide). ⌘J stays Toggle activity.
+- Output panel "⋯": Dock bottom / right / fill (⇧⌘\ dock, ⇧⌘M maximize, ⇧⌘J show/hide). ⌘J stays Activity (since phase 29: Show activity).
 - Title bar: sidebar toggle, Back / Forward through visited query tabs (Alt+←/→; ⌃- / ⌃⇧- on macOS, since ⌘[ ] indent in the editor). Phase 21: ⌘[ / ⌘] are Back / Forward (the editor's indent keys were already taken back), ⌃- / ⌃⇧- stay as aliases.
 - Query tab menu (chevron): Rename… (F2), Duplicate, Move to connection, Copy SQL, Close other tabs, Close tab.
 - A run finishing out of sight puts a primary dot on its query tab (and connection tab) until seen.
@@ -451,8 +460,14 @@ mistake a SQL client allows, so the bar spends its colour only there.
 ## Table tab parts (phase 22, board DS22)
 
 - Bar buttons (`IconButton::in_bar`) are 24 px squares, icon only. The label slides out (`RevealLabel`) on hover or focus: 120 ms hover intent, 150 ms ease-out, 100 ms back; with reduced motion it shows without sliding. Name and shortcut sit in the tooltip; a disabled button gives its reason there.
-- The docked Activity panel (`DockedPanel`) has a hairline top edge and no upward shadow. The kit has no shadow token that points up, so this is a known gap against the board.
-- The panel's resize grip is 6 px tall but drags in its top 4 px. It is also a focus stop: ↑ and ↓ resize by 8 px (⇧ by 32), Home and End go to the largest and smallest.
+- The docked Activity panel is gone (phase 29, below).
+
+## Activity beside the results (phase 29, board `result-activity`)
+
+- The output of a query or table tab is one tab row (`ResultTabs`): Activity pinned at the left, then one tab per result of the last run, then Plan; the receipt and commands stay at the right end while a result is in front.
+- Activity is drawn as the Terminal is: one `LogBlock` per statement, oldest first, newest at the bottom, no prompt. The two share one set of block parts.
+- A result in Activity shows 5 rows, then "Show all"; the Terminal shows 10.
+- ⌘J ("Show activity") goes to Activity and back. Esc closes nothing there: it cancels the run.
 
 ## Results: raw view and copy (approved canvas "Jnana results: raw view and copy")
 

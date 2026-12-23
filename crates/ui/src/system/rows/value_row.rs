@@ -109,7 +109,7 @@ impl ValueRow {
 
 impl RenderOnce for ValueRow {
     fn render(self, window: &mut Window, cx: &mut App) -> impl IntoElement {
-        let theme = cx.theme().clone();
+        let theme = cx.theme();
         let name = self.name();
         let tip = self.slot_words();
         let off = matches!(self.state, ValueState::Off(_));

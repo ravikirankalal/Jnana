@@ -40,6 +40,13 @@ impl QueryTab {
     pub(super) fn start(&mut self, kind: RunKind, window: &mut Window, cx: &mut Context<Self>) {
         // Every run (keys, buttons, the gutter) closes the suggestions.
         self.clear_suggestions(cx);
+        // While more rows load, nothing runs, and nothing of this press is
+        // kept for later.
+        if self.is_paging(cx) {
+            self.next_run_reason = None;
+            self.preconfirmed = None;
+            return;
+        }
         // A new run of its own: not the rest of a stopped file run.
         if self.running.is_none() && self.confirming.is_none() {
             self.confirm_stop = None;
@@ -85,7 +92,7 @@ impl QueryTab {
         self.dismiss_completions(cx);
         // While Reconnect (and run again) waits, a new run would replace the
         // statements it replays (and race the reconnect).
-        if self.running.is_some() || self.awaiting_reconnect.is_some() {
+        if self.running.is_some() || self.awaiting_reconnect.is_some() || self.is_paging(cx) {
             return;
         }
         let Some(id) = self.connection(cx) else {
@@ -301,6 +308,8 @@ impl QueryTab {
         let (tx, mut rx) = tokio::sync::mpsc::channel::<StreamEvent>(16);
         // The table query is Jnana's SQL, not the user's: Activity, not History.
         let unrecorded = kind == RunKind::Table;
+        // What the log gets after this is this run's.
+        self.mark_run_start(cx);
         let (handle, work) = if unrecorded {
             connection.start_streaming_unrecorded(&script, row_limit, req, tx)
         } else {
@@ -448,7 +457,7 @@ impl QueryTab {
         match event {
             StreamEvent::Started { sql, stmt } => {
                 let statement = self.run_base.map(|base| base + stmt);
-                self.outputs.push(StatementOutput { sql, statement, engine, elapsed: Duration::ZERO, kind: None, body: OutputBody::Pending, error: None, notices: Vec::new() });
+                self.outputs.push(StatementOutput { sql, statement, engine, elapsed: Duration::ZERO, kind: None, body: OutputBody::Pending, error: None, notices: Vec::new(), agent: self.run_by.clone() });
             }
             StreamEvent::Columns { stmt, columns } => {
                 let stmt = stmt + self.stmt_offset;
@@ -456,6 +465,7 @@ impl QueryTab {
                 let Some(output) = self.outputs.get_mut(stmt) else { return };
                 let rs = ResultSet { columns, cells: Vec::new(), truncated: false };
                 let mut grid = ResultsGrid::new(rs, window, cx);
+                grid.set_fetch(Fetch::Arriving);
                 // A table tab's headers carry the marks (Q22-3).
                 let is_table = self.table.is_some();
                 if is_table {
@@ -484,13 +494,12 @@ impl QueryTab {
                 let Some(OutputBody::Rows(table)) = self.outputs.get(stmt).map(|o| &o.body) else { return };
                 table.update(cx, |table, cx| {
                     let first = table.delegate().row_count() == 0;
-                    table.delegate_mut().append_rows(cells, false);
+                    ResultsGrid::add_arrived(table, cells, cx);
                     if first {
                         // Size columns to real values, not just headers.
                         table.delegate_mut().fit_to_sample(window, cx);
                         table.refresh(cx);
                     }
-                    cx.notify();
                 });
             }
             StreamEvent::Done { stmt, summary } => {
@@ -516,6 +525,9 @@ impl QueryTab {
                     self.run_sent += 1;
                 }
                 self.messages.push(message);
+                // A stop keeps the rows a read had brought; a write's rows
+                // are of a change that didn't happen.
+                let stopping = self.running.as_ref().is_some_and(|r| r.cancelling) && summary.kind == jnana_db::StatementKind::Read;
                 // What the server said while it ran (RAISE NOTICE, warnings,
                 // Oracle's DBMS_OUTPUT), after its entry.
                 self.messages.extend(messages::for_notices(&summary.notices));
@@ -531,6 +543,7 @@ impl QueryTab {
                         if let OutputBody::Rows(table) = &output.body {
                             table.update(cx, |t, cx| {
                                 t.delegate_mut().set_truncated(truncated);
+                                t.delegate_mut().set_fetch(Fetch::Whole);
                                 // Its fetch completed: the rows are as of now.
                                 t.delegate_mut().mark_loaded(chrono::Local::now());
                                 cx.notify();
@@ -539,7 +552,16 @@ impl QueryTab {
                     }
                     StreamOutcome::Affected(n) => output.body = OutputBody::Affected(n),
                     StreamOutcome::Error(e) | StreamOutcome::Unknown(e) => {
-                        output.body = OutputBody::Error;
+                        match &output.body {
+                            OutputBody::Rows(table) if stopping && table.read(cx).delegate().fetched_rows() > 0 => {
+                                table.update(cx, |t, cx| {
+                                    t.delegate_mut().set_fetch(Fetch::Stopped);
+                                    cx.notify();
+                                });
+                            }
+                            _ => output.body = OutputBody::Error,
+                        }
+                        // With rows kept too: it did not succeed.
                         output.error = Some(e.to_string());
                     }
                 }
@@ -568,7 +590,18 @@ impl QueryTab {
 
     /// Shows the outcome of the run that just ended and announces it.
     pub(super) fn complete_run(&mut self, total: usize, window: &mut Window, cx: &mut Context<Self>) {
-        let failed = self.outputs.iter().any(|o| matches!(o.body, OutputBody::Error));
+        let failed = self.outputs.iter().any(|o| o.error.is_some());
+        // A run that ended without saying a fetch did: those rows are not all.
+        for output in &self.outputs {
+            if let OutputBody::Rows(table) = &output.body
+                && table.read(cx).delegate().fetch() == Fetch::Arriving
+            {
+                table.update(cx, |t, cx| {
+                    t.delegate_mut().set_fetch(Fetch::Stopped);
+                    cx.notify();
+                });
+            }
+        }
         // An answer given before is for one run: a later run of the same
         // statement asks again.
         self.preconfirmed = None;
@@ -652,10 +685,14 @@ impl QueryTab {
         self.select_output(last_rows.unwrap_or(self.outputs.len().saturating_sub(1)), window, cx);
         // A run's results are the next thing to read.
         self.output_kind = OutputKind::Results;
-        // A failure opens this tab's Activity on its row (phase 23): the
-        // server's words live under the run that produced them.
-        if failed && !self.is_table_tab() {
-            self.open_docked(cx);
+        self.keep_results(cx);
+        // Your run: its rows come forward, else Activity, where the server's
+        // words are (a table tab says what its load ran into in place of the
+        // grid). An agent's run never moves you off the tab you are on.
+        if self.run_by.is_none() {
+            self.activity_front = !self.is_table_tab() && (failed || last_rows.is_none());
+            // You watched your own run: its entries are not "new".
+            self.tab_row.seen_your_run();
         }
 
         self.after_run(cx);

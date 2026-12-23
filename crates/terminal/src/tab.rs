@@ -75,6 +75,7 @@ pub(crate) use collab::sql_key;
 pub(crate) use suggest_ui::{Mode as PromptMode, mode as prompt_mode};
 #[cfg(any(test, feature = "test-support"))]
 pub use suggest_ui::ReplaceShown;
+pub use view::statement_styles;
 
 use std::cell::RefCell;
 use std::collections::{HashMap, VecDeque};
@@ -108,8 +109,6 @@ pub enum TerminalEvent {
     StateChanged,
     /// `\e`, `EDIT`: open the statement in the connection's scratch tab.
     EditInScratch { connection: Uuid, text: String },
-    /// Open in grid: a query tab running `sql`.
-    OpenInGrid { connection: Uuid, sql: String },
     /// A file a block links was clicked.
     OpenFile(PathBuf),
     /// `\q`, `quit`, `EXIT`: close this tab (asking first with a
@@ -411,6 +410,10 @@ pub struct TerminalTab {
     /// The blocks whose "Show all N rows" line was clicked (every row shows
     /// in place). Per result, in memory only.
     expanded_blocks: std::collections::HashSet<u64>,
+    /// The block whose result was last folded back, and the focus of its
+    /// "Show all" line.
+    folded: Option<u64>,
+    fold_focus: FocusHandle,
     /// A grid reported rows past its box this frame: ask for one more frame
     /// at the height it now has.
     refit: std::cell::Cell<bool>,
@@ -500,10 +503,6 @@ pub struct TerminalTab {
     /// block runs, for its joined line's note (canvas P12–P14): "your
     /// Commit" rather than "typed by you".
     end_by_bar: Option<bool>,
-    /// Phase 19 (canvas P8, P25, WR1–WR2): each agent's own Autocommit
-    /// mode here, by its name, once it set one (`open_terminal`'s
-    /// `autocommit`, `set_autocommit`); until then the connection's.
-    agent_autocommit: HashMap<String, bool>,
     /// Repaints the running time and the transaction's age while either
     /// shows.
     ticking: bool,
@@ -546,6 +545,9 @@ pub struct TerminalTab {
     /// (a simulated run has no session to ask).
     #[cfg(feature = "test-support")]
     simulated_txn_open: bool,
+    /// Headless tests: the time left before the automatic rollback.
+    #[cfg(feature = "test-support")]
+    simulated_rollback_in: Option<Duration>,
     /// Headless tests: what `link_state` answers, ahead of `simulated`.
     #[cfg(feature = "test-support")]
     forced_link: Option<LinkState>,
@@ -632,10 +634,16 @@ impl TerminalTab {
                 .placeholder(placeholder(engine))
         });
         let weak = cx.weak_entity();
-        editor.update(cx, |e, _| {
+        editor.update(cx, |e, cx| {
+            // Each ↵ empties the prompt: keep its highlighter through that.
+            e.set_highlighter_factory(jnana_ui::sql_hl::kept_highlighter(), cx);
             e.lsp_mut().completion_provider = Some(Rc::new(crate::complete::TerminalCompletions::new(weak)));
         });
         let saved = store::load(id, cx);
+        // What was typed and not run when Jnana last quit (phase 30).
+        if let Some(input) = saved.input.clone() {
+            editor.update(cx, |e, cx| e.set_value(input, window, cx));
+        }
         // A new terminal starts from Preferences › Terminal for its engine;
         // a restored one comes back with the settings it had (#76).
         let mut console = Console::new_with(engine, jnana_ui::AppPrefs::global(cx).prefs().terminal.for_engine(engine));
@@ -692,6 +700,8 @@ impl TerminalTab {
             build_parts: std::cell::Cell::new((Duration::ZERO, Duration::ZERO)),
             raw_blocks: std::collections::HashSet::new(),
             expanded_blocks: std::collections::HashSet::new(),
+            folded: None,
+            fold_focus: cx.focus_handle(),
             refit: std::cell::Cell::new(false),
             recall: saved.recall,
             editor,
@@ -733,7 +743,6 @@ impl TerminalTab {
             suggest: suggest_ui::PromptSuggest::default(),
             txn_block: None,
             end_by_bar: None,
-            agent_autocommit: HashMap::new(),
             ticking: false,
             // A restored terminal keeps its own; a new one starts from
             // Preferences › Terminal.
@@ -744,6 +753,8 @@ impl TerminalTab {
             simulated: None,
             #[cfg(feature = "test-support")]
             simulated_txn_open: false,
+            #[cfg(feature = "test-support")]
+            simulated_rollback_in: None,
             #[cfg(feature = "test-support")]
             forced_link: None,
             agent: None,
@@ -842,6 +853,13 @@ impl TerminalTab {
         self.running.is_some()
     }
 
+    /// Whether the running block's statement has been handed to the server:
+    /// not while it waits for the connection to open (a password, say) or
+    /// for an answer to Jnana's question.
+    pub fn statement_in_flight(&self) -> bool {
+        self.confirm.is_none() && self.running.as_ref().is_some_and(|r| r.sent.is_some())
+    }
+
     /// The app's word on block `block`'s running statement (an agent's):
     /// `true` while the user's own open transaction blocks it (a row lock),
     /// `false` once the lock clears. Its margin says Waiting for you (the
@@ -918,6 +936,19 @@ impl TerminalTab {
         }
     }
 
+    /// An agent's call on a held terminal is a request to connect (the
+    /// user, 23 Dec): it no longer waits for Connect, and opens as the
+    /// call asks. One whose connection needs its password stays held: the
+    /// password is the user's.
+    pub fn release_for_agent(&mut self, cx: &mut Context<Self>) {
+        if self.held && !self.held_for_password(cx) {
+            self.held = false;
+            self.open_on_release = false;
+            cx.emit(TerminalEvent::StateChanged);
+            cx.notify();
+        }
+    }
+
     /// The password dialog Connect opened was closed without connecting
     /// (Cancel, Esc): Connect is forgotten, so the terminal waits for focus
     /// or Connect again instead of opening when the connection later
@@ -958,8 +989,16 @@ impl TerminalTab {
     // commit waiter, chip, rolled-back note): `agent_state.rs`.
 
     // -----------------------------------------------------------------------
-    // Copy, Open in grid, Show history
+    // Copy, the block's menu, Show history
     // -----------------------------------------------------------------------
+
+    /// Shift+F10: the chosen block's menu, as a right-click opens it.
+    fn on_open_block_menu(&mut self, _: &crate::OpenBlockMenu, window: &mut Window, cx: &mut Context<Self>) {
+        match self.selected {
+            Some(ix) => self.open_copy_menu(ix, None, window, cx),
+            None => cx.propagate(),
+        }
+    }
 
     fn on_copy_block(&mut self, _: &crate::CopyBlock, window: &mut Window, cx: &mut Context<Self>) {
         let has_text_selection = !self.editor.read(cx).selected_text().to_string().is_empty();
@@ -1024,13 +1063,6 @@ impl TerminalTab {
 
     pub fn copy_format(&self) -> CopyFormat {
         self.copy_format
-    }
-
-    /// Open in grid: the block's last statement in a query tab.
-    pub fn open_in_grid(&mut self, ix: usize, cx: &mut Context<Self>) {
-        let Some(sql) = self.blocks.get(ix).and_then(|b| b.statements.last().cloned()) else { return };
-        self.copy_menu = None;
-        cx.emit(TerminalEvent::OpenInGrid { connection: self.connection, sql });
     }
 
     // The commit gate, Jnana's questions and the agent's Autocommit mode:
@@ -1123,7 +1155,7 @@ impl TerminalTab {
 
     /// Headless tests: the running statement started `by` earlier (its
     /// clock reads the wall clock, which tests don't move).
-    #[cfg(feature = "test-support")]
+    #[cfg(any(test, feature = "test-support"))]
     pub fn age_running_for_test(&mut self, by: Duration) {
         if let Some(r) = self.running.as_mut() {
             r.started = r.started.checked_sub(by).unwrap_or(r.started);
@@ -1136,6 +1168,23 @@ impl TerminalTab {
     #[cfg(feature = "test-support")]
     pub fn simulate_txn_open(&mut self, open: bool) {
         self.simulated_txn_open = open;
+    }
+
+    /// Headless tests: the time left before the automatic rollback, which a
+    /// simulated transaction has no session to say.
+    #[cfg(feature = "test-support")]
+    pub fn simulate_rollback_in(&mut self, left: Option<Duration>) {
+        self.simulated_rollback_in = left;
+    }
+
+    /// Time left before the open transaction rolls back by itself; `None`
+    /// with none open or Auto-rollback off.
+    pub(crate) fn rollback_in(&self) -> Option<Duration> {
+        #[cfg(feature = "test-support")]
+        if self.simulated_rollback_in.is_some() {
+            return self.simulated_rollback_in;
+        }
+        self.session().and_then(|s| s.auto_rollback_in())
     }
 
     /// The transaction at the prompt as the transaction line reads it: a

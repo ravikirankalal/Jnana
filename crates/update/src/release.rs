@@ -21,6 +21,9 @@ pub struct Release {
     /// Its page, with the notes.
     pub page: String,
     pub zip_url: String,
+    /// The zip's size in bytes, as the release lists it; `None` when it
+    /// doesn't say. For showing progress only, never for trusting the file.
+    pub zip_size: Option<u64>,
     pub manifest_url: String,
     pub signature_url: String,
 }
@@ -59,6 +62,8 @@ struct Listed {
 struct Asset {
     name: String,
     browser_download_url: String,
+    #[serde(default)]
+    size: Option<u64>,
 }
 
 /// The newest release above `current` for `arch` with its zip, manifest and
@@ -82,6 +87,7 @@ pub fn check(system: &dyn System, current: &Version, arch: &str, work: &Path) ->
             };
             Some(Release {
                 zip_url: url(&zip)?,
+                zip_size: r.assets.iter().find(|a| a.name == zip).and_then(|a| a.size).filter(|s| *s > 0),
                 manifest_url: url(&manifest)?,
                 signature_url: url(&format!("{manifest}.sig"))?,
                 page: r.html_url.clone(),

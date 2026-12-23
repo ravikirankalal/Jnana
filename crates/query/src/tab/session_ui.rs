@@ -27,7 +27,7 @@ use gpui_kit::{
 use jnana_connections::{ConnStatus, ConnectionRegistry, SessionKey, SessionNotice};
 use jnana_db::{Epoch, Gated, InFlight, Lease, Outcome, ReconnectMode, RollbackCause, RunRequest, StatementResult, TxnId};
 use jnana_ui::AppIcon;
-use jnana_ui::system::{Band, TxnEnding};
+use jnana_ui::system::{Band, CommitBar, TxnEnding};
 
 use super::{Message, OutputBody, QueryTab, RunKind, Tone};
 use crate::messages;
@@ -747,10 +747,13 @@ impl QueryTab {
                 // user's own Roll back included (phase 23).
                 self.rows_rolled_back = self.shows_rows();
                 if *cause != RollbackCause::User {
-                    // A rollback the user didn't make: the panel opens on
-                    // it, as Messages is forced open today (phase 23). Their
-                    // own Roll back, and a commit, do not interrupt them.
-                    self.open_docked(cx);
+                    // A rollback the user didn't make: Activity comes
+                    // forward on it (never off the tab they are on for an
+                    // agent's run). Their own Roll back, and a commit, do not
+                    // interrupt them.
+                    if self.run_by.is_none() {
+                        self.front_activity(cx);
+                    }
                 }
                 cx.notify();
             }
@@ -785,9 +788,11 @@ impl QueryTab {
                 // Rows read inside it may be true and may not: the bottom
                 // line says exactly that while they are on screen.
                 self.rows_commit_unknown = self.shows_rows();
-                // News the user never asked for, so the panel opens on it,
+                // News the user never asked for, so Activity comes forward,
                 // as it does on a rollback they didn't make.
-                self.open_docked(cx);
+                if self.run_by.is_none() {
+                    self.front_activity(cx);
+                }
                 self.messages.push(Message::new(
                     Tone::Unknown,
                     title,
@@ -823,7 +828,7 @@ impl QueryTab {
     pub(super) fn render_commit_strip(&self, cx: &mut Context<Self>) -> Option<AnyElement> {
         let id = self.session_key_or_primary(cx)?;
         let transactions: Entity<Transactions> = Transactions::try_global(cx)?;
-        let (txn_id, summary, remaining, busy, empty, aborted) = {
+        let (txn_id, summary, remaining, limit, busy, empty, aborted) = {
             let t = transactions.read(cx);
             // Any open transaction, writes or not, Confirm commits on or
             // off: the user can always end what an agent (or they) left
@@ -842,7 +847,7 @@ impl QueryTab {
             // No Always allow (board AC): the user's commits follow the
             // Autocommit tick; an agent's follow its allowed writes.
             let summary = if empty || aborted { pending.empty_summary(&label) } else { pending.summary(&label) };
-            (pending.id(), summary, pending.remaining(Instant::now()), t.is_busy(id), empty, aborted)
+            (pending.id(), summary, pending.remaining(Instant::now()), profile.auto_rollback, t.is_busy(id), empty, aborted)
         };
         // "Not committed yet." heads a bar with writes; one without says
         // only what it is.
@@ -856,72 +861,27 @@ impl QueryTab {
         // An agent waiting on it (its lock wait, board LK): the bar names
         // it and its step, in bold, instead.
         let waiting = self.commit_waiter.as_ref().map(|(agent, step)| commit_wait_text(agent, step.as_deref(), aborted));
-        let (head, line) = match &waiting {
-            Some(text) => (text.as_str(), text.clone()),
-            None => (head, if head.is_empty() { summary.clone() } else { format!("{head} {summary}") }),
+        // The waiting words are the whole bar, in bold.
+        let (head, body) = match waiting {
+            Some(text) => (text, String::new()),
+            None => (head.to_string(), summary),
         };
-        let theme = cx.theme().clone();
         let rollback = transactions.clone();
-        let commit = transactions.clone();
-        Some(
-            div()
-                .id("commit-strip")
-                .test_support()
-                .role(gpui_kit::Role::Alert)
-                .aria_label(SharedString::from(line.clone()))
-                .flex_none()
-                .w_full()
-                .text_color(theme.foreground)
-                .child(Band::sub_header("commit-strip-band").tone(jnana_ui::Tone::Warning)
-                .child(
-                    h_flex()
-                        .min_w_0()
-                        .gap_2()
-                        .child(Icon::new(AppIcon::Warning).small().text_color(theme.warning))
-                        .child(
-                            div()
-                                .min_w_0()
-                                .truncate()
-                                .child(gpui_kit::StyledText::new(SharedString::from(line)).with_highlights([(
-                                    0..head.len(),
-                                    gpui_kit::HighlightStyle { font_weight: Some(FontWeight::SEMIBOLD), ..Default::default() },
-                                )])),
-                        ),
-                )
-                .child(
-                    h_flex()
-                        .flex_none()
-                        .gap_1p5()
-                        .child(
-                            Button::new("commit-strip-rollback")
-                                // Aborted: Roll back is the only way on.
-                                .when(aborted, |b| b.primary())
-                                .when(!aborted, |b| b.outline())
-                                .small()
-                                .label("Roll back")
-                                .disabled(busy)
-                                .on_click(move |_, _, cx| rollback.update(cx, |t, cx| t.rollback(id, txn_id, cx))),
-                        )
-                        // An aborted transaction can't commit (PostgreSQL
-                        // would roll it back anyway): no Commit.
-                        .when(!aborted, |row| {
-                            row.child(
-                                txn::commit_button("commit-strip-commit")
-                                    .disabled(busy)
-                                    .on_click(move |_, _, cx| commit.update(cx, |t, cx| t.commit(id, txn_id, cx))),
-                            )
-                        }),
-                )
-                .child(div().flex_1())
-                .child(
-                    div()
-                        .id("commit-countdown")
-                        .flex_none()
-                        .text_color(theme.muted_foreground)
-                        .children(remaining.map(|left| SharedString::from(txn::countdown_label(left)))),
-                ))
-                .into_any_element(),
-        )
+        let mut bar = CommitBar::new("commit-strip", head, body)
+            .left(remaining)
+            .busy(busy)
+            .on_roll_back(move |_, _, cx| rollback.update(cx, |t, cx| t.rollback(id, txn_id, cx)));
+        // An aborted transaction can't commit (PostgreSQL would roll it back
+        // anyway): no Commit, so nothing to keep open either.
+        if !aborted {
+            let commit = transactions.clone();
+            bar = bar.on_commit(move |_, _, cx| commit.update(cx, |t, cx| t.commit(id, txn_id, cx)));
+        }
+        if let Some(limit) = limit {
+            let keep = transactions.clone();
+            bar = bar.keeps(limit, move |_, _, cx| keep.update(cx, |t, cx| t.keep_open(id, txn_id, cx)));
+        }
+        Some(bar.into_any_element())
     }
 
     // The muted "Transaction open" line that sat under Messages is gone
@@ -972,13 +932,9 @@ impl QueryTab {
                                     .small()
                                     .label("Show in Activity")
                                     .on_click(cx.listener(|this, _, _, cx| {
-                                        // Activity is the docked panel now
-                                        // (phase 23), so the button opens it
-                                        // rather than a destination that is
-                                        // gone: the transaction's statements
-                                        // are the rows it was always after.
-                                        this.open_docked(cx);
-                                        cx.notify();
+                                        // The transaction's statements are
+                                        // blocks in this tab's Activity.
+                                        this.front_activity(cx);
                                     })),
                             )
                         })

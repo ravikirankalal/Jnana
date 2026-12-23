@@ -8,7 +8,7 @@ use jnana_terminal::TerminalTab;
 use serde_json::Value;
 
 use super::errors::AgentError;
-use super::{ClientId, GlobalHub, Hub, reconnect, tools};
+use super::{ClientId, GlobalHub, Hub, reconnect, session_state, tools};
 
 /// For the headless tests (QA D-A): an agent session `name` holding
 /// `connection`, with the hub (made as `start` makes it, without the
@@ -97,10 +97,29 @@ pub fn register_name_for_test(name: &str, cx: &mut App) {
 }
 
 /// For the headless tests (the stuck-terminal fix): what a call that runs
-/// `sql` in `tab` answers at once on a lost or connecting terminal.
+/// `sql` in `tab` answers at once on a terminal it can't run in.
 #[doc(hidden)]
 pub fn not_connected_for_test(tab: &Entity<TerminalTab>, sql: &str, cx: &App) -> Option<Value> {
-    tools::not_connected_answer(tab, sql, cx)
+    tools::not_connected_answer(tab, sql, cx).or_else(|| session_state::closed_terminal_answer(tab, sql, cx))
+}
+
+/// The same for a query file's or table tab's run.
+#[doc(hidden)]
+pub fn tab_not_connected_for_test(tab: &Entity<jnana_query::QueryTab>, cx: &App) -> Option<Value> {
+    session_state::tab_not_connected(tab, serde_json::json!([{ "sql": "select 1" }]), cx)
+}
+
+/// The `connection_state` and `transaction` an answer about terminal `tab`
+/// carries.
+#[doc(hidden)]
+pub fn run_state_for_test(tab: &Entity<TerminalTab>, cx: &App) -> (Value, Value) {
+    (session_state::terminal_state(tab, cx), session_state::terminal_transaction(tab, cx))
+}
+
+/// The `app_state` of the first answer of [`hold_for_test`]'s agent.
+#[doc(hidden)]
+pub fn app_state_for_test(workspace: Entity<crate::Workspace>, cx: &mut App) -> Value {
+    session_state::app_state(TEST_CLIENT, false, Some(workspace), None, cx)
 }
 
 /// For the headless tests (QA round 2, item 5): Jnana commits by itself

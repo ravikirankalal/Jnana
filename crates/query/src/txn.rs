@@ -28,7 +28,7 @@ use std::time::{Duration, Instant};
 use gpui_kit::base::TestSupportExt as _;
 use gpui_kit::component::button::{Button, ButtonVariants as _};
 use gpui_kit::component::dialog::DialogFooter;
-use gpui_kit::component::{ActiveTheme as _, Sizable as _, WindowExt as _, v_flex};
+use gpui_kit::component::{ActiveTheme as _, WindowExt as _, v_flex};
 use gpui_kit::{
     App, AppContext as _, Context, Entity, EntityId, EventEmitter, FocusHandle, Global, InteractiveElement as _,
     ParentElement as _, StatefulInteractiveElement as _,
@@ -41,8 +41,7 @@ use jnana_db::{ConnectionProfile, Engine, RollbackCause, TxnError, TxnId, TxnInf
 /// parser couldn't count (14n); the terminal's `prompt::NOT_COUNTED`.
 pub const NOT_COUNTED: &str = "writes not counted";
 
-/// Whether runs on `profile` wait for Commit: Production always does, and
-/// any connection with "Confirm commits" on.
+/// Whether runs on `profile` wait for Commit: every connection does.
 pub fn confirms_commits(profile: &ConnectionProfile) -> bool {
     profile.confirms_commits()
 }
@@ -212,7 +211,7 @@ impl<T: TxnView> OpenTxn<T> {
             return format!("An error ended this transaction’s work in {connection}. Roll back to go on.");
         }
         let why = if self.info.opened_by_jnana() {
-            " Jnana began it because Autocommit is off here, for a statement it couldn’t tell was a read."
+            " Jnana began it because every edit waits for COMMIT, and it couldn’t tell this statement was a read."
         } else {
             ""
         };
@@ -310,11 +309,6 @@ pub fn countdown(d: Duration) -> String {
     format!("{}:{:02}", secs / 60, secs % 60)
 }
 
-/// "Rolls back in 4:32 if left open".
-pub fn countdown_label(d: Duration) -> String {
-    format!("Rolls back in {} if left open", countdown(d))
-}
-
 /// How a transaction ended, as the session published it.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Ended {
@@ -388,7 +382,9 @@ impl<T: TxnView> Book<T> {
 
     /// The connections whose strip shows a countdown.
     pub fn counting_down(&self) -> Vec<SessionKey> {
-        self.open.iter().filter(|(_, p)| p.waits_for_commit() && p.info.deadline().is_some()).map(|(id, _)| *id).collect()
+        // Every open transaction with a deadline: the bar shows for each,
+        // writes or not, and its clock must not stand still.
+        self.open.iter().filter(|(_, p)| p.info.deadline().is_some()).map(|(id, _)| *id).collect()
     }
 
     /// The session's open transaction now (`State`): `None` when it has none.
@@ -619,6 +615,11 @@ impl Transactions {
         self.busy.contains_key(&connection)
     }
 
+    /// Whether any connection's commit or rollback is in flight.
+    pub fn any_busy(&self) -> bool {
+        !self.busy.is_empty()
+    }
+
     /// Follows Connections' projection of each session: the only way
     /// transaction state enters the UI.
     fn on_connections_event(&mut self, connections: &Entity<ConnectionRegistry>, event: &RegistryEvent, cx: &mut Context<Self>) {
@@ -723,6 +724,18 @@ impl Transactions {
     /// Rolls back `txn`, the transaction on screen.
     pub fn rollback(&mut self, connection: SessionKey, txn: TxnId, cx: &mut Context<Self>) {
         self.finish(connection, txn, false, cx);
+    }
+
+    /// Starts `txn`'s automatic-rollback countdown again; nothing is sent.
+    /// The clock changes only when the session publishes the new deadline,
+    /// so a press that came too late changes nothing on screen.
+    pub fn keep_open(&mut self, connection: SessionKey, txn: TxnId, cx: &mut Context<Self>) {
+        if self.busy.contains_key(&connection) {
+            return;
+        }
+        if let Some(session) = ConnectionRegistry::global(cx).read(cx).user_session(connection) {
+            session.keep_open(txn);
+        }
     }
 
     /// Asks the session to commit or roll back `txn`. The projection changes
@@ -1100,11 +1113,6 @@ pub fn confirm_implicit_commit_or_cancel(
     });
 }
 
-/// The strip's Commit button and the guard's: warning filled, small.
-pub(crate) fn commit_button(id: &'static str) -> Button {
-    Button::new(id).warning().small().label("Commit")
-}
-
 
 // ---------------------------------------------------------------------------
 // What the shell asks of transactions (phase 4 step 7.3: it holds no logic)
@@ -1324,7 +1332,7 @@ mod tests {
         book.set(CONN, Some(&txn(1, &[("UPDATE t SET a = 1", 1)])), false);
         assert!(book.open(CONN).is_some(), "the user's BEGIN is still an open transaction");
         assert!(book.pending(CONN).is_none());
-        assert!(book.counting_down().is_empty(), "no countdown to repaint");
+        assert_eq!(book.counting_down(), vec![CONN], "its bar still shows a clock to repaint");
         // Its writes still show a Commit bar in the query tab (P0, Oracle
         // retest): the user can always end it.
         assert!(book.open(CONN).is_some_and(|p| p.has_writes() && !p.confirms()));
@@ -1466,7 +1474,6 @@ mod tests {
     fn the_countdown_reads_minutes_and_seconds() {
         assert_eq!(countdown(Duration::from_secs(272)), "4:32");
         assert_eq!(countdown(Duration::from_secs(5)), "0:05");
-        assert_eq!(countdown_label(Duration::from_secs(300)), "Rolls back in 5:00 if left open");
     }
 
     #[test]
@@ -1493,11 +1500,8 @@ mod tests {
     fn production_confirms_commits() {
         let mut p = ConnectionProfile::new(Engine::Postgres);
         p.name = "nfs-prod".into();
-        assert!(!confirms_commits(&p));
+        assert!(confirms_commits(&p), "every connection does");
         assert_eq!(connection_label(&p), "nfs-prod");
-        p.confirm_commits = true;
-        assert!(confirms_commits(&p));
-        p.confirm_commits = false;
         p.environment = Some(Environment::Production);
         assert!(confirms_commits(&p));
         assert_eq!(connection_label(&p), "nfs-prod (Production)");

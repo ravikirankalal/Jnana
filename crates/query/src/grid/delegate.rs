@@ -9,6 +9,27 @@
 
 use super::*;
 
+#[cfg(test)]
+thread_local! {
+    static PARTS: std::cell::Cell<[usize; 3]> = const { std::cell::Cell::new([0; 3]) };
+}
+
+/// Rows, cells and column headers built by grids on this test's thread, the
+/// table's own extra builds of a row to measure it included.
+#[cfg(test)]
+pub(crate) fn drawn_parts() -> [usize; 3] {
+    PARTS.with(std::cell::Cell::get)
+}
+
+#[cfg(test)]
+fn count(part: usize) {
+    PARTS.with(|p| {
+        let mut parts = p.get();
+        parts[part] += 1;
+        p.set(parts);
+    });
+}
+
 impl TableDelegate for ResultsGrid {
     fn columns_count(&self, _: &App) -> usize {
         self.view.len() + self.lead()
@@ -123,6 +144,8 @@ impl TableDelegate for ResultsGrid {
     }
 
     fn render_th(&mut self, col_ix: usize, window: &mut Window, cx: &mut Context<TableState<Self>>) -> impl IntoElement {
+        #[cfg(test)]
+        count(2);
         if self.marks.is_some()
             && let Some(c) = self.data_col(col_ix)
         {
@@ -185,51 +208,68 @@ impl TableDelegate for ResultsGrid {
         // Shown on a pinned column only: click to unpin (Pin column is in the
         // column and cell menus).
         let pin_tip = "Unpin column";
-        let pin_button = pinned.then(|| div()
-            .id(("pin-column", c))
-            .flex_none()
-            .role(gpui_kit::Role::Button)
-            .aria_label(SharedString::from(format!("{pin_tip} {}", col.name)))
-            .text_color(theme.muted_foreground)
-            .hover(|s| s.text_color(theme.foreground))
-            .tooltip(move |window, cx| Tooltip::new(pin_tip).build(window, cx))
-            .on_click(cx.listener(move |table, _, _, cx| {
-                cx.stop_propagation();
-                Self::change_pins(table, cx, |grid| grid.toggle_pin(c));
-            }))
-            .child(Icon::new(AppIcon::Pin).xsmall()));
+        let live = self.live;
+        let pin_button = pinned.then(|| {
+            let mark = div().flex_none().text_color(theme.muted_foreground).child(Icon::new(AppIcon::Pin).xsmall());
+            if !live {
+                return mark.into_any_element();
+            }
+            mark.id(("pin-column", c))
+                .role(gpui_kit::Role::Button)
+                .aria_label(SharedString::from(format!("{pin_tip} {}", col.name)))
+                .hover(|s| s.text_color(theme.foreground))
+                .tooltip(move |window, cx| Tooltip::new(pin_tip).build(window, cx))
+                .on_click(cx.listener(move |table, _, _, cx| {
+                    cx.stop_propagation();
+                    Self::change_pins(table, cx, |grid| grid.toggle_pin(c));
+                }))
+                .into_any_element()
+        });
         let table = cx.entity().downgrade();
         let hidden = self.hidden.len();
         let name_text = col.name.clone();
-        // The ⌄ menu: shown while the header is hovered.
-        let menu_table = table.clone();
-        let menu_name = name_text.clone();
-        let menu_button = div()
-            .flex_none()
-            // The header sorts on click; the menu button must not.
-            .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
-            .child(
-                jnana_ui::IconButton::new(format!("column-menu-{c}"), AppIcon::Expanded, format!("Column menu for {}", col.name))
-                    .reveal_on_hover(group.clone())
-                    .dropdown_menu(move |menu, _, cx| {
-                        Self::column_menu(menu, menu_table.clone(), c, menu_name.clone(), hidden, pinned, cx)
-                    }),
-            );
-        let name = h_flex()
-            .gap_1()
+        // The ⌄ menu: shown over the end of the name's row while the header
+        // is hovered, so it takes no room of the column's.
+        let (head, hovered) = (theme.table_head, group.clone());
+        // It reaches into the cell's pad, so the middle of the narrowest
+        // header still sorts.
+        let pad = self.row_size().table_cell_padding();
+        let menu_button = self.live.then(|| {
+            let menu_table = table.clone();
+            let menu_name = name_text.clone();
+            let held = self.menu_focus.clone();
+            div()
+                .absolute()
+                .top_0()
+                .right(-pad.right)
+                .group_hover(hovered, move |this| this.bg(head))
+                // The header sorts on click; the menu button must not.
+                .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
+                .child(
+                    jnana_ui::IconButton::new(format!("column-menu-{c}"), AppIcon::Expanded, format!("Column menu for {}", col.name))
+                        .reveal_on_hover(group.clone())
+                        .dropdown_menu(move |menu, _, cx| {
+                            *held.borrow_mut() = Some(menu.focus_handle(cx));
+                            Self::column_menu(menu, menu_table.clone(), c, menu_name.clone(), hidden, pinned, cx)
+                        }),
+                )
+        });
+        let held = self.menu_focus.clone();
+        let words = div()
+            .id(("column-name", c))
+            .test_support()
             .min_w_0()
-            .flex_1()
-            .when(col.kind.right_aligned(), |this| this.justify_end())
-            .child(
-                div()
-                    .text_size(rems(COMPACT_TEXT))
-                    .font_weight(FontWeight::SEMIBOLD)
-                    .when(sorted.is_some(), |this| this.text_color(theme.primary))
-                    .truncate()
-                    .child(SharedString::from(col.name.clone())),
-            )
-            .children(sort_icon)
-            .children(pin_button);
+            .text_size(rems(COMPACT_TEXT))
+            .font_weight(FontWeight::SEMIBOLD)
+            .when(sorted.is_some(), |this| this.text_color(theme.primary))
+            .truncate()
+            .child(SharedString::from(col.name.clone()));
+        // The sort and pin marks sit on the name's inner side, so a
+        // right-aligned name stays on its values' right edge.
+        let name = h_flex().gap_1().min_w_0().flex_1().map(|this| match col.kind.right_aligned() {
+            true => this.justify_end().children(sort_icon).children(pin_button).child(words),
+            false => this.child(words).children(sort_icon).children(pin_button),
+        });
         v_flex()
             .id(("sort-header", c))
             .test_support()
@@ -246,11 +286,13 @@ impl TableDelegate for ResultsGrid {
                 }
                 cx.notify();
             }))
-            .when(!show_types, |this| this.tooltip(move |window, cx| Tooltip::new(type_tip.clone()).build(window, cx)))
+            .when(live && !show_types, |this| this.tooltip(move |window, cx| Tooltip::new(type_tip.clone()).build(window, cx)))
+            // Kept while plain too: a right-click must open it the first time.
             .context_menu(move |menu, _, cx| {
+                *held.borrow_mut() = Some(menu.focus_handle(cx));
                 Self::column_menu(menu, table.clone(), c, name_text.clone(), hidden, pinned, cx)
             })
-            .child(h_flex().w_full().min_w_0().gap_1().child(name).child(menu_button))
+            .child(h_flex().relative().w_full().min_w_0().child(name).children(menu_button))
             .map(|this| {
                 if show_types {
                     this.child(
@@ -271,11 +313,18 @@ impl TableDelegate for ResultsGrid {
     }
 
     fn render_td(&mut self, row_ix: usize, col_ix: usize, _: &mut Window, cx: &mut Context<TableState<Self>>) -> impl IntoElement {
-        let theme = cx.theme().clone();
+        #[cfg(test)]
+        count(1);
+        // Only what a cell is drawn with: the theme itself is many KB, and
+        // this runs for every cell.
+        let (mono, face, muted, success, primary, warning) = {
+            let theme = cx.theme();
+            (theme.mono_font_family.clone(), theme.font_family.clone(), theme.muted_foreground, theme.success, theme.primary, theme.warning)
+        };
         let data_row = self.order.get(row_ix).copied();
         let new_ix = row_ix.checked_sub(self.order.len());
         // The cell's own padding, for layers that fill the whole cell.
-        let pad = gpui_kit::component::Size::Small.table_cell_padding();
+        let pad = self.row_size().table_cell_padding();
         if col_ix == 0 {
             return h_flex()
                 .w_full()
@@ -283,10 +332,10 @@ impl TableDelegate for ResultsGrid {
                 .items_center()
                 .justify_end()
                 .text_xs()
-                .font_family(theme.mono_font_family.clone())
+                .font_family(mono.clone())
                 .map(|this| match data_row {
-                    Some(_) => this.text_color(theme.muted_foreground).child(SharedString::from((row_ix + 1).to_string())),
-                    None => this.text_color(theme.success).child("+"),
+                    Some(_) => this.text_color(muted).child(SharedString::from((row_ix + 1).to_string())),
+                    None => this.text_color(success).child("+"),
                 })
                 .into_any_element();
         }
@@ -343,11 +392,12 @@ impl TableDelegate for ResultsGrid {
                         Input::new(&input)
                             .xsmall()
                             .w_full()
-                            .h(rems(1.6))
-                            .border_color(theme.primary)
+                            // Inside a compact row, under its hairline.
+                            .h(rems(if self.row_size() == COMPACT_ROW { 4. / 3. } else { 1.6 }))
+                            .border_color(primary)
                             .aria_label(SharedString::from(format!("Edit {}", self.columns[c].name)))
                             .when(self.right_aligned(kind), |i| i.text_right())
-                            .font_family(theme.mono_font_family.clone()),
+                            .font_family(mono.clone()),
                     )
                     .into_any_element();
             }
@@ -380,11 +430,11 @@ impl TableDelegate for ResultsGrid {
         // An agent's pending value (17l): the agent's tint and its 2 px bar.
         let by_agent = edited && data_row.is_some_and(|r| self.agent_cells.contains(&(r, c)));
         let tint = if hit {
-            Some(theme.warning.opacity(if current { 0.5 } else { 0.24 }))
+            Some(warning.opacity(if current { 0.5 } else { 0.24 }))
         } else if by_agent {
             Some(Tone::Agent.tint(cx))
         } else if edited {
-            Some(theme.warning.opacity(0.16))
+            Some(warning.opacity(0.16))
         } else {
             None
         };
@@ -399,18 +449,18 @@ impl TableDelegate for ResultsGrid {
             })
             .children(agent_bar)
             .when(self.right_aligned(kind), |this| this.justify_end())
-            .when(self.mono(kind), |this| this.font_family(theme.mono_font_family.clone()).text_size(rems(COMPACT_TEXT)))
-            .when(deleted, |this| this.line_through().text_color(theme.muted_foreground));
+            .when(self.mono(kind), |this| this.font_family(mono.clone()).text_size(rems(COMPACT_TEXT)))
+            .when(deleted, |this| this.line_through().text_color(muted));
         match shown {
             Shown::Default => cell
                 .italic()
-                .font_family(theme.font_family.clone())
-                .text_color(theme.muted_foreground)
+                .font_family(face)
+                .text_color(muted)
                 .child("default")
                 .into_any_element(),
             Shown::Value(None) => cell
                 .italic()
-                .text_color(theme.muted_foreground)
+                .text_color(muted)
                 .child("NULL")
                 .into_any_element(),
             Shown::Value(Some(v)) => {
@@ -428,6 +478,8 @@ impl TableDelegate for ResultsGrid {
     /// multi-row selection before the table handles it (in the capture
     /// phase, so no cell can stop it).
     fn render_tr(&mut self, row_ix: usize, _: &mut Window, cx: &mut Context<TableState<Self>>) -> Stateful<Div> {
+        #[cfg(test)]
+        count(0);
         let theme = cx.theme();
         let picked = self.is_picked(row_ix);
         let data_row = self.order.get(row_ix).copied();
@@ -447,8 +499,11 @@ impl TableDelegate for ResultsGrid {
         let bar = marked.then(|| agent_bar(cx));
         // A grouped view: double-clicking a group shows its rows (Q22-4).
         let group = self.marks.as_ref().and_then(|m| m.group).zip(data_row);
+        let compact = self.row_size() == COMPACT_ROW;
         div()
             .id(("row", row_ix))
+            // The kit's custom size sets no text size of its own.
+            .when(compact, |this| this.text_xs())
             .when_some(group, |this, (c, r)| {
                 this.on_click(cx.listener(move |table, e: &gpui_kit::ClickEvent, window, cx| {
                     if e.click_count() != 2 {

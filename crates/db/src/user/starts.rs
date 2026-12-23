@@ -98,7 +98,8 @@ impl UserSession {
         let script = script.to_string();
         let (agent, tab) = (req.agent.clone(), req.tab);
         self.start_owned(move |s| async move {
-            crate::as_run_of(agent, tab, UNRECORDED.scope((), s.stream_as(gate::Source::Generated, &script, row_limit, req, tx))).await
+            let run = UNRECORDED.scope((), s.stream_as(gate::Source::Generated, &script, row_limit, req, tx));
+            crate::as_run_of(agent, tab, run).await
         })
     }
 
@@ -209,7 +210,8 @@ impl UserSession {
         let script = script.to_string();
         let (agent, tab) = (req.agent.clone(), req.tab);
         self.start_owned(move |s| async move {
-            crate::as_run_of(agent, tab, UNRECORDED.scope((), s.script_as(gate::Source::Generated, &script, row_limit, req))).await
+            let run = UNRECORDED.scope((), s.script_as(gate::Source::Generated, &script, row_limit, req));
+            crate::as_run_of(agent, tab, run).await
         })
     }
 

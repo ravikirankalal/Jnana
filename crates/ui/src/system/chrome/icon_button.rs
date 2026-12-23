@@ -32,6 +32,8 @@
 //!   one (Find local databases on a first run);
 //! - `badge`: a short word of news after the label ("2 changed"), in the
 //!   warning tone;
+//! - `under_way`: a short progress bar after the words of a labelled button
+//!   (an update downloading): a share done, or sliding when unknown;
 //! - `pressed` also tells assistive technology that the button is a toggle
 //!   (Word wrap on or off), unless the button opens a menu or reports
 //!   `expanded`, where pressed only means "open".
@@ -49,8 +51,8 @@ use gpui_kit::{
     SharedString, StatefulInteractiveElement as _, Styled as _, Task, Window, div, prelude::FluentBuilder as _, rems,
 };
 
-use crate::system::{CountBadge, OnClick, RevealLabel, Tone, words};
-use crate::AppIcon;
+use crate::system::{CountBadge, OnClick, ProgressBar, RevealLabel, Tone, words};
+use crate::{AppIcon, BrandMark};
 
 /// Where the button sits; each fixes its variant and size.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -115,11 +117,14 @@ pub struct IconButton {
     keep_focus: bool,
     outlined: bool,
     badge: Option<SharedString>,
+    under_way: Option<Option<f32>>,
     /// `pressed` was called (not the popover's `selected`): the button is a
     /// toggle and says so.
     toggle: bool,
     /// The bar-end role: never slides its label out.
     fixed: bool,
+    /// Drawn in place of the icon (the rail only).
+    mark: Option<BrandMark>,
 }
 
 impl IconButton {
@@ -152,8 +157,10 @@ impl IconButton {
             keep_focus: false,
             outlined: false,
             badge: None,
+            under_way: None,
             toggle: false,
             fixed: false,
+            mark: None,
         }
     }
 
@@ -168,6 +175,12 @@ impl IconButton {
     /// `pressed` marks the view that is shown.
     pub fn in_rail(id: impl Into<SharedString>, icon: AppIcon, label: impl Into<SharedString>) -> Self {
         Self { role: Role::Rail, ..Self::new(id, icon, label) }
+    }
+
+    /// The rail button that holds the Jnana mark itself in place of an icon
+    /// (About Jnana, first in the rail): the same 36 px square.
+    pub fn brand_in_rail(id: impl Into<SharedString>, label: impl Into<SharedString>, mark: BrandMark) -> Self {
+        Self { mark: Some(mark), ..Self::in_rail(id, AppIcon::Brand, label) }
     }
 
     /// Shown only while the row that holds it is hovered (the row's
@@ -351,6 +364,14 @@ impl IconButton {
     /// tone. For the inline and labelled roles.
     pub fn badge(mut self, text: impl Into<SharedString>) -> Self {
         self.badge = Some(text.into());
+        self
+    }
+
+    /// What it stands for is under way: a short bar after the words, filled
+    /// to `fraction` (0 to 1), or sliding when that is unknown. For the
+    /// labelled role.
+    pub fn under_way(mut self, fraction: Option<f32>) -> Self {
+        self.under_way = Some(fraction);
         self
     }
 
@@ -549,8 +570,14 @@ impl RenderOnce for IconButton {
         // only when it means something (the kit's own ink otherwise).
         let tinted = matches!(role, Role::Inline | Role::Header) || self.tone != Tone::Normal;
         let icon = Icon::new(self.icon).when(tinted, |i| i.text_color(self.tone.fg(cx))).when(role == Role::Rail, |i| i.size(crate::RAIL_ICON));
-        let button = Button::new(id.clone())
-            .icon(icon)
+        let button = Button::new(id.clone());
+        let button = match self.mark {
+            // Without the padding the kit gives a button with children: it
+            // clips what doesn't fit, so a mark wider than the rest lost its sides.
+            Some(mark) => button.px_0().child(mark),
+            None => button.icon(icon),
+        };
+        let button = button
             .accessibility_label(name)
             .selected(pressed)
             .disabled(!enabled)
@@ -590,6 +617,17 @@ impl RenderOnce for IconButton {
             Some(text) => {
                 let news = words(text).id(SharedString::from(format!("{id}-badge"))).text_xs().text_color(Tone::Warning.fg(cx));
                 button.child(news)
+            }
+            None => button,
+        };
+        let button = match self.under_way.filter(|_| role == Role::Labelled) {
+            Some(fraction) => {
+                let bar = ProgressBar::new(SharedString::from(format!("{id}-bar")), self.label.clone());
+                let bar = match fraction {
+                    Some(fraction) => bar.value(fraction),
+                    None => bar,
+                };
+                button.child(div().flex_none().w(rems(48. / 15.)).child(bar))
             }
             None => button,
         };
@@ -797,6 +835,32 @@ mod tests {
         assert_eq!(clicks.get(), 1);
     }
 
+    /// The mark in the rail is whole at every size: the Button's own side
+    /// padding would leave it a narrower box that cuts its sides off. The
+    /// mark's edge strips are visible only where nothing cuts them.
+    #[gpui_kit::test]
+    fn the_mark_in_the_rail_is_not_cut_at_the_sides(cx: &mut TestAppContext) {
+        let window = harness::mount(cx, |_, _| {
+            gpui_kit::div()
+                .children([24., 28., 32.].map(|h| {
+                    IconButton::brand_in_rail(format!("about-{h}"), "About Jnana", BrandMark::new(format!("mark-{h}"), gpui_kit::px(h)))
+                }))
+                .into_any_element()
+        });
+        harness::look(cx, window, |window, _| {
+            for h in [24., 28., 32.] {
+                let button = window.find(SharedString::from(format!("about-{h}"))).bounds();
+                assert_eq!((button.size.width, button.size.height), (gpui_kit::px(36.), gpui_kit::px(36.)));
+                let mark = window.find(SharedString::from(format!("mark-{h}"))).bounds();
+                eprintln!("{h}: mark laid out {:?}", mark.size);
+                assert_eq!(mark.size.height, gpui_kit::px(h));
+                for side in ["left", "right"] {
+                    assert!(window.find(SharedString::from(format!("mark-{h}-{side}-edge"))).visible(), "{h}: the {side} edge is cut off");
+                }
+            }
+        });
+    }
+
     /// An inline button can open a menu and tell its owner when it opens.
     #[gpui_kit::test]
     fn an_inline_button_opens_its_menu_and_says_so(cx: &mut TestAppContext) {
@@ -925,6 +989,25 @@ mod tests {
     /// The labelled role's extras: a badge after the words stays inside the
     /// button, an outlined one and one the Tab key passes by are still
     /// clickable, and the badge's words are in the tree.
+    #[gpui_kit::test]
+    fn work_under_way_draws_a_bar_inside_the_labelled_button(cx: &mut TestAppContext) {
+        let window = harness::mount_sized(cx, 520., 200., |_, _| {
+            gpui_kit::component::h_flex()
+                .child(IconButton::labelled("get", AppIcon::Refresh, "Downloading 40%").under_way(Some(0.4)))
+                .child(IconButton::labelled("check", AppIcon::Refresh, "Checking update").under_way(None))
+                .into_any_element()
+        });
+        harness::look(cx, window, |window, _| {
+            for (id, words) in [("get", "Downloading 40%"), ("check", "Checking update")] {
+                let button = window.find(id).bounds();
+                let bar = window.find(SharedString::from(format!("{id}-bar")));
+                assert_eq!(bar.label(), Some(words));
+                let bar = bar.bounds();
+                assert!(bar.size.width > gpui_kit::px(0.) && bar.left() >= button.left() && bar.right() <= button.right(), "{bar:?} in {button:?}");
+            }
+        });
+    }
+
     #[gpui_kit::test]
     fn a_labelled_button_can_carry_a_badge_and_be_outlined(cx: &mut TestAppContext) {
         let clicks = Rc::new(Cell::new(0));

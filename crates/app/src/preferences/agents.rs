@@ -10,7 +10,7 @@
 //! - Code runs: the four limits with Reset, and Saved code with Clear….
 //!
 //! No Always allow of the user's own anywhere: Jnana never asks the user
-//! Allow; their commits follow the Autocommit tick.
+//! Allow; every write waits for their Commit.
 
 use gpui_kit::component::{
     ActiveTheme as _, Disableable as _, Sizable as _,

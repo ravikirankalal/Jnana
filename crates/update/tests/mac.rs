@@ -85,13 +85,14 @@ fn a_signed_bundle_replaces_the_installed_one_and_opens() {
         version: Version::parse("0.1.0-alpha.2").unwrap(),
         page: String::new(),
         zip_url: "zip".into(),
+        zip_size: None,
         manifest_url: "manifest".into(),
         signature_url: "sig".into(),
     };
 
     let system = LocalFiles(served);
     let key: [u8; 32] = pair.public_key().as_ref().try_into().unwrap();
-    let staged = stage(&system, &key, &release, "arm64", &root.join("updates")).unwrap();
+    let staged = stage(&system, &key, &release, "arm64", &root.join("updates"), &|| {}).unwrap();
     let found = locate(&app.join("Contents/MacOS/Jnana")).unwrap();
     install(&system, &staged, &found).unwrap();
     MacSystem.verify_signature(&app).unwrap();

@@ -77,6 +77,11 @@ pub enum Input {
     Ping { alive: bool, rtt: Option<Duration>, epoch: Epoch },
     /// Once a second, from the upkeep task.
     Tick,
+    /// The user asked to keep `txn` open: its countdown starts again and
+    /// nothing is sent. [`Output::TxnGone`] when there is nothing to keep
+    /// (it ended, a commit or rollback is on its way, it failed, or the
+    /// link is down).
+    KeepOpen { txn: TxnId },
     /// Session `epoch` is gone (a dead SSH tunnel, a failed statement's
     /// ping), with the statement that was running on it, if any.
     LinkLost { in_flight: Option<InFlight>, epoch: Epoch },
@@ -363,6 +368,16 @@ impl SessionCore {
                 }
                 if announce {
                     out.push(Output::Event(SessionEvent::ReconnectFailed { message }));
+                }
+            }
+            Input::KeepOpen { txn } => {
+                if self.link == Link::Connected
+                    && self.ending.is_none()
+                    && self.txn.as_ref().is_some_and(|t| t.id == txn && !t.writes.aborted)
+                {
+                    self.touch(now, policy);
+                } else {
+                    out.push(Output::TxnGone);
                 }
             }
             Input::Commit { txn } => out.push(self.ask_end(txn, TxnEnd::Commit)),
@@ -1506,6 +1521,34 @@ mod tests {
         assert!(h.core.snapshot().txn.is_none());
         h.advance(LIMIT * 2);
         assert!(h.tick().is_empty());
+    }
+
+    #[test]
+    fn keeping_it_open_restarts_the_countdown_only_while_there_is_one_to_keep() {
+        let mut h = Harness::with(TxnPolicy { auto_rollback: Some(LIMIT), keep_alive: None, ..TxnPolicy::default() });
+        h.user("BEGIN", Engine::Postgres, 0);
+        let id = h.txn().id;
+        h.advance(LIMIT - Duration::from_secs(1));
+        let out = h.apply(Input::KeepOpen { txn: id });
+        assert!(matches!(&out[..], [Output::Event(SessionEvent::State(_))]), "only the new deadline is published: {out:?}");
+        assert_eq!(h.txn().deadline, Some(h.clock.now() + LIMIT), "the whole time again, never added up");
+        h.advance(LIMIT - Duration::from_secs(1));
+        assert!(h.tick().is_empty());
+        // A rollback is on its way.
+        h.advance(Duration::from_secs(1));
+        assert_eq!(h.tick(), [Action::Rollback { txn: id, cause: RollbackCause::Timeout }]);
+        let deadline = h.txn().deadline;
+        assert_eq!(h.apply(Input::KeepOpen { txn: id }), [Output::TxnGone]);
+        assert_eq!(h.txn().deadline, deadline);
+        // It ended.
+        let end = Purpose::End { txn: id, end: TxnEnd::Rollback(RollbackCause::Timeout) };
+        h.run_for("ROLLBACK", Engine::Postgres, Origin::Internal, end, true, 0);
+        assert_eq!(h.apply(Input::KeepOpen { txn: id }), [Output::TxnGone]);
+        // A failed statement aborted it: only Roll back is left.
+        h.user("BEGIN", Engine::Postgres, 0);
+        let failed = h.txn().id;
+        h.checked("SELECT 1/0", Engine::Postgres, false, 0, ServerTxn::Aborted);
+        assert_eq!(h.apply(Input::KeepOpen { txn: failed }), [Output::TxnGone]);
     }
 
     #[test]

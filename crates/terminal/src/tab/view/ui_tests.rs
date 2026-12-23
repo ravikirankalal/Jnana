@@ -10,7 +10,7 @@
 use std::cell::RefCell;
 use std::rc::Rc;
 
-use gpui_kit::test::TestWindowExt as _;
+use gpui_kit::test::{TestQueryExt as _, TestWindowExt as _};
 use gpui_kit::{AppContext as _, Bounds, ElementId, TestAppContext, Window, WindowBounds, WindowOptions, px, size};
 use jnana_connections::ConnectionRegistry;
 use uuid::Uuid;
@@ -54,6 +54,29 @@ fn the_commit_bar_sits_under_the_transactions_last_row() {
     assert_eq!(super::txn_last_block(Some(5), &blocks), Some(5));
     assert_eq!(super::txn_last_block(None, &blocks), Some(5), "no opening row known: the last");
     assert_eq!(super::txn_last_block(Some(4), &[]), None);
+}
+
+/// The Commit card says when the transaction rolls back by itself, and
+/// Roll back no longer carries the time.
+#[gpui_kit::test]
+fn the_commit_card_says_when_the_transaction_rolls_back(cx: &mut TestAppContext) {
+    let (window, tab) = open_tab(cx);
+    cx.update(|cx| {
+        tab.update(cx, |t, cx| {
+            t.simulate_txn_open(true);
+            t.simulate_rollback_in(Some(std::time::Duration::from_secs(252)));
+            t.set_commit_waiter(Some("Qa21Bot".into()), cx);
+        })
+    });
+    cx.run_until_parked();
+    cx.update_window(window, |_, window, cx| {
+        window.render_frame(cx);
+        assert_eq!(window.find("terminal-clock").label(), Some("Rolls back in 4:12"));
+        assert_eq!(window.find("terminal-rollback").label(), Some("Roll back"));
+        assert!(window.try_find("terminal-commit").is_some());
+        assert!(window.try_find("terminal-txn-countdown").is_none(), "said once, on the card");
+    })
+    .expect("the window is open");
 }
 
 fn agent_block(id: u64, step: Option<u32>) -> Block {
@@ -252,7 +275,6 @@ fn the_write_card_waits_alone_and_its_outcome_is_the_block_s_state(cx: &mut Test
             assert!(t.card_waits());
             let a = t.collab.approval.as_ref().expect("its card");
             assert_eq!(a.reason, "The courier confirmed 1042 left");
-            assert_eq!(a.tick, None, "no profile here: no tick, as on Production or read-only");
             assert_eq!(t.card_agent_shown().as_deref(), Some("Qa21Bot"), "the guest's card");
         });
     })
@@ -266,7 +288,6 @@ fn the_write_card_waits_alone_and_its_outcome_is_the_block_s_state(cx: &mut Test
         assert_eq!(t.approval_answer(), Some(ApprovalAnswer::Run));
         assert!(t.collab.approval.is_none() && t.collab.answers.is_empty(), "the card goes and keeps nothing");
         assert!(t.collab.pending_decided.as_deref().is_some_and(|d| d.starts_with("Allowed · ")), "the run's margin will say Allowed");
-        assert_eq!(t.card_autocommit(), None, "no tick, no tick's answer");
     });
     assert!(!drawn(cx, window, "terminal-approval"));
     assert!(drawn(cx, window, "terminal-prompt-line"), "the prompt is back");
@@ -295,29 +316,25 @@ fn the_write_card_waits_alone_and_its_outcome_is_the_block_s_state(cx: &mut Test
     .expect("the test window is open");
 }
 
-/// WC: the tick as it shows at Allow decides that write, and the app
-/// reads it after (card_autocommit); ⌘↵ is Always allow writes.
+/// The card says allowing doesn't commit (no tick: every write waits for
+/// COMMIT); ⌘↵ is Always allow writes.
 #[gpui_kit::test]
-fn the_card_s_tick_decides_the_write_and_cmd_enter_always_allows(cx: &mut TestAppContext) {
+fn the_card_says_the_write_waits_and_cmd_enter_always_allows(cx: &mut TestAppContext) {
     let (window, tab) = open_tab(cx);
     cx.update_window(window, |_, window, cx| {
         tab.update(cx, |t, cx| {
             window.focus(&t.focus, cx);
             t.set_agent(jnana_db::AgentSession { name: "Claude Code".into(), read_only: false, ask_writes: true }, cx);
             t.ask_approval("delete from t where id = 9;", "r", None, ApprovalKind::Real { commits: false }, None, None, window, cx).expect("the card waits");
-            // As if the connection showed a tick, started on; the user unticks it.
-            t.collab.approval.as_mut().expect("its card").tick = Some(true);
-            t.set_card_tick(false, cx);
         });
         window.render_frame(cx);
+        assert_eq!(window.find("approval-commit-words").label(), Some("Allow runs it. It commits when Claude Code sends COMMIT."));
         window.dispatch_action(Box::new(crate::CardAlwaysAllow), cx);
     })
     .expect("the test window is open");
     cx.run_until_parked();
     tab.read_with(cx, |t, _| {
         assert!(matches!(t.approval_answer(), Some(ApprovalAnswer::RunAlways(_))), "⌘↵: Always allow writes");
-        assert_eq!(t.card_autocommit(), Some(false), "what the tick showed");
-        assert_eq!(t.collab.tick_for_next_run, Some(false), "and the allowed run takes it");
         assert!(t.collab.pending_decided.as_deref().is_some_and(|d| d.starts_with("Always allowed · ")));
     });
 }
@@ -720,6 +737,157 @@ fn a_result_of_over_ten_rows_always_has_its_show_all_button(cx: &mut TestAppCont
         assert_eq!(t.rows_hidden(&t.blocks[0]), None);
         assert!(t.rows_drawn(long) >= 25, "expanded: all 25 rows are drawn");
     });
+}
+
+/// Board `result-collapse`: an opened result folds back from its foot (its
+/// head comes to the top) and from its bar (nothing scrolls); the "Show all"
+/// line takes the focus and Enter opens it again. A short result has neither
+/// line. Written, not run.
+#[gpui_kit::test]
+fn an_opened_result_in_the_terminal_folds_back(cx: &mut TestAppContext) {
+    let (window, tab) = open_tab(cx);
+    install_grid(cx);
+    let (target, short) = tab.update(cx, |t, cx| {
+        t.blocks.clear();
+        push_result(t, 25, cx);
+        push_result(t, 100, cx);
+        let target = t.blocks[1].id;
+        push_result(t, 3, cx);
+        let short = t.blocks[2].id;
+        // More than a view after it, so its head can reach the top.
+        for _ in 0..4 {
+            push_result(t, 25, cx);
+        }
+        cx.notify();
+        (target, short)
+    });
+    let draw = |cx: &mut TestAppContext| {
+        for _ in 0..3 {
+            tab.update(cx, |_, cx| cx.notify());
+            cx.run_until_parked();
+            cx.update_window(window, |_, window, cx| {
+                window.render_frame(cx);
+                window.simulate_next_frame(cx);
+            })
+            .expect("the test window is open");
+        }
+    };
+    let part = |name: &str, id: u64| ElementId::from(gpui_kit::SharedString::from(format!("terminal-block-{name}-{id}")));
+    let bar_less = || ElementId::from(gpui_kit::SharedString::from(format!("terminal-block-result-view-{target}-less")));
+    let there = |cx: &mut TestAppContext, id: ElementId| cx.update_window(window, |_, window, _| window.try_find(id).is_some()).expect("the test window is open");
+    let click = |cx: &mut TestAppContext, id: ElementId| {
+        cx.update_window(window, |_, window, cx| {
+            window.render_frame(cx);
+            window.click(id, cx);
+        })
+        .expect("the test window is open");
+        draw(cx);
+    };
+    // Where the block's head is on screen, and the view's top and bottom.
+    let place = |cx: &mut TestAppContext| {
+        tab.read_with(cx, |t, _| {
+            let item = t.block_items.iter().find(|(id, _)| *id == target).expect("the block").1;
+            let (b, view, y) = (t.scroll.bounds_for_item(item).expect("its bounds"), t.scroll.bounds(), t.scroll.offset().y);
+            (b.top() + y, b.bottom() + y, view.top(), view.bottom())
+        })
+    };
+    // The block's head, or its foot, at the view's.
+    let scroll_to = |cx: &mut TestAppContext, foot: bool| {
+        draw(cx);
+        let (head, end, top, bottom) = place(cx);
+        tab.update(cx, |t, cx| {
+            let y = t.scroll.offset().y + if foot { bottom - end } else { top - head };
+            t.scroll.set_offset(gpui_kit::point(px(0.), y));
+            cx.notify();
+        });
+        draw(cx);
+    };
+
+    scroll_to(cx, false);
+    assert!(!there(cx, part("show-less", target)) && !there(cx, bar_less()), "folded: nothing to fold");
+    assert!(!there(cx, part("show-all", short)) && !there(cx, part("show-less", short)), "three rows: neither");
+    click(cx, part("show-all", target));
+    assert!(tab.read_with(cx, |t, _| t.expanded_blocks.contains(&target)));
+
+    // From the foot, with the head above the view.
+    scroll_to(cx, true);
+    let (head, _, top, _) = place(cx);
+    assert!(head < top, "the head is above the view");
+    click(cx, part("show-less", target));
+    let (head, _, top, _) = place(cx);
+    assert!((head - top).abs() <= px(1.), "the head comes to the top: {head:?} {top:?}");
+    tab.read_with(cx, |t, _| {
+        assert!(!t.expanded_blocks.contains(&target));
+        assert_eq!(t.blocks[1].table.as_ref().map(|t| t.rows.len()), Some(100), "no row dropped");
+    });
+    cx.update_window(window, |_, window, cx| {
+        assert!(tab.read(cx).fold_focus.is_focused(window), "the focus is on Show all");
+        window.render_frame(cx);
+        window.press("enter", cx);
+    })
+    .expect("the test window is open");
+    draw(cx);
+    assert!(tab.read_with(cx, |t, _| t.expanded_blocks.contains(&target)), "Enter opens it again");
+
+    // From the bar, nothing scrolls.
+    scroll_to(cx, false);
+    let before = tab.read_with(cx, |t, _| t.scroll.offset().y);
+    click(cx, bar_less());
+    assert!(tab.read_with(cx, |t, _| !t.expanded_blocks.contains(&target)));
+    assert_eq!(tab.read_with(cx, |t, _| t.scroll.offset().y), before, "nothing scrolls");
+
+    // The block's menu offers the one that applies.
+    let menu_says = |cx: &mut TestAppContext, label: &'static str| {
+        let said = cx
+            .update_window(window, |_, window, cx| {
+                tab.update(cx, |t, cx| t.open_copy_menu(1, None, window, cx));
+                window.render_frame(cx);
+                // The menu's own item: the result's bar says "Show less" too.
+                let said = window.find_all_by_role(gpui_kit::Role::MenuItem).iter().any(|item| item.label() == Some(label));
+                window.press("escape", cx);
+                said
+            })
+            .expect("the test window is open");
+        draw(cx);
+        said
+    };
+    assert!(menu_says(cx, "Show all rows"));
+    tab.update(cx, |t, cx| t.expand_result(target, cx));
+    draw(cx);
+    assert!(menu_says(cx, "Show less"));
+}
+
+/// A printed result opened with "Show more" folds back to its first lines.
+/// Written, not run.
+#[gpui_kit::test]
+fn a_printed_result_folds_back_to_its_first_lines(cx: &mut TestAppContext) {
+    let (window, tab) = open_tab(cx);
+    let id = tab.update(cx, |t, cx| {
+        t.blocks.clear();
+        push_result(t, 500, cx);
+        // No table: printed lines alone, paged.
+        t.blocks[0].table = None;
+        cx.notify();
+        t.blocks[0].id
+    });
+    let less = ElementId::from(gpui_kit::SharedString::from(format!("terminal-block-show-less-{id}")));
+    let draw = |cx: &mut TestAppContext| {
+        cx.run_until_parked();
+        cx.update_window(window, |_, window, cx| window.render_frame(cx)).expect("the test window is open");
+    };
+    let there = |cx: &mut TestAppContext, id: ElementId| cx.update_window(window, |_, window, _| window.try_find(id).is_some()).expect("the test window is open");
+    draw(cx);
+    assert!(!there(cx, less.clone()), "not opened: no Show less");
+    tab.update(cx, |t, cx| {
+        t.blocks[0].show_more();
+        cx.notify();
+    });
+    draw(cx);
+    assert!(there(cx, less.clone()));
+    cx.update_window(window, |_, window, cx| tab.update(cx, |t, cx| t.fold_result(id, true, window, cx))).expect("the test window is open");
+    draw(cx);
+    tab.read_with(cx, |t, _| assert_eq!(t.blocks[0].shown, crate::block::PAGE_LINES));
+    assert!(!there(cx, less.clone()));
 }
 
 /// The "Show all" button says exactly what the grid will draw: 25 and 500
@@ -1214,34 +1382,6 @@ fn a_run_box_statement_you_change_is_marked_edited(cx: &mut TestAppContext) {
     .expect("the test window is open");
 }
 
-/// Run 8 item 5: the user's tick changes the connection's default, and
-/// an agent's mode in effect never follows it. Attaching, being asked
-/// about a write, or running one pins the agent's mode here; the
-/// default flipping after that changes nothing for it.
-#[gpui_kit::test]
-fn the_user_s_tick_never_changes_an_agent_s_autocommit(cx: &mut TestAppContext) {
-    let (window, tab) = open_tab(cx);
-    cx.update_window(window, |_, window, cx| {
-        tab.update(cx, |t, cx| {
-            // No profile here: the default is Autocommit (Confirm commits off).
-            t.set_agent(jnana_db::AgentSession { name: "Claude Code".into(), read_only: false, ask_writes: true }, cx);
-            let before = t.own_agent_autocommit(cx);
-            assert_eq!(t.agent_autocommit.get("Claude Code").copied(), before, "pinned when it attached");
-            // The user ticks: the default flips (Confirm commits on).
-            assert_eq!(super::super::autocommit_of(&t.agent_autocommit, "Claude Code", true), before.expect("an agent"), "its own mode stays");
-            assert_eq!(super::super::autocommit_of(&t.agent_autocommit, "Claude Code", false), before.expect("an agent"));
-            // A guest's mode is pinned when its write is asked about.
-            t.agent = None;
-            t.ask_approval("update t set n = 1 where id = 1;", "r", None, ApprovalKind::Real { commits: false }, None, Some("Codex"), window, cx).expect("the card waits");
-            assert!(t.agent_autocommit.contains_key("Codex"), "the guest's mode is its own from its first card");
-            // The agent itself still changes it.
-            t.set_agent_autocommit("Codex", false, cx).expect("no transaction of its own");
-            assert_eq!(t.agent_autocommit("Codex", cx), false);
-        });
-    })
-    .expect("the test window is open");
-}
-
 /// Run 8: an Esc that closes a menu cancels nothing. With a statement
 /// running (waiting on a lock), Esc in the block's open menu closes the
 /// menu; Esc on the tab while the menu is still open closes it too; only
@@ -1316,7 +1456,6 @@ fn a_guest_is_named_by_its_registered_name_everywhere(cx: &mut TestAppContext) {
 #[gpui_kit::test]
 fn one_click_on_the_card_s_caret_opens_its_menu(cx: &mut TestAppContext) {
     use gpui_kit::Focusable as _;
-    use gpui_kit::test::TestQueryExt as _;
     let (window, tab) = open_tab(cx);
     cx.update_window(window, |_, window, cx| {
         tab.update(cx, |t, cx| {
@@ -1510,7 +1649,6 @@ fn steps_test(cx: &mut TestAppContext, window: gpui_kit::AnyWindowHandle, tab: g
             ask_name: None,
             always_allowed: None,
             sent_by: None,
-            autocommit: None,
             code_run: None,
         });
         let mut b = Block::new(5, "shop=#".into(), "SELECT 5;".into());

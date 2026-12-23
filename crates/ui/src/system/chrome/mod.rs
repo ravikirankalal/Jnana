@@ -7,7 +7,10 @@
 //! close button (`Chip`), and the count of tabs out of view at a strip's end
 //! (`HiddenTabsChip`) and what the strip draws while a tab is dragged
 //! (`TabDropMark`); the card that says what an action will do and offers it,
-//! in a popover or a dialog (`ActionCard`).
+//! in a popover or a dialog (`ActionCard`); the tab row of a tab's output,
+//! Activity pinned before the results (`ResultStrip`); the bar of a
+//! transaction that waits for Commit, with its countdown (`CommitBar`,
+//! `RollbackClock`).
 //!
 //! Not here: what a bar or panel shows (`rows/`, `agent/`), or a mark drawn
 //! on a control (`marks/`).
@@ -16,6 +19,7 @@ mod action_card;
 mod band;
 mod bottom_line;
 mod chip;
+mod commit_bar;
 mod confirm_popover;
 mod disclosure;
 mod docked_panel;
@@ -24,6 +28,7 @@ mod hidden_tabs_chip;
 mod icon_button;
 mod link_button;
 mod panel_bar;
+mod result_strip;
 mod reveal_label;
 mod scan_strip;
 mod segmented_choice;
@@ -33,14 +38,16 @@ pub use action_card::ActionCard;
 pub use band::Band;
 pub use bottom_line::{BottomLine, Paging};
 pub use chip::Chip;
+pub use commit_bar::{CommitBar, RollbackClock};
 pub use confirm_popover::ConfirmPopover;
 pub use disclosure::Disclosure;
 pub use docked_panel::{DOCKED_CONTEXT, DOCKED_DEFAULT, DOCKED_MIN, DockedPanel, DockedSplit, docked_split};
 pub use folder_picker::{FolderPicker, FolderRow, open_folder_picker};
-pub use hidden_tabs_chip::{HiddenTabsChip, StripSide};
+pub use hidden_tabs_chip::{HiddenTabsChip, StripSide, hidden_tabs};
 pub use icon_button::{IconButton, REVEAL_INTENT};
 pub use link_button::LinkButton;
 pub use panel_bar::{PANEL_FILTER_CONTEXT, PanelBar, PanelFilter, PanelFilterField, panel_filter_button};
+pub use result_strip::{ResultItem, ResultStrip};
 pub use reveal_label::{REVEAL_IN, REVEAL_OUT, RevealLabel};
 pub use scan_strip::ScanStrip;
 pub use segmented_choice::SegmentedChoice;

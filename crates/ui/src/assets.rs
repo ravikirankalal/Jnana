@@ -39,6 +39,16 @@ gpui_kit::assets::icon_assets!(
 /// Drawn for Jnana on Lucide's 24-unit grid (2-unit round stroke, no fill,
 /// `currentColor`). Named `jnana-*` so they can never shadow a catalogue icon.
 const OWN: &[(&str, &[u8])] = &[
+    // The brand mark as `BrandMark` draws it at rest, in two layers so each
+    // takes its own colour: the paths of `brand/logo/jnana-mark.svg`.
+    ("brand/mark-ink.svg", include_bytes!("../assets/brand/mark-ink.svg")),
+    ("brand/mark-lit.svg", include_bytes!("../assets/brand/mark-lit.svg")),
+    // Every line as wide as a row gap, and the same with three equal faces
+    // (the app's rail).
+    ("brand/mark-even-ink.svg", include_bytes!("../assets/brand/mark-even-ink.svg")),
+    ("brand/mark-even-lit.svg", include_bytes!("../assets/brand/mark-even-lit.svg")),
+    ("brand/mark-wide-ink.svg", include_bytes!("../assets/brand/mark-wide-ink.svg")),
+    ("brand/mark-wide-lit.svg", include_bytes!("../assets/brand/mark-wide-lit.svg")),
     ("icons/jnana-mark.svg", include_bytes!("../assets/icons/jnana-mark.svg")),
     ("icons/jnana-materialized-view.svg", include_bytes!("../assets/icons/jnana-materialized-view.svg")),
     // A filled stop square, as the Run file button draws it while a file runs.

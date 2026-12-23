@@ -6,7 +6,7 @@
 //!   results. Every change re-runs the table query;
 //! - in a regular tab the same pills sort and filter the fetched rows only
 //!   ("on N fetched rows"), shown once there is something to show;
-//! - find in results, paging (Load 100 more, Load all), and edit mode with
+//! - find in results, paging (Load more, Load all), and edit mode with
 //!   its strip, Review and Done (see [`crate::edit`]).
 //!
 //! [`ResultsControls`] owns that state. The query tab holds one, hands it
@@ -24,7 +24,7 @@
 //! - query_bar: what sort, filter, group, Limit, find and Run do to the query
 //! - filter_panel: the "+ Filter" popover's conditions
 //! - render: drawing the Edit toggle, strip, bar and paging line
-//! - paging: Load 100 more / Load all, the row-limit note
+//! - paging: Load more / Load all, the row-limit note
 //! - edit_check: whether the table can be edited ([`EditAvailability`])
 //! - edit_mode: edit mode, pending changes, Review and Apply
 //! - agent: an agent's filters, notes and edits in a table tab
@@ -51,7 +51,7 @@ use gpui_kit::{
     WeakEntity, Window, div, prelude::FluentBuilder as _, px, rems,
 };
 use jnana_connections::ConnectionRegistry;
-use jnana_db::sql::{Filter, FilterKind, FilterOp, LIMIT_CHOICES, TableQuery, TableRef};
+use jnana_db::sql::{DEFAULT_TABLE_LIMIT, Filter, FilterKind, FilterOp, LIMIT_CHOICES, TableQuery, TableRef};
 use jnana_db::{Column, Engine, Gated, MetaError, MetaRequest, MetaSlot, ObjectKind, Outcome, RunRequest, ValueKind};
 use jnana_ui::AppIcon;
 use jnana_ui::actions::{QUERY_CONTEXT, RunTableQuery};
@@ -60,7 +60,7 @@ use uuid::Uuid;
 
 use crate::edit::{self, DoneChoice, EditSession, ReviewEvent, ReviewOutcome, ReviewPanel, ReviewResult};
 use crate::find::{FindBar, FindEvent};
-use crate::grid::{EmptyNote, GridRequest, ResultsGrid};
+use crate::grid::{EmptyNote, Fetch, GridRequest, ResultsGrid};
 use crate::logic::compare_cells;
 use crate::tab::QueryTab;
 
@@ -77,7 +77,6 @@ pub use agent::{AgentFilter, PendingChange, PendingKind, TableRows, filter_op, n
 pub use edit_check::EditAvailability;
 use edit_check::TableMeta;
 use filter_panel::{FilterPanel, FilterPanelEvent};
-use paging::PAGE_ROWS;
 pub(crate) use paging::limit_note;
 pub(crate) use query_bar::local_match;
 
@@ -168,7 +167,7 @@ struct Shown {
     statement: Option<usize>,
     sql: String,
     engine: Engine,
-    /// Whether "Load 100 more" can fetch more.
+    /// Whether "Load more" can fetch more.
     has_more: bool,
     /// More rows were loaded: `has_more` follows the last page.
     paged: bool,
@@ -194,7 +193,7 @@ pub struct ResultsControls {
     find: Entity<FindBar>,
     filters: Entity<FilterPanel>,
     filters_open: bool,
-    /// "Load 100 more" or "Load all" fetching.
+    /// "Load more" or "Load all" fetching.
     paging: Option<Task<()>>,
     review: Option<Entity<ReviewPanel>>,
     /// The last edit check was replaced in the metadata queue by another
@@ -438,22 +437,15 @@ impl ResultsControls {
             grid.set_find(find.as_deref());
             cx.notify();
         });
-        let has_more = if from_table {
-            let fetched = table.read(cx).delegate().fetched_rows();
-            self.query.limit.is_some_and(|l| fetched >= l)
-        } else {
-            table.read(cx).delegate().truncated()
-        };
+        let has_more = more_on_server(table.read(cx).delegate(), from_table, self.query.limit);
         let subscription = cx.observe(table, |this, table, cx| {
             // A streamed fetch grows the grid: keep "Load more" honest and
             // the find count current.
-            let limit = this.query.limit;
+            let limit = this.applied.limit;
             if let Some(shown) = this.shown.as_mut()
                 && !shown.paged
             {
-                let grid = table.read(cx).delegate();
-                shown.has_more =
-                    if shown.from_table { limit.is_some_and(|l| grid.fetched_rows() >= l) } else { grid.truncated() };
+                shown.has_more = more_on_server(table.read(cx).delegate(), shown.from_table, limit);
             }
             this.sync_find_label(cx);
             // Pinned or hidden columns: the view on show follows (Q22-5).
@@ -506,6 +498,17 @@ impl ResultsControls {
     fn acquire(&self, cx: &mut App) -> Option<Result<jnana_db::Acquire, jnana_db::AcquireError>> {
         let tab = self.tab.upgrade()?;
         Some(crate::tab::QueryTab::acquire_for(&tab, cx))
+    }
+}
+
+/// Whether the server may hold more rows than `grid` does: a table query
+/// that reached its limit or was stopped part-way, or a statement cut at the
+/// row limit.
+fn more_on_server(grid: &ResultsGrid, from_table: bool, limit: Option<usize>) -> bool {
+    if from_table {
+        grid.fetch() == Fetch::Stopped || limit.is_some_and(|l| grid.fetched_rows() >= l)
+    } else {
+        grid.truncated()
     }
 }
 

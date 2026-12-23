@@ -236,8 +236,9 @@ pub struct TableQuery {
     pub group: Option<String>,
 }
 
-/// Rows a table query fetches until the user picks another limit.
-pub const DEFAULT_TABLE_LIMIT: usize = 100;
+/// Rows a table query fetches until the user picks another limit, and the
+/// rows each "Load more" adds.
+pub const DEFAULT_TABLE_LIMIT: usize = 1_000;
 
 /// The limits the Limit menu offers, `None` being "No limit".
 pub const LIMIT_CHOICES: [Option<usize>; 5] = [Some(100), Some(500), Some(1_000), Some(10_000), None];
@@ -286,7 +287,7 @@ pub fn table_query(engine: Engine, target: &TableRef, q: &TableQuery) -> String 
 }
 
 /// The next `count` rows of a table query after the first `offset`
-/// ("Load 100 more"): the same filters and sorts, ignoring its limit.
+/// ("Load more"): the same filters and sorts, ignoring its limit.
 pub fn table_query_page(engine: Engine, target: &TableRef, q: &TableQuery, offset: usize, count: usize) -> String {
     engine.dialect().table_query(target, q, Some((offset, count)))
 }
@@ -627,7 +628,11 @@ mod tests {
     #[test]
     fn plain_any_and_no_limit() {
         let mut q = TableQuery::default();
-        assert_eq!(table_query(Engine::Postgres, &orders(), &q), "SELECT * FROM public.orders LIMIT 100;");
+        // The first page, and each "Load more", is 1,000 rows; the menu
+        // offers that and the smaller 100.
+        assert_eq!(DEFAULT_TABLE_LIMIT, 1_000);
+        assert!(LIMIT_CHOICES.contains(&Some(DEFAULT_TABLE_LIMIT)) && LIMIT_CHOICES.contains(&Some(100)));
+        assert_eq!(table_query(Engine::Postgres, &orders(), &q), "SELECT * FROM public.orders LIMIT 1000;");
         q.limit = None;
         assert_eq!(table_query(Engine::Postgres, &orders(), &q), "SELECT * FROM public.orders;");
         q.any = true;

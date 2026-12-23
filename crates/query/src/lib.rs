@@ -1,7 +1,6 @@
 //! Query tabs: the SQL editor, running and cancelling statements, and the
-//! results grid with its Activity docked under it (phase 23) — the pane the
-//! shell registers (`jnana_ui::panes`), scoped to the tab, plus the tab's
-//! own rows for what never reached a server.
+//! results grid, beside each tab's Activity (phase 29): what its runs sent,
+//! their results, and the rows for what never reached a server.
 
 mod allow;
 mod complete;
@@ -13,9 +12,12 @@ mod file;
 mod find;
 mod formats;
 mod grid;
+mod grid_view;
 mod logic;
 mod messages;
 pub use messages::cancel_unavailable_copy;
+mod mounted;
+pub use mounted::mounted_grid;
 /// Remembered column pins; the app calls [`pins::move_connection`] when it
 /// merges duplicate connections (phase 15g).
 pub mod pins;

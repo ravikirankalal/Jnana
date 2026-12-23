@@ -671,7 +671,7 @@ fn at_ist(at: chrono::DateTime<chrono::Local>) -> String {
 
 /// No transaction open there: how the last one ended, with its time, if
 /// Jnana saw it, else "none since"; `saved_since`: the writes that ran
-/// after it with none open (each saved as it ran: autocommit), so `last`
+/// after it with none open (each commits by itself), so `last`
 /// never reads as the latest when it isn't (live retest 3). `since`: when
 /// Jnana began to watch (the session's start), for "none since".
 fn no_transaction(last: Option<Ended>, saved_since: usize, since: Option<chrono::DateTime<chrono::Local>>) -> Value {
@@ -679,8 +679,8 @@ fn no_transaction(last: Option<Ended>, saved_since: usize, since: Option<chrono:
     let after = if last.is_some() { " after it" } else { "" };
     let autocommit = match saved_since {
         0 => String::new(),
-        1 => format!(" 1 write ran{after} with no transaction open, so it was saved as it ran (autocommit)."),
-        n => format!(" {n} writes ran{after} with no transaction open, so each was saved as it ran (autocommit)."),
+        1 => format!(" 1 write ran{after} with no transaction open (it commits by itself), so it was saved as it ran."),
+        n => format!(" {n} writes ran{after} with no transaction open (they commit by themselves), so each was saved as it ran."),
     };
     match &last {
         Some(last) => {

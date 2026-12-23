@@ -15,7 +15,7 @@
 
 use gpui_kit::Bounds;
 use gpui_kit::base::ElementExt as _;
-use jnana_ui::system::{HiddenTabsChip, StripSide, TabDropMark};
+use jnana_ui::system::{HiddenTabsChip, StripSide, TabDropMark, hidden_tabs};
 use jnana_ui::{StatusDot, Tone};
 
 use super::bar_order::BarTab;
@@ -60,31 +60,6 @@ fn track(cell: &Rc<Cell<BarMeasure>>, view: EntityId, set: fn(&mut BarMeasure, B
             window.on_next_frame(move |_, cx| cx.notify(view));
         }
     }
-}
-
-/// How many of the strip's `tabs` are not whole in view: `(left, right)`. A
-/// tab cut by an edge counts. From the strip's real scroll offset and the
-/// tabs' laid-out places (which are the unscrolled ones, so the offset is
-/// added), never from what was last drawn.
-fn hidden_tabs(scroll: &gpui_kit::ScrollHandle, tabs: usize) -> (usize, usize) {
-    let view = scroll.bounds();
-    if view.size.width <= px(0.) {
-        return (0, 0);
-    }
-    // An offset left over from a narrower strip (the window grew, tabs
-    // closed) must not count tabs as hidden in a strip that now holds them
-    // all: it is held between the strip's start and its end.
-    let (dx, slack) = (scroll.offset().x.clamp(-scroll.max_offset().x, px(0.)), px(0.5));
-    let (mut left, mut right) = (0, 0);
-    for ix in 0..tabs {
-        let Some(tab) = scroll.bounds_for_item(ix) else { continue };
-        if tab.left() + dx < view.left() - slack {
-            left += 1;
-        } else if tab.right() + dx > view.right() + slack {
-            right += 1;
-        }
-    }
-    (left, right)
 }
 
 /// The width of `text` as a tab's label draws it: shaped in the theme's
@@ -148,7 +123,7 @@ impl Workspace {
                     .when(!self.nav.can_go_forward(), |b| b.disabled_because("nothing to go forward to"))
                     .on_click(self.listener_for(ShellCommand::NavigateForward, cx)),
             );
-        // Phase 21 (decision 13): About Jnana moved to the rail's foot; the
+        // Phase 21 (decision 13): About Jnana moved to the rail; the
         // bar starts with the sidebar toggle after the window buttons.
         // Phase 21 (decision 1): one bar. The current connection's tabs sit
         // in the title bar, capped to the room that is really left between
@@ -311,7 +286,8 @@ impl Workspace {
     /// runs, Run file becomes Cancel (Esc). A single statement runs from the
     /// editor's gutter (⌘↵, ⌘1–⌘9).
     pub(super) fn render_run_commands(&self, cx: &mut Context<Self>) -> AnyElement {
-        let running = self.active_tab().is_some_and(|t| t.read(cx).is_running());
+        // Rows still loading hold the tab as a statement's run does.
+        let running = self.active_tab().is_some_and(|t| t.read(cx).is_running() || t.read(cx).is_paging(cx));
         let running_file = self.active_tab().is_some_and(|t| t.read(cx).is_running_file());
         // Why nothing can start now, in words for the disabled buttons' tooltips.
         let off = if running {

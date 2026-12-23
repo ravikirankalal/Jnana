@@ -755,8 +755,8 @@ mod shots {
         shot.capture("sidebar-inspector");
     }
 
-    /// 7. The query tab's docked Activity panel (phase 23), for its
-    /// geometry only: where it docks, its scroll, spacing and clipping.
+    /// 7. The query tab's Activity tab (phase 29), for its geometry only:
+    /// its scroll, spacing and clipping.
     /// Its content is checked headless, not here.
     fn activity(shot: &mut Shot) {
         shot.connect();
@@ -774,8 +774,8 @@ mod shots {
         });
         shot.cx.advance_clock(Duration::from_millis(20));
         let t = tab.clone();
-        shot.act(move |window, cx| t.update(cx, |t, cx| t.toggle_docked(window, cx)));
-        shot.look(|w, _| assert!(w.try_find("table-activity").is_some(), "the docked panel is open"));
+        shot.act(move |window, cx| t.update(cx, |t, cx| t.show_activity(window, cx)));
+        shot.look(|w, _| assert!(w.try_find("activity-log").is_some(), "Activity is in front"));
         shot.capture("activity");
     }
 

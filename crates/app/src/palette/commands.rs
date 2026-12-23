@@ -335,7 +335,7 @@ pub fn pane_commands(dock: OutputDock, agent_activity: bool) -> Vec<PaletteComma
     ];
     out.extend(agent);
     out.push(pane("refresh-sidebar", "Refresh sidebar", AppIcon::Refresh, Route::Shell(C::RefreshSidebar), Box::new(RefreshSidebar)));
-    out.push(pane("toggle-activity", "Toggle activity", AppIcon::Activity, Route::Shell(C::ToggleActivity), Box::new(ToggleActivity)));
+    out.push(pane("toggle-activity", "Show activity", AppIcon::Activity, Route::Shell(C::ToggleActivity), Box::new(ToggleActivity)));
     out
 }
 

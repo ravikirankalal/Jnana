@@ -11,7 +11,7 @@ use super::access::AgentAccess;
 use jnana_query::{AgentFilter, QueryTab, filter_op};
 use serde_json::{Value, json};
 
-use super::errors::{AgentError, Code, bad_args, err, tab_refusal, window_gone};
+use super::errors::{AgentError, Code, bad_args, busy, err, tab_refusal, window_gone};
 use super::file_tools::{begin_step, finish, name_of, readable_file, show};
 use super::tools::{Res, sleep, str_arg};
 use super::{ClientId, Hub, Target};
@@ -66,17 +66,38 @@ fn table_tab_to_read(client: ClientId, args: &Value, t: &Target, cx: &mut AsyncA
 }
 
 /// Waits for the tab's run, once it has started (or didn't within 800 ms).
+/// A run waiting for its connection counts as started.
 async fn wait_run(tab: &Entity<QueryTab>, cx: &mut AsyncApp) {
     let begun = Instant::now();
     let mut started = false;
     loop {
         sleep(cx, Duration::from_millis(50)).await;
-        let running = cx.update(|cx| tab.read(cx).is_running());
+        let running = cx.update(|cx| {
+            let tab = tab.read(cx);
+            tab.is_running() || tab.is_waiting_for_connection()
+        });
         started |= running;
         if (started && !running) || (!started && begun.elapsed() > Duration::from_millis(800)) || begun.elapsed() > QUERY_WAIT {
             break;
         }
     }
+}
+
+/// The not_connected answer when the tab's rows aren't loaded and can't be
+/// without the user, or while its connection is lost or connecting. A tab
+/// waiting to be connected is connected first: the agent's call asks.
+async fn cannot_load(client: ClientId, args: &Value, tab: &Entity<QueryTab>, cx: &mut AsyncApp) -> Option<Res> {
+    if !cx.update(|cx| tab.read(cx).results_controls().read(cx).agent_ready())
+        && let Some(e) = super::reconnect::connect_tab(client, tab, str_arg(args, "reason").unwrap_or(""), cx).await
+    {
+        return Some(Err(e));
+    }
+    cx.update(|cx| {
+        if tab.read(cx).results_controls().read(cx).agent_ready() {
+            return None;
+        }
+        super::session_state::tab_not_connected(tab, json!([{ "read": "the table's rows", "why": "not connected: nothing was sent" }]), cx).map(Ok)
+    })
 }
 
 /// The table's own rows on show (not the user's statement's): runs the
@@ -123,6 +144,13 @@ fn rows_json(tab: &Entity<QueryTab>, offset: usize, max: usize, cx: &mut AsyncAp
                     "last_review": c.agent_last_review().map(|r| review_json(&r)),
                 });
                 page(&mut out, offset, r.shown, r.truncated, c.query().limit);
+                // Said only when so: the rows here are not all the query's.
+                if r.still_loading {
+                    out["still_loading"] = json!(true);
+                }
+                if r.stopped_early {
+                    out["stopped_early"] = json!(true);
+                }
                 out
             }
         }
@@ -151,7 +179,10 @@ fn pending_json(changes: &[jnana_query::PendingChange]) -> Value {
 /// How the user's last Review ended: applied, discarded or cancelled, when
 /// (IST), and the rows written.
 fn review_json(r: &jnana_query::ReviewOutcome) -> Value {
+    // Apply runs the changes in one transaction and records `applied` only
+    // once its COMMIT succeeded.
     json!({
+        "committed": r.outcome == jnana_query::ReviewResult::Applied,
         "outcome": match r.outcome {
             jnana_query::ReviewResult::Applied => "applied",
             jnana_query::ReviewResult::Discarded => "discarded",
@@ -326,6 +357,17 @@ fn table_query_unknown_args(args: &Value) -> Result<(), AgentError> {
 async fn table_query(client: ClientId, args: &Value, t: &Target, cx: &mut AsyncApp) -> Res {
     table_query_unknown_args(args)?;
     let tab = table_tab_to_read(client, args, t, cx)?;
+    // Nothing runs in a tab beside a run or a page of its rows.
+    let (running, paging) = cx.update(|cx| {
+        let t = tab.read(cx);
+        (t.is_running(), t.is_paging(cx))
+    });
+    if running {
+        return Err(busy("the tab is running a statement, so the query did not run; wait for it, then call again"));
+    }
+    if paging {
+        return Err(busy("the tab is still loading more rows, so the query did not run; wait for them (table_read says still_loading), or the user can stop it with Esc"));
+    }
     let filters = filters_arg(args)?;
     let sorts = sorts_arg(args)?;
     let limit = limit_arg(args)?;
@@ -341,6 +383,15 @@ async fn table_query(client: ClientId, args: &Value, t: &Target, cx: &mut AsyncA
         (_, Some(s)) if !s.is_empty() => format!("Sorted {name}"),
         _ => format!("Queried {name}"),
     };
+    // Waiting to be connected: the call connects it.
+    if let Some(e) = super::reconnect::connect_tab(client, &tab, &reason, cx).await {
+        return Err(e);
+    }
+    // Nothing to run it on: said at once, the table left as it is (never
+    // the old rows as this query's).
+    if let Some(answer) = cx.update(|cx| super::session_state::tab_not_connected(&tab, json!([{ "read": "this table query", "why": "not connected: nothing was sent" }]), cx)) {
+        return Ok(answer);
+    }
     let (step, ix) = begin_step(client, &tab, &what, &reason, STRIP, AgentState::Working("Querying a table".into()), cx)?;
     if let Err(e) = ensure_rows(&tab, t, cx).await {
         finish(&tab, ix, Some("failed".into()), cx);
@@ -356,6 +407,19 @@ async fn table_query(client: ClientId, args: &Value, t: &Target, cx: &mut AsyncA
     }
     // The run starts on the next frame (deferred); then wait for it.
     wait_run(&tab, cx).await;
+    // Not finished, or failed: no rows, which would be the last query's.
+    let (unfinished, problem) = cx.update(|cx| {
+        let tab = tab.read(cx);
+        (tab.is_running() || tab.is_waiting_for_connection(), tab.load_problem())
+    });
+    if unfinished {
+        finish(&tab, ix, Some("still running".into()), cx);
+        return Ok(json!({ "step": step, "status": "running", "message": "The query hasn't finished: it runs or waits for its connection in the tab, and will show there. Read it with table_read; no rows are given until then." }));
+    }
+    if let Some(problem) = problem {
+        finish(&tab, ix, Some("failed".into()), cx);
+        return Ok(json!({ "step": step, "status": "failed", "message": problem.copy_text() }));
+    }
     let mut out = rows_json(&tab, 0, max_rows(args), cx);
     finish(&tab, ix, Some(format!("{} rows", out["shown"])), cx);
     calm_strip_table(client, &tab, step, cx);
@@ -369,10 +433,12 @@ async fn table_read(client: ClientId, args: &Value, t: &Target, cx: &mut AsyncAp
     // Stuck fix: on a lost or connecting connection, rows already in the
     // tab are read from it, said as such; only a new fetch answers
     // not_connected or reconnecting at once, never a silent wait.
-    let down = cx.update(|cx| {
-        let connection = tab.read(cx).connection(cx)?;
-        super::tools::connection_not_connected(connection, json!([{ "read": "the table's rows", "why": "not connected: nothing was sent" }]), cx)
-    });
+    if !cx.update(|cx| tab.read(cx).results_controls().read(cx).agent_ready())
+        && let Some(e) = super::reconnect::connect_tab(client, &tab, str_arg(args, "reason").unwrap_or(""), cx).await
+    {
+        return Err(e);
+    }
+    let down = cx.update(|cx| super::session_state::tab_not_connected(&tab, json!([{ "read": "the table's rows", "why": "not connected: nothing was sent" }]), cx));
     if let Some(answer) = down {
         if cx.update(|cx| tab.read(cx).results_controls().read(cx).agent_ready()) {
             let mut out = rows_json(&tab, offset, max_rows(args), cx);
@@ -391,7 +457,13 @@ async fn table_read(client: ClientId, args: &Value, t: &Target, cx: &mut AsyncAp
 /// "connection to Shop is lost; these are the rows loaded at 17:20".
 pub(crate) fn loaded_rows_note(down: &Value, at: Option<chrono::DateTime<chrono::Local>>) -> String {
     let name = down["connection"].as_str().unwrap_or("the connection");
-    let state = if down["status"] == "reconnecting" { "reconnecting" } else { "lost" };
+    let state = if down["status"] == "reconnecting" {
+        "reconnecting"
+    } else if down["needs"].is_string() {
+        "not connected"
+    } else {
+        "lost"
+    };
     match at {
         Some(at) => format!("connection to {name} is {state}; these are the rows loaded at {}", at.format("%H:%M")),
         None => format!("connection to {name} is {state}; these are the rows loaded before"),
@@ -405,6 +477,9 @@ fn max_rows(args: &Value) -> usize {
 
 async fn table_mark(client: ClientId, args: &Value, t: &Target, cx: &mut AsyncApp) -> Res {
     let tab = table_tab(client, args, t, cx)?;
+    if let Some(answer) = cannot_load(client, args, &tab, cx).await {
+        return answer;
+    }
     ensure_rows(&tab, t, cx).await?;
     let rows = rows_arg(args)?;
     let agent = cx.update(|cx| Hub::global(cx).read(cx).agent_label(client)).unwrap_or_else(|| "Agent".into());
@@ -421,6 +496,9 @@ async fn table_mark(client: ClientId, args: &Value, t: &Target, cx: &mut AsyncAp
 
 async fn table_edit(client: ClientId, args: &Value, t: &Target, cx: &mut AsyncApp) -> Res {
     let tab = table_tab(client, args, t, cx)?;
+    if let Some(answer) = cannot_load(client, args, &tab, cx).await {
+        return answer;
+    }
     ensure_rows(&tab, t, cx).await?;
     let access = cx.update(|cx| {
         let connection = tab.read(cx).connection(cx)?;
@@ -526,7 +604,7 @@ pub fn tool_list() -> Vec<Value> {
         }),
         json!({
             "name": "table_read",
-            "description": "The rows a table tab shows (0-based, as shown), its SQL and its unsaved changes. returned: rows in this answer; shown: rows the tab shows; more_in_tab with next_offset: read the rest with offset; limit_reached / more_on_server: the table query's limit was hit, so the server likely has more (raise or drop limit with table_query).",
+            "description": "The rows a table tab shows (0-based, as shown), its SQL and its unsaved changes. returned: rows in this answer; shown: rows the tab shows; more_in_tab with next_offset: read the rest with offset; limit_reached / more_on_server: the table query's limit was hit, so the server likely has more (raise or drop limit with table_query). still_loading: rows are still arriving; stopped_early: the load was stopped, so these are only the rows that had come.",
             "inputSchema": { "type": "object", "properties": {
                 "file": file,
                 "offset": { "type": "integer", "description": "First row to return (0-based, as shown; default 0)." },

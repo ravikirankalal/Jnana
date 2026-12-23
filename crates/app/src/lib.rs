@@ -32,6 +32,7 @@ pub mod dialogs;
 pub mod import_dbeaver;
 pub mod reporting;
 pub mod merge;
+pub mod menus;
 mod nav;
 mod palette;
 mod preferences;
@@ -51,7 +52,6 @@ pub use startup::Startup;
 pub use workspace::{ShellCommand, Workspace};
 
 use gpui_kit::App;
-use jnana_ui::actions::Quit;
 
 /// Initializes every Jnana feature after `gpui_kit::init`: themes, preferences,
 /// key bindings, saved connections, the sidebar and the palette.
@@ -73,23 +73,19 @@ pub fn init(cx: &mut App) {
     update::init(cx);
     // Crash reports: off until `reporting::start`.
     reporting::init(cx);
-    // A tab's docked Activity, its own entries only (tabs embed it through
-    // the shell: they don't depend on the Activity crate). There is no
-    // Activity of every tab at once.
-    jnana_ui::panes::register_activity_for(scoped_activity_pane, cx);
-    cx.on_action(|_: &Quit, cx| cx.quit());
+    // Quit and Close Window reaching no window handler still save first.
+    workspace::leaving::init(cx);
+    // The menu bar: after every key binding, whose shortcuts it shows.
+    menus::init(cx);
 }
 
-/// A new Activity pane keeping only the entries `scope` accepts; its count
-/// is theirs (the log's total would count every tab).
-fn scoped_activity_pane(
-    scope: jnana_ui::panes::ActivityScope,
-    ended: Option<jnana_ui::panes::ActivityEnded>,
-    window: &mut gpui_kit::Window,
-    cx: &mut App,
-) -> jnana_ui::panes::ActivityPane {
-    use gpui_kit::AppContext as _;
-    let view = cx.new(|cx| jnana_activity::ActivityView::scoped(scope, window, cx).with_ended(ended));
-    let counted = view.clone();
-    jnana_ui::panes::ActivityPane { view: view.into(), count: std::rc::Rc::new(move |cx| counted.read(cx).count(cx)) }
+/// Whether Jnana has decided to quit: for the headless tests.
+#[doc(hidden)]
+pub fn quit_requested(cx: &App) -> bool {
+    workspace::leaving::quit_requested(cx)
+}
+
+/// The Dock icon (or opening the app again) brings the window forward.
+pub fn reopen(cx: &mut App) {
+    workspace::leaving::reopen(cx);
 }

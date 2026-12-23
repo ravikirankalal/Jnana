@@ -1067,8 +1067,15 @@ impl Explorer {
         let menu_weak = weak.clone();
         let filter = self.panel_filter.clone();
         let filterable = weak.clone();
+        // Edit › Copy (the menu bar) is live only on a row with a name.
+        let copyable = self
+            .selected_node(cx)
+            .is_some_and(|id| matches!(self.nodes.get(&id), Some(Node::Object { .. } | Node::Absent { .. } | Node::Schema { .. })));
         div()
             .key_context(TREE_CONTEXT)
+            .when(copyable, |el| {
+                el.on_action(cx.listener(|this, _: &gpui_kit::component::input::Copy, window, cx| this.on_copy_name(&CopyName, window, cx)))
+            })
             .size_full()
             // ⌘F in the tree opens the Database filter (phase 21b), as its
             // Filter button does: not while that rests disabled.

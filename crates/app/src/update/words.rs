@@ -45,11 +45,36 @@ pub struct Row {
     pub notes: Option<(String, String)>,
     /// The install command belongs under the row.
     pub command: bool,
+    /// A bar under the row: the share done, or sliding when unknown.
+    pub progress: Option<Option<f32>>,
 }
+
+/// A download or its check, as the status bar, its popover and the row say it.
+#[derive(Clone, Debug)]
+pub struct UnderWay {
+    /// The status bar's words.
+    pub item: String,
+    /// The popover's title; the row's adds an ellipsis.
+    pub title: String,
+    /// The share of the download done, when its size is known.
+    pub share: Option<f32>,
+    /// "18.4 of 42.7 MB" or "18.4 MB so far"; `None` while checking.
+    pub amount: Option<String>,
+    /// What's new, offered beside a download of known size (board).
+    pub notes: Option<String>,
+}
+
+/// What a download says until it is installed.
+pub const LATER: &str = "Nothing installs until you restart to update.";
 
 impl Row {
     fn new(title: impl Into<String>, hint: impl Into<String>) -> Self {
-        Self { title: title.into(), hint: hint.into(), tone: Tone::Normal, control: None, notes: None, command: false }
+        Self { title: title.into(), hint: hint.into(), tone: Tone::Normal, control: None, notes: None, command: false, progress: None }
+    }
+
+    fn bar(mut self, share: Option<f32>) -> Self {
+        self.progress = Some(share);
+        self
     }
 
     fn toned(mut self, tone: Tone) -> Self {
@@ -67,7 +92,52 @@ impl Row {
     }
 }
 
+/// Megabytes as macOS counts them.
+fn mb(bytes: u64) -> String {
+    format!("{:.1}", bytes as f64 / 1e6)
+}
+
 impl Updater {
+    /// The download or check under way, if one is.
+    pub fn under_way(&self) -> Option<UnderWay> {
+        match self.phase() {
+            Phase::Downloading(version) => {
+                let download = self.download.as_ref()?;
+                let share = download.size.map(|size| (download.bytes as f32 / size as f32).min(1.));
+                let amount = match download.size {
+                    Some(size) => format!("{} of {} MB", mb(download.bytes.min(size)), mb(size)),
+                    None => format!("{} MB so far", mb(download.bytes)),
+                };
+                Some(UnderWay {
+                    item: share.map_or_else(|| "Downloading".into(), |s| format!("Downloading {}%", (s * 100.) as u32)),
+                    title: format!("Downloading Jnana {version}"),
+                    share,
+                    amount: Some(amount),
+                    notes: share.map(|_| release_page(&download.page, version)),
+                })
+            }
+            Phase::Verifying(version) => Some(UnderWay {
+                item: "Checking update".into(),
+                title: format!("Checking Jnana {version}"),
+                share: None,
+                amount: None,
+                notes: None,
+            }),
+            _ => None,
+        }
+    }
+
+    /// A download that didn't arrive (not one that failed its check): the
+    /// title and why.
+    pub fn download_failed(&self) -> Option<(String, String)> {
+        match self.failure() {
+            Some(Failure::Stage { version, why, verification: false }) if *self.phase() == Phase::Idle => {
+                Some((format!("{version} didn't download"), why.clone()))
+            }
+            _ => None,
+        }
+    }
+
     /// The status row as things stand.
     pub fn row(&self) -> Row {
         let current = self.current();
@@ -91,8 +161,14 @@ impl Updater {
         }
         match self.phase() {
             Phase::Checking => return Row::new("Checking for updates…", format!("You have {current}")).control(Control::Check { label: "Check now", loading: true }),
-            Phase::Downloading(version) => {
-                return Row::new(format!("Downloading Jnana {version}…"), "It is checked next. Nothing installs until you restart to update.");
+            Phase::Downloading(_) | Phase::Verifying(_) => {
+                if let Some(now) = self.under_way() {
+                    let hint = match &now.amount {
+                        Some(amount) => format!("{amount}. {LATER}"),
+                        None => "Downloaded. Checking it before it can be installed.".to_string(),
+                    };
+                    return Row::new(format!("{}…", now.title), hint).bar(now.share);
+                }
             }
             Phase::Idle | Phase::Installing => {}
         }
@@ -109,7 +185,7 @@ impl Updater {
                 let (title, tone) = if *verification {
                     (format!("{version} failed its check and wasn't installed"), Tone::Danger)
                 } else {
-                    (format!("{version} couldn't be downloaded"), Tone::Warning)
+                    (format!("{version} didn't download"), Tone::Warning)
                 };
                 return Row::new(title, why.clone()).toned(tone).check("Try again");
             }
@@ -177,13 +253,34 @@ pub(super) fn check_failed(error: &CheckError) -> String {
     }
 }
 
+/// Why a fetch failed, as a sentence: curl's exit code where it gave one,
+/// else its own words.
+fn download_reason(why: &str) -> String {
+    let code = why.split_once("curl: (").and_then(|(_, rest)| rest.split_once(')')).and_then(|(n, _)| n.parse::<u32>().ok());
+    match code {
+        Some(6 | 7) => "GitHub couldn't be reached.".into(),
+        Some(28) => "The download timed out.".into(),
+        Some(18 | 52 | 55 | 56 | 92) => "The connection was lost.".into(),
+        Some(22) => match why.rsplit_once("returned error: ") {
+            Some((_, code)) => format!("GitHub answered with an error: {}.", code.trim()),
+            None => "GitHub answered with an error.".into(),
+        },
+        Some(23) => "It couldn't be written to disk.".into(),
+        _ => format!("The download failed: {}.", why.trim_end_matches('.')),
+    }
+}
+
 /// The reason, and whether it was the verification that failed. `kept`: the
 /// download could not be removed.
 pub(super) fn stage_failed(error: &StageError, kept: bool, current: &Version) -> (String, bool) {
     let (why, verification) = match error {
         StageError::Signature => ("Its signature doesn't match Jnana's key".to_string(), true),
         StageError::Checksum => ("The download's SHA-256 doesn't match the signed one".to_string(), true),
-        StageError::Download(_) => (error.to_string(), false),
+        StageError::Download(why) => {
+            let said = download_reason(why);
+            let left = if kept { " What arrived is still in Jnana's updates folder." } else { "" };
+            return (format!("{said}{left} You still have {current}."), false);
+        }
         StageError::Manifest | StageError::Unpack(_) | StageError::Bundle(_) => (error.to_string(), true),
     };
     let download = if kept { "The download is still in Jnana's updates folder" } else { "The download was deleted" };

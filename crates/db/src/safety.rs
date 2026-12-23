@@ -596,7 +596,7 @@ mod tests {
 
         let mut m = ConnectionProfile::new(Engine::MySql);
         m.opens_in = Some("sales".into());
-        assert!(setup_statements(&m, false).is_empty(), "MySQL: the database is the schema");
+        assert_eq!(setup_statements(&m, false), ["SET SESSION autocommit = 0"], "MySQL: the database is the schema");
         assert_eq!(m.opens_in(), None);
     }
 
@@ -628,6 +628,7 @@ mod tests {
             "SET SESSION max_statement_time = 1.500",
             "SET SESSION sql_mode = 'STRICT_ALL_TABLES,ANSI_QUOTES'",
             "SET SESSION TRANSACTION READ ONLY",
+            "SET SESSION autocommit = 0",
         ]);
         assert_eq!(setup_statements(&m, false)[0], "SET SESSION max_execution_time = 1500");
         let mut o = ConnectionProfile::new(Engine::Oracle);
@@ -698,8 +699,8 @@ mod tests {
         assert_eq!(safety_checks(&p, "MySQL 8.0.36")[0].sql, "SELECT @@session.transaction_read_only");
         assert_eq!(safety_checks(&p, "MariaDB 10.11.6-MariaDB")[0].sql, "SELECT @@session.tx_read_only");
         assert_eq!(safety_checks(&p, "MariaDB 11.4.2-MariaDB")[0].sql, "SELECT @@session.transaction_read_only");
-        // Not without confirm-commits.
-        assert!(safety_statements(&ConnectionProfile::new(Engine::MySql)).is_empty());
+        // Every MySQL connection, the default one too.
+        assert_eq!(safety_statements(&ConnectionProfile::new(Engine::MySql)), ["SET SESSION autocommit = 0"]);
         assert!(drift_message(&safety_checks(&p, "MySQL 8.0.36")[0]).contains("read-only mode was turned off"));
     }
 

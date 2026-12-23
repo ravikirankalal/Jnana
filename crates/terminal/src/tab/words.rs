@@ -6,10 +6,6 @@ use jnana_db::Engine;
 
 use crate::prompt;
 
-/// The one line under a grid's header when the result has no rows (board
-/// `terminal-zero-row`; the user's words).
-pub(super) const NO_RESULTS: &str = "No results found";
-
 /// "1 row", "2 rows".
 pub(super) fn rows_word(n: u64) -> String {
     format!("{n} {}", if n == 1 { "row" } else { "rows" })
@@ -21,31 +17,6 @@ pub(super) fn failed_txn_what(write: Option<(String, u64)>) -> String {
     match write {
         Some((verb, rows)) => format!("its {verb} of {}", rows_word(rows)),
         None => "it".into(),
-    }
-}
-
-/// The Autocommit checkbox's tooltip. Board AC: it is the one control for
-/// your commits (Confirm commits left the connection dialog), so it names
-/// no other setting.
-pub(super) fn autocommit_tip(on: bool) -> &'static str {
-    if on {
-        "Each write commits as it runs. Untick to keep writes open until you Commit. BEGIN still opens a transaction you end."
-    } else {
-        "Writes wait for your Commit. Tick to commit each write as it runs, from your next statement."
-    }
-}
-
-/// Roll back's label with the time left before Jnana rolls the transaction
-/// back by itself ("Roll back · 4:12"), and whether it is the last minute.
-/// No timer when Auto-rollback is off.
-pub(super) fn rollback_label(left: Option<std::time::Duration>) -> (String, bool) {
-    match left {
-        None => ("Roll back".into(), false),
-        Some(d) => {
-            // Round up, so it reads 0:01 until the rollback, never 0:00.
-            let s = d.as_secs() + u64::from(d.subsec_nanos() > 0);
-            (format!("Roll back · {}:{:02}", s / 60, s % 60), s <= 60)
-        }
     }
 }
 
@@ -70,11 +41,6 @@ pub(super) fn commit_bar(waiting: bool, failed: bool, open: bool) -> Option<Comm
     }
 }
 
-/// The agent's Autocommit mode on its strip: "Autocommit", "Manual commit".
-pub(super) fn autocommit_word(on: bool) -> &'static str {
-    if on { "Autocommit" } else { "Manual commit" }
-}
-
 /// Canvas P1, P3, TX1: the margin's count line under the transaction tag:
 /// "2 writes · 3 rows", "writes not counted"; aborted (PostgreSQL), "1 write
 /// · can’t commit" (drawn red).
@@ -85,22 +51,6 @@ pub(super) fn txn_count_line(writes: usize, uncounted: bool, rows: u64, failed: 
         (false, true) => w,
         (false, false) => format!("{w} · {}", crate::write_report::rows_word(rows)),
     }
-}
-
-/// Canvas TX3: the rose margin line in the automatic rollback's last
-/// minute, "rolls back in 0:42"; none before it, or with Auto-rollback off.
-pub(super) fn rollback_countdown(left: Option<std::time::Duration>) -> Option<String> {
-    let d = left?;
-    // Round up, so it reads 0:01 until the rollback, never 0:00.
-    let s = d.as_secs() + u64::from(d.subsec_nanos() > 0);
-    (s <= 60).then(|| format!("rolls back in {}:{:02}", s / 60, s % 60))
-}
-
-/// Roll back's tooltip while the countdown shows.
-pub(super) fn rollback_tip(left: Option<std::time::Duration>) -> String {
-    let (label, _) = rollback_label(left);
-    let at = label.trim_start_matches("Roll back · ");
-    format!("Jnana rolls this transaction back in {at} if it stays open (Auto-rollback, in Edit connection). Any statement you run restarts it.")
 }
 
 /// What each engine calls a session's server id.

@@ -1117,6 +1117,11 @@ impl Render for ConnectionsPage {
             (theme.sidebar, theme.sidebar_foreground)
         };
         let filter = self.panel_filter.clone();
+        // Edit › Copy (the menu bar): the selected row's name.
+        let selected_name = match &self.selected {
+            Some(Sel::Group(path)) => Some(group_name(path)),
+            _ => self.selected_id().and_then(|id| ProfileStore::global(cx).read(cx).profile(id).map(|p| p.display_name())),
+        };
         v_flex()
             .size_full()
             .min_h_0()
@@ -1128,6 +1133,9 @@ impl Render for ConnectionsPage {
                     .id("connections-page-list")
                     .key_context(PAGE_CONTEXT)
                     .track_focus(&self.focus)
+                    .when_some(selected_name, |el, name| {
+                        el.on_action(move |_: &gpui_kit::component::input::Copy, _, cx| cx.write_to_clipboard(ClipboardItem::new_string(name.clone())))
+                    })
                     // ⌘F in the list opens the filter (phase 21b).
                     .on_action(move |_: &FocusPanelFilter, window, cx| filter.update(cx, |f, cx| f.show(window, cx)))
                     .flex_1()

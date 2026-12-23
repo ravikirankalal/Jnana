@@ -259,7 +259,8 @@ impl TerminalTab {
         self.save_due = None;
         // An agent's terminal comes back with its connection too (14l).
         let ticket = self.writer.ticket();
-        let (path, saved) = store::snapshot(self.id, &self.blocks, &self.recall, Some(&self.cwd), Some(self.console.snapshot()), store::Display { colour_results: self.colour_results }, cx);
+        let (path, mut saved) = store::snapshot(self.id, &self.blocks, &self.recall, Some(&self.cwd), Some(self.console.snapshot()), store::Display { colour_results: self.colour_results }, cx);
+        saved.input = store::kept_input(&self.editor.read(cx).value());
         let writer = self.writer.clone();
         if wait {
             writer.write(ticket, &path, &saved);

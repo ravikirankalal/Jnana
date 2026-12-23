@@ -211,26 +211,13 @@ fn shared(cell: &mut Option<Shared>, query: SharedString) -> &mut SyntaxHighligh
 /// query while a new highlighter used Jnana's. In the app the init runs
 /// before the palette, but the highlighter follows the registry either way:
 /// it is made again when the registered query changes.
-///
-/// `update(None, ..)` on a highlighter that parsed other text reads the
-/// change as the new text inserted before the old: the old tree's nodes all
-/// move to after the new text, so nothing inside it is reused. Only at its
-/// very end could an old node be taken over; that would make the tree longer
-/// than the text, so such a tree is thrown away with its highlighter and the
-/// text parsed by a new one.
 pub fn highlight_with(sql: &str, resolver: &dyn HighlightStyleResolver) -> Spans<Tok> {
     let rope = Rope::from(sql);
     let query = sql_query();
     HIGHLIGHTER.with(|cell| {
         let mut cell = cell.borrow_mut();
         let highlighter = shared(&mut cell, query);
-        highlighter.update(None, &rope, None);
-        let stale = highlighter.tree().is_some_and(|t| t.root_node().end_byte() > sql.len());
-        if stale {
-            let mut fresh = SyntaxHighlighter::new("sql");
-            fresh.update(None, &rope, None);
-            *highlighter = fresh;
-        }
+        jnana_ui::sql_hl::reparse(highlighter, &rope);
         tokens(sql, highlighter.styles(&(0..sql.len()), resolver))
     })
 }

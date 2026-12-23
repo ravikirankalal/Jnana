@@ -1,10 +1,10 @@
 //! A query tab: the SQL editor over the output (the results grid, and the
 //! plan after an Explain), running statements on the tab's connection.
 //!
-//! Phase 23 took away the Messages and Activity destinations: this tab's
-//! Activity is the panel docked under the grid, in the table tab's corner,
-//! and everything that used to be a message is a row in it — under the run
-//! that produced it, or as one of the tab's own rows ([`not_sent`]).
+//! The output area (phase 29) is a row of tabs: this tab's Activity, pinned
+//! at the left, and one tab per result of the last run. Everything that used
+//! to be a message is a block in Activity, under the run that produced it or
+//! as one of the tab's own rows ([`not_sent`]).
 //!
 //! This file owns the tab's data: [`QueryTab`] and the small types around it,
 //! and its constructor. Behaviour lives in the child modules, one
@@ -23,7 +23,8 @@
 //! - editor_sync: title, statements and text marks, registry events, problems
 //! - tab_api / table_api: the tab's accessors for the app, and a table tab's
 //! - agent_ui, agent_work, names_ui, gate_ui, session_ui, file_tab, gutter,
-//!   ghost, history_ui, statements_dialog, docked, not_sent, waiting,
+//!   ghost, history_ui, statements_dialog, log, log_ui, output_tabs, not_sent,
+//!   waiting,
 //!   table_tab: one feature each, as their own headers say
 //!
 //! Not here: the results grid (`crate::grid`), the table query bar
@@ -47,7 +48,6 @@ use gpui_kit::component::input::{
 use gpui_kit::component::menu::{DropdownMenu as _, PopupMenu, PopupMenuItem};
 use gpui_kit::component::notification::Notification;
 use gpui_kit::component::resizable::{h_resizable, resizable_panel, v_resizable};
-use gpui_kit::component::tab::{Tab, TabBar};
 use gpui_kit::component::table::{DataTable, TableEvent, TableState};
 use gpui_kit::component::{ActiveTheme as _, WindowExt as _, Icon, Sizable as _, h_flex, v_flex};
 use gpui_kit::{
@@ -71,7 +71,7 @@ use jnana_ui::actions::{
 };
 use uuid::Uuid;
 
-use crate::grid::ResultsGrid;
+use crate::grid::{Fetch, ResultsGrid};
 use crate::complete::SqlCompletions;
 use crate::export::ExportFormat;
 use crate::formats::{FormatOptions, ResultRows, TextFormat};
@@ -100,7 +100,10 @@ mod ghost;
 mod names_ui;
 pub use names_ui::AgentNameOutcome;
 mod statements_dialog;
-mod docked;
+mod log;
+mod log_ui;
+mod log_view;
+mod output_tabs;
 pub(crate) mod not_sent;
 mod table_tab;
 mod waiting;
@@ -132,9 +135,6 @@ static NEXT_QUERY_NUMBER: AtomicUsize = AtomicUsize::new(1);
 
 /// How often the elapsed time of a running statement is redrawn.
 const TICK: Duration = Duration::from_millis(100);
-
-/// Rows a table tab's table query fetches.
-const TABLE_QUERY_LIMIT: usize = 100;
 
 /// What an empty editor says (the run shortcut in the platform's words).
 const EMPTY_EDITOR_HINT: &str = if cfg!(target_os = "macos") {
@@ -212,12 +212,8 @@ pub enum QueryTabEvent {
 
 /// Which output the lower pane shows.
 ///
-/// Phase 23 emptied `Messages` and removed it, with `Activity`: what the
-/// server said sits under the run that produced it in this tab's docked
-/// Activity, what was never sent has its own rows there, and a
-/// transaction's end has a row of its own ([`not_sent`]). The docked panel
-/// *is* this tab's Activity, in the table tab's corner, so neither needs a
-/// destination any more.
+/// Activity is not one of these: it is in front of the output or not
+/// ([`QueryTab::activity_front`]).
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum OutputKind {
     Results,
@@ -362,6 +358,8 @@ struct StatementOutput {
     error: Option<String>,
     /// What the server said while it ran: notices, warnings, DBMS_OUTPUT.
     notices: Vec<jnana_db::Notice>,
+    /// The agent that ran it (`None`: the user), as its result tab marks it.
+    agent: Option<String>,
 }
 
 enum OutputBody {
@@ -532,16 +530,14 @@ pub struct QueryTab {
     confirm_lease: Option<Lease>,
     /// The query connection the tab's last run (or Explain) went to.
     last_session: Option<SessionKey>,
-    /// A table tab's own Activity, docked under the grid while open.
-    docked: Option<jnana_ui::panes::ActivityPane>,
-    /// The log, so the tab draws again when its Activity count changes.
-    _docked_log: Option<Subscription>,
-    docked_seen: usize,
-    /// How each transaction this tab's runs wrote in ended, so the panel can
-    /// mark their rows (phase 23). Shared with the pane's own closure.
-    txn_endings: docked::TxnEndings,
-    docked_open: bool,
-    docked_focus: FocusHandle,
+    /// This tab's Activity: what its runs sent, and their results (phase 29).
+    log: log::TabLog,
+    /// What draws it, cached ([`log_view`]).
+    log_view: Entity<log_view::LogView>,
+    /// Activity is in front of the results, in the output area.
+    activity_front: bool,
+    /// What the row of output tabs remembers between frames ([`output_tabs`]).
+    tab_row: output_tabs::TabRow,
     /// How many times a cancel has been asked for, counted the moment
     /// [`Self::cancel_by`] is entered. The request itself hops to a tokio
     /// thread (`jnana_ui::on_tokio`), which is outside gpui's deterministic
@@ -579,17 +575,17 @@ pub struct QueryTab {
     /// when the session ended (phase 23): they may be true and may not.
     rows_commit_unknown: bool,
     /// What this tab has to say, **for the agent**. Since phase 23 it is no
-    /// longer drawn anywhere: the user reads the docked panel instead. It
+    /// longer drawn anywhere: the user reads Activity instead. It
     /// is not dead state — `agents/file_tools.rs` builds a tool's answer
     /// from it and `automation/query.rs` exports it, so this is how an
     /// agent is told what happened.
     ///
     /// That makes it a duty rather than a leftover: anything written to the
-    /// panel is written here too, and in the same words. If the two drift,
+    /// Activity is written here too, and in the same words. If the two drift,
     /// the agent is told something the user cannot see — which is the one
     /// failure this whole phase exists to remove. Add to both, never one.
     messages: Vec<Message>,
-    /// The tab's own rows in its docked Activity: what this run never sent
+    /// The tab's own rows in its Activity: what this run never sent
     /// (phase 23). Never written to the statement log; see [`not_sent`].
     not_sent: Vec<not_sent::NotSentRow>,
     running: Option<Running>,
@@ -802,6 +798,8 @@ impl QueryTab {
         let tab = cx.weak_entity();
         let results_ui = cx.new(|cx| crate::table_query::ResultsControls::new(tab, connection, window, cx));
         let results_sub = cx.observe(&results_ui, |_, _, cx| cx.notify());
+        let this_tab = cx.entity();
+        let log_view = cx.new(|cx| log_view::LogView::new(&this_tab, cx));
         let mut this = Self {
             table: None,
             statements: Statements::default(),
@@ -866,13 +864,11 @@ impl QueryTab {
             commit_waiter: None,
             txn_writers: Vec::new(),
             last_session: None,
-            docked: None,
-            _docked_log: None,
-            docked_seen: 0,
-            txn_endings: Default::default(),
-            docked_open: false,
+            log: log::TabLog::new(cx),
+            log_view,
+            activity_front: false,
+            tab_row: Default::default(),
             cancel_requests: 0,
-            docked_focus: cx.focus_handle(),
             explain_run: None,
             last_script: None,
             last_run_names: Vec::new(),

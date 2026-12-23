@@ -27,7 +27,7 @@ fn the_newest_release_replaces_an_older_app_and_runs() {
         .expect("a newer signed release is offered");
     println!("offered {}", release.version);
     let key = PUBLIC_KEY.unwrap();
-    let staged = stage(&MacSystem, &key, &release, "arm64", &root.join("updates")).unwrap();
+    let staged = stage(&MacSystem, &key, &release, "arm64", &root.join("updates"), &|| {}).unwrap();
     let found = locate(&app.join("Contents/MacOS/Jnana")).unwrap();
     install(&MacSystem, &staged, &found).unwrap();
 

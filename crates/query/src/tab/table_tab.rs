@@ -26,6 +26,10 @@ impl QueryTab {
         if self.running.is_some() || self.waiting.is_some() || self.pending.is_some() || self.awaiting_reconnect.is_some() {
             return None;
         }
+        // A stop that kept rows leaves the grid up: they are not the problem.
+        if self.outputs.iter().any(|o| o.error.is_some() && matches!(o.body, OutputBody::Rows(_))) {
+            return None;
+        }
         load_problem(table.target.name(), &self.messages)
     }
 
@@ -55,7 +59,8 @@ impl QueryTab {
     /// shown. The shell adds the divider and Open as query after it.
     pub fn render_path_actions(&mut self, _window: &mut Window, cx: &mut Context<Self>) -> Option<AnyElement> {
         self.table.as_ref()?;
-        if self.load_problem().is_some() {
+        // The result's commands go with the result, not with Activity.
+        if self.activity_front || self.load_problem().is_some() {
             return None;
         }
         let output = self.outputs.get(self.selected_output)?;
@@ -115,27 +120,20 @@ impl QueryTab {
             cx.defer_in(window, move |_, window, cx| tab_focus.focus(window, cx));
         }
         let theme = cx.theme().clone();
-        let raw = if self.raw { self.render_raw(window, cx) } else { None };
+        let front = self.activity_front;
+        let raw = if !front && self.raw { self.render_raw(window, cx) } else { None };
         let body = match raw {
             Some(raw) => raw,
+            // Activity takes the whole area: no query bar, no paging line.
+            None if front => self.log_element(window),
             None => {
                 let grid = self.render_table_body(cx);
                 let pending = self.table_run_pending();
-                // The paging line ends with this tab's Activity toggle; the
-                // panel docks between the grid and the line (Q22-7). What
-                // the server said shows under each run's row there.
-                let toggle = self.render_docked_toggle(window, cx);
-                let panel = self.docked_panel(window, cx);
                 let (above, below) = self.results_ui.update(cx, |c, cx| {
                     c.set_run_pending(pending);
-                    (c.render_above(cx), c.render_below(Some(toggle), cx))
+                    (c.render_above(cx), c.render_below(None, None, cx))
                 });
-                v_flex()
-                    .size_full()
-                    .child(above)
-                    .child(div().flex_1().min_h_0().child(jnana_ui::docked_split("table-grid", grid).panel(panel)))
-                    .child(below)
-                    .into_any_element()
+                v_flex().size_full().child(above).child(div().flex_1().min_h_0().child(grid)).child(below).into_any_element()
             }
         };
         // A run waiting for a connection: its panel takes the grid's place.
@@ -144,6 +142,7 @@ impl QueryTab {
             None => body,
         };
         let running = self.running.is_some();
+        let tabs = self.result_tabs(None, cx);
         v_flex()
             .key_context(jnana_ui::actions::QUERY_CONTEXT)
             .size_full()
@@ -167,7 +166,11 @@ impl QueryTab {
                     .size_full()
                     // ⌘F finds in results from anywhere in the tab (TT15).
                     .on_action(cx.listener(|this, _: &FindInResults, window, cx| {
-                        this.results_ui.update(cx, |c, cx| c.open_find(window, cx));
+                        if this.activity_front {
+                            this.open_log_find(window, cx);
+                        } else {
+                            this.results_ui.update(cx, |c, cx| c.open_find(window, cx));
+                        }
                     }))
                     // ⌥⌘[ ⌥⌘]: the table's recent views (Q22-5).
                     .on_action(cx.listener(|this, _: &jnana_ui::actions::PreviousView, window, cx| {
@@ -182,6 +185,7 @@ impl QueryTab {
                     .children(self.render_agent_strip(cx))
                     .children(self.render_lost_strip(cx))
                     .children(self.render_commit_strip(cx))
+                    .child(tabs)
                     .child(
                         v_flex()
                             .relative()

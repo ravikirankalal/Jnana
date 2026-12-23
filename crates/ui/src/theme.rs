@@ -153,7 +153,7 @@ mod tests {
         // lime-olive at 600; data types (the type after `::`) in the
         // keyword colour at normal weight; keywords sky at 600.
         let set: ThemeSet = serde_json::from_str(THEMES).expect("the embedded theme parses");
-        for (name, table_c, keyword) in [("Jnana Light", "#5C6B10", "#16679F"), ("Jnana Dark", "#C3D17A", "#7CC4F2")] {
+        for (name, table_c, keyword) in [("Jnana Light", "#4B570D", "#125583"), ("Jnana Dark", "#C3D17A", "#7CC4F2")] {
             let theme = set.themes.iter().find(|t| t.name == name).expect(name);
             let syntax = &theme.highlight.as_ref().expect("a syntax theme").syntax;
             let table = syntax.style("type").expect("type");
@@ -173,7 +173,7 @@ mod tests {
         // Phase 19: rollback rose, Schema violet and Code block cyan must not
         // come back as syntax colours (the old function rose was the rollback
         // colour exactly).
-        let taken = ["#E79BB8", "#A1366A", "#BFA5F2", "#6A44B5", "#67C6CF", "#0F7680"];
+        let taken = ["#E79BB8", "#A1366A", "#BFA5F2", "#6A44B5", "#67C6CF", "#0D6770"];
         let set: serde_json::Value = serde_json::from_str(THEMES).expect("the embedded theme parses");
         for theme in set["themes"].as_array().expect("themes") {
             for (key, style) in theme["highlight"]["syntax"].as_object().expect("syntax") {
@@ -182,6 +182,50 @@ mod tests {
                 }
             }
         }
+    }
+
+    /// The light theme (dimmed paper, phase 28): text, states, syntax and
+    /// the fixed accents read at AA on every surface they sit on; lapis as
+    /// a mark or a fill keeps 3:1, and engine icons too.
+    #[gpui_kit::test]
+    fn the_light_theme_reads_at_aa_on_every_surface(cx: &mut gpui_kit::TestAppContext) {
+        use gpui_kit::component::ActiveTheme as _;
+
+        fn luminance(c: gpui_kit::Hsla) -> f32 {
+            let c = c.to_rgb();
+            let linear = |v: f32| if v <= 0.040_45 { v / 12.92 } else { ((v + 0.055) / 1.055).powf(2.4) };
+            0.2126 * linear(c.r) + 0.7152 * linear(c.g) + 0.0722 * linear(c.b)
+        }
+        let contrast = |a, b| (luminance(a).max(luminance(b)) + 0.05) / (luminance(a).min(luminance(b)) + 0.05);
+        cx.update(|cx| {
+            gpui_kit::init(cx);
+            crate::init(cx);
+            Theme::change(KitThemeMode::Light, None, cx);
+            let theme = cx.theme();
+            let syntax = |name: &str| theme.highlight_theme.style.syntax.style(name).and_then(|s| s.color).expect("a syntax colour");
+            let surfaces = [theme.background, theme.sidebar, theme.table_even, theme.popover, theme.list_hover, theme.muted];
+            let mut text = vec![
+                ("ink".to_string(), theme.foreground),
+                ("muted".into(), theme.muted_foreground),
+                ("link".into(), theme.link),
+                ("danger".into(), theme.danger),
+                ("warning".into(), theme.warning),
+                ("success".into(), theme.success),
+            ];
+            text.extend(["comment", "keyword", "string", "type"].map(|n| (n.to_string(), syntax(n))));
+            use crate::Accent::*;
+            text.extend([RunTime, RolledBack, Schema, CodeBlock, TabTerminal, TabQuery, TabTable, You, Agent].map(|a| (format!("{a:?}"), a.hex(false))));
+            for (name, colour) in text {
+                let worst = surfaces.map(|s| contrast(colour, s)).into_iter().fold(f32::MAX, f32::min);
+                assert!(worst >= 4.5, "{name}: {worst}");
+            }
+            use jnana_db::EngineMark as Mark;
+            let marks = [Mark::Postgres, Mark::MySql, Mark::MariaDb, Mark::Oracle].map(|e| crate::engine_color(e, false));
+            for colour in marks.into_iter().chain([theme.primary]) {
+                let worst = surfaces.map(|s| contrast(colour, s)).into_iter().fold(f32::MAX, f32::min);
+                assert!(worst >= 3., "{colour:?}: {worst}");
+            }
+        });
     }
 
     #[test]
@@ -242,7 +286,7 @@ mod tests {
         };
         // Phase 19's palette (light): sky keywords, sand literals, ink
         // functions, lime-olive table names.
-        let (keyword, literal, ink, table) = (hex("#16679F"), hex("#7D6A4F"), hex("#1E222B"), hex("#5C6B10"));
+        let (keyword, literal, ink, table) = (hex("#125583"), hex("#665640"), hex("#1E222B"), hex("#4B570D"));
         assert_eq!(color_of("select"), Some(keyword));
         assert_eq!(color_of("desc"), Some(keyword), "DESC is a keyword");
         assert_eq!(color_of("100"), Some(literal), "integers are literals");

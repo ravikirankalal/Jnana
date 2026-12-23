@@ -161,6 +161,20 @@ fn has(out: &str, part: &str) {
     assert!(out.contains(part), "expected {part:?} in:\n{out}");
 }
 
+/// The rows of `table` as another connection sees them: what a terminal
+/// wrote is there only once it is committed.
+async fn seen_by_another(engine: Engine, table: &str) -> String {
+    let (conn, t, _c) = open(engine).await;
+    let r = sql(&t, &format!("SELECT COUNT(*) FROM {table}")).await;
+    let n = match &r.outcome {
+        Outcome::Rows(rs) => rs.cell(0, 0).unwrap_or_default().to_string(),
+        other => panic!("count of {table}: {other:?}"),
+    };
+    closes_on_drop(&conn, t).await;
+    conn.close().await;
+    n
+}
+
 async fn postgres() {
     let (conn, t, mut c) = open(Engine::Postgres).await;
     // The server details follow the current schema.
@@ -172,8 +186,18 @@ async fn postgres() {
     exec(&t, &mut c, "DROP TABLE IF EXISTS jnana_console_t;", None).await;
     let out = exec(&t, &mut c, "CREATE TABLE jnana_console_t (id int PRIMARY KEY, name text NOT NULL, amount numeric(10,2));", None).await;
     has(&out, "CREATE TABLE");
+    // Every write waits for COMMIT, the table's creation too.
+    exec(&t, &mut c, "COMMIT;", None).await;
     let out = exec(&t, &mut c, "\\copy jnana_console_t from 'in.csv' csv", Some("1,a,1.50\n2,\"b, c\",\n")).await;
     assert_eq!(out, "COPY 2");
+    assert!(t.snapshot().txn.is_some(), "the copied rows wait for COMMIT");
+    assert_eq!(seen_by_another(Engine::Postgres, "jnana_console_t").await, "0", "hidden before COMMIT");
+    exec(&t, &mut c, "COMMIT;", None).await;
+    assert!(t.snapshot().txn.is_none());
+    assert_eq!(seen_by_another(Engine::Postgres, "jnana_console_t").await, "2", "visible after COMMIT");
+    exec(&t, &mut c, "DELETE FROM jnana_console_t;", None).await;
+    exec(&t, &mut c, "ROLLBACK;", None).await;
+    assert_eq!(seen_by_another(Engine::Postgres, "jnana_console_t").await, "2", "gone after ROLLBACK");
     let out = exec(&t, &mut c, "SELECT * FROM jnana_console_t ORDER BY id;", None).await;
     has(&out, " id | name | amount");
     has(&out, "  1 | a    |   1.50");
@@ -206,6 +230,8 @@ async fn postgres() {
     // F10: notices, in order with their severity, before the command tag.
     let out = exec(&t, &mut c, "do $$ begin raise notice 'hello from a notice'; raise warning 'and a warning'; end $$;", None).await;
     assert_eq!(out, "NOTICE:  hello from a notice\nWARNING:  and a warning\nDO", "{out}");
+    // A DO may write, so it waits too: end it before the one that fails.
+    exec(&t, &mut c, "COMMIT;", None).await;
     // Detail and hint as psql prints them; a statement that then fails
     // still shows what it raised, before its error.
     let out = exec(
@@ -229,6 +255,7 @@ async fn postgres() {
     exec(&t, &mut c, "ROLLBACK;", None).await;
     assert!(!c.txn_failed());
     exec(&t, &mut c, "DROP TABLE jnana_console_t;", None).await;
+    exec(&t, &mut c, "COMMIT;", None).await;
     closes_on_drop(&conn, t).await;
     conn.close().await;
 }
@@ -249,6 +276,13 @@ async fn mysql() {
     )
     .await;
     has(&out, "Query OK, 2 rows affected");
+    assert!(t.snapshot().txn.is_some(), "the loaded rows wait for COMMIT");
+    assert_eq!(seen_by_another(Engine::MySql, "jnana_console_t").await, "0", "hidden before COMMIT");
+    exec(&t, &mut c, "COMMIT;", None).await;
+    assert_eq!(seen_by_another(Engine::MySql, "jnana_console_t").await, "2", "visible after COMMIT");
+    exec(&t, &mut c, "DELETE FROM jnana_console_t;", None).await;
+    exec(&t, &mut c, "ROLLBACK;", None).await;
+    assert_eq!(seen_by_another(Engine::MySql, "jnana_console_t").await, "2", "gone after ROLLBACK");
     let out = exec(&t, &mut c, "SELECT * FROM jnana_console_t WHERE id = 2\\G", None).await;
     has(&out, "*************************** 1. row ***************************");
     has(&out, "  name: b, c");
@@ -333,7 +367,12 @@ async fn oracle() {
     // Jnana's LOAD inserts in the session's transaction (Oracle never
     // autocommits; SQLcl's own LOAD commits): it stays open until COMMIT.
     assert!(t.snapshot().txn.is_some(), "the loaded rows wait for COMMIT");
+    assert_eq!(seen_by_another(Engine::Oracle, "jnana_console_t").await, "0", "hidden before COMMIT");
     exec(&t, &mut c, "COMMIT;", None).await;
+    assert_eq!(seen_by_another(Engine::Oracle, "jnana_console_t").await, "2", "visible after COMMIT");
+    exec(&t, &mut c, "DELETE FROM jnana_console_t;", None).await;
+    exec(&t, &mut c, "ROLLBACK;", None).await;
+    assert_eq!(seen_by_another(Engine::Oracle, "jnana_console_t").await, "2", "gone after ROLLBACK");
     let out = exec(&t, &mut c, "SELECT id, name FROM jnana_console_t ORDER BY id;", None).await;
     has(&out, "        ID NAME");
     has(&out, "---------- ----");
@@ -724,12 +763,12 @@ async fn commit_in_flight_when_the_session_dies() {
         "CREATE TEMP TABLE jnana_slow_commit (id int)",
         "CREATE FUNCTION pg_temp.jnana_slow() RETURNS trigger LANGUAGE plpgsql AS $$ BEGIN PERFORM pg_sleep(5); RETURN NULL; END $$",
         "CREATE CONSTRAINT TRIGGER jnana_slow AFTER INSERT ON jnana_slow_commit DEFERRABLE INITIALLY DEFERRED FOR EACH ROW EXECUTE FUNCTION pg_temp.jnana_slow()",
-        "BEGIN",
         "INSERT INTO jnana_slow_commit VALUES (1)",
     ] {
         let r = sql(&t, s).await;
         assert!(!matches!(r.outcome, Outcome::Error(_)), "{s}: {r:?}");
     }
+    // One transaction: the setup's writes opened it, waiting for COMMIT.
     let txn = t.snapshot().txn.expect("a transaction is open").id;
     let mut events = t.events();
     let (h, d) = t.start_console_typed("COMMIT", None, 100, RunRequest::default());
@@ -890,6 +929,7 @@ async fn postgres_user_type_names() {
     assert_eq!(columns(&r), [("lab.item_category".to_string(), Text)], "zero rows");
     // Created after the session read its list: named in this very result.
     sql(&t, "create type pg_temp.jnana_live_mood as enum ('calm', 'busy')").await;
+    sql(&t, "COMMIT").await;
     let r = sql(&t, "select 'calm'::pg_temp.jnana_live_mood as mood").await;
     let (name, kind) = columns(&r).remove(0);
     assert!(name.starts_with("pg_temp_") && name.ends_with(".jnana_live_mood") && kind == Text, "{name} {kind:?}");

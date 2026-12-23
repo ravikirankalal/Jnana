@@ -68,7 +68,7 @@ fn is_block(value: &str, kind: Kind) -> bool {
 
 impl RenderOnce for FactList {
     fn render(self, _: &mut Window, cx: &mut App) -> impl IntoElement {
-        let theme = cx.theme().clone();
+        let theme = cx.theme();
         let list_id = self.id.clone();
         let id = move |part: &str, i: usize| SharedString::from(format!("{list_id}-{part}-{i}"));
         let mut out = v_flex().w_full().min_w_0().gap_0p5();

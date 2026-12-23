@@ -141,13 +141,6 @@ pub(crate) struct Collab {
     /// What the user decided on the write card ("Allowed · 18:40"), until
     /// the agent's statement's block starts and its margin says it (WC5).
     pub pending_decided: Option<String>,
-    /// What the write card's Autocommit tick showed when the user allowed
-    /// the write (`None`: no tick, Production or read-only); kept until the
-    /// next card ([`TerminalTab::card_autocommit`]).
-    pub card_autocommit: Option<bool>,
-    /// The same, for the allowed statement's own run: it decides whether
-    /// that write commits at once (taken by the run).
-    pub tick_for_next_run: Option<bool>,
     /// The agent a waiting write card is for, when it works in your own
     /// terminal (board AN5: no `agent` here): its program's name.
     pub card_guest: Option<String>,
@@ -312,9 +305,6 @@ pub(crate) struct NextRun {
     pub ask_name: Option<String>,
     pub always_allowed: Option<String>,
     pub sent_by: Option<String>,
-    /// The agent's Autocommit mode for this run (see
-    /// [`BlockAgent::autocommit`]).
-    pub autocommit: Option<bool>,
     /// The code-run step it is (17d).
     pub code_run: Option<CodeRunStep>,
 }
@@ -524,18 +514,9 @@ impl TerminalTab {
         let mark = std::mem::take(&mut self.collab.mark);
         let approved_run = self.collab.approved_code_run.take().filter(|(s, _)| *s == step).map(|(_, run)| run);
         let code_run = self.collab.code_run.clone().or(approved_run);
-        // Phase 19: the agent's own Autocommit mode here.
-        let who = self.agent.as_ref().map(|a| a.name.to_string()).or_else(|| guest.clone()).unwrap_or_default();
-        if !who.is_empty() {
-            self.pin_agent_autocommit(&who, cx);
-        }
         // Run 9: the app's hold before this call belongs to this run.
         self.collab.held_launch = held;
-        // WC: the write card's tick, as it showed when the user allowed this
-        // statement, decides whether it commits at once; else the agent's mode.
-        let ticked = self.collab.tick_for_next_run.take();
-        let autocommit = Some(ticked.unwrap_or_else(|| self.agent_autocommit(&who, cx)));
-        self.collab.next = Some(NextRun { by: RunBy::Agent, reason: reason.trim().to_string(), step, from_history, guest, approved: mark.approved, added: mark.added, names: mark.names, ask_name: None, always_allowed: mark.always_allowed, sent_by: mark.sent_by, autocommit, code_run });
+        self.collab.next = Some(NextRun { by: RunBy::Agent, reason: reason.trim().to_string(), step, from_history, guest, approved: mark.approved, added: mark.added, names: mark.names, ask_name: None, always_allowed: mark.always_allowed, sent_by: mark.sent_by, code_run });
         self.launch(text.trim_end().to_string(), window, cx);
         true
     }
@@ -569,7 +550,7 @@ impl TerminalTab {
             format.null = String::new();
         }
         self.collab.line = None;
-        self.collab.next = Some(NextRun { by: RunBy::Agent, reason: reason.trim().to_string(), step, from_history: false, guest: None, approved: None, added: Vec::new(), names: Vec::new(), ask_name: None, always_allowed: None, sent_by: None, autocommit: None, code_run: self.collab.code_run.clone() });
+        self.collab.next = Some(NextRun { by: RunBy::Agent, reason: reason.trim().to_string(), step, from_history: false, guest: None, approved: None, added: Vec::new(), names: Vec::new(), ask_name: None, always_allowed: None, sent_by: None, code_run: self.collab.code_run.clone() });
         let query = query.trim().trim_end_matches(';').trim().to_string();
         let shown = path.parent().and_then(|d| d.file_name()).zip(path.file_name()).map_or_else(|| path.display().to_string(), |(d, f)| format!("{}/{}", d.to_string_lossy(), f.to_string_lossy()));
         let input = format!("-- Export every row to {shown}\n{query};");
@@ -699,7 +680,7 @@ impl TerminalTab {
         if let Some(ask) = self.collab.ran_ask(text, self.next_block) {
             let ask_name = (!ask.name.is_empty()).then_some(ask.name);
             // A guest's ask keeps its name for the attribution (AN8).
-            self.collab.next = Some(NextRun { by: RunBy::Assisted, reason: ask.reason, step: ask.step, from_history: false, guest: ask.guest, approved: None, added: Vec::new(), names: Vec::new(), ask_name, always_allowed: None, sent_by: None, autocommit: None, code_run: ask.code_run });
+            self.collab.next = Some(NextRun { by: RunBy::Assisted, reason: ask.reason, step: ask.step, from_history: false, guest: ask.guest, approved: None, added: Vec::new(), names: Vec::new(), ask_name, always_allowed: None, sent_by: None, code_run: ask.code_run });
         }
     }
 
@@ -742,15 +723,12 @@ impl TerminalTab {
                 sent_by: n.sent_by.clone(),
                 code_run: n.code_run.clone(),
                 display,
-                autocommit: n.autocommit,
+                autocommit: None,
             });
         }
         if let Some(session) = self.session() {
             let runner = if by == RunBy::Agent { Runner::Agent } else { Runner::User };
             session.set_runner(runner);
-            // Phase 19: the agent's run with its Autocommit off confirms
-            // commits; anyone else's follows the connection.
-            session.set_manual_commit(by == RunBy::Agent && next.as_ref().is_some_and(|n| n.autocommit == Some(false)));
             session.set_agent_reason(next.as_ref().filter(|_| by == RunBy::Agent).map(|n| n.reason.as_str()));
             // 17f, 17h: the rows of the agent's run carry its registered
             // name and its code step (nothing on the user's own runs).

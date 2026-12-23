@@ -9,7 +9,7 @@ use gpui_kit::{AsyncApp, Entity};
 use jnana_terminal::TerminalTab;
 use serde_json::{Value, json};
 
-use super::{last_ending, no_open_transaction, nothing_to_end, say_autocommit, since_word, transaction_in};
+use super::{last_ending, no_open_transaction, nothing_to_end, say_committed, since_word, transaction_in};
 
 /// A write that waits for Commit isn't saved: say so, or "approved" reads as
 /// done. `open_before` is the transaction open before the run, and
@@ -17,13 +17,17 @@ use super::{last_ending, no_open_transaction, nothing_to_end, say_autocommit, si
 /// (INSERT …; COMMIT;) is told from an older one. `approved_write`: the
 /// write was approved on the card or always allowed.
 pub(in crate::agents) fn say_transaction(out: &mut Value, tab: &Entity<TerminalTab>, sql: &str, open_before: Option<jnana_db::TxnId>, ended_before: Option<jnana_db::TxnId>, approved_write: bool, cx: &mut AsyncApp) {
+    // How a transaction ended is read from the SQL only when every
+    // statement ran: a failed or cancelled COMMIT committed nothing.
+    let all_ran = out["blocks"].as_array().is_none_or(|bs| bs.iter().all(|b| !matches!(b["status"].as_str(), Some("error" | "failed" | "cancelled"))));
+    let sql_that_ran = if all_ran { sql } else { "" };
     match cx.update(|cx| transaction_in(tab.read(cx), cx)) {
         Some(txn) => out["transaction"] = txn,
         // The run ended the one open before (COMMIT, ROLLBACK, DDL
         // that commits): say how, so the agent knows.
         None => {
             let after = cx.update(|cx| tab.read(cx).session_key().and_then(|k| crate::agents::wait_tools::last_ended_of(k, cx)));
-            if let Some(txn) = super::ended_in_run(open_before, ended_before, after.as_ref().map(|(id, s)| (*id, *s)), sql) {
+            if let Some(txn) = super::ended_in_run(open_before, ended_before, after.as_ref().map(|(id, s)| (*id, *s)), sql_that_ran) {
                 out["transaction"] = txn;
             }
         }
@@ -37,19 +41,24 @@ pub(in crate::agents) fn say_transaction(out: &mut Value, tab: &Entity<TerminalT
     // no transaction in progress", and no transaction field): it
     // ended nothing, and the answer says so.
     if out.get("transaction").is_none_or(Value::is_null)
-        && let Some(ending) = last_ending(sql)
+        && let Some(ending) = last_ending(sql_that_ran)
     {
         out["transaction"] = nothing_to_end(ending);
     }
-    // Writes that ran with no transaction left open: autocommit.
+    // Writes that ran with no transaction left open: none open, and why
+    // when a statement committed by itself.
     let engine = cx.update(|cx| tab.read(cx).engine());
-    let wrote = out["blocks"].as_array().is_some_and(|bs| {
-        bs.iter().any(|b| b["status"] == "ok" && b["statements"].as_array().is_some_and(|ss| ss.iter().filter_map(Value::as_str).any(|s| jnana_db::safety::is_write(s, engine))))
-    });
-    if wrote && out.get("transaction").is_none_or(Value::is_null) {
+    let ran_one = |pred: &dyn Fn(&str) -> bool| {
+        out["blocks"].as_array().is_some_and(|bs| {
+            bs.iter().any(|b| b["status"] == "ok" && b["statements"].as_array().is_some_and(|ss| ss.iter().filter_map(Value::as_str).any(pred)))
+        })
+    };
+    let wrote = ran_one(&|s| jnana_db::safety::is_write(s, engine));
+    let implicit = ran_one(&|s| jnana_db::commits_implicitly(s, engine));
+    if (wrote || implicit) && out.get("transaction").is_none_or(Value::is_null) {
         out["transaction"] = no_open_transaction();
     }
-    say_autocommit(out, wrote, engine);
+    say_committed(out, implicit);
 }
 
 /// Said when the write ran by the user's Always allow: `by`, the kind and
@@ -66,21 +75,10 @@ pub(in crate::agents) fn say_always_allowed(out: &mut Value, always_allowed: &(j
 
 /// Said when the write was approved on the card (live retest 5: no by or
 /// kind), and the card's Always allow when the user chose it there, as its
-/// notice says it. `tick`: the card's Autocommit tick as the user left it.
-pub(in crate::agents) fn say_approved_on_card(out: &mut Value, kind: Option<jnana_db::AllowKind>, always_since: Option<&str>, tick: Option<bool>, sql: &str, tab: &Entity<TerminalTab>, cx: &mut AsyncApp) {
+/// notice says it.
+pub(in crate::agents) fn say_approved_on_card(out: &mut Value, kind: Option<jnana_db::AllowKind>, always_since: Option<&str>, sql: &str, tab: &Entity<TerminalTab>, cx: &mut AsyncApp) {
     out["by"] = json!("user_on_card");
     out["kind"] = json!(kind.map(jnana_db::AllowKind::word));
-    // Board WC/AN5: the card's Autocommit tick decided this write.
-    if let Some(on) = tick {
-        out["card_autocommit"] = json!({
-            "autocommit": on,
-            "message": if on {
-                "The user left the card's Autocommit ticked: this write commits as it runs (see transaction for what happened)."
-            } else {
-                "The user unticked the card's Autocommit: this write is in your open transaction; end it with COMMIT or ROLLBACK."
-            },
-        });
-    }
     // What the card covered, each with its kind, and why there was a
     // card when the input has no one kind (explore-pg trace: kind null,
     // no card_covered).

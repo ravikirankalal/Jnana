@@ -22,6 +22,7 @@
 //! (`engine/`).
 
 pub mod agents;
+mod bare_read;
 pub mod bind;
 pub mod catalog;
 pub mod commits;
