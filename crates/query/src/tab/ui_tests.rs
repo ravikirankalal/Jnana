@@ -2967,12 +2967,18 @@ mod query_results {
         assert!(tab.read_with(vcx, |t, _| t.log.measured.len()) >= n, "every block has its height");
     }
 
+    thread_local! {
+        /// Next-frame callbacks the wheel steps have run on this thread.
+        static NEXT_FRAME: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
+    }
+
     /// One wheel step at `at`, and the frame a platform would bring after it.
     /// No `render_frame`: it would redraw everything.
     fn wheel(vcx: &mut VisualTestContext, at: gpui_kit::Point<gpui_kit::Pixels>, by: f32) {
         let delta = gpui_kit::ScrollDelta::Pixels(gpui_kit::point(gpui_kit::px(0.), gpui_kit::px(by)));
         vcx.simulate_event(gpui_kit::ScrollEvent { position: at, delta, ..Default::default() });
-        vcx.update(|window, cx| window.simulate_next_frame(cx));
+        let asked = vcx.update(|window, cx| window.simulate_next_frame(cx));
+        NEXT_FRAME.with(|n| n.set(n.get() + asked));
         vcx.run_until_parked();
     }
 
@@ -3176,32 +3182,43 @@ mod query_results {
                     let logs = log_renders(&tab, vcx);
                     tab.read_with(vcx, |t, _| (window, t.log.work.tabs, logs, grids, t.log.work.tab_spent, t.log.work.spent))
                 };
-                let before = counts(&vcx);
-                let extra = |vcx: &VisualTestContext| (crate::grid_view::width_frames(), tab.read_with(vcx, |t, _| t.log.work.refits));
-                let asked = extra(&vcx);
-                let parts = crate::grid::drawn_parts();
-                let (median, worst, [mounted, drawn, frames]) = time_wheel(&mut vcx, at, &|vcx| log_offset(&tab, vcx).0, &|vcx| {
-                    [tab.read_with(vcx, |t, _| t.log.mounts), crate::grid_view::draws(), pane.read_with(vcx, |p, _| p.renders)]
-                });
-                let after = counts(&vcx);
-                let (width, refit) = extra(&vcx);
-                let built = tab.read_with(&vcx, |t, _| t.log.work.built);
-                let per = |n: usize| n as f64 / 200.;
-                eprintln!("{n} statements, {what}: median {median:.2} ms a step, worst {worst:.2} ms");
-                eprintln!(
-                    "    a step draws the window {:.2} times, the tab {:.2}, the log {:.2}, grids {:.2}; the tab's render {:.3} ms, render_log {:.3} ms; {built} blocks built",
-                    per(after.0 - before.0),
-                    per(after.1 - before.1),
-                    per(after.2 - before.2),
-                    per(after.3 - before.3),
-                    (after.4 - before.4).as_secs_f64() * 5.,
-                    (after.5 - before.5).as_secs_f64() * 5.,
-                );
-                eprintln!("    the worst step mounted {mounted} grids, drew {drawn}, in {frames} window frames");
-                eprintln!("    frames asked for in 200 steps: {} for a grid's new width, {} for its height", width - asked.0, refit - asked.1);
-                eprintln!("{}", parts_a_step(parts));
-                let tall = tab.read_with(&vcx, |t, _| t.log.scroll.bounds().size.height);
-                eprintln!("    the log is {:.0} px tall", f32::from(tall));
+                // Twice over the same log: what only the first pass asks for
+                // (a grid made as its block first comes near) ends with it.
+                for pass in ["first", "second"] {
+                    let before = counts(&vcx);
+                    let extra = |vcx: &VisualTestContext| {
+                        let (spacers, next) = (crate::tab::log_ui::SPACER_FRAMES.with(std::cell::Cell::get), NEXT_FRAME.with(std::cell::Cell::get));
+                        let (mounts, refits) = tab.read_with(vcx, |t, _| (t.log.mounts, t.log.work.refits));
+                        [crate::grid_view::width_frames(), refits, spacers, next, mounts]
+                    };
+                    let asked = extra(&vcx);
+                    let parts = crate::grid::drawn_parts();
+                    let (median, worst, [mounted, drawn, frames]) = time_wheel(&mut vcx, at, &|vcx| log_offset(&tab, vcx).0, &|vcx| {
+                        [tab.read_with(vcx, |t, _| t.log.mounts), crate::grid_view::draws(), pane.read_with(vcx, |p, _| p.renders)]
+                    });
+                    let after = counts(&vcx);
+                    let now = extra(&vcx);
+                    let [width, refits, spacers, next, mounts] = std::array::from_fn(|i| now[i] - asked[i]);
+                    let built = tab.read_with(&vcx, |t, _| t.log.work.built);
+                    let per = |n: usize| n as f64 / 200.;
+                    eprintln!("{n} statements, {what}, {pass} pass: median {median:.2} ms a step, worst {worst:.2} ms");
+                    eprintln!(
+                        "    a step draws the window {:.2} times, the tab {:.2}, the log {:.2}, grids {:.2}; the tab's render {:.3} ms, render_log {:.3} ms; {built} blocks built",
+                        per(after.0 - before.0),
+                        per(after.1 - before.1),
+                        per(after.2 - before.2),
+                        per(after.3 - before.3),
+                        (after.4 - before.4).as_secs_f64() * 5.,
+                        (after.5 - before.5).as_secs_f64() * 5.,
+                    );
+                    eprintln!("    the worst step mounted {mounted} grids, drew {drawn}, in {frames} window frames");
+                    eprintln!(
+                        "    in 200 steps: {mounts} grids made; {next} next-frame callbacks; frames asked for: {width} for a grid's new width, {refits} by the log (a grid's height or one made on screen), {spacers} by a spacer on screen",
+                    );
+                    eprintln!("{}", parts_a_step(parts));
+                    let tall = tab.read_with(&vcx, |t, _| t.log.scroll.bounds().size.height);
+                    eprintln!("    the log is {:.0} px tall", f32::from(tall));
+                }
             }
 
             // Its 10 rows of 20, and 5 a result to compare with Activity.
@@ -3237,22 +3254,30 @@ mod query_results {
                 }
                 // The left half of the window is the Terminal's.
                 let at = vcx.update(|window, _| gpui_kit::point(window.viewport_size().width * 0.25, window.viewport_size().height * 0.5));
-                let (frames, grids) = (pane.read_with(&vcx, |p, _| p.renders), crate::grid_view::draws());
-                let parts = crate::grid::drawn_parts();
-                let (median, worst, [drawn, windows]) = time_wheel(
-                    &mut vcx,
-                    at,
-                    &|vcx| terminal.read_with(vcx, |t, _| f32::from(t.scroll_offsets_for_test(0).0.y)),
-                    &|vcx| [crate::grid_view::draws(), pane.read_with(vcx, |p, _| p.renders)],
-                );
-                let rows = returned.min(10);
-                eprintln!("{n} statements, Terminal tab ({rows} rows a result): median {median:.2} ms a step, worst {worst:.2} ms");
-                eprintln!(
-                    "    a step draws the window {:.2} times, grids {:.2}; the worst step drew {drawn} grids in {windows} window frames",
-                    (pane.read_with(&vcx, |p, _| p.renders) - frames) as f64 / 200.,
-                    (crate::grid_view::draws() - grids) as f64 / 200.,
-                );
-                eprintln!("{}", parts_a_step(parts));
+                for pass in ["first", "second"] {
+                    let (frames, grids) = (pane.read_with(&vcx, |p, _| p.renders), crate::grid_view::draws());
+                    let (next, width) = (NEXT_FRAME.with(std::cell::Cell::get), crate::grid_view::width_frames());
+                    let parts = crate::grid::drawn_parts();
+                    let (median, worst, [drawn, windows]) = time_wheel(
+                        &mut vcx,
+                        at,
+                        &|vcx| terminal.read_with(vcx, |t, _| f32::from(t.scroll_offsets_for_test(0).0.y)),
+                        &|vcx| [crate::grid_view::draws(), pane.read_with(vcx, |p, _| p.renders)],
+                    );
+                    let rows = returned.min(10);
+                    eprintln!("{n} statements, Terminal tab ({rows} rows a result), {pass} pass: median {median:.2} ms a step, worst {worst:.2} ms");
+                    eprintln!(
+                        "    a step draws the window {:.2} times, grids {:.2}; the worst step drew {drawn} grids in {windows} window frames",
+                        (pane.read_with(&vcx, |p, _| p.renders) - frames) as f64 / 200.,
+                        (crate::grid_view::draws() - grids) as f64 / 200.,
+                    );
+                    eprintln!(
+                        "    in 200 steps: {} next-frame callbacks, {} frames for a grid's new width",
+                        NEXT_FRAME.with(std::cell::Cell::get) - next,
+                        crate::grid_view::width_frames() - width,
+                    );
+                    eprintln!("{}", parts_a_step(parts));
+                }
             }
         }
 
