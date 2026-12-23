@@ -7,7 +7,7 @@
 use gpui_kit::base::TestSupportExt as _;
 use gpui_kit::component::{ActiveTheme as _, Icon, Sizable as _, h_flex, v_flex};
 use gpui_kit::{
-    AnyElement, ClipboardItem, Context, Focusable as _, FontWeight, InteractiveElement as _, IntoElement, ParentElement as _, SharedString,
+    AnyElement, App, ClipboardItem, Context, Focusable as _, FontWeight, InteractiveElement as _, IntoElement, ParentElement as _, SharedString,
     StatefulInteractiveElement as _, Styled as _, Window, anchored, deferred, div, prelude::FluentBuilder as _, rems,
 };
 use jnana_connections::ConnectionRegistry;
@@ -33,10 +33,11 @@ impl QueryTab {
         load_problem(table.target.name(), &self.messages)
     }
 
-    /// Whether what the bar says isn't what the grid shows (a failed or
-    /// cancelled load): Run carries its "not yet run" dot (TT7).
-    pub fn table_run_pending(&self) -> bool {
-        self.load_problem().is_some()
+    /// Whether the query shown has not been run: never sent, changed since it
+    /// was, or its load failed, was refused or was cancelled. Run carries its
+    /// "not yet run" dot (TT7).
+    pub fn table_run_pending(&self, cx: &App) -> bool {
+        self.table.is_some() && (self.load_problem().is_some() || self.results_ui.read(cx).is_query_pending())
     }
 
     /// Retry in place of the grid: reconnects first when the session is
@@ -105,9 +106,10 @@ impl QueryTab {
         )
     }
 
-    /// A table tab: the strips that speak for agents and the session (above
-    /// the query bar, full width), the edit strip and the bar, the grid (or
-    /// what its load ran into), the paging line.
+    /// A table tab: the strips that speak for agents and the session (full
+    /// width), the query block, the output tabs, then what is in front:
+    /// Activity, or the edit strip, the grid (or what its load ran into) and
+    /// the paging line.
     pub(super) fn render_table_tab(&mut self, window: &mut Window, cx: &mut Context<Self>) -> AnyElement {
         // Only the tab in front is drawn: a restored table tab runs its table
         // query now, the first time it is shown.
@@ -124,15 +126,11 @@ impl QueryTab {
         let raw = if !front && self.raw { self.render_raw(window, cx) } else { None };
         let body = match raw {
             Some(raw) => raw,
-            // Activity takes the whole area: no query bar, no paging line.
+            // Activity takes the whole area: no edit strip, no paging line.
             None if front => self.log_element(window),
             None => {
                 let grid = self.render_table_body(cx);
-                let pending = self.table_run_pending();
-                let (above, below) = self.results_ui.update(cx, |c, cx| {
-                    c.set_run_pending(pending);
-                    (c.render_above(cx), c.render_below(None, None, cx))
-                });
+                let (above, below) = self.results_ui.update(cx, |c, cx| (c.render_above(cx), c.render_below(None, None, cx)));
                 v_flex().size_full().child(above).child(div().flex_1().min_h_0().child(grid)).child(below).into_any_element()
             }
         };
@@ -142,6 +140,8 @@ impl QueryTab {
             None => body,
         };
         let running = self.running.is_some();
+        let load_failed = self.load_problem().is_some();
+        let query_block = self.results_ui.update(cx, |c, cx| c.render_query_block(load_failed, cx));
         let tabs = self.result_tabs(None, cx);
         v_flex()
             .key_context(jnana_ui::actions::QUERY_CONTEXT)
@@ -185,6 +185,7 @@ impl QueryTab {
                     .children(self.render_agent_strip(cx))
                     .children(self.render_lost_strip(cx))
                     .children(self.render_commit_strip(cx))
+                    .children(query_block)
                     .child(tabs)
                     .child(
                         v_flex()

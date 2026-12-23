@@ -1,9 +1,10 @@
 //! What sits around a query tab's results grid, and what it asks of it:
 //!
-//! - the table query bar of a table tab: the table query as pills or as SQL,
-//!   run (⌘0), Limit, "+ Filter" and its popover, Clear all; dimmed with
-//!   "Showing statement N · Show table" while the grid shows your own
-//!   results. Every change re-runs the table query;
+//! - the query block of a table tab, above its output tabs: the table query
+//!   read-only, then its filters as pills, "+ Filter" and its popover, Limit,
+//!   Clear all and run (⌘0); dimmed with "Showing statement N · Show table"
+//!   while the grid shows your own results. Every change re-runs the table
+//!   query;
 //! - in a regular tab the same pills sort and filter the fetched rows only
 //!   ("on N fetched rows"), shown once there is something to show;
 //! - find in results, paging (Load more, Load all), and edit mode with
@@ -23,7 +24,8 @@
 //!
 //! - query_bar: what sort, filter, group, Limit, find and Run do to the query
 //! - filter_panel: the "+ Filter" popover's conditions
-//! - render: drawing the Edit toggle, strip, bar and paging line
+//! - render: drawing the Edit toggle, strip, query block, pills bar and
+//!   paging line
 //! - paging: Load more / Load all, the row-limit note
 //! - edit_check: whether the table can be edited ([`EditAvailability`])
 //! - edit_mode: edit mode, pending changes, Review and Apply
@@ -43,10 +45,9 @@ use gpui_kit::component::input::{Input, InputEvent, InputState};
 use gpui_kit::component::menu::{DropdownMenu as _, PopupMenu, PopupMenuItem};
 use gpui_kit::component::popover::Popover;
 use gpui_kit::component::table::TableState;
-use gpui_kit::component::tooltip::Tooltip;
 use gpui_kit::component::{ActiveTheme as _, Disableable as _, Icon, IconName, Sizable as _, WindowExt as _, h_flex, v_flex};
 use gpui_kit::{
-    Anchor, AnyElement, App, AppContext as _, ClipboardItem, Context, Entity, EventEmitter, Focusable as _, InteractiveElement as _,
+    Anchor, AnyElement, App, AppContext as _, Context, Entity, EventEmitter, Focusable as _, InteractiveElement as _,
     IntoElement, ParentElement as _, Render, SharedString, StatefulInteractiveElement as _, Styled as _, Subscription, Task,
     WeakEntity, Window, div, prelude::FluentBuilder as _, px, rems,
 };
@@ -54,7 +55,7 @@ use jnana_connections::ConnectionRegistry;
 use jnana_db::sql::{DEFAULT_TABLE_LIMIT, Filter, FilterKind, FilterOp, LIMIT_CHOICES, TableQuery, TableRef};
 use jnana_db::{Column, Engine, Gated, MetaError, MetaRequest, MetaSlot, ObjectKind, Outcome, RunRequest, ValueKind};
 use jnana_ui::AppIcon;
-use jnana_ui::actions::{QUERY_CONTEXT, RunTableQuery};
+use jnana_ui::actions::QUERY_CONTEXT;
 use jnana_ui::system::{BottomLine, Chip, Paging, Tone};
 use uuid::Uuid;
 
@@ -179,13 +180,18 @@ pub struct ResultsControls {
     connection: Option<Uuid>,
     table: Option<TableInfo>,
     query: TableQuery,
-    /// The table query last run: what the grid on show holds (the bar goes
+    /// The table query last sent: what the grid on show holds (the bar goes
     /// back to it when a change waits for unsaved edits).
     applied: TableQuery,
+    /// `applied` was sent and nothing has refused, cancelled or failed it.
+    ran: bool,
+    /// A table tab's query line shows all of its lines.
+    query_open: bool,
+    /// The table query's SQL, kept until the query changes (the block is
+    /// drawn with every frame of the tab).
+    sql_shown: Option<(TableQuery, SharedString)>,
     /// How the last Review ended.
     last_review: Option<ReviewOutcome>,
-    /// The bar shows the SQL instead of pills.
-    sql_mode: bool,
     meta: TableMeta,
     shown: Option<Shown>,
     /// Edit mode is on (it stays on across a re-run of the table query).
@@ -204,10 +210,6 @@ pub struct ResultsControls {
     /// The table query as an agent last set it (17l): while the bar still
     /// shows it, its pills carry the agent's tint.
     agent_set: Option<TableQuery>,
-    /// What the bar says isn't what the grid shows (a failed or cancelled
-    /// load): Run carries its "not yet run" dot (phase 22, TT7). The tab
-    /// sets it before each frame.
-    run_pending: bool,
     /// Why the rows in the grid are not to be read as current (phase 23).
     /// The tab sets it per frame.
     stale: Option<StaleRows>,
@@ -247,8 +249,10 @@ impl ResultsControls {
             table: None,
             query: TableQuery::default(),
             applied: TableQuery::default(),
+            ran: false,
+            query_open: false,
+            sql_shown: None,
             last_review: None,
-            sql_mode: false,
             meta: TableMeta::Unknown,
             shown: None,
             editing: false,
@@ -260,7 +264,6 @@ impl ResultsControls {
             meta_superseded: false,
             agent_note: None,
             agent_set: None,
-            run_pending: false,
             stale: None,
             views_open: false,
             views_menu: None,
@@ -302,14 +305,23 @@ impl ResultsControls {
         }
     }
 
-    /// Whether Run shows its "not yet run" dot (the tab's last load failed
-    /// or was cancelled).
-    pub fn set_run_pending(&mut self, pending: bool) {
-        self.run_pending = pending;
+    /// The tab is sending the table query to the server now.
+    pub(crate) fn table_run_sent(&mut self, cx: &mut Context<Self>) {
+        self.applied = self.query.clone();
+        self.ran = true;
+        cx.notify();
     }
 
-    pub fn run_pending(&self) -> bool {
-        self.run_pending
+    /// The table query sent did not run: refused, cancelled or failed. Run
+    /// keeps its "not yet run" dot.
+    pub(crate) fn table_run_failed(&mut self, cx: &mut Context<Self>) {
+        self.ran = false;
+        cx.notify();
+    }
+
+    /// Whether the query shown has not been run (Run's dot).
+    pub fn is_query_pending(&self) -> bool {
+        !self.ran || self.query != self.applied
     }
 
     /// Why the rows the grid holds are not to be read as current, `None`
@@ -328,8 +340,23 @@ impl ResultsControls {
         self.table = Some(TableInfo { engine, target: TableRef::new(schema, name) });
         self.query = TableQuery::default();
         self.applied = TableQuery::default();
+        self.ran = false;
+        self.sql_shown = None;
         self.meta = TableMeta::Unknown;
         cx.notify();
+    }
+
+    /// [`Self::table_sql`], written again only when the query has changed.
+    fn shown_sql(&mut self) -> Option<SharedString> {
+        let table = self.table.as_ref()?;
+        if let Some((query, sql)) = &self.sql_shown
+            && *query == self.query
+        {
+            return Some(sql.clone());
+        }
+        let sql = SharedString::from(jnana_db::sql::table_query(table.engine, &table.target, &self.query));
+        self.sql_shown = Some((self.query.clone(), sql.clone()));
+        Some(sql)
     }
 
 
@@ -354,7 +381,7 @@ impl ResultsControls {
     /// in a regular tab.
     pub fn table_state(&self) -> Option<crate::table_state::TableState> {
         self.table.as_ref()?;
-        Some(crate::table_state::TableState::from_query(&self.query, self.sql_mode))
+        Some(crate::table_state::TableState::from_query(&self.query))
     }
 
     /// Puts a kept table query bar back, without running it (the tab runs
@@ -362,8 +389,6 @@ impl ResultsControls {
     pub fn apply_table_state(&mut self, state: &crate::table_state::TableState, cx: &mut Context<Self>) -> Option<String> {
         self.table.as_ref()?;
         self.query = state.to_query();
-        self.applied = self.query.clone();
-        self.sql_mode = state.sql_view;
         self.filters_open = false;
         cx.notify();
         self.table_sql()
@@ -410,13 +435,15 @@ impl ResultsControls {
             });
         });
         let local = (self.table.is_none() && self.query.is_refined()).then(|| self.query.clone());
-        let server_sort = if from_table { self.query.sorts.first().cloned() } else { None };
-        let applied = self.query.clone();
+        // The rows are of the query sent, which a change made since (and not
+        // run) no longer matches.
+        let applied = if from_table && self.table.is_some() { self.applied.clone() } else { self.query.clone() };
+        let server_sort = if from_table { applied.sorts.first().cloned() } else { None };
         let find = self.find.read(cx).is_open().then(|| self.find.read(cx).query(cx));
         // Why the table query's result is empty: its filters, or the table.
         let empty_note = match (&self.table, from_table) {
-            (Some(t), true) if self.query.filters.is_empty() => Some(EmptyNote::EmptyTable(t.target.name.clone())),
-            (Some(t), true) => Some(EmptyNote::Filtered { filters: self.query.filters.len(), table: t.target.name.clone() }),
+            (Some(t), true) if applied.filters.is_empty() => Some(EmptyNote::EmptyTable(t.target.name.clone())),
+            (Some(t), true) => Some(EmptyNote::Filtered { filters: applied.filters.len(), table: t.target.name.clone() }),
             _ => None,
         };
         table.update(cx, |t, cx| {
@@ -437,7 +464,8 @@ impl ResultsControls {
             grid.set_find(find.as_deref());
             cx.notify();
         });
-        let has_more = more_on_server(table.read(cx).delegate(), from_table, self.query.limit);
+        let limit = if from_table && self.table.is_some() { self.applied.limit } else { self.query.limit };
+        let has_more = more_on_server(table.read(cx).delegate(), from_table, limit);
         let subscription = cx.observe(table, |this, table, cx| {
             // A streamed fetch grows the grid: keep "Load more" honest and
             // the find count current.

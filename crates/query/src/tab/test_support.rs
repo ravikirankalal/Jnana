@@ -124,6 +124,7 @@ impl QueryTab {
         // This is the run the tab's first load waited for (a test has no
         // connection to connect): it starts, as a real one takes `pending`.
         self.pending = None;
+        self.results_ui.update(cx, |c, cx| c.table_run_sent(cx));
         self.begin_outputs();
         self.run_kind = Some(super::RunKind::Table);
         let row_limit = jnana_ui::AppPrefs::global(cx).row_limit();
@@ -343,6 +344,9 @@ impl QueryTab {
         self.last_script = Some(script.clone());
         self.run_notice = None;
         self.next_run_source = None;
+        if kind == super::RunKind::Table {
+            self.results_ui.update(cx, |c, cx| c.table_run_sent(cx));
+        }
         self.begin_outputs();
         self.run_kind = Some(kind);
         self.run_base = base;
@@ -357,6 +361,9 @@ impl QueryTab {
             }
             Some(Gated::Refused(refusal)) => {
                 self.show_refusal(&refusal, cx);
+                if kind == super::RunKind::Table {
+                    self.results_ui.update(cx, |c, cx| c.table_run_failed(cx));
+                }
                 // The same listing the real path does, so a test sees what
                 // the app does (phase 23): the statements behind the refused
                 // one never reached the server.

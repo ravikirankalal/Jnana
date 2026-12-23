@@ -1,6 +1,5 @@
 //! Board `table-query-bar`: a table tab's query, always shown read-only, with
-//! its controls, above the output tabs. Two arrangements: A, the query in a
-//! row of its own; B (recommended), the query and the controls as one block.
+//! its controls, as one block above the output tabs.
 //!
 //! Design plan (the frontend-design process, inside Jnana's tokens):
 //! - Colour: none new. The query takes the editor's and the log's SQL colours:
@@ -35,7 +34,7 @@ pub const TABLE_QUERY_BAR: Board = Board {
     id: "table-query-bar",
     phase: "30",
     title: "A table tab's query and filter bar, above Activity | Rows",
-    note: "The query is always shown, read-only, and is what Run will send; there is no Pills | SQL switch. A: the query in a row of its own. B (recommended): query and filters as one block, with one line between the block and the tabs. Under B: a long query cut and opened, no filters, a narrow window, and the grid showing your own statement's rows.",
+    note: "The query is always shown, read-only, and is what Run will send; there is no Pills | SQL switch. Query and filters are one block, with one line between the block and the tabs. A long query is cut, or opened to its lines.",
     entry_points: &[
         EntryPoint { place: "the query line", opens: "nothing to open: it shows the query, always, with Activity or the result in front; its text can be selected, the whole of it is in its tooltip", new: true },
         EntryPoint { place: "the chevron at the query line's end", opens: "the whole query on its lines; again: one line", new: true },
@@ -46,12 +45,12 @@ pub const TABLE_QUERY_BAR: Board = Board {
         EntryPoint { place: "the bar's sort, group and hidden-columns chips", opens: "turns or removes the sort, stops grouping, shows hidden columns (the query does not change: it reads every column)", new: true },
         EntryPoint { place: "the bar's Limit menu", opens: "the limit choices. With Activity in front: Activity stays", new: true },
         EntryPoint { place: "the bar's Views button; ⌥⌘[ and ⌥⌘] (Alt+[ and Alt+] off macOS)", opens: "a recent view. With Activity in front: Activity stays", new: false },
-        EntryPoint { place: "the bar's Run; ⌘↵ and ⌘0; palette \"Run table\"", opens: "runs the query shown. With Activity in front: Activity stays", new: false },
+        EntryPoint { place: "the bar's Run; ⌘↵ and ⌘0; palette \"Run table\"", opens: "runs the query shown. With Activity in front: Activity stays. Refused or not sent, Run keeps its dot", new: false },
         EntryPoint { place: "\"Show table\" on the query line, after running a statement from the list", opens: "runs the query shown", new: false },
         EntryPoint { place: "a column header's ⌄ menu, marks and right-click; a cell's Filter by / Exclude this value; an empty grid's Clear filters; double-click on a group's row", opens: "changes the query and runs it. Result in front only", new: false },
         EntryPoint { place: "an agent changing filters in the tab", opens: "the query and the chips change in plain sight; never moves you off the tab", new: false },
     ],
-    size: (1100., 3450.),
+    size: (1100., 2700.),
     root: "table-query-bar",
     render,
 };
@@ -192,18 +191,15 @@ fn tab(id: &'static str, front_is_result: bool, bar: QueryBar, strip: ResultStri
         .into_any_element()
 }
 
-/// Result in front, in either arrangement.
-fn front(id: &'static str, grid_id: &'static str, apart: bool, window: &mut Window, cx: &mut App) -> AnyElement {
+/// Result in front.
+fn front(id: &'static str, grid_id: &'static str, window: &mut Window, cx: &mut App) -> AnyElement {
     let body = result(grid_id, ROWS, window, cx);
-    let bar = conditions(id, plain(id, TOTAL_SQL));
-    let bar = if apart { bar.apart() } else { bar };
-    tab(id, true, bar, tabs(id, 1, 2), body, cx)
+    tab(id, true, conditions(id, plain(id, TOTAL_SQL)), tabs(id, 1, 2), body, cx)
 }
 
 /// Activity in front, the changed query not yet run.
-fn pending(id: &'static str, apart: bool, cx: &App) -> AnyElement {
+fn pending(id: &'static str, cx: &App) -> AnyElement {
     let bar = conditions(id, plain(id, TOTAL_SQL)).run(true, |_, _, _| {});
-    let bar = if apart { bar.apart() } else { bar };
     tab(id, false, bar, tabs(id, 0, 3), cancelled(id), cx)
 }
 
@@ -240,10 +236,8 @@ fn section(id: &'static str, title: &'static str, meta: &'static str, content: A
 }
 
 fn render(window: &mut Window, cx: &mut App) -> AnyElement {
-    let a_result = front("tq-a-result", "tq-a-grid", true, window, cx);
-    let a_pending = pending("tq-a-pending", true, cx);
-    let b_result = front("tq-result", "tq-result-grid", false, window, cx);
-    let b_pending = pending("tq-pending", false, cx);
+    let in_front = front("tq-result", "tq-result-grid", window, cx);
+    let not_run = pending("tq-pending", cx);
     let cut = long("tq-cut", "tq-cut-grid", false, window, cx);
     let opened = long("tq-open", "tq-open-grid", true, window, cx);
     let empty = none(window, cx);
@@ -254,15 +248,13 @@ fn render(window: &mut Window, cx: &mut App) -> AnyElement {
         .w_full()
         .gap(rems(0.6))
         .pb(rems(1.))
-        .child(section("tq-s1", "A, a row of its own", "result in front", a_result))
-        .child(section("tq-s2", "A, a row of its own", "Activity in front, not yet run", a_pending))
-        .child(section("tq-s3", "B, one block (recommended)", "result in front", b_result))
-        .child(section("tq-s4", "B", "Activity in front, not yet run", b_pending))
-        .child(section("tq-s5", "B, a long query", "cut", cut))
-        .child(section("tq-s6", "B, a long query", "opened", opened))
-        .child(section("tq-s7", "B", "no filters", empty))
-        .child(section("tq-s8", "B", "narrow window", small))
-        .child(section("tq-s9", "B", "the grid shows your own statement", other))
+        .child(section("tq-s1", "Result in front", "the query and its filters", in_front))
+        .child(section("tq-s2", "Activity in front", "a changed filter, not yet run", not_run))
+        .child(section("tq-s3", "A long query", "cut", cut))
+        .child(section("tq-s4", "A long query", "opened", opened))
+        .child(section("tq-s5", "No filters", "the plain table", empty))
+        .child(section("tq-s6", "Narrow window", "the chips give way", small))
+        .child(section("tq-s7", "Your own statement", "the grid shows its rows", other))
         .test_support()
         .into_any_element()
 }

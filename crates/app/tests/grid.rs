@@ -52,9 +52,9 @@ fn a_table_tab_has_the_table_query_bar_and_a_header_sort_reruns_it(cx: &mut Test
     ui.replay(cx, &tab, 1, orders(0));
     ui.look(cx, |w, _| {
         assert!(shown(w, "table-query-bar"), "table tabs always show the bar");
-        assert!(shown(w, "table-limit"), "with the Limit chip");
+        assert!(shown(w, "table-query-bar-limit"), "with the Limit chip");
         assert!(shown(w, "edit-mode"), "and the Edit toggle");
-        assert_eq!(w.find("table-name").label(), Some("public.orders"), "the table name stands in for pills");
+        assert_eq!(w.find("table-query-bar-sql").label(), Some("SELECT * FROM public.orders LIMIT 1000;"), "the query is shown");
     });
 
     // A header click sorts on the server: the table query runs again. With
@@ -73,11 +73,11 @@ fn a_table_tab_has_the_table_query_bar_and_a_header_sort_reruns_it(cx: &mut Test
     assert_eq!(rerun(cx).as_deref(), Some("SELECT * FROM public.orders ORDER BY total DESC LIMIT 1000;"));
     ui.look(cx, |w, _| {
         assert!(shown(w, "sort-chip"), "the sort is a pill");
-        assert!(shown(w, "clear-table-query"));
+        assert!(shown(w, "table-query-bar-clear"));
     });
 
     // Clear all goes back to the plain table query.
-    ui.click(cx, "clear-table-query");
+    ui.click(cx, "table-query-bar-clear");
     cx.run_until_parked();
     let runs = ui.run_requests(cx, &tab);
     assert_eq!(runs.last().map(String::as_str), Some("SELECT * FROM public.orders LIMIT 1000;"));

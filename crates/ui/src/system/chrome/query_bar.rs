@@ -62,7 +62,6 @@ pub struct QueryBar {
     on_clear: Option<OnClick>,
     run: Option<(bool, OnClick)>,
     elsewhere: Option<(SharedString, OnClick)>,
-    apart: bool,
 }
 
 impl QueryBar {
@@ -82,7 +81,6 @@ impl QueryBar {
             on_clear: None,
             run: None,
             elsewhere: None,
-            apart: false,
         }
     }
 
@@ -137,13 +135,6 @@ impl QueryBar {
         self.elsewhere = Some((said.into(), Rc::new(on_show_table)));
         self
     }
-
-    /// The query in a row of its own, with a line between it and the
-    /// controls; by default the two are one block.
-    pub fn apart(mut self) -> Self {
-        self.apart = true;
-        self
-    }
 }
 
 impl RenderOnce for QueryBar {
@@ -152,7 +143,6 @@ impl RenderOnce for QueryBar {
         let id = self.id.clone();
         let part = |suffix: &str| SharedString::from(format!("{id}-{suffix}"));
         let dimmed = self.elsewhere.is_some();
-        let apart = self.apart;
         let open = self.expand.as_ref().is_some_and(|(open, _)| *open);
 
         let elsewhere = self.elsewhere.map(|(said, on_show)| {
@@ -211,9 +201,7 @@ impl RenderOnce for QueryBar {
             .pr(rems(0.4))
             .when(open, |line| line.items_start().py_1())
             .when(!open, |line| line.items_center())
-            .when(!open && apart, |line| line.h(crate::BAR_HEIGHT))
-            .when(!open && !apart, |line| line.pt_0p5())
-            .when(apart, |line| line.border_b_1().border_color(theme.border))
+            .when(!open, |line| line.pt_0p5())
             .children(elsewhere)
             .child(text)
             .child(
@@ -262,8 +250,8 @@ impl RenderOnce for QueryBar {
         let run = self.run.map(|(pending, on_run)| {
             IconButton::in_bar(part("run"), AppIcon::Run, "Run")
                 .primary()
+                // The dot adds ", not yet run" to the button's words.
                 .dot(pending)
-                .tooltip(if pending { "Run, not yet run" } else { "Run" })
                 .shortcut(Box::new(RunTableQuery), Some(TABLE_CONTEXT))
                 .on_click(move |e, window, cx| on_run(e, window, cx))
         });
@@ -408,23 +396,19 @@ mod tests {
         });
     }
 
-    /// Apart, the query has a row of its own; and while the grid shows
-    /// something else, the query line says so and offers the way back.
+    /// While the grid shows something else, the query line says so and offers
+    /// the way back.
     #[gpui_kit::test]
-    fn apart_is_a_row_of_its_own_and_elsewhere_is_said(cx: &mut TestAppContext) {
+    fn elsewhere_is_said_on_the_query_line(cx: &mut TestAppContext) {
         let shown = Rc::new(Cell::new(0));
         let seen = shown.clone();
         let window = harness::mount_sized(cx, 800., 300., move |_, _| {
             let seen = seen.clone();
             v_flex()
-                .child(QueryBar::new("block", SHORT))
-                .child(QueryBar::new("apart", SHORT).apart())
                 .child(QueryBar::new("else", SHORT).elsewhere("Showing statement 2", move |_, _, _| seen.set(seen.get() + 1)))
                 .into_any_element()
         });
         harness::look(cx, window, |window, _| {
-            assert_eq!(window.find("apart-query").bounds().size.height, crate::BAR_HEIGHT);
-            assert!(window.find("block-query").bounds().size.height < crate::BAR_HEIGHT);
             assert_eq!(window.find("else-sql").label(), Some(SHORT), "the query stays the table's");
             assert!(harness::labels(window).iter().any(|l| l == "Showing statement 2"));
         });

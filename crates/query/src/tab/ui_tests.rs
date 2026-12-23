@@ -220,7 +220,7 @@ fn a_failed_table_load_shows_in_place_of_the_grid_with_retry(cx: &mut TestAppCon
     assert_eq!(problem.kind, crate::LoadProblemKind::Failed);
     assert_eq!(problem.title, "Couldn’t load orders");
     assert_eq!(problem.error.as_deref(), Some("ERROR: permission denied for table orders"));
-    assert!(tab.read_with(cx, |t, _| t.table_run_pending()), "Run carries its dot");
+    assert!(tab.read_with(cx, |t, cx| t.table_run_pending(cx)), "Run carries its dot");
     // Nothing for the path row while no rows are shown.
     assert!(cx.update(|window, cx| tab.update(cx, |t, cx| t.render_path_actions(window, cx).is_none())));
     // Retry runs the table query again.
@@ -1414,6 +1414,18 @@ mod pending_edits {
         assert_eq!((change.old.as_deref(), change.new.as_deref()), (Some("a@x.org"), Some("new@x.org")));
     }
 
+    /// The edit strip belongs to the rows: not over Activity, while the query
+    /// block is over both.
+    #[gpui_kit::test]
+    fn the_edit_strip_stays_with_the_rows(cx: &mut TestAppContext) {
+        let (tab, _, mut vcx) = editing(cx);
+        assert!(shown(&mut vcx, "edit-done") && shown(&mut vcx, "table-query-bar"));
+        tab.update_in(&mut vcx, |t, window, cx| t.show_activity(window, cx));
+        vcx.run_until_parked();
+        assert!(!shown(&mut vcx, "edit-done"), "no strip over Activity");
+        assert!(shown(&mut vcx, "table-query-bar"));
+    }
+
     #[gpui_kit::test]
     fn set_to_null_leaves_a_not_null_column_of_a_fetched_row(cx: &mut TestAppContext) {
         let (_tab, controls, mut vcx) = editing(cx);
@@ -2107,6 +2119,107 @@ mod table_tab_states {
         vcx.run_until_parked();
         assert_eq!(runs(&mut vcx), before, "nothing ran behind the wait");
         assert_eq!(tab.read_with(&vcx, |t, _| t.waiting_for()), Some(id), "still waiting");
+    }
+
+    /// The query line's words and Run's, as drawn.
+    fn query_block(vcx: &mut VisualTestContext) -> (String, String) {
+        vcx.update(|window, cx| {
+            window.render_frame(cx);
+            let words = |id: &'static str| window.find(id).label().unwrap_or_default().to_string();
+            (words("table-query-bar-sql"), words("table-query-bar-run"))
+        })
+    }
+
+    /// Filters `id` to 1, as the cell menu does.
+    fn filter_id(tab: &Entity<QueryTab>, vcx: &mut VisualTestContext) {
+        let controls = tab.read_with(vcx, |t, _| t.results_controls().clone());
+        controls.update_in(vcx, |c, window, cx| c.filter_by_value(&jnana_db::Column::new("id", "int4"), Some("1".into()), false, window, cx));
+        vcx.run_until_parked();
+    }
+
+    /// The query and its controls are there with Activity in front; a filter
+    /// changed there, and Run, run the query and leave Activity in front. The
+    /// query line follows every filter, sort and limit change.
+    #[gpui_kit::test]
+    fn the_query_is_changed_and_run_with_activity_in_front(cx: &mut TestAppContext) {
+        let (tab, _, mut vcx) = table_tab(cx, two_rows());
+        tab.update_in(&mut vcx, |t, window, cx| t.show_activity(window, cx));
+        vcx.run_until_parked();
+        assert_eq!(query_block(&mut vcx), ("SELECT * FROM public.users LIMIT 1000;".to_string(), "Run".to_string()));
+
+        filter_id(&tab, &mut vcx);
+        let controls = tab.read_with(&vcx, |t, _| t.results_controls().clone());
+        controls.update_in(&mut vcx, |c, window, cx| c.agent_query(None, Some(vec![("id".into(), true)]), Some(Some(100)), window, cx)).expect("the agent's change");
+        vcx.run_until_parked();
+        let sql = "SELECT * FROM public.users WHERE id = 1 ORDER BY id DESC LIMIT 100;";
+        assert_eq!(query_block(&mut vcx), (sql.to_string(), "Run".to_string()));
+        assert_eq!(tab.read_with(&vcx, |t, _| t.run_requests().last().cloned()), Some(sql.to_string()), "it ran");
+        assert!(tab.read_with(&vcx, |t, _| t.activity_front()), "from Activity, staying there");
+
+        let runs = tab.read_with(&vcx, |t, _| t.run_requests().len());
+        vcx.update(|window, cx| {
+            window.render_frame(cx);
+            window.click("table-query-bar-run", cx);
+        });
+        vcx.run_until_parked();
+        assert_eq!(tab.read_with(&vcx, |t, _| t.run_requests().len()), runs + 1, "Run ran it");
+        assert!(tab.read_with(&vcx, |t, _| t.activity_front()), "and Activity stays in front");
+    }
+
+    /// A query the gate refuses keeps Run's "not yet run" dot.
+    #[gpui_kit::test]
+    fn run_keeps_its_dot_after_a_refusal(cx: &mut TestAppContext) {
+        let answer: super::super::test_support::SimulatedRuns = std::rc::Rc::new(|script: &str, _, _| {
+            Some(Gated::Refused(Refusal { reason: RefuseReason::ReadOnly, statement: script.to_string(), message: REFUSED.to_string() }))
+        });
+        let (_tab, _, mut vcx) = table_tab(cx, answer);
+        assert_eq!(query_block(&mut vcx).1, "Run, not yet run");
+    }
+
+    /// A change the tab doesn't send (rows loading, an open question, a run
+    /// going) shows on the query line, and Run says it has not been run.
+    #[gpui_kit::test]
+    fn run_keeps_its_dot_while_the_tab_takes_no_run(cx: &mut TestAppContext) {
+        let (tab, _, mut vcx) = table_tab(cx, two_rows());
+        let changed = "SELECT * FROM public.users WHERE id = 1 LIMIT 1000;";
+        let held = |vcx: &mut VisualTestContext, runs: usize, why: &str| {
+            assert_eq!(query_block(vcx), (changed.to_string(), "Run, not yet run".to_string()), "{why}");
+            assert_eq!(tab.read_with(vcx, |t, _| t.run_requests().len()), runs, "{why}: not sent");
+        };
+        let runs = tab.read_with(&vcx, |t, _| t.run_requests().len());
+        let controls = tab.read_with(&vcx, |t, _| t.results_controls().clone());
+
+        let (handle, _probe) = jnana_db::RunHandle::for_test(jnana_db::SessionId::FIRST);
+        let _server = controls.update(&mut vcx, |c, cx| c.page_stream_for_test(handle, 1000, cx)).expect("a grid to page");
+        filter_id(&tab, &mut vcx);
+        held(&mut vcx, runs, "rows are loading");
+        tab.update(&mut vcx, |t, cx| t.cancel(cx));
+        vcx.run_until_parked();
+
+        tab.update(&mut vcx, |t, cx| {
+            t.confirm_stop = Some(crate::tab::ConfirmStop { at: 0, rest: 0, prefix: false });
+            cx.notify();
+        });
+        tab.update_in(&mut vcx, |t, window, cx| t.run_table_query(window, cx));
+        held(&mut vcx, runs, "a question is open");
+        tab.update(&mut vcx, |t, cx| {
+            t.confirm_stop = None;
+            cx.notify();
+        });
+
+        let (handle, _probe) = jnana_db::RunHandle::for_test(jnana_db::SessionId::FIRST);
+        tab.update(&mut vcx, |t, cx| t.simulate_running(handle, false, cx));
+        tab.update_in(&mut vcx, |t, window, cx| t.run_table_query(window, cx));
+        held(&mut vcx, runs, "a statement is running");
+    }
+
+    /// Without a connection nothing is sent: the dot stays.
+    #[gpui_kit::test]
+    fn run_keeps_its_dot_without_a_connection(cx: &mut TestAppContext) {
+        let conn = Uuid::new_v4();
+        let (tab, vcx) = open(cx, move |window, cx| QueryTab::new_table(conn, TableTarget::new("public", "orders"), window, cx));
+        assert_eq!(query_block(vcx), ("SELECT * FROM public.orders LIMIT 1000;".to_string(), "Run, not yet run".to_string()));
+        assert!(tab.read_with(vcx, |t, cx| t.table_run_pending(cx)));
     }
 
     /// ⌘F from anywhere in a table tab opens find in results, drawn in
