@@ -1239,7 +1239,8 @@ fn live_edit_transaction_hard_cases() {
                 "CREATE TRIGGER jnana_edit_note BEFORE UPDATE ON jnana_edit_hard FOR EACH ROW SET NEW.note = 'by trigger'",
             ],
             pairs: "CREATE TABLE jnana_edit_pairs (a int, b int, PRIMARY KEY (a, b))",
-            fill: "INSERT INTO jnana_edit_pairs (a, b) WITH RECURSIVE s(n) AS (SELECT 1 UNION ALL SELECT n + 1 FROM s WHERE n < 1500) SELECT 1, n FROM s",
+            // MariaDB stops a recursion after 1,000 steps: 750 numbers, twice.
+            fill: "INSERT INTO jnana_edit_pairs (a, b) WITH RECURSIVE s(n) AS (SELECT 1 UNION ALL SELECT n + 1 FROM s WHERE n < 750) SELECT 1, n FROM s UNION ALL SELECT 1, n + 750 FROM s",
             drop: &["DROP TABLE IF EXISTS jnana_edit_hard", "DROP TABLE IF EXISTS jnana_edit_pairs"],
         })
         .await;
