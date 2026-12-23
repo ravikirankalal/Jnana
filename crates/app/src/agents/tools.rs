@@ -370,9 +370,17 @@ async fn run_tool_now(client: ClientId, tool: &str, args: &Value, t: &Target, cx
         "stop" => {
             // A table edit of its under way stops too: with no terminal
             // named, that is the whole of it.
-            let table = cx.update(|cx| super::table_tools::stop(client, cx));
-            if table && args.get("terminal").is_none_or(Value::is_null) {
-                return Ok(json!({ "stopped": true, "message": "Your table edit is being stopped; its call says what became of it." }));
+            let table = cx.update(|cx| super::table_tools::stop(client, cx)).map(|beside| {
+                if beside {
+                    (false, "A statement of yours is running beside the user's own changes, so it is not cancelled: it will run, uncommitted. Its call says what became of it.")
+                } else {
+                    (true, "Your table edit is being stopped; its call says what became of it.")
+                }
+            });
+            if let Some((stopped, message)) = table
+                && args.get("terminal").is_none_or(Value::is_null)
+            {
+                return Ok(json!({ "stopped": stopped, "message": message }));
             }
             let tab = cx.update(|cx| own_terminal(client, args, cx))?;
             // Phase 23: the stop is the agent's, by its registered name
@@ -427,6 +435,9 @@ async fn run_tool_now(client: ClientId, tool: &str, args: &Value, t: &Target, cx
                 })
             });
             let mut out = with_cancelled(stop_answer(running, shown.as_ref()), cancelled);
+            if let Some((_, message)) = table {
+                out["table_edit"] = json!(message);
+            }
             // What the stop left unsent, and a transaction still open: said,
             // with how to end it.
             cx.update(|cx| {

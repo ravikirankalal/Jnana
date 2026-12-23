@@ -145,6 +145,90 @@ fn a_denied_edit_runs_nothing(cx: &mut TestAppContext) {
     assert!(db.calls().is_empty(), "{:?}", db.calls());
 }
 
+/// One card at a time, each its own call's: a second call waits in line, and
+/// the Allow given to its card runs it alone.
+#[gpui_kit::test]
+fn an_allow_runs_only_the_call_whose_card_it_was(cx: &mut TestAppContext) {
+    let ui = boot(cx);
+    let (tab, db) = setup(&ui, cx);
+    call(&ui, cx, &tab, "table_read", json!({}));
+    let first = asked(&ui, cx, &tab, "x");
+    let second = start(&ui, cx, &tab, "table_edit", set_name("y"));
+    ui.click(cx, "table-agent-card-deny");
+    let out = finish(&ui, cx, first);
+    assert_eq!(out["status"], "declined", "{out}");
+    let controls = tab.read_with(cx, |t, _| t.results_controls().clone());
+    pump(&ui, cx, |cx| controls.read_with(cx, |c, _| c.agent_asking()));
+    assert!(db.calls().is_empty(), "the second has had no Allow: {:?}", db.calls());
+    db.answer_row(&["1", "y"]);
+    ui.click(cx, "table-agent-card-allow");
+    let out = finish(&ui, cx, second);
+    assert_eq!((out["status"].as_str(), &out["changes"][0]["after"]), (Some("ran"), &json!({ "name": "y" })), "{out}");
+    assert_eq!(db.statements().len(), 1, "{:?}", db.statements());
+}
+
+/// The user types elsewhere after allowing: the write waits for them, sends
+/// nothing beside their change, and needs no second card.
+#[gpui_kit::test]
+fn an_allowed_write_waits_for_what_the_user_typed_since(cx: &mut TestAppContext) {
+    let ui = boot(cx);
+    let (tab, db) = setup(&ui, cx);
+    call(&ui, cx, &tab, "table_read", json!({}));
+    let task = asked(&ui, cx, &tab, "x");
+    let controls = tab.read_with(cx, |t, _| t.results_controls().clone());
+    // Before the call has looked at the answer.
+    ui.click(cx, "table-agent-card-allow");
+    ui.act(cx, |_, cx| controls.update(cx, |c, cx| c.set_cell_for_test(1, 1, "mine", cx)));
+    for _ in 0..5 {
+        cx.executor().advance_clock(Duration::from_millis(100));
+        cx.run_until_parked();
+    }
+    assert_eq!(db.statements().len(), 1, "only the user's: {:?}", db.statements());
+    assert_eq!(controls.read_with(cx, |c, _| c.uncommitted_changes()), (1, 0), "theirs ran and is not stopped");
+    db.answer_row(&["1", "x"]);
+    ui.act(cx, |_, cx| controls.update(cx, |c, cx| c.roll_back_edits(cx)));
+    let out = finish(&ui, cx, task);
+    assert_eq!(out["status"], "ran", "{out}");
+}
+
+/// What was typed and not yet taken is the user's, and is there before the
+/// agent's is made; and a change is its session's, whatever the names say.
+#[gpui_kit::test]
+fn a_typed_value_is_never_lost_and_ownership_is_the_session(cx: &mut TestAppContext) {
+    let ui = boot(cx);
+    let (tab, _db) = setup(&ui, cx);
+    let controls = tab.read_with(cx, |t, _| t.results_controls().clone());
+    let note = || jnana_db::AgentNote { name: "Claude Code".into(), ..Default::default() };
+    let cell = |row, value: &str| [jnana_query::AgentCell { row, column: "name".into(), value: Some(value.into()) }];
+    ui.act(cx, |window, cx| {
+        controls.update(cx, |c, cx| {
+            let plan = c.agent_plan_edit(&cell(0, "agent's"), "s1", cx).expect("planned");
+            // Typed in this same update: nothing has taken it yet.
+            c.set_cell_for_test(1, 1, "mine", cx);
+            let made = c.agent_run_edit(&plan, note(), "s1", window, cx);
+            assert_eq!(made, Err(jnana_query::AgentRunRefused::Wait));
+        })
+    });
+    cx.run_until_parked();
+    let changes = controls.read_with(cx, |c, cx| c.agent_pending_changes(cx));
+    assert_eq!(changes.iter().map(|c| (c.new.as_deref(), c.by.as_deref())).collect::<Vec<_>>(), [(Some("mine"), None)]);
+    ui.act(cx, |_, cx| controls.update(cx, |c, cx| c.roll_back_edits(cx)));
+    cx.run_until_parked();
+    ui.act(cx, |window, cx| {
+        controls.update(cx, |c, cx| {
+            let plan = c.agent_plan_edit(&cell(0, "one"), "s1", cx).expect("planned");
+            c.agent_run_edit(&plan, note(), "s1", window, cx).expect("made");
+        })
+    });
+    cx.run_until_parked();
+    ui.act(cx, |_, cx| {
+        controls.update(cx, |c, cx| {
+            assert!(c.agent_owns_all("s1") && !c.agent_owns_all("s2"));
+            assert!(!c.agent_end(true, note(), "s2", cx), "another session of the same name can't commit it");
+        })
+    });
+}
+
 /// While the user's changes are uncommitted an agent's write waits with no
 /// card, and it never ends their transaction. A change under it since it
 /// looked stops the call.

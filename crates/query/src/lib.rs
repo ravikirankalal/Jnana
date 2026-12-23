@@ -42,7 +42,7 @@ pub use jnana_scripts::SaveState;
 pub use statements::StatementKind;
 pub use messages::{Detail, Message, Problem, Tone};
 pub use table_load::{LoadProblem, LoadProblemKind};
-pub use table_query::{AfterSave, AgentCard, AgentCell, AgentEditRefusal, AgentFilter, AgentOutcome, CardRow, EditAvailability, PendingChange, PendingState, PlannedCell, StaleRows, TableRows, filter_op, not_null_error};
+pub use table_query::{AfterSave, AgentCard, AgentCell, AgentEditRefusal, AgentFilter, AgentOutcome, AgentRunRefused, AgentTicket, CardRow, EditAvailability, PendingChange, PendingState, PlannedCell, StaleRows, TableRows, filter_op, not_null_error};
 #[cfg(any(test, feature = "test-support"))]
 pub use table_query::StandInEdits;
 pub use table_state::TableState;

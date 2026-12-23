@@ -22,16 +22,18 @@ pub type RowKey = Vec<(String, Option<String>)>;
 pub enum Who {
     User,
     Jnana,
-    /// An agent, by the name the user knows it by.
-    Agent(String),
+    /// An agent: its session, which is what owns a change (two can carry
+    /// one name), and the name the user knows it by.
+    Agent { session: String, name: String },
 }
 
 impl Who {
-    /// As told to the agent named `me`: "you", "user", "Jnana" or the name.
+    /// As told to the agent of session `me`: "you", "user", "Jnana" or the
+    /// name.
     pub fn told(&self, me: &str) -> String {
         match self {
-            Who::Agent(name) if name == me => "you".into(),
-            Who::Agent(name) => name.clone(),
+            Who::Agent { session, .. } if session == me => "you".into(),
+            Who::Agent { name, .. } => name.clone(),
             Who::User => "user".into(),
             Who::Jnana => "Jnana".into(),
         }
@@ -65,7 +67,8 @@ pub enum TabChange {
     RolledBack,
     /// The transaction ended: the tab no longer says whether by COMMIT or
     /// ROLLBACK.
-    Ended { deleted_rows: bool },
+    /// `of`: the sessions of the agents whose changes were in it.
+    Ended { deleted_rows: bool, of: Vec<String> },
     Failed,
     EditModeOff,
     Done,
@@ -98,9 +101,9 @@ impl Call<'_> {
                 let edit = matches!(self, Call::Edit { .. });
                 match change {
                     Cell { key, .. } | Row { key, .. } => keys.contains(key),
-                    Query(_) | Committed { deleted_rows: true } | Ended { deleted_rows: true } | Done => by_number,
+                    Query(_) | Committed { deleted_rows: true } | Ended { deleted_rows: true, .. } | Done => by_number,
                     // What it believes is written isn't.
-                    RolledBack | Ended { deleted_rows: false } | Failed | EditModeOff | Reconnected => edit,
+                    RolledBack | Ended { deleted_rows: false, .. } | Failed | EditModeOff | Reconnected => edit,
                     Committed { deleted_rows: false } => false,
                 }
             }
@@ -136,11 +139,11 @@ impl Versions {
         self.seen.insert(session.to_string(), self.version);
     }
 
-    /// Whether `call` by the agent `me` in `session` may run: `Err` says what
+    /// Whether `call` by the agent of `session` may run: `Err` says what
     /// changed since it looked (`expect` overrides what Jnana remembers).
     /// Either way the answer carries `tab_state`, so the session has now seen
     /// this version.
-    pub fn check(&mut self, session: &str, me: &str, call: Call<'_>, expect: Option<u64>) -> Result<(), Vec<String>> {
+    pub fn check(&mut self, session: &str, call: Call<'_>, expect: Option<u64>) -> Result<(), Vec<String>> {
         let seen = expect.or_else(|| self.seen.get(session).copied());
         self.told(session);
         if matches!(call, Call::Read) {
@@ -157,9 +160,13 @@ impl Versions {
             return Err(vec!["much has changed".into()]);
         }
         let mut changed: Vec<String> = Vec::new();
-        for (_, who, change) in self.log.iter().filter(|(v, who, _)| *v > seen && !matches!(who, Who::Agent(n) if n == me)) {
-            if call.stopped_by(change) {
-                let said = words(who, me, change);
+        for (_, who, change) in self.log.iter().filter(|(v, who, _)| *v > seen && !matches!(who, Who::Agent { session: by, .. } if by == session)) {
+            // The user's transaction ending says nothing of what an agent
+            // wrote, unless rows moved: its held write goes on.
+            let not_its_own = !matches!(call, Call::End)
+                && matches!(change, TabChange::Ended { deleted_rows: false, of } if !of.iter().any(|s| s == session));
+            if !not_its_own && call.stopped_by(change) {
+                let said = words(who, session, change);
                 if !changed.contains(&said) {
                     changed.push(said);
                 }
@@ -223,7 +230,11 @@ pub fn changed(before: &Snapshot, after: &Snapshot, by_gone: &Who) -> Vec<(Who, 
     let gone: Vec<_> = before.changes.iter().filter(|was| !after.changes.iter().any(|now| place(was) == place(now))).collect();
     if !gone.is_empty() {
         let deleted_rows = gone.iter().any(|c| c.0.kind == "delete");
-        out.push((by_gone.clone(), TabChange::Ended { deleted_rows }));
+        let of = gone.iter().filter_map(|c| match &c.0.by {
+            Who::Agent { session, .. } => Some(session.clone()),
+            _ => None,
+        });
+        out.push((by_gone.clone(), TabChange::Ended { deleted_rows, of: of.collect() }));
     }
     for (i, part) in [QueryPart::Filter, QueryPart::Sort, QueryPart::Limit].into_iter().enumerate() {
         if before.query[i] != after.query[i] {
@@ -366,14 +377,22 @@ mod tests {
         TabChange::Cell { key: key(id), column: "total".into() }
     }
 
+    fn bot(session: &str) -> Who {
+        Who::Agent { session: session.into(), name: "Bot".into() }
+    }
+
     #[test]
     fn open_then_edit_then_commit_is_never_refused() {
         let mut v = Versions::default();
         v.told("s");
         let keys = [key("1")];
-        assert_eq!(v.check("s", "Bot", Call::Edit { keys: &keys, by_number: true }, None), Ok(()));
-        v.record(Who::Agent("Bot".into()), cell("1"));
-        assert_eq!(v.check("s", "Bot", Call::End, None), Ok(()));
+        assert_eq!(v.check("s", Call::Edit { keys: &keys, by_number: true }, None), Ok(()));
+        v.record(bot("s"), cell("1"));
+        assert_eq!(v.check("s", Call::End, None), Ok(()));
+        // Another session of the same name is another agent.
+        v.record(bot("t"), cell("1"));
+        assert!(v.check("s", Call::End, None).is_err());
+        assert_eq!((bot("t").told("s"), bot("s").told("s")), ("Bot".to_string(), "you".to_string()));
     }
 
     #[test]
@@ -383,35 +402,35 @@ mod tests {
         v.record(Who::User, cell("900"));
         let keys = [key("5")];
         let edit = Call::Edit { keys: &keys, by_number: true };
-        assert_eq!(v.check("s", "Bot", edit, None), Ok(()), "another row");
+        assert_eq!(v.check("s", edit, None), Ok(()), "another row");
         v.record(Who::User, cell("5"));
-        assert_eq!(v.check("s", "Bot", edit, None), Err(vec!["user edited id=5 (total)".to_string()]));
-        assert_eq!(v.check("s", "Bot", edit, None), Ok(()), "told now");
+        assert_eq!(v.check("s", edit, None), Err(vec!["user edited id=5 (total)".to_string()]));
+        assert_eq!(v.check("s", edit, None), Ok(()), "told now");
         v.record(Who::User, TabChange::Query(QueryPart::Sort));
-        assert_eq!(v.check("s", "Bot", edit, None), Err(vec!["sort changed".to_string()]), "numbers moved");
+        assert_eq!(v.check("s", edit, None), Err(vec!["sort changed".to_string()]), "numbers moved");
         v.record(Who::User, TabChange::Query(QueryPart::Sort));
-        assert_eq!(v.check("s", "Bot", Call::Edit { keys: &keys, by_number: false }, None), Ok(()), "a key survives a sort");
+        assert_eq!(v.check("s", Call::Edit { keys: &keys, by_number: false }, None), Ok(()), "a key survives a sort");
         v.record(Who::Jnana, TabChange::RolledBack);
-        assert!(v.check("s", "Bot", Call::Mark { keys: &keys, by_number: false }, None).is_ok(), "a mark writes nothing");
-        assert!(v.check("s", "Bot", edit, Some(0)).is_err(), "expect_version overrides");
+        assert!(v.check("s", Call::Mark { keys: &keys, by_number: false }, None).is_ok(), "a mark writes nothing");
+        assert!(v.check("s", edit, Some(0)).is_err(), "expect_version overrides");
         v.record(Who::User, cell("2"));
-        assert!(v.check("s", "Bot", Call::Read, None).is_ok());
+        assert!(v.check("s", Call::Read, None).is_ok());
     }
 
     #[test]
     fn a_session_that_never_looked_looks_first() {
         let mut v = Versions::default();
-        assert!(v.check("s", "Bot", Call::End, None).is_err());
-        assert!(v.check("s", "Bot", Call::End, None).is_ok());
+        assert!(v.check("s", Call::End, None).is_err());
+        assert!(v.check("s", Call::End, None).is_ok());
     }
 
     #[test]
     fn what_is_empty_is_left_out_and_rows_are_counted_and_capped() {
-        assert_eq!(TabState { version: 7, ..Default::default() }.json("Bot"), json!({ "state_version": "7" }));
+        assert_eq!(TabState { version: 7, ..Default::default() }.json("s"), json!({ "state_version": "7" }));
         let change = |n: usize, by: Who| Waiting { kind: "update", row: Some(n), key: key(&n.to_string()), by };
-        let mut uncommitted: Vec<Waiting> = (0..25).map(|n| change(n, Who::Agent("Bot".into()))).collect();
+        let mut uncommitted: Vec<Waiting> = (0..25).map(|n| change(n, bot("s"))).collect();
         uncommitted.push(change(0, Who::User));
-        let told = TabState { uncommitted, ..Default::default() }.json("Bot");
+        let told = TabState { uncommitted, ..Default::default() }.json("s");
         assert_eq!(told["uncommitted"]["update"], json!({ "you": 25, "user": 1 }));
         assert_eq!((told["uncommitted"]["rows"].as_array().map(Vec::len), &told["uncommitted"]["more"]), (Some(20), &json!(6)));
     }

@@ -11,6 +11,7 @@
 mod table_card;
 
 use std::collections::BTreeMap;
+use std::rc::Rc;
 
 use gpui_kit::component::{ActiveTheme as _, h_flex, v_flex};
 use gpui_kit::{
@@ -25,7 +26,7 @@ use jnana_ui::{CardAllow, CardKeys};
 pub use table_card::{AgentCard, CardRow};
 
 use super::ResultsControls;
-use super::journal::{ActionState, Change, StopCause, Target};
+use super::journal::{Action, ActionState, Author, Change, StopCause, Target};
 use crate::grid::Fetch;
 
 /// Calls shown over the grid, at most; earlier ones are counted.
@@ -36,6 +37,8 @@ const LINES: usize = 3;
 pub(super) struct AgentWork {
     /// The card waiting for the user, or just answered.
     card: Option<Asking>,
+    /// Cards asked so far: each has its own number.
+    asked: u64,
     /// The agent that asked for the COMMIT or ROLLBACK about to be sent.
     pub(super) ender: Option<AgentNote>,
     /// When each agent's action was made, for its line.
@@ -43,6 +46,9 @@ pub(super) struct AgentWork {
 }
 
 struct Asking {
+    id: u64,
+    /// The call's [`AgentTicket`], while it lives.
+    alive: std::rc::Weak<()>,
     card: AgentCard,
     keys: CardKeys,
     answer: Option<WriteAnswer>,
@@ -110,6 +116,25 @@ fn named(agent: &AgentNote) -> &str {
     agent.agent_name.as_deref().unwrap_or(&agent.name)
 }
 
+/// The session that owns `action`; `None`: the user's.
+fn owner(action: &Action) -> Option<&str> {
+    action.by.as_ref().map(|a| a.session.as_str())
+}
+
+/// A call's claim on the card it put up; dropped with the call.
+pub struct AgentTicket {
+    id: u64,
+    alive: Rc<()>,
+}
+
+/// Why a checked edit wasn't made after all.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum AgentRunRefused {
+    /// The user's changes are there: it waits.
+    Wait,
+    Cannot(String),
+}
+
 /// One filter, as an agent gives it.
 #[derive(Debug, Clone)]
 pub struct AgentFilter {
@@ -174,8 +199,11 @@ pub struct PendingChange {
     /// The value the transaction holds, or would (`None` is NULL).
     pub new: Option<String>,
     pub state: PendingState,
-    /// The agent whose change it is; `None`: the user's.
+    /// The agent whose change it is, by name, for showing; `None`: the
+    /// user's.
     pub by: Option<String>,
+    /// The agent's session, which is what owns it.
+    pub session: Option<String>,
 }
 
 /// What the grid holds after edits that the table query would not.
@@ -344,7 +372,8 @@ impl ResultsControls {
                 ActionState::Running | ActionState::Waiting => PendingState::Running,
                 _ => PendingState::NotRun,
             };
-            let by = action.by.as_ref().map(|a| named(a).to_string());
+            let by = action.by.as_ref().map(|a| named(&a.note).to_string());
+            let session = action.by.as_ref().map(|a| a.session.clone());
             for change in &action.changes {
                 let (at, change) = match change {
                     Change::Cell { row: at @ Target::Fetched(row), column, .. } => (
@@ -358,13 +387,14 @@ impl ResultsControls {
                             new: g.current_value(*row, *column),
                             state,
                             by: by.clone(),
+                            session: session.clone(),
                         },
                     ),
                     Change::Delete { row: at @ Target::Fetched(row) } => {
-                        ((*at, None), PendingChange { kind: "delete", row: g.view_row(*row), key: key(*row), column: None, old: None, new: None, state, by: by.clone() })
+                        ((*at, None), PendingChange { kind: "delete", row: g.view_row(*row), key: key(*row), column: None, old: None, new: None, state, by: by.clone(), session: session.clone() })
                     }
                     Change::Insert { new_id } => {
-                        ((Target::New(*new_id), None), PendingChange { kind: "insert", row: None, key: Vec::new(), column: None, old: None, new: None, state, by: by.clone() })
+                        ((Target::New(*new_id), None), PendingChange { kind: "insert", row: None, key: Vec::new(), column: None, old: None, new: None, state, by: by.clone(), session: session.clone() })
                     }
                     // A new row's cells and delete are its insert's.
                     _ => continue,
@@ -375,9 +405,9 @@ impl ResultsControls {
         out.into_values().collect()
     }
 
-    /// Checks an edit of cells by the agent `me`: all of them can be made, or
-    /// none is.
-    pub fn agent_plan_edit(&self, cells: &[AgentCell], me: &str, cx: &App) -> Result<Vec<PlannedCell>, AgentEditRefusal> {
+    /// Checks an edit of cells by the agent `session`: all of them can be
+    /// made, or none is.
+    pub fn agent_plan_edit(&self, cells: &[AgentCell], session: &str, cx: &App) -> Result<Vec<PlannedCell>, AgentEditRefusal> {
         let refused = |message: String| AgentEditRefusal { message, users: false };
         let users = |message: String| AgentEditRefusal { message, users: true };
         if self.edit_availability(cx) != super::EditAvailability::Enabled {
@@ -406,7 +436,7 @@ impl ResultsControls {
                 if cell.value.is_none() && self.is_not_null(&column) {
                     return Err(refused(not_null_error(&column)));
                 }
-                if theirs.iter().any(|p| p.row == Some(cell.row) && p.by.as_deref() != Some(me) && (p.kind != "update" || p.column.as_deref() == Some(column.as_str()))) {
+                if theirs.iter().any(|p| p.row == Some(cell.row) && p.session.as_deref() != Some(session) && (p.kind != "update" || p.column.as_deref() == Some(column.as_str()))) {
                     return Err(users(format!("row {}, {column} holds a change that isn't yours", cell.row)));
                 }
                 Ok(PlannedCell {
@@ -432,15 +462,11 @@ impl ResultsControls {
         self.edits.journal.stop().map(|s| why(s.cause))
     }
 
-    /// Whether uncommitted changes that are not the agent `me`'s hold the
-    /// tab's transaction: its write waits for the user (kept, unrun values
-    /// hold no transaction).
-    pub fn agent_must_wait(&self, me: &str) -> bool {
-        self.edits
-            .journal
-            .actions()
-            .iter()
-            .any(|a| matches!(a.state, ActionState::Ran | ActionState::Running | ActionState::Waiting) && a.by.as_ref().map(named) != Some(me))
+    /// Whether uncommitted changes that are not `session`'s hold the tab's
+    /// transaction, one still being typed included (kept, unrun values hold
+    /// no transaction).
+    pub fn agent_must_wait(&self, session: &str) -> bool {
+        self.edits.journal.actions().iter().any(|a| !matches!(a.state, ActionState::NotRun | ActionState::Failed) && owner(a) != Some(session))
     }
 
     /// What the card for `cells` shows.
@@ -462,14 +488,38 @@ impl ResultsControls {
         (columns, self.key_columns(cx).unwrap_or_default(), rows.into_values().collect())
     }
 
-    /// Runs a checked edit as one action of the agent's: edit mode comes on,
+    /// Whether `session`'s write must wait for the user: their changes (or
+    /// another agent's) are uncommitted, or they are typing in the grid.
+    pub fn agent_blocked(&self, session: &str, cx: &App) -> bool {
+        self.agent_must_wait(session) || self.agent_user_typing(cx)
+    }
+
+    /// Runs a checked edit as one action of `session`'s: edit mode comes on,
     /// the values show at once and the statements go. `Ok(None)` when every
-    /// value is already what the cell holds.
-    pub fn agent_run_edit(&mut self, cells: &[PlannedCell], by: AgentNote, window: &mut Window, cx: &mut Context<Self>) -> Result<Option<u32>, String> {
+    /// value is already what the cell holds. Checked and made in one update,
+    /// so the user can't come between: [`AgentRunRefused::Wait`] when their
+    /// changes are there, nothing of the call made.
+    pub fn agent_run_edit(
+        &mut self,
+        cells: &[PlannedCell],
+        by: AgentNote,
+        session: &str,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> Result<Option<u32>, AgentRunRefused> {
         if !self.editing {
             self.toggle_edit(window, cx);
         }
-        let Some(grid) = self.grid().filter(|_| self.editing) else { return Err("edit mode can't be turned on in this tab".into()) };
+        let cannot = || AgentRunRefused::Cannot("edit mode can't be turned on in this tab".into());
+        if !self.editing {
+            return Err(cannot());
+        }
+        // What the user typed and nobody has taken yet is theirs first.
+        self.take_typed(cx);
+        if self.agent_blocked(session, cx) {
+            return Err(AgentRunRefused::Wait);
+        }
+        let grid = self.grid().ok_or_else(cannot)?;
         if self.edits.journal.is_empty() {
             self.edits.grid = Some(grid.clone());
         }
@@ -488,7 +538,8 @@ impl ResultsControls {
             cx.notify();
             changes
         });
-        let Some(id) = self.edits.journal.push_by(changes, false, Some(by)) else { return Ok(None) };
+        let author = Author { note: by, session: session.to_string() };
+        let Some(id) = self.edits.journal.push_by(changes, false, Some(author)) else { return Ok(None) };
         self.edits.agent.times.insert(id, chrono::Local::now().format("%H:%M:%S").to_string());
         self.drive(cx);
         cx.notify();
@@ -497,6 +548,9 @@ impl ResultsControls {
 
     /// Where action `id` stands.
     pub fn agent_outcome(&self, id: u32) -> AgentOutcome {
+        if let Some(stop) = self.edits.journal.dropped(id) {
+            return AgentOutcome::Failed { why: why(stop.cause), words: stop.words.clone(), refused: self.edits.refused.clone() };
+        }
         match self.edits.journal.actions().iter().find(|a| a.id == id).map(|a| a.state) {
             None => AgentOutcome::Gone,
             Some(ActionState::Ran) => AgentOutcome::Done,
@@ -519,13 +573,13 @@ impl ResultsControls {
 
     /// After a failure was told to the agent: its kept values are dropped,
     /// so they hold nobody (the user's own stay).
-    pub fn agent_drop_failed(&mut self, me: &str, cx: &mut Context<Self>) {
+    pub fn agent_drop_failed(&mut self, session: &str, cx: &mut Context<Self>) {
         let ids: Vec<u32> = self
             .edits
             .journal
             .actions()
             .iter()
-            .filter(|a| matches!(a.state, ActionState::NotRun | ActionState::Failed) && a.by.as_ref().map(named) == Some(me))
+            .filter(|a| matches!(a.state, ActionState::NotRun | ActionState::Failed) && owner(a) == Some(session))
             .map(|a| a.id)
             .collect();
         for id in ids {
@@ -535,25 +589,25 @@ impl ResultsControls {
         cx.notify();
     }
 
-    /// Whether every uncommitted change in the tab is the agent `me`'s.
-    pub fn agent_owns_all(&self, me: &str) -> bool {
-        !self.edits.journal.is_empty() && self.edits.journal.actions().iter().all(|a| a.by.as_ref().map(named) == Some(me))
+    /// Whether every uncommitted change in the tab is `session`'s.
+    pub fn agent_owns_all(&self, session: &str) -> bool {
+        !self.edits.journal.is_empty() && self.edits.journal.actions().iter().all(|a| owner(a) == Some(session))
     }
 
-    /// Commits (or rolls back) the agent's own transaction; false when there
-    /// is nothing of only its own to end, or a change of it has not run.
-    pub fn agent_end(&mut self, commit: bool, by: AgentNote, cx: &mut Context<Self>) -> bool {
-        if !self.agent_owns_all(named(&by)) {
+    /// Commits (or rolls back) the transaction of `session`'s own changes;
+    /// false when there is nothing of only its own to end, or a change of it
+    /// has not run.
+    pub fn agent_end(&mut self, commit: bool, by: AgentNote, session: &str, cx: &mut Context<Self>) -> bool {
+        // The user's left-over typing is theirs, and takes this from the
+        // agent.
+        self.take_typed(cx);
+        if !self.agent_owns_all(session) {
             return false;
         }
         self.edits.agent.ender = Some(by);
-        if commit {
-            if !self.edits.journal.ask_commit() {
-                self.edits.agent.ender = None;
-                return false;
-            }
-        } else {
-            self.edits.journal.ask_rollback();
+        if !self.edits.journal.ask_end_by(commit, session) {
+            self.edits.agent.ender = None;
+            return false;
         }
         self.drive(cx);
         cx.notify();
@@ -561,8 +615,11 @@ impl ResultsControls {
     }
 
     /// Where the COMMIT or ROLLBACK asked with [`Self::agent_end`] stands.
-    pub fn agent_end_outcome(&self) -> AgentOutcome {
-        if self.edits.journal.is_empty() && !self.edits.busy {
+    pub fn agent_end_outcome(&self, session: &str) -> AgentOutcome {
+        if let Some(stop) = self.edits.journal.end_failed() {
+            return AgentOutcome::Failed { why: why(stop.cause), words: stop.words.clone(), refused: None };
+        }
+        if !self.edits.journal.actions().iter().any(|a| owner(a) == Some(session)) {
             return AgentOutcome::Done;
         }
         if self.edits.journal.stop().is_some() {
@@ -574,8 +631,8 @@ impl ResultsControls {
     /// The agent's Stop for its action: taken back before it is sent, or the
     /// whole transaction rolled back when it holds only the agent's changes.
     /// False when it runs beside the user's changes, which Stop would cost.
-    pub fn agent_stop_action(&mut self, id: u32, me: &str, cx: &mut Context<Self>) -> bool {
-        if self.agent_owns_all(me) {
+    pub fn agent_stop_action(&mut self, id: u32, session: &str, cx: &mut Context<Self>) -> bool {
+        if self.agent_owns_all(session) {
             self.roll_back_edits(cx);
             return true;
         }
@@ -585,10 +642,19 @@ impl ResultsControls {
         dropped
     }
 
-    /// Puts the card over the grid.
-    pub fn agent_ask(&mut self, card: AgentCard, cx: &mut Context<Self>) {
-        self.edits.agent.card = Some(Asking { card, keys: CardKeys::new(cx), answer: None });
+    /// Puts the card over the grid, unless another call's card is there:
+    /// then whose it is, and the caller waits in line. The card is this
+    /// call's alone: only its ticket takes the answer. A card whose call is
+    /// gone (its ticket dropped) makes way.
+    pub fn agent_ask(&mut self, card: AgentCard, cx: &mut Context<Self>) -> Result<AgentTicket, String> {
+        if let Some(waiting) = self.edits.agent.card.as_ref().filter(|a| a.alive.strong_count() > 0) {
+            return Err(waiting.card.agent.clone());
+        }
+        self.edits.agent.asked += 1;
+        let ticket = AgentTicket { id: self.edits.agent.asked, alive: Rc::default() };
+        self.edits.agent.card = Some(Asking { id: ticket.id, alive: Rc::downgrade(&ticket.alive), card, keys: CardKeys::new(cx), answer: None });
         cx.notify();
+        Ok(ticket)
     }
 
     /// Whether a card waits.
@@ -596,24 +662,27 @@ impl ResultsControls {
         self.edits.agent.card.as_ref().is_some_and(|a| a.answer.is_none())
     }
 
-    /// The user's answer, once; the card goes with it.
-    pub fn agent_take_answer(&mut self) -> Option<WriteAnswer> {
-        let answer = self.edits.agent.card.as_ref()?.answer?;
+    /// The user's answer to `ticket`'s card, once; the card goes with it.
+    pub fn agent_take_answer(&mut self, ticket: &AgentTicket, cx: &mut Context<Self>) -> Option<WriteAnswer> {
+        let answer = self.edits.agent.card.as_ref().filter(|a| a.id == ticket.id)?.answer?;
         self.edits.agent.card = None;
+        cx.notify();
         Some(answer)
     }
 
-    /// Takes the card back: nothing of it runs.
-    pub fn agent_withdraw(&mut self, cx: &mut Context<Self>) {
-        self.edits.agent.card = None;
-        cx.notify();
+    /// Takes `ticket`'s card back: nothing of it runs.
+    pub fn agent_withdraw(&mut self, ticket: &AgentTicket, cx: &mut Context<Self>) {
+        if self.edits.agent.card.as_ref().is_some_and(|a| a.id == ticket.id) {
+            self.edits.agent.card = None;
+            cx.notify();
+        }
     }
 
-    /// The user's answer to the waiting card. Allow is off while the tab
-    /// holds changes of theirs.
-    pub fn agent_answer(&mut self, answer: WriteAnswer, cx: &mut Context<Self>) {
+    /// The user's answer to card `id`. Allow is off while the tab holds
+    /// changes of theirs.
+    pub fn agent_answer(&mut self, id: u64, answer: WriteAnswer, cx: &mut Context<Self>) {
         let blocked = self.users_changes();
-        if let Some(asking) = self.edits.agent.card.as_mut()
+        if let Some(asking) = self.edits.agent.card.as_mut().filter(|a| a.id == id)
             && (answer == WriteAnswer::Deny || !blocked)
         {
             asking.answer = Some(answer);
@@ -686,10 +755,12 @@ impl ResultsControls {
     }
 
     fn render_card(&self, cx: &Context<Self>) -> Option<AnyElement> {
-        let asking = self.edits.agent.card.as_ref().filter(|a| a.answer.is_none())?;
+        let asking = self.edits.agent.card.as_ref().filter(|a| a.answer.is_none() && a.alive.strong_count() > 0)?;
         let me = cx.entity().downgrade();
+        // A click answers the card it was drawn on, never a later one.
+        let id = asking.id;
         let card = table_card::write_card("table-agent-card", &asking.card).on_answer(move |answer, _, cx| {
-            _ = me.update(cx, |this, cx| this.agent_answer(answer, cx));
+            _ = me.update(cx, |this, cx| this.agent_answer(id, answer, cx));
         });
         let card = if self.users_changes() { card.blocked(table_card::USER_CHANGED) } else { card };
         let (allow, decline) = (asking.keys.clone(), asking.keys.clone());
@@ -699,19 +770,21 @@ impl ResultsControls {
                 .hold(div().w_full().px_3().py_1(), |_, _, _| {})
                 .on_action(cx.listener(move |this, _: &CardAllow, window, cx| {
                     if allow.is_focused(window) {
-                        this.agent_answer(WriteAnswer::Allow, cx);
+                        this.agent_answer(id, WriteAnswer::Allow, cx);
                     }
                 }))
                 .on_key_down(cx.listener(move |this, e: &KeyDownEvent, window, cx| {
                     if e.keystroke.key == "escape" && decline.has_focus(window, cx) {
                         cx.stop_propagation();
-                        this.agent_answer(WriteAnswer::Deny, cx);
+                        this.agent_answer(id, WriteAnswer::Deny, cx);
                     }
                 }))
                 .child(card)
                 .into_any_element(),
         )
     }
+
+    // -- calls over the grid -------------------------------------------------
 
     /// The agents' calls not yet committed, each with its reason (board
     /// "agent-reasons"), oldest first.
@@ -723,16 +796,16 @@ impl ResultsControls {
         let earlier = calls.len().saturating_sub(LINES);
         let more = (earlier > 0).then(|| {
             let what = if earlier == 1 { "1 earlier call".to_string() } else { format!("{earlier} earlier calls") };
-            AgentLine::new("table-agent-earlier", EntryKind::Run, what, LineWho::Agent(named(calls[0].1).to_string().into()), "").quiet()
+            AgentLine::new("table-agent-earlier", EntryKind::Run, what, LineWho::Agent(named(&calls[0].1.note).to_string().into()), "").quiet()
         });
         let lines = calls.into_iter().skip(earlier).enumerate().map(|(n, (action, by))| {
             let cells = action.changes.len();
             let noun = if cells == 1 { "change" } else { "changes" };
             let time = self.edits.agent.times.get(&action.id).cloned().unwrap_or_default();
-            let who = named(by).to_string();
+            let who = named(&by.note).to_string();
             let line = AgentLine::new(format!("table-agent-line-{}", action.id), EntryKind::Run, format!("{who} made {cells} {noun}"), LineWho::Agent(who.into()), time)
                 .writes()
-                .reason(by.reason.as_deref().unwrap_or_default().to_string());
+                .reason(by.note.reason.as_deref().unwrap_or_default().to_string());
             let line = if n > 0 || earlier > 0 { line.hairline() } else { line };
             match action.state {
                 ActionState::Ran => line.state(MarkKind::Uncommitted, "Not committed"),

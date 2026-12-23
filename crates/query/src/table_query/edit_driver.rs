@@ -229,7 +229,7 @@ impl ResultsControls {
             }
         };
         self.tab_changed(cx);
-        let agent = self.edits.journal.actions().iter().find(|a| a.id == action).and_then(|a| a.by.clone());
+        let agent = self.edits.journal.actions().iter().find(|a| a.id == action).and_then(|a| a.by.as_ref().map(|b| b.note.clone()));
         let by = EditBy { tab: Some(self.tab.entity_id().as_u64()), agent };
         let open = self.edits.txn.map(|t| t.id);
         cx.spawn(async move |this, cx| {

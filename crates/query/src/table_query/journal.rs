@@ -75,7 +75,15 @@ pub(crate) struct Action {
     pub changes: Vec<Change>,
     pub state: ActionState,
     /// The agent that made it; `None`: the user.
-    pub by: Option<jnana_db::AgentNote>,
+    pub by: Option<Author>,
+}
+
+/// The agent behind an action: what Activity is told, and the session that
+/// owns it (two sessions can carry one name).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(crate) struct Author {
+    pub note: jnana_db::AgentNote,
+    pub session: String,
 }
 
 /// Where a new row's insert stands.
@@ -152,6 +160,12 @@ pub(crate) struct Journal {
     keys: BTreeMap<usize, Option<Key>>,
     counts: Counts,
     kept: usize,
+    /// Agents' actions that failed and are gone, with why.
+    dropped: BTreeMap<ActionId, Stop>,
+    /// The session of the agent that asked for the COMMIT or ROLLBACK, and
+    /// why that failed when the failure was only its own.
+    ending: Option<String>,
+    end_failed: Option<Stop>,
 }
 
 impl Journal {
@@ -165,7 +179,7 @@ impl Journal {
     }
 
     /// [`Self::push`] for the gesture of the agent `by` (`None`: the user's).
-    pub fn push_by(&mut self, changes: Vec<Change>, keyed: bool, by: Option<jnana_db::AgentNote>) -> Option<ActionId> {
+    pub fn push_by(&mut self, changes: Vec<Change>, keyed: bool, by: Option<Author>) -> Option<ActionId> {
         let mut accepted = Vec::with_capacity(changes.len());
         for change in changes {
             if self.accept(&change, keyed) {
@@ -410,6 +424,14 @@ impl Journal {
             self.forget();
             return;
         }
+        // An agent's own failure costs only the agent: nothing of the
+        // user's is stopped by it. (A lost COMMIT is everyone's to know.)
+        if stop.cause != StopCause::CommitUnknown
+            && let Some(session) = self.only_the_agents(sent)
+        {
+            self.drop_agents(&session, sent, stop);
+            return;
+        }
         self.keep(stop, match sent {
             InFlight::Run(id) => Some(id),
             InFlight::Commit | InFlight::RollBack => None,
@@ -420,6 +442,31 @@ impl Journal {
     /// was. What ran stays run; the rest is kept, and nothing commits until
     /// the user has run it or rolled back.
     pub fn not_sent(&mut self, stop: Stop) {
+        // An agent's statement or COMMIT that was not sent is only the
+        // agent's: the user's changes go on as they were.
+        if let Some(sent) = self.in_flight {
+            let agents = match sent {
+                InFlight::Run(id) => self.session_of(id),
+                InFlight::Commit | InFlight::RollBack => self.ending.clone(),
+            };
+            if agents.is_some() {
+                self.in_flight = None;
+                match sent {
+                    InFlight::Run(id) => {
+                        self.actions.retain(|a| a.id != id);
+                        self.dropped.insert(id, stop);
+                    }
+                    InFlight::Commit | InFlight::RollBack => {
+                        self.commit_upto = None;
+                        self.rollback_asked = false;
+                        self.ending = None;
+                        self.end_failed = Some(stop);
+                    }
+                }
+                self.recount();
+                return;
+            }
+        }
         match self.in_flight.take() {
             None => return,
             Some(InFlight::Run(_)) if self.rollback_asked => return,
@@ -465,6 +512,62 @@ impl Journal {
             self.drop_unrun(id);
         }
         self.settle_stop();
+    }
+
+    /// The session that made action `id`, when an agent did.
+    fn session_of(&self, id: ActionId) -> Option<String> {
+        self.actions.iter().find(|a| a.id == id)?.by.as_ref().map(|b| b.session.clone())
+    }
+
+    /// The agent's session, when the step in flight was an agent's and the
+    /// transaction it ran in held nothing of anyone else's.
+    fn only_the_agents(&self, sent: InFlight) -> Option<String> {
+        let session = match sent {
+            InFlight::Run(id) => self.session_of(id)?,
+            InFlight::Commit | InFlight::RollBack => self.ending.clone()?,
+        };
+        let others = self.actions.iter().any(|a| a.state == ActionState::Ran && a.by.as_ref().is_none_or(|b| b.session != session));
+        (!others).then_some(session)
+    }
+
+    /// The agent's transaction is gone: its actions go with it, and why is
+    /// kept for it. Everyone else's stand as they were.
+    fn drop_agents(&mut self, session: &str, sent: InFlight, stop: Stop) {
+        self.forget_open_keys();
+        self.actions.retain(|a| a.by.as_ref().is_none_or(|b| b.session != session));
+        match sent {
+            InFlight::Run(id) => {
+                self.dropped.insert(id, stop);
+            }
+            InFlight::Commit | InFlight::RollBack => self.end_failed = Some(stop),
+        }
+        self.commit_upto = None;
+        self.ending = None;
+        self.recount();
+    }
+
+    /// Why the agent's action `id` failed, when it is gone for that.
+    pub fn dropped(&self, id: ActionId) -> Option<&Stop> {
+        self.dropped.get(&id)
+    }
+
+    /// Why the agent's COMMIT or ROLLBACK failed, when only it was touched.
+    pub fn end_failed(&self) -> Option<&Stop> {
+        self.end_failed.as_ref()
+    }
+
+    /// [`Self::ask_commit`] or [`Self::ask_rollback`] by the agent `session`.
+    pub fn ask_end_by(&mut self, commit: bool, session: &str) -> bool {
+        if commit {
+            if !self.ask_commit() {
+                return false;
+            }
+        } else {
+            self.ask_rollback();
+        }
+        self.ending = Some(session.to_string());
+        self.end_failed = None;
+        true
     }
 
     fn keep(&mut self, stop: Stop, refused: Option<ActionId>) {
@@ -545,6 +648,7 @@ impl Journal {
             return false;
         }
         self.stop = None;
+        self.ending = None;
         self.commit_upto = Some(self.last_id);
         true
     }
@@ -554,6 +658,7 @@ impl Journal {
     pub fn ask_rollback(&mut self) {
         if !self.actions.is_empty() && self.in_flight != Some(InFlight::Commit) {
             self.commit_upto = None;
+            self.ending = None;
             self.rollback_asked = true;
         }
     }
@@ -635,6 +740,25 @@ mod tests {
 
     fn insert(new_id: usize) -> Vec<Change> {
         vec![Change::Insert { new_id }]
+    }
+
+    /// An agent's statement that is refused, or never sent, costs the agent
+    /// alone: the user's change typed meanwhile goes on.
+    #[test]
+    fn an_agents_refusal_never_stops_the_users_changes() {
+        for sent in [true, false] {
+            let mut j = Journal::default();
+            let note = jnana_db::AgentNote { name: "Bot".into(), ..Default::default() };
+            let id = j.push_by(cell(1, "agent's"), true, Some(Author { note, session: "s1".into() })).expect("an action");
+            assert!(matches!(j.take_step(), Some(Step::Run { .. })));
+            j.push(cell(2, "mine"), true);
+            let stop = Stop { cause: if sent { StopCause::Refused } else { StopCause::NotSent }, words: "no".into() };
+            if sent { j.failed(stop) } else { j.not_sent(stop) }
+            assert_eq!(j.dropped(id).map(|s| s.words.as_str()), Some("no"));
+            assert!(j.stop().is_none(), "nothing of the user's is stopped");
+            assert_eq!(j.actions().len(), 1);
+            assert!(matches!(j.take_step(), Some(Step::Run { .. })), "the user's is sent next");
+        }
     }
 
     fn push(journal: &mut Journal, changes: Vec<Change>) -> ActionId {
