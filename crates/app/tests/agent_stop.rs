@@ -135,7 +135,7 @@ fn a_stop_after_the_statement_was_sent_says_so(cx: &mut TestAppContext) {
 
 /// The server answers every statement, and a stop arrives after it ran the
 /// next one, before its answer is taken.
-fn answers_before_the_stop(ui: &Ui, cx: &mut TestAppContext, tab: &Entity<TerminalTab>, sent: &Sent, outcome: Outcome) {
+fn answers_before_the_stop(ui: &Ui, cx: &mut TestAppContext, tab: &Entity<TerminalTab>, sent: &Sent, outcome: fn() -> Outcome) {
     let seen = sent.clone();
     ui.act(cx, |_, cx| {
         tab.update(cx, |t, _| {
@@ -143,7 +143,7 @@ fn answers_before_the_stop(ui: &Ui, cx: &mut TestAppContext, tab: &Entity<Termin
                 seen.borrow_mut().push(sql.to_string());
                 Some(Gated::Ran(StatementResult {
                     sql: sql.to_string(),
-                    outcome: outcome.clone(),
+                    outcome: outcome(),
                     elapsed: Duration::from_millis(3),
                     error_kind: None,
                     note: None,
@@ -163,7 +163,7 @@ fn answers_before_the_stop(ui: &Ui, cx: &mut TestAppContext, tab: &Entity<Termin
 fn a_statement_that_ran_before_the_stop_is_told_as_ran(cx: &mut TestAppContext) {
     let ui = boot(cx);
     let (tab, sent) = setup(&ui, cx);
-    answers_before_the_stop(&ui, cx, &tab, &sent, Outcome::Affected(1));
+    answers_before_the_stop(&ui, cx, &tab, &sent, || Outcome::Affected(1));
     let task = call(&ui, cx, "run", json!({ "sql": "update accounts set status = 'x'; update accounts set status = 'y';", "reason": "Freeze", "preview_ms": 0 }));
     pump(&ui, cx, |cx| tab.read_with(cx, |t, _| t.awaits_approval()));
     allow(&ui, cx, &tab);
@@ -189,7 +189,7 @@ fn a_statement_that_ran_before_the_stop_is_told_as_ran(cx: &mut TestAppContext) 
 fn an_unknown_outcome_is_not_told_as_cancelled(cx: &mut TestAppContext) {
     let ui = boot(cx);
     let (tab, sent) = setup(&ui, cx);
-    answers_before_the_stop(&ui, cx, &tab, &sent, Outcome::Unknown("Outcome unknown. The connection dropped.".into()));
+    answers_before_the_stop(&ui, cx, &tab, &sent, || Outcome::Unknown("Outcome unknown. The connection dropped.".into()));
     let task = card_up(&ui, cx, &tab);
     allow(&ui, cx, &tab);
     pump(&ui, cx, |_| !sent.borrow().is_empty());
