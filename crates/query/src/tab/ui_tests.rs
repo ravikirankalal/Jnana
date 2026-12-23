@@ -4419,13 +4419,14 @@ mod still_grid {
         let events = rows(0, "SELECT id, name FROM t", &[("id", "int4"), ("name", "text")], &[&[Some("1"), Some("Ada")]], false);
         tab.update_in(cx, |t, window, cx| t.replay_run(Engine::Postgres, 1, events, window, cx));
         cx.run_until_parked();
-        take_painted();
-        cx.update(|window, cx| window.render_frame(cx));
-        let painted = take_painted();
-        let at = |id: &str| painted.iter().find(|p| p.0 == id).unwrap_or_else(|| panic!("{id} is painted")).1;
-        let (id, name) = (at("col-header:1"), at("column-name:0"));
+        // A query tab's grid is always the table, never the still drawing.
+        let (id, next, name) = cx.update(|window, cx| {
+            window.render_frame(cx);
+            let at = |id: &str| window.find(element(id)).bounds();
+            (at("col-header:1"), at("col-header:2"), at("column-name:0"))
+        });
         assert!(id.size.width <= px(60.), "no room kept for the menu: {:?}", id.size.width);
-        assert!(id.size.width < at("col-header:2").size.width);
+        assert!(id.size.width < next.size.width);
         // The values end one cell pad inside the column, and so does the name.
         assert!((id.right() - name.right() - px(6.)).abs() < px(1.), "name {name:?} in {id:?}");
     }

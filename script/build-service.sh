@@ -142,7 +142,8 @@ while true; do
     extra="$extra shots=$([ $? -eq 0 ] && echo ok || echo fail)"; test_logs="$test_logs $B/shots.log"
   fi
   if [[ " $owners " == *" live "* ]]; then
-    JNANA_LIVE_TESTS=1 timeout --kill-after=10 ${LIVE_TIMEOUT:-180} cargo test -p jnana-db --no-fail-fast --test live --test console_live -- --test-threads=1 --nocapture > "$B/live.log" 2>&1
+    # A debug live test's own frame is ~1 MB; the 2 MB default overflows.
+    RUST_MIN_STACK=8388608 JNANA_LIVE_TESTS=1 timeout --kill-after=10 ${LIVE_TIMEOUT:-180} cargo test -p jnana-db --no-fail-fast --test live --test console_live -- --test-threads=1 --nocapture > "$B/live.log" 2>&1
     extra="$extra live=$([ $? -eq 0 ] && echo ok || echo fail)"; test_logs="$test_logs $B/live.log"
   fi
   # Test binaries are ~1-1.5 GB each and a full run leaves ~20 GB in

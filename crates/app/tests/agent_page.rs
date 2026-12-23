@@ -781,7 +781,7 @@ fn a_running_step_sits_under_its_run_head_while_it_runs(cx: &mut TestAppContext)
 
 /// ER5/ER6 (the user's call): the terminal's margin draws a commit as the
 /// shared ✓✓ pair and its word, always, like every other status; heard
-/// "Autocommitted · 3 ms". The panel's rows stay icon-only.
+/// "Committed · 3 ms", never autocommitted. The panel's rows stay icon-only.
 #[gpui_kit::test]
 fn the_terminal_margin_draws_commits_as_ticks_with_their_word(cx: &mut TestAppContext) {
     let ui = boot(cx);
@@ -792,8 +792,8 @@ fn the_terminal_margin_draws_commits_as_ticks_with_their_word(cx: &mut TestAppCo
     let block = terminal.read_with(cx, |t, _| t.blocks()[0].id);
     let state = gpui_kit::ElementId::NamedInteger("terminal-block-state".into(), block);
     ui.look(cx, |w, _| {
-        assert!(w.find(state.clone()).label().is_some_and(|l| l.starts_with("Autocommitted · ")), "heard in full: {:?}", w.find(state.clone()).label());
-        assert!(w.try_find("state-mark-autocommitted").is_some(), "the ✓✓ pair");
+        assert!(w.find(state.clone()).label().is_some_and(|l| l.starts_with("Committed · ")), "heard in full: {:?}", w.find(state.clone()).label());
+        assert!(w.try_find("state-mark-committed").is_some(), "the ✓✓ pair");
         assert!(w.try_find("state-mark-word").is_none(), "no state word is drawn: it opens on hover");
     });
 }

@@ -2306,9 +2306,9 @@ mod tests {
         let run = tools.iter().find(|t| t["name"] == "run").unwrap();
         let desc = run["description"].as_str().unwrap();
         // 16 Dec (the user): one write card, code blocks included; the
-        // same on Production; the agent never asks to commit.
+        // same on Production; the agent's own COMMIT asks nothing more.
         assert!(desc.contains("PL/SQL blocks, DO blocks and procedure calls are writes too"));
-        assert!(desc.contains("never asks") && !desc.contains("types the connection's name"));
+        assert!(desc.contains("COMMIT or ROLLBACK, which run without a second card") && !desc.contains("types the connection's name"));
         assert!(!desc.contains("dry"), "dry run is gone: {desc}");
         let list = tools.iter().find(|t| t["name"] == "list_connections").unwrap();
         let list = list["description"].as_str().unwrap();

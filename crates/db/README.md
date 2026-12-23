@@ -149,7 +149,8 @@ fetch_timing` measures a release build):
 ## Tests
 
 - `cargo test -p jnana-db`: lexer, transaction rules, formatting, store, chunking.
-- `JNANA_LIVE_TESTS=1 cargo test -p jnana-db --test live -- --test-threads=1`:
+- `RUST_MIN_STACK=8388608 JNANA_LIVE_TESTS=1 cargo test -p jnana-db --test live -- --test-threads=1`
+  (a debug live test overflows the 2 MB default stack):
   runs against the servers in CLAUDE.md. It covers connect, typed rows, zero-row
   columns, errors with server codes, DML counts, truncation, cancel, streaming,
   transactions, schema browsing, the activity log, dropped sessions and the

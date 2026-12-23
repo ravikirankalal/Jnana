@@ -1949,6 +1949,20 @@ async fn lanes_and_cancel(engine: Engine) {
     let r = one(&conn, ping_sql(engine), 10).await;
     assert_eq!(rows(&r).row_count(), 1, "usable after a dropped run");
 
+    // A write dropped before it changed anything: Jnana's own BEGIN is
+    // rolled back with it, so no transaction is left open.
+    if engine == Engine::Postgres {
+        let write = "UPDATE shop.customers SET full_name = full_name WHERE pg_sleep(30)::text = 'x'";
+        let (handle, done) = conn.s1().start_script(write, 10, RunRequest::default());
+        tokio::time::sleep(Duration::from_millis(800)).await;
+        assert!(conn.snapshot().txn.is_some(), "the write waits in Jnana's transaction");
+        drop(handle);
+        let _ = step("drained write", done).await;
+        assert!(conn.snapshot().txn.is_none(), "nothing left open: {:?}", conn.snapshot().txn);
+        let r = one(&conn, ping_sql(engine), 10).await;
+        assert_eq!(rows(&r).row_count(), 1, "usable after a dropped write");
+    }
+
     // With 20 detail reads queued on the metadata lane, a cancel still lands.
     let tickets: Vec<_> = (0..20)
         .map(|_| conn.table_details_part("shop", "customers", ObjectKind::Table, DetailsPart::Columns, MetaRequest::later()))
