@@ -397,6 +397,17 @@ def build_palette():
 
 
 # ---------------------------------------------------------------- render + pack
+def check_mac_icon(path):
+    """The tile sits on Apple's grid and everything around it but its shadow is
+    clear. A render flattened onto white shows in macOS as a white square with
+    the tile inside it (shipped once, 15 Dec to 23 Dec 2026)."""
+    from PIL import Image
+    alpha = Image.open(path).convert("RGBA").getchannel("A")
+    tile = alpha.point(lambda a: 255 if a > 250 else 0).getbbox()
+    if alpha.getpixel((0, 0)) != 0 or tile != (100, 100, 924, 924):
+        raise SystemExit(f"{path}: not transparent around the tile (opaque area {tile})")
+
+
 def render_and_pack():
     jobs = os.path.join(HERE, ".jobs.json")
     with open(jobs, "w") as f:
@@ -411,6 +422,7 @@ def render_and_pack():
     mac = os.path.join(BRAND, "icons", "macos")
     for sfx in ("", "-dark"):
         Image.open(os.path.join(mac, f"png{sfx}", "jnana-1024.png")).save(os.path.join(mac, f"Jnana{sfx}.icns"))
+        check_mac_icon(os.path.join(mac, f"Jnana{sfx}.icns"))
     ico = [Image.open(os.path.join(BRAND, "web", ".ico", f"{s}.png")) for s in (48, 32, 16)]
     ico[0].save(os.path.join(BRAND, "web", "favicon.ico"), sizes=[i.size for i in ico], append_images=ico[1:])
     import shutil
