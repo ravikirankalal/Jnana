@@ -252,7 +252,7 @@ impl ResultsControls {
         // An agent's change running again is told as the agent's. One of a new
         // row may carry another key now, which only the user's own call passes.
         let agent = done.filter(|a| !(a.replay && a.on_new_row())).and_then(|a| a.by.as_ref().map(|b| b.note.clone()));
-        let by = EditBy { tab: Some(self.tab.entity_id().as_u64()), agent, replay };
+        let by = EditBy { tab: Some(self.tab.entity_id().as_u64()), agent, replay, ..Default::default() };
         let open = self.edits.txn.map(|t| t.id);
         cx.spawn(async move |this, cx| {
             // The lease is held until the statement has answered; the open

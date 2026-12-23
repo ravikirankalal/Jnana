@@ -603,12 +603,44 @@ fn limit_arg(args: &Value) -> Result<Option<Option<usize>>, AgentError> {
 }
 
 /// `table_mark`'s rows (none clears the marks).
-fn rows_arg(args: &Value) -> Result<Vec<usize>, AgentError> {
+fn rows_arg(args: &Value) -> Result<Vec<Named<'_>>, AgentError> {
+    let wrong = || bad_args("rows", "\"rows\" holds 0-based shown row numbers or {\"key\": {column: value}} (added rows can't be marked)");
     match args.get("rows") {
         None | Some(Value::Null) => Ok(Vec::new()),
-        Some(Value::Array(a)) => a.iter().map(|v| v.as_u64().map(|n| n as usize).ok_or_else(|| bad_args("rows", "\"rows\" holds 0-based shown row numbers (added rows can't be marked)"))).collect(),
-        Some(_) => Err(bad_args("rows", "\"rows\" is a list of 0-based row numbers")),
+        Some(Value::Array(a)) => a
+            .iter()
+            .map(|v| match v {
+                Value::Object(o) => o.get("key").and_then(Value::as_object).map(Named::Key).ok_or_else(wrong),
+                v => v.as_u64().map(|n| Named::Number(n as usize)).ok_or_else(wrong),
+            })
+            .collect(),
+        Some(_) => Err(bad_args("rows", "\"rows\" is a list of row numbers or keys")),
     }
+}
+
+/// How `table_mark` names a row.
+#[derive(Debug)]
+enum Named<'a> {
+    Number(usize),
+    Key(&'a serde_json::Map<String, Value>),
+}
+
+/// The shown row with `key`, which must give every key column.
+fn row_by_key(field: &str, key: &serde_json::Map<String, Value>, shown: &TableRows) -> Result<usize, AgentError> {
+    let wanted: Vec<(usize, Option<String>)> = shown
+        .keys
+        .iter()
+        .map(|k| {
+            let given = key.iter().find(|(n, _)| n.eq_ignore_ascii_case(k)).ok_or_else(|| bad_args(field, format!("\"key\" needs every key column: {}", shown.keys.join(", "))))?;
+            let column = shown.columns.iter().position(|c| c.eq_ignore_ascii_case(k)).ok_or_else(|| bad_args(field, format!("no column {k} in the table")))?;
+            Ok((column, value_of(given.1)))
+        })
+        .collect::<Result<_, AgentError>>()?;
+    shown
+        .rows
+        .iter()
+        .position(|r| wanted.iter().all(|(i, v)| r.get(*i) == Some(v)))
+        .ok_or_else(|| bad_args(field, "not among the rows shown: filter for it first"))
 }
 
 /// The real argument an unknown name probably meant, if it is a near miss.
@@ -866,7 +898,6 @@ fn edit_arg(args: &Value, tab: &Entity<QueryTab>, cx: &App) -> Result<Asked, Age
     }
     let controls = tab.read(cx).results_controls().read(cx);
     let shown = controls.agent_rows(usize::MAX, cx).ok_or_else(|| bad_args("cells", "the tab shows no rows yet"))?;
-    let column = |name: &str| shown.columns.iter().position(|c| c.eq_ignore_ascii_case(name));
     let mut by_number = false;
     // A row named by number, by "new3" or by {column: value} of its key.
     let mut row_of = |field: &str, row: Option<&Value>, key: Option<&Value>| -> Result<usize, AgentError> {
@@ -879,19 +910,7 @@ fn edit_arg(args: &Value, tab: &Entity<QueryTab>, cx: &App) -> Result<Asked, Age
             return controls.agent_new_row(id, cx).ok_or_else(|| bad_args(field, format!("there is no added row {name} in this tab")));
         }
         let key = key.and_then(Value::as_object).filter(|k| !k.is_empty()).ok_or_else(|| bad_args(field, "each needs \"row\" or \"key\""))?;
-        let wanted: Vec<(usize, Option<String>)> = shown
-            .keys
-            .iter()
-            .map(|k| {
-                let given = key.iter().find(|(n, _)| n.eq_ignore_ascii_case(k)).ok_or_else(|| bad_args(field, format!("\"key\" needs every key column: {}", shown.keys.join(", "))))?;
-                Ok((column(k).ok_or_else(|| bad_args(field, format!("no column {k} in the table")))?, value_of(given.1)))
-            })
-            .collect::<Result<_, AgentError>>()?;
-        shown
-            .rows
-            .iter()
-            .position(|r| wanted.iter().all(|(i, v)| r.get(*i) == Some(v)))
-            .ok_or_else(|| bad_args(field, "not among the rows shown: filter for it first"))
+        row_by_key(field, key, &shown)
     };
     let mut edit = AgentEdit::default();
     let mut rows = Vec::new();
