@@ -262,9 +262,11 @@ def mac_icon_a(size=1024):
 
 # The same icon as an Icon Composer document, for macOS 26 and later, which
 # masks, lights and shadows it itself: the artwork is flat, with no tile, corner,
-# shadow or gloss. Light is the brand's light theme (paper, ink, lapis); dark is
-# direction A's ink tile; the mono appearances (clear and tinted) have the found
-# part in white and the rows in grey. script/macos-icon.sh compiles it.
+# shadow or gloss. It is direction A's ink tile in light and in dark (the user's
+# choice); the mono appearances (clear and tinted) have the found part in white
+# and the rows in grey. Dark is spelled out with the same colours because a
+# colour left unsaid for dark is one macOS derives itself. script/macos-icon.sh
+# compiles it.
 MONO_ROWS, MONO_LIT = "extended-gray:0.65000,1.00000", "extended-gray:1.00000,1.00000"
 
 
@@ -290,10 +292,9 @@ def _layer_svg(role):
 
 def mac_icon_composer():
     """icon.json. Groups are listed front to back; each is one plane of glass."""
-    light, dark = LIGHT, APP_ICON_A
-
-    def fills(default, in_dark, mono=None):
-        out = [{"value": {"solid": default}}, {"appearance": "dark", "value": {"solid": in_dark}}]
+    def fills(role, mono=None):
+        colour = {"solid": _srgb(APP_ICON_A[role])}
+        out = [{"value": colour}, {"appearance": "dark", "value": colour}]
         if mono:
             out.append({"appearance": "tinted", "value": {"solid": mono}})
         return out
@@ -301,7 +302,7 @@ def mac_icon_composer():
     def group(name, role, mono, translucent):
         return {
             "layers": [{
-                "fill-specializations": fills(_srgb(light[role]), _srgb(dark[role]), mono),
+                "fill-specializations": fills(role, mono),
                 "glass": True,
                 "image-name": f"{name}.svg",
                 "name": name,
@@ -314,7 +315,7 @@ def mac_icon_composer():
         }
 
     return {
-        "fill-specializations": fills(_srgb(light["bg"]), _srgb(dark["bg"])),
+        "fill-specializations": fills("bg"),
         "groups": [group("Found", "lit", MONO_LIT, True), group("Rows", "ink", MONO_ROWS, False)],
         "supported-platforms": {"squares": "shared"},
     }

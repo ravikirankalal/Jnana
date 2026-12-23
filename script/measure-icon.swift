@@ -2,8 +2,8 @@
 //   swift script/measure-icon.swift <Jnana.app> <other.app>...
 // For each app at 512 and 128 px: the box of the opaque tile, the box of
 // anything drawn at all, and the alpha just outside each edge (the outer
-// shadow). For the first app, which must be Jnana, also how much darker the
-// background is under the mark than beside it (the layers' shadow).
+// shadow). For the first app, which must be Jnana, also the background's
+// brightness under the mark and beside it (lower under it: the layers' shadow).
 // It reads the apps and writes nothing but text.
 import AppKit
 
@@ -77,11 +77,13 @@ for (index, path) in apps.enumerated() {
             // the same row 12 % in from the left is bare background.
             let (w, h) = (Double(tile.x1 - tile.x0 + 1), Double(tile.y1 - tile.y0 + 1))
             let beside = tile.x0 + Int(0.12 * w)
+            // The ink tile is dark to begin with, so both numbers are shown: a
+            // shadow can only take away what is there.
             let under = [0.875, 0.89, 0.91, 0.94].map { f -> String in
                 let y = tile.y0 + Int(f * h)
-                return "\(Int(f * 100))%=\(brightness(rep, beside, y) - brightness(rep, midX, y))"
+                return "\(Int(f * 100))%=\(brightness(rep, midX, y))/\(brightness(rep, beside, y))"
             }.joined(separator: "  ")
-            print("  darker under the mark than beside it (0-255): \(under)")
+            print("  brightness under the mark / beside it (0-255): \(under)")
         }
     }
 }
