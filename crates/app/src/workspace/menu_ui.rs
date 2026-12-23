@@ -39,9 +39,12 @@ impl Workspace {
         let root = command!(root, connected, AddFolder, AddFolder);
         let root = command!(root, connected, SaveAll, SaveAll);
         let root = command!(root, connected, CloseConnection, CloseConnection);
-        let root = command!(root, connected, OpenSwitcher, OpenSwitcher);
-        let root = command!(root, connected, ShowDatabaseView, ShowDatabaseView);
-        let root = command!(root, connected, ShowScriptsView, ShowScriptsView);
+        // The switcher lists saved connections: it is a way in with none open.
+        let root = command!(root, true, OpenSwitcher, OpenSwitcher);
+        // With no connection these two views say how to get one (and the
+        // rail's buttons dispatch them).
+        let root = command!(root, true, ShowDatabaseView, ShowDatabaseView);
+        let root = command!(root, true, ShowScriptsView, ShowScriptsView);
         let root = command!(root, connected, ShowAgentActivity, ShowAgentActivity);
         // ⌘T on the connection in front; with none, it has a note to show.
         let root = command!(root, connected, ReopenClosedTab, ReopenClosedTab);

@@ -138,8 +138,8 @@ when the scan could not read DBeaver.
 | — | | | |
 | Toggle Sidebar | ⌘B | `ToggleSidebar` | |
 | Connections | ⇧⌘O | `ShowConnectionsView` | |
-| Database | ⇧⌘D | `ShowDatabaseView` | no connection open |
-| Scripts | ⇧⌘E | `ShowScriptsView` | no connection open |
+| Database | ⇧⌘D | `ShowDatabaseView` | never (with no connection it says how to get one) |
+| Scripts | ⇧⌘E | `ShowScriptsView` | never (as Database) |
 | Agent Activity | ⇧⌘A | `ShowAgentActivity` | no agent connected or worked here |
 | Refresh | ⌘R (F5 still works) | `RefreshSidebar` | |
 | — | | | |
@@ -171,7 +171,7 @@ when the scan could not read DBeaver.
 | Move Tab Left | ⌥⌘← | `MoveTabLeft` | first place or scratch tab |
 | Move Tab Right | ⌥⌘→ | `MoveTabRight` | last place or scratch tab |
 | — | | | |
-| Switch Connection… | | `OpenSwitcher` | no connection open |
+| Switch Connection… | | `OpenSwitcher` | never (it lists saved connections) |
 | Previous Connection | ⌃⌘[ | `PrevConnectionTab` | fewer than 2 connections |
 | Next Connection | ⌃⌘] | `NextConnectionTab` | fewer than 2 connections |
 | — | | | |

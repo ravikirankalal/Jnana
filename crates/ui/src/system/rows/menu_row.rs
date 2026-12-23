@@ -157,14 +157,11 @@ impl MenuRow {
         }
     }
 
-    /// What a screen reader says for the row: its label, then its hint or
-    /// shortcut.
-    fn spoken(&self) -> SharedString {
-        match (&self.hint, self.keys) {
-            (Some(hint), _) => format!("{}, {hint}", self.label).into(),
-            (None, Some(keys)) => format!("{}, {keys}", self.label).into(),
-            (None, None) => self.label.clone(),
-        }
+    /// What a screen reader reads after the row's name (which is the label
+    /// alone, so a row is found and spoken by what it does): the hint, or
+    /// the shortcut as drawn.
+    fn description(&self) -> Option<SharedString> {
+        self.hint.clone().or_else(|| self.keys.map(|k| Keycap::chord(k).words().clone()))
     }
 
     /// The words, hint and note: what both forms share.
@@ -190,7 +187,7 @@ impl MenuRow {
             .aria_label(self.label.clone())
             // In a popup the kit's own menu item node has no name (it names
             // only its plain items), so the content says it.
-            .when(self.in_popup, |d| d.role(Role::Group).aria_label(self.spoken()))
+            .when(self.in_popup, |d| d.role(Role::Group).when_some(self.description(), |d, said| d.aria_description(said)))
             .w_full()
             .min_w_0()
             .gap_4()
@@ -225,7 +222,8 @@ impl RenderOnce for MenuRow {
             .id(SharedString::from(format!("{}-row", self.id)))
             .test_support()
             .role(Role::MenuItem)
-            .aria_label(self.spoken())
+            .aria_label(self.label.clone())
+            .when_some(self.description(), |d, said| d.aria_description(said))
             .w_full()
             .min_h(HEIGHT)
             .px(rems(0.5))
@@ -279,7 +277,7 @@ mod tests {
     }
 
     #[gpui_kit::test]
-    fn every_row_is_a_named_menu_item_with_its_hint_in_the_name(cx: &mut TestAppContext) {
+    fn every_row_is_a_menu_item_named_by_its_label_and_described_by_its_hint(cx: &mut TestAppContext) {
         let window = harness::mount(cx, |_, _| {
             v_flex()
                 .w(px(320.))
@@ -289,8 +287,12 @@ mod tests {
         });
         harness::look(cx, window, |window, _| {
             use gpui_kit::test::TestQueryExt as _;
-            let names: Vec<String> = window.find_all_by_role(Role::MenuItem).iter().filter_map(|e| e.label().map(str::to_string)).collect();
-            assert_eq!(names, ["Quit Jnana, ⌘Q", "About Jnana"]);
+            let said: Vec<(Option<String>, Option<String>)> = window
+                .find_all_by_role(Role::MenuItem)
+                .iter()
+                .map(|e| (e.label().map(str::to_string), e.description().map(str::to_string)))
+                .collect();
+            assert_eq!(said, [(Some("Quit Jnana".into()), Some("⌘Q".into())), (Some("About Jnana".into()), None)]);
         });
     }
 
