@@ -14,7 +14,7 @@ use std::rc::Rc;
 
 use gpui_kit::{InteractiveElement as _, StatefulInteractiveElement as _};
 use gpui_kit::base::TestSupportExt as _;
-use gpui_kit::component::button::Button;
+use gpui_kit::component::button::{Button, ButtonVariants as _};
 use gpui_kit::component::menu::{PopupMenu, PopupMenuItem};
 use gpui_kit::component::{ActiveTheme as _, Sizable as _, h_flex};
 use gpui_kit::{
@@ -24,7 +24,7 @@ use gpui_kit::{
 
 use crate::system::{
     AgentMark, BlockFrame, BlockHead, BlockLine, BlockOutcome, BlockTime, CappedLine, GridBox, MarkKind, NoRows, OnClick, OutputSurface, ResultBar, RowReveal,
-    ShowAllLine, StatementLines, StatementRow, Tone, WhoMark, YouMark,
+    SegmentedChoice, ShowAllLine, StatementLines, StatementRow, Tone, WhoMark, YouMark,
 };
 use crate::sql_hl::{self, Styles};
 
@@ -47,6 +47,16 @@ pub enum LogActor {
     Agent(SharedString),
     /// Jnana's own statements.
     Jnana,
+}
+
+/// Where a block drawn as one unit says how many rows came back and offers
+/// Grid | Raw (board `statement-unit`, two directions until one is chosen).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum ResultAt {
+    /// On the head's line, before the times.
+    Head,
+    /// On its own line under the statement.
+    Line,
 }
 
 /// One statement of a log.
@@ -82,6 +92,7 @@ pub struct LogBlock {
     on_select: Option<OnClick>,
     offers: Vec<(SharedString, SharedString, OnClick)>,
     actions: Vec<(SharedString, OnClick)>,
+    unit: Option<ResultAt>,
 }
 
 impl LogBlock {
@@ -118,7 +129,16 @@ impl LogBlock {
             on_select: None,
             offers: Vec::new(),
             actions: Vec::new(),
+            unit: None,
         }
+    }
+
+    /// Drawn as one unit on [`crate::system::UNIT_ROW`] rows, the result's
+    /// count and switch at `result`. An agent's reason then has a line of its
+    /// own, whole.
+    pub fn unit(mut self, result: ResultAt) -> Self {
+        self.unit = Some(result);
+        self
     }
 
     /// The statement's syntax colours, when the screen has highlighted it.
@@ -346,12 +366,45 @@ impl RenderOnce for LogBlock {
             };
             WhoMark::new(eid("who"), said, mark).into_any_element()
         });
+        let (unit, at_head) = (self.unit.is_some(), self.unit == Some(ResultAt::Head));
         let mut head = BlockHead::new(eid("head")).who(who);
+        if unit {
+            head = head.unit();
+        }
         if let Some(name) = self.name {
             head = head.name(eid("name"), name);
         }
+        // As one unit, an agent's reason has a line of its own below.
+        let mut reason_line = None;
         if let Some(reason) = self.reason {
-            head = head.reason(Some(eid("reason")), reason);
+            if unit && matches!(self.by, LogActor::Agent(_)) {
+                reason_line = Some(reason);
+            } else {
+                head = head.reason(Some(eid("reason")), reason);
+            }
+        }
+        let limit = self.row_limit;
+        let no_rows = matches!(self.rows, Some((0, ..)));
+        let mut rows = self.rows;
+        if at_head && let Some((count, raw, on_view)) = rows.take() {
+            if let Some(fold) = self.show_less.clone() {
+                let fold = self.less_from_bar.clone().unwrap_or(fold);
+                let said = RowReveal { limit, cap: ROW_CAP }.show_less_words().1;
+                head = head.command(Button::new(part("view-less")).ghost().xsmall().label("Show less").tooltip(said).on_click(move |e, window, cx| fold(e, window, cx)));
+            }
+            head = head.command(SegmentedChoice::new(part("view"), if raw { 1 } else { 0 }, move |ix, window, cx| on_view(ix, window, cx)).option("Grid").option("Raw").in_row());
+            let words = SharedString::from(format!("{count} row{}", if count == 1 { "" } else { "s" }));
+            head = head.command(
+                div()
+                    .id(eid("count"))
+                    .test_support()
+                    .role(gpui_kit::Role::Label)
+                    .aria_label(words.clone())
+                    .flex_none()
+                    .text_xs()
+                    .text_color(cx.theme().muted_foreground)
+                    .child(words),
+            );
         }
         if let Some(at) = self.finished {
             head = head.time(BlockTime::finished(eid("at"), at));
@@ -368,8 +421,15 @@ impl RenderOnce for LogBlock {
         if let Some(f) = self.on_select {
             frame = frame.on_select(move |e, window, cx| f(e, window, cx));
         }
+        if unit {
+            frame = frame.unit();
+        }
+        let line = |line: BlockLine| if unit { line.unit() } else { line };
+        if let Some(reason) = reason_line {
+            frame = frame.content(line(BlockLine::new(eid("reason"), reason).indented().labelled()));
+        }
         if let Some(note) = self.note {
-            frame = frame.content(BlockLine::new(eid("note"), note).indented().labelled());
+            frame = frame.content(line(BlockLine::new(eid("note"), note).indented().labelled()));
         }
         if !self.sql.is_empty() {
             let styles = self.styles.unwrap_or_else(|| Rc::new(sql_hl::highlights(&self.sql, cx.theme()).full_styles.clone()));
@@ -377,13 +437,15 @@ impl RenderOnce for LogBlock {
             frame = frame.content(StatementLines::new(rows).labelled(eid("sql"), self.sql.clone()));
         }
         if let Some(running) = self.running {
-            frame = frame.content(BlockLine::new(eid("running"), running).labelled());
+            let running = BlockLine::new(eid("running"), running).labelled();
+            frame = frame.content(line(if unit { running.indented() } else { running }));
         }
-        let limit = self.row_limit;
-        let no_rows = matches!(self.rows, Some((0, ..)));
-        if let Some((rows, raw, on_view)) = self.rows {
+        if let Some((rows, raw, on_view)) = rows {
             let count = format!("{rows} row{}", if rows == 1 { "" } else { "s" });
             let mut bar = ResultBar::new(eid("bar"), part("view"), count, raw, move |ix, window, cx| on_view(ix, window, cx));
+            if unit {
+                bar = bar.unit();
+            }
             if let Some(fold) = self.show_less.clone() {
                 let fold = self.less_from_bar.clone().unwrap_or(fold);
                 bar = bar.less(RowReveal { limit, cap: ROW_CAP }.show_less_words().1, move |e, window, cx| fold(e, window, cx));
@@ -393,7 +455,8 @@ impl RenderOnce for LogBlock {
         if let Some((said, height, grid)) = self.grid {
             frame = frame.content(GridBox::new(eid("grid"), said, height, grid));
             if no_rows {
-                frame = frame.content(NoRows::new(part("empty")));
+                let empty = NoRows::new(part("empty"));
+                frame = frame.content(if unit { empty.unit() } else { empty });
             }
         }
         let scroll = self.scroll.unwrap_or_default();
@@ -408,9 +471,10 @@ impl RenderOnce for LogBlock {
                 .items_start()
                 .children(rows)
                 .into_any_element();
-            OutputSurface::new(eid(&format!("{name}-content")), eid(&format!("{name}-x")), eid(&format!("{name}-bar")), part(&format!("{name}-group")), &scroll)
+            let surface = OutputSurface::new(eid(&format!("{name}-content")), eid(&format!("{name}-x")), eid(&format!("{name}-bar")), part(&format!("{name}-group")), &scroll)
                 .lines([read])
-                .said_as(tone)
+                .said_as(tone);
+            if unit { surface.unit() } else { surface }
         };
         if !self.raw_text.is_empty() {
             frame = frame.content(surface("raw", self.raw_text, None));
@@ -424,15 +488,17 @@ impl RenderOnce for LogBlock {
                 if let Some(focus) = &self.show_all_focus {
                     line = line.focus(focus);
                 }
-                frame = frame.content(line);
+                frame = frame.content(if unit { line.unit() } else { line });
             }
         }
         if let Some(words) = self.capped {
-            frame = frame.content(CappedLine::new(eid("capped"), words));
+            let capped = CappedLine::new(eid("capped"), words);
+            frame = frame.content(if unit { capped.unit() } else { capped });
         }
         if let Some(fold) = self.show_less {
             let words = RowReveal { limit, cap: ROW_CAP }.show_less_words();
-            frame = frame.content(ShowAllLine::less(eid("show-less"), words, move |e, window, cx| fold(e, window, cx)));
+            let less = ShowAllLine::less(eid("show-less"), words, move |e, window, cx| fold(e, window, cx));
+            frame = frame.content(if unit { less.unit() } else { less });
         }
         if !self.words.is_empty() {
             frame = frame.content(surface("output", self.words, None));
@@ -573,6 +639,33 @@ mod tests {
         harness::look(cx, window, |window, _| {
             assert_eq!(window.find("log-show-all").label(), Some("Show 100 of 1000 rows (95 more); the other 900 are not shown here, only the first 100 are kept here"));
         });
+    }
+
+    /// As one unit, either place for the result still says who, why, how
+    /// many rows and Grid | Raw, and an opened one still folds.
+    #[gpui_kit::test]
+    fn a_unit_block_loses_nothing(cx: &mut TestAppContext) {
+        for at in [ResultAt::Head, ResultAt::Line] {
+            let window = harness::mount_sized(cx, 760., 400., move |_, _| {
+                LogBlock::new("log", "SELECT 1;")
+                    .by(LogActor::Agent("LedgerBot".into()))
+                    .reason("to check what shipped")
+                    .rows(128, false, |_, _, _| {})
+                    .show_less(|_, _, _| {})
+                    .unit(at)
+                    .into_any_element()
+            });
+            harness::look(cx, window, |window, _| {
+                assert_eq!(window.find("log-reason").label(), Some("to check what shipped"), "{at:?}");
+                assert!(window.try_find("log-view-less").is_some() && window.try_find("log-show-less").is_some(), "{at:?}");
+                let count = match at {
+                    ResultAt::Head => "log-count",
+                    ResultAt::Line => "log-bar",
+                };
+                assert!(window.find(count).label().is_some_and(|l| l.contains("128 rows")), "{at:?}");
+                assert!(window.try_find("log-view-value").is_some(), "{at:?}: Grid | Raw");
+            });
+        }
     }
 
     #[gpui_kit::test]
