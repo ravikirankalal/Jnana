@@ -1840,7 +1840,8 @@ mod tests {
         }
         assert_eq!(limit_arg(&json!({ "limit": null })).unwrap(), Some(None));
         assert_eq!(limit_arg(&json!({})).unwrap(), None);
-        assert_eq!(rows_arg(&json!({ "rows": [0, 2] })).unwrap(), vec![0, 2]);
+        let given = json!({ "rows": [0, { "key": { "id": 2 } }] });
+        assert!(matches!(rows_arg(&given).unwrap().as_slice(), [Named::Number(0), Named::Key(key)] if key.contains_key("id")));
         assert!(filters_arg(&json!({ "filters": [{ "column": "a", "op": "=", "value": 1 }] })).unwrap().is_some());
     }
 
