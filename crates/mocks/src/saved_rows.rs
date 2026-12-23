@@ -245,7 +245,8 @@ fn moment(id: &'static str, title: &'static str, changes: Option<&'static str>, 
         .child(strip(id, changes, cx))
         .child(v_flex().w_full().text_xs().child(header(cx)).children(lines))
         .child(BottomLine::new().count(Some("9 rows".into())).hint(Some("7 rows saved, 1 deleted".into())));
-    v_flex().flex_1().min_w_0().child(SectionHeader::new(id, title)).child(grid).into_any_element()
+    // The id keeps one moment's line under the rows apart from the other's.
+    v_flex().id(id).flex_1().min_w_0().child(SectionHeader::new(part(id, "title", 0), title)).child(grid).into_any_element()
 }
 
 fn render(_: &mut Window, cx: &mut App) -> AnyElement {

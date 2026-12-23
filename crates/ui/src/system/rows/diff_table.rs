@@ -151,9 +151,10 @@ fn full(cell: &DiffCell) -> String {
 }
 
 /// A value: NULL and empty in italics, so neither reads as text typed.
-fn value(v: &Option<SharedString>) -> gpui_kit::Div {
+/// `part`: which of the cell's values it is, so an edit's two are two nodes.
+fn value(part: &'static str, v: &Option<SharedString>) -> gpui_kit::Div {
     let special = v.as_ref().is_none_or(|v| v.is_empty());
-    div().min_w_0().truncate().when(special, |d| d.italic()).child(words(said(v)))
+    div().min_w_0().truncate().when(special, |d| d.italic()).child(words(said(v)).id(part))
 }
 
 fn width(column: usize) -> f32 {
@@ -183,17 +184,17 @@ fn draw(id: &SharedString, ix: usize, row: &DiffRow, columns: &[SharedString], (
         .child(h_flex().flex_none().w(rems(MARK)).justify_center().text_color(tone.fg(cx)).child(Icon::new(icon).xsmall()));
     for (column, cell) in row.cells.iter().enumerate() {
         let body = match cell {
-            DiffCell::Same(v) => value(v).when(!deleted && column > 0, |d| d.text_color(muted)).into_any_element(),
-            DiffCell::Set(v) => value(v).into_any_element(),
+            DiffCell::Same(v) => value("value", v).when(!deleted && column > 0, |d| d.text_color(muted)).into_any_element(),
+            DiffCell::Set(v) => value("value", v).into_any_element(),
             DiffCell::Default => div().italic().text_color(muted).child(words("default")).into_any_element(),
             // The old value gives way first: the new one is what's decided.
             DiffCell::Edit { old, new } => h_flex()
                 .min_w_0()
                 .gap_1()
                 .items_center()
-                .child(value(old).max_w(relative(0.4)).text_color(muted))
+                .child(value("old", old).max_w(relative(0.4)).text_color(muted))
                 .child(div().flex_none().text_color(muted).child("→"))
-                .child(value(new))
+                .child(value("new", new))
                 .into_any_element(),
         };
         let whole = SharedString::from(full(cell));
@@ -269,7 +270,7 @@ impl RenderOnce for DiffTable {
             .text_color(theme.table_head_foreground)
             .child(div().flex_none().w(rems(MARK)));
         for (column, name) in self.columns.iter().enumerate() {
-            header = header.child(div().flex_none().w(rems(width(column))).px_2().truncate().child(words(name.clone())));
+            header = header.child(div().flex_none().w(rems(width(column))).px_2().truncate().child(words(name.clone()).id(SharedString::from(format!("{id}-head-{column}")))));
         }
         if also {
             header = header.child(div().flex_none().w(rems(ALSO)).px_2().child(words("also set")));

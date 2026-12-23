@@ -117,7 +117,8 @@ fn waiting_calls(ids: [&'static str; 2], cx: &App) -> AnyElement {
 
 fn frame(id: &'static str, title: &'static str, width: f32, parts: Vec<AnyElement>, cx: &App) -> AnyElement {
     let body = v_flex().w_full().border_1().border_color(cx.theme().border).children(parts);
-    v_flex().w(px(width)).child(SectionHeader::new(id, title)).child(body).into_any_element()
+    // Each state is a scope of its own: nothing in one clashes with another.
+    v_flex().id(id).w(px(width)).child(SectionHeader::new(edit_flow::part(id, "title", 0), title)).child(body).into_any_element()
 }
 
 fn render(_: &mut Window, cx: &mut App) -> AnyElement {

@@ -1,5 +1,5 @@
 //! ChangeCounts: a grid's waiting changes counted by kind, each with its mark
-//! and colour (edit pencil and warning, insert plus and success, delete bin
+//! and colour (edit pencil and warning, insert plus and success, delete minus
 //! and danger), zeros left out (board `edit-flow`): "3 edits · 1 insert · 2
 //! deletes", on the edit strip and over the commit dialog's table. One of each
 //! is one row.
@@ -70,6 +70,7 @@ impl RenderOnce for ChangeCounts {
         } else {
             Self::text(self.edits, self.inserts, self.deletes)
         };
+        let id = self.id.clone();
         let mut line = h_flex().id(self.id).test_support().aria_label(all.clone()).flex_none().gap_1p5().items_center();
         if self.brief {
             return line.child(words(all)).into_any_element();
@@ -78,7 +79,7 @@ impl RenderOnce for ChangeCounts {
             if ix > 0 {
                 line = line.child(div().text_color(muted).child("·"));
             }
-            line = line.child(h_flex().gap_1().items_center().text_color(tone.fg(cx)).child(Icon::new(icon).xsmall()).child(words(said)));
+            line = line.child(h_flex().gap_1().items_center().text_color(tone.fg(cx)).child(Icon::new(icon).xsmall()).child(words(said).id(SharedString::from(format!("{id}-{ix}")))));
         }
         line.into_any_element()
     }

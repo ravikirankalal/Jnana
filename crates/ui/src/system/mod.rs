@@ -74,8 +74,13 @@ pub use tone::Tone;
 pub(crate) type OnClick = Rc<dyn Fn(&ClickEvent, &mut Window, &mut App)>;
 
 /// Words, as every component draws them: the kit's Label (accessible,
-/// and queryable in tests). Its id is the caller's line, so labels built
-/// in a loop need `.id(..)` of their own.
+/// and queryable in tests).
+///
+/// The label's id is the caller's line (`track_caller`): without it every
+/// `words` shares this one line's id, and two under one parent are one node in
+/// the accessibility tree, which gpui refuses with a panic. Words drawn twice
+/// from one line under one parent (a loop, a helper called twice) still need
+/// `.id(...)` of their own.
 #[track_caller]
 pub(crate) fn words(text: impl Into<SharedString>) -> gpui_kit::component::label::Label {
     gpui_kit::component::label::Label::new(text)

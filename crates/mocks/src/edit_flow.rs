@@ -435,7 +435,8 @@ fn card(id: &'static str, changes: &'static str, blocked: bool) -> AnyElement {
 /// One state: its title and its frame.
 pub(crate) fn frame(id: &'static str, title: &'static str, parts: Vec<AnyElement>, cx: &App) -> AnyElement {
     let body = v_flex().w_full().border_1().border_color(cx.theme().border).children(parts);
-    v_flex().w_full().child(SectionHeader::new(id, title)).child(body).into_any_element()
+    // Each state is a scope of its own: nothing in one clashes with another.
+    v_flex().id(id).w_full().child(SectionHeader::new(part(id, "title", 0), title)).child(body).into_any_element()
 }
 
 /// The guard, open at Commit.
@@ -454,7 +455,7 @@ fn guard(cx: &App) -> AnyElement {
             ConfirmPopover::with_button("ef-guard", "Delete 2 rows from public.orders for good?", commit)
                 .strong_line("On orders (Production).")
                 .line("3 edits and 1 insert commit with them.")
-                .confirm("Commit", AppIcon::Delete)
+                .confirm("Commit", AppIcon::Warning)
                 .cancel("Keep editing")
                 .open(true),
         )

@@ -228,7 +228,8 @@ fn state(id: &'static str, title: &'static str, rows: &[Row], hint: &'static str
         .border_color(theme.border)
         .child(v_flex().w_full().text_xs().child(header).children(lines))
         .child(BottomLine::new().count(Some("3 rows".into())).hint(Some(hint.into())));
-    v_flex().w_full().child(SectionHeader::new(id, title)).child(grid).into_any_element()
+    // The id keeps one state's line under the rows apart from the next's.
+    v_flex().id(id).w_full().child(SectionHeader::new(part(id, "title", 0), title)).child(grid).into_any_element()
 }
 
 fn middle(cells: [Cell; 5]) -> [Row; 3] {

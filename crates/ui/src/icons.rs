@@ -179,7 +179,8 @@ pub enum AppIcon {
     /// A kind that is always allowed (the Always allowed chip and its
     /// menu): Lucide check, the same glyph as [`AppIcon::Copied`].
     Allowed,
-    /// A grid's rows to be deleted, beside their count: Lucide trash.
+    /// A grid's deleted rows, beside their count, as [`AppIcon::Add`] stands
+    /// by the inserted ones: Lucide minus.
     Delete,
     /// An agent's question to the user: Lucide message-circle-question.
     Ask,
@@ -525,7 +526,7 @@ impl IconNamed for AppIcon {
             Self::Computer => Lucide::Laptop,
             Self::Identity => Lucide::FingerprintPattern,
             Self::Send => Lucide::Send,
-            Self::Delete => Lucide::Trash,
+            Self::Delete => Lucide::Minus,
         };
         lucide.path()
     }

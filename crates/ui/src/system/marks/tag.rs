@@ -10,6 +10,8 @@
 //! (`CountBadge`: round, accent, placed by its owner), or a state told by a
 //! glyph (`StateMark`).
 
+use std::panic::Location;
+
 use gpui_kit::component::{ActiveTheme as _, h_flex};
 use gpui_kit::{App, FontWeight, IntoElement, ParentElement as _, RenderOnce, SharedString, Styled as _, Window, prelude::FluentBuilder as _, rems};
 
@@ -29,12 +31,15 @@ pub struct Tag {
     tone: Tone,
     form: Form,
     mono: bool,
+    /// Where it was made: a tag has no id of its own, so this names its words.
+    at: &'static Location<'static>,
 }
 
 impl Tag {
     /// A tag with these words, in the neutral tone.
+    #[track_caller]
     pub fn new(text: impl Into<SharedString>) -> Self {
-        Self { text: text.into(), tone: Tone::Muted, form: Form::Filled, mono: false }
+        Self { text: text.into(), tone: Tone::Muted, form: Form::Filled, mono: false, at: Location::caller() }
     }
 
     /// What it means: its words take the tone's colour and, filled, the
@@ -86,7 +91,7 @@ impl RenderOnce for Tag {
                 Form::Outlined => tag.border_1().border_color(tone.line(cx)),
                 Form::Dashed => tag.border_1().border_dashed().border_color(tone.line(cx)),
             })
-            .child(words(self.text))
+            .child(words(self.text.clone()).id(SharedString::from(format!("tag-{}-{}:{}:{}", self.text, self.at.file(), self.at.line(), self.at.column()))))
     }
 }
 

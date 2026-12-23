@@ -146,6 +146,40 @@ mod tests {
         }
     }
 
+    /// With accessibility on, gpui panics on two elements of one id under one
+    /// parent. A headless window can't turn it on (the test platform takes no
+    /// activation callback), so this looks for the same clash in what the
+    /// frame painted: every `Label` records its text under its path of ids, so
+    /// two texts on one path are two nodes of one id. It sees labels only, the
+    /// kind that has clashed (one helper line drawing many); two buttons or
+    /// marks given one id by hand are still found only by running with
+    /// accessibility on.
+    fn ids_are_unique(board: &Board, window: &Window) {
+        let texts = gpui_kit::base::test_support::texts(window);
+        assert!(!texts.is_empty(), "{}: no text was recorded, so nothing was checked", board.id);
+        let mut seen = std::collections::HashMap::new();
+        for text in &texts {
+            if let Some(first) = seen.insert(text.path().to_vec(), text.text().to_string()) {
+                panic!("{}: one id for two labels, {first:?} and {:?}, at {:?}", board.id, text.text(), text.path());
+            }
+        }
+    }
+
+    /// The frame clips what is past `Board::size`: nothing is.
+    fn fits_its_size(board: &Board, window: &Window) {
+        use gpui_kit::test::TestWindowExt as _;
+        let (w, h) = board.size;
+        for root in window.find_all(board.root) {
+            let bottom = root.bounds().bottom();
+            assert!(bottom <= px(h + 0.5), "{}: the content is {bottom:?} tall, the board {h}", board.id);
+        }
+        for text in gpui_kit::base::test_support::texts(window) {
+            let at = text.bounds();
+            assert!(at.bottom() <= px(h + 0.5), "{}: {:?} ends at {:?}, below the board ({h})", board.id, text.text(), at.bottom());
+            assert!(at.left() < px(w), "{}: {:?} starts at {:?}, right of the board ({w})", board.id, text.text(), at.left());
+        }
+    }
+
     /// Every board draws without a panic, dark and light, in a headless
     /// test window: no GPU, no PNG (the PNGs are rendered only when asked
     /// for, by `tests/boards.rs`). A few frames, as the renderer draws them:
@@ -194,6 +228,13 @@ mod tests {
                     .unwrap_or_else(|e| panic!("{}: draw: {e:#}", board.id));
                     cx.run_until_parked();
                 }
+                cx.update_window(window, |_, window, cx| {
+                    use gpui_kit::test::TestWindowExt as _;
+                    window.render_frame(cx);
+                    ids_are_unique(board, window);
+                    fits_its_size(board, window);
+                })
+                .unwrap_or_else(|e| panic!("{}: check: {e:#}", board.id));
                 cx.update_window(window, |_, window, _| window.remove_window()).ok();
             }
         }
