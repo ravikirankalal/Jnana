@@ -75,6 +75,8 @@ use crate::formats::ResultRows;
 use crate::logic::{compare_cells, display_text, tsv_row};
 use crate::pins;
 
+mod carry;
+pub(crate) use carry::Held;
 mod columns;
 mod delegate;
 #[cfg(test)]

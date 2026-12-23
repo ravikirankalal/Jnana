@@ -96,6 +96,10 @@ impl ResultsControls {
             said.push(format!("Run, but not read back, so the rows show what you typed: {why}"));
         }
         said.extend(self.grid().and_then(|g| g.read(cx).delegate().saved_note()));
+        // MySQL's repeatable read: others' commits since aren't seen.
+        if let Some(at) = self.edits.as_of.as_ref().filter(|_| self.edits.txn.is_some() && self.table.as_ref().is_some_and(|t| t.engine == Engine::MySql)) {
+            said.push(format!("Rows as of {at}, your changes included"));
+        }
         (!said.is_empty()).then(|| said.join(" · "))
     }
 }

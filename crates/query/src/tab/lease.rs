@@ -161,6 +161,8 @@ impl QueryTab {
         self.explain_run = None;
         self.end_wait(cx);
         if self.running.take().is_some() {
+            // A table query dropped here sends no more: edits go on.
+            self.results_ui.update(cx, |c, cx| c.read_done(cx));
             cx.emit(QueryTabEvent::RunningChanged);
             cx.notify();
         }

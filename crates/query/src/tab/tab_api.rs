@@ -38,27 +38,21 @@ impl QueryTab {
         self.results_ui.update(cx, |c, cx| c.roll_back_then(move |window, cx| window.defer(cx, then), window, cx));
     }
 
-    /// Whether a run may replace the grid now: else the question is asked,
-    /// and the run is sent once the changes are ended.
-    pub(super) fn changes_ended_for_run(&mut self, window: &mut Window, cx: &mut Context<Self>) -> bool {
-        self.results_ui.update(cx, |c, cx| c.close_cell(cx));
-        if !self.has_unapplied_edits(cx) {
-            return true;
-        }
+    /// Whether a run of the table query is waiting for an edit's statement:
+    /// it starts by itself once that has answered.
+    pub fn is_table_run_waiting(&self, cx: &App) -> bool {
+        self.results_ui.read(cx).is_read_waiting()
+    }
+
+    /// Whether the table query may run now. Open changes are kept and follow
+    /// their rows; while an edit's statement is on its way, the run waits for
+    /// it.
+    pub(super) fn may_run_table(&mut self, window: &mut Window, cx: &mut Context<Self>) -> bool {
         let tab = cx.entity().downgrade();
-        self.results_ui.update(cx, |c, cx| {
-            c.confirm_leave(
-                crate::table_query::Leaving::Query,
-                move |_, window, cx| {
-                    window.defer(cx, move |window, cx| {
-                        _ = tab.update(cx, |tab, cx| tab.start(RunKind::Table, window, cx));
-                    });
-                },
-                window,
-                cx,
-            )
-        });
-        false
+        let again = move |window: &mut Window, cx: &mut App| {
+            _ = tab.update(cx, |tab, cx| tab.start(RunKind::Table, window, cx));
+        };
+        self.results_ui.update(cx, |c, cx| c.may_read(again, window, cx))
     }
 
     /// Puts `text` into the editor at its cursor (replacing a selection) and
@@ -140,6 +134,7 @@ impl QueryTab {
             self.awaiting_reconnect = None;
             // A run on the old connection is dropped: cancelled, then drains.
             if self.running.take().is_some() {
+                self.results_ui.update(cx, |c, cx| c.read_done(cx));
                 cx.emit(QueryTabEvent::RunningChanged);
             }
             self.explain_run = None;

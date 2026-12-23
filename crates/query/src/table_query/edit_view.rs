@@ -217,6 +217,7 @@ impl ResultsControls {
             Told::Unkeyed(n) => (format!("{n} rows can’t be deleted: the server didn’t say their keys. Run the query again first."), None),
             Told::NotUndone => ("Not undone: nothing was sent, and the change is still there, not committed.".to_string(), None),
             Told::Committing => ("Nothing was undone: the Commit is under way.".to_string(), None),
+            Told::OtherColumns => ("These results have other columns, so your changes aren’t marked in them. They are in the Diff table.".to_string(), None),
         };
         Some((words, Tone::Warning, act))
     }

@@ -128,6 +128,19 @@ impl ResultsGrid {
         self.saved.locked.contains(&row)
     }
 
+    /// Data row `row` can't be found by its key again.
+    pub(super) fn lock_row(&mut self, row: usize) {
+        self.saved.locked.insert(row);
+    }
+
+    /// This grid took over the changed rows of one run before: `keys` tell
+    /// its rows apart, and `moved` of them may be met again in a next page.
+    pub(super) fn carried_rows(&mut self, keys: Vec<usize>, moved: usize) {
+        self.saved.keys = keys;
+        self.saved.held = None;
+        self.saved.moved += moved;
+    }
+
     /// Rows a delete took: they count as moved, for the next page.
     pub(crate) fn count_deleted(&mut self, rows: usize) {
         self.saved.moved += rows;
@@ -164,6 +177,9 @@ impl ResultsGrid {
         }
         if !missing.is_empty() {
             parts.push(rows(missing.len(), "wasn’t found again and shows what you typed", "weren’t found again and show what you typed"));
+        }
+        if self.rows_not_in_results() > 0 {
+            parts.push(rows(self.rows_not_in_results(), "isn’t in these results", "aren’t in these results"));
         }
         (!parts.is_empty()).then(|| parts.join(" · "))
     }

@@ -22,6 +22,8 @@ pub(super) enum Told {
     NotUndone,
     /// Undo was asked for after Commit was pressed.
     Committing,
+    /// The query gave other columns: the changes can't be marked in its rows.
+    OtherColumns,
 }
 
 /// How the journal names data row `row`.

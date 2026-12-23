@@ -296,22 +296,16 @@ fn the_idle_rollback_keeps_the_typed_values(cx: &mut TestAppContext) {
 
 #[gpui_kit::test]
 fn leaving_edit_mode_with_changes_asks(cx: &mut TestAppContext) {
-    let (tab, controls, db, mut vcx) = editing(cx);
+    let (_tab, controls, db, mut vcx) = editing(cx);
     set(&controls, &mut vcx, 0, 1, "A");
     click(&mut vcx, "edit-done");
     click(&mut vcx, "leave-keep");
     assert!(controls.read_with(&vcx, |c, _| c.is_editing()));
     assert_eq!(open_changes(&controls, &mut vcx).len(), 1);
-    // A re-run of the table query asks the same, and runs once they are ended.
-    let before = runs(&tab, &mut vcx);
-    tab.update_in(&mut vcx, |t, window, cx| t.run_table_query(window, cx));
-    vcx.run_until_parked();
-    assert!(found(&mut vcx, "leave-commit"));
-    assert_eq!(runs(&tab, &mut vcx), before, "nothing runs before the answer");
+    click(&mut vcx, "edit-done");
     click(&mut vcx, "leave-rollback");
     assert_eq!(db.calls().last().map(String::as_str), Some("roll back"));
-    assert_eq!(runs(&tab, &mut vcx), before + 1);
-    assert!(open_changes(&controls, &mut vcx).is_empty());
+    assert!(open_changes(&controls, &mut vcx).is_empty() && !controls.read_with(&vcx, |c, _| c.is_editing()));
 }
 
 /// Selects the cell at a shown row and table column, with the keyboard in the
@@ -513,6 +507,103 @@ fn the_diff_table_lists_only_what_changed_and_leads_back(cx: &mut TestAppContext
     assert!(!found(&mut vcx, "edit-diff-row-2"), "only the changed rows");
     click(&mut vcx, "edit-diff-cell-0-1");
     assert!(!found(&mut vcx, "edit-diff") && found(&mut vcx, "results-grid"));
+}
+
+/// Runs the table query again; the server now answers `data`.
+fn run_again_on(tab: &Entity<QueryTab>, vcx: &mut VisualTestContext, data: &'static [&'static [Option<&'static str>]]) {
+    tab.update_in(vcx, |t, window, cx| {
+        t.simulate(std::rc::Rc::new(move |script: &str, _, _| Some(jnana_db::Gated::Ran(rows(0, script, COLUMNS, data, false)))));
+        t.run_table_query(window, cx);
+    });
+    vcx.run_until_parked();
+}
+
+#[gpui_kit::test]
+fn a_run_keeps_each_change_on_its_row_by_key(cx: &mut TestAppContext) {
+    let (tab, controls, db, mut vcx) = editing(cx);
+    set(&controls, &mut vcx, 1, 1, "B");
+    // The server's order has changed: row 2 comes first.
+    run_again_on(&tab, &mut vcx, &[&[Some("2"), Some("B"), Some("x")], &[Some("3"), Some("c"), None], &[Some("1"), Some("a"), Some("x")]]);
+    assert_eq!(shown(&controls, &mut vcx), ["2,B,x", "3,c,NULL", "1,a,x"]);
+    assert_eq!(open_changes(&controls, &mut vcx), ["0 name b>B ran"], "no question, and on its row");
+    assert!(found(&mut vcx, "edit-commit") && !found(&mut vcx, "leave-commit"));
+    // Still edited by its own key.
+    set(&controls, &mut vcx, 0, 1, "BB");
+    assert!(db.statements()[1].contains("id = 2"), "{:?}", db.statements());
+    click(&mut vcx, "edit-rollback");
+    assert_eq!(shown(&controls, &mut vcx)[0], "2,b,x");
+}
+
+#[gpui_kit::test]
+fn a_changed_key_is_found_by_the_key_it_has_now(cx: &mut TestAppContext) {
+    let (tab, controls, db, mut vcx) = editing(cx);
+    set(&controls, &mut vcx, 0, 0, "9");
+    run_again_on(&tab, &mut vcx, &[&[Some("2"), Some("b"), Some("x")], &[Some("3"), Some("c"), None], &[Some("9"), Some("a"), Some("x")]]);
+    assert_eq!(open_changes(&controls, &mut vcx), ["2 id 1>9 ran"]);
+    set(&controls, &mut vcx, 2, 1, "z");
+    assert!(db.statements()[1].contains("id = 9"), "{:?}", db.statements());
+}
+
+#[gpui_kit::test]
+fn a_changed_row_not_in_the_results_stays_counted_and_in_the_diff(cx: &mut TestAppContext) {
+    let (tab, controls, db, mut vcx) = editing(cx);
+    set(&controls, &mut vcx, 1, 1, "B");
+    select(&tab, &mut vcx, 2, NAME);
+    press(&mut vcx, DELETE);
+    run_again_on(&tab, &mut vcx, &[&[Some("1"), Some("a"), Some("x")]]);
+    assert_eq!(shown(&controls, &mut vcx), ["1,a,x"]);
+    assert_eq!(label(&mut vcx, "edit-counts"), "1 edit · 1 delete");
+    let at = vcx.update(|window, cx| {
+        window.render_frame(cx);
+        window.find_by_label("Diff table").bounds().center()
+    });
+    vcx.simulate_click(at, Default::default());
+    vcx.run_until_parked();
+    assert_eq!(label(&mut vcx, "edit-diff-row-0"), "Edit: id 2, name b → B");
+    assert_eq!(label(&mut vcx, "edit-diff-row-1"), "Delete: id 3, name c");
+    // Rolled back, the table has them as they were: they show again.
+    click(&mut vcx, "edit-rollback");
+    assert_eq!(db.calls().last().map(String::as_str), Some("roll back"));
+    assert_eq!(shown(&controls, &mut vcx), ["1,a,x", "2,b,x", "3,c,NULL"]);
+}
+
+#[gpui_kit::test]
+fn a_cell_left_open_goes_in_before_the_run(cx: &mut TestAppContext) {
+    let (tab, controls, db, mut vcx) = editing(cx);
+    open_cell(&controls, &mut vcx, 0, 1);
+    type_in(&mut vcx, "q");
+    run_again_on(&tab, &mut vcx, &[&[Some("1"), Some("q"), Some("x")]]);
+    assert!(db.statements().len() == 1 && db.statements()[0].contains("'q'"), "{:?}", db.statements());
+    assert_eq!(open_changes(&controls, &mut vcx), ["0 name a>q ran"]);
+}
+
+#[gpui_kit::test]
+fn a_run_waits_for_the_statement_on_its_way_and_the_rest_waits_for_the_run(cx: &mut TestAppContext) {
+    let (tab, controls, db, mut vcx) = editing(cx);
+    db.hold();
+    set(&controls, &mut vcx, 0, 1, "A");
+    set(&controls, &mut vcx, 1, 1, "B");
+    let before = runs(&tab, &mut vcx);
+    run_again_on(&tab, &mut vcx, &[&[Some("1"), Some("A"), Some("x")], &[Some("2"), Some("b"), Some("x")]]);
+    assert_eq!(runs(&tab, &mut vcx), before, "after the statement in flight");
+    db.release_all();
+    vcx.run_until_parked();
+    assert_eq!(runs(&tab, &mut vcx), before + 1);
+    assert_eq!(open_changes(&controls, &mut vcx), ["0 name a>A ran", "1 name b>B ran"]);
+    assert_eq!(shown(&controls, &mut vcx), ["1,A,x", "2,B,x"]);
+}
+
+/// Without a primary key a key can repeat, so no row could be told apart:
+/// such a table isn't edited, and there is nothing to keep.
+#[gpui_kit::test]
+fn a_table_without_a_primary_key_takes_no_edits(cx: &mut TestAppContext) {
+    let (tab, controls, db, mut vcx) = editing(cx);
+    click(&mut vcx, "edit-done");
+    controls.update_in(&mut vcx, |c, window, cx| c.edit_for_test(Vec::new(), window, cx));
+    vcx.run_until_parked();
+    assert!(!controls.read_with(&vcx, |c, _| c.is_editing()));
+    run_again_on(&tab, &mut vcx, &[&[Some("1"), Some("a"), Some("x")], &[Some("1"), Some("a"), Some("x")]]);
+    assert!(db.calls().is_empty() && open_changes(&controls, &mut vcx).is_empty());
 }
 
 /// ⌘Z (Ctrl elsewhere).

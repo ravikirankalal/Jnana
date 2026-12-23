@@ -1380,14 +1380,6 @@ mod pending_edits {
         (tab, controls, vcx)
     }
 
-    fn click(vcx: &mut VisualTestContext, id: &'static str) {
-        vcx.update(|window, cx| {
-            window.render_frame(cx);
-            window.click(id, cx);
-        });
-        vcx.run_until_parked();
-    }
-
     fn shown(vcx: &mut VisualTestContext, id: &'static str) -> bool {
         vcx.update(|window, cx| {
             window.render_frame(cx);
@@ -1477,7 +1469,7 @@ mod pending_edits {
     }
 
     #[gpui_kit::test]
-    fn a_filter_over_uncommitted_changes_waits_and_the_bar_keeps_the_query_on_show(cx: &mut TestAppContext) {
+    fn a_filter_over_uncommitted_changes_runs_and_keeps_them(cx: &mut TestAppContext) {
         let (tab, controls, mut vcx) = editing(cx);
         controls.update(&mut vcx, |c, cx| c.set_cell_for_test(0, 1, "mine", cx));
         vcx.run_until_parked();
@@ -1485,15 +1477,7 @@ mod pending_edits {
         let email = jnana_db::Column::new("email", "text");
         controls.update_in(&mut vcx, |c, window, cx| c.filter_by_value(&email, Some("b@x.org".into()), false, window, cx));
         vcx.run_until_parked();
-        assert!(controls.read_with(&vcx, |c, _| c.query().filters.is_empty()), "the bar shows the query the grid holds");
-        click(&mut vcx, "leave-keep");
-        assert_eq!(pending(&controls, &mut vcx), 1);
-        assert!(controls.read_with(&vcx, |c, _| c.query().filters.is_empty()));
-        // Again, and Commit: the filter applies and the query runs.
-        controls.update_in(&mut vcx, |c, window, cx| c.filter_by_value(&email, Some("b@x.org".into()), false, window, cx));
-        vcx.run_until_parked();
-        click(&mut vcx, "leave-commit");
-        assert_eq!(pending(&controls, &mut vcx), 0);
+        assert_eq!(pending(&controls, &mut vcx), 1, "kept, and nothing is asked");
         assert_eq!(controls.read_with(&vcx, |c, _| c.query().filters.len()), 1);
         assert_eq!(tab.read_with(&vcx, |t, _| t.run_requests().len()), before + 1);
     }

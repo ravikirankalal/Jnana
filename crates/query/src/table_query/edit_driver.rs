@@ -74,6 +74,23 @@ pub(super) struct Driver {
     snapshots: BTreeMap<ActionId, Vec<RowValues>>,
     /// The agent whose undo is asked for; `None`: the user's.
     pub(super) undo_by: Option<jnana_db::AgentNote>,
+    /// The table query is on its way: nothing is sent meanwhile.
+    pub(super) reading: bool,
+    /// It waits for the statement in flight.
+    pub(super) read_after: Option<super::edit_reread::Again>,
+    /// When this transaction first read the rows (MySQL reads them as of then).
+    pub(super) as_of: Option<String>,
+}
+
+impl Driver {
+    /// The kept rows are in another grid, at other places.
+    pub(super) fn move_snapshots(&mut self, places: &BTreeMap<usize, usize>) {
+        for (row, _) in self.snapshots.values_mut().flatten() {
+            if let Some(at) = places.get(row) {
+                *row = *at;
+            }
+        }
+    }
 }
 
 /// A data row and its values.
@@ -146,6 +163,11 @@ impl ResultsControls {
     /// Sends what is next, if nothing is in flight.
     pub(super) fn drive(&mut self, cx: &mut Context<Self>) {
         while !self.edits.busy {
+            // While the rows are read again only a Roll back is sent: what ran
+            // meanwhile would not be in them.
+            if (self.edits.reading || self.edits.read_after.is_some()) && !self.edits.journal.rollback_asked() {
+                break;
+            }
             match self.edits.journal.take_step() {
                 Some(Step::Run { action, changes }) => self.send_run(action, changes, cx),
                 Some(Step::Commit) => self.send_end(true, cx),
@@ -234,13 +256,6 @@ impl ResultsControls {
                 return;
             }
         };
-        let way = match self.way(cx) {
-            Ok(way) => way,
-            Err(words) => {
-                self.answered(Answer::Ran(action, Err(not_run(words))), cx);
-                return;
-            }
-        };
         // With no statement to send, "ran" would be a lie.
         if plan.is_empty() {
             self.answered(Answer::Ran(action, Err(not_run("The rows are no longer on show."))), cx);
@@ -249,12 +264,27 @@ impl ResultsControls {
         self.tab_changed(cx);
         let done = self.edits.journal.actions().iter().find(|a| a.id == action);
         let replay = done.is_some_and(|a| a.replay);
-        // An agent's change running again is told as the agent's. One of a new
-        // row may carry another key now, which only the user's own call passes.
-        let agent = done.filter(|a| !(a.replay && a.on_new_row())).and_then(|a| a.by.as_ref().map(|b| b.note.clone()));
-        let by = EditBy { tab: Some(self.tab.entity_id().as_u64()), agent, replay, ..Default::default() };
+        // An agent's change running again is the agent's. One of a new row may
+        // carry another key now, which only the user's own call passes: it
+        // still says whose change it is.
+        let note = done.and_then(|a| a.by.as_ref().map(|b| b.note.clone()));
+        let (agent, replay_of) = match done.is_some_and(|a| a.replay && a.on_new_row()) {
+            true => (None, note),
+            false => (note, None),
+        };
+        let by = EditBy { tab: Some(self.tab.entity_id().as_u64()), agent, replay, replay_of };
         let open = self.edits.txn.map(|t| t.id);
         cx.spawn(async move |this, cx| {
+            // The connection is asked for from here: a step may be sent while
+            // the tab, which it is read from, is being updated.
+            let way = match this.update(cx, |this, cx| this.way(cx)) {
+                Ok(Ok(way)) => way,
+                Ok(Err(words)) => {
+                    _ = this.update(cx, |this, cx| this.answered(Answer::Ran(action, Err(not_run(words))), cx));
+                    return;
+                }
+                Err(_) => return,
+            };
             // The lease is held until the statement has answered; the open
             // transaction then keeps the connection the tab's.
             let (db, key, lease) = match way {
@@ -419,6 +449,7 @@ impl ResultsControls {
                     })
                     .collect();
                 let inserted = inserted_keys(&inserts, &applied);
+                self.edits.as_of.get_or_insert_with(|| chrono::Local::now().format("%H:%M").to_string());
                 self.keep_rows(action, &sent, cx);
                 self.show_applied(&sent, applied, cx);
                 settle(&mut self.edits.journal, Reply::Ran { action, inserted });
@@ -462,6 +493,7 @@ impl ResultsControls {
         self.drive(cx);
         self.settled(cx);
         self.tab_changed(cx);
+        self.read_now(cx);
     }
 
     /// The step in flight failed: said, and, when the transaction went with
@@ -522,6 +554,7 @@ impl ResultsControls {
         self.edits.txn = None;
         self.edits.db = None;
         self.edits.snapshots.clear();
+        self.edits.as_of = None;
         if let Some(grid) = &self.edits.grid {
             grid.update(cx, |t, cx| {
                 t.delegate_mut().restore_rows();
@@ -550,6 +583,7 @@ impl ResultsControls {
         self.edits.txn = None;
         self.edits.db = None;
         self.edits.snapshots.clear();
+        self.edits.as_of = None;
         self.edits.refused = None;
         if let Some(grid) = &self.edits.grid {
             grid.update(cx, |t, cx| {
@@ -579,7 +613,7 @@ impl ResultsControls {
     }
 
     /// The marks over the grid's cells and rows, made again from the journal.
-    fn show_marks(&mut self, cx: &mut Context<Self>) {
+    pub(super) fn show_marks(&mut self, cx: &mut Context<Self>) {
         let keyed = self.says_keys();
         if let Some(grid) = &self.edits.grid {
             let journal = &self.edits.journal;
@@ -631,6 +665,9 @@ impl ResultsControls {
                     .filter(|&id| !keyed && journal.new_row(id) == NewRow::Running)
                     .filter_map(|id| delegate.new_row_at(id))
                     .collect();
+                // A row out of view with no change left on it comes back.
+                let held: BTreeSet<usize> = journal.rows().into_iter().filter_map(|row| row_of(delegate, row)).collect();
+                delegate.show_unheld(&held);
                 delegate.set_marks(marks);
                 delegate.set_row_marks(rows, frozen);
                 cx.notify();

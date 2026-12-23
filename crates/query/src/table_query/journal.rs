@@ -565,6 +565,27 @@ impl Journal {
         self.actions[at + 1..].iter().filter(|later| session(later) != session(action)).any(|later| action.changes.iter().any(|c| later.changes.iter().any(|l| c.under(l))))
     }
 
+    /// Every row a change is on.
+    pub fn rows(&self) -> BTreeSet<Target> {
+        self.actions.iter().flat_map(|a| &a.changes).map(Change::row).collect()
+    }
+
+    /// Whether the open transaction has deleted this row.
+    pub fn delete_ran(&self, row: Target) -> bool {
+        self.actions.iter().any(|a| a.state == ActionState::Ran && a.changes.contains(&Change::Delete { row }))
+    }
+
+    /// The rows are in another grid: each change follows its row.
+    pub fn moved_rows(&mut self, places: &BTreeMap<Target, Target>) {
+        for change in self.actions.iter_mut().flat_map(|a| &mut a.changes) {
+            if let Change::Cell { row, .. } | Change::Delete { row } = change
+                && let Some(to) = places.get(row)
+            {
+                *row = *to;
+            }
+        }
+    }
+
     /// The user acted on this transaction by undoing something.
     pub fn note_users_hand(&mut self) {
         self.users_hand = true;
@@ -900,6 +921,10 @@ impl Journal {
 
     pub fn stop(&self) -> Option<&Stop> {
         self.stop.as_ref()
+    }
+
+    pub fn rollback_asked(&self) -> bool {
+        self.rollback_asked
     }
 
     pub fn is_committing(&self) -> bool {

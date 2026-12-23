@@ -106,20 +106,7 @@ impl ResultsControls {
     /// and sorts what it fetched.
     pub(super) fn query_changed(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         match &self.table {
-            // Open changes are never dropped silently: the bar goes back to
-            // the query on show, and the new one waits for them to end.
-            Some(_) if self.has_pending_changes(cx) => {
-                let wanted = std::mem::replace(&mut self.query, self.applied.clone());
-                self.confirm_leave(
-                    Leaving::Query,
-                    move |this, window, cx| {
-                        this.query = wanted;
-                        this.run_table(window, cx);
-                    },
-                    window,
-                    cx,
-                );
-            }
+            // Open changes are kept: they follow their rows (`edit_reread`).
             Some(_) => self.run_table(window, cx),
             None => {
                 let local = Some(self.query.clone());

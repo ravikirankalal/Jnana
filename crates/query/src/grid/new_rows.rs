@@ -21,30 +21,57 @@ static NEXT_ID: AtomicUsize = AtomicUsize::new(1);
 #[derive(Debug, Default)]
 pub(super) struct NewRows {
     /// By data row.
-    rows: BTreeMap<usize, NewRow>,
+    pub(super) rows: BTreeMap<usize, NewRow>,
+    /// Data rows the server's results don't count: added here, or kept for a
+    /// change after a query run again (`carry`).
+    pub(super) extra: BTreeSet<usize>,
+    /// Rows held for a change that are not in the results, out of view.
+    pub(super) off: BTreeSet<usize>,
+    /// Such rows whose change is committed: out of view for good.
+    left: BTreeSet<usize>,
     /// Fetched rows that left the view after their delete was committed.
     removed: usize,
 }
 
 #[derive(Debug)]
-struct NewRow {
+pub(super) struct NewRow {
     /// Its number in the journal, which a new key doesn't change.
-    id: usize,
+    pub(super) id: usize,
     /// The columns a value was given for: what its insert writes.
-    given: BTreeSet<usize>,
-    committed: bool,
+    pub(super) given: BTreeSet<usize>,
+    pub(super) committed: bool,
     /// Taken back: not shown.
-    dropped: bool,
+    pub(super) dropped: bool,
 }
 
 impl NewRows {
     pub(super) fn len(&self) -> usize {
-        self.rows.len()
+        self.extra.len()
+    }
+
+    /// Whether data row `row` is held out of view.
+    pub(super) fn is_away(&self, row: usize) -> bool {
+        self.off.contains(&row) || self.left.contains(&row)
     }
 
     /// Rows added that are not committed and still shown.
     pub(super) fn open(&self) -> usize {
-        self.rows.values().filter(|r| !r.committed && !r.dropped).count()
+        self.rows.iter().filter(|(row, r)| !r.committed && !r.dropped && !self.is_away(**row)).count()
+    }
+
+    /// The rows out of view are committed: none comes back.
+    pub(super) fn leave_for_good(&mut self) {
+        self.left.append(&mut self.off);
+    }
+
+    /// The transaction is gone: a row it had inserted is a new one again,
+    /// which no result holds, so it shows. The rows to show.
+    pub(super) fn show_new_again(&mut self) -> bool {
+        let back: Vec<usize> = self.off.iter().copied().filter(|r| self.rows.get(r).is_some_and(|n| !n.committed)).collect();
+        for row in &back {
+            self.off.remove(row);
+        }
+        !back.is_empty()
     }
 }
 
@@ -56,6 +83,7 @@ impl ResultsGrid {
         Arc::make_mut(&mut self.cells).extend(std::iter::repeat_with(|| None).take(n));
         let id = NEXT_ID.fetch_add(1, Ordering::Relaxed);
         self.added.rows.insert(row, NewRow { id, given: BTreeSet::new(), committed: false, dropped: false });
+        self.added.extra.insert(row);
         Arc::make_mut(&mut self.order).push(row);
         self.revision += 1;
         (id, row)
@@ -157,7 +185,7 @@ impl ResultsGrid {
         if rows.is_empty() {
             return;
         }
-        self.added.removed += rows.iter().filter(|r| !self.added.rows.contains_key(r)).count();
+        self.added.removed += rows.iter().filter(|r| !self.added.extra.contains(r)).count();
         Arc::make_mut(&mut self.order).retain(|r| !rows.contains(r));
         self.revision += 1;
         self.refresh_find();
@@ -173,9 +201,9 @@ impl ResultsGrid {
         if self.added.rows.is_empty() {
             return;
         }
-        let added = &self.added.rows;
+        let added = &self.added;
         let order = Arc::make_mut(&mut self.order);
-        order.retain(|r| !added.contains_key(r));
-        order.extend(added.iter().filter(|(_, n)| !n.dropped).map(|(row, _)| *row));
+        order.retain(|r| !added.rows.contains_key(r));
+        order.extend(added.rows.iter().filter(|(row, n)| !n.dropped && !added.is_away(**row)).map(|(row, _)| *row));
     }
 }

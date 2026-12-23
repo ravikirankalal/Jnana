@@ -1,5 +1,5 @@
 //! Edit mode of a table tab's grid: turning it on and off, opening a cell,
-//! and leaving it (Done, a re-run of the query, closing the tab) while changes
+//! and leaving it (Done, your own SQL, closing the tab) while changes
 //! are open, which always asks first.
 //!
 //! Not here: whether the table can be edited at all (`edit_check`), running
@@ -134,7 +134,7 @@ impl ResultsControls {
 
     /// What each of the grid's columns can take, as the edit check read the
     /// table.
-    fn column_rules(&self, grid: &ResultsGrid) -> Vec<ColumnRule> {
+    pub(super) fn column_rules(&self, grid: &ResultsGrid) -> Vec<ColumnRule> {
         let (Some(table), TableMeta::Ready { not_null, generated, .. }) = (&self.table, &self.meta) else { return Vec::new() };
         let has = |names: &[String], name: &str| names.iter().any(|n| n.eq_ignore_ascii_case(name));
         grid.columns()

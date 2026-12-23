@@ -61,6 +61,7 @@ impl ResultsGrid {
     pub fn append_rows(&mut self, cells: Vec<Option<Box<str>>>, truncated: bool) {
         let n = self.columns.len().max(1);
         let first = self.cells.len() / n;
+        let cells = self.claim_off(cells);
         let cells = self.without_held(cells);
         Arc::make_mut(&mut self.cells).extend(cells);
         let last = self.cells.len() / n;

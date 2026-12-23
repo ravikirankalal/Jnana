@@ -133,7 +133,10 @@ impl ResultsGrid {
 
     /// Rows with no checkbox, counted without going through the rows.
     pub(super) fn untickable(&self) -> usize {
-        let marked = self.edit.as_ref().map_or(0, |e| e.gone.len() + e.row_marks.iter().filter(|(r, m)| m.delete.is_some() && !e.gone.contains(*r)).count());
+        let here = |r: &usize| !self.added.is_away(*r);
+        let marked = self.edit.as_ref().map_or(0, |e| {
+            e.gone.iter().filter(|r| here(r)).count() + e.row_marks.iter().filter(|(r, m)| m.delete.is_some() && !e.gone.contains(*r) && here(r)).count()
+        });
         marked + self.added.open()
     }
 
@@ -183,6 +186,7 @@ impl ResultsGrid {
     /// are in the table.
     pub(crate) fn commit_cells(&mut self, cells: &[(usize, usize)], deleted: &[usize], added: &[usize]) {
         self.commit_new_rows(added);
+        self.added.leave_for_good();
         if let Some(edit) = self.edit.as_mut() {
             edit.before.clear();
             edit.committed.extend(cells.iter().copied());
@@ -196,6 +200,10 @@ impl ResultsGrid {
 
     /// The transaction is gone: the rows it changed are as they were before.
     pub(crate) fn restore_rows(&mut self) {
+        if self.added.show_new_again() {
+            self.added_last();
+            self.revision += 1;
+        }
         let Some(edit) = self.edit.as_mut() else { return };
         let before = std::mem::take(&mut edit.before);
         if before.is_empty() {
