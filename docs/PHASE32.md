@@ -1,9 +1,19 @@
 # Phase 32: table edits run at once; Commit or Roll back ends them
 
-Contract. Being built. Part 1 (order of building, steps 1 and 2): cell edits
-run as they are made, Commit and Roll back, the band and the questions on the
-way out. Deletes, inserts, Undo, the diff table, keeping changes across a
-query, and agents' edits are not built yet.
+Contract. **Built** (all eight steps below, 23 Dec 2026).
+
+**Not built, of what this document says:**
+- Section 5: the wall-clock check on wake. The idle limit counts on a clock
+  that may stop while the Mac sleeps.
+- Section 10: there is no paste of many cells in the grid, so no "312 of
+  1,000" with Stop. A first change that waits for a free connection shows only
+  "1 running" on the strip; it doesn't say it is waiting for a connection.
+
+**To verify live** (PostgreSQL, MySQL/MariaDB and Oracle), none of it run yet:
+the list under "Tests" below; the waiting words when another of the user's tabs
+or an agent's terminal waits on a table tab's transaction; the edge buttons,
+ticks and ⌥↓/⌥↑ on a long, wide table with pinned and hidden columns; and
+whether the board's looks hold in the app (layout, clipping, colour).
 
 ## Decided (the user, 23 Dec 2026)
 

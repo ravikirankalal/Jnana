@@ -9,7 +9,7 @@
 
 use super::*;
 use gpui_kit::component::checkbox::Checkbox;
-use jnana_ui::system::{EditLook, IconButton, MarkKind, SavedMark, StateMark};
+use jnana_ui::system::{AgentMark, EditLook, IconButton, MarkKind, SavedMark, StateMark};
 
 #[cfg(test)]
 thread_local! {
@@ -337,6 +337,9 @@ impl TableDelegate for ResultsGrid {
                 Some(r) if self.is_editing() && self.is_added(r) => SavedMark::added(SharedString::from(format!("saved-number-{r}")), shown).into_any_element(),
                 _ => SharedString::from(shown.to_string()).into_any_element(),
             };
+            // Who changed it, when an agent did (the clock takes its place
+            // while the change is on its way: there is room for one).
+            let agent = data_row.filter(|_| !on_its_way).and_then(|r| Some((r, self.agent_of(r)?.clone())));
             return h_flex()
                 .w_full()
                 .h_full()
@@ -347,6 +350,7 @@ impl TableDelegate for ResultsGrid {
                 .font_family(mono.clone())
                 .text_color(muted)
                 .when(on_its_way, |this| this.child(StateMark::new(MarkKind::Filler).tight()))
+                .children(agent.map(|(r, name)| AgentMark::new(SharedString::from(format!("agent-row-{r}")), name).xsmall()))
                 .child(number)
                 .into_any_element();
         }
@@ -550,8 +554,12 @@ impl TableDelegate for ResultsGrid {
                 _ if self.is_new(r) => Some("new, not run"),
                 _ => None,
             });
-            return Some(match said {
-                Some(said) => format!("{number}, {said}").into(),
+            let number = match said {
+                Some(said) => format!("{number}, {said}"),
+                None => number,
+            };
+            return Some(match self.data_row(row_ix).and_then(|r| self.agent_of(r)) {
+                Some(agent) => format!("{number}, by {agent}").into(),
                 None => number.into(),
             });
         }

@@ -12,7 +12,8 @@
 //! transaction that waits for Commit, with its countdown (`CommitBar`,
 //! `RollbackClock`); a table tab's query, read-only, with its controls (`QueryBar`);
 //! and the buttons on a scrolled grid's edges for what waits past them
-//! (`EdgeJumps`); the bar over a grid being edited and the line under it
+//! (`EdgeJumps`, with its ticks made once in `EdgeTrack`); the bar over a
+//! grid being edited and the line under it
 //! while its transaction is open (`EditStrip`, `OpenLine`).
 //!
 //! Not here: what a bar or panel shows (`rows/`, `agent/`), or a mark drawn

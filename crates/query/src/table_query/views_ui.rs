@@ -1,13 +1,16 @@
 //! Recent views in the table query bar (phase 22, Q22-5, TT7 and TT8): the
 //! Views button at the bar's start opens the table's last views, newest
 //! first; one shows again with a click, ⌥⌘[ and ⌥⌘] step back and forward.
-//! A view whose rows differ from the grid's runs the table query again
-//! (asking first when there are open changes, as every change of the bar
-//! does); one that differs only in its columns changes them in place.
+//! A view whose rows differ from the grid's runs the table query again (open
+//! changes follow their rows, as with every change of the bar); one that
+//! differs only in its columns changes them in place.
 //!
 //! What is recorded: a finished load of a new filter, sort or group goes to
 //! the top; pinning or hiding changes the top entry in place (see
 //! [`crate::views`]).
+//!
+//! Not here: what a view holds and where it is kept (`crate::views`), the
+//! run itself (`query_bar`).
 
 use gpui_kit::component::popover::Popover;
 use gpui_kit::component::{ActiveTheme as _, v_flex};
@@ -143,8 +146,8 @@ impl ResultsControls {
     }
 
     /// Shows `view`: its columns in place when its rows are the grid's,
-    /// else the table query runs again (asking first over open changes)
-    /// and its columns go on when the grid arrives.
+    /// else the table query runs again and its columns go on when the grid
+    /// arrives.
     fn apply_view(&mut self, view: TableView, window: &mut Window, cx: &mut Context<Self>) {
         let same_rows = self.current_view(cx).is_some_and(|current| current.same_rows(&view));
         if same_rows && let Some(grid) = self.grid() {

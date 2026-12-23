@@ -215,11 +215,9 @@ fn the_cell_menu_filters_by_the_clicked_value(cx: &mut TestAppContext) {
 }
 
 #[gpui_kit::test]
-fn running_the_table_query_in_edit_mode_asks_first_with_changes(cx: &mut TestAppContext) {
+fn running_the_table_query_in_edit_mode_keeps_the_changes(cx: &mut TestAppContext) {
     // Phase 22: a table tab has no statement of your own (⌘↵ runs its table
-    // query) and a query tab has no edit mode, so "your own query ends edit
-    // mode" is gone. What it guarded stays: new rows never drop uncommitted
-    // edits silently.
+    // query). Phase 32: the open changes stay and follow their rows.
     let ui = boot(cx);
     let tab = ui.open_table(cx, "public", "orders");
     let controls = tab.read_with(cx, |t, _| t.results_controls().clone());
@@ -238,8 +236,7 @@ fn running_the_table_query_in_edit_mode_asks_first_with_changes(cx: &mut TestApp
     cx.run_until_parked();
     assert_eq!(ui.run_requests(cx, &tab).len(), runs + 1, "the table query runs");
 
-    // Open changes: it asks first; Keep editing keeps them, Roll back ends
-    // them and runs.
+    // Open changes: it runs without a question and keeps them.
     ui.settle_connection(cx);
     ui.replay(cx, &tab, 1, orders(0));
     let edit = controls.clone();
@@ -251,17 +248,9 @@ fn running_the_table_query_in_edit_mode_asks_first_with_changes(cx: &mut TestApp
     let runs = ui.run_requests(cx, &tab).len();
     ui.press(cx, "secondary-enter");
     cx.run_until_parked();
-    assert_eq!(ui.run_requests(cx, &tab).len(), runs, "nothing runs until you choose");
-    ui.look(cx, |w, _| assert!(shown(w, "leave-keep") && shown(w, "leave-rollback") && shown(w, "leave-commit"), "the question"));
-    ui.click(cx, "leave-keep");
-    assert!(pending(cx), "Keep editing keeps the changes");
-    assert_eq!(ui.run_requests(cx, &tab).len(), runs, "and runs nothing");
-    ui.press(cx, "secondary-enter");
-    cx.run_until_parked();
-    ui.click(cx, "leave-rollback");
-    cx.run_until_parked();
-    assert!(!pending(cx), "Roll back ends them");
-    assert_eq!(ui.run_requests(cx, &tab).len(), runs + 1, "and the table query runs once");
+    assert_eq!(ui.run_requests(cx, &tab).len(), runs + 1, "the table query runs");
+    ui.look(cx, |w, _| assert!(!shown(w, "leave-keep"), "nothing is asked"));
+    assert!(pending(cx), "the changes are kept");
 }
 
 /// Nothing runs behind an open question: with the question over a table tab,
@@ -279,7 +268,7 @@ fn keys_do_nothing_behind_a_prompt_over_a_table_tab(cx: &mut TestAppContext) {
     let change = controls.clone();
     ui.act(cx, move |_, cx| change.update(cx, |c, cx| c.set_cell_for_test(0, 0, "99", cx)));
     cx.run_until_parked();
-    ui.press(cx, "secondary-enter");
+    ui.click(cx, "edit-done");
     cx.run_until_parked();
     ui.look(cx, |w, _| assert!(shown(w, "leave-keep"), "the question is open"));
 

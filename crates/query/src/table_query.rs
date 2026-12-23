@@ -90,8 +90,6 @@ mod edit_watch;
 mod edit_stand_in;
 mod edit_view;
 mod filter_panel;
-// Its deletes and inserts are not wired to the grid yet.
-#[cfg_attr(not(test), allow(dead_code))]
 mod journal;
 mod paging;
 mod query_bar;

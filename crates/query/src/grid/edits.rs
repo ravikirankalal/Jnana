@@ -56,6 +56,10 @@ pub(super) struct GridEdits {
     /// Rows whose delete is committed: they stay, struck, until edit mode
     /// ends.
     pub(super) gone: BTreeSet<usize>,
+    /// Rows an agent has a change in, with its name: not committed yet, and
+    /// committed since (both marked by the row number).
+    pub(super) agents: BTreeMap<usize, SharedString>,
+    pub(super) agents_committed: BTreeMap<usize, SharedString>,
     /// What each column can take, by data column.
     pub(super) rules: Vec<ColumnRule>,
     /// New rows that can't be typed into (their key isn't known).
@@ -126,6 +130,19 @@ impl ResultsGrid {
             edit.frozen = frozen;
             self.revision += 1;
         }
+    }
+
+    /// The rows agents' open changes are in, as the journal has them now.
+    pub(crate) fn set_agent_rows(&mut self, rows: BTreeMap<usize, SharedString>) {
+        if let Some(edit) = self.edit.as_mut() {
+            edit.agents = rows;
+        }
+    }
+
+    /// The agent whose change data row `row` shows.
+    pub(crate) fn agent_of(&self, row: usize) -> Option<&SharedString> {
+        let edit = self.edit.as_ref()?;
+        edit.agents.get(&row).or_else(|| edit.agents_committed.get(&row))
     }
 
     pub(crate) fn row_mark(&self, row: usize) -> Option<RowMark> {
@@ -208,6 +225,10 @@ impl ResultsGrid {
             for row in deleted {
                 edit.row_marks.remove(row);
             }
+            let inserted: BTreeSet<usize> = self.added.rows.iter().filter(|(_, n)| added.contains(&n.id)).map(|(&row, _)| row).collect();
+            let written = |row: usize| deleted.contains(&row) || inserted.contains(&row) || cells.iter().any(|(r, _)| *r == row);
+            let agents: Vec<(usize, SharedString)> = edit.agents.iter().filter(|(row, _)| written(**row)).map(|(&row, name)| (row, name.clone())).collect();
+            edit.agents_committed.extend(agents);
             self.revision += 1;
         }
     }

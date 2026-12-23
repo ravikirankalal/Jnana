@@ -5,12 +5,13 @@
 //! Not here: what the buttons do (`edit_driver`, `edit_mode`), the parts
 //! themselves (`jnana_ui::system`), the marks over the cells (`crate::grid`).
 
+use std::collections::BTreeSet;
 use std::time::{Duration, Instant};
 
 use jnana_ui::system::{Band, CommitGuard, EditStrip, OpenLine};
 
 use super::edit_rows::{Told, row_of};
-use super::journal::{Counts, Stop, StopCause};
+use super::journal::{Change, Counts, Stop, StopCause, Target};
 use super::*;
 use crate::txn::Transactions;
 
@@ -158,6 +159,8 @@ impl ResultsControls {
                 strip = strip.note(Tone::Warning, format!("{agent} waits for your Commit"));
             } else if running > 0 {
                 strip = strip.note(Tone::Muted, format!("{running} running"));
+            } else if let Some(said) = self.agents_share() {
+                strip = strip.note(Tone::Muted, said);
             }
             // Asked once at Commit where a slip costs most: a delete, or
             // Production.
@@ -192,6 +195,25 @@ impl ResultsControls {
             });
         });
         Some(strip.into_any_element())
+    }
+
+    /// "2 by RaviBot": the changed rows that agents have a change in.
+    fn agents_share(&self) -> Option<String> {
+        let (mut rows, mut names) = (BTreeSet::new(), BTreeSet::new());
+        for action in self.edits.journal.actions() {
+            let Some(by) = &action.by else { continue };
+            names.insert(by.note.agent_name.as_deref().unwrap_or(&by.note.name));
+            rows.extend(action.changes.iter().map(|change| match change {
+                Change::Cell { row, .. } | Change::Delete { row } => *row,
+                Change::Insert { new_id } => Target::New(*new_id),
+            }));
+        }
+        let who = match names.len() {
+            0 => return None,
+            1 => names.pop_first().unwrap_or_default(),
+            _ => "agents",
+        };
+        Some(format!("{} by {who}", jnana_db::fmt::count(rows.len() as u64)))
     }
 
     /// Who waits, and for how long, while the transaction is open.

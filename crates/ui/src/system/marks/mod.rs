@@ -9,7 +9,7 @@
 //! - `mark_column`: the 1 rem column a mark stands in, at a line's left or right edge;
 //! - `mark_construction`: the Jnana mark large under its construction lines;
 //! - `progress_bar`: work under way;
-//! - `saved_mark`: a grid row saved in the open edit session;
+//! - `saved_mark`: a grid row committed in the open edit session;
 //! - `state_mark`: a statement's or transaction's state glyph;
 //! - `status_dot`: the one small round dot (tone, accent or environment);
 //! - `tag`: a small label naming a kind, a mode or an engine.

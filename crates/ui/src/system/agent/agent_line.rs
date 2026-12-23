@@ -51,7 +51,7 @@ pub enum RailPart {
 /// How the transaction ended, which is the line's colour.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum RailTone {
-    /// Still open, or saved (committed): the write ochre.
+    /// Still open, or committed (`Saved`): the write ochre.
     Open,
     Saved,
     RolledBack,
@@ -363,7 +363,7 @@ impl RenderOnce for AgentLine {
             let open = tone == RailTone::Open;
             let word = match tone {
                 RailTone::Open => "Transaction, open",
-                RailTone::Saved => "Transaction, saved",
+                RailTone::Saved => "Transaction, committed",
                 RailTone::RolledBack => "Transaction, rolled back",
                 RailTone::Failed => "Transaction, failed",
             };
@@ -533,7 +533,7 @@ mod tests {
                 .into_any_element()
         });
         harness::look(cx, window, |window, _| {
-            assert_eq!(window.find("t-rail").label(), Some("Transaction, saved"));
+            assert_eq!(window.find("t-rail").label(), Some("Transaction, committed"));
             for id in ["t-rail-end", "b-rail-start", "o-rail-start", "m-rail-start", "m-rail-end"] {
                 assert!(window.try_find(id).is_none(), "no dot: {id}");
             }

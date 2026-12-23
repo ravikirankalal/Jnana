@@ -24,7 +24,7 @@ impl Leaving {
     fn words(self) -> &'static str {
         match self {
             Leaving::EditMode => "leaving edit mode",
-            Leaving::Query => "running the query again",
+            Leaving::Query => "running your SQL",
             Leaving::Tab => "closing the tab",
         }
     }

@@ -200,6 +200,7 @@ impl ResultsGrid {
         }
         let Some(edit) = self.edit.as_mut() else { return };
         edit.committed.remove(&cell);
+        edit.agents_committed.remove(&row);
         edit.typed.push((row, col, value.clone()));
         edit.marks.insert(cell, CellMark { typed: Some(value), look: EditLook::OnItsWay });
         self.revision += 1;

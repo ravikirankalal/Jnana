@@ -641,7 +641,18 @@ impl ResultsControls {
                 let delegate = t.delegate_mut();
                 let mut marks = BTreeMap::new();
                 let mut rows: BTreeMap<usize, RowMark> = BTreeMap::new();
+                let mut agents: BTreeMap<usize, SharedString> = BTreeMap::new();
                 for action in journal.actions() {
+                    if let Some(by) = &action.by {
+                        let name = SharedString::from(by.note.agent_name.as_deref().unwrap_or(&by.note.name).to_string());
+                        for change in &action.changes {
+                            let row = match change {
+                                Change::Cell { row, .. } | Change::Delete { row } => row_of(delegate, *row),
+                                Change::Insert { new_id } => delegate.new_row_at(*new_id),
+                            };
+                            agents.extend(row.map(|row| (row, name.clone())));
+                        }
+                    }
                     let row_state = match action.state {
                         ActionState::Open | ActionState::Wrong => None,
                         ActionState::Waiting | ActionState::Running => Some(RowState::OnItsWay),
@@ -689,6 +700,7 @@ impl ResultsControls {
                 let held: BTreeSet<usize> = journal.rows().into_iter().filter_map(|row| row_of(delegate, row)).collect();
                 delegate.show_unheld(&held);
                 delegate.set_marks(marks);
+                delegate.set_agent_rows(agents);
                 delegate.set_row_marks(rows, frozen);
                 cx.notify();
             });

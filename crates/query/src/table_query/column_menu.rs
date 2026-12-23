@@ -10,6 +10,9 @@
 //! values are kept per connection, table and the rows a view shows (its
 //! filters; sort, pins and hidden columns share them), with when they were
 //! computed; the menu says over what and as of when.
+//!
+//! Not here: what sort, filter and group do to the query (`query_bar`), the
+//! header that opens the menu (`crate::grid`).
 
 use std::collections::HashMap;
 

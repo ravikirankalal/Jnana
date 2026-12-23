@@ -1,17 +1,17 @@
-//! Board `saved-rows`: a table tab in edit mode after Apply, what was saved
-//! still marked until Done. Two moments side by side: "Just applied"
-//! (nothing waits) and "Editing again" (new changes wait over the marks).
+//! Board `saved-rows`: a table tab in edit mode after Commit, what was
+//! committed still marked until Done. Two moments side by side: "Just
+//! committed" (nothing open) and "Editing again" (new changes over the marks).
 //!
 //! Design plan (the frontend-design process, inside Jnana's tokens):
-//! - Colour: none new. The colour is the kind of change, waiting or saved:
+//! - Colour: none new. The colour is the kind of change, open or committed:
 //!   edit amber, add green, delete red. The agent's violet bar says who set a
 //!   cell.
 //! - Type: the grid's own; numbers in the code face.
 //! - Layout: the edit strip, the grid at 22 px rows, the line under the rows,
-//!   which counts what was applied in words.
-//! - One idea: waiting is filled, saved is ticked. A saved edit has a tick in
-//!   its cell and no fill (a fainter amber fill read too close to the waiting
-//!   one, all the more in light and without colour); a whole row (added,
+//!   which counts what was committed in words.
+//! - One idea: open is filled, committed is ticked. A committed edit has a
+//!   tick in its cell and no fill (a fainter amber fill read too close to the
+//!   open one, all the more in light and without colour); a whole row (added,
 //!   deleted) has its tick by the row number, which stays put when the grid
 //!   scrolls sideways, so only edited rows need the bar.
 //!
@@ -21,11 +21,12 @@
 //! back what is already committed; so none of them.
 //!
 //! The grid here stands in for the query crate's `ResultsGrid`, with today's
-//! looks copied from it and the saved marks from `jnana_ui::system`.
+//! looks copied from it and the committed marks from `jnana_ui::system`. The
+//! strip over it predates the built one (board `edit-flow`).
 //!
-//! Not here: the saved marks themselves (`jnana_ui::system::SavedMark`), the
-//! line under the rows (`BottomLine`); the edit strip is the query crate's,
-//! drawn here as words and buttons.
+//! Not here: the committed marks themselves (`jnana_ui::system::SavedMark`),
+//! the line under the rows (`BottomLine`); the edit strip is the query
+//! crate's, drawn here as words and buttons.
 
 use gpui_kit::component::button::{Button, ButtonVariants as _};
 use gpui_kit::component::checkbox::Checkbox;
@@ -42,17 +43,17 @@ use crate::{Board, EntryPoint};
 pub const SAVED_ROWS: Board = Board {
     id: "saved-rows",
     phase: "31",
-    title: "What was saved stays marked until Done",
-    note: "Colour is the kind of change, the tick says saved. Just applied: saved edits are ticked amber in their cells, a new row (5010) ticked green by its number, the deleted row (5004) stays, ticked red, struck through and without a checkbox. Editing again: row 5003 has a saved cell, a waiting one and a saved one edited again; 5002 (saved) and 5005 are ticked for deletion; 5010 is edited; 5011 is new and waits. 5006 is selected, 5007's total was set by an agent, find is on 5008.",
+    title: "What was committed stays marked until Done",
+    note: "Colour is the kind of change, the tick says committed. Just committed: committed edits are ticked amber in their cells, a new row (5010) ticked green by its number, the deleted row (5004) stays, ticked red, struck through and without a checkbox. Editing again: row 5003 has a committed cell, an open one and a committed one edited again; 5002 (committed) and 5005 are ticked for deletion; 5010 is edited; 5011 is new and open. 5006 is selected, 5007's total was set by an agent, find is on 5008.",
     entry_points: &[
-        EntryPoint { place: "Review › Apply (the strip's Review; an agent's table_review, the user applying)", opens: "Just applied: saved cells and rows are ticked, deleted rows stay struck through, the line counts them", new: true },
-        EntryPoint { place: "a cell, a row's checkbox, \"+ Add row\" after that", opens: "Editing again: what waits is amber, red or \"+\"; an edit back to the saved value brings the tick back", new: false },
-        EntryPoint { place: "a row the Apply deleted", opens: "nothing: no checkbox, no editing; it stays until Done", new: true },
-        EntryPoint { place: "a second Apply in the same edit session", opens: "its cells and rows are ticked too", new: true },
+        EntryPoint { place: "the strip's Commit (an agent's table_commit)", opens: "Just committed: committed cells and rows are ticked, deleted rows stay struck through, the line counts them", new: true },
+        EntryPoint { place: "a cell, a row's checkbox, \"+ Add row\" after that", opens: "Editing again: what is open is amber, red or \"+\"; an edit back to the committed value brings the tick back", new: false },
+        EntryPoint { place: "a row the Commit deleted", opens: "nothing: no checkbox, no editing; it stays until Done", new: true },
+        EntryPoint { place: "a second Commit in the same edit session", opens: "its cells and rows are ticked too", new: true },
         EntryPoint { place: "the strip's Done, the path row's Edit toggle, palette \"Edit rows\" (no key)", opens: "the ticks and the deleted rows go", new: false },
         EntryPoint { place: "Run, a filter, a sort, a Views row", opens: "new rows, so no ticks", new: false },
         EntryPoint { place: "Load more, Load all", opens: "the ticks stay; the rows loaded are plain", new: false },
-        EntryPoint { place: "⌘F in the rows", opens: "a match tints a saved cell; its tick stays", new: false },
+        EntryPoint { place: "⌘F in the rows", opens: "a match tints a committed cell; its tick stays", new: false },
     ],
     size: (1280., 500.),
     root: "saved-rows",
@@ -137,16 +138,16 @@ fn part(id: &str, what: &str, n: usize) -> SharedString {
     SharedString::from(format!("{id}-{what}-{n}"))
 }
 
-/// The strip over the grid while editing, as the app draws it: with nothing
-/// waiting it has only Done; with changes, their count, Discard and Review.
+/// The strip over the grid while editing: with nothing open it has only Done;
+/// with changes, their count, Roll back and Commit.
 fn strip(id: &'static str, changes: Option<&'static str>, cx: &App) -> AnyElement {
     let theme = cx.theme();
     let mut end = h_flex().flex_none().gap_1p5().items_center();
     if let Some(changes) = changes {
         end = end
             .child(div().pr_1().font_weight(FontWeight::MEDIUM).child(changes))
-            .child(Button::new(part(id, "discard", 0)).ghost().xsmall().label("Discard"))
-            .child(Button::new(part(id, "review", 0)).primary().xsmall().label("Review"))
+            .child(Button::new(part(id, "rollback", 0)).ghost().xsmall().label("Roll back"))
+            .child(Button::new(part(id, "commit", 0)).primary().xsmall().label("Commit"))
             .child(div().mx_1().w(px(1.)).h(rems(1.0667)).bg(theme.border));
     }
     h_flex()
@@ -160,7 +161,7 @@ fn strip(id: &'static str, changes: Option<&'static str>, cx: &App) -> AnyElemen
         .bg(theme.primary.opacity(0.16))
         .border_b_1()
         .border_color(theme.border)
-        .child(div().min_w_0().truncate().child("Editing public.orders. Changes are reviewed before they run."))
+        .child(div().min_w_0().truncate().child("Editing public.orders. Changes run as they are made."))
         .child(end.child(Button::new(part(id, "done", 0)).outline().xsmall().label("Done")))
         .into_any_element()
 }
@@ -234,7 +235,7 @@ fn line(id: &'static str, at: usize, (row, cells): &Line, cx: &App) -> AnyElemen
 }
 
 /// One moment: its title, the strip, the grid and the line under it. Both
-/// hold nine rows the database has, and say the same of the Apply.
+/// hold nine rows the database has, and say the same of the Commit.
 fn moment(id: &'static str, title: &'static str, changes: Option<&'static str>, rows: &'static [Line], cx: &App) -> AnyElement {
     let theme = cx.theme();
     let lines = rows.iter().enumerate().map(|(at, row)| line(id, at, row, cx)).collect::<Vec<_>>();
@@ -244,7 +245,7 @@ fn moment(id: &'static str, title: &'static str, changes: Option<&'static str>, 
         .border_color(theme.border)
         .child(strip(id, changes, cx))
         .child(v_flex().w_full().text_xs().child(header(cx)).children(lines))
-        .child(BottomLine::new().count(Some("9 rows".into())).hint(Some("7 rows saved, 1 deleted".into())));
+        .child(BottomLine::new().count(Some("9 rows".into())).hint(Some("7 rows committed, 1 deleted".into())));
     // The id keeps one moment's line under the rows apart from the other's.
     v_flex().id(id).flex_1().min_w_0().child(SectionHeader::new(part(id, "title", 0), title)).child(grid).into_any_element()
 }
@@ -257,7 +258,7 @@ fn render(_: &mut Window, cx: &mut App) -> AnyElement {
         .pb(rems(1.))
         .gap_3()
         .items_start()
-        .child(moment("saved-just", "Just applied", None, JUST_APPLIED, cx))
+        .child(moment("saved-just", "Just committed", None, JUST_APPLIED, cx))
         .child(moment("saved-again", "Editing again", Some("6 changes"), EDITING_AGAIN, cx))
         .test_support()
         .into_any_element()
