@@ -73,7 +73,7 @@ const COMPONENTS: &[(&str, &[&str])] = &[
     ),
     // Phase 18/20: a state's one mark.
     ("AgentRun::new", &["strip", "end", "steps", "hairline", "collapsed", "on_toggle"]),
-    ("AgentLine::new", &["rail", "deletes", "counts", "failed", "diff", "step", "writes", "hairline", "quiet", "run_time", "state", "also", "selected", "trailing"]),
+    ("AgentLine::new", &["rail", "deletes", "counts", "failed", "diff", "step", "writes", "hairline", "quiet", "run_time", "state", "also", "reason", "selected", "trailing"]),
     ("StateMark::new",&["tight", "quiet", "with_word"]),
     // Phase 22 (DS22): the table tab's bars, headers and docked panel.
     (
@@ -195,6 +195,7 @@ const COMPONENTS: &[(&str, &[&str])] = &[
     ("SavedMark::deleted", &[]),
     // Board "edit-flow".
     ("ChangeCounts::new", &["brief"]),
+    ("EdgeJumps::new", &["above", "below", "left", "right", "track", "on_go"]),
     ("DiffTable::new", &["row", "on_undo", "on_cell"]),
     ("DiffRow::new", &["by", "also", "failed"]),
     // Board "cell-editing".

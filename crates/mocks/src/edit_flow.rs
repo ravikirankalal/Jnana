@@ -30,7 +30,7 @@ use gpui_kit::{
     prelude::FluentBuilder as _, px, rems,
 };
 use jnana_ui::system::{
-    Band, ChangeCounts, ConfirmPopover, DiffCell, DiffKind, DiffRow, DiffTable, IconButton, SavedMark, SectionHeader, SegmentedChoice,
+    Band, ChangeCounts, ConfirmPopover, DiffCell, DiffKind, DiffRow, DiffTable, EdgeJumps, IconButton, SavedMark, SectionHeader, SegmentedChoice,
 };
 use jnana_ui::{AppIcon, Tone};
 
@@ -40,7 +40,7 @@ pub const EDIT_FLOW: Board = Board {
     id: "edit-flow",
     phase: "31",
     title: "Edit, delete and commit in place",
-    note: "No dialog: the strip counts what waits and Commit commits. Table, Diff table and SQL are three looks at the same changes. A delete, or Production, asks once at the button. Also: while it commits, refused, outcome unknown, a transaction open, an agent asking, after the commit, and narrow.",
+    note: "No dialog: the strip counts what waits and Commit commits. Past each edge of the grid, a button says what waits there and goes to it, and ticks beside the scrollbar show where. Table, Diff table and SQL are three looks at the same changes. A delete, or Production, asks once at the button.",
     entry_points: &[
         EntryPoint { place: "a row's checkbox; the header checkbox (rows shown); Shift+click, ⌘+click (Ctrl off macOS)", opens: "selects rows, one selection for all of them; nothing is marked", new: false },
         EntryPoint { place: "the strip's \"Delete 3 rows\" (its tooltip shows ⌘⌫)", opens: "marks the selected rows for deletion", new: true },
@@ -49,20 +49,23 @@ pub const EDIT_FLOW: Board = Board {
         EntryPoint { place: "the strip's \"Clear selection\"; Undo on a marked row (grid or diff table); right-click \"Undo delete\"", opens: "unticks, or the row as before; a new uncommitted row just goes", new: true },
         EntryPoint { place: "the strip's \"Table | Diff table | SQL\"", opens: "the grid, only what changes, or the statements (values or literal) in the grid's place", new: true },
         EntryPoint { place: "a cell in the diff table", opens: "the grid, that cell selected and scrolled into view", new: true },
-        EntryPoint { place: "the strip's \"3 out of view\"", opens: "scrolls to the next change above, below, beside or in a hidden column", new: true },
+        EntryPoint { place: "a button on the grid's top or bottom edge (\"2 edits · 1 delete\")", opens: "the nearest changed row that way, its cell selected and scrolled into view; again, the next", new: true },
+        EntryPoint { place: "a button on the grid's left or right edge (\"1\")", opens: "the nearest changed column that way, among the rows in view", new: true },
+        EntryPoint { place: "⌥↓ and ⌥↑ (Alt off macOS) in edit mode, no cell being typed into; unbound in Jnana today", opens: "the next and previous change in the grid, row by row, then column by column; it wraps at the ends", new: true },
+        EntryPoint { place: "the strip's \"1 in a hidden column\" (only then)", opens: "shows the column and goes to the change", new: true },
         EntryPoint { place: "the strip's \"Commit\"", opens: "commits at once; with a delete or on Production, a popover at the button first", new: false },
         EntryPoint { place: "an agent's table_review", opens: "brings the tab forward on the diff table, the strip saying who asks and why", new: false },
         EntryPoint { place: "Done or the Edit toggle off, with changes waiting", opens: "\"Commit 6 changes before leaving edit mode?\"; Commit commits, then leaves", new: false },
         EntryPoint { place: "Run, a filter or a sort with changes waiting", opens: "the question: Commit (then runs), Discard, Keep editing", new: false },
         EntryPoint { place: "closing the tab, the window or Quit with changes waiting", opens: "the app's own question, with Commit in place of Review; a failed commit keeps the tab", new: false },
     ],
-    size: (1860., 1560.),
+    size: (940., 6400.),
     root: "edit-flow",
     render,
 };
 
 #[derive(Clone, Copy, PartialEq)]
-enum Row {
+pub(crate) enum Row {
     Plain,
     Selected,
     /// Its status and total are waiting edits.
@@ -79,7 +82,7 @@ enum Row {
     Gone,
 }
 
-type Line = (Row, [&'static str; 4]);
+pub(crate) type Line = (Row, [&'static str; 4]);
 
 const SELECTING: &[Line] = &[
     (Row::Plain, ["5001", "Asha Rao", "paid", "58.20"]),
@@ -88,7 +91,7 @@ const SELECTING: &[Line] = &[
     (Row::Selected, ["5005", "Eli Noor", "refunded", "18.90"]),
 ];
 
-const WAITING: &[Line] = &[
+pub(crate) const WAITING: &[Line] = &[
     (Row::Edited, ["5001", "Asha Rao", "shipped", "60.00"]),
     (Row::Deleted, ["5002", "Ben Ito", "paid", "91.00"]),
     (Row::Edited, ["5003", "Chen Wei", "packed", "320.00"]),
@@ -115,13 +118,13 @@ fn part(id: &str, what: &str, n: usize) -> SharedString {
 }
 
 /// Which of the three the grid's place shows.
-const TABLE: usize = 0;
-const DIFF: usize = 1;
+pub(crate) const TABLE: usize = 0;
+pub(crate) const DIFF: usize = 1;
 const SQL: usize = 2;
 
 /// What the strip is about.
 #[derive(Clone, Copy, PartialEq)]
-enum State {
+pub(crate) enum State {
     Selecting,
     Waiting,
     Committing,
@@ -129,12 +132,16 @@ enum State {
     Blocked,
     /// An agent asked for the commit.
     Asked,
+    /// Forty changes in a long table.
+    Big,
+    /// A change is in a column the user hid.
+    Hidden,
     Quiet,
 }
 
 /// The strip's one line: what is edited, the three views, the counts, then
 /// what can be done. Narrow, the words go first and the counts become a total.
-fn strip(id: &'static str, state: State, view: usize, narrow: bool, cx: &App) -> AnyElement {
+pub(crate) fn strip(id: &'static str, state: State, view: usize, narrow: bool, cx: &App) -> AnyElement {
     let theme = cx.theme();
     let hairline = || div().mx_1().w(px(1.)).h(rems(1.0667)).bg(theme.border);
     let changing = !matches!(state, State::Selecting | State::Quiet);
@@ -146,15 +153,17 @@ fn strip(id: &'static str, state: State, view: usize, narrow: bool, cx: &App) ->
             .child(hairline());
     }
     if changing {
-        let counts = ChangeCounts::new(part(id, "counts", 0), 3, 1, 2);
+        let (edits, inserts, deletes) = if state == State::Big { (31, 4, 5) } else { (3, 1, 2) };
+        let counts = ChangeCounts::new(part(id, "counts", 0), edits, inserts, deletes);
         end = end.child(div().font_weight(FontWeight::MEDIUM).child(if narrow { counts.brief() } else { counts }));
-        if state != State::Committing && !narrow {
-            end = end.child(Button::new(part(id, "out", 0)).ghost().compact().xsmall().text_color(theme.muted_foreground).label("3 out of view"));
+        // Scrolling can't reach a hidden column, so the strip tells it.
+        if state == State::Hidden {
+            end = end.child(Button::new(part(id, "hidden", 0)).ghost().compact().xsmall().text_color(theme.warning).label("1 in a hidden column"));
         }
         let commit = Button::new(part(id, "commit", 0))
             .xsmall()
             .label(if state == State::Committing { "Committing…" } else { "Commit" })
-            .accessibility_label(ChangeCounts::action(3, 1, 2))
+            .accessibility_label(ChangeCounts::action(edits, inserts, deletes))
             .loading(state == State::Committing)
             .disabled(matches!(state, State::Committing | State::Blocked))
             // Danger while a delete is among them.
@@ -269,9 +278,59 @@ fn line(id: &'static str, at: usize, (row, values): &Line, failed: bool, cx: &Ap
     line.children(bar).into_any_element()
 }
 
-fn rows(id: &'static str, rows: &'static [Line], failed: Option<usize>, cx: &App) -> AnyElement {
+pub(crate) fn rows(id: &'static str, rows: &'static [Line], failed: Option<usize>, cx: &App) -> AnyElement {
     let lines = rows.iter().enumerate().map(|(at, row)| line(id, at, row, failed == Some(at), cx)).collect::<Vec<_>>();
     v_flex().w_full().text_xs().child(header(id, cx)).children(lines).into_any_element()
+}
+
+/// The columns that never scroll sideways (number, checkbox, key), in rem.
+const PINNED: f32 = WIDTHS[0] + WIDTHS[1] + WIDTHS[2];
+
+/// Eight rows somewhere in a long table.
+const MIDDLE: &[Line] = &[
+    (Row::Plain, ["5412", "Ivo Brandt", "paid", "42.00"]),
+    (Row::Edited, ["5413", "Jun Park", "packed", "77.50"]),
+    (Row::Plain, ["5414", "Kai Lund", "paid", "19.90"]),
+    (Row::Deleted, ["5415", "Mia Ortiz", "held", "230.00"]),
+    (Row::Plain, ["5416", "Noa Weiss", "paid", "8.75"]),
+    (Row::Edited, ["5417", "Omar Haddad", "shipped", "115.00"]),
+    (Row::Plain, ["5418", "Pia Novak", "paid", "64.10"]),
+    (Row::Plain, ["5419", "Ravi Sen", "new", "31.00"]),
+];
+
+/// A grid in a window on its table: the header, the rows of the window
+/// (numbered from `first`), the scrollbars and "+ Add row", with the edge
+/// buttons over the data alone, clear of the header, the pinned columns (number,
+/// checkbox, key), the scrollbars and the line under them.
+fn scrolled(id: &'static str, view: &'static [Line], first: usize, width: f32, jumps: EdgeJumps, cx: &App) -> AnyElement {
+    let theme = cx.theme();
+    let lines = view.iter().enumerate().map(|(at, row)| line(id, first + at, row, false, cx)).collect::<Vec<_>>();
+    let thumb = || div().absolute().rounded_full().bg(theme.muted_foreground.opacity(0.4));
+    let data = div()
+        .relative()
+        .w_full()
+        .child(v_flex().w_full().children(lines))
+        .child(div().absolute().top_0().bottom_0().left(rems(PINNED)).right(px(10.)).child(jumps.on_go(|_, _, _| {})))
+        .child(thumb().right(px(2.)).top(rems(2.4)).w(px(6.)).h(rems(2.4)));
+    let across = div().relative().w_full().h(px(10.)).child(thumb().left(rems(PINNED + 2.)).top(px(2.)).h(px(6.)).w(rems(7.)));
+    let add = h_flex().w_full().px_1().py_0p5().child(IconButton::labelled(part(id, "add", 0), AppIcon::Add, "Add row"));
+    v_flex().w(rems(width)).max_w_full().overflow_hidden().text_xs().child(header(id, cx)).child(data).child(across).child(add).into_any_element()
+}
+
+/// Forty changes in 1,200 rows: sixteen above the window, three in it,
+/// twenty-one below.
+fn forty() -> EdgeJumps {
+    let above = (0..16).map(|i| (i * 23 + 9, if i % 8 == 5 { DiffKind::Delete } else { DiffKind::Edit }));
+    let here = [(412, DiffKind::Edit), (414, DiffKind::Delete), (416, DiffKind::Edit)];
+    let below = (0..21).map(|i| {
+        let kind = match i {
+            5 | 15 => DiffKind::Delete,
+            17..=20 => DiffKind::Insert,
+            _ => DiffKind::Edit,
+        };
+        (440 + i * 37, kind)
+    });
+    EdgeJumps::new("ef-forty-jumps").above(14, 0, 2).below(15, 4, 2).left(1).right(2).track(1200, above.chain(here).chain(below))
 }
 
 fn text(value: &str) -> Option<SharedString> {
@@ -288,7 +347,7 @@ fn edit(old: &str, new: &str) -> DiffCell {
 
 /// The six changes as the diff table: edits, the insert, then the deletes.
 /// `mixed`: an agent made some of them, so each row says who.
-fn diff(id: &'static str, mixed: bool) -> AnyElement {
+pub(crate) fn diff(id: &'static str, mixed: bool) -> AnyElement {
     let who = |row: DiffRow, who: &'static str| if mixed { row.by(who) } else { row };
     let row = |key: &str, name: &str, status: DiffCell, total: DiffCell| DiffRow::new(DiffKind::Edit, vec![same(key), same(name), status, total]);
     let gone = |key: &str, name: &str, status: &str, total: &str| DiffRow::new(DiffKind::Delete, vec![same(key), same(name), same(status), same(total)]);
@@ -391,12 +450,44 @@ fn leave_question(cx: &App) -> AnyElement {
 }
 
 fn render(_: &mut Window, cx: &mut App) -> AnyElement {
-    let left = v_flex()
+    let beyond = |id, title, state, view: &'static [Line], first, jumps| {
+        frame(id, title, vec![strip(id, state, TABLE, false, cx), scrolled(id, view, first, 40., jumps, cx)], cx)
+    };
+    let narrow_grid = v_flex()
+        .w(rems(26.))
+        .border_1()
+        .border_color(cx.theme().border)
+        .child(strip("ef-narrow", State::Waiting, TABLE, true, cx))
+        .child(scrolled("ef-narrow-grid", MIDDLE, 411, 26., EdgeJumps::new("ef-narrow-jumps").below(1, 0, 1).right(2), cx));
+    // One column, in the order one meets the states.
+    let column = v_flex()
         .w(px(900.))
         .flex_none()
         .gap_3()
-        .child(frame("ef-s1", "Six changes waiting", vec![strip("ef-wait", State::Waiting, TABLE, false, cx), rows("ef-wait", WAITING, None, cx)], cx))
-        .child(frame("ef-s2", "The same, as the diff table", vec![strip("ef-diff", State::Waiting, DIFF, false, cx), diff("ef-diff-table", false)], cx))
+        .child(frame("ef-s1", "Six changes waiting, all in view", vec![strip("ef-wait", State::Waiting, TABLE, false, cx), rows("ef-wait", WAITING, None, cx)], cx))
+        .child(beyond("ef-e1", "Forty changes in 1,200 rows, past every edge", State::Big, MIDDLE, 411, forty()))
+        .child(beyond(
+            "ef-e2",
+            "Only below",
+            State::Waiting,
+            QUIET,
+            0,
+            EdgeJumps::new("ef-e2-jumps").below(2, 0, 1).track(60, [(31, DiffKind::Edit), (40, DiffKind::Delete), (52, DiffKind::Edit)]),
+        ))
+        .child(beyond("ef-e3", "Only to the right", State::Waiting, QUIET, 0, EdgeJumps::new("ef-e3-jumps").right(1)))
+        .child(beyond(
+            "ef-e4",
+            "At the end of the table: nothing below",
+            State::Waiting,
+            MIDDLE,
+            1192,
+            EdgeJumps::new("ef-e4-jumps").above(2, 0, 0).track(1200, [(310, DiffKind::Edit), (742, DiffKind::Edit), (1193, DiffKind::Edit), (1195, DiffKind::Delete), (1197, DiffKind::Edit)]),
+        ))
+        .child(beyond("ef-e5", "A change in a column you hid", State::Hidden, QUIET, 0, EdgeJumps::new("ef-e5-jumps")))
+        .child(v_flex().w_full().child(SectionHeader::new("ef-e6", "Narrow window")).child(narrow_grid))
+        .child(frame("ef-s5", "Rows selected, nothing marked", vec![strip("ef-select", State::Selecting, TABLE, false, cx), rows("ef-select", SELECTING, None, cx)], cx))
+        .child(frame("ef-s2", "The changes as the diff table", vec![strip("ef-diff", State::Waiting, DIFF, false, cx), diff("ef-diff-table", false)], cx))
+        .child(frame("ef-s4", "The SQL that will run", vec![strip("ef-sql", State::Waiting, SQL, false, cx), sql(cx)], cx))
         .child(frame(
             "ef-s3",
             "An agent asks for the commit",
@@ -407,13 +498,6 @@ fn render(_: &mut Window, cx: &mut App) -> AnyElement {
             ],
             cx,
         ))
-        .child(frame("ef-s4", "The SQL that will run", vec![strip("ef-sql", State::Waiting, SQL, false, cx), sql(cx)], cx))
-        .child(frame("ef-s5", "Rows selected, nothing marked", vec![strip("ef-select", State::Selecting, TABLE, false, cx), rows("ef-select", SELECTING, None, cx)], cx));
-    let narrow = v_flex().w(rems(30.)).border_1().border_color(cx.theme().border).child(strip("ef-narrow", State::Waiting, TABLE, true, cx));
-    let right = v_flex()
-        .w(px(900.))
-        .flex_none()
-        .gap_3()
         .child(frame("ef-r1", "Commit with a delete: asked once", vec![guard(cx)], cx))
         .child(frame("ef-r2", "While it commits", vec![strip("ef-busy", State::Committing, TABLE, false, cx), rows("ef-busy", QUIET, None, cx)], cx))
         .child(frame(
@@ -458,16 +542,12 @@ fn render(_: &mut Window, cx: &mut App) -> AnyElement {
         ))
         .child(frame("ef-r6", "After the commit", vec![strip("ef-after", State::Quiet, TABLE, false, cx), rows("ef-after", COMMITTED, None, cx)], cx))
         .child(frame("ef-r7", "Nothing waiting", vec![strip("ef-quiet", State::Quiet, TABLE, false, cx), rows("ef-quiet", QUIET, None, cx)], cx))
-        .child(v_flex().w_full().child(SectionHeader::new("ef-r8", "Narrow window")).child(narrow))
         .child(v_flex().w_full().child(SectionHeader::new("ef-r9", "Done with changes waiting")).child(leave_question(cx)));
-    h_flex()
+    v_flex()
         .id(EDIT_FLOW.root)
         .w_full()
         .p_3()
-        .gap_4()
-        .items_start()
-        .child(left)
-        .child(right)
+        .child(column)
         .test_support()
         .into_any_element()
 }

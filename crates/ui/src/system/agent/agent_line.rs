@@ -2,7 +2,11 @@
 //! Two lines at most. The first: the kind's glyph in the 1 rem column, what
 //! happened, who did it (a bare mark), the time taken (no clock), the outcome as
 //! an icon alone (its word opens on hover). The second, indented under the
-//! words, only when there is more to say: the diffstat, the counts, why.
+//! words, only when there is more to say: the diffstat, the counts, how it
+//! ended, and last the agent's reason for the call, in its own words and so in
+//! quotes, muted and cut to the line (whole on hover). A call with none says
+//! "No reason given". The selected (opened) row alone wraps the reason whole,
+//! under the second line.
 //!
 //! The left edge says what the entry is about (KindMark); the right edge says
 //! who and how long; the second line says how it ended. Nothing is said twice,
@@ -83,6 +87,8 @@ pub struct AgentLine {
     run_time: Option<SharedString>,
     state: Option<(MarkKind, SharedString)>,
     also: Option<SharedString>,
+    /// `Some("")`: a call that gave no reason.
+    reason: Option<SharedString>,
     selected: bool,
     hairline: bool,
     write: bool,
@@ -97,7 +103,7 @@ pub struct AgentLine {
 
 impl AgentLine {
     pub fn new(id: impl Into<SharedString>, kind: EntryKind, what: impl Into<SharedString>, who: LineWho, time: impl Into<SharedString>) -> Self {
-        Self { id: id.into(), kind, what: what.into(), who, time: time.into(), quiet: false, run_time: None, state: None, also: None, selected: false, hairline: false, write: false, step: None, diff: None, counts: None, failed: None, deletes: false, rail: None, trailing: None }
+        Self { id: id.into(), kind, what: what.into(), who, time: time.into(), quiet: false, run_time: None, state: None, also: None, reason: None, selected: false, hairline: false, write: false, step: None, diff: None, counts: None, failed: None, deletes: false, rail: None, trailing: None }
     }
 
     /// A control for the right end of the second line (the live panel's
@@ -191,6 +197,15 @@ impl AgentLine {
         self
     }
 
+    /// The reason the agent gave for this call; empty (or blank) says "No
+    /// reason given", so its absence is seen. Not for the user's or Jnana's
+    /// own rows, nor for a code run's step that shares the run's reason.
+    pub fn reason(mut self, reason: impl Into<SharedString>) -> Self {
+        let reason: SharedString = reason.into();
+        self.reason = Some(if reason.trim().is_empty() { SharedString::default() } else { reason });
+        self
+    }
+
     pub fn selected(mut self) -> Self {
         self.selected = true;
         self
@@ -262,7 +277,30 @@ impl RenderOnce for AgentLine {
             None => format!("at {}", self.time),
         }).w_full().min_w_0().child(line1);
         let trailing = self.trailing;
-        let line2 = (self.also.is_some() || self.diff.is_some() || self.counts.is_some() || trailing.is_some()).then(|| {
+        // The selected row is the opened one: its reason wraps under the
+        // second line instead of being cut on it.
+        let opened = self.selected && self.reason.as_ref().is_some_and(|r| !r.is_empty());
+        let has_reason = self.reason.is_some() && !opened;
+        let reason = self.reason.map(|reason| {
+            let line = div().id(format!("{id}-reason")).test_support().role(Role::Label).min_w_0().text_xs().text_color(theme.muted_foreground);
+            if reason.is_empty() {
+                return line.aria_label("No reason given").flex_1().truncate().child("No reason given").into_any_element();
+            }
+            let quoted: SharedString = format!("“{reason}”").into();
+            let line = line.aria_label(format!("Reason: {reason}")).child(quoted);
+            if opened {
+                return line.w_full().pl(rems(1.25)).whitespace_normal().into_any_element();
+            }
+            line.flex_1()
+                .truncate()
+                .tooltip(move |window, cx| {
+                    let whole = reason.clone();
+                    gpui_kit::component::tooltip::Tooltip::element(move |_, _| div().max_w(rems(20.)).child(whole.clone())).build(window, cx)
+                })
+                .into_any_element()
+        });
+        let (mut on_line, under) = if opened { (None, reason) } else { (reason, None) };
+        let line2 = (self.also.is_some() || self.diff.is_some() || self.counts.is_some() || has_reason || trailing.is_some()).then(|| {
             let indent = 1.25;
             let mut l = h_flex().id(format!("{id}-state")).test_support().w_full().min_w_0().pl(rems(indent)).items_center().gap_1().text_xs();
             if let Some((reads, writes)) = self.counts {
@@ -309,9 +347,11 @@ impl RenderOnce for AgentLine {
                 );
             }
             if let Some(also) = &self.also {
-                l = l.child(div().min_w_0().truncate().text_color(theme.muted_foreground).child(format!("· {also}")));
+                // What happened keeps its words; the reason is cut first.
+                l = l.child(div().min_w_0().truncate().when(has_reason, |d| d.flex_none().max_w(rems(10.))).text_color(theme.muted_foreground).child(format!("· {also}")));
             }
-            l.children(trailing.map(|t| div().flex_1().flex().justify_end().child(t)))
+            l = l.children(on_line.take());
+            l.children(trailing.map(|t| div().when(has_reason, |d| d.flex_none()).when(!has_reason, |d| d.flex_1()).flex().justify_end().child(t)))
         });
         let rail = self.rail.map(|(part, tone)| {
             let full = match tone {
@@ -371,7 +411,7 @@ impl RenderOnce for AgentLine {
                 let hover = theme.muted.opacity(0.5);
                 d.hover(move |s| s.bg(hover))
             })
-            .child(v_flex().w_full().min_w_0().gap_0p5().child(line1).children(line2))
+            .child(v_flex().w_full().min_w_0().gap_0p5().child(line1).children(line2).children(under))
     }
 }
 
@@ -422,6 +462,37 @@ mod tests {
             assert!(window.find("d-who").bounds().right() <= d_out.left(), "the user's mark sits just before the outcome");
             let rem = window.rem_size();
             assert!((b_who.size.width - rem * 0.875).abs() < gpui_kit::px(1.), "the user's mark is 0.875 rem wide, like the other marks");
+        });
+    }
+
+    /// The reason is the second line, after how it ended; cut to one line,
+    /// whole on the selected row; a call with none says so; a row that never
+    /// had one to give (yours) draws nothing.
+    #[gpui_kit::test]
+    fn the_reason_is_the_second_line_and_its_absence_is_said(cx: &mut TestAppContext) {
+        const LONG: &str = "The refunds total on the finance dashboard is off by the two orders that shipped on Friday, so compare them";
+        let window = harness::mount(cx, |_, _| {
+            let bot = || LineWho::Agent("RaviBot".into());
+            v_flex()
+                .child(AgentLine::new("short", EntryKind::Run, "Count refunds", bot(), "15:00:00").reason("To size the report"))
+                .child(AgentLine::new("cut", EntryKind::Run, "Check totals", bot(), "15:00:01").reason(LONG))
+                .child(AgentLine::new("open", EntryKind::Run, "Check totals", bot(), "15:00:02").reason(LONG).selected())
+                .child(AgentLine::new("none", EntryKind::Catalog, "Looked up columns", bot(), "15:00:03").reason("  "))
+                .child(AgentLine::new("no", EntryKind::Run, "Update refunds", bot(), "15:00:04").state(MarkKind::Refused, "Refused").also("read only").reason("To close them"))
+                .child(AgentLine::new("you", EntryKind::Commit, "Committed", LineWho::You, "15:00:05"))
+                .into_any_element()
+        });
+        harness::look(cx, window, |window, _| {
+            let (short, cut, open) = (window.find("short-reason"), window.find("cut-reason"), window.find("open-reason"));
+            assert_eq!(short.label(), Some("Reason: To size the report"));
+            assert_eq!(cut.label(), Some(format!("Reason: {LONG}").as_str()), "cut on screen, whole to assistive tech");
+            assert!(short.bounds().top() >= window.find("short-what").bounds().bottom(), "what first, why under it");
+            assert_eq!(cut.bounds().size.height, short.bounds().size.height, "cut to one line");
+            assert!(open.bounds().size.height > short.bounds().size.height, "the selected row wraps it whole");
+            assert_eq!(window.find("none-reason").label(), Some("No reason given"));
+            let (why, line) = (window.find("no-reason").bounds(), window.find("no-state").bounds());
+            assert!(why.top() >= line.top() && why.bottom() <= line.bottom() && why.left() > line.left(), "with how it ended, on one second line");
+            assert!(window.try_find("you-reason").is_none() && window.try_find("you-state").is_none());
         });
     }
 
