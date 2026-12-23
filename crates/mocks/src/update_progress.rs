@@ -30,7 +30,7 @@ const OPENS: &[EntryPoint] = &[
     EntryPoint { place: "the status bar's right end, while an update downloads or is checked", opens: "the popover with the download's progress", new: true },
     EntryPoint { place: "Preferences (⌘; or ⌘,) > About > Updates", opens: "the same progress in the group's row", new: false },
     EntryPoint { place: "the palette: Check for updates", opens: "Preferences > About and checks at once; a download it finds shows there", new: false },
-    EntryPoint { place: "the rail's foot: About Jnana", opens: "Preferences > About", new: false },
+    EntryPoint { place: "the rail's top: About Jnana", opens: "Preferences > About", new: false },
 ];
 
 pub const UPDATE_PROGRESS: Board = Board {

@@ -32,7 +32,7 @@ const OPENS: &[EntryPoint] = &[
     EntryPoint { place: "the palette: Report a problem (no shortcut; no new key)", opens: "the Report a problem dialog", new: true },
     EntryPoint { place: "Preferences (⌘; or ⌘,) > About > Privacy", opens: "the switch, Report a problem and the sent reports", new: true },
     EntryPoint { place: "a sent report's row, and See the report in a dialog", opens: "the report exactly as sent", new: true },
-    EntryPoint { place: "the rail's foot: About Jnana", opens: "Preferences > About, where Privacy now is", new: false },
+    EntryPoint { place: "the rail's top: About Jnana", opens: "Preferences > About, where Privacy now is", new: false },
     EntryPoint { place: "an app menu", opens: "nothing: Jnana sets no menus, so none is added", new: false },
 ];
 

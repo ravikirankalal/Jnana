@@ -450,8 +450,8 @@ impl Workspace {
         saved.into_iter().take(RECENT).map(|(_, id, name, mark)| (id, name, mark)).collect()
     }
 
-    /// The rail's top with the panel hidden (decision 15, board BH5): the
-    /// current connection's engine mark, its state dot overlapping its
+    /// Near the rail's top with the panel hidden (decision 15, board BH5),
+    /// under Jnana's mark: the current connection's engine mark, its state dot overlapping its
     /// corner; a click opens the header as a popover beside the rail.
     pub(super) fn render_rail_connection(&self, cx: &mut Context<Self>) -> Option<AnyElement> {
         let id = self.conns.active_id()?;

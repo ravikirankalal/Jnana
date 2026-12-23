@@ -1010,6 +1010,28 @@ fn the_rail_switches_views_and_the_active_one_hides_the_sidebar(cx: &mut TestApp
     assert_eq!(view(cx), (SidebarView::Scripts, true));
 }
 
+/// About Jnana is the rail's first item, its mark whole, and with the panel
+/// hidden the connection's engine mark sits between it and Connections.
+#[gpui_kit::test]
+fn about_jnana_heads_the_rail_with_the_connection_under_it(cx: &mut TestAppContext) {
+    let ui = boot(cx);
+    ui.look(cx, |w, _| {
+        let (rail, about, connections) = (w.find("sidebar-rail").bounds(), w.find("brand-mark").bounds(), w.find("rail-connections").bounds());
+        assert_eq!(w.find("brand-mark").label(), Some("About Jnana"));
+        assert!(about.top() >= rail.top() && about.bottom() <= connections.top(), "the mark is first: {about:?} {connections:?}");
+        assert_eq!(w.find("brand-mark-glyph").bounds().size.height, gpui_kit::px(28.));
+        for edge in ["brand-mark-glyph-left-edge", "brand-mark-glyph-right-edge"] {
+            assert!(w.find(edge).visible(), "the mark's sides are cut off");
+        }
+        assert!(!shown(w, "rail-connection"), "the panel shows the connection");
+    });
+    ui.press(cx, "secondary-b");
+    ui.look(cx, |w, _| {
+        let (about, engine, connections) = (w.find("brand-mark").bounds(), w.find("rail-connection").bounds(), w.find("rail-connections").bounds());
+        assert!(about.bottom() <= engine.top() && engine.bottom() <= connections.top(), "Jnana, then the connection: {about:?} {engine:?} {connections:?}");
+    });
+}
+
 #[gpui_kit::test]
 fn opening_a_script_twice_brings_its_tab_forward(cx: &mut TestAppContext) {
     let ui = boot(cx);

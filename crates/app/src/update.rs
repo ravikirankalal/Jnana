@@ -19,6 +19,7 @@ mod words;
 
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::time::{Duration, Instant};
 
 use chrono::{DateTime, Utc};
@@ -26,12 +27,14 @@ use gpui_kit::{App, AppContext as _, Context, Entity, EventEmitter, Global, Task
 use jnana_update::{Blocked, CheckError, PUBLIC_KEY, Release, StageError, Staged, System, Version, check, stage};
 
 pub(crate) use words::when;
-pub use words::{Control, INSTALL_COMMAND, INSTALL_SAYS, Row, release_page};
+pub use words::{Control, INSTALL_COMMAND, INSTALL_SAYS, LATER, Row, UnderWay, release_page};
 
 /// A check is due this long after the last attempt.
 const DAY: Duration = Duration::from_secs(24 * 60 * 60);
 /// How often the schedule looks whether a check is due.
 const TICK: Duration = Duration::from_secs(60 * 60);
+/// How often a download's progress is read.
+const PROGRESS_TICK: Duration = Duration::from_millis(250);
 
 /// Everything the updater is given: the system tools, the key releases must
 /// be signed with, where this copy runs from and where it may work.
@@ -88,7 +91,17 @@ pub enum Phase {
     Idle,
     Checking,
     Downloading(Version),
+    /// The download is here and is being checked.
+    Verifying(Version),
     Installing,
+}
+
+/// The download under way: what has arrived of what the release lists.
+#[derive(Clone, Debug)]
+struct Download {
+    page: String,
+    size: Option<u64>,
+    bytes: u64,
 }
 
 /// The last thing that failed.
@@ -131,6 +144,8 @@ pub struct Updater {
     attempted: Option<(Instant, DateTime<Utc>)>,
     schedule: Option<Task<()>>,
     work: Option<Task<()>>,
+    download: Option<Download>,
+    watcher: Option<Task<()>>,
 }
 
 impl EventEmitter<RestartRequested> for Updater {}
@@ -201,6 +216,8 @@ impl Updater {
             attempted: None,
             schedule: None,
             work: None,
+            download: None,
+            watcher: None,
         };
         if this.unavailable.is_none() {
             this.load();
@@ -327,7 +344,14 @@ impl Updater {
             let checked = cx.background_spawn(async move { check(s.as_ref(), &c, arch, &dir) }).await;
             let Ok(Some(release)) = this.update(cx, |this, cx| this.checked(checked, cx)) else { return };
             let (version, page) = (release.version.clone(), release.page.clone());
-            let staged = cx.background_spawn(async move { stage(system.as_ref(), &key, &release, arch, &updates) }).await;
+            let checking = Arc::new(AtomicBool::new(false));
+            let flag = checking.clone();
+            if this.update(cx, |this, cx| this.watch(checking, cx)).is_err() {
+                return;
+            }
+            let staged = cx
+                .background_spawn(async move { stage(system.as_ref(), &key, &release, arch, &updates, &|| flag.store(true, Ordering::SeqCst)) })
+                .await;
             _ = this.update(cx, |this, cx| this.staged(version, page, staged, cx));
         }));
     }
@@ -354,14 +378,60 @@ impl Updater {
         // Already downloaded and verified: staging again would delete it.
         let release = release.filter(|r| self.ready.as_ref().is_none_or(|ready| ready.staged.version < r.version));
         self.phase = release.as_ref().map_or(Phase::Idle, |r| Phase::Downloading(r.version.clone()));
+        self.download = release.as_ref().map(|r| Download { page: r.page.clone(), size: r.zip_size, bytes: 0 });
         release
     }
 
+    /// Reads the download's progress until it ends. `checking` is set once
+    /// the zip is here.
+    fn watch(&mut self, checking: Arc<AtomicBool>, cx: &mut Context<Self>) {
+        self.watcher = Some(cx.spawn(async move |this, cx| {
+            loop {
+                cx.background_executor().timer(PROGRESS_TICK).await;
+                if this.update(cx, |this, cx| this.read_progress(&checking, cx)).is_err() {
+                    return;
+                }
+            }
+        }));
+    }
+
+    fn read_progress(&mut self, checking: &AtomicBool, cx: &mut Context<Self>) {
+        let Phase::Downloading(version) = self.phase.clone() else { return };
+        if checking.load(Ordering::SeqCst) {
+            self.phase = Phase::Verifying(version);
+            cx.notify();
+            return;
+        }
+        let Some(updates) = self.updates() else { return };
+        let bytes = jnana_update::downloaded(&updates, &version);
+        if let Some(download) = &mut self.download
+            && download.bytes != bytes
+        {
+            download.bytes = bytes;
+            cx.notify();
+        }
+    }
+
+    /// For the headless tests: a download of `version` held under way, its
+    /// progress read as a real one's is. Setting the returned flag says the
+    /// zip is here.
+    #[cfg(feature = "test-support")]
+    pub fn hold_download_for_test(&mut self, version: Version, size: Option<u64>, cx: &mut Context<Self>) -> Arc<AtomicBool> {
+        let checking = Arc::new(AtomicBool::new(false));
+        self.phase = Phase::Downloading(version.clone());
+        self.download = Some(Download { page: release_page("", &version), size, bytes: 0 });
+        self.watch(checking.clone(), cx);
+        cx.notify();
+        checking
+    }
+
     fn staged(&mut self, version: Version, page: String, result: Result<Staged, StageError>, cx: &mut Context<Self>) {
-        if self.phase != Phase::Downloading(version.clone()) {
+        if self.phase != Phase::Downloading(version.clone()) && self.phase != Phase::Verifying(version.clone()) {
             return;
         }
         self.phase = Phase::Idle;
+        self.download = None;
+        self.watcher = None;
         match result {
             Ok(staged) => self.ready = Some(Ready { staged, page }),
             Err(e) => {
@@ -386,6 +456,9 @@ impl Updater {
     pub fn installing(&mut self, cx: &mut Context<Self>) {
         self.phase = Phase::Installing;
         self.failure = None;
+        // A newer download still out is dropped when it lands.
+        self.download = None;
+        self.watcher = None;
         cx.notify();
     }
 

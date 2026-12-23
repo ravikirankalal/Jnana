@@ -13,9 +13,9 @@ impl Workspace {
     pub(super) fn render_rail(&self, cx: &mut Context<Self>) -> AnyElement {
         let theme = cx.theme().clone();
         let shown = self.shown_sidebar_view(cx);
-        // With the panel hidden (⌘B), the rail's top keeps the connection's
-        // engine mark, its state dot overlapping (decision 15); a click
-        // opens the header as a popover.
+        // With the panel hidden (⌘B), the rail keeps the connection's engine
+        // mark under Jnana's, its state dot overlapping (decision 15); a
+        // click opens the header as a popover.
         let connection_mark = if self.show_sidebar { None } else { self.render_rail_connection(cx) };
         // Phase 21 (decision 12): 18px icons in 36px buttons, on the rail's
         // centre line.
@@ -26,30 +26,10 @@ impl Workspace {
                 .shortcut(action, None)
                 .on_click(cx.listener(move |this, _, _, cx| this.rail_click(view, cx)))
         };
-        // About Jnana at the rail's foot (decision 13): the bare brand glyph
-        // at 24px in a 36px button, its rows muted at rest and ink on
-        // hover, the blue strip always lapis.
-        let about_ink = if self.about_hovered { theme.foreground } else { theme.muted_foreground };
-        let about = div()
-            .id("rail-about-hover")
-            .flex_none()
-            .mb(px(12.))
-            .on_hover(cx.listener(|this, hovered: &bool, _, cx| {
-                if this.about_hovered != *hovered {
-                    this.about_hovered = *hovered;
-                    cx.notify();
-                }
-            }))
-            .child(
-                Button::new("brand-mark")
-                    .ghost()
-                    .w(jnana_ui::RAIL_BUTTON)
-                    .h(jnana_ui::RAIL_BUTTON)
-                    .accessibility_label("About Jnana")
-                    .tooltip("About Jnana")
-                    .child(jnana_ui::BrandMark::new("brand-mark-glyph", px(24.)).ink(about_ink))
-                    .on_click(|_, window, cx| crate::preferences::open_about(window, cx)),
-            );
+        // About Jnana first in the rail (board "rail-mark", Top): the brand
+        // glyph at 28px, every line as wide as a row gap, full strength.
+        let mark = jnana_ui::BrandMark::new("brand-mark-glyph", px(28.)).lines(jnana_ui::MarkLines::Wide);
+        let about = IconButton::brand_in_rail("brand-mark", "About Jnana", mark).on_click(|_, window, cx| crate::preferences::open_about(window, cx));
         v_flex()
             .id("sidebar-rail")
             .test_support()
@@ -62,6 +42,7 @@ impl Workspace {
             .bg(theme.sidebar)
             .border_r_1()
             .border_color(theme.border)
+            .child(about)
             .children(connection_mark)
             .child(button("rail-connections", AppIcon::Connections, "Connections", SidebarView::Connections, Box::new(ShowConnectionsView)))
             .child(button("rail-database", AppIcon::Database, "Database", SidebarView::Database, Box::new(ShowDatabaseView)))
@@ -80,8 +61,6 @@ impl Workspace {
                         .on_click(cx.listener(|this, _, _, cx| this.rail_click(SidebarView::Agent, cx))),
                 )
             })
-            .child(div().flex_1())
-            .child(about)
             .into_any_element()
     }
 

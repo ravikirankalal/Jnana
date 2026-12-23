@@ -13,7 +13,7 @@ use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
 use crate::common::*;
-use gpui_kit::test::TestQueryExt as _;
+use gpui_kit::test::{TestQueryExt as _, TestWindowExt as _};
 use gpui_kit::{AppContext as _, TestAppContext};
 use jnana::update::{self, Setup};
 use jnana::workspace::Workspace;
@@ -33,6 +33,8 @@ struct Fake {
     files: Mutex<HashMap<String, Vec<u8>>>,
     checks: AtomicUsize,
     fail_copy: AtomicBool,
+    /// The zip's fetch dies part way.
+    drop_zip: AtomicBool,
     opened: Mutex<Vec<PathBuf>>,
 }
 
@@ -53,6 +55,9 @@ impl System for Fake {
         } else {
             url
         };
+        if key.ends_with(".zip") && self.drop_zip.load(Ordering::SeqCst) {
+            return Err(io::Error::other("/usr/bin/curl: curl: (56) Recv failure: Connection reset by peer"));
+        }
         let files = self.files.lock().unwrap();
         let bytes = files.get(key).ok_or_else(|| io::Error::other("curl: (6) Could not resolve host"))?;
         fs::write(dest, bytes)
@@ -309,6 +314,82 @@ fn a_failed_install_says_so_and_jnana_stays(cx: &mut TestAppContext) {
     about(&ui, cx);
     assert!(says(&ui, cx, "0.1.0-alpha.18 wasn't installed"));
     assert!(there(&ui, cx, "prefs-update-restart"), "it can be tried again");
+}
+
+/// The download shows where "Update ready" will: its share of the size the
+/// release lists as the file grows, then that it is being checked.
+#[gpui_kit::test]
+fn a_download_shows_how_far_it_is_and_then_that_it_is_checked(cx: &mut TestAppContext) {
+    let ui = boot(cx);
+    let rig = Rig::new(false);
+    let checking = cx.update(|cx| {
+        update::configure_for_test(rig.setup(), cx);
+        update::updater(cx).update(cx, |u, cx| u.hold_download_for_test(Version::parse(NEW).unwrap(), Some(42_700_000), cx))
+    });
+    let dir = rig.folder.join("updates").join(NEW);
+    fs::create_dir_all(&dir).unwrap();
+    let arrive = |cx: &mut TestAppContext, bytes: usize| {
+        fs::write(dir.join("Jnana.zip"), vec![0; bytes]).unwrap();
+        cx.executor().advance_clock(Duration::from_millis(300));
+        cx.run_until_parked();
+    };
+    let named = |cx: &mut TestAppContext, id: &'static str| ui.look(cx, |w, _| w.find(id).label().map(str::to_string));
+    arrive(cx, 18_400_000);
+    assert_eq!(named(cx, "status-update").as_deref(), Some("Downloading 43%"));
+    assert_eq!(named(cx, "status-update-bar").as_deref(), Some("Downloading 43%"));
+    ui.click(cx, "status-update");
+    assert!(says(&ui, cx, "18.4 of 42.7 MB") && says(&ui, cx, "Nothing installs until you restart to update.") && says(&ui, cx, "What's new"));
+    assert!(there(&ui, cx, "update-progress-progress"));
+    arrive(cx, 42_700_000);
+    assert!(says(&ui, cx, "42.7 of 42.7 MB"), "the open popover follows");
+
+    checking.store(true, Ordering::SeqCst);
+    arrive(cx, 42_700_000);
+    assert_eq!(named(cx, "status-update").as_deref(), Some("Checking update"));
+    assert!(says(&ui, cx, "Its signature and contents, before it can be installed."));
+    about(&ui, cx);
+    assert!(says(&ui, cx, "Checking Jnana 0.1.0-alpha.18…") && says(&ui, cx, "Downloaded. Checking it before it can be installed."));
+    assert!(there(&ui, cx, "prefs-update-bar") && !there(&ui, cx, "prefs-update-check"));
+}
+
+#[gpui_kit::test]
+fn a_download_of_unknown_size_counts_what_arrived(cx: &mut TestAppContext) {
+    let ui = boot(cx);
+    let rig = Rig::new(false);
+    cx.update(|cx| {
+        update::configure_for_test(rig.setup(), cx);
+        update::updater(cx).update(cx, |u, cx| u.hold_download_for_test(Version::parse(NEW).unwrap(), None, cx));
+    });
+    let dir = rig.folder.join("updates").join(NEW);
+    fs::create_dir_all(&dir).unwrap();
+    fs::write(dir.join("Jnana.zip"), vec![0; 18_400_000]).unwrap();
+    cx.executor().advance_clock(Duration::from_millis(300));
+    cx.run_until_parked();
+    assert_eq!(ui.look(cx, |w, _| w.find("status-update").label().map(str::to_string)).as_deref(), Some("Downloading"));
+    about(&ui, cx);
+    assert!(says(&ui, cx, "Downloading Jnana 0.1.0-alpha.18…"));
+    assert!(says(&ui, cx, "18.4 MB so far. Nothing installs until you restart to update."));
+}
+
+#[gpui_kit::test]
+fn a_download_that_drops_says_so_and_can_be_tried_again(cx: &mut TestAppContext) {
+    let ui = boot(cx);
+    let rig = Rig::new(true);
+    rig.fake.drop_zip.store(true, Ordering::SeqCst);
+    rig.launch(&ui, cx, rig.setup());
+    assert_eq!(ui.look(cx, |w, _| w.find("status-update").label().map(str::to_string)).as_deref(), Some("Update failed"));
+    about(&ui, cx);
+    assert!(says(&ui, cx, "0.1.0-alpha.18 didn't download"));
+    close_preferences(&ui, cx);
+    ui.click(cx, "status-update");
+    assert!(says(&ui, cx, "0.1.0-alpha.18 didn't download"));
+    assert!(says(&ui, cx, "The connection was lost. You still have 0.1.0-alpha.17."));
+    rig.fake.drop_zip.store(false, Ordering::SeqCst);
+    ui.click(cx, "update-failed-primary");
+    assert!(!there(&ui, cx, "update-failed"));
+    assert_eq!(rig.checks(), 2);
+    ui.click(cx, "status-update");
+    assert!(says(&ui, cx, "Jnana 0.1.0-alpha.18 is ready"));
 }
 
 #[gpui_kit::test]

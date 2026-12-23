@@ -148,7 +148,7 @@ impl Workspace {
                     .when(!self.nav.can_go_forward(), |b| b.disabled_because("nothing to go forward to"))
                     .on_click(self.listener_for(ShellCommand::NavigateForward, cx)),
             );
-        // Phase 21 (decision 13): About Jnana moved to the rail's foot; the
+        // Phase 21 (decision 13): About Jnana moved to the rail; the
         // bar starts with the sidebar toggle after the window buttons.
         // Phase 21 (decision 1): one bar. The current connection's tabs sit
         // in the title bar, capped to the room that is really left between

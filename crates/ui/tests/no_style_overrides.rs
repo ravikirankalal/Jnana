@@ -120,6 +120,7 @@ const COMPONENTS: &[(&str, &[&str])] = &[
     ("FormField::new", &["suffix", "hint", "message", "error", "fix", "quiet_action", "child"]),
     ("ErrorNote::new", &["body", "fix", "quiet_action"]),
     ("ProgressBar::new", &["value"]),
+    ("MarkConstruction::new", &[]),
     // Board "bands-notes-segments": the hairline bands, the muted note and
     // the segmented choice.
     ("Band::header", &["filled", "tone", "child"]),

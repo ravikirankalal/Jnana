@@ -74,7 +74,7 @@ Documented tab-strip sizes (phase 6, decision 17; one bar since phase 21):
 - **One bar** (phase 21, canvas "Jnana phase 21: tabs"): the title bar holds the current connection's tabs (scratch, query, table and terminal; the Result history tab was removed in phase 23). There is no connection strip and no second documents strip.
   - The scratch tab is pinned first, its icon alone, with no × and a hairline after it; ⌘W there says "The scratch tab stays open." in the status bar. It is the only pinned tab (16 Dec): after it, query, file, table and terminal tabs share one list in the order they opened, a new tab going after the last whatever its kind, so terminals no longer sit at the right end.
   - "+" opens a query tab; its ▾ offers Terminal (⌃\`), Query (⌘T) and Table or view… (⌘⌥T).
-  - The left end: the window buttons, then the sidebar toggle and Back / Forward (About moved to the rail's foot in phase 21).
+  - The left end: the window buttons, then the sidebar toggle and Back / Forward (About moved to the rail in phase 21).
   - The right end (phase 21, board PL f2, f3): the tab count (faint, how many tabs the connection has), the tab list (a search field "Find a tab on {connection}", every tab with its kind icon and live mark, the front one checked, then Recently closed, what ⌘⇧T reopens) and ⋯ (one menu for the front tab of any kind: Rename tab… F2, Duplicate tab, Copy SQL, Close other tabs, Close tabs to the right, Close tab ⌘W; what doesn't apply is disabled), a hairline, then Table details and the Preferences gear (canvas 7.13). Split and Pop out are not built.
   - The switcher opens with a search field, "Switch connection…": typing keeps the matching connected rows and every matching saved connection (under Saved), the first match selected; ↑↓ move, ↵ switches, Esc closes.
   - Restore after restart (phase 21): the connections open at quit come back with their tabs and front tab, and the one that was current reconnects. This replaces 11f's "Jnana never reconnects by itself" for the current connection only: a Production connection, or one whose password Jnana doesn't keep, shows its tabs and waits for the header's Connect (which asks for the password); the other connections stay held until switched to. With Preferences › General › Reopen a connection's tabs off, launch shows the start view as before.
@@ -93,7 +93,7 @@ Documented tab-strip sizes (phase 6, decision 17; one bar since phase 21):
 - **Kind hues** (decision 10; `jnana_ui::TabKind::hue`, fixed accents `Accent::TabTerminal`, `TabQuery`, `TabTable`): the kind icon only. Terminal violet, Query and SQL file magenta, Table or view olive; scratch ink. A back tab's icon mixes 18 % toward `title_bar`.
 - **Identity colours** (phase 25, board `identity-colors`; fixed accents `Accent::You` and `Accent::Agent`, each used for nothing else): you are Emerald (dark `#5BD68B`, light `#1A7F43`), the agent is Violet (dark `#A58CFF`, light `#5B38C9`), at least 25° of hue apart. The agent's glyph is Lucide Sparkles (`AppIcon::Agent`). `Tone::Agent` derives from `Accent::Agent`, not from the theme's primary.
 - **The state slot** holds the tab's one mark: the spinner while it runs, else the pin (transaction or held session), else the unsaved dot, else the unseen-results dot. The kind icon never changes. An agent's terminal adds the bare violet sparkles after its kind icon.
-- **The rail** (decision 12): 44px (`RAIL_WIDTH`), 36px buttons (`RAIL_BUTTON`) holding 18px icons (`RAIL_ICON`), all on the centre line. About Jnana sits at its foot, 12px above the status bar: the brand glyph at 24px, rows `muted_foreground` at rest and `foreground` on hover, the strip always `primary`. With the panel hidden (⌘B) the rail's top shows the current connection's engine mark with its state dot over the corner; a click opens the connection header as a popover.
+- **The rail** (decision 12): 44px (`RAIL_WIDTH`), 36px buttons (`RAIL_BUTTON`) holding 18px icons (`RAIL_ICON`), all on the centre line. About Jnana is its first item (phase 28, board `rail-mark`): the brand glyph at 28px in ink and `primary`, every line as wide as a row gap, on the rail's own padding and gap; the rail's foot is empty. With the panel hidden (⌘B) the current connection's engine mark, its state dot over the corner, sits directly below it; a click opens the connection header as a popover.
 
 ## Icons
 
@@ -205,7 +205,8 @@ then comes back round. Nothing else moves.
 | Reduced motion | Show the static mark, not the animation (the SVG does this itself) |
 
 Where the mark is used (`jnana_ui::BrandMark`, theme ink and primary): the
-rail's foot, 24 px, opening About (phase 21; its rows muted at rest, ink on hover); the first-run
+top of the rail, 28 px, opening About (phase 28; there, and only there, every line is as wide as a
+row gap, where the brand drawing has thinner lines between faces); the first-run
 screen, 56 px above the heading; "No connection open", 36 px above the
 heading; Preferences › About, 48 px at the top. Not in empty query tabs,
 results, menus, dialogs or the status bar.
@@ -271,8 +272,8 @@ Sidebar workspace + document tabs (a "document workspace" shell).
   truncate their names; below 8 rem the strip scrolls and gets an overflow
   menu; narrow tabs show the close button only on the tab in front. Failed and
   lost read from the indicator's shape, with the words in the tooltip and the
-  sidebar and status bar. The brand mark heads the title bar's left end, above the
-  rail (it opens About); no search box: `⌘K` opens the palette, which also
+  sidebar and status bar. The brand mark heads the rail, under the title bar
+  (it opens About); no search box: `⌘K` opens the palette, which also
   lists the saved connections.
 * Each connection keeps its own query tabs and remembers which is in front;
   the query `+` and `Ctrl/⌘+T` add one to the connection in front, `Ctrl/⌘+W`

@@ -178,7 +178,7 @@ impl IconButton {
     }
 
     /// The rail button that holds the Jnana mark itself in place of an icon
-    /// (About Jnana, at the rail's foot): the same 36 px square.
+    /// (About Jnana, first in the rail): the same 36 px square.
     pub fn brand_in_rail(id: impl Into<SharedString>, label: impl Into<SharedString>, mark: BrandMark) -> Self {
         Self { mark: Some(mark), ..Self::in_rail(id, AppIcon::Brand, label) }
     }

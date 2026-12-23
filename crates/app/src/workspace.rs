@@ -388,8 +388,6 @@ pub struct Workspace {
     /// Where each of `closed_tabs` stood in its bar (after the scratch
     /// tab, 0-based): ⌘⇧T puts it back there (board TB).
     closed_at: Vec<usize>,
-    /// The pointer is on About Jnana at the rail's foot (its rows go ink).
-    about_hovered: bool,
     /// The header open as a popover from the rail (panel hidden, decision 15).
     rail_header_open: bool,
     /// Each connection's state and how long it has lasted, for the tabs,
@@ -691,7 +689,14 @@ impl Workspace {
         // A ready update shows in the status bar; Preferences asks to
         // restart into it.
         let updater = crate::update::updater(cx);
-        subscriptions.push(cx.observe(&updater, |_, _, cx| cx.notify()));
+        subscriptions.push(cx.observe(&updater, |this, _, cx| {
+            // With its item gone (a failed check, say), the popover is not
+            // open either: a flag left set would hold agents' actions back.
+            if !Self::has_update_item(cx) {
+                this.update_popover = false;
+            }
+            cx.notify();
+        }));
         subscriptions.push(cx.subscribe_in(&updater, window, |this, _, _: &crate::update::RestartRequested, window, cx| {
             this.restart_to_update(window, cx)
         }));
@@ -748,7 +753,6 @@ impl Workspace {
             switcher_trigger: cx.focus_handle(),
             closed_tabs: Vec::new(),
             closed_at: Vec::new(),
-            about_hovered: false,
             rail_header_open: false,
             sessions: Default::default(),
             applied: HashMap::new(),

@@ -7,8 +7,8 @@
 //! At rest it is two SVG layers, the ink rows and the lit part (the paths of
 //! `brand/logo/jnana-mark.svg`, `assets/brand/`), each rasterized by GPUI at
 //! twice the size and tinted. `BrandMark::loading` draws it as vector paths
-//! instead, so the lit part can travel around the cube along the middle row,
-//! one turn per two seconds. Repeating animations render their start state when
+//! instead (the wide-lined drawings from `mark_travel.rs`), so the lit part
+//! can travel around the cube along the middle row, one turn per two seconds. Repeating animations render their start state when
 //! the platform asks for reduced motion, and the start state is the mark at
 //! rest.
 //!
@@ -147,8 +147,8 @@ fn paint_mark(origin: gpui_kit::Point<Pixels>, h: f32, tail: f32, ink: Hsla, lit
 }
 
 /// How wide the mark's lines are at rest. The brand's drawing has thinner
-/// lines where the faces meet than between the rows; the other makes every
-/// line alike, and is a proposal (board "rail-mark").
+/// lines where the faces meet than between the rows; the others make every
+/// line alike (board "rail-mark").
 #[derive(Clone, Copy, PartialEq, Eq, Debug, Default)]
 pub enum MarkLines {
     /// The brand file's drawing.
@@ -156,6 +156,9 @@ pub enum MarkLines {
     Brand,
     /// Every line as wide as the gap between rows; the top face gives up the room.
     Wide,
+    /// Every line alike and the three faces equal: the lines sit centred on
+    /// the cube's edges, and the rows give up the room.
+    Even,
 }
 
 impl MarkLines {
@@ -164,6 +167,7 @@ impl MarkLines {
         match self {
             Self::Brand => ("brand/mark-ink.svg", "brand/mark-lit.svg"),
             Self::Wide => ("brand/mark-wide-ink.svg", "brand/mark-wide-lit.svg"),
+            Self::Even => ("brand/mark-even-ink.svg", "brand/mark-even-lit.svg"),
         }
     }
 }
@@ -176,11 +180,42 @@ pub struct BrandMark {
     loading: bool,
     ink: Option<Hsla>,
     lines: MarkLines,
+    held: Option<f32>,
 }
+
+/// A wide-lined drawing painted as paths, `turn` of the way round.
+fn travelling(lines: MarkLines, turn: f32, ink: Hsla, lit: Hsla) -> impl IntoElement {
+    canvas(
+        |_, _, _| (),
+        move |bounds, _, window, _| {
+            let scale = f32::from(bounds.size.height) / 208.;
+            for (face, is_lit) in crate::mark_faces(lines, turn) {
+                let points: Vec<_> =
+                    face.iter().map(|&(x, y)| point(bounds.origin.x + px((x - 37.933) * scale), bounds.origin.y + px((y - 24.) * scale))).collect();
+                let mut path = PathBuilder::fill();
+                path.add_polygon(&points, true);
+                if let Ok(path) = path.build() {
+                    window.paint_path(path, if is_lit { lit } else { ink });
+                }
+            }
+        },
+    )
+    .size_full()
+}
+
+/// How often the running mark in the rail redraws.
+const RUNNING_FPS: f32 = 30.;
 
 impl BrandMark {
     pub fn new(id: impl Into<ElementId>, height: Pixels) -> Self {
-        Self { id: id.into(), height, loading: false, ink: None, lines: MarkLines::Brand }
+        Self { id: id.into(), height, loading: false, ink: None, lines: MarkLines::Brand, held: None }
+    }
+
+    /// The animation stopped `turn` of the way round (0 is rest), for a
+    /// still picture of it. Wide-lined drawings only.
+    pub fn held(mut self, turn: f32) -> Self {
+        self.held = Some(turn);
+        self
     }
 
     /// The width of its lines at rest (the animation is always the brand's).
@@ -189,9 +224,8 @@ impl BrandMark {
         self
     }
 
-    /// The rows' colour instead of `foreground` (phase 21, decision 13:
-    /// muted at rest at the rail's foot, ink on hover). The blue strip stays
-    /// full lapis.
+    /// The rows' colour instead of `foreground` (a muted mark). The blue
+    /// strip stays full lapis.
     pub fn ink(mut self, ink: Hsla) -> Self {
         self.ink = Some(ink);
         self
@@ -226,6 +260,16 @@ impl RenderOnce for BrandMark {
             .h(h)
             .child(edge("left").left_0())
             .child(edge("right").right_0());
+        let lines = self.lines;
+        if let Some(turn) = self.held.filter(|_| lines != MarkLines::Brand) {
+            return frame.child(travelling(lines, turn, ink, lit)).into_any_element();
+        }
+        if self.loading && lines != MarkLines::Brand {
+            // Fewer frames than the screen's: it runs as long as a query does.
+            let animation = Animation::new(LOADING_TURN).repeat().with_max_fps(RUNNING_FPS);
+            let turning = div().size_full().with_animation(id, animation, move |el, t| el.child(travelling(lines, t, ink, lit)));
+            return frame.child(turning).into_any_element();
+        }
         if self.loading {
             let turning = div().size_full().with_animation(id, Animation::new(LOADING_TURN).repeat(), move |el, t| {
                 el.child(Self::canvas(h, REST + 4.0 * t, ink, lit))
@@ -300,6 +344,110 @@ mod tests {
         widths
     }
 
+    /// The top face's edge, the side rows' slope and the side faces' height,
+    /// in a drawing's own units (the ink file lists the top face first, and
+    /// its last three rows on the left hold the block's two ends).
+    fn faces_measure(lines: MarkLines) -> (f32, f32, f32) {
+        use gpui_kit::AssetSource as _;
+        let bytes = crate::JnanaAssets.load(lines.assets().0).expect("loads").expect("there");
+        let faces: Vec<Vec<Pt>> = std::str::from_utf8(&bytes)
+            .expect("text")
+            .split(" d=\"")
+            .skip(1)
+            .map(|d| {
+                let d = d.split('"').next().expect("closed").trim_end_matches('Z');
+                let numbers: Vec<f32> = d.split(['M', 'L', ' ']).filter_map(|n| n.parse().ok()).collect();
+                numbers.chunks(2).map(|p| (p[0], p[1])).collect()
+            })
+            .collect();
+        let length = |a: Pt, b: Pt| (b.0 - a.0).hypot(b.1 - a.1);
+        let left: Vec<&Vec<Pt>> = faces[1..].iter().filter(|f| f[0].0 < 128.).collect();
+        let row = length(faces[1][0], faces[1][1]);
+        let ys = || left.iter().flat_map(|f| f.iter().filter(|p| p.0 < 41.).map(|p| p.1));
+        let height = ys().fold(f32::MIN, f32::max) - ys().fold(f32::MAX, f32::min);
+        (length(faces[0][0], faces[0][1]), row, height)
+    }
+
+    /// The wide lines take their room from the top face alone, so it comes
+    /// out shorter than the sides; the even drawing makes all three alike.
+    #[test]
+    fn only_the_even_drawing_has_three_equal_faces() {
+        for lines in [MarkLines::Brand, MarkLines::Wide, MarkLines::Even] {
+            let (top, row, height) = faces_measure(lines);
+            eprintln!("{lines:?}: top edge {top:.2}, row slope {row:.2}, side height {height:.2}");
+        }
+        let (top, row, height) = faces_measure(MarkLines::Even);
+        assert!((top - row).abs() < 0.02 && (top - height).abs() < 0.02, "{top} {row} {height}");
+        let (top, _, height) = faces_measure(MarkLines::Wide);
+        assert!(height - top > 5., "{top} {height}");
+        let widths = line_widths(<[_; 2]>::from(MarkLines::Even.assets()));
+        assert_eq!(widths.len(), 12, "{widths:?}");
+        assert!(widths.iter().all(|w| (w - 10.5).abs() < 0.02), "{widths:?}");
+    }
+
+    /// The two upright lines in the found part (the split, and the front
+    /// edge) are one width in the drawing, and at the rail's size at 2x (48
+    /// device pixels wide) they cover the same pixels in the same shares.
+    #[gpui_kit::test]
+    fn the_two_upright_gaps_in_the_found_part_render_alike(cx: &mut gpui_kit::TestAppContext) {
+        use gpui_kit::AssetSource as _;
+        for lines in [MarkLines::Wide, MarkLines::Even] {
+            // Ink and lit together: what is left uncovered is the gap.
+            let layers = <[_; 2]>::from(lines.assets()).map(|path| {
+                let bytes = crate::JnanaAssets.load(path).expect("loads").expect("there");
+                // gpui rasterizes at twice the device size and samples it down.
+                let scale = 96. / (2. * 180.133);
+                cx.update(|cx| cx.svg_renderer().render_single_frame(&bytes, scale)).expect("rasterizes")
+            });
+            let width = i32::from(layers[0].size(0).width) as usize;
+            assert_eq!(width, 96, "{lines:?}");
+            let alpha = |x: usize, y: usize| layers.iter().map(|l| l.as_bytes(0).expect("a frame")[(y * width + x) * 4 + 3] as u32).sum::<u32>().min(255);
+            // How much of each of the 48 device pixels is gap, across a row
+            // of the raster where both lines run between two faces.
+            let gap = |columns: std::ops::Range<usize>, y: usize| {
+                columns.map(|px| 1. - (alpha(px * 2, y) + alpha(px * 2 + 1, y) + alpha(px * 2, y + 1) + alpha(px * 2 + 1, y + 1)) as f32 / 1020.).collect::<Vec<_>>()
+            };
+            // Unit (x, y) to the raster: the split at x 82.97, the front at 128.
+            let row = |y: f32| ((y - 24.) * 96. / 180.133) as usize / 2 * 2;
+            let split = gap(9..16, row(152.));
+            let front = gap(21..28, row(178.));
+            let covered = |g: &[f32]| g.iter().sum::<f32>();
+            eprintln!("{lines:?}: split {split:?} = {:.2} px; front {front:?} = {:.2} px", covered(&split), covered(&front));
+            assert!((covered(&split) - covered(&front)).abs() < 0.05, "{lines:?}");
+            assert!(split.iter().zip(&front).all(|(a, b)| (a - b).abs() < 0.05), "{lines:?}: {split:?} {front:?}");
+        }
+    }
+
+    /// What the animation paints starts as the drawing at rest, face for
+    /// face, and half a turn later the lit part is behind the cube.
+    #[test]
+    fn the_running_mark_starts_as_the_resting_one() {
+        use gpui_kit::AssetSource as _;
+        for lines in [MarkLines::Wide, MarkLines::Even] {
+            let (ink, lit) = lines.assets();
+            for (path, is_lit) in [(ink, false), (lit, true)] {
+                let bytes = crate::JnanaAssets.load(path).expect("loads").expect("there");
+                let painted: Vec<_> = crate::mark_faces(lines, 0.).into_iter().filter(|f| f.1 == is_lit).map(|f| f.0).collect();
+                let drawn: Vec<Vec<Pt>> = std::str::from_utf8(&bytes)
+                    .expect("text")
+                    .split(" d=\"")
+                    .skip(1)
+                    .map(|d| {
+                        let d = d.split('"').next().expect("closed").trim_end_matches('Z');
+                        let numbers: Vec<f32> = d.split(['M', 'L', ' ']).filter_map(|n| n.parse().ok()).collect();
+                        numbers.chunks(2).map(|p| (p[0], p[1])).collect()
+                    })
+                    .collect();
+                assert_eq!(painted.len(), drawn.len(), "{lines:?}");
+                for face in drawn {
+                    let same = |other: &Vec<Pt>| face.iter().all(|p| other.iter().any(|q| (p.0 - q.0).abs() < 0.05 && (p.1 - q.1).abs() < 0.05));
+                    assert!(painted.iter().any(same), "{lines:?}: {face:?} not painted");
+                }
+            }
+            assert!(crate::mark_faces(lines, 0.5).iter().all(|f| !f.1), "{lines:?}: behind the cube");
+        }
+    }
+
     /// The brand drawing has two line widths; the proposal has one. The
     /// eight lines are twelve straight segments: two under the top face, the
     /// front edge in three, the split, and six of row gap (the split halves
@@ -351,7 +499,7 @@ mod tests {
         assert_eq!(layers, brand_sorted);
 
         // And GPUI's rasterizer draws them, partly covering pixels on the edges.
-        for path in [MarkLines::Brand, MarkLines::Wide].into_iter().flat_map(|l| <[_; 2]>::from(l.assets())) {
+        for path in [MarkLines::Brand, MarkLines::Wide, MarkLines::Even].into_iter().flat_map(|l| <[_; 2]>::from(l.assets())) {
             let bytes = crate::JnanaAssets.load(path).expect("loads").expect("there");
             let drawn = cx.update(|cx| cx.svg_renderer().render_single_frame(&bytes, 0.25)).expect("the asset rasterizes");
             let alpha: Vec<u8> = drawn.as_bytes(0).expect("a frame").iter().skip(3).step_by(4).copied().collect();

@@ -41,7 +41,7 @@ use crate::{Board, EntryPoint};
 const OPENS: &[EntryPoint] = &[
     EntryPoint { place: "the status bar's right end: Update ready (only once a download passed its checks)", opens: "the popover: What's new, Restart to update, Later", new: true },
     EntryPoint { place: "Preferences (⌘; or ⌘,) > About", opens: "the Updates group: the state of the last check, Check now, and the automatic-check switch", new: true },
-    EntryPoint { place: "the rail's foot: About Jnana", opens: "Preferences > About, where the Updates group now is", new: false },
+    EntryPoint { place: "the rail's top: About Jnana", opens: "Preferences > About, where the Updates group now is", new: false },
     EntryPoint { place: "the palette: Check for updates", opens: "Preferences > About and checks at once (no shortcut; no new key)", new: true },
     EntryPoint { place: "the palette: Preferences…, then About", opens: "the same group", new: false },
     EntryPoint { place: "an app menu", opens: "nothing: Jnana sets no menus, so none is added", new: false },
