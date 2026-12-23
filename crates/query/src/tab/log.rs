@@ -15,19 +15,21 @@
 use std::cell::RefCell;
 use std::collections::{BTreeMap, HashMap, HashSet, VecDeque};
 use std::rc::Rc;
+use std::time::Instant;
 
 use gpui_kit::{App, Context, EntityId, FocusHandle, ScrollHandle, Subscription};
 use jnana_activity::groups::Own;
 use jnana_connections::{LogEvent, StatementLog};
-use jnana_db::{ActivityEntry, Origin, TxnId};
+use jnana_db::{ActivityEntry, Engine, Origin, TxnId};
 use jnana_terminal::grid_host::MountedGrid;
+use jnana_ui::sql_hl::Styles;
 use jnana_ui::system::TxnEnding;
 
 use super::not_sent::NotSentRow;
 use super::{OutputBody, QueryTab};
 
 /// Statements a tab's Activity keeps.
-const KEPT_ENTRIES: usize = 500;
+pub(super) const KEPT_ENTRIES: usize = 500;
 /// Results whose rows are kept (older blocks keep their words).
 const KEPT_RESULTS: usize = 50;
 /// Rows kept of each result.
@@ -120,6 +122,18 @@ pub(super) struct TabLog {
     /// A block was scrolled to on purpose: this frame doesn't pull the view
     /// back to the foot.
     pub(super) aimed: bool,
+    /// Blocks built at least once, so their height is a real one.
+    pub(super) measured: HashSet<Key>,
+    /// Each statement's colours and whether it only reads, made once per
+    /// text, engine and theme (the first field is the theme's).
+    pub(super) styles: RefCell<(usize, HashMap<(Engine, String), (Rc<Styles>, bool)>)>,
+    /// Grids made since the tab opened: a second look makes none.
+    pub(super) mounts: usize,
+    /// When Activity was last brought forward, until its frame is drawn
+    /// (`JNANA_TIMING`).
+    pub(super) switched: Option<Instant>,
+    /// When Activity last drew (`JNANA_TIMING`).
+    pub(super) drew_at: Option<Instant>,
     pub(super) find: Option<super::log_ui::Find>,
     pub(super) endings: TxnEndings,
     pub(super) _subscription: Option<Subscription>,
@@ -157,6 +171,11 @@ impl TabLog {
             items: Vec::new(),
             seen: Default::default(),
             aimed: false,
+            measured: HashSet::new(),
+            styles: Default::default(),
+            mounts: 0,
+            switched: None,
+            drew_at: None,
             find: None,
             endings: Default::default(),
             _subscription: subscription,
@@ -171,6 +190,8 @@ impl TabLog {
         self.past.clear();
         self.items.clear();
         self.seen.borrow_mut().clear();
+        self.measured.clear();
+        self.styles.borrow_mut().1.clear();
         self.selected = None;
     }
 

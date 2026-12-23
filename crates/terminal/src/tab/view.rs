@@ -44,8 +44,7 @@ use std::sync::Arc;
 use gpui_kit::base::{TestSupportExt as _, TestTextExt as _};
 use gpui_kit::component::button::{Button, ButtonCustomVariant, ButtonVariants as _};
 use gpui_kit::component::checkbox::Checkbox;
-use gpui_kit::component::highlighter::SyntaxHighlighter;
-use gpui_kit::component::input::{Editor, Input, Rope};
+use gpui_kit::component::input::{Editor, Input};
 use gpui_kit::component::menu::{PopupMenu, PopupMenuItem};
 use gpui_kit::component::{ActiveTheme as _, Disableable as _, Icon, Sizable as _, Theme, h_flex, v_flex};
 use gpui_kit::{
@@ -247,10 +246,9 @@ fn binary_by_look(kind: SpanKind, value: &str) -> SpanKind {
 /// meaning "waits on you"). A query tab's Activity draws its statements in
 /// the same.
 pub fn statement_styles(sql: &str, engine: jnana_db::Engine, theme: &Theme) -> Vec<(Range<usize>, HighlightStyle)> {
-    let rope = Rope::from(sql);
-    let mut highlighter = SyntaxHighlighter::new("sql");
-    highlighter.update(None, &rope, None);
-    let base = highlighter.styles(&(0..sql.len()), &*theme.highlight_theme);
+    // The one highlighter kept for the whole app: compiling the grammar's
+    // query each time is the slow part.
+    let base = jnana_ui::sql_hl::highlight_with(sql, &*theme.highlight_theme);
     // QA Run 5 C8/C10: a COMMIT or ROLLBACK without its BEGIN in the same
     // text (a joined end after Autocommit off) is a keyword too, drawn as
     // the grammar draws one after a BEGIN.

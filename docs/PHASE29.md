@@ -67,10 +67,13 @@ all"; the agent's block; ⌘F; a long log's speed and scrolling.
 
 ## A long log
 
-Blocks more than a viewport out of view are spacers of the height they had,
-and a grid is made only for a drawn block, two a frame at most, with its box
-held until then. The spacer rule and the follow rule are the Terminal's own,
-shared (`ui/src/system/rows/long_log.rs`). Activity follows new blocks only
-when already at its foot; a run the user starts brings it there, as their ↵
-does in a Terminal. The first draw of a long log still lays out every block
-once, as the Terminal's does.
+Blocks more than a viewport out of view are spacers of the height they had. A
+grid is made only for a drawn block: at once if it is on screen, else two a
+frame with its box held. Grids and statement colours are kept across tab
+switches. A first look builds the newest 16 blocks and measures the older
+ones eight a frame. `JNANA_TIMING=1` logs the switch and slow frames.
+
+The spacer rule and the follow rule are the Terminal's own, shared
+(`ui/src/system/rows/long_log.rs`). Activity follows new blocks only when
+already at its foot; a run the user starts brings it there, as their ↵ does in
+a Terminal.

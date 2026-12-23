@@ -2249,6 +2249,36 @@ mod query_results {
         assert!(max + offset <= gpui_kit::px(2.), "at the foot: {offset:?} of {max:?}");
     }
 
+    /// Switching to Activity: the newest entries and their grids are there
+    /// in the first frame, and a second switch makes no grid and no colours
+    /// again.
+    #[gpui_kit::test]
+    fn a_second_switch_to_activity_makes_nothing_new(cx: &mut TestAppContext) {
+        let (tab, mut vcx) = file_tab(cx);
+        let seqs: Vec<u64> = (0..40).map(|_| logged(&tab, &mut vcx)).collect();
+        let last = seqs[39];
+        tab.update_in(&mut vcx, |t, window, cx| {
+            for seq in &seqs {
+                let rows = crate::tab::log::KeptResult { columns: vec![jnana_db::Column::new("id", "int4")], cells: vec![Some("1".into())], total: 1 };
+                t.log.results.insert(*seq, rows);
+            }
+            t.show_activity(window, cx);
+        });
+        vcx.update(|window, cx| window.render_frame(cx));
+        assert!(tab.read_with(&vcx, |t, _| t.log.grids.contains_key(&last)), "the newest grid is made with the first frame");
+        for _ in 0..8 {
+            settle(&tab, &mut vcx);
+        }
+        let made = tab.read_with(&vcx, |t, _| (t.log.mounts, t.log.styles.borrow().1.len()));
+
+        tab.update_in(&mut vcx, |t, window, cx| t.toggle_activity(window, cx));
+        settle(&tab, &mut vcx);
+        assert!(!tab.read_with(&vcx, |t, _| t.activity_front()));
+        tab.update_in(&mut vcx, |t, window, cx| t.toggle_activity(window, cx));
+        settle(&tab, &mut vcx);
+        assert_eq!(tab.read_with(&vcx, |t, _| (t.log.mounts, t.log.styles.borrow().1.len())), made);
+    }
+
     /// Nothing reached the server, so nothing may be read as a run: the
     /// tab says it in its own Activity instead, and opens it (phase 23).
     #[gpui_kit::test]

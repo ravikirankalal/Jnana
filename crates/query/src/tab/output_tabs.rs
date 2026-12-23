@@ -17,6 +17,9 @@ impl QueryTab {
 
     /// Brings Activity forward, unfolding a hidden panel; the keyboard stays.
     pub(super) fn front_activity(&mut self, cx: &mut Context<Self>) {
+        if !self.activity_front || self.panel == PanelSize::Collapsed {
+            self.log.switched = Some(std::time::Instant::now());
+        }
         self.activity_front = true;
         self.output_kind = OutputKind::Results;
         if self.panel == PanelSize::Collapsed {
