@@ -1,10 +1,11 @@
-//! Drawing the results controls: the Edit toggle, the edit strip, a table
-//! tab's query block (the library's `QueryBar`), a query tab's pills bar over
-//! the grid, and the "+ Add row" and paging line under it.
+//! Drawing the results controls: the Edit toggle, a table tab's query block
+//! (the library's `QueryBar`), a query tab's pills bar over the grid, and the
+//! paging line under it.
 //!
-//! Not here: the filter popover's own rows (`filter_panel`), the Views and
-//! column menus (`views_ui`, `column_menu`), the agent's note (`agent`), and
-//! what the controls do when clicked (the parent, `edit`, `paging`).
+//! Not here: the edit strip and band (`edit_view`), the filter popover's own
+//! rows (`filter_panel`), the Views and column menus (`views_ui`,
+//! `column_menu`), the agent's note (`agent`), and what the controls do when
+//! clicked (the parent, `paging`).
 
 use super::*;
 use jnana_ui::system::QueryBar;
@@ -57,42 +58,16 @@ impl ResultsControls {
         )
     }
 
-    /// The edit strip and, in a query tab, its pills bar, over the grid.
+    /// The edit strip with its lines and, in a query tab, the pills bar,
+    /// over the grid.
     pub fn render_above(&mut self, cx: &mut Context<Self>) -> AnyElement {
         v_flex()
             .flex_none()
             .w_full()
-            .children(self.render_strip(cx))
+            .children(self.render_edits(cx))
             .children(self.render_bar(cx))
             .children(self.render_column_menu())
             .into_any_element()
-    }
-
-    fn render_strip(&self, cx: &mut Context<Self>) -> Option<AnyElement> {
-        if !self.editing {
-            return None;
-        }
-        let target = self.table.as_ref()?.target.clone();
-        let changes = self.pending_changes(cx);
-        let me = cx.entity().downgrade();
-        let (discard, review, done) = (me.clone(), me.clone(), me);
-        Some(
-            edit::render_strip(
-                &target,
-                changes,
-                move |_, cx| {
-                    _ = discard.update(cx, |this, cx| this.discard(cx));
-                },
-                move |window, cx| {
-                    _ = review.update(cx, |this, cx| this.review(window, cx));
-                },
-                move |window, cx| {
-                    _ = done.update(cx, |this, cx| this.done(window, cx));
-                },
-                cx,
-            )
-            .into_any_element(),
-        )
     }
 
     /// A table tab's query block, above its output tabs: `None` in a query
@@ -301,22 +276,10 @@ impl ResultsControls {
         row.into_any_element()
     }
 
-    /// "+ Add row" under the rows in edit mode, then the line under the
-    /// results, which is there whenever a grid is, or the tab has something
-    /// for it: `took` (how long the run took) and `end` (its commands).
+    /// The line under the results, which is there whenever a grid is, or the
+    /// tab has something for it: `took` (how long the run took) and `end`
+    /// (its commands).
     pub fn render_below(&mut self, took: Option<SharedString>, end: Option<AnyElement>, cx: &mut Context<Self>) -> AnyElement {
-        let add_row = self.editing.then(|| {
-            h_flex()
-                .flex_none()
-                .h(rems(2.1333))
-                // Lines up with the first data column, past the row numbers and checkboxes.
-                .pl(rems(4.6667))
-                .items_center()
-                .child(
-                    jnana_ui::IconButton::labelled("add-row", AppIcon::Add, "Add row")
-                        .on_click(cx.listener(|this, _, window, cx| this.add_row(window, cx))),
-                )
-        });
         // No grid (a load that failed, was refused or waits): no count and
         // nothing to load more of; the line keeps only its end (QA 7).
         let has_grid = self.grid().is_some();
@@ -381,6 +344,6 @@ impl ResultsControls {
             BottomLine::new().count(count).hint(hint).paging(paging).end(end)
         });
         let note = self.render_agent_note(cx);
-        v_flex().flex_none().w_full().children(note).children(add_row).children(paging).into_any_element()
+        v_flex().flex_none().w_full().children(note).children(paging).into_any_element()
     }
 }

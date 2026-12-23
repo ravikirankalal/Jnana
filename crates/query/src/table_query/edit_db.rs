@@ -1,10 +1,10 @@
-//! The journal's way to the database: the four calls an edit transaction
-//! takes ([`EditDb`], a session in the app, a stand-in in tests) and what each
+//! The journal's way to the database: the calls an edit transaction takes
+//! ([`EditDb`], a session in the app, a stand-in in tests) and what each
 //! answer does to the journal ([`settle`]).
 //!
 //! Not here: the order of statements and what is kept (`journal`), building
-//! a step's plan from the grid and starting the task (`edit_mode`), the calls
-//! themselves (`jnana_db`).
+//! a step's plan from the grid and starting the task (`edit_driver`), the
+//! calls themselves (`jnana_db`).
 
 use std::future::Future;
 use std::pin::Pin;
@@ -24,6 +24,12 @@ pub(crate) trait EditDb: Send + Sync + 'static {
     fn run(&self, txn: TxnId, plan: EditPlan, savepoint: ActionId, tab: Option<u64>) -> Call<AppliedEdits>;
     fn commit(&self, txn: TxnId, tab: Option<u64>) -> Call<()>;
     fn roll_back(&self, txn: TxnId, tab: Option<u64>) -> Call<()>;
+    /// Cancels the edit statement running in `txn`; it then fails.
+    fn stop(&self, txn: TxnId) -> Call<()>;
+    /// Whether its futures need the database runtime (a stand-in's don't).
+    fn on_database_runtime(&self) -> bool {
+        true
+    }
 }
 
 /// The app's: the tab's own query connection.
@@ -49,6 +55,14 @@ impl EditDb for SessionDb {
         let session = self.0.clone();
         Box::pin(async move { session.roll_back_edits(txn, tab).await })
     }
+
+    fn stop(&self, txn: TxnId) -> Call<()> {
+        let session = self.0.clone();
+        Box::pin(async move {
+            session.stop_edits(txn).await;
+            Ok(())
+        })
+    }
 }
 
 /// What came back for the step in flight.
@@ -63,6 +77,7 @@ pub(crate) enum Reply {
 
 /// The key of each inserted row, from what was read back. `inserts`: the
 /// plan's inserts as (index among its changes, the row's number).
+#[cfg_attr(not(test), allow(dead_code))]
 pub(crate) fn inserted_keys(inserts: &[(usize, usize)], applied: &AppliedEdits) -> Vec<(usize, Option<Key>)> {
     inserts.iter().map(|&(change, new_id)| (new_id, applied.saved.iter().find(|s| s.change == change).and_then(|s| s.key.clone()))).collect()
 }
@@ -77,7 +92,7 @@ pub(crate) fn settle(journal: &mut Journal, reply: Reply) {
             let stop = |cause| Stop { cause, words: failure.error.clone() };
             match failure.kind {
                 // Nothing was sent: what is open stays.
-                EditFailureKind::NotRun => journal.not_sent(stop(StopCause::Refused)),
+                EditFailureKind::NotRun => journal.not_sent(stop(StopCause::NotSent)),
                 EditFailureKind::Refused => journal.failed(stop(StopCause::Refused)),
                 EditFailureKind::Deadlock => journal.failed(stop(StopCause::Deadlock)),
                 EditFailureKind::LockTimeout => journal.failed(stop(StopCause::LockTimeout)),
@@ -115,7 +130,7 @@ mod tests {
             (EditFailureKind::Refused, StopCause::Refused, ActionState::Failed),
             (EditFailureKind::Deadlock, StopCause::Deadlock, ActionState::NotRun),
             (EditFailureKind::ConnectionLost, StopCause::ConnectionLost, ActionState::NotRun),
-            (EditFailureKind::NotRun, StopCause::Refused, ActionState::NotRun),
+            (EditFailureKind::NotRun, StopCause::NotSent, ActionState::NotRun),
         ] {
             let mut j = journal_running();
             settle(&mut j, failure(kind));

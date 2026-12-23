@@ -65,8 +65,13 @@ impl QueryTab {
         if self.preconfirmed.as_ref().is_some_and(|(ix, _)| kind != RunKind::Numbered(*ix)) {
             self.preconfirmed = None;
         }
-        // Your own SQL ends edit mode; with pending changes the grid asks
-        // first, and runs this again once they are discarded.
+        // A table tab's rows are replaced by the run: open changes are never
+        // dropped silently (⌘0, Show table, Retry, an agent).
+        if kind == RunKind::Table && self.table.is_some() && !self.changes_ended_for_run(window, cx) {
+            return;
+        }
+        // Your own SQL ends edit mode; with open changes the grid asks
+        // first, and runs this again once they are ended.
         if kind != RunKind::Table {
             let tab = cx.entity().downgrade();
             let again = move |window: &mut Window, cx: &mut App| {

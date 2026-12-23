@@ -223,12 +223,7 @@ async fn run_tool(client: ClientId, tool: &str, args: &Value, t: &Target, cx: &m
     // The user's rule (16 Dec): no agent action starts while the user is
     // deciding (Preferences, any dialog, sheet or popover, a waiting
     // prompt). The call holds until they are done, then goes on.
-    // Waiting on an open Review isn't acting behind it: never held.
-    let hold = if tool == "table_review" && super::table_tools::review_open(client, args, t, cx) {
-        super::hold::Hold::Free
-    } else {
-        super::hold::hold(client, tool, args, t, cx).await
-    };
+    let hold = super::hold::hold(client, tool, args, t, cx).await;
     if let super::hold::Hold::Answer(answer) = hold {
         let mut result = Ok(answer);
         super::session_state::stamp(client, tool, args, &mut result, t, cx);

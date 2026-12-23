@@ -126,7 +126,7 @@ mod run_commands;
 mod tab_api;
 mod table_api;
 #[cfg(test)]
-mod saved_rows_tests;
+mod edit_tests;
 #[cfg(test)]
 mod ui_tests;
 #[cfg(any(test, feature = "test-support"))]
@@ -724,7 +724,7 @@ pub struct QueryTab {
     code_run_started: Option<std::time::Instant>,
     code_run_tick: Option<Task<()>>,
     /// The run waits for the user somewhere (a card in another tab,
-    /// Review): the strip says "Waiting for your OK", not "Running code".
+    /// a dialog): the strip says "Waiting for your OK", not "Running code".
     code_run_waiting: bool,
     /// The step an ended code run was on: the strip's Step chip keeps it
     /// until the agent's next step here.

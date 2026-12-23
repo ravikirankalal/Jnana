@@ -70,6 +70,17 @@ impl Workspace {
                 review = terminal.map(Review::Terminal);
             }
         }
+        // Values typed and kept after a rollback are in no transaction: they
+        // go with the tab.
+        for tab in &queries {
+            let t = tab.read(cx);
+            let (_, kept) = t.uncommitted_changes(cx);
+            if kept > 0 {
+                let changes = if kept == 1 { "1 change".to_string() } else { format!("{kept} changes") };
+                lines.push(format!("{changes} in {} haven\u{2019}t run: they are discarded.", t.title()));
+                review.get_or_insert_with(|| Review::Query(tab.clone()));
+            }
+        }
         for tab in queries.iter().filter(|q| q.read(cx).is_running()) {
             lines.push(format!("{} is running: it stops.", tab.read(cx).title()));
             review.get_or_insert_with(|| Review::Query(tab.clone()));

@@ -52,8 +52,8 @@ fn open_untitled(client: ClientId, args: &Value, t: &Target, cx: &mut AsyncApp) 
 }
 
 /// 17l `open_table`: the table's tab (as the sidebar opens it), held by the
-/// agent; table_query, table_read, table_mark and table_edit then work in
-/// it. Gate: the agent's access on the connection.
+/// agent; table_query, table_read and table_mark then work in it. Gate: the
+/// agent's access on the connection.
 pub(super) async fn open_table(client: ClientId, args: &Value, t: &Target, cx: &mut AsyncApp) -> Res {
     let table = str_arg(args, "table").map(str::trim).filter(|s| !s.is_empty()).ok_or_else(|| bad_args("table", "table is required: schema.name, or name"))?.to_string();
     let reason = str_arg(args, "reason").unwrap_or("").to_string();

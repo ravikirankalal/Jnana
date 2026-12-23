@@ -14,9 +14,51 @@ impl QueryTab {
         self.title.clone()
     }
 
-    /// Grid edits still waiting for Review and Apply.
+    /// Whether the grid holds changes that aren't committed.
     pub fn has_unapplied_edits(&self, cx: &App) -> bool {
         self.results_ui.read(cx).has_pending_changes(cx)
+    }
+
+    /// The grid's changes: run in its open transaction, and kept unrun.
+    pub fn uncommitted_changes(&self, cx: &App) -> (usize, usize) {
+        self.results_ui.read(cx).uncommitted_changes()
+    }
+
+    /// Calls `then` once no change is open, asking first what to do with
+    /// them (closing the tab). Keep editing drops it.
+    pub fn ask_before_closing(&mut self, then: impl FnOnce(&mut Window, &mut App) + 'static, window: &mut Window, cx: &mut Context<Self>) {
+        self.results_ui.update(cx, |c, cx| {
+            // Deferred: `then` may read this tab again.
+            c.confirm_leave(crate::table_query::Leaving::Tab, move |_, window, cx| window.defer(cx, then), window, cx)
+        });
+    }
+
+    /// Rolls back the grid's changes (quitting), then calls `then`.
+    pub fn roll_back_edits_then(&mut self, then: impl FnOnce(&mut Window, &mut App) + 'static, window: &mut Window, cx: &mut Context<Self>) {
+        self.results_ui.update(cx, |c, cx| c.roll_back_then(move |window, cx| window.defer(cx, then), window, cx));
+    }
+
+    /// Whether a run may replace the grid now: else the question is asked,
+    /// and the run is sent once the changes are ended.
+    pub(super) fn changes_ended_for_run(&mut self, window: &mut Window, cx: &mut Context<Self>) -> bool {
+        self.results_ui.update(cx, |c, cx| c.close_cell(cx));
+        if !self.has_unapplied_edits(cx) {
+            return true;
+        }
+        let tab = cx.entity().downgrade();
+        self.results_ui.update(cx, |c, cx| {
+            c.confirm_leave(
+                crate::table_query::Leaving::Query,
+                move |_, window, cx| {
+                    window.defer(cx, move |window, cx| {
+                        _ = tab.update(cx, |tab, cx| tab.start(RunKind::Table, window, cx));
+                    });
+                },
+                window,
+                cx,
+            )
+        });
+        false
     }
 
     /// Puts `text` into the editor at its cursor (replacing a selection) and
@@ -48,11 +90,11 @@ impl QueryTab {
     }
 
     /// Whether a statement of the tab is at its server now: a run, an
-    /// Explain, or reviewed edits being applied. Unlike [`Self::is_running`],
+    /// Explain, or a grid edit, COMMIT or ROLLBACK. Unlike [`Self::is_running`],
     /// a file run stopped between statements (its question waits for the
     /// user) is not, and neither is a run waiting for its connection.
     pub fn statement_in_flight(&self, cx: &App) -> bool {
-        self.running.is_some() || self.explain_run.is_some() || self.results_ui.read(cx).is_applying(cx)
+        self.running.is_some() || self.explain_run.is_some() || self.results_ui.read(cx).is_sending_edits()
     }
 
     /// Whether a run an **agent** started is going here now (phase 23): a

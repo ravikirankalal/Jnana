@@ -2,7 +2,7 @@
 //! Views button at the bar's start opens the table's last views, newest
 //! first; one shows again with a click, ⌥⌘[ and ⌥⌘] step back and forward.
 //! A view whose rows differ from the grid's runs the table query again
-//! (asking first when there are unsaved edits, as every change of the bar
+//! (asking first when there are open changes, as every change of the bar
 //! does); one that differs only in its columns changes them in place.
 //!
 //! What is recorded: a finished load of a new filter, sort or group goes to
@@ -143,7 +143,7 @@ impl ResultsControls {
     }
 
     /// Shows `view`: its columns in place when its rows are the grid's,
-    /// else the table query runs again (asking first over unsaved edits)
+    /// else the table query runs again (asking first over open changes)
     /// and its columns go on when the grid arrives.
     fn apply_view(&mut self, view: TableView, window: &mut Window, cx: &mut Context<Self>) {
         let same_rows = self.current_view(cx).is_some_and(|current| current.same_rows(&view));

@@ -539,10 +539,7 @@ mod tests {
         }])
         .unwrap_err();
         assert_eq!(err, BindError::NotANumber { column: "ID".into(), value: "1,5".into() });
-        assert_eq!(
-            err.message(),
-            "ID needs a number, so these changes weren’t applied. Fix the value in the grid and review again."
-        );
+        assert_eq!(err.message(), "ID needs a number.");
     }
 
     #[test]

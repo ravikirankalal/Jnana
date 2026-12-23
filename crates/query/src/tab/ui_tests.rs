@@ -1325,12 +1325,12 @@ fn the_agent_strip_gives_way_to_the_released_line(cx: &mut TestAppContext) {
 }
 
 // ---------------------------------------------------------------------------
-// Phase 14 QA: unsaved grid edits survive a re-query; the agent's view of them
+// Phase 14 QA: uncommitted grid edits survive a re-query; the agent's view of them
 // ---------------------------------------------------------------------------
 
 mod pending_edits {
     use super::*;
-    use crate::{PendingKind, ReviewResult};
+    use crate::PendingState;
     use crate::table_query::ResultsControls;
     use gpui_kit::AppContext as _;
 
@@ -1372,6 +1372,7 @@ mod pending_edits {
         tab.update_in(&mut vcx, |t, window, cx| t.replay_table_run(Engine::Postgres, events, window, cx));
         let controls = tab.read_with(&vcx, |t, _| t.results_controls().clone());
         controls.update_in(&mut vcx, |c, window, cx| {
+            c.set_edit_stand_in_for_test(&crate::table_query::StandInEdits::default());
             c.edit_for_test(vec!["id".into()], window, cx);
             c.set_not_null_for_test(vec!["email".into()]);
         });
@@ -1399,17 +1400,11 @@ mod pending_edits {
     }
 
     #[gpui_kit::test]
-    fn an_agent_edit_shows_in_rows_and_pending_changes_and_null_is_refused_for_not_null(cx: &mut TestAppContext) {
+    fn an_agent_reads_the_uncommitted_changes(cx: &mut TestAppContext) {
         let (_tab, controls, mut vcx) = editing(cx);
-        let cell = |column: &str, value: Option<&str>| crate::AgentEdits {
-            cells: vec![(crate::RowRef::Shown(0), column.into(), value.map(str::to_string))],
-            ..Default::default()
-        };
-        let refused = controls.update_in(&mut vcx, |c, window, cx| c.agent_edit(cell("email", None), "Claude Code", window, cx));
-        assert_eq!(refused.map_err(|r| r.message), Err("email is NOT NULL".to_string()));
-        assert_eq!(pending(&controls, &mut vcx), 0, "nothing was set");
-        let n = controls.update_in(&mut vcx, |c, window, cx| c.agent_edit(cell("EMAIL", Some("new@x.org")), "Claude Code", window, cx));
-        assert_eq!(n.map(|done| done.pending), Ok(1));
+        controls.update(&mut vcx, |c, cx| c.set_cell_for_test(0, 1, "new@x.org", cx));
+        vcx.run_until_parked();
+        assert_eq!(pending(&controls, &mut vcx), 1);
         let rows = controls.read_with(&vcx, |c, cx| c.agent_rows(10, cx)).expect("rows");
         assert_eq!(rows.columns, ["id", "email"]);
         assert_eq!(rows.types, ["int4", "text"]);
@@ -1420,7 +1415,7 @@ mod pending_edits {
         let changes = controls.read_with(&vcx, |c, cx| c.agent_pending_changes(cx));
         assert_eq!(changes.len(), 1);
         let change = &changes[0];
-        assert_eq!((change.kind, change.row, change.column.as_deref()), (PendingKind::Update, Some(0), Some("email")));
+        assert_eq!((change.state, change.row, change.column.as_str()), (PendingState::Ran, Some(0), "email"));
         assert_eq!((change.old.as_deref(), change.new.as_deref()), (Some("a@x.org"), Some("new@x.org")));
     }
 
@@ -1441,21 +1436,21 @@ mod pending_edits {
         let (_tab, controls, mut vcx) = editing(cx);
         assert!(controls.read_with(&vcx, |c, _| c.is_not_null("EMAIL") && !c.is_not_null("id")));
         // Every table column of row 0, whatever the row-number column is.
-        controls.update(&mut vcx, |c, cx| (0..4).for_each(|col| c.set_null(0, col, cx)));
+        controls.update(&mut vcx, |c, cx| (0..3).for_each(|col| c.set_null(0, col, cx)));
+        vcx.run_until_parked();
         let changes = controls.read_with(&vcx, |c, cx| c.agent_pending_changes(cx));
-        assert!(changes.iter().all(|c| c.column.as_deref() != Some("email")), "{changes:?}");
-        assert!(changes.iter().any(|c| c.column.as_deref() == Some("id") && c.new.is_none()), "a nullable column still takes NULL: {changes:?}");
+        assert!(changes.iter().all(|c| c.column != "email"), "{changes:?}");
+        assert!(changes.iter().any(|c| c.column == "id" && c.new.is_none()), "a nullable column still takes NULL: {changes:?}");
     }
 
     #[gpui_kit::test]
-    fn agent_query_refuses_while_edits_are_unsaved(cx: &mut TestAppContext) {
+    fn agent_query_refuses_while_changes_are_uncommitted(cx: &mut TestAppContext) {
         let (_tab, controls, mut vcx) = editing(cx);
-        controls.update(&mut vcx, |c, cx| c.delete_first_row_for_test(cx));
+        controls.update(&mut vcx, |c, cx| c.set_cell_for_test(0, 1, "mine", cx));
+        vcx.run_until_parked();
         let answer = controls.update_in(&mut vcx, |c, window, cx| c.agent_query(Some((Vec::new(), false)), None, None, window, cx));
-        assert!(answer.as_ref().is_err_and(|e| e.contains("1 unsaved change")), "{answer:?}");
+        assert!(answer.as_ref().is_err_and(|e| e.contains("1 uncommitted change")), "{answer:?}");
         assert_eq!(pending(&controls, &mut vcx), 1, "the edit is kept");
-        let changes = controls.read_with(&vcx, |c, cx| c.agent_pending_changes(cx));
-        assert_eq!(changes.first().map(|c| (c.kind, c.row)), Some((PendingKind::Delete, Some(0))));
     }
 
     /// table_read's note: the table tab says when the rows on show were
@@ -1482,58 +1477,25 @@ mod pending_edits {
     }
 
     #[gpui_kit::test]
-    fn rerunning_the_table_query_asks_before_dropping_edits(cx: &mut TestAppContext) {
+    fn a_filter_over_uncommitted_changes_waits_and_the_bar_keeps_the_query_on_show(cx: &mut TestAppContext) {
         let (tab, controls, mut vcx) = editing(cx);
-        controls.update(&mut vcx, |c, cx| c.delete_first_row_for_test(cx));
-        let runs = |vcx: &mut VisualTestContext| tab.read_with(vcx, |t, _| t.run_requests().len());
-        let before = runs(&mut vcx);
-        // ⌘0: asks; Keep editing keeps everything.
-        tab.update_in(&mut vcx, |t, window, cx| t.run_table_query(window, cx));
+        controls.update(&mut vcx, |c, cx| c.set_cell_for_test(0, 1, "mine", cx));
         vcx.run_until_parked();
-        assert!(shown(&mut vcx, "requery-keep"), "Discard 1 unsaved change? Discard / Keep editing");
-        click(&mut vcx, "requery-keep");
-        assert_eq!(pending(&controls, &mut vcx), 1);
-        assert_eq!(runs(&mut vcx), before, "nothing ran");
-        // ⌘0 again: Discard drops the edits, then the query runs.
-        tab.update_in(&mut vcx, |t, window, cx| t.run_table_query(window, cx));
-        vcx.run_until_parked();
-        click(&mut vcx, "requery-discard");
-        assert_eq!(pending(&controls, &mut vcx), 0);
-        assert_eq!(runs(&mut vcx), before + 1, "the table query ran once");
-        let review = controls.read_with(&vcx, |c, _| c.agent_last_review()).expect("an outcome");
-        assert_eq!(review.outcome, ReviewResult::Discarded);
-    }
-
-    #[gpui_kit::test]
-    fn a_filter_over_unsaved_edits_waits_and_the_bar_keeps_the_query_on_show(cx: &mut TestAppContext) {
-        let (tab, controls, mut vcx) = editing(cx);
-        controls.update(&mut vcx, |c, cx| c.delete_first_row_for_test(cx));
         let before = tab.read_with(&vcx, |t, _| t.run_requests().len());
         let email = jnana_db::Column::new("email", "text");
         controls.update_in(&mut vcx, |c, window, cx| c.filter_by_value(&email, Some("b@x.org".into()), false, window, cx));
         vcx.run_until_parked();
         assert!(controls.read_with(&vcx, |c, _| c.query().filters.is_empty()), "the bar shows the query the grid holds");
-        click(&mut vcx, "requery-keep");
+        click(&mut vcx, "leave-keep");
         assert_eq!(pending(&controls, &mut vcx), 1);
         assert!(controls.read_with(&vcx, |c, _| c.query().filters.is_empty()));
-        // Again, and Discard: the filter applies and the query runs.
+        // Again, and Commit: the filter applies and the query runs.
         controls.update_in(&mut vcx, |c, window, cx| c.filter_by_value(&email, Some("b@x.org".into()), false, window, cx));
         vcx.run_until_parked();
-        click(&mut vcx, "requery-discard");
+        click(&mut vcx, "leave-commit");
+        assert_eq!(pending(&controls, &mut vcx), 0);
         assert_eq!(controls.read_with(&vcx, |c, _| c.query().filters.len()), 1);
         assert_eq!(tab.read_with(&vcx, |t, _| t.run_requests().len()), before + 1);
-    }
-
-    #[gpui_kit::test]
-    fn cancelling_review_is_the_last_review_outcome(cx: &mut TestAppContext) {
-        let (_tab, controls, mut vcx) = editing(cx);
-        controls.update(&mut vcx, |c, cx| c.delete_first_row_for_test(cx));
-        controls.update_in(&mut vcx, |c, window, cx| c.agent_review(window, cx)).expect("review opens");
-        vcx.run_until_parked();
-        click(&mut vcx, "review-cancel");
-        let review = controls.read_with(&vcx, |c, _| c.agent_last_review()).expect("an outcome");
-        assert_eq!((review.outcome, review.rows_written), (ReviewResult::Cancelled, 0));
-        assert_eq!(pending(&controls, &mut vcx), 1, "the changes stay pending");
     }
 }
 

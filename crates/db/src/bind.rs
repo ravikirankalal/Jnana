@@ -191,12 +191,10 @@ pub enum BindError {
 }
 
 impl BindError {
-    /// The Review dialog's message (copy C5).
+    /// What the user is told: nothing was sent for the value.
     pub fn message(&self) -> String {
         match self {
-            BindError::NotANumber { column, .. } => format!(
-                "{column} needs a number, so these changes weren’t applied. Fix the value in the grid and review again."
-            ),
+            BindError::NotANumber { column, .. } => format!("{column} needs a number."),
         }
     }
 }

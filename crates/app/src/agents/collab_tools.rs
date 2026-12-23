@@ -393,7 +393,7 @@ fn list_tabs(client: ClientId, args: &Value, target: &Target, cx: &mut AsyncApp)
                         "title": if kind == "scratch" { "Scratch".to_string() } else { q.title().to_string() },
                         "path": q.file_path().map(|p| p.display().to_string()),
                         "connection": q.connection(cx).and_then(|c| registry.profile(c)).map(|p| p.display_name()),
-                        // A table tab's unsaved edits count as unsaved, as
+                        // A table tab's uncommitted edits count as unsaved, as
                         // table_read says them.
                         "unsaved": q.is_unsaved(cx) || (kind == "table" && q.results_controls().read(cx).agent_pending(cx) > 0),
                         // The file's write is pending (autosave): saved in a moment.

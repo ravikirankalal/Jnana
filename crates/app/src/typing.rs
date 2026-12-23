@@ -3,8 +3,7 @@
 //! keyboard from them.
 //!
 //! Not here: what waits or stays put because of it (`workspace::agent_ui`
-//! for tabs, `agents::hold` for Review, `agents::hello` for the first
-//! connect).
+//! for tabs, `agents::hello` for the first connect).
 
 use std::time::{Duration, Instant};
 

@@ -3,9 +3,9 @@
 //! statements go one at a time, Commit takes exactly what was there when it
 //! was pressed, and a failure keeps every typed value as not run.
 //!
-//! Not here: sending a step and building its statements (`edit_mode`,
-//! `jnana_db`), the values the grid shows (`crate::edit`), and drawing the
-//! strip and bands (`render`).
+//! Not here: sending a step and building its statements (`edit_driver`,
+//! `jnana_db`), the values the grid shows (`crate::grid`), and drawing the
+//! strip and band (`edit_view`).
 
 use std::collections::{BTreeMap, BTreeSet};
 
@@ -93,8 +93,12 @@ pub(crate) enum StopCause {
     Deadlock,
     LockTimeout,
     ConnectionLost,
-    /// The idle limit, or anything else that ended it from outside.
+    /// The idle limit ran out.
+    Idle,
+    /// Ended some other way before the statement ran.
     Ended,
+    /// The statement was never sent: what is open stays.
+    NotSent,
     Stopped,
     CommitRefused,
     CommitUnknown,
@@ -143,6 +147,7 @@ pub(crate) struct Journal {
     /// The keys the server gave inserted rows, by their number.
     keys: BTreeMap<usize, Option<Key>>,
     counts: Counts,
+    kept: usize,
 }
 
 impl Journal {
@@ -317,6 +322,7 @@ impl Journal {
         if let Some(action) = self.actions.iter_mut().find(|a| a.id == id) {
             action.state = ActionState::Ran;
         }
+        self.recount();
     }
 
     /// The COMMIT landed: what had run is written. What came after the press
@@ -355,17 +361,20 @@ impl Journal {
     /// was. What ran stays run; the rest is kept, and nothing commits until
     /// the user has run it or rolled back.
     pub fn not_sent(&mut self, stop: Stop) {
-        if !matches!(self.in_flight.take(), Some(InFlight::Run(_))) {
-            return;
-        }
-        if self.rollback_asked {
-            return;
+        match self.in_flight.take() {
+            None => return,
+            Some(InFlight::Run(_)) if self.rollback_asked => return,
+            Some(InFlight::Run(_)) => {}
+            // A COMMIT or ROLLBACK that wasn't sent is not sent again by
+            // itself: the user presses it again.
+            Some(InFlight::Commit | InFlight::RollBack) => self.rollback_asked = false,
         }
         for action in self.actions.iter_mut().filter(|a| a.state != ActionState::Ran) {
             action.state = ActionState::NotRun;
         }
         self.commit_upto = None;
         self.stop = Some(stop);
+        self.recount();
     }
 
     /// The transaction ended from outside (the idle limit, a reconnect).
@@ -376,6 +385,29 @@ impl Journal {
         }
     }
 
+    /// The user ended the transaction somewhere else (a guard's Commit or
+    /// Roll back): what had run went with it; what hadn't is kept.
+    pub fn ended_by_user(&mut self) {
+        if self.in_flight.is_some() {
+            return;
+        }
+        self.forget_open_keys();
+        self.actions.retain(|a| a.state != ActionState::Ran);
+        self.commit_upto = None;
+        self.rollback_asked = false;
+        self.settle_stop();
+        self.recount();
+    }
+
+    /// Gives up every change that hasn't run; what ran stays for Commit.
+    pub fn forget_unrun(&mut self) {
+        let ids: Vec<ActionId> = self.actions.iter().filter(|a| a.state.unsent()).map(|a| a.id).collect();
+        for id in ids {
+            self.drop_unrun(id);
+        }
+        self.settle_stop();
+    }
+
     fn keep(&mut self, stop: Stop, refused: Option<ActionId>) {
         self.forget_open_keys();
         for action in &mut self.actions {
@@ -383,6 +415,7 @@ impl Journal {
         }
         self.commit_upto = None;
         self.stop = Some(stop);
+        self.recount();
     }
 
     /// Rows inserted in the transaction that is gone lose their keys.
@@ -413,6 +446,7 @@ impl Journal {
         for action in self.actions.iter_mut().filter(|a| a.state.unsent()) {
             action.state = ActionState::Waiting;
         }
+        self.recount();
         true
     }
 
@@ -445,9 +479,12 @@ impl Journal {
     /// Commit what there is now, once it has run. False after a stop: there
     /// is nothing to commit.
     pub fn ask_commit(&mut self) -> bool {
-        if self.stop.is_some() || self.rollback_asked || self.actions.is_empty() {
+        // Kept changes are run or given up first. A stop with none kept is a
+        // COMMIT that was never sent: pressing again sends it.
+        if (self.stop.is_some() && self.actions.iter().any(|a| a.state.unsent())) || self.rollback_asked || self.actions.is_empty() {
             return false;
         }
+        self.stop = None;
         self.commit_upto = Some(self.last_id);
         true
     }
@@ -487,6 +524,11 @@ impl Journal {
         self.counts
     }
 
+    /// Changes (a cell, a delete, a new row) kept and not run.
+    pub fn kept(&self) -> usize {
+        self.kept
+    }
+
     /// Counted when the journal changes, never while drawing.
     fn recount(&mut self) {
         let (mut edited, mut inserted, mut deleted) = (BTreeSet::new(), BTreeSet::new(), BTreeSet::new());
@@ -501,6 +543,17 @@ impl Journal {
         inserted.retain(|r| !deleted.contains(r));
         edited.retain(|r| !deleted.contains(r) && !inserted.contains(r));
         self.counts = Counts { edits: edited.len(), inserts: inserted.len(), deletes: deleted.len() };
+        let kept: BTreeSet<(Target, Option<usize>)> = self
+            .actions
+            .iter()
+            .filter(|a| matches!(a.state, ActionState::NotRun | ActionState::Failed))
+            .flat_map(|a| &a.changes)
+            .map(|c| match c {
+                Change::Cell { row, column, .. } => (*row, Some(*column)),
+                _ => (c.row(), None),
+            })
+            .collect();
+        self.kept = kept.len();
     }
 }
 

@@ -1,6 +1,9 @@
 # Phase 32: table edits run at once; Commit or Roll back ends them
 
-Contract. Planned, not started. No app code yet.
+Contract. Being built. Part 1 (order of building, steps 1 and 2): cell edits
+run as they are made, Commit and Roll back, the band and the questions on the
+way out. Deletes, inserts, Undo, the diff table, keeping changes across a
+query, and agents' edits are not built yet.
 
 ## Decided (the user, 23 Dec 2026)
 

@@ -676,6 +676,10 @@ impl QueryTab {
     }
 
     pub(super) fn on_tx_event(&mut self, event: &TxEvent, cx: &mut Context<Self>) {
+        // A table tab's grid hears how its own transaction ended.
+        if self.is_table_tab() {
+            self.results_ui.update(cx, |c, cx| c.edit_txn_event(event, cx));
+        }
         let marks = self.pending_commit_marks(cx);
         if marks != self.pending_marks {
             self.pending_marks = marks;
@@ -835,6 +839,10 @@ impl QueryTab {
             // open. One with no writes yet waits for a run of this tab to
             // end (a read's own guard transaction comes and goes).
             let pending = t.open(id)?;
+            // The grid's edit strip is the bar for a transaction it opened.
+            if self.results_ui.read(cx).edits_own_txn(id, pending.id()) {
+                return None;
+            }
             let empty = !pending.has_writes();
             if empty && self.running.is_some() {
                 return None;

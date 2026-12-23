@@ -311,7 +311,7 @@ pub fn tool_list() -> Vec<Value> {
         }),
         json!({
             "name": "grid_action",
-            "description": "Acts on the shown result as its header and menus do. action: sort (column; desc true/false, null for none, absent cycles like a header click), filter / exclude (column, value; null is NULL), hide, show_all, pin, unpin, unpin_all, copy (format tsv|csv|json|markdown|sql|text, header; to the clipboard, returns the text), export (format csv|json|sql, path; default a temp file), raw (on), edit_on, edit_set (row, column, value), edit_null (row, column), edit_delete (row, deleted), edit_review (opens Review, returns its SQL), edit_apply (Apply in Review; waits), edit_discard, edit_done. Returns query_read.",
+            "description": "Acts on the shown result as its header and menus do. action: sort (column; desc true/false, null for none, absent cycles like a header click), filter / exclude (column, value; null is NULL), hide, show_all, pin, unpin, unpin_all, copy (format tsv|csv|json|markdown|sql|text, header; to the clipboard, returns the text), export (format csv|json|sql, path; default a temp file), raw (on), edit_on, edit_set (row, column, value; runs at once), edit_null (row, column), edit_commit, edit_rollback, edit_done. Returns query_read.",
             "inputSchema": {
                 "type": "object",
                 "properties": {

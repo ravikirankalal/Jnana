@@ -130,7 +130,12 @@ impl QueryTab {
             None if front => self.log_element(window),
             None => {
                 let grid = self.render_table_body(cx);
-                let (above, below) = self.results_ui.update(cx, |c, cx| (c.render_above(cx), c.render_below(None, None, cx)));
+                // An agent waiting on this tab's transaction is said on the strip.
+                let waiter = self.commit_waiter.as_ref().map(|(agent, _)| agent.clone());
+                let (above, below) = self.results_ui.update(cx, |c, cx| {
+                    c.set_commit_waiter(waiter);
+                    (c.render_above(cx), c.render_below(None, None, cx))
+                });
                 v_flex().size_full().child(above).child(div().flex_1().min_h_0().child(grid)).child(below).into_any_element()
             }
         };

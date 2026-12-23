@@ -1,8 +1,9 @@
 //! Quitting (phase 30): ⌘Q, Quit, the window's close button and ⇧⌘W are one
 //! path. Everything is saved and Jnana quits without asking, unless quitting
-//! would lose something: a running statement or code, grid edits not yet
-//! applied, a file that couldn't be saved, or a transaction with writes (its
-//! own question). Also Dock reopening, and Quit with a dialog focused.
+//! would lose something: a running statement or code, grid edits not
+//! committed (they roll back), a file that couldn't be saved, or a
+//! transaction with writes (its own question). Also Dock reopening, and Quit
+//! with a dialog focused.
 //!
 //! Not here: writing the files, drafts and session (`files.rs`,
 //! `restore_ui.rs`), the update's restart card (`update_ui.rs`).
@@ -133,9 +134,22 @@ impl Workspace {
         });
     }
 
-    /// The last step: any transaction with writes is asked about, then quit.
-    /// `asking` lasts as long as those questions do.
+    /// The last step: each grid's uncommitted edits roll back (said by the
+    /// question before), any other transaction with writes is asked about,
+    /// then quit. `asking` lasts as long as those questions do.
     fn leave(&mut self, asking: Rc<()>, window: &mut Window, cx: &mut Context<Self>) {
+        let edited = self.every_query_tab().into_iter().find(|t| t.read(cx).has_unapplied_edits(cx));
+        if let Some(tab) = edited {
+            let me = cx.entity().downgrade();
+            tab.update(cx, |tab, cx| {
+                tab.roll_back_edits_then(
+                    move |window, cx| _ = me.update(cx, |this, cx| this.leave(asking, window, cx)),
+                    window,
+                    cx,
+                )
+            });
+            return;
+        }
         self.flush_before_leaving(
             window,
             cx,
@@ -200,15 +214,26 @@ impl Workspace {
         ends
     }
 
-    /// Grid edits still waiting for Review and Apply: they aren't kept.
+    /// Grid edits not committed: those that ran roll back, those kept after a
+    /// rollback aren't written to disk.
     pub(super) fn unapplied_edits(&self, cx: &App) -> Vec<Ends> {
-        self.every_query_tab()
-            .iter()
-            .filter_map(|tab| {
-                let t = tab.read(cx);
-                t.has_unapplied_edits(cx).then(|| -> Ends { (format!("Grid edits not applied, in {}", t.title()), "They are discarded.") })
-            })
-            .collect()
+        let changes = |n: usize| if n == 1 { "1 change".to_string() } else { format!("{n} changes") };
+        let mut ends: Vec<Ends> = Vec::new();
+        for tab in self.every_query_tab() {
+            let t = tab.read(cx);
+            if !t.has_unapplied_edits(cx) {
+                continue;
+            }
+            let (ran, kept) = t.uncommitted_changes(cx);
+            if kept > 0 {
+                ends.push((format!("{} not run, in {}", changes(kept), t.title()), "They are discarded."));
+            }
+            if ran > 0 || kept == 0 {
+                let what = if ran > 0 { format!("{} ran but not committed, in {}", changes(ran), t.title()) } else { format!("Changes not committed, in {}", t.title()) };
+                ends.push((what, "They roll back."));
+            }
+        }
+        ends
     }
 
     /// Every query and table tab of every open connection.

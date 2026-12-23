@@ -47,7 +47,6 @@ pub(crate) fn can_be_still(table: &TableState<ResultsGrid>, cx: &App) -> bool {
     grid.edit.is_none()
         && grid.editor.is_none()
         && grid.marked.is_empty()
-        && grid.agent.is_empty()
         && grid.header_menu.is_none()
         && (!grid.empty_state_shown() || grid.rows_count(cx) > 0)
 }

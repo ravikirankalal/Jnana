@@ -9,8 +9,7 @@ use gpui_kit::component::table::TableState;
 use gpui_kit::{App, AsyncApp, ClipboardItem, Entity};
 use jnana_connections::ConnectionRegistry;
 use jnana_query::{
-    EditAvailability, ExportFormat, FormatOptions, GridRequest, QueryTab, QueryTabEvent, ResultRows, ResultsGrid, ReviewEvent,
-    ReviewView, TextFormat,
+    EditAvailability, ExportFormat, FormatOptions, GridRequest, PendingChange, QueryTab, QueryTabEvent, ResultRows, ResultsGrid, TextFormat,
 };
 use serde_json::{Value, json};
 
@@ -206,7 +205,8 @@ fn column_of(grid: &ResultsGrid, arg: Option<&Value>) -> Result<usize, String> {
     }
 }
 
-fn grid_json(table: &Entity<TableState<ResultsGrid>>, offset: usize, count: usize, cx: &App) -> Value {
+/// `changes`: the grid's uncommitted changes, listed under their rows.
+fn grid_json(table: &Entity<TableState<ResultsGrid>>, changes: &[PendingChange], offset: usize, count: usize, cx: &App) -> Value {
     let state = table.read(cx);
     let grid = state.delegate();
     let hidden = grid.hidden_columns();
@@ -227,22 +227,17 @@ fn grid_json(table: &Entity<TableState<ResultsGrid>>, offset: usize, count: usiz
             })
         })
         .collect();
-    let session = grid.edit_session();
     let rows: Vec<Value> = (offset..grid.row_count().min(offset + count))
         .map(|r| {
-            let data_row = grid.data_row(r);
             let cells: Vec<Value> = (0..grid.columns().len()).map(|c| json!(grid.value(r, c))).collect();
             let mut row = json!({ "row": r, "cells": cells });
-            if let (Some(s), Some(d)) = (session, data_row) {
-                let edits: Vec<Value> = (0..grid.columns().len())
-                    .filter_map(|c| s.edited(d, c).map(|v| json!({ "column": c, "value": v })))
-                    .collect();
-                if !edits.is_empty() {
-                    row["edits"] = json!(edits);
-                }
-                if s.is_deleted(d) {
-                    row["deleted"] = json!(true);
-                }
+            let edits: Vec<Value> = changes
+                .iter()
+                .filter(|p| p.row == Some(r))
+                .map(|p| json!({ "column": p.column, "value": p.new, "state": format!("{:?}", p.state) }))
+                .collect();
+            if !edits.is_empty() {
+                row["edits"] = json!(edits);
             }
             if grid.is_picked(r) {
                 row["picked"] = json!(true);
@@ -258,8 +253,7 @@ fn grid_json(table: &Entity<TableState<ResultsGrid>>, offset: usize, count: usiz
         "truncated": grid.truncated(),
         "selected_cell": state.selected_cell().map(|(r, c)| json!({ "row": r, "column": grid.data_col(c) })),
         "editing": grid.is_editing(),
-        "pending_changes": session.map(|s| s.change_count()),
-        "new_rows": session.map(|s| s.new_rows()),
+        "uncommitted_changes": changes.len(),
     })
 }
 
@@ -317,7 +311,7 @@ fn read_query(tab: &Entity<QueryTab>, args: &Value, cx: &App) -> Value {
         })).collect::<Vec<_>>(),
         "filters": { "filters": filters, "any": q.any, "sorts": q.sorts, "limit": q.limit, "table_sql": controls.table_sql() },
         "edit": { "availability": edit, "on": controls.is_edit_mode() },
-        "grid": t.shown_results().map(|table| grid_json(&table, offset, count, cx)),
+        "grid": t.shown_results().map(|table| grid_json(&table, &controls.agent_pending_changes(cx), offset, count, cx)),
     })
 }
 
@@ -362,30 +356,12 @@ pub(super) async fn grid_action(args: &Value, t: &Target, cx: &mut AsyncApp) -> 
     let controls = cx.update(|cx| tab.read(cx).results_controls().clone());
     // Edit mode's commands that need no grid of their own.
     match action.as_str() {
-        "edit_review" => {
-            in_window(t, cx, |window, cx| controls.update(cx, |c, cx| c.review(window, cx)))?;
-            sleep(cx, Duration::from_millis(50)).await;
-            return Ok(cx.update(|cx| match controls.read(cx).review_panel() {
-                Some(panel) => {
-                    let p = panel.read(cx);
-                    json!({ "review": true, "sql": p.text(ReviewView::SqlAndValues), "error": p.bind_error() })
-                }
-                None => json!({ "review": false, "note": "nothing to review (no pending changes)" }),
-            }));
-        }
-        "edit_apply" => {
-            let panel = cx.update(|cx| controls.read(cx).review_panel()).ok_or("the Review dialog isn't open; edit_review first")?;
-            // As the dialog's Apply button.
-            cx.update(|cx| panel.update(cx, |_, cx| cx.emit(ReviewEvent::Apply)));
-            let wait = Duration::from_millis(args.get("wait_ms").and_then(Value::as_u64).unwrap_or(RUN_TIMEOUT_MS));
-            sleep(cx, Duration::from_millis(100)).await;
-            let timed_out = wait_done(&tab, wait, cx).await;
-            let mut out = cx.update(|cx| read_query(&tab, args, cx));
-            out["timed_out"] = json!(timed_out);
-            return Ok(out);
-        }
-        "edit_discard" => {
-            cx.update(|cx| controls.update(cx, |c, cx| c.discard(cx)));
+        // As the strip's buttons, without Production's question.
+        "edit_commit" | "edit_rollback" => {
+            cx.update(|cx| {
+                controls.update(cx, |c, cx| if action == "edit_commit" { c.commit_edits(cx) } else { c.roll_back_edits(cx) })
+            });
+            sleep(cx, Duration::from_millis(200)).await;
             return Ok(cx.update(|cx| read_query(&tab, args, cx)));
         }
         "edit_done" => {
@@ -499,7 +475,7 @@ pub(super) async fn grid_action(args: &Value, t: &Target, cx: &mut AsyncApp) -> 
             std::fs::write(&path, &text).map_err(|e| format!("couldn't write {}: {e}", path.display()))?;
             return Ok(json!({ "path": path.display().to_string(), "rows": count, "bytes": text.len() }));
         }
-        "edit_set" | "edit_null" | "edit_delete" => {
+        "edit_set" | "edit_null" => {
             cx.update(|cx| {
                 table.update(cx, |t, cx| {
                     let row = args.get("row").and_then(Value::as_u64).ok_or("\"row\" (a shown row, from 0) is required")? as usize;
@@ -507,24 +483,15 @@ pub(super) async fn grid_action(args: &Value, t: &Target, cx: &mut AsyncApp) -> 
                     if !grid.is_editing() {
                         return Err("edit mode is off; edit_on first".to_string());
                     }
-                    let data_row = grid.data_row(row).ok_or(format!("no fetched row {row}"))?;
-                    if action == "edit_delete" {
-                        let deleted = args.get("deleted").and_then(Value::as_bool).unwrap_or(true);
-                        if let Some(s) = t.delegate_mut().edit_session_mut() {
-                            s.set_deleted(data_row, deleted);
-                        }
-                    } else {
-                        let c = column_of(grid, args.get("column"))?;
-                        let original = grid.cell(data_row, c).map(str::to_string);
-                        let value = match (action.as_str(), args.get("value")) {
-                            ("edit_null", _) | (_, Some(Value::Null)) => None,
-                            (_, Some(Value::String(s))) => Some(s.clone()),
-                            (_, Some(other)) => Some(other.to_string()),
-                            (_, None) => return Err("\"value\" is required (null for NULL)".to_string()),
-                        };
-                        if let Some(s) = t.delegate_mut().edit_session_mut() {
-                            s.set_cell(data_row, c, value, original.as_deref());
-                        }
+                    let c = column_of(grid, args.get("column"))?;
+                    let value = match (action.as_str(), args.get("value")) {
+                        ("edit_null", _) | (_, Some(Value::Null)) => None,
+                        (_, Some(Value::String(s))) => Some(s.clone()),
+                        (_, Some(other)) => Some(other.to_string()),
+                        (_, None) => return Err("\"value\" is required (null for NULL)".to_string()),
+                    };
+                    if !t.delegate_mut().set_cell_value(row, c, value) {
+                        return Err(format!("row {row} can't be edited"));
                     }
                     cx.notify();
                     Ok(())
@@ -534,7 +501,7 @@ pub(super) async fn grid_action(args: &Value, t: &Target, cx: &mut AsyncApp) -> 
         other => {
             return Err(format!(
                 "action {other}: use sort, filter, exclude, hide, show_all, pin, unpin, unpin_all, copy, export, raw, \
-                 edit_on, edit_set, edit_null, edit_delete, edit_review, edit_apply, edit_discard or edit_done"
+                 edit_on, edit_set, edit_null, edit_commit, edit_rollback or edit_done"
             ));
         }
     }

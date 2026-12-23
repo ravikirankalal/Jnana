@@ -64,14 +64,17 @@ pub(super) fn schema(tool: &str) -> Option<Value> {
     let ints = list(int.clone());
     let row = json!({ "type": ["integer", "string", "null"] });
     let pending = list(exact(
-        &[("kind", words(&["update", "delete", "insert"])), ("row", row), ("column", text.clone()), ("old", text.clone()), ("new", text.clone()), ("by", string.clone())],
+        &[
+            ("kind", words(&["update"])),
+            ("row", row),
+            ("column", text.clone()),
+            ("old", text.clone()),
+            ("new", text.clone()),
+            ("by", string.clone()),
+            ("state", words(&["ran", "running", "not_run"])),
+        ],
         &[],
     ));
-    let outcome = ["applied", "discarded", "cancelled", "apply_failed", "apply_unknown"];
-    let review = exact(
-        &[("committed", json!({ "type": ["boolean", "null"] })), ("outcome", words(&outcome)), ("at", string.clone()), ("rows_written", int.clone())],
-        &[("apply_error", string.clone()), ("outcome_unknown", boolean.clone())],
-    );
     let after_save = exact(
         &[],
         &[
@@ -81,9 +84,6 @@ pub(super) fn schema(tool: &str) -> Option<Value> {
             ("not_found", ints.clone()),
             ("shows_typed_values", ints.clone()),
             ("cannot_edit", ints.clone()),
-            ("deleted_rows", ints.clone()),
-            ("rows_moved", boolean.clone()),
-            ("new_rows", list(exact(&[("was", string.clone()), ("row", maybe_int.clone()), ("key", json!({ "type": ["object", "null"] }))], &[]))),
         ],
     );
     // table_read's rows: values are all text ("3", "true") or null.
@@ -102,8 +102,7 @@ pub(super) fn schema(tool: &str) -> Option<Value> {
         ("pending", list(boolean.clone())),
         ("empty", text.clone()),
         ("unsaved_changes", int.clone()),
-        ("pending_changes", pending.clone()),
-        ("last_review", json!({ "anyOf": [review.clone(), { "type": "null" }] })),
+        ("pending_changes", pending),
         ("more_in_tab", boolean.clone()),
         ("next_offset", int.clone()),
         ("limit", maybe_int.clone()),
@@ -112,7 +111,7 @@ pub(super) fn schema(tool: &str) -> Option<Value> {
         ("still_loading", boolean.clone()),
         ("stopped_early", boolean.clone()),
         ("rows_match_sql", boolean.clone()),
-        ("after_save", after_save.clone()),
+        ("after_save", after_save),
         ("note", string.clone()),
         ("step", int.clone()),
     ];
@@ -125,14 +124,8 @@ pub(super) fn schema(tool: &str) -> Option<Value> {
         // Also while its query still runs, or failed: then no rows.
         "table_query" => exact(&[], &[&rows[..], &paging[..], &[("status", words(&["running", "failed"])), message]].concat()),
         "table_mark" => exact(&[step, ("marked", int.clone())], &[]),
-        "table_edit" => exact(
-            &[step, ("unsaved_changes", int.clone()), ("added", strings.clone()), ("pending_changes", pending), ("hint", string.clone())],
-            &[],
-        ),
-        "table_review" => exact(
-            &[("status", words(&[&outcome[..], &["reviewing"]].concat())), message],
-            &[step, ("review", review), ("unsaved_changes", int.clone()), ("after_save", after_save), ("rows_match_sql", boolean.clone())],
-        ),
+        // Being rebuilt: these only refuse.
+        "table_edit" | "table_review" => exact(&[], &[]),
         "open_table" => exact(
             &[step, ("handle", text.clone()), ("file", int.clone()), ("table", string.clone()), ("rows", maybe_int.clone())],
             &[("truncated", boolean.clone()), ("columns", strings.clone()), message],

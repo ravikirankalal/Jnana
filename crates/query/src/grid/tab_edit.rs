@@ -10,7 +10,7 @@ use super::*;
 impl ResultsGrid {
     /// Keeps what was typed and opens the next cell (`back`: the previous
     /// one), scrolled into view. Past the grid's last or first cell the
-    /// editor closes and the grid has the keyboard. Never adds a row.
+    /// editor closes and the grid has the keyboard.
     pub(super) fn tab_from_cell(table: &mut TableState<Self>, back: bool, window: &mut Window, cx: &mut Context<TableState<Self>>) {
         let grid = table.delegate();
         let Some((row, col)) = grid.editor_position() else { return };
@@ -38,9 +38,7 @@ impl ResultsGrid {
 
     /// The table row and column of the cell being typed into.
     fn editor_position(&self) -> Option<(usize, usize)> {
-        match self.editor.as_ref()?.cell {
-            EditCell::Fetched(r, c) => Some((self.view_row(r)?, self.table_col(c)?)),
-            EditCell::New(ix, c) => Some((self.order.len() + ix, self.table_col(c)?)),
-        }
+        let (r, c) = self.editor.as_ref()?.cell;
+        Some((self.view_row(r)?, self.table_col(c)?))
     }
 }

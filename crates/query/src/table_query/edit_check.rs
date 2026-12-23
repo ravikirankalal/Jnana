@@ -4,7 +4,7 @@
 //! results that miss a key column) and the [`EditAvailability`] the Edit
 //! toggle shows.
 //!
-//! Not here: edit mode itself, Review and Apply (`edit_mode`), and drawing
+//! Not here: edit mode itself (`edit_mode`, `edit_driver`), and drawing
 //! the toggle (`render`).
 
 use super::*;
@@ -16,9 +16,7 @@ pub(super) enum TableMeta {
     Loading,
     /// `bind_types`: the catalog's base type per column name, for the
     /// placeholders of bound edits (PostgreSQL; `None` elsewhere).
-    /// `required`: what a new row must give (NOT NULL, no default, not the
-    /// key, which the server may make itself).
-    Ready { is_view: bool, keys: Vec<String>, bind_types: Vec<(String, Option<String>)>, not_null: Vec<String>, required: Vec<String> },
+    Ready { is_view: bool, keys: Vec<String>, bind_types: Vec<(String, Option<String>)>, not_null: Vec<String> },
     Failed(String),
 }
 
@@ -97,7 +95,6 @@ impl ResultsControls {
                         keys: columns.iter().filter(|c| c.primary_key).map(|c| c.name.clone()).collect(),
                         bind_types: columns.iter().map(|c| (c.name.clone(), c.bind_type.clone())).collect(),
                         not_null: columns.iter().filter(|c| !c.nullable).map(|c| c.name.clone()).collect(),
-                        required: columns.iter().filter(|c| !c.nullable && !c.primary_key && c.default.is_none()).map(|c| c.name.clone()).collect(),
                     },
                     Err(MetaError::Superseded) => {
                         this.meta_superseded = true;

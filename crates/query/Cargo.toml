@@ -31,7 +31,7 @@ trash = "5.2"
 
 [features]
 # Fixtures for headless UI tests (QueryTab::replay_run); see src/tab/test_support.rs.
-test-support = []
+test-support = ["jnana-db/test-support"]
 
 [dev-dependencies]
 jnana-connections = { path = "../connections", features = ["test-support"] }

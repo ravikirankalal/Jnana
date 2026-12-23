@@ -1,6 +1,6 @@
-//! Headless UI tests for phase 4 batch C: Review with bound values (C2),
-//! the Activity pane read by cursor (C3, 7.2), typed intents (7.3) and the
-//! engine labels read from capabilities. No database: runs are replayed and
+//! Headless UI tests for phase 4 batch C: the Activity pane read by cursor
+//! (C3, 7.2), typed intents (7.3) and the engine labels read from
+//! capabilities. No database: runs are replayed and
 //! the log is written directly (see `common`).
 //!
 //! Run: `cargo test -p jnana --test app batch_c::`.
@@ -8,91 +8,9 @@
 
 use crate::common::*;
 use gpui_kit::test::TestWindowExt as _;
-use gpui_kit::{AppContext as _, Entity, TestAppContext};
+use gpui_kit::TestAppContext;
 use jnana_connections::StatementLog;
-use jnana_query::{QueryTab, ReviewPanel, ReviewView};
 use jnana_ui::intent::{Intent, TabTarget};
-
-fn orders(stmt: usize) -> Vec<jnana_db::StreamEvent> {
-    rows(
-        stmt,
-        "SELECT * FROM public.orders LIMIT 100",
-        &[("id", "int8"), ("status", "text"), ("total", "numeric")],
-        &[&[Some("10"), Some("paid"), Some("1068.81")], &[Some("25"), Some("shipped"), Some("748.52")]],
-        false,
-    )
-}
-
-/// A table tab on public.orders in edit mode with its first row deleted,
-/// and the Review dialog open.
-fn review(ui: &Ui, cx: &mut TestAppContext) -> (Entity<QueryTab>, Entity<ReviewPanel>) {
-    let tab = ui.open_table(cx, "public", "orders");
-    ui.replay(cx, &tab, 1, orders(0));
-    let controls = tab.read_with(cx, |t, _| t.results_controls().clone());
-    let c = controls.clone();
-    ui.act(cx, move |window, cx| c.update(cx, |c, cx| c.edit_for_test(vec!["id".into()], window, cx)));
-    let c = controls.clone();
-    ui.act(cx, move |_, cx| c.update(cx, |c, cx| c.delete_first_row_for_test(cx)));
-    let c = controls.clone();
-    ui.act(cx, move |window, cx| c.update(cx, |c, cx| c.review(window, cx)));
-    let panel = controls.read_with(cx, |c, _| c.review_panel()).expect("the Review dialog is open");
-    (tab, panel)
-}
-
-#[gpui_kit::test]
-fn review_shows_sql_and_values_then_the_literal_preview(cx: &mut TestAppContext) {
-    let ui = boot(cx);
-    let (_, panel) = review(&ui, cx);
-    // SQL and values: what runs, the values named under each statement.
-    let bound = panel.read_with(cx, |p, _| p.text(ReviewView::SqlAndValues)).unwrap();
-    assert_eq!(bound, "BEGIN;\nDELETE FROM public.orders WHERE id = $1;\n-- $1 id = 10\nCOMMIT;");
-    ui.look(cx, |w, _| {
-        assert!(shown(w, "review-sql"));
-        assert!(!shown(w, "review-bind-error"));
-    });
-    // Literal SQL: today's script, for copying.
-    ui.act(cx, {
-        let panel = panel.clone();
-        move |_, cx| panel.update(cx, |p, cx| p.set_view(ReviewView::Literal, cx))
-    });
-    let literal = panel.read_with(cx, |p, _| p.text(ReviewView::Literal)).unwrap();
-    assert_eq!(literal, "BEGIN;\nDELETE FROM public.orders WHERE id = 10;\nCOMMIT;");
-    // Copy copies the tab shown and reads "Copied".
-    ui.click(cx, "review-copy");
-    assert_eq!(ui.clipboard(cx).as_deref(), Some(literal.as_str()));
-    assert!(panel.read_with(cx, |p, _| p.copied()));
-    ui.look(cx, |w, _| assert!(shown(w, "review-copied")));
-    cx.executor().advance_clock(std::time::Duration::from_secs(2));
-    cx.run_until_parked();
-    assert!(!panel.read_with(cx, |p, _| p.copied()), "Copy comes back after two seconds");
-}
-
-#[gpui_kit::test]
-fn apply_hands_on_the_plan_review_showed(cx: &mut TestAppContext) {
-    let ui = boot(cx);
-    let (_, panel) = review(&ui, cx);
-    let shown_plan = panel.read_with(cx, |p, _| p.plan().cloned()).unwrap();
-    ui.click(cx, "review-apply");
-    let applied = jnana_query::test_support::applied_plans();
-    assert_eq!(applied.last(), Some(&shown_plan), "the same plan, not a rebuilt one");
-}
-
-#[gpui_kit::test]
-fn a_value_that_cant_be_bound_stops_review(cx: &mut TestAppContext) {
-    let ui = boot(cx);
-    let err = jnana_db::BindError::NotANumber { column: "AMOUNT".into(), value: "1,5".into() };
-    let panel = ui.workspace.update(cx, |_, cx| {
-        cx.new(|_| ReviewPanel::new(jnana_db::Engine::Oracle, "1 change", Err(err), jnana_db::LiteralStyle::default()))
-    });
-    panel.read_with(cx, |p, _| {
-        assert_eq!(
-            p.bind_error().as_deref(),
-            Some("AMOUNT needs a number, so these changes weren’t applied. Fix the value in the grid and review again.")
-        );
-        assert!(p.plan().is_none(), "Apply has nothing to run");
-        assert!(p.text(ReviewView::SqlAndValues).is_none(), "no SQL in place of the error");
-    });
-}
 
 #[gpui_kit::test]
 fn intents_navigate_from_one_place(cx: &mut TestAppContext) {

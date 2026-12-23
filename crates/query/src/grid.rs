@@ -11,9 +11,8 @@
 //! column. Everything that leaves the grid (copy, export) keeps the server's
 //! column order.
 //!
-//! The table's leading columns are the row numbers and, in edit mode, the
-//! checkboxes that mark rows for deletion ([`ResultsGrid::lead`]). In edit
-//! mode new rows follow the fetched ones.
+//! The table's leading column is the row numbers ([`ResultsGrid::lead`]).
+//! Edit mode changes cells only: rows are not added or deleted here yet.
 //!
 //! This file owns the grid's data: [`ResultsGrid`] and the small types around
 //! it (requests, the empty state, header marks), its constructor and what
@@ -23,16 +22,16 @@
 //!
 //! - rows: the cells and their view order, sort, local filter, find, picked rows
 //! - columns: pins, hidden and moved columns, laying the table out, widths
-//! - editing: edit mode, typing into cells, deleted rows, the agent's marks
-//! - agent: whose each pending change is, and applying an agent's set of them
-//! - saved: what an applied Review does to the rows, and what is kept of them
+//! - editing: typing into cells, NULL, the rows an agent marked
+//! - edits: what edit mode holds: the marks over cells, committed values, ticks
+//! - saved: what an edit that ran does to the rows, and what is kept of them
 //! - tab_edit: Tab and Shift-Tab from the cell being typed into
 //! - header: a table tab's marked header and the column menu
 //! - delegate: the `TableDelegate` impl, drawing columns, headers, cells, rows
 //! - still: a grid as one element while nothing is at it or while it scrolls
 //!
-//! Not here: the table query bar and paging (`crate::table_query`), the edit
-//! session and Review (`crate::edit`), find's matcher (`crate::find`).
+//! Not here: the table query bar, paging, and when an edit runs
+//! (`crate::table_query`), find's matcher (`crate::find`).
 
 use gpui_kit::base::TestSupportExt as _;
 use std::cell::RefCell;
@@ -42,7 +41,6 @@ use std::rc::Rc;
 use std::sync::Arc;
 
 use gpui_kit::component::{ActiveTheme as _, Size};
-use gpui_kit::component::checkbox::Checkbox;
 use gpui_kit::component::input::{Input, InputEvent, InputState};
 use gpui_kit::component::menu::{ContextMenuExt as _, PopupMenu, PopupMenuItem};
 use gpui_kit::component::table::{Column, ColumnSort, TableDelegate, TableState};
@@ -54,7 +52,7 @@ use gpui_kit::{
     font, prelude::FluentBuilder as _, px, rems,
 };
 use gpui_kit::component::{Icon, IconName, Sizable as _, h_flex, v_flex};
-use jnana_db::sql::{RowChange, TableQuery};
+use jnana_db::sql::TableQuery;
 use jnana_db::{ResultSet, ValueKind};
 use jnana_ui::actions::TogglePinColumn;
 use jnana_ui::system::EmptyState;
@@ -67,18 +65,17 @@ pub(crate) fn agent_bar(cx: &App) -> gpui_kit::Div {
     div().absolute().left_0().top_0().bottom_0().w(px(2.)).bg(Tone::Agent.fg(cx))
 }
 
-use crate::edit::EditSession;
 use crate::find::FindMatches;
 use crate::formats::ResultRows;
 use crate::logic::{compare_cells, display_text, tsv_row};
 use crate::pins;
 
-mod agent;
 mod columns;
 mod delegate;
 #[cfg(test)]
 pub(crate) use delegate::drawn_parts;
 mod editing;
+mod edits;
 mod header;
 mod rows;
 mod saved;
@@ -89,9 +86,10 @@ pub(crate) use still::take_painted;
 pub(crate) use still::{StillGrid, Wake, barred, can_be_still, clamp_sideways, fixed_width, still_headers};
 pub(crate) use saved::SavedRowValues;
 use saved::SavedRows;
-use agent::AgentOwn;
+pub(crate) use edits::CellMark;
+use edits::GridEdits;
 use columns::{Metrics, header_name_width, whole_pixels};
-use editing::{CellEditor, EditCell};
+use editing::CellEditor;
 #[cfg(test)]
 use editing::typed_value;
 use header::HeaderMenu;
@@ -109,8 +107,6 @@ const WIDTH_MAX_CHARS: usize = 48;
 
 /// The key of the row-number column, which is always table column 0.
 const ROW_NUMBER_KEY: &str = "#";
-/// The key of edit mode's checkbox column, table column 1 while editing.
-const CHECK_KEY: &str = "delete";
 
 /// Header names and monospace values (numbers, dates, ids) are drawn at 12 px
 /// on the 15 px base; text values stay at the table's `text_sm`.
@@ -215,8 +211,8 @@ pub struct ResultsGrid {
     /// Indexed by data column.
     widths: Vec<Pixels>,
     row_number_width: Pixels,
-    /// Edit mode's checkbox column: 32 px, as the board's.
-    check_width: Pixels,
+    /// Added to the row numbers' column in edit mode, for a change's clock.
+    clock_width: Pixels,
     truncated: bool,
     /// Rows picked with Shift+click and Ctrl/⌘+click, as data rows so a sort
     /// keeps them. Empty when only the table's own cell or row is selected.
@@ -227,15 +223,12 @@ pub struct ResultsGrid {
     /// them (the Raw view) knows when to be made again.
     revision: u64,
     find: Option<FindMatches>,
-    edit: Option<EditSession>,
+    edit: Option<GridEdits>,
     editor: Option<CellEditor>,
-    /// What is kept of the rows a Review saved into this grid.
+    /// What is kept of the rows edits changed in this grid.
     saved: SavedRows,
     /// Data rows an agent marked (phase 9c): the agent's tint and bar (17l).
     marked: BTreeSet<usize>,
-    /// Whose pending changes are an agent's (17l): its tint and bar until
-    /// Review applies or discards them, or the user types over them.
-    agent: AgentOwn,
     /// Why a table tab's result is empty (see [`EmptyNote`]).
     empty_note: Option<EmptyNote>,
     /// Whether an empty body draws the empty state at all (see
@@ -289,7 +282,7 @@ impl ResultsGrid {
             pin_key: None,
             widths: Vec::new(),
             row_number_width: px(0.),
-            check_width: px(0.),
+            clock_width: px(0.),
             truncated: rs.truncated,
             picked: BTreeSet::new(),
             anchor: None,
@@ -299,7 +292,6 @@ impl ResultsGrid {
             editor: None,
             saved: SavedRows::default(),
             marked: BTreeSet::new(),
-            agent: AgentOwn::default(),
             empty_note: None,
             empty_state: true,
             on_request: None,
@@ -478,7 +470,7 @@ fn mono_kind(kind: ValueKind) -> bool {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use jnana_db::sql::{Filter, FilterOp, TableRef};
+    use jnana_db::sql::{Filter, FilterOp};
 
     /// table_read's "rows loaded at HH:MM": every completed fetch moves the
     /// time, a refresh that returns the same rows into the same grid too;
@@ -741,73 +733,32 @@ mod tests {
 
     #[test]
     fn untouched_cells_keep_their_value() {
-        // A new row's default (and a NULL) left as it was stays out of the INSERT.
         assert_eq!(typed_value(None, ""), None);
         assert_eq!(typed_value(Some("paid"), "paid"), None);
         assert_eq!(typed_value(Some("paid"), "cancelled").as_deref(), Some("cancelled"));
         assert_eq!(typed_value(None, "x").as_deref(), Some("x"));
         assert_eq!(typed_value(Some("x"), "").as_deref(), Some(""), "clearing a value is an empty string");
-        let mut g = grid(&[[Some("1"), Some("a")]]);
-        g.set_edit_session(Some(EditSession::new(jnana_db::sql::TableRef::new("public", "t"), vec![0])));
-        g.edit_session_mut().unwrap().add_row();
-        assert_eq!(g.edit_changes(), [RowChange::Insert { values: vec![] }], "every column at its default");
     }
 
     #[test]
-    fn edit_mode_adds_the_checkbox_column_and_collects_changes() {
-        let mut g = grid(&[[Some("10"), Some("pending")], [Some("25"), Some("pending")]]);
-        g.set_edit_session(Some(EditSession::new(TableRef::new("public", "orders"), vec![0])));
-        assert_eq!(g.lead(), 2);
-        assert_eq!((0..4).map(|t| g.data_col(t)).collect::<Vec<_>>(), [None, None, Some(0), Some(1)]);
-        g.set_edit_value(EditCell::Fetched(0, 1), Some("cancelled".into()));
-        g.edit_session_mut().unwrap().set_deleted(1, true);
-        let ix = g.edit_session_mut().unwrap().add_row();
-        g.set_edit_value(EditCell::New(ix, 1), Some("new".into()));
-        assert_eq!(g.table_rows(), 3);
-        g.set_cell_null(2, 2);
-        assert_eq!(
-            g.edit_changes(),
-            [
-                RowChange::Update { key: vec![Some("10".into())], values: vec![(1, Some("cancelled".into()))] },
-                RowChange::Delete { key: vec![Some("25".into())] },
-                RowChange::Insert { values: vec![(1, Some("new".into()))] },
-            ]
-        );
-        g.set_all_deleted(true);
-        assert!(g.all_deleted());
-        g.set_edit_session(None);
-        assert_eq!(g.lead(), 1);
-    }
-
-    #[test]
-    fn an_edited_key_is_found_by_its_fetched_value() {
-        let mut g = grid(&[[Some("10"), Some("pending")]]);
-        g.set_edit_session(Some(EditSession::new(TableRef::new("public", "orders"), vec![0])));
-        g.set_edit_value(EditCell::Fetched(0, 0), Some("11".into()));
-        assert_eq!(
-            g.edit_changes(),
-            [RowChange::Update { key: vec![Some("10".into())], values: vec![(0, Some("11".into()))] }],
-            "the WHERE finds the row by the key it had"
-        );
-    }
-
-    #[test]
-    fn edits_reach_the_row_shown_after_a_sort_a_filter_or_a_hidden_key() {
+    fn edits_reach_the_row_shown_after_a_sort_or_a_hidden_key() {
         let mut g = grid(&[[Some("10"), Some("pending")], [Some("25"), Some("paid")], [Some("7"), Some("paid")]]);
-        g.set_edit_session(Some(EditSession::new(TableRef::new("public", "orders"), vec![0])));
+        g.set_edit_mode(Some(vec![0]));
+        assert_eq!(g.lead(), 1, "no checkbox column");
         // Sorted by id descending: view row 0 is id 25 (data row 1).
         g.sort = Some((0, ColumnSort::Descending));
         g.apply_sort(0, ColumnSort::Descending);
         assert_eq!(g.value(0, 0), Some("25"));
-        // Table column 3 is data column 1 (after the checkbox and row number).
-        g.set_cell_null(0, 3);
-        assert_eq!(g.edit_changes(), [RowChange::Update { key: vec![Some("25".into())], values: vec![(1, None)] }]);
-        g.edit_session_mut().unwrap().discard();
-        // The key column hidden: table column 2 is now the note, and the key
-        // still comes from the hidden id.
+        // Table column 2 is data column 1 (after the row number).
+        g.set_cell_null(0, 2);
+        assert_eq!(g.take_typed(), [(1, 1, None)]);
+        // The key column hidden: table column 1 is now the note.
         g.hide_column(0);
-        assert_eq!(g.data_col(2), Some(1));
-        g.set_cell_null(2, 2);
-        assert_eq!(g.edit_changes(), [RowChange::Update { key: vec![Some("7".into())], values: vec![(1, None)] }]);
+        assert_eq!(g.data_col(1), Some(1));
+        g.set_cell_null(2, 1);
+        assert_eq!(g.take_typed(), [(2, 1, None)]);
+        // A value the cell already shows is no edit.
+        g.set_cell_null(2, 1);
+        assert!(g.take_typed().is_empty());
     }
 }

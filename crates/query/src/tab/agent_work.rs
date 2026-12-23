@@ -297,7 +297,7 @@ impl QueryTab {
     }
 
     /// Whether the code run on the strip waits for the user now, wherever
-    /// it asks (a delete card in another tab, Review): its second row then
+    /// it asks (a delete card in another tab, a dialog): its second row then
     /// reads "Waiting for your OK: <reason>" in every tab of the run. A
     /// delete card in this tab counts without it. Cleared with the run.
     pub fn set_code_run_waiting(&mut self, waiting: bool, cx: &mut Context<Self>) {

@@ -184,7 +184,7 @@ impl QueryTab {
         if grid.truncated() {
             item = item.more();
         }
-        if grid.edit_session().is_some_and(|edits| edits.change_count() > 0) {
+        if grid.has_marks() {
             item = item.edits();
         }
         if let Some(agent) = &output.agent {

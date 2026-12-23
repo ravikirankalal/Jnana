@@ -23,7 +23,7 @@ pub(crate) fn limit_note(grid: &ResultsGrid, paging: bool) -> Option<String> {
 impl ResultsControls {
     /// Whether the paging line shows: more rows can be fetched.
     pub fn shows_paging(&self) -> bool {
-        !self.unkeyed && self.shown.as_ref().is_some_and(|s| s.has_more && (s.from_table || jnana_db::gate::is_plain_read(&s.sql, s.engine)))
+        self.shown.as_ref().is_some_and(|s| s.has_more && (s.from_table || jnana_db::gate::is_plain_read(&s.sql, s.engine)))
     }
 
     /// Whether a page (or "Load all"'s count) is on its way into the grid on
@@ -71,7 +71,7 @@ impl ResultsControls {
         let Some(Ok(acquire)) = self.acquire(cx) else { return };
         let fetched = grid.read(cx).delegate().fetched_rows();
         let from_table = shown.from_table;
-        // Saved rows may have moved in the server's order: the next page
+        // Changed rows may have moved in the server's order: the next page
         // overlaps the rows held by as many, and repeats are dropped by key
         // (`grid::saved`).
         let overlap = if from_table { grid.read(cx).delegate().moved_rows().min(fetched) } else { 0 };

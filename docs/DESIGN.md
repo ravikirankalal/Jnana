@@ -329,7 +329,7 @@ Sidebar workspace + document tabs (a "document workspace" shell).
      grid, its strip, Activity), with the SQL actually sent, who ran it and
      why: agent-marked blocks, the write card, `ran_as`.
    - Nothing runs behind the user's back or behind an open prompt, and an
-     agent never applies what the user is asked to decide (Review, Run it,
+     agent never applies what the user is asked to decide (Run it,
      Run anyway): the write card, a run that stops at a
      blocking confirmation, `user_prompt_open`.
    - The agent is told exactly what happened: no silent or empty answer, no

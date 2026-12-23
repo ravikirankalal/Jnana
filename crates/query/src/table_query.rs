@@ -7,8 +7,8 @@
 //!   query;
 //! - in a regular tab the same pills sort and filter the fetched rows only
 //!   ("on N fetched rows"), shown once there is something to show;
-//! - find in results, paging (Load more, Load all), and edit mode with
-//!   its strip, Review and Done (see [`crate::edit`]).
+//! - find in results, paging (Load more, Load all), and edit mode: each
+//!   edit runs as it is made, then Commit or Roll back.
 //!
 //! [`ResultsControls`] owns that state. The query tab holds one, hands it
 //! each grid it shows ([`ResultsControls::attach`]) and draws its parts;
@@ -24,19 +24,21 @@
 //!
 //! - query_bar: what sort, filter, group, Limit, find and Run do to the query
 //! - filter_panel: the "+ Filter" popover's conditions
-//! - render: drawing the Edit toggle, strip, query block, pills bar and
-//!   paging line
+//! - render: drawing the Edit toggle, query block, pills bar and paging line
 //! - paging: Load more / Load all, the row-limit note
 //! - edit_check: whether the table can be edited ([`EditAvailability`])
-//! - edit_mode: edit mode, pending changes, Review and Apply
+//! - edit_mode: edit mode on and off, and asking before changes are left
+//! - edit_driver: running the edits one at a time, Commit and Roll back
 //! - journal: the order edits run in, and what is kept when they fail
-//! - edit_db: the journal's four calls to the database, and their answers
-//! - saved: the saved rows put into the grid after Apply, and what is said of them
-//! - agent: an agent's filters, notes and edits in a table tab
+//! - edit_db: the journal's calls to the database, and their answers
+//! - edit_view: the edit strip, the open line and the band
+//! - edit_leave: the dialogs edit mode asks
+//! - saved: the rows the server read back put into the grid, and what is said
+//! - agent: an agent's filters, notes and reads in a table tab
 //! - column_menu, views_ui: the column menu and the recent Views list
 //!
-//! Not here: the grid itself (`crate::grid`), the edit plan and its dialogs
-//! (`crate::edit`), the tab that holds the controls (`crate::tab`).
+//! Not here: the grid itself (`crate::grid`), the edit's statements and
+//! transaction (`jnana_db`), the tab that holds the controls (`crate::tab`).
 
 use std::rc::Rc;
 
@@ -62,7 +64,6 @@ use jnana_ui::actions::QUERY_CONTEXT;
 use jnana_ui::system::{BottomLine, Chip, Paging, Tone};
 use uuid::Uuid;
 
-use crate::edit::{self, DoneChoice, EditSession, ReviewEvent, ReviewOutcome, ReviewPanel, ReviewResult};
 use crate::find::{FindBar, FindEvent};
 use crate::grid::{EmptyNote, Fetch, GridRequest, ResultsGrid};
 use crate::logic::compare_cells;
@@ -71,11 +72,15 @@ use crate::tab::QueryTab;
 mod agent;
 mod column_menu;
 mod edit_check;
-mod edit_mode;
-mod filter_panel;
-// Not wired to the grid yet (phase 32, part 2a): only their tests use them.
-#[cfg_attr(not(test), allow(dead_code))]
 mod edit_db;
+mod edit_driver;
+mod edit_leave;
+mod edit_mode;
+#[cfg(any(test, feature = "test-support"))]
+mod edit_stand_in;
+mod edit_view;
+mod filter_panel;
+// Its deletes and inserts are not wired to the grid yet.
 #[cfg_attr(not(test), allow(dead_code))]
 mod journal;
 mod paging;
@@ -83,10 +88,11 @@ mod query_bar;
 mod render;
 mod saved;
 mod views_ui;
-pub use agent::{
-    AddedRow, AfterSave, AgentEditRefusal, AgentEdited, AgentEdits, AgentFilter, PendingChange, PendingKind, RowRef, TableRows, filter_op, not_null_error,
-};
+pub use agent::{AfterSave, AgentFilter, PendingChange, PendingState, TableRows, filter_op, not_null_error};
 pub use edit_check::EditAvailability;
+pub(crate) use edit_mode::Leaving;
+#[cfg(any(test, feature = "test-support"))]
+pub use edit_stand_in::StandInEdits;
 use edit_check::TableMeta;
 use filter_panel::{FilterPanel, FilterPanelEvent};
 pub(crate) use paging::limit_note;
@@ -192,7 +198,7 @@ pub struct ResultsControls {
     table: Option<TableInfo>,
     query: TableQuery,
     /// The table query last sent: what the grid on show holds (the bar goes
-    /// back to it when a change waits for unsaved edits).
+    /// back to it when a change waits for open edits to end).
     applied: TableQuery,
     /// `applied` was sent and nothing has refused, cancelled or failed it.
     ran: bool,
@@ -201,14 +207,8 @@ pub struct ResultsControls {
     /// The table query's SQL, kept until the query changes (the block is
     /// drawn with every frame of the tab).
     sql_shown: Option<(TableQuery, SharedString)>,
-    /// How the last Review ended.
-    last_review: Option<ReviewOutcome>,
-    /// Why the pending changes' last Apply failed, until they are written.
-    apply_failure: Option<edit::ApplyFailure>,
-    /// An agent asked for the Review open now (or waits on it), and whether
-    /// how it ended (or failed) is still to be told to it.
-    agent_asked: bool,
-    agent_untold: bool,
+    /// The edits, their transaction and what is in flight.
+    edits: edit_driver::Driver,
     meta: TableMeta,
     shown: Option<Shown>,
     /// Edit mode is on (it stays on across a re-run of the table query).
@@ -218,15 +218,8 @@ pub struct ResultsControls {
     filters_open: bool,
     /// "Load more" or "Load all" fetching.
     paging: Option<Task<()>>,
-    review: Option<Entity<ReviewPanel>>,
-    /// The grid and pending changes the Review's plan was made from.
-    reviewed: Option<(WeakEntity<TableState<ResultsGrid>>, EditSession)>,
-    /// Why the last saved rows weren't read back.
+    /// Why the last changed rows weren't read back.
     unread: Option<SharedString>,
-    /// What the last Apply did to the grid's rows, until the query runs.
-    saved_report: Option<saved::SavedReport>,
-    /// A saved new row's key isn't known: nothing is paged past it.
-    unkeyed: bool,
     /// The last edit check was replaced in the metadata queue by another
     /// table tab's (it runs again when this tab is in front).
     meta_superseded: bool,
@@ -277,10 +270,7 @@ impl ResultsControls {
             ran: false,
             query_open: false,
             sql_shown: None,
-            last_review: None,
-            apply_failure: None,
-            agent_asked: false,
-            agent_untold: false,
+            edits: Default::default(),
             meta: TableMeta::Unknown,
             shown: None,
             editing: false,
@@ -288,11 +278,7 @@ impl ResultsControls {
             filters,
             filters_open: false,
             paging: None,
-            review: None,
-            reviewed: None,
             unread: None,
-            saved_report: None,
-            unkeyed: false,
             meta_superseded: false,
             agent_note: None,
             agent_set: None,
@@ -508,6 +494,8 @@ impl ResultsControls {
                 shown.has_more = more_on_server(table.read(cx).delegate(), shown.from_table, limit);
             }
             this.sync_find_label(cx);
+            // A cell left with a new value: its statement is next.
+            this.take_typed(cx);
             // Pinned or hidden columns: the view on show follows (Q22-5).
             if this.table.is_some() && this.shown.as_ref().is_some_and(|s| s.from_table) {
                 this.on_view_columns(cx);
@@ -532,8 +520,6 @@ impl ResultsControls {
         });
         self.paging = None;
         self.unread = None;
-        self.unkeyed = false;
-        self.saved_report = None;
         // Your own results end edit mode (`allow_user_run` asked first).
         if !from_table {
             self.editing = false;

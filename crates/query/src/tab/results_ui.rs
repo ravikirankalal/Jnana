@@ -164,7 +164,7 @@ impl QueryTab {
             if let Some((row, col, not_null)) = null_cell {
                 let controls = controls.clone();
                 // A NOT NULL column of a fetched row: offered, but off (the
-                // server would refuse it at Apply).
+                // server would refuse it).
                 menu = menu
                     .item(PopupMenuItem::new("Set to NULL").disabled(not_null).on_click(move |_, _, cx| {
                         _ = controls.update(cx, |c, cx| c.set_null(row, col, cx));
