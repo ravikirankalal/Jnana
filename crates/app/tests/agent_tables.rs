@@ -11,6 +11,7 @@ use std::rc::Rc;
 use std::time::Duration;
 
 use crate::common::*;
+use gpui_kit::test::TestWindowExt as _;
 use gpui_kit::{Entity, Task, TestAppContext};
 use jnana_connections::ConnectionRegistry;
 use jnana_db::{AppliedEdits, Engine, Gated, SavedRow};

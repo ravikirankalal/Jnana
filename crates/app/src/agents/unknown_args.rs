@@ -68,8 +68,6 @@ pub(super) fn refuse_unknown(tool: &str, args: &Value) -> Result<(), AgentError>
 
 #[cfg(test)]
 mod tests {
-    use super::*;
-
     #[test]
     fn every_tool_that_can_be_held_names_wait_ms() {
         for t in super::super::tools::tool_list() {
