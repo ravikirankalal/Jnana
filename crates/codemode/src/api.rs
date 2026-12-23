@@ -158,7 +158,15 @@ impl Api {
             .into_iter()
             .enumerate()
             .filter_map(|(i, (path, name, desc))| {
-                let score = if words.is_empty() { 1 } else { score(&words, &name, &desc) };
+                // Asked for by its whole name ("table tab"): first, whatever
+                // else holds the words.
+                let score = if words.is_empty() {
+                    1
+                } else if name.eq_ignore_ascii_case(query.trim()) {
+                    u32::MAX
+                } else {
+                    score(&words, &name, &desc)
+                };
                 (score > 0).then(|| {
                     (
                         score,
