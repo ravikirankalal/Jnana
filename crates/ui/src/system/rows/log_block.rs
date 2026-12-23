@@ -1,10 +1,10 @@
 //! LogBlock: one statement of a tab's Activity, composed from the parts the
 //! Terminal tab's blocks are drawn from ([`super::log_parts`]): a head (who
 //! ran it, the query's name and the agent's reason, when it finished, the
-//! time taken, the outcome), a second line, the statement, and what came
-//! back: the client's words, the error on a danger surface, or the result
-//! bar over the grid with its "Show all" line. It has no prompt and takes no
-//! input.
+//! time taken, the outcome), a second line, a fold over what was sent around
+//! the statement, the statement, and what came back: the client's words, the
+//! error on a danger surface, or the result bar over the grid with its "Show
+//! all" line. It has no prompt and takes no input.
 //!
 //! Not here: where the blocks come from and their order (the screen that
 //! lists them), the parts themselves (`log_parts`), the grid (the query
@@ -23,8 +23,8 @@ use gpui_kit::{
 };
 
 use crate::system::{
-    AgentMark, BlockFrame, BlockHead, BlockLine, BlockOutcome, BlockTime, CappedLine, GridBox, MarkKind, NoRows, OnClick, OutputSurface, ResultBar, RowReveal,
-    ShowAllLine, StatementLines, StatementRow, Tone, WhoMark, YouMark,
+    AgentMark, BlockFrame, BlockHead, BlockLine, BlockOutcome, BlockTime, CappedLine, Disclosure, GridBox, MarkKind, NoRows, OnClick, OutputSurface, ResultBar,
+    RowReveal, ShowAllLine, StatementLines, StatementRow, Tone, WhoMark, YouMark,
 };
 use crate::sql_hl::{self, Styles};
 
@@ -35,6 +35,16 @@ const ROW_LIMIT: usize = 10;
 const ROW_CAP: usize = 500;
 
 type OnView = Rc<dyn Fn(usize, &mut Window, &mut App)>;
+type OnFold = Rc<dyn Fn(bool, &mut Window, &mut App)>;
+
+/// What was sent for a statement: the words, whether open, each statement
+/// with when it went, and what the toggle asks.
+struct Sent {
+    label: SharedString,
+    open: bool,
+    statements: Vec<(SharedString, SharedString)>,
+    on_toggle: OnFold,
+}
 
 /// Fills a menu with a block's commands.
 pub type BlockCommandMenu = Rc<dyn Fn(PopupMenu, &mut Window, &mut Context<PopupMenu>) -> PopupMenu>;
@@ -63,6 +73,7 @@ pub struct LogBlock {
     took: Option<SharedString>,
     outcome: Option<(MarkKind, SharedString)>,
     note: Option<SharedString>,
+    sent: Option<Sent>,
     running: Option<SharedString>,
     words: Vec<SharedString>,
     error: Vec<SharedString>,
@@ -99,6 +110,7 @@ impl LogBlock {
             took: None,
             outcome: None,
             note: None,
+            sent: None,
             running: None,
             words: Vec::new(),
             error: Vec::new(),
@@ -173,6 +185,22 @@ impl LogBlock {
     /// decided, why a statement wasn't sent.
     pub fn note(mut self, note: impl Into<SharedString>) -> Self {
         self.note = Some(note.into());
+        self
+    }
+
+    /// Statements went to the server around this one: `label` says how it ran
+    /// ("Ran read-only") and opens to `statements`, everything sent in order,
+    /// each as (when, statement). `on_toggle` is given the open state asked
+    /// for.
+    pub fn sent(
+        mut self,
+        label: impl Into<SharedString>,
+        open: bool,
+        statements: impl IntoIterator<Item = (impl Into<SharedString>, impl Into<SharedString>)>,
+        on_toggle: impl Fn(bool, &mut Window, &mut App) + 'static,
+    ) -> Self {
+        let statements = statements.into_iter().map(|(at, sql)| (at.into(), sql.into())).collect();
+        self.sent = Some(Sent { label: label.into(), open, statements, on_toggle: Rc::new(on_toggle) });
         self
     }
 
@@ -371,6 +399,11 @@ impl RenderOnce for LogBlock {
         if let Some(note) = self.note {
             frame = frame.content(BlockLine::new(eid("note"), note).indented().labelled());
         }
+        if let Some(Sent { label, open, statements, on_toggle }) = self.sent {
+            let fold = Disclosure::new(part("sent"), label).open(open).lines(statements).on_toggle(move |to, window, cx| on_toggle(to, window, cx));
+            // On the text line, as the note is.
+            frame = frame.content(div().w_full().pl(rems(1.25)).child(fold));
+        }
         if !self.sql.is_empty() {
             let styles = self.styles.unwrap_or_else(|| Rc::new(sql_hl::highlights(&self.sql, cx.theme()).full_styles.clone()));
             let rows = statement_rows(&self.sql, &styles, self.unsent);
@@ -553,6 +586,32 @@ mod tests {
             window.press("enter", cx);
         });
         assert_eq!(from.borrow().last(), Some(&"all"));
+    }
+
+    /// What was sent around a statement is folded under its words, and opens
+    /// to every statement with when it went.
+    #[gpui_kit::test]
+    fn what_was_sent_opens_under_the_blocks_words(cx: &mut TestAppContext) {
+        let open = std::rc::Rc::new(std::cell::Cell::new(false));
+        let state = open.clone();
+        let window = harness::mount_sized(cx, 760., 400., move |_, _| {
+            let set = state.clone();
+            LogBlock::new("log", "SELECT 1;")
+                .sent("Ran read-only", state.get(), [("18:41:02", "BEGIN READ ONLY"), ("18:41:02", "SELECT 1;"), ("18:41:02", "ROLLBACK")], move |to, _, _| set.set(to))
+                .into_any_element()
+        });
+        harness::look(cx, window, |window, _| {
+            assert_eq!(window.find("log-sent").label(), Some("Ran read-only"));
+            assert_eq!(window.find("log-sent").expanded(), Some(false));
+            assert!(window.try_find("log-sent-lines").is_none_or(|b| !b.visible()), "closed: no list");
+        });
+        harness::act(cx, window, |window, cx| window.click("log-sent", cx));
+        assert!(open.get(), "the toggle asked to open");
+        harness::look(cx, window, |window, _| {
+            assert!(window.find("log-sent-lines").visible());
+            let labels = harness::labels(window);
+            assert!(labels.iter().any(|l| l == "BEGIN READ ONLY") && labels.iter().any(|l| l == "ROLLBACK"), "{labels:?}");
+        });
     }
 
     /// The number of rows shown is the screen's: the line appears only past
