@@ -1042,7 +1042,8 @@ async fn server_made_keys(engine: Engine, target: jnana_db::sql::TableRef, creat
     assert!(!matches!(r.outcome, Outcome::Error(_)), "{r:?}");
     let r = one(&conn, &table_query(engine, &target, &TableQuery::default()), 10).await;
     let columns = rows(&r).columns.clone();
-    let changes = [RowChange::Insert { values: vec![(1, Some("new".into()))] }];
+    // The amount is rounded by the server, the time made by it.
+    let changes = [RowChange::Insert { values: vec![(1, Some("new".into())), (2, Some("1.005".into()))] }];
     let applied = step("apply", conn.apply_edits(&target, &columns, &[0], &changes)).await.expect("apply edits");
     assert_eq!(applied.unread, None);
     let saved = &applied.saved[0];
@@ -1050,9 +1051,15 @@ async fn server_made_keys(engine: Engine, target: jnana_db::sql::TableRef, creat
         assert_eq!((&saved.key, &saved.cells), (&None, &None), "the key is the server's and unsaid");
     } else {
         assert_eq!(saved.key, Some(vec![Some("1".to_string())]));
-        let cells = saved.cells.as_ref().expect("read back");
-        assert_eq!(cells[1].as_deref(), Some("new"));
+        assert_eq!(saved.cells.as_ref().expect("read back")[2].as_deref(), Some("1.01"));
     }
+
+    // An update by that key, read back as the table query shows the row.
+    let changes = [RowChange::Update { key: vec![Some("1".into())], values: vec![(2, Some("2.005".into()))] }];
+    let applied = step("apply", conn.apply_edits(&target, &columns, &[0], &changes)).await.expect("apply edits");
+    assert_eq!(applied.unread, None);
+    let shown = one(&conn, &table_query(engine, &target, &TableQuery::default()), 10).await;
+    assert_eq!(applied.saved[0].cells.as_ref().expect("read back"), &rows(&shown).cells);
     let _ = apply(&conn, drop).await;
     step("close", conn.close()).await;
 }
@@ -1067,14 +1074,14 @@ fn live_saved_rows_with_server_made_keys() {
         server_made_keys(
             Engine::Postgres,
             TableRef::new("public", "jnana_made_keys"),
-            "CREATE TABLE jnana_made_keys (id serial PRIMARY KEY, note text)",
+            "CREATE TABLE jnana_made_keys (id serial PRIMARY KEY, note text, amount numeric(10,2), made timestamp DEFAULT CURRENT_TIMESTAMP)",
             "DROP TABLE IF EXISTS jnana_made_keys",
         )
         .await;
         server_made_keys(
             Engine::MySql,
             TableRef::new("shop", "jnana_made_keys"),
-            "CREATE TABLE jnana_made_keys (id int AUTO_INCREMENT PRIMARY KEY, note varchar(40))",
+            "CREATE TABLE jnana_made_keys (id int AUTO_INCREMENT PRIMARY KEY, note varchar(40), amount decimal(10,2), made timestamp DEFAULT CURRENT_TIMESTAMP)",
             "DROP TABLE IF EXISTS jnana_made_keys",
         )
         .await;
@@ -1084,7 +1091,7 @@ fn live_saved_rows_with_server_made_keys() {
         server_made_keys(
             Engine::Oracle,
             TableRef::new("JNANA", "JNANA_MADE_KEYS"),
-            "CREATE TABLE jnana_made_keys (id NUMBER GENERATED ALWAYS AS IDENTITY PRIMARY KEY, note VARCHAR2(40))",
+            "CREATE TABLE jnana_made_keys (id NUMBER GENERATED ALWAYS AS IDENTITY PRIMARY KEY, note VARCHAR2(40), amount NUMBER(10,2), made TIMESTAMP DEFAULT CURRENT_TIMESTAMP)",
             "DROP TABLE jnana_made_keys",
         )
         .await;

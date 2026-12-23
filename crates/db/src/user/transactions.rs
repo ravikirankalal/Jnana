@@ -213,7 +213,7 @@ impl UserSession {
         if known.is_empty() {
             return applied;
         }
-        let read = plan.read_back(&known);
+        let read = BoundStatement { sql: plan.read_back(&known, self.literal_style()), binds: Vec::new() };
         match self.run_bound(&read, known.len() + 1).await.0.outcome {
             Outcome::Rows(rs) => {
                 let width = rs.columns.len();

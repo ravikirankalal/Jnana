@@ -110,7 +110,8 @@ pub fn edit_plan(
             // say it in the reply to the INSERT, Oracle not without out binds.
             if engine == Engine::Postgres && matches!(changes[i], RowChange::Insert { .. }) && row_key.iter().any(Option::is_none) {
                 let d = engine.dialect();
-                let names: Vec<String> = key_columns.iter().filter_map(|&k| columns.get(k).map(|c| d.quote_ident(&c.name))).collect();
+                // As text: a statement with binds answers in binary.
+                let names: Vec<String> = key_columns.iter().filter_map(|&k| columns.get(k).map(|c| format!("{}::text", d.quote_ident(&c.name)))).collect();
                 statement.sql.push_str(" RETURNING ");
                 statement.sql.push_str(&names.join(", "));
             }
@@ -218,29 +219,26 @@ impl EditPlan {
 
     /// One SELECT of the rows `saved` (the change's index and its whole key),
     /// each row led by that index as `jnana_row`, so each is matched to its
-    /// change whatever the server made of the values.
-    pub fn read_back(&self, saved: &[(usize, Vec<Bind>)]) -> BoundStatement {
+    /// change whatever the server made of the values. The keys are literals,
+    /// not binds: PostgreSQL and MySQL answer a statement with binds in
+    /// binary, and these rows must read as the table query's do, in text.
+    pub fn read_back(&self, saved: &[(usize, Vec<Bind>)], style: LiteralStyle) -> String {
         let d = self.engine.dialect();
         let table = self.target.qualified(self.engine);
-        let mut binds: Vec<Bind> = Vec::new();
         let selects: Vec<String> = saved
             .iter()
             .map(|(change, key)| {
                 let parts: Vec<String> = key
                     .iter()
                     .map(|b| match b.value {
-                        Some(_) => {
-                            let ph = d.placeholder(binds.len() + 1, b);
-                            binds.push(b.clone());
-                            format!("{} = {ph}", d.quote_ident(&b.column))
-                        }
+                        Some(_) => format!("{} = {}", d.quote_ident(&b.column), d.literal(&b.type_name, b.value.as_deref(), style)),
                         None => format!("{} IS NULL", d.quote_ident(&b.column)),
                     })
                     .collect();
                 format!("SELECT {change} AS jnana_row, t.* FROM {table} t WHERE {}", parts.join(" AND "))
             })
             .collect();
-        BoundStatement { sql: selects.join("\nUNION ALL\n"), binds }
+        selects.join("\nUNION ALL\n")
     }
 
     /// The statements' SQL with placeholders, in order (what the gate sees).
@@ -336,7 +334,7 @@ mod tests {
             "BEGIN;\n\
              UPDATE public.orders SET status = 'cancelled' WHERE id = 10;\n\
              DELETE FROM public.orders WHERE id = 25;\n\
-             INSERT INTO public.orders (customer_id, status, total)\nVALUES (31677, 'pending', 58.22) RETURNING id;\n\
+             INSERT INTO public.orders (customer_id, status, total)\nVALUES (31677, 'pending', 58.22) RETURNING id::text;\n\
              COMMIT;"
         );
         assert_eq!(edit_order(&changes), [2, 1, 0]);
@@ -360,12 +358,13 @@ mod tests {
         }
         let p = plan(Engine::MySql, &TableRef::new("shop", "orders"), &columns(), &[0], &changes);
         let key = |v: &str| vec![Bind::new("id", "int8", Some(v.into()))];
-        let read = p.read_back(&[(0, key("11")), (1, key("12"))]);
         assert_eq!(
-            read.sql,
-            "SELECT 0 AS jnana_row, t.* FROM `shop`.`orders` t WHERE `id` = ?\nUNION ALL\nSELECT 1 AS jnana_row, t.* FROM `shop`.`orders` t WHERE `id` = ?"
+            p.read_back(&[(0, key("11")), (1, key("12"))], LiteralStyle::default()),
+            "SELECT 0 AS jnana_row, t.* FROM `shop`.`orders` t WHERE `id` = 11\nUNION ALL\nSELECT 1 AS jnana_row, t.* FROM `shop`.`orders` t WHERE `id` = 12"
         );
-        assert_eq!(read.binds.len(), 2);
+        // A key that is text is quoted, whatever it holds.
+        let odd = vec![Bind::new("code", "text", Some("a' OR '1'='1".into()))];
+        assert!(p.read_back(&[(0, odd)], LiteralStyle::default()).ends_with("`code` = 'a'' OR ''1''=''1'"));
     }
 
     #[test]
