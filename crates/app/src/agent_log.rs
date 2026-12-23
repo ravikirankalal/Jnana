@@ -2,8 +2,8 @@
 //! activity", approved): the terminal's margin lifted out and stacked. Each
 //! activity is one row of at most two lines (the first: what in plain words,
 //! the time taken, the user's mark, and the outcome as an icon alone, its word
-//! on hover; the second only when there is more to say), with everything
-//! else in the selected row's detail: the reason,
+//! on hover; the second only when there is more to say, ending in the agent's
+//! reason for the call, board "agent-reasons"). The [`Detail`] also holds
 //! the outcome in words, the user's part, what the agent was told, and the
 //! one way to its block. Never SQL, not even in the detail: an unnamed
 //! statement says Jnana's generated name or its kind ("Update on orders").
@@ -222,6 +222,35 @@ pub fn entry_kind(f: &Facts) -> EntryKind {
         "explain" => EntryKind::Explain,
         _ => EntryKind::Run,
     }
+}
+
+/// What Jnana writes where an agent's call gave no reason of its own, and
+/// the call needs one to show: never quoted as the agent's words.
+pub const EXPLAIN_REASON: &str = "The plan, before running it";
+pub const RECONNECT_FOR_RUN: &str = "to run its statement";
+pub const RECONNECT_FOR_CALL: &str = "to run its call";
+/// Before the agent's words, on the reconnect its call needed.
+pub const RECONNECT_TO_RUN: &str = "to run: ";
+
+/// The agent's own words in a recorded reason: empty when they are Jnana's.
+pub fn agent_words(reason: &str) -> &str {
+    let reason = reason.trim();
+    if [EXPLAIN_REASON, RECONNECT_FOR_RUN, RECONNECT_FOR_CALL].contains(&reason) {
+        return "";
+    }
+    reason.strip_prefix(RECONNECT_TO_RUN).unwrap_or(reason)
+}
+
+/// What a code run's step says of its own, of its recorded reason `given`
+/// (the run's, then the step's: "run · step"): `None` when it only shares the
+/// run's, which the run's head says once.
+pub fn step_reason<'a>(run: &str, given: &'a str) -> Option<&'a str> {
+    let (run, given) = (run.trim(), given.trim());
+    if given.is_empty() || run.starts_with(given) {
+        return None;
+    }
+    let own = given.strip_prefix(run).filter(|_| !run.is_empty()).and_then(|rest| rest.strip_prefix(" · "));
+    Some(own.unwrap_or(given))
 }
 
 /// What one entry shows.
@@ -556,7 +585,7 @@ fn detail(f: &Facts, state: &Option<State>, sql: &str, edit: Option<String>, wai
         }),
         _ => None,
     };
-    let reason = if tag == PRESENCE { None } else { Some(f.reason.trim().to_string()).filter(|r| !r.is_empty()) };
+    let reason = if tag == PRESENCE { None } else { Some(agent_words(&f.reason).to_string()).filter(|r| !r.is_empty()) };
     // A presence line's own why ("At once, because you always allow …").
     if tag == PRESENCE && !f.reason.trim().is_empty() {
         prose.push((f.reason.trim().to_string(), Ink::Muted));

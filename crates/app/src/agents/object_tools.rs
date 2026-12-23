@@ -244,7 +244,7 @@ async fn explain(client: ClientId, args: &Value, t: &Target, cx: &mut AsyncApp) 
         Engine::Oracle => format!("EXPLAIN PLAN FOR {sql};\nSELECT plan_table_output FROM TABLE(DBMS_XPLAN.DISPLAY());"),
         _ => format!("EXPLAIN {sql};"),
     };
-    let reason = str_arg(args, "reason").map(str::to_string).unwrap_or_else(|| "The plan, before running it".into());
+    let reason = str_arg(args, "reason").map(str::to_string).unwrap_or_else(|| crate::agent_log::EXPLAIN_REASON.into());
     let mut a = with(args, &input, &reason);
     // The plan is the query's: its name, the statement under it.
     a["_names"] = json!([name]);

@@ -294,6 +294,14 @@ async fn reconnect(client: ClientId, args: &Value, t: &Target, cx: &mut AsyncApp
     }
 }
 
+/// Why a call reconnects: the agent's reason for the call, else Jnana's `or`.
+fn why_for(reason: &str, or: &str) -> String {
+    match reason.trim() {
+        "" => or.to_string(),
+        reason => format!("{}{reason}", crate::agent_log::RECONNECT_TO_RUN),
+    }
+}
+
 /// `run` in a terminal whose server wasn't answering: reconnects first,
 /// within the same limits. `None`: nothing to do (connected, opening, or
 /// another failure the run reports itself). `Some(Ok)`: the connected
@@ -323,7 +331,7 @@ pub(super) async fn before_run(client: ClientId, tab: &Entity<TerminalTab>, reas
         return None;
     }
     let agent = cx.update(|cx| Hub::global(cx).read(cx).agent_label(client))?;
-    let why = if reason.trim().is_empty() { "to run its statement".to_string() } else { format!("to run: {}", reason.trim()) };
+    let why = why_for(reason, crate::agent_log::RECONNECT_FOR_RUN);
     let outcome = reconnect_terminal(&agent, tab, &why, t, cx).await;
     let name = cx.update(|cx| name_of(tab.read(cx).connection(), cx));
     Some(match answer(&outcome, &name) {
@@ -342,7 +350,7 @@ pub(super) async fn before_run(client: ClientId, tab: &Entity<TerminalTab>, reas
 /// password or the keychain's. `Some`: it didn't connect, and why.
 pub(super) async fn connect_for_call(client: ClientId, connection: Uuid, reason: &str, cx: &mut AsyncApp) -> Option<super::errors::AgentError> {
     let agent = cx.update(|cx| Hub::global(cx).read(cx).agent_label(client))?;
-    let why = if reason.trim().is_empty() { "to run its call".to_string() } else { format!("to run: {}", reason.trim()) };
+    let why = why_for(reason, crate::agent_log::RECONNECT_FOR_CALL);
     let outcome = reconnect_connection(&agent, connection, &why, Vec::new(), cx).await;
     let name = cx.update(|cx| name_of(connection, cx));
     answer(&outcome, &name).err().map(|mut e| {

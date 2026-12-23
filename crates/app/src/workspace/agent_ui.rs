@@ -19,6 +19,10 @@
 //! `LogState`; a run with a step waiting for the user never stays folded; its
 //! strip keeps showing every step's outcome).
 //!
+//! Board "agent-reasons": each of the agent's rows says the reason it gave,
+//! quoted (`AgentLine::reason`), or "No reason given"; a code run says its
+//! own once, at its head, and a step only what differs.
+//!
 //! Not here: the list's words and layout (`agent_log`), the record
 //! (`agent_steps`), the components (`jnana_ui::system`).
 
@@ -762,7 +766,7 @@ impl Workspace {
         let name = jnana_connections::ConnectionRegistry::global(cx).read(cx).profile(connection).map(|p| p.display_name()).unwrap_or_default();
         let agent_name = super::agent_status_ui::connected_agent(connection, cx);
         let agent = agent_name.clone().unwrap_or_else(|| "Agent".to_string());
-        let ListView { lines, items, heads, extra, run_n, run_of: _, collapsed, strips, matched } = self.agent_list(connection, cx);
+        let ListView { lines, items, heads, extra, run_n, run_of, collapsed, strips, matched } = self.agent_list(connection, cx);
         let query = self.agent_filter_query(cx);
         let header = div().flex_none().child(self.render_agent_header(connection, &agent, (matched, lines.len()), cx));
 
@@ -824,7 +828,9 @@ impl Workspace {
                     let Some(line) = lines.iter().find(|l| l.ix == *ix) else { continue };
                     // In a run: its number there (QA P20-1, P20-4).
                     let run_step = in_run.then(|| run_n.get(ix).copied().or(line.step)).flatten();
-                    rows.push(self.render_row(connection, line, *in_run, run_step, top > 0 && !in_run, selected == Some(*ix), pieces.get(ix), cx));
+                    // Its run's reason, which the head says for all of them.
+                    let run = in_run.then(|| run_of.get(ix).and_then(|r| heads.get(r)).map_or("", |h| h.reason.as_str()));
+                    rows.push(self.render_row(connection, line, run, run_step, top > 0 && !in_run, selected == Some(*ix), pieces.get(ix), cx));
                     if !in_run {
                         top += 1;
                     }
@@ -903,7 +909,7 @@ impl Workspace {
     /// diffstat, why, Stop). A click selects it (nothing else moves); a
     /// double-click shows it in its terminal.
     #[allow(clippy::too_many_arguments)]
-    fn render_row(&self, connection: Uuid, line: &Line, in_run: bool, run_step: Option<u32>, hairline: bool, selected: bool, txn: Option<&Piece>, cx: &mut Context<Self>) -> AnyElement {
+    fn render_row(&self, connection: Uuid, line: &Line, run: Option<&str>, run_step: Option<u32>, hairline: bool, selected: bool, txn: Option<&Piece>, cx: &mut Context<Self>) -> AnyElement {
         let ix = line.ix;
         let id = format!("agent-entry-{ix}");
         let row = &line.row;
@@ -931,8 +937,23 @@ impl Workspace {
             al = al.selected();
         }
         // A step of a code run keeps the head's columns: no number, no mark.
-        if in_run {
+        if run.is_some() {
             al = al.step(run_step.or(line.step).unwrap_or(ix as u32));
+        }
+        // Board "agent-reasons": why, in the agent's words, on its own calls.
+        // A numbered step that gave none says so; a code run's step says only
+        // what its head doesn't.
+        if let Who::Agent(_) = &line.who {
+            let given = row.detail.reason.as_deref().unwrap_or_default();
+            match run {
+                Some(run) => {
+                    if let Some(own) = agent_log::step_reason(run, given) {
+                        al = al.reason(own.to_string());
+                    }
+                }
+                None if !given.is_empty() || line.step.is_some() => al = al.reason(given.to_string()),
+                None => {}
+            }
         }
         if let Some(ms) = &row.ms {
             al = al.run_time(ms.clone());
@@ -1118,7 +1139,20 @@ impl Workspace {
                             .justify_center()
                             .child(Icon::new(AppIcon::CodeRun).size(rems(0.875)).text_color(Accent::CodeBlock.color(cx))),
                     )
-                    .child(div().flex_1().min_w_0().truncate().text_xs().font_weight(FontWeight::SEMIBOLD).child(reason))
+                    // Said once here for the run's steps, as `AgentRun`
+                    // says it: whole on hover, and its absence named.
+                    .child({
+                        let given = head.reason.trim().to_string();
+                        let line = div().id(format!("{id}-reason")).test_support().role(gpui_kit::Role::Label).flex_1().min_w_0().truncate().text_xs();
+                        if given.is_empty() {
+                            line.aria_label("No reason given").text_color(theme.muted_foreground).child("No reason given")
+                        } else {
+                            line.aria_label(format!("Reason: {given}")).font_weight(FontWeight::SEMIBOLD).child(given.clone()).tooltip(move |window, cx| {
+                                let whole = given.clone();
+                                gpui_kit::component::tooltip::Tooltip::element(move |_, _| div().max_w(rems(20.)).child(whole.clone())).build(window, cx)
+                            })
+                        }
+                    })
                     .child(div().flex_none().text_xs().text_color(theme.muted_foreground).child(head.started.format("%H:%M:%S").to_string()))
                     // The chevron ends the head, in the right-edge icon
                     // column: down while the steps show, right when folded.

@@ -296,6 +296,7 @@ async fn refused(client: ClientId, agent: &str, args: &Value, answer: &Value, co
             actor: Some(agent.to_string()),
             title: "Was refused".into(),
             name: args.get("name").and_then(Value::as_str).map(str::trim).filter(|n| !n.is_empty()).map(str::to_string),
+            reason: args.get("reason").and_then(Value::as_str).unwrap_or_default().chars().take(300).collect(),
             tab: tab.as_ref().map(|t| t.downgrade()),
             file: file.as_ref().map(|f| f.downgrade()),
             outcome: Some(outcome_of(code)),
