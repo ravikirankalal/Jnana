@@ -70,6 +70,8 @@ use crate::pins;
 
 mod columns;
 mod delegate;
+#[cfg(test)]
+pub(crate) use delegate::drawn_parts;
 mod editing;
 mod header;
 mod rows;

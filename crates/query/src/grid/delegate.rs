@@ -9,6 +9,27 @@
 
 use super::*;
 
+#[cfg(test)]
+thread_local! {
+    static PARTS: std::cell::Cell<[usize; 3]> = const { std::cell::Cell::new([0; 3]) };
+}
+
+/// Rows, cells and column headers built by grids on this test's thread, the
+/// table's own extra builds of a row to measure it included.
+#[cfg(test)]
+pub(crate) fn drawn_parts() -> [usize; 3] {
+    PARTS.with(std::cell::Cell::get)
+}
+
+#[cfg(test)]
+fn count(part: usize) {
+    PARTS.with(|p| {
+        let mut parts = p.get();
+        parts[part] += 1;
+        p.set(parts);
+    });
+}
+
 impl TableDelegate for ResultsGrid {
     fn columns_count(&self, _: &App) -> usize {
         self.view.len() + self.lead()
@@ -123,6 +144,8 @@ impl TableDelegate for ResultsGrid {
     }
 
     fn render_th(&mut self, col_ix: usize, window: &mut Window, cx: &mut Context<TableState<Self>>) -> impl IntoElement {
+        #[cfg(test)]
+        count(2);
         if self.marks.is_some()
             && let Some(c) = self.data_col(col_ix)
         {
@@ -271,6 +294,8 @@ impl TableDelegate for ResultsGrid {
     }
 
     fn render_td(&mut self, row_ix: usize, col_ix: usize, _: &mut Window, cx: &mut Context<TableState<Self>>) -> impl IntoElement {
+        #[cfg(test)]
+        count(1);
         // Only what a cell is drawn with: the theme itself is many KB, and
         // this runs for every cell.
         let (mono, face, muted, success, primary, warning) = {
@@ -433,6 +458,8 @@ impl TableDelegate for ResultsGrid {
     /// multi-row selection before the table handles it (in the capture
     /// phase, so no cell can stop it).
     fn render_tr(&mut self, row_ix: usize, _: &mut Window, cx: &mut Context<TableState<Self>>) -> Stateful<Div> {
+        #[cfg(test)]
+        count(0);
         let theme = cx.theme();
         let picked = self.is_picked(row_ix);
         let data_row = self.order.get(row_ix).copied();

@@ -2768,6 +2768,55 @@ mod query_results {
         (times[times.len() / 2], worst.0, worst.1)
     }
 
+    /// What 200 steps built in grids since `before`, a step.
+    fn parts_a_step(before: [usize; 3]) -> String {
+        let after = crate::grid::drawn_parts();
+        let [rows, cells, headers] = std::array::from_fn(|i| (after[i] - before[i]) as f64 / 200.);
+        format!("    a step builds {rows:.1} table rows, {cells:.1} cells, {headers:.1} column headers")
+    }
+
+    /// The window holds one block's grid and nothing else, or nothing.
+    struct Bare {
+        grid: Option<jnana_terminal::grid_host::MountedGrid>,
+        rows: usize,
+    }
+
+    impl gpui_kit::Render for Bare {
+        fn render(&mut self, _: &mut gpui_kit::Window, _: &mut gpui_kit::Context<Self>) -> impl gpui_kit::IntoElement {
+            use gpui_kit::{ParentElement as _, Styled as _};
+            let grid = self.grid.as_ref().map(|g| gpui_kit::div().w_full().h(g.height(self.rows).0).child(g.element()));
+            gpui_kit::div().size_full().children(grid)
+        }
+    }
+
+    /// What a redraw costs with one block's grid of `rows` rows, or with no
+    /// grid (`None`): the median of a hundred, and the parts one builds.
+    fn time_bare_grid(cx: &mut TestAppContext, rows: Option<usize>) -> (f64, [usize; 3]) {
+        let (_view, _pane, mut vcx) = beside(cx, move |window, cx| {
+            let grid = rows.map(|n| {
+                let (columns, mut cells) = page();
+                cells.truncate(n * columns.len());
+                crate::mounted_grid(jnana_db::ResultSet { columns, cells, truncated: false }, window, cx)
+            });
+            cx.new(|_| Bare { grid, rows: rows.unwrap_or(0) }).into()
+        });
+        for _ in 0..5 {
+            vcx.update(|window, cx| window.render_frame(cx));
+            vcx.run_until_parked();
+        }
+        let before = crate::grid::drawn_parts();
+        let mut times: Vec<f64> = (0..100)
+            .map(|_| {
+                let began = std::time::Instant::now();
+                vcx.update(|window, cx| window.render_frame(cx));
+                began.elapsed().as_secs_f64() * 1000.
+            })
+            .collect();
+        let after = crate::grid::drawn_parts();
+        times.sort_by(f64::total_cmp);
+        (times[times.len() / 2], std::array::from_fn(|i| (after[i] - before[i]) / 100))
+    }
+
     /// What a wheel step costs over a long Activity and over a Terminal tab
     /// with the same statements. No real text shaping or GPU here, so
     /// compare the lines with each other, don't quote them.
@@ -2797,6 +2846,52 @@ mod query_results {
             jnana_terminal::init(cx);
             jnana_terminal::grid_host::ResultGridFactory::new(crate::mounted_grid).install(cx);
         });
+
+        // One block's grid and nothing else: what it adds to a redraw.
+        let (empty, _) = time_bare_grid(cx, None);
+        for rows in [0, 5] {
+            let (took, [built, cells, headers]) = time_bare_grid(cx, Some(rows));
+            eprintln!(
+                "one block grid, {rows} rows: {:.2} ms a redraw over an empty window's {empty:.2} ms; {built} table rows, {cells} cells, {headers} column headers",
+                took - empty,
+            );
+        }
+
+        // The reference: a result tab in front with 5,000 rows of the same
+        // six columns, under the same script, the output as tall.
+        {
+            const ROWS: usize = 5000;
+            let (view, pane, mut vcx) = beside(cx, |window, cx| cx.new(|cx| QueryTab::new(None, script().into(), false, window, cx)).into());
+            let tab = view.downcast::<QueryTab>().ok().expect("the query tab");
+            tab.update_in(&mut vcx, |t, window, cx| {
+                let (columns, _) = page();
+                let names: Vec<String> = columns.iter().map(|c| c.name.to_string()).collect();
+                let header: Vec<(&str, &str)> = names.iter().map(|n| (n.as_str(), "text")).collect();
+                let line: Vec<Option<&str>> = vec![Some("a value here"); header.len()];
+                let all: Vec<&[Option<&str>]> = vec![&line[..]; ROWS];
+                t.replay_run(Engine::Postgres, 1, rows(0, "SELECT 1;", &header, &all, false), window, cx);
+            });
+            settle(&tab, &mut vcx);
+            let table = tab.read_with(&vcx, |t, _| t.shown_results()).expect("the result's grid");
+            table.update(&mut vcx, |t, cx| t.scroll_to_row(ROWS - 1, cx));
+            settle(&tab, &mut vcx);
+            let grid = vcx.update(|window, _| window.find("results-grid").bounds());
+            let (frames, grids, parts) = (pane.read_with(&vcx, |p, _| p.renders), crate::grid_view::draws(), crate::grid::drawn_parts());
+            let (median, worst, [drawn, windows]) = time_wheel(
+                &mut vcx,
+                grid.center(),
+                &|vcx| table.read_with(vcx, |t, _| f32::from(t.vertical_scroll_handle.0.borrow().base_handle.offset().y)),
+                &|vcx| [crate::grid_view::draws(), pane.read_with(vcx, |p, _| p.renders)],
+            );
+            eprintln!("a {ROWS}-row result in front (grid {:.0} px tall): median {median:.2} ms a step, worst {worst:.2} ms", f32::from(grid.size.height));
+            eprintln!(
+                "    a step draws the window {:.2} times, grids {:.2}; the worst step drew {drawn} grids in {windows} window frames",
+                (pane.read_with(&vcx, |p, _| p.renders) - frames) as f64 / 200.,
+                (crate::grid_view::draws() - grids) as f64 / 200.,
+            );
+            eprintln!("{}", parts_a_step(parts));
+        }
+
         for n in [10, 64] {
             for (what, variant) in [
                 ("Activity under a 300-line script", Variant::Plain),
@@ -2831,6 +2926,7 @@ mod query_results {
                 let before = counts(&vcx);
                 let extra = |vcx: &VisualTestContext| (crate::grid_view::width_frames(), tab.read_with(vcx, |t, _| t.log.work.refits));
                 let asked = extra(&vcx);
+                let parts = crate::grid::drawn_parts();
                 let (median, worst, [mounted, drawn, frames]) = time_wheel(&mut vcx, at, &|vcx| log_offset(&tab, vcx).0, &|vcx| {
                     [tab.read_with(vcx, |t, _| t.log.mounts), crate::grid_view::draws(), pane.read_with(vcx, |p, _| p.renders)]
                 });
@@ -2850,6 +2946,9 @@ mod query_results {
                 );
                 eprintln!("    the worst step mounted {mounted} grids, drew {drawn}, in {frames} window frames");
                 eprintln!("    frames asked for in 200 steps: {} for a grid's new width, {} for its height", width - asked.0, refit - asked.1);
+                eprintln!("{}", parts_a_step(parts));
+                let tall = tab.read_with(&vcx, |t, _| t.log.scroll.bounds().size.height);
+                eprintln!("    the log is {:.0} px tall", f32::from(tall));
             }
 
             // Its 10 rows of 20, and 5 a result to compare with Activity.
@@ -2886,6 +2985,7 @@ mod query_results {
                 // The left half of the window is the Terminal's.
                 let at = vcx.update(|window, _| gpui_kit::point(window.viewport_size().width * 0.25, window.viewport_size().height * 0.5));
                 let (frames, grids) = (pane.read_with(&vcx, |p, _| p.renders), crate::grid_view::draws());
+                let parts = crate::grid::drawn_parts();
                 let (median, worst, [drawn, windows]) = time_wheel(
                     &mut vcx,
                     at,
@@ -2899,6 +2999,7 @@ mod query_results {
                     (pane.read_with(&vcx, |p, _| p.renders) - frames) as f64 / 200.,
                     (crate::grid_view::draws() - grids) as f64 / 200.,
                 );
+                eprintln!("{}", parts_a_step(parts));
             }
         }
 

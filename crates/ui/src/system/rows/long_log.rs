@@ -120,14 +120,6 @@ impl WhenSeen {
     }
 }
 
-impl IntoElement for WhenSeen {
-    type Element = Self;
-
-    fn into_element(self) -> Self {
-        self
-    }
-}
-
 impl Element for WhenSeen {
     type RequestLayoutState = ();
     type PrepaintState = Option<AnyElement>;
@@ -184,7 +176,7 @@ impl Element for WhenSeen {
 #[cfg(test)]
 mod tests {
     use gpui_kit::test::TestWindowExt as _;
-    use gpui_kit::{Context, IntoElement, ParentElement as _, Render, StatefulInteractiveElement as _, TestAppContext, Window};
+    use gpui_kit::{Context, IntoElement, Render,StatefulInteractiveElement as _, TestAppContext, Window};
 
     use super::*;
     use crate::system::harness;
