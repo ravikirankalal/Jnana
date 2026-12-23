@@ -83,7 +83,7 @@ use jnana_db::fmt;
 use jnana_ui::actions::{
     CancelRun, CloseTab, ExplainAnalyze, ExplainStatement, FormatSql,
     NavigateBack, NavigateForward, NewConnection, NewTab, OpenPalette, OpenPreferences,
-    QUERY_CONTEXT, RenameTab, RunScript, RunStatement, ShowHistory, ToggleSidebar,
+    QUERY_CONTEXT, RenameTab, RunScript, RunStatement, ShowHistory, ToggleDetails, ToggleSidebar,
     ShowConnectionsView, ShowDatabaseView, ShowScriptsView, NewTableTab,
 };
 use jnana_ui::{AppIcon, AppPrefs, IconButton, PaneLayout, Shortcut};
