@@ -94,7 +94,7 @@ mod query_bar;
 mod render;
 mod saved;
 mod views_ui;
-pub use agent::{AfterSave, AgentAdded, AgentCard, AgentCell, AgentEdit, AgentEditRefusal, AgentFilter, AgentOutcome, AgentRan, AgentRunRefused, AgentTicket, CardRow, PendingChange, PendingState, PlannedCell, PlannedDelete, PlannedEdit, PlannedRow, TableRows, filter_op, not_null_error};
+pub use agent::{AfterSave, AgentAdded, AgentCard, AgentCell, AgentEdit, AgentEditRefusal, AgentFilter, AgentOutcome, AgentRan, AgentRunRefused, AgentTicket, CardRow, EndedBy, LastEnd, PendingChange, PendingState, PlannedCell, PlannedDelete, PlannedEdit, PlannedRow, TableRows, filter_op, not_null_error};
 pub use edit_check::EditAvailability;
 pub(crate) use edit_mode::Leaving;
 #[cfg(any(test, feature = "test-support"))]

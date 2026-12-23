@@ -342,19 +342,17 @@ impl QueryTab {
         // text does ("Code run c17, step 7"); it still opens the session's
         // step on the Agent page.
         let step_label = step.map(|s| (format!("Step {}", self.strip_step_label().unwrap_or(s)), s));
-        // The user can always stop an agent: its call here, at any step.
-        let stop = self.agent_stop.then(|| {
-            Button::new("query-agent-stop")
-                .outline()
-                .xsmall()
-                .label("Stop")
-                .tooltip("Stop the agent's change. A statement already running is cancelled, which rolls the transaction back and keeps every value.")
-                .on_click(cx.listener(|_, _, _, cx| cx.emit(QueryTabEvent::StopAgentCall)))
-        });
         let mut ui = StripUi::new("query-agent", strip.agent.clone(), text)
             .chip(self.agent_chip.clone())
-            .more(h_flex().gap_1().items_center().children(stop).child(more))
+            .more(more)
             .run(run_row.map(|r| r.into_any_element()));
+        // The user can always stop an agent: its call here, at any step.
+        if self.agent_stop {
+            let me = cx.entity().downgrade();
+            ui = ui.stop(move |_, _, cx| {
+                _ = me.update(cx, |_, cx| cx.emit(QueryTabEvent::StopAgentCall));
+            });
+        }
         if let Some((text, agent)) = allowed {
             let me = cx.entity().downgrade();
             ui = ui.allowed(text, move |_, _, cx| {

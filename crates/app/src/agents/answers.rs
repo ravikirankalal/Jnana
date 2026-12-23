@@ -88,6 +88,8 @@ pub(super) fn schema(tool: &str) -> Option<Value> {
             ("uncommitted", object(&[("rows", listed.clone())], &[("update", any.clone()), ("delete", any.clone()), ("insert", any.clone()), ("more", int.clone())])),
             ("not_run", object(&[("count", int.clone()), ("rows", listed)], &[("because", words(&["failed", "idle", "disconnected", "deadlock", "commit_unknown"])), ("more", int.clone())])),
             ("running", words(&["edit", "query", "load"])),
+            ("typing", exact(&[("key", any.clone()), ("column", string.clone())], &[])),
+            ("committed_shown", exact(&[], &[("changed", int.clone()), ("deleted", int.clone())])),
             ("query", any.clone()),
         ],
     );
@@ -136,6 +138,7 @@ pub(super) fn schema(tool: &str) -> Option<Value> {
         ("stopped_early", boolean.clone()),
         ("rows_match_sql", boolean.clone()),
         ("after_edit", after_save),
+        ("last_end", any.clone()),
         ("note", string.clone()),
         ("step", int.clone()),
     ];
@@ -151,8 +154,9 @@ pub(super) fn schema(tool: &str) -> Option<Value> {
         // Not connected answers as any call does, so only the status is
         // always there.
         "table_edit" => object(
-            &[("status", words(&["ran", "declined", "no_answer", "failed", "not_run", "not_connected", "reconnecting"]))],
-            &[step, message, ("transaction", transaction.clone()), ("tab_state", tab_state.clone()), ("changes", changed), ("failed", any.clone()), ("rolled_back", boolean.clone()), ("undone", pending), ("undid", strings.clone()), ("not_run", list(any.clone()))],
+            &[("status", words(&["ran", "declined", "no_answer", "failed", "not_run", "not_connected", "reconnecting", "pending"]))],
+            // With async: true, first the request's id.
+            &[step, message, ("request", string.clone()), ("hint", string.clone()), ("transaction", transaction.clone()), ("tab_state", tab_state.clone()), ("changes", changed), ("failed", any.clone()), ("rolled_back", boolean.clone()), ("undone", pending), ("undid", strings.clone()), ("not_run", list(any.clone()))],
         ),
         "table_commit" | "table_rollback" => object(
             &[("status", words(&["committed", "rolled_back", "commit_failed", "unknown", "not_run"]))],
@@ -181,7 +185,7 @@ pub(super) fn schema(tool: &str) -> Option<Value> {
         ),
         "ask_to_run" => object(&[], &[status, step, message, ("sql", string.clone()), ("edited", boolean.clone()), ("block", any.clone()), ("request", string.clone()), ("not_run", list(any.clone()))]),
         "stop" => object(&[], &[("stopped", boolean.clone()), ("block", any.clone()), ("status", any.clone()), ("rows_changed", maybe_int.clone()), ("elapsed_ms", maybe_int.clone()), ("server_ms", maybe_int), message, ("next", string.clone()), ("cancelled_requests", strings), ("withdrawn_from_prompt", boolean)]),
-        "wait_transaction" => object(&[], &[status, message, ("request", string.clone()), ("tab_state", any.clone())]),
+        "wait_transaction" => object(&[], &[status, message, ("request", string.clone()), ("tab_state", any.clone()), ("last_end", any.clone())]),
         "close_terminal" => object(&[], &[step, status, message]),
         _ => return None,
     })

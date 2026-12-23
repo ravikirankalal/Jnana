@@ -14,10 +14,12 @@ mod table_card;
 use std::collections::BTreeMap;
 use std::rc::Rc;
 
+use gpui_kit::base::TestSupportExt as _;
 use gpui_kit::component::{ActiveTheme as _, h_flex, v_flex};
+use gpui_kit::prelude::FluentBuilder as _;
 use gpui_kit::{
-    AnyElement, App, Context, FontWeight, InteractiveElement as _, IntoElement as _, KeyDownEvent, ParentElement as _, Styled as _, Window, div,
-    rems,
+    AnyElement, App, Context, FontWeight, InteractiveElement as _, IntoElement as _, KeyDownEvent, ParentElement as _, StatefulInteractiveElement as _,
+    Styled as _, Window, div, rems,
 };
 use jnana_db::AgentNote;
 use jnana_db::sql::{Filter, FilterOp};
@@ -31,6 +33,7 @@ use super::ResultsControls;
 use super::edit_rows::row_of;
 use super::journal::{Action, ActionState, Change, NewRow, StopCause, Target};
 use crate::grid::Fetch;
+use crate::tab::QueryTabEvent;
 
 /// Calls shown over the grid, at most; earlier ones are counted.
 const LINES: usize = 3;
@@ -44,8 +47,63 @@ pub(super) struct AgentWork {
     asked: u64,
     /// The agent that asked for the COMMIT or ROLLBACK about to be sent.
     pub(super) ender: Option<AgentNote>,
-    /// When each agent's action was made, for its line.
-    times: BTreeMap<u32, String>,
+    /// A line per call of an agent's, for over the grid.
+    lines: Vec<CallLine>,
+    /// The session of the agent that asked for the COMMIT or ROLLBACK.
+    ender_session: String,
+    /// Who the COMMIT or ROLLBACK on its way is for: (session, name), or
+    /// `None` for the user.
+    pub(super) end_actor: Option<(String, String)>,
+    /// How the last transaction of this tab ended.
+    last_end: Option<LastEnd>,
+}
+
+/// What a call's line over the grid says. A committed call's stays until the
+/// next edit or Done.
+#[derive(Debug, Clone)]
+struct CallLine {
+    action: u32,
+    by: AgentNote,
+    changes: usize,
+    time: String,
+    /// Its step in Activity, which a click opens.
+    step: Option<u32>,
+    committed: bool,
+}
+
+impl AgentWork {
+    /// Edit mode starts afresh: the last round's committed calls go.
+    pub(super) fn forget_committed_lines(&mut self) {
+        self.lines.retain(|l| !l.committed);
+    }
+
+    /// The agent of the end about to be sent, when one asked for it.
+    pub(super) fn ending_for(&self) -> Option<(String, String)> {
+        self.ender.as_ref().map(|a| (self.ender_session.clone(), named(a).to_string()))
+    }
+}
+
+/// Who ended a transaction.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum EndedBy {
+    User,
+    /// Jnana, after a failure or on its own.
+    Jnana,
+    Agent { session: String, name: String },
+}
+
+/// How the tab's last transaction ended.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct LastEnd {
+    /// "committed", "rolled_back" or "unknown".
+    pub end: &'static str,
+    pub by: EndedBy,
+    /// Why Jnana ended it ("refused", "idle", "commit_unknown"…).
+    pub cause: Option<&'static str>,
+    /// "14:02".
+    pub at: String,
+    /// The rows it held.
+    pub rows: usize,
 }
 
 struct Asking {
@@ -491,6 +549,7 @@ impl ResultsControls {
             return false;
         }
         self.edits.agent.ender = Some(by);
+        self.edits.agent.ender_session = session.to_string();
         if !self.edits.journal.ask_end_by(commit, session) {
             self.edits.agent.ender = None;
             return false;
@@ -531,12 +590,15 @@ impl ResultsControls {
     /// The user's Stop for the agent's action. As [`Self::agent_stop_action`],
     /// and where the action runs beside the user's changes its statement is
     /// cancelled all the same: the transaction is rolled back, every value
-    /// kept as not run. False when there was nothing left to stop.
+    /// kept as not run. Only the statement of this action is ever cancelled:
+    /// false when it has run already (it stays, uncommitted), whatever is on
+    /// its way now.
     pub fn agent_user_stop_action(&mut self, id: u32, session: &str, cx: &mut Context<Self>) -> bool {
         if self.agent_stop_action(id, session, cx) {
             return true;
         }
-        self.stop_running_edit(cx)
+        let running = self.edits.journal.actions().iter().any(|a| a.id == id && a.state == ActionState::Running);
+        running && self.stop_running_edit(cx)
     }
 
     /// Puts the card over the grid, unless another call's card is there:
@@ -599,6 +661,90 @@ impl ResultsControls {
         let [no_longer_match, may_be_out_of_order, not_found, shows_typed, cannot_edit] = g.saved_row_lists();
         let after = AfterSave { message: self.saved_words(cx), no_longer_match, may_be_out_of_order, not_found, shows_typed, cannot_edit };
         (after != AfterSave::default()).then_some(after)
+    }
+
+    /// The cell the user is typing in: its row's key and its column.
+    pub fn agent_typing(&self, cx: &App) -> Option<(Vec<(String, Option<String>)>, String)> {
+        let grid = self.grid()?;
+        let g = grid.read(cx).delegate();
+        let (row, col) = g.typing_cell()?;
+        let key = g
+            .key_columns()
+            .iter()
+            .map(|&k| (g.column_name(k).unwrap_or_default().to_string(), g.committed_value(row, k).or_else(|| g.current_value(row, k))))
+            .collect();
+        Some((key, g.column_name(col).unwrap_or_default().to_string()))
+    }
+
+    /// The rows still shown from a commit: changed, deleted.
+    pub fn agent_committed_shown(&self, cx: &App) -> (usize, usize) {
+        self.grid().map_or((0, 0), |g| g.read(cx).delegate().committed_shown())
+    }
+
+    /// How the last transaction ended.
+    pub fn agent_last_end(&self) -> Option<&LastEnd> {
+        self.edits.agent.last_end.as_ref()
+    }
+
+    /// The transaction has just ended as `end`.
+    pub(super) fn note_end(&mut self, end: &'static str, by: EndedBy, cause: Option<&'static str>, rows: usize) {
+        let at = chrono::Local::now().format("%H:%M").to_string();
+        self.edits.agent.last_end = Some(LastEnd { end, by, cause, at, rows });
+        // Told before the journal lets go of them: what had run is written.
+        if end == "committed" {
+            let ran: Vec<u32> = self.edits.journal.actions().iter().filter(|a| a.state == ActionState::Ran).map(|a| a.id).collect();
+            for line in self.edits.agent.lines.iter_mut().filter(|l| ran.contains(&l.action)) {
+                line.committed = true;
+            }
+        }
+    }
+
+    /// A call of `by`'s made `action`, of `changes` changes.
+    pub(super) fn agent_line_made(&mut self, action: u32, by: AgentNote, changes: usize) {
+        let kept: Vec<u32> = self.edits.journal.actions().iter().map(|a| a.id).collect();
+        self.edits.agent.lines.retain(|l| !l.committed && kept.contains(&l.action));
+        let time = chrono::Local::now().format("%H:%M:%S").to_string();
+        self.edits.agent.lines.push(CallLine { action, by, changes, time, step: None, committed: false });
+    }
+
+    /// The step in Activity of the call that made `action`.
+    pub fn agent_line_step(&mut self, action: u32, step: u32) {
+        if let Some(line) = self.edits.agent.lines.iter_mut().find(|l| l.action == action) {
+            line.step = Some(step);
+        }
+    }
+
+    /// Rows with a change in the journal.
+    pub(super) fn open_rows_changed(&self) -> usize {
+        let counts = self.edits.journal.counts();
+        counts.edits + counts.inserts + counts.deletes
+    }
+
+    /// Who asked for the end that just answered.
+    pub(super) fn end_asker(&mut self) -> EndedBy {
+        match self.edits.agent.end_actor.take() {
+            Some((session, name)) => EndedBy::Agent { session, name },
+            None => EndedBy::User,
+        }
+    }
+
+    /// The step in flight failed: when the transaction went with it, said as
+    /// Jnana's end of it.
+    pub(super) fn note_failed_end(&mut self, kind: jnana_db::EditFailureKind, rows: usize) {
+        use jnana_db::EditFailureKind as Kind;
+        let cause = match kind {
+            Kind::NotRun => "not_sent",
+            Kind::Refused => "refused",
+            Kind::Deadlock => "deadlock",
+            Kind::LockTimeout => "lock_timeout",
+            Kind::ConnectionLost => "disconnected",
+            Kind::Ended => "ended",
+            Kind::Stopped => "stopped",
+            Kind::CommitRefused => "commit_refused",
+            Kind::CommitUnknown => "commit_unknown",
+        };
+        let end = if kind == Kind::CommitUnknown { "unknown" } else { "rolled_back" };
+        self.note_end(end, EndedBy::Jnana, Some(cause), rows);
     }
 
     /// Whether the user is typing in one of the grid's cells now.
@@ -683,32 +829,56 @@ impl ResultsControls {
 
     // -- calls over the grid -------------------------------------------------
 
-    /// The agents' calls not yet committed, each with its reason (board
-    /// "agent-reasons"), oldest first.
+    /// The agents' calls, each with its reason (board "agent-reasons"),
+    /// oldest first: not committed yet, or committed with nothing edited
+    /// since and edit mode still on. A click opens its step in Activity.
     fn render_lines(&self, cx: &Context<Self>) -> Option<AnyElement> {
-        let calls: Vec<_> = self.edits.journal.actions().iter().filter_map(|a| a.by.as_ref().map(|by| (a, by))).collect();
+        let actions = self.edits.journal.actions();
+        let calls: Vec<(&CallLine, Option<ActionState>)> = self
+            .edits
+            .agent
+            .lines
+            .iter()
+            .filter_map(|line| match actions.iter().find(|a| a.id == line.action) {
+                _ if line.committed => (self.editing && actions.is_empty()).then_some((line, None)),
+                Some(action) => Some((line, Some(action.state))),
+                None => None,
+            })
+            .collect();
         if calls.is_empty() {
             return None;
         }
         let earlier = calls.len().saturating_sub(LINES);
         let more = (earlier > 0).then(|| {
             let what = if earlier == 1 { "1 earlier call".to_string() } else { format!("{earlier} earlier calls") };
-            AgentLine::new("table-agent-earlier", EntryKind::Run, what, LineWho::Agent(named(&calls[0].1.note).to_string().into()), "").quiet()
+            AgentLine::new("table-agent-earlier", EntryKind::Run, what, LineWho::Agent(named(&calls[0].0.by).to_string().into()), "").quiet()
         });
-        let lines = calls.into_iter().skip(earlier).enumerate().map(|(n, (action, by))| {
-            let cells = action.changes.len();
-            let noun = if cells == 1 { "change" } else { "changes" };
-            let time = self.edits.agent.times.get(&action.id).cloned().unwrap_or_default();
-            let who = named(&by.note).to_string();
-            let line = AgentLine::new(format!("table-agent-line-{}", action.id), EntryKind::Run, format!("{who} made {cells} {noun}"), LineWho::Agent(who.into()), time)
+        let lines = calls.into_iter().skip(earlier).enumerate().map(|(n, (call, state))| {
+            let noun = if call.changes == 1 { "change" } else { "changes" };
+            let who = named(&call.by).to_string();
+            let id = format!("table-agent-line-{}", call.action);
+            let line = AgentLine::new(id.clone(), EntryKind::Run, format!("{who} made {} {noun}", call.changes), LineWho::Agent(who.into()), call.time.clone())
                 .writes()
-                .reason(by.note.reason.as_deref().unwrap_or_default().to_string());
+                .reason(call.by.reason.as_deref().unwrap_or_default().to_string());
             let line = if n > 0 || earlier > 0 { line.hairline() } else { line };
-            match action.state {
-                ActionState::Ran => line.state(MarkKind::Uncommitted, "Not committed"),
-                ActionState::NotRun | ActionState::Failed => line.state(MarkKind::NotRun, "Not run"),
-                _ => line,
-            }
+            let line = match state {
+                None => line.state(MarkKind::Committed, "Committed"),
+                Some(ActionState::Ran) => line.state(MarkKind::Uncommitted, "Not committed"),
+                Some(ActionState::NotRun | ActionState::Failed) => line.state(MarkKind::NotRun, "Not run"),
+                Some(_) => line,
+            };
+            let step = call.step;
+            div()
+                .id(format!("{id}-open"))
+                .test_support()
+                .w_full()
+                .when(step.is_some(), |d| d.cursor_pointer())
+                .child(line)
+                .on_click(cx.listener(move |this, _, _, cx| {
+                    if let Some(step) = step {
+                        _ = this.tab.update(cx, |_, cx| cx.emit(QueryTabEvent::ShowAgentStep(step)));
+                    }
+                }))
         });
         Some(v_flex().w_full().bg(jnana_ui::Tone::Agent.faint(cx)).border_b_1().border_color(cx.theme().border).children(more).children(lines).into_any_element())
     }

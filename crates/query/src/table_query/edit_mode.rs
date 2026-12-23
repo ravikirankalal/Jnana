@@ -108,6 +108,7 @@ impl ResultsControls {
             self.done(window, cx);
         } else if self.edit_availability(cx) == EditAvailability::Enabled {
             self.editing = true;
+            self.edits.agent.forget_committed_lines();
             self.start_editing(window, cx);
         }
         cx.notify();

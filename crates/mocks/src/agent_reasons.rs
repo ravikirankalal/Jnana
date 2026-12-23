@@ -21,7 +21,7 @@
 use gpui_kit::component::{ActiveTheme as _, h_flex, v_flex};
 use gpui_kit::{AnyElement, App, InteractiveElement as _, IntoElement, ParentElement as _, Styled as _, TestSupportExt as _, Window, px, rems};
 use jnana_ui::Tone;
-use jnana_ui::system::{AgentLine, AgentRun, EntryKind, LineWho, MarkKind, SectionHeader};
+use jnana_ui::system::{AgentLine, AgentRun, AgentStrip, EntryKind, LineWho, MarkKind, SectionHeader};
 
 use crate::edit_flow::{self, State, TABLE, WAITING};
 use crate::{Board, EntryPoint};
@@ -38,8 +38,9 @@ pub const AGENT_REASONS: Board = Board {
         EntryPoint { place: "⌘F with focus in the panel", opens: "the filter, which already matches reasons: what it matches can now be seen", new: false },
         EntryPoint { place: "an agent's table_edit or table_mark", opens: "in the table tab, a line per call above the grid, with its reason", new: true },
         EntryPoint { place: "a call's line in the table tab (click)", opens: "the Agent panel with that step selected", new: true },
+        EntryPoint { place: "Stop on the table tab's agent strip, while its call waits or runs", opens: "nothing: the agent's call stops, and it is told you chose Stop", new: true },
     ],
-    size: (940., 2000.),
+    size: (940., 2100.),
     root: "agent-reasons",
     render,
 };
@@ -150,7 +151,14 @@ fn render(_: &mut Window, cx: &mut App) -> AnyElement {
             ],
             cx,
         ))
-        .child(frame("ar-t4", "Narrow window", narrow, vec![waiting_calls(["ar-n1", "ar-n2"], cx)], cx));
+        .child(frame("ar-t4", "Narrow window", narrow, vec![waiting_calls(["ar-n1", "ar-n2"], cx)], cx))
+        .child(frame(
+            "ar-t5",
+            "A call under way: Stop",
+            900.,
+            vec![AgentStrip::new("ar-strip", "RaviBot", "is working in this table. You can filter, sort and edit too.").stop(|_, _, _| {}).into_any_element()],
+            cx,
+        ));
     // Top to bottom: the panel (and its code runs beside it), then the tab.
     v_flex()
         .id(AGENT_REASONS.root)

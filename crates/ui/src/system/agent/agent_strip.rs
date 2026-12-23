@@ -2,14 +2,14 @@
 //! (phase 23, lifted from the query tab's strip, canvas Agent status): the
 //! agent's mark (it opens AgentDetails), its registered name, what it is
 //! doing in a sentence that wraps, its state chip ("Working · step 21"),
-//! what it is always allowed, a Step button and the caller's ⋯; a code
-//! run's row under it. After a release the strip gives way to "Yours ·
+//! what it is always allowed, a Step button, Stop while a call of its can
+//! be stopped, and the caller's ⋯; a code run's row under it. After a release the strip gives way to "Yours ·
 //! Claude Code released this file at 15:20. Its edits stay; …" on the
 //! chrome, with nothing to click.
 //!
 //! Ids derive from the caller's `id` ("query-agent"): `{id}-strip`,
 //! `{id}-details`, `{id}-strip-text`, `{id}-allowed`, `{id}-step`,
-//! `{id}-released`.
+//! `{id}-stop`, `{id}-released`.
 
 use std::rc::Rc;
 
@@ -36,6 +36,7 @@ pub struct AgentStrip {
     chip: Option<AgentChip>,
     allowed: Option<(SharedString, OnClick)>,
     step: Option<(SharedString, OnClick)>,
+    stop: Option<OnClick>,
     more: Option<AnyElement>,
     run: Option<AnyElement>,
     released: Option<SharedString>,
@@ -44,7 +45,14 @@ pub struct AgentStrip {
 impl AgentStrip {
     /// `agent` (its registered name) works here, doing `text`.
     pub fn new(id: impl Into<SharedString>, agent: impl Into<SharedString>, text: impl Into<SharedString>) -> Self {
-        Self { id: id.into(), agent: agent.into(), text: text.into(), chip: None, allowed: None, step: None, more: None, run: None, released: None }
+        Self { id: id.into(), agent: agent.into(), text: text.into(), chip: None, allowed: None, step: None, stop: None, more: None, run: None, released: None }
+    }
+
+    /// "Stop", while a call of the agent's here waits or runs: the user can
+    /// always stop an agent.
+    pub fn stop(mut self, on_click: impl Fn(&ClickEvent, &mut Window, &mut App) + 'static) -> Self {
+        self.stop = Some(Rc::new(on_click));
+        self
     }
 
     /// After the user released the connection from `agent` at `at`: the
@@ -137,6 +145,14 @@ impl RenderOnce for AgentStrip {
                 .on_click(move |e, w, cx| on_click(e, w, cx))
         });
         let step = self.step.map(|(label, on_click)| Button::new(part("step")).outline().xsmall().label(label).on_click(move |e, w, cx| on_click(e, w, cx)));
+        let stop = self.stop.map(|on_click| {
+            Button::new(part("stop"))
+                .outline()
+                .xsmall()
+                .label("Stop")
+                .tooltip("Stop the agent's change. A statement already running is cancelled, which rolls the transaction back and keeps every value.")
+                .on_click(move |e, w, cx| on_click(e, w, cx))
+        });
         let first = h_flex()
             .w_full()
             .min_h(rems(2.2667))
@@ -152,6 +168,7 @@ impl RenderOnce for AgentStrip {
             .children(self.chip.as_ref().map(|c| crate::agent_status::agent_chip(c, cx)))
             .children(allowed)
             .children(step)
+            .children(stop)
             .children(self.more);
         v_flex()
             .id(part("strip"))
@@ -197,6 +214,20 @@ mod tests {
         });
         harness::act(cx, window, |window, cx| window.click("query-agent-step", cx));
         assert_eq!(steps.get(), 1);
+    }
+
+    #[gpui_kit::test]
+    fn stop_is_offered_only_when_given(cx: &mut TestAppContext) {
+        let stops = Rc::new(Cell::new(0));
+        let s = stops.clone();
+        let window = harness::mount(cx, move |_, _| {
+            let s = s.clone();
+            AgentStrip::new("query-agent", "Qa32Bot", "is editing a table.").stop(move |_, _, _| s.set(s.get() + 1)).into_any_element()
+        });
+        harness::act(cx, window, |window, cx| window.click("query-agent-stop", cx));
+        assert_eq!(stops.get(), 1);
+        let window = harness::mount(cx, |_, _| AgentStrip::new("query-agent", "Qa32Bot", "is here.").into_any_element());
+        harness::look(cx, window, |window, _| assert!(window.try_find("query-agent-stop").is_none()));
     }
 
     #[gpui_kit::test]

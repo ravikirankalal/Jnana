@@ -309,6 +309,7 @@ impl ResultsControls {
             self.answered(answer, cx);
             return;
         };
+        self.edits.agent.end_actor = self.edits.agent.ending_for();
         let by = EditBy { tab: Some(self.tab.entity_id().as_u64()), agent: self.edits.agent.ender.take(), ..Default::default() };
         self.tab_changed(cx);
         cx.spawn(async move |this, cx| {
@@ -423,11 +424,18 @@ impl ResultsControls {
             }
             Answer::Committed(Ok(())) => {
                 let done = self.done_by_commit(cx);
+                let (rows, by) = (self.open_rows_changed(), self.end_asker());
+                self.note_end("committed", by, None, rows);
                 settle(&mut self.edits.journal, Reply::Committed);
                 self.committed_rows(done, cx);
             }
             Answer::RolledBack(result) => match result {
                 Ok(()) => {
+                    let (rows, by) = (self.open_rows_changed(), self.end_asker());
+                    // With nothing open it was only kept values given up.
+                    if self.edits.txn.is_some() {
+                        self.note_end("rolled_back", by, None, rows);
+                    }
                     settle(&mut self.edits.journal, Reply::RolledBack);
                     self.gone(cx);
                     self.drop_unjournaled_rows(cx);
@@ -461,9 +469,15 @@ impl ResultsControls {
         // Only the statement the server named: never a guessed row.
         let refused = failure.change.and_then(|i| self.edits.sent.get(i)).and_then(|sent| self.row_words(sent, cx));
         self.edits.refused = refused;
-        let nothing_sent = failure.kind == EditFailureKind::NotRun;
+        let kind = failure.kind;
+        let nothing_sent = kind == EditFailureKind::NotRun;
+        let rows = self.open_rows_changed();
+        let had_txn = self.edits.txn.is_some();
         settle(&mut self.edits.journal, Reply::Failed(failure));
         if !self.edits.journal.actions().iter().any(|a| a.state == ActionState::Ran) {
+            if had_txn {
+                self.note_failed_end(kind, rows);
+            }
             if nothing_sent {
                 self.undo_open(cx);
             }
@@ -747,10 +761,24 @@ impl ResultsControls {
         match event {
             TxEvent::Committed { connection, txn, .. } if ours(connection, txn) => {
                 let done = self.done_by_commit(cx);
+                if !self.edits.busy {
+                    let rows = self.open_rows_changed();
+                    self.note_end("committed", super::agent::EndedBy::User, None, rows);
+                }
                 self.edits.journal.ended_by_user();
                 self.committed_rows(done, cx);
             }
             TxEvent::RolledBack { connection, txn, cause, .. } if ours(connection, txn) => {
+                // A step on its way says it itself, when it answers.
+                if !self.edits.busy {
+                    let rows = self.open_rows_changed();
+                    match cause {
+                        jnana_db::RollbackCause::User => self.note_end("rolled_back", super::agent::EndedBy::User, None, rows),
+                        jnana_db::RollbackCause::Timeout => self.note_end("rolled_back", super::agent::EndedBy::Jnana, Some("idle"), rows),
+                        jnana_db::RollbackCause::SessionLost => self.note_failed_end(EditFailureKind::ConnectionLost, rows),
+                        _ => self.note_failed_end(EditFailureKind::Ended, rows),
+                    }
+                }
                 match cause {
                     jnana_db::RollbackCause::User => self.edits.journal.ended_by_user(),
                     jnana_db::RollbackCause::Timeout => self.edits.journal.ended_elsewhere(stop(StopCause::Idle)),
@@ -765,6 +793,10 @@ impl ResultsControls {
                 }
             }
             TxEvent::OutcomeUnknown { connection, txn, .. } if ours(connection, txn) => {
+                if !self.edits.busy {
+                    let rows = self.open_rows_changed();
+                    self.note_failed_end(EditFailureKind::CommitUnknown, rows);
+                }
                 self.edits.journal.ended_elsewhere(stop(StopCause::CommitUnknown));
                 if !self.edits.busy {
                     self.gone(cx);

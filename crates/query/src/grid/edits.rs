@@ -118,6 +118,14 @@ impl ResultsGrid {
         self.edit.as_ref()?.row_marks.get(&row).copied()
     }
 
+    /// The rows still shown from a commit: how many changed (ticked) and how
+    /// many were deleted (struck).
+    pub(crate) fn committed_shown(&self) -> (usize, usize) {
+        let Some(edit) = &self.edit else { return (0, 0) };
+        let changed: BTreeSet<usize> = edit.committed.iter().map(|(row, _)| *row).filter(|row| !edit.gone.contains(row)).collect();
+        (changed.len(), edit.gone.len())
+    }
+
     /// Whether data row `row`'s delete is committed.
     pub(crate) fn is_gone(&self, row: usize) -> bool {
         self.edit.as_ref().is_some_and(|e| e.gone.contains(&row))

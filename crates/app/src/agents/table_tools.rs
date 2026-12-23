@@ -16,7 +16,7 @@ use std::rc::Rc;
 use std::time::{Duration, Instant};
 
 use gpui_kit::{App, AppContext as _, AsyncApp, Entity, EntityId, Global, WeakEntity};
-use jnana_query::{AgentAdded, AgentCard, AgentCell, AgentEdit, AgentFilter, AgentOutcome, AgentRunRefused, PendingChange, PendingState, PlannedEdit, QueryTab, filter_op};
+use jnana_query::{AgentAdded, AgentCard, AgentCell, AgentEdit, AgentFilter, AgentOutcome, AgentRunRefused, EndedBy, LastEnd, PendingChange, PendingState, PlannedEdit, QueryTab, filter_op};
 use jnana_ui::AppPrefs;
 use jnana_ui::system::WriteAnswer;
 use serde_json::{Value, json};
@@ -202,6 +202,9 @@ fn rows_json(client: ClientId, tab: &Entity<QueryTab>, offset: usize, max: usize
                 if let Some(after) = c.agent_after_save(cx) {
                     add_after_save(&mut out, &after);
                 }
+                if let Some(end) = c.agent_last_end() {
+                    out["last_end"] = end_json(end, &me);
+                }
                 // Said only when so: the rows here are not all the query's.
                 if r.still_loading {
                     out["still_loading"] = json!(true);
@@ -243,6 +246,22 @@ fn pending_json(changes: &[PendingChange], me: &str) -> Value {
             change
         })
         .collect::<Vec<_>>())
+}
+
+/// How the tab's last transaction ended, as told to the agent of session
+/// `me`: `end`, `by` ("you", "user", "jnana" or an agent), `cause` when
+/// Jnana ended it, `at` and the `rows` it held.
+fn end_json(end: &LastEnd, me: &str) -> Value {
+    let by = match &end.by {
+        EndedBy::User => "user".to_string(),
+        EndedBy::Jnana => "jnana".to_string(),
+        EndedBy::Agent { session, name } => Who::Agent { session: session.clone(), name: name.clone() }.told(me),
+    };
+    let mut out = json!({ "end": end.end, "by": by, "at": end.at, "rows": end.rows });
+    if let Some(cause) = end.cause {
+        out["cause"] = json!(cause);
+    }
+    out
 }
 
 /// How added row `id` is named to an agent.
@@ -393,6 +412,7 @@ pub(super) fn state_json(client: ClientId, tab: &Entity<QueryTab>, cx: &mut App)
     } else {
         f.is_paging(cx).then_some("load")
     };
+    let (committed_changed, committed_deleted) = controls.agent_committed_shown(cx);
     let q = controls.query();
     let query = json!({
         "filters": q.filters.len(),
@@ -411,11 +431,11 @@ pub(super) fn state_json(client: ClientId, tab: &Entity<QueryTab>, cx: &mut App)
         }),
         uncommitted: open.iter().map(|c| waiting(c)).collect(),
         not_run: not_run.iter().map(|c| waiting(c)).collect(),
-        typing: None,
+        typing: controls.agent_typing(cx),
         running,
         query: Some(query),
-        committed_changed: 0,
-        committed_deleted: 0,
+        committed_changed,
+        committed_deleted,
     };
     let (versions, _) = cx.default_global::<Watched>().0.entry(tab.entity_id()).or_default();
     versions.told(&session);
@@ -649,6 +669,15 @@ async fn table_query(client: ClientId, args: &Value, t: &Target, cx: &mut AsyncA
     let filters = filters_arg(args)?;
     let sorts = sorts_arg(args)?;
     let limit = limit_arg(args)?;
+    // A query would close the editor under the user's typing: it waits for
+    // the cell to be left.
+    let begun = Instant::now();
+    while cx.update(|cx| tab.read(cx).results_controls().read(cx).agent_user_typing(cx)) {
+        if begun.elapsed() >= QUERY_WAIT {
+            return Err(err(Code::UnsavedChanges, "The user is typing in this table, so the query did not run.").hint("tell the user; call again once they have left the cell"));
+        }
+        sleep(cx, POLL).await;
+    }
     // P0: re-running the query drops the grid's open changes; never silently.
     let pending = cx.update(|cx| tab.read(cx).results_controls().read(cx).agent_pending(cx));
     if let Some(refusal) = unsaved_refusal(pending) {
@@ -1149,6 +1178,8 @@ async fn table_edit(client: ClientId, args: &Value, t: &Target, cx: &mut AsyncAp
     };
     let id = ran.action;
     under.action.set(Some(id));
+    // The call's line over the grid opens this step in Activity.
+    cx.update(|cx| controls.update(cx, |c, _| c.agent_line_step(id, step)));
     // What the transaction holds of the agent's now: a failure undoes it.
     let before: Vec<PendingChange> = cx.update(|cx| controls.read(cx).agent_pending_changes(cx)).into_iter().filter(|c| c.session.as_deref() == Some(&session)).collect();
     let mut told_to_stop = false;
@@ -1183,7 +1214,9 @@ async fn table_edit(client: ClientId, args: &Value, t: &Target, cx: &mut AsyncAp
             finish(&tab, ix, Some("uncommitted".into()), cx);
             calm_strip_table(client, &tab, step, cx);
             let mut out = json!({ "status": "ran", "changes": changes_json(id, &plan, &after, &added), "not_run": [] });
-            if left_running {
+            if under.by_user.get() {
+                out["message"] = json!("The user chose Stop, but this change had already run: it is in the transaction, uncommitted. table_rollback, or the user's Undo or Roll back, takes it back.");
+            } else if left_running {
                 out["message"] = json!("Stop came while the statement ran beside the user's changes, so it was not cancelled: it ran.");
             }
             out
@@ -1288,16 +1321,31 @@ pub(super) async fn wait_end(client: ClientId, tab: &Entity<QueryTab>, wait: Dur
     while open(cx) && begun.elapsed() < wait && !under.flag.get() {
         sleep(cx, POLL).await;
     }
-    let status = if open(cx) { "pending" } else { "ended" };
+    let waiting = open(cx);
+    let me = cx.update(|cx| me_and_session(client, cx).1);
+    let end = if waiting { None } else { cx.update(|cx| tab.read(cx).results_controls().read(cx).agent_last_end().cloned()) };
+    // How it ended: never "ended" where nothing is known to have landed.
+    let status = match &end {
+        _ if waiting => "pending",
+        Some(end) => end.end,
+        None => "ended",
+    };
     let message = match status {
         "pending" if under.by_user.get() => "The user chose Stop: the changes in this table tab are still uncommitted.",
         "pending" => "The changes in this table tab are still uncommitted.",
+        "committed" => "The transaction in this table tab was committed.",
+        "rolled_back" => "The transaction in this table tab was rolled back: nothing of it is in the database.",
+        "unknown" => "The COMMIT was sent but its answer was lost: the changes may or may not be in the database. Check the data.",
         _ => "The transaction in this table tab has ended; tab_state says how it stands.",
     };
     drop(under);
     cx.update(|cx| refresh_stop(tab, cx));
     let tab_state = cx.update(|cx| state_json(client, tab, cx));
-    Some(json!({ "status": status, "message": message, "tab_state": tab_state }))
+    let mut out = json!({ "status": status, "message": message, "tab_state": tab_state });
+    if let Some(end) = end {
+        out["last_end"] = end_json(&end, &me);
+    }
+    Some(out)
 }
 
 /// The strip at rest after a table step.
@@ -1319,7 +1367,7 @@ pub fn tool_list() -> Vec<Value> {
     vec![
         json!({
             "name": "table_query",
-            "description": "Filters, sorts and limits a table tab with its own table query (the user sees the filter pills change), runs it and returns the first rows (max_rows, default 50) as table_read does. Omitted parts stay as they are; filters [] clears the filters and keeps the sort. contains, not_contains, starts_with and ends_with ignore case. Refused with unsaved_changes while the table has uncommitted changes: commit or roll back your own first, or ask the user to. Throws tab_changed if the filter, sort or limit changed since you looked.",
+            "description": "Filters, sorts and limits a table tab with its own table query (the user sees the filter pills change), runs it and returns the first rows (max_rows, default 50) as table_read does. Omitted parts stay as they are; filters [] clears the filters and keeps the sort. contains, not_contains, starts_with and ends_with ignore case. Refused with unsaved_changes while the table has uncommitted changes: commit or roll back your own first, or ask the user to. While the user is typing in a cell it waits for them to leave it. Throws tab_changed if the filter, sort or limit changed since you looked.",
             "inputSchema": { "type": "object", "properties": {
                 "file": file,
                 "filters": { "type": "array", "items": { "type": "object", "properties": {
@@ -1336,7 +1384,7 @@ pub fn tool_list() -> Vec<Value> {
         }),
         json!({
             "name": "table_read",
-            "description": "The rows a table tab shows, its SQL, its uncommitted changes and tab_state. Rows are numbered from 0 as shown. Cell values are text (\"3\", \"true\") or null. uncommitted_changes: each change, old to new, whose it is (by: you, user or an agent) and state: ran (in the open transaction, not committed), running, or not_run (kept, in no transaction). more_in_tab with next_offset: read the rest with offset; more_on_server: the server likely has more (raise or drop limit with table_query). still_loading: rows are still arriving; stopped_early: the load was stopped. rows_match_sql false (with after_edit): these are not what sql returns now.",
+            "description": "The rows a table tab shows, its SQL, its uncommitted changes and tab_state. Rows are numbered from 0 as shown. Cell values are text (\"3\", \"true\") or null. uncommitted_changes: each change, old to new, whose it is (by: you, user or an agent) and state: ran (in the open transaction, not committed), running, or not_run (kept, in no transaction). added: which rows are new ones, by row number (\"new3\"). last_end: how the last transaction ended and by whom. more_in_tab with next_offset: read the rest with offset; more_on_server: the server likely has more (raise or drop limit with table_query). still_loading: rows are still arriving; stopped_early: the load was stopped. rows_match_sql false (with after_edit): these are not what sql returns now.",
             "inputSchema": { "type": "object", "properties": {
                 "file": file,
                 "offset": { "type": "integer", "description": "First row to return (0-based, as shown; default 0)." },
@@ -1362,6 +1410,7 @@ pub fn tool_list() -> Vec<Value> {
                 "reason": reason,
                 "wait_ms": wait,
                 "expect_version": expect,
+                "async": super::requests::async_schema(),
             }, "required": ["file", "reason"] },
         }),
         json!({

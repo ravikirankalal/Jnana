@@ -56,6 +56,11 @@ impl ResultsGrid {
     }
 
     /// The table row and column of the cell being typed into.
+    /// The data row and data column being typed into.
+    pub(crate) fn typing_cell(&self) -> Option<(usize, usize)> {
+        self.editor.as_ref().map(|e| e.cell)
+    }
+
     pub(super) fn editor_position(&self) -> Option<(usize, usize)> {
         let (r, c) = self.editor.as_ref()?.cell;
         Some((self.view_row(r)?, self.table_col(c)?))

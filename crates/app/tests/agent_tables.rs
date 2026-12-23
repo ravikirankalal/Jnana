@@ -402,6 +402,60 @@ fn the_users_stop_ends_a_waiting_edit(cx: &mut TestAppContext) {
     assert!(out["message"].as_str().is_some_and(|m| m.contains("the user chose Stop")), "{out}");
 }
 
+/// The user's Stop for a call whose action has run already leaves the user's
+/// own statement, on its way after it, alone.
+#[gpui_kit::test]
+fn the_users_stop_never_cancels_the_users_own_statement(cx: &mut TestAppContext) {
+    let ui = boot(cx);
+    let (tab, db) = setup(&ui, cx);
+    let controls = tab.read_with(cx, |t, _| t.results_controls().clone());
+    let note = || jnana_db::AgentNote { name: "Claude Code".into(), ..Default::default() };
+    let mut id = 0;
+    ui.act(cx, |window, cx| {
+        controls.update(cx, |c, cx| {
+            let cells = vec![jnana_query::AgentCell { row: 0, column: "name".into(), value: Some("agent's".into()) }];
+            let plan = c.agent_plan_edit(&jnana_query::AgentEdit { cells, ..Default::default() }, "s1", cx).expect("planned");
+            id = c.agent_run_edit(&plan, note(), "s1", window, cx).expect("made").expect("something to send").action;
+        })
+    });
+    cx.run_until_parked();
+    db.hold();
+    ui.act(cx, |_, cx| controls.update(cx, |c, cx| c.set_cell_for_test(1, 1, "mine", cx)));
+    cx.run_until_parked();
+    ui.act(cx, |_, cx| controls.update(cx, |c, cx| assert!(!c.agent_user_stop_action(id, "s1", cx), "it has run")));
+    cx.run_until_parked();
+    assert!(!db.calls().iter().any(|c| c.contains("stop") || c.contains("roll back")), "{:?}", db.calls());
+    db.release_all();
+    cx.run_until_parked();
+    let changes = controls.read_with(cx, |c, cx| c.agent_pending_changes(cx));
+    assert_eq!(changes.iter().map(|c| (c.new.as_deref(), c.state)).collect::<Vec<_>>(), [(Some("agent's"), jnana_query::PendingState::Ran), (Some("mine"), jnana_query::PendingState::Ran)]);
+}
+
+/// What an agent is told after a transaction ends and while the user types:
+/// how it ended and by whom, the committed rows still on show, and the cell
+/// being typed in. Its line stays over the grid and opens its step.
+#[gpui_kit::test]
+fn the_end_and_the_users_typing_are_told(cx: &mut TestAppContext) {
+    let ui = boot(cx);
+    let (tab, db) = setup(&ui, cx);
+    call(&ui, cx, &tab, "table_read", json!({}));
+    let task = asked(&ui, cx, &tab, "x");
+    db.answer_row(&["1", "x"]);
+    ui.click(cx, "table-agent-card-allow");
+    finish(&ui, cx, task);
+    call(&ui, cx, &tab, "table_commit", json!({ "reason": "Keep it" }));
+    let read = call(&ui, cx, &tab, "table_read", json!({}));
+    assert_eq!((read["last_end"]["end"].as_str(), read["last_end"]["by"].as_str(), read["last_end"]["rows"].as_u64()), (Some("committed"), Some("you"), Some(1)), "{read}");
+    assert_eq!(read["tab_state"]["committed_shown"], json!({ "changed": 1 }), "{read}");
+    ui.look(cx, |window, _| assert!(window.try_find("table-agent-line-1-open").is_some(), "the committed call's line stays"));
+
+    let controls = tab.read_with(cx, |t, _| t.results_controls().clone());
+    ui.act(cx, |window, cx| controls.update(cx, |c, cx| c.begin_typing_for_test(1, 1, window, cx)));
+    cx.run_until_parked();
+    let read = call(&ui, cx, &tab, "table_read", json!({}));
+    assert_eq!(read["tab_state"]["typing"], json!({ "key": { "id": "2" }, "column": "name" }), "{read}");
+}
+
 /// E7: an argument the tool doesn't take is named, and nothing runs.
 #[gpui_kit::test]
 fn an_unknown_argument_is_refused_by_name(cx: &mut TestAppContext) {

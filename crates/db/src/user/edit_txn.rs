@@ -22,11 +22,17 @@ pub struct EditBy {
     /// [`UserSession::run_edits`] believes it only for a plan it saw run and
     /// then rolled back in this same transaction.
     pub replay: bool,
+    /// Jnana is running an agent's change again, after an undo, as the
+    /// user's own call (it is no longer the statement that ran, so it can't
+    /// be a replay). Only Activity reads it: the statements and the line
+    /// above them are listed under this agent, never as the user's. It
+    /// permits nothing; leave [`Self::agent`] empty with it.
+    pub replay_of: Option<AgentNote>,
 }
 
 impl From<Option<u64>> for EditBy {
     fn from(tab: Option<u64>) -> Self {
-        Self { tab, agent: None, replay: false }
+        Self { tab, agent: None, replay: false, replay_of: None }
     }
 }
 
@@ -232,10 +238,16 @@ impl UserSession {
                 edits.undone.remove(at);
             }
         }
+        // Listed in Activity beside its statements, under their author.
+        let line = match &by.replay_of {
+            Some(of) => Some(format!("-- Running again after an undo: {}'s change", of.agent_name.as_deref().unwrap_or(&of.name)).replace(['\r', '\n'], " ")),
+            None => replay.then(|| "-- Running again after an undo".to_string()),
+        };
+        // Whom Activity names; what may run was decided by `by.agent` above.
+        let listed = by.agent.or(by.replay_of);
         let action = async {
-            // Listed in Activity beside its statements, under their author.
-            if replay {
-                self.tracer.record(Origin::User, "-- Running again after an undo", Instant::now(), Ok("re-run".into()));
+            if let Some(line) = &line {
+                self.tracer.record(Origin::User, line, Instant::now(), Ok("re-run".into()));
             }
             let result = self.edit_action(txn, plan, savepoint).await;
             if result.is_ok() {
@@ -248,7 +260,7 @@ impl UserSession {
             }
             result
         };
-        let result = crate::as_run_of(by.agent, by.tab, UNRECORDED.scope((), action)).await;
+        let result = crate::as_run_of(listed, by.tab, UNRECORDED.scope((), action)).await;
         running.done = true;
         result
     }

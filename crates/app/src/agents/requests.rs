@@ -1,6 +1,6 @@
 //! Phase 14b: requests. With `async: true`, a tool that waits for the user
 //! (`ask_to_run`, `run` waiting for an approval,
-//! `wait_transaction`) answers at once with `{ request: "r7", status:
+//! `table_edit`, `wait_transaction`) answers at once with `{ request: "r7", status:
 //! "pending" }` and goes on waiting in Jnana; `wait { request }` collects its
 //! normal answer, and `requests {}` lists the open ones.
 //!
@@ -17,7 +17,7 @@ use super::errors::{AgentError, Code, bad_args, err};
 use super::sessions::ist;
 
 /// The tools that may run as a request.
-pub const ASYNC_TOOLS: [&str; 3] = ["ask_to_run", "run", "wait_transaction"];
+pub const ASYNC_TOOLS: [&str; 4] = ["ask_to_run", "run", "table_edit", "wait_transaction"];
 
 /// Whether `tool` with `args` runs as a request.
 pub fn wants_request(tool: &str, args: &Value) -> bool {
