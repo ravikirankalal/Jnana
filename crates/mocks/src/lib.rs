@@ -153,18 +153,17 @@ mod tests {
     /// two texts on one path are two nodes of one id. It sees labels only, the
     /// kind that has clashed (one helper line drawing many); two buttons or
     /// marks given one id by hand are still found only by running with
-    /// accessibility on.
-    fn ids_are_unique(board: &Board, window: &Window, faults: &mut Vec<String>) {
+    /// accessibility on. Returns how many texts it saw (none on the boards of
+    /// the terminal's own line, which paints its text itself).
+    fn ids_are_unique(board: &Board, window: &Window, faults: &mut Vec<String>) -> usize {
         let texts = gpui_kit::base::test_support::texts(window);
-        if texts.is_empty() {
-            faults.push(format!("{}: no text was recorded, so nothing was checked", board.id));
-        }
         let mut seen = std::collections::HashMap::new();
         for text in &texts {
             if let Some(first) = seen.insert(text.path().to_vec(), text.text().to_string()) {
                 faults.push(format!("{}: one id for two labels, {first:?} and {:?}, at {:?}", board.id, text.text(), text.path()));
             }
         }
+        texts.len()
     }
 
     /// The frame clips what is past `Board::size`: the board as a whole fits
@@ -210,6 +209,7 @@ mod tests {
             cx.set_reduce_motion(true);
         });
         let mut faults: Vec<String> = Vec::new();
+        let mut texts = 0;
         for board in boards() {
             for theme in [ThemeMode::Dark, ThemeMode::Light] {
                 cx.update(|cx| Theme::change(theme, None, cx));
@@ -234,7 +234,7 @@ mod tests {
                     window.render_frame(cx);
                     // The same in both themes: told once.
                     if theme == ThemeMode::Dark {
-                        ids_are_unique(board, window, &mut faults);
+                        texts += ids_are_unique(board, window, &mut faults);
                         fits_its_size(board, window, &mut faults);
                     }
                 })
@@ -242,6 +242,7 @@ mod tests {
                 cx.update_window(window, |_, window, _| window.remove_window()).ok();
             }
         }
+        assert!(texts > boards().len(), "labels record their text, or the ids weren't checked: {texts}");
         // Every fault of every board in one run.
         assert!(faults.is_empty(), "{} faults:\n{}", faults.len(), faults.join("\n"));
     }

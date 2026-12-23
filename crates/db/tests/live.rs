@@ -1144,7 +1144,18 @@ async fn edit_transaction_hard_cases(s: Scratch) {
     one(&other, &format!("UPDATE {table} SET status = 'theirs' WHERE id = 2"), 1).await;
     let their_sql = format!("UPDATE {table} SET status = 'theirs' WHERE id = 1");
     let cross = plan(vec![set("2", 1, "mine")]).await;
-    let (theirs, mine) = tokio::join!(step("theirs", other.run_script(&their_sql, 1, RunRequest::default())), async {
+    // Oracle rolls back only the victim's statement: theirs still holds row
+    // 2 until it is rolled back, which "mine" is waiting for.
+    let their_side = async {
+        let ran = step("theirs", other.run_script(&their_sql, 1, RunRequest::default())).await;
+        if matches!(&ran, Gated::Ran(results) if matches!(results[0].outcome, Outcome::Error(_)))
+            && let Some(t) = other.snapshot().txn
+        {
+            step("their rollback", other.rollback(t.id)).await.expect("rollback");
+        }
+        ran
+    };
+    let (theirs, mine) = tokio::join!(their_side, async {
         tokio::time::sleep(Duration::from_millis(500)).await;
         step("mine", user.run_edits(txn, &cross, None, None)).await
     });

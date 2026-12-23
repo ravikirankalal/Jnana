@@ -1278,10 +1278,11 @@ fn big_results_draw_in_a_frame_s_budget(cx: &mut TestAppContext) {
     for i in [1, 2] {
         assert!(ms(i) < budget && ms(i) < (small * 3).max(small + std::time::Duration::from_millis(10)), "a big block costs a frame about what a small one does: {words}");
     }
-    // A result over ten rows now shows ten rows and "Show all", so a block is
-    // short, more of them fit in view and fewer are spacers (7 of 13, was 11).
-    // Still more than half of them are out of view and drawn as spacers.
-    assert!(spacers * 2 > 13, "the blocks out of view are spacers: {words}");
+    // A big result now shows its first rows, compact, and "Show all", so a
+    // block is short, more of them fit in view and fewer are spacers (6 of
+    // 13, was 11 when each was drawn tall). Still more than a third are out
+    // of view and drawn as spacers.
+    assert!(spacers * 3 > 13, "the blocks out of view are spacers: {words}");
     assert!(ms(4) < budget && ms(4) < ms(3), "a long transcript fits a frame: {words}");
     // Wall-clock times in a debug build vary under a loaded workspace run
     // (20 Dec: mid-scroll 21.5 ms against 18.0 ms all drawn, 40 ms budget
@@ -1545,6 +1546,8 @@ fn a_run_box_statement_you_change_is_marked_edited(cx: &mut TestAppContext) {
                 t.stamp_block(&mut b);
                 t.next_block += 1;
                 assert_eq!((b.run_by, b.edited), (RunBy::Assisted, edited), "{typed}");
+                // A statement that was run leaves the prompt empty.
+                t.set_input("", window, cx);
             }
         });
     })
