@@ -208,36 +208,48 @@ impl TableDelegate for ResultsGrid {
         // Shown on a pinned column only: click to unpin (Pin column is in the
         // column and cell menus).
         let pin_tip = "Unpin column";
-        let pin_button = pinned.then(|| div()
-            .id(("pin-column", c))
-            .flex_none()
-            .role(gpui_kit::Role::Button)
-            .aria_label(SharedString::from(format!("{pin_tip} {}", col.name)))
-            .text_color(theme.muted_foreground)
-            .hover(|s| s.text_color(theme.foreground))
-            .tooltip(move |window, cx| Tooltip::new(pin_tip).build(window, cx))
-            .on_click(cx.listener(move |table, _, _, cx| {
-                cx.stop_propagation();
-                Self::change_pins(table, cx, |grid| grid.toggle_pin(c));
-            }))
-            .child(Icon::new(AppIcon::Pin).xsmall()));
+        let live = self.live;
+        let pin_button = pinned.then(|| {
+            let mark = div().flex_none().text_color(theme.muted_foreground).child(Icon::new(AppIcon::Pin).xsmall());
+            if !live {
+                return mark.into_any_element();
+            }
+            mark.id(("pin-column", c))
+                .role(gpui_kit::Role::Button)
+                .aria_label(SharedString::from(format!("{pin_tip} {}", col.name)))
+                .hover(|s| s.text_color(theme.foreground))
+                .tooltip(move |window, cx| Tooltip::new(pin_tip).build(window, cx))
+                .on_click(cx.listener(move |table, _, _, cx| {
+                    cx.stop_propagation();
+                    Self::change_pins(table, cx, |grid| grid.toggle_pin(c));
+                }))
+                .into_any_element()
+        });
         let table = cx.entity().downgrade();
         let hidden = self.hidden.len();
         let name_text = col.name.clone();
-        // The ⌄ menu: shown while the header is hovered.
-        let menu_table = table.clone();
-        let menu_name = name_text.clone();
-        let menu_button = div()
-            .flex_none()
-            // The header sorts on click; the menu button must not.
-            .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
-            .child(
-                jnana_ui::IconButton::new(format!("column-menu-{c}"), AppIcon::Expanded, format!("Column menu for {}", col.name))
-                    .reveal_on_hover(group.clone())
-                    .dropdown_menu(move |menu, _, cx| {
-                        Self::column_menu(menu, menu_table.clone(), c, menu_name.clone(), hidden, pinned, cx)
-                    }),
-            );
+        // The ⌄ menu: shown while the header is hovered. While nothing is at
+        // the grid its place alone is kept.
+        let menu_button = if self.live {
+            let menu_table = table.clone();
+            let menu_name = name_text.clone();
+            let held = self.menu_focus.clone();
+            div()
+                .flex_none()
+                // The header sorts on click; the menu button must not.
+                .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
+                .child(
+                    jnana_ui::IconButton::new(format!("column-menu-{c}"), AppIcon::Expanded, format!("Column menu for {}", col.name))
+                        .reveal_on_hover(group.clone())
+                        .dropdown_menu(move |menu, _, cx| {
+                            *held.borrow_mut() = Some(menu.focus_handle(cx));
+                            Self::column_menu(menu, menu_table.clone(), c, menu_name.clone(), hidden, pinned, cx)
+                        }),
+                )
+        } else {
+            div().flex_none().size_5()
+        };
+        let held = self.menu_focus.clone();
         let name = h_flex()
             .gap_1()
             .min_w_0()
@@ -269,8 +281,10 @@ impl TableDelegate for ResultsGrid {
                 }
                 cx.notify();
             }))
-            .when(!show_types, |this| this.tooltip(move |window, cx| Tooltip::new(type_tip.clone()).build(window, cx)))
+            .when(live && !show_types, |this| this.tooltip(move |window, cx| Tooltip::new(type_tip.clone()).build(window, cx)))
+            // Kept while plain too: a right-click must open it the first time.
             .context_menu(move |menu, _, cx| {
+                *held.borrow_mut() = Some(menu.focus_handle(cx));
                 Self::column_menu(menu, table.clone(), c, name_text.clone(), hidden, pinned, cx)
             })
             .child(h_flex().w_full().min_w_0().gap_1().child(name).child(menu_button))

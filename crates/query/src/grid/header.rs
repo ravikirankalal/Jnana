@@ -110,7 +110,9 @@ impl ResultsGrid {
         let condition = marks.filters.iter().find(|(f, _)| *f == c).map(|(_, text)| SharedString::from(text.clone()));
         let grouped = marks.group == Some(c);
         let menu_open = self.menu_column == Some(c) || self.header_menu.as_ref().is_some_and(|m| m.column == c);
-        let revealed = self.hovered_header == Some(c) || menu_open;
+        let revealed = (self.live && self.hovered_header == Some(c)) || menu_open;
+        let plain = !self.live && !menu_open;
+        let held = self.menu_focus.clone();
         let table = cx.entity().downgrade();
         let hidden = self.hidden.len();
         let name = col.name.clone();
@@ -166,7 +168,8 @@ impl ResultsGrid {
             })
             .grouped(grouped)
             .revealed(revealed)
-            .menu_open(menu_open);
+            .menu_open(menu_open)
+            .plain(plain);
         let open_menu = self.header_menu.as_ref().filter(|m| m.column == c).map(|m| {
             gpui_kit::deferred(gpui_kit::anchored().position(m.at.bottom_left()).snap_to_window().child(m.menu.clone())).with_priority(1)
         });
@@ -187,7 +190,10 @@ impl ResultsGrid {
                 }
                 cx.notify();
             }))
-            .context_menu(move |menu, _, cx| Self::column_menu(menu, ctx_t.clone(), c, ctx_name.clone(), hidden, pinned, cx))
+            .context_menu(move |menu, _, cx| {
+                *held.borrow_mut() = Some(menu.focus_handle(cx));
+                Self::column_menu(menu, ctx_t.clone(), c, ctx_name.clone(), hidden, pinned, cx)
+            })
             .child(header)
             .children(open_menu)
             .into_any_element()

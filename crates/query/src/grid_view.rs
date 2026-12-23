@@ -5,17 +5,24 @@
 //!
 //! What draws it again, which is all it reads:
 //! - its `TableState` (rows, order, pins, edits, find hits, marks, header
-//!   menus, column widths, selection, scroll): every change notifies the
-//!   table, a view inside this one, so this one is drawn with it;
+//!   menus, column widths, selection, scroll), observed here and, while the
+//!   grid is live, a view inside this one;
 //! - a hover, the scrollbar, the cell editor's input and the header's menu,
 //!   which notify views inside this one;
+//! - whether the pointer is at it (the child [`pointing`]);
 //! - the preferences (types under the headers) and the theme, observed here;
 //! - its size and place, and the frames gpui redraws whole (a focus change,
 //!   a tooltip, keys after the pointer).
 //!
+//! A grid is live while something is at it: the pointer, the focus, a
+//! selection, an edit, an open menu, or a reader of the accessibility tree.
+//! Otherwise a query or table tab's grid draws plain headers (no ⌄, no
+//! tooltips), and a block's grid is not a table at all but a still picture of
+//! it (`crate::grid`'s `StillGrid`), which hands a press or a sideways wheel
+//! on to the live one.
+//!
 //! A block's grid with none of its place on screen is not drawn at all
-//! (`jnana_ui::system::WhenSeen`), except once when new and while the user is
-//! at it.
+//! (`jnana_ui::system::WhenSeen`), unless the user is at it.
 //!
 //! A change to the grid's delegate without `cx.notify()` on the table would
 //! leave the screen stale. And the kit's table chooses its header's columns
@@ -25,14 +32,23 @@
 //! Not here: what the grid draws ([`crate::grid`]), where it sits
 //! (`tab/output_ui.rs`, a Terminal block's in [`crate::mounted`]).
 
+use std::cell::Cell;
+use std::rc::Rc;
+
 use gpui_kit::base::ElementExt as _;
 use gpui_kit::component::table::{DataTable, TableState};
 use gpui_kit::component::{ActiveTheme as _, Sizable as _, Theme};
-use gpui_kit::{App, Context, Entity, Focusable as _, IntoElement, ParentElement as _, Pixels, Render, RenderOnce, StyleRefinement, Styled as _, Subscription, Window, div, px, rems};
+use gpui_kit::{
+    App, AppContext as _, Context, Entity, Focusable as _, InteractiveElement as _, IntoElement, MouseUpEvent, ParentElement as _, Pixels,
+    PlatformInput, Render, RenderOnce, StyleRefinement, Styled as _, Subscription, Window, div, px, rems,
+};
 use jnana_ui::AppPrefs;
 use jnana_ui::system::WhenSeen;
 
-use crate::grid::ResultsGrid;
+use crate::grid::{ResultsGrid, StillGrid, Wake, can_be_still};
+
+mod pointing;
+use pointing::{Pointing, follow};
 
 /// Where a grid sits: the two differ in their header and name.
 #[derive(Clone, Copy)]
@@ -74,9 +90,9 @@ impl RenderOnce for CachedGrid {
         if window.is_a11y_active() {
             return view.into_any_element();
         }
-        // A block's grid is not drawn while none of it shows. It is once when
-        // new, so its box learns its height, and while the user is at it.
-        let keep = matches!(host, Host::Block { .. }) && (view.read(cx).width.is_none() || in_use(&held, window, cx));
+        // A block's grid is not drawn while none of it shows, unless the
+        // user is at it.
+        let keep = matches!(host, Host::Block { .. }) && in_use(&held, window, cx);
         let cached = view.cached(StyleRefinement::default().size_full()).into_any_element();
         match host {
             Host::Tab => cached,
@@ -85,8 +101,7 @@ impl RenderOnce for CachedGrid {
     }
 }
 
-/// Whether the grid holds the keyboard, a selection, a cell's menu or an
-/// editor.
+/// Whether the grid holds the keyboard, a selection, a menu or an editor.
 fn in_use(table: &Entity<TableState<ResultsGrid>>, window: &Window, cx: &App) -> bool {
     if table.focus_handle(cx).contains_focused(window, cx) {
         return true;
@@ -97,6 +112,7 @@ fn in_use(table: &Entity<TableState<ResultsGrid>>, window: &Window, cx: &App) ->
         || table.right_clicked_row().is_some()
         || table.right_clicked_cell().is_some()
         || table.delegate().has_input()
+        || table.delegate().holds_menu(window, cx)
 }
 
 #[cfg(test)]
@@ -127,58 +143,117 @@ pub(crate) fn draws() -> usize {
 struct GridView {
     table: Entity<TableState<ResultsGrid>>,
     host: Host,
-    /// The width it was last drawn at.
+    pointing: Entity<Pointing>,
+    /// The width it was last drawn at, live or still.
     width: Option<Pixels>,
-    _watch: [Subscription; 2],
+    /// The width the live table was last drawn at: what it knows.
+    table_width: Option<Pixels>,
+    _watch: [Subscription; 4],
 }
 
 impl GridView {
     fn new(table: Entity<TableState<ResultsGrid>>, host: Host, cx: &mut Context<Self>) -> Self {
-        // A cached view is not drawn for what it reads outside itself.
-        let watch = [cx.observe_global::<AppPrefs>(|_, cx| cx.notify()), cx.observe_global::<Theme>(|_, cx| cx.notify())];
-        Self { table, host, width: None, _watch: watch }
+        let pointing = cx.new(|_| Pointing::default());
+        // A cached view is not drawn for what it reads outside itself; a
+        // still grid has no table inside it.
+        let watch = [
+            cx.observe_global::<AppPrefs>(|_, cx| cx.notify()),
+            cx.observe_global::<Theme>(|_, cx| cx.notify()),
+            cx.observe(&table, |_, _, cx| cx.notify()),
+            cx.observe(&pointing, |_, _, cx| cx.notify()),
+        ];
+        Self { table, host, pointing, width: None, table_width: None, _watch: watch }
     }
 }
 
+/// Makes a still grid's press or sideways wheel count: the grid goes live,
+/// is drawn, and gets it.
+fn wake(pointing: Entity<Pointing>) -> Wake {
+    Rc::new(move |input: PlatformInput, released: Rc<Cell<Option<MouseUpEvent>>>, window: &mut Window, cx: &mut App| {
+        pointing.update(cx, |p, cx| p.set(true, cx));
+        window.defer(cx, move |window, cx| {
+            // Twice: the kit lays a new table's header out from the frame
+            // before.
+            for _ in 0..2 {
+                window.refresh();
+                window.draw(cx).clear(cx);
+            }
+            window.dispatch_event(input, cx);
+            if let Some(up) = released.take() {
+                window.dispatch_event(PlatformInput::MouseUp(up), cx);
+            }
+        });
+    })
+}
+
 impl Render for GridView {
-    fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+    fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         #[cfg(test)]
         DRAWS.with(|d| d.set(d.get() + 1));
-        let table = DataTable::new(&self.table)
-            .small()
-            // The grid stripes its own rows (`render_tr`), so the space under
-            // the last row stays plain.
-            .stripe(false)
-            .bordered(false);
-        let table = match self.host {
+        let at_it = self.pointing.read(cx).on() || window.is_a11y_active() || in_use(&self.table, window, cx);
+        let live = match self.host {
+            // The large grid is always a table; its headers are plain.
             Host::Tab => {
-                let grid = self.table.read(cx).delegate();
-                let has_pins = grid.has_pins();
-                // 30 px, one line of names; two lines when types show under
-                // them. A table tab's headers: the marks' two lines, types
-                // always (DS22).
-                let header = if grid.header_marks().is_some() {
-                    rems(3.25)
-                } else if AppPrefs::global(cx).is_show_column_types() {
-                    rems(2.5)
-                } else {
-                    rems(2.)
-                };
-                table
-                    .header_row_height(header.to_pixels(cx.theme().font_size))
-                    // The row numbers need no edge; pinned columns do.
-                    .fixed_cols_border(has_pins)
-                    .accessibility_label("Query results")
+                self.table.update(cx, |t, _| t.delegate_mut().set_live(at_it));
+                true
             }
-            Host::Block { header } => table.header_row_height(header).accessibility_label("Result grid"),
+            Host::Block { .. } => at_it || !can_be_still(self.table.read(cx), self.width, window.rem_size(), cx),
+        };
+        let grid = match self.host {
+            Host::Block { header } if !live => div()
+                .size_full()
+                // The keyboard lands on it, which makes it live.
+                .track_focus(&self.table.focus_handle(cx))
+                .child(StillGrid::new(&self.table, header, wake(self.pointing.clone())))
+                .into_any_element(),
+            host => {
+                let table = DataTable::new(&self.table)
+                    .small()
+                    // The grid stripes its own rows (`render_tr`), so the
+                    // space under the last row stays plain.
+                    .stripe(false)
+                    .bordered(false);
+                match host {
+                    Host::Tab => {
+                        let grid = self.table.read(cx).delegate();
+                        let has_pins = grid.has_pins();
+                        // 30 px, one line of names; two lines when types
+                        // show under them. A table tab's headers: the marks'
+                        // two lines, types always (DS22).
+                        let header = if grid.header_marks().is_some() {
+                            rems(3.25)
+                        } else if AppPrefs::global(cx).is_show_column_types() {
+                            rems(2.5)
+                        } else {
+                            rems(2.)
+                        };
+                        table
+                            .header_row_height(header.to_pixels(cx.theme().font_size))
+                            // The row numbers need no edge; pinned columns do.
+                            .fixed_cols_border(has_pins)
+                            .accessibility_label("Query results")
+                            .into_any_element()
+                    }
+                    Host::Block { header } => table.header_row_height(header).accessibility_label("Result grid").into_any_element(),
+                }
+            }
         };
         let view = cx.entity();
-        div().relative().size_full().child(table).on_prepaint(move |bounds, window, cx| {
+        div().relative().size_full().child(grid).child(follow(&self.pointing)).on_prepaint(move |bounds, window, cx| {
             #[cfg(test)]
             DRAWN_AT.with(|d| d.borrow_mut().push(bounds));
             let width = Some(bounds.size.width);
-            if view.update(cx, |this, _| std::mem::replace(&mut this.width, width) != width) {
-                // Drawn off screen (its first draw): nothing to put right.
+            let again = view.update(cx, |this, cx| {
+                let moved = std::mem::replace(&mut this.width, width) != width;
+                if live {
+                    std::mem::replace(&mut this.table_width, width) != width
+                } else {
+                    // A scrollbar that must show makes it live.
+                    moved && !can_be_still(this.table.read(cx), width, window.rem_size(), cx)
+                }
+            });
+            if again {
+                // Drawn off screen: nothing to put right.
                 let seen = window.content_mask().bounds.intersect(&bounds);
                 if seen.size.width <= px(0.) || seen.size.height <= px(0.) {
                     return;

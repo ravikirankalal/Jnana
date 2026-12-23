@@ -107,10 +107,25 @@ A drawn block's grid with none of its box on screen is not drawn
 (`WhenSeen` in `ui/src/system/rows/long_log.rs`, used for a block's grid by
 `query/src/grid_view.rs`, so the Terminal too): the box keeps its height and
 name, and the grid is judged at its place after the scroll, so none is ever
-blank. It is drawn once when new, to learn its height, and always while it has
-the focus, a selection, picked rows or an open cell editor. While the
-accessibility tree is read, every built block's grid is drawn. A grid made off
-screen asks for no extra frame.
+blank. It is drawn even off screen while it has the focus, a selection, picked
+rows, an open cell editor or an open header menu. While the accessibility tree
+is read, every built block's grid is drawn. A grid made off screen asks for no
+extra frame.
+
+A block's grid with nothing at it is not a table: `query/src/grid/still.rs`
+paints header and cells from the table's state as one element, with no element,
+id or listener per cell, at the same places. It becomes the `DataTable` at once
+when the pointer moves over it, on focus, selection, an open menu or an
+accessibility reader; after a scroll only once it has rested 150 ms under the
+pointer (`query/src/grid_view/pointing.rs`); and goes still when the pointer
+leaves. A press or a sideways wheel on a still grid makes it live, draws it and
+is then dispatched again, so the first press counts. A grid with find hits,
+marks, edits, picked rows, or a scrollbar that always shows is never still. A
+query or table tab's large grid stays a `DataTable`; its headers are plain
+(name, type, sort, pin, active marks; no ⌄, no tooltips) until something is at
+it, at the same size. `LogBlock` and the Terminal's blocks build only menu
+closures for what shows on use, and are unchanged. To see on screen: that the
+swap between still and live moves no pixel of text.
 
 A wheel step draws more than the log: gpui marks a scrolled view's parents
 dirty, so the query tab around it (the editor, its gutter, the toolbar and the

@@ -790,6 +790,29 @@ fn right_clicking_a_result_cell_opens_the_cell_menu(cx: &mut TestAppContext) {
     assert!(items.iter().any(|i| i == "Pin column"), "{items:?}");
 }
 
+/// A query tab's headers are plain until the pointer is at the grid: no ⌄,
+/// and nothing moves when it comes.
+#[gpui_kit::test]
+fn a_query_tab_s_header_gets_its_button_when_pointed_at(cx: &mut TestAppContext) {
+    let (tab, cx) = open(cx, |window, cx| QueryTab::new(None, "SELECT id, name FROM t".into(), false, window, cx));
+    let events = rows(0, "SELECT id, name FROM t", &[("id", "int4"), ("name", "text")], &[&[Some("1"), Some("Ada")]], false);
+    tab.update_in(cx, |t, window, cx| t.replay_run(Engine::Postgres, 1, events, window, cx));
+    cx.run_until_parked();
+    let header = gpui_kit::ElementId::NamedInteger("sort-header".into(), 1);
+    let plain = cx.update(|window, cx| {
+        window.render_frame(cx);
+        assert!(window.within("results-grid").try_find("column-menu-1").is_none(), "no ⌄ while plain");
+        window.within("results-grid").find(header.clone()).bounds()
+    });
+    cx.simulate_mouse_move(plain.center(), None, gpui_kit::Modifiers::default());
+    cx.run_until_parked();
+    cx.update(|window, cx| {
+        window.render_frame(cx);
+        assert!(window.within("results-grid").try_find("column-menu-1").is_some(), "pointed at, the ⌄ is there");
+        assert_eq!(window.within("results-grid").find(header.clone()).bounds(), plain, "nothing moved");
+    });
+}
+
 #[gpui_kit::test]
 fn the_column_menu_offers_the_pin_and_pins_its_own_column(cx: &mut TestAppContext) {
     let (tab, cx) = open(cx, |window, cx| QueryTab::new(None, "SELECT id, name FROM t".into(), false, window, cx));
@@ -2790,8 +2813,9 @@ mod query_results {
     }
 
     /// What a redraw costs with one block's grid of `rows` rows, or with no
-    /// grid (`None`): the median of a hundred, and the parts one builds.
-    fn time_bare_grid(cx: &mut TestAppContext, rows: Option<usize>) -> (f64, [usize; 3]) {
+    /// grid (`None`), the pointer at it or away: the median of a hundred, and
+    /// the parts one builds.
+    fn time_bare_grid(cx: &mut TestAppContext, rows: Option<usize>, pointed: bool) -> (f64, [usize; 3]) {
         let (_view, _pane, mut vcx) = beside(cx, move |window, cx| {
             let grid = rows.map(|n| {
                 let (columns, mut cells) = page();
@@ -2800,6 +2824,9 @@ mod query_results {
             });
             cx.new(|_| Bare { grid, rows: rows.unwrap_or(0) }).into()
         });
+        if pointed {
+            vcx.simulate_mouse_move(gpui_kit::point(gpui_kit::px(20.), gpui_kit::px(20.)), None, gpui_kit::Modifiers::default());
+        }
         for _ in 0..5 {
             vcx.update(|window, cx| window.render_frame(cx));
             vcx.run_until_parked();
@@ -2848,11 +2875,12 @@ mod query_results {
         });
 
         // One block's grid and nothing else: what it adds to a redraw.
-        let (empty, _) = time_bare_grid(cx, None);
-        for rows in [0, 5] {
-            let (took, [built, cells, headers]) = time_bare_grid(cx, Some(rows));
+        let (empty, _) = time_bare_grid(cx, None, false);
+        for (rows, pointed) in [(0, false), (0, true), (5, false), (5, true)] {
+            let (took, [built, cells, headers]) = time_bare_grid(cx, Some(rows), pointed);
+            let how = if pointed { "live" } else { "still" };
             eprintln!(
-                "one block grid, {rows} rows: {:.2} ms a redraw over an empty window's {empty:.2} ms; {built} table rows, {cells} cells, {headers} column headers",
+                "one block grid, {rows} rows, {how}: {:.2} ms a redraw over an empty window's {empty:.2} ms; {built} table rows, {cells} cells, {headers} column headers",
                 took - empty,
             );
         }
@@ -3116,6 +3144,44 @@ mod query_results {
             }
             assert_eq!(crate::grid_view::draws() - before, places.len(), "{jump}: a step draws the grids that show, of {N}");
         }
+    }
+
+    /// Scrolling a long Activity makes no grid live; the one that ends up
+    /// resting under the pointer goes live without the mouse moving.
+    #[gpui_kit::test]
+    fn a_grid_goes_live_only_once_a_scroll_rests_under_the_pointer(cx: &mut TestAppContext) {
+        const N: usize = 30;
+        let (tab, mut vcx) = file_tab(cx);
+        vcx.update(|_, cx| jnana_terminal::init(cx));
+        let seqs = log_statements(&tab, &mut vcx, N);
+        tab.update_in(&mut vcx, |t, window, cx| t.show_activity(window, cx));
+        settle_log(&tab, &mut vcx, N);
+        let at = tab.read_with(&vcx, |t, _| t.log.scroll.bounds().center());
+        let live = |vcx: &mut VisualTestContext| {
+            vcx.update(|window, cx| {
+                window.render_frame(cx);
+                window.simulate_next_frame(cx);
+                window.render_frame(cx);
+                !window.find_all(("col-header", 1usize)).is_empty()
+            })
+        };
+        let mut under = false;
+        for _ in 0..40 {
+            wheel(&mut vcx, at, 90.);
+            assert!(!live(&mut vcx), "no grid is live while the log moves");
+            under = vcx.update(|window, _| {
+                seqs.iter().any(|seq| window.try_find(SharedString::from(format!("log-{seq}-grid"))).is_some_and(|e| e.bounds().contains(&at)))
+            });
+            if under {
+                break;
+            }
+        }
+        assert!(under, "the scroll ends with a grid under the pointer");
+        vcx.executor().advance_clock(Duration::from_millis(200));
+        vcx.run_until_parked();
+        assert!(live(&mut vcx), "rested, it is live");
+        wheel(&mut vcx, at, 90.);
+        assert!(!live(&mut vcx), "and still again once it moves");
     }
 
     /// A long log draws only what is near the view and makes only the grids
@@ -3803,5 +3869,184 @@ mod empty_body {
             assert!(window.try_find_by_label("id").is_some(), "the header still shows");
             assert!(window.try_find_by_label("note").is_some());
         });
+    }
+}
+
+/// A block's grid while nothing is at it: a still picture of the table.
+mod still_grid {
+    use gpui_kit::component::table::TableState;
+    use gpui_kit::{
+        AppContext as _, Bounds, Context, ElementId, IntoElement, Modifiers, MouseButton, ParentElement as _, Pixels, Render, Styled as _, Window,
+        point, px, rems,
+    };
+
+    use super::*;
+    use crate::grid::{ResultsGrid, take_painted};
+    use crate::grid_view::CachedGrid;
+
+    /// One grid of four rows in a box narrower than its columns: a block's,
+    /// or with `large` a query tab's.
+    struct Blocked {
+        table: Entity<TableState<ResultsGrid>>,
+        header: Pixels,
+        large: bool,
+    }
+
+    impl Render for Blocked {
+        fn render(&mut self, _: &mut Window, _: &mut Context<Self>) -> impl IntoElement {
+            let grid = if self.large { CachedGrid::tab(&self.table) } else { CachedGrid::block(&self.table, self.header) };
+            gpui_kit::div().size_full().child(gpui_kit::div().w(px(500.)).h(self.header + px(120.)).child(grid))
+        }
+    }
+
+    /// cargo test -p jnana-query time_plain_and_live_headers -- --ignored --nocapture
+    #[gpui_kit::test]
+    #[ignore = "a timing, read by eye"]
+    fn time_plain_and_live_headers(cx: &mut TestAppContext) {
+        for pointed in [false, true] {
+            let (_, mut vcx) = window(cx, true);
+            if pointed {
+                vcx.simulate_mouse_move(point(px(200.), px(60.)), None, Modifiers::default());
+            }
+            vcx.run_until_parked();
+            let mut times: Vec<f64> = (0..100)
+                .map(|_| {
+                    let began = std::time::Instant::now();
+                    vcx.update(|window, cx| window.render_frame(cx));
+                    began.elapsed().as_secs_f64() * 1000.
+                })
+                .collect();
+            times.sort_by(f64::total_cmp);
+            let how = if pointed { "live" } else { "plain" };
+            eprintln!("a query tab's grid, {how} headers: {:.2} ms a redraw", times[times.len() / 2]);
+        }
+    }
+
+    const LONG: &str = "a value far longer than its column can ever be wide enough to show";
+
+    fn blocked(cx: &mut TestAppContext) -> (Entity<TableState<ResultsGrid>>, VisualTestContext) {
+        window(cx, false)
+    }
+
+    /// Twelve columns, the third pinned and the first sorted.
+    fn window(cx: &mut TestAppContext, large: bool) -> (Entity<TableState<ResultsGrid>>, VisualTestContext) {
+        setup(cx);
+        let (handle, host) = cx
+            .update(|cx| {
+                gpui_kit::open_window(Default::default(), cx, move |window, cx| {
+                    let types = ["int4", "text", "numeric"];
+                    let columns = (0..12).map(|c| jnana_db::Column::new(format!("c{c}"), types[c % 3])).collect();
+                    let cells = (0..4)
+                        .flat_map(|r| {
+                            (0..12).map(move |c| match c % 3 {
+                                2 if r == 1 => None,
+                                1 => Some(LONG.into()),
+                                _ => Some(format!("{r}{c}").into_boxed_str()),
+                            })
+                        })
+                        .collect();
+                    let mut grid = ResultsGrid::new(jnana_db::ResultSet { columns, cells, truncated: false }, window, cx);
+                    grid.set_empty_state(false);
+                    grid.toggle_pin(2);
+                    grid.cycle_sort(0);
+                    let table = cx.new(|cx| {
+                        TableState::new(grid, window, cx).cell_selectable(true).row_selectable(true).row_header(false).col_selectable(false).sortable(true)
+                    });
+                    let header = rems(2.5).to_pixels(window.rem_size());
+                    cx.new(|_| Blocked { table, header, large })
+                })
+            })
+            .expect("open the test window");
+        let mut vcx = VisualTestContext::from_window(handle, cx);
+        vcx.run_until_parked();
+        let table = host.read_with(&vcx, |h, _| h.table.clone());
+        (table, vcx)
+    }
+
+    /// The cells and headers the still grid laid out in a fresh frame.
+    fn painted(vcx: &mut VisualTestContext) -> Vec<(String, Bounds<Pixels>, String)> {
+        vcx.run_until_parked();
+        take_painted();
+        vcx.update(|window, cx| window.render_frame(cx));
+        take_painted()
+    }
+
+    fn element(id: &str) -> ElementId {
+        match id.strip_prefix("col-header:").and_then(|i| i.parse::<usize>().ok()) {
+            Some(i) => ElementId::from(("col-header", i)),
+            None => ElementId::Name(id.to_string().into()),
+        }
+    }
+
+    fn live(vcx: &mut VisualTestContext) -> bool {
+        vcx.update(|window, _| window.try_find(("col-header", 1usize)).is_some())
+    }
+
+    fn middle(painted: &[(String, Bounds<Pixels>, String)], id: &str) -> gpui_kit::Point<Pixels> {
+        painted.iter().find(|p| p.0 == id).unwrap_or_else(|| panic!("{id} is painted")).1.center()
+    }
+
+    #[gpui_kit::test]
+    fn a_still_grid_s_cells_sit_where_the_live_one_s_do(cx: &mut TestAppContext) {
+        let (_, mut vcx) = blocked(cx);
+        let still = painted(&mut vcx);
+        assert!(!live(&mut vcx), "nothing is at it");
+        let words = |id: &str| still.iter().find(|p| p.0 == id).map(|p| p.2.clone());
+        // Row numbers, then the pinned column, fixed at the left.
+        assert_eq!(words("table-cell:0:0").as_deref(), Some("1"));
+        assert_eq!(words("table-cell:1:1").as_deref(), Some("NULL"));
+        assert!(still.iter().any(|p| p.2 == LONG), "the long value");
+        assert!(!still.iter().any(|p| p.0 == "col-header:12"), "only the columns in view");
+
+        vcx.simulate_mouse_move(point(px(200.), px(60.)), None, Modifiers::default());
+        vcx.run_until_parked();
+        for _ in 0..2 {
+            vcx.update(|window, cx| {
+                window.render_frame(cx);
+                window.simulate_next_frame(cx);
+            });
+        }
+        assert!(live(&mut vcx), "pointed at, it is the table");
+        vcx.update(|window, _| {
+            for (id, at, _) in &still {
+                let there = window.try_find(element(id)).unwrap_or_else(|| panic!("{id} is in the live grid")).bounds();
+                let near = |a: Pixels, b: Pixels| (a - b).abs() < px(1.);
+                assert!(
+                    near(there.origin.x, at.origin.x) && near(there.origin.y, at.origin.y) && near(there.size.width, at.size.width) && near(there.size.height, at.size.height),
+                    "{id}: still {at:?}, live {there:?}"
+                );
+            }
+        });
+        // And still again when the pointer leaves.
+        vcx.simulate_mouse_move(point(px(900.), px(600.)), None, Modifiers::default());
+        vcx.run_until_parked();
+        vcx.update(|window, cx| window.render_frame(cx));
+        assert!(!live(&mut vcx));
+    }
+
+    /// A press that finds the grid still does what it does on the live one.
+    #[gpui_kit::test]
+    fn the_first_press_on_a_still_grid_counts(cx: &mut TestAppContext) {
+        let press = |vcx: &mut VisualTestContext, at: gpui_kit::Point<Pixels>, button: MouseButton| {
+            vcx.simulate_mouse_down(at, button, Modifiers::default());
+            vcx.simulate_mouse_up(at, button, Modifiers::default());
+            vcx.run_until_parked();
+        };
+        let (table, mut vcx) = blocked(cx);
+        let still = painted(&mut vcx);
+        press(&mut vcx, middle(&still, "table-cell-0:2"), MouseButton::Left);
+        assert!(table.read_with(&vcx, |t, _| t.selected_cell().is_some()), "a left press selects the cell");
+        assert!(live(&mut vcx), "and a selection keeps it live");
+
+        let (table, mut vcx) = blocked(cx);
+        let still = painted(&mut vcx);
+        press(&mut vcx, middle(&still, "col-header:3"), MouseButton::Left);
+        assert!(table.read_with(&vcx, |t, _| t.delegate().data_col(3).and_then(|c| t.delegate().sort_of(c))).is_some(), "a header press sorts");
+
+        let (_, mut vcx) = blocked(cx);
+        let still = painted(&mut vcx);
+        press(&mut vcx, middle(&still, "col-header:3"), MouseButton::Right);
+        let items = menu_items(&mut vcx);
+        assert!(items.iter().any(|i| i == "Sort ascending"), "a right press opens the column menu: {items:?}");
     }
 }
