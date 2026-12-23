@@ -124,14 +124,6 @@ impl Edges {
     }
 }
 
-impl IntoElement for Edges {
-    type Element = Self;
-
-    fn into_element(self) -> Self {
-        self
-    }
-}
-
 impl Element for Edges {
     type RequestLayoutState = ();
     type PrepaintState = Option<AnyElement>;
