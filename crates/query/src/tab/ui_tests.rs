@@ -2354,10 +2354,23 @@ mod query_results {
     /// the tab is a table tab, else the editor's statement.
     fn ran_rows(tab: &Entity<QueryTab>, vcx: &mut VisualTestContext, sql: &str, n: usize) {
         let events = run_of(sql, n);
-        tab.update_in(vcx, |t, window, cx| match t.is_table_tab() {
-            true => t.replay_table_run(Engine::Postgres, events, window, cx),
-            false => t.replay_run(Engine::Postgres, 1, events, window, cx),
+        if !tab.read_with(vcx, |t, _| t.is_table_tab()) {
+            tab.update_in(vcx, |t, window, cx| t.replay_run(Engine::Postgres, 1, events, window, cx));
+            vcx.run_until_parked();
+            return;
+        }
+        let (handle, _probe) = jnana_db::RunHandle::for_test(jnana_db::SessionId::FIRST);
+        tab.update_in(vcx, |t, _, cx| {
+            t.pending = None;
+            t.simulate_running(handle, false, cx);
+            t.run_kind = Some(crate::tab::RunKind::Table);
         });
+        // Each event in an update of its own, as the run's stream delivers
+        // them: the result line watches the grid from the one that makes it.
+        for event in events {
+            tab.update_in(vcx, |t, window, cx| t.play_events(Engine::Postgres, vec![event], window, cx));
+        }
+        tab.update_in(vcx, |t, window, cx| t.finish(1, window, cx));
         vcx.run_until_parked();
     }
 
@@ -2408,6 +2421,69 @@ mod query_results {
         ran_rows(&tab, vcx, sql, 150);
         assert!(line_says(vcx, "150 rows"), "all of them: the count alone");
         assert!(!line_says(vcx, "Load 1,000 more"));
+    }
+
+    /// From the first row's top to the second's, in the grid on show.
+    fn row_pitch(tab: &Entity<QueryTab>, vcx: &mut VisualTestContext) -> gpui_kit::Pixels {
+        settle(tab, vcx);
+        vcx.update(|window, cx| {
+            window.render_frame(cx);
+            window.find("table-cell:1:0").bounds().top() - window.find("table-cell:0:0").bounds().top()
+        })
+    }
+
+    /// Board `compact-rows`: more than 50 rows are compact, 50 are not.
+    #[gpui_kit::test]
+    fn a_result_of_more_than_50_rows_is_compact(cx: &mut TestAppContext) {
+        let (tab, mut vcx) = file_tab(cx);
+        ran_rows(&tab, &mut vcx, "SELECT 1;", 51);
+        assert_eq!(row_pitch(&tab, &mut vcx), gpui_kit::px(22.));
+        ran_rows(&tab, &mut vcx, "SELECT 1;", 50);
+        assert_eq!(row_pitch(&tab, &mut vcx), gpui_kit::px(30.));
+    }
+
+    /// The first rows decide: more arriving change nothing, and neither does
+    /// Load more.
+    #[gpui_kit::test]
+    fn the_row_height_stays_as_the_first_rows_decided_it(cx: &mut TestAppContext) {
+        let conn = Uuid::new_v4();
+        let (tab, vcx) = open(cx, move |window, cx| QueryTab::new_table(conn, TableTarget::new("public", "orders"), window, cx));
+        let sql = "SELECT * FROM public.orders LIMIT 1000;";
+        let (handle, _probe) = jnana_db::RunHandle::for_test(jnana_db::SessionId::FIRST);
+        tab.update_in(vcx, |t, _, cx| {
+            t.pending = None;
+            t.simulate_running(handle, false, cx);
+            t.run_kind = Some(crate::tab::RunKind::Table);
+        });
+        for event in arriving(sql, 40) {
+            tab.update_in(vcx, |t, window, cx| t.play_events(Engine::Postgres, vec![event], window, cx));
+        }
+        assert_eq!(row_pitch(&tab, vcx), gpui_kit::px(30.));
+        let more = arriving(sql, 340).pop().expect("the rows");
+        tab.update_in(vcx, |t, window, cx| t.play_events(Engine::Postgres, vec![more], window, cx));
+        assert_eq!(row_pitch(&tab, vcx), gpui_kit::px(30.), "380 rows by now");
+
+        ran_rows(&tab, vcx, sql, 1000);
+        assert_eq!(row_pitch(&tab, vcx), gpui_kit::px(22.));
+        let controls = tab.read_with(vcx, |t, _| t.results_controls().clone());
+        controls.update(vcx, |c, cx| c.page_for_test(1000, run_of(sql, 50), cx));
+        assert!(line_says(vcx, "1,050 rows"));
+        assert_eq!(row_pitch(&tab, vcx), gpui_kit::px(22.));
+    }
+
+    /// Activity's results are compact whatever their count.
+    #[gpui_kit::test]
+    fn activity_results_are_compact(cx: &mut TestAppContext) {
+        let (tab, mut vcx) = file_tab(cx);
+        vcx.update(|_, cx| jnana_terminal::init(cx));
+        log_statements(&tab, &mut vcx, 1);
+        tab.update_in(&mut vcx, |t, window, cx| t.show_activity(window, cx));
+        settle_log(&tab, &mut vcx, 1);
+        crate::grid::take_painted();
+        vcx.update(|window, cx| window.render_frame(cx));
+        let painted = crate::grid::take_painted();
+        let top = |id: &str| painted.iter().find(|p| p.0 == id).unwrap_or_else(|| panic!("{id} is painted")).1.top();
+        assert_eq!(top("table-cell:1:0") - top("table-cell:0:0"), gpui_kit::px(22.));
     }
 
     /// A run with rows brings its result forward; a failed one brings
@@ -3134,23 +3210,32 @@ mod query_results {
             });
             settle(&tab, &mut vcx);
             let table = tab.read_with(&vcx, |t, _| t.shown_results()).expect("the result's grid");
-            table.update(&mut vcx, |t, cx| t.scroll_to_row(ROWS - 1, cx));
-            settle(&tab, &mut vcx);
-            let grid = vcx.update(|window, _| window.find("results-grid").bounds());
-            let (frames, grids, parts) = (pane.read_with(&vcx, |p, _| p.renders), crate::grid_view::draws(), crate::grid::drawn_parts());
-            let (median, worst, [drawn, windows]) = time_wheel(
-                &mut vcx,
-                grid.center(),
-                &|vcx| table.read_with(vcx, |t, _| f32::from(t.vertical_scroll_handle.0.borrow().base_handle.offset().y)),
-                &|vcx| [crate::grid_view::draws(), pane.read_with(vcx, |p, _| p.renders)],
-            );
-            eprintln!("a {ROWS}-row result in front (grid {:.0} px tall): median {median:.2} ms a step, worst {worst:.2} ms", f32::from(grid.size.height));
-            eprintln!(
-                "    a step draws the window {:.2} times, grids {:.2}; the worst step drew {drawn} grids in {windows} window frames",
-                (pane.read_with(&vcx, |p, _| p.renders) - frames) as f64 / 200.,
-                (crate::grid_view::draws() - grids) as f64 / 200.,
-            );
-            eprintln!("{}", parts_a_step(parts));
+            // Today's 30 px rows, then the compact ones a result this long
+            // gets.
+            for (compact, height) in [(false, 30), (true, 22)] {
+                table.update(&mut vcx, |t, cx| {
+                    t.delegate_mut().set_compact(compact);
+                    cx.notify();
+                });
+                settle(&tab, &mut vcx);
+                table.update(&mut vcx, |t, cx| t.scroll_to_row(ROWS - 1, cx));
+                settle(&tab, &mut vcx);
+                let grid = vcx.update(|window, _| window.find("results-grid").bounds());
+                let (frames, grids, parts) = (pane.read_with(&vcx, |p, _| p.renders), crate::grid_view::draws(), crate::grid::drawn_parts());
+                let (median, worst, [drawn, windows]) = time_wheel(
+                    &mut vcx,
+                    grid.center(),
+                    &|vcx| table.read_with(vcx, |t, _| f32::from(t.vertical_scroll_handle.0.borrow().base_handle.offset().y)),
+                    &|vcx| [crate::grid_view::draws(), pane.read_with(vcx, |p, _| p.renders)],
+                );
+                eprintln!("a {ROWS}-row result in front, {height} px rows (grid {:.0} px tall): median {median:.2} ms a step, worst {worst:.2} ms", f32::from(grid.size.height));
+                eprintln!(
+                    "    a step draws the window {:.2} times, grids {:.2}; the worst step drew {drawn} grids in {windows} window frames",
+                    (pane.read_with(&vcx, |p, _| p.renders) - frames) as f64 / 200.,
+                    (crate::grid_view::draws() - grids) as f64 / 200.,
+                );
+                eprintln!("{}", parts_a_step(parts));
+            }
         }
 
         for n in [10, 64] {
@@ -4248,8 +4333,25 @@ mod still_grid {
 
     #[gpui_kit::test]
     fn a_still_grid_s_cells_sit_where_the_live_one_s_do(cx: &mut TestAppContext) {
-        let (_, mut vcx) = blocked(cx);
+        cells_stay_put_going_live(cx, false);
+    }
+
+    /// Compact rows (board `compact-rows`) too: same height, header and text
+    /// boxes still and live.
+    #[gpui_kit::test]
+    fn a_compact_still_grid_s_cells_sit_where_the_live_one_s_do(cx: &mut TestAppContext) {
+        cells_stay_put_going_live(cx, true);
+    }
+
+    fn cells_stay_put_going_live(cx: &mut TestAppContext, compact: bool) {
+        let (table, mut vcx) = blocked(cx);
+        table.update(&mut vcx, |t, cx| {
+            t.delegate_mut().set_compact(compact);
+            cx.notify();
+        });
         let still = painted(&mut vcx);
+        let top = |id: &str| still.iter().find(|p| p.0 == id).unwrap_or_else(|| panic!("{id} is painted")).1.top();
+        assert_eq!(top("table-cell:1:0") - top("table-cell:0:0"), if compact { px(22.) } else { px(30.) });
         assert!(!live(&mut vcx), "nothing is at it");
         let words = |id: &str| still.iter().find(|p| p.0 == id).map(|p| p.2.clone());
         // Row numbers, then the pinned column, fixed at the left.

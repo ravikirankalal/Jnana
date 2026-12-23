@@ -119,7 +119,7 @@ impl ResultsGrid {
         // Types always show in table tabs, whatever the preference (PHASE22 #8).
         let type_name = col.type_name.to_ascii_lowercase();
         // The pad the kit gives every cell: the header draws its own.
-        let pad = gpui_kit::component::Size::Small.table_cell_padding();
+        let pad = self.row_size().table_cell_padding();
         let (pin_t, sort_t, filter_t, menu_t, ctx_t) = (table.clone(), table.clone(), table.clone(), table.clone(), table.clone());
         let (menu_name, ctx_name) = (name.clone(), name.clone());
         // Keyed on the column's index, not its name: a result set may

@@ -134,8 +134,8 @@ fn lay(table: &TableState<ResultsGrid>, header: Pixels, bounds: Bounds<Pixels>, 
     let theme = cx.theme();
     let rem = window.rem_size();
     let base = window.text_style();
-    let pad = Size::Small.table_cell_padding();
-    let row_height = Size::Small.table_row_height();
+    let pad = grid.row_size().table_cell_padding();
+    let row_height = grid.row_size().table_row_height();
     let widths = widths(table, cx);
     let lead = grid.lead();
     let fixed = (lead + grid.view.iter().take_while(|c| grid.is_pinned(**c)).count()).min(widths.len());
@@ -155,7 +155,7 @@ fn lay(table: &TableState<ResultsGrid>, header: Pixels, bounds: Bounds<Pixels>, 
         x += w;
     }
 
-    let text_size = rems(0.875).to_pixels(rem);
+    let text_size = rems(if grid.row_size() == COMPACT_ROW { 0.75 } else { 0.875 }).to_pixels(rem);
     let small = rems(0.75).to_pixels(rem);
     let compact = rems(COMPACT_TEXT).to_pixels(rem);
     let mono = theme.mono_font_family.clone();

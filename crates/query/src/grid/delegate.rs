@@ -319,7 +319,7 @@ impl TableDelegate for ResultsGrid {
         let data_row = self.order.get(row_ix).copied();
         let new_ix = row_ix.checked_sub(self.order.len());
         // The cell's own padding, for layers that fill the whole cell.
-        let pad = gpui_kit::component::Size::Small.table_cell_padding();
+        let pad = self.row_size().table_cell_padding();
         if col_ix == 0 {
             return h_flex()
                 .w_full()
@@ -387,7 +387,8 @@ impl TableDelegate for ResultsGrid {
                         Input::new(&input)
                             .xsmall()
                             .w_full()
-                            .h(rems(1.6))
+                            // Inside a compact row, under its hairline.
+                            .h(rems(if self.row_size() == COMPACT_ROW { 4. / 3. } else { 1.6 }))
                             .border_color(primary)
                             .aria_label(SharedString::from(format!("Edit {}", self.columns[c].name)))
                             .when(self.right_aligned(kind), |i| i.text_right())
@@ -493,8 +494,11 @@ impl TableDelegate for ResultsGrid {
         let bar = marked.then(|| agent_bar(cx));
         // A grouped view: double-clicking a group shows its rows (Q22-4).
         let group = self.marks.as_ref().and_then(|m| m.group).zip(data_row);
+        let compact = self.row_size() == COMPACT_ROW;
         div()
             .id(("row", row_ix))
+            // The kit's custom size sets no text size of its own.
+            .when(compact, |this| this.text_xs())
             .when_some(group, |this, (c, r)| {
                 this.on_click(cx.listener(move |table, e: &gpui_kit::ClickEvent, window, cx| {
                     if e.click_count() != 2 {

@@ -38,7 +38,7 @@ use std::ops::Range;
 use std::rc::Rc;
 use std::sync::Arc;
 
-use gpui_kit::component::ActiveTheme as _;
+use gpui_kit::component::{ActiveTheme as _, Size};
 use gpui_kit::component::checkbox::Checkbox;
 use gpui_kit::component::input::{Input, InputEvent, InputState};
 use gpui_kit::component::menu::{ContextMenuExt as _, PopupMenu, PopupMenuItem};
@@ -174,7 +174,15 @@ pub(crate) enum Fetch {
     Stopped,
 }
 
+/// Compact rows (board `compact-rows`, B): the kit's own custom row size.
+pub(crate) const COMPACT_ROW: Size = Size::Size(px(22.));
+/// A result whose first rows are more than this many is compact.
+const COMPACT_OVER: usize = 50;
+
 pub struct ResultsGrid {
+    /// Whether the rows are compact: decided when the first rows are here,
+    /// then kept however many more come. `None` while there are none.
+    compact: Option<bool>,
     columns: Vec<jnana_db::Column>,
     fetch: Fetch,
     /// Row-major cells, as in [`ResultSet::cells`]; `None` is SQL NULL.
@@ -254,6 +262,7 @@ impl ResultsGrid {
     fn from_result(rs: ResultSet) -> Self {
         let rows = rs.row_count();
         Self {
+            compact: (rows > 0).then_some(rows > COMPACT_OVER),
             view: (0..rs.columns.len()).collect(),
             columns: rs.columns,
             fetch: Fetch::Whole,

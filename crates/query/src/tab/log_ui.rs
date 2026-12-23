@@ -729,7 +729,7 @@ impl QueryTab {
             let Some(r) = self.log.results.get(&seq) else { continue };
             let rows = REVEAL.drawn(self.log.opened.contains(&seq)).min(r.cells.len() / r.columns.len());
             let rows = ResultSet { columns: r.columns.clone(), cells: r.cells[..rows * r.columns.len()].to_vec(), truncated: false };
-            let grid = crate::mounted_grid(rows, window, cx);
+            let grid = crate::mounted::activity_grid(rows, window, cx);
             self.log.grids.insert(seq, grid);
             self.log.mounts += 1;
             mounted_on_screen |= shown;
