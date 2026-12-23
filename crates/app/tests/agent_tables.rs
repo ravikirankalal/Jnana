@@ -543,10 +543,12 @@ fn the_users_stop_ends_a_waiting_edit(cx: &mut TestAppContext) {
         cx.executor().advance_clock(Duration::from_millis(100));
         cx.run_until_parked();
     }
+    ui.look(cx, |window, _| assert_eq!(window.find("table-agent-held-0").label(), Some("RaviBot waits to edit 1 cell"), "the user sees what waits"));
     ui.click(cx, "query-agent-stop");
     let out = finish(&ui, cx, task);
     assert_eq!(out["status"], "not_run", "{out}");
     assert!(out["message"].as_str().is_some_and(|m| m.contains("the user chose Stop")), "{out}");
+    ui.look(cx, |window, _| assert!(window.try_find("table-agent-held-0").is_none(), "nothing waits any more"));
 }
 
 /// The user's Stop for a call whose action has run already leaves the user's
