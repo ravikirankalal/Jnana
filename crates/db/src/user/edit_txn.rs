@@ -1,0 +1,382 @@
+//! The edit transaction of a table tab's grid (docs/PHASE32.md): one
+//! transaction that each edit runs in as it is made, behind a savepoint when
+//! asked, until COMMIT or ROLLBACK. Any failure rolls all of it back, and an
+//! agent's edit never runs in a transaction holding the user's changes.
+//!
+//! Not here: one step's statement with its row-count check, and the read of
+//! the saved rows (`transactions`, shared with `apply_edits`), the plan
+//! (`crate::sql::edits`), the session's transaction model (`crate::session`).
+
+use super::*;
+use crate::bind::Bind;
+use crate::{AgentNote, DbError};
+
+/// Who an edit is for: the tab its Activity rows are tagged with, and the
+/// agent when it is an agent's. A tab's number alone is the user's.
+#[derive(Debug, Clone, Default)]
+pub struct EditBy {
+    pub tab: Option<u64>,
+    pub agent: Option<AgentNote>,
+}
+
+impl From<Option<u64>> for EditBy {
+    fn from(tab: Option<u64>) -> Self {
+        Self { tab, agent: None }
+    }
+}
+
+/// Why an edit transaction's call failed.
+///
+/// [`EditFailureKind::NotRun`]: nothing was sent, and whatever is open stays
+/// as it was. [`EditFailureKind::CommitUnknown`]: the changes may or may not
+/// be written. Every other kind: the transaction is rolled back (or had
+/// already ended), and nothing of it is changed.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum EditFailureKind {
+    NotRun,
+    Refused,
+    Deadlock,
+    LockTimeout,
+    ConnectionLost,
+    /// The transaction was no longer the one named: rolled back while idle,
+    /// lost to a reconnect, or ended by someone.
+    Ended,
+    Stopped,
+    CommitRefused,
+    CommitUnknown,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct EditFailure {
+    pub kind: EditFailureKind,
+    /// The server's words, or Jnana's when nothing reached the server.
+    pub error: String,
+    /// The change the failed statement was made from
+    /// ([`crate::sql::EditStep::change`]).
+    pub change: Option<usize>,
+}
+
+impl EditFailure {
+    fn new(kind: EditFailureKind, error: impl Into<String>) -> Self {
+        Self { kind, error: error.into(), change: None }
+    }
+}
+
+impl std::fmt::Display for EditFailure {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str(&self.error)
+    }
+}
+
+impl std::error::Error for EditFailure {}
+
+/// What the session keeps about its edit transaction.
+#[derive(Debug, Default)]
+pub(super) struct EditState {
+    /// The edit transaction and whether it holds a change of the user's.
+    open: Option<(TxnId, bool)>,
+    /// A stop was asked for: nothing more runs in it.
+    stopped: Option<TxnId>,
+    /// An action of it is running now.
+    running: Option<TxnId>,
+}
+
+const FOREIGN_TXN: &str = "A transaction is open on this connection. Commit or roll it back first, so these changes run on their own.";
+const USERS_CHANGES: &str = "The user has changes of their own in this transaction, so it is theirs: nothing was run.";
+const ENDED: &str = "The transaction these changes ran in has ended.";
+const STOPPED: &str = "Stopped.";
+
+/// The name of the savepoint numbered `n`.
+fn savepoint_name(n: u32) -> String {
+    format!("jnana_{n}")
+}
+
+/// What a failed statement's error means.
+fn kind_of(engine: Engine, error: &str, lost: bool) -> EditFailureKind {
+    if lost {
+        return EditFailureKind::ConnectionLost;
+    }
+    let parsed = DbError::parse(engine, error);
+    let code = parsed.code.as_deref().unwrap_or_default();
+    match (engine, code) {
+        (Engine::Postgres, "40P01") | (Engine::MySql, "1213") | (Engine::Oracle, "ORA-00060") => EditFailureKind::Deadlock,
+        (Engine::Postgres, "55P03") | (Engine::MySql, "1205") | (Engine::Oracle, "ORA-00054" | "ORA-30006") => EditFailureKind::LockTimeout,
+        (Engine::MySql, "1317") | (Engine::Oracle, "ORA-01013") => EditFailureKind::Stopped,
+        (Engine::Postgres, "57014") if parsed.message.contains("user request") => EditFailureKind::Stopped,
+        _ => EditFailureKind::Refused,
+    }
+}
+
+impl UserSession {
+    /// Opens the edit transaction (BEGIN; Oracle opens it with the first
+    /// edit), or names the one already open. Refused ([`EditFailureKind::NotRun`])
+    /// while a transaction that isn't an edit's is open, and to an agent
+    /// while the edit transaction holds the user's changes.
+    pub async fn begin_edits(&self, by: impl Into<EditBy>) -> Result<TxnId, EditFailure> {
+        let by = by.into();
+        let agent = by.agent.is_some();
+        let _lock = self.run_lock.lock().await;
+        if let Some(open) = self.snapshot().txn {
+            return match self.edits.lock().open {
+                Some((id, users)) if id == open.id && !(agent && users) => Ok(id),
+                Some((id, _)) if id == open.id => Err(EditFailure::new(EditFailureKind::NotRun, USERS_CHANGES)),
+                _ => Err(EditFailure::new(EditFailureKind::NotRun, FOREIGN_TXN)),
+            };
+        }
+        let begin = async {
+            let approved = self.approve_edits(&["BEGIN".to_string()]).await?;
+            APPROVED
+                .scope(approved, async {
+                    if self.engine().capabilities().begins_explicitly {
+                        let r = self.run_one("BEGIN", 0, Origin::User, gate::Source::Generated).await;
+                        if let Outcome::Error(e) = r.outcome {
+                            return Err(EditFailure::new(EditFailureKind::Refused, e));
+                        }
+                        if let Outcome::Unknown(e) = r.outcome {
+                            return Err(EditFailure::new(EditFailureKind::ConnectionLost, e));
+                        }
+                    } else {
+                        self.actor.apply(session::Input::BeginImplicit);
+                    }
+                    self.snapshot().txn.map(|t| t.id).ok_or_else(|| EditFailure::new(EditFailureKind::ConnectionLost, SESSION_LOST))
+                })
+                .await
+        };
+        let id = crate::as_run_of(by.agent, by.tab, UNRECORDED.scope((), begin)).await?;
+        self.edits.lock().open = Some((id, false));
+        Ok(id)
+    }
+
+    /// Runs `plan`, one action, in edit transaction `txn`, behind savepoint
+    /// `savepoint` when given: each step's row count is checked, and the
+    /// updated and inserted rows are read back inside the transaction. On
+    /// any failure the whole transaction has been rolled back before this
+    /// returns.
+    pub async fn run_edits(&self, txn: TxnId, plan: &sql::EditPlan, savepoint: Option<u32>, by: impl Into<EditBy>) -> Result<AppliedEdits, EditFailure> {
+        let by = by.into();
+        let agent = by.agent.is_some();
+        let _lock = self.run_lock.lock().await;
+        self.check_edit_txn(txn, agent)?;
+        if plan.engine != self.engine() {
+            return Err(EditFailure::new(EditFailureKind::NotRun, "These changes were made for another engine, so they were not run."));
+        }
+        {
+            let mut edits = self.edits.lock();
+            edits.running = Some(txn);
+            if !agent {
+                edits.open = Some((txn, true));
+            }
+        }
+        let action = async {
+            let result = self.edit_action(txn, plan, savepoint).await;
+            if let Err(failure) = &result
+                && failure.kind != EditFailureKind::Ended
+            {
+                self.undo_all(txn).await;
+            }
+            result
+        };
+        let result = crate::as_run_of(by.agent, by.tab, UNRECORDED.scope((), action)).await;
+        self.edits.lock().running = None;
+        result
+    }
+
+    /// Takes transaction `txn` back to savepoint `savepoint`: what ran after
+    /// it is undone, and the rows it locked before it stay locked.
+    pub async fn undo_to(&self, txn: TxnId, savepoint: u32, by: impl Into<EditBy>) -> Result<(), EditFailure> {
+        let by = by.into();
+        let agent = by.agent.is_some();
+        let _lock = self.run_lock.lock().await;
+        self.check_edit_txn(txn, agent)?;
+        let undo = async {
+            let result = self.savepoint_statement(format!("ROLLBACK TO SAVEPOINT {}", savepoint_name(savepoint))).await;
+            if result.is_err() {
+                self.undo_all(txn).await;
+            }
+            result
+        };
+        crate::as_run_of(by.agent, by.tab, UNRECORDED.scope((), undo)).await
+    }
+
+    /// Commits edit transaction `txn`.
+    pub async fn commit_edits(&self, txn: TxnId, by: impl Into<EditBy>) -> Result<(), EditFailure> {
+        let by = by.into();
+        let agent = by.agent.is_some();
+        let _lock = self.run_lock.lock().await;
+        self.check_edit_txn(txn, agent)?;
+        let commit = async {
+            // PostgreSQL answers a COMMIT of an aborted block with ROLLBACK:
+            // never read as committed.
+            if self.snapshot().txn.is_some_and(|t| t.aborted()) {
+                self.undo_all(txn).await;
+                return Err(EditFailure::new(EditFailureKind::Refused, "A statement in the transaction had failed, so it was rolled back."));
+            }
+            match self.end_txn(txn, session::TxnEnd::Commit, Origin::User).await {
+                Ok(()) => Ok(()),
+                Err(TxnError::Gone) => Err(EditFailure::new(EditFailureKind::Ended, ENDED)),
+                Err(e @ TxnError::Lost { .. }) => Err(EditFailure::new(EditFailureKind::ConnectionLost, e.to_string())),
+                Err(TxnError::Failed(e)) if e == COMMIT_UNKNOWN => Err(EditFailure::new(EditFailureKind::CommitUnknown, e)),
+                Err(TxnError::Failed(e)) => {
+                    self.undo_all(txn).await;
+                    Err(EditFailure::new(EditFailureKind::CommitRefused, e))
+                }
+            }
+        };
+        crate::as_run_of(by.agent, by.tab, UNRECORDED.scope((), commit)).await
+    }
+
+    /// Rolls edit transaction `txn` back.
+    pub async fn roll_back_edits(&self, txn: TxnId, by: impl Into<EditBy>) -> Result<(), EditFailure> {
+        let by = by.into();
+        let agent = by.agent.is_some();
+        let _lock = self.run_lock.lock().await;
+        self.check_edit_txn_owner(txn, agent)?;
+        crate::as_run_of(by.agent, by.tab, UNRECORDED.scope((), self.undo_all(txn))).await;
+        Ok(())
+    }
+
+    /// Stop: nothing more runs in edit transaction `txn`, and the statement
+    /// running now is cancelled on the server. The action that was running
+    /// (or the next one asked for) rolls everything back and fails as
+    /// [`EditFailureKind::Stopped`].
+    pub async fn stop_edits(&self, txn: TxnId) {
+        let running = {
+            let mut edits = self.edits.lock();
+            edits.stopped = Some(txn);
+            edits.running == Some(txn)
+        };
+        // Only the edit's own statement: cancelling a read in the same
+        // transaction would abort it on PostgreSQL.
+        if running && let Some(run) = self.snapshot().running {
+            let _ = self.cancel_running(run).await;
+        }
+    }
+
+    fn stopped(&self, txn: TxnId) -> bool {
+        self.edits.lock().stopped == Some(txn)
+    }
+
+    /// Whether `txn` is the open transaction and is this caller's to use.
+    fn check_edit_txn(&self, txn: TxnId, agent: bool) -> Result<(), EditFailure> {
+        if self.snapshot().txn.is_none_or(|t| t.id != txn) {
+            return Err(EditFailure::new(EditFailureKind::Ended, ENDED));
+        }
+        self.check_edit_txn_owner(txn, agent)
+    }
+
+    fn check_edit_txn_owner(&self, txn: TxnId, agent: bool) -> Result<(), EditFailure> {
+        match self.edits.lock().open {
+            Some((id, users)) if id == txn && !(agent && users) => Ok(()),
+            Some((id, _)) if id == txn => Err(EditFailure::new(EditFailureKind::NotRun, USERS_CHANGES)),
+            _ => Err(EditFailure::new(EditFailureKind::NotRun, FOREIGN_TXN)),
+        }
+    }
+
+    /// The gate's approval of `texts`, or its refusal.
+    async fn approve_edits(&self, texts: &[String]) -> Result<Epoch, EditFailure> {
+        match self.gated_run(gate::Source::Generated, texts, RunRequest::default()).await {
+            Ok(epoch) => Ok(epoch),
+            Err(GateStop::Refused(r)) => Err(EditFailure::new(EditFailureKind::Refused, r.message)),
+            Err(GateStop::Confirm(c)) => {
+                jnana_report::fault(jnana_report::Fault::EditsAskedConfirmation);
+                debug_assert!(false, "grid edits asked for a confirmation: {:?}", c.reasons);
+                Err(EditFailure::new(EditFailureKind::Refused, "These changes need a confirmation, so they were not run."))
+            }
+        }
+    }
+
+    /// Fails when `txn` is no longer the open transaction: the next statement
+    /// would open another one unseen.
+    fn still(&self, txn: TxnId) -> Result<(), EditFailure> {
+        match self.snapshot().txn {
+            Some(t) if t.id == txn => Ok(()),
+            _ => Err(EditFailure::new(EditFailureKind::Ended, ENDED)),
+        }
+    }
+
+    async fn edit_action(&self, txn: TxnId, plan: &sql::EditPlan, savepoint: Option<u32>) -> Result<AppliedEdits, EditFailure> {
+        let stop = || EditFailure::new(EditFailureKind::Stopped, STOPPED);
+        if self.stopped(txn) {
+            return Err(stop());
+        }
+        if plan.is_empty() {
+            return Ok(AppliedEdits::default());
+        }
+        let approved = self.approve_edits(&plan.texts()).await?;
+        APPROVED
+            .scope(approved, async {
+                let made = plan.engine == Engine::MySql && plan.steps.iter().any(|s| s.row_key.iter().any(Option::is_none));
+                let auto = if made { self.auto_increment_column(&plan.target).await } else { None };
+                if let Some(n) = savepoint {
+                    self.still(txn)?;
+                    self.savepoint_statement(format!("SAVEPOINT {}", savepoint_name(n))).await?;
+                }
+                let mut keys: Vec<(usize, Option<Vec<Bind>>)> = Vec::new();
+                for step in &plan.steps {
+                    if self.stopped(txn) {
+                        return Err(stop());
+                    }
+                    self.still(txn)?;
+                    match self.run_edit_step(plan, step, auto.as_deref()).await {
+                        Ok(key) => keys.extend(key),
+                        Err(failed) => {
+                            let mut kind = kind_of(plan.engine, &failed.error, failed.lost);
+                            if self.stopped(txn) {
+                                kind = EditFailureKind::Stopped;
+                            }
+                            let error = crate::error::without_position(&failed.error).into_owned();
+                            return Err(EditFailure { kind, error, change: Some(step.change) });
+                        }
+                    }
+                    self.still(txn)?;
+                }
+                let applied = self.read_saved_in_txn(plan, keys).await?;
+                if self.stopped(txn) {
+                    return Err(stop());
+                }
+                self.still(txn)?;
+                Ok(applied)
+            })
+            .await
+    }
+
+    /// The read of the saved rows. A failed read aborts a PostgreSQL
+    /// transaction, so there it runs behind a savepoint of its own: a read
+    /// never costs the edits.
+    async fn read_saved_in_txn(&self, plan: &sql::EditPlan, keys: Vec<(usize, Option<Vec<Bind>>)>) -> Result<AppliedEdits, EditFailure> {
+        let guarded = plan.engine == Engine::Postgres;
+        if guarded {
+            self.savepoint_statement("SAVEPOINT jnana_read".to_string()).await?;
+        }
+        let applied = self.read_saved(plan, keys).await;
+        if guarded && applied.unread.is_some() {
+            self.savepoint_statement("ROLLBACK TO SAVEPOINT jnana_read".to_string()).await?;
+        }
+        Ok(applied)
+    }
+
+    /// Sends a savepoint statement: in the session's counts, not listed in
+    /// Activity unless it fails.
+    async fn savepoint_statement(&self, stmt: String) -> Result<(), EditFailure> {
+        let r = UNLISTED.scope((), self.run_one(&stmt, 0, Origin::User, gate::Source::Internal)).await;
+        match r.outcome {
+            Outcome::Error(e) => Err(EditFailure::new(kind_of(self.engine(), &e, false), e)),
+            Outcome::Unknown(e) => Err(EditFailure::new(EditFailureKind::ConnectionLost, e)),
+            _ => Ok(()),
+        }
+    }
+
+    /// Rolls `txn` back if it is still open. Should the ROLLBACK leave it
+    /// open, the connection is dropped, which makes the server roll it back:
+    /// nothing of it was committed, so nothing of it is changed.
+    async fn undo_all(&self, txn: TxnId) {
+        let open = |s: &Self| s.snapshot().txn.is_some_and(|t| t.id == txn);
+        if open(self) {
+            let _ = self.end_txn(txn, session::TxnEnd::Rollback(RollbackCause::Failed), Origin::User).await;
+        }
+        if open(self) {
+            let _ = tokio::time::timeout(Duration::from_secs(2), self.backend().close()).await;
+            let _ = self.set_aside(String::new());
+        }
+    }
+}

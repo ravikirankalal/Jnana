@@ -77,6 +77,9 @@ pub enum Input {
     Ping { alive: bool, rtt: Option<Duration>, epoch: Epoch },
     /// Once a second, from the upkeep task.
     Tick,
+    /// Oracle sends no BEGIN: the transaction the caller is about to write in
+    /// is open from now (its first DML begins it on the server).
+    BeginImplicit,
     /// The user asked to keep `txn` open: its countdown starts again and
     /// nothing is sent. [`Output::TxnGone`] when there is nothing to keep
     /// (it ended, a commit or rollback is on its way, it failed, or the
@@ -368,6 +371,11 @@ impl SessionCore {
                 }
                 if announce {
                     out.push(Output::Event(SessionEvent::ReconnectFailed { message }));
+                }
+            }
+            Input::BeginImplicit => {
+                if self.link == Link::Connected && self.txn.is_none() {
+                    self.open_txn(TxnOrigin::User, now, policy, &mut out);
                 }
             }
             Input::KeepOpen { txn } => {
@@ -1521,6 +1529,19 @@ mod tests {
         assert!(h.core.snapshot().txn.is_none());
         h.advance(LIMIT * 2);
         assert!(h.tick().is_empty());
+    }
+
+    /// Oracle's edits: the transaction is open before any statement, so every
+    /// statement can be checked against its id; the first write joins it.
+    #[test]
+    fn an_implicit_begin_opens_a_transaction_the_first_write_joins() {
+        let mut h = Harness::new();
+        h.apply(Input::BeginImplicit);
+        let id = h.txn().id;
+        h.user("UPDATE t SET v = 1", Engine::Oracle, 1);
+        assert_eq!((h.txn().id, h.txn().writes.len()), (id, 1));
+        h.apply(Input::BeginImplicit);
+        assert_eq!(h.txn().id, id, "one at a time");
     }
 
     #[test]

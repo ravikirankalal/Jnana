@@ -14,6 +14,13 @@ use crate::bind::{Bind, BoundStatement};
 /// Each updated or inserted row's change and its whole key, if it is known.
 type SavedKeys = Vec<(usize, Option<Vec<Bind>>)>;
 
+/// Why one step of an edit plan did not do what it was made to.
+pub(super) struct StepFailure {
+    pub(super) error: String,
+    /// The link went while it ran: whether it ran is not known.
+    pub(super) lost: bool,
+}
+
 impl UserSession {
     /// Runs the user's session settings the last reconnect did not restore
     /// again, each through the gate as generated SQL. Refused as a whole
@@ -110,7 +117,7 @@ impl UserSession {
 
     /// Asks the session to end `txn`, then sends the statement. The caller
     /// holds the run lock.
-    async fn end_txn(&self, txn: TxnId, end: session::TxnEnd, origin: Origin) -> Result<(), TxnError> {
+    pub(super) async fn end_txn(&self, txn: TxnId, end: session::TxnEnd, origin: Origin) -> Result<(), TxnError> {
         let input = match end {
             session::TxnEnd::Commit => session::Input::Commit { txn },
             session::TxnEnd::Rollback(cause) => session::Input::Rollback { txn, cause },
@@ -199,7 +206,7 @@ impl UserSession {
     }
 
     /// The saved rows as the server has them, read by their keys.
-    async fn read_saved(&self, plan: &sql::EditPlan, keys: SavedKeys) -> AppliedEdits {
+    pub(super) async fn read_saved(&self, plan: &sql::EditPlan, keys: SavedKeys) -> AppliedEdits {
         let mut applied = AppliedEdits {
             statements: plan.steps.len(),
             saved: keys
@@ -234,7 +241,7 @@ impl UserSession {
 
     /// MySQL and MariaDB: the table's AUTO_INCREMENT column, whose value an
     /// INSERT's reply carries.
-    async fn auto_increment_column(&self, table: &sql::TableRef) -> Option<String> {
+    pub(super) async fn auto_increment_column(&self, table: &sql::TableRef) -> Option<String> {
         let literal = |s: &str| crate::sql::quote_literal(s, Engine::MySql);
         let text = format!(
             "SELECT COLUMN_NAME FROM information_schema.COLUMNS WHERE TABLE_SCHEMA = {} AND TABLE_NAME = {} AND EXTRA LIKE '%auto_increment%'",
@@ -264,47 +271,21 @@ impl UserSession {
             anyhow::bail!(e);
         }
         for step in &plan.steps {
-            // A RETURNING insert answers with its one row.
-            let (result, insert_id) = self.run_bound(&step.statement, 1).await;
-            let mut row_key = step.row_key.clone();
-            let problem = match result.outcome {
-                Outcome::Error(e) | Outcome::Unknown(e) => Some(e),
-                Outcome::Affected(n) => match step.verb {
-                    "INSERT" => None,
-                    "UPDATE" if n == 0 && caps.counts_changed_rows => None,
-                    _ if n == 1 => None,
-                    verb if n == 0 => Some(format!("{verb} matched no row: it was changed or deleted since it was fetched.")),
-                    verb => Some(format!("{verb} matched {n} rows instead of one.")),
-                },
-                Outcome::Rows(rs) => {
-                    for ((key, column), cell) in row_key.iter_mut().zip(&plan.key_columns).zip(&rs.cells) {
-                        *key = Some(Bind { value: cell.as_deref().map(str::to_string), ..column.clone() });
-                    }
-                    None
+            match self.run_edit_step(plan, step, auto.as_deref()).await {
+                Ok(key) => keys.extend(key),
+                Err(failed) => {
+                    self.roll_back_failed_apply().await;
+                    anyhow::bail!(failed.error);
                 }
-            };
-            if let Some(problem) = problem {
-                self.roll_back_edits().await;
-                anyhow::bail!(problem);
-            }
-            if insert_id > 0 {
-                for (key, column) in row_key.iter_mut().zip(&plan.key_columns) {
-                    if key.is_none() && auto.as_deref().is_some_and(|a| a.eq_ignore_ascii_case(&column.column)) {
-                        *key = Some(Bind { value: Some(insert_id.to_string()), ..column.clone() });
-                    }
-                }
-            }
-            if step.verb != "DELETE" {
-                keys.push((step.change, row_key.into_iter().collect()));
             }
         }
         match self.run_one("COMMIT", 0, Origin::User, gate::Source::Generated).await.outcome {
             Outcome::Error(e) => {
-                self.roll_back_edits().await;
+                self.roll_back_failed_apply().await;
                 anyhow::bail!(e);
             }
             Outcome::Unknown(e) => {
-                self.roll_back_edits().await;
+                self.roll_back_failed_apply().await;
                 return Err(crate::CommitUnknown(e).into());
             }
             _ => {}
@@ -330,7 +311,50 @@ impl UserSession {
         (result, insert_id)
     }
 
-    async fn roll_back_edits(&self) {
+    /// Runs step `step` of `plan` and checks it changed its one row: the
+    /// change and the row's key after it (`None` for a DELETE). `auto`:
+    /// MySQL's AUTO_INCREMENT column.
+    pub(super) async fn run_edit_step(
+        &self,
+        plan: &sql::EditPlan,
+        step: &sql::EditStep,
+        auto: Option<&str>,
+    ) -> Result<Option<(usize, Option<Vec<Bind>>)>, StepFailure> {
+        let caps = plan.engine.capabilities();
+        // A RETURNING insert answers with its one row.
+        let (result, insert_id) = self.run_bound(&step.statement, 1).await;
+        let lost = matches!(result.outcome, Outcome::Unknown(_)) || matches!(result.error_kind, Some(ErrorKind::SessionLost | ErrorKind::OutcomeUnknown));
+        let mut row_key = step.row_key.clone();
+        let problem = match result.outcome {
+            Outcome::Error(e) | Outcome::Unknown(e) => Some(e),
+            Outcome::Affected(n) => match step.verb {
+                "INSERT" => None,
+                "UPDATE" if n == 0 && caps.counts_changed_rows => None,
+                _ if n == 1 => None,
+                verb if n == 0 => Some(format!("{verb} matched no row: it was changed or deleted since it was fetched.")),
+                verb => Some(format!("{verb} matched {n} rows instead of one.")),
+            },
+            Outcome::Rows(rs) => {
+                for ((key, column), cell) in row_key.iter_mut().zip(&plan.key_columns).zip(&rs.cells) {
+                    *key = Some(Bind { value: cell.as_deref().map(str::to_string), ..column.clone() });
+                }
+                None
+            }
+        };
+        if let Some(error) = problem {
+            return Err(StepFailure { error, lost });
+        }
+        if insert_id > 0 {
+            for (key, column) in row_key.iter_mut().zip(&plan.key_columns) {
+                if key.is_none() && auto.is_some_and(|a| a.eq_ignore_ascii_case(&column.column)) {
+                    *key = Some(Bind { value: Some(insert_id.to_string()), ..column.clone() });
+                }
+            }
+        }
+        Ok((step.verb != "DELETE").then(|| (step.change, row_key.into_iter().collect())))
+    }
+
+    async fn roll_back_failed_apply(&self) {
         match self.snapshot().txn {
             Some(t) => {
                 let _ = self.end_txn(t.id, session::TxnEnd::Rollback(RollbackCause::Failed), Origin::User).await;

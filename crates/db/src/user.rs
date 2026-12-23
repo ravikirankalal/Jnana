@@ -13,16 +13,20 @@
 //! - `state`: autocommit, warnings, notices, NLS, schema and the one-off
 //!   reads on the backend.
 //! - `transactions`: commit, rollback, grid edits and replayed settings.
+//! - `edit_txn`: the grid's edit transaction, one action at a time.
 //!
 //! Not here: the session actor and its state machine (`session.rs`), the
 //! connection's pool and lanes (`connection.rs`, `pool.rs`), the gate's rules
 //! (`gate.rs`).
 
+mod edit_txn;
 mod gating;
 mod link;
 mod starts;
 mod state;
 mod transactions;
+
+pub use edit_txn::{EditBy, EditFailure, EditFailureKind};
 
 use std::ops::Range;
 use std::sync::atomic::{AtomicBool, Ordering};
@@ -39,7 +43,7 @@ use crate::stream::{self, StreamEvent, StreamOutcome, StreamSummary};
 use crate::{
     APPROVED, AppliedEdits, COMMIT_UNKNOWN, ConnectError, Engine, ErrorKind, Exec, Executed, GateStop, Origin, Outcome,
     ReconnectMode, SESSION_LOST, ServerInfo, SessionBackend, SessionId, SessionSchema, Shared, Stage, StageState,
-    RUN_NAMES, RUN_SOURCE, RUN_STATEMENT, StatementClass, StatementResult, Tracer, UNRECORDED, gate, in_flight_of, safety, sql,
+    RUN_NAMES, RUN_SOURCE, RUN_STATEMENT, StatementClass, StatementResult, Tracer, UNLISTED, UNRECORDED, gate, in_flight_of, safety, sql,
 };
 use crate::gate::{Confirmation, Gated, Reason, RefuseReason, Refusal, RunRequest};
 use crate::plan::Plan;
@@ -83,6 +87,8 @@ pub struct UserSession {
     /// switches, replays and the automatic ROLLBACK: nothing slips between a
     /// run's statements.
     pub(crate) run_lock: tokio::sync::Mutex<()>,
+    /// The grid's edit transaction, if it opened one.
+    edits: parking_lot::Mutex<edit_txn::EditState>,
     info: parking_lot::RwLock<ServerInfo>,
     session_schema: parking_lot::RwLock<SessionSchema>,
     /// What the control lane cancels for this session.
@@ -232,6 +238,7 @@ impl UserSession {
             actor,
             backend: parking_lot::RwLock::new(Arc::new(backend)),
             run_lock: tokio::sync::Mutex::new(()),
+            edits: Default::default(),
             info: parking_lot::RwLock::new(info),
             session_schema: Default::default(),
             address: parking_lot::RwLock::new(address),
@@ -611,7 +618,11 @@ impl UserSession {
         if let StreamOutcome::Error(e) | StreamOutcome::Unknown(e) = &outcome {
             said.error_position = crate::DbError::parse(engine, e).position;
         }
-        let output_read = if origin == Origin::User && purpose == session::Purpose::Statement {
+        // A savepoint of the grid's edits is not listed, unless it failed.
+        let listed = status.is_err() || UNLISTED.try_with(|_| ()).is_err();
+        let output_read = if !listed {
+            None
+        } else if origin == Origin::User && purpose == session::Purpose::Statement {
             let (notices, output_read) = self.statement_notices(stmt, sink, sent).await;
             sink.set_notices(notices.clone());
             self.tracer.record_noted(origin, stmt, input.bound, elapsed, status, notices, said);

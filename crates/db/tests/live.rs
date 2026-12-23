@@ -987,6 +987,130 @@ async fn table_query_and_edits(engine: Engine, target: jnana_db::sql::TableRef, 
     step("close", conn.close()).await;
 }
 
+/// The grid's edit transaction (docs/PHASE32.md) on a scratch table: an
+/// edit is read back and unseen by others until COMMIT; a failure rolls all
+/// of it back; a savepoint undoes; an agent stays out of the user's changes;
+/// an ended transaction is never written to.
+async fn edit_transaction(engine: Engine, target: jnana_db::sql::TableRef, create: &str, drop: &str) {
+    use jnana_db::sql::{RowChange, TableQuery, table_query};
+    use jnana_db::{AgentNote, EditBy, EditFailureKind};
+    let conn = step("connect", Connection::open(profile(engine), ActivityLog::default())).await.expect("connect");
+    let other = step("connect", Connection::open(profile(engine), ActivityLog::default())).await.expect("connect");
+    let _ = apply(&conn, drop).await;
+    let r = apply(&conn, create).await;
+    assert!(!matches!(r.outcome, Outcome::Error(_)), "{r:?}");
+    let name = target.qualified(engine);
+    for id in 1..=3 {
+        apply(&conn, &format!("INSERT INTO {name} (id, status) VALUES ({id}, 'new')")).await;
+    }
+    let shown = one(&conn, &table_query(engine, &target, &TableQuery::default()), 100).await;
+    let columns = rows(&shown).columns.clone();
+    commit_open(&conn).await;
+    let key = |id: &str| vec![Some(id.to_string())];
+    let update = |id: &str, to: &str| RowChange::Update { key: key(id), values: vec![(1, Some(to.to_string()))] };
+    let insert = |id: &str| RowChange::Insert { values: vec![(0, Some(id.to_string())), (1, Some("added".to_string()))] };
+    let plan = async |change: RowChange| conn.edit_plan(&target, &columns, &[0], &[change]).await.expect("plan");
+    let status = async |of: &Connection, id: u32| {
+        let r = one(of, &format!("SELECT status FROM {name} WHERE id = {id}"), 5).await;
+        let v = rows(&r).cell(0, 0).map(str::to_string);
+        commit_open(of).await;
+        v
+    };
+    let user = conn.s1();
+
+    // Run, read back, unseen by others; then COMMIT.
+    let txn = step("begin", user.begin_edits(None)).await.expect("begin");
+    assert_eq!(step("begin again", user.begin_edits(None)).await, Ok(txn), "the one already open");
+    let applied = step("run", user.run_edits(txn, &plan(update("1", "paid")).await, Some(1), None)).await.expect("run");
+    assert_eq!(applied.saved[0].cells.as_ref().and_then(|c| c[1].as_deref()), Some("paid"), "the server's row");
+    assert_eq!(status(&other, 1).await.as_deref(), Some("new"), "not committed");
+    step("commit", user.commit_edits(txn, None)).await.expect("commit");
+    assert_eq!(status(&other, 1).await.as_deref(), Some("paid"));
+
+    // A failure rolls all of it back.
+    let txn = step("begin", user.begin_edits(None)).await.expect("begin");
+    step("run", user.run_edits(txn, &plan(update("2", "paid")).await, Some(1), None)).await.expect("run");
+    let failed = step("duplicate", user.run_edits(txn, &plan(insert("1")).await, Some(2), None)).await.expect_err("duplicate key");
+    assert_eq!((failed.kind, failed.change), (EditFailureKind::Refused, Some(0)), "{failed}");
+    assert!(!conn.in_transaction(), "rolled back");
+    assert_eq!(status(&other, 2).await.as_deref(), Some("new"));
+    let ended = step("after", user.run_edits(txn, &plan(update("2", "paid")).await, None, None)).await.expect_err("ended");
+    assert_eq!(ended.kind, EditFailureKind::Ended);
+
+    // A savepoint undoes the later action alone.
+    let txn = step("begin", user.begin_edits(None)).await.expect("begin");
+    step("run", user.run_edits(txn, &plan(update("2", "kept")).await, Some(1), None)).await.expect("run");
+    step("delete", user.run_edits(txn, &plan(RowChange::Delete { key: key("3") }).await, Some(2), None)).await.expect("delete");
+    step("undo", user.undo_to(txn, 2, None)).await.expect("undo");
+    step("commit", user.commit_edits(txn, None)).await.expect("commit");
+    assert_eq!((status(&other, 2).await.as_deref(), status(&other, 3).await.as_deref()), (Some("kept"), Some("new")));
+
+    // An agent never edits on top of the user's changes, and nothing of
+    // theirs is touched by the refusal.
+    let agent = || EditBy { tab: None, agent: Some(AgentNote { name: "Test".into(), reason: None, agent_name: None, code: None }) };
+    let txn = step("begin", user.begin_edits(None)).await.expect("begin");
+    step("run", user.run_edits(txn, &plan(update("1", "mine")).await, None, None)).await.expect("run");
+    let refused = step("agent", user.run_edits(txn, &plan(update("2", "theirs")).await, None, agent())).await.expect_err("not the agent's");
+    assert_eq!(refused.kind, EditFailureKind::NotRun);
+    let refused = step("agent commit", user.commit_edits(txn, agent())).await.expect_err("not the agent's");
+    assert_eq!(refused.kind, EditFailureKind::NotRun);
+    assert!(conn.in_transaction());
+    step("roll back", user.roll_back_edits(txn, None)).await.expect("roll back");
+    assert_eq!(status(&other, 1).await.as_deref(), Some("paid"));
+    let txn = step("agent begin", user.begin_edits(agent())).await.expect("its own");
+    step("agent run", user.run_edits(txn, &plan(update("1", "agent")).await, None, agent())).await.expect("run");
+    step("agent commit", user.commit_edits(txn, agent())).await.expect("commit");
+
+    // A stop rolls back; a transaction that isn't an edit's is refused.
+    let txn = step("begin", user.begin_edits(None)).await.expect("begin");
+    step("stop", user.stop_edits(txn)).await;
+    let stopped = step("stopped", user.run_edits(txn, &plan(update("1", "no")).await, None, None)).await.expect_err("stopped");
+    assert_eq!(stopped.kind, EditFailureKind::Stopped);
+    assert!(!conn.in_transaction());
+    one(&conn, &format!("UPDATE {name} SET status = 'typed' WHERE id = 3"), 1).await;
+    let refused = step("foreign", user.begin_edits(None)).await.expect_err("a transaction is open");
+    assert_eq!(refused.kind, EditFailureKind::NotRun);
+    commit_open(&conn).await;
+
+    let _ = apply(&conn, drop).await;
+    step("close", conn.close()).await;
+    step("close", other.close()).await;
+}
+
+#[test]
+fn live_edit_transaction() {
+    if !enabled() {
+        return;
+    }
+    use jnana_db::sql::TableRef;
+    block_on(async {
+        edit_transaction(
+            Engine::Postgres,
+            TableRef::new("public", "jnana_edit_txn"),
+            "CREATE TABLE jnana_edit_txn (id int PRIMARY KEY, status text NOT NULL)",
+            "DROP TABLE IF EXISTS jnana_edit_txn",
+        )
+        .await;
+        edit_transaction(
+            Engine::MySql,
+            TableRef::new("shop", "jnana_edit_txn"),
+            "CREATE TABLE jnana_edit_txn (id int PRIMARY KEY, status varchar(20) NOT NULL)",
+            "DROP TABLE IF EXISTS jnana_edit_txn",
+        )
+        .await;
+        if !oracle_up() {
+            return;
+        }
+        edit_transaction(
+            Engine::Oracle,
+            TableRef::new("JNANA", "JNANA_EDIT_TXN"),
+            "CREATE TABLE jnana_edit_txn (id NUMBER PRIMARY KEY, status VARCHAR2(20) NOT NULL)",
+            "DROP TABLE jnana_edit_txn",
+        )
+        .await;
+    });
+}
+
 #[test]
 fn live_table_query_and_edits() {
     if !enabled() {
