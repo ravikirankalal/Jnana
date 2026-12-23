@@ -27,6 +27,7 @@ actions!(
         CloseWindow,
         CopyCell,
         CopyRow,
+        DeleteRows,
         TogglePinColumn,
         ShowHistory,
         ExplainStatement,
@@ -307,6 +308,9 @@ pub(crate) fn bind_keys(cx: &mut App) {
         // Find in results only while the grid has focus; the editor keeps its ⌘F.
         key_binding("secondary-f", Box::new(FindInResults), Some(RESULTS_CONTEXT), cx),
         key_binding("secondary-c", Box::new(CopyCell), Some(RESULTS_CONTEXT), cx),
+        // Edit mode: delete the ticked rows, or the selected cell's.
+        key_binding("secondary-backspace", Box::new(DeleteRows), Some(RESULTS_CONTEXT), cx),
+        key_binding("secondary-delete", Box::new(DeleteRows), Some(RESULTS_CONTEXT), cx),
         key_binding("secondary-shift-c", Box::new(CopyRow), Some(RESULTS_CONTEXT), cx),
         // Anywhere in a query tab; in a result grid CopyRow (above) answers
         // the same keys and copies the same way.
@@ -436,6 +440,7 @@ pub fn shortcut_reference() -> Vec<(&'static str, Box<dyn Action>, Option<&'stat
         ("Dock output panel right or bottom", Box::new(DockOutput), None),
         ("Show activity", Box::new(ToggleActivity), None),
         ("Copy cell", Box::new(CopyCell), Some(RESULTS_CONTEXT)),
+        ("Delete rows (edit mode)", Box::new(DeleteRows), Some(RESULTS_CONTEXT)),
         ("Find in results", Box::new(FindInResults), Some(RESULTS_CONTEXT)),
         ("Previous view (table tabs)", Box::new(PreviousView), Some(TABLE_CONTEXT)),
         ("Next view (table tabs)", Box::new(NextView), Some(TABLE_CONTEXT)),

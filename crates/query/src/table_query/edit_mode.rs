@@ -168,7 +168,7 @@ impl ResultsControls {
     /// tests have no server to ask).
     #[cfg(any(test, feature = "test-support"))]
     pub fn edit_for_test(&mut self, keys: Vec<String>, window: &mut Window, cx: &mut Context<Self>) {
-        self.meta = TableMeta::Ready { is_view: false, keys, bind_types: Vec::new(), not_null: Vec::new() };
+        self.meta = TableMeta::Ready { is_view: false, keys, bind_types: Vec::new(), not_null: Vec::new(), required: Vec::new() };
         if let Some(shown) = self.shown.as_mut() {
             shown.from_table = true;
         }
@@ -180,6 +180,15 @@ impl ResultsControls {
     pub fn set_not_null_for_test(&mut self, columns: Vec<String>) {
         if let TableMeta::Ready { not_null, .. } = &mut self.meta {
             *not_null = columns;
+        }
+    }
+
+    /// The columns a new row needs a value for, as the edit check would read
+    /// them.
+    #[cfg(any(test, feature = "test-support"))]
+    pub fn set_required_for_test(&mut self, columns: Vec<String>) {
+        if let TableMeta::Ready { required, .. } = &mut self.meta {
+            *required = columns;
         }
     }
 

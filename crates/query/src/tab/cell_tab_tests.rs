@@ -12,10 +12,10 @@ use super::ui_tests::setup;
 use super::{QueryTab, TableTarget};
 use crate::table_query::{ResultsControls, StandInEdits};
 
-/// Table columns: the row number, then id, name, note.
-const ID: usize = 1;
-const NAME: usize = 2;
-const NOTE: usize = 3;
+/// Table columns: the row number, the checkbox, then id, name, note.
+const ID: usize = 2;
+const NAME: usize = 3;
+const NOTE: usize = 4;
 
 fn editing(cx: &mut TestAppContext) -> (Entity<ResultsControls>, VisualTestContext) {
     setup(cx);

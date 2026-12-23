@@ -11,8 +11,8 @@
 //! column. Everything that leaves the grid (copy, export) keeps the server's
 //! column order.
 //!
-//! The table's leading column is the row numbers ([`ResultsGrid::lead`]).
-//! Edit mode changes cells only: rows are not added or deleted here yet.
+//! The table's leading column is the row numbers; edit mode adds a column of
+//! checkboxes after it, which only select ([`ResultsGrid::lead`]).
 //!
 //! This file owns the grid's data: [`ResultsGrid`] and the small types around
 //! it (requests, the empty state, header marks), its constructor and what
@@ -23,7 +23,9 @@
 //! - rows: the cells and their view order, sort, local filter, find, picked rows
 //! - columns: pins, hidden and moved columns, laying the table out, widths
 //! - editing: typing into cells, NULL, the rows an agent marked
-//! - edits: what edit mode holds: the marks over cells, committed values, ticks
+//! - edits: what edit mode holds: the marks over cells and rows, committed
+//!   values, ticks
+//! - new_rows: the rows edit mode adds, and the ones that leave the view
 //! - saved: what an edit that ran does to the rows, and what is kept of them
 //! - tab_edit: Tab and Shift-Tab from the cell being typed into
 //! - header: a table tab's marked header and the column menu
@@ -77,6 +79,7 @@ pub(crate) use delegate::drawn_parts;
 mod editing;
 mod edits;
 mod header;
+mod new_rows;
 mod rows;
 mod saved;
 mod still;
@@ -86,8 +89,9 @@ pub(crate) use still::take_painted;
 pub(crate) use still::{StillGrid, Wake, barred, can_be_still, clamp_sideways, fixed_width, still_headers};
 pub(crate) use saved::SavedRowValues;
 use saved::SavedRows;
-pub(crate) use edits::CellMark;
+pub(crate) use edits::{CellMark, RowMark, RowState};
 use edits::GridEdits;
+use new_rows::NewRows;
 use columns::{Metrics, header_name_width, whole_pixels};
 use editing::CellEditor;
 #[cfg(test)]
@@ -107,6 +111,8 @@ const WIDTH_MAX_CHARS: usize = 48;
 
 /// The key of the row-number column, which is always table column 0.
 const ROW_NUMBER_KEY: &str = "#";
+/// The key of edit mode's checkbox column, table column 1.
+const PICK_KEY: &str = "#pick";
 
 /// Header names and monospace values (numbers, dates, ids) are drawn at 12 px
 /// on the 15 px base; text values stay at the table's `text_sm`.
@@ -227,6 +233,13 @@ pub struct ResultsGrid {
     editor: Option<CellEditor>,
     /// What is kept of the rows edits changed in this grid.
     saved: SavedRows,
+    /// The rows edit mode added.
+    added: NewRows,
+    /// The checkbox column of edit mode.
+    check_width: Pixels,
+    /// The rows ticked before a plain click on a row cleared them, so that
+    /// the click on that row's checkbox can put them back.
+    unticked: Option<(usize, BTreeSet<usize>)>,
     /// Data rows an agent marked (phase 9c): the agent's tint and bar (17l).
     marked: BTreeSet<usize>,
     /// Why a table tab's result is empty (see [`EmptyNote`]).
@@ -291,6 +304,9 @@ impl ResultsGrid {
             edit: None,
             editor: None,
             saved: SavedRows::default(),
+            added: NewRows::default(),
+            check_width: px(0.),
+            unticked: None,
             marked: BTreeSet::new(),
             empty_note: None,
             empty_state: true,
@@ -744,21 +760,21 @@ mod tests {
     fn edits_reach_the_row_shown_after_a_sort_or_a_hidden_key() {
         let mut g = grid(&[[Some("10"), Some("pending")], [Some("25"), Some("paid")], [Some("7"), Some("paid")]]);
         g.set_edit_mode(Some(vec![0]));
-        assert_eq!(g.lead(), 1, "no checkbox column");
+        assert_eq!(g.lead(), 2, "the row numbers and the checkboxes");
         // Sorted by id descending: view row 0 is id 25 (data row 1).
         g.sort = Some((0, ColumnSort::Descending));
         g.apply_sort(0, ColumnSort::Descending);
         assert_eq!(g.value(0, 0), Some("25"));
-        // Table column 2 is data column 1 (after the row number).
-        g.set_cell_null(0, 2);
+        // Table column 3 is data column 1 (after the checkboxes).
+        g.set_cell_null(0, 3);
         assert_eq!(g.take_typed(), [(1, 1, None)]);
-        // The key column hidden: table column 1 is now the note.
+        // The key column hidden: table column 2 is now the note.
         g.hide_column(0);
-        assert_eq!(g.data_col(1), Some(1));
-        g.set_cell_null(2, 1);
+        assert_eq!(g.data_col(2), Some(1));
+        g.set_cell_null(2, 2);
         assert_eq!(g.take_typed(), [(2, 1, None)]);
         // A value the cell already shows is no edit.
-        g.set_cell_null(2, 1);
+        g.set_cell_null(2, 2);
         assert!(g.take_typed().is_empty());
     }
 }

@@ -49,6 +49,8 @@ impl Change {
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(crate) enum ActionState {
+    /// A new row still being typed: not sent until the row is left.
+    Open,
     Waiting,
     Running,
     /// In the open transaction: not committed.
@@ -62,7 +64,7 @@ pub(crate) enum ActionState {
 impl ActionState {
     /// Never sent, or sent and rolled back: free to change or drop.
     fn unsent(self) -> bool {
-        matches!(self, ActionState::Waiting | ActionState::NotRun | ActionState::Failed)
+        matches!(self, ActionState::Open | ActionState::Waiting | ActionState::NotRun | ActionState::Failed)
     }
 }
 
@@ -196,6 +198,12 @@ impl Journal {
                     if matches!(change, Change::Delete { .. }) {
                         self.strip(|c| c.row() == row, ActionState::unsent);
                     } else {
+                        // What was kept for this cell would overlay the new
+                        // value, and run after it.
+                        if let Change::Cell { column, .. } = change {
+                            let column = *column;
+                            self.strip(|c| c.is_cell(row, column), ActionState::unsent);
+                        }
                         self.unmark(|c| c.row() == row);
                     }
                     return false;
@@ -225,6 +233,50 @@ impl Journal {
             }
             Change::Insert { new_id } => matches!(self.new_row(*new_id), NewRow::Unsent) && !self.actions.iter().flat_map(|a| &a.changes).any(|c| c == change),
         }
+    }
+
+    /// A new row the user began to type: counted and asked about, not sent
+    /// until [`Self::release`]. False when its insert is here already.
+    pub fn push_open(&mut self, new_id: usize) -> bool {
+        if self.has_insert(new_id) || !matches!(self.new_row(new_id), NewRow::Unsent) {
+            return false;
+        }
+        self.last_id += 1;
+        self.actions.push(Action { id: self.last_id, changes: vec![Change::Insert { new_id }], state: ActionState::Open, by: None });
+        self.recount();
+        true
+    }
+
+    /// The row was left: its insert takes its place at the end, so actions
+    /// stay in the order they run. After a stop it is kept as not run.
+    pub fn release(&mut self, new_id: usize) -> bool {
+        let insert = Change::Insert { new_id };
+        let Some(at) = self.actions.iter().position(|a| a.state == ActionState::Open && a.changes.contains(&insert)) else { return false };
+        let mut action = self.actions.remove(at);
+        self.last_id += 1;
+        action.id = self.last_id;
+        action.state = if self.stop.is_some() { ActionState::NotRun } else { ActionState::Waiting };
+        self.actions.push(action);
+        self.recount();
+        true
+    }
+
+    /// The new rows still being typed.
+    pub fn open_rows(&self) -> Vec<usize> {
+        self.actions
+            .iter()
+            .filter(|a| a.state == ActionState::Open)
+            .flat_map(|a| &a.changes)
+            .filter_map(|c| match c {
+                Change::Insert { new_id } => Some(*new_id),
+                _ => None,
+            })
+            .collect()
+    }
+
+    /// Whether new row `new_id`'s insert is here.
+    pub fn has_insert(&self, new_id: usize) -> bool {
+        self.actions.iter().any(|a| a.changes.contains(&Change::Insert { new_id }))
     }
 
     /// The latest value set for a cell by an action in a matching state.
@@ -376,7 +428,7 @@ impl Journal {
             // itself: the user presses it again.
             Some(InFlight::Commit | InFlight::RollBack) => self.rollback_asked = false,
         }
-        for action in self.actions.iter_mut().filter(|a| a.state != ActionState::Ran) {
+        for action in self.actions.iter_mut().filter(|a| !matches!(a.state, ActionState::Ran | ActionState::Open)) {
             action.state = ActionState::NotRun;
         }
         self.commit_upto = None;
@@ -417,7 +469,8 @@ impl Journal {
 
     fn keep(&mut self, stop: Stop, refused: Option<ActionId>) {
         self.forget_open_keys();
-        for action in &mut self.actions {
+        // A row still being typed was in no transaction: it stays as it is.
+        for action in self.actions.iter_mut().filter(|a| a.state != ActionState::Open) {
             action.state = if Some(action.id) == refused && stop.cause == StopCause::Refused { ActionState::Failed } else { ActionState::NotRun };
         }
         self.commit_upto = None;
@@ -450,7 +503,7 @@ impl Journal {
             Some(_) => {}
         }
         self.stop = None;
-        for action in self.actions.iter_mut().filter(|a| a.state.unsent()) {
+        for action in self.actions.iter_mut().filter(|a| a.state.unsent() && a.state != ActionState::Open) {
             action.state = ActionState::Waiting;
         }
         self.recount();
@@ -839,6 +892,32 @@ mod tests {
         j.ran(id, Vec::new());
         j.ended_elsewhere(stop(StopCause::Ended));
         assert_eq!(states(&j), [ActionState::NotRun]);
+    }
+
+    #[test]
+    fn a_new_row_is_sent_when_released_after_what_was_done_meanwhile() {
+        let mut j = Journal::default();
+        assert!(j.push_open(1));
+        assert!(!j.push_open(1));
+        assert_eq!(j.counts(), Counts { edits: 0, inserts: 1, deletes: 0 }, "counted while typed");
+        assert_eq!(j.take_step(), None, "not sent yet");
+        let a = push(&mut j, cell(1, "x"));
+        assert!(j.release(1));
+        assert_eq!(run(&mut j), a);
+        j.ran(a, Vec::new());
+        assert!(matches!(j.take_step(), Some(Step::Run { changes, .. }) if changes == insert(1)));
+    }
+
+    #[test]
+    fn a_failure_leaves_a_row_still_typed_open() {
+        let mut j = Journal::default();
+        push(&mut j, cell(1, "x"));
+        j.push_open(1);
+        run(&mut j);
+        j.failed(stop(StopCause::Refused));
+        assert_eq!(states(&j), [ActionState::Failed, ActionState::Open]);
+        assert!(j.run_again(false));
+        assert_eq!(states(&j), [ActionState::Waiting, ActionState::Open]);
     }
 
     #[test]

@@ -291,7 +291,7 @@ impl ResultsControls {
         // A table tab with more on the server holds only the first rows.
         let first = more && !loading && !grouped && self.stale.is_none() && self.table.is_some() && self.shown.as_ref().is_some_and(|s| s.from_table);
         let paging = (has_grid || took.is_some() || end.is_some()).then(|| {
-            let rows = self.grid().map(|g| g.read(cx).delegate().fetched_rows()).unwrap_or(0);
+            let rows = self.grid().map(|g| g.read(cx).delegate().listed_rows()).unwrap_or(0);
             // "4 groups · double-click one to see its rows" (Q22-4).
             let count = has_grid.then(|| {
                 let count = match (grouped, rows) {
@@ -344,6 +344,13 @@ impl ResultsControls {
             BottomLine::new().count(count).hint(hint).paging(paging).end(end)
         });
         let note = self.render_agent_note(cx);
-        v_flex().flex_none().w_full().children(note).children(paging).into_any_element()
+        // Edit mode's "Add row", under the rows.
+        let add = (self.editing && has_grid).then(|| {
+            h_flex().w_full().px_1().py_0p5().child(
+                jnana_ui::IconButton::labelled("edit-add-row", AppIcon::Add, "Add row")
+                    .on_click(cx.listener(|this, _, window, cx| this.add_row_and_type(window, cx))),
+            )
+        });
+        v_flex().flex_none().w_full().children(add).children(note).children(paging).into_any_element()
     }
 }

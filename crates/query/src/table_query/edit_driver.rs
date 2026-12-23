@@ -6,13 +6,14 @@
 //!
 //! Not here: the order of steps and what is kept (`journal`), the calls and
 //! what an answer means to the journal (`edit_db`), the rows an answer changes
-//! (`saved`), turning edit mode on and off and leaving it (`edit_mode`),
-//! drawing the strip and band (`edit_view`).
+//! (`saved`), taking typed values, deleting and adding rows (`edit_rows`),
+//! turning edit mode on and off and leaving it (`edit_mode`), drawing the
+//! strip and band (`edit_view`).
 //!
 //! A step's task is never dropped: dropping a statement in flight would roll
 //! its transaction back unsaid. Roll back asks the server to stop it instead.
 
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 use std::sync::Arc;
 
 use jnana_connections::SessionKey;
@@ -20,10 +21,11 @@ use jnana_db::sql::{EditColumn, EditPlan, RowChange};
 use jnana_db::{AppliedEdits, EditBy, EditFailure, EditFailureKind, TxnId, UserSession};
 use jnana_ui::system::EditLook;
 
-use super::edit_db::{Call, EditDb, Reply, SessionDb, settle};
-use super::journal::{ActionId, ActionState, Change, Journal, Step, Stop, StopCause, Target};
+use super::edit_db::{Call, EditDb, Reply, SessionDb, inserted_keys, settle};
+use super::edit_rows::{Told, row_of};
+use super::journal::{ActionId, ActionState, Change, Journal, NewRow, Step, Stop, StopCause};
 use super::*;
-use crate::grid::CellMark;
+use crate::grid::{CellMark, RowMark, RowState};
 use crate::txn::TxEvent;
 
 /// The edit transaction that is open, and the query connection it is on
@@ -49,11 +51,12 @@ pub(super) struct Driver {
     pub(super) busy: bool,
     /// Roll back was pressed: the statement in flight is to be stopped.
     stop_asked: bool,
-    /// The rows of the statement plan in flight, each with its columns, in
-    /// the order of the plan's changes.
-    sent: Vec<(usize, Vec<(usize, Option<String>)>)>,
+    /// The changes of the statement plan in flight, in its order.
+    sent: Vec<Sent>,
     /// "Row 5003, total": the statement the server refused.
     pub(super) refused: Option<String>,
+    /// What the band says about a row no statement was sent for.
+    pub(super) told: Option<Told>,
     /// Commit's question is open at its button.
     pub(super) guard_open: bool,
     /// The agent waiting on this transaction.
@@ -63,6 +66,22 @@ pub(super) struct Driver {
     pub(super) stand_in: Option<Arc<dyn EditDb>>,
     /// An agent's card, and who asked to end the transaction.
     pub(super) agent: super::agent::AgentWork,
+}
+
+/// One change of the plan in flight, by its row in the grid.
+pub(super) enum Sent {
+    Update { row: usize, values: Vec<(usize, Option<String>)> },
+    Delete { row: usize },
+    Insert { row: usize, id: usize, values: Vec<(usize, Option<String>)> },
+}
+
+/// What a COMMIT writes: the cells that take their tick, the rows deleted and
+/// the numbers of the new rows.
+#[derive(Default)]
+struct Done {
+    cells: Vec<(usize, usize)>,
+    deleted: Vec<usize>,
+    added: Vec<usize>,
 }
 
 /// Where a step is sent.
@@ -100,22 +119,14 @@ impl ResultsControls {
         self.take_typed(cx);
     }
 
-    /// The values typed into the grid since last asked: each an action of its
-    /// own, and the next step is sent.
+    /// Takes what was typed into the grid and the new rows left, and sends
+    /// what is next. Called as the grid changes.
     pub(super) fn take_typed(&mut self, cx: &mut Context<Self>) {
-        let Some(grid) = self.grid() else { return };
-        let typed = grid.update(cx, |t, _| t.delegate_mut().take_typed());
-        if typed.is_empty() {
-            return;
+        let typed = self.journal_typed(cx);
+        let left = self.release_left_rows(cx);
+        if typed || left {
+            self.drive(cx);
         }
-        if self.edits.journal.is_empty() {
-            self.edits.grid = Some(grid.clone());
-        }
-        for (row, column, value) in typed {
-            let was = grid.read(cx).delegate().committed_value(row, column);
-            self.edits.journal.push(vec![Change::Cell { row: Target::Fetched(row), column, value, was }], false);
-        }
-        self.drive(cx);
     }
 
     /// Sends what is next, if nothing is in flight.
@@ -138,20 +149,35 @@ impl ResultsControls {
             return Err("The rows are no longer on show.".into());
         };
         let grid = grid.read(cx).delegate();
-        let mut rows: BTreeMap<usize, Vec<(usize, Option<String>)>> = BTreeMap::new();
+        let mut updates: BTreeMap<usize, Vec<(usize, Option<String>)>> = BTreeMap::new();
+        let (mut deletes, mut inserts) = (Vec::new(), Vec::new());
         for change in changes {
-            if let Change::Cell { row: Target::Fetched(row), column, value, .. } = change {
-                rows.entry(*row).or_default().push((*column, value.clone()));
+            match change {
+                Change::Cell { row, column, value, .. } => {
+                    if let Some(row) = row_of(grid, *row) {
+                        updates.entry(row).or_default().push((*column, value.clone()));
+                    }
+                }
+                Change::Delete { row } => deletes.extend(row_of(grid, *row)),
+                Change::Insert { new_id } => inserts.extend(grid.new_row_at(*new_id).map(|row| (row, *new_id))),
             }
         }
         let keys = grid.key_columns().to_vec();
-        let row_changes: Vec<RowChange> = rows
-            .iter()
-            .map(|(row, values)| RowChange::Update {
-                key: keys.iter().map(|&k| grid.cell(*row, k).map(str::to_string)).collect(),
-                values: values.clone(),
-            })
-            .collect();
+        let key = |row: usize| -> Vec<Option<String>> { keys.iter().map(|&k| grid.cell(row, k).map(str::to_string)).collect() };
+        let (mut row_changes, mut sent) = (Vec::new(), Vec::new());
+        for (row, values) in updates {
+            row_changes.push(RowChange::Update { key: key(row), values: values.clone() });
+            sent.push(Sent::Update { row, values });
+        }
+        for row in deletes {
+            row_changes.push(RowChange::Delete { key: key(row) });
+            sent.push(Sent::Delete { row });
+        }
+        for (row, id) in inserts {
+            let values = grid.given_values(row);
+            row_changes.push(RowChange::Insert { values: values.clone() });
+            sent.push(Sent::Insert { row, id, values });
+        }
         // A grid column with no catalog match keeps the grid's type, unbound.
         let bind_types = match &self.meta {
             TableMeta::Ready { bind_types, .. } => bind_types.as_slice(),
@@ -166,7 +192,7 @@ impl ResultsControls {
             })
             .collect();
         let plan = jnana_db::sql::edit_plan(table.engine, &table.target, &columns, &keys, &row_changes);
-        self.edits.sent = rows.into_iter().collect();
+        self.edits.sent = sent;
         plan.map_err(|e| match e {
             jnana_db::BindError::NotANumber { column, .. } => format!("{column} needs a number."),
         })
@@ -289,29 +315,34 @@ impl ResultsControls {
 
     fn answered(&mut self, answer: Answer, cx: &mut Context<Self>) {
         // Typed meanwhile: in the journal before the marks are made again.
-        let typed = self.grid().map(|g| g.update(cx, |t, _| t.delegate_mut().take_typed())).unwrap_or_default();
+        self.journal_typed(cx);
         self.edits.busy = false;
         self.edits.stop_asked = false;
-        for (row, column, value) in typed {
-            let Some(grid) = self.grid() else { break };
-            let was = grid.read(cx).delegate().committed_value(row, column);
-            self.edits.journal.push(vec![Change::Cell { row: Target::Fetched(row), column, value, was }], false);
-        }
         match answer {
             Answer::Ran(action, Ok(applied)) => {
                 let sent = std::mem::take(&mut self.edits.sent);
+                let inserts: Vec<(usize, usize)> = sent
+                    .iter()
+                    .enumerate()
+                    .filter_map(|(change, s)| match s {
+                        Sent::Insert { id, .. } => Some((change, *id)),
+                        _ => None,
+                    })
+                    .collect();
+                let inserted = inserted_keys(&inserts, &applied);
                 self.show_applied(&sent, applied, cx);
-                settle(&mut self.edits.journal, Reply::Ran { action, inserted: Vec::new() });
+                settle(&mut self.edits.journal, Reply::Ran { action, inserted });
             }
             Answer::Committed(Ok(())) => {
-                let cells = self.ran_cells();
+                let done = self.done_by_commit(cx);
                 settle(&mut self.edits.journal, Reply::Committed);
-                self.committed_rows(&cells, cx);
+                self.committed_rows(done, cx);
             }
             Answer::RolledBack(result) => match result {
                 Ok(()) => {
                     settle(&mut self.edits.journal, Reply::RolledBack);
                     self.gone(cx);
+                    self.drop_unjournaled_rows(cx);
                 }
                 Err(failure) => self.failed(failure, cx),
             },
@@ -326,7 +357,7 @@ impl ResultsControls {
     /// it, the rows are as they were.
     fn failed(&mut self, failure: EditFailure, cx: &mut Context<Self>) {
         // Only the statement the server named: never a guessed row.
-        let refused = failure.change.and_then(|i| self.edits.sent.get(i)).and_then(|(row, values)| self.row_words(*row, values, cx));
+        let refused = failure.change.and_then(|i| self.edits.sent.get(i)).and_then(|sent| self.row_words(sent, cx));
         self.edits.refused = refused;
         let nothing_sent = failure.kind == EditFailureKind::NotRun;
         settle(&mut self.edits.journal, Reply::Failed(failure));
@@ -336,6 +367,10 @@ impl ResultsControls {
             }
             self.gone(cx);
         }
+        // A rollback the user had asked for: the new rows go with it.
+        if self.edits.journal.is_empty() {
+            self.drop_unjournaled_rows(cx);
+        }
         if self.edits.journal.stop().is_some() {
             // What was waiting on these changes ending doesn't happen.
             self.edits.after = None;
@@ -343,11 +378,20 @@ impl ResultsControls {
     }
 
     /// "Row 5003, total".
-    fn row_words(&self, row: usize, values: &[(usize, Option<String>)], cx: &App) -> Option<String> {
+    fn row_words(&self, sent: &Sent, cx: &App) -> Option<String> {
         let grid = self.edits.grid.as_ref()?.read(cx).delegate();
-        let key: Vec<String> = grid.key_columns().iter().map(|&k| grid.committed_value(row, k).unwrap_or_else(|| "NULL".into())).collect();
-        let columns: Vec<&str> = values.iter().filter_map(|(c, _)| grid.column_name(*c)).collect();
-        Some(format!("Row {}, {}", key.join(", "), columns.join(", ")))
+        let key = |row: usize| {
+            let key: Vec<String> = grid.key_columns().iter().map(|&k| grid.committed_value(row, k).unwrap_or_else(|| "NULL".into())).collect();
+            format!("Row {}", key.join(", "))
+        };
+        Some(match sent {
+            Sent::Update { row, values } => {
+                let columns: Vec<&str> = values.iter().filter_map(|(c, _)| grid.column_name(*c)).collect();
+                format!("{}, {}", key(*row), columns.join(", "))
+            }
+            Sent::Delete { row } => format!("{}, delete", key(*row)),
+            Sent::Insert { .. } => "The new row".to_string(),
+        })
     }
 
     /// The transaction is gone, its changes with it.
@@ -362,36 +406,36 @@ impl ResultsControls {
         }
     }
 
-    /// The cells whose changes have run.
-    fn ran_cells(&self) -> Vec<(usize, usize)> {
-        self.edits
-            .journal
-            .actions()
-            .iter()
-            .filter(|a| a.state == ActionState::Ran)
-            .flat_map(|a| &a.changes)
-            .filter_map(|c| match c {
-                Change::Cell { row: Target::Fetched(row), column, .. } => Some((*row, *column)),
-                _ => None,
-            })
-            .collect()
+    /// What the changes that have run will have written once committed.
+    fn done_by_commit(&self, cx: &App) -> Done {
+        let mut done = Done::default();
+        let Some(grid) = &self.edits.grid else { return done };
+        let grid = grid.read(cx).delegate();
+        for change in self.edits.journal.actions().iter().filter(|a| a.state == ActionState::Ran).flat_map(|a| &a.changes) {
+            match change {
+                Change::Cell { row, column, .. } => done.cells.extend(row_of(grid, *row).map(|row| (row, *column))),
+                Change::Delete { row } => done.deleted.extend(row_of(grid, *row)),
+                Change::Insert { new_id } => done.added.push(*new_id),
+            }
+        }
+        done
     }
 
     /// The COMMIT landed: the rows as they are, are committed.
-    fn committed_rows(&mut self, cells: &[(usize, usize)], cx: &mut Context<Self>) {
+    fn committed_rows(&mut self, done: Done, cx: &mut Context<Self>) {
         self.edits.txn = None;
         self.edits.db = None;
         self.edits.refused = None;
         if let Some(grid) = &self.edits.grid {
             grid.update(cx, |t, cx| {
-                t.delegate_mut().commit_cells(cells);
+                t.delegate_mut().commit_cells(&done.cells, &done.deleted, &done.added);
                 cx.notify();
             });
         }
     }
 
     /// Nothing is left open: what waited for that goes on.
-    fn settled(&mut self, cx: &mut Context<Self>) {
+    pub(super) fn settled(&mut self, cx: &mut Context<Self>) {
         if !self.edits.journal.is_empty() || self.edits.busy {
             return;
         }
@@ -407,24 +451,58 @@ impl ResultsControls {
         }
     }
 
-    /// The marks over the grid's cells, made again from the journal.
+    /// The marks over the grid's cells and rows, made again from the journal.
     fn show_marks(&mut self, cx: &mut Context<Self>) {
-        let mut marks = BTreeMap::new();
-        for action in self.edits.journal.actions() {
-            for change in &action.changes {
-                let Change::Cell { row: Target::Fetched(row), column, value, .. } = change else { continue };
-                let (typed, look) = match action.state {
-                    ActionState::Waiting | ActionState::Running => (Some(value.clone()), EditLook::OnItsWay),
-                    ActionState::Ran => (None, EditLook::Ran),
-                    ActionState::NotRun => (Some(value.clone()), EditLook::NotRun),
-                    ActionState::Failed => (Some(value.clone()), EditLook::Refused),
-                };
-                marks.insert((*row, *column), CellMark { typed, look });
-            }
-        }
+        let keyed = self.says_keys();
         if let Some(grid) = &self.edits.grid {
+            let journal = &self.edits.journal;
             grid.update(cx, |t, cx| {
-                t.delegate_mut().set_marks(marks);
+                let delegate = t.delegate_mut();
+                let mut marks = BTreeMap::new();
+                let mut rows: BTreeMap<usize, RowMark> = BTreeMap::new();
+                for action in journal.actions() {
+                    let row_state = match action.state {
+                        ActionState::Open => None,
+                        ActionState::Waiting | ActionState::Running => Some(RowState::OnItsWay),
+                        ActionState::Ran => Some(RowState::Ran),
+                        ActionState::NotRun => Some(RowState::NotRun),
+                        ActionState::Failed => Some(RowState::Refused),
+                    };
+                    for change in &action.changes {
+                        match change {
+                            Change::Cell { row, column, value, .. } => {
+                                let Some(row) = row_of(delegate, *row) else { continue };
+                                let (typed, look) = match action.state {
+                                    ActionState::Open | ActionState::Waiting | ActionState::Running => (Some(value.clone()), EditLook::OnItsWay),
+                                    ActionState::Ran => (None, EditLook::Ran),
+                                    ActionState::NotRun => (Some(value.clone()), EditLook::NotRun),
+                                    ActionState::Failed => (Some(value.clone()), EditLook::Refused),
+                                };
+                                marks.insert((row, *column), CellMark { typed, look });
+                            }
+                            Change::Delete { row } => {
+                                if let Some(row) = row_of(delegate, *row) {
+                                    rows.entry(row).or_default().delete = row_state;
+                                }
+                            }
+                            Change::Insert { new_id } => {
+                                if let Some(row) = delegate.new_row_at(*new_id) {
+                                    rows.entry(row).or_default().insert = row_state;
+                                }
+                            }
+                        }
+                    }
+                }
+                // Where the server says no key as it inserts, nothing more can
+                // be typed into a row on its way.
+                let frozen: BTreeSet<usize> = delegate
+                    .new_row_ids()
+                    .into_iter()
+                    .filter(|&id| !keyed && journal.new_row(id) == NewRow::Running)
+                    .filter_map(|id| delegate.new_row_at(id))
+                    .collect();
+                delegate.set_marks(marks);
+                delegate.set_row_marks(rows, frozen);
                 cx.notify();
             });
         }
@@ -436,7 +514,7 @@ impl ResultsControls {
 
     /// The tab draws the rail's mark, the Commit bar and the result's mark
     /// from what is here.
-    fn tab_changed(&self, cx: &mut Context<Self>) {
+    pub(super) fn tab_changed(&self, cx: &mut Context<Self>) {
         let tab = self.tab.clone();
         cx.defer(move |cx| _ = tab.update(cx, |_, cx| cx.notify()));
     }
@@ -446,6 +524,18 @@ impl ResultsControls {
         self.close_cell(cx);
         self.edits.guard_open = false;
         self.edits.agent.ender = None;
+        // The new rows still being typed go in first. One that lacks a value
+        // stops the Commit: it would be left out unseen.
+        let open = self.edits.journal.open_rows();
+        if let Some(&id) = open.iter().find(|&&id| self.missing_in(id, cx).is_some()) {
+            self.edits.told = Some(Told::Missing(id));
+            self.edits.after = None;
+            cx.notify();
+            return;
+        }
+        for id in open {
+            self.edits.journal.release(id);
+        }
         if self.edits.journal.ask_commit() {
             self.drive(cx);
         }
@@ -509,6 +599,8 @@ impl ResultsControls {
         }
         self.edits.journal.forget_unrun();
         self.edits.refused = None;
+        self.edits.told = None;
+        self.drop_unjournaled_rows(cx);
         if self.edits.journal.is_empty() {
             self.undo_open(cx);
         }
@@ -526,9 +618,9 @@ impl ResultsControls {
         let stop = |cause| Stop { cause, words: String::new() };
         match event {
             TxEvent::Committed { connection, txn, .. } if ours(connection, txn) => {
-                let cells = self.ran_cells();
+                let done = self.done_by_commit(cx);
                 self.edits.journal.ended_by_user();
-                self.committed_rows(&cells, cx);
+                self.committed_rows(done, cx);
             }
             TxEvent::RolledBack { connection, txn, cause, .. } if ours(connection, txn) => {
                 match cause {
@@ -539,6 +631,9 @@ impl ResultsControls {
                 }
                 if !self.edits.busy {
                     self.gone(cx);
+                    if matches!(cause, jnana_db::RollbackCause::User) {
+                        self.drop_unjournaled_rows(cx);
+                    }
                 }
             }
             TxEvent::OutcomeUnknown { connection, txn, .. } if ours(connection, txn) => {

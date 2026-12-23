@@ -47,6 +47,8 @@ pub(crate) struct SavedRowValues {
     pub missing: bool,
     pub off_filter: bool,
     pub off_sort: bool,
+    /// Inserted under a key the server didn't say: it can't be changed again.
+    pub unkeyed: bool,
 }
 
 impl ResultsGrid {
@@ -85,6 +87,9 @@ impl ResultsGrid {
             }
             grid.saved.moved += 1;
             grid.saved.note(r, row.missing, row.off_filter, row.off_sort);
+            if row.unkeyed {
+                grid.saved.locked.insert(r);
+            }
         }
         grid.revision += 1;
         grid.refresh_find();
@@ -93,7 +98,19 @@ impl ResultsGrid {
 
     /// Whether data row `row` can't be edited.
     pub(super) fn is_locked(&self, row: usize) -> bool {
+        self.saved.locked.contains(&row) || self.is_closed(row)
+    }
+
+    /// Whether an edit of data row `row` could not find it: its key isn't
+    /// known to lead to it.
+    pub(crate) fn is_lost(&self, row: usize) -> bool {
         self.saved.locked.contains(&row)
+    }
+
+    /// Rows a delete took: they count as moved, for the next page.
+    pub(crate) fn count_deleted(&mut self, rows: usize) {
+        self.saved.moved += rows;
+        self.saved.held = None;
     }
 
     /// Rows updated since the fetch (a next page overlaps by these).

@@ -13,14 +13,18 @@ pub(super) type EditCell = (usize, usize);
 
 pub(super) struct CellEditor {
     pub(super) cell: EditCell,
-    /// What the cell held when typing started (`None`: NULL).
-    initial: Option<String>,
+    /// The field's text as it was filled with the cell's value (NULL: empty;
+    /// a single-line field drops newlines and tabs, so this is what it holds,
+    /// not the value).
+    opened: String,
+    /// A keystroke or a paste changed the field.
+    touched: bool,
     pub(super) input: Entity<InputState>,
     _subscription: Subscription,
 }
 
-/// What typing into a cell changed: `None` when the text is what the cell
-/// started with (an untouched NULL stays as it was, never `''`).
+/// What typing into a cell changed: `None` when the text is what the field
+/// was filled with (a NULL opened and closed stays NULL, never `''`).
 pub(super) fn typed_value(initial: Option<&str>, text: &str) -> Option<String> {
     (text != initial.unwrap_or_default()).then(|| text.to_string())
 }
@@ -34,6 +38,15 @@ impl ResultsGrid {
     /// Whether a cell is being typed into now.
     pub(crate) fn is_typing(&self) -> bool {
         self.editor.is_some()
+    }
+
+    /// The data row the user is at: typing into it, or the one selected.
+    pub(crate) fn current_row(table: &TableState<Self>) -> Option<usize> {
+        let grid = table.delegate();
+        match &grid.editor {
+            Some(editor) => Some(editor.cell.0),
+            None => table.selected_cell().map(|(row, _)| row).or_else(|| table.selected_row()).and_then(|row| grid.data_row(row)),
+        }
     }
 
     /// The rows the table draws.
@@ -53,9 +66,14 @@ impl ResultsGrid {
             return;
         }
         let text = self.current_value(r, c);
-        let initial = text.clone();
         let input = cx.new(|cx| InputState::new(window, cx).default_value(text.unwrap_or_default()));
+        let opened = input.read(cx).value().to_string();
         let subscription = cx.subscribe_in(&input, window, |table, _, event: &InputEvent, window, cx| match event {
+            InputEvent::Change => {
+                if let Some(editor) = table.delegate_mut().editor.as_mut() {
+                    editor.touched = true;
+                }
+            }
             InputEvent::PressEnter { .. } => {
                 table.delegate_mut().commit_edit(cx);
                 table.focus_handle(cx).focus(window, cx);
@@ -71,14 +89,18 @@ impl ResultsGrid {
             input.focus(window, cx);
             input.select_all(window, cx);
         });
-        self.editor = Some(CellEditor { cell: (r, c), initial, input, _subscription: subscription });
+        self.editor = Some(CellEditor { cell: (r, c), opened, touched: false, input, _subscription: subscription });
     }
 
-    /// Keeps what was typed into the cell being edited.
+    /// Keeps what was typed into the cell being edited. A cell nothing was
+    /// typed or pasted into keeps its value, whatever its field holds.
     pub fn commit_edit(&mut self, cx: &App) {
         let Some(editor) = self.editor.take() else { return };
+        if !editor.touched {
+            return;
+        }
         let text = editor.input.read(cx).value().to_string();
-        if let Some(value) = typed_value(editor.initial.as_deref(), &text) {
+        if let Some(value) = typed_value(Some(&editor.opened), &text) {
             self.set_edit_value(editor.cell, Some(value));
         }
     }
@@ -100,7 +122,10 @@ impl ResultsGrid {
     /// at once. A value the cell already shows changes nothing.
     pub(super) fn set_edit_value(&mut self, cell: EditCell, value: Option<String>) {
         let (row, col) = cell;
-        if self.is_locked(row) || self.current_value(row, col) == value {
+        // A new row's untouched cell takes the column's default, so NULL
+        // said of it is a value.
+        let said = self.is_new(row) && !self.is_given(row, col) && value.is_none();
+        if self.is_locked(row) || (self.current_value(row, col) == value && !said) {
             return;
         }
         let Some(edit) = self.edit.as_mut() else { return };

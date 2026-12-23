@@ -77,7 +77,6 @@ pub(crate) enum Reply {
 
 /// The key of each inserted row, from what was read back. `inserts`: the
 /// plan's inserts as (index among its changes, the row's number).
-#[cfg_attr(not(test), allow(dead_code))]
 pub(crate) fn inserted_keys(inserts: &[(usize, usize)], applied: &AppliedEdits) -> Vec<(usize, Option<Key>)> {
     inserts.iter().map(|&(change, new_id)| (new_id, applied.saved.iter().find(|s| s.change == change).and_then(|s| s.key.clone()))).collect()
 }

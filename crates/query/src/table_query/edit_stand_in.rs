@@ -23,6 +23,10 @@ struct State {
     txn: u64,
 }
 
+fn is_statement(line: &str) -> bool {
+    ["UPDATE", "DELETE", "INSERT"].iter().any(|verb| line.starts_with(verb))
+}
+
 /// A clone shares what it was told and what it saw.
 #[derive(Clone, Default)]
 pub struct StandInEdits(Arc<Mutex<State>>);
@@ -40,7 +44,7 @@ impl StandInEdits {
 
     /// The statements run, oldest first.
     pub fn statements(&self) -> Vec<String> {
-        self.calls().into_iter().filter(|c| c.starts_with("UPDATE")).collect()
+        self.calls().into_iter().filter(|c| is_statement(c)).collect()
     }
 
     /// Calls from now on wait for [`Self::release`].
@@ -120,7 +124,7 @@ impl EditDb for StandInEdits {
         let said = plan
             .literal_script(LiteralStyle::default())
             .lines()
-            .filter(|l| l.starts_with("UPDATE"))
+            .filter(|l| is_statement(l))
             .map(str::to_string)
             .collect();
         let row = self.state().server.pop_front();

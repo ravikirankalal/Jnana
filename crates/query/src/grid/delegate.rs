@@ -8,7 +8,8 @@
 //! the edit state its cells show (`edits`).
 
 use super::*;
-use gpui_kit::component::input::{IndentInline, OutdentInline};
+use gpui_kit::component::checkbox::Checkbox;
+use gpui_kit::component::input::{Enter, IndentInline, OutdentInline};
 use jnana_ui::system::{EditLook, MarkKind, SavedMark, StateMark};
 
 #[cfg(test)]
@@ -73,6 +74,9 @@ impl TableDelegate for ResultsGrid {
                 .resizable(false)
                 .movable(false)
                 .selectable(false);
+        }
+        if col_ix == 1 && self.is_editing() {
+            return Column::new(PICK_KEY, "").width(self.check_width).fixed_left().resizable(false).movable(false).selectable(false);
         }
         let Some(c) = self.data_col(col_ix) else { return Column::new("", "") };
         let col = &self.columns[c];
@@ -145,6 +149,21 @@ impl TableDelegate for ResultsGrid {
             && let Some(c) = self.data_col(col_ix)
         {
             return self.render_marked_th(c, window, cx);
+        }
+        if col_ix == 1 && self.is_editing() {
+            return div()
+                .id("pick-all")
+                .test_support()
+                .w_full()
+                .flex()
+                .justify_center()
+                .child(Checkbox::new("pick-all-box").checked(self.all_ticked()).accessibility_label("Select all shown rows").on_click(cx.listener(
+                    |table, on: &bool, _, cx| {
+                        table.delegate_mut().tick_all(*on);
+                        cx.notify();
+                    },
+                )))
+                .into_any_element();
         }
         let theme = cx.theme();
         if col_ix == 0 {
@@ -295,16 +314,30 @@ impl TableDelegate for ResultsGrid {
         count(1);
         // Only what a cell is drawn with: the theme itself is many KB, and
         // this runs for every cell.
-        let (mono, muted, primary, warning) = {
+        let (mono, muted, primary, warning, danger, success) = {
             let theme = cx.theme();
-            (theme.mono_font_family.clone(), theme.muted_foreground, theme.primary, theme.warning)
+            (theme.mono_font_family.clone(), theme.muted_foreground, theme.primary, theme.warning, theme.danger, theme.success)
         };
         let data_row = self.order.get(row_ix).copied();
         // The cell's own padding, for layers that fill the whole cell.
         let pad = self.row_size().table_cell_padding();
+        let row_mark = data_row.and_then(|r| self.row_mark(r));
         if col_ix == 0 {
             // A still clock while a change of the row is on its way.
-            let on_its_way = data_row.is_some_and(|r| self.row_marks(r).any(|m| m.look == EditLook::OnItsWay));
+            let on_its_way = data_row.is_some_and(|r| self.row_marks(r).any(|m| m.look == EditLook::OnItsWay))
+                || row_mark.is_some_and(|m| m.delete == Some(RowState::OnItsWay) || m.insert == Some(RowState::OnItsWay));
+            let shown = row_ix + 1;
+            let number = match data_row {
+                Some(r) if self.is_gone(r) => SavedMark::deleted(SharedString::from(format!("saved-number-{r}")), shown).into_any_element(),
+                // To be deleted: a red minus in the number's place.
+                Some(_) if row_mark.is_some_and(|m| m.delete.is_some()) => div().text_color(danger).child("\u{2212}").into_any_element(),
+                Some(r) if self.is_new(r) => {
+                    let ran = row_mark.is_some_and(|m| m.insert == Some(RowState::Ran));
+                    div().text_color(if ran { success } else { muted }).child("+").into_any_element()
+                }
+                Some(r) if self.is_editing() && self.is_added(r) => SavedMark::added(SharedString::from(format!("saved-number-{r}")), shown).into_any_element(),
+                _ => SharedString::from(shown.to_string()).into_any_element(),
+            };
             return h_flex()
                 .w_full()
                 .h_full()
@@ -315,7 +348,32 @@ impl TableDelegate for ResultsGrid {
                 .font_family(mono.clone())
                 .text_color(muted)
                 .when(on_its_way, |this| this.child(StateMark::new(MarkKind::Filler).tight()))
-                .child(SharedString::from((row_ix + 1).to_string()))
+                .child(number)
+                .into_any_element();
+        }
+        if col_ix == 1 && self.is_editing() {
+            let Some(r) = data_row.filter(|r| self.can_tick(*r)) else { return div().into_any_element() };
+            let picked = self.picked.contains(&r);
+            return div()
+                .id(SharedString::from(format!("pick-row-{r}")))
+                .test_support()
+                .size_full()
+                .flex()
+                .items_center()
+                .justify_center()
+                .child(
+                    Checkbox::new(("pick-box", r))
+                        .checked(picked)
+                        .accessibility_label(SharedString::from(format!("Select row {}", row_ix + 1)))
+                        .on_click(cx.listener(move |table, _: &bool, window, cx| {
+                            // Shift and Ctrl/⌘ clicks were the row's already.
+                            let modifiers = window.modifiers();
+                            if !modifiers.shift && !modifiers.secondary(cx) {
+                                table.delegate_mut().toggle_tick(r);
+                            }
+                            cx.notify();
+                        })),
+                )
                 .into_any_element();
         }
         let (Some(c), Some(r)) = (self.data_col(col_ix), data_row) else { return div().into_any_element() };
@@ -331,6 +389,17 @@ impl TableDelegate for ResultsGrid {
                     .inset_0()
                     .items_center()
                     .px(rems(0.1333))
+                    // Enter is the grid's too: the field passes a plain one on
+                    // to the platform, which types a newline over the selected
+                    // value. ⌘↵ goes on, to run the query.
+                    .capture_action(cx.listener(|table, enter: &Enter, window, cx| {
+                        table.delegate_mut().commit_edit(cx);
+                        table.focus_handle(cx).focus(window, cx);
+                        cx.notify();
+                        if !enter.secondary {
+                            cx.stop_propagation();
+                        }
+                    }))
                     // Tab and Shift-Tab are the grid's while a cell is typed
                     // into: ahead of the field and of Root's focus moves.
                     .capture_action(cx.listener(|table, _: &IndentInline, window, cx| {
@@ -373,7 +442,15 @@ impl TableDelegate for ResultsGrid {
             Some(short) => short.into(),
             None => SharedString::from(v.to_string()),
         });
-        let look = mark.map(|m| m.look);
+        let struck = self.is_gone(r) || row_mark.is_some_and(|m| m.delete.is_some());
+        let new_look = row_mark.and_then(|m| m.insert).filter(|_| self.is_given(r, c)).and_then(|state| match state {
+            RowState::Ran => None,
+            RowState::OnItsWay => Some(EditLook::OnItsWay),
+            RowState::NotRun => Some(EditLook::NotRun),
+            RowState::Refused => Some(EditLook::Refused),
+        });
+        // A deleted row's values are struck, whatever was open over them.
+        let look = if struck { Some(EditLook::DeleteKept) } else { mark.map(|m| m.look).or(new_look) };
         let find = self.find.as_ref();
         let hit = find.is_some_and(|f| f.is_hit(r, c));
         let current = hit && find.and_then(|f| f.current()) == Some((r, c));
@@ -436,7 +513,15 @@ impl TableDelegate for ResultsGrid {
         // A row the agent marked keeps its 2 px Agent bar (who marked it),
         // also while picked.
         let marked = data_row.is_some_and(|r| self.marked.contains(&r));
-        let refused = data_row.is_some_and(|r| self.row_marks(r).any(|m| m.look == EditLook::Refused));
+        let row_mark = data_row.and_then(|r| self.row_mark(r));
+        let refused = data_row.is_some_and(|r| self.row_marks(r).any(|m| m.look == EditLook::Refused))
+            || row_mark.is_some_and(|m| m.delete == Some(RowState::Refused) || m.insert == Some(RowState::Refused));
+        // The row carries a delete's or an insert's tint; its cells don't.
+        let wash = row_mark.and_then(|m| match (m.delete, m.insert) {
+            (Some(RowState::Ran), _) => EditLook::Deleted.wash(cx),
+            (None, Some(RowState::Ran)) => EditLook::Inserted.wash(cx),
+            _ => None,
+        });
         let committed = data_row.filter(|r| self.has_committed(*r));
         let bar = if refused {
             Some(div().absolute().left_0().top_0().bottom_0().w(px(2.)).bg(theme.danger).into_any_element())
@@ -464,6 +549,7 @@ impl TableDelegate for ResultsGrid {
             // A layer under the cells, not the row's background: the table
             // paints its stripe over a row background after this returns.
             .when_some(tint, |this, tint| this.relative().child(div().absolute().inset_0().bg(tint)))
+            .when_some(wash, |this, wash| this.relative().child(wash))
             .when_some(bar, |this, bar| this.relative().child(bar))
             .capture_any_mouse_down(cx.listener(move |table, e: &MouseDownEvent, _, cx| {
                 if e.button != MouseButton::Left || row_ix >= table.delegate().row_count() {
@@ -477,7 +563,23 @@ impl TableDelegate for ResultsGrid {
 
     fn cell_label(&self, row_ix: usize, col_ix: usize, _: &App) -> Option<SharedString> {
         if col_ix == 0 {
-            return Some(if row_ix < self.order.len() { format!("Row {}", row_ix + 1) } else { "New row".into() }.into());
+            let number = format!("Row {}", row_ix + 1);
+            let said = self.data_row(row_ix).and_then(|r| match self.row_mark(r).unwrap_or_default() {
+                _ if self.is_gone(r) => Some("deleted"),
+                RowMark { delete: Some(RowState::Ran), .. } => Some("deleted, not committed"),
+                RowMark { delete: Some(RowState::OnItsWay), .. } => Some("delete on its way"),
+                RowMark { delete: Some(RowState::NotRun | RowState::Refused), .. } => Some("delete not run"),
+                RowMark { insert: Some(RowState::Ran), .. } => Some("new, not committed"),
+                _ if self.is_new(r) => Some("new, not run"),
+                _ => None,
+            });
+            return Some(match said {
+                Some(said) => format!("{number}, {said}").into(),
+                None => number.into(),
+            });
+        }
+        if col_ix == 1 && self.is_editing() {
+            return Some("Select".into());
         }
         match self.data_col(col_ix) {
             None => None,

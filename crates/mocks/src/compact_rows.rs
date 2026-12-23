@@ -139,9 +139,9 @@ fn grid(id: SharedString, density: Rows, columns: &'static [(&'static str, &'sta
         }
         let mut table = TableState::new(grid, window, cx).cell_selectable(true).row_selectable(true).row_header(false).col_selectable(false).sortable(true);
         if states {
-            // Edit mode leads with the row number.
-            table.set_selected_cell(1, 3, cx);
-            table.delegate_mut().begin_edit(6, 4, window, cx);
+            // Edit mode leads with the row number and the checkbox.
+            table.set_selected_cell(1, 4, cx);
+            table.delegate_mut().begin_edit(6, 5, window, cx);
             // Only one field can hold the focus, and a blur ends the edit:
             // let go before any of them is drawn, so all three stay open.
             window.blur(cx);

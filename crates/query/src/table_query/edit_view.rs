@@ -7,10 +7,10 @@
 
 use std::time::{Duration, Instant};
 
-use gpui_kit::base::TestSupportExt as _;
 use jnana_ui::system::{Band, CommitGuard, EditStrip, OpenLine};
 
-use super::journal::{Stop, StopCause};
+use super::edit_rows::Told;
+use super::journal::{Counts, Stop, StopCause};
 use super::*;
 use crate::txn::Transactions;
 
@@ -47,6 +47,22 @@ fn stop_words(stop: &Stop, refused: Option<&str>, kept: usize, limit: Option<Dur
     format!("{said}{yours}")
 }
 
+/// What the guard at Commit asks, and what else commits with a delete.
+fn guard_words(counts: Counts, target: &str) -> (String, Option<String>) {
+    use jnana_ui::system::ChangeCounts;
+    let Counts { edits, inserts, deletes } = counts;
+    if deletes == 0 {
+        return (format!("{} to {target}?", ChangeCounts::action(edits, inserts, deletes)), None);
+    }
+    let rows = if deletes == 1 { "1 row".to_string() } else { format!("{} rows", jnana_db::fmt::count(deletes as u64)) };
+    let others = ChangeCounts::text(edits, inserts, 0);
+    let also = (!others.is_empty()).then(|| {
+        let verb = if edits + inserts == 1 { "commits" } else { "commit" };
+        format!("{} {verb} with {}.", others.replace(" · ", " and "), if deletes == 1 { "it" } else { "them" })
+    });
+    (format!("Delete {rows} from {target} for good?"), also)
+}
+
 impl ResultsControls {
     /// The strip, the open line and the band.
     pub(super) fn render_edits(&mut self, cx: &mut Context<Self>) -> Vec<AnyElement> {
@@ -70,6 +86,13 @@ impl ResultsControls {
             move |_: &gpui_kit::ClickEvent, window: &mut Window, cx: &mut App| _ = me.update(cx, |this, cx| act(this, window, cx))
         };
         let mut strip = EditStrip::new("edit", target.clone()).on_done(act(|this, window, cx| this.done(window, cx)));
+        let ticked = if self.editing { self.grid().map_or(0, |g| g.read(cx).delegate().ticked_count()) } else { 0 };
+        if ticked > 0 {
+            strip = strip
+                .selected(ticked)
+                .on_delete(act(|this, _, cx| this.delete_selected(cx)))
+                .on_clear(act(|this, _, cx| this.clear_ticks(cx)));
+        }
         if self.edits.journal.kept() > 0 && self.edits.journal.stop().is_some() {
             strip = strip
                 .not_run(self.edits.journal.kept())
@@ -88,16 +111,17 @@ impl ResultsControls {
             } else if running > 0 {
                 strip = strip.note(Tone::Muted, format!("{running} running"));
             }
-            // Asked once at Commit where a slip costs most.
+            // Asked once at Commit where a slip costs most: a delete, or
+            // Production.
             let production = self.edit_profile(cx).filter(|p| p.environment == Some(jnana_db::Environment::Production));
-            if let Some(profile) = production {
+            if counts.deletes > 0 || production.is_some() {
                 let guarded = me.clone();
-                let action = jnana_ui::system::ChangeCounts::action(counts.edits, counts.inserts, counts.deletes);
+                let (question, also) = guard_words(counts, &target);
                 strip = strip
                     .guard(CommitGuard {
-                        question: format!("{action} to {target}?").into(),
-                        strong: Some(format!("On {} (Production).", profile.display_name()).into()),
-                        also: None,
+                        question: question.into(),
+                        strong: production.map(|profile| format!("On {} (Production).", profile.display_name()).into()),
+                        also: also.map(SharedString::from),
                         open: self.edits.guard_open,
                     })
                     .on_guard(move |open, _, cx| {
@@ -126,11 +150,26 @@ impl ResultsControls {
         Some(line.into_any_element())
     }
 
+    /// What the band says and in which tone: why the transaction stopped,
+    /// else why a row was left out.
+    fn band_words(&self, cx: &App) -> Option<(String, Tone)> {
+        if let Some(stop) = self.edits.journal.stop() {
+            let limit = self.edit_profile(cx).and_then(|p| p.auto_rollback);
+            let tone = if stop.cause == StopCause::Refused || stop.cause == StopCause::CommitRefused { Tone::Danger } else { Tone::Warning };
+            return Some((stop_words(stop, self.edits.refused.as_deref(), self.edits.journal.kept(), limit), tone));
+        }
+        let words = match self.edits.told? {
+            // Only while the row is still waiting for it.
+            Told::Missing(id) => self.edits.journal.open_rows().contains(&id).then(|| self.missing_in(id, cx)).flatten()?,
+            Told::Unkeyed(1) => "1 row can’t be deleted: the server didn’t say its key. Run the query again first.".to_string(),
+            Told::Unkeyed(n) => format!("{n} rows can’t be deleted: the server didn’t say their keys. Run the query again first."),
+        };
+        Some((words, Tone::Warning))
+    }
+
     fn render_band(&self, cx: &mut Context<Self>) -> Option<AnyElement> {
-        let stop = self.edits.journal.stop()?;
-        let limit = self.edit_profile(cx).and_then(|p| p.auto_rollback);
-        let words = SharedString::from(stop_words(stop, self.edits.refused.as_deref(), self.edits.journal.kept(), limit));
-        let tone = if stop.cause == StopCause::Refused || stop.cause == StopCause::CommitRefused { Tone::Danger } else { Tone::Warning };
+        let (words, tone) = self.band_words(cx)?;
+        let words = SharedString::from(words);
         Some(
             Band::sub_header("edit-band")
                 .tone(tone)

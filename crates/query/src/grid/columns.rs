@@ -182,6 +182,8 @@ impl ResultsGrid {
         }
         table.refresh(cx);
         if let Some((row, c)) = selected
+            // Rows leave the view when edit mode ends.
+            && row < table.delegate().row_count()
             && let Some(col) = table.delegate().table_col(c)
         {
             table.set_selected_cell(row, col, cx);
@@ -219,6 +221,7 @@ impl ResultsGrid {
         self.row_number_width = whole_pixels(metrics.mono * digits as f32 + metrics.padding, window);
         // Room for a change's clock beside the number.
         self.clock_width = whole_pixels(rems(1.0667).to_pixels(window.rem_size()), window);
+        self.check_width = whole_pixels(rems(2.4).to_pixels(window.rem_size()), window);
     }
 
     /// The width the header and the first `rows` values of data column `c` need,

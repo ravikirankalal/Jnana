@@ -162,12 +162,17 @@ impl QueryTab {
                 filter_value.clone(),
             );
             if let Some((row, col, not_null)) = null_cell {
+                let delete = controls.clone();
                 let controls = controls.clone();
                 // A NOT NULL column of a fetched row: offered, but off (the
                 // server would refuse it).
                 menu = menu
                     .item(PopupMenuItem::new("Set to NULL").disabled(not_null).on_click(move |_, _, cx| {
                         _ = controls.update(cx, |c, cx| c.set_null(row, col, cx));
+                    }))
+                    // The row right-clicked, or the ticked rows it is among.
+                    .item(PopupMenuItem::new(if rows == 1 { "Delete row".to_string() } else { format!("Delete {rows_label}") }).on_click(move |_, _, cx| {
+                        _ = delete.update(cx, |c, cx| c.delete_selected(cx));
                     }))
                     .separator();
             }

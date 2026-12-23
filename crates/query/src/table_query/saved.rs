@@ -6,40 +6,58 @@
 //! Not here: sending the step (`edit_driver`), how the grid's rows change
 //! (`crate::grid`), the reading back itself (`jnana_db`).
 
+use super::edit_driver::Sent;
 use super::*;
 use crate::grid::SavedRowValues;
 use jnana_db::AppliedEdits;
 
 impl ResultsControls {
-    /// Shows `applied` in the grid. `sent`: the rows of the plan's changes,
-    /// in order, each with the values set.
-    pub(super) fn show_applied(&mut self, sent: &[(usize, Vec<(usize, Option<String>)>)], applied: AppliedEdits, cx: &mut Context<Self>) {
+    /// Shows `applied` in the grid. `sent`: the plan's changes, in order.
+    pub(super) fn show_applied(&mut self, sent: &[Sent], applied: AppliedEdits, cx: &mut Context<Self>) {
         let Some(grid) = self.edits.grid.clone() else { return };
+        let deleted = sent.iter().filter(|s| matches!(s, Sent::Delete { .. })).count();
         let delegate = grid.read(cx).delegate();
         let columns = delegate.columns().to_vec();
         let same_columns = applied.columns.is_empty() || applied.columns.iter().eq(columns.iter().map(|c| &c.name));
         let unread = applied.unread.clone().or_else(|| (!same_columns).then(|| "the table’s columns have changed".to_string()));
+        let keys = delegate.key_columns().to_vec();
         let rows: Vec<SavedRowValues> = sent
             .iter()
             .enumerate()
-            .map(|(change, (row, typed))| {
+            .filter_map(|(change, sent)| {
+                let (row, typed, inserted) = match sent {
+                    Sent::Update { row, values } => (row, values, false),
+                    Sent::Insert { row, values, .. } => (row, values, true),
+                    Sent::Delete { .. } => return None,
+                };
                 let saved = applied.saved.iter().find(|s| s.change == change);
                 let server = saved.and_then(|s| s.cells.clone()).filter(|_| unread.is_none());
                 let missing = unread.is_none() && saved.is_some_and(|s| s.key.is_some()) && server.is_none();
+                let key = saved.and_then(|s| s.key.as_ref());
+                let unkeyed = inserted && key.is_none_or(|k| k.iter().any(Option::is_none));
+                // Not read back: the key the server said is still the row's.
+                let mut typed = typed.clone();
+                if inserted && server.is_none() && let Some(key) = key {
+                    for (column, value) in keys.iter().zip(key) {
+                        typed.retain(|(c, _)| c != column);
+                        typed.push((*column, value.clone()));
+                    }
+                }
                 let off_filter = server.as_deref().is_some_and(|server| !self.still_matches(server, &columns));
-                let off_sort = self.applied.sorts.iter().any(|(name, _)| {
-                    columns.iter().position(|c| c.name == *name).is_some_and(|c| {
-                        let now = match &server {
-                            Some(server) => server.get(c).and_then(|v| v.as_deref()),
-                            None => typed.iter().find(|(tc, _)| *tc == c).map_or_else(|| delegate.cell(*row, c), |(_, v)| v.as_deref()),
-                        };
-                        now != delegate.cell(*row, c)
-                    })
-                });
-                SavedRowValues { row: *row, typed: typed.clone(), server, missing, off_filter, off_sort }
+                // A new row is under the others, wherever the sort would put it.
+                let off_sort = !inserted
+                    && self.applied.sorts.iter().any(|(name, _)| {
+                        columns.iter().position(|c| c.name == *name).is_some_and(|c| {
+                            let now = match &server {
+                                Some(server) => server.get(c).and_then(|v| v.as_deref()),
+                                None => typed.iter().find(|(tc, _)| *tc == c).map_or_else(|| delegate.cell(*row, c), |(_, v)| v.as_deref()),
+                            };
+                            now != delegate.cell(*row, c)
+                        })
+                    });
+                Some(SavedRowValues { row: *row, typed, server, missing, off_filter, off_sort, unkeyed })
             })
             .collect();
-        let keys = delegate.key_columns().to_vec();
         if unread.is_some() {
             self.unread = unread.map(SharedString::from);
         }
@@ -47,7 +65,10 @@ impl ResultsControls {
         if let Some(shown) = self.shown.as_mut() {
             shown.paged = true;
         }
-        grid.update(cx, |t, cx| ResultsGrid::apply_saved(t, rows, keys, cx));
+        grid.update(cx, |t, cx| {
+            t.delegate_mut().count_deleted(deleted);
+            ResultsGrid::apply_saved(t, rows, keys, cx);
+        });
         self.sync_find_label(cx);
     }
 

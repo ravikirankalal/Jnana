@@ -32,7 +32,7 @@ fn editing_on(cx: &mut TestAppContext, environment: Option<Environment>) -> (Ent
                     let mut tab = QueryTab::new_table(id, TableTarget::new("public", "users"), window, cx);
                     tab.simulate(std::rc::Rc::new(|script: &str, _, _| {
                         let data: &[&[Option<&str>]] =
-                            &[&[Some("1"), Some("a"), Some("x")], &[Some("2"), Some("b"), Some("x")], &[Some("3"), Some("c"), Some("x")]];
+                            &[&[Some("1"), Some("a"), Some("x")], &[Some("2"), Some("b"), Some("x")], &[Some("3"), Some("c"), None]];
                         Some(jnana_db::Gated::Ran(rows(0, script, COLUMNS, data, false)))
                     }));
                     tab
@@ -121,6 +121,60 @@ fn a_cell_left_unchanged_sends_nothing(cx: &mut TestAppContext) {
     set(&controls, &mut vcx, 0, 1, "a");
     assert!(db.calls().is_empty(), "{:?}", db.calls());
     assert!(!found(&mut vcx, "edit-commit"), "nothing to commit");
+}
+
+fn open_cell(controls: &Entity<ResultsControls>, vcx: &mut VisualTestContext, row: usize, col: usize) {
+    controls.update_in(vcx, |c, window, cx| c.begin_typing_for_test(row, col, window, cx));
+}
+
+fn press(vcx: &mut VisualTestContext, keys: &str) {
+    vcx.run_until_parked();
+    vcx.update(|window, cx| window.render_frame(cx));
+    vcx.simulate_keystrokes(keys);
+    vcx.run_until_parked();
+}
+
+#[gpui_kit::test]
+fn a_cell_opened_and_entered_at_once_sends_nothing(cx: &mut TestAppContext) {
+    let (_tab, controls, db, mut vcx) = editing(cx);
+    open_cell(&controls, &mut vcx, 0, 1);
+    vcx.simulate_keystrokes("enter");
+    vcx.run_until_parked();
+    // Left for another cell before any frame.
+    controls.update_in(&mut vcx, |c, window, cx| {
+        c.begin_typing_for_test(1, 1, window, cx);
+        c.begin_typing_for_test(2, 1, window, cx);
+    });
+    press(&mut vcx, "enter");
+    assert!(db.calls().is_empty(), "{:?}", db.calls());
+    assert_eq!(shown(&controls, &mut vcx)[0], "1,a,x");
+}
+
+#[gpui_kit::test]
+fn tabbing_through_cells_and_a_null_send_nothing(cx: &mut TestAppContext) {
+    let (_tab, controls, db, mut vcx) = editing(cx);
+    open_cell(&controls, &mut vcx, 1, 0);
+    for keys in ["tab", "tab", "tab", "shift-tab", "enter"] {
+        press(&mut vcx, keys);
+    }
+    // NULL stays NULL, never ''.
+    open_cell(&controls, &mut vcx, 2, 2);
+    press(&mut vcx, "enter");
+    assert!(db.calls().is_empty(), "{:?}", db.calls());
+    assert_eq!(shown(&controls, &mut vcx)[2], "3,c,NULL");
+}
+
+#[gpui_kit::test]
+fn typing_back_to_the_same_value_sends_nothing(cx: &mut TestAppContext) {
+    let (_tab, controls, db, mut vcx) = editing(cx);
+    open_cell(&controls, &mut vcx, 0, 1);
+    vcx.run_until_parked();
+    vcx.update(|window, cx| window.render_frame(cx));
+    vcx.simulate_input("q");
+    press(&mut vcx, "backspace");
+    vcx.simulate_input("a");
+    press(&mut vcx, "enter");
+    assert!(db.calls().is_empty(), "{:?}", db.calls());
 }
 
 #[gpui_kit::test]
@@ -258,4 +312,122 @@ fn leaving_edit_mode_with_changes_asks(cx: &mut TestAppContext) {
     assert_eq!(db.calls().last().map(String::as_str), Some("roll back"));
     assert_eq!(runs(&tab, &mut vcx), before + 1);
     assert!(open_changes(&controls, &mut vcx).is_empty());
+}
+
+/// Selects the cell at a shown row and table column, with the keyboard in the
+/// grid.
+fn select(tab: &Entity<QueryTab>, vcx: &mut VisualTestContext, row: usize, col: usize) {
+    let table = tab.read_with(vcx, |t, _| t.shown_results()).expect("a grid");
+    table.update_in(vcx, |t, window, cx| {
+        t.set_selected_cell(row, col, cx);
+        gpui_kit::Focusable::focus_handle(t, cx).focus(window, cx);
+    });
+    vcx.run_until_parked();
+}
+
+/// ⌘⌫ (Ctrl elsewhere).
+const DELETE: &str = if cfg!(target_os = "macos") { "cmd-backspace" } else { "ctrl-backspace" };
+
+/// Table columns in edit mode: the row number, the checkbox, id, name, note.
+const NAME: usize = 3;
+
+fn type_in(vcx: &mut VisualTestContext, text: &str) {
+    vcx.run_until_parked();
+    vcx.update(|window, cx| window.render_frame(cx));
+    vcx.simulate_input(text);
+    vcx.run_until_parked();
+}
+
+#[gpui_kit::test]
+fn ticked_rows_are_deleted_as_one_statement_and_commit_asks(cx: &mut TestAppContext) {
+    let (_tab, controls, db, mut vcx) = editing(cx);
+    click(&mut vcx, "pick-row-0");
+    click(&mut vcx, "pick-row-2");
+    assert!(db.calls().is_empty(), "a checkbox only selects");
+    click(&mut vcx, "edit-delete");
+    let sent = db.statements();
+    assert!(sent.len() == 1 && sent[0].starts_with("DELETE") && sent[0].contains("IN (1, 3)"), "{sent:?}");
+    assert_eq!(shown(&controls, &mut vcx).len(), 3, "the rows stay, struck");
+    assert_eq!(label(&mut vcx, "edit-counts"), "2 deletes");
+    assert!(!found(&mut vcx, "pick-row-0") && found(&mut vcx, "pick-row-1"), "a deleted row has no checkbox");
+    click(&mut vcx, "edit-commit");
+    assert!(!db.calls().contains(&"commit".to_string()), "asked first");
+    click(&mut vcx, "edit-guard-confirm");
+    assert!(db.calls().contains(&"commit".to_string()));
+    assert_eq!(shown(&controls, &mut vcx).len(), 3, "they stay until Done");
+    click(&mut vcx, "edit-done");
+    assert_eq!(shown(&controls, &mut vcx), ["2,b,x"]);
+}
+
+#[gpui_kit::test]
+fn the_delete_key_takes_the_selected_row_but_not_while_typing(cx: &mut TestAppContext) {
+    let (tab, controls, db, mut vcx) = editing(cx);
+    open_cell(&controls, &mut vcx, 0, 1);
+    press(&mut vcx, DELETE);
+    press(&mut vcx, "escape");
+    assert!(db.calls().is_empty(), "{:?}", db.calls());
+    select(&tab, &mut vcx, 1, NAME);
+    press(&mut vcx, "delete");
+    press(&mut vcx, "backspace");
+    assert!(db.calls().is_empty(), "plain Delete does nothing: {:?}", db.calls());
+    press(&mut vcx, DELETE);
+    let sent = db.statements();
+    assert!(sent.len() == 1 && sent[0].starts_with("DELETE"), "{sent:?}");
+    click(&mut vcx, "edit-rollback");
+    assert_eq!(shown(&controls, &mut vcx)[1], "2,b,x");
+    assert!(found(&mut vcx, "pick-row-1"), "the row is back");
+}
+
+#[gpui_kit::test]
+fn a_new_row_is_inserted_when_it_is_left(cx: &mut TestAppContext) {
+    let (tab, controls, db, mut vcx) = editing(cx);
+    click(&mut vcx, "edit-add-row");
+    type_in(&mut vcx, "9");
+    press(&mut vcx, "tab");
+    type_in(&mut vcx, "zed");
+    press(&mut vcx, "enter");
+    assert!(db.calls().is_empty(), "not cell by cell: {:?}", db.calls());
+    assert_eq!(label(&mut vcx, "edit-counts"), "1 insert");
+    db.answer_row(&["9", "ZED", "default"]);
+    select(&tab, &mut vcx, 0, NAME);
+    let sent = db.statements();
+    assert!(sent.len() == 1 && sent[0].starts_with("INSERT") && sent[0].contains("'zed'"), "{sent:?}");
+    assert_eq!(shown(&controls, &mut vcx)[3], "9,ZED,default", "the server's values");
+    // Changed again, by the key the server gave it.
+    set(&controls, &mut vcx, 3, 1, "again");
+    let sent = db.statements();
+    assert!(sent.len() == 2 && sent[1].starts_with("UPDATE") && sent[1].contains("id = 9"), "{sent:?}");
+    click(&mut vcx, "edit-rollback");
+    assert_eq!(shown(&controls, &mut vcx).len(), 3, "the new row goes");
+}
+
+#[gpui_kit::test]
+fn commit_sends_the_row_still_typed_unless_it_lacks_a_value(cx: &mut TestAppContext) {
+    let (_tab, controls, db, mut vcx) = editing(cx);
+    controls.update(&mut vcx, |c, _| c.set_required_for_test(vec!["name".into()]));
+    click(&mut vcx, "edit-add-row");
+    type_in(&mut vcx, "9");
+    press(&mut vcx, "enter");
+    click(&mut vcx, "edit-commit");
+    assert!(db.calls().is_empty(), "nothing sent, nothing committed: {:?}", db.calls());
+    let words = label(&mut vcx, "edit-band-words");
+    assert!(words.contains("name has no default"), "{words}");
+    set(&controls, &mut vcx, 3, 1, "zed");
+    click(&mut vcx, "edit-commit");
+    let calls = db.calls();
+    assert!(calls.len() == 3 && calls[1].starts_with("INSERT") && calls[2] == "commit", "{calls:?}");
+}
+
+#[gpui_kit::test]
+fn a_refused_delete_is_kept_and_can_be_given_up(cx: &mut TestAppContext) {
+    let (tab, controls, db, mut vcx) = editing(cx);
+    db.fail_next("run", EditFailureKind::Refused, "ERROR: still referenced");
+    select(&tab, &mut vcx, 1, NAME);
+    press(&mut vcx, DELETE);
+    let words = label(&mut vcx, "edit-band-words");
+    assert!(words.contains("still referenced"), "{words}");
+    assert!(!found(&mut vcx, "edit-commit"));
+    click(&mut vcx, "edit-forget");
+    assert_eq!(shown(&controls, &mut vcx)[1], "2,b,x");
+    assert!(found(&mut vcx, "pick-row-1"), "no longer to be deleted");
 }

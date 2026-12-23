@@ -13,9 +13,10 @@ impl ResultsGrid {
         self.order.len()
     }
 
-    /// Every fetched row, whatever the local filter shows.
+    /// Every fetched row, whatever the local filter shows (the rows added in
+    /// edit mode are not fetched ones).
     pub fn fetched_rows(&self) -> usize {
-        self.cells.len() / self.columns.len().max(1)
+        (self.cells.len() / self.columns.len().max(1)).saturating_sub(self.added.len())
     }
 
     pub fn truncated(&self) -> bool {
@@ -72,6 +73,7 @@ impl ResultsGrid {
             return;
         }
         Arc::make_mut(&mut self.order).extend(first..last);
+        self.added_last();
         self.revision += 1;
         if let Some((col, sort)) = self.sort {
             self.apply_sort(col, sort);
@@ -107,9 +109,11 @@ impl ResultsGrid {
     pub fn replace_rows(&mut self, cells: Vec<Option<Box<str>>>, truncated: bool) {
         self.fetch = Fetch::Whole;
         self.saved = Default::default();
+        self.added = Default::default();
         self.cells = Arc::new(cells);
         self.truncated = truncated;
         self.picked.clear();
+        self.unticked = None;
         self.rebuild_order();
     }
 
@@ -165,7 +169,7 @@ impl ResultsGrid {
     }
 
     fn rebuild_order(&mut self) {
-        let total = self.fetched_rows();
+        let total = self.cells.len() / self.columns.len().max(1);
         let filters: Vec<(usize, &jnana_db::sql::Filter)> = self
             .local
             .iter()
@@ -203,6 +207,7 @@ impl ResultsGrid {
             ColumnSort::Ascending => order.sort_by(|a, b| compare_cells(at(*a), at(*b), kind)),
             ColumnSort::Descending => order.sort_by(|a, b| compare_cells(at(*b), at(*a), kind)),
         }
+        self.added_last();
     }
 
     /// The value at a view row and a data column (not counting the leading
@@ -235,9 +240,10 @@ impl ResultsGrid {
         self.current_value(data_row, col)
     }
 
-    /// The leading table columns: the row numbers.
+    /// The leading table columns: the row numbers, and in edit mode the
+    /// checkboxes.
     pub fn lead(&self) -> usize {
-        1
+        if self.edit.is_some() { 2 } else { 1 }
     }
 
     /// The data column behind a table column, `None` for a leading column.
@@ -386,8 +392,52 @@ impl ResultsGrid {
             }
             self.anchor = Some(data_row);
         } else {
-            self.picked.clear();
+            self.unticked = Some((data_row, std::mem::take(&mut self.picked)));
             self.anchor = Some(data_row);
         }
+    }
+
+    // -- Edit mode's checkboxes ----------------------------------------------
+
+    /// Whether data row `row` has a checkbox: a row that can be deleted.
+    pub(crate) fn can_tick(&self, row: usize) -> bool {
+        self.is_editing() && !self.is_new(row) && !self.is_gone(row) && self.row_mark(row).is_none_or(|m| m.delete.is_none())
+    }
+
+    /// A click on the checkbox of data row `row`. The row's own click, which
+    /// came first, cleared the others: they come back.
+    pub fn toggle_tick(&mut self, row: usize) {
+        if let Some((clicked, before)) = self.unticked.take()
+            && clicked == row
+        {
+            self.picked = before;
+        }
+        if !self.picked.remove(&row) {
+            self.picked.insert(row);
+        }
+        self.anchor = Some(row);
+    }
+
+    /// Whether every row that can be ticked is.
+    pub(super) fn all_ticked(&self) -> bool {
+        !self.picked.is_empty() && self.picked.len() >= self.order.len().saturating_sub(self.untickable())
+    }
+
+    /// The header's checkbox: every row that can be ticked, or none.
+    pub fn tick_all(&mut self, on: bool) {
+        self.unticked = None;
+        self.picked = match on {
+            true => self.order.iter().copied().filter(|r| self.can_tick(*r)).collect(),
+            false => BTreeSet::new(),
+        };
+    }
+
+    /// The data rows ticked (or picked with Shift and Ctrl/⌘).
+    pub(crate) fn ticked(&self) -> Vec<usize> {
+        self.picked.iter().copied().collect()
+    }
+
+    pub(crate) fn ticked_count(&self) -> usize {
+        self.picked.len()
     }
 }

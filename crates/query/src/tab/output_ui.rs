@@ -413,6 +413,11 @@ impl QueryTab {
                     .on_action(cx.listener(|this, _: &gpui_kit::component::input::Copy, window, cx| this.copy_cell(&CopyCell, window, cx)))
                     .on_action(cx.listener(Self::copy_row))
                     .on_action(cx.listener(Self::toggle_pin_column))
+                    // ⌘⌫ and ⌘Delete in edit mode (nothing while a cell is
+                    // typed into, and plain Delete does nothing).
+                    .on_action(cx.listener(|this, _: &jnana_ui::actions::DeleteRows, _, cx| {
+                        this.results_ui.update(cx, |c, cx| c.delete_selected(cx));
+                    }))
                     .on_action(cx.listener(|this, _: &jnana_ui::actions::FindInResults, window, cx| {
                         this.results_ui.update(cx, |c, cx| c.open_find(window, cx));
                     }))

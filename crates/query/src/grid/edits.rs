@@ -1,6 +1,7 @@
 //! What edit mode holds of the rows on show: each open change's mark over its
-//! cell, what the database had committed in the rows the transaction changed,
-//! the cells committed since (ticked), and the values typed and not yet taken.
+//! cell or row, what the database had committed in the rows the transaction
+//! changed, the cells and deletes committed since, and the values typed and
+//! not yet taken.
 //!
 //! Not here: the order statements run in and what is kept
 //! (`crate::table_query`), typing into a cell (`editing`), putting a step's
@@ -22,6 +23,24 @@ pub(crate) struct CellMark {
     pub look: EditLook,
 }
 
+/// Where a row's delete or insert stands.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum RowState {
+    /// Run in the open transaction, not committed.
+    Ran,
+    OnItsWay,
+    /// Kept, in no transaction.
+    NotRun,
+    Refused,
+}
+
+/// What is open over a whole row.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub(crate) struct RowMark {
+    pub delete: Option<RowState>,
+    pub insert: Option<RowState>,
+}
+
 /// Edit mode, while it is on. Cells are (data row, data column).
 #[derive(Debug, Default)]
 pub(super) struct GridEdits {
@@ -31,6 +50,12 @@ pub(super) struct GridEdits {
     /// The rows the open transaction changed, as they were committed.
     pub(super) before: BTreeMap<usize, Vec<Option<Box<str>>>>,
     pub(super) committed: BTreeSet<(usize, usize)>,
+    pub(super) row_marks: BTreeMap<usize, RowMark>,
+    /// Rows whose delete is committed: they stay, struck, until edit mode
+    /// ends.
+    pub(super) gone: BTreeSet<usize>,
+    /// New rows that can't be typed into (their key isn't known).
+    pub(super) frozen: BTreeSet<usize>,
     /// Typed since the last [`ResultsGrid::take_typed`].
     pub(super) typed: Vec<(usize, usize, Option<String>)>,
 }
@@ -39,6 +64,15 @@ impl ResultsGrid {
     /// Turns edit mode on with the table's key columns, or off (the app's
     /// table tab, and the boards).
     pub fn set_edit_mode(&mut self, keys: Option<Vec<usize>>) {
+        if keys.is_none()
+            && let Some(edit) = self.edit.take()
+        {
+            // Committed deletes leave, and new rows nothing was made of.
+            self.remove_rows(&edit.gone);
+            self.drop_new_rows(|_| false);
+            self.picked.clear();
+            self.unticked = None;
+        }
         self.edit = keys.map(|keys| GridEdits { keys, ..GridEdits::default() });
         self.editor = None;
         self.revision += 1;
@@ -63,6 +97,38 @@ impl ResultsGrid {
             edit.marks = marks;
             self.revision += 1;
         }
+    }
+
+    /// The rows' marks and the rows that take no typing, as the journal has
+    /// them now.
+    pub(crate) fn set_row_marks(&mut self, marks: BTreeMap<usize, RowMark>, frozen: BTreeSet<usize>) {
+        if let Some(edit) = self.edit.as_mut() {
+            self.picked.retain(|r| marks.get(r).is_none_or(|m| m.delete.is_none()));
+            edit.row_marks = marks;
+            edit.frozen = frozen;
+            self.revision += 1;
+        }
+    }
+
+    pub(crate) fn row_mark(&self, row: usize) -> Option<RowMark> {
+        self.edit.as_ref()?.row_marks.get(&row).copied()
+    }
+
+    /// Whether data row `row`'s delete is committed.
+    pub(crate) fn is_gone(&self, row: usize) -> bool {
+        self.edit.as_ref().is_some_and(|e| e.gone.contains(&row))
+    }
+
+    /// Rows with no checkbox, counted without going through the rows.
+    pub(super) fn untickable(&self) -> usize {
+        let marked = self.edit.as_ref().map_or(0, |e| e.gone.len() + e.row_marks.iter().filter(|(r, m)| m.delete.is_some() && !e.gone.contains(*r)).count());
+        marked + self.added.open()
+    }
+
+    /// Whether edit mode keeps typing out of data row `row`: it is deleted,
+    /// or its key isn't known.
+    pub(super) fn is_closed(&self, row: usize) -> bool {
+        self.edit.as_ref().is_some_and(|e| e.gone.contains(&row) || e.frozen.contains(&row) || e.row_marks.get(&row).is_some_and(|m| m.delete.is_some()))
     }
 
     pub(crate) fn mark(&self, row: usize, col: usize) -> Option<&CellMark> {
@@ -100,12 +166,18 @@ impl ResultsGrid {
         }
     }
 
-    /// The transaction committed: what the rows hold is committed, and
-    /// `cells` take their tick.
-    pub(crate) fn commit_cells(&mut self, cells: &[(usize, usize)]) {
+    /// The transaction committed: what the rows hold is committed, `cells`
+    /// take their tick, the `deleted` rows are gone and the new rows `added`
+    /// are in the table.
+    pub(crate) fn commit_cells(&mut self, cells: &[(usize, usize)], deleted: &[usize], added: &[usize]) {
+        self.commit_new_rows(added);
         if let Some(edit) = self.edit.as_mut() {
             edit.before.clear();
             edit.committed.extend(cells.iter().copied());
+            edit.gone.extend(deleted.iter().copied());
+            for row in deleted {
+                edit.row_marks.remove(row);
+            }
             self.revision += 1;
         }
     }
