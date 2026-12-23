@@ -2249,6 +2249,35 @@ mod query_results {
         assert!(max + offset <= gpui_kit::px(2.), "at the foot: {offset:?} of {max:?}");
     }
 
+    /// Activity takes the terminal's keys: ⌘↑ / ⌘↓ step through its blocks
+    /// and bring them into view.
+    #[gpui_kit::test]
+    fn activity_steps_through_its_blocks_by_keyboard_like_the_terminal(cx: &mut TestAppContext) {
+        use crate::tab::log::Key;
+        let (tab, mut vcx) = file_tab(cx);
+        vcx.update(|_, cx| jnana_terminal::init(cx));
+        let seqs: Vec<u64> = (0..40).map(|_| logged(&tab, &mut vcx)).collect();
+        tab.update_in(&mut vcx, |t, window, cx| t.show_activity(window, cx));
+        settle(&tab, &mut vcx);
+        for _ in 0..30 {
+            vcx.simulate_keystrokes("secondary-up");
+            settle(&tab, &mut vcx);
+        }
+        assert!(tab.read_with(&vcx, |t, _| t.log.selected == Some(Key::Entry(seqs[10]))), "thirty up from none");
+        let drawn = |vcx: &mut VisualTestContext, seq: u64| vcx.update(|window, _| window.try_find(SharedString::from(format!("log-{seq}-outcome"))).is_some());
+        assert!(drawn(&mut vcx, seqs[10]), "the chosen block is in view");
+        let (offset, max) = tab.read_with(&vcx, |t, _| (t.log.scroll.offset().y, t.log.scroll.max_offset().y));
+        assert!(max + offset > gpui_kit::px(2.), "scrolled away from the foot: {offset:?} of {max:?}");
+
+        for _ in 0..29 {
+            vcx.simulate_keystrokes("secondary-down");
+            settle(&tab, &mut vcx);
+        }
+        assert!(tab.read_with(&vcx, |t, _| t.log.selected == Some(Key::Entry(seqs[39]))));
+        let (offset, max) = tab.read_with(&vcx, |t, _| (t.log.scroll.offset().y, t.log.scroll.max_offset().y));
+        assert!(max + offset <= gpui_kit::px(2.), "the newest goes to the foot: {offset:?} of {max:?}");
+    }
+
     /// Switching to Activity: the newest entries and their grids are there
     /// in the first frame, and a second switch makes no grid and no colours
     /// again.

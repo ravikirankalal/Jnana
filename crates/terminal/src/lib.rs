@@ -29,7 +29,7 @@ mod warm;
 pub use jnana_db::console;
 
 use gpui_kit::{App, actions};
-use jnana_ui::actions::key_binding;
+use jnana_ui::actions::{RESULTS_CONTEXT, key_binding};
 
 pub use block::{Affected, Block, RanAs, BlockAgent, BlockName, CodeRunStep, CopyFormat, CopyPart, Line, LineKind, Mark, NameBy, RunBy, ShowAs, Table};
 pub use search::HistorySearch;
@@ -130,6 +130,12 @@ pub fn init(cx: &mut App) {
             key_binding("ctrl-c", Box::new(Interrupt), Some(context), cx),
         ]);
     }
+    // A query or table tab's Activity is a log of blocks too: the same keys
+    // step through it.
+    bindings.extend([
+        key_binding("secondary-up", Box::new(PrevBlock), Some(RESULTS_CONTEXT), cx),
+        key_binding("secondary-down", Box::new(NextBlock), Some(RESULTS_CONTEXT), cx),
+    ]);
     bindings.extend([
         key_binding("enter", Box::new(Submit), Some(PROMPT), cx),
         key_binding("shift-enter", Box::new(NewLine), Some(PROMPT), cx),

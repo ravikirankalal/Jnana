@@ -28,6 +28,8 @@ use gpui_kit::{
 use jnana_activity::OpenActivityQuery;
 use jnana_activity::groups::{self, Own};
 use jnana_db::{ActivityEntry, Engine, Origin, ResultSet, fmt};
+use jnana_terminal::block::step_selection;
+use jnana_terminal::{NextBlock, PrevBlock};
 use jnana_ui::actions::{CancelRun, CopyCell, CopyRow, FindInResults, RESULTS_CONTEXT};
 use jnana_ui::system::{AgentTrigger, LogActor, LogBlock, MarkKind, NoteTone, RowReveal, TxnEnding, WhoMark, follows, offscreen_spacers, spacer};
 use jnana_ui::{AppIcon, AppPrefs, IconButton};
@@ -192,6 +194,21 @@ impl QueryTab {
     pub(super) fn close_log_find(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         self.log.find = None;
         self.log.focus.focus(window, cx);
+        cx.notify();
+    }
+
+    /// ⌘↑ / ⌘↓: the block before or after, chosen and scrolled to as in a
+    /// terminal (from none, the newest; ⌘↓ onto the newest goes to the foot).
+    fn step_log_block(&mut self, up: bool, cx: &mut Context<Self>) {
+        let at = self.log.selected.as_ref().and_then(|chosen| self.log.items.iter().position(|(key, _)| key == chosen));
+        let Some(ix) = step_selection(at, self.log.items.len(), up) else { return };
+        self.log.selected = Some(self.log.items[ix].0.clone());
+        if !up && ix + 1 == self.log.items.len() {
+            self.log.scroll.scroll_to_bottom();
+        } else {
+            self.log.aimed = true;
+            self.log.scroll.scroll_to_item(ix);
+        }
         cx.notify();
     }
 
@@ -691,6 +708,8 @@ impl QueryTab {
             // The menu bar's Edit › Copy (phase 30), grey with nothing chosen.
             .when(self.log.selected.is_some(), |d| d.on_action(cx.listener(|this, _: &gpui_kit::component::input::Copy, _, cx| this.copy_log_statement(cx))))
             .on_action(cx.listener(|this, _: &CopyRow, _, cx| this.copy_log_statement(cx)))
+            .on_action(cx.listener(|this, _: &PrevBlock, _, cx| this.step_log_block(true, cx)))
+            .on_action(cx.listener(|this, _: &NextBlock, _, cx| this.step_log_block(false, cx)))
             .on_action(cx.listener(|this, _: &FindInResults, window, cx| this.open_log_find(window, cx)))
             .on_action(cx.listener(|this, action: &CancelRun, window, cx| {
                 if this.log.find.is_some() {
