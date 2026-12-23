@@ -61,7 +61,7 @@ pub use suggest::{
 pub use tab_line::{ACTIVE_TAB_LINE, ACTIVE_TAB_LINE_ID, BAR_CHEVRON, BAR_ICON, TAB_CLOSE_ICON, TAB_HEIGHT, TITLE_BAR_HEIGHT, TAB_ICON, TAB_INSET, TAB_LABEL_SIZE, TAB_STATE_SLOT, TabKind, TabMenuEntry,
     active_tab_line_color, bar_chevron_button, bar_icon_button, tab_close_button, tab_kind_icon, tab_label, tab_line_env_color, tab_overflow_menu, tab_prefix, tab_state_slot, tab_suffix, tab_title_mark,
 };
-pub use theme::{NOTIFICATION_BOTTOM, apply_theme_mode, environment_color};
+pub use theme::{NOTIFICATION_BOTTOM, apply_theme_mode, environment_color, theme_file};
 
 /// The height of every header row that sits beside a tab bar: the kit's
 /// default tab bar is a fixed 32px (independent of the text size), so rows

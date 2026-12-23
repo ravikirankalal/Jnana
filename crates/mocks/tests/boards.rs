@@ -38,6 +38,7 @@ mod boards {
         AnyWindowHandle, AppContext as _, Bounds, Context, HeadlessAppContext, IntoElement, ParentElement as _, Render, Styled as _, Window,
         WindowBounds, WindowOptions, div, px, size,
     };
+    use jnana_mocks::palettes::{PALETTE_BOARD, PALETTES, show_palette};
     use jnana_mocks::{Board, boards, frame};
 
     /// GPUI's test window draws at 2x.
@@ -93,10 +94,13 @@ mod boards {
                 continue;
             }
             // Dark first: the user reviews dark first.
-            for theme in [ThemeMode::Dark, ThemeMode::Light] {
-                let label = format!("{} ({})", board.id, theme_name(theme));
+            // The palette board is also drawn in each candidate light palette.
+            let candidates = if board.id == PALETTE_BOARD { PALETTES.len() } else { 1 };
+            let light = (0..candidates).map(|palette| (ThemeMode::Light, palette));
+            for (theme, palette) in std::iter::once((ThemeMode::Dark, 0)).chain(light) {
+                let label = format!("{} ({}, {})", board.id, theme_name(theme), PALETTES[palette].name);
                 let started = Instant::now();
-                match std::panic::catch_unwind(AssertUnwindSafe(|| render(board, theme, &out))) {
+                match std::panic::catch_unwind(AssertUnwindSafe(|| render(board, theme, palette, &out))) {
                     Ok(file) => {
                         written += 1;
                         println!("ok    {label:<32} {:>5} ms  {file}", started.elapsed().as_millis());
@@ -145,7 +149,7 @@ mod boards {
     }
 
     /// Draws `board` in `theme` and writes its PNG. The file's name.
-    fn render(board: &'static Board, theme: ThemeMode, out: &Path) -> String {
+    fn render(board: &'static Board, theme: ThemeMode, palette: usize, out: &Path) -> String {
         let mut cx = HeadlessAppContext::with_platform(
             gpui_kit::platform::current_platform(true).text_system(),
             Arc::new(jnana_ui::JnanaAssets),
@@ -157,6 +161,9 @@ mod boards {
             jnana_ui::init(cx);
             cx.set_reduce_motion(true);
             Theme::change(theme, None, cx);
+            if palette != 0 {
+                show_palette(palette, cx);
+            }
         });
         let (w, h) = board.size;
         // The kit's open_window gives the window and its root view; the view
@@ -179,7 +186,8 @@ mod boards {
         let image = cx.capture_screenshot(window).expect("the offscreen renderer drew the frame");
         assert_eq!(image.dimensions(), ((w * SCALE) as u32, (h * SCALE) as u32), "{}: captured at the frame's size and scale", board.id);
         assert_not_blank(board.id, &image);
-        let file = format!("mock-{}-{}.png", board.id, theme_name(theme));
+        let suffix = ["", "-a", "-b"][palette];
+        let file = format!("mock-{}-{}{suffix}.png", board.id, theme_name(theme));
         image.save(out.join(&file)).unwrap_or_else(|e| panic!("write {file}: {e}"));
         file
     }

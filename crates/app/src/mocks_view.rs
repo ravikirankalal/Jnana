@@ -2,7 +2,8 @@
 //! tool, debug builds only; palette: Show mocks). The list on the left
 //! (phase, title), the selected board on the right with its note and entry
 //! points, and a Dark/Light switch. The switch changes the app's theme
-//! while the window is open; closing it puts the user's own back.
+//! while the window is open; closing it puts the user's own back. The light
+//! theme board also has a palette switch, which lasts while it is shown.
 
 use gpui_kit::component::button::{Button, ButtonVariants as _};
 use gpui_kit::component::{ActiveTheme as _, Selectable as _, Sizable as _, Theme, ThemeMode, h_flex, v_flex};
@@ -10,8 +11,10 @@ use gpui_kit::{
     App, AppContext as _, Bounds, Context, FontWeight, InteractiveElement as _, IntoElement, ParentElement as _, Render, SharedString,
     StatefulInteractiveElement as _, Styled as _, Window, WindowBounds, WindowOptions, div, px, size,
 };
+use jnana_mocks::palettes::{PALETTE_BOARD, PALETTES, show_palette};
 use jnana_mocks::{Board, boards, frame};
 use jnana_ui::AppPrefs;
+use jnana_ui::system::SegmentedChoice;
 
 /// Opens the Mocks window on the first board.
 pub fn open(cx: &mut App) {
@@ -27,13 +30,26 @@ pub fn open(cx: &mut App) {
 pub struct MocksView {
     selected: usize,
     dark: bool,
+    /// The light palette on the app (0: the shipped one).
+    palette: usize,
 }
 
 impl MocksView {
     fn new(cx: &mut Context<Self>) -> Self {
         // The user's own theme back when the window goes.
-        cx.on_release(|_, cx| jnana_ui::apply_theme_mode(AppPrefs::global(cx).prefs().theme, None, cx)).detach();
-        Self { selected: 0, dark: cx.theme().is_dark() }
+        cx.on_release(|_, cx| {
+            show_palette(0, cx);
+            jnana_ui::apply_theme_mode(AppPrefs::global(cx).prefs().theme, None, cx);
+        })
+        .detach();
+        Self { selected: 0, dark: cx.theme().is_dark(), palette: 0 }
+    }
+
+    /// Puts light palette `index` on the app, in the light theme.
+    fn set_palette(&mut self, index: usize, window: &mut Window, cx: &mut Context<Self>) {
+        self.palette = index;
+        show_palette(index, cx);
+        self.set_dark(false, window, cx);
     }
 
     fn set_dark(&mut self, dark: bool, window: &mut Window, cx: &mut Context<Self>) {
@@ -62,6 +78,10 @@ impl Render for MocksView {
                     .selected(i == self.selected)
                     .label(format!("{} · {}", b.phase, b.title))
                     .on_click(cx.listener(move |this, _, _, cx| {
+                        if this.palette != 0 {
+                            this.palette = 0;
+                            show_palette(0, cx);
+                        }
                         this.selected = i;
                         cx.notify();
                     })),
@@ -84,6 +104,13 @@ impl Render for MocksView {
                         .child(plain("mocks-title", b.title).font_weight(FontWeight::SEMIBOLD))
                         .child(plain("mocks-phase", format!("phase {} · {}", b.phase, b.id)).text_xs().text_color(theme.muted_foreground))
                         .child(div().flex_1())
+                        .children((b.id == PALETTE_BOARD).then(|| {
+                            let weak = cx.weak_entity();
+                            let choice = SegmentedChoice::new("mocks-palette", self.palette, move |index, window, cx| {
+                                weak.update(cx, |this, cx| this.set_palette(index, window, cx)).ok();
+                            });
+                            PALETTES.iter().fold(choice, |choice, p| choice.option(p.name))
+                        }))
                         .child(
                             Button::new("mocks-theme")
                                 .outline()
@@ -103,6 +130,6 @@ impl Render for MocksView {
             .bg(theme.background)
             .text_color(theme.foreground)
             .child(list)
-            .child(div().id("mocks-board").flex_1().h_full().overflow_y_scroll().p_4().children(detail))
+            .child(div().id("mocks-board").flex_1().h_full().overflow_scroll().p_4().children(detail))
     }
 }

@@ -7,6 +7,11 @@ use crate::AppPrefs;
 
 const THEMES: &str = include_str!("themes/jnana.json");
 
+/// The shipped themes' file, for the board that tries other light colours.
+pub fn theme_file() -> &'static str {
+    THEMES
+}
+
 /// Bottom toasts' gap from the window's edge: the kit's 16px plus the
 /// status bar's 32px (QA D-H).
 pub const NOTIFICATION_BOTTOM: gpui_kit::Pixels = gpui_kit::px(48.);
