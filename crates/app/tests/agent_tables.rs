@@ -123,7 +123,8 @@ fn an_allowed_edit_runs_and_the_agent_commits_it(cx: &mut TestAppContext) {
     ui.click(cx, "table-agent-card-allow");
     let out = finish(&ui, cx, task);
     assert_eq!((out["status"].as_str(), &out["changes"][0]["before"], &out["changes"][0]["after"]), (Some("ran"), &json!({ "name": "a" }), &json!({ "name": "x" })), "{out}");
-    assert_eq!(out["transaction"], json!({ "open": true, "changes": { "you": 1 }, "waits_for_user": false, "next": "table_commit" }), "{out}");
+    let txn = &out["transaction"];
+    assert_eq!((&txn["status"], &txn["changes"], &txn["waits_for_user"], &txn["next"]), (&json!("open"), &json!({ "you": 1 }), &json!(false), &json!("table_commit")), "{out}");
     let out = call(&ui, cx, &tab, "table_commit", json!({ "reason": "Keep it" }));
     assert_eq!(out["status"], "committed", "{out}");
     let calls = db.calls();
@@ -353,10 +354,34 @@ fn a_call_adds_and_deletes_rows_under_one_card(cx: &mut TestAppContext) {
     assert_eq!(changes[0]["before"], json!({ "id": "2", "name": "b" }), "{out}");
     assert!(changes[1]["added"].as_str().is_some_and(|n| n.starts_with("new")), "{out}");
     assert_eq!(changes[0]["id"], changes[1]["id"], "one action: {out}");
+    // The agent takes its own change back, run as it has.
     let id = changes[0]["id"].clone();
-    let out = call(&ui, cx, &tab, "table_edit", json!({ "undo": [id], "reason": "Take it back" }));
+    let out = call(&ui, cx, &tab, "table_edit", json!({ "undo": [id.clone()], "reason": "Take it back" }));
+    assert_eq!((out["status"].as_str(), &out["undid"]), (Some("ran"), &json!([id])), "{out}");
+    assert_eq!(out["transaction"], json!({ "open": false }), "{out}");
+}
+
+/// Once the user has a change of their own in the transaction it is theirs:
+/// the agent undoes and commits nothing in it.
+#[gpui_kit::test]
+fn an_agent_undoes_nothing_beside_the_users_changes(cx: &mut TestAppContext) {
+    let ui = boot(cx);
+    let (tab, db) = setup(&ui, cx);
+    call(&ui, cx, &tab, "table_read", json!({}));
+    let task = asked(&ui, cx, &tab, "x");
+    db.answer_row(&["1", "x"]);
+    ui.click(cx, "table-agent-card-allow");
+    let id = finish(&ui, cx, task)["changes"][0]["id"].clone();
+    let controls = tab.read_with(cx, |t, _| t.results_controls().clone());
+    ui.act(cx, |_, cx| controls.update(cx, |c, cx| c.set_cell_for_test(1, 1, "mine", cx)));
+    cx.run_until_parked();
+    let sent = db.calls().len();
+    call(&ui, cx, &tab, "table_read", json!({}));
+    let out = call(&ui, cx, &tab, "table_edit", json!({ "undo": [id], "reason": "r" }));
     assert_eq!(out["status"], "not_run", "{out}");
-    assert!(out["message"].as_str().is_some_and(|m| m.contains("table_rollback")), "{out}");
+    let out = call(&ui, cx, &tab, "table_commit", json!({ "reason": "r" }));
+    assert_eq!((out["status"].as_str(), out["waits_for_user"].as_bool()), (Some("not_run"), Some(true)), "{out}");
+    assert_eq!(db.calls().len(), sent, "nothing more was sent: {:?}", db.calls());
 }
 
 /// One row that can't be changed refuses the whole call: nothing is set.

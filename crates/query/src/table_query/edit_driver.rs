@@ -356,6 +356,7 @@ impl ResultsControls {
         let (Some(open), Some(db)) = (self.edits.txn, self.edits.db.clone()) else { return };
         self.edits.busy = true;
         self.gone(cx);
+        self.note_end("rolled_back", super::agent::EndedBy::Jnana, Some("undone"), 0);
         let by = EditBy::from(Some(self.tab.entity_id().as_u64()));
         cx.spawn(async move |this, cx| {
             _ = call(&db, db.roll_back(open.id, by), cx).await;
@@ -469,6 +470,12 @@ impl ResultsControls {
         // Only the statement the server named: never a guessed row.
         let refused = failure.change.and_then(|i| self.edits.sent.get(i)).and_then(|sent| self.row_words(sent, cx));
         self.edits.refused = refused;
+        let at = failure.change.and_then(|i| self.edits.sent.get(i)).map(|sent| match sent {
+            Sent::Update { row, values } => ("update", Some(*row), values.first().map(|(c, _)| *c).filter(|_| values.len() == 1), values.first().and_then(|(_, v)| v.clone()).filter(|_| values.len() == 1)),
+            Sent::Delete { row } => ("delete", Some(*row), None, None),
+            Sent::Insert { .. } => ("insert", None, None, None),
+        });
+        self.note_refused(at, cx);
         let kind = failure.kind;
         let nothing_sent = kind == EditFailureKind::NotRun;
         let rows = self.open_rows_changed();

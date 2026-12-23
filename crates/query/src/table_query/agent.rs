@@ -54,8 +54,23 @@ pub(super) struct AgentWork {
     /// Who the COMMIT or ROLLBACK on its way is for: (session, name), or
     /// `None` for the user.
     pub(super) end_actor: Option<(String, String)>,
-    /// How the last transaction of this tab ended.
+    /// How the last transaction of this tab ended, and how many have.
     last_end: Option<LastEnd>,
+    ends: u64,
+    /// The change the last failed step stopped at, when the server said.
+    refused_change: Option<RefusedChange>,
+}
+
+/// The change a failed step stopped at.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct RefusedChange {
+    /// "update", "delete" or "insert".
+    pub kind: &'static str,
+    /// Its shown row, when it is shown.
+    pub row: Option<usize>,
+    pub key: Vec<(String, Option<String>)>,
+    pub column: Option<String>,
+    pub value: Option<String>,
 }
 
 /// What a call's line over the grid says. A committed call's stays until the
@@ -238,6 +253,8 @@ pub struct PendingChange {
     pub by: Option<String>,
     /// The agent's session, which is what owns it.
     pub session: Option<String>,
+    /// The action that made it (the latest, for a cell): `undo` takes `c3`.
+    pub id: u32,
     /// The number of the added row it is about (`new3`).
     pub new_row: Option<usize>,
 }
@@ -431,6 +448,7 @@ impl ResultsControls {
                                 state,
                                 by: by.clone(),
                                 session: session.clone(),
+                                id: action.id,
                                 new_row: g.new_row_id(row).filter(|_| g.is_new(row)),
                             },
                         )
@@ -442,7 +460,7 @@ impl ResultsControls {
                         let beside = matches!(at, Target::New(_)).then_some(usize::MAX);
                         (
                             (*at, beside),
-                            PendingChange { kind: "delete", row: g.view_row(row), key: key(row), column: None, old: None, new: None, state, by: by.clone(), session: session.clone(), new_row: g.new_row_id(row).filter(|_| g.is_new(row)) },
+                            PendingChange { kind: "delete", row: g.view_row(row), key: key(row), column: None, old: None, new: None, state, by: by.clone(), session: session.clone(), id: action.id, new_row: g.new_row_id(row).filter(|_| g.is_new(row)) },
                         )
                     }
                     Change::Insert { new_id } => {
@@ -461,6 +479,7 @@ impl ResultsControls {
                                 state,
                                 by: by.clone(),
                                 session: session.clone(),
+                                id: action.id,
                                 new_row: Some(*new_id),
                             },
                         )
@@ -486,7 +505,51 @@ impl ResultsControls {
     /// transaction, one still being typed included (kept, unrun values hold
     /// no transaction).
     pub fn agent_must_wait(&self, session: &str) -> bool {
-        self.edits.journal.actions().iter().any(|a| !matches!(a.state, ActionState::NotRun | ActionState::Failed) && owner(a) != Some(session))
+        self.edits.journal.users_hand()
+            || self.edits.journal.actions().iter().any(|a| !matches!(a.state, ActionState::NotRun | ActionState::Failed) && owner(a) != Some(session))
+    }
+
+    /// Whether the user has undone something in the open transaction, which
+    /// makes it theirs too.
+    pub fn agent_users_hand(&self) -> bool {
+        self.edits.journal.users_hand()
+    }
+
+    /// How long until the open transaction is rolled back if left idle.
+    pub fn agent_rollback_in(&self, cx: &App) -> Option<std::time::Duration> {
+        let key = self.edits.txn.as_ref()?.key?;
+        crate::txn::Transactions::try_global(cx)?.read(cx).open(key)?.remaining(std::time::Instant::now())
+    }
+
+    /// The change the server refused, when it named one.
+    pub fn agent_refused_change(&self) -> Option<&RefusedChange> {
+        self.edits.agent.refused_change.as_ref()
+    }
+
+    /// Which change a failed step stopped at: its kind, data row, data column
+    /// and value.
+    pub(super) fn note_refused(&mut self, change: Option<(&'static str, Option<usize>, Option<usize>, Option<String>)>, cx: &App) {
+        self.edits.agent.refused_change = change.and_then(|(kind, row, column, value)| {
+            let g = self.edits.grid.as_ref()?.read(cx).delegate();
+            let key = row.map(|row| {
+                g.key_columns()
+                    .iter()
+                    .map(|&k| (g.column_name(k).unwrap_or_default().to_string(), g.committed_value(row, k).or_else(|| g.current_value(row, k))))
+                    .collect()
+            });
+            Some(RefusedChange {
+                kind,
+                row: row.and_then(|row| g.view_row(row)),
+                key: key.unwrap_or_default(),
+                column: column.and_then(|c| g.column_name(c).map(str::to_string)),
+                value,
+            })
+        });
+    }
+
+    /// How many transactions of this tab have ended.
+    pub fn agent_ends(&self) -> u64 {
+        self.edits.agent.ends
     }
 
     /// Whether `session`'s write must wait for the user: their changes (or
@@ -535,7 +598,7 @@ impl ResultsControls {
 
     /// Whether every uncommitted change in the tab is `session`'s.
     pub fn agent_owns_all(&self, session: &str) -> bool {
-        !self.edits.journal.is_empty() && self.edits.journal.actions().iter().all(|a| owner(a) == Some(session))
+        !self.edits.journal.users_hand() && !self.edits.journal.is_empty() && self.edits.journal.actions().iter().all(|a| owner(a) == Some(session))
     }
 
     /// Commits (or rolls back) the transaction of `session`'s own changes;
@@ -690,6 +753,7 @@ impl ResultsControls {
     pub(super) fn note_end(&mut self, end: &'static str, by: EndedBy, cause: Option<&'static str>, rows: usize) {
         let at = chrono::Local::now().format("%H:%M").to_string();
         self.edits.agent.last_end = Some(LastEnd { end, by, cause, at, rows });
+        self.edits.agent.ends += 1;
         // Told before the journal lets go of them: what had run is written.
         if end == "committed" {
             let ran: Vec<u32> = self.edits.journal.actions().iter().filter(|a| a.state == ActionState::Ran).map(|a| a.id).collect();

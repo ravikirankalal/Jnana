@@ -12,10 +12,10 @@ use gpui_kit::{App, Context, Window};
 use jnana_db::AgentNote;
 use jnana_ui::system::DiffKind;
 
-use super::{AgentRunRefused, CardRow, named, not_null_error};
+use super::{AgentOutcome, AgentRunRefused, CardRow, named, not_null_error, why};
 use crate::grid::ResultsGrid;
 use crate::table_query::edit_rows::target_of;
-use crate::table_query::journal::{Author, Change, NewRow, Target};
+use crate::table_query::journal::{ActionState, Author, Change, NewRow, Target};
 use crate::table_query::{EditAvailability, ResultsControls, TableMeta};
 
 /// One cell an agent sets: a view row (0-based, as `agent_rows` numbers
@@ -118,8 +118,14 @@ impl ResultsControls {
         }
         let grid = self.grid().ok_or_else(|| refused("the tab shows no rows yet"))?;
         let g = grid.read(cx).delegate();
-        if g.is_typing() {
-            return Err(theirs_stand("the user is typing in this table"));
+        // The very cell, or row, the user is typing in: refused. Typing
+        // elsewhere only makes the call wait ([`Self::agent_blocked`]).
+        if let Some((typing_row, typing_col)) = g.typing_cell() {
+            let on = |row: usize| g.data_row(row) == Some(typing_row);
+            let cell = edit.cells.iter().any(|c| on(c.row) && g.columns().get(typing_col).is_some_and(|t| t.name.eq_ignore_ascii_case(&c.column)));
+            if cell || edit.delete.iter().any(|&row| on(row)) {
+                return Err(theirs_stand("the user is typing there now: tell them, rather than trying again"));
+            }
         }
         if self.edits.journal.stop().is_some() {
             return Err(theirs_stand("changes are kept and not run in this tab; the user runs or forgets them first"));
@@ -371,12 +377,28 @@ impl ResultsControls {
         AgentAdded { id, row: data_row.and_then(|row| g.view_row(row)), key, values }
     }
 
-    /// Takes back the agent `session`'s own changes `ids`, all or none. Only
-    /// a change that hasn't run can be: one step of an open transaction can't
-    /// be undone by itself.
-    pub fn agent_undo(&mut self, ids: &[u32], session: &str, cx: &mut Context<Self>) -> Result<(), String> {
+    /// Takes back the agent `session`'s own changes `ids`, all or none: one
+    /// not run is dropped, one that ran is rolled back to its savepoint and
+    /// the later ones run again. The answer comes by
+    /// [`Self::agent_undo_outcome`]; `Ok` holds the agent's changes as they
+    /// were before.
+    pub fn agent_undo(&mut self, ids: &[u32], by: AgentNote, session: &str, cx: &mut Context<Self>) -> Result<Vec<u32>, String> {
+        // Taking back closes the open cell, which would send what the user is
+        // typing.
+        if self.agent_user_typing(cx) {
+            return Err("the user is typing in this table".into());
+        }
+        if self.edits.journal.stop().is_some() {
+            return Err("changes are kept and not run in this tab; the user runs or forgets them first".into());
+        }
+        if self.edits.journal.is_committing() {
+            return Err("a COMMIT is under way".into());
+        }
+        let actions = self.edits.journal.actions();
+        let ran = |state: ActionState| matches!(state, ActionState::Running | ActionState::Ran);
+        let users = self.edits.journal.users_hand() || actions.iter().any(|a| a.by.is_none() && ran(a.state));
         for &id in ids {
-            let Some(action) = self.edits.journal.actions().iter().find(|a| a.id == id) else {
+            let Some(action) = actions.iter().find(|a| a.id == id) else {
                 return Err(format!("c{id} is not an uncommitted change in this tab"));
             };
             match action.by.as_ref() {
@@ -384,19 +406,53 @@ impl ResultsControls {
                 Some(by) => return Err(format!("c{id} is {}'s change, not yours", named(&by.note))),
                 None => return Err(format!("c{id} is the user's change, not yours")),
             }
-            if matches!(action.state, crate::table_query::journal::ActionState::Ran | crate::table_query::journal::ActionState::Running) {
-                return Err(format!(
-                    "c{id} has run in the open transaction, and Jnana can't undo one step yet. Set old values back with cells, delete a row you added, or table_rollback takes back all of your changes"
-                ));
+            if self.edits.journal.built_on_by_others(id) {
+                return Err(format!("someone else has since changed what c{id} made, so it can't be taken back alone"));
+            }
+            if users && ran(action.state) {
+                return Err(format!("the user has changes of their own in this transaction, so it is theirs: c{id} stays until they Commit, Roll back or Undo it"));
             }
         }
-        for &id in ids {
-            self.edits.journal.drop_unrun(id);
+        let before: Vec<u32> = actions.iter().filter(|a| a.by.as_ref().is_some_and(|b| b.session == session)).map(|a| a.id).collect();
+        // Oldest first: what was asked for after it is not run again.
+        let mut ordered = ids.to_vec();
+        ordered.sort_unstable();
+        for id in ordered {
+            if !self.undo_action(id, Some(by.clone()), cx) && self.edits.journal.actions().iter().any(|a| a.id == id) {
+                return Err(format!("c{id} could not be taken back"));
+            }
         }
-        self.drop_unjournaled_rows(cx);
-        self.drive(cx);
-        self.tab_changed(cx);
         cx.notify();
-        Ok(())
+        Ok(before)
+    }
+
+    /// Where the undo of `ids` stands; `before` as [`Self::agent_undo`] gave.
+    pub fn agent_undo_outcome(&self, ids: &[u32], before: &[u32]) -> AgentOutcome {
+        let journal = &self.edits.journal;
+        let failed = |stop: &crate::table_query::journal::Stop| AgentOutcome::Failed { why: why(stop.cause), words: stop.words.clone(), refused: self.edits.refused.clone() };
+        if let Some(stop) = before.iter().find_map(|&id| journal.dropped(id)) {
+            return failed(stop);
+        }
+        if self.edits.busy || journal.actions().iter().any(|a| matches!(a.state, ActionState::Waiting | ActionState::Running)) {
+            return AgentOutcome::Sending;
+        }
+        if let Some(stop) = journal.stop() {
+            return failed(stop);
+        }
+        if journal.actions().iter().any(|a| ids.contains(&a.id)) {
+            return AgentOutcome::Failed { why: "not_sent", words: "the undo was not sent".into(), refused: None };
+        }
+        AgentOutcome::Done
+    }
+
+    /// The agent's changes among `before` that are no longer in the tab.
+    pub fn agent_gone(&self, before: &[u32]) -> Vec<u32> {
+        before.iter().copied().filter(|&id| !self.edits.journal.actions().iter().any(|a| a.id == id)).collect()
+    }
+
+    /// The user's Stop while `session`'s changes run again after an undo.
+    pub fn agent_user_stop_replay(&mut self, session: &str, cx: &mut Context<Self>) -> bool {
+        let running = self.edits.journal.actions().iter().any(|a| a.state == ActionState::Running && a.by.as_ref().is_some_and(|b| b.session == session));
+        running && self.stop_running_edit(cx)
     }
 }

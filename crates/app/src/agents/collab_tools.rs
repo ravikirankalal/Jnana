@@ -417,8 +417,13 @@ fn list_tabs(client: ClientId, args: &Value, target: &Target, cx: &mut AsyncApp)
         tables.retain(|f| f.read(cx).is_table_tab());
         for tab in tables {
             let state = super::table_tools::state_json(client, &tab, cx);
+            let transaction = super::table_tools::listed_transaction(client, &tab, cx);
             if let Some(entry) = files.iter_mut().find(|f| f["id"] == json!(tab.entity_id().as_u64())) {
                 entry["tab_state"] = state;
+                // Its grid's edits, with whose they are.
+                if let Some(transaction) = transaction {
+                    entry["transaction"] = transaction;
+                }
             }
         }
         // Board AN: every tab is listed (no agent mode hides any).

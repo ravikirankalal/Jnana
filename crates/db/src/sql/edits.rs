@@ -1,13 +1,14 @@
 //! Grid edits as a plan: one UPDATE, DELETE or INSERT per changed row, each
 //! a [`BoundStatement`] with the engine's placeholders and its values sent
-//! separately (decision D6 reversed for edits, phase 4 step 6.2). The plan the
-//! Review dialog shows is the one that runs; its literal form
+//! separately (decision D6 reversed for edits, phase 4 step 6.2). Each change of
+//! the grid is a plan of its own, run as it is made; its literal form
 //! ([`EditPlan::literal_script`]) is for copying only. Also the one SELECT
 //! that reads the saved rows back by their keys ([`EditPlan::read_back`]);
 //! on PostgreSQL an INSERT that leaves a key to the server returns it
-//! (`RETURNING`), shown in Review like the rest.
+//! (`RETURNING`), listed in Activity like the rest.
 //!
-//! Not here: running the plan and the read (`crate::user::transactions`).
+//! Not here: running the plan and the read (`crate::user`: `edit_txn`,
+//! `transactions`).
 
 use super::TableRef;
 use crate::bind::{Bind, BindError, BoundStatement};

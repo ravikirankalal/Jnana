@@ -69,6 +69,8 @@ pub enum TabChange {
     /// ROLLBACK.
     /// `of`: the sessions of the agents whose changes were in it.
     Ended { deleted_rows: bool, of: Vec<String> },
+    /// An added row left the grid, undone.
+    RowsRemoved,
     Failed,
     EditModeOff,
     Done,
@@ -96,12 +98,12 @@ impl Call<'_> {
         match *self {
             Call::Read => false,
             Call::Query => matches!(change, Query(_)),
-            Call::End => matches!(change, Cell { .. } | Row { .. } | Committed { .. } | RolledBack | Ended { .. } | Failed),
+            Call::End => matches!(change, Cell { .. } | Row { .. } | RowsRemoved | Committed { .. } | RolledBack | Ended { .. } | Failed),
             Call::Edit { keys, by_number } | Call::Mark { keys, by_number } => {
                 let edit = matches!(self, Call::Edit { .. });
                 match change {
                     Cell { key, .. } | Row { key, .. } => keys.contains(key),
-                    Query(_) | Committed { deleted_rows: true } | Ended { deleted_rows: true, .. } | Done => by_number,
+                    Query(_) | Committed { deleted_rows: true } | Ended { deleted_rows: true, .. } | RowsRemoved | Done => by_number,
                     // What it believes is written isn't.
                     RolledBack | Ended { deleted_rows: false, .. } | Failed | EditModeOff | Reconnected => edit,
                     Committed { deleted_rows: false } => false,
@@ -193,6 +195,7 @@ fn words(who: &Who, me: &str, change: &TabChange) -> String {
         TabChange::Committed { .. } => format!("{who} committed"),
         TabChange::RolledBack => format!("{who} rolled back"),
         TabChange::Ended { .. } => "the transaction ended (committed or rolled back)".into(),
+        TabChange::RowsRemoved => "an added row was taken back".into(),
         TabChange::Failed => "a change failed and everything was rolled back".into(),
         TabChange::EditModeOff => "edit mode was turned off".into(),
         TabChange::Done => "edit mode ended".into(),
@@ -208,10 +211,16 @@ pub struct Snapshot {
     /// The table query's filters, sort and limit, as text.
     pub query: [String; 3],
     pub editing: bool,
+    /// How many transactions of the tab have ended.
+    pub ends: u64,
+    /// Committed deletes still shown, struck: leaving edit mode takes them
+    /// out, which moves the row numbers.
+    pub struck: usize,
 }
 
 /// What differs from `before` to `after`, and who did it. A change that is
-/// gone is told as `by_gone`'s: the tab doesn't say who ended it.
+/// gone with the transaction's end, or else by an undo, is told as
+/// `by_gone`'s: the tab doesn't say who.
 pub fn changed(before: &Snapshot, after: &Snapshot, by_gone: &Who) -> Vec<(Who, TabChange)> {
     let mut out = Vec::new();
     let place = |c: &(Waiting, Option<String>, Option<String>)| (c.0.kind, c.0.key.clone(), c.0.row, c.1.clone());
@@ -228,7 +237,15 @@ pub fn changed(before: &Snapshot, after: &Snapshot, by_gone: &Who) -> Vec<(Who, 
         out.push((w.by.clone(), change));
     }
     let gone: Vec<_> = before.changes.iter().filter(|was| !after.changes.iter().any(|now| place(was) == place(now))).collect();
-    if !gone.is_empty() {
+    if !gone.is_empty() && before.ends == after.ends {
+        for (w, ..) in &gone {
+            out.push((by_gone.clone(), TabChange::Row { key: w.key.clone(), event: RowEvent::Undone }));
+        }
+        // An added row taken back moves the numbers.
+        if gone.iter().any(|c| c.0.kind == "insert") {
+            out.push((by_gone.clone(), TabChange::RowsRemoved));
+        }
+    } else if !gone.is_empty() {
         let deleted_rows = gone.iter().any(|c| c.0.kind == "delete");
         let of = gone.iter().filter_map(|c| match &c.0.by {
             Who::Agent { session, .. } => Some(session.clone()),
@@ -243,6 +260,9 @@ pub fn changed(before: &Snapshot, after: &Snapshot, by_gone: &Who) -> Vec<(Who, 
     }
     if before.editing && !after.editing {
         out.push((Who::User, TabChange::EditModeOff));
+        if before.struck > 0 {
+            out.push((Who::User, TabChange::Done));
+        }
     }
     out
 }
@@ -422,6 +442,27 @@ mod tests {
         let mut v = Versions::default();
         assert!(v.check("s", Call::End, None).is_err());
         assert!(v.check("s", Call::End, None).is_ok());
+    }
+
+    /// A change gone while the transaction goes on was undone; a row taken
+    /// back, or struck rows leaving at Done, move the numbers.
+    #[test]
+    fn an_undo_is_told_as_one_and_moved_rows_stop_numbers() {
+        let insert = (Waiting { kind: "insert", row: Some(2), key: Vec::new(), by: bot("s") }, None, None);
+        let held = |changes, ends, editing, struck| Snapshot { changes, ends, editing, struck, ..Default::default() };
+        let undone = changed(&held(vec![insert.clone()], 0, true, 0), &held(Vec::new(), 0, true, 0), &Who::User);
+        assert!(undone.iter().any(|(_, c)| *c == TabChange::RowsRemoved), "{undone:?}");
+        assert!(!undone.iter().any(|(_, c)| matches!(c, TabChange::Ended { .. })), "{undone:?}");
+        let ended = changed(&held(vec![insert], 0, true, 0), &held(Vec::new(), 1, true, 0), &Who::User);
+        assert!(ended.iter().any(|(_, c)| matches!(c, TabChange::Ended { .. })), "{ended:?}");
+        let done = changed(&held(Vec::new(), 1, true, 1), &held(Vec::new(), 1, false, 0), &Who::User);
+        let mut v = Versions::default();
+        v.told("s");
+        for (who, change) in done {
+            v.record(who, change);
+        }
+        let keys = [key("5")];
+        assert!(v.check("s", Call::Mark { keys: &keys, by_number: true }, None).is_err());
     }
 
     #[test]

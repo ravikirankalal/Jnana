@@ -55,8 +55,9 @@ impl Host for BridgeHost {
 }
 
 /// Tools whose call waits for the user (a Run it card, a handed-over
-/// statement, a Commit): in code they wait as long as the run may.
-const WAITING_TOOLS: [&str; 5] = ["run", "run_file", "ask_to_run", "wait_transaction", "delete_file"];
+/// statement, a Commit, a table tab's card): in code they wait as long as the
+/// run may.
+const WAITING_TOOLS: [&str; 6] = ["run", "run_file", "ask_to_run", "wait_transaction", "delete_file", "table_edit"];
 
 /// Refusals counted as `refused` (the connection's safety said no).
 const REFUSED: [Code; 8] =

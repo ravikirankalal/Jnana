@@ -113,8 +113,6 @@ impl ResultsControls {
     /// False, doing nothing, for an unknown action and while a Commit is under
     /// way; for an agent also when someone else has changed what the action
     /// made, or the user has run changes of their own in the transaction.
-    // TODO: no caller until the agents' `undo` lands (table_query::agent).
-    #[allow(dead_code)]
     pub(crate) fn undo_action(&mut self, id: ActionId, by: Option<jnana_db::AgentNote>, cx: &mut Context<Self>) -> bool {
         let actions = self.edits.journal.actions();
         if !actions.iter().any(|a| a.id == id) {

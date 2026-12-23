@@ -103,6 +103,7 @@ pub(crate) fn request_json(s: &Step, place: Option<&WaitPlace>) -> Value {
             format!("The write waits for the user's own transaction{at} to end (their Commit or Roll back); no card yet, nothing has run. Then it runs if always allowed, otherwise the user is asked on its card."),
         ),
         (_, "delete_file") => ("delete_card", format!("The user is asked to delete the file{at} (Delete or Don't delete); nothing is deleted until they choose.")),
+        (_, "table_edit") => ("table_card", format!("The user is asked to allow the change in the table tab{at} (Allow or Deny); nothing of it has run.")),
         // Phase 19 option 3: Allow stays off while the user's own transaction
         // is open in that terminal, so the agent is told it may wait for that.
         _ => ("approval_card", format!("The user is asked to allow the statement{at} (Allow or Deny, or its typed name); it has not run. If the user has a transaction of their own open there, it waits for their Commit or Roll back first.")),
@@ -153,6 +154,22 @@ fn tick_waits(id: CodeRunId, cx: &mut App) {
         let f = f.read(cx);
         f.file_path().and_then(|p| p.file_name()).map(|n| n.to_string_lossy().into_owned()).unwrap_or_else(|| f.title().to_string())
     });
+    // A table tab's write card, or a write held there for the user's Commit
+    // or Roll back: its title, and which of the two.
+    let table = files.iter().find_map(|f| {
+        let f = f.read(cx);
+        if !f.is_table_tab() {
+            return None;
+        }
+        let waits = if f.results_controls().read(cx).agent_asking() {
+            "approval"
+        } else if f.commit_waiter().is_some() {
+            "user_transaction"
+        } else {
+            return None;
+        };
+        Some((waits, f.title().to_string()))
+    });
     // Jnana's own question (no WHERE…) in a file tab or a terminal, with
     // the buttons it shows (QA pass 2, 66: the agent was told "Allow or
     // Don't run" while the user saw Run anyway and Cancel).
@@ -191,6 +208,7 @@ fn tick_waits(id: CodeRunId, cx: &mut App) {
             "ask_to_run" => Some("ask_to_run"),
             "wait_transaction" => Some("commit"),
             "delete_file" if deleting.is_some() => Some("approval"),
+            "table_edit" => table.as_ref().map(|(waits, _)| *waits),
             _ if holding && question.is_none() => Some("user_transaction"),
             _ if on_card || question.is_some() => Some("approval"),
             _ => None,
@@ -201,6 +219,7 @@ fn tick_waits(id: CodeRunId, cx: &mut App) {
             let place = match (waits_for, s.tool.as_str()) {
                 (None, _) => None,
                 (_, "delete_file") => deleting.clone().map(WaitPlace::File),
+                (_, "table_edit") => table.as_ref().map(|(_, title)| WaitPlace::File(title.clone())),
                 (Some("ask_to_run"), _) => asking.clone().or_else(|| home.clone()).map(WaitPlace::Terminal),
                 (Some("commit"), _) => home.clone().map(WaitPlace::Terminal),
                 _ => question.clone().or_else(|| carding.clone().or_else(|| home.clone()).map(WaitPlace::Terminal)),
