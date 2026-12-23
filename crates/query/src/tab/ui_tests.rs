@@ -2283,7 +2283,68 @@ mod query_results {
         assert_eq!(log_renders(&tab, &vcx), drawn, "and reused Activity");
         tab.update(&mut vcx, |_, cx| cx.notify());
         vcx.run_until_parked();
-        assert!(log_renders(&tab, &vcx) > drawn, "a change of the tab draws it again");
+        assert_eq!(log_renders(&tab, &vcx), drawn, "nor does the tab's notify when nothing Activity shows changed");
+    }
+
+    /// `change`, then the frames it brings on its own, draw Activity again.
+    fn draws(tab: &Entity<QueryTab>, what: &str, vcx: &mut VisualTestContext, change: impl FnOnce(&mut VisualTestContext)) {
+        let before = log_renders(tab, vcx);
+        change(vcx);
+        vcx.run_until_parked();
+        assert!(log_renders(tab, vcx) > before, "{what} draws Activity");
+    }
+
+    /// Typing and moving in the tab's editor leave Activity as drawn; what it
+    /// shows draws it again. Each step ends in `run_until_parked` alone:
+    /// `render_frame` would redraw everything.
+    #[gpui_kit::test]
+    fn activity_is_drawn_again_only_for_what_it_shows(cx: &mut TestAppContext) {
+        use crate::tab::log::{KeptResult, Key};
+        let (tab, mut vcx) = file_tab(cx);
+        let seq = logged(&tab, &mut vcx);
+        tab.update_in(&mut vcx, |t, window, cx| {
+            let cells = (0..8).map(|i| Some(i.to_string().into())).collect();
+            t.log.results.insert(seq, KeptResult { columns: vec![jnana_db::Column::new("id", "int4")], cells, total: 8 });
+            t.show_activity(window, cx);
+        });
+        settle(&tab, &mut vcx);
+        focus_editor(&tab, &mut vcx);
+        // The first key after the pointer redraws the whole window (gpui).
+        vcx.simulate_input("x");
+        settle(&tab, &mut vcx);
+
+        let drawn = log_renders(&tab, &vcx);
+        let text = tab.read_with(&vcx, |t, cx| t.sql(cx));
+        vcx.simulate_input("select 2");
+        vcx.simulate_keystrokes("left left up");
+        vcx.executor().advance_clock(Duration::from_secs(1));
+        vcx.run_until_parked();
+        assert_ne!(tab.read_with(&vcx, |t, cx| t.sql(cx)), text, "the editor took the typing");
+        assert_eq!(log_renders(&tab, &vcx), drawn, "typing and the cursor don't draw Activity");
+
+        draws(&tab, "a new statement of a run", &mut vcx, |vcx| {
+            logged(&tab, vcx);
+        });
+        draws(&tab, "choosing a block", &mut vcx, |vcx| {
+            tab.update(vcx, |t, cx| {
+                t.log.selected = Some(Key::Entry(seq));
+                cx.notify();
+            });
+        });
+        // As the line's click does it; a click would redraw everything.
+        draws(&tab, "Show all", &mut vcx, |vcx| {
+            tab.update(vcx, |t, cx| {
+                t.log.opened.insert(seq);
+                t.log.grids.remove(&seq);
+                cx.notify();
+            });
+        });
+        draws(&tab, "Raw", &mut vcx, |vcx| {
+            tab.update(vcx, |t, cx| {
+                t.log.raw.insert(seq);
+                cx.notify();
+            });
+        });
     }
 
     /// Not a pin: what a frame costs with a long Activity, beside it and in
@@ -2364,9 +2425,8 @@ mod query_results {
             timed("Activity in front, a frame beside the tab", &mut vcx, |vcx| frame_beside(&pane, vcx));
             eprintln!("  Activity drawn {} times in {FRAMES} frames", log_renders(&tab, &vcx) - before);
             let before = log_renders(&tab, &vcx);
-            timed("Activity in front, the tab changes (every frame cost this before)", &mut vcx, |vcx| {
-                tab.update(vcx, |_, cx| cx.notify());
-                vcx.run_until_parked();
+            timed("Activity in front, the whole window redrawn (every frame cost this before)", &mut vcx, |vcx| {
+                vcx.update(|window, cx| window.render_frame(cx));
             });
             eprintln!("  Activity drawn {} times in {FRAMES} frames", log_renders(&tab, &vcx) - before);
         }

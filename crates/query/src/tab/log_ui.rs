@@ -74,6 +74,13 @@ pub(super) struct Find {
     _subscription: Subscription,
 }
 
+impl Find {
+    /// What the bar and the match choice are drawn from.
+    pub(super) fn facts(&self, cx: &gpui_kit::App) -> (usize, String) {
+        (self.current, self.input.read(cx).value().to_string())
+    }
+}
+
 /// The text of the first `rows` rows of a kept result.
 fn text_of(result: &KeptResult, rows: usize, format: TextFormat, options: &FormatOptions) -> String {
     let width = result.columns.len().max(1);
@@ -207,10 +214,9 @@ impl QueryTab {
         let Some(ix) = step_selection(at, self.log.items.len(), up) else { return };
         self.log.selected = Some(self.log.items[ix].0.clone());
         if !up && ix + 1 == self.log.items.len() {
-            self.log.scroll.scroll_to_bottom();
+            self.log.to_foot();
         } else {
-            self.log.aimed = true;
-            self.log.scroll.scroll_to_item(ix);
+            self.log.to_block(ix);
         }
         cx.notify();
     }
@@ -249,8 +255,7 @@ impl QueryTab {
         };
         if let Some((ix, key)) = matches.get(current) {
             self.log.selected = Some(key.clone());
-            self.log.aimed = true;
-            self.log.scroll.scroll_to_item(*ix);
+            self.log.to_block(*ix);
         }
         if let Some(find) = &mut self.log.find {
             find.current = current;
@@ -645,7 +650,8 @@ impl QueryTab {
                     Key::Entry(seq) | Key::Reads(seq) => format!("activity-spacer-{seq}"),
                     Key::Unsent(anchor, row) => format!("activity-spacer-{anchor}-{row}"),
                 });
-                blocks.push(spacer(id, key, *height, &self.log.scroll, &self.log.seen, cx.entity_id(), |_| {}));
+                // A spacer found on screen redraws the log's own view.
+                blocks.push(spacer(id, key, *height, &self.log.scroll, &self.log.seen, window.current_view(), |_| {}));
                 continue;
             }
             let selected = self.log.selected.as_ref() == Some(&key);

@@ -77,7 +77,9 @@ ones eight a frame. `JNANA_TIMING=1` logs the switch and every draw.
 
 gpui draws the whole window for a notify or hover anywhere in it, so Activity
 is its own view, embedded cached (`query/src/tab/log_view.rs`): a frame
-provoked elsewhere reuses what it drew. It draws again when the tab changes,
+provoked elsewhere reuses what it drew, the tab's own editor included: on a
+notify of the tab the view compares everything the drawing reads (`LogFacts`,
+`tab/log.rs`) with what it last drew from. It draws again when those differ,
 something inside it does, its size changes or gpui redraws the whole window
 (focus, a press on something clickable, a tooltip). While the accessibility
 tree is being read it is drawn each frame, as gpui leaves a reused view out of

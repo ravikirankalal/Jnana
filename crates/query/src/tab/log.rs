@@ -87,6 +87,59 @@ impl Block<'_> {
     }
 }
 
+/// Everything Activity's drawing reads from the tab. Its view compares this
+/// with what it last drew, and draws again only when it differs: **whatever
+/// [`QueryTab::render_log`] comes to read must be added here**, or the log
+/// goes stale.
+///
+/// Not here: what redraws the view by itself (a grid, the find field, a
+/// hover or a scroll inside the log, a theme, size or focus change).
+#[derive(PartialEq)]
+pub(super) struct LogFacts {
+    /// Entries never change once read: their number and both ends say
+    /// which they are.
+    entries: (usize, Option<u64>, Option<u64>),
+    /// Nor do kept rows: which statements have them.
+    results: Vec<u64>,
+    grids: usize,
+    opened: HashSet<u64>,
+    raw: HashSet<u64>,
+    reads_open: HashSet<u64>,
+    /// Never-sent and transaction rows, earlier runs' and the newest's.
+    past: Vec<NotSentRow>,
+    current: Vec<NotSentRow>,
+    endings: HashMap<TxnId, TxnEnding>,
+    selected: Option<Key>,
+    /// The find bar: the match shown and what is searched.
+    find: Option<(usize, String)>,
+    /// Scrolls asked for, which only a draw carries out.
+    scrolls: u64,
+    show_reads: bool,
+    engine: Option<Engine>,
+}
+
+impl QueryTab {
+    pub(super) fn log_facts(&self, cx: &App) -> LogFacts {
+        let log = &self.log;
+        LogFacts {
+            entries: (log.entries.len(), log.entries.front().map(|e| e.seq), log.entries.back().map(|e| e.seq)),
+            results: log.results.keys().copied().collect(),
+            grids: log.grids.len(),
+            opened: log.opened.clone(),
+            raw: log.raw.clone(),
+            reads_open: log.reads_open.clone(),
+            past: log.past.iter().cloned().collect(),
+            current: self.not_sent.clone(),
+            endings: log.endings.borrow().clone(),
+            selected: log.selected.clone(),
+            find: log.find.as_ref().map(|f| f.facts(cx)),
+            scrolls: log.scrolls,
+            show_reads: jnana_ui::AppPrefs::global(cx).is_show_internal(),
+            engine: self.engine(cx),
+        }
+    }
+}
+
 /// The state of a tab's Activity.
 pub(super) struct TabLog {
     /// Oldest first.
@@ -122,6 +175,9 @@ pub(super) struct TabLog {
     /// A block was scrolled to on purpose: this frame doesn't pull the view
     /// back to the foot.
     pub(super) aimed: bool,
+    /// Scrolls asked for from outside a draw ([`Self::to_foot`],
+    /// [`Self::to_block`]).
+    scrolls: u64,
     /// Blocks built at least once, so their height is a real one.
     pub(super) measured: HashSet<Key>,
     /// Each statement's colours and whether it only reads, made once per
@@ -173,6 +229,7 @@ impl TabLog {
             items: Vec::new(),
             seen: Default::default(),
             aimed: false,
+            scrolls: 0,
             measured: HashSet::new(),
             styles: Default::default(),
             mounts: 0,
@@ -196,6 +253,19 @@ impl TabLog {
         self.measured.clear();
         self.styles.borrow_mut().1.clear();
         self.selected = None;
+    }
+
+    /// The next draw is at the foot.
+    pub(super) fn to_foot(&mut self) {
+        self.scrolls += 1;
+        self.scroll.scroll_to_bottom();
+    }
+
+    /// The next draw shows the block at `ix`, and stays there.
+    pub(super) fn to_block(&mut self, ix: usize) {
+        self.scrolls += 1;
+        self.aimed = true;
+        self.scroll.scroll_to_item(ix);
     }
 
     /// A row of the run that just ended moves to the history of the log.
@@ -289,7 +359,7 @@ impl QueryTab {
     /// Terminal; an agent's leaves a scrolled view where it is.
     pub(super) fn mark_run_start(&mut self, cx: &App) {
         if self.run_by.is_none() {
-            self.log.scroll.scroll_to_bottom();
+            self.log.to_foot();
         }
         self.log.run_since = StatementLog::try_global(cx).map_or(0, |log| log.read(cx).activity().last_seq());
     }
