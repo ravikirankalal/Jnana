@@ -25,8 +25,45 @@ the user is connected to, there will be only a subset of it the user is
 interested in and which are always queried. Rest are rarely queried, others
 are never queried."
 
-So the load judged first is `typical`. Its proportions are **assumptions, not
-measurements**, constants at the top of `data.rs`, seeded:
+### What is published
+
+| Figure | Source |
+|---|---|
+| Hand-written SQL: 25,052 queries, 24,096 different texts (96 %), so about **4 % exact repeats** | SQLShare: Jain et al., SIGMOD 2016, <https://faculty.washington.edu/billhowe/publications/pdfs/jain2016sqlshare.pdf> |
+| Its 3,891 tables by number of queries: once 1,351, twice 407, 3 times 358, 4 times 186, 5 or more 1,589; the most used 766; 12 a table on average | the same |
+| Sessions average 23.65 queries, widely spread | SQLShare, arXiv 1907.05618 |
+| SDSS SkyServer: 7M queries, 200K different texts (3 %), many from a web form, applications and bots | the SIGMOD 2016 paper |
+| SDSS median answer: 1 row | arXiv 2002.09091 |
+| Amazon Redshift, all sources, dashboards and pipelines included: in half of the clusters **80 % of queries are exact repeats**; the result cache still hits only about 20 %; 86.6 % of tables had no inserts or deletes | "Why TPC Is Not Enough", VLDB 2024, <https://www.vldb.org/pvldb/vol17/p3694-saxena.pdf> |
+| Other vendors: 58 to 75 % repeats | Marcus, CIDR 2026 |
+
+So the user is right about tables: of SQLShare's, about a third were queried
+once and about 40 % five times or more. But people rarely run the same text by
+hand. Jnana's users mostly type or click, so the loads are judged in this
+order:
+
+1. **`handwritten`**, first: 4 % exact repeats, tables drawn to fit SQLShare's
+   buckets, so most runs are new texts on tables already used.
+2. `typical`, `typical_less`, `typical_more` (below), the middle.
+3. **`dashboards`**: 80 % exact repeats.
+
+No study says how often a SQL client's user opens the same table by clicking,
+which repeats a text exactly far more than typing does. That is why the middle
+loads stay.
+
+**Still guesses** in `handwritten` and `dashboards`: the share of repeats whose
+rows changed (1 in 5; the Redshift cache's low hit rate does not say why it
+misses); the shapes of results (as below; SDSS's median of 1 row suggests real
+results are smaller than these); which earlier run a repeat repeats (any,
+evenly); how many queries a table of "5 or more" gets (5 to 49, evenly, which
+gives the published 12 on average); and that runs come in no order, not in
+sessions. No query log is downloaded or copied: only these proportions are
+used.
+
+### The guessed middle: `typical`
+
+Its proportions are **assumptions, not measurements**, constants at the top of
+`data.rs`, seeded:
 
 - 3,000 tables; 20 hot tables get 80 % of runs; a tail of 200 gets the rest;
   the others none.
@@ -68,6 +105,12 @@ for a table the user has not queried. Sharing saves memory, never a run.
 
 ## Step 3, design (no code until step 1 is measured)
 
+**Its likely gain has dropped.** By hand, about 4 % of runs repeat a text, and
+only a repeat with unchanged rows can share. Steps 2 and 4 make every result
+smaller, repeated or not. So step 3 must cost nothing measurable at
+`handwritten`, and is kept only if it clearly gains at `typical` or
+`dashboards`.
+
 **When matching starts.** One constant, `SHARE_AFTER`: how many results of the
 same statement on the same connection must be held before Jnana looks for
 matches. Below it, no result is hashed or compared: all that is kept per
@@ -99,10 +142,12 @@ count, which is right: they are no longer what the statement returned.
 
 **Picking the number.** For the benchmark only, `JNANA_BENCH_SHARE_AFTER` sets
 it through a test-support hook (0: off), so one build measures off, 2, 3, 5
-and 10 on `typical_less`, `typical`, `typical_more`, `same` and `distinct`. The
-lowest cost overall wins, and it must hold across all three `typical` settings,
-not fit one guess; within the spread of the runs, 2, the simplest, wins. The
-numbers and the reason are written here.
+and 10 on `handwritten`, `typical_less`, `typical`, `typical_more`,
+`dashboards`, `same` and `distinct`. `handwritten` is read first. Among the
+values that cost nothing measurable there, the lowest cost overall wins, and it
+must hold across all three `typical` settings, not fit one guess; within the
+spread of the runs, 2, the simplest, wins. The numbers and the reason are
+written here.
 
 **A size limit, measured the same way.** Sharing a 10-row result may save less
 than it costs to track, and a second copy of a large one may be worth sharing
@@ -162,9 +207,10 @@ runs, median and worst.
 - **Load:** at least 5,000 results held at once across tabs, Activity and
   terminals, and again at 1,000 and 10,000 to see how it grows. The limits on
   kept results are lifted for the benchmark only.
-- **Mixes:** `typical` (above), judged first; then all different, one in ten
-  identical, and nearly all identical, on small results (10 rows), 500 rows,
-  wide rows, long text, and a single result of 100,000 rows.
+- **Mixes:** `handwritten` (above), judged first, then `typical` and
+  `dashboards`; then all different, one in ten identical, and nearly all
+  identical, on small results (10 rows), 500 rows, wide rows, long text, and a
+  single result of 100,000 rows.
 - **Numbers:** memory held; time from the rows' arrival to their first draw;
   time to add one more result when thousands are held; opening a tab; a scroll
   step; sort and find; closing a tab with many results.
@@ -179,10 +225,10 @@ cargo test -p jnana-query --features test-support --profile release-local \
   --test result_memory -- --ignored --nocapture --test-threads=1 rows500_distinct_1k
 ```
 
-The last word filters by name. `typical_<load>`, `typical_less_<load>` and
-`typical_more_<load>` are the typical load at its three settings (`typical_`
-runs all nine); each also prints a `MIX` line with how many different contents
-its results held. The other cases are `<shape>_<mix>_<load>`:
+The last word filters by name. `handwritten_<load>`, `dashboards_<load>`, and
+`typical_<load>`, `typical_less_<load>` and `typical_more_<load>` (`typical_`
+runs all nine) each also print a `MIX` line with how many different contents
+their results held. The other cases are `<shape>_<mix>_<load>`:
 
 - shapes: `small` (10 rows), `rows500`, `wide` (50 rows of 60 columns),
   `long` (10 rows, two 2,000-character columns);

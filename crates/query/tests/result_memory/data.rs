@@ -1,6 +1,6 @@
-//! The benchmark's runs, made from a fixed seed: the shapes, the two kinds of
-//! load (one shape with a mix of identical results, or typical use of a
-//! database), and the events a run streams.
+//! The benchmark's runs, made from a fixed seed: the shapes, the kinds of
+//! load (one shape with a mix of identical results, use as published studies
+//! describe it, or a guessed typical use), and the events a run streams.
 //!
 //! A result's content is a function of its content id and version alone, and
 //! every result of a shape has the same byte length, so two different results
@@ -14,6 +14,23 @@ use std::time::Duration;
 use jnana_db::{CHUNK_ROWS, Column, FIRST_CHUNK_ROWS, StatementKind, StreamEvent, StreamOutcome, StreamSummary};
 
 const SEED: u64 = 0x004A_4E41_4E41_0031;
+
+// The published loads, `handwritten` and `dashboards`. The numbers marked
+// PUBLISHED are from the studies named in docs/PHASE31.md; the others are
+// guesses. No query log is used.
+
+/// PUBLISHED: runs whose text repeats an earlier one exactly, in percent, of
+/// hand-written SQL (SQLShare) and of everything a warehouse runs (Redshift's
+/// median cluster).
+pub const HANDWRITTEN_REPEATS: u64 = 4;
+pub const DASHBOARD_REPEATS: u64 = 80;
+/// PUBLISHED (SQLShare): of 3,891 tables, how many were queried once, twice,
+/// 3 and 4 times; the other 1,589, five times or more.
+const TABLE_USE: [(u64, u64); 4] = [(1, 1_351), (2, 407), (3, 358), (4, 186)];
+const STUDIED_TABLES: u64 = 3_891;
+/// GUESS: "5 or more" drawn evenly from 5 to this, which gives the published
+/// 12 queries a table.
+const OFTEN_MAX: u64 = 49;
 
 // The typical load. Every number here is an ASSUMPTION about how a database
 // is used, not a measurement (docs/PHASE31.md).
@@ -158,6 +175,10 @@ pub enum Load {
     /// results of several shapes. The number is the hot tables' share of the
     /// runs in percent.
     Typical(u64),
+    /// New statements on tables drawn as SQLShare's users queried them, and
+    /// exact repeats of earlier ones: the number is the repeats' share of the
+    /// runs in percent.
+    Repeats(u64),
 }
 
 impl Load {
@@ -165,7 +186,7 @@ impl Load {
     pub fn bytes_of_one(self) -> usize {
         match self {
             Load::Uniform(shape, _) => shape.bytes_of_one(),
-            Load::Typical(_) => SHAPES.iter().map(|(shape, share)| shape.bytes_of_one() * *share as usize).sum::<usize>() / 100,
+            Load::Typical(_) | Load::Repeats(_) => SHAPES.iter().map(|(shape, share)| shape.bytes_of_one() * *share as usize).sum::<usize>() / 100,
         }
     }
 }
@@ -209,13 +230,25 @@ pub struct Source {
     /// Runs given so far (a uniform load's).
     given: usize,
     rng: Rng,
-    /// How many times each statement's rows have changed (typical).
+    /// How many times each statement's rows have changed.
     versions: HashMap<u64, u32>,
+    /// A published load's tables for its new statements, dealt in order, and
+    /// how many are dealt.
+    deck: Vec<u64>,
+    dealt: usize,
+    /// The table and statement of each of a published load's runs so far.
+    ran: Vec<(u64, u64)>,
 }
 
 impl Source {
-    pub fn new(load: Load) -> Self {
-        Self { load, given: 0, rng: Rng(SEED), versions: HashMap::new() }
+    /// A load of `runs` results.
+    pub fn new(load: Load, runs: usize) -> Self {
+        let mut rng = Rng(SEED);
+        let deck = match load {
+            Load::Repeats(_) => deck(&mut rng, runs),
+            Load::Uniform(..) | Load::Typical(_) => Vec::new(),
+        };
+        Self { load, given: 0, rng, versions: HashMap::new(), deck, dealt: 0, ran: Vec::new() }
     }
 
     /// The load's next run.
@@ -226,16 +259,35 @@ impl Source {
                 Run::new_text(shape, mix.id(self.given - 1))
             }
             Load::Typical(hot_share) => self.typical(hot_share),
+            Load::Repeats(share) => self.studied(share),
         }
     }
 
     /// A run for a number taken outside the load: a uniform load's is always
-    /// the same result, a typical one is the next run of its use.
+    /// the same result, another's is the next run of its use.
     pub fn probe(&mut self) -> Run {
         match self.load {
             Load::Uniform(shape, _) => Run::new_text(shape, 1),
             Load::Typical(hot_share) => self.typical(hot_share),
+            Load::Repeats(share) => self.studied(share),
         }
+    }
+
+    /// An exact repeat of an earlier run (any of them, evenly, so what ran
+    /// often is repeated more: a guess), else a new statement on the next
+    /// table.
+    fn studied(&mut self, repeat_share: u64) -> Run {
+        let repeat = !self.ran.is_empty() && self.rng.below(100) < repeat_share;
+        let (table, key) = if repeat {
+            self.ran[self.rng.below(self.ran.len() as u64) as usize]
+        } else {
+            let table = self.deck[self.dealt % self.deck.len()];
+            self.dealt += 1;
+            (table, self.dealt as u64)
+        };
+        self.ran.push((table, key));
+        let version = self.version(key);
+        studied_run(table, key, shape_of(key), version)
     }
 
     fn typical(&mut self, hot_share: u64) -> Run {
@@ -244,7 +296,13 @@ impl Source {
         let table = first + self.rng.below(tables);
         let statement = self.rng.below(statements);
         let key = table * 16 + statement;
-        let version = match self.versions.get_mut(&key) {
+        let version = self.version(key);
+        typical_run(table, statement, shape_of(key), version)
+    }
+
+    /// Which version of its rows statement `key` returns this time.
+    fn version(&mut self, key: u64) -> u32 {
+        match self.versions.get_mut(&key) {
             // Its first run: nothing to differ from.
             None => {
                 self.versions.insert(key, 0);
@@ -256,9 +314,38 @@ impl Source {
                 }
                 *version
             }
-        };
-        typical_run(table, statement, shape_of(key), version)
+        }
     }
+}
+
+/// The table of each new statement of a load of `runs`: tables are queried as
+/// often as SQLShare's were, in no order (a guess: real use comes in
+/// sessions).
+fn deck(rng: &mut Rng, runs: usize) -> Vec<u64> {
+    let mut deck = Vec::new();
+    let mut table = 0;
+    while deck.len() < runs {
+        let mut pick = rng.below(STUDIED_TABLES);
+        let mut times = None;
+        for (queried, tables) in TABLE_USE {
+            if pick < tables {
+                times = Some(queried);
+                break;
+            }
+            pick -= tables;
+        }
+        let times = times.unwrap_or_else(|| 5 + rng.below(OFTEN_MAX - 4));
+        deck.extend(std::iter::repeat_n(table, times as usize));
+        table += 1;
+    }
+    for i in (1..deck.len()).rev() {
+        deck.swap(i, rng.below(i as u64 + 1) as usize);
+    }
+    deck
+}
+
+fn studied_run(table: u64, key: u64, shape: Shape, version: u32) -> Run {
+    Run { sql: Some(format!("SELECT * FROM app.table_{table:04} WHERE id > {key};")), shape, id: key, version }
 }
 
 /// A statement's shape, the same each time it runs.
@@ -284,8 +371,8 @@ fn typical_run(table: u64, statement: u64, shape: Shape, version: u32) -> Run {
     }
 }
 
-/// The typical load's result to scroll, sort and find in: 500 rows of the
-/// first hot table.
+/// The result to scroll, sort and find in, in a load whose shapes vary: 500
+/// rows.
 pub fn typical_shown() -> Run {
     typical_run(0, 0, Shape::Rows500, 0)
 }

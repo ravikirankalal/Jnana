@@ -5,12 +5,13 @@
 //! cargo test -p jnana-query --features test-support --profile release-local \
 //!   --test result_memory -- --ignored --nocapture --test-threads=1 [filter]
 //!
-//! `typical_<load>` cases come first in judging: a few tables of a large
-//! database queried again and again, results of several shapes (`data.rs`;
-//! its proportions are assumptions), and again as `typical_less_<load>` and
-//! `typical_more_<load>` (less and more repeated). Every run and result is
-//! generated here, in a fresh temporary config folder: nothing of the user's
-//! is read. The others are `<shape>_<mix>_<load>`:
+//! `handwritten_<load>` cases come first in judging: hand-written SQL as
+//! published (4 % of runs repeat a text exactly). `dashboards_<load>` repeats
+//! 80 %. Between them, `typical_<load>`, `typical_less_<load>` and
+//! `typical_more_<load>`: a few tables queried again and again, proportions
+//! guessed (`data.rs`). Every run and result is generated here, in a fresh
+//! temporary config folder: nothing of the user's is read, and no query log.
+//! The others are `<shape>_<mix>_<load>`:
 //! shapes `small`, `rows500`, `wide`, `long`; mixes `distinct`, `tenth`,
 //! `same`; and `big_distinct_100k`, `big_same_100k`. Loads are `1k`, `5k`,
 //! `10k`. Half a load's results are query tabs' (100 a tab: 80 runs and one
@@ -45,7 +46,7 @@ use gpui_kit::TestAppContext;
 
 use bench::{Bench, timed};
 use counting::{heap, resident_mb};
-use data::{HOT_SHARE, HOT_SHARE_LESS, HOT_SHARE_MORE, Load, Mix, Run, Shape, Source, typical_shown};
+use data::{DASHBOARD_REPEATS, HANDWRITTEN_REPEATS, HOT_SHARE, HOT_SHARE_LESS, HOT_SHARE_MORE, Load, Mix, Run, Shape, Source, typical_shown};
 use report::{Col, Report};
 
 #[global_allocator]
@@ -101,9 +102,9 @@ fn one_run(case: &Case, n: usize, bench: &mut Bench, report: &mut Report) {
     let &Case { load, query_results, terminal_results, .. } = case;
     let samples = if matches!(load, Load::Uniform(Shape::Big, _)) { 3 } else { 5 };
     // A typical run's shape varies: more samples where one run is one sample.
-    let typical = matches!(load, Load::Typical(_));
-    let one_offs = if typical { 20 } else { samples };
-    let mut source = Source::new(load);
+    let varied = !matches!(load, Load::Uniform(..));
+    let one_offs = if varied { 20 } else { samples };
+    let mut source = Source::new(load, query_results + terminal_results);
 
     // Rows to first draw, nothing else held.
     bench.show(None);
@@ -226,7 +227,7 @@ fn one_run(case: &Case, n: usize, bench: &mut Bench, report: &mut Report) {
     // Scroll, sort and find on the last tabs.
     let tab = queries.last().expect("a query tab").clone();
     bench.show(Some(tab.clone().into()));
-    if typical {
+    if varied {
         // The same 500 rows every time, whatever ran last.
         let prepared = bench.prepare(&tab, &[typical_shown()]);
         bench.play(&tab, prepared);
@@ -319,11 +320,18 @@ macro_rules! cases {
     )*};
 }
 
-use Load::{Typical, Uniform};
+use Load::{Repeats, Typical, Uniform};
 use Mix::{Distinct, Same, Tenth};
 use Shape::{Big, Long, Rows500, Small, Wide};
 
 cases! {
+    handwritten_1k: Repeats(HANDWRITTEN_REPEATS), 500, 500;
+    handwritten_5k: Repeats(HANDWRITTEN_REPEATS), 2_500, 2_500;
+    handwritten_10k: Repeats(HANDWRITTEN_REPEATS), 5_000, 5_000;
+    dashboards_1k: Repeats(DASHBOARD_REPEATS), 500, 500;
+    dashboards_5k: Repeats(DASHBOARD_REPEATS), 2_500, 2_500;
+    dashboards_10k: Repeats(DASHBOARD_REPEATS), 5_000, 5_000;
+
     typical_1k: Typical(HOT_SHARE), 500, 500;
     typical_5k: Typical(HOT_SHARE), 2_500, 2_500;
     typical_10k: Typical(HOT_SHARE), 5_000, 5_000;
