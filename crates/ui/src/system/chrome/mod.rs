@@ -10,7 +10,7 @@
 //! in a popover or a dialog (`ActionCard`); the tab row of a tab's output,
 //! Activity pinned before the results (`ResultStrip`); the bar of a
 //! transaction that waits for Commit, with its countdown (`CommitBar`,
-//! `RollbackClock`); the bar of a table tab's query (`QueryBar`).
+//! `RollbackClock`); a table tab's query, read-only, with its controls (`QueryBar`).
 //!
 //! Not here: what a bar or panel shows (`rows/`, `agent/`), or a mark drawn
 //! on a control (`marks/`).
