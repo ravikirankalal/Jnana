@@ -169,12 +169,12 @@ fn table_tabs_have_no_read_only_line(cx: &mut TestAppContext) {
     let (tab, cx) = open(cx, move |window, cx| QueryTab::new_table(conn, TableTarget::new("public", "orders"), window, cx));
     tab.read_with(cx, |t, cx| {
         assert!(t.is_table_tab());
-        assert_eq!(t.table_query_sql().as_deref(), Some("SELECT * FROM public.orders LIMIT 100;"));
+        assert_eq!(t.table_query_sql().as_deref(), Some("SELECT * FROM public.orders LIMIT 1000;"));
         assert!(t.sql(cx).is_empty(), "the table query is not in the editor");
         assert!(!t.is_table_query_active());
         assert_eq!(t.title().as_ref(), "orders");
     });
-    assert_eq!(tab.read_with(cx, |t, _| t.run_requests().to_vec()), vec!["SELECT * FROM public.orders LIMIT 100;".to_string()]);
+    assert_eq!(tab.read_with(cx, |t, _| t.run_requests().to_vec()), vec!["SELECT * FROM public.orders LIMIT 1000;".to_string()]);
     // The grid's bar sets another table query; ⌘0 runs it.
     tab.update(cx, |t, cx| t.set_table_query_sql("SELECT * FROM public.orders WHERE id = 1 LIMIT 100;", cx));
     focus_tab(&tab, cx);
@@ -2181,6 +2181,75 @@ mod query_results {
         vcx.update(|window, cx| window.render_frame(cx));
         let line = tab.read_with(&vcx, |t, cx| t.results_controls().read(cx).stale().cloned());
         assert_eq!(line, Some(crate::StaleRows::LastRunFailed { at: at.clone() }), "the bottom line says the rows are from {at}");
+    }
+
+    /// Finishes a run of `sql` returning `n` rows: the tab's table query when
+    /// the tab is a table tab, else the editor's statement.
+    fn ran_rows(tab: &Entity<QueryTab>, vcx: &mut VisualTestContext, sql: &str, n: usize) {
+        let ids: Vec<String> = (0..n).map(|i| i.to_string()).collect();
+        let cells: Vec<[Option<&str>; 1]> = ids.iter().map(|i| [Some(i.as_str())]).collect();
+        let refs: Vec<&[Option<&str>]> = cells.iter().map(|c| c.as_slice()).collect();
+        let events = rows(0, sql, &[("id", "int4")], &refs, false);
+        tab.update_in(vcx, |t, window, cx| match t.is_table_tab() {
+            true => t.replay_table_run(Engine::Postgres, events, window, cx),
+            false => t.replay_run(Engine::Postgres, 1, events, window, cx),
+        });
+        vcx.run_until_parked();
+    }
+
+    /// The rows Activity kept of the run of `sql` just finished, and of how
+    /// many.
+    fn kept_of(tab: &Entity<QueryTab>, vcx: &mut VisualTestContext, sql: &str) -> (usize, usize) {
+        let tag = tab.read_with(vcx, |t, _| t.activity_tag());
+        vcx.update(|_, cx| {
+            let log = jnana_connections::StatementLog::try_global(cx).expect("the statement log");
+            log.read(cx).activity().push(jnana_db::ActivityEntry { sql: sql.into(), tab: Some(tag), ..Default::default() });
+        });
+        tab.update(vcx, |t, cx| {
+            t.sync_log(cx);
+            let kept = t.log.results.values().next_back().expect("a kept result");
+            (kept.cells.len() / kept.columns.len(), kept.total)
+        })
+    }
+
+    /// A table tab's grid holds its page of 1,000; its Activity keeps 100 of
+    /// them.
+    #[gpui_kit::test]
+    fn activity_keeps_100_rows_of_a_table_tabs_result(cx: &mut TestAppContext) {
+        let conn = Uuid::new_v4();
+        let (table, vcx) = open(cx, move |window, cx| QueryTab::new_table(conn, TableTarget::new("public", "orders"), window, cx));
+        let sql = "SELECT * FROM public.orders LIMIT 1000;";
+        ran_rows(&table, vcx, sql, 1000);
+        assert_eq!(kept_of(&table, vcx, sql), (100, 1000));
+    }
+
+    #[gpui_kit::test]
+    fn activity_keeps_500_rows_of_a_query_tabs_result(cx: &mut TestAppContext) {
+        let (query, mut vcx) = file_tab(cx);
+        ran_rows(&query, &mut vcx, "SELECT 1;", 600);
+        assert_eq!(kept_of(&query, &mut vcx, "SELECT 1;"), (500, 600));
+    }
+
+    /// The bottom line of a table tab says it holds the first rows while the
+    /// server has more, and the count alone once it has them all.
+    #[gpui_kit::test]
+    fn a_table_tab_with_more_on_the_server_says_first_rows(cx: &mut TestAppContext) {
+        let conn = Uuid::new_v4();
+        let (tab, vcx) = open(cx, move |window, cx| QueryTab::new_table(conn, TableTarget::new("public", "orders"), window, cx));
+        let sql = "SELECT * FROM public.orders LIMIT 1000;";
+        ran_rows(&tab, vcx, sql, 1000);
+        vcx.update(|window, cx| {
+            window.render_frame(cx);
+            for said in ["First 1,000 rows", "Load 1,000 more", "Load all"] {
+                assert!(window.try_find_by_label(said).is_some(), "the bottom line says {said:?}");
+            }
+        });
+        ran_rows(&tab, vcx, sql, 150);
+        vcx.update(|window, cx| {
+            window.render_frame(cx);
+            assert!(window.try_find_by_label("150 rows").is_some(), "all of them: the count alone");
+            assert!(window.try_find_by_label("Load 1,000 more").is_none());
+        });
     }
 
     /// A run with rows brings its result forward; a failed one brings

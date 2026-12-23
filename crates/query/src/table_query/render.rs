@@ -418,6 +418,8 @@ impl ResultsControls {
         let has_grid = self.grid().is_some();
         let grouped = has_grid && self.applied.group.is_some() && self.shown.as_ref().is_some_and(|s| s.from_table);
         let more = has_grid && self.shows_paging();
+        // A table tab with more on the server holds only the first rows.
+        let first = more && !grouped && self.stale.is_none() && self.table.is_some() && self.shown.as_ref().is_some_and(|s| s.from_table);
         let paging = (has_grid || took.is_some() || end.is_some()).then(|| {
             let rows = self.grid().map(|g| g.read(cx).delegate().fetched_rows()).unwrap_or(0);
             // "4 groups · double-click one to see its rows" (Q22-4).
@@ -428,6 +430,7 @@ impl ResultsControls {
                     (false, 1) => "1 row".to_string(),
                     (false, n) => format!("{} rows", jnana_db::fmt::count(n as u64)),
                 };
+                let count = if first { format!("First {count}") } else { count };
                 // Rows that are not to be read as current say so here
                 // (phase 23): keeping them on screen is only safe while
                 // nothing lets them pass for fresh ones.
@@ -451,7 +454,7 @@ impl ResultsControls {
                 (true, false) => {
                     let (on_more, on_all) = (cx.entity().downgrade(), cx.entity().downgrade());
                     Paging::more(
-                        format!("Load {PAGE_ROWS} more"),
+                        format!("Load {} more", jnana_db::fmt::count(DEFAULT_TABLE_LIMIT as u64)),
                         move |_, window, cx| {
                             _ = on_more.update(cx, |this, cx| this.load_more(false, None, window, cx));
                         },

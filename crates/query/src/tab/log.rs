@@ -34,6 +34,8 @@ pub(super) const KEPT_ENTRIES: usize = 500;
 const KEPT_RESULTS: usize = 50;
 /// Rows kept of each result.
 pub(super) const KEPT_ROWS: usize = 500;
+/// Rows kept of each result in a table tab, however many its grid holds.
+const TABLE_KEPT_ROWS: usize = 100;
 /// Rows of earlier runs that were never sent.
 const KEPT_PAST: usize = 200;
 
@@ -473,12 +475,13 @@ impl QueryTab {
 
     /// Keeps the first rows of each result the run returned.
     pub(super) fn keep_results(&mut self, cx: &App) {
+        let most = if self.table.is_some() { TABLE_KEPT_ROWS } else { KEPT_ROWS };
         for output in &self.outputs {
             let OutputBody::Rows(table) = &output.body else { continue };
             if !self.log.kept_grids.insert(table.entity_id()) {
                 continue;
             }
-            let (columns, cells, total) = table.read(cx).delegate().first_rows(KEPT_ROWS);
+            let (columns, cells, total) = table.read(cx).delegate().first_rows(most);
             let since = self.log.run_since;
             self.log.pending.push(Pending { since, sql: output.sql.clone(), rows: KeptResult { columns, cells, total } });
         }

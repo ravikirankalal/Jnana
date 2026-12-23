@@ -1,4 +1,4 @@
-//! Paging under the grid: whether the paging line offers more rows, "Load 100
+//! Paging under the grid: whether the paging line offers more rows, "Load
 //! more" and "Load all" (with its confirmation above 100,000 rows), and the
 //! note when a fetch stopped at the row limit.
 //!
@@ -7,8 +7,6 @@
 
 use super::*;
 
-/// Rows "Load 100 more" fetches.
-pub(super) const PAGE_ROWS: usize = 100;
 /// Above this many rows, "Load all" asks first.
 const LOAD_ALL_CONFIRM_ROWS: u64 = 100_000;
 
@@ -146,12 +144,12 @@ impl ResultsControls {
             };
             _ = this.update_in(cx, |this, window, cx| {
                 let rows = match (all, total) {
-                    (false, _) => PAGE_ROWS,
+                    (false, _) => DEFAULT_TABLE_LIMIT,
                     (true, Some(total)) => (total as usize).saturating_sub(if from_table { fetched } else { 0 }).max(1),
                     // The count failed: fetch up to the app's row limit.
                     (true, None) => ConnectionRegistry::global(cx).read(cx).row_limit(cx),
                 };
-                let rows = if !from_table && !all { PAGE_ROWS } else { rows };
+                let rows = if !from_table && !all { DEFAULT_TABLE_LIMIT } else { rows };
                 match total {
                     Some(total) if total > LOAD_ALL_CONFIRM_ROWS => {
                         this.paging = None;

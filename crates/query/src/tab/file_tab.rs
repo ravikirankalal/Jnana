@@ -16,7 +16,7 @@ use jnana_connections::ConnectionRegistry;
 use jnana_scripts::{Autosaver, DiskChange, SaveNewMode, SaveState, ScriptHeader, Scripts};
 use uuid::Uuid;
 
-use super::{QueryTab, QueryTabEvent, TABLE_QUERY_LIMIT, TableTab, TableTarget};
+use super::{QueryTab, QueryTabEvent, TableTab, TableTarget};
 use crate::file::{Opened, SaveOutcome, ScriptFile, classify_open, describe_io_error, file_text, not_found_note};
 
 impl QueryTab {
@@ -75,7 +75,7 @@ impl QueryTab {
         // No profile (gone, or not loaded yet): still a table tab, with the
         // standard SQL preview.
         let engine = ConnectionRegistry::global(cx).read(cx).profile(connection).map_or(jnana_db::Engine::DEFAULT, |p| p.engine);
-        let sql = crate::logic::table_query_sql(engine, target.schema(), target.name(), TABLE_QUERY_LIMIT);
+        let sql = crate::logic::table_query_sql(engine, target.schema(), target.name(), jnana_db::sql::DEFAULT_TABLE_LIMIT);
         // The grid's table query bar and Edit toggle follow the same table,
         // whichever way the tab opened (Database, a script, Scripts view).
         self.results_ui.update(cx, |controls, cx| controls.set_table(engine, target.schema(), target.name(), cx));

@@ -68,9 +68,9 @@ fn a_table_tab_has_the_table_query_bar_and_a_header_sort_reruns_it(cx: &mut Test
         last
     };
     sort_mark(&ui, cx, 2, "total");
-    assert_eq!(rerun(cx).as_deref(), Some("SELECT * FROM public.orders ORDER BY total LIMIT 100;"));
+    assert_eq!(rerun(cx).as_deref(), Some("SELECT * FROM public.orders ORDER BY total LIMIT 1000;"));
     sort_mark(&ui, cx, 2, "total");
-    assert_eq!(rerun(cx).as_deref(), Some("SELECT * FROM public.orders ORDER BY total DESC LIMIT 100;"));
+    assert_eq!(rerun(cx).as_deref(), Some("SELECT * FROM public.orders ORDER BY total DESC LIMIT 1000;"));
     ui.look(cx, |w, _| {
         assert!(shown(w, "sort-chip"), "the sort is a pill");
         assert!(shown(w, "clear-table-query"));
@@ -80,7 +80,7 @@ fn a_table_tab_has_the_table_query_bar_and_a_header_sort_reruns_it(cx: &mut Test
     ui.click(cx, "clear-table-query");
     cx.run_until_parked();
     let runs = ui.run_requests(cx, &tab);
-    assert_eq!(runs.last().map(String::as_str), Some("SELECT * FROM public.orders LIMIT 100;"));
+    assert_eq!(runs.last().map(String::as_str), Some("SELECT * FROM public.orders LIMIT 1000;"));
 }
 
 #[gpui_kit::test]

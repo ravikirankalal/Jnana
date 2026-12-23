@@ -31,7 +31,7 @@ use crate::sql_hl::{self, Styles};
 /// Rows a result shows before its "Show all" line, unless the screen says
 /// otherwise (`row_limit`): the Terminal tab's ten.
 const ROW_LIMIT: usize = 10;
-/// The most rows "Show all" draws.
+/// The most rows "Show all" draws, unless the screen keeps fewer (`row_cap`).
 const ROW_CAP: usize = 500;
 
 type OnView = Rc<dyn Fn(usize, &mut Window, &mut App)>;
@@ -76,6 +76,7 @@ pub struct LogBlock {
     show_all_focus: Option<FocusHandle>,
     capped: Option<SharedString>,
     row_limit: usize,
+    row_cap: usize,
     unsent: bool,
     selected: bool,
     on_select: Option<OnClick>,
@@ -111,6 +112,7 @@ impl LogBlock {
             show_all_focus: None,
             capped: None,
             row_limit: ROW_LIMIT,
+            row_cap: ROW_CAP,
             unsent: false,
             selected: false,
             on_select: None,
@@ -221,6 +223,13 @@ impl LogBlock {
     /// said); the screen gives the grid the same number of rows.
     pub fn row_limit(mut self, rows: usize) -> Self {
         self.row_limit = rows;
+        self
+    }
+
+    /// How many rows the screen keeps of the result: "Show all" offers no
+    /// more than these (500 at most, and unless said).
+    pub fn row_cap(mut self, rows: usize) -> Self {
+        self.row_cap = rows.min(ROW_CAP);
         self
     }
 
@@ -407,9 +416,10 @@ impl RenderOnce for LogBlock {
             frame = frame.content(surface("raw", self.raw_text, None));
         }
         if let Some((total, grid, on_click)) = self.show_all {
-            let reveal = RowReveal { limit, cap: ROW_CAP };
+            let cap = self.row_cap;
+            let reveal = RowReveal { limit, cap };
             if let Some(hidden) = reveal.hidden(total, false) {
-                let words = reveal.show_all_words(total, hidden, grid, "only the first 500 are kept here");
+                let words = reveal.show_all_words(total, hidden, grid, &format!("only the first {cap} are kept here"));
                 let mut line = ShowAllLine::new(eid("show-all"), words, move |e, window, cx| on_click(e, window, cx));
                 if let Some(focus) = &self.show_all_focus {
                     line = line.focus(focus);
@@ -554,6 +564,15 @@ mod tests {
         harness::look(cx, over, |window, _| assert_eq!(window.find("log-show-all").label(), Some("Show all 8 rows (3 more)")));
         let within = harness::mount_sized(cx, 760., 200., move |_, _| block(10, 8));
         harness::look(cx, within, |window, _| assert!(window.try_find("log-show-all").is_none()));
+    }
+
+    /// A screen that keeps fewer rows than the result has never offers "all".
+    #[gpui_kit::test]
+    fn the_show_all_line_offers_only_the_rows_kept(cx: &mut TestAppContext) {
+        let window = harness::mount_sized(cx, 760., 200., |_, _| LogBlock::new("log", "SELECT 1;").row_limit(5).row_cap(100).show_all(1000, true, |_, _, _| {}).into_any_element());
+        harness::look(cx, window, |window, _| {
+            assert_eq!(window.find("log-show-all").label(), Some("Show 100 of 1000 rows (95 more); the other 900 are not shown here, only the first 100 are kept here"));
+        });
     }
 
     #[gpui_kit::test]

@@ -484,7 +484,7 @@ impl QueryTab {
         }
         if !opened {
             let tab = cx.weak_entity();
-            block = block.show_all(total, !raw, move |_, _, cx| {
+            block = block.row_cap(kept).show_all(total, !raw, move |_, _, cx| {
                 _ = tab.update(cx, |this, cx| this.open_log_result(seq, cx));
             });
             if self.log.folded == Some(seq) {

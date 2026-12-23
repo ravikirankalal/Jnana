@@ -136,9 +136,6 @@ static NEXT_QUERY_NUMBER: AtomicUsize = AtomicUsize::new(1);
 /// How often the elapsed time of a running statement is redrawn.
 const TICK: Duration = Duration::from_millis(100);
 
-/// Rows a table tab's table query fetches.
-const TABLE_QUERY_LIMIT: usize = 100;
-
 /// What an empty editor says (the run shortcut in the platform's words).
 const EMPTY_EDITOR_HINT: &str = if cfg!(target_os = "macos") {
     "Write a query. ⌘↵ runs the statement at the cursor."
