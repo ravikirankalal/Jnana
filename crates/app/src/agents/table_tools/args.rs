@@ -186,7 +186,7 @@ enum RowRef {
     Key(RowKey),
     New(usize),
     /// No key to hold it by (past the rows shown): left to the plan to refuse.
-    Number(usize),
+    Number,
 }
 
 fn row_ref(shown: &TableRows, row: usize) -> RowRef {
@@ -195,7 +195,7 @@ fn row_ref(shown: &TableRows, row: usize) -> RowRef {
     }
     match key_at(shown, row).filter(|k| !k.is_empty()) {
         Some(key) => RowRef::Key(key),
-        None => RowRef::Number(row),
+        None => RowRef::Number,
     }
 }
 
@@ -256,7 +256,7 @@ impl Asked {
             match self.named.iter().find(|(r, _)| *r == row).map(|(_, r)| r) {
                 Some(RowRef::Key(key)) => (0..shown.rows.len()).find(|&n| key_at(&shown, n).as_ref() == Some(key)).ok_or_else(gone),
                 Some(RowRef::New(id)) => c.agent_new_row(*id, cx).ok_or_else(gone),
-                Some(RowRef::Number(_)) | None => Ok(row),
+                Some(RowRef::Number) | None => Ok(row),
             }
         };
         let mut edit = self.edit.clone();
