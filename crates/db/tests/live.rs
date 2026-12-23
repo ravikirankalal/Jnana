@@ -1273,6 +1273,84 @@ fn live_edit_transaction_hard_cases() {
     });
 }
 
+/// Oracle: no answer is ever taken for another statement's. After a server's
+/// error, a call dropped in flight, a stream dropped mid-fetch and a cancel,
+/// each of several SELECTs gets its own answer. Only the dropped call costs
+/// the session (it is replaced).
+#[test]
+fn live_oracle_cut_exchange() {
+    use jnana_db::sql::{RowChange, TableQuery, TableRef, table_query};
+    if !enabled() || !oracle_up() {
+        return;
+    }
+    block_on(async {
+        let conn = step("connect", Connection::open(profile(Engine::Oracle), ActivityLog::default())).await.expect("connect");
+        let other = step("connect", Connection::open(profile(Engine::Oracle), ActivityLog::default())).await.expect("connect");
+        scratch(&conn, Engine::Oracle, "jnana_cut").await;
+        let own = async |after: &str| {
+            for n in 11..15 {
+                assert_eq!(count(&conn, &format!("SELECT {n} FROM dual")).await, n.to_string(), "after {after}");
+            }
+            assert_eq!(count(&conn, "SELECT v FROM jnana_cut WHERE id = 2").await, "2", "after {after}");
+        };
+
+        let epoch = conn.snapshot().epoch;
+        let refused = one(&conn, "SELECT * FROM jnana_no_such_table", 10).await;
+        assert!(error(&refused).contains("ORA-00942"), "{refused:?}");
+        own("a server's error").await;
+        assert_eq!(conn.snapshot().epoch, epoch, "a server's error is a whole answer");
+
+        // An edit waiting on another's row lock, its future dropped.
+        let target = TableRef::new("JNANA", "JNANA_CUT");
+        let shown = one(&conn, &table_query(Engine::Oracle, &target, &TableQuery::default()), 10).await;
+        let columns = rows(&shown).columns.clone();
+        let change = RowChange::Update { key: vec![Some("1".into())], values: vec![(1, Some("5".into()))] };
+        let plan = conn.edit_plan(&target, &columns, &[0], &[change]).await.expect("plan");
+        one(&other, "UPDATE jnana_cut SET v = 9 WHERE id = 1", 0).await;
+        let user = conn.s1();
+        let txn = step("begin", user.begin_edits(None)).await.expect("begin");
+        let dropped = tokio::time::timeout(Duration::from_millis(500), user.run_edits(txn, &plan, None, None)).await;
+        assert!(dropped.is_err(), "still waiting on the lock: {dropped:?}");
+        commit_open(&other).await;
+        step("commit", user.commit_edits(txn, None)).await.expect_err("nothing of a dropped call is committed");
+        own("a dropped call").await;
+        let replaced = conn.snapshot().epoch;
+        assert_eq!(replaced.get(), epoch.get() + 1, "the cut session was replaced");
+        assert_eq!(count(&other, "SELECT v FROM jnana_cut WHERE id = 1").await, "9", "the dropped update is not there");
+
+        if oracle_alter_system(&conn).await {
+            let sql = "SELECT level, RPAD('x', 200, 'x') FROM dual CONNECT BY level <= 2000000";
+            for drop_handle in [true, false] {
+                let (tx, mut rx) = tokio::sync::mpsc::channel(64);
+                let (handle, done) = conn.s1().start_streaming(sql, 2_000_000, RunRequest::default(), tx);
+                while let Some(ev) = step("first rows", rx.recv()).await {
+                    if matches!(ev, StreamEvent::Rows { .. }) {
+                        break;
+                    }
+                }
+                let handle = if drop_handle {
+                    drop(handle);
+                    None
+                } else {
+                    step("cancel", handle.cancel()).await.expect("cancel");
+                    Some(handle)
+                };
+                while step("the stream ends", rx.recv()).await.is_some() {}
+                let _ = step("run done", done).await;
+                drop(handle);
+                own(if drop_handle { "a dropped stream" } else { "a cancel" }).await;
+            }
+            assert_eq!(conn.snapshot().epoch, replaced, "a cancel keeps the session");
+        } else {
+            eprintln!("Oracle: skipped the dropped stream and the cancel (no ALTER SYSTEM)");
+        }
+
+        one(&conn, "DROP TABLE jnana_cut", 0).await;
+        step("close", conn.close()).await;
+        step("close", other.close()).await;
+    });
+}
+
 /// A killed session, a deferred constraint refused at COMMIT and a failed
 /// read in the middle of an edit, each on the engines that have them.
 #[test]

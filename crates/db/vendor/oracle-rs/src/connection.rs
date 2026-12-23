@@ -301,6 +301,54 @@ struct ConnectionInner {
     /// Last row each open cursor returned, the base for "same as the
     /// previous row" columns at the start of its next fetch (jnana patch).
     last_rows: std::collections::HashMap<u16, Vec<Value>>,
+    /// A request went out and its answer is not read to its end (jnana
+    /// patch 30, see [`Call`]).
+    unanswered: bool,
+}
+
+/// One call's hold on the connection, from its request to the end of its
+/// answer (jnana patch 30). Nothing in a response says which request it
+/// answers: a call let go before [`Call::answered`] (its future dropped, or
+/// an error part-way through the answer) leaves bytes that the next call
+/// would read as its own, one answer behind from then on. So the connection
+/// is cut instead, and the server rolls its transaction back.
+struct Call<'a> {
+    inner: tokio::sync::MutexGuard<'a, ConnectionInner>,
+    closed: &'a AtomicBool,
+}
+
+impl std::ops::Deref for Call<'_> {
+    type Target = ConnectionInner;
+
+    fn deref(&self) -> &ConnectionInner {
+        &self.inner
+    }
+}
+
+impl std::ops::DerefMut for Call<'_> {
+    fn deref_mut(&mut self) -> &mut ConnectionInner {
+        &mut self.inner
+    }
+}
+
+impl Call<'_> {
+    /// Passes `result` on. Rows, or the server's own error, mean the whole
+    /// answer was read; anything else leaves the exchange open.
+    fn answered<T>(&mut self, result: Result<T>) -> Result<T> {
+        if matches!(result, Ok(_) | Err(Error::OracleError { .. })) {
+            self.inner.unanswered = false;
+        }
+        result
+    }
+}
+
+impl Drop for Call<'_> {
+    fn drop(&mut self) {
+        if self.inner.unanswered {
+            self.closed.store(true, Ordering::Relaxed);
+            self.inner.cut();
+        }
+    }
 }
 
 /// Most cursor ids sent in one close-cursors piggyback (jnana patch); the rest
@@ -397,6 +445,20 @@ impl ConnectionInner {
             },
             cursors_to_close: Vec::new(),
             last_rows: std::collections::HashMap::new(),
+            unanswered: false,
+        }
+    }
+
+    /// Ends the connection for good, without a logoff (jnana patch 30). A
+    /// plain socket is shut down as well as dropped: the [`BreakHandle`]'s
+    /// duplicate would keep it open, and the server would not hear of it.
+    fn cut(&mut self) {
+        self.state = ConnectionState::Closed;
+        self.unanswered = false;
+        self.cursors_to_close.clear();
+        self.last_rows.clear();
+        if let Some(OracleStream::Plain(tcp)) = self.stream.take() {
+            let _ = socket2::SockRef::from(&tcp).shutdown(std::net::Shutdown::Both);
         }
     }
 
@@ -424,6 +486,9 @@ impl ConnectionInner {
             let payload = data[PACKET_HEADER_SIZE + 2..].to_vec();
             return self.send_multi_packet(&payload, data_flags).await;
         }
+        // jnana patch 30: from here an answer is owed (set before the write,
+        // which may itself be cut part-way).
+        self.unanswered = true;
         if let Some(stream) = &mut self.stream {
             stream.write_all(data).await?;
             stream.flush().await?;
@@ -443,6 +508,7 @@ impl ConnectionInner {
     /// * `payload` - The raw message payload (without packet header or data flags)
     /// * `data_flags` - The data flags for the first packet (typically 0)
     async fn send_multi_packet(&mut self, payload: &[u8], data_flags: u16) -> Result<()> {
+        self.unanswered = true; // jnana patch 30
         let stream = self.stream.as_mut().ok_or(Error::ConnectionClosed)?;
 
         // Calculate max payload per packet: SDU - header (8) - data flags (2)
@@ -1130,6 +1196,14 @@ impl Connection {
     /// Once marked closed, `is_closed()` returns true and operations will fail fast.
     pub fn mark_closed(&self) {
         self.closed.store(true, Ordering::Relaxed);
+    }
+
+    /// Takes the connection for one exchange with the server (jnana patch
+    /// 30): every call that sends a request holds it this way.
+    async fn call(&self) -> Call<'_> {
+        let mut inner = self.inner.lock().await;
+        inner.unanswered = false;
+        Call { inner, closed: &self.closed }
     }
 
     /// Helper to mark connection as closed if the result is a connection error
@@ -1827,7 +1901,7 @@ impl Connection {
         execute_msg.set_bind_values(bind_values);
         execute_msg.set_bind_metadata(bind_metadata);
 
-        let mut inner = self.inner.lock().await;
+        let mut inner = self.call().await;
         let large_sdu = inner.large_sdu;
         let seq_num = inner.next_sequence_number();
         execute_msg.set_sequence_number(seq_num);
@@ -1847,7 +1921,8 @@ impl Connection {
             let error_response = inner.handle_marker_reset(&response).await?;
             let payload = &error_response[PACKET_HEADER_SIZE..];
             // Parse error response to extract the actual Oracle error
-            let _: QueryResult = self.parse_error_response(payload)?;
+            let parsed = self.parse_error_response(payload);
+            let _: QueryResult = inner.answered(parsed)?;
             return Err(Error::Protocol("PL/SQL execution failed".to_string()));
         }
 
@@ -1870,7 +1945,7 @@ impl Connection {
                     }
                     payload.extend_from_slice(&more[PACKET_HEADER_SIZE + 2..]);
                 }
-                r => return r,
+                r => return inner.answered(r),
             }
         }
     }
@@ -1918,7 +1993,7 @@ impl Connection {
         let mut execute_msg = ExecuteMessage::new(&batch.statement, options);
         execute_msg.set_batch_bind_values(batch.rows.clone());
 
-        let mut inner = self.inner.lock().await;
+        let mut inner = self.call().await;
         let large_sdu = inner.large_sdu;
         let seq_num = inner.next_sequence_number();
         execute_msg.set_sequence_number(seq_num);
@@ -1940,9 +2015,8 @@ impl Connection {
 
         // Parse the batch response
         let payload = &response[PACKET_HEADER_SIZE..];
-        drop(inner); // Release lock before parsing
-
-        self.parse_batch_response(payload, batch.rows.len(), batch.options.array_dml_row_counts)
+        let parsed = self.parse_batch_response(payload, batch.rows.len(), batch.options.array_dml_row_counts);
+        inner.answered(parsed)
     }
 
     /// Handle MARKER packet protocol (BREAK/RESET)
@@ -2135,7 +2209,7 @@ impl Connection {
         // Build fetch message
         let fetch_msg = FetchMessage::new(cursor_id, fetch_size);
 
-        let mut inner = self.inner.lock().await;
+        let mut inner = self.call().await;
         let seq_num = inner.next_sequence_number();
         let large_sdu = inner.large_sdu;
         let request = fetch_msg.build_request_with(&inner.capabilities, seq_num, large_sdu)?; // jnana patch
@@ -2155,7 +2229,8 @@ impl Connection {
         if response[4] == PacketType::Marker as u8 {
             let error_response = inner.handle_marker_reset(&response).await?;
             inner.queue_cursor_close(cursor_id);
-            return self.parse_error_response(&error_response[PACKET_HEADER_SIZE..]);
+            let parsed = self.parse_error_response(&error_response[PACKET_HEADER_SIZE..]);
+            return inner.answered(parsed);
         }
         let caps = inner.capabilities.clone();
         let mut response = response.to_vec();
@@ -2166,7 +2241,8 @@ impl Connection {
                     if let Some(marker) = inner.append_next_packet_or_marker(&mut response).await? {
                         let error_response = inner.handle_marker_reset(&marker).await?;
                         inner.queue_cursor_close(cursor_id);
-                        return self.parse_error_response(&error_response[PACKET_HEADER_SIZE..]);
+                        let parsed = self.parse_error_response(&error_response[PACKET_HEADER_SIZE..]);
+                        return inner.answered(parsed);
                     }
                 }
                 other => break other,
@@ -2184,7 +2260,7 @@ impl Connection {
             Err(Error::OracleError { .. }) => inner.queue_cursor_close(cursor_id),
             _ => {}
         }
-        outcome
+        inner.answered(outcome)
     }
 
     /// Give up a server cursor that still has rows to fetch, so it is closed
@@ -2268,7 +2344,7 @@ impl Connection {
         let options = crate::messages::ExecuteOptions::for_ref_cursor(fetch_size);
         let mut execute_msg = ExecuteMessage::new(&stmt, options);
 
-        let mut inner = self.inner.lock().await;
+        let mut inner = self.call().await;
         let large_sdu = inner.large_sdu;
         let seq_num = inner.next_sequence_number();
         execute_msg.set_sequence_number(seq_num);
@@ -2286,16 +2362,16 @@ impl Connection {
         let packet_type = response[4];
         if packet_type == PacketType::Marker as u8 {
             let error_response = inner.handle_marker_reset(&response).await?;
-            let payload = &error_response[PACKET_HEADER_SIZE..];
-            return self.parse_error_response(payload);
+            let parsed = self.parse_error_response(&error_response[PACKET_HEADER_SIZE..]);
+            return inner.answered(parsed);
         }
 
         // Parse query response - use cursor's columns since they're already defined
         let payload = &response[PACKET_HEADER_SIZE..];
         let caps = inner.capabilities.clone();
-        drop(inner); // Release lock before parsing
         // REF CURSOR fetches start fresh; no earlier row is known here.
-        self.parse_fetch_response(payload, cursor.columns(), &caps, None)
+        let parsed = self.parse_fetch_response(payload, cursor.columns(), &caps, None);
+        inner.answered(parsed)
     }
 
     /// Fetch rows from an implicit result set
@@ -2568,7 +2644,7 @@ impl Connection {
 
         let mut execute_msg = ExecuteMessage::new(&statement, options);
 
-        let mut inner = self.inner.lock().await;
+        let mut inner = self.call().await;
         let large_sdu = inner.large_sdu;
         let seq_num = inner.next_sequence_number();
         execute_msg.set_sequence_number(seq_num);
@@ -2589,14 +2665,16 @@ impl Connection {
             let error_response = inner.handle_marker_reset(&response).await?;
             let payload = &error_response[PACKET_HEADER_SIZE..];
             // Parse error response to extract the actual Oracle error
-            let _: QueryResult = self.parse_error_response(payload)?;
+            let parsed = self.parse_error_response(payload);
+            let _: QueryResult = inner.answered(parsed)?;
             // If we get here without error, something unexpected happened
             return Err(Error::Protocol("Unexpected successful response after MARKER".to_string()));
         }
 
         // Parse describe info to get columns
         let payload = &response[PACKET_HEADER_SIZE..];
-        let result = self.parse_query_response(payload, &inner.capabilities)?;
+        let parsed = self.parse_query_response(payload, &inner.capabilities);
+        let result = inner.answered(parsed)?;
 
         Ok(ScrollableCursor::new(result.cursor_id, result.columns))
     }
@@ -2661,7 +2739,7 @@ impl Connection {
 
         let mut execute_msg = ExecuteMessage::new(&stmt, options);
 
-        let mut inner = self.inner.lock().await;
+        let mut inner = self.call().await;
         let large_sdu = inner.large_sdu;
         let seq_num = inner.next_sequence_number();
         execute_msg.set_sequence_number(seq_num);
@@ -2679,13 +2757,15 @@ impl Connection {
         if packet_type == PacketType::Marker as u8 {
             let error_response = inner.handle_marker_reset(&response).await?;
             let payload = &error_response[PACKET_HEADER_SIZE..];
-            let _: QueryResult = self.parse_error_response(payload)?;
+            let parsed = self.parse_error_response(payload);
+            let _: QueryResult = inner.answered(parsed)?;
             return Err(Error::Protocol("Scroll operation failed".to_string()));
         }
 
         let payload = &response[PACKET_HEADER_SIZE..];
         // Use cursor's columns since Oracle doesn't re-send column metadata for scroll operations
-        let query_result = self.parse_query_response_with_columns(payload, &inner.capabilities, &cursor.columns)?;
+        let parsed = self.parse_query_response_with_columns(payload, &inner.capabilities, &cursor.columns);
+        let query_result = inner.answered(parsed)?;
 
         // Use position from Oracle's response (rows_affected contains the row position)
         // For scrollable cursors, Oracle returns the row number in error_info.rowcount
@@ -2835,7 +2915,7 @@ impl Connection {
             execute_msg.set_bind_values(params.to_vec());
         }
 
-        let mut inner = self.inner.lock().await;
+        let mut inner = self.call().await;
         let large_sdu = inner.large_sdu;
         let seq_num = inner.next_sequence_number();
         execute_msg.set_sequence_number(seq_num);
@@ -2853,19 +2933,20 @@ impl Connection {
         if packet_type == PacketType::Marker as u8 {
             // Handle marker reset protocol and get the error packet
             let error_response = inner.handle_marker_reset(&response).await?;
-            let payload = &error_response[PACKET_HEADER_SIZE..];
-            return self.parse_error_response(payload);
+            let parsed = self.parse_error_response(&error_response[PACKET_HEADER_SIZE..]);
+            return inner.answered(parsed);
         }
 
         // Parse the response to extract columns and rows. jnana patch: the
         // prefetch can span several packets; read more until it parses.
         let mut response = response.to_vec();
-        let mut result = loop {
+        let parsed = loop {
             match self.parse_query_response(&response[PACKET_HEADER_SIZE..], &inner.capabilities) {
                 Err(Error::BufferUnderflow { .. }) => inner.append_next_packet(&mut response).await?,
-                other => break other?,
+                other => break other,
             }
         };
+        let mut result = inner.answered(parsed)?;
 
         // Check if any columns are LOB types that require defines
         let has_lob_columns = result.columns.iter().any(|col| col.is_lob());
@@ -2911,24 +2992,25 @@ impl Connection {
             let packet_type = define_response[4];
             if packet_type == PacketType::Marker as u8 {
                 let error_response = inner.handle_marker_reset(&define_response).await?;
-                let payload = &error_response[PACKET_HEADER_SIZE..];
-                return self.parse_error_response(payload);
+                let parsed = self.parse_error_response(&error_response[PACKET_HEADER_SIZE..]);
+                return inner.answered(parsed);
             }
 
             // Parse the response with LOB data, using the columns we already know
             // jnana patch: read more packets until the response parses.
             let mut define_response = define_response.to_vec();
             let define_columns = stmt_with_define.columns().to_vec();
-            result = loop {
+            let parsed = loop {
                 match self.parse_query_response_with_columns(
                     &define_response[PACKET_HEADER_SIZE..],
                     &inner.capabilities,
                     &define_columns,
                 ) {
                     Err(Error::BufferUnderflow { .. }) => inner.append_next_packet(&mut define_response).await?,
-                    other => break other?,
+                    other => break other,
                 }
             };
+            result = inner.answered(parsed)?;
         }
 
         // jnana patch: the first fetch may mark columns of its first row as
@@ -2958,7 +3040,7 @@ impl Connection {
             execute_msg.set_bind_values(params.to_vec());
         }
 
-        let mut inner = self.inner.lock().await;
+        let mut inner = self.call().await;
         let large_sdu = inner.large_sdu;
         let seq_num = inner.next_sequence_number();
         execute_msg.set_sequence_number(seq_num);
@@ -3026,8 +3108,8 @@ impl Connection {
                                 }
                             } else if pkt_type == PacketType::Data as u8 {
                                 // Got DATA packet - use this as the response (may contain error)
-                                let payload = &pkt[PACKET_HEADER_SIZE..];
-                                return self.parse_dml_response(payload);
+                                let parsed = self.parse_dml_response(&pkt[PACKET_HEADER_SIZE..]);
+                                return inner.answered(parsed);
                             } else {
                                 break;
                             }
@@ -3099,7 +3181,8 @@ impl Connection {
 
         // Parse the response to extract rows affected (or error)
         let payload = &response[PACKET_HEADER_SIZE..];
-        self.parse_dml_response(payload)
+        let parsed = self.parse_dml_response(payload);
+        inner.answered(parsed)
     }
 
     /// Parse query response to extract columns and rows
@@ -4840,7 +4923,7 @@ impl Connection {
     pub async fn lob_chunk_size(&self, locator: &LobLocator) -> Result<u32> {
         self.ensure_ready().await?;
 
-        let mut inner = self.inner.lock().await;
+        let mut inner = self.call().await;
         let large_sdu = inner.large_sdu;
 
         // Create LOB operation message for get chunk size
@@ -4865,12 +4948,15 @@ impl Connection {
             let payload = &error_response[PACKET_HEADER_SIZE..];
             let mut buf = crate::buffer::ReadBuffer::from_slice(payload);
             buf.skip(2)?;
-            return self.parse_lob_error(&mut buf);
+            let parsed = self.parse_lob_error(&mut buf);
+            return inner.answered(parsed);
         }
 
         // Parse the amount response (chunk size is returned as amount)
-        self.parse_lob_amount_response(&response[PACKET_HEADER_SIZE..], locator)
-            .map(|v| v as u32)
+        let parsed = self
+            .parse_lob_amount_response(&response[PACKET_HEADER_SIZE..], locator)
+            .map(|v| v as u32);
+        inner.answered(parsed)
     }
 
     /// Internal LOB read implementation
@@ -4880,7 +4966,7 @@ impl Connection {
         offset: u64,
         amount: u64,
     ) -> Result<LobData> {
-        let mut inner = self.inner.lock().await;
+        let mut inner = self.call().await;
         let large_sdu = inner.large_sdu;
 
         // Create LOB operation message for read
@@ -4906,12 +4992,14 @@ impl Connection {
             let mut buf = crate::buffer::ReadBuffer::from_slice(payload);
             // Skip data flags
             buf.skip(2)?;
-            return self.parse_lob_error(&mut buf);
+            let parsed = self.parse_lob_error(&mut buf);
+            return inner.answered(parsed);
         }
 
         // Parse LOB data response
         let payload = &response[PACKET_HEADER_SIZE..];
-        self.parse_lob_read_response(payload, locator)
+        let parsed = self.parse_lob_read_response(payload, locator);
+        inner.answered(parsed)
     }
 
     /// Parse LOB read response
@@ -5013,7 +5101,7 @@ impl Connection {
     pub async fn write_lob(&self, locator: &LobLocator, offset: u64, data: &[u8]) -> Result<()> {
         self.ensure_ready().await?;
 
-        let mut inner = self.inner.lock().await;
+        let mut inner = self.call().await;
         let large_sdu = inner.large_sdu;
         let sdu_size = inner.sdu_size as usize;
 
@@ -5070,11 +5158,13 @@ impl Connection {
             let payload = &error_response[PACKET_HEADER_SIZE..];
             let mut buf = crate::buffer::ReadBuffer::from_slice(payload);
             buf.skip(2)?;
-            return self.parse_lob_error(&mut buf);
+            let parsed = self.parse_lob_error(&mut buf);
+            return inner.answered(parsed);
         }
 
         // Parse response to check for errors
-        self.parse_lob_simple_response(&response[PACKET_HEADER_SIZE..], locator)
+        let parsed = self.parse_lob_simple_response(&response[PACKET_HEADER_SIZE..], locator);
+        inner.answered(parsed)
     }
 
     /// Write string data to a CLOB
@@ -5104,7 +5194,7 @@ impl Connection {
     pub async fn lob_length(&self, locator: &LobLocator) -> Result<u64> {
         self.ensure_ready().await?;
 
-        let mut inner = self.inner.lock().await;
+        let mut inner = self.call().await;
         let large_sdu = inner.large_sdu;
 
         // Create LOB operation message for get length
@@ -5129,11 +5219,13 @@ impl Connection {
             let payload = &error_response[PACKET_HEADER_SIZE..];
             let mut buf = crate::buffer::ReadBuffer::from_slice(payload);
             buf.skip(2)?;
-            return self.parse_lob_error(&mut buf);
+            let parsed = self.parse_lob_error(&mut buf);
+            return inner.answered(parsed);
         }
 
         // Parse response to get the length
-        self.parse_lob_amount_response(&response[PACKET_HEADER_SIZE..], locator)
+        let parsed = self.parse_lob_amount_response(&response[PACKET_HEADER_SIZE..], locator);
+        inner.answered(parsed)
     }
 
     /// Trim a LOB to a specified length
@@ -5144,7 +5236,7 @@ impl Connection {
     pub async fn lob_trim(&self, locator: &LobLocator, new_size: u64) -> Result<()> {
         self.ensure_ready().await?;
 
-        let mut inner = self.inner.lock().await;
+        let mut inner = self.call().await;
         let large_sdu = inner.large_sdu;
 
         // Create LOB operation message for trim
@@ -5169,11 +5261,13 @@ impl Connection {
             let payload = &error_response[PACKET_HEADER_SIZE..];
             let mut buf = crate::buffer::ReadBuffer::from_slice(payload);
             buf.skip(2)?;
-            return self.parse_lob_error(&mut buf);
+            let parsed = self.parse_lob_error(&mut buf);
+            return inner.answered(parsed);
         }
 
         // Parse response to check for errors
-        self.parse_lob_simple_response(&response[PACKET_HEADER_SIZE..], locator)
+        let parsed = self.parse_lob_simple_response(&response[PACKET_HEADER_SIZE..], locator);
+        inner.answered(parsed)
     }
 
     /// Create a temporary LOB on the server
@@ -5211,7 +5305,7 @@ impl Connection {
 
         self.ensure_ready().await?;
 
-        let mut inner = self.inner.lock().await;
+        let mut inner = self.call().await;
         let large_sdu = inner.large_sdu;
 
         // Create the CREATE_TEMP message
@@ -5236,7 +5330,8 @@ impl Connection {
             let payload = &error_response[PACKET_HEADER_SIZE..];
             let mut buf = ReadBuffer::from_slice(payload);
             buf.skip(2)?;
-            return self.parse_lob_error(&mut buf);
+            let parsed = self.parse_lob_error(&mut buf);
+            return inner.answered(parsed);
         }
 
         // Parse response to extract the locator
@@ -5265,7 +5360,7 @@ impl Connection {
                     if let Ok((code, msg, _)) = self.parse_error_info(&mut buf) {
                         if code != 0 {
                             let message = msg.unwrap_or_else(|| "CREATE_TEMP LOB error".to_string());
-                            return Err(Error::OracleError { code, message });
+                            return inner.answered(Err(Error::OracleError { code, message }));
                         }
                     }
                 }
@@ -5293,7 +5388,7 @@ impl Connection {
             1,      // csfrm - 1 for CLOB, 0 for BLOB (but we store it on the locator type)
         );
 
-        Ok(locator)
+        inner.answered(Ok(locator))
     }
 
     // ==================== BFILE Operations ====================
@@ -5308,7 +5403,7 @@ impl Connection {
             return Err(Error::Protocol("bfile_exists called on non-BFILE locator".to_string()));
         }
 
-        let mut inner = self.inner.lock().await;
+        let mut inner = self.call().await;
         let large_sdu = inner.large_sdu;
 
         let mut lob_msg = LobOpMessage::new_file_exists(locator);
@@ -5329,10 +5424,12 @@ impl Connection {
             let payload = &error_response[PACKET_HEADER_SIZE..];
             let mut buf = crate::buffer::ReadBuffer::from_slice(payload);
             buf.skip(2)?;
-            return self.parse_lob_error(&mut buf);
+            let parsed = self.parse_lob_error(&mut buf);
+            return inner.answered(parsed);
         }
 
-        self.parse_lob_bool_response(&response[PACKET_HEADER_SIZE..], locator)
+        let parsed = self.parse_lob_bool_response(&response[PACKET_HEADER_SIZE..], locator);
+        inner.answered(parsed)
     }
 
     /// Open a BFILE for reading
@@ -5345,7 +5442,7 @@ impl Connection {
             return Err(Error::Protocol("bfile_open called on non-BFILE locator".to_string()));
         }
 
-        let mut inner = self.inner.lock().await;
+        let mut inner = self.call().await;
         let large_sdu = inner.large_sdu;
 
         let mut lob_msg = LobOpMessage::new_file_open(locator);
@@ -5366,10 +5463,12 @@ impl Connection {
             let payload = &error_response[PACKET_HEADER_SIZE..];
             let mut buf = crate::buffer::ReadBuffer::from_slice(payload);
             buf.skip(2)?;
-            return self.parse_lob_error(&mut buf);
+            let parsed = self.parse_lob_error(&mut buf);
+            return inner.answered(parsed);
         }
 
-        self.parse_lob_simple_response(&response[PACKET_HEADER_SIZE..], locator)
+        let parsed = self.parse_lob_simple_response(&response[PACKET_HEADER_SIZE..], locator);
+        inner.answered(parsed)
     }
 
     /// Close a BFILE after reading
@@ -5380,7 +5479,7 @@ impl Connection {
             return Err(Error::Protocol("bfile_close called on non-BFILE locator".to_string()));
         }
 
-        let mut inner = self.inner.lock().await;
+        let mut inner = self.call().await;
         let large_sdu = inner.large_sdu;
 
         let mut lob_msg = LobOpMessage::new_file_close(locator);
@@ -5401,10 +5500,12 @@ impl Connection {
             let payload = &error_response[PACKET_HEADER_SIZE..];
             let mut buf = crate::buffer::ReadBuffer::from_slice(payload);
             buf.skip(2)?;
-            return self.parse_lob_error(&mut buf);
+            let parsed = self.parse_lob_error(&mut buf);
+            return inner.answered(parsed);
         }
 
-        self.parse_lob_simple_response(&response[PACKET_HEADER_SIZE..], locator)
+        let parsed = self.parse_lob_simple_response(&response[PACKET_HEADER_SIZE..], locator);
+        inner.answered(parsed)
     }
 
     /// Check if a BFILE is currently open
@@ -5415,7 +5516,7 @@ impl Connection {
             return Err(Error::Protocol("bfile_is_open called on non-BFILE locator".to_string()));
         }
 
-        let mut inner = self.inner.lock().await;
+        let mut inner = self.call().await;
         let large_sdu = inner.large_sdu;
 
         let mut lob_msg = LobOpMessage::new_file_is_open(locator);
@@ -5436,10 +5537,12 @@ impl Connection {
             let payload = &error_response[PACKET_HEADER_SIZE..];
             let mut buf = crate::buffer::ReadBuffer::from_slice(payload);
             buf.skip(2)?;
-            return self.parse_lob_error(&mut buf);
+            let parsed = self.parse_lob_error(&mut buf);
+            return inner.answered(parsed);
         }
 
-        self.parse_lob_bool_response(&response[PACKET_HEADER_SIZE..], locator)
+        let parsed = self.parse_lob_bool_response(&response[PACKET_HEADER_SIZE..], locator);
+        inner.answered(parsed)
     }
 
     /// Read BFILE data
@@ -6167,6 +6270,105 @@ mod tests {
         assert!(matches!(result, Err(Error::ConnectionTimeout(d)) if d == limit));
         assert!(started.elapsed() < std::time::Duration::from_secs(5));
         server.abort();
+    }
+
+    // jnana patch 30: a stand-in server on a local socket, and a ready
+    // connection to it (no handshake).
+    async fn stand_in() -> (Connection, TcpStream) {
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let port = listener.local_addr().unwrap().port();
+        let client = TcpStream::connect(("127.0.0.1", port)).await.unwrap();
+        let (server, _) = listener.accept().await.unwrap();
+        let mut inner = ConnectionInner::new_with_cache(0);
+        inner.stream = Some(OracleStream::Plain(client));
+        inner.state = ConnectionState::Ready;
+        inner.large_sdu = true;
+        inner.capabilities.ttc_field_version = 12;
+        let conn = Connection {
+            inner: Arc::new(Mutex::new(inner)),
+            config: Config::new("127.0.0.1", port, "SVC", "user", "pass"),
+            closed: AtomicBool::new(false),
+            id: 0,
+            break_handle: std::sync::OnceLock::new(),
+            ttc_field_version: AtomicU8::new(12),
+            last_cursor_id: AtomicU16::new(0),
+            compile_warning: AtomicBool::new(false),
+        };
+        (conn, server)
+    }
+
+    async fn read_request(server: &mut TcpStream) {
+        let mut header = [0u8; PACKET_HEADER_SIZE];
+        server.read_exact(&mut header).await.unwrap();
+        let len = u32::from_be_bytes([header[0], header[1], header[2], header[3]]) as usize;
+        let mut rest = vec![0u8; len - PACKET_HEADER_SIZE];
+        server.read_exact(&mut rest).await.unwrap();
+    }
+
+    /// A DATA packet whose payload is data flags and then `messages`.
+    fn answer(messages: &[u8]) -> Vec<u8> {
+        let len = PACKET_HEADER_SIZE + 2 + messages.len();
+        let mut p = (len as u32).to_be_bytes().to_vec();
+        p.extend_from_slice(&[PacketType::Data as u8, 0, 0, 0, 0, 0]);
+        p.extend_from_slice(messages);
+        p
+    }
+
+    /// A call status alone: a DML that succeeded.
+    const DONE: [u8; 3] = [MessageType::Status as u8, 0, 0];
+
+    #[tokio::test]
+    async fn test_answered_calls_keep_the_connection() {
+        let (conn, mut server) = stand_in().await;
+        let served = tokio::spawn(async move {
+            for _ in 0..2 {
+                read_request(&mut server).await;
+                server.write_all(&answer(&DONE)).await.unwrap();
+            }
+            server
+        });
+        conn.execute("UPDATE t SET a = 1", &[]).await.unwrap();
+        conn.execute("UPDATE t SET a = 2", &[]).await.unwrap();
+        assert!(!conn.is_closed());
+        served.await.unwrap();
+    }
+
+    /// Drops `call` while its answer is still to come, then sends that answer
+    /// late: the connection is closed, never read for another call.
+    async fn cut_by_dropping<T>(conn: &Connection, server: &mut TcpStream, call: impl std::future::Future<Output = T>) {
+        let limit = std::time::Duration::from_millis(100);
+        assert!(tokio::time::timeout(limit, call).await.is_err(), "still unanswered");
+        read_request(server).await;
+        assert_eq!(server.read(&mut [0u8; 1]).await.unwrap(), 0, "the server sees the connection end");
+        let _ = server.write_all(&answer(&DONE)).await;
+        assert!(conn.is_closed());
+        assert!(matches!(conn.query("SELECT 1 FROM dual", &[]).await, Err(Error::ConnectionClosed)));
+    }
+
+    #[tokio::test]
+    async fn test_a_dropped_execute_cuts_the_connection() {
+        let (conn, mut server) = stand_in().await;
+        cut_by_dropping(&conn, &mut server, conn.execute("UPDATE t SET a = 1", &[])).await;
+    }
+
+    #[tokio::test]
+    async fn test_a_dropped_fetch_cuts_the_connection() {
+        let (conn, mut server) = stand_in().await;
+        let columns = vec![ColumnInfo::new("ID", crate::constants::OracleType::Number)];
+        cut_by_dropping(&conn, &mut server, conn.fetch_more(1, &columns, 100)).await;
+    }
+
+    #[tokio::test]
+    async fn test_an_answer_without_the_call_status_cuts_the_connection() {
+        let (conn, mut server) = stand_in().await;
+        let served = tokio::spawn(async move {
+            read_request(&mut server).await;
+            server.write_all(&answer(&[99])).await.unwrap();
+            server
+        });
+        assert!(conn.execute("UPDATE t SET a = 1", &[]).await.is_err());
+        assert!(conn.is_closed());
+        served.await.unwrap();
     }
 
     #[test]

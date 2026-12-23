@@ -427,6 +427,12 @@ impl UserSession {
                 rewritten: None,
             };
         }
+        // A connection the driver gave up (a call dropped part-way): lost,
+        // and known before anything is sent, so this statement is told as
+        // not run rather than "may or may not have run".
+        if self.actor.usable() && self.backend().is_cut() {
+            self.set_aside(String::new());
+        }
         let refusal = if source == gate::Source::Internal {
             None
         } else {

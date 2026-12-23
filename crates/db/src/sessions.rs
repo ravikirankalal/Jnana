@@ -125,6 +125,11 @@ impl SessionBackend {
         self.driver().peer_closed()
     }
 
+    /// See [`engine::SessionDriver::is_cut`].
+    pub(crate) fn is_cut(&self) -> bool {
+        self.driver().is_cut()
+    }
+
     /// What the control lane cancels for this session.
     pub(crate) fn target(&self) -> control::Target {
         self.driver().target()

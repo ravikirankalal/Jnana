@@ -312,9 +312,17 @@ pub(crate) trait SessionDriver: Send + Sync {
     /// Whether the server closed the session's connection (FIN or RST),
     /// read from its TCP state without sending or reading anything
     /// (`link_probe`). `None` when it can't be told: the session is busy,
-    /// closed, not on TCP, or the platform can't say.
+    /// closed, not on TCP, or the platform can't say. A connection the
+    /// driver cut itself ([`SessionDriver::is_cut`]) answers `true`.
     fn peer_closed(&self) -> Option<bool> {
         None
+    }
+    /// Whether Jnana's own driver gave the connection up: an exchange was
+    /// cut part-way, so its next answer could be an earlier statement's.
+    /// Nothing is sent on it again. Oracle only: sqlx reads a cut exchange
+    /// to its end before the next one.
+    fn is_cut(&self) -> bool {
+        false
     }
 }
 

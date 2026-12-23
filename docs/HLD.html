@@ -1087,7 +1087,7 @@ html { scroll-behavior: smooth; }
         <tbody>
           <tr><td>PostgreSQL</td><td>A pool of up to the limit (default 4), the same on every engine</td><td>One connection</td><td>Dedicated control session: server-side cancel of the query connection's backend</td><td>Open the control session at connect; if it fails, cancel is unavailable (retried on the next cancel)</td></tr>
           <tr><td>MySQL / MariaDB</td><td>As above</td><td>One connection</td><td>Dedicated control session: kill the running query</td><td>As PostgreSQL</td></tr>
-          <tr><td>Oracle</td><td>As above</td><td>One connection</td><td>Dedicated control session issuing ALTER SYSTEM CANCEL SQL by session id and serial. The protocol break on the session's own socket replaces it only once verified on a server (not yet)</td><td>Read the session's id and serial and the ALTER SYSTEM privilege on the first session. Unavailable without the privilege, without a readable serial, or on a server older than 18c</td></tr>
+          <tr><td>Oracle</td><td>As above</td><td>One connection</td><td>Dedicated control session issuing ALTER SYSTEM CANCEL SQL by session id and serial. The protocol break on the session's own socket replaces it only once verified on a server (not yet). A cancel is awaited on the session, never abandoned: a call that does end part-way through its answer closes the connection (told as lost), so a late answer is never read as another statement's</td><td>Read the session's id and serial and the ALTER SYSTEM privilege on the first session. Unavailable without the privilege, without a readable serial, or on a server older than 18c</td></tr>
         </tbody>
       </table></div>
       <figure>
