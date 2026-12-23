@@ -909,8 +909,7 @@ fn live_fetch_timing() {
 async fn table_query_and_edits(engine: Engine, target: jnana_db::sql::TableRef, create: &[&str], drop: &str) {
     use jnana_db::sql::{Filter, FilterOp, RowChange, TableQuery, table_count_query, table_query, table_query_page};
     let conn = step("connect", Connection::open(profile(engine), ActivityLog::default())).await.expect("connect");
-    let _ = step("drop old", conn.run_script(drop, 10, RunRequest::default())).await;
-    commit_open(&conn).await;
+    let _ = apply(&conn, drop).await;
     for sql in create {
         let r = apply(&conn, sql).await;
         assert!(!matches!(r.outcome, Outcome::Error(_)), "{r:?}");
@@ -976,8 +975,7 @@ async fn table_query_and_edits(engine: Engine, target: jnana_db::sql::TableRef, 
     let err = step("apply missing", conn.apply_edits(&target, &columns, &[0], &changes)).await.expect_err("no row");
     assert!(format!("{err:#}").contains("matched no row"), "{err:#}");
 
-    let _ = step("drop", conn.run_script(drop, 10, RunRequest::default())).await;
-    commit_open(&conn).await;
+    let _ = apply(&conn, drop).await;
     step("close", conn.close()).await;
 }
 
@@ -2359,8 +2357,7 @@ fn update(id: &str, col: usize, value: Option<&str>) -> jnana_db::sql::RowChange
 async fn bound_round_trips(engine: Engine, target: jnana_db::sql::TableRef, create: &str, drop: &str) {
     let log = ActivityLog::default();
     let conn = step("connect", Connection::open(profile(engine), log.clone())).await.expect("connect");
-    let _ = step("drop old", conn.run_script(drop, 10, RunRequest::default())).await;
-    commit_open(&conn).await;
+    let _ = apply(&conn, drop).await;
     let r = apply(&conn, create).await;
     assert!(!matches!(r.outcome, Outcome::Error(_)), "{r:?}");
     let insert = format!("INSERT INTO {} (id, note) VALUES (1, 'a')", target.qualified(engine));
@@ -2380,8 +2377,7 @@ async fn bound_round_trips(engine: Engine, target: jnana_db::sql::TableRef, crea
     // The log: placeholders in `sql`, the values beside them.
     let bound = log.since(0).into_iter().rev().find(|e| e.binds.is_some()).expect("a bound entry");
     assert!(!bound.sql.contains("it's"), "{}", bound.sql);
-    let _ = step("drop", conn.run_script(drop, 10, RunRequest::default())).await;
-    commit_open(&conn).await;
+    let _ = apply(&conn, drop).await;
     step("close", conn.close()).await;
 }
 
