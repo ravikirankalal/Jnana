@@ -27,8 +27,8 @@ const OPENS: &[EntryPoint] = &[EntryPoint { place: "the rail's foot: About Jnana
 pub const RAIL_MARK: Board = Board {
     id: "rail-mark",
     phase: "28",
-    title: "The mark at the rail's foot: now, and three ways",
-    note: "A: the app icon's tile. B: the bare mark at full strength, sized like the icons. C: three faces in three tones; this departs from the brand file, whose rows are flat. A, B and C also sit lower: 4 px under the button, not 12.",
+    title: "The mark at the rail's foot: now, and the bare mark at three sizes",
+    note: "B: full strength at rest, at a cube height of 24, 28 or 32 px in the 36 px button, 5 px under it. Now shows today's size, colour and place.",
     entry_points: OPENS,
     size: (1280., 520.),
     root: "rail-mark",
@@ -38,9 +38,8 @@ pub const RAIL_MARK: Board = Board {
 #[derive(Clone, Copy, PartialEq)]
 enum Way {
     Now,
-    Tile,
-    Bare,
-    Shaded,
+    /// The bare mark at this cube height.
+    Bare(f32),
 }
 
 /// The enlarged view's scale.
@@ -51,15 +50,13 @@ fn mark(way: Way, id: SharedString, scale: f32, hover: bool, cx: &App) -> BrandM
     let theme = cx.theme();
     match way {
         Way::Now => BrandMark::new(id, px(24. * scale)).ink(if hover { theme.foreground } else { theme.muted_foreground }),
-        Way::Tile => BrandMark::new(id, px(32. * scale)).tiled(),
-        Way::Bare => BrandMark::new(id, px(20. * scale)),
-        Way::Shaded => BrandMark::new(id, px(20. * scale)).shaded(),
+        Way::Bare(height) => BrandMark::new(id, px(height * scale)),
     }
 }
 
 /// The space under the About button.
 fn foot(way: Way) -> f32 {
-    if way == Way::Now { 12. } else { 4. }
+    if way == Way::Now { 12. } else { 5. }
 }
 
 /// The rail at true size, as `workspace/rail.rs` draws it, over a strip
@@ -151,9 +148,9 @@ fn rail_mark(_: &mut Window, cx: &mut App) -> AnyElement {
         .justify_around()
         .p_3()
         .child(option(Way::Now, "rail-mark-now", "Now", cx))
-        .child(option(Way::Tile, "rail-mark-a", "A  Tile", cx))
-        .child(option(Way::Bare, "rail-mark-b", "B  Bare", cx))
-        .child(option(Way::Shaded, "rail-mark-c", "C  Shaded", cx))
+        .child(option(Way::Bare(24.), "rail-mark-b1", "B1  24 px", cx))
+        .child(option(Way::Bare(28.), "rail-mark-b2", "B2  28 px", cx))
+        .child(option(Way::Bare(32.), "rail-mark-b3", "B3  32 px", cx))
         .into_any_element()
 }
 
@@ -189,7 +186,7 @@ mod tests {
         cx.run_until_parked();
         cx.update_window(window.into(), |_, window, cx| {
             window.render_frame(cx);
-            for key in ["now", "a", "b", "c"] {
+            for key in ["now", "b1", "b2", "b3"] {
                 let find = |part: &str| window.find(SharedString::from(format!("rail-mark-{key}-rest-{part}"))).bounds();
                 let (icon, mark, rail) = (find("scripts"), find("mark"), find("rail"));
                 let off = f32::from(mark.center().x - icon.center().x);
@@ -200,7 +197,7 @@ mod tests {
                     assert!((side - below).abs() <= 1.5, "{key}: {side} beside, {below} below");
                 }
             }
-            let last = window.find("rail-mark-c-title").bounds();
+            let last = window.find("rail-mark-b3-title").bounds();
             assert!(last.right() <= px(RAIL_MARK.size.0), "the last column ends at {:?}", last.right());
         })
         .expect("the window is open");
