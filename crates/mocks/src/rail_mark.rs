@@ -18,7 +18,7 @@ use gpui_kit::component::label::Label;
 use gpui_kit::component::{ActiveTheme as _, Icon, h_flex, v_flex};
 use gpui_kit::{AnyElement, App, InteractiveElement as _, IntoElement, ParentElement as _, SharedString, Styled as _, TestSupportExt as _, Window, div, px, rems};
 use jnana_ui::system::{IconButton, SectionHeader};
-use jnana_ui::{AppIcon, BrandMark};
+use jnana_ui::{AppIcon, BrandMark, MarkLines};
 
 use crate::{Board, EntryPoint};
 
@@ -27,10 +27,10 @@ const OPENS: &[EntryPoint] = &[EntryPoint { place: "the rail's foot: About Jnana
 pub const RAIL_MARK: Board = Board {
     id: "rail-mark",
     phase: "28",
-    title: "The mark at the rail's foot: now, and the bare mark at three sizes",
-    note: "B: full strength at rest, at a cube height of 24, 28 or 32 px in the 36 px button, 5 px under it. Now shows today's size, colour and place.",
+    title: "The mark at the rail's foot: the width of its lines",
+    note: "B2 at 28 px, full strength. As drawn today the lines where faces meet (6 units of 256) are thinner than the gaps between rows (10.5). Wide: all at 10.5. Thin: all at 6. Both depart from the brand file.",
     entry_points: OPENS,
-    size: (1280., 520.),
+    size: (1440., 640.),
     root: "rail-mark",
     render: rail_mark,
 };
@@ -38,19 +38,19 @@ pub const RAIL_MARK: Board = Board {
 #[derive(Clone, Copy, PartialEq)]
 enum Way {
     Now,
-    /// The bare mark at this cube height.
-    Bare(f32),
+    /// The bare mark at 28 px, with these lines.
+    Bare(MarkLines),
 }
 
-/// The enlarged view's scale.
-const BIG: f32 = 4.;
+/// The enlarged view's scale: 28 px drawn at 140.
+const BIG: f32 = 5.;
 
 /// The mark as `way` draws it, `scale` times its true size.
 fn mark(way: Way, id: SharedString, scale: f32, hover: bool, cx: &App) -> BrandMark {
     let theme = cx.theme();
     match way {
         Way::Now => BrandMark::new(id, px(24. * scale)).ink(if hover { theme.foreground } else { theme.muted_foreground }),
-        Way::Bare(height) => BrandMark::new(id, px(height * scale)),
+        Way::Bare(lines) => BrandMark::new(id, px(28. * scale)).lines(lines),
     }
 }
 
@@ -108,7 +108,7 @@ fn enlarged(way: Way, key: &str, cx: &App) -> AnyElement {
     v_flex()
         .flex_none()
         .w(px(44. * BIG))
-        .h(rems(22.))
+        .h(rems(30.))
         .relative()
         .items_center()
         .justify_end()
@@ -148,9 +148,9 @@ fn rail_mark(_: &mut Window, cx: &mut App) -> AnyElement {
         .justify_around()
         .p_3()
         .child(option(Way::Now, "rail-mark-now", "Now", cx))
-        .child(option(Way::Bare(24.), "rail-mark-b1", "B1  24 px", cx))
-        .child(option(Way::Bare(28.), "rail-mark-b2", "B2  28 px", cx))
-        .child(option(Way::Bare(32.), "rail-mark-b3", "B3  32 px", cx))
+        .child(option(Way::Bare(MarkLines::Brand), "rail-mark-b2", "B2", cx))
+        .child(option(Way::Bare(MarkLines::Wide), "rail-mark-wide", "B2 wide", cx))
+        .child(option(Way::Bare(MarkLines::Thin), "rail-mark-thin", "B2 thin", cx))
         .into_any_element()
 }
 
@@ -186,7 +186,7 @@ mod tests {
         cx.run_until_parked();
         cx.update_window(window.into(), |_, window, cx| {
             window.render_frame(cx);
-            for key in ["now", "b1", "b2", "b3"] {
+            for key in ["now", "b2", "wide", "thin"] {
                 let find = |part: &str| window.find(SharedString::from(format!("rail-mark-{key}-rest-{part}"))).bounds();
                 let (icon, mark, rail) = (find("scripts"), find("mark"), find("rail"));
                 let off = f32::from(mark.center().x - icon.center().x);
@@ -195,9 +195,11 @@ mod tests {
                 eprintln!("{key}: mark {:?}, {side} beside, {below} below", mark.size);
                 if key != "now" {
                     assert!((side - below).abs() <= 1.5, "{key}: {side} beside, {below} below");
+                    let big = window.find(SharedString::from(format!("rail-mark-{key}-big"))).bounds();
+                    assert!(big.size.height >= px(128.), "{key}: enlarged to {:?}", big.size);
                 }
             }
-            let last = window.find("rail-mark-b3-title").bounds();
+            let last = window.find("rail-mark-thin-title").bounds();
             assert!(last.right() <= px(RAIL_MARK.size.0), "the last column ends at {:?}", last.right());
         })
         .expect("the window is open");

@@ -146,6 +146,31 @@ fn paint_mark(origin: gpui_kit::Point<Pixels>, h: f32, tail: f32, ink: Hsla, lit
     }
 }
 
+/// How wide the mark's lines are at rest. The brand's drawing has thinner
+/// lines where the faces meet than between the rows; the other two make every
+/// line alike, and are proposals (board "rail-mark").
+#[derive(Clone, Copy, PartialEq, Eq, Debug, Default)]
+pub enum MarkLines {
+    /// The brand file's drawing.
+    #[default]
+    Brand,
+    /// Every line as wide as the gap between rows; the top face gives up the room.
+    Wide,
+    /// Every line as thin as a seam; three equal rows fill the same outline.
+    Thin,
+}
+
+impl MarkLines {
+    /// The ink layer and the lit layer.
+    fn assets(self) -> (&'static str, &'static str) {
+        match self {
+            Self::Brand => ("brand/mark-ink.svg", "brand/mark-lit.svg"),
+            Self::Wide => ("brand/mark-wide-ink.svg", "brand/mark-wide-lit.svg"),
+            Self::Thin => ("brand/mark-thin-ink.svg", "brand/mark-thin-lit.svg"),
+        }
+    }
+}
+
 /// The Jnana mark in the theme's ink and primary (lapis), sized by cube height.
 #[derive(IntoElement)]
 pub struct BrandMark {
@@ -153,11 +178,18 @@ pub struct BrandMark {
     height: Pixels,
     loading: bool,
     ink: Option<Hsla>,
+    lines: MarkLines,
 }
 
 impl BrandMark {
     pub fn new(id: impl Into<ElementId>, height: Pixels) -> Self {
-        Self { id: id.into(), height, loading: false, ink: None }
+        Self { id: id.into(), height, loading: false, ink: None, lines: MarkLines::Brand }
+    }
+
+    /// The width of its lines at rest (the animation is always the brand's).
+    pub fn lines(mut self, lines: MarkLines) -> Self {
+        self.lines = lines;
+        self
     }
 
     /// The rows' colour instead of `foreground` (phase 21, decision 13:
@@ -197,7 +229,8 @@ impl RenderOnce for BrandMark {
             let name = ElementId::from(SharedString::from(format!("{id}-{part}")));
             div().id(name).test_support().absolute().inset_0().child(svg().path(path).size_full().text_color(color))
         };
-        frame.child(layer("ink", "brand/mark-ink.svg", ink)).child(layer("lit", "brand/mark-lit.svg", lit)).into_any_element()
+        let (ink_path, lit_path) = self.lines.assets();
+        frame.child(layer("ink", ink_path, ink)).child(layer("lit", lit_path, lit)).into_any_element()
     }
 }
 
@@ -222,6 +255,61 @@ mod tests {
         assert!(faces(3.5).iter().any(|(_, p)| *p == Part::Lit));
         // A full turn returns to the rest pose.
         assert_eq!(lit_intervals(REST), lit_intervals(REST + 4.0));
+    }
+
+    /// Every line of a drawing measured from its asset files: for each pair of
+    /// facing, parallel edges of two faces, the distance across.
+    fn line_widths(layers: [&str; 2]) -> Vec<f32> {
+        use gpui_kit::AssetSource as _;
+        let mut faces: Vec<Vec<Pt>> = Vec::new();
+        for path in layers {
+            let bytes = crate::JnanaAssets.load(path).expect("loads").expect("there");
+            for d in std::str::from_utf8(&bytes).expect("text").split(" d=\"").skip(1) {
+                let d = d.split('"').next().expect("closed").trim_end_matches('Z');
+                let numbers: Vec<f32> = d.split(['M', 'L', ' ']).filter_map(|n| n.parse().ok()).collect();
+                faces.push(numbers.chunks(2).map(|p| (p[0], p[1])).collect());
+            }
+        }
+        let edges = |face: &[Pt]| (0..face.len()).map(|i| (face[i], face[(i + 1) % face.len()])).collect::<Vec<_>>();
+        let mut widths = Vec::new();
+        for (i, one) in faces.iter().enumerate() {
+            for other in faces.iter().skip(i + 1) {
+                for (a, b) in edges(one) {
+                    let length = (b.0 - a.0).hypot(b.1 - a.1);
+                    let (ux, uy) = ((b.0 - a.0) / length, (b.1 - a.1) / length);
+                    for (c, d) in edges(other) {
+                        let across = |p: Pt| (p.0 - a.0) * -uy + (p.1 - a.1) * ux;
+                        let along = |p: Pt| (p.0 - a.0) * ux + (p.1 - a.1) * uy;
+                        let parallel = (across(c) - across(d)).abs() < 0.1;
+                        let overlap = along(c).max(along(d)).min(length) - along(c).min(along(d)).max(0.);
+                        if parallel && overlap > 10. && across(c).abs() < 15. {
+                            widths.push(across(c).abs());
+                        }
+                    }
+                }
+            }
+        }
+        widths
+    }
+
+    /// The brand drawing has two line widths; each proposal has one. The
+    /// eight lines are twelve straight segments: two under the top face, the
+    /// front edge in three, the split, and six of row gap (the split halves
+    /// the two on the left).
+    #[test]
+    fn the_proposals_make_every_line_alike() {
+        for (lines, expected) in [(MarkLines::Wide, 10.50), (MarkLines::Thin, 6.0)] {
+            let (ink, lit) = lines.assets();
+            let widths = line_widths([ink, lit]);
+            eprintln!("{lines:?}: {widths:?}");
+            assert_eq!(widths.len(), 12, "{lines:?}: {widths:?}");
+            assert!(widths.iter().all(|w| (w - expected).abs() < 0.02), "{lines:?}: {widths:?}");
+        }
+        let (ink, lit) = MarkLines::Brand.assets();
+        let today = line_widths([ink, lit]);
+        eprintln!("Brand: {today:?}");
+        assert_eq!(today.iter().filter(|w| (**w - 6.).abs() < 0.02).count(), 6, "{today:?}");
+        assert_eq!(today.iter().filter(|w| (**w - 10.5).abs() < 0.02).count(), 6, "{today:?}");
     }
 
     /// At rest it is two layers over one cube-shaped box, and between them
@@ -256,8 +344,8 @@ mod tests {
         brand_sorted.sort();
         assert_eq!(layers, brand_sorted);
 
-        // And GPUI's rasterizer draws both, partly covering pixels on the edges.
-        for path in ["brand/mark-ink.svg", "brand/mark-lit.svg"] {
+        // And GPUI's rasterizer draws them, partly covering pixels on the edges.
+        for path in [MarkLines::Brand, MarkLines::Wide, MarkLines::Thin].into_iter().flat_map(|l| <[_; 2]>::from(l.assets())) {
             let bytes = crate::JnanaAssets.load(path).expect("loads").expect("there");
             let drawn = cx.update(|cx| cx.svg_renderer().render_single_frame(&bytes, 0.25)).expect("the asset rasterizes");
             let alpha: Vec<u8> = drawn.as_bytes(0).expect("a frame").iter().skip(3).step_by(4).copied().collect();

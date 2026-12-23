@@ -35,7 +35,7 @@ use gpui_kit::App;
 pub use agent_source::{agent_details, set_agent_details_source};
 pub use agent_status::{AgentChip, AgentTone};
 pub use assets::JnanaAssets;
-pub use brand::{BrandMark, LOADING_TURN};
+pub use brand::{BrandMark, LOADING_TURN, MarkLines};
 pub use components::{EngineBadge, Shortcut};
 pub use history::HistoryCleared;
 pub use icons::{AppIcon, engine_color, engine_icon, engine_mark, engine_mark_label};
