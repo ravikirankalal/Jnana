@@ -4397,10 +4397,30 @@ mod still_grid {
     }
 
     fn element(id: &str) -> ElementId {
-        match id.strip_prefix("col-header:").and_then(|i| i.parse::<usize>().ok()) {
-            Some(i) => ElementId::from(("col-header", i)),
+        let numbered = |prefix: &'static str| id.strip_prefix(prefix).and_then(|i| i.strip_prefix(':')).and_then(|i| i.parse::<usize>().ok()).map(|i| (prefix, i));
+        match numbered("col-header").or_else(|| numbered("column-name")) {
+            Some(numbered) => ElementId::from(numbered),
             None => ElementId::Name(id.to_string().into()),
         }
+    }
+
+    /// A short number column (`id`) is as wide as its name and values need,
+    /// not its header's menu, and the name ends where the values do.
+    #[gpui_kit::test]
+    fn a_narrow_number_column_s_name_ends_on_its_values(cx: &mut TestAppContext) {
+        let (tab, cx) = open(cx, |window, cx| QueryTab::new(None, "SELECT id, name FROM t".into(), false, window, cx));
+        let events = rows(0, "SELECT id, name FROM t", &[("id", "int4"), ("name", "text")], &[&[Some("1"), Some("Ada")]], false);
+        tab.update_in(cx, |t, window, cx| t.replay_run(Engine::Postgres, 1, events, window, cx));
+        cx.run_until_parked();
+        take_painted();
+        cx.update(|window, cx| window.render_frame(cx));
+        let painted = take_painted();
+        let at = |id: &str| painted.iter().find(|p| p.0 == id).unwrap_or_else(|| panic!("{id} is painted")).1;
+        let (id, name) = (at("col-header:1"), at("column-name:0"));
+        assert!(id.size.width <= px(60.), "no room kept for the menu: {:?}", id.size.width);
+        assert!(id.size.width < at("col-header:2").size.width);
+        // The values end one cell pad inside the column, and so does the name.
+        assert!((id.right() - name.right() - px(6.)).abs() < px(1.), "name {name:?} in {id:?}");
     }
 
     fn live(vcx: &mut VisualTestContext) -> bool {

@@ -209,7 +209,9 @@ impl ResultsGrid {
             .map(|c| {
                 let name = header_name_width(&self.columns[c].name, window, cx);
                 let content = self.content_width(c, rows, WIDTH_MAX_CHARS, name, &metrics);
-                (content + metrics.padding).max(metrics.min_width)
+                // A column of numbers is only as wide as they need.
+                let numbers = self.marks.is_none() && self.columns[c].kind.right_aligned();
+                (content + metrics.padding).max(if numbers { metrics.number_min_width } else { metrics.min_width })
             })
             .collect();
         let digits = self.row_count().max(1).to_string().len().max(2);
@@ -244,9 +246,10 @@ impl ResultsGrid {
             })
             .max()
             .unwrap_or(0);
-        // Header: the name with the sort, pin and menu icons, over the type in mono.
+        // Header: the name with room for the sort mark, over the type in mono.
+        // The ⌄ lies over it on hover.
         let type_width = if m.show_types { m.mono * col.type_name.chars().count() as f32 } else { Pixels::ZERO };
-        let header = (name + m.header_icons).max(type_width);
+        let header = (name + m.mark).max(type_width);
         (char_w * widest as f32).max(header)
     }
 }
@@ -265,8 +268,11 @@ pub(super) struct Metrics {
     sans: Pixels,
     padding: Pixels,
     min_width: Pixels,
-    /// The sort, pin and menu icons after a header name, with their gaps.
+    number_min_width: Pixels,
+    /// A table tab's marks block beside its words.
     header_icons: Pixels,
+    /// One sort or pin mark beside a header name, with its gap.
+    mark: Pixels,
     /// Whether headers show the type name under the column name.
     show_types: bool,
 }
@@ -291,7 +297,9 @@ impl Metrics {
             sans,
             padding: rems(1.25).to_pixels(rem),
             min_width: rems(4.).to_pixels(rem),
+            number_min_width: rems(3.).to_pixels(rem),
             header_icons: rems(3.25).to_pixels(rem),
+            mark: rems(1.).to_pixels(rem),
         }
     }
 }

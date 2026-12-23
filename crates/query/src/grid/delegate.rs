@@ -228,14 +228,21 @@ impl TableDelegate for ResultsGrid {
         let table = cx.entity().downgrade();
         let hidden = self.hidden.len();
         let name_text = col.name.clone();
-        // The ⌄ menu: shown while the header is hovered. While nothing is at
-        // the grid its place alone is kept.
-        let menu_button = if self.live {
+        // The ⌄ menu: shown over the end of the name's row while the header
+        // is hovered, so it takes no room of the column's.
+        let (head, hovered) = (theme.table_head, group.clone());
+        // It reaches into the cell's pad, so the middle of the narrowest
+        // header still sorts.
+        let pad = self.row_size().table_cell_padding();
+        let menu_button = self.live.then(|| {
             let menu_table = table.clone();
             let menu_name = name_text.clone();
             let held = self.menu_focus.clone();
             div()
-                .flex_none()
+                .absolute()
+                .top_0()
+                .right(-pad.right)
+                .group_hover(hovered, move |this| this.bg(head))
                 // The header sorts on click; the menu button must not.
                 .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
                 .child(
@@ -246,25 +253,23 @@ impl TableDelegate for ResultsGrid {
                             Self::column_menu(menu, menu_table.clone(), c, menu_name.clone(), hidden, pinned, cx)
                         }),
                 )
-        } else {
-            div().flex_none().size_5()
-        };
+        });
         let held = self.menu_focus.clone();
-        let name = h_flex()
-            .gap_1()
+        let words = div()
+            .id(("column-name", c))
+            .test_support()
             .min_w_0()
-            .flex_1()
-            .when(col.kind.right_aligned(), |this| this.justify_end())
-            .child(
-                div()
-                    .text_size(rems(COMPACT_TEXT))
-                    .font_weight(FontWeight::SEMIBOLD)
-                    .when(sorted.is_some(), |this| this.text_color(theme.primary))
-                    .truncate()
-                    .child(SharedString::from(col.name.clone())),
-            )
-            .children(sort_icon)
-            .children(pin_button);
+            .text_size(rems(COMPACT_TEXT))
+            .font_weight(FontWeight::SEMIBOLD)
+            .when(sorted.is_some(), |this| this.text_color(theme.primary))
+            .truncate()
+            .child(SharedString::from(col.name.clone()));
+        // The sort and pin marks sit on the name's inner side, so a
+        // right-aligned name stays on its values' right edge.
+        let name = h_flex().gap_1().min_w_0().flex_1().map(|this| match col.kind.right_aligned() {
+            true => this.justify_end().children(sort_icon).children(pin_button).child(words),
+            false => this.child(words).children(sort_icon).children(pin_button),
+        });
         v_flex()
             .id(("sort-header", c))
             .test_support()
@@ -287,7 +292,7 @@ impl TableDelegate for ResultsGrid {
                 *held.borrow_mut() = Some(menu.focus_handle(cx));
                 Self::column_menu(menu, table.clone(), c, name_text.clone(), hidden, pinned, cx)
             })
-            .child(h_flex().w_full().min_w_0().gap_1().child(name).child(menu_button))
+            .child(h_flex().relative().w_full().min_w_0().child(name).children(menu_button))
             .map(|this| {
                 if show_types {
                     this.child(
