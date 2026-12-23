@@ -103,7 +103,7 @@ impl Face {
     }
 }
 
-enum Draw {
+pub(crate) enum Draw {
     Quad(PaintQuad),
     Text { line: ShapedLine, at: Point<Pixels>, height: Pixels },
     Icon { path: SharedString, at: Bounds<Pixels>, color: Hsla },
@@ -111,7 +111,7 @@ enum Draw {
 
 /// What to paint, each with the box it is clipped to.
 #[derive(Default)]
-struct Scene(Vec<(Bounds<Pixels>, Draw)>);
+pub(crate) struct Scene(Vec<(Bounds<Pixels>, Draw)>);
 
 impl Scene {
     fn quad(&mut self, clip: Bounds<Pixels>, at: Bounds<Pixels>, color: impl Into<gpui_kit::Background>) {
@@ -171,7 +171,7 @@ fn lay(table: &TableState<ResultsGrid>, header: Pixels, bounds: Bounds<Pixels>, 
         let cell = rect(at, top, w, inner);
         let clip = rect(from, top, (at + w).min(right) - from, inner);
         let (start, width) = (at + pad.left, w - pad.left - pad.right);
-        let mut said = SharedString::default();
+        let said: SharedString;
         match grid.data_col(i) {
             None => {
                 let muted = Face::new(&base, base.font_family.clone(), small, theme.muted_foreground, rem);
