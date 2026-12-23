@@ -182,7 +182,13 @@ pub struct SessionCore {
     state_pin: Option<String>,
     last_used: Instant,
     last_ping: Instant,
+    /// Both clocks as [`SessionCore::keep_time`] last read them.
+    clocks: Option<(Instant, Duration)>,
 }
+
+/// The least the two clocks must part for the computer to have slept: less is
+/// jitter.
+const SLEPT_AT_LEAST: Duration = Duration::from_secs(5);
 
 impl SessionCore {
     pub fn new(now: Instant, latency: Option<Duration>) -> Self {
@@ -212,6 +218,7 @@ impl SessionCore {
             state_pin: None,
             last_used: now,
             last_ping: now,
+            clocks: None,
         }
     }
 
@@ -267,7 +274,26 @@ impl SessionCore {
         }
     }
 
-    /// Applies `input` at `now`. The only code that changes session state.
+    /// Reads both clocks, before each input. `now` stops while the computer
+    /// sleeps and `with_sleep` goes on: the time slept is taken off the open
+    /// transaction's deadline, so a lid closed for hours doesn't hold its
+    /// locks for the rest of the limit after it opens. Publishes the new
+    /// deadline; the next tick rolls back one that has passed.
+    pub fn keep_time(&mut self, now: Instant, with_sleep: Duration) -> Option<Output> {
+        let (then, then_with_sleep) = self.clocks.replace((now, with_sleep))?;
+        let slept = with_sleep.saturating_sub(then_with_sleep).saturating_sub(now.saturating_duration_since(then));
+        if slept < SLEPT_AT_LEAST {
+            return None;
+        }
+        let txn = self.txn.as_mut()?;
+        let deadline = txn.deadline?;
+        txn.deadline = Some(deadline.checked_sub(slept).filter(|d| *d > now).unwrap_or(now));
+        self.rev += 1;
+        Some(Output::Event(SessionEvent::State(self.snapshot())))
+    }
+
+    /// Applies `input` at `now`. The only code that changes session state,
+    /// with [`SessionCore::keep_time`].
     pub fn apply(&mut self, input: Input, now: Instant, policy: &TxnPolicy) -> Vec<Output> {
         let before = self.snapshot();
         let mut out = Vec::new();
@@ -381,7 +407,8 @@ impl SessionCore {
             Input::KeepOpen { txn } => {
                 if self.link == Link::Connected
                     && self.ending.is_none()
-                    && self.txn.as_ref().is_some_and(|t| t.id == txn && !t.writes.aborted)
+                    // A time already run out is not kept: the rollback is due.
+                    && self.txn.as_ref().is_some_and(|t| t.id == txn && !t.writes.aborted && t.deadline.is_none_or(|d| now < d))
                 {
                     self.touch(now, policy);
                 } else {
@@ -847,8 +874,12 @@ mod tests {
             Self { core: SessionCore::new(clock.now(), Some(Duration::from_millis(3))), clock, policy, run: 0 }
         }
 
+        /// As [`Session`] does it: the clocks first, then the input.
         fn apply(&mut self, input: Input) -> Vec<Output> {
-            self.core.apply(input, self.clock.now(), &self.policy)
+            let now = self.clock.now();
+            let mut out: Vec<Output> = self.core.keep_time(now, self.clock.with_sleep()).into_iter().collect();
+            out.extend(self.core.apply(input, now, &self.policy));
+            out
         }
 
         fn advance(&mut self, by: Duration) {
@@ -1570,6 +1601,26 @@ mod tests {
         let failed = h.txn().id;
         h.checked("SELECT 1/0", Engine::Postgres, false, 0, ServerTxn::Aborted);
         assert_eq!(h.apply(Input::KeepOpen { txn: failed }), [Output::TxnGone]);
+    }
+
+    /// The computer asleep: `now` stands, the clock that counts sleep goes on.
+    #[test]
+    fn time_asleep_counts_against_the_deadline() {
+        let mut h = Harness::with(TxnPolicy { auto_rollback: Some(LIMIT), keep_alive: None, ..TxnPolicy::default() });
+        h.user("BEGIN", Engine::Postgres, 0);
+        let id = h.txn().id;
+        let nap = Duration::from_secs(100);
+        h.clock.sleep(nap);
+        assert!(h.tick().is_empty());
+        assert_eq!(h.txn().remaining(h.clock.now()), Some(LIMIT - nap));
+        // Awake again, nothing more is taken off.
+        h.advance(Duration::from_secs(1));
+        assert!(h.tick().is_empty());
+        assert_eq!(h.txn().remaining(h.clock.now()), Some(LIMIT - nap - Duration::from_secs(1)));
+        // A lid closed for an hour: it is over, and Keep open comes too late.
+        h.clock.sleep(LIMIT * 12);
+        assert!(h.apply(Input::KeepOpen { txn: id }).contains(&Output::TxnGone));
+        assert_eq!(h.tick(), [Action::Rollback { txn: id, cause: RollbackCause::Timeout }]);
     }
 
     #[test]

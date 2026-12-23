@@ -5,7 +5,7 @@ use std::sync::Arc;
 use std::time::{Duration, Instant};
 
 use jnana_db::{
-    ActivityLog, ColumnInfo, Connection, ConnectionEvent, ConnectionProfile, DatabaseInfo, DbObject, DetailsPart, Engine,
+    ActivityLog, ColumnInfo, Connection, ConnectionEvent, ConnectionEvents, ConnectionProfile, DatabaseInfo, DbObject, DetailsPart, Engine,
     Epoch, ErrorKind, FIRST_CHUNK_ROWS, Gated, InFlight, Link, MetaRequest, ObjectKind, Origin, Outcome, Plan, Reason,
     ReconnectMode, RefuseReason, ResultSet, RollbackCause, RunRequest, SchemaInfo, SchemaSnapshot, SessionEvent,
     SessionEvents, SessionId, StatementResult, StreamEvent, StreamOutcome, TableDetails, TxnError, TxnId, TxnOrigin,
@@ -290,6 +290,25 @@ async fn one(conn: &Connection, sql: &str, limit: usize) -> StatementResult {
     let mut r = script(conn, sql, limit).await;
     assert_eq!(r.len(), 1, "{sql}: {r:?}");
     r.pop().unwrap()
+}
+
+/// Waits for the S1 that replaces a lost one. The pool closes a lost
+/// connection nobody borrows and opens another, so for a moment there is no
+/// S1: the app's runs wait in `acquire` meanwhile, and these tests, which run
+/// on S1 itself, wait for its events. `events` must be from before the loss.
+async fn s1_replaced(events: &mut ConnectionEvents) {
+    step("a new S1", async {
+        let mut closed = false;
+        while let Some(event) = events.recv().await {
+            match event {
+                ConnectionEvent::SessionClosed { session: SessionId::FIRST } => closed = true,
+                ConnectionEvent::SessionOpened { session: SessionId::FIRST, .. } if closed => return,
+                _ => {}
+            }
+        }
+        panic!("the connection closed before S1 was replaced");
+    })
+    .await;
 }
 
 /// Every write waits for COMMIT: commits what is open, if anything.
@@ -1198,11 +1217,18 @@ async fn edit_transaction_hard_cases(s: Scratch) {
 
     // A dropped call commits nothing.
     let txn = step("begin", user.begin_edits(None)).await.expect("begin");
+    let mut events = conn.events();
     let dropped = tokio::time::timeout(Duration::from_millis(500), user.run_edits(txn, &blocked, None, None)).await;
     assert!(dropped.is_err(), "still waiting on the lock: {dropped:?}");
     let t = other.snapshot().txn.expect("their lock").id;
     step("their rollback", other.rollback(t)).await.expect("rollback");
     step("commit", user.commit_edits(txn, None)).await.expect_err("nothing of a dropped call is committed");
+    // Oracle's cut session is lost and replaced; sqlx keeps the others.
+    if s.engine == Engine::Oracle {
+        s1_replaced(&mut events).await;
+    }
+    drop(events);
+    let user = conn.s1();
 
     // 1,200 rows go by composite key in two statements; one missing fails all.
     let listed = one(&conn, &table_query(s.engine, &pairs, &TableQuery::default()), 10).await;
@@ -1320,13 +1346,16 @@ fn live_oracle_cut_exchange() {
         one(&other, "UPDATE jnana_cut SET v = 9 WHERE id = 1", 0).await;
         let user = conn.s1();
         let txn = step("begin", user.begin_edits(None)).await.expect("begin");
+        let mut events = conn.events();
         let dropped = tokio::time::timeout(Duration::from_millis(500), user.run_edits(txn, &plan, None, None)).await;
         assert!(dropped.is_err(), "still waiting on the lock: {dropped:?}");
         commit_open(&other).await;
         step("commit", user.commit_edits(txn, None)).await.expect_err("nothing of a dropped call is committed");
+        s1_replaced(&mut events).await;
+        drop(events);
+        let kept = conn.s1();
+        assert!(!Arc::ptr_eq(&kept, &user), "the cut session was replaced");
         own("a dropped call").await;
-        let replaced = conn.snapshot().epoch;
-        assert_eq!(replaced.get(), epoch.get() + 1, "the cut session was replaced");
         assert_eq!(count(&other, "SELECT v FROM jnana_cut WHERE id = 1").await, "9", "the dropped update is not there");
 
         if oracle_alter_system(&conn).await {
@@ -1351,7 +1380,7 @@ fn live_oracle_cut_exchange() {
                 drop(handle);
                 own(if drop_handle { "a dropped stream" } else { "a cancel" }).await;
             }
-            assert_eq!(conn.snapshot().epoch, replaced, "a cancel keeps the session");
+            assert!(Arc::ptr_eq(&kept, &conn.s1()), "a cancel keeps the session");
         } else {
             eprintln!("Oracle: skipped the dropped stream and the cancel (no ALTER SYSTEM)");
         }

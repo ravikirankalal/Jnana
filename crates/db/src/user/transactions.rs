@@ -137,6 +137,8 @@ impl UserSession {
             session::TxnEnd::Commit => session::Input::Commit { txn },
             session::TxnEnd::Rollback(cause) => session::Input::Rollback { txn, cause },
         };
+        // A COMMIT on a cut connection is told lost, not asked for.
+        self.notice_cut();
         let applied = self.actor.apply(input);
         if let Some(epoch) = applied.lost {
             return Err(TxnError::Lost { txn, epoch });

@@ -427,12 +427,8 @@ impl UserSession {
                 rewritten: None,
             };
         }
-        // A connection the driver gave up (a call dropped part-way): lost,
-        // and known before anything is sent, so this statement is told as
-        // not run rather than "may or may not have run".
-        if self.actor.usable() && self.backend().is_cut() {
-            self.set_aside(String::new());
-        }
+        // So this statement is told as not run, never "may or may not".
+        self.notice_cut();
         let refusal = if source == gate::Source::Internal {
             None
         } else {
@@ -947,6 +943,15 @@ impl UserSession {
         let (epoch, ()) = self.actor.current(|| ());
         let _ = self.actor.apply(session::Input::LinkLost { in_flight: None, epoch });
         message
+    }
+
+    /// Marks the session lost when its driver gave the connection up (a call
+    /// cut part-way). Every call that would send on it asks first, so it is
+    /// told of the loss, and of its transaction, with nothing sent.
+    fn notice_cut(&self) {
+        if self.actor.usable() && self.backend().is_cut() {
+            self.set_aside(String::new());
+        }
     }
 
     async fn run_one(&self, stmt: &str, row_limit: usize, origin: Origin, source: gate::Source) -> StatementResult {

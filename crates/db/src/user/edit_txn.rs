@@ -371,6 +371,8 @@ impl UserSession {
 
     /// Whether `txn` is the open transaction and is this caller's to use.
     fn check_edit_txn(&self, txn: TxnId, agent: bool) -> Result<(), EditFailure> {
+        // A cut connection's transaction has ended: say that.
+        self.notice_cut();
         if self.snapshot().txn.is_none_or(|t| t.id != txn) {
             return Err(EditFailure::new(EditFailureKind::Ended, ENDED));
         }
