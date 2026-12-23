@@ -162,8 +162,21 @@ pub struct HeaderMarks {
     pub group: Option<usize>,
 }
 
+/// How far the fetch of a grid's rows got.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub(crate) enum Fetch {
+    /// It ended (or the grid was made from rows already here).
+    #[default]
+    Whole,
+    /// Rows are still arriving.
+    Arriving,
+    /// It was stopped part-way: these are only the rows that had come.
+    Stopped,
+}
+
 pub struct ResultsGrid {
     columns: Vec<jnana_db::Column>,
+    fetch: Fetch,
     /// Row-major cells, as in [`ResultSet::cells`]; `None` is SQL NULL.
     cells: Arc<Vec<Option<Box<str>>>>,
     /// View row → data row: the rows shown, in the order shown.
@@ -243,6 +256,7 @@ impl ResultsGrid {
         Self {
             view: (0..rs.columns.len()).collect(),
             columns: rs.columns,
+            fetch: Fetch::Whole,
             cells: Arc::new(rs.cells),
             order: Arc::new((0..rows).collect()),
             sort: None,

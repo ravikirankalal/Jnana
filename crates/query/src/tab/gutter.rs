@@ -126,6 +126,7 @@ impl QueryTab {
         let output = self.outputs.iter().find(|o| o.statement == Some(ix))?;
         match output.body {
             OutputBody::Pending => None,
+            _ if output.error.is_some() => Some(GutterBadge::Failed),
             OutputBody::Error => Some(GutterBadge::Failed),
             OutputBody::Rows(_) | OutputBody::Affected(_) => Some(GutterBadge::Done),
         }

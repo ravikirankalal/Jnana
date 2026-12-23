@@ -2183,13 +2183,115 @@ mod query_results {
         assert_eq!(line, Some(crate::StaleRows::LastRunFailed { at: at.clone() }), "the bottom line says the rows are from {at}");
     }
 
-    /// Finishes a run of `sql` returning `n` rows: the tab's table query when
-    /// the tab is a table tab, else the editor's statement.
-    fn ran_rows(tab: &Entity<QueryTab>, vcx: &mut VisualTestContext, sql: &str, n: usize) {
+    /// The events of `sql` returning `n` numbered rows, its end last.
+    fn run_of(sql: &str, n: usize) -> Vec<jnana_db::StreamEvent> {
         let ids: Vec<String> = (0..n).map(|i| i.to_string()).collect();
         let cells: Vec<[Option<&str>; 1]> = ids.iter().map(|i| [Some(i.as_str())]).collect();
         let refs: Vec<&[Option<&str>]> = cells.iter().map(|c| c.as_slice()).collect();
-        let events = rows(0, sql, &[("id", "int4")], &refs, false);
+        rows(0, sql, &[("id", "int4")], &refs, false)
+    }
+
+    /// Those events without the end: rows still arriving.
+    fn arriving(sql: &str, n: usize) -> Vec<jnana_db::StreamEvent> {
+        let mut events = run_of(sql, n);
+        events.pop();
+        events
+    }
+
+    /// What the bottom line says now, of `words`.
+    fn line_says(vcx: &mut VisualTestContext, words: &'static str) -> bool {
+        vcx.update(|window, cx| {
+            window.render_frame(cx);
+            window.try_find_by_label(words).is_some()
+        })
+    }
+
+    /// Rows show as they arrive, counted and said to be loading; a stop keeps
+    /// them, and the line does not claim they are all.
+    #[gpui_kit::test]
+    fn rows_arriving_say_loading_and_a_stop_keeps_them(cx: &mut TestAppContext) {
+        let conn = Uuid::new_v4();
+        let (tab, vcx) = open(cx, move |window, cx| QueryTab::new_table(conn, TableTarget::new("public", "orders"), window, cx));
+        let sql = "SELECT * FROM public.orders LIMIT 1000;";
+        let (handle, _probe) = jnana_db::RunHandle::for_test(jnana_db::SessionId::FIRST);
+        tab.update_in(vcx, |t, window, cx| {
+            t.pending = None;
+            t.simulate_running(handle, false, cx);
+            t.run_kind = Some(crate::tab::RunKind::Table);
+            t.play_events(Engine::Postgres, arriving(sql, 340), window, cx);
+        });
+        assert!(line_says(vcx, "340 rows") && line_says(vcx, "Loading…"));
+        // The next rows of the same statement.
+        let more = arriving(sql, 340).pop().expect("the rows");
+        tab.update_in(vcx, |t, window, cx| t.play_events(Engine::Postgres, vec![more], window, cx));
+        assert!(line_says(vcx, "680 rows"), "the count grows");
+
+        let stopped = failed(0, sql, "ERROR: canceling statement due to user request").pop().expect("its end");
+        tab.update_in(vcx, |t, window, cx| {
+            // As Esc leaves it, without the request a real one sends off.
+            t.running.as_mut().expect("still running").cancelling = true;
+            t.play_events(Engine::Postgres, vec![stopped], window, cx);
+            t.finish(1, window, cx);
+        });
+        for words in ["First 680 rows", "stopped before the end", "Load 1,000 more"] {
+            assert!(line_says(vcx, words), "the bottom line says {words:?}");
+        }
+        assert!(!line_says(vcx, "Loading…"));
+        assert!(tab.read_with(vcx, |t, _| t.load_problem().is_none()), "the grid stays up");
+    }
+
+    /// "Load 1,000 more" adds its page as it arrives; an error part-way keeps
+    /// what came and still offers the rest.
+    #[gpui_kit::test]
+    fn a_page_streams_into_the_grid_and_an_error_keeps_what_came(cx: &mut TestAppContext) {
+        let conn = Uuid::new_v4();
+        let (tab, vcx) = open(cx, move |window, cx| QueryTab::new_table(conn, TableTarget::new("public", "orders"), window, cx));
+        let sql = "SELECT * FROM public.orders LIMIT 1000;";
+        ran_rows(&tab, vcx, sql, 1000);
+        let controls = tab.read_with(vcx, |t, _| t.results_controls().clone());
+        controls.update(vcx, |c, cx| c.page_for_test(1000, arriving(sql, 340), cx));
+        assert!(line_says(vcx, "1,340 rows") && line_says(vcx, "Loading…"));
+
+        let broke = failed(0, sql, "ERROR: connection timed out").pop().expect("its end");
+        controls.update(vcx, |c, cx| c.page_for_test(1000, vec![broke], cx));
+        assert!(line_says(vcx, "First 1,340 rows") && line_says(vcx, "Load 1,000 more"));
+
+        controls.update(vcx, |c, cx| c.page_for_test(1000, run_of(sql, 50), cx));
+        assert!(line_says(vcx, "1,390 rows") && !line_says(vcx, "Load 1,000 more"), "that was the last of them");
+    }
+
+    /// Under a sort of the fetched rows, rows arriving slot in and the chosen
+    /// cell goes with its value.
+    #[gpui_kit::test]
+    fn the_chosen_cell_keeps_its_value_as_rows_arrive(cx: &mut TestAppContext) {
+        let (tab, mut vcx) = file_tab(cx);
+        let (handle, _probe) = jnana_db::RunHandle::for_test(jnana_db::SessionId::FIRST);
+        let columns = [("n", "int4")];
+        let mut first = rows(0, "SELECT n;", &columns, &[&[Some("3")], &[Some("1")]], false);
+        first.pop();
+        tab.update_in(&mut vcx, |t, window, cx| {
+            t.simulate_running(handle, false, cx);
+            t.play_events(Engine::Postgres, first, window, cx);
+        });
+        let table = tab.read_with(&vcx, |t, _| t.selected_table()).expect("its grid");
+        table.update(&mut vcx, |t, cx| {
+            t.delegate_mut().cycle_sort(0);
+            t.set_selected_cell(0, 1, cx);
+        });
+        let mut next = rows(0, "SELECT n;", &columns, &[&[Some("0")]], false);
+        next.pop();
+        let next = next.pop().expect("the rows");
+        tab.update_in(&mut vcx, |t, window, cx| t.play_events(Engine::Postgres, vec![next], window, cx));
+        table.read_with(&vcx, |t, _| {
+            let (row, _) = t.selected_cell().expect("still chosen");
+            assert_eq!((row, t.delegate().value(row, 0)), (1, Some("1")));
+        });
+    }
+
+    /// Finishes a run of `sql` returning `n` rows: the tab's table query when
+    /// the tab is a table tab, else the editor's statement.
+    fn ran_rows(tab: &Entity<QueryTab>, vcx: &mut VisualTestContext, sql: &str, n: usize) {
+        let events = run_of(sql, n);
         tab.update_in(vcx, |t, window, cx| match t.is_table_tab() {
             true => t.replay_table_run(Engine::Postgres, events, window, cx),
             false => t.replay_run(Engine::Postgres, 1, events, window, cx),
@@ -4026,7 +4128,7 @@ mod still_grid {
                 })
             })
             .expect("open the test window");
-        let mut vcx = VisualTestContext::from_window(handle, cx);
+        let vcx = VisualTestContext::from_window(handle, cx);
         vcx.run_until_parked();
         let table = host.read_with(&vcx, |h, _| h.table.clone());
         (table, vcx)

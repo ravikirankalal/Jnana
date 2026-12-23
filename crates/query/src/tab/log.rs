@@ -477,7 +477,8 @@ impl QueryTab {
     pub(super) fn keep_results(&mut self, cx: &App) {
         let most = if self.table.is_some() { TABLE_KEPT_ROWS } else { KEPT_ROWS };
         for output in &self.outputs {
-            let OutputBody::Rows(table) = &output.body else { continue };
+            // A stopped read's rows stay in the grid alone, as not all of it.
+            let (OutputBody::Rows(table), None) = (&output.body, &output.error) else { continue };
             if !self.log.kept_grids.insert(table.entity_id()) {
                 continue;
             }

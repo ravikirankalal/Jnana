@@ -6,6 +6,7 @@
 //! ([`crate::grid`]).
 
 use super::*;
+use jnana_db::{StreamEvent, StreamOutcome};
 
 /// Above this many rows, "Load all" asks first.
 const LOAD_ALL_CONFIRM_ROWS: u64 = 100_000;
@@ -83,14 +84,38 @@ impl ResultsControls {
                 let request = request.clone();
                 move |rows: usize, cx: &mut App| {
                     let _lease = &lease;
-                    let (sql, offset, limit) = if from_table {
-                        (page_sql(fetched, rows), fetched, rows)
-                    } else {
-                        (page_sql(0, 0), 0, fetched + rows)
-                    };
-                    let (handle, work) = connection.start_script_unrecorded(&sql, limit, request());
                     let me = me.clone();
                     let grid_weak = grid_weak.clone();
+                    // A table tab's page streams into the grid as it arrives.
+                    if from_table {
+                        let (tx, mut rx) = tokio::sync::mpsc::channel::<StreamEvent>(16);
+                        let (handle, work) = connection.start_streaming_unrecorded(&page_sql(fetched, rows), rows, request(), tx);
+                        cx.spawn(async move |cx| {
+                            // Dropping it cancels: the grid was replaced.
+                            let _handle = handle;
+                            let mut done = false;
+                            while let Some(event) = rx.recv().await {
+                                done |= matches!(event, StreamEvent::Done { .. });
+                                if !matches!(me.update(cx, |this, cx| this.page_event(&grid_weak, event, rows, everything, cx)), Ok(true)) {
+                                    return;
+                                }
+                            }
+                            let gated = work.await.unwrap_or(Gated::Ran(()));
+                            if !done {
+                                _ = me.update(cx, |this, cx| {
+                                    this.paging = None;
+                                    if let Gated::Refused(refusal) = gated {
+                                        say_error(&refusal.message, cx);
+                                    }
+                                    cx.notify();
+                                });
+                            }
+                        })
+                        .detach();
+                        return;
+                    }
+                    // A statement runs again with a larger row limit.
+                    let (handle, work) = connection.start_script_unrecorded(&page_sql(0, 0), fetched + rows, request());
                     cx.spawn(async move |cx| {
                         let result = work.await.unwrap_or(Gated::Ran(Vec::new()));
                         drop(handle);
@@ -106,34 +131,18 @@ impl ResultsControls {
                             };
                             match outcome {
                                 Some(Outcome::Rows(rs)) => {
-                                    let got = rs.row_count();
                                     let truncated = rs.truncated;
                                     grid.update(cx, |t, cx| {
-                                        if offset > 0 {
-                                            t.delegate_mut().append_rows(rs.cells, false);
-                                        } else {
-                                            t.delegate_mut().replace_rows(rs.cells, truncated);
-                                        }
+                                        t.delegate_mut().replace_rows(rs.cells, truncated);
                                         cx.notify();
                                     });
                                     Self::fetch_completed(&grid, cx);
                                     if let Some(shown) = this.shown.as_mut() {
                                         shown.paged = true;
-                                        shown.has_more = if from_table { got >= rows && !everything } else { truncated };
+                                        shown.has_more = truncated;
                                     }
                                 }
-                                Some(Outcome::Error(e) | Outcome::Unknown(e)) => {
-                                    if let Some(window) = cx.active_window() {
-                                        _ = window.update(cx, |_, window, cx| {
-                                            window.push_notification(
-                                                gpui_kit::component::notification::Notification::error(SharedString::from(
-                                                    jnana_db::error::without_position(&e).into_owned(),
-                                                )),
-                                                cx,
-                                            )
-                                        });
-                                    }
-                                }
+                                Some(Outcome::Error(e) | Outcome::Unknown(e)) => say_error(&e, cx),
                                 _ => {}
                             }
                             cx.notify();
@@ -186,5 +195,65 @@ impl ResultsControls {
         });
         self.paging = Some(task);
         cx.notify();
+    }
+
+    /// One event of a table page on its way into `grid`; `rows` were asked
+    /// for, and `everything` when they are all that was left. `false`: that
+    /// grid is no longer shown, so stop. An error keeps the rows that came,
+    /// and Load more offers the rest.
+    fn page_event(&mut self, grid: &WeakEntity<TableState<ResultsGrid>>, event: StreamEvent, rows: usize, everything: bool, cx: &mut Context<Self>) -> bool {
+        let Some(grid) = grid.upgrade().filter(|g| self.grid().as_ref() == Some(g)) else { return false };
+        match event {
+            StreamEvent::Rows { cells, .. } => grid.update(cx, |t, cx| ResultsGrid::add_arrived(t, cells, cx)),
+            StreamEvent::Done { summary, .. } => {
+                self.paging = None;
+                let has_more = match summary.outcome {
+                    StreamOutcome::Rows { count, .. } => {
+                        grid.update(cx, |t, cx| {
+                            t.delegate_mut().set_fetch(Fetch::Whole);
+                            cx.notify();
+                        });
+                        Self::fetch_completed(&grid, cx);
+                        count >= rows && !everything
+                    }
+                    StreamOutcome::Error(e) | StreamOutcome::Unknown(e) => {
+                        say_error(&e, cx);
+                        true
+                    }
+                    StreamOutcome::Affected(_) => false,
+                };
+                if let Some(shown) = self.shown.as_mut() {
+                    shown.paged = true;
+                    shown.has_more = has_more;
+                }
+                cx.notify();
+            }
+            StreamEvent::Started { .. } | StreamEvent::Columns { .. } => {}
+        }
+        true
+    }
+
+    /// Plays `events` as the next page of the table on show (`rows` asked
+    /// for), still loading until they say it ended.
+    #[cfg(any(test, feature = "test-support"))]
+    pub fn page_for_test(&mut self, rows: usize, events: Vec<StreamEvent>, cx: &mut Context<Self>) {
+        let Some(grid) = self.grid().map(|g| g.downgrade()) else { return };
+        self.paging = Some(Task::ready(()));
+        for event in events {
+            self.page_event(&grid, event, rows, false, cx);
+        }
+        cx.notify();
+    }
+}
+
+/// A page's error, as a notification.
+fn say_error(e: &str, cx: &mut App) {
+    if let Some(window) = cx.active_window() {
+        _ = window.update(cx, |_, window, cx| {
+            window.push_notification(
+                gpui_kit::component::notification::Notification::error(SharedString::from(jnana_db::error::without_position(e).into_owned())),
+                cx,
+            )
+        });
     }
 }

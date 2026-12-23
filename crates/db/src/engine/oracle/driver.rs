@@ -51,6 +51,10 @@ impl Drop for Running<'_> {
 }
 
 pub(crate) const FETCH_BATCH: u32 = 500;
+/// A result's batches start this small, so rows show on a slow link, and
+/// double up to [`FETCH_BATCH`] while each comes within [`QUICK_FETCH`].
+const FIRST_FETCH_BATCH: u32 = 100;
+const QUICK_FETCH: std::time::Duration = std::time::Duration::from_millis(200);
 
 fn type_name(t: OracleType, precision: i16, scale: i16) -> String {
     match t {
@@ -381,6 +385,7 @@ FROM dual";
         // fetch_more does not echo the cursor id; keep the one from the execute.
         let cursor_id = result.cursor_id;
         sink.set_columns(columns).await;
+        let mut batch = FIRST_FETCH_BATCH;
         'fetch: loop {
             for row in &result.rows {
                 if !sink.accept() {
@@ -400,10 +405,16 @@ FROM dual";
                 break;
             }
             let cols = result.columns.clone();
+            // What has come shows now, not after the next round trip.
+            sink.flush().await;
+            let asked = Instant::now();
             let next = {
                 let _running = Running::start(&self.running);
-                self.session.fetch_more(cursor_id, &cols, FETCH_BATCH).await
+                self.session.fetch_more(cursor_id, &cols, batch).await
             };
+            if asked.elapsed() < QUICK_FETCH {
+                batch = (batch * 2).min(FETCH_BATCH);
+            }
             match next {
                 Ok(mut next) => {
                     next.columns = cols;

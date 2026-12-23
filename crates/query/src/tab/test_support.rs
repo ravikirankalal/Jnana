@@ -91,6 +91,15 @@ impl QueryTab {
         cx.notify();
     }
 
+    /// Plays `events` into the run on the tab ([`Self::simulate_running`]),
+    /// which goes on: rows still arriving, or a statement ending.
+    pub fn play_events(&mut self, engine: Engine, events: Vec<StreamEvent>, window: &mut Window, cx: &mut Context<Self>) {
+        let row_limit = jnana_ui::AppPrefs::global(cx).row_limit();
+        for event in events {
+            self.apply_stream_event(engine, event, row_limit, window, cx);
+        }
+    }
+
     /// Plays a finished run of `total` statements on `engine`, from its
     /// streamed events (see [`rows`], [`affected`], [`failed`]).
     pub fn replay_run(

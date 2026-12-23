@@ -123,6 +123,13 @@ fn rows_json(tab: &Entity<QueryTab>, offset: usize, max: usize, cx: &mut AsyncAp
                     "last_review": c.agent_last_review().map(|r| review_json(&r)),
                 });
                 page(&mut out, offset, r.shown, r.truncated, c.query().limit);
+                // Said only when so: the rows here are not all the query's.
+                if r.still_loading {
+                    out["still_loading"] = json!(true);
+                }
+                if r.stopped_early {
+                    out["stopped_early"] = json!(true);
+                }
                 out
             }
         }
@@ -526,7 +533,7 @@ pub fn tool_list() -> Vec<Value> {
         }),
         json!({
             "name": "table_read",
-            "description": "The rows a table tab shows (0-based, as shown), its SQL and its unsaved changes. returned: rows in this answer; shown: rows the tab shows; more_in_tab with next_offset: read the rest with offset; limit_reached / more_on_server: the table query's limit was hit, so the server likely has more (raise or drop limit with table_query).",
+            "description": "The rows a table tab shows (0-based, as shown), its SQL and its unsaved changes. returned: rows in this answer; shown: rows the tab shows; more_in_tab with next_offset: read the rest with offset; limit_reached / more_on_server: the table query's limit was hit, so the server likely has more (raise or drop limit with table_query). still_loading: rows are still arriving; stopped_early: the load was stopped, so these are only the rows that had come.",
             "inputSchema": { "type": "object", "properties": {
                 "file": file,
                 "offset": { "type": "integer", "description": "First row to return (0-based, as shown; default 0)." },

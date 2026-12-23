@@ -418,8 +418,11 @@ impl ResultsControls {
         let has_grid = self.grid().is_some();
         let grouped = has_grid && self.applied.group.is_some() && self.shown.as_ref().is_some_and(|s| s.from_table);
         let more = has_grid && self.shows_paging();
+        let fetch = self.grid().map(|g| g.read(cx).delegate().fetch()).unwrap_or_default();
+        // The result's own fetch, or a page of it, is still arriving.
+        let loading = fetch == Fetch::Arriving || (more && self.paging.is_some());
         // A table tab with more on the server holds only the first rows.
-        let first = more && !grouped && self.stale.is_none() && self.table.is_some() && self.shown.as_ref().is_some_and(|s| s.from_table);
+        let first = more && !loading && !grouped && self.stale.is_none() && self.table.is_some() && self.shown.as_ref().is_some_and(|s| s.from_table);
         let paging = (has_grid || took.is_some() || end.is_some()).then(|| {
             let rows = self.grid().map(|g| g.read(cx).delegate().fetched_rows()).unwrap_or(0);
             // "4 groups · double-click one to see its rows" (Q22-4).
@@ -440,6 +443,7 @@ impl ResultsControls {
                 }
             });
             let hint = match (grouped, &self.stale) {
+                _ if fetch == Fetch::Stopped => Some(SharedString::from("stopped before the end")),
                 (true, _) => Some(SharedString::from("double-click one to see its rows")),
                 (false, Some(why)) => Some(why.hint()),
                 (false, None) => None,
@@ -448,10 +452,10 @@ impl ResultsControls {
                 (Some(hint), Some(took)) => Some(SharedString::from(format!("{hint} · {took}"))),
                 (hint, took) => hint.or(took),
             };
-            let paging = match (more, self.paging.is_some()) {
-                (false, _) => Paging::None,
-                (true, true) => Paging::Loading,
-                (true, false) => {
+            let paging = match (loading, more) {
+                (true, _) => Paging::Loading,
+                (false, false) => Paging::None,
+                (false, true) => {
                     let (on_more, on_all) = (cx.entity().downgrade(), cx.entity().downgrade());
                     Paging::more(
                         format!("Load {} more", jnana_db::fmt::count(DEFAULT_TABLE_LIMIT as u64)),

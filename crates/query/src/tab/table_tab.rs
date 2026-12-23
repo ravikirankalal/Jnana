@@ -26,6 +26,10 @@ impl QueryTab {
         if self.running.is_some() || self.waiting.is_some() || self.pending.is_some() || self.awaiting_reconnect.is_some() {
             return None;
         }
+        // A stop that kept rows leaves the grid up: they are not the problem.
+        if self.outputs.iter().any(|o| o.error.is_some() && matches!(o.body, OutputBody::Rows(_))) {
+            return None;
+        }
         load_problem(table.target.name(), &self.messages)
     }
 

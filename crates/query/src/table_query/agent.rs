@@ -8,6 +8,7 @@ use gpui_kit::{AnyElement, App, Context, FontWeight, IntoElement as _, ParentEle
 use jnana_db::sql::{Filter, FilterOp};
 
 use super::{EditAvailability, ResultsControls};
+use crate::grid::Fetch;
 
 /// One filter, as an agent gives it.
 #[derive(Debug, Clone)]
@@ -39,6 +40,10 @@ pub struct TableRows {
     pub shown: usize,
     /// The server had more than the limit fetched.
     pub truncated: bool,
+    /// Rows are still arriving: these are the ones that have.
+    pub still_loading: bool,
+    /// The load was stopped part-way: these are only the rows that had come.
+    pub stopped_early: bool,
     /// What the empty state says when no rows show.
     pub empty: Option<String>,
 }
@@ -195,8 +200,10 @@ impl ResultsControls {
         // Live QA (12 Dec): a table tab showing 100 of 250 rows said
         // truncated: false. The grid's flag is only the row cap; the limit
         // leaving more to page through is the paging line's.
-        let truncated = g.truncated() || self.shows_paging();
-        Some(TableRows { columns, types, keys, not_null, rows, pending, shown, truncated, empty })
+        let still_loading = g.fetch() == Fetch::Arriving;
+        let stopped_early = g.fetch() == Fetch::Stopped;
+        let truncated = g.truncated() || still_loading || self.shows_paging();
+        Some(TableRows { columns, types, keys, not_null, rows, pending, shown, truncated, still_loading, stopped_early, empty })
     }
 
     /// Every unsaved change in the grid: edited cells (old and new value),

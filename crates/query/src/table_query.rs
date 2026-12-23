@@ -60,7 +60,7 @@ use uuid::Uuid;
 
 use crate::edit::{self, DoneChoice, EditSession, ReviewEvent, ReviewOutcome, ReviewPanel, ReviewResult};
 use crate::find::{FindBar, FindEvent};
-use crate::grid::{EmptyNote, GridRequest, ResultsGrid};
+use crate::grid::{EmptyNote, Fetch, GridRequest, ResultsGrid};
 use crate::logic::compare_cells;
 use crate::tab::QueryTab;
 
@@ -437,12 +437,7 @@ impl ResultsControls {
             grid.set_find(find.as_deref());
             cx.notify();
         });
-        let has_more = if from_table {
-            let fetched = table.read(cx).delegate().fetched_rows();
-            self.query.limit.is_some_and(|l| fetched >= l)
-        } else {
-            table.read(cx).delegate().truncated()
-        };
+        let has_more = more_on_server(table.read(cx).delegate(), from_table, self.query.limit);
         let subscription = cx.observe(table, |this, table, cx| {
             // A streamed fetch grows the grid: keep "Load more" honest and
             // the find count current.
@@ -450,9 +445,7 @@ impl ResultsControls {
             if let Some(shown) = this.shown.as_mut()
                 && !shown.paged
             {
-                let grid = table.read(cx).delegate();
-                shown.has_more =
-                    if shown.from_table { limit.is_some_and(|l| grid.fetched_rows() >= l) } else { grid.truncated() };
+                shown.has_more = more_on_server(table.read(cx).delegate(), shown.from_table, limit);
             }
             this.sync_find_label(cx);
             // Pinned or hidden columns: the view on show follows (Q22-5).
@@ -505,6 +498,17 @@ impl ResultsControls {
     fn acquire(&self, cx: &mut App) -> Option<Result<jnana_db::Acquire, jnana_db::AcquireError>> {
         let tab = self.tab.upgrade()?;
         Some(crate::tab::QueryTab::acquire_for(&tab, cx))
+    }
+}
+
+/// Whether the server may hold more rows than `grid` does: a table query
+/// that reached its limit or was stopped part-way, or a statement cut at the
+/// row limit.
+fn more_on_server(grid: &ResultsGrid, from_table: bool, limit: Option<usize>) -> bool {
+    if from_table {
+        grid.fetch() == Fetch::Stopped || limit.is_some_and(|l| grid.fetched_rows() >= l)
+    } else {
+        grid.truncated()
     }
 }
 

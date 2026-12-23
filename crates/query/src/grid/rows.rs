@@ -22,6 +22,14 @@ impl ResultsGrid {
         self.truncated
     }
 
+    pub(crate) fn fetch(&self) -> Fetch {
+        self.fetch
+    }
+
+    pub(crate) fn set_fetch(&mut self, fetch: Fetch) {
+        self.fetch = fetch;
+    }
+
     pub fn columns(&self) -> &[jnana_db::Column] {
         &self.columns
     }
@@ -57,9 +65,33 @@ impl ResultsGrid {
         self.refresh_find();
     }
 
+    /// [`Self::append_rows`] for rows still arriving. Under a sort of the
+    /// fetched rows they slot in, so the chosen row or cell goes with its
+    /// data; nothing scrolls.
+    pub(crate) fn add_arrived(table: &mut TableState<Self>, cells: Vec<Option<Box<str>>>, cx: &mut Context<TableState<Self>>) {
+        let grid = table.delegate();
+        let cell = table.selected_cell().and_then(|(row, col)| Some((grid.data_row(row)?, col)));
+        let row = table.selected_row().and_then(|row| grid.data_row(row));
+        table.delegate_mut().append_rows(cells, false);
+        if let Some((data, col)) = cell
+            && let Some(at) = table.delegate().view_row(data)
+            && table.selected_cell() != Some((at, col))
+        {
+            table.set_selected_cell(at, col, cx);
+        }
+        if let Some(data) = row
+            && let Some(at) = table.delegate().view_row(data)
+            && table.selected_row() != Some(at)
+        {
+            table.set_selected_row(at, cx);
+        }
+        cx.notify();
+    }
+
     /// Replaces every row (a statement fetched again with a larger row
     /// limit); the sort, filter, pins and widths stay.
     pub fn replace_rows(&mut self, cells: Vec<Option<Box<str>>>, truncated: bool) {
+        self.fetch = Fetch::Whole;
         self.cells = Arc::new(cells);
         self.truncated = truncated;
         self.picked.clear();

@@ -92,6 +92,8 @@ impl QueryTab {
             .iter()
             .map(|o| {
                 let (body, rows, affected) = match &o.body {
+                    // Rows kept from a stopped read don't make it a success.
+                    _ if o.error.is_some() => ("error", None, None),
                     OutputBody::Pending => ("pending", None, None),
                     OutputBody::Rows(t) => ("rows", Some(t.read(cx).delegate().row_count()), None),
                     OutputBody::Affected(n) => ("affected", None, Some(*n)),
@@ -100,7 +102,7 @@ impl QueryTab {
                 let error = o.error.as_deref().map(|e| jnana_db::error::DbError::parse(o.engine, e));
                 let error_text = o.error.as_deref().map(|e| jnana_db::error::without_position(e).into_owned());
                 let grid = match &o.body {
-                    OutputBody::Rows(t) => Some(t.clone()),
+                    OutputBody::Rows(t) if o.error.is_none() => Some(t.clone()),
                     _ => None,
                 };
                 let output = o.notices.iter().filter(|n| n.severity == messages::OUTPUT_SEVERITY).map(|n| n.message.clone()).collect();

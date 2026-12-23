@@ -239,7 +239,7 @@ impl QueryTab {
         .trailing(h_flex().child(watch).children(trailing));
         if self.running.is_some() {
             tabs = tabs.running();
-        } else if (bad && unseen > 0) || self.outputs.iter().any(|o| matches!(o.body, OutputBody::Error)) {
+        } else if (bad && unseen > 0) || self.outputs.iter().any(|o| o.error.is_some()) {
             tabs = tabs.failed();
         }
         for item in results {

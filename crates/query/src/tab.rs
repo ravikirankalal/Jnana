@@ -71,7 +71,7 @@ use jnana_ui::actions::{
 };
 use uuid::Uuid;
 
-use crate::grid::ResultsGrid;
+use crate::grid::{Fetch, ResultsGrid};
 use crate::complete::SqlCompletions;
 use crate::export::ExportFormat;
 use crate::formats::{FormatOptions, ResultRows, TextFormat};

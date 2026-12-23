@@ -458,6 +458,7 @@ impl QueryTab {
                 let Some(output) = self.outputs.get_mut(stmt) else { return };
                 let rs = ResultSet { columns, cells: Vec::new(), truncated: false };
                 let mut grid = ResultsGrid::new(rs, window, cx);
+                grid.set_fetch(Fetch::Arriving);
                 // A table tab's headers carry the marks (Q22-3).
                 let is_table = self.table.is_some();
                 if is_table {
@@ -486,13 +487,12 @@ impl QueryTab {
                 let Some(OutputBody::Rows(table)) = self.outputs.get(stmt).map(|o| &o.body) else { return };
                 table.update(cx, |table, cx| {
                     let first = table.delegate().row_count() == 0;
-                    table.delegate_mut().append_rows(cells, false);
+                    ResultsGrid::add_arrived(table, cells, cx);
                     if first {
                         // Size columns to real values, not just headers.
                         table.delegate_mut().fit_to_sample(window, cx);
                         table.refresh(cx);
                     }
-                    cx.notify();
                 });
             }
             StreamEvent::Done { stmt, summary } => {
@@ -518,6 +518,9 @@ impl QueryTab {
                     self.run_sent += 1;
                 }
                 self.messages.push(message);
+                // A stop keeps the rows a read had brought; a write's rows
+                // are of a change that didn't happen.
+                let stopping = self.running.as_ref().is_some_and(|r| r.cancelling) && summary.kind == jnana_db::StatementKind::Read;
                 // What the server said while it ran (RAISE NOTICE, warnings,
                 // Oracle's DBMS_OUTPUT), after its entry.
                 self.messages.extend(messages::for_notices(&summary.notices));
@@ -533,6 +536,7 @@ impl QueryTab {
                         if let OutputBody::Rows(table) = &output.body {
                             table.update(cx, |t, cx| {
                                 t.delegate_mut().set_truncated(truncated);
+                                t.delegate_mut().set_fetch(Fetch::Whole);
                                 // Its fetch completed: the rows are as of now.
                                 t.delegate_mut().mark_loaded(chrono::Local::now());
                                 cx.notify();
@@ -541,7 +545,16 @@ impl QueryTab {
                     }
                     StreamOutcome::Affected(n) => output.body = OutputBody::Affected(n),
                     StreamOutcome::Error(e) | StreamOutcome::Unknown(e) => {
-                        output.body = OutputBody::Error;
+                        match &output.body {
+                            OutputBody::Rows(table) if stopping && table.read(cx).delegate().fetched_rows() > 0 => {
+                                table.update(cx, |t, cx| {
+                                    t.delegate_mut().set_fetch(Fetch::Stopped);
+                                    cx.notify();
+                                });
+                            }
+                            _ => output.body = OutputBody::Error,
+                        }
+                        // With rows kept too: it did not succeed.
                         output.error = Some(e.to_string());
                     }
                 }
@@ -570,7 +583,18 @@ impl QueryTab {
 
     /// Shows the outcome of the run that just ended and announces it.
     pub(super) fn complete_run(&mut self, total: usize, window: &mut Window, cx: &mut Context<Self>) {
-        let failed = self.outputs.iter().any(|o| matches!(o.body, OutputBody::Error));
+        let failed = self.outputs.iter().any(|o| o.error.is_some());
+        // A run that ended without saying a fetch did: those rows are not all.
+        for output in &self.outputs {
+            if let OutputBody::Rows(table) = &output.body
+                && table.read(cx).delegate().fetch() == Fetch::Arriving
+            {
+                table.update(cx, |t, cx| {
+                    t.delegate_mut().set_fetch(Fetch::Stopped);
+                    cx.notify();
+                });
+            }
+        }
         // An answer given before is for one run: a later run of the same
         // statement asks again.
         self.preconfirmed = None;
