@@ -41,9 +41,9 @@ pub const EDIT_FLOW: Board = Board {
     note: "A ticked row is only selected. Delete is its own act, by name, and can be undone row by row. Commit… opens the diff table: only the rows and columns that change, old → new, deletes last; the SQL is in the next tabs. The dialogs: six mixed changes, two deletes, one edited cell, 500 rows, and a commit the server refused.",
     entry_points: &[
         EntryPoint { place: "a row's checkbox; the header checkbox (rows shown); Shift+click, ⌘+click (Ctrl off macOS)", opens: "selects rows, one selection for all of them; nothing is marked", new: false },
-        EntryPoint { place: "the strip's \"Delete 3 rows\"", opens: "marks the selected rows for deletion", new: true },
-        EntryPoint { place: "Delete or Backspace in the grid, no cell being typed into (unbound in Jnana today)", opens: "marks the selected rows, else the row of the selected cell", new: true },
-        EntryPoint { place: "a row's right-click \"Delete row\" (\"Delete 3 rows\" on a selected row)", opens: "the same", new: true },
+        EntryPoint { place: "the strip's \"Delete 3 rows\" (its tooltip shows ⌘⌫)", opens: "marks the selected rows for deletion", new: true },
+        EntryPoint { place: "⌘⌫ or ⌘Delete (Ctrl off macOS) in edit mode, no cell being typed into; unbound in Jnana today", opens: "marks the ticked rows, else the selected cell's row, for the next Commit; again on a marked row does nothing. Plain Delete and Backspace do nothing", new: true },
+        EntryPoint { place: "a row's right-click \"Delete row\" (\"Delete 3 rows\" on a selected row), with ⌘⌫ beside it", opens: "the same", new: true },
         EntryPoint { place: "the strip's \"Clear selection\"", opens: "unticks; marks stay", new: true },
         EntryPoint { place: "Undo on a marked row; right-click \"Undo delete\"", opens: "the row is as before; a new unsaved row just goes", new: true },
         EntryPoint { place: "the strip's \"Commit…\"", opens: "the dialog, on its Diff table tab (was Review)", new: false },
