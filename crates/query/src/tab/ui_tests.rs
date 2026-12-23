@@ -2391,6 +2391,8 @@ mod query_results {
 
         draws(&tab, "a new statement of a run", &mut vcx, |vcx| {
             logged(&tab, vcx);
+            // The statement log announces what it got once a frame.
+            vcx.executor().advance_clock(Duration::from_secs(1));
         });
         draws(&tab, "choosing a block", &mut vcx, |vcx| {
             tab.update(vcx, |t, cx| {

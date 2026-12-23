@@ -29,7 +29,13 @@ impl LogView {
     pub(super) fn new(tab: &Entity<QueryTab>, cx: &mut Context<Self>) -> Self {
         // A cached view is not drawn for its parent's notify: it watches.
         let watch = cx.observe(tab, |this, tab, cx| {
-            if this.drawn.as_ref() != Some(&tab.read(cx).log_facts(cx)) {
+            // The log is read first: a statement sent since the last
+            // announcement counts too.
+            let facts = tab.update(cx, |tab, cx| {
+                tab.sync_log(cx);
+                tab.log_facts(cx)
+            });
+            if this.drawn.as_ref() != Some(&facts) {
                 this.tab_changed = true;
                 cx.notify();
             }
