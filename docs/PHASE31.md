@@ -51,9 +51,21 @@ No study says how often a SQL client's user opens the same table by clicking,
 which repeats a text exactly far more than typing does. That is why the middle
 loads stay.
 
+**Why Redshift's cache hits so little** (section 4.6 of the paper): about 20 %
+of all queries miss because they are first runs. About 60 % of the repeating
+queries miss because the previous run's result was never cached, for these
+reasons, as shares of that group: a concurrent transaction updated a table it
+read (30 %), its own transaction was read/write (24 %), non-immutable functions
+such as `CURRENT_DATE` (24 %), system tables (14 %), external tables (4 %), a
+result too large (2 %), another query being cached at the time (2 %). Our
+arithmetic, not the paper's: 20 % hits over 80 % repeats is about 25 % of
+repeats; with that 60 %, roughly 15 % of repeats miss for other reasons,
+changed tables or eviction among them. So the paper does not measure how often
+a repeat returns changed rows; nothing in it contradicts 1 in 5, which stays a
+guess.
+
 **Still guesses** in `handwritten` and `dashboards`: the share of repeats whose
-rows changed (1 in 5; the Redshift cache's low hit rate does not say why it
-misses); the shapes of results (as below; SDSS's median of 1 row suggests real
+rows changed (1 in 5); the shapes of results (as below; SDSS's median of 1 row suggests real
 results are smaller than these); which earlier run a repeat repeats (any,
 evenly); how many queries a table of "5 or more" gets (5 to 49, evenly, which
 gives the published 12 on average); and that runs come in no order, not in
