@@ -619,6 +619,7 @@ mod tests {
             row_limit: 500,
             theme: ThemeMode::Dark,
             editor_font_size: 16.0,
+            editor_size_moved: true,
             show_internal_activity: false,
             confirm_unbounded_writes: false,
             show_column_types: true,
@@ -645,6 +646,24 @@ mod tests {
         assert_eq!(p.row_limit, 10_000);
         assert!(p.show_internal_activity && p.confirm_unbounded_writes);
         assert_eq!(p.sidebar, SidebarPrefs::default());
+        fs::remove_dir_all(store.dir()).unwrap();
+    }
+
+    /// SQL is 12.5 px; a 13 saved while 13 was the default follows once, and
+    /// a 13 chosen after that stays.
+    #[test]
+    fn a_saved_13_moves_to_todays_size_once() {
+        let store = temp_store();
+        assert_eq!(store.load_preferences().unwrap().editor_font_size, 12.5);
+        fs::create_dir_all(store.dir()).unwrap();
+        fs::write(store.preferences_path(), r#"{"editor_font_size":13.0}"#).unwrap();
+        let mut p = store.load_preferences().unwrap();
+        assert_eq!(p.editor_font_size, 12.5);
+        p.editor_font_size = 13.0;
+        store.save_preferences(&p).unwrap();
+        assert_eq!(store.load_preferences().unwrap().editor_font_size, 13.0);
+        fs::write(store.preferences_path(), r#"{"editor_font_size":15.0}"#).unwrap();
+        assert_eq!(store.load_preferences().unwrap().editor_font_size, 15.0, "a chosen size stays");
         fs::remove_dir_all(store.dir()).unwrap();
     }
 

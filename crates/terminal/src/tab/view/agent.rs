@@ -51,7 +51,7 @@ impl TerminalTab {
         let styles = self.sql_styles(&line.text, theme);
         let text = line.shown_text().to_string();
         let len = text.len();
-        let (query_size, query_h) = query_type(theme);
+        let (query_size, query_h) = sql_type(cx);
         // Phase 18 (10): the agent's line has the blue ❯ and, recalled from
         // history, says so at the right; its margin names the agent and
         // what the line is.
@@ -126,8 +126,7 @@ impl TerminalTab {
                 .items_start()
                 .gap_3()
                 .px_4()
-                .pt(rems(0.6667))
-                .pb(rems(0.6667))
+                .py(rems(UNIT_EDGE))
                 .border_t_1()
                 .border_color(theme.border)
                 .children(margin)

@@ -97,8 +97,9 @@ const MARGIN_WIDTH: f32 = 8.8;
 const RESULT_INSET_COLUMNS: usize = 2;
 
 // The type and spacing of a block, shared with a tab's Activity.
-pub(super) use jnana_ui::system::{query_type, result_type};
+pub(super) use jnana_ui::system::{result_type, sql_type};
 use jnana_ui::system::{
+    UNIT_EDGE,
     META_LEADING, META_SIZE, PROSE_LEADING, PROSE_SIZE, RESULT_SCALE, meta_type as meta_text, prose_type as prose_text, rule_color,
 };
 
@@ -615,8 +616,8 @@ impl TerminalTab {
         };
         // A result drawn as the grid never shows its printed lines: they are
         // not built (they were built every frame and thrown away).
-        let result_bar = self.result_bar_shown(block, cx).then(|| self.result_bar(block, cx));
-        let mounted = self.grids.get(&block.id).filter(|_| result_bar.is_some() && self.result_view(block) == block::ShowAs::Grid);
+        let has_bar = self.result_bar_shown(block, cx);
+        let mounted = self.grids.get(&block.id).filter(|_| has_bar && self.result_view(block) == block::ShowAs::Grid);
         let printed: &[Line] = if mounted.is_some() { &[] } else { visible };
         let lap_began = lap_start();
         let widest = printed.iter().map(|l| l.text.chars().count()).max().unwrap_or(0);
@@ -690,10 +691,10 @@ impl TerminalTab {
         // (mono kept, so the caret lines up), refusals ochre, a cancelled
         // run dashed. A wide result scrolls sideways on its own, with
         // the kit's scrollbar and a fade at the right edge.
-        // Phase 25: a result that returned rows shows under the result bar,
-        // as the query tab's grid (edge to edge) or, as Raw, on its surface.
+        // Phase 25: a result that returned rows shows as the query tab's grid
+        // (edge to edge) or, as Raw, on its surface, over its last line.
         let lap_surface = lap_start();
-        let grid = mounted.map(|g| self.result_grid(block, g));
+        let grid = mounted.map(|g| self.result_grid(block, g, cx));
         // Board `terminal-zero-row`: a grid with no rows says so under its header.
         let grid_empty = mounted.and_then(|_| self.result_empty(block));
         let has_output = mounted.is_none() && (shaped.is_some() || !lines.is_empty() || hidden > 0);
@@ -761,15 +762,21 @@ impl TerminalTab {
         // Rolled back: the statement and its result greyed. The head stays at
         // full strength (its outcome icon says so).
         let mut frame = BlockFrame::new(("terminal-block", block_id as usize)).selected(selected).head(head).faded(rolled_back).content(input_rows);
+        // "Show all" or "Show less": at the left of the result's last line,
+        // or alone under a printed result with no rows of its own.
+        let open = more_hidden.map(|hidden| self.result_more(block, hidden, cx)).or(less);
+        let (foot, open) = match has_bar {
+            true => (Some(self.result_bar(block, open, cx)), None),
+            false => (None, open),
+        };
         for part in [
             running.map(IntoElement::into_any_element),
-            result_bar,
             grid,
             grid_empty,
             surface.map(IntoElement::into_any_element),
-            more_hidden.map(|hidden| self.result_more(block, hidden, cx)),
             self.result_capped(block),
-            less,
+            foot,
+            open,
             note.map(IntoElement::into_any_element),
         ]
         .into_iter()
@@ -1085,7 +1092,7 @@ impl TerminalTab {
         let w = self.prompt_where(cx);
         // The margin has room for every pill's words (level 0).
         let pills = prompt::pills(&w, 0);
-        let (_, line_h) = query_type(theme);
+        let (size, line_h) = sql_type(cx);
         let cursor = if w.txn == TxnShown::Failed { theme.danger } else { theme.foreground };
         // Only the first line has ❯; further lines sit two characters in.
         let starts: Vec<bool> = self.input_row_starts(cx).into_iter().enumerate().map(|(i, _)| i == 0).collect();
@@ -1177,8 +1184,7 @@ impl TerminalTab {
             .items_start()
             .gap_3()
             .px_4()
-            .pt(rems(0.6667))
-            .pb(rems(0.9333))
+            .py(rems(UNIT_EDGE))
             .border_t_1()
             .border_color(theme.border)
             .children(tail)
@@ -1187,7 +1193,7 @@ impl TerminalTab {
                 h_flex()
                     .w_full()
                     .items_start()
-                    .child(prompt_column(first, &starts, line_h, theme).font_family(theme.mono_font_family.clone()).text_size(query_type(theme).0))
+                    .child(prompt_column(first, &starts, line_h, theme).font_family(theme.mono_font_family.clone()).text_size(size))
                     .child(
                         div()
                             .key_context(crate::PROMPT_CONTEXT)
@@ -1209,7 +1215,7 @@ impl TerminalTab {
                                 .ml(-EDITOR_INSET)
                                 .h(line_h * rows as f32)
                                 .font_family(theme.mono_font_family.clone())
-                                .text_size(query_type(theme).0)
+                                .text_size(size)
                                 .line_height(line_h)
                                 .aria_label("Terminal prompt"),
                         )

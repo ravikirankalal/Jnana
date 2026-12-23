@@ -1,20 +1,21 @@
 //! A block's result as the query tab's grid (phase 25, board
-//! `terminal-result-grid`): the thin result bar under the statement (the row
-//! count at the left, Grid | Raw at the right) and the grid edge to edge
-//! across the block, no inset and no surface. Raw is the printed result as
-//! before. The grid is the app's (`grid_host`), mounted here once per block.
-//! Grid | Raw and "Show all" belong to each result, in memory only
-//! (`raw_blocks`, `expanded_blocks`): a result shows its first ten rows
-//! (Raw: ten lines), then a "Show all N rows" button line that opens every
-//! row in place (the grid draws at most `SHOW_ALL_LIMIT` rows; past that a
-//! line says so and that a copy has every row). An opened result (and a
-//! printed one opened with "Show more") folds back with "Show less", under it,
-//! in its bar and in the block's menu. Nothing scrolls up and down
-//! inside a block: the grid's box starts at an estimate of its rows' height
-//! and grows by whatever the grid itself says it cannot fit. A result with
-//! columns and no rows is the same bar and grid header, and one row under
-//! them that says "No results found" (board `terminal-zero-row`); Raw has no
-//! such row, its printed result says it.
+//! `terminal-result-grid`, `statement-unit`): the grid edge to edge across
+//! the block, no inset and no surface, and under it the result's last line
+//! ("Show all N rows" or "Show less" at its left, the row count and Grid |
+//! Raw at its right). Raw is the printed result as before. The grid is the
+//! app's (`grid_host`), mounted here once per block. Grid | Raw and "Show
+//! all" belong to each result, in memory only (`raw_blocks`,
+//! `expanded_blocks`): a result shows its first ten rows (Raw: ten lines),
+//! and "Show all" opens every row in place (the grid draws at most
+//! `SHOW_ALL_LIMIT` rows; past that a line says so and that a copy has every
+//! row). An opened result (and a printed one opened with "Show more") folds
+//! back with "Show less": on its last line, on its head (its foot may be far
+//! down) and in the block's menu. Nothing scrolls up and down inside a block:
+//! the grid's box starts at an estimate of its rows' height and grows by
+//! whatever the grid itself says it cannot fit. A result with columns and no
+//! rows has the grid's header, one row under it that says "No results found"
+//! (board `terminal-zero-row`) and no count; Raw has no such row, its printed
+//! result says it.
 //!
 //! Not here: the grid's own behaviour (`jnana-query`), the printed result's
 //! surface and the other Show as forms (`view.rs`, `tab/show_as.rs`), the
@@ -234,9 +235,9 @@ impl TerminalTab {
         cx.notify();
     }
 
-    /// The thin bar under the statement, across the block: the row count and
-    /// Grid | Raw.
-    pub(super) fn result_bar(&self, block: &Block, cx: &Context<Self>) -> AnyElement {
+    /// The result's last line: `open` ("Show all" or "Show less") at its
+    /// left, the row count and Grid | Raw at its right.
+    pub(super) fn result_bar(&self, block: &Block, open: Option<AnyElement>, cx: &Context<Self>) -> AnyElement {
         let id = block.id;
         let grid = self.result_view(block) == ShowAs::Grid;
         let rows = block.table.as_ref().map_or(0, |t| t.rows.len());
@@ -249,28 +250,46 @@ impl TerminalTab {
             _ = tab.update(cx, |t, cx| t.choose_result_view(id, ix == 0, cx));
         })
         .count_id(("terminal-block-result-count", id));
-        if self.rows_opened(block) {
-            let tab = cx.weak_entity();
-            bar = bar.less(REVEAL.show_less_words().1, move |_, window, cx| {
-                _ = tab.update(cx, |t, cx| t.fold_result(id, false, window, cx));
-            });
+        // No rows is said once: under the grid's header, or by Raw's "(0 rows)".
+        if rows == 0 {
+            bar = bar.quiet();
+        }
+        if let Some(open) = open {
+            bar = bar.left(open);
         }
         bar.into_any_element()
+    }
+
+    /// "Show less" on an opened result's head, whose foot may be far down.
+    pub(super) fn head_fold(&self, block: &Block, cx: &Context<Self>) -> Option<Button> {
+        let id = block.id;
+        (self.rows_opened(block) && self.result_bar_shown(block, cx)).then(|| {
+            Button::new(SharedString::from(format!("terminal-block-result-view-{id}-less")))
+                .ghost()
+                .xsmall()
+                .label("Show less")
+                .tooltip(REVEAL.show_less_words().1)
+                .on_click(cx.listener(move |this, _, window, cx| {
+                    cx.stop_propagation();
+                    this.fold_result(id, false, window, cx);
+                }))
+        })
     }
 
     /// The grid across the block's full width, as tall as the rows it shows
     /// (the first [`RESULT_ROWS`] until "Show all", then every row): it
     /// never scrolls up and down, the transcript does.
-    pub(super) fn result_grid(&self, block: &Block, grid: &MountedGrid) -> AnyElement {
+    pub(super) fn result_grid(&self, block: &Block, grid: &MountedGrid, cx: &App) -> AnyElement {
         let id = block.id;
         let table = block.table.as_ref();
         let rows = table.map_or(0, |t| t.rows.len());
         let names = table.map(|t| t.columns.join(", ")).unwrap_or_default();
         let shown = rows.min(self.rows_drawn(id));
-        // The grid's own pixel sizes (header and 30 px rows, the kit's
-        // small table) are only the start: whatever its scroller says it
-        // cannot fit is added, so the box always holds every drawn row.
-        let (height, grew) = grid.height(shown);
+        // The grid's own pixel sizes (its header, which follows the column
+        // types preference, and its compact rows) are only the start:
+        // whatever it says it cannot fit is added, so the box always holds
+        // every drawn row.
+        let (height, grew) = grid.height(shown, cx);
         if grew {
             self.refit.set(true);
         }

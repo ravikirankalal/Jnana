@@ -1,9 +1,10 @@
 //! The parts a logged statement's block is drawn from, shared by the
 //! Terminal tab's blocks and a tab's Activity ([`super::LogBlock`]): the
-//! block's frame, its head line and second line, the statement, the result
-//! bar, the grid's box and its "Show all" line, the client's output surface,
-//! the quiet status lines, with the type they share and the rule for how many
-//! rows a result shows.
+//! block's frame, its head line and second line, the statement, the grid's
+//! box, the result's last line (its "Show all" or "Show less", its row count
+//! and Grid | Raw), the client's output surface, the quiet status lines, with
+//! the type they share (SQL's size among it) and the rule for how many rows a
+//! result shows. Everything is on rows of [`UNIT_ROW`].
 //!
 //! The screen says every id, so its accessibility tree is its own.
 //!
@@ -15,17 +16,16 @@ use std::ops::Range;
 use std::rc::Rc;
 
 use gpui_kit::base::{InteractiveElementExt as _, TestSupportExt as _};
-use gpui_kit::component::button::{Button, ButtonVariants as _};
 use gpui_kit::component::menu::{ContextMenuExt as _, PopupMenu};
 use gpui_kit::component::scroll::{Scrollbar, ScrollbarMode};
 use gpui_kit::component::{ActiveTheme as _, Icon, Sizable as _, Theme, h_flex, v_flex};
 use gpui_kit::{
     AnyElement, App, ClickEvent, Context, ElementId, FocusHandle, FontWeight, HighlightStyle, Hsla, InteractiveElement as _, IntoElement, ParentElement as _, Pixels, RenderOnce, Role,
-    ScrollHandle, SharedString, StatefulInteractiveElement as _, Styled, StyledText, Window, div, prelude::FluentBuilder as _, rems,
+    ScrollHandle, SharedString, StatefulInteractiveElement as _, Styled, StyledText, Window, div, prelude::FluentBuilder as _, px, rems,
 };
 
 use crate::system::{Caption, MarkKind, SegmentedChoice, StateMark, Tone, tabular_figures};
-use crate::{Accent, AppIcon};
+use crate::{Accent, AppIcon, AppPrefs};
 
 /// The faces of a block's head and result (both bundled): Inter for the name
 /// and reason, JetBrains Mono for the times and the result.
@@ -40,20 +40,14 @@ pub const PROSE_LEADING: f32 = 1.3333;
 const NAME_SIZE: f32 = 0.875;
 const REASON_SIZE: f32 = 0.8125;
 const TIME_SIZE: f32 = 0.6875;
-/// The query: one step above the code font (14 on 13), leading 22.
-const QUERY_SCALE: f32 = 14. / 13.;
-const QUERY_LEADING: f32 = 22. / 14.;
 /// Result rows: JetBrains Mono at 12.5 on the code font's 13, leading 20.
 pub const RESULT_SCALE: f32 = 12.5 / 13.;
 const RESULT_LEADING: f32 = 20. / 13.;
-/// The row a block drawn as one unit is laid on (22 px at the 15 px rem),
-/// the height of a statement's line and of a compact result row. Board
-/// `statement-unit`, not yet approved: only a part asked with `unit` uses it.
+/// The row a block is laid on (22 px at the 15 px rem), the height of a
+/// statement's line and of a compact result row (board `statement-unit`).
 pub const UNIT_ROW: f32 = 22. / 15.;
-/// The space above and below a unit, up to its hairlines.
-const UNIT_EDGE: f32 = 0.4;
-/// The space under a block's last line, down to the next block's hairline.
-pub const BLOCK_BOTTOM: f32 = 0.75;
+/// The space above and below a block, up to its hairlines.
+pub const UNIT_EDGE: f32 = 0.4;
 /// What a result with columns and no rows says under its grid's header.
 pub const NO_RESULTS: &str = "No results found";
 /// The mark before a statement's first line.
@@ -65,10 +59,11 @@ pub fn result_type(theme: &Theme) -> (Pixels, Pixels) {
     (size, size * RESULT_LEADING)
 }
 
-/// The query's size and line height.
-pub fn query_type(theme: &Theme) -> (Pixels, Pixels) {
-    let size = theme.mono_font_size * QUERY_SCALE;
-    (size, size * QUERY_LEADING)
+/// SQL's size and line height, everywhere it shows: the user's editor size
+/// (12.5 px unless changed) on a 22 px line, which grows with a larger size.
+pub fn sql_type(cx: &App) -> (Pixels, Pixels) {
+    let size = px(cx.try_global::<AppPrefs>().map_or(jnana_db::EDITOR_FONT_SIZE, |p| p.prefs().editor_font_size));
+    (size, px(22.).max(size * 1.6))
 }
 
 /// Inter 12/18.
@@ -255,18 +250,11 @@ pub struct BlockHead {
     times: Vec<AnyElement>,
     outcome: Option<AnyElement>,
     second: Vec<AnyElement>,
-    unit: bool,
 }
 
 impl BlockHead {
     pub fn new(id: impl Into<ElementId>) -> Self {
-        Self { id: id.into(), who: None, name: None, reason: None, middle: None, extra: Vec::new(), times: Vec::new(), outcome: None, second: Vec::new(), unit: false }
-    }
-
-    /// Its lines each one [`UNIT_ROW`] high, none apart.
-    pub fn unit(mut self) -> Self {
-        self.unit = true;
-        self
+        Self { id: id.into(), who: None, name: None, reason: None, middle: None, extra: Vec::new(), times: Vec::new(), outcome: None, second: Vec::new() }
     }
 
     pub fn who(mut self, mark: impl IntoElement) -> Self {
@@ -363,7 +351,8 @@ impl RenderOnce for BlockHead {
             .min_w_0()
             .items_center()
             .gap_1()
-            .when(self.unit, |d| d.h(rems(UNIT_ROW)).line_height(rems(UNIT_ROW)))
+            .h(rems(UNIT_ROW))
+            .line_height(rems(UNIT_ROW))
             // The icon line: the who mark, the statement's ❯ and the result's
             // left edge stand on it. The column is kept without a mark, so
             // the name always starts on the text line.
@@ -383,10 +372,10 @@ impl RenderOnce for BlockHead {
                 .text_color(theme.muted_foreground)
                 // Starts on the text line: the 1 rem column and its gap.
                 .pl(rems(1.25))
-                .when(self.unit, |d| d.h(rems(UNIT_ROW)))
+                .h(rems(UNIT_ROW))
                 .children(self.second)
         });
-        v_flex().w_full().min_w_0().when(!self.unit, |d| d.gap(rems(0.1333))).child(first).children(second)
+        v_flex().w_full().min_w_0().child(first).children(second)
     }
 }
 
@@ -420,18 +409,11 @@ pub struct BlockLine {
     words: SharedString,
     indented: bool,
     labelled: bool,
-    unit: bool,
 }
 
 impl BlockLine {
     pub fn new(id: impl Into<ElementId>, words: impl Into<SharedString>) -> Self {
-        Self { id: id.into(), words: words.into(), indented: false, labelled: false, unit: false }
-    }
-
-    /// On [`UNIT_ROW`] rows, with no space of its own above.
-    pub fn unit(mut self) -> Self {
-        self.unit = true;
-        self
+        Self { id: id.into(), words: words.into(), indented: false, labelled: false }
     }
 
     /// Starts on the text line, and wraps.
@@ -450,10 +432,11 @@ impl BlockLine {
 impl RenderOnce for BlockLine {
     fn render(self, _: &mut Window, cx: &mut App) -> impl IntoElement {
         let theme = cx.theme();
-        let line = h_flex().id(self.id).test_support().aria_label(self.words.clone()).when(!self.unit, |d| d.pt(rems(0.2667)));
+        let line = h_flex().id(self.id).test_support().aria_label(self.words.clone());
         let line = if self.labelled { line.role(Role::Label) } else { line };
         let line = meta_type(line, theme).when(self.indented, |d| d.w_full().pl(rems(1.25))).text_color(theme.muted_foreground);
-        let line = line.when(self.unit, |d| d.min_h(rems(UNIT_ROW)).line_height(rems(UNIT_ROW)));
+        // On rows of the block's: one, or more when it wraps.
+        let line = line.min_h(rems(UNIT_ROW)).line_height(rems(UNIT_ROW));
         if self.indented { line.child(div().min_w_0().whitespace_normal().child(self.words)) } else { line.child(self.words) }
     }
 }
@@ -475,19 +458,11 @@ pub enum StatementRow {
 pub struct StatementLines {
     label: Option<(ElementId, SharedString)>,
     rows: Vec<StatementRow>,
-    unit: bool,
 }
 
 impl StatementLines {
     pub fn new(rows: Vec<StatementRow>) -> Self {
-        Self { label: None, rows, unit: false }
-    }
-
-    /// In the result's size (12.5 px, as a table tab's query), each line one
-    /// [`UNIT_ROW`].
-    pub fn unit(mut self) -> Self {
-        self.unit = true;
-        self
+        Self { label: None, rows }
     }
 
     /// The statement read as one label.
@@ -498,9 +473,9 @@ impl StatementLines {
 }
 
 impl RenderOnce for StatementLines {
-    fn render(self, window: &mut Window, cx: &mut App) -> impl IntoElement {
+    fn render(self, _: &mut Window, cx: &mut App) -> impl IntoElement {
+        let (size, height) = sql_type(cx);
         let theme = cx.theme();
-        let (size, height) = if self.unit { (result_type(theme).0, rems(UNIT_ROW).to_pixels(window.rem_size())) } else { query_type(theme) };
         let rule = rule_color(theme);
         // The ❯ is centred in the same 1 rem column as the head's who mark;
         // further lines keep an empty box, so every line's text starts on
@@ -538,7 +513,9 @@ impl RenderOnce for StatementLines {
 
 type OnView = Rc<dyn Fn(usize, &mut Window, &mut App)>;
 
-/// The thin bar over a result: the row count and Grid | Raw.
+/// The last line of a result with rows, one [`UNIT_ROW`]: at its left the
+/// "Show all" or "Show less" line when there is one, at its right end the row
+/// count and Grid | Raw. Narrow, the count gives way, never the switch.
 #[derive(IntoElement)]
 pub struct ResultBar {
     id: ElementId,
@@ -547,8 +524,8 @@ pub struct ResultBar {
     count: SharedString,
     raw: bool,
     on_view: OnView,
-    less: Option<(SharedString, OnPress)>,
-    unit: bool,
+    left: Option<AnyElement>,
+    quiet: bool,
 }
 
 type OnPress = Rc<dyn Fn(&ClickEvent, &mut Window, &mut App)>;
@@ -556,21 +533,19 @@ type OnPress = Rc<dyn Fn(&ClickEvent, &mut Window, &mut App)>;
 impl ResultBar {
     /// `count` as said ("8 rows"); `on_view` is given 0 for Grid, 1 for Raw.
     pub fn new(id: impl Into<ElementId>, switch_id: impl Into<SharedString>, count: impl Into<SharedString>, raw: bool, on_view: impl Fn(usize, &mut Window, &mut App) + 'static) -> Self {
-        Self { id: id.into(), count_id: None, switch_id: switch_id.into(), count: count.into(), raw, on_view: Rc::new(on_view), less: None, unit: false }
+        Self { id: id.into(), count_id: None, switch_id: switch_id.into(), count: count.into(), raw, on_view: Rc::new(on_view), left: None, quiet: false }
     }
 
-    /// One [`UNIT_ROW`] on the text line: the count, then Grid | Raw beside
-    /// it, not across the block.
-    pub fn unit(mut self) -> Self {
-        self.unit = true;
+    /// The line at the left that opens or folds the result ([`ShowAllLine`]).
+    pub fn left(mut self, line: impl IntoElement) -> Self {
+        self.left = Some(line.into_any_element());
         self
     }
 
-    /// The result is opened out: "Show less" beside Grid | Raw folds it, so
-    /// a tall one folds without going to its foot. `said` is what it does
-    /// ([`RowReveal::show_less_words`]).
-    pub fn less(mut self, said: impl Into<SharedString>, on_click: impl Fn(&ClickEvent, &mut Window, &mut App) + 'static) -> Self {
-        self.less = Some((said.into(), Rc::new(on_click)));
+    /// The count is said elsewhere (no rows: "No results found"), so it is
+    /// not shown a second time.
+    pub fn quiet(mut self) -> Self {
+        self.quiet = true;
         self
     }
 
@@ -585,41 +560,25 @@ impl RenderOnce for ResultBar {
     fn render(self, _: &mut Window, cx: &mut App) -> impl IntoElement {
         let theme = cx.theme();
         let (count, raw, on_view) = (self.count, self.raw, self.on_view);
-        let text = div().text_xs().text_color(theme.muted_foreground);
+        let text = div().flex_1().min_w_0().truncate().text_right().text_xs().text_color(theme.muted_foreground);
         let shown = match self.count_id {
+            _ if self.quiet => text.into_any_element(),
             Some(id) => text.id(id).test_support().role(Role::Label).aria_label(count.clone()).child(count.clone()).into_any_element(),
             None => text.child(count.clone()).into_any_element(),
         };
+        let switch = SegmentedChoice::new(self.switch_id.clone(), if raw { 1 } else { 0 }, move |ix, window, cx| on_view(ix, window, cx)).option("Grid").option("Raw").in_row();
         h_flex()
             .id(self.id)
             .test_support()
             .role(Role::Label)
             .aria_label(format!("Result bar: {count}, shown as {}", if raw { "Raw" } else { "Grid" }))
+            .w_full()
+            .h(rems(UNIT_ROW))
+            .gap_3()
             .items_center()
-            .map(|d| match self.unit {
-                true => d.h(rems(UNIT_ROW)).pl(rems(1.25)).gap_3(),
-                false => d.ml(rems(-1.)).mr(rems(-1.)).mt(rems(0.4)).px_4().py_1().justify_between(),
-            })
+            .children(self.left)
             .child(shown)
-            .child(
-                h_flex()
-                    .gap_2()
-                    .items_center()
-                    .when_some(self.less, |d, (said, on_click)| {
-                        d.child(
-                            Button::new(SharedString::from(format!("{}-less", self.switch_id)))
-                                .ghost()
-                                .xsmall()
-                                .label("Show less")
-                                .tooltip(said)
-                                .on_click(move |e, window, cx| on_click(e, window, cx)),
-                        )
-                    })
-                    .child({
-                        let switch = SegmentedChoice::new(self.switch_id.clone(), if raw { 1 } else { 0 }, move |ix, window, cx| on_view(ix, window, cx)).option("Grid").option("Raw");
-                        if self.unit { switch.in_row() } else { switch }
-                    }),
-            )
+            .child(div().flex_none().child(switch))
     }
 }
 
@@ -648,34 +607,23 @@ impl RenderOnce for GridBox {
 #[derive(IntoElement)]
 pub struct NoRows {
     id: SharedString,
-    unit: bool,
 }
 
 impl NoRows {
     pub fn new(id: impl Into<SharedString>) -> Self {
-        Self { id: id.into(), unit: false }
-    }
-
-    /// One [`UNIT_ROW`].
-    pub fn unit(mut self) -> Self {
-        self.unit = true;
-        self
+        Self { id: id.into() }
     }
 }
 
 impl RenderOnce for NoRows {
     fn render(self, _: &mut Window, _: &mut App) -> impl IntoElement {
-        h_flex()
-            .ml(rems(-1.))
-            .mr(rems(-1.))
-            .map(|d| if self.unit { d.h(rems(UNIT_ROW)).items_center() } else { d.pt(rems(BLOCK_BOTTOM)) })
-            .justify_center()
-            .child(Caption::new(self.id, NO_RESULTS))
+        h_flex().ml(rems(-1.)).mr(rems(-1.)).h(rems(UNIT_ROW)).items_center().justify_center().child(Caption::new(self.id, NO_RESULTS))
     }
 }
 
-/// The last line of a result that opens and folds: a button that shows every
-/// row, or goes back to the first ones.
+/// The line of a result that opens and folds, one [`UNIT_ROW`]: a button that
+/// shows every row, or goes back to the first ones. It stands at the left of
+/// the result's last line ([`ResultBar`]), or alone under printed rows.
 #[derive(IntoElement)]
 pub struct ShowAllLine {
     id: ElementId,
@@ -684,19 +632,12 @@ pub struct ShowAllLine {
     folds: bool,
     focus: Option<FocusHandle>,
     on_click: OnPress,
-    unit: bool,
 }
 
 impl ShowAllLine {
     /// `words`: [`RowReveal::show_all_words`].
     pub fn new(id: impl Into<ElementId>, words: (String, String), on_click: impl Fn(&ClickEvent, &mut Window, &mut App) + 'static) -> Self {
-        Self { id: id.into(), text: words.0.into(), said: words.1.into(), folds: false, focus: None, on_click: Rc::new(on_click), unit: false }
-    }
-
-    /// One [`UNIT_ROW`], the whole of it the button.
-    pub fn unit(mut self) -> Self {
-        self.unit = true;
-        self
+        Self { id: id.into(), text: words.0.into(), said: words.1.into(), folds: false, focus: None, on_click: Rc::new(on_click) }
     }
 
     /// The same line under an opened result: it folds it back.
@@ -722,10 +663,8 @@ impl RenderOnce for ShowAllLine {
             .test_support()
             .role(Role::Button)
             .aria_label(self.said)
-            .ml(rems(-1.))
-            .mr(rems(-1.))
-            .px_4()
-            .map(|d| if self.unit { d.h(rems(UNIT_ROW)) } else { d.py(rems(0.3)) })
+            .flex_none()
+            .h(rems(UNIT_ROW))
             .items_center()
             .gap_1p5()
             .cursor_pointer()
@@ -746,18 +685,11 @@ impl RenderOnce for ShowAllLine {
 pub struct CappedLine {
     id: ElementId,
     words: SharedString,
-    unit: bool,
 }
 
 impl CappedLine {
     pub fn new(id: impl Into<ElementId>, words: impl Into<SharedString>) -> Self {
-        Self { id: id.into(), words: words.into(), unit: false }
-    }
-
-    /// On [`UNIT_ROW`] rows.
-    pub fn unit(mut self) -> Self {
-        self.unit = true;
-        self
+        Self { id: id.into(), words: words.into() }
     }
 }
 
@@ -769,10 +701,8 @@ impl RenderOnce for CappedLine {
             .test_support()
             .role(Role::Label)
             .aria_label(self.words.clone())
-            .ml(rems(-1.))
-            .mr(rems(-1.))
-            .px_4()
-            .map(|d| if self.unit { d.min_h(rems(UNIT_ROW)).line_height(rems(UNIT_ROW)) } else { d.py(rems(0.3)) })
+            .min_h(rems(UNIT_ROW))
+            .line_height(rems(UNIT_ROW))
             .text_xs()
             .text_color(theme.muted_foreground)
             .child(self.words)
@@ -799,7 +729,6 @@ pub struct OutputSurface {
     wide: bool,
     prose: bool,
     on_scroll: Option<OnScroll>,
-    unit: bool,
 }
 
 impl OutputSurface {
@@ -819,14 +748,7 @@ impl OutputSurface {
             wide: false,
             prose: false,
             on_scroll: None,
-            unit: false,
         }
-    }
-
-    /// Against the line above, one printed line a [`UNIT_ROW`].
-    pub fn unit(mut self) -> Self {
-        self.unit = true;
-        self
     }
 
     /// The printed lines, or what stands in their place.
@@ -898,8 +820,9 @@ impl RenderOnce for OutputSurface {
             .items_start()
             // The result's text starts on the text line: the 1 rem column and
             // its gap, less the surface's 1 px border.
-            .when(plain, |d| d.pl(rems(1.25)).py(rems(if self.unit { 0.0933 } else { 0.2 })))
-            .when(!plain, |d| d.pl(rems(1.1833)).pr_3().py(rems(if self.unit { 0.025 } else { 0.4 })))
+            // One printed line is one row of the block's.
+            .when(plain, |d| d.pl(rems(1.25)).py(rems(0.0933)))
+            .when(!plain, |d| d.pl(rems(1.1833)).pr_3().py(rems(0.025)))
             // A wide result's scrollbar gets its own lane, never over text.
             .when(wide, |d| d.pb(rems(1.2)))
             .font_family(MONO_FACE)
@@ -916,7 +839,7 @@ impl RenderOnce for OutputSurface {
             .flex()
             .flex_row()
             .w_full()
-            .when(!plain, |d| d.when(!self.unit, |d| d.mt(rems(0.4))).rounded(rems(0.4)).border_1().border_color(line).when(dashed, |d| d.border_dashed()).bg(bg))
+            .when(!plain, |d| d.rounded(rems(0.4)).border_1().border_color(line).when(dashed, |d| d.border_dashed()).bg(bg))
             .overflow_hidden()
             .children(self.copy)
             .child(div().id(self.scroll_id).size_full().flex().flex_row().track_scroll(&x).overflow_x_scroll().lock_scroll_axis().child(content).test_support())
@@ -951,19 +874,11 @@ pub struct BlockFrame {
     content: Vec<AnyElement>,
     faded: bool,
     after: Vec<AnyElement>,
-    unit: bool,
 }
 
 impl BlockFrame {
     pub fn new(id: impl Into<ElementId>) -> Self {
-        Self { id: id.into(), selected: false, on_click: None, menu: None, under: Vec::new(), head: None, content: Vec::new(), faded: false, after: Vec::new(), unit: false }
-    }
-
-    /// Head, statement and result against each other, with one equal space
-    /// above and below up to the hairlines: one unit.
-    pub fn unit(mut self) -> Self {
-        self.unit = true;
-        self
+        Self { id: id.into(), selected: false, on_click: None, menu: None, under: Vec::new(), head: None, content: Vec::new(), faded: false, after: Vec::new() }
     }
 
     pub fn selected(mut self, selected: bool) -> Self {
@@ -1017,8 +932,8 @@ impl RenderOnce for BlockFrame {
     fn render(self, _: &mut Window, cx: &mut App) -> impl IntoElement {
         let theme = cx.theme();
         let shown = v_flex().when(self.faded, |d| d.opacity(0.6)).children(self.content);
-        let under_head = if self.unit { 0. } else { 0.2667 };
-        let body = v_flex().flex_1().min_w_0().children(self.head.map(|h| div().pb(rems(under_head)).child(h))).child(shown).children(self.after);
+        // Head, statement and result against each other: one unit.
+        let body = v_flex().flex_1().min_w_0().children(self.head).child(shown).children(self.after);
         let frame = h_flex()
             .id(self.id)
             .test_support()
@@ -1026,7 +941,7 @@ impl RenderOnce for BlockFrame {
             .items_start()
             .gap_3()
             .px_4()
-            .map(|d| if self.unit { d.py(rems(UNIT_EDGE)) } else { d.pt(rems(0.6667)).pb(rems(BLOCK_BOTTOM)) })
+            .py(rems(UNIT_EDGE))
             .border_t_1()
             .border_color(theme.border)
             .when(self.selected, |d| d.bg(theme.muted))
@@ -1048,6 +963,26 @@ mod tests {
     use super::*;
     use crate::system::harness;
 
+    /// The size SQL has with nothing chosen: 12.5 px on 22.
+    #[gpui_kit::test]
+    fn sql_is_twelve_and_a_half_on_a_row_of_22(cx: &mut TestAppContext) {
+        harness::setup(cx);
+        cx.update(|cx| assert_eq!(sql_type(cx), (px(12.5), px(22.))));
+    }
+
+    /// A statement follows the editor's size: its line stays 22 px until the
+    /// text needs more.
+    #[gpui_kit::test]
+    fn a_statement_follows_the_editor_size(cx: &mut TestAppContext) {
+        let window = harness::mount_sized(cx, 760., 400., |_, _| {
+            StatementLines::new(vec![StatementRow::Faded("SELECT 1;".into())]).labelled("sql", "SELECT 1;").into_any_element()
+        });
+        harness::look(cx, window, |window, _| assert_eq!(window.find("sql").bounds().size.height, px(22.)));
+        cx.update(|cx| AppPrefs::update(cx, |p| p.editor_font_size = 20.));
+        cx.update(|cx| assert_eq!(sql_type(cx), (px(20.), px(32.))));
+        harness::look(cx, window, |window, _| assert_eq!(window.find("sql").bounds().size.height, px(32.)));
+    }
+
     #[test]
     fn rows_are_held_behind_the_limit_and_the_cap() {
         let five = RowReveal { limit: 5, cap: 500 };
@@ -1060,28 +995,44 @@ mod tests {
         assert_eq!(five.show_all_words(600, 595, true, "Open it").0, "Show 500 of 600 rows");
     }
 
-    /// An opened result folds from its bar and from its foot, by the same
-    /// words; the foot's line can take the keyboard.
+    /// A result's last line: the fold at its left, the count and Grid | Raw at
+    /// its right end, on one row; each does its own thing. Without a fold the
+    /// right part keeps its place, under Raw too.
     #[gpui_kit::test]
-    fn an_opened_result_folds_from_its_bar_and_its_foot(cx: &mut TestAppContext) {
+    fn a_results_last_line_keeps_its_right_end(cx: &mut TestAppContext) {
         use std::cell::Cell;
         let folded = Rc::new(Cell::new(0));
-        let seen = folded.clone();
-        let window = harness::mount_sized(cx, 760., 400., move |_, _| {
-            let (top, foot) = (seen.clone(), seen.clone());
-            let words = RowReveal { limit: 10, cap: 500 }.show_less_words();
-            BlockFrame::new("b")
-                .content(ResultBar::new("b-bar", "b-view", "128 rows", false, |_, _, _| {}).less(words.1.clone(), move |_, _, _| top.set(top.get() + 1)))
-                .content(ShowAllLine::less("b-less", words, move |_, _, _| foot.set(foot.get() + 1)))
-                .into_any_element()
-        });
-        harness::look(cx, window, |window, _| assert_eq!(window.find("b-less").label(), Some("Show less: the first 10 rows")));
-        harness::act(cx, window, |window, cx| {
-            window.render_frame(cx);
-            window.click("b-view-less", cx);
-            window.click("b-less", cx);
-        });
-        assert_eq!(folded.get(), 2);
+        for (fold, raw) in [(true, false), (false, false), (false, true)] {
+            let seen = folded.clone();
+            let window = harness::mount_sized(cx, 760., 400., move |_, _| {
+                let seen = seen.clone();
+                let bar = ResultBar::new("b-bar", "b-view", "128 rows", raw, |_, _, _| {}).count_id("b-count");
+                let bar = match fold {
+                    true => bar.left(ShowAllLine::less("b-less", RowReveal { limit: 10, cap: 500 }.show_less_words(), move |_, _, _| seen.set(seen.get() + 1))),
+                    false => bar,
+                };
+                BlockFrame::new("b").content(bar).into_any_element()
+            });
+            harness::look(cx, window, move |window, _| {
+                let (line, count, switch) = (window.find("b-bar").bounds(), window.find("b-count").bounds(), window.find("b-view-value").bounds());
+                let near = |a: Pixels, b: Pixels| (a - b).abs() <= px(1.);
+                assert!(near(line.size.height, window.rem_size() * UNIT_ROW), "one row: {line:?}");
+                assert!(near(switch.right(), line.right()), "{fold} {raw}: the switch ends the line: {switch:?} in {line:?}");
+                assert!(count.right() <= switch.left() && near(count.center().y, switch.center().y), "the count beside it");
+                if fold {
+                    let less = window.find("b-less").bounds();
+                    assert!(near(less.left(), line.left()) && less.right() < count.right(), "the fold at the left: {less:?}");
+                }
+            });
+            harness::act(cx, window, move |window, cx| {
+                window.render_frame(cx);
+                if fold {
+                    window.click("b-count", cx);
+                    window.click("b-less", cx);
+                }
+            });
+        }
+        assert_eq!(folded.get(), 1, "the right part doesn't fold");
     }
 
     /// Each part is heard by the ids the screen gives it.

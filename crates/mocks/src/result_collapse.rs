@@ -30,12 +30,12 @@ pub const RESULT_COLLAPSE: Board = Board {
     id: "result-collapse",
     phase: "29",
     title: "Folding an opened result back",
-    note: "Today \"Show all\" opens a result and nothing folds it again. An opened result now says \"Show less\" in two places: under its rows, where \"Show all\" was, and in its result bar beside Grid | Raw, for a result too tall to scroll to its foot. Both go back to the first 10 rows (5 in Activity). A printed result opened with \"Show more\" gets the same line under it, back to its first 200 lines. \
-           Behaviour: the block stays where the eye is. Folded from the foot, when its head is above the view, the head comes to the top; folded from the bar, nothing scrolls. Focus lands on the \"Show all\" line, so Enter or Space opens it again. The keyboard reaches the fold from the block's menu too (\"Show less\", after the copies), with the block chosen: Enter or Shift+F10. No new shortcut. A sort or a cell selection does not survive, as it does not survive \"Show all\" today: the grid is built again each way. A saved transcript reopens folded, as today. \
+    note: "An opened result says \"Show less\" in two places: at the left of its last line, where \"Show all\" was, and on the block's head, for a result too tall to scroll to its foot. The last line's right end holds the row count and Grid | Raw. Both go back to the first 10 rows (5 in Activity). A printed result opened with \"Show more\" gets the same line under it, back to its first 200 lines. \
+           Behaviour: the block stays where the eye is. Folded from the foot, when its head is above the view, the head comes to the top; folded from the head, nothing scrolls. Focus lands on the \"Show all\" line, so Enter or Space opens it again. The keyboard reaches the fold from the block's menu too (\"Show less\", after the copies), with the block chosen: Enter or Shift+F10. No new shortcut. A sort or a cell selection does not survive, as it does not survive \"Show all\" today: the grid is built again each way. A saved transcript reopens folded, as today. \
            From the top: Activity folded, then opened; the Terminal tab folded, then opened; a result over 500 rows, its two ends; a printed result opened.",
     entry_points: &[
         EntryPoint { place: "\"Show less\" under an opened result (Terminal tab, Activity)", opens: "the result folded to its first 10 rows (5 in Activity)", new: true },
-        EntryPoint { place: "\"Show less\" in an opened result's bar", opens: "the same, without scrolling to the foot", new: true },
+        EntryPoint { place: "\"Show less\" on an opened block's head", opens: "the same, without scrolling to the foot", new: true },
         EntryPoint { place: "the chosen block's menu (right-click, Enter or Shift+F10): \"Show all rows\" / \"Show less\"", opens: "the same two, from the keyboard", new: true },
         EntryPoint { place: "\"Show less\" under a printed result opened with \"Show more\"", opens: "its first 200 lines", new: true },
         EntryPoint { place: "\"Show all N rows\" and \"Show more\"", opens: "the opened result, as today", new: false },
@@ -91,15 +91,16 @@ fn typed(id: &'static str) -> BlockFrame {
         .content(StatementLines::new(vec![StatementRow::Typed { text: SQL.into(), highlights: Vec::new() }]))
 }
 
-/// The Terminal's result bar and grid: `count` as said, `open` with the fold.
-fn result(block: BlockFrame, id: &'static str, count: &'static str, open: bool, rows: &'static [&'static [&'static str]], window: &mut Window, cx: &mut App) -> BlockFrame {
+/// The Terminal's grid and the result's last line: `count` as said, `open`
+/// the line at its left.
+fn result(block: BlockFrame, id: &'static str, count: &'static str, open: Option<ShowAllLine>, rows: &'static [&'static [&'static str]], window: &mut Window, cx: &mut App) -> BlockFrame {
     let part = |name: &str| gpui_kit::SharedString::from(format!("{id}-{name}"));
     let (height, table) = grid(id, COLUMNS, rows, window, cx);
     let mut bar = ResultBar::new(part("bar"), part("view"), count, false, |_, _, _| {});
-    if open {
-        bar = bar.less(TERMINAL.show_less_words().1, |_, _, _| {});
+    if let Some(open) = open {
+        bar = bar.left(open);
     }
-    block.content(bar).content(GridBox::new(part("grid"), "Result grid", height, table))
+    block.content(GridBox::new(part("grid"), "Result grid", height, table)).content(bar)
 }
 
 /// The line under an opened result.
@@ -123,29 +124,28 @@ fn render(window: &mut Window, cx: &mut App) -> AnyElement {
     let folded = logged("rc-folded", "rc-grid-folded", ACTIVITY_ROWS, window, cx).show_all(ROWS.len(), true, |_, _, _| {});
     let opened = logged("rc-opened", "rc-grid-opened", ROWS.len(), window, cx).show_less(|_, _, _| {});
     let words = TERMINAL.show_all_words(ROWS.len(), ROWS.len() - TERMINAL.limit, true, "");
-    let short = result(typed("rc-short"), "rc-short", "12 rows", false, &ROWS[..TERMINAL.limit], window, cx)
-        .content(ShowAllLine::new("rc-short-all", words, |_, _, _| {}));
-    let whole = result(typed("rc-whole"), "rc-whole", "12 rows", true, ROWS, window, cx).content(less("rc-whole-less"));
+    let short = result(typed("rc-short"), "rc-short", "12 rows", Some(ShowAllLine::new("rc-short-all", words, |_, _, _| {})), &ROWS[..TERMINAL.limit], window, cx);
+    let whole = result(typed("rc-whole"), "rc-whole", "12 rows", Some(less("rc-whole-less")), ROWS, window, cx);
     let count = "812 rows · first 500 shown, 312 not";
-    let top = result(typed("rc-tall"), "rc-tall", count, true, &ROWS[..4], window, cx);
+    let top = result(typed("rc-tall"), "rc-tall", count, None, &ROWS[..4], window, cx);
     let (height, last) = grid("rc-tall-end", COLUMNS, LAST_ROWS, window, cx);
     let foot = BlockFrame::new("rc-tall-foot")
         .content(GridBox::new("rc-tall-foot-grid", "Result grid, its last rows", height, last))
         .content(CappedLine::new("rc-tall-capped", "Showing the first 500 of 812 rows; the other 312 are not shown here. Copy the result to get all of them, or run it in a query tab."))
-        .content(less("rc-tall-less"));
+        .content(ResultBar::new("rc-tall-bar", "rc-tall-view", count, false, |_, _, _| {}).left(less("rc-tall-less")));
     v_flex()
         .id(RESULT_COLLAPSE.root)
         .w_full()
         .pb(rems(1.))
         .child(SectionHeader::new("rc-s1", "Activity, folded").meta("5 of 12 rows"))
         .child(folded)
-        .child(SectionHeader::new("rc-s2", "Activity, opened").meta("Show less in the bar and under the rows"))
+        .child(SectionHeader::new("rc-s2", "Activity, opened").meta("Show less on the head and on the last line"))
         .child(opened)
         .child(SectionHeader::new("rc-s3", "Terminal tab, folded").meta("10 of 12 rows"))
         .child(short)
         .child(SectionHeader::new("rc-s4", "Terminal tab, opened"))
         .child(whole)
-        .child(SectionHeader::new("rc-s5", "Over 500 rows, the top").meta("the bar's Show less, no need to reach the foot"))
+        .child(SectionHeader::new("rc-s5", "Over 500 rows, the top").meta("no need to reach the foot: Show less is on the head"))
         .child(top)
         .child(SectionHeader::new("rc-s6", "Over 500 rows, the foot").meta("after the 500th row"))
         .child(foot)

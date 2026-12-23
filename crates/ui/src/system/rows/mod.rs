@@ -48,11 +48,11 @@ pub use group_row::GroupRow;
 pub use header_marks::{ColumnHeader, MarkWords, SortMark, mark_words};
 pub use list_row::ListRow;
 pub use loading_row::LoadingRow;
-pub use log_block::{BlockCommandMenu, LogActor, LogBlock, ResultAt};
+pub use log_block::{BlockCommandMenu, LogActor, LogBlock};
 pub use log_parts::{
-    BLOCK_BOTTOM, UNIT_ROW, BlockFrame,BlockHead, BlockLine, BlockOutcome, BlockTime, CappedLine, GridBox, META_LEADING, META_SIZE, MONO_FACE, NO_RESULTS, NoRows,
+    UNIT_EDGE, UNIT_ROW, BlockFrame, BlockHead,BlockLine, BlockOutcome, BlockTime, CappedLine, GridBox, META_LEADING, META_SIZE, MONO_FACE, NO_RESULTS, NoRows,
     OutputSurface, PROSE_LEADING, PROSE_SIZE, RESULT_SCALE, ResultBar, RowReveal, ShowAllLine, StatementLines, StatementRow, StatusWord, UI_FACE, WhoMark, meta_type, prose_type,
-    query_type, result_type, rule_color,
+    result_type, rule_color, sql_type,
 };
 pub use long_log::{WhenSeen, fold_in_place, follows, offscreen_spacers, spacer};
 pub use menu_row::MenuRow;

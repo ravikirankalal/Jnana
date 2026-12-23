@@ -5,14 +5,15 @@
 //! First line, left to right: the who mark in its 1 rem column (the person,
 //! the agent's bot which opens AgentDetails, both for an assisted run,
 //! Jnana's own muted bot; drawn on every block, also in a terminal no agent
-//! has worked in, so the column never sits empty), the query's name in semibold with the agent's
-//! reason after it (the reason gives way first), then packed right: the time
+//! has worked in, so the column never sits empty), the query's name in semibold (and, for Jnana's
+//! own, why it ran, which gives way first), then packed right: "Show less" on an opened result, the time
 //! it finished, the time taken (the ticking clock while it runs or waits),
 //! and the outcome as an icon alone, its word on hover and in its accessible
 //! label, as the Agent panel's rows do. With no outcome yet a filler keeps
 //! the rightmost item an icon. Second line, only when there is something to
 //! say: the agent's step (ShowStep), what you decided on its card, and
-//! "Waiting for you" while a card under the block waits.
+//! "Waiting for you" while a card under the block waits. Under them, an
+//! agent's reason on a line of its own, whole.
 //!
 //! A block has three invisible lines: the icon line (this who column, the
 //! statement's ❯, the result surface's left edge), the text line (the name,
@@ -27,7 +28,7 @@
 //! tab's Activity).
 
 use gpui_kit::Role;
-use jnana_ui::system::{BlockHead, BlockOutcome, BlockTime, StatusWord, WhoMark};
+use jnana_ui::system::{BlockHead, BlockLine, BlockOutcome, BlockTime, StatusWord, WhoMark};
 use jnana_ui::{MarkKind, StateMark, Tone as MarkTone, YouMark};
 
 use super::*;
@@ -59,7 +60,14 @@ impl TerminalTab {
         let id = block.id;
         let who = self.who_mark(block, by, kinds, cx);
         let has_who = who.is_some();
-        let (title, reason) = self.head_words(block, by);
+        let (title, mut reason) = self.head_words(block, by);
+        // An agent's reason has a line of its own under the head, never cut
+        // short.
+        let reason_line = if matches!(by, RunBy::Agent | RunBy::Assisted) {
+            reason.take().map(|r| BlockLine::new(("terminal-block-reason", id), r).indented().labelled())
+        } else {
+            None
+        };
         let renaming = self.renaming.as_ref().filter(|(b, ..)| *b == id);
         let mut head = BlockHead::new(("terminal-block-head", id));
         if let Some(who) = who {
@@ -105,6 +113,9 @@ impl TerminalTab {
                 },
             )));
         }
+        if let Some(fold) = self.head_fold(block, cx) {
+            head = head.command(fold);
+        }
         if let Some(at) = block.finished {
             head = head.time(BlockTime::finished(("terminal-block-at", id), at.format("%H:%M:%S").to_string()));
         }
@@ -141,7 +152,10 @@ impl TerminalTab {
         if let Some(waiting) = waiting {
             head = head.second(waiting);
         }
-        head.into_any_element()
+        match reason_line {
+            Some(line) => v_flex().w_full().min_w_0().child(head).child(line).into_any_element(),
+            None => head.into_any_element(),
+        }
     }
 
     /// Who ran it, as a bare mark: the person's, the agent's (it opens

@@ -24,8 +24,14 @@ pub struct Preferences {
     /// Maximum rows fetched per result set.
     pub row_limit: usize,
     pub theme: ThemeMode,
-    /// Editor font size in points.
+    /// The size of SQL everywhere, in pixels: the editors, the Terminal's
+    /// statements, Activity and a table tab's query.
     pub editor_font_size: f32,
+    /// Whether a saved size has been seen against today's default: a file
+    /// written while 13 was the default holds 13 without anyone choosing it.
+    /// Missing from such a file, it reads false, once.
+    #[serde(default)]
+    pub editor_size_moved: bool,
     /// Show statements Jnana issues itself (schema browsing, cancel, ...) in
     /// the activity view.
     pub show_internal_activity: bool,
@@ -171,7 +177,8 @@ impl Default for Preferences {
         Self {
             row_limit: 10_000,
             theme: ThemeMode::System,
-            editor_font_size: 13.0,
+            editor_font_size: EDITOR_FONT_SIZE,
+            editor_size_moved: true,
             show_internal_activity: true,
             confirm_unbounded_writes: true,
             show_column_types: false,
@@ -186,11 +193,25 @@ impl Default for Preferences {
     }
 }
 
+/// SQL's size unless the user chooses another.
+pub const EDITOR_FONT_SIZE: f32 = 12.5;
+/// The default before it.
+const OLD_EDITOR_FONT_SIZE: f32 = 13.0;
+
 impl Store {
     /// Saved preferences, or defaults when none are saved. Unknown or missing
-    /// fields fall back to their defaults.
+    /// fields fall back to their defaults. A 13 saved while 13 was the default
+    /// reads as today's default, once: a save keeps that it was seen, so a 13
+    /// chosen afterwards stays.
     pub fn load_preferences(&self) -> Result<Preferences> {
-        Ok(read_json(&self.preferences_path())?.unwrap_or_default())
+        let mut prefs: Preferences = read_json(&self.preferences_path())?.unwrap_or_default();
+        if !prefs.editor_size_moved {
+            if prefs.editor_font_size == OLD_EDITOR_FONT_SIZE {
+                prefs.editor_font_size = EDITOR_FONT_SIZE;
+            }
+            prefs.editor_size_moved = true;
+        }
+        Ok(prefs)
     }
 
     pub fn save_preferences(&self, prefs: &Preferences) -> Result<()> {

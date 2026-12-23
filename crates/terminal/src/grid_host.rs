@@ -23,7 +23,7 @@ use jnana_db::ResultSet;
 #[derive(Clone)]
 pub struct MountedGrid {
     element: Rc<dyn Fn() -> AnyElement>,
-    header: Pixels,
+    header: Rc<dyn Fn(&App) -> Pixels>,
     row: Pixels,
     /// How far the grid's rows reach past its box, as the grid itself last
     /// laid them out (its scroller's maximum offset): 0 when they all fit.
@@ -37,12 +37,13 @@ pub struct MountedGrid {
 
 impl MountedGrid {
     /// `element` builds the grid's element (it holds the grid's state);
-    /// `header` is the height of its header and `row` of each row, as the
-    /// grid draws them (the table's own pixel sizes, not rems); `overflow`
-    /// reads how far its rows reach past its box (its scroller's maximum
-    /// offset), which corrects any estimate in `header` and `row`.
-    pub fn new(element: impl Fn() -> AnyElement + 'static, header: Pixels, row: Pixels, overflow: impl Fn() -> Pixels + 'static) -> Self {
-        Self { element: Rc::new(element), header, row, overflow: Rc::new(overflow), learned: Rc::new(Cell::new(px(0.))), last_seen: Rc::new(Cell::new(px(0.))) }
+    /// `header` is the height of its header now (it follows a preference) and
+    /// `row` of each row, as the grid draws them (the table's own pixel
+    /// sizes, not rems); `overflow` reads how far its rows reach past its box
+    /// (its scroller's maximum offset), which corrects any estimate in
+    /// `header` and `row`.
+    pub fn new(element: impl Fn() -> AnyElement + 'static, header: impl Fn(&App) -> Pixels + 'static, row: Pixels, overflow: impl Fn() -> Pixels + 'static) -> Self {
+        Self { element: Rc::new(element), header: Rc::new(header), row, overflow: Rc::new(overflow), learned: Rc::new(Cell::new(px(0.))), last_seen: Rc::new(Cell::new(px(0.))) }
     }
 
     /// The grid, to draw this frame.
@@ -55,14 +56,14 @@ impl MountedGrid {
     /// new height). The estimate is only a start: whatever the grid says
     /// it cannot fit is added, so its inner scroller ends with nothing to
     /// scroll whatever the real header and row heights are.
-    pub fn height(&self, rows: usize) -> (Pixels, bool) {
+    pub fn height(&self, rows: usize, cx: &App) -> (Pixels, bool) {
         let over = (self.overflow)();
         let grew = over > px(0.5) && over != self.last_seen.get();
         self.last_seen.set(over);
         if grew {
             self.learned.set(self.learned.get() + over);
         }
-        (self.header + self.row * rows as f32 + self.learned.get(), grew)
+        ((self.header)(cx) + self.row * rows as f32 + self.learned.get(), grew)
     }
 }
 

@@ -468,6 +468,13 @@ mistake a SQL client allows, so the bar spends its colour only there.
 - The output of a query or table tab is one tab row (`ResultTabs`): Activity pinned at the left, then one tab per result of the last run, then Plan; the receipt and commands stay at the right end while a result is in front.
 - Activity is drawn as the Terminal is: one `LogBlock` per statement, oldest first, newest at the bottom, no prompt. The two share one set of block parts.
 - A result in Activity shows 5 rows, then "Show all"; the Terminal shows 10.
+
+## A statement and its result as one unit (board `statement-unit`)
+
+- Every line of a block is a 22 px row: the head, each statement line, the grid's header (two lines with column types on) and the result's last line. Nothing is apart inside a block; one hairline with equal space (0.4 rem) parts blocks. No cards, no new colours.
+- A result's last line: "Show all" or "Show less" at its left when there is one; at its right end the row count, then Grid | Raw, also in Raw. Narrow, the count gives way, never the switch. With no rows the count is said once, under the grid's header.
+- An opened result also has "Show less" on its head. An agent's reason has a line of its own.
+- SQL is one size everywhere, the editor font size preference: 12.5 px on a 22 px line, growing with a larger size. Both editors, the Terminal's prompt and statements, Activity, a table tab's query. Results keep theirs.
 - ⌘J ("Show activity") goes to Activity and back. Esc closes nothing there: it cancels the run.
 
 ## Results: raw view and copy (approved canvas "Jnana results: raw view and copy")

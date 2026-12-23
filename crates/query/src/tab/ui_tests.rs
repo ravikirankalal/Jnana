@@ -3234,9 +3234,9 @@ mod query_results {
     }
 
     impl gpui_kit::Render for Bare {
-        fn render(&mut self, _: &mut gpui_kit::Window, _: &mut gpui_kit::Context<Self>) -> impl gpui_kit::IntoElement {
+        fn render(&mut self, _: &mut gpui_kit::Window, cx: &mut gpui_kit::Context<Self>) -> impl gpui_kit::IntoElement {
             use gpui_kit::{ParentElement as _, Styled as _};
-            let grid = self.grid.as_ref().map(|g| gpui_kit::div().w_full().h(g.height(self.rows).0).child(g.element()));
+            let grid = self.grid.as_ref().map(|g| gpui_kit::div().w_full().h(g.height(self.rows, cx).0).child(g.element()));
             gpui_kit::div().size_full().children(grid)
         }
     }
@@ -3698,9 +3698,9 @@ mod query_results {
     }
 
     impl gpui_kit::Render for Tall {
-        fn render(&mut self, _: &mut gpui_kit::Window, _: &mut gpui_kit::Context<Self>) -> impl gpui_kit::IntoElement {
+        fn render(&mut self, _: &mut gpui_kit::Window, cx: &mut gpui_kit::Context<Self>) -> impl gpui_kit::IntoElement {
             use gpui_kit::{InteractiveElement as _, ParentElement as _, StatefulInteractiveElement as _, Styled as _};
-            let grid = gpui_kit::div().flex_none().w_full().h(self.grid.height(self.rows).0).child(self.grid.element());
+            let grid = gpui_kit::div().flex_none().w_full().h(self.grid.height(self.rows, cx).0).child(self.grid.element());
             gpui_kit::div().id("tall").size_full().overflow_y_scroll().track_scroll(&self.scroll).child(grid)
         }
     }
@@ -3793,6 +3793,29 @@ mod query_results {
                 });
             }
             eprintln!("flicks down an opened {OPENED} x {COLUMNS} result: slowest frame {slowest:.2} ms");
+        }
+    }
+
+    /// A block not built yet stands in at the height it will have, so nothing
+    /// jumps when it is built: with column types off (a 22 px grid header) and
+    /// on (two lines).
+    #[gpui_kit::test]
+    fn a_block_s_estimate_is_its_height(cx: &mut TestAppContext) {
+        let (tab, mut vcx) = file_tab(cx);
+        vcx.update(|_, cx| jnana_terminal::init(cx));
+        log_statements(&tab, &mut vcx, 3);
+        tab.update_in(&mut vcx, |t, window, cx| t.show_activity(window, cx));
+        settle_log(&tab, &mut vcx, 3);
+        for types in [false, true] {
+            vcx.update(|_, cx| jnana_ui::AppPrefs::update(cx, |p| p.show_column_types = types));
+            settle_log(&tab, &mut vcx, 3);
+            let rem = vcx.update(|window, _| window.rem_size());
+            tab.read_with(&vcx, |t, cx| {
+                let blocks = t.log.blocks(&t.not_sent, true);
+                let built = t.log.scroll.bounds_for_item(1).expect("the block").size.height;
+                let guessed = t.log_estimate(&blocks[1], rem, cx);
+                assert!((built - guessed).abs() <= gpui_kit::px(1.5), "types {types}: built {built:?}, guessed {guessed:?}");
+            });
         }
     }
 
@@ -4545,9 +4568,10 @@ mod still_grid {
     }
 
     impl Render for Blocked {
-        fn render(&mut self, _: &mut Window, _: &mut Context<Self>) -> impl IntoElement {
-            let grid = if self.large { CachedGrid::tab(&self.table) } else { CachedGrid::block(&self.table, self.header) };
-            gpui_kit::div().size_full().child(gpui_kit::div().w(px(500.)).h(self.header + px(120.)).child(grid))
+        fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+            let grid = if self.large { CachedGrid::tab(&self.table) } else { CachedGrid::block(&self.table) };
+            let header = if self.large { self.header } else { crate::mounted::block_header(cx) };
+            gpui_kit::div().size_full().child(gpui_kit::div().w(px(500.)).h(header + px(120.)).child(grid))
         }
     }
 
@@ -4726,7 +4750,8 @@ mod still_grid {
 
     impl Render for Logged {
         fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
-            let grid = if self.large { CachedGrid::tab(&self.table) } else { CachedGrid::block(&self.table, self.header) };
+            let grid = if self.large { CachedGrid::tab(&self.table) } else { CachedGrid::block(&self.table) };
+            let header = if self.large { self.header } else { crate::mounted::block_header(cx) };
             let table = self.table.read(cx).delegate();
             let rows = if self.large { px(120.) } else { table.row_size().table_row_height() * table.row_count() as f32 };
             gpui_kit::div()
@@ -4735,7 +4760,7 @@ mod still_grid {
                 .h(px(300.))
                 .overflow_y_scroll()
                 .track_scroll(&self.log)
-                .child(gpui_kit::div().flex_none().w_full().h(self.header + rows).child(grid))
+                .child(gpui_kit::div().flex_none().w_full().h(header + rows).child(grid))
                 .child(gpui_kit::div().flex_none().h(px(600.)))
         }
     }
@@ -4910,20 +4935,16 @@ mod still_grid {
         log: ScrollHandle,
     }
 
-    fn long_header(window: &Window) -> Pixels {
-        rems(2.5).to_pixels(window.rem_size())
-    }
-
     impl Render for Long {
-        fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
-            let header = long_header(window);
+        fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+            let header = crate::mounted::block_header(cx);
             let grids: Vec<_> = self
                 .grids
                 .iter()
                 .map(|table| {
                     let grid = table.read(cx).delegate();
                     let rows = grid.row_size().table_row_height() * grid.row_count() as f32;
-                    gpui_kit::div().flex_none().w_full().h(header + rows).child(CachedGrid::block(table, header))
+                    gpui_kit::div().flex_none().w_full().h(header + rows).child(CachedGrid::block(table))
                 })
                 .collect();
             gpui_kit::div()
