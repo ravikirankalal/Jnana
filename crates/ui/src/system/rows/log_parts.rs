@@ -475,11 +475,19 @@ pub enum StatementRow {
 pub struct StatementLines {
     label: Option<(ElementId, SharedString)>,
     rows: Vec<StatementRow>,
+    unit: bool,
 }
 
 impl StatementLines {
     pub fn new(rows: Vec<StatementRow>) -> Self {
-        Self { label: None, rows }
+        Self { label: None, rows, unit: false }
+    }
+
+    /// In the result's size (12.5 px, as a table tab's query), each line one
+    /// [`UNIT_ROW`].
+    pub fn unit(mut self) -> Self {
+        self.unit = true;
+        self
     }
 
     /// The statement read as one label.
@@ -490,9 +498,9 @@ impl StatementLines {
 }
 
 impl RenderOnce for StatementLines {
-    fn render(self, _: &mut Window, cx: &mut App) -> impl IntoElement {
+    fn render(self, window: &mut Window, cx: &mut App) -> impl IntoElement {
         let theme = cx.theme();
-        let (size, height) = query_type(theme);
+        let (size, height) = if self.unit { (result_type(theme).0, rems(UNIT_ROW).to_pixels(window.rem_size())) } else { query_type(theme) };
         let rule = rule_color(theme);
         // The ❯ is centred in the same 1 rem column as the head's who mark;
         // further lines keep an empty box, so every line's text starts on

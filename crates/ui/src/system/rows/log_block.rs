@@ -434,7 +434,8 @@ impl RenderOnce for LogBlock {
         if !self.sql.is_empty() {
             let styles = self.styles.unwrap_or_else(|| Rc::new(sql_hl::highlights(&self.sql, cx.theme()).full_styles.clone()));
             let rows = statement_rows(&self.sql, &styles, self.unsent);
-            frame = frame.content(StatementLines::new(rows).labelled(eid("sql"), self.sql.clone()));
+            let lines = StatementLines::new(rows).labelled(eid("sql"), self.sql.clone());
+            frame = frame.content(if unit { lines.unit() } else { lines });
         }
         if let Some(running) = self.running {
             let running = BlockLine::new(eid("running"), running).labelled();

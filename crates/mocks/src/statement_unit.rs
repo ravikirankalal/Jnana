@@ -2,7 +2,9 @@
 //! `statement-unit`), in the Terminal and in Activity: today's block beside two
 //! directions for the new one, then a run of blocks in the recommended one.
 //!
-//! Design: no new colour, type or size of text. The one idea is a 22 px row,
+//! Design: no new colour or face. The query is as large as the result and a
+//! table tab's query, 12.5 px (the user's choice), here and in the query tab's
+//! editor, drawn as words beside a table tab. The one idea is a 22 px row,
 //! the height of a result row already: the head, each line of the statement,
 //! the grid's header and its "Show all" line each take one. Inside a unit
 //! nothing is apart; between units, one hairline with the same space above and
@@ -18,15 +20,15 @@
 //! to show their rhythm).
 
 use gpui_kit::component::table::{DataTable, TableState};
-use gpui_kit::component::{Sizable as _, Size, h_flex, v_flex};
+use gpui_kit::component::{ActiveTheme as _, Sizable as _, Size, h_flex, v_flex};
 use gpui_kit::{
-    AnyElement, App, InteractiveElement as _, IntoElement, ParentElement as _, Pixels, SharedString, Styled as _, TestSupportExt as _, Window, div, px,
-    rems,
+    AnyElement, App, InteractiveElement as _, IntoElement, ParentElement as _, Pixels, SharedString, Styled as _, StyledText, TestSupportExt as _, Window,
+    div, px, rems,
 };
 use jnana_db::{Column, ResultSet};
 use jnana_query::ResultsGrid;
 use jnana_ui::system::{
-    AgentMark, BlockFrame, BlockHead, BlockOutcome, CommitBar, LogActor, LogBlock, MarkKind, ResultAt, SectionHeader, StatementLines, StatementRow,
+    AgentMark, BlockFrame, BlockHead, BlockOutcome, CommitBar, LogActor, LogBlock, MarkKind, QueryBar, ResultAt, SectionHeader, StatementLines, StatementRow,
     UNIT_ROW, WhoMark,
 };
 
@@ -38,13 +40,14 @@ pub const STATEMENT_UNIT: Board = Board {
     title: "A statement and its result as one unit",
     note: "Top: one SELECT with 5 rows and one UPDATE, today, in A and in B. A (recommended): the row count and Grid | Raw sit on the head's line, beside the time and the outcome, and the result bar is gone. B: they keep a line of their own, 22 px, under the statement. Heights of the SELECT block with its Show all line at the 15 px rem, column types off (the default): today 288 px, A 211 px, B 233 px; the UPDATE: 94 px today, 79 px in both. \
            In both directions an agent's reason has a line of its own, never cut short; a status word, a running line, errors, Show all and Show less each take 22 px rows; no words are dropped. \
-           Below: a run in A, as Activity and as the Terminal draw it, with the Terminal's agent typing, a commit waiting for you and the prompt at its foot. The prompt is input and keeps its text size; only the space around it shrinks.",
+           Below: a run in A, as Activity and as the Terminal draw it, with the Terminal's agent typing, a commit waiting for you and the prompt at its foot. The prompt has the same tighter space around it. \
+           The query is 12.5 px everywhere, as in a table tab today: in A and B, at the prompt (all 14 px today) and in a query tab's editor (13 px today); the second row shows a table tab and a query tab beside today's editor.",
     entry_points: &[
         EntryPoint { place: "a block's result bar: Grid | Raw", opens: "the same switch, on the head's line (A) or on the 22 px result line (B)", new: false },
         EntryPoint { place: "a block's result bar: Show less", opens: "the same fold, beside Grid | Raw in its new place; the line under the rows stays", new: false },
         EntryPoint { place: "a block's Show all / Show less line, its right-click menu, Rename, the agent's mark, Show them", opens: "unchanged, on 22 px lines", new: false },
     ],
-    size: (1860., 2500.),
+    size: (1860., 2720.),
     root: "statement-unit",
     render,
 };
@@ -190,7 +193,7 @@ fn input(id: &'static str, who: Option<(&'static str, &'static str)>, text: &'st
         let mark = WhoMark::new(part("who"), agent, AgentMark::new(part("mark"), agent).small());
         block = block.head(BlockHead::new(part("head")).unit().who(mark).name(part("name"), agent).reason(None, doing).outcome(BlockOutcome::none()));
     }
-    block.content(StatementLines::new(vec![StatementRow::Typed { text: text.into(), highlights: Vec::new() }]))
+    block.content(StatementLines::new(vec![StatementRow::Typed { text: text.into(), highlights: Vec::new() }]).unit())
 }
 
 /// What only the Terminal has, at its foot.
@@ -206,8 +209,49 @@ fn foot() -> Vec<AnyElement> {
     ]
 }
 
+/// A query tab's editor as words, its lines numbered, in text of `size`.
+fn editor(id: &'static str, size: f32, cx: &App) -> AnyElement {
+    let theme = cx.theme();
+    let lines = MULTI.lines().enumerate().map(|(n, line)| {
+        let styles = jnana_ui::sql_hl::highlights(line, theme).full_styles.clone();
+        h_flex()
+            .gap_3()
+            .child(div().w(rems(1.5)).flex_none().text_right().text_color(theme.muted_foreground).child((n + 1).to_string()))
+            .child(StyledText::new(line.to_string()).with_highlights(styles))
+    });
+    v_flex()
+        .id(id)
+        .test_support()
+        .py_2()
+        .font_family(theme.mono_font_family.clone())
+        .text_size(px(size))
+        .line_height(px(size * 1.6))
+        .text_color(theme.foreground)
+        .children(lines)
+        .into_any_element()
+}
+
+/// The same query at the same size in the other two places it shows.
+fn elsewhere(cx: &App) -> AnyElement {
+    let cell = |id: &'static str, words: &'static str, meta: &'static str, content: AnyElement| {
+        v_flex().flex_1().min_w_0().child(heading(id, words, meta)).child(content).into_any_element()
+    };
+    let bar = QueryBar::new("su-bar", SELECT).limit(Some("1,000".into()), Vec::new(), |_, _, _| {}).run(false, |_, _, _| {});
+    h_flex()
+        .w_full()
+        .items_start()
+        .gap(rems(1.))
+        .px(rems(1.))
+        .pt(rems(1.5))
+        .child(cell("su-h-table", "Table tab", "12.5 px, as today", bar.into_any_element()))
+        .child(cell("su-h-editor", "Query tab", "12.5 px", editor("su-editor", 12.5, cx)))
+        .child(cell("su-h-editor-now", "Query tab today", "13 px", editor("su-editor-now", 13., cx)))
+        .into_any_element()
+}
+
 fn render(window: &mut Window, cx: &mut App) -> AnyElement {
     let compared = compared(window, cx);
+    let elsewhere = elsewhere(cx);
     let terminal = run("t", window, cx);
     let activity = run("y", window, cx);
     let column = |id: &'static str, words: &'static str, meta: &'static str| v_flex().flex_1().min_w_0().child(heading(id, words, meta));
@@ -216,6 +260,7 @@ fn render(window: &mut Window, cx: &mut App) -> AnyElement {
         .w_full()
         .pb(rems(1.))
         .child(compared)
+        .child(elsewhere)
         .child(
             h_flex()
                 .w_full()

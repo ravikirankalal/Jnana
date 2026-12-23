@@ -175,7 +175,7 @@ const COMPONENTS: &[(&str, &[&str])] = &[
     ("WhoMark::new", &[]),
     ("StatusWord::new", &[]),
     ("BlockLine::new", &["indented", "labelled", "unit"]),
-    ("StatementLines::new", &["labelled"]),
+    ("StatementLines::new", &["labelled", "unit"]),
     ("ResultBar::new", &["count_id", "less", "unit"]),
     ("GridBox::new", &[]),
     ("WhenSeen::new", &["keep"]),
