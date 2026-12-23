@@ -606,7 +606,7 @@ fn resume(client: ClientId, args: &Value, t: &Target, cx: &mut AsyncApp) -> Res 
 /// user's run. `terminal` names one (the user's or the agent's own); else
 /// the user's terminal in front; else the agent's own latest. The second
 /// value is the agent's name when the terminal isn't its own.
-fn ask_target(client: ClientId, args: &Value, t: &Target, cx: &mut AsyncApp) -> Result<(Entity<TerminalTab>, Option<String>), AgentError> {
+pub(super) fn ask_target(client: ClientId, args: &Value, t: &Target, cx: &mut AsyncApp) -> Result<(Entity<TerminalTab>, Option<String>), AgentError> {
     let name = cx.update(|cx| Hub::global(cx).read(cx).client_name(client)).unwrap_or_default();
     let guest_of = |tab: &Entity<TerminalTab>, cx: &mut AsyncApp| {
         let mine = cx.update(|cx| Hub::global(cx).read(cx).terminals(client).contains(tab));

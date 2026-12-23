@@ -214,7 +214,9 @@ async fn run_tool(client: ClientId, tool: &str, args: &Value, t: &Target, cx: &m
     // prompt). The call holds until they are done, then goes on.
     let hold = super::hold::hold(client, tool, args, t, cx).await;
     if let super::hold::Hold::Answer(answer) = hold {
-        return Ok(answer);
+        let mut result = Ok(answer);
+        super::session_state::stamp(client, tool, args, &mut result, t, cx);
+        return result;
     }
     // Run 9: the time it waited goes with its run (its block's timing) and
     // into its answer (held_ms).
@@ -229,6 +231,9 @@ async fn run_tool(client: ClientId, tool: &str, args: &Value, t: &Target, cx: &m
             say_failures(v);
         }
     }
+    // Every answer about a tab says where its connection and transaction
+    // stand.
+    super::session_state::stamp(client, tool, args, &mut result, t, cx);
     result
 }
 
@@ -535,7 +540,8 @@ pub(super) fn refreshed(client: ClientId, mut answer: Value, cx: &App) -> Value 
         return answer;
     }
     settle(&mut answer);
-    if answer["approved"] == json!(true) || answer["blocks"].as_array().is_some_and(|bs| bs.iter().any(|b| b["status"] == "cancelled")) {
+    // Unknown while it ran: known now.
+    if answer["transaction"]["open"].is_null() || answer["approved"] == json!(true) || answer["blocks"].as_array().is_some_and(|bs| bs.iter().any(|b| b["status"] == "cancelled")) {
         answer["transaction"] = transaction_in(t, cx).unwrap_or_else(no_open_transaction);
     }
     answer
@@ -883,6 +889,14 @@ pub(super) async fn run_input(client: ClientId, args: &Value, t: &Target, cx: &m
     }
     let named = run_stages::name_statements(args, &tab, &sql, cx)?;
     let names = super::names::only_names(&named);
+    // A restored terminal the user hasn't connected: said at once, never
+    // waited on.
+    if cx.update(|cx| tab.read(cx).is_held() && tab.read(cx).session().is_none())
+        && let Some(mut answer) = cx.update(|cx| super::session_state::closed_terminal_answer(&tab, &sql, cx))
+    {
+        answer["step"] = json!(not_run_step(&tab, args, str_arg(args, "_title").unwrap_or(&sql), &reason, &answer, cx));
+        return Ok(answer);
+    }
     if guest.is_some() {
         run_stages::open_guest_terminal(&tab, t, cx).await?;
     }
@@ -895,6 +909,11 @@ pub(super) async fn run_input(client: ClientId, args: &Value, t: &Target, cx: &m
         }
         // QA Run 12 (c218): the step has its line on the Agent page, under
         // its run, saying it didn't run and why.
+        answer["step"] = json!(not_run_step(&tab, args, str_arg(args, "_title").unwrap_or(&sql), &reason, &answer, cx));
+        return Ok(answer);
+    }
+    // Closed or failed: not_connected, with the statement as not run.
+    if let Some(mut answer) = cx.update(|cx| super::session_state::closed_terminal_answer(&tab, &sql, cx)) {
         answer["step"] = json!(not_run_step(&tab, args, str_arg(args, "_title").unwrap_or(&sql), &reason, &answer, cx));
         return Ok(answer);
     }

@@ -269,6 +269,12 @@ What `run` and `read_terminal` send back, beyond the basics:
   - A timestamp shows the column's precision (FF by default).
   - Oracle treats '' as NULL, so `check` adds a note on a write that sets '' ("this sets NULL, not an empty string").
 
+### State on every answer
+
+- **`connection_state` and `transaction`.** Every answer (or refusal) of `run`, `ask_to_run`, `read_terminal`, `stop`, `run_file`, `open_table`, `table_*`, `set_autocommit` and `reconnect` for a terminal carries `connection_state` `{name, state, why?, read_only, autocommit, waiting_for_free_connection?}` and `transaction`. `state` is `connected`, `connecting`, `lost`, `failed` (`why`), `not_connected`, `waiting_for_keychain` or `waits_for_user_connect`. `transaction` is always there: `{open: false}` when none; `{open: null, message}` while a statement still runs and none is known; on a lost session `{open: false, note}` (the server rolls back what wasn't committed; a COMMIT in flight may or may not have taken effect).
+- **`app_state`.** The first answer of a connected session (so also the first after a reconnect or a `resume`) lists the connections that are open, held or have a tab, with state and open transactions (and whose), how many other connections there are, the agent's terminals and files, and what waits for the user (`waiting_for_user`).
+- **Nothing waits on a connection that can't run.** A lost or connecting one answers `not_connected` or `reconnecting` with `not_run`. So does a closed or failed terminal, and a connection only the user connects (`needs: "user_connect"`: a restored terminal or tab waiting for Connect; for files and tables, also Production). `table_query` gives no rows unless its own query finished: `running`, or `failed` with the tab's words. A Review's `applied` is `committed: true`: Apply commits its one transaction.
+
 ### Names and handles
 
 - **Names filled in (14c).** A statement's `name` is optional now. When the agent gives none, Jnana generates one and the answer says `named_by: "jnana"` (otherwise `"agent"`). More names than statements gives `names_extra`. Commands (SET, `\d`) take no name. Generated names are unique within one call: a repeat becomes "… (2)", "… (3)".

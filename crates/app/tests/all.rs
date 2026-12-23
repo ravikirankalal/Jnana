@@ -12,6 +12,8 @@ mod common;
 
 mod agent_page;
 mod agent_prefs;
+#[cfg(unix)]
+mod agent_state;
 mod batch_c;
 mod clear_history;
 mod cli;

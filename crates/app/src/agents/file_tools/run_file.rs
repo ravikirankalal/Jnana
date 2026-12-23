@@ -42,12 +42,11 @@ pub(super) async fn run_file(client: ClientId, args: &Value, t: &Target, cx: &mu
     if let Some(name) = keychain {
         return Err(crate::agents::tools::keychain_wait_on(&name));
     }
-    // Stuck fix: a lost or connecting connection answers at once, the
-    // file's statements as not run.
+    // Stuck fix: a lost or connecting connection, or one only the user
+    // connects, answers at once, the file's statements as not run.
     if let Some(answer) = cx.update(|cx| {
-        let connection = file.read(cx).connection(cx)?;
         let text = file.read(cx).sql(cx);
-        crate::agents::tools::connection_not_connected(connection, json!([{ "sql": text, "why": "not connected: nothing was sent" }]), cx)
+        crate::agents::session_state::tab_not_connected(&file, json!([{ "sql": text, "why": "not connected: nothing was sent" }]), cx)
     }) {
         return Ok(answer);
     }

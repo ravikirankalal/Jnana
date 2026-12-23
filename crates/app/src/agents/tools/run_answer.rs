@@ -17,13 +17,17 @@ use super::{last_ending, no_open_transaction, nothing_to_end, say_autocommit, si
 /// (INSERT …; COMMIT;) is told from an older one. `approved_write`: the
 /// write was approved on the card or always allowed.
 pub(in crate::agents) fn say_transaction(out: &mut Value, tab: &Entity<TerminalTab>, sql: &str, open_before: Option<jnana_db::TxnId>, ended_before: Option<jnana_db::TxnId>, approved_write: bool, cx: &mut AsyncApp) {
+    // How a transaction ended is read from the SQL only when every
+    // statement ran: a failed or cancelled COMMIT committed nothing.
+    let all_ran = out["blocks"].as_array().is_none_or(|bs| bs.iter().all(|b| !matches!(b["status"].as_str(), Some("error" | "failed" | "cancelled"))));
+    let sql_that_ran = if all_ran { sql } else { "" };
     match cx.update(|cx| transaction_in(tab.read(cx), cx)) {
         Some(txn) => out["transaction"] = txn,
         // The run ended the one open before (COMMIT, ROLLBACK, DDL
         // that commits): say how, so the agent knows.
         None => {
             let after = cx.update(|cx| tab.read(cx).session_key().and_then(|k| crate::agents::wait_tools::last_ended_of(k, cx)));
-            if let Some(txn) = super::ended_in_run(open_before, ended_before, after.as_ref().map(|(id, s)| (*id, *s)), sql) {
+            if let Some(txn) = super::ended_in_run(open_before, ended_before, after.as_ref().map(|(id, s)| (*id, *s)), sql_that_ran) {
                 out["transaction"] = txn;
             }
         }
@@ -37,7 +41,7 @@ pub(in crate::agents) fn say_transaction(out: &mut Value, tab: &Entity<TerminalT
     // no transaction in progress", and no transaction field): it
     // ended nothing, and the answer says so.
     if out.get("transaction").is_none_or(Value::is_null)
-        && let Some(ending) = last_ending(sql)
+        && let Some(ending) = last_ending(sql_that_ran)
     {
         out["transaction"] = nothing_to_end(ending);
     }

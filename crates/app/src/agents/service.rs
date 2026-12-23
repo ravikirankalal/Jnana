@@ -18,7 +18,7 @@ use serde_json::Value;
 use super::hello::hello;
 use super::labels::StartupRef;
 use super::socket::{Job, bind, listen, reply_line, unbind};
-use super::{GlobalHub, Hub, Target, allow, catalog_tools, code, details, errors, identity, prompts, release, resume, sessions, started_at, tools, wait_tools};
+use super::{GlobalHub, Hub, Target, allow, catalog_tools, code, details, errors, identity, prompts, release, resume, session_state, sessions, started_at, tools, wait_tools};
 use crate::Startup;
 
 /// Starts the agents service with the window: listens while Preferences ›
@@ -140,10 +140,34 @@ pub fn start(window: AnyWindowHandle, startup: Entity<Startup>, cx: &mut App) {
                         };
                         // 14j: the first answer after the bridge resumed its
                         // session says what came back.
+                        let mut was_resumed = false;
                         if let Ok(Value::Object(out)) = &mut result
                             && let Some(resumed) = cx.update(|cx| Hub::try_global(cx).and_then(|h| h.update(cx, |h, _| h.take_resumed(client))))
                         {
+                            was_resumed = true;
                             out.insert("resumed".into(), resumed);
+                        }
+                        // The first answer of a connected session (so after
+                        // every reconnect too) says where things stand,
+                        // refusals included.
+                        let tell = known && !unnamed && cx.update(|cx| Hub::try_global(cx).is_some_and(|h| h.update(cx, |h, _| h.first_answer(client))));
+                        if tell {
+                            let state = cx.update(|cx| {
+                                let ws = target.startup.read(cx).workspace();
+                                let prompt = prompts::open_prompt(&target, cx);
+                                session_state::app_state(client, was_resumed, ws, prompt, cx)
+                            });
+                            match &mut result {
+                                Ok(Value::Object(out)) => {
+                                    out.insert("app_state".into(), state);
+                                }
+                                Ok(_) => {}
+                                Err(e) => {
+                                    let mut extra = e.extra.take().unwrap_or_else(|| serde_json::json!({}));
+                                    extra["app_state"] = state;
+                                    e.extra = Some(extra);
+                                }
+                            }
                         }
                         // 17g: a rename by the user is told once, on this
                         // answer or refusal.
