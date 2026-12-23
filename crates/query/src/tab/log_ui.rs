@@ -32,6 +32,7 @@ use jnana_db::{ActivityEntry, Engine, Origin, ResultSet, fmt};
 use jnana_terminal::block::step_selection;
 use jnana_terminal::{NextBlock, OpenBlockMenu, PrevBlock};
 use jnana_ui::actions::{CancelRun, CopyCell, CopyRow, FindInResults, RESULTS_CONTEXT};
+use jnana_ui::sql_hl::Styles;
 use jnana_ui::system::{AgentTrigger, LogActor, LogBlock, MarkKind, NoteTone, RowReveal, TxnEnding, WhoMark, follows, offscreen_spacers, spacer};
 use jnana_ui::{AppIcon, AppPrefs, IconButton};
 
