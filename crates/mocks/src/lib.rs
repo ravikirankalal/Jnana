@@ -154,29 +154,29 @@ mod tests {
     /// kind that has clashed (one helper line drawing many); two buttons or
     /// marks given one id by hand are still found only by running with
     /// accessibility on.
-    fn ids_are_unique(board: &Board, window: &Window) {
+    fn ids_are_unique(board: &Board, window: &Window, faults: &mut Vec<String>) {
         let texts = gpui_kit::base::test_support::texts(window);
-        assert!(!texts.is_empty(), "{}: no text was recorded, so nothing was checked", board.id);
+        if texts.is_empty() {
+            faults.push(format!("{}: no text was recorded, so nothing was checked", board.id));
+        }
         let mut seen = std::collections::HashMap::new();
         for text in &texts {
             if let Some(first) = seen.insert(text.path().to_vec(), text.text().to_string()) {
-                panic!("{}: one id for two labels, {first:?} and {:?}, at {:?}", board.id, text.text(), text.path());
+                faults.push(format!("{}: one id for two labels, {first:?} and {:?}, at {:?}", board.id, text.text(), text.path()));
             }
         }
     }
 
-    /// The frame clips what is past `Board::size`: nothing is.
-    fn fits_its_size(board: &Board, window: &Window) {
+    /// The frame clips what is past `Board::size`: the board as a whole fits
+    /// it. Text alone is not asked: a list that scrolls holds some below.
+    fn fits_its_size(board: &Board, window: &Window, faults: &mut Vec<String>) {
         use gpui_kit::test::TestWindowExt as _;
         let (w, h) = board.size;
         for root in window.find_all(board.root) {
-            let bottom = root.bounds().bottom();
-            assert!(bottom <= px(h + 0.5), "{}: the content is {bottom:?} tall, the board {h}", board.id);
-        }
-        for text in gpui_kit::base::test_support::texts(window) {
-            let at = text.bounds();
-            assert!(at.bottom() <= px(h + 0.5), "{}: {:?} ends at {:?}, below the board ({h})", board.id, text.text(), at.bottom());
-            assert!(at.left() < px(w), "{}: {:?} starts at {:?}, right of the board ({w})", board.id, text.text(), at.left());
+            let at = root.bounds();
+            if at.bottom() > px(h + 0.5) || at.right() > px(w + 0.5) {
+                faults.push(format!("{}: the content ends at {:?} x {:?}, the board at {w} x {h}", board.id, at.right(), at.bottom()));
+            }
         }
     }
 
@@ -209,6 +209,7 @@ mod tests {
             jnana_ui::init(cx);
             cx.set_reduce_motion(true);
         });
+        let mut faults: Vec<String> = Vec::new();
         for board in boards() {
             for theme in [ThemeMode::Dark, ThemeMode::Light] {
                 cx.update(|cx| Theme::change(theme, None, cx));
@@ -231,12 +232,17 @@ mod tests {
                 cx.update_window(window, |_, window, cx| {
                     use gpui_kit::test::TestWindowExt as _;
                     window.render_frame(cx);
-                    ids_are_unique(board, window);
-                    fits_its_size(board, window);
+                    // The same in both themes: told once.
+                    if theme == ThemeMode::Dark {
+                        ids_are_unique(board, window, &mut faults);
+                        fits_its_size(board, window, &mut faults);
+                    }
                 })
                 .unwrap_or_else(|e| panic!("{}: check: {e:#}", board.id));
                 cx.update_window(window, |_, window, _| window.remove_window()).ok();
             }
         }
+        // Every fault of every board in one run.
+        assert!(faults.is_empty(), "{} faults:\n{}", faults.len(), faults.join("\n"));
     }
 }
