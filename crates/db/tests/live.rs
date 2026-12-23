@@ -1952,7 +1952,7 @@ async fn lanes_and_cancel(engine: Engine) {
     // A write dropped before it changed anything: Jnana's own BEGIN is
     // rolled back with it, so no transaction is left open.
     if engine == Engine::Postgres {
-        let write = "UPDATE shop.customers SET full_name = full_name WHERE pg_sleep(30)::text = 'x'";
+        let write = "UPDATE customers SET full_name = full_name WHERE pg_sleep(30)::text = 'x'";
         let (handle, done) = conn.s1().start_script(write, 10, RunRequest::default());
         tokio::time::sleep(Duration::from_millis(800)).await;
         assert!(conn.snapshot().txn.is_some(), "the write waits in Jnana's transaction");
