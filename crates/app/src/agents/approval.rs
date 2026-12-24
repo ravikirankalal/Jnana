@@ -381,7 +381,9 @@ pub(super) async fn approve(
         // per agent, Jnana-wide (board AC).
         Some(ApprovalAnswer::RunAlways(kind)) => {
             let id = cx.update(|cx| tab.read(cx).connection());
-            let agent_name = agent.clone();
+            // Under the program's name, the key every check looks it up by;
+            // the registered name is only what the user is shown.
+            let agent_name = who.clone().unwrap_or_else(|| agent.clone());
             cx.update(|cx| super::allow::set_agent_kind(&agent_name, Some(id), kind, true, cx));
             // When it was stored, as the notice says it.
             let since = cx.update(|cx| AppPrefs::global(cx).prefs().agents.allowed(&agent_name, kind).map(str::to_string));

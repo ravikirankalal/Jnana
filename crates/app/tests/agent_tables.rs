@@ -734,7 +734,10 @@ fn an_always_allowed_edit_runs_with_no_card(cx: &mut TestAppContext) {
     db.answer_row(&["1", "x"]);
     let out = call(&ui, cx, &tab, "table_edit", set_name("x"));
     assert_eq!((out["status"].as_str(), out["by"].as_str()), (Some("ran"), Some("always_allow")), "{out}");
-    ui.look(cx, |window, _| assert!(window.try_find("table-agent-card-allow").is_none()));
+    ui.look(cx, |window, _| {
+        assert!(window.try_find("table-agent-card-allow").is_none());
+        assert!(window.try_find("query-agent-allowed").is_some(), "the strip says what is always allowed");
+    });
     cx.update(|cx| jnana_ui::AppPrefs::update(cx, |p| p.agents.set_allowed(AGENT, jnana_db::AllowKind::Writes, false, "")));
 }
 

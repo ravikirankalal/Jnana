@@ -53,6 +53,12 @@ fn lines_range(text: &str, start: usize, end: usize) -> std::ops::Range<usize> {
 }
 
 impl QueryTab {
+    /// The program the agent working here runs in ("Claude Code"): the strip
+    /// shows its registered name, Always allow is kept under this one.
+    pub fn set_agent_program(&mut self, program: &str) {
+        self.agent_program = Some(program.to_string());
+    }
+
     /// Shows (or clears) the strip saying an agent works here.
     pub fn set_agent_strip(&mut self, agent: Option<(&str, Option<u32>, &str)>, cx: &mut Context<Self>) {
         let strip = agent.map(|(a, step, text)| AgentStrip { agent: a.to_string(), step, text: text.to_string() });
@@ -266,7 +272,7 @@ impl QueryTab {
         // Always allow: what the agent is always allowed (Jnana-wide); the
         // chip opens its switches. The user has no Always allow.
         let connection = self.connection(cx);
-        let agent_kinds = crate::allow::allowed_kinds(&strip.agent, cx);
+        let agent_kinds = crate::allow::allowed_kinds(self.agent_program.as_deref().unwrap_or(&strip.agent), cx);
         let step = strip.step;
         // "Claude Code: writes": what this agent is always allowed; the chip
         // opens its switches (nothing to open without a connection).

@@ -711,6 +711,8 @@ pub struct QueryTab {
     not_restored: Option<session_ui::NotRestored>,
     /// An agent working here (phase 9b).
     agent_strip: Option<agent_ui::AgentStrip>,
+    /// The program that agent runs in, which Always allow is kept under.
+    agent_program: Option<String>,
     /// The agent's state on its strip ("Active · 4 s ago"), pushed by the app.
     agent_chip: Option<jnana_ui::AgentChip>,
     /// The agent holds the tab's connection (the app says): ⋯ offers Release.
@@ -962,6 +964,7 @@ impl QueryTab {
             next_run_reason: None,
             not_restored: None,
             agent_strip: None,
+            agent_program: None,
             agent_chip: None,
             agent_holds: false,
             agent_stop: false,

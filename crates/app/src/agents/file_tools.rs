@@ -163,7 +163,10 @@ pub(super) fn begin_step(client: ClientId, file: &Entity<QueryTab>, title: &str,
         });
         // The strip says the registered name; the record keeps the program.
         let shown = Hub::global(cx).read(cx).agent_label(client).unwrap_or_else(|| agent.clone());
-        file.update(cx, |f, cx| f.set_agent_strip(Some((&shown, Some(step), strip)), cx));
+        file.update(cx, |f, cx| {
+            f.set_agent_program(&agent);
+            f.set_agent_strip(Some((&shown, Some(step), strip)), cx)
+        });
         Ok((step, ix))
     })
 }
