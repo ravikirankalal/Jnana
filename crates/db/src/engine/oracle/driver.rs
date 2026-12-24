@@ -5,14 +5,15 @@ use std::sync::atomic::{AtomicBool, Ordering};
 use std::time::Instant;
 
 use anyhow::{Result, anyhow};
-use oracle_rs::{Config, Connection, LobValue, OracleType, Value};
+use oracle_rs::types::{OracleVector, VectorData};
+use oracle_rs::{ColumnInfo, Config, Connection, ImplicitResult, LobValue, OracleType, Row, Value};
 
 use crate::bind::Bind;
 use crate::{
     connect::Endpoint,
-    Column, ConnectionProfile, Engine, Exec, Origin, ServerInfo, Tracer,
+    Column, ConnectionProfile, Engine, Exec, Origin, ResultSet, ServerInfo, Tracer,
     sql::quote_literal,
-    stream::Sink,
+    stream::{MoreResult, Sink},
 };
 
 /// Limit for opening one session (TCP, TLS, handshake, logon). Longer than the
@@ -83,7 +84,42 @@ fn type_name(t: OracleType, precision: i16, scale: i16) -> String {
         OracleType::IntervalYm => "INTERVAL YEAR TO MONTH".into(),
         OracleType::IntervalDs => "INTERVAL DAY TO SECOND".into(),
         OracleType::Boolean => "BOOLEAN".into(),
+        OracleType::Unknown => "UNKNOWN".into(),
     }
+}
+
+/// A result column as the grid shows it.
+fn column(c: &ColumnInfo) -> Column {
+    Column::new(c.name.clone(), type_name(c.oracle_type, c.precision, c.scale))
+}
+
+/// What a column's values are read by.
+struct CellType {
+    oracle_type: OracleType,
+    /// A TIMESTAMP's fractional-second precision.
+    scale: i16,
+    /// An object column's type, to name what isn't shown.
+    object: Option<String>,
+}
+
+impl CellType {
+    fn of(c: &ColumnInfo) -> Self {
+        Self { oracle_type: c.oracle_type, scale: c.scale, object: c.type_name.clone() }
+    }
+}
+
+/// A dense vector as Oracle reads it back, `[1.5,-2,0]`; `None` for a sparse
+/// one.
+fn vector_text(vector: &OracleVector) -> Option<String> {
+    use oracle_rs::types::{binary_double_text, binary_float_text};
+    let OracleVector::Dense(data) = vector else { return None };
+    let items: Vec<String> = match data {
+        VectorData::Float32(v) => v.iter().map(|&x| binary_float_text(x)).collect(),
+        VectorData::Float64(v) => v.iter().map(|&x| binary_double_text(x)).collect(),
+        VectorData::Int8(v) => v.iter().map(i8::to_string).collect(),
+        VectorData::Binary(v) => v.iter().map(u8::to_string).collect(),
+    };
+    Some(format!("[{}]", items.join(",")))
 }
 
 /// A TIMESTAMP value as `YYYY-MM-DD HH24:MI:SS[.F…][ ±TZH:TZM]`, with as
@@ -322,10 +358,40 @@ FROM dual";
         Ok((backend, info))
     }
 
-    async fn render(&self, v: &Value, t: OracleType) -> Option<Box<str>> {
+    /// A row's cells as text, by each column's type.
+    async fn cells(&self, row: &Row, types: &[CellType]) -> Vec<Option<Box<str>>> {
+        let mut cells = Vec::with_capacity(types.len());
+        for (i, t) in types.iter().enumerate() {
+            cells.push(match row.get(i) {
+                Some(Value::Timestamp(ts)) => Some(timestamp_text(ts, t.scale).into()),
+                Some(v) => self.render(v, t).await,
+                None => None,
+            });
+        }
+        cells
+    }
+
+    /// One value as text. A value this can't show is said to be so in angle
+    /// brackets, never given as something it isn't.
+    async fn render(&self, v: &Value, column: &CellType) -> Option<Box<str>> {
+        let t = column.oracle_type;
         Some(match v {
             Value::Null | Value::Lob(LobValue::Null) => return None,
             Value::String(s) => s.as_str().into(),
+            Value::Bytes(_) | Value::Collection(_) if t == OracleType::Object => {
+                crate::undecodable(column.object.as_deref().unwrap_or("OBJECT")).into()
+            }
+            Value::Cursor(_) => crate::undecodable("REF CURSOR").into(),
+            Value::Vector(vector) => vector_text(vector).unwrap_or_else(|| crate::undecodable("sparse VECTOR")).into(),
+            Value::Lob(LobValue::Locator(loc)) if t == OracleType::Bfile => match loc.get_file_name() {
+                Some((directory, file)) => format!(
+                    "BFILENAME({}, {})",
+                    quote_literal(&directory, Engine::Oracle),
+                    quote_literal(&file, Engine::Oracle)
+                )
+                .into(),
+                None => crate::undecodable("BFILE").into(),
+            },
             Value::Bytes(b) => hex(b).into(),
             // An empty LOB is a value, not NULL; nothing to read.
             Value::Lob(LobValue::Empty) => "".into(),
@@ -336,18 +402,70 @@ FROM dual";
             Value::Lob(LobValue::Locator(loc)) if t == OracleType::Clob && loc.size() <= 256 * 1024 => {
                 match self.session.read_clob(loc).await {
                     Ok(s) => s.into(),
-                    Err(_) => v.to_string().into(),
+                    Err(_) => crate::not_shown(&format!("CLOB of {} characters", loc.size())).into(),
                 }
             }
             // A BLOB up to 128 KiB reads in as hex (256 KiB of text, as a CLOB).
             Value::Lob(LobValue::Locator(loc)) if t == OracleType::Blob && loc.size() <= 128 * 1024 => {
                 match self.session.read_blob(loc).await {
                     Ok(b) => hex(&b).into(),
-                    Err(_) => v.to_string().into(),
+                    Err(_) => crate::not_shown(&format!("BLOB of {} bytes", loc.size())).into(),
                 }
             }
+            Value::Lob(LobValue::Locator(loc)) if t == OracleType::Clob => {
+                crate::not_shown(&format!("CLOB of {} characters", loc.size())).into()
+            }
+            Value::Lob(LobValue::Locator(loc)) => crate::not_shown(&format!("BLOB of {} bytes", loc.size())).into(),
             other => other.to_string().into(),
         })
+    }
+
+    /// The rows of a set returned with `DBMS_SQL.RETURN_RESULT`, up to
+    /// `limit`; `None` when it isn't fetched: a LOB, JSON or VECTOR column
+    /// needs a define this cursor never had.
+    async fn implicit_set(&self, set: ImplicitResult, limit: usize) -> Option<MoreResult> {
+        let id = set.cursor_id;
+        if set.columns.iter().any(|c| c.is_lob()) {
+            self.session.release_cursor(id).await;
+            return None;
+        }
+        let _running = Running::start(&self.running);
+        let cols = set.columns;
+        let types: Vec<CellType> = cols.iter().map(CellType::of).collect();
+        let columns = cols.iter().map(column).collect();
+        let cursor = oracle_rs::types::RefCursor::new(id, cols.clone());
+        let mut result = match self.session.fetch_cursor_with_size(&cursor, FIRST_FETCH_BATCH).await {
+            Ok(r) => r,
+            Err(e) => {
+                self.session.release_cursor(id).await;
+                return Some(MoreResult::Error(describe_error(&e)));
+            }
+        };
+        let (mut cells, mut rows, mut truncated, mut fetched_more) = (Vec::new(), 0, false, false);
+        loop {
+            for row in &result.rows {
+                if rows >= limit {
+                    truncated = true;
+                    break;
+                }
+                cells.extend(self.cells(row, &types).await);
+                rows += 1;
+            }
+            if truncated || !result.has_more_rows {
+                break;
+            }
+            fetched_more = true;
+            result = match self.session.fetch_more(id, &cols, FETCH_BATCH).await {
+                Ok(next) => next,
+                Err(e) => return Some(MoreResult::Error(format!("{} (after {rows} rows)", describe_error(&e)))),
+            };
+        }
+        // `fetch_more` closes a cursor it read to the end; the first fetch
+        // doesn't.
+        if !fetched_more || result.has_more_rows {
+            self.session.release_cursor(id).await;
+        }
+        Some(MoreResult::Rows(ResultSet { columns, cells, truncated }))
     }
 
     /// With `binds`: numbers bind as Oracle numbers (so the session's NLS
@@ -356,7 +474,7 @@ FROM dual";
     pub async fn execute(&self, stmt: &str, binds: &[Bind], sink: &mut Sink<'_>) -> Result<Exec> {
         let values: Vec<Value> = binds.iter().map(bind_value).collect();
         self.session.take_compile_warning();
-        self.session.take_implicit_cursors();
+        self.session.take_implicit_results();
         let mut result = {
             let _running = Running::start(&self.running);
             match self.session.execute(stmt, &values).await {
@@ -372,18 +490,20 @@ FROM dual";
             {
                 sink.set_note(warning);
             }
-            // DBMS_SQL.RETURN_RESULT: not shown yet, so say what was left.
-            let implicit = self.session.take_implicit_cursors();
-            if !implicit.is_empty() {
-                let n = implicit.len();
-                for cursor in implicit {
-                    self.session.release_cursor(cursor).await;
+            // DBMS_SQL.RETURN_RESULT: each set follows the statement's own
+            // result, in the order returned.
+            let mut unshown = 0;
+            for set in self.session.take_implicit_results() {
+                match self.implicit_set(set, sink.limit()).await {
+                    Some(result) => sink.push_more(result),
+                    None => unshown += 1,
                 }
+            }
+            if unshown > 0 {
                 sink.set_note(format!(
-                    "{n} result set{} returned with DBMS_SQL.RETURN_RESULT {} not shown: Jnana can't display {} yet.",
-                    if n == 1 { "" } else { "s" },
-                    if n == 1 { "was" } else { "were" },
-                    if n == 1 { "it" } else { "them" },
+                    "{unshown} result set{} with a LOB, JSON or VECTOR column, returned with DBMS_SQL.RETURN_RESULT, {} not shown.",
+                    if unshown == 1 { "" } else { "s" },
+                    if unshown == 1 { "was" } else { "were" },
                 ));
             }
             // Oracle reports 1 for any PL/SQL call (a block, CALL): not rows
@@ -393,13 +513,8 @@ FROM dual";
             }
             return Ok(Exec::Affected(result.rows_affected));
         }
-        let columns: Vec<Column> = result
-            .columns
-            .iter()
-            .map(|c| Column::new(c.name.clone(), type_name(c.oracle_type, c.precision, c.scale)))
-            .collect();
-        // With the scale: a TIMESTAMP's fractional-second precision.
-        let types: Vec<(OracleType, i16)> = result.columns.iter().map(|c| (c.oracle_type, c.scale)).collect();
+        let columns: Vec<Column> = result.columns.iter().map(column).collect();
+        let types: Vec<CellType> = result.columns.iter().map(CellType::of).collect();
         // fetch_more does not echo the cursor id; keep the one from the execute.
         let cursor_id = result.cursor_id;
         sink.set_columns(columns).await;
@@ -409,12 +524,7 @@ FROM dual";
                 if !sink.accept() {
                     break 'fetch;
                 }
-                for (i, (t, scale)) in types.iter().enumerate() {
-                    let cell = match row.get(i) {
-                        Some(Value::Timestamp(ts)) => Some(timestamp_text(ts, *scale).into()),
-                        Some(v) => self.render(v, *t).await,
-                        None => None,
-                    };
+                for cell in self.cells(row, &types).await {
                     sink.push(cell);
                 }
                 sink.end_row().await;
@@ -658,6 +768,47 @@ mod tests {
         assert_eq!(binary_double_text(1e300), "1e300");
         assert_eq!(binary_double_text(f64::NEG_INFINITY), "-Inf");
         assert_eq!(binary_float_text(f32::NAN), "NaN");
+    }
+
+    /// Every field of an interval travels biased; a negative one has each
+    /// field negative.
+    #[test]
+    fn intervals_read_from_their_wire_form() {
+        use oracle_rs::types::{interval_ds_text, interval_ym_text};
+        let ym = |years: i32, months: i8| {
+            let mut b = (years as u32).wrapping_add(0x8000_0000).to_be_bytes().to_vec();
+            b.push((months + 60) as u8);
+            interval_ym_text(&b).unwrap()
+        };
+        assert_eq!(ym(1, 2), "+01-02");
+        assert_eq!(ym(0, -3), "-00-03");
+        assert_eq!(ym(-1234, -11), "-1234-11");
+        assert_eq!(ym(0, 0), "+00-00");
+        let ds = |days: i32, h: i8, m: i8, s: i8, nanos: i32, scale: i16| {
+            let biased = |v: i32| (v as u32).wrapping_add(0x8000_0000).to_be_bytes();
+            let mut b = biased(days).to_vec();
+            b.extend([(h + 60) as u8, (m + 60) as u8, (s + 60) as u8]);
+            b.extend(biased(nanos));
+            interval_ds_text(&b, scale).unwrap()
+        };
+        assert_eq!(ds(1, 2, 3, 4, 500_000_000, 6), "+01 02:03:04.500000");
+        assert_eq!(ds(-100, 0, 0, 0, -1_000, 6), "-100 00:00:00.000001");
+        assert_eq!(ds(0, 0, 0, -1, 0, 0), "-00 00:00:01");
+        assert_eq!(ds(0, 0, 0, 1, 1, 6), "+00 00:00:01.000000001", "no digit is dropped");
+        assert_eq!(interval_ym_text(&[0; 3]), None);
+        assert_eq!(interval_ds_text(&[0; 3], 6), None);
+    }
+
+    #[test]
+    fn intervals_bind_and_write_as_intervals() {
+        let dialect = Engine::Oracle.dialect();
+        let bind = Bind::new("D", "INTERVAL DAY TO SECOND", Some("+01 02:03:04.5".into()));
+        assert_eq!(dialect.placeholder(1, &bind), "TO_DSINTERVAL(:1)");
+        assert!(matches!(bind_value(&bind), Value::String(v) if v == "+01 02:03:04.5"));
+        assert_eq!(
+            crate::sql::literal(Engine::Oracle, "INTERVAL YEAR TO MONTH", Some("-01-02")),
+            "INTERVAL '-01-02' YEAR(9) TO MONTH"
+        );
     }
 
     #[test]

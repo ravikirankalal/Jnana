@@ -13,7 +13,7 @@
 use super::TableRef;
 use crate::bind::{Bind, BindError, BoundStatement};
 use crate::engine::LiteralStyle;
-use crate::{Column, Engine};
+use crate::{Column, Engine, ValueKind};
 
 /// One row's pending change. Key values are those of the row's key columns
 /// as fetched (in the order of the key columns); column indexes are into the
@@ -173,10 +173,22 @@ fn row_key(columns: &[EditColumn], key_columns: &[usize], change: &RowChange) ->
 fn placeholder(engine: Engine, columns: &[EditColumn], i: usize, v: Option<&str>, binds: &mut Vec<Bind>) -> Result<String, BindError> {
     let d = engine.dialect();
     let b = column_bind(columns, i, v.map(str::to_string));
+    if stands_in(&b) {
+        return Err(BindError::NotShown { column: b.column });
+    }
     d.check_bind(&b)?;
     let p = d.placeholder(binds.len() + 1, &b);
     binds.push(b);
     Ok(p)
+}
+
+/// Whether a bind holds the grid's stand-in for a value instead of the value:
+/// a marker ([`crate::is_unshown`]), or bytes cut short (`0x4142…`). A plain
+/// character column may hold such words itself.
+fn stands_in(b: &Bind) -> bool {
+    let Some(v) = b.value.as_deref() else { return false };
+    let characters = b.kind == ValueKind::Text && !b.type_name.to_ascii_uppercase().contains("CLOB");
+    (!characters && crate::is_unshown(v)) || (b.kind == ValueKind::Binary && v.ends_with('…'))
 }
 
 /// One DELETE of the rows with `keys`: `IN (…)` on a single key column,
@@ -469,6 +481,39 @@ mod tests {
         assert!(sql.starts_with("SELECT CASE WHEN `id` = "), "{sql}");
         assert!(sql.contains(" THEN 0 WHEN ") && sql.ends_with(" FOR UPDATE") && sql.contains("FORCE INDEX (PRIMARY)") && !sql.contains("UNION"), "{sql}");
         assert_eq!(crate::safety::classify(&sql, Engine::MySql), crate::StatementClass::Read);
+    }
+
+    /// A stand-in for a value is never written back or used to find a row.
+    #[test]
+    fn a_value_that_is_not_shown_cannot_be_edited_or_keyed_on() {
+        let t = TableRef::new("s", "t");
+        let cols = |ty: &str| vec![EditColumn::new("id", "NUMBER", None), EditColumn::new("v", ty, None)];
+        let refused = |engine, ty: &str, key: &str, value: &str| {
+            let change = RowChange::Update { key: vec![Some(key.into())], values: vec![(1, Some(value.into()))] };
+            matches!(edit_plan(engine, &t, &cols(ty), &[0], &[change]), Err(BindError::NotShown { .. }))
+        };
+        assert!(refused(Engine::Oracle, "OBJECT", "1", "<undecodable POINT_T>"));
+        assert!(refused(Engine::Oracle, "CLOB", "1", "<not shown: CLOB of 9 characters>"));
+        assert!(refused(Engine::Oracle, "VARCHAR2", "<undecodable JSON>", "x"), "as a key");
+        assert!(refused(Engine::MySql, "BLOB", "1", "0x4142…"));
+        assert!(!refused(Engine::Oracle, "VARCHAR2", "1", "<undecodable JSON>"), "text may say anything");
+        assert!(!refused(Engine::MySql, "BLOB", "1", "0x4142"));
+    }
+
+    /// Types that only look numeric by their names, and MariaDB's bits and
+    /// bytes as literals.
+    #[test]
+    fn literals_follow_what_a_type_holds() {
+        use crate::ValueKind;
+        for name in ["INT4[]", "INT4RANGE", "INT8MULTIRANGE", "POINT", "BIT"] {
+            assert_eq!(ValueKind::from_type_name(name), ValueKind::Other, "{name}");
+        }
+        assert_eq!(ValueKind::from_type_name("INTERVAL"), ValueKind::Temporal);
+        let my = |ty: &str, v: &str| crate::sql::literal(Engine::MySql, ty, Some(v));
+        assert_eq!(my("BIT", "170"), "170");
+        assert_eq!(my("VARBINARY", "0x4142"), "X'4142'");
+        assert_eq!(my("GEOMETRY", "0x00"), "X'00'");
+        assert_eq!(my("VARCHAR", "0x41"), "'0x41'");
     }
 
     #[test]

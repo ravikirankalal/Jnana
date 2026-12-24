@@ -7,7 +7,20 @@ use crate::gate::{Guard, assigns, has_pair, switch_words};
 use crate::safety::{ClassRules, SafetyCheck, StatementClass, classify_by, lexemes, mariadb_before_11_1, quote, words};
 use crate::session::TxnStep;
 use crate::sql::{self, LexRules, TxnEffect};
-use crate::{ConnectionProfile, Engine, Plan};
+use crate::{ConnectionProfile, Engine, Plan, ValueKind};
+
+/// A BIT column's value as the grid shows it (its number).
+pub(crate) fn bit_value(type_name: &str, value: &str) -> Option<u64> {
+    type_name.eq_ignore_ascii_case("BIT").then(|| value.trim().parse().ok()).flatten()
+}
+
+/// The hex digits of a `0x…` value in a column whose bytes are shown so.
+pub(crate) fn hex_digits<'a>(type_name: &str, value: &'a str) -> Option<&'a str> {
+    let bytes = ValueKind::from_type_name(type_name) == ValueKind::Binary
+        || ["GEOMETRY", "VECTOR"].iter().any(|t| type_name.eq_ignore_ascii_case(t));
+    let hex = value.trim().strip_prefix("0x").filter(|_| bytes)?;
+    (hex.len() % 2 == 0 && hex.bytes().all(|b| b.is_ascii_hexdigit())).then_some(hex)
+}
 
 pub(crate) struct MyDialect;
 
@@ -137,6 +150,16 @@ impl Dialect for MyDialect {
     }
 
     fn literal(&self, type_name: &str, value: Option<&str>, style: LiteralStyle) -> String {
+        if let Some(v) = value {
+            // A string would be stored as its characters, not the number or
+            // the bytes it stands for.
+            if let Some(n) = bit_value(type_name, v) {
+                return n.to_string();
+            }
+            if let Some(hex) = hex_digits(type_name, v) {
+                return format!("X'{hex}'");
+            }
+        }
         common_literal(self, type_name, value, style, "1", "0")
     }
 

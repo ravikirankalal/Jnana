@@ -7,6 +7,7 @@ use sqlx::{AssertSqlSafe, Column as _, ConnectOptions, Either, Row, TypeInfo, Va
 use tokio::sync::Mutex;
 
 use crate::bind::Bind;
+use crate::engine::mysql::dialect::{bit_value, hex_digits};
 
 use crate::{
     connect::Endpoint,
@@ -52,12 +53,22 @@ fn hex(bytes: &[u8]) -> String {
     s
 }
 
-/// One cell as text (`None`: NULL); bytes that are not text as hex.
+/// One cell as text (`None`: NULL): a BIT as its number; bytes that are not
+/// text (binary strings, GEOMETRY, VECTOR) as hex.
 fn cell(row: &MySqlRow, i: usize) -> Result<Option<Box<str>>> {
     let raw = row.try_get_raw(i)?;
+    // The raw bytes of these can happen to read as text.
+    let type_info = raw.type_info();
+    let kind = type_info.name();
     Ok(if raw.is_null() {
         None
-    } else if raw.type_info().is_binary_string() {
+    } else if kind == "BIT" {
+        let number = row.try_get_unchecked::<&[u8], _>(i).ok().filter(|b| b.len() <= 8);
+        Some(match number {
+            Some(bytes) => bytes.iter().fold(0u64, |n, &b| (n << 8) | u64::from(b)).to_string().into(),
+            None => crate::undecodable("BIT").into(),
+        })
+    } else if type_info.is_binary_string() || matches!(kind, "GEOMETRY" | "VECTOR") {
         // Bytes, not text: hex even when they happen to be valid UTF-8.
         Some(row.try_get_unchecked::<&[u8], _>(i).map(hex).unwrap_or_else(|_| "<undecodable>".into()).into())
     } else {
@@ -162,7 +173,15 @@ impl MySession {
         } else {
             let mut q = sqlx::query(AssertSqlSafe(stmt.to_string())).persistent(false);
             for b in binds {
-                q = q.bind(bound_text(b));
+                let value = b.value.as_deref();
+                // A BIT and bytes go as what they are, not as their text.
+                q = if let Some(n) = value.and_then(|v| bit_value(&b.type_name, v)) {
+                    q.bind(n)
+                } else if let Some(bytes) = value.and_then(|v| hex_digits(&b.type_name, v)).map(unhex) {
+                    q.bind(bytes)
+                } else {
+                    q.bind(bound_text(b))
+                };
             }
             sqlx::Executor::fetch_many(&mut *conn, q)
         };
@@ -283,6 +302,11 @@ impl MySession {
             let _ = tokio::time::timeout(std::time::Duration::from_secs(2), sqlx::Connection::close(c)).await;
         }
     }
+}
+
+/// The bytes an even run of hex digits spells.
+fn unhex(digits: &str) -> Vec<u8> {
+    digits.as_bytes().chunks(2).filter_map(|p| u8::from_str_radix(std::str::from_utf8(p).ok()?, 16).ok()).collect()
 }
 
 /// The text a bound value is sent as: booleans as `1` / `0`, as literals

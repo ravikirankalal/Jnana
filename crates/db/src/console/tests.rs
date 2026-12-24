@@ -333,6 +333,41 @@ fn mysql_tee_and_load_data_local() {
 
 // -- Parsing: SQL*Plus ---------------------------------------------------------
 
+/// The query tab asks this before it sends a statement.
+#[test]
+fn a_sqlplus_command_is_recognised_and_sql_is_not() {
+    use super::sqlplus_command;
+    for (text, command) in [
+        ("set serveroutput on", "SET"),
+        ("-- setup\n/* x */ SET SERVEROUTPUT ON\nSELECT 1 FROM dual", "SET"),
+        ("exec p(1)", "EXECUTE"),
+        ("desc emp;", "DESCRIBE"),
+        ("show errors", "SHOW"),
+        ("col name format a20", "COLUMN"),
+        ("@script.sql", "@"),
+        ("!ls", "HOST"),
+    ] {
+        assert_eq!(sqlplus_command(text), Some(command), "{text}");
+    }
+    for sql in [
+        "SELECT 1 FROM dual",
+        "set transaction read only",
+        "SET ROLE admin",
+        "SET CONSTRAINTS ALL DEFERRED",
+        "commit",
+        "savepoint a",
+        "delete from t",
+        "insert into t values (1)",
+        "BEGIN NULL; END;",
+        "CALL p()",
+        "rename a to b",
+        "revoke select on t from u",
+        "",
+    ] {
+        assert_eq!(sqlplus_command(sql), None, "{sql}");
+    }
+}
+
 #[test]
 fn sqlplus_buffer_slash_and_plsql() {
     let mut c = ora();
@@ -340,7 +375,7 @@ fn sqlplus_buffer_slash_and_plsql() {
     assert_eq!(c.parse("/"), vec![sql("SELECT * FROM dual")]);
     let block = "DECLARE\n  v_open NUMBER;\nBEGIN\n  NULL;\nEND;\n/";
     assert_eq!(c.parse(block), vec![sql("DECLARE\n  v_open NUMBER;\nBEGIN\n  NULL;\nEND;")]);
-    assert_eq!(c.follow_up("BEGIN NULL; END;"), vec![Meta::ServerOutput]);
+    assert_eq!(c.follow_up("BEGIN NULL; END;"), vec![Meta::ServerOutput, Meta::MoreResults]);
     // A blank line keeps the statement in the buffer; `/` runs it.
     assert!(c.parse("SELECT 2 FROM dual\n").is_empty());
     assert_eq!(c.parse("/"), vec![sql("SELECT 2 FROM dual")]);
@@ -463,7 +498,7 @@ fn sqlplus_bind_variables_round_trip_through_dbms_output() {
     let steps = c.parse("EXEC :n := 5");
     let [Step::Sql { text, .. }] = &steps[..] else { panic!("{steps:?}") };
     assert!(text.starts_with("DECLARE\n  \"B_N\" NUMBER := NULL;\nBEGIN\nBEGIN \"B_N\" := 5; END;"), "{text}");
-    assert_eq!(c.follow_up(text), vec![Meta::ServerOutput]);
+    assert_eq!(c.follow_up(text), vec![Meta::ServerOutput, Meta::MoreResults]);
     assert_eq!(c.server_output(vec!["\u{1}N\u{2}5".into()]), None);
     assert_eq!(c.parse("PRINT n"), vec![Step::Output("         N\n----------\n         5".into())]);
     assert_eq!(c.parse("SELECT :n FROM dual;"), vec![sql("SELECT 5 FROM dual")]);

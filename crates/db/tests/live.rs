@@ -4122,20 +4122,210 @@ fn live_oracle_null_and_empty_values() {
     });
 }
 
-/// DBMS_SQL.RETURN_RESULT's sets are not shown yet: the result says so.
+/// DBMS_SQL.RETURN_RESULT's sets follow the block's own result.
 #[test]
-fn live_oracle_implicit_results_are_not_lost_in_silence() {
+fn live_oracle_implicit_results_arrive() {
     if !enabled() || !oracle_up() {
         return;
     }
     block_on(async {
         let conn = connected(Engine::Oracle).await;
-        let block = "DECLARE c SYS_REFCURSOR; BEGIN OPEN c FOR SELECT 1 FROM dual; DBMS_SQL.RETURN_RESULT(c); END;";
-        let r = one(&conn, block, 100).await;
-        assert!(matches!(r.outcome, Outcome::Affected(0)), "{r:?}");
-        assert!(r.note.as_deref().is_some_and(|n| n.starts_with("1 result set ")), "{r:?}");
+        let block = "DECLARE a SYS_REFCURSOR; b SYS_REFCURSOR; c SYS_REFCURSOR; BEGIN \
+             OPEN a FOR SELECT 'x' AS k, LEVEL AS n FROM dual CONNECT BY LEVEL <= 700; DBMS_SQL.RETURN_RESULT(a); \
+             OPEN b FOR SELECT 1 AS none FROM dual WHERE 1 = 0; DBMS_SQL.RETURN_RESULT(b); \
+             OPEN c FOR SELECT TO_CLOB('x') AS body FROM dual; DBMS_SQL.RETURN_RESULT(c); END;";
+        let got = script(&conn, block, 600).await;
+        assert_eq!(got.len(), 3, "{got:?}");
+        assert!(matches!(got[0].outcome, Outcome::Affected(0)), "{got:?}");
+        assert!(got[0].note.as_deref().is_some_and(|n| n.starts_with("1 result set ")), "{:?}", got[0].note);
+        let first = rows(&got[1]);
+        assert_eq!((first.row_count(), first.truncated), (600, true));
+        // A column repeating the row before keeps its value across fetches.
+        assert!((0..600).all(|i| first.cell(i, 0) == Some("x") && first.cell(i, 1) == Some((i + 1).to_string().as_str())));
+        assert_eq!((rows(&got[2]).columns[0].name.as_str(), rows(&got[2]).row_count()), ("NONE", 0));
         commit_open(&conn).await;
         assert_eq!(count(&conn, "SELECT 2 FROM dual").await, "2", "the session is usable");
+        step("close", conn.close()).await;
+    });
+}
+
+#[test]
+fn live_oracle_intervals_booleans_rowids_and_national_text() {
+    use jnana_db::sql::{RowChange, TableQuery, TableRef, table_query};
+    if !enabled() || !oracle_up() {
+        return;
+    }
+    block_on(async {
+        let conn = connected(Engine::Oracle).await;
+        done(&conn, "DROP TABLE IF EXISTS jnana_spans PURGE").await;
+        done(&conn, "DROP TABLE IF EXISTS jnana_iot PURGE").await;
+        done(
+            &conn,
+            "CREATE TABLE jnana_spans (id NUMBER PRIMARY KEY, ym INTERVAL YEAR(4) TO MONTH, \
+             ds INTERVAL DAY(3) TO SECOND(6), ok BOOLEAN, nv NVARCHAR2(20))",
+        )
+        .await;
+        done(&conn, "CREATE TABLE jnana_iot (id NUMBER PRIMARY KEY, v NUMBER) ORGANIZATION INDEX").await;
+        done(&conn, "INSERT INTO jnana_iot VALUES (1, 1)").await;
+        for values in [
+            "1, INTERVAL '1-2' YEAR TO MONTH, INTERVAL '1 02:03:04.5' DAY TO SECOND, TRUE, N'héllo 中'",
+            "2, INTERVAL '-0-3' YEAR TO MONTH, INTERVAL '-100 00:00:00.000001' DAY(3) TO SECOND, FALSE, NULL",
+            "3, NULL, NULL, NULL, NULL",
+        ] {
+            done(&conn, &format!("INSERT INTO jnana_spans VALUES ({values})")).await;
+        }
+        let target = TableRef::new("JNANA", "JNANA_SPANS");
+        let all = TableQuery { sorts: vec![("ID".into(), false)], ..TableQuery::default() };
+        let r = one(&conn, &table_query(Engine::Oracle, &target, &all), 100).await;
+        let columns = rows(&r).columns.clone();
+        let values: Vec<Vec<Option<&str>>> = text_rows(rows(&r)).into_iter().map(|row| row[1..].to_vec()).collect();
+        assert_eq!(
+            values,
+            [
+                vec![Some("+01-02"), Some("+01 02:03:04.500000"), Some("true"), Some("héllo 中")],
+                vec![Some("-00-03"), Some("-100 00:00:00.000001"), Some("false"), None],
+                vec![None, None, None, None],
+            ]
+        );
+        let changes = vec![RowChange::Update {
+            key: vec![Some("3".into())],
+            values: vec![(1, Some("-05-11".into())), (2, Some("+12 23:59:59.000001".into())), (3, Some("true".into()))],
+        }];
+        let applied = step("apply", conn.apply_edits(&target, &columns, &[0], &changes)).await.expect("apply edits");
+        let saved = applied.saved[0].cells.as_ref().expect("read back");
+        assert_eq!(
+            [saved[1].as_deref(), saved[2].as_deref(), saved[3].as_deref()],
+            [Some("-05-11"), Some("+12 23:59:59.000001"), Some("true")]
+        );
+        // ROWIDs as the server writes them, natively and beside a LOB.
+        for sql in [
+            "SELECT rowid, ROWIDTOCHAR(rowid) FROM jnana_spans",
+            "SELECT rowid, ROWIDTOCHAR(rowid), TO_CLOB('x') FROM jnana_spans",
+            "SELECT rowid, CAST(rowid AS VARCHAR2(4000)) FROM jnana_iot",
+        ] {
+            let r = one(&conn, sql, 100).await;
+            let rs = rows(&r);
+            assert!(rs.row_count() > 0, "{sql}");
+            for i in 0..rs.row_count() {
+                assert_eq!(rs.cell(i, 0), rs.cell(i, 1), "{sql}");
+            }
+        }
+        done(&conn, "DROP TABLE jnana_spans PURGE").await;
+        done(&conn, "DROP TABLE jnana_iot PURGE").await;
+        step("close", conn.close()).await;
+    });
+}
+
+/// The session's own zone decides what a local timestamp reads as.
+#[test]
+fn live_oracle_local_timestamps_read_in_the_session_zone() {
+    if !enabled() || !oracle_up() {
+        return;
+    }
+    block_on(async {
+        let conn = connected(Engine::Oracle).await;
+        done(&conn, "DROP TABLE IF EXISTS jnana_ltz PURGE").await;
+        done(&conn, "CREATE TABLE jnana_ltz (t TIMESTAMP(6) WITH LOCAL TIME ZONE)").await;
+        done(&conn, "ALTER SESSION SET TIME_ZONE = '+05:30'").await;
+        done(&conn, "INSERT INTO jnana_ltz VALUES (TIMESTAMP '2026-03-01 10:00:00.000001 +00:00')").await;
+        let r = one(&conn, "SELECT t, TO_CHAR(t, 'YYYY-MM-DD HH24:MI:SS.FF6') FROM jnana_ltz", 10).await;
+        assert_eq!(rows(&r).cell(0, 0), rows(&r).cell(0, 1), "{r:?}");
+        done(&conn, "DROP TABLE jnana_ltz PURGE").await;
+        step("close", conn.close()).await;
+    });
+}
+
+/// Objects, nested tables and XMLTYPE are named, never shown as their bytes.
+#[test]
+fn live_oracle_values_not_decoded_say_so() {
+    if !enabled() || !oracle_up() {
+        return;
+    }
+    block_on(async {
+        let conn = connected(Engine::Oracle).await;
+        done(&conn, "DROP TABLE IF EXISTS jnana_objs PURGE").await;
+        done(&conn, "DROP TYPE IF EXISTS jnana_pt FORCE").await;
+        done(&conn, "DROP TYPE IF EXISTS jnana_nums FORCE").await;
+        done(&conn, "CREATE TYPE jnana_pt AS OBJECT (x NUMBER, y NUMBER);").await;
+        done(&conn, "CREATE TYPE jnana_nums AS TABLE OF NUMBER;").await;
+        done(
+            &conn,
+            "CREATE TABLE jnana_objs (id NUMBER PRIMARY KEY, p jnana_pt, n jnana_nums, x XMLTYPE, \
+             f BFILE, v VECTOR(3, FLOAT32)) NESTED TABLE n STORE AS jnana_objs_n",
+        )
+        .await;
+        done(
+            &conn,
+            "INSERT INTO jnana_objs VALUES (1, jnana_pt(1, 2), jnana_nums(1, 2), XMLTYPE('<a/>'), \
+             BFILENAME('DATA_PUMP_DIR', 'a.txt'), '[1.5,-2,0]')",
+        )
+        .await;
+        done(&conn, "INSERT INTO jnana_objs (id) VALUES (2)").await;
+        let r = one(&conn, "SELECT p, n, x, f, v FROM jnana_objs ORDER BY id", 10).await;
+        assert_eq!(
+            text_rows(rows(&r)),
+            [
+                vec![
+                    Some("<undecodable JNANA_PT>"),
+                    Some("<undecodable JNANA_NUMS>"),
+                    Some("<undecodable XMLTYPE>"),
+                    Some("BFILENAME('DATA_PUMP_DIR', 'a.txt')"),
+                    Some("[1.5,-2,0]"),
+                ],
+                vec![None, None, None, None, None],
+            ]
+        );
+        assert_eq!(count(&conn, "SELECT 2 FROM dual").await, "2", "the session is usable");
+        done(&conn, "DROP TABLE jnana_objs PURGE").await;
+        done(&conn, "DROP TYPE jnana_pt FORCE").await;
+        done(&conn, "DROP TYPE jnana_nums FORCE").await;
+        step("close", conn.close()).await;
+    });
+}
+
+#[test]
+fn live_mysql_bits_bytes_dates_and_times() {
+    use jnana_db::sql::{RowChange, TableQuery, TableRef, table_query};
+    if !enabled() {
+        return;
+    }
+    block_on(async {
+        let conn = connected(Engine::MySql).await;
+        done(&conn, "DROP TABLE IF EXISTS jnana_kinds").await;
+        done(
+            &conn,
+            "CREATE TABLE jnana_kinds (id BINARY(2) PRIMARY KEY, one BIT(1), many BIT(8), g GEOMETRY, \
+             d DATE, t TIME, y YEAR)",
+        )
+        .await;
+        done(&conn, "SET SESSION sql_mode = ''").await;
+        done(
+            &conn,
+            "INSERT INTO jnana_kinds VALUES (X'0001', b'1', b'01000001', ST_GeomFromText('POINT(0 0)'), \
+             '0000-00-00', '-838:59:59', 2026)",
+        )
+        .await;
+        let target = TableRef::new("shop", "jnana_kinds");
+        let r = one(&conn, &table_query(Engine::MySql, &target, &TableQuery::default()), 10).await;
+        let columns = rows(&r).columns.clone();
+        let row = text_rows(rows(&r)).remove(0);
+        assert_eq!(row[..3], [Some("0x0001"), Some("1"), Some("65")]);
+        // The server's own form: SRID, byte order, type, two zero doubles.
+        let point = format!("0x{}{}{}{}", "00000000", "01", "01000000", "0".repeat(32));
+        assert_eq!(row[3], Some(point.as_str()));
+        assert_eq!(row[4..], [Some("0000-00-00"), Some("-838:59:59"), Some("2026")]);
+        // Edited by a key of bytes; a BIT written as its number.
+        let changes =
+            vec![RowChange::Update { key: vec![Some("0x0001".into())], values: vec![(1, Some("0".into())), (2, Some("170".into()))] }];
+        let applied = step("apply", conn.apply_edits(&target, &columns, &[0], &changes)).await.expect("apply edits");
+        let saved = applied.saved[0].cells.as_ref().expect("read back");
+        assert_eq!([saved[1].as_deref(), saved[2].as_deref()], [Some("0"), Some("170")]);
+        if conn.server_info().version.starts_with("MariaDB") {
+            let r = one(&conn, "SELECT CAST('::1' AS INET6)", 10).await;
+            assert_eq!(rows(&r).cell(0, 0), Some("::1"), "{r:?}");
+            commit_open(&conn).await;
+        }
+        done(&conn, "DROP TABLE jnana_kinds").await;
         step("close", conn.close()).await;
     });
 }

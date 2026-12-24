@@ -671,6 +671,9 @@ pub enum OracleType {
     TimestampLtz = 231,
     /// BOOLEAN (23c+)
     Boolean = 252,
+    /// jnana patch: a type this driver does not know (it was taken for
+    /// VARCHAR2, and its bytes shown as text).
+    Unknown = 0,
 }
 
 impl OracleType {

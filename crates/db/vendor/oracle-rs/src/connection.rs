@@ -49,6 +49,55 @@ use crate::statement::{BindParam, ColumnInfo, Statement, StatementType};
 use crate::types::{LobData, LobLocator, LobValue};
 use crate::statement_cache::StatementCache;
 
+/// jnana patch: what a row shows for a value this driver cannot decode, in
+/// place of its bytes.
+fn undecodable(what: &str) -> Value {
+    Value::String(format!("<undecodable {what}>"))
+}
+
+/// jnana patch: a ROWID as rows carry it (python-oracledb's `read_rowid`): a
+/// length byte, then the address's parts, each length-prefixed.
+fn parse_rowid_value(buf: &mut ReadBuffer) -> Result<Value> {
+    let length = buf.read_u8()?;
+    if length == 0 || length == 0xFF {
+        return Ok(Value::Null);
+    }
+    let rba = buf.read_ub4()?;
+    let partition_id = buf.read_ub2()?;
+    buf.skip(1)?;
+    let block_num = buf.read_ub4()?;
+    let slot_num = buf.read_ub2()?;
+    Ok(Value::RowId(crate::types::RowId::new(rba, partition_id, block_num, slot_num)))
+}
+
+/// jnana patch: a UROWID (python-oracledb's `read_urowid`): its length, then
+/// the bytes, the first saying physical (a ROWID) or logical (`*` and base64).
+fn parse_urowid_value(buf: &mut ReadBuffer) -> Result<Value> {
+    if buf.read_bytes_with_length()?.is_none() {
+        return Ok(Value::Null);
+    }
+    let Some(data) = buf.read_bytes_with_length()? else { return Ok(Value::Null) };
+    Ok(match data.first() {
+        None => Value::Null,
+        Some(1) if data.len() >= 13 => Value::RowId(crate::types::decode_rowid(&data)?),
+        Some(_) => Value::String(logical_rowid(&data[1..])),
+    })
+}
+
+/// jnana patch: a logical ROWID's text, `*` then its bytes in Oracle's base64
+/// (no padding).
+fn logical_rowid(data: &[u8]) -> String {
+    const ALPHABET: &[u8; 64] = b"ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/";
+    let mut text = String::from("*");
+    for chunk in data.chunks(3) {
+        let bits = (0..3).fold(0u32, |acc, i| (acc << 8) | u32::from(chunk.get(i).copied().unwrap_or(0)));
+        for i in 0..=chunk.len() {
+            text.push(char::from(ALPHABET[((bits >> (18 - 6 * i)) & 0x3F) as usize]));
+        }
+    }
+    text
+}
+
 /// jnana patch: refuses a statement with a bind `params` gives no value
 /// for, before anything is sent: the server would wait for the value and
 /// the call would never end (a typed `:name` in SQL that binds nothing).
@@ -962,9 +1011,9 @@ pub struct Connection {
     /// errors" (warning flags 0x20, as python-oracledb reads it): a CREATE
     /// PROCEDURE … that compiled with errors (jnana patch 27).
     compile_warning: AtomicBool,
-    /// The cursors of the result sets the last execute returned with
+    /// The result sets the last execute returned with
     /// DBMS_SQL.RETURN_RESULT (jnana patch 34).
-    implicit_cursors: std::sync::Mutex<Vec<u16>>,
+    implicit_results: std::sync::Mutex<Vec<ImplicitResult>>,
 }
 
 /// Sends an in-band INTERRUPT marker on a connection's socket, like
@@ -1152,7 +1201,7 @@ impl Connection {
             ttc_field_version: AtomicU8::new(crate::constants::ccap_value::FIELD_VERSION_MAX),
             last_cursor_id: AtomicU16::new(0),
             compile_warning: AtomicBool::new(false),
-            implicit_cursors: Default::default(),
+            implicit_results: Default::default(),
         };
 
         // Perform connection handshake
@@ -1184,11 +1233,13 @@ impl Connection {
         self.compile_warning.swap(false, Ordering::Relaxed)
     }
 
-    /// The cursors of the result sets the last execute returned with
-    /// DBMS_SQL.RETURN_RESULT, and clears them (jnana patch 34). Their rows
-    /// are not fetched: release each with [`Self::release_cursor`].
-    pub fn take_implicit_cursors(&self) -> Vec<u16> {
-        self.implicit_cursors.lock().map(|mut c| std::mem::take(&mut *c)).unwrap_or_default()
+    /// The result sets the last execute returned with
+    /// DBMS_SQL.RETURN_RESULT, and clears them (jnana patch 34): their
+    /// columns and cursors, the rows still to be fetched
+    /// ([`Self::fetch_implicit_result_with_size`]). The caller releases each
+    /// cursor it does not fetch to the end ([`Self::release_cursor`]).
+    pub fn take_implicit_results(&self) -> Vec<ImplicitResult> {
+        self.implicit_results.lock().map(|mut r| std::mem::take(&mut *r)).unwrap_or_default()
     }
 
     /// Get the connection ID
@@ -2378,10 +2429,22 @@ impl Connection {
         }
 
         // Parse query response - use cursor's columns since they're already defined
-        let payload = &response[PACKET_HEADER_SIZE..];
         let caps = inner.capabilities.clone();
         // REF CURSOR fetches start fresh; no earlier row is known here.
-        let parsed = self.parse_fetch_response(payload, cursor.columns(), &caps, None);
+        // jnana patch: a batch can span several packets, and its last row
+        // seeds the duplicate columns of the next fetch (patch 16).
+        let mut response = response.to_vec();
+        let parsed = loop {
+            match self.parse_fetch_response(&response[PACKET_HEADER_SIZE..], cursor.columns(), &caps, None) {
+                Err(Error::BufferUnderflow { .. }) => inner.append_next_packet(&mut response).await?,
+                other => break other,
+            }
+        };
+        if let Ok(result) = &parsed {
+            if let (true, Some(last)) = (result.has_more_rows, result.rows.last()) {
+                inner.last_rows.insert(cursor.cursor_id(), last.values().to_vec());
+            }
+        }
         inner.answered(parsed)
     }
 
@@ -2971,6 +3034,11 @@ impl Connection {
             // value cost its own round trip (six CLOBs x 100 rows took 20 s
             // on a remote server). NCLOB (csfrm 2) stays a locator.
             let mut define_cols = result.columns.clone();
+            // jnana patch: ROWID columns are defined as VARCHAR2 (see
+            // write_column_defines); their rows then carry text.
+            for col in &mut define_cols {
+                col.defined_as_text = matches!(col.oracle_type, OracleType::Rowid | OracleType::Urowid);
+            }
             if self.config.clobs_as_long {
                 for col in &mut define_cols {
                     if col.oracle_type == OracleType::Clob && col.csfrm == 1 {
@@ -3783,6 +3851,7 @@ impl Connection {
                 }
             } else if col.data_size == 0
                 && !col.is_lob()
+                && col.oracle_type != OracleType::Urowid
                 && !matches!(
                     col.fetch_type(),
                     OracleType::Long
@@ -3844,6 +3913,14 @@ impl Connection {
             return self.parse_object_value(buf, col);
         }
 
+        // jnana patch: ROWID and UROWID have forms of their own (they were
+        // read as text bytes).
+        match col.fetch_type() {
+            OracleType::Rowid => return parse_rowid_value(buf),
+            OracleType::Urowid => return parse_urowid_value(buf),
+            _ => {}
+        }
+
         // Read the value based on the column type
         // First, check if it's NULL
         let data = buf.read_bytes_with_length()?;
@@ -3855,10 +3932,18 @@ impl Connection {
                 // Decode based on oracle type (jnana patch: as fetched, so a
                 // CLOB defined as LONG decodes as text)
                 match col.fetch_type() {
-                    OracleType::Number => {
+                    OracleType::Number | OracleType::BinaryInteger => {
                         // Oracle NUMBER format - decode to string
                         let num = crate::types::decode_oracle_number(&bytes)?;
                         Ok(Value::String(num.value))
+                    }
+                    // jnana patch: NCHAR / NVARCHAR2 (charset form 2) travel in
+                    // the national character set, as python-oracledb reads them.
+                    OracleType::Varchar | OracleType::Char
+                        if col.csfrm == 2 && caps.ncharset_id == crate::constants::charset::UTF16 =>
+                    {
+                        let units: Vec<u16> = bytes.chunks_exact(2).map(|p| u16::from_be_bytes([p[0], p[1]])).collect();
+                        Ok(Value::String(String::from_utf16_lossy(&units)))
                     }
                     OracleType::Varchar | OracleType::Char | OracleType::Long => {
                         let s = String::from_utf8_lossy(&bytes).to_string();
@@ -3886,16 +3971,25 @@ impl Connection {
                         let ts = crate::types::decode_oracle_timestamp(&bytes)?;
                         Ok(Value::Timestamp(ts))
                     }
+                    // jnana patch: a region's name (Europe/Paris) is not
+                    // known here; decoding it failed the whole call.
+                    OracleType::TimestampTz if bytes.len() >= 13 && bytes[11] & 0x80 != 0 => {
+                        Ok(undecodable("TIMESTAMP WITH TIME ZONE region"))
+                    }
                     OracleType::TimestampTz => {
                         // Oracle TIMESTAMP WITH TIME ZONE - 13 bytes
                         let ts = crate::types::decode_oracle_timestamp(&bytes)?;
                         Ok(Value::Timestamp(ts))
                     }
-                    _ => {
-                        // Default: return as raw bytes or string
-                        let s = String::from_utf8_lossy(&bytes).to_string();
-                        Ok(Value::String(s))
-                    }
+                    // jnana patch: intervals and BOOLEAN were read as text bytes.
+                    OracleType::IntervalYm => Ok(crate::types::interval_ym_text(&bytes)
+                        .map_or_else(|| undecodable("INTERVAL YEAR TO MONTH"), Value::String)),
+                    OracleType::IntervalDs => Ok(crate::types::interval_ds_text(&bytes, col.scale)
+                        .map_or_else(|| undecodable("INTERVAL DAY TO SECOND"), Value::String)),
+                    OracleType::Boolean => Ok(Value::String(if bytes.last() == Some(&1) { "true" } else { "false" }.into())),
+                    // jnana patch: a type with no decoder never passes its
+                    // bytes off as a value.
+                    _ => Ok(undecodable(col.type_name.as_deref().unwrap_or("value"))),
                 }
             }
         }
@@ -3939,21 +4033,16 @@ impl Connection {
         use crate::dbobject::{CollectionType, DbObject, DbObjectType};
         use crate::types::decode_collection;
 
-        // Read type OID
-        let toid_len = buf.read_ub4()?;
-        let _toid = if toid_len > 0 {
-            Some(buf.read_bytes_vec(toid_len as usize)?)
-        } else {
-            None
-        };
+        // Read type OID. jnana patch: the bytes after each length carry
+        // their own length byte (python-oracledb's read_dbobject).
+        if buf.read_ub4()? > 0 {
+            buf.read_bytes_with_length()?;
+        }
 
         // Read OID
-        let oid_len = buf.read_ub4()?;
-        let _oid = if oid_len > 0 {
-            Some(buf.read_bytes_vec(oid_len as usize)?)
-        } else {
-            None
-        };
+        if buf.read_ub4()? > 0 {
+            buf.read_bytes_with_length()?;
+        }
 
         // Read and discard snapshot
         let snapshot_len = buf.read_ub4()?;
@@ -4077,13 +4166,13 @@ impl Connection {
                         Err(e) => {
                             tracing::warn!("Failed to decode OSON: {}", e);
                             // jnana patch: not shown as the JSON value null.
-                            return Ok(Value::String("<undecodable JSON>".to_string()));
+                            return Ok(undecodable("JSON"));
                         }
                     }
                 }
             }
             // jnana patch: the same when no data came with a value.
-            return Ok(Value::String("<undecodable JSON>".to_string()));
+            return Ok(undecodable("JSON"));
         }
 
         // Handle VECTOR columns - decode vector binary format
@@ -4097,12 +4186,13 @@ impl Connection {
                         Ok(vector) => return Ok(Value::Vector(vector)),
                         Err(e) => {
                             tracing::warn!("Failed to decode VECTOR: {}", e);
-                            return Ok(Value::Null);
+                            // jnana patch: not shown as NULL.
+                            return Ok(undecodable("VECTOR"));
                         }
                     }
                 }
             }
-            return Ok(Value::Null);
+            return Ok(undecodable("VECTOR"));
         }
 
         // Create a LOB locator for fetching the data later
@@ -4407,10 +4497,9 @@ impl Connection {
                 // block or a CALL (jnana patch 34): it was skipped byte by
                 // byte, its bytes read as messages.
                 x if x == MessageType::ImplicitResultset as u8 => {
-                    let cursors: Vec<u16> =
-                        self.parse_implicit_results(&mut buf, caps)?.results.iter().map(|r| r.cursor_id).collect();
-                    if let Ok(mut held) = self.implicit_cursors.lock() {
-                        *held = cursors;
+                    let results = self.parse_implicit_results(&mut buf, caps)?.results;
+                    if let Ok(mut held) = self.implicit_results.lock() {
+                        *held = results;
                     }
                 }
 
@@ -4601,7 +4690,11 @@ impl Connection {
 
             buf.skip_ub4()?; // max_num_array_elements
             buf.skip_ub8()?; // cont_flags
-            let _oid = buf.read_bytes_with_length()?; // OID
+            // OID (object columns). jnana patch: a UB4 length, then the
+            // length-prefixed bytes.
+            if buf.read_ub4()? > 0 {
+                buf.read_bytes_with_length()?;
+            }
             buf.skip_ub2()?; // version
             buf.skip_ub2()?; // charset_id
             // jnana patch: kept (was discarded, so every column had csfrm 0):
@@ -4617,8 +4710,9 @@ impl Connection {
             let _nulls_allowed = buf.read_u8()?;
             buf.skip_ub1()?; // v7 length of name
             let name = buf.read_string_with_ub4_length()?.unwrap_or_default();
-            let _schema = buf.read_string_with_ub4_length()?; // schema
-            let _type_name = buf.read_string_with_ub4_length()?; // type_name
+            // jnana patch: the type's names are kept (object columns).
+            let type_schema = buf.read_string_with_ub4_length()?; // schema
+            let type_name = buf.read_string_with_ub4_length()?; // type_name
             buf.skip_ub2()?; // column position
             buf.skip_ub4()?; // uds_flags
 
@@ -4655,9 +4749,14 @@ impl Connection {
 
             // Convert data type to OracleType
             let oracle_type = crate::constants::OracleType::try_from(ora_type_num)
-                .unwrap_or(crate::constants::OracleType::Varchar);
+                .unwrap_or(crate::constants::OracleType::Unknown);
 
             let mut col = ColumnInfo::new(&name, oracle_type);
+            col.type_schema = type_schema;
+            col.type_name = type_name.filter(|n| !n.is_empty());
+            if oracle_type == crate::constants::OracleType::Unknown && col.type_name.is_none() {
+                col.type_name = Some(format!("type {ora_type_num}"));
+            }
             col.data_size = if max_size > 0 { max_size } else { buffer_size };
             col.precision = precision as i16;
             col.scale = scale as i16;
@@ -6333,7 +6432,7 @@ mod tests {
             ttc_field_version: AtomicU8::new(12),
             last_cursor_id: AtomicU16::new(0),
             compile_warning: AtomicBool::new(false),
-            implicit_cursors: Default::default(),
+            implicit_results: Default::default(),
         };
         (conn, server)
     }

@@ -50,6 +50,24 @@ fn is_command(t: &str) -> bool {
     }
 }
 
+/// The SQL*Plus / SQLcl command `statement` begins with (`SET`, `EXECUTE`,
+/// `HOST` …; `@` for a script), if it does: by the first line after its
+/// comments, as the terminal reads it. Such a command is not SQL, so a query
+/// tab says so instead of sending it to the server.
+pub fn sqlplus_command(statement: &str) -> Option<&'static str> {
+    let line = skip_leading_comments(statement).lines().next()?.trim();
+    if !is_command(line) {
+        return None;
+    }
+    if line.starts_with('@') {
+        return Some("@");
+    }
+    if line.starts_with(['!', '$']) {
+        return Some("HOST");
+    }
+    canonical(scan::first_word(line).0.trim_end_matches(';'), COMMANDS)
+}
+
 /// The number of lines in the buffer being typed.
 pub(crate) fn buffer_lines(input: &str) -> usize {
     input.split('\n').count()

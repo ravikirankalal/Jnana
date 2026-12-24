@@ -6,6 +6,7 @@
 mod number;
 mod date;
 mod binary;
+mod interval;
 mod rowid;
 mod lob;
 mod oson;
@@ -22,6 +23,7 @@ pub use binary::{
     binary_double_text, binary_float_text, decode_binary_double, decode_binary_float, encode_binary_double,
     encode_binary_float,
 };
+pub use interval::{interval_ds_text, interval_ym_text};
 pub use rowid::{decode_rowid, parse_rowid_string, RowId, MAX_ROWID_LENGTH};
 pub use lob::{LobData, LobLocator, LobValue};
 pub use oson::{OsonDecoder, OsonEncoder};

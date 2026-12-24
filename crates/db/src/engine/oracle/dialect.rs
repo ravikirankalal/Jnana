@@ -106,6 +106,9 @@ impl Dialect for OraDialect {
             if is_binary_float_value(type_name, v) {
                 return binary_float_literal(&type_name.to_ascii_uppercase(), v.trim());
             }
+            if let Some((_, fields)) = interval(type_name) {
+                return format!("INTERVAL {} {fields}", self.quote_literal(v.trim(), style));
+            }
             match ValueKind::from_type_name(type_name) {
                 ValueKind::Temporal => {
                     return oracle_temporal(&type_name.to_ascii_uppercase(), v.trim())
@@ -123,6 +126,9 @@ impl Dialect for OraDialect {
     fn placeholder(&self, n: usize, bind: &Bind) -> String {
         let p = format!(":{n}");
         let Some(v) = bind.value.as_deref() else { return p };
+        if let Some((function, _)) = interval(&bind.type_name) {
+            return format!("{function}({p})");
+        }
         match bind.kind {
             ValueKind::Temporal => match temporal_format(&bind.type_name, v) {
                 Some((func, fmt)) => format!("{func}({p}, '{fmt}')"),
@@ -207,6 +213,19 @@ impl Dialect for OraDialect {
 
     fn parse_plan(&self, _raw: &str, _analyze: bool, _mariadb: bool) -> anyhow::Result<Plan> {
         anyhow::bail!("Oracle plans are read from PLAN_TABLE")
+    }
+}
+
+/// For an INTERVAL column: the function a bound value goes through, and the
+/// fields of its literal (with room for any precision).
+fn interval(type_name: &str) -> Option<(&'static str, &'static str)> {
+    let upper = type_name.to_ascii_uppercase();
+    if upper.starts_with("INTERVAL YEAR") {
+        Some(("TO_YMINTERVAL", "YEAR(9) TO MONTH"))
+    } else if upper.starts_with("INTERVAL DAY") {
+        Some(("TO_DSINTERVAL", "DAY(9) TO SECOND(9)"))
+    } else {
+        None
     }
 }
 

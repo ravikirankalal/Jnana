@@ -44,6 +44,7 @@ pub use terminal::TerminalSession;
 pub(crate) use format::compiled_with_errors;
 pub(crate) use my::statements as mysql_statements;
 pub(crate) use ora::is_plsql;
+pub use ora::sqlplus_command;
 pub(crate) use settings::nls_setting;
 pub(crate) use terminal::terminal_setup_on;
 pub use format::{ColumnFormat, Expanded, Formatter, LineStyle, PgFormat, Settings, SqlFormat};
@@ -565,7 +566,13 @@ impl Console {
                 metas
             }
             Engine::Oracle if self.settings.serveroutput || self.binds_pending || ora::is_plsql(sql) => {
-                vec![Meta::ServerOutput]
+                let mut metas = vec![Meta::ServerOutput];
+                // A block or a CALL may return result sets of its own
+                // (DBMS_SQL.RETURN_RESULT).
+                if ora::is_plsql(sql) || scan::squash_upper(sql).starts_with("CALL ") {
+                    metas.push(Meta::MoreResults);
+                }
+                metas
             }
             // The statement's notices, above its result (or its error), as
             // psql prints them before the command tag. Read from memory.

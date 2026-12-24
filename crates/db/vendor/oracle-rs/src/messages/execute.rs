@@ -498,6 +498,12 @@ impl<'a> ExecuteMessage<'a> {
                 buffer_size = 4000; // MAX_UROWID_LENGTH
             }
 
+            // jnana patch: an unknown type is asked for as text (0 is no
+            // type the server takes); its value still isn't shown.
+            if col.oracle_type == OracleType::Unknown {
+                ora_type_num = OracleType::Varchar as u8;
+            }
+
             // Set flags - always use indicators
             let flag = bind_flags::USE_INDICATORS;
 

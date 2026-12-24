@@ -277,8 +277,30 @@ Patches 9 to 11 were found against Oracle Database 19c Enterprise Edition
     now read: indicator 0 with return code 0 is an empty CLOB (to be checked
     live: `live_oracle_null_and_empty_values`).
 34. **Implicit results of a block or CALL** (`parse_dml_response`, new
-    `Connection::take_implicit_cursors`). `DBMS_SQL.RETURN_RESULT` answers
+    `Connection::take_implicit_results`). `DBMS_SQL.RETURN_RESULT` answers
     an execute with message 27, which the DML parser did not know and read
-    byte by byte as other messages. It is now parsed and the cursors kept;
-    their rows are not fetched (Jnana releases them and says how many result
-    sets it did not show).
+    byte by byte as other messages. It is now parsed and the result sets
+    kept (`Connection::take_implicit_results`); Jnana fetches each with
+    `fetch_implicit_result_with_size`, which now reads a batch over several
+    packets and seeds the next fetch's duplicate columns, as `fetch_more`
+    does.
+35. **INTERVAL and BOOLEAN** (`parse_column_value`, new `types/interval.rs`).
+    Both fell to the default arm and were read as UTF-8 bytes. Intervals are
+    now the text Oracle reads back (`+01-02`, `+01 02:03:04.500000`), BOOLEAN
+    is `true` / `false`.
+36. **ROWID and UROWID** (`parse_rowid_value`, `parse_urowid_value`,
+    `ColumnInfo::defined_as_text`). Natively fetched, their parts were read
+    as text bytes. They are decoded as python-oracledb does; in a query
+    re-executed with LOB defines they arrive as VARCHAR2 and are read so.
+37. **NCHAR and NVARCHAR2** (`parse_column_value`). Values of charset form 2
+    travel in UTF-16BE when the national character set is AL16UTF16 and were
+    read as UTF-8.
+38. **Nothing undecoded passes for a value** (`OracleType::Unknown`,
+    `undecodable`). An unknown type number was taken for VARCHAR2 and its
+    bytes shown; a type without a decoder, a TIMESTAMP WITH TIME ZONE with a
+    region name (which failed the call) and a VECTOR that can't be decoded
+    (which read NULL) now read `<undecodable …>`.
+39. **Object columns** (`parse_describe_info`, `parse_object_value`). The
+    type's OID, and in rows the type OID and OID, are a UB4 length followed
+    by length-prefixed bytes; reading them without the second length byte
+    lost the place in the stream. The type's schema and name are now kept.

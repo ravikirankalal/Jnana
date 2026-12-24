@@ -182,6 +182,9 @@ fn unwrap_placeholder(_ph: &str, literal: &str, _engine: Engine, _b: &Bind) -> S
 pub enum BindError {
     /// A numeric column's value is not a number (Oracle binds numbers as numbers).
     NotANumber { column: String, value: String },
+    /// The grid doesn't hold the value itself, only a stand-in for it
+    /// ([`crate::is_unshown`]): writing that back would change the data.
+    NotShown { column: String },
 }
 
 impl BindError {
@@ -189,6 +192,9 @@ impl BindError {
     pub fn message(&self) -> String {
         match self {
             BindError::NotANumber { column, .. } => format!("{column} needs a number."),
+            BindError::NotShown { column } => {
+                format!("{column} holds a value Jnana can't show in full, so it can't be edited or used as a key.")
+            }
         }
     }
 }
