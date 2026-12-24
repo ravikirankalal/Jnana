@@ -244,9 +244,7 @@ impl ResultsControls {
             .collect();
         let plan = jnana_db::sql::edit_plan(table.engine, &table.target, &columns, &keys, &row_changes);
         self.edits.sent = sent;
-        plan.map_err(|e| match e {
-            jnana_db::BindError::NotANumber { column, .. } => format!("{column} needs a number."),
-        })
+        plan.map_err(|e| e.message())
     }
 
     fn way(&self, cx: &mut Context<Self>) -> Result<Way, String> {
