@@ -151,6 +151,8 @@ const COMPONENTS: &[(&str, &[&str])] = &[
     // copy.
     ("ActionCard::popover", &["app_mark", "hero", "line", "field", "tiles", "ends", "link", "more", "on_more", "quiet", "on_quiet", "primary", "on_primary", "ready", "working", "progress"]),
     ("ActionCard::dialog", &["app_mark", "hero", "line", "field", "tiles", "ends", "link", "more", "on_more", "quiet", "on_quiet", "primary", "on_primary", "ready", "working", "progress"]),
+    // A dialog's words, for a screen reader.
+    ("DialogWords::new", &[]),
     // Board "crash-reports".
     ("IconTiles::new", &["caption", "tile", "never"]),
     ("ExactText::new", &[]),

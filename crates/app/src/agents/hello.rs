@@ -196,7 +196,13 @@ fn approval_dialog(name: String, path: String, shown_as: ShownAs, key: String, w
                     false
                 }
             })
-            .title(h_flex().items_center().gap_2().child(title.clone()).child(jnana_ui::InfoMark::new("agent-allow-info", info.clone())))
+            .title(
+                h_flex()
+                    .items_center()
+                    .gap_2()
+                    .child(jnana_ui::system::DialogWords::new("agent-allow-title", title.clone()))
+                    .child(jnana_ui::InfoMark::new("agent-allow-info", info.clone())),
+            )
             .child(
                 v_flex()
                     .gap_3p5()
@@ -205,10 +211,17 @@ fn approval_dialog(name: String, path: String, shown_as: ShownAs, key: String, w
                         h_flex()
                             .min_w_0()
                             .text_color(theme.muted_foreground)
-                            .child(div().flex_none().child(program_name.clone()))
-                            .child(div().min_w_0().truncate().font_family(theme.mono_font_family.clone()).text_xs().child(program.clone())),
+                            .child(div().flex_none().child(jnana_ui::system::DialogWords::new("agent-allow-by", program_name.clone())))
+                            .child(
+                                div()
+                                    .min_w_0()
+                                    .truncate()
+                                    .font_family(theme.mono_font_family.clone())
+                                    .text_xs()
+                                    .child(jnana_ui::system::DialogWords::new("agent-allow-path", program.clone())),
+                            ),
                     )
-                    .child(div().child(what.clone())),
+                    .child(div().child(jnana_ui::system::DialogWords::new("agent-allow-what", what.clone()))),
             )
             .footer(
                 DialogFooter::new()

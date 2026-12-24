@@ -32,7 +32,13 @@ pub(super) struct RawKey {
 
 impl QueryTab {
     pub(super) fn select_output(&mut self, ix: usize, window: &mut Window, cx: &mut Context<Self>) {
+        self.select_result(ix, 0, window, cx);
+    }
+
+    /// Shows result `set` (0: the first) of output `ix`.
+    pub(super) fn select_result(&mut self, ix: usize, set: usize, window: &mut Window, cx: &mut Context<Self>) {
         self.selected_output = ix;
+        self.selected_set = set;
         self.context_menu = None;
         self.table_subscription = self.selected_table().map(|table| {
             cx.subscribe_in(&table, window, |this, table, event: &TableEvent, window, cx| match event {
@@ -74,10 +80,7 @@ impl QueryTab {
     }
 
     pub(super) fn selected_table(&self) -> Option<Entity<TableState<ResultsGrid>>> {
-        match &self.shown_output()?.body {
-            OutputBody::Rows(t) => Some(t.clone()),
-            _ => None,
-        }
+        self.shown_output()?.table(self.selected_set).cloned()
     }
 
     /// The grid of the result shown, if it has rows (read by the automation
@@ -103,12 +106,14 @@ impl QueryTab {
                 };
                 let error = o.error.as_deref().map(|e| jnana_db::error::DbError::parse(o.engine, e));
                 let error_text = o.error.as_deref().map(|e| jnana_db::error::without_position(e).into_owned());
+                // A statement that failed after its first result still
+                // returned what came before.
                 let grid = match &o.body {
-                    OutputBody::Rows(t) if o.error.is_none() => Some(t.clone()),
+                    OutputBody::Rows(t) if o.error.is_none() || !o.more.is_empty() => Some(t.clone()),
                     _ => None,
                 };
                 let output = o.notices.iter().filter(|n| n.severity == messages::OUTPUT_SEVERITY).map(|n| n.message.clone()).collect();
-                OutputReceipt { sql: o.sql.clone(), statement: o.statement, elapsed: o.elapsed, body, rows, affected, error, error_text, grid, notices: o.notices.clone(), output }
+                OutputReceipt { sql: o.sql.clone(), statement: o.statement, elapsed: o.elapsed, body, rows, affected, error, error_text, grid, more: o.more.clone(), notices: o.notices.clone(), output }
             })
             .collect();
         (receipts, self.selected_output)

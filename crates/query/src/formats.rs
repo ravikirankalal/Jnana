@@ -269,8 +269,17 @@ impl ResultRows {
             format!("INSERT INTO {target} VALUES")
         };
         let tuple = |row: &[Option<Box<str>>]| {
-            let values: Vec<_> =
-                row.iter().zip(&self.columns).map(|(v, col)| sql_value(v.as_deref(), col.kind, engine)).collect();
+            let values: Vec<_> = row
+                .iter()
+                .zip(&self.columns)
+                .map(|(v, col)| match engine {
+                    // Inf and NaN are no literals: the engine's own words.
+                    Some(engine) if matches!(col.type_name.to_ascii_uppercase().as_str(), "BINARY_FLOAT" | "BINARY_DOUBLE") => {
+                        jnana_db::sql::literal(engine, &col.type_name, v.as_deref())
+                    }
+                    _ => sql_value(v.as_deref(), col.kind, engine),
+                })
+                .collect();
             format!("({})", values.join(", "))
         };
         let rows: Vec<_> = self.rows().collect();

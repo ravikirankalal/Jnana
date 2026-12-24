@@ -44,8 +44,8 @@ impl QueryTab {
         let Some(output) = self.outputs.get(self.selected_output) else { return (None, Some(end.into_any_element())) };
         let mut took = Some(SharedString::from(fmt::duration(output.elapsed)));
         match &output.body {
-            OutputBody::Rows(table) => {
-                let table = table.clone();
+            OutputBody::Rows(first) => {
+                let table = output.table(self.selected_set).unwrap_or(first).clone();
                 let grid = table.read(cx).delegate();
                 let n = grid.row_count();
                 // The fetch stopped at the row limit: the fetched rows, not the
@@ -402,7 +402,8 @@ impl QueryTab {
             return self.render_start_commands(cx).into_any_element();
         };
         match &output.body {
-            OutputBody::Rows(table) => {
+            OutputBody::Rows(first) => {
+                let table = output.table(self.selected_set).unwrap_or(first);
                 // Edit mode's diff table takes the grid's place.
                 if let Some(diff) = self.results_ui.update(cx, |c, cx| c.render_diff(cx)) {
                     return div().id("results-diff").test_support().size_full().child(diff).into_any_element();

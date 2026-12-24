@@ -298,17 +298,32 @@ impl QueryTab {
     /// and one written by `complete_run` cannot differ in shape, and the
     /// user cannot tell which path wrote which.
     pub(super) fn push_not_run_after(&mut self, after: usize, rest: usize, why: Unsent, cx: &mut Context<Self>) {
-        if self.is_table_tab() || rest == 0 {
+        self.push_not_run_from(after + 1, rest, why, cx);
+    }
+
+    /// [`Self::push_not_run_after`] for `count` statements from `from`
+    /// (0-based) on.
+    pub(super) fn push_not_run_from(&mut self, from: usize, count: usize, why: Unsent, cx: &mut Context<Self>) {
+        if count == 0 {
             return;
         }
+        let texts = self.statement_texts(from, from + count - 1, cx);
+        self.push_not_run((from..).zip(texts).collect(), why, cx);
+    }
+
+    /// The text of statements `first..=last` (0-based) as the editor holds
+    /// them, those that there are.
+    pub(super) fn statement_texts(&self, first: usize, last: usize, cx: &gpui_kit::App) -> Vec<String> {
         let text = self.editor.read(cx).value().to_string();
-        let rows: Vec<NotSentRow> = (1..=rest)
-            .filter_map(|i| {
-                let ix = after + i;
-                let sql = self.statements.get(ix).and_then(|s| text.get(s.range().clone()))?;
-                Some(not_run(ix + 1, sql, why))
-            })
-            .collect();
+        (first..=last).filter_map(|ix| self.statements.get(ix).and_then(|s| text.get(s.range().clone())).map(str::to_string)).collect()
+    }
+
+    /// One "Not run" row for each of `statements` (0-based number, SQL).
+    pub(super) fn push_not_run(&mut self, statements: Vec<(usize, String)>, why: Unsent, cx: &mut Context<Self>) {
+        if self.is_table_tab() || statements.is_empty() {
+            return;
+        }
+        let rows: Vec<NotSentRow> = statements.iter().map(|(ix, sql)| not_run(ix + 1, sql, why)).collect();
         for mut row in rows {
             self.place_row(&mut row, cx);
             match self.not_sent.iter().position(|r| r.key == row.key) {
@@ -402,6 +417,11 @@ pub(crate) fn stopped_at_confirmation(statement: usize, rest: usize) -> NotSentR
         n => format!("Its confirmation was cancelled, so the run stopped there: it and the {n} statements after it weren’t run."),
     };
     NotSentRow::new("stopped", NoteTone::Warning, format!("Statement {statement} wasn’t run"), sentence).not_run()
+}
+
+/// Why the rest of a file run wasn't sent after the file was edited under it.
+pub(crate) fn file_changed(title: &str, sentence: &str) -> NotSentRow {
+    NotSentRow::new("stopped", NoteTone::Warning, title.to_string(), sentence.to_string()).not_run()
 }
 
 /// One row per statement that was waiting its turn when the run stopped:

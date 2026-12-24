@@ -28,6 +28,7 @@ use jnana_connections::{ProfileEvent, ProfileStore, StatementLog};
 use jnana_db::history::HistoryLimits;
 use jnana_db::{History, fmt};
 use jnana_ui::AppPrefs;
+use jnana_ui::system::DialogWords;
 use uuid::Uuid;
 
 /// A pause in typing after which a changed limit applies.
@@ -204,8 +205,8 @@ impl HistoryPane {
             let pane = pane.clone();
             dialog
                 .confirm()
-                .title(title.clone())
-                .description(description.clone())
+                .title(DialogWords::new("clear-history-title", title.clone()))
+                .description(DialogWords::new("clear-history-text", description.clone()))
                 .ok_text("Clear history")
                 .ok_variant(ButtonVariant::Danger)
                 .cancel_text("Cancel")

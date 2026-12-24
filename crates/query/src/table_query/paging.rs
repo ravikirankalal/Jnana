@@ -7,6 +7,7 @@
 
 use super::*;
 use jnana_db::{RunHandle, StreamEvent, StreamOutcome};
+use jnana_ui::system::DialogWords;
 use tokio::sync::mpsc::Receiver;
 
 /// Above this many rows, "Load all" asks first.
@@ -193,8 +194,8 @@ impl ResultsControls {
                             let me = me.clone();
                             dialog
                                 .confirm()
-                                .title(title.clone())
-                                .description("Fetching this many rows takes a while and holds them all in memory.")
+                                .title(DialogWords::new("load-all-title", title.clone()))
+                                .description(DialogWords::new("load-all-text", "Fetching this many rows takes a while and holds them all in memory."))
                                 .ok_text("Load all")
                                 .ok_variant(ButtonVariant::Primary)
                                 .cancel_text("Cancel")

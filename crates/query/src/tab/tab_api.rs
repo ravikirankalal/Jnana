@@ -211,7 +211,7 @@ impl QueryTab {
                 }
                 // Later pin changes on the results shown go to the kept one.
                 for output in &this.outputs {
-                    if let OutputBody::Rows(table) = &output.body {
+                    for table in (0..=output.more.len()).filter_map(|set| output.table(set)) {
                         table.update(cx, |t, _| t.delegate_mut().move_pin_connection(from, to));
                     }
                 }

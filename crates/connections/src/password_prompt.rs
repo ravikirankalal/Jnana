@@ -15,6 +15,7 @@ use gpui_kit::{
     Subscription, Window, div, prelude::FluentBuilder as _, rems,
 };
 use jnana_db::PasswordSource;
+use jnana_ui::system::DialogWords;
 use uuid::Uuid;
 
 use crate::{ConnectionRegistry, ProfileStore};
@@ -175,7 +176,12 @@ fn ask(id: Uuid, window: &mut Window, cx: &mut App, then: Then, closed: Option<B
                 enter.update(cx, |this, cx| this.done(window, cx));
                 false
             })
-            .title(v_flex().gap_0p5().child(title.clone()).child(div().text_sm().text_color(muted).child(subtitle.clone())))
+            .title(
+                v_flex()
+                    .gap_0p5()
+                    .child(DialogWords::new("ask-password-title", title.clone()))
+                    .child(div().text_sm().text_color(muted).child(DialogWords::new("ask-password-text", subtitle.clone()))),
+            )
             .child(view.clone())
             .footer(
                 h_flex()

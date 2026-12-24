@@ -190,7 +190,14 @@ async fn run_once(file: &Entity<QueryTab>, which: Which, reason: &str, confirm: 
                 affected: r.affected,
                 error_text: r.error_text.clone(),
                 position: r.error.as_ref().and_then(|e| e.position),
-                result: r.grid.as_ref().map(grid_json),
+                // Every result set it returned (a CALL), not the first alone.
+                result: r.grid.as_ref().map(|first| {
+                    let mut v = grid_json(first);
+                    if !r.more.is_empty() {
+                        v["more_results"] = json!(r.more.iter().map(&grid_json).collect::<Vec<_>>());
+                    }
+                    v
+                }),
                 printed: printed_json(&r.output, &r.notices),
             })
             .collect();

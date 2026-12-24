@@ -19,6 +19,18 @@ impl ResultsGrid {
         (self.cells.len() / self.columns.len().max(1)).saturating_sub(self.added.len())
     }
 
+    /// A result without columns (`SELECT FROM …`) has `rows` rows: its
+    /// cells are then one `None` a row, as [`ResultSet`] keeps them. Nothing
+    /// for a result with columns.
+    pub(crate) fn set_bare_rows(&mut self, rows: usize) {
+        if !self.columns.is_empty() {
+            return;
+        }
+        self.cells = Arc::new(vec![None; rows]);
+        self.compact.get_or_insert(rows > COMPACT_OVER);
+        self.rebuild_order();
+    }
+
     pub fn truncated(&self) -> bool {
         self.truncated
     }

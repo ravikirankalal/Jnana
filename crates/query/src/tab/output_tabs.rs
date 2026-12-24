@@ -106,15 +106,21 @@ impl QueryTab {
         cx.notify();
     }
 
-    /// The outputs that have a result tab, in order: the ones with rows. After
-    /// a failed run, the earlier rows the tab kept.
-    fn result_outputs(&self) -> Vec<(Option<usize>, &StatementOutput)> {
+    /// The results that have a tab, in order: each result set of the outputs
+    /// with rows, as (output, set, the output). After a failed run, the
+    /// earlier rows the tab kept.
+    fn result_outputs(&self) -> Vec<(Option<usize>, usize, &StatementOutput)> {
         if self.stale
             && let Some(kept) = &self.kept
         {
-            return vec![(None, kept)];
+            return (0..=kept.more.len()).map(|set| (None, set, kept)).collect();
         }
-        self.outputs.iter().enumerate().filter(|(_, o)| matches!(o.body, OutputBody::Rows(_))).map(|(ix, o)| (Some(ix), o)).collect()
+        self.outputs
+            .iter()
+            .enumerate()
+            .filter(|(_, o)| matches!(o.body, OutputBody::Rows(_)))
+            .flat_map(|(ix, o)| (0..=o.more.len()).map(move |set| (Some(ix), set, o)))
+            .collect()
     }
 
     /// The tab in front, as `ResultStrip` numbers them (0 is Activity; past
@@ -127,7 +133,10 @@ impl QueryTab {
         if self.output_kind == OutputKind::Plan {
             return results.len() + 1;
         }
-        results.iter().position(|(ix, _)| ix.is_none_or(|ix| ix == self.selected_output)).map_or(usize::MAX, |at| at + 1)
+        results
+            .iter()
+            .position(|(ix, set, _)| *set == self.selected_set && ix.is_none_or(|ix| ix == self.selected_output))
+            .map_or(usize::MAX, |at| at + 1)
     }
 
     /// Chooses tab `n` of the row: Activity, the `n`th result, or after them
@@ -139,14 +148,13 @@ impl QueryTab {
         }
         let results = self.result_outputs();
         let count = results.len();
-        let picked = results.get(n - 1).map(|(ix, _)| *ix);
+        let picked = results.get(n - 1).map(|(ix, set, _)| (*ix, *set));
         self.activity_front = false;
         self.log.find = None;
         match picked {
-            Some(ix) => {
-                if let Some(ix) = ix {
-                    self.select_output(ix, window, cx);
-                }
+            Some((ix, set)) => {
+                // Kept rows (`None`) belong to no output of this run.
+                self.select_result(ix.unwrap_or(self.selected_output), set, window, cx);
                 self.set_output_kind(OutputKind::Results, cx);
             }
             None if n == count + 1 && self.plan.is_some() => self.set_output_kind(OutputKind::Plan, cx),
@@ -164,9 +172,10 @@ impl QueryTab {
         cx.notify();
     }
 
-    /// One result's tab. `at`: its place among the run's outputs.
-    fn result_item(&self, at: usize, output: &StatementOutput, cx: &Context<Self>) -> Option<ResultItem> {
-        let OutputBody::Rows(table) = &output.body else { return None };
+    /// One result's tab. `at`: its place among the run's outputs; `set`:
+    /// which of the statement's result sets.
+    fn result_item(&self, at: usize, set: usize, output: &StatementOutput, cx: &Context<Self>) -> Option<ResultItem> {
+        let table = output.table(set)?;
         let number = output.statement.unwrap_or(at) + 1;
         let name: SharedString = match &self.table {
             Some(_) => "Rows".into(),
@@ -175,6 +184,8 @@ impl QueryTab {
                 None => format!("Statement {number}").into(),
             },
         };
+        // A statement's further results are told apart from its first.
+        let name: SharedString = if set == 0 { name } else { format!("{name} · result {}", set + 1).into() };
         let grid = table.read(cx).delegate();
         let mut item = match short(&name) {
             Some(cut) => ResultItem::new(number, cut).whole(name),
@@ -212,7 +223,7 @@ impl QueryTab {
 
         let selected = self.selected_result_tab();
         let results: Vec<ResultItem> =
-            self.result_outputs().into_iter().filter_map(|(ix, output)| self.result_item(ix.unwrap_or(0), output, cx)).collect();
+            self.result_outputs().into_iter().filter_map(|(ix, set, output)| self.result_item(ix.unwrap_or(0), set, output, cx)).collect();
         let count = results.len() + usize::from(self.plan.is_some());
         // A tab newly chosen, or a new set of them: bring it into view.
         if self.tab_row.revealed != Some((selected, count)) {

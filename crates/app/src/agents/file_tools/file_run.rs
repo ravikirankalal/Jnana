@@ -99,8 +99,9 @@ pub(super) enum Which {
     Script,
     /// One statement (1-based).
     One(usize),
-    /// Statements a..=b (1-based) in one go: the tab stops at the first it
-    /// asks about, and nothing after it runs.
+    /// Statements a..=b (1-based) in one go: the tab pauses at one it asks
+    /// about, and goes on only on the user's yes. An agent's range holds
+    /// none that asks ([`super::segments::plan_segments`]).
     Range(usize, usize),
     /// One statement sent with every reason the tab could ask about
     /// already answered: no question for an agent's statement.

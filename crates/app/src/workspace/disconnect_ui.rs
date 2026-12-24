@@ -29,6 +29,7 @@ use gpui_kit::{
 };
 use jnana_connections::ConnectionRegistry;
 use jnana_query::QueryTab;
+use jnana_ui::system::DialogWords;
 use uuid::Uuid;
 
 use super::{Workspace, connection};
@@ -152,11 +153,12 @@ impl Workspace {
                 .w(width)
                 .centered()
                 .close_button(false)
-                .title(title.clone())
+                .title(DialogWords::new("disconnect-title", title.clone()))
                 .child(
                     v_flex()
                         .id("disconnect-body")
                         .test_support()
+                        .role(gpui_kit::Role::Group)
                         .aria_label(SharedString::from(body))
                         .gap_1()
                         .text_sm()

@@ -468,7 +468,13 @@ impl QueryTab {
             }
         }
         match self.log.results.get(&seq).filter(|r| !r.columns.is_empty()) {
-            Some(result) => block = self.with_result(block, seq, result, cx),
+            Some(result) => {
+                // A CALL: how many it returned, over the one kept here.
+                if result.sets > 1 {
+                    block = block.line(format!("{} results; the first is shown here.", result.sets));
+                }
+                block = self.with_result(block, seq, result, cx);
+            }
             None if e.status.is_ok() && e.origin != Origin::Internal => {
                 let said = groups::result_full(e);
                 if !said.is_empty() {

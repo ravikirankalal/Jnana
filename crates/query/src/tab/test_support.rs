@@ -213,6 +213,7 @@ impl QueryTab {
         cx: &mut Context<Self>,
     ) {
         self.confirm_stop = Some(super::ConfirmStop { at, rest, prefix: at > 0 });
+        self.file_run_sql = self.statement_texts(0, at + rest, cx);
         let mut pending = Some((confirmation, then));
         let mut ask = move |this: &mut Self, window: &mut Window, cx: &mut Context<Self>| {
             this.begin_outputs();
@@ -362,16 +363,9 @@ impl QueryTab {
                 self.complete_run(total, window, cx);
             }
             Some(Gated::Refused(refusal)) => {
-                self.show_refusal(&refusal, cx);
+                self.stop_at_refusal(&refusal, total, cx);
                 if kind == super::RunKind::Table {
                     self.results_ui.update(cx, |c, cx| c.table_run_failed(cx));
-                }
-                // The same listing the real path does, so a test sees what
-                // the app does (phase 23): the statements behind the refused
-                // one never reached the server.
-                if let Some(run_base) = self.run_base {
-                    let ran = self.outputs.len();
-                    self.push_not_run_after(run_base + ran, total.saturating_sub(ran + 1), super::not_sent::Unsent::Refused, cx);
                 }
                 self.complete_run(total, window, cx);
             }

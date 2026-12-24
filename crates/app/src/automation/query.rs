@@ -298,6 +298,8 @@ fn read_query(tab: &Entity<QueryTab>, args: &Value, cx: &App) -> Value {
             "body": r.body,
             "rows": r.rows,
             "affected": r.affected,
+            // The rows of each further result set (a CALL).
+            "more_results": r.more.iter().map(|g| g.read(cx).delegate().row_count()).collect::<Vec<_>>(),
         })).collect::<Vec<_>>(),
         "shown_output": (!receipts.is_empty()).then_some(shown),
         "messages": t.messages().iter().map(|m| json!({

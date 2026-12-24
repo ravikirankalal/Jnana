@@ -32,8 +32,9 @@ use gpui_kit::component::{ActiveTheme as _, WindowExt as _, v_flex};
 use gpui_kit::{
     App, AppContext as _, Context, Entity, EntityId, EventEmitter, FocusHandle, Global, InteractiveElement as _,
     ParentElement as _, StatefulInteractiveElement as _,
-    SharedString, Styled as _, Subscription, Task, Window, div, rems,
+    Role, SharedString, Styled as _, Subscription, Task, Window, div, rems,
 };
+use jnana_ui::system::DialogWords;
 use jnana_connections::{ConnectionRegistry, ProfileEvent, ProfileStore, RegistryEvent, SessionKey, TxnEnding};
 use jnana_db::{ConnectionProfile, Engine, RollbackCause, TxnError, TxnId, TxnInfo};
 
@@ -928,13 +929,14 @@ pub fn guard(
             .w(width)
             .centered()
             .close_button(false)
-            .title(title.clone())
+            .title(DialogWords::new("tx-guard-title", title.clone()))
             .child(
                 v_flex().child({
                     let body: SharedString = guard_body(reason, pid.as_deref(), remaining).into();
                     div()
                         .id("tx-guard-body")
                         .test_support()
+                        .role(Role::Group)
                         .aria_label(SharedString::from(format!("{title}. {body}")))
                         .text_sm()
                         .text_color(cx.theme().muted_foreground)
@@ -1088,12 +1090,13 @@ pub fn confirm_implicit_commit_or_cancel(
                 on_esc(window, cx);
                 true
             })
-            .title(title.clone())
+            .title(DialogWords::new("implicit-commit-title", title.clone()))
             .child(
                 v_flex().child(
                     div()
                         .id("implicit-commit-body")
                         .test_support()
+                        .role(Role::Group)
                         .aria_label(SharedString::from(format!("{title} {body}")))
                         .text_sm()
                         .text_color(cx.theme().muted_foreground)

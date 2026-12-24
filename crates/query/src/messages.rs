@@ -12,7 +12,7 @@
 
 use std::time::Duration;
 
-use jnana_db::{InFlight, Refusal, RefuseReason, StreamOutcome, StreamSummary, TxnId, fmt, sql};
+use jnana_db::{InFlight, MoreResult, Refusal, RefuseReason, StreamOutcome, StreamSummary, TxnId, fmt, sql};
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Tone {
@@ -108,6 +108,8 @@ impl Message {
 
 /// The note under a refused run.
 pub const NOTHING_SENT: &str = "Nothing in this run was sent.";
+/// The note under a refusal after earlier parts of a file run were sent.
+pub const NOTHING_MORE_SENT: &str = "Nothing more of this run was sent.";
 /// The note under a statement refused because its transaction was lost.
 pub const OUTSIDE_THE_TXN: &str = "Running it now would commit on its own, outside the transaction you saw.";
 /// The note under a run refused while a Manual session waits for Reconnect.
@@ -268,12 +270,41 @@ fn rows(n: u64) -> String {
 pub fn for_summary(r: &StreamSummary, row_limit: usize) -> Message {
     let verb = verb(&r.sql);
     let took = fmt::duration(r.elapsed);
+    // It failed after its first result.
+    let failed_later = r.more.iter().find_map(|m| match m {
+        MoreResult::Error(e) => Some(e),
+        _ => None,
+    });
+    if let Some(e) = failed_later {
+        return Message::new(Tone::Error, format!("{verb} failed after {took}"), Some(e.clone())).with_problem(Problem::Failed);
+    }
     match &r.outcome {
         StreamOutcome::Rows { count, truncated } => {
-            let body = truncated.then(|| {
-                format!("Fetch stopped at the {}-row limit. Raise the limit in Preferences to fetch more.", fmt::count(row_limit as u64))
-            });
-            Message::new(Tone::Success, format!("{verb} returned {} in {took}", rows(*count as u64)), body)
+            // Each result set's rows, the first one's first.
+            let mut sets = vec![(*count, *truncated)];
+            let mut affected = 0;
+            for m in &r.more {
+                match m {
+                    MoreResult::Rows(rs) => sets.push((rs.row_count(), rs.truncated)),
+                    MoreResult::Affected(n) => affected += n,
+                    MoreResult::Error(_) => {}
+                }
+            }
+            let mut body = Vec::new();
+            if sets.len() > 1 {
+                body.extend(sets.iter().enumerate().map(|(i, (n, _))| format!("Result {}: {}.", i + 1, rows(*n as u64))));
+            }
+            if affected > 0 {
+                body.push(format!("It also affected {}.", rows(affected)));
+            }
+            if sets.iter().any(|s| s.1) {
+                body.push(format!("Fetch stopped at the {}-row limit. Raise the limit in Preferences to fetch more.", fmt::count(row_limit as u64)));
+            }
+            let returned = match sets.len() {
+                1 => rows(*count as u64),
+                n => format!("{n} results"),
+            };
+            Message::new(Tone::Success, format!("{verb} returned {returned} in {took}"), (!body.is_empty()).then(|| body.join(" ")))
         }
         StreamOutcome::Affected(n) => Message::new(Tone::Success, affected_title(&verb, *n, r.elapsed), None),
         StreamOutcome::Error(e) => {
@@ -303,30 +334,20 @@ pub fn script_stopped(ran: usize, total: usize) -> Option<Message> {
     })
 }
 
-/// The note after a file run stopped at statement `statement` (1-based),
-/// the one Jnana asked about: it ran (`ran`) or its question was
-/// cancelled; `rest` statements after it were not run.
-pub fn stopped_at_confirmation(statement: usize, rest: usize, ran: bool) -> Message {
+/// The note after the question of statement `statement` (1-based) of a file
+/// run was cancelled: it and the `rest` statements after it were not run.
+pub fn stopped_at_confirmation(statement: usize, rest: usize) -> Message {
     let after = match rest {
         0 => String::new(),
         1 => "the statement after it".to_string(),
         n => format!("the {n} statements after it"),
     };
-    if ran {
-        let body = match rest {
-            0 => format!("Statement {statement} needed a confirmation, so it ran on its own."),
-            1 => format!("Statement {statement} needed a confirmation, so the run stopped there: {after} wasn’t run."),
-            _ => format!("Statement {statement} needed a confirmation, so the run stopped there: {after} weren’t run."),
-        };
-        Message::new(Tone::Info, format!("Stopped after statement {statement}"), Some(body))
+    let body = if rest == 0 {
+        "Its confirmation was cancelled, so it wasn’t run.".to_string()
     } else {
-        let body = if rest == 0 {
-            "Its confirmation was cancelled, so it wasn’t run.".to_string()
-        } else {
-            format!("Its confirmation was cancelled, so the run stopped there: it and {after} weren’t run.")
-        };
-        Message::new(Tone::Info, format!("Statement {statement} wasn’t run"), Some(body))
-    }
+        format!("Its confirmation was cancelled, so the run stopped there: it and {after} weren’t run.")
+    };
+    Message::new(Tone::Info, format!("Statement {statement} wasn’t run"), Some(body))
 }
 
 #[cfg(test)]
@@ -335,14 +356,9 @@ mod tests {
 
     #[test]
     fn a_file_run_stopped_at_a_confirmation_says_what_was_not_run() {
-        let ran = stopped_at_confirmation(3, 1, true);
-        assert_eq!(ran.title, "Stopped after statement 3");
-        assert_eq!(ran.body.as_deref(), Some("Statement 3 needed a confirmation, so the run stopped there: the statement after it wasn’t run."));
-        let ran = stopped_at_confirmation(3, 2, true);
-        assert_eq!(ran.body.as_deref(), Some("Statement 3 needed a confirmation, so the run stopped there: the 2 statements after it weren’t run."));
-        let no = stopped_at_confirmation(2, 0, false);
+        let no = stopped_at_confirmation(2, 0);
         assert_eq!((no.title.as_str(), no.body.as_deref()), ("Statement 2 wasn’t run", Some("Its confirmation was cancelled, so it wasn’t run.")));
-        let no = stopped_at_confirmation(2, 4, false);
+        let no = stopped_at_confirmation(2, 4);
         assert_eq!(no.body.as_deref(), Some("Its confirmation was cancelled, so the run stopped there: it and the 4 statements after it weren’t run."));
     }
 
@@ -378,6 +394,19 @@ mod tests {
         let m = for_summary(&result("select * from nope", StreamOutcome::Error(err.into())), 1000);
         assert_eq!(m.tone, Tone::Error);
         assert_eq!(m.body.as_deref(), Some(err));
+    }
+
+    #[test]
+    fn a_statement_with_several_results_says_how_many() {
+        let set = |n: usize| MoreResult::Rows(jnana_db::ResultSet { columns: vec![jnana_db::Column::new("id", "int")], cells: vec![Some("1".into()); n], truncated: false });
+        let mut call = result("call p()", StreamOutcome::Rows { count: 3, truncated: false });
+        call.more = vec![set(1), MoreResult::Affected(0)];
+        let m = for_summary(&call, 1000);
+        assert_eq!(m.title, "CALL returned 2 results in 12.4 ms");
+        assert_eq!(m.body.as_deref(), Some("Result 1: 3 rows. Result 2: 1 row."));
+        call.more.push(MoreResult::Error("ERROR 1062: duplicate".into()));
+        let m = for_summary(&call, 1000);
+        assert_eq!((m.tone, m.body.as_deref()), (Tone::Error, Some("ERROR 1062: duplicate")));
     }
 
     /// PostgreSQL's "POSITION: n" line is for locating the error, never shown.

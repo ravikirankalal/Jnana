@@ -591,7 +591,9 @@ impl QueryTab {
         // BEGIN does elsewhere): the Commit bar shows its writes and who
         // made them, so the user can always end it.
         let mut run = RunWrites { tab: Some(cx.entity_id()), by: self.run_by.clone(), ..Default::default() };
-        for output in &self.outputs {
+        // Only this part's statements: a file run that asks records each part
+        // as it ends.
+        for output in self.outputs.iter().skip(self.stmt_offset) {
             // The session's own classification, reported with the run.
             if !output.kind.is_some_and(|k| k.is_change()) {
                 continue;

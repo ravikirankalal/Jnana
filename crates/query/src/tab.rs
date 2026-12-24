@@ -241,14 +241,24 @@ enum RunKind {
     Table,
 }
 
-/// A file run stopped at statement `at` (0-based), which the gate asks
-/// about: the statements before it ran first; `rest` after it never run.
+/// A file run at a statement the gate asks about: `at` (0-based) and the
+/// `rest` after it. The statements before it run first, then it alone
+/// behind the question; on yes the rest follow, asking again at the next
+/// one that needs it. Cancel leaves it and the rest not run.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 struct ConfirmStop {
     at: usize,
     rest: usize,
     /// The statements before `at` are running (the question comes next).
     prefix: bool,
+}
+
+impl ConfirmStop {
+    /// What of the run hasn't reached the server: from which statement, and
+    /// how many. `running`: a part of it is at the server now.
+    fn unsent(self, running: bool) -> (usize, usize) {
+        if running && !self.prefix { (self.at + 1, self.rest) } else { (self.at, self.rest + 1) }
+    }
 }
 
 /// An agent's own COMMIT (or END) that Confirm commits held back
@@ -309,6 +319,8 @@ pub struct OutputReceipt {
     pub error_text: Option<String>,
     /// The result grid, for a result with rows.
     pub grid: Option<Entity<TableState<ResultsGrid>>>,
+    /// The result sets after `grid`'s (MariaDB's CALL), in order.
+    pub more: Vec<Entity<TableState<ResultsGrid>>>,
     /// What the server said while it ran, in order: PostgreSQL notices,
     /// MySQL warnings, Oracle DBMS_OUTPUT lines (severity `OUTPUT`).
     pub notices: Vec<jnana_db::Notice>,
@@ -358,6 +370,9 @@ struct StatementOutput {
     /// (`None` until the statement is done).
     kind: Option<jnana_db::StatementKind>,
     body: OutputBody,
+    /// The result sets after `body`'s, each with a result tab of its own
+    /// (MariaDB's CALL).
+    more: Vec<Entity<TableState<ResultsGrid>>>,
     /// The server's error text, for a failed statement (with PostgreSQL's
     /// "POSITION: n" line; see [`jnana_db::error`]).
     error: Option<String>,
@@ -365,6 +380,17 @@ struct StatementOutput {
     notices: Vec<jnana_db::Notice>,
     /// The agent that ran it (`None`: the user), as its result tab marks it.
     agent: Option<String>,
+}
+
+impl StatementOutput {
+    /// The grid of result `set` (0: the first), if the statement has it.
+    fn table(&self, set: usize) -> Option<&Entity<TableState<ResultsGrid>>> {
+        match (set.checked_sub(1), &self.body) {
+            (Some(later), _) => self.more.get(later),
+            (None, OutputBody::Rows(table)) => Some(table),
+            (None, _) => None,
+        }
+    }
 }
 
 enum OutputBody {
@@ -462,11 +488,13 @@ pub struct QueryTab {
     /// The last run was the whole file and nothing was typed since: the
     /// gutter keeps its ✓ and ✗.
     file_marks: bool,
-    /// A file run that stops at the first statement the gate asks about:
-    /// what runs before it, it alone behind the question, then nothing.
+    /// A file run at a statement the gate asks about ([`ConfirmStop`]).
     confirm_stop: Option<ConfirmStop>,
-    /// The next run adds its results after the last run's (the statement a
-    /// file run stopped at, after the ones before it).
+    /// The statements of a file run that asks, as they read when it was
+    /// started, up to its last: it goes on only while they still do.
+    file_run_sql: Vec<String>,
+    /// The next run adds its results after the last run's (the next part of
+    /// a file run that asks, after the ones before it).
     append_outputs: bool,
     /// Where this run's statement 0 is in `outputs`.
     stmt_offset: usize,
@@ -562,6 +590,8 @@ pub struct QueryTab {
     panel: PanelSize,
     outputs: Vec<StatementOutput>,
     selected_output: usize,
+    /// Which of the selected statement's result sets is shown (0: the first).
+    selected_set: usize,
     /// The rows of the last run that returned any, kept while a later run
     /// failed without rows of its own (phase 23, q23-run-failed). The grid
     /// goes on showing them rather than throwing away what the user was
@@ -825,6 +855,7 @@ impl QueryTab {
             run_base: None,
             file_marks: false,
             confirm_stop: None,
+            file_run_sql: Vec::new(),
             append_outputs: false,
             stmt_offset: 0,
             confirming: None,
@@ -850,6 +881,7 @@ impl QueryTab {
             panel: PanelSize::Normal,
             outputs: Vec::new(),
             selected_output: 0,
+            selected_set: 0,
             kept: None,
             rows_at: None,
             stale: false,

@@ -160,6 +160,16 @@ impl QueryTab {
         self.pending = None;
         self.explain_run = None;
         self.end_wait(cx);
+        // A file run going on ends here: what it hadn't sent isn't.
+        let running = self.running.is_some();
+        if (running || self.append_outputs)
+            && let Some(stop) = self.confirm_stop.take()
+        {
+            let (from, count) = stop.unsent(running);
+            self.push_not_run_from(from, count, not_sent::Unsent::Stopped, cx);
+        }
+        self.append_outputs = false;
+        self.stmt_offset = 0;
         if self.running.take().is_some() {
             // A table query dropped here sends no more: edits go on.
             self.results_ui.update(cx, |c, cx| c.read_done(cx));

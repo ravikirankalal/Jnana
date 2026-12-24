@@ -24,6 +24,7 @@ use gpui_kit::{
 };
 use jnana_connections::ConnectionRegistry;
 use jnana_query::QueryTab;
+use jnana_ui::system::DialogWords;
 use uuid::Uuid;
 
 use super::{SaveStatus, SidebarView, Workspace};
@@ -525,10 +526,10 @@ impl Workspace {
                 .w(width)
                 .centered()
                 .close_button(false)
-                .title(title.clone())
+                .title(DialogWords::new("unsaved-title", title.clone()))
                 .child(
                     v_flex().child(
-                        div().text_sm().text_color(cx.theme().muted_foreground).child("Save it to keep this query."),
+                        div().text_sm().text_color(cx.theme().muted_foreground).child(DialogWords::new("unsaved-text", "Save it to keep this query.")),
                     ),
                 )
                 .footer(
