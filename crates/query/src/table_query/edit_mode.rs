@@ -12,6 +12,18 @@ use super::edit_leave::{self, Choice, Question};
 use super::*;
 use crate::grid::{ColumnRule, Takes};
 
+/// A cell whose value could not be shown takes no typing, and says so when
+/// it is opened; true for one. `row` and `col` are the table's.
+fn says_unshown(grid: &Entity<TableState<ResultsGrid>>, row: usize, col: usize, window: &mut Window, cx: &mut App) -> bool {
+    let delegate = grid.read(cx).delegate();
+    let unshown = delegate.data_col(col).is_some_and(|c| delegate.unshown_in(row, Some(c)) > 0);
+    if unshown {
+        let words = "This value couldn’t be shown, so it can’t be edited here. Change it with SQL.";
+        window.push_notification(gpui_kit::component::notification::Notification::warning(words), cx);
+    }
+    unshown
+}
+
 /// What leaving would do, for the question's words.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(crate) enum Leaving {
@@ -249,6 +261,9 @@ impl ResultsControls {
             return;
         }
         let Some(grid) = self.grid() else { return };
+        if says_unshown(&grid, row, col, window, cx) {
+            return;
+        }
         grid.update(cx, |t, cx| {
             t.delegate_mut().begin_edit(row, col, window, cx);
             cx.notify();
@@ -268,11 +283,12 @@ impl ResultsControls {
         if !self.editing {
             return false;
         }
-        if let Some(grid) = self.grid_with_keys(window, cx) {
+        if let Some(grid) = self.grid_with_keys(window, cx)
+            && let Some((row, col)) = grid.read(cx).selected_cell()
+            && !says_unshown(&grid, row, col, window, cx)
+        {
             grid.update(cx, |t, cx| {
-                if let Some((row, col)) = t.selected_cell() {
-                    ResultsGrid::open_at(t, row, col, window, cx);
-                }
+                ResultsGrid::open_at(t, row, col, window, cx);
             });
         }
         true
@@ -287,6 +303,11 @@ impl ResultsControls {
         }
         let Some(text) = key.key_char.as_deref().filter(|t| !t.chars().any(char::is_control)) else { return false };
         let Some(grid) = self.grid_with_keys(window, cx) else { return false };
+        if let Some((row, col)) = grid.read(cx).selected_cell()
+            && says_unshown(&grid, row, col, window, cx)
+        {
+            return true;
+        }
         grid.update(cx, |t, cx| ResultsGrid::type_over(t, text, window, cx))
     }
 

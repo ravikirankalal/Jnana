@@ -1769,6 +1769,69 @@ mod confirmation_stop {
         (tab, vcx, sent)
     }
 
+    /// An Oracle tab over `text` whose runs are answered without a server,
+    /// and the scripts they send.
+    fn oracle_tab(cx: &mut TestAppContext, text: &str) -> (Entity<QueryTab>, VisualTestContext, std::rc::Rc<std::cell::RefCell<Vec<String>>>) {
+        setup(cx);
+        let profile = jnana_db::ConnectionProfile::new(Engine::Oracle);
+        let id = profile.id;
+        let text = text.to_string();
+        cx.update(|cx| {
+            crate::txn::Transactions::ensure(cx);
+            jnana_connections::ProfileStore::global(cx).update(cx, |s, cx| s.insert_for_test(profile, cx));
+        });
+        cx.run_until_parked();
+        cx.update(|cx| jnana_connections::ConnectionRegistry::global(cx).update(cx, |c, cx| c.simulate_session(id, cx)));
+        cx.run_until_parked();
+        let (handle, tab) = cx
+            .update(|cx| gpui_kit::open_window(Default::default(), cx, |window, cx| cx.new(|cx| QueryTab::new(Some(id), text.clone(), false, window, cx))))
+            .expect("open the test window");
+        let mut vcx = VisualTestContext::from_window(handle, cx);
+        let sent = std::rc::Rc::new(std::cell::RefCell::new(Vec::new()));
+        let log = sent.clone();
+        tab.update(&mut vcx, |t, _| {
+            t.simulate(std::rc::Rc::new(move |script: &str, _: Option<usize>, _: bool| {
+                log.borrow_mut().push(script.to_string());
+                let mut events = Vec::new();
+                for (i, s) in jnana_db::sql::split_statements(script, Engine::Oracle).iter().enumerate() {
+                    events.extend(rows(i, s, &[("X", "NUMBER")], &[&[Some("1")]], false));
+                }
+                Some(Gated::Ran(events))
+            }))
+        });
+        vcx.run_until_parked();
+        (tab, vcx, sent)
+    }
+
+    fn not_sent(tab: &Entity<QueryTab>, vcx: &VisualTestContext) -> Vec<(String, String)> {
+        tab.read_with(vcx, |t, _| t.not_sent_notes().into_iter().map(|n| (n.key, n.title)).collect())
+    }
+
+    #[gpui_kit::test]
+    fn a_sqlplus_command_is_not_sent_and_says_why(cx: &mut TestAppContext) {
+        let (tab, mut vcx, sent) = oracle_tab(cx, "set serveroutput on\nSELECT 1 FROM dual;\n");
+        tab.update_in(&mut vcx, |t, window, cx| t.run_statement_number(1, window, cx));
+        vcx.run_until_parked();
+        assert!(sent.borrow().is_empty(), "nothing is sent");
+        let stop = tab.read_with(&vcx, |t, _| t.sqlplus_stop().cloned()).expect("said");
+        assert!(stop.first);
+        assert_eq!(stop.title, "SET is a SQL*Plus command, not SQL, so it wasn’t sent.");
+        assert!(stop.help.starts_with("A query tab already shows DBMS_OUTPUT.") && stop.help.contains("The lines under it"), "{}", stop.help);
+        assert_eq!(not_sent(&tab, &vcx), [("sqlplus".to_string(), stop.title.clone())]);
+    }
+
+    #[gpui_kit::test]
+    fn a_script_stops_at_a_sqlplus_command_and_lists_what_it_did_not_run(cx: &mut TestAppContext) {
+        let (tab, mut vcx, sent) = oracle_tab(cx, "SELECT 1 FROM dual;\nSHOW USER;\nSELECT 2 FROM dual;\n");
+        tab.update_in(&mut vcx, |t, window, cx| t.start(crate::tab::RunKind::Script, window, cx));
+        vcx.run_until_parked();
+        assert_eq!(sent.borrow().len(), 1);
+        assert!(sent.borrow()[0].contains("SELECT 1") && !sent.borrow()[0].contains("SHOW"), "{:?}", sent.borrow());
+        let keys: Vec<String> = not_sent(&tab, &vcx).into_iter().map(|(key, _)| key).collect();
+        assert_eq!(keys, ["sqlplus", "not-run-3"]);
+        assert!(tab.read_with(&vcx, |t, _| t.sqlplus_stop().is_some_and(|s| !s.first && s.statement == Some(1))));
+    }
+
     /// The tab over rows kept from an earlier run is named for them, not for
     /// the query that failed after.
     #[gpui_kit::test]
@@ -2351,6 +2414,42 @@ mod query_results {
         assert_eq!(tab.read_with(&vcx, |t, cx| first_column(t, cx)).as_deref(), Some("name"));
         let (receipts, _) = tab.read_with(&vcx, |t, cx| t.output_receipts(cx));
         assert_eq!((receipts.len(), receipts[0].rows, receipts[0].more.len()), (1, Some(2), 1), "one statement, two results");
+    }
+
+    /// An Oracle block's implicit results come after its own count: each has
+    /// a tab, and the receipts an agent reads carry them all.
+    #[gpui_kit::test]
+    fn every_implicit_result_of_a_block_is_shown(cx: &mut TestAppContext) {
+        let (tab, mut vcx) = file_tab(cx);
+        let set = |column: &str| jnana_db::MoreResult::Rows(jnana_db::ResultSet { columns: vec![jnana_db::Column::new(column, "VARCHAR2")], cells: vec![Some("a".into())], truncated: false });
+        let mut events = failed(0, "BEGIN p; END;", "");
+        if let Some(jnana_db::StreamEvent::Done { summary, .. }) = events.last_mut() {
+            summary.outcome = jnana_db::StreamOutcome::Affected(0);
+            summary.more = vec![set("first"), set("second")];
+        }
+        tab.update_in(&mut vcx, |t, window, cx| t.replay_run(Engine::Oracle, 1, events, window, cx));
+        vcx.run_until_parked();
+        let first_column = |t: &QueryTab, cx: &gpui_kit::App| t.shown_results().and_then(|g| g.read(cx).delegate().column_names().next().map(str::to_string));
+        assert_eq!(tab.read_with(&vcx, |t, cx| first_column(t, cx)).as_deref(), Some("first"));
+        tab.update_in(&mut vcx, |t, window, cx| t.select_result_tab(2, window, cx));
+        assert_eq!(tab.read_with(&vcx, |t, cx| first_column(t, cx)).as_deref(), Some("second"));
+        let (receipts, _) = tab.read_with(&vcx, |t, cx| t.output_receipts(cx));
+        assert_eq!((receipts.len(), receipts[0].rows, receipts[0].more.len()), (1, Some(1), 1), "one block, two results");
+    }
+
+    /// Copy never passes a marker off as the value: no INSERT writes it, and
+    /// the button says so.
+    #[gpui_kit::test]
+    fn a_copy_of_values_that_could_not_be_shown_says_so(cx: &mut TestAppContext) {
+        let (tab, mut vcx) = file_tab(cx);
+        let events = rows(0, "SELECT doc FROM t;", &[("doc", "CLOB")], &[&[Some("<not shown: CLOB of 9 characters>")], &[Some("a")]], false);
+        tab.update_in(&mut vcx, |t, window, cx| t.replay_run(Engine::Oracle, 1, events, window, cx));
+        vcx.run_until_parked();
+        tab.update_in(&mut vcx, |t, window, cx| t.copy_results(Some(crate::TextFormat::SqlInsert), crate::tab::CopyScope::Remembered, window, cx));
+        let text = vcx.read_from_clipboard().and_then(|c| c.text()).unwrap_or_default();
+        assert!(text.contains("'a'") && !text.contains("<not shown"), "{text}");
+        let said = tab.read_with(&vcx, |t, _| t.copied.as_ref().map(|c| c.0.to_string()));
+        assert_eq!(said.as_deref(), Some("Copied 1 row as SQL INSERT · 1 row left out, 1 value not shown"));
     }
 
     /// A filter kept through the next run says so beside the count.

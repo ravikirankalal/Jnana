@@ -390,6 +390,12 @@ pub(crate) fn held_commit(title: &str, sentence: &str, sql: &str) -> NotSentRow 
     NotSentRow::new("held-commit", NoteTone::Warning, title.to_string(), sentence.to_string()).statement(Some(sql.trim().to_string()))
 }
 
+/// A SQL*Plus command the run stopped at: why it wasn't sent, with the
+/// statement under it.
+pub(crate) fn sqlplus(title: &str, help: &str, sql: &str) -> NotSentRow {
+    NotSentRow::new("sqlplus", NoteTone::Error, title.to_string(), help.to_string()).statement(Some(sql.to_string()))
+}
+
 /// Commit (or Roll back) named a transaction that had already ended, so
 /// nothing was sent. It is a not-sent row rather than a transaction row:
 /// what did not happen here is the commit, not the transaction's end.
@@ -589,6 +595,7 @@ fn every_row() -> Vec<NotSentRow> {
         reconnected(),
         held_commit("Its COMMIT waits for you", "Nothing is committed yet.", "COMMIT"),
         commit_gone(),
+        sqlplus("SET is a SQL*Plus command, not SQL, so it wasn’t sent.", "A query tab already shows DBMS_OUTPUT.", "set serveroutput on"),
         nothing_to_run(),
         stopped_at_confirmation(3, 4),
         stopped_at_confirmation(3, 0),

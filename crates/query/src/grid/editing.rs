@@ -83,6 +83,10 @@ impl ResultsGrid {
             return;
         }
         let text = self.current_value(r, c);
+        // A marker typed over would be written as if it were the value.
+        if crate::formats::unshown(&self.columns[c], text.as_deref()) {
+            return;
+        }
         let (field, subscription) = Self::new_field(text.unwrap_or_default(), window, cx);
         let opened = field.value(cx);
         self.editor = Some(CellEditor { cell: (r, c), opened, touched: false, field, subscription });

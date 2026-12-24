@@ -297,6 +297,7 @@ impl ResultsControls {
                 let grid = g.read(cx).delegate();
                 (grid.is_filtered() && grid.row_count() < rows).then(|| grid.row_count())
             });
+            let uncompared = self.grid().map_or(0, |g| g.read(cx).delegate().uncompared());
             // "4 groups · double-click one to see its rows" (Q22-4).
             let count = has_grid.then(|| {
                 let count = match (grouped, rows) {
@@ -308,6 +309,10 @@ impl ResultsControls {
                 let count = match shown {
                     Some(shown) => format!("{} of {count}, filtered", jnana_db::fmt::count(shown as u64)),
                     None => count,
+                };
+                let count = match uncompared {
+                    0 => count,
+                    n => format!("{count} · {n} not compared (value not shown)"),
                 };
                 let count = if first { format!("First {count}") } else { count };
                 // Rows that are not to be read as current say so here

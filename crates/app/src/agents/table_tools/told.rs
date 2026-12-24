@@ -53,6 +53,9 @@ pub(super) fn rows_json(client: ClientId, tab: &Entity<QueryTab>, offset: usize,
                 if let Some(end) = c.agent_last_end() {
                     out["last_end"] = end_json(end, &me);
                 }
+                if r.unshown > 0 {
+                    out["values_not_shown"] = json!(jnana_query::not_shown_note(r.unshown));
+                }
                 // Said only when so: the rows here are not all the query's.
                 if r.still_loading {
                     out["still_loading"] = json!(true);

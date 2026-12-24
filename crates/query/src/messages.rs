@@ -278,34 +278,42 @@ pub fn for_summary(r: &StreamSummary, row_limit: usize) -> Message {
     if let Some(e) = failed_later {
         return Message::new(Tone::Error, format!("{verb} failed after {took}"), Some(e.clone())).with_problem(Problem::Failed);
     }
-    match &r.outcome {
-        StreamOutcome::Rows { count, truncated } => {
-            // Each result set's rows, the first one's first.
-            let mut sets = vec![(*count, *truncated)];
-            let mut affected = 0;
-            for m in &r.more {
-                match m {
-                    MoreResult::Rows(rs) => sets.push((rs.row_count(), rs.truncated)),
-                    MoreResult::Affected(n) => affected += n,
-                    MoreResult::Error(_) => {}
-                }
+    // An Oracle block's own result is a count, and its result sets
+    // (DBMS_SQL.RETURN_RESULT) come after it: it returned those.
+    let returned = match &r.outcome {
+        StreamOutcome::Rows { count, truncated } => Some((Some((*count, *truncated)), 0)),
+        StreamOutcome::Affected(n) if r.more.iter().any(|m| matches!(m, MoreResult::Rows(_))) => Some((None, *n)),
+        _ => None,
+    };
+    if let Some((first, mut affected)) = returned {
+        // Each result set's rows, the first one's first.
+        let mut sets: Vec<_> = first.into_iter().collect();
+        for m in &r.more {
+            match m {
+                MoreResult::Rows(rs) => sets.push((rs.row_count(), rs.truncated)),
+                MoreResult::Affected(n) => affected += n,
+                MoreResult::Error(_) => {}
             }
-            let mut body = Vec::new();
-            if sets.len() > 1 {
-                body.extend(sets.iter().enumerate().map(|(i, (n, _))| format!("Result {}: {}.", i + 1, rows(*n as u64))));
-            }
-            if affected > 0 {
-                body.push(format!("It also affected {}.", rows(affected)));
-            }
-            if sets.iter().any(|s| s.1) {
-                body.push(format!("Fetch stopped at the {}-row limit. Raise the limit in Preferences to fetch more.", fmt::count(row_limit as u64)));
-            }
-            let returned = match sets.len() {
-                1 => rows(*count as u64),
-                n => format!("{n} results"),
-            };
-            Message::new(Tone::Success, format!("{verb} returned {returned} in {took}"), (!body.is_empty()).then(|| body.join(" ")))
         }
+        let mut body = Vec::new();
+        if sets.len() > 1 {
+            body.extend(sets.iter().enumerate().map(|(i, (n, _))| format!("Result {}: {}.", i + 1, rows(*n as u64))));
+        }
+        if affected > 0 {
+            body.push(format!("It also affected {}.", rows(affected)));
+        }
+        if sets.iter().any(|s| s.1) {
+            body.push(format!("Fetch stopped at the {}-row limit. Raise the limit in Preferences to fetch more.", fmt::count(row_limit as u64)));
+        }
+        let said = match sets.as_slice() {
+            [(one, _)] => rows(*one as u64),
+            all => format!("{} results", all.len()),
+        };
+        return Message::new(Tone::Success, format!("{verb} returned {said} in {took}"), (!body.is_empty()).then(|| body.join(" ")));
+    }
+    match &r.outcome {
+        // Said above.
+        StreamOutcome::Rows { count, .. } => Message::new(Tone::Success, format!("{verb} returned {} in {took}", rows(*count as u64)), None),
         StreamOutcome::Affected(n) => Message::new(Tone::Success, affected_title(&verb, *n, r.elapsed), None),
         StreamOutcome::Error(e) => {
             Message::new(Tone::Error, format!("{verb} failed after {took}"), Some(e.clone())).with_problem(Problem::Failed)
@@ -404,6 +412,10 @@ mod tests {
         let m = for_summary(&call, 1000);
         assert_eq!(m.title, "CALL returned 2 results in 12.4 ms");
         assert_eq!(m.body.as_deref(), Some("Result 1: 3 rows. Result 2: 1 row."));
+        let mut block = result("begin p; end;", StreamOutcome::Affected(0));
+        block.more = vec![set(2), set(1)];
+        let m = for_summary(&block, 1000);
+        assert_eq!((m.title.as_str(), m.body.as_deref()), ("BEGIN returned 2 results in 12.4 ms", Some("Result 1: 2 rows. Result 2: 1 row.")));
         call.more.push(MoreResult::Error("ERROR 1062: duplicate".into()));
         let m = for_summary(&call, 1000);
         assert_eq!((m.tone, m.body.as_deref()), (Tone::Error, Some("ERROR 1062: duplicate")));

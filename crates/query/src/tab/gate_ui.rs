@@ -271,6 +271,8 @@ impl QueryTab {
         self.stmt_offset = 0;
         // An agent's COMMIT after it was held back too.
         self.tell_held_commit(cx);
+        // A SQL*Plus command further on was never reached.
+        self.end_sqlplus(Some(super::not_sent::Unsent::Confirmation), cx);
         self.move_when_idle(cx);
         cx.emit(QueryTabEvent::RunningChanged);
         cx.notify();

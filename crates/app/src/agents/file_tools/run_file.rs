@@ -105,9 +105,12 @@ pub(super) async fn run_file(client: ClientId, args: &Value, t: &Target, cx: &mu
             // Jnana's own questions (no WHERE, TRUNCATE, one that commits by
             // itself) never apply to an agent's statement: the one card
             // covers every write chosen, and the file runs to its end.
-            let writes: Vec<&str> = chosen.iter().filter(|s| asks(s)).map(|s| s.as_str()).collect();
+            // Nothing from a SQL*Plus command on is sent, so none of it is
+            // asked about.
+            let sent = |s: &str| engine != jnana_db::Engine::Oracle || jnana_db::console::sqlplus_command(s).is_none();
+            let writes: Vec<&str> = chosen.iter().take_while(|s| sent(s)).filter(|s| asks(s)).map(|s| s.as_str()).collect();
             // The statements the one card covers (the writes together).
-            covered = numbered.iter().filter(|(_, s)| asks(s)).map(|(n, s)| statement_json(*n, s, engine)).collect();
+            covered = numbered.iter().take_while(|(_, s)| sent(s)).filter(|(_, s)| asks(s)).map(|(n, s)| statement_json(*n, s, engine)).collect();
             if !writes.is_empty() {
                 let reason = str_arg(args, "reason").unwrap_or("").to_string();
                 match approve_file_writes(client, &file, &writes, engine, &reason, args, t, cx).await? {
@@ -277,6 +280,16 @@ pub(super) async fn run_file(client: ClientId, args: &Value, t: &Target, cx: &mu
         // The user is told the same in the tab's Activity, also for the
         // parts run_file never sent, which the tab never ran (phase 23).
         cx.update(|cx| list_unsent_in_tab(&file, &statements, &all, cx));
+    }
+    // A SQL*Plus command counts as a failed statement would, with what
+    // helps.
+    if let Some(stop) = &all.sqlplus {
+        let said = format!("{} {}", stop.title, stop.help).trim_end().to_string();
+        let failed = out["failed"].as_u64().unwrap_or(0) + 1;
+        out["status"] = json!(if all.ran.iter().any(|r| r.body != "error") { "completed_with_errors" } else { "failed" });
+        out["failed"] = json!(failed);
+        out["message"] = json!(said);
+        out["error"] = json!({ "code": Code::BadArgs.word(), "message": said });
     }
     // A stop kept a part back: said at the top, never "done".
     if let Some(why) = all.halted {

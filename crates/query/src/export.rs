@@ -30,7 +30,7 @@ impl ExportFormat {
         }
     }
 
-    fn text_format(self) -> TextFormat {
+    pub fn text_format(self) -> TextFormat {
         match self {
             ExportFormat::Csv => TextFormat::Csv,
             ExportFormat::Json => TextFormat::Json,

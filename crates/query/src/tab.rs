@@ -24,7 +24,7 @@
 //! - tab_api / table_api: the tab's accessors for the app, and a table tab's
 //! - agent_ui, agent_work, names_ui, gate_ui, session_ui, file_tab, gutter,
 //!   ghost, history_ui, statements_dialog, log, log_ui, output_tabs, not_sent,
-//!   waiting,
+//!   waiting, sqlplus,
 //!   table_tab: one feature each, as their own headers say
 //!
 //! Not here: the results grid (`crate::grid`), the table query bar
@@ -124,6 +124,8 @@ mod run;
 #[cfg(any(test, feature = "test-support"))]
 use run::run_text;
 mod run_commands;
+mod sqlplus;
+pub use sqlplus::SqlPlusStop;
 mod tab_api;
 mod table_api;
 #[cfg(test)]
@@ -553,6 +555,8 @@ pub struct QueryTab {
     /// The agent's own COMMIT in the current (or last) run that waits for
     /// the user's Commit (others' writes are in its transaction).
     held_commit: Option<HeldCommit>,
+    /// The SQL*Plus command the current run stops at ([`sqlplus`]).
+    sqlplus_stop: Option<SqlPlusStop>,
     /// The agent whose own COMMIT in the current run is sent on a
     /// connection that confirms commits: the Committed line names it.
     commit_allowed_for: Option<String>,
@@ -918,6 +922,7 @@ impl QueryTab {
             confirm_lease: None,
             run_by: None,
             held_commit: None,
+            sqlplus_stop: None,
             commit_allowed_for: None,
             commit_waiter: None,
             txn_writers: Vec::new(),

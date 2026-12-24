@@ -357,6 +357,8 @@ pub struct TableRows {
     pub stopped_early: bool,
     /// What the empty state says when no rows show.
     pub empty: Option<String>,
+    /// Values in `rows` that could not be shown: their text is a marker.
+    pub unshown: usize,
 }
 
 /// Where an uncommitted change stands.
@@ -544,7 +546,8 @@ impl ResultsControls {
         // What the tab knows of the server, not the limit's size: after Load
         // all nothing is left.
         let truncated = g.truncated() || still_loading || self.shown.as_ref().is_some_and(|s| s.has_more);
-        Some(TableRows { columns, types, keys, not_null, rows, pending, added, shown, truncated, still_loading, stopped_early, empty })
+        let unshown = (0..n).map(|r| g.unshown_in(r, None)).sum();
+        Some(TableRows { columns, types, keys, not_null, rows, pending, added, shown, truncated, still_loading, stopped_early, empty, unshown })
     }
 
     /// Every uncommitted change in the grid, cell by cell.

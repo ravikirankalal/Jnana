@@ -44,6 +44,9 @@ pub(super) struct FileRun {
     pub(super) asked: Option<Asked>,
     /// The agent's COMMIT that Confirm commits held (not sent).
     pub(super) held: Option<jnana_query::HeldCommit>,
+    /// The SQL*Plus command the run stopped at (not sent, nor anything
+    /// after it).
+    pub(super) sqlplus: Option<jnana_query::SqlPlusStop>,
     /// The tab opened its own question after all (statement, 1-based, and
     /// the user's answer): never expected, said as it happened.
     pub(super) dialog: Option<(usize, Asked)>,
@@ -90,6 +93,7 @@ impl FileRun {
         }
         self.asked = next.asked.or(self.asked);
         self.held = next.held.or(self.held.take());
+        self.sqlplus = next.sqlplus.or(self.sqlplus.take());
     }
 }
 

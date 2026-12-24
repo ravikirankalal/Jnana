@@ -30,6 +30,7 @@ pub(super) fn unsent_json(statements: &[String], all: &FileRun, cause: jnana_que
         .enumerate()
         .map(|(i, (ix, s))| {
             let why = match cause {
+                _ if all.sqlplus.as_ref().is_some_and(|s| s.statement == Some(ix)) => SQLPLUS_WHY,
                 _ if all.connecting.is_some() => CONNECTING_AFTER_WHY,
                 _ if timed_out => "not sent: the run was still going when wait_ms ended (call run_file again with statement: N)",
                 Unsent::Refused if i == 0 => REFUSED_WHY,
@@ -67,7 +68,8 @@ pub(super) fn list_unsent_in_tab(file: &Entity<QueryTab>, statements: &[String],
     let why = unsent_cause(all, &file.read(cx).not_sent_notes());
     let first = unsent_json(statements, all, why)
         .iter()
-        .find(|v| v["why"] != json!(REFUSED_WHY))
+        // A refused statement and a SQL*Plus command have rows of their own.
+        .find(|v| v["why"] != json!(REFUSED_WHY) && v["why"] != json!(SQLPLUS_WHY))
         .and_then(|v| v["statement"].as_u64())
         .map(|n| n as usize);
     // For Failed, Refused and Confirmation, the first statement not run
@@ -104,7 +106,7 @@ pub(super) fn unsent_cause(all: &FileRun, notes: &[jnana_query::NotSentNote]) ->
     let note = |key: &str| notes.iter().any(|n| n.key == key && !n.not_run);
     if all.ran.is_empty() && all.error_text.is_some() && note("connect") {
         Unsent::Connect
-    } else if all.ran.iter().any(|r| r.body == "error") {
+    } else if all.sqlplus.is_some() || all.ran.iter().any(|r| r.body == "error") {
         Unsent::Failed
     } else if all.error_text.is_some() && note("refused") {
         Unsent::Refused
@@ -181,6 +183,9 @@ pub(super) const CONNECTING_AFTER_WHY: &str = "not sent: wait_ms ended while an 
 /// Each statement of the part still waiting for its connection when
 /// wait_ms ended, in `statements` (never `not_run`: it may yet run).
 const CONNECTING_MESSAGE: &str = "Not started: Jnana is still connecting, and nothing of it has been sent. It runs once the connection opens, unless the connect fails or the user stops waiting.";
+
+/// A SQL*Plus command's own `why` in `not_run`.
+const SQLPLUS_WHY: &str = "not sent: a SQL*Plus command, not SQL (see error in this answer)";
 
 /// The refused statement's own `why` in `not_run`.
 pub(super) const REFUSED_WHY: &str = "not sent: Jnana refused this statement (see error and the messages array in this answer), so nothing of it reached the server";

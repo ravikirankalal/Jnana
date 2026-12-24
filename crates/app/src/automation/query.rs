@@ -245,7 +245,8 @@ fn grid_json(table: &Entity<TableState<ResultsGrid>>, changes: &[PendingChange],
             row
         })
         .collect();
-    json!({
+    let unshown: usize = (offset..grid.row_count().min(offset + count)).map(|r| grid.unshown_in(r, None)).sum();
+    let mut out = json!({
         "columns": columns,
         "rows": rows,
         "row_count": grid.row_count(),
@@ -254,7 +255,11 @@ fn grid_json(table: &Entity<TableState<ResultsGrid>>, changes: &[PendingChange],
         "selected_cell": state.selected_cell().map(|(r, c)| json!({ "row": r, "column": grid.data_col(c) })),
         "editing": grid.is_editing(),
         "uncommitted_changes": changes.len(),
-    })
+    });
+    if unshown > 0 {
+        out["values_not_shown"] = json!(jnana_query::not_shown_note(unshown));
+    }
+    out
 }
 
 fn read_query(tab: &Entity<QueryTab>, args: &Value, cx: &App) -> Value {
@@ -429,6 +434,11 @@ pub(super) async fn grid_action(args: &Value, t: &Target, cx: &mut AsyncApp) -> 
                     exclude: action == "exclude",
                 },
             };
+            if let GridRequest::FilterValue { column, value: Some(value), .. } = &request
+                && cx.update(|cx| table.read(cx).delegate().is_marker(*column, value))
+            {
+                return Err(format!("{value} stands for a value that could not be shown, so there is nothing to filter by"));
+            }
             match handler {
                 Some(handler) => in_window(t, cx, |window, cx| handler(request, window, cx))?,
                 None => match request {
@@ -465,14 +475,18 @@ pub(super) async fn grid_action(args: &Value, t: &Target, cx: &mut AsyncApp) -> 
         "copy" => {
             let format = text_format(str_arg(args, "format").unwrap_or("tsv"))?;
             let header = args.get("header").and_then(Value::as_bool).unwrap_or(true);
-            let text = cx.update(|cx| {
+            let (text, told) = cx.update(|cx| {
                 let rows = shown_rows(&tab, &table, args, cx);
                 let text = rows.render(format, &FormatOptions { header, ..FormatOptions::default() });
                 cx.write_to_clipboard(ClipboardItem::new_string(text.clone()));
-                text
+                (text, rows.not_shown(format))
             });
             let shown: String = text.chars().take(COPY_SHOWN).collect();
-            return Ok(json!({ "copied": text.len(), "format": format.short_label(), "text": shown, "cut": shown.len() < text.len() }));
+            let mut out = json!({ "copied": text.len(), "format": format.short_label(), "text": shown, "cut": shown.len() < text.len() });
+            if let Some(told) = told {
+                out["values_not_shown"] = json!(told);
+            }
+            return Ok(out);
         }
         "export" => {
             let format = export_format(str_arg(args, "format").unwrap_or("csv"))?;
@@ -480,14 +494,14 @@ pub(super) async fn grid_action(args: &Value, t: &Target, cx: &mut AsyncApp) -> 
                 Some(p) => std::path::PathBuf::from(p),
                 None => std::env::temp_dir().join(format!("jnana-export-{}.{}", chrono::Local::now().format("%Y%m%d-%H%M%S"), format.extension())),
             };
-            let (rows, count) = cx.update(|cx| {
-                let rows = shown_rows(&tab, &table, args, cx);
-                let n = rows.len();
-                (rows, n)
-            });
+            let rows = cx.update(|cx| shown_rows(&tab, &table, args, cx));
             let text = format.render(&rows);
             std::fs::write(&path, &text).map_err(|e| format!("couldn't write {}: {e}", path.display()))?;
-            return Ok(json!({ "path": path.display().to_string(), "rows": count, "bytes": text.len() }));
+            let mut out = json!({ "path": path.display().to_string(), "rows": rows.written(format.text_format()), "bytes": text.len() });
+            if let Some(told) = rows.not_shown(format.text_format()) {
+                out["values_not_shown"] = json!(told);
+            }
+            return Ok(out);
         }
         "edit_set" | "edit_null" => {
             cx.update(|cx| {

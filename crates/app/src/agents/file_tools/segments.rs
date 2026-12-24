@@ -155,6 +155,9 @@ async fn run_once(file: &Entity<QueryTab>, which: Which, reason: &str, confirm: 
     }
     // Confirm commits held the agent's COMMIT: nothing after it is sent.
     let held = cx.update(|cx| file.read(cx).held_commit().cloned());
+    // The run stopped at a SQL*Plus command; when it came first nothing was
+    // sent, and the tab's receipts are an earlier run's.
+    let sqlplus = cx.update(|cx| file.read(cx).sqlplus_stop().cloned());
     Ok(cx.update(|cx| {
         let f = file.read(cx);
         let messages: Vec<Value> = f
@@ -176,7 +179,11 @@ async fn run_once(file: &Entity<QueryTab>, which: Which, reason: &str, confirm: 
             let n = rows.len().min(RESULT_ROWS);
             let shown = rows.only(&(0..n).collect::<Vec<_>>());
             let empty = (g.row_count() == 0).then(|| g.empty_text().title);
-            json!({ "rows": g.row_count(), "empty": empty, "tsv": shown.render(TextFormat::Tsv, &Default::default()), "truncated": g.row_count() > RESULT_ROWS || g.truncated() })
+            let mut out = json!({ "rows": g.row_count(), "empty": empty, "tsv": shown.render(TextFormat::Tsv, &Default::default()), "truncated": g.row_count() > RESULT_ROWS || g.truncated() });
+            if shown.unshown() > 0 {
+                out["values_not_shown"] = json!(jnana_query::not_shown_note(shown.unshown()));
+            }
+            out
         };
         let result = f.shown_results().map(|grid| grid_json(&grid));
         let ran: Vec<Ran> = receipts
@@ -213,18 +220,20 @@ async fn run_once(file: &Entity<QueryTab>, which: Which, reason: &str, confirm: 
         // after it may be (it would run behind the user's stop).
         let stopped_waiting = waited && !waiting && !began && !timed_out && error_text.is_none();
         let none = declined || (timed_out && waiting) || stopped_waiting;
+        let unsent_command = sqlplus.as_ref().is_some_and(|s| s.first);
         FileRun {
             timed_out,
             waiting_for_connection: timed_out && waiting,
             stopped_waiting,
             halted: None,
-            ran: if none { Vec::new() } else { ran },
+            ran: if none || unsent_command { Vec::new() } else { ran },
             shown_ix,
-            result: if none { None } else { result },
+            result: if none || unsent_command { None } else { result },
             error_text: if none { None } else { error_text },
             messages: if (timed_out && waiting) || stopped_waiting { Vec::new() } else { messages },
             asked,
             held,
+            sqlplus,
             dialog: None,
             unsent: None,
             part_end: None,
