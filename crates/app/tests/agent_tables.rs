@@ -772,6 +772,26 @@ fn another_agents_connection_is_refused_by_name(cx: &mut TestAppContext) {
     assert!(db.calls().is_empty(), "{:?}", db.calls());
 }
 
+/// The agent leaves while its code waits on a card: the run ends as the
+/// agent's own doing, the card goes, and nothing is sent.
+#[gpui_kit::test]
+fn an_agent_that_leaves_mid_run_takes_its_card_along(cx: &mut TestAppContext) {
+    let ui = boot(cx);
+    let (tab, db) = setup(&ui, cx);
+    let (window, workspace) = (ui.window, ui.workspace.clone());
+    let file = tab.entity_id().as_u64();
+    let code = format!(
+        "async () => {{ await jnana.table_read({{ file: {file} }}); return await jnana.table_edit({{ file: {file}, cells: [{{ row: 0, column: 'name', value: 'x' }}], reason: 'Fix the name' }}); }}"
+    );
+    let _run = cx.update(|cx| jnana::agents::call_tool_for_test(window, workspace, "codemode", json!({ "code": code, "reason": "Fix the name" }), cx));
+    let controls = tab.read_with(cx, |t, _| t.results_controls().clone());
+    pump(&ui, cx, |cx| controls.read_with(cx, |c, _| c.agent_asking()));
+    cx.update(jnana::agents::goodbye_for_test);
+    pump(&ui, cx, |cx| !controls.read_with(cx, |c, _| c.agent_asking()));
+    ui.look(cx, |window, _| assert!(window.try_find("query-agent-stop-run").is_none(), "nothing runs there any more"));
+    assert!(db.calls().is_empty(), "{:?}", db.calls());
+}
+
 /// A code run whose `table_edit` waits on its card answers paused, saying so,
 /// and the strip of the user's tab, which this run is the first to work in,
 /// names the run and can stop it.

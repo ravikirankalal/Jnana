@@ -32,8 +32,6 @@ pub enum Fault {
     CodeSandbox,
     /// A stop reason that only a stored record may carry was used live.
     CodeStopReason,
-    /// A code run's session had no registered name.
-    CodeSessionUnnamed,
     /// Replaying a session setting asked for a confirmation.
     ReplayAskedConfirmation,
     /// Applying reviewed grid edits asked for a confirmation.
@@ -47,7 +45,6 @@ impl Fault {
             Fault::TerminalWarmup => "terminal-warmup",
             Fault::CodeSandbox => "code-sandbox",
             Fault::CodeStopReason => "code-stop-reason",
-            Fault::CodeSessionUnnamed => "code-session-unnamed",
             Fault::ReplayAskedConfirmation => "replay-asked-confirmation",
             Fault::EditsAskedConfirmation => "edits-asked-confirmation",
         }
