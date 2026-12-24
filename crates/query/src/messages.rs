@@ -347,7 +347,7 @@ mod tests {
     }
 
     fn result(sql: &str, outcome: StreamOutcome) -> StreamSummary {
-        StreamSummary { kind: jnana_db::Engine::Postgres.dialect().statement_kind(sql), sql: sql.into(), outcome, elapsed: Duration::from_micros(12_400), first_rows_after: None, error_kind: None, note: None, sent: true, notices: Vec::new() }
+        StreamSummary { kind: jnana_db::Engine::Postgres.dialect().statement_kind(sql), sql: sql.into(), outcome, elapsed: Duration::from_micros(12_400), first_rows_after: None, error_kind: None, note: None, sent: true, notices: Vec::new(), more: Vec::new() }
     }
 
     #[test]
