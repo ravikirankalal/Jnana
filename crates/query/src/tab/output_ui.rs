@@ -159,8 +159,35 @@ impl QueryTab {
     /// clock: the rows shown may be an earlier statement's, and the gutter's
     /// ring already says it is alive.
     fn render_running(&self, running: &Running, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
-        let label = running_label(running.cancelling, self.running_statement().map(|ix| ix + 1));
-        div().px_1().text_size(rems(0.8)).text_color(cx.theme().muted_foreground).child(label)
+        let waits = self.lock_wait && !running.cancelling;
+        let mut label = if waits {
+            "Waiting for a lock held by another session.".to_string()
+        } else {
+            running_label(running.cancelling, self.running_statement().map(|ix| ix + 1))
+        };
+        // Run was pressed meanwhile: why nothing started.
+        if self.run_ignored && !running.cancelling {
+            label.push_str(if running.cancel_off {
+                " Nothing else runs until it ends."
+            } else {
+                " Nothing else runs until it ends (Esc stops it)."
+            });
+        }
+        let cancel = (waits && !running.cancel_off).then(|| {
+            jnana_ui::IconButton::labelled("lock-wait-cancel", AppIcon::Stop, "Cancel")
+                .shortcut(Box::new(CancelRun), Some(QUERY_CONTEXT))
+                .on_click(cx.listener(|this, _, _, cx| this.cancel(cx)))
+        });
+        let line = div()
+            .id("running-line")
+            .test_support()
+            .role(gpui_kit::Role::Status)
+            .aria_label(SharedString::from(label.clone()))
+            .px_1()
+            .text_size(rems(0.8))
+            .text_color(cx.theme().muted_foreground)
+            .child(label);
+        h_flex().gap_1().items_center().child(line).children(cancel)
     }
 
     /// "Export…" and its formats.

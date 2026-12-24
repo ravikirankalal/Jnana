@@ -521,6 +521,11 @@ impl Workspace {
             cx.on_app_quit(|this, cx| {
                 this.save_for_leaving(cx);
                 this.leaving = true;
+                // A statement still at its server is in History as sent, its
+                // end unknown. Only the local file is waited for.
+                if let Some(history) = jnana_connections::StatementLog::try_global(cx).and_then(|log| log.read(cx).history()) {
+                    history.record_unfinished();
+                }
                 async {}
             }),
             // The active tab's line is muted while the window is not active.

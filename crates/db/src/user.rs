@@ -156,6 +156,11 @@ pub struct UserSession {
     server_read_only: AtomicBool,
 }
 
+/// The error of a COMMIT in a failed PostgreSQL transaction, which the
+/// server answers with ROLLBACK.
+pub const COMMIT_ROLLED_BACK: &str =
+    "Nothing was committed: an earlier statement failed in this transaction, so the server rolled it back.";
+
 /// The note on a `SET autocommit = 1` that committed the open transaction.
 pub const AUTOCOMMIT_COMMITTED: &str = "Turning autocommit on committed the open transaction.";
 
@@ -414,6 +419,9 @@ impl UserSession {
         // who stopped it (Activity's row; the drift note is added below).
         let mut said = crate::Said::default();
         let mut sent = false;
+        // Held from just before the statement goes out, for a quit while it
+        // is at the server.
+        let mut history_run = None;
         let closing_guard = closes_guard(purpose, stmt);
         if !closing_guard && !Self::run_may_send() {
             // The handle was dropped: nothing is sent or logged.
@@ -515,6 +523,9 @@ impl UserSession {
                         let mut s = stream::Sink::collect(0);
                         let set = Box::pin(self.exec(Stmt::from(SET_READ_POINT), &mut s, Origin::Internal, gate::Source::Internal, session::Purpose::Statement));
                         let _ = UNLISTED.scope((), set).await;
+                    }
+                    if recorded {
+                        history_run = self.shared.history_sent(input.typed.unwrap_or(stmt), class, self.history_agent());
                     }
                     let (mut outcome, kind) = self.send(input, sink, class, origin, purpose, &mut end_gone, &mut said).await;
                     if guarded_read && self.actor.usable() {
@@ -630,7 +641,8 @@ impl UserSession {
                 elapsed,
                 &outcome,
                 typed_status.as_ref().unwrap_or(&status),
-                crate::current_run_agent().or_else(|| self.agent_tag.as_ref().and_then(|t| t.active_note())),
+                self.history_agent(),
+                history_run.take(),
             );
         }
         // The user's statement row carries what the server said about it
@@ -688,7 +700,13 @@ impl UserSession {
         let binds = input.bound.map(|b| b.binds.as_slice()).unwrap_or(&[]);
         let engine = self.engine();
         let caps = engine.capabilities();
-        let in_txn = self.snapshot().txn.map(|t| t.id);
+        let open_before = self.snapshot().txn;
+        let in_txn = open_before.as_ref().map(|t| t.id);
+        // What that transaction held, and whether a failure already ended it
+        // (PostgreSQL), for what is said after the statement.
+        let held = open_before.as_ref().map(|t| (t.writes.len(), t.uncounted()));
+        let aborted = open_before.as_ref().is_some_and(|t| t.aborted());
+        drop(open_before);
         // A run the gate approved runs only on the session it approved it
         // for: checked with the backend's pick, under the session's lock.
         let approved = APPROVED.try_with(|e| *e).ok();
@@ -826,6 +844,11 @@ impl UserSession {
             // As typed, when the console wrapped it (a bind-variable block).
             None => input.typed.unwrap_or(stmt).trim().to_string(),
         };
+        let server_rolled_back = matches!(&outcome, StreamOutcome::Error(e)
+                if !lost && (sql::server_rolled_back(engine, e)
+                    || (step == session::TxnStep::Commits && sql::failed_commit_rolled_back(engine, e))))
+            // A deadlock part-way through a CALL's results.
+            || sink.more_error().is_some_and(|e| sql::server_rolled_back(engine, e));
         let applied = self.actor.apply(session::Input::StatementFinished {
             run,
             statement,
@@ -840,18 +863,54 @@ impl UserSession {
                 StreamOutcome::Rows { count, .. } if matches!(class, StatementClass::Write) => *count as u64,
                 _ => 0,
             },
-            server_rolled_back: matches!(&outcome, StreamOutcome::Error(e)
-                if !lost && (sql::server_rolled_back(engine, e)
-                    || (step == session::TxnStep::Commits && sql::failed_commit_rolled_back(engine, e))))
-                // A deadlock part-way through a CALL's results.
-                || sink.more_error().is_some_and(|e| sql::server_rolled_back(engine, e)),
+            server_rolled_back,
             server,
         });
         *end_gone = applied.gone;
         // The transaction it ran in (Activity marks its rows with that
         // transaction's fate later): the one open when it was sent, else
         // the one it opened.
-        said.txn = crate::statement_txn(in_txn, self.snapshot().txn.map(|t| t.id));
+        let open_after = self.snapshot().txn.map(|t| t.id);
+        said.txn = crate::statement_txn(in_txn, open_after);
+        // What the statement did to a transaction that its own words and the
+        // server's answer don't say (MySQL, MariaDB, Oracle).
+        if !lost && !server_rolled_back && purpose == session::Purpose::Statement && origin == Origin::User && engine != Engine::Postgres {
+            let verb = sql::leading_keywords(stmt, 1).into_iter().next().unwrap_or_default();
+            let ends = matches!(step, session::TxnStep::Commits | session::TxnStep::RollsBack);
+            let told = match (verb.as_str(), held) {
+                ("COMMIT", None) if ends && !failed => Some("No transaction was open, so there was nothing to commit.".to_string()),
+                ("ROLLBACK", None) if ends && !failed => Some("No transaction was open, so there was nothing to roll back.".to_string()),
+                ("COMMIT" | "END" | "ROLLBACK" | "SET", _) => None,
+                // DDL, or MySQL's BEGIN: it committed what was open, also
+                // when the statement itself then failed.
+                (_, Some((writes, uncounted)))
+                    if (writes > 0 || uncounted)
+                        && matches!(step, session::TxnStep::Commits | session::TxnStep::CommitsAndOpens)
+                        && open_after != in_txn =>
+                {
+                    let what = match writes {
+                        _ if uncounted => "writes not counted".to_string(),
+                        1 => "1 write".to_string(),
+                        n => format!("{} writes", crate::fmt::count(n as u64)),
+                    };
+                    Some(format!("This statement committed the open transaction ({what})."))
+                }
+                _ => None,
+            };
+            if let Some(told) = told {
+                let told = match sink.take_note() {
+                    Some(other) => format!("{other}\n{told}"),
+                    None => told,
+                };
+                sink.set_note(told);
+            }
+        }
+        // PostgreSQL answers a COMMIT in a failed transaction with ROLLBACK
+        // and no error: the statement did not do what it says.
+        let refused_commit = aborted
+            && engine == Engine::Postgres
+            && purpose == session::Purpose::Statement
+            && matches!(step, session::TxnStep::Commits | session::TxnStep::CommitsAndOpens);
         match outcome {
             StreamOutcome::Error(e) if lost => {
                 let in_flight = (purpose != session::Purpose::Guard).then(|| in_flight_of(stmt, step, purpose, in_txn));
@@ -889,8 +948,14 @@ impl UserSession {
                 }
             }
             StreamOutcome::Error(e) => (StreamOutcome::Error(e), Some(ErrorKind::Server)),
+            _ if refused_commit => (StreamOutcome::Error(COMMIT_ROLLED_BACK.into()), Some(ErrorKind::Server)),
             ok => (ok, None),
         }
+    }
+
+    /// The agent History credits the statement running now to, if any.
+    fn history_agent(&self) -> Option<crate::AgentNote> {
+        crate::current_run_agent().or_else(|| self.agent_tag.as_ref().and_then(|t| t.active_note()))
     }
 
     /// The Oracle statement timeout ran out for `run`: cancel it through the

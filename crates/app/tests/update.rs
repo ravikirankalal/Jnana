@@ -274,7 +274,7 @@ fn open_write(ui: &Ui, cx: &mut TestAppContext) {
     });
     ui.act(cx, move |_, cx| {
         Transactions::ensure(cx).update(cx, |t, cx| {
-            let run = RunWrites { statements: vec![UPDATE.into()], marks: vec![], tab: Some(tab), returned_rows: 0, by: None };
+            let run = RunWrites { statements: vec![UPDATE.into()], marks: vec![], tab: Some(tab), by: None };
             t.record(SessionKey::first(id), run, cx)
         })
     });

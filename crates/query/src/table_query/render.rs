@@ -319,7 +319,12 @@ impl ResultsControls {
                 }
             });
             let hint = match (grouped, &self.stale) {
-                _ if fetch == Fetch::Stopped => Some(SharedString::from("stopped before the end")),
+                _ if fetch == Fetch::Stopped => Some(match &self.page_stopped {
+                    Some(who) => SharedString::from(format!("stopped before the end · {who}")),
+                    None => SharedString::from("stopped before the end"),
+                }),
+                // A statement's page: its rows are whole, only no more came.
+                _ if self.page_stopped.is_some() => self.page_stopped.clone().map(SharedString::from),
                 (true, _) => Some(SharedString::from("double-click one to see its rows")),
                 (false, Some(why)) => Some(why.hint()),
                 (false, None) => None,

@@ -2537,6 +2537,30 @@ mod query_results {
         assert_eq!(probe.cancels(), 1);
         assert!(!tab.read_with(&vcx, |t, cx| t.is_paging(cx)));
         assert!(line_says(&mut vcx, "3 rows") && !line_says(&mut vcx, "stopped before the end"));
+        assert!(line_says(&mut vcx, "Load more stopped by you"), "who stopped it, beside the rows loaded");
+        tab.read_with(&vcx, |t, _| {
+            assert!(t.messages().iter().any(|m| m.title == "Load more stopped by you: 3 rows are loaded."));
+        });
+    }
+
+    #[gpui_kit::test]
+    fn run_pressed_while_a_statement_runs_says_why_nothing_started(cx: &mut TestAppContext) {
+        let (tab, mut vcx) = file_tab(cx);
+        ran_rows(&tab, &mut vcx, "SELECT 1;", 3);
+        let (handle, _probe) = jnana_db::RunHandle::for_test(jnana_db::SessionId::FIRST);
+        tab.update(&mut vcx, |t, cx| t.simulate_running(handle, false, cx));
+        vcx.run_until_parked();
+        let line = |vcx: &mut VisualTestContext| {
+            vcx.update(|window, cx| {
+                window.render_frame(cx);
+                window.find("running-line").label().map(|l| l.to_string())
+            })
+        };
+        const WHY: &str = "Nothing else runs until it ends (Esc stops it).";
+        assert!(line(&mut vcx).is_some_and(|l| !l.ends_with(WHY)));
+        tab.update_in(&mut vcx, |t, window, cx| t.run_statement(window, cx));
+        vcx.run_until_parked();
+        assert!(line(&mut vcx).is_some_and(|l| l.ends_with(WHY)));
     }
 
     /// Under a sort of the fetched rows, rows arriving slot in and the chosen

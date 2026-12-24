@@ -215,6 +215,26 @@ impl UserSession {
         })
     }
 
+    /// The count "Load all" reads before it fetches: Jnana's own statement
+    /// (Activity says so, History doesn't have it), checked by the gate like
+    /// the page it counts for.
+    pub fn start_count(self: &Arc<Self>, sql: &str, req: RunRequest) -> (RunHandle, RunDone<Gated<StatementResult>>) {
+        let sql = sql.to_string();
+        let (agent, tab) = (req.agent.clone(), req.tab);
+        self.start_owned(move |s| async move {
+            let run = async {
+                let statements = vec![sql];
+                let approved = match s.gated_run(gate::Source::Generated, &statements, req).await {
+                    Ok(epoch) => epoch,
+                    Err(stop) => return stop.into_gated(),
+                };
+                let count = s.run_stmt_all(Stmt::from(statements[0].as_str()), 1, Origin::Internal, gate::Source::Generated);
+                Gated::Ran(APPROVED.scope(approved, count).await.0)
+            };
+            crate::as_run_of(agent, tab, run).await
+        })
+    }
+
     /// Runs the statement of `src` under byte offset `cursor`.
     #[allow(clippy::type_complexity)]
     pub fn start_statement_at(

@@ -1090,3 +1090,22 @@ fn move_connection_rehashes_merges_and_undoes() {
     // Moving nowhere does nothing.
     assert!(h.move_connection(to, to, Engine::Postgres).unwrap().is_empty());
 }
+
+#[test]
+fn a_statement_still_at_its_server_at_quit_is_recorded_as_sent() {
+    let (_d, h) = open(HistoryLimits::default());
+    let h = Arc::new(h);
+    let c = uuid::Uuid::new_v4();
+    let sql = "UPDATE orders SET status = 'paid'";
+    let running = h.sent(write(c, sql, 0));
+    h.record_unfinished();
+    let runs = |h: &History| h.runs(key(c, sql), &RunFilter::default(), None, 10).unwrap().runs;
+    let recorded = runs(&h);
+    assert_eq!(recorded.len(), 1);
+    assert!(!recorded[0].ok);
+    assert!(recorded[0].summary.starts_with("Outcome unknown: it was sent"), "{}", recorded[0].summary);
+    // Answering after that adds nothing.
+    running.finish(write(c, sql, 1));
+    h.flush();
+    assert_eq!(runs(&h).len(), 1);
+}

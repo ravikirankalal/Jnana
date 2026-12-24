@@ -226,6 +226,10 @@ pub struct ResultsControls {
     filters_open: bool,
     /// "Load more" or "Load all" fetching.
     paging: Option<Task<()>>,
+    /// Whether the page on its way is "Load all"'s.
+    paging_all: bool,
+    /// What the bottom line says of a page the user (or an agent) stopped.
+    pub(crate) page_stopped: Option<String>,
     /// Why the last changed rows weren't read back.
     unread: Option<SharedString>,
     /// The last edit check was replaced in the metadata queue by another
@@ -286,6 +290,8 @@ impl ResultsControls {
             filters,
             filters_open: false,
             paging: None,
+            paging_all: false,
+            page_stopped: None,
             unread: None,
             meta_superseded: false,
             agent_note: None,

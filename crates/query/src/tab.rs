@@ -690,6 +690,13 @@ pub struct QueryTab {
     run_notice: Option<bool>,
     /// What the session lost, shown under the output bar (3.0a, 3.0d).
     lost_strip: Option<session_ui::LostStrip>,
+    /// The server says the running statement waits for another session's
+    /// lock; asked while it runs by `lock_watch`.
+    lock_wait: bool,
+    lock_watch: Option<Task<()>>,
+    /// Run was pressed while a statement ran: the running line says why
+    /// nothing started.
+    run_ignored: bool,
     /// The note under the editor after a run that named its query (phase 12).
     name_note: Option<names_ui::NameNote>,
     /// The reason an agent gave for the next run (MCP run_file), kept with
@@ -943,6 +950,9 @@ impl QueryTab {
             awaiting_reconnect: None,
             run_notice: None,
             lost_strip: None,
+            lock_wait: false,
+            lock_watch: None,
+            run_ignored: false,
             name_note: None,
             next_run_reason: None,
             not_restored: None,

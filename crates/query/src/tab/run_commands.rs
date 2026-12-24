@@ -193,7 +193,9 @@ impl QueryTab {
         }
         let Some(running) = self.running.as_mut() else {
             // No run: what may be going is a page of more rows.
-            self.results_ui.update(cx, |c, cx| c.stop_page(cx));
+            if let Some(said) = self.results_ui.update(cx, |c, cx| c.stop_page(&by, cx)) {
+                self.messages.push(Message::new(Tone::Info, said, None));
+            }
             return;
         };
         if running.cancelling {

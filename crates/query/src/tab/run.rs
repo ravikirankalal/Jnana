@@ -115,6 +115,10 @@ impl QueryTab {
         // While Reconnect (and run again) waits, a new run would replace the
         // statements it replays (and race the reconnect).
         if self.running.is_some() || self.awaiting_reconnect.is_some() || self.is_paging(cx) {
+            if self.running.is_some() {
+                self.run_ignored = true;
+                cx.notify();
+            }
             return;
         }
         let Some(id) = self.connection(cx) else {
@@ -341,6 +345,7 @@ impl QueryTab {
         }
         // What the log gets after this is this run's.
         self.mark_run_start(cx);
+        self.on_run_sent(connection.clone(), cx);
         let (handle, work) = if unrecorded {
             connection.start_streaming_unrecorded(&script, row_limit, req, tx)
         } else {
