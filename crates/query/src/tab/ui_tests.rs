@@ -1769,6 +1769,32 @@ mod confirmation_stop {
         (tab, vcx, sent)
     }
 
+    /// The tab over rows kept from an earlier run is named for them, not for
+    /// the query that failed after.
+    #[gpui_kit::test]
+    fn kept_rows_keep_their_querys_name(cx: &mut TestAppContext) {
+        let (tab, mut vcx, _) = simulated_tab_with(cx, "-- jnana: Orders\nSELECT 1;\n", false);
+        tab.update_in(&mut vcx, |t, window, cx| t.run_statement_number(1, window, cx));
+        vcx.run_until_parked();
+        // Another query takes its place in the file, and fails.
+        let (editor, len) = tab.read_with(&vcx, |t, cx| (t.editor().clone(), t.sql(cx).len()));
+        editor.update(&mut vcx, |editor, cx| editor.set_selected_range(0..len, cx));
+        tab.update_in(&mut vcx, |t, window, cx| t.insert_at_cursor("-- jnana: No such table\nSELECT * FROM nope;\n", window, cx));
+        tab.update(&mut vcx, |t, _| {
+            t.simulate(std::rc::Rc::new(|_: &str, _: Option<usize>, _: bool| Some(Gated::Ran(failed(0, "SELECT * FROM nope", "ERROR: no such table")))))
+        });
+        vcx.run_until_parked();
+        tab.update_in(&mut vcx, |t, window, cx| t.run_statement_number(1, window, cx));
+        vcx.run_until_parked();
+        tab.update_in(&mut vcx, |t, window, cx| t.select_result_tab(1, window, cx));
+        vcx.run_until_parked();
+        vcx.update(|window, cx| {
+            window.render_frame(cx);
+            let said = window.find("output-kind-value").label().unwrap_or_default().to_string();
+            assert!(said.contains("Orders") && !said.contains("No such table"), "{said}");
+        });
+    }
+
     #[gpui_kit::test]
     fn a_simulated_range_pauses_at_the_question_and_sends_it_alone(cx: &mut TestAppContext) {
         let (tab, mut vcx, sent) = simulated_tab(cx);
@@ -2325,6 +2351,25 @@ mod query_results {
         assert_eq!(tab.read_with(&vcx, |t, cx| first_column(t, cx)).as_deref(), Some("name"));
         let (receipts, _) = tab.read_with(&vcx, |t, cx| t.output_receipts(cx));
         assert_eq!((receipts.len(), receipts[0].rows, receipts[0].more.len()), (1, Some(2), 1), "one statement, two results");
+    }
+
+    /// A filter kept through the next run says so beside the count.
+    #[gpui_kit::test]
+    fn a_filtered_result_says_how_many_of_its_rows_show(cx: &mut TestAppContext) {
+        let (tab, mut vcx) = file_tab(cx);
+        let three = || rows(0, "SELECT 1;", &[("id", "int4")], &[&[Some("1")], &[Some("2")], &[Some("3")]], false);
+        tab.update_in(&mut vcx, |t, window, cx| t.replay_run(Engine::Postgres, 1, three(), window, cx));
+        vcx.run_until_parked();
+        let controls = tab.read_with(&vcx, |t, _| t.results_controls().clone());
+        controls.update_in(&mut vcx, |c, window, cx| c.filter_by_value(&jnana_db::Column::new("id", "int4"), Some("2".into()), false, window, cx));
+        vcx.run_until_parked();
+        tab.update_in(&mut vcx, |t, window, cx| t.replay_run(Engine::Postgres, 1, three(), window, cx));
+        vcx.run_until_parked();
+        vcx.update(|window, cx| {
+            window.render_frame(cx);
+            let said = window.find_all_by_role(gpui_kit::Role::Label);
+            assert!(said.iter().any(|l| l.value() == Some("1 of 3 rows, filtered")), "{:?}", said.iter().filter_map(|l| l.value()).collect::<Vec<_>>());
+        });
     }
 
     /// A run that failed keeps the rows the user was reading — clearing

@@ -172,6 +172,18 @@ impl QueryTab {
         cx.notify();
     }
 
+    /// The name of the query `output`'s rows came from: as the file names it
+    /// now while that place still holds the query that ran (a rename shows),
+    /// else as it was named when it ran.
+    fn name_of_rows(&self, output: &StatementOutput, cx: &Context<Self>) -> Option<String> {
+        let bare = |sql: &str| sql.trim().trim_end_matches(';').trim_end().to_string();
+        let there = output.statement.and_then(|n| Some((self.statements.get(n)?, self.statement_sql(n, cx)?)));
+        match there {
+            Some((statement, sql)) if bare(&sql) == bare(&output.sql) => statement.name().map(str::to_string),
+            _ => output.name.clone(),
+        }
+    }
+
     /// One result's tab. `at`: its place among the run's outputs; `set`:
     /// which of the statement's result sets.
     fn result_item(&self, at: usize, set: usize, output: &StatementOutput, cx: &Context<Self>) -> Option<ResultItem> {
@@ -179,8 +191,8 @@ impl QueryTab {
         let number = output.statement.unwrap_or(at) + 1;
         let name: SharedString = match &self.table {
             Some(_) => "Rows".into(),
-            None => match output.statement.and_then(|n| self.statements.get(n)).and_then(|s| s.name()) {
-                Some(name) => name.to_string().into(),
+            None => match self.name_of_rows(output, cx) {
+                Some(name) => name.into(),
                 None => format!("Statement {number}").into(),
             },
         };

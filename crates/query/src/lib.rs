@@ -23,6 +23,7 @@ pub mod pins;
 mod plan;
 mod statements;
 pub mod spot;
+mod sql_layout;
 pub mod suggest;
 #[cfg(test)]
 mod suggest_eval;

@@ -292,6 +292,11 @@ impl ResultsControls {
         let first = more && !loading && !grouped && self.stale.is_none() && self.table.is_some() && self.shown.as_ref().is_some_and(|s| s.from_table);
         let paging = (has_grid || took.is_some() || end.is_some()).then(|| {
             let rows = self.grid().map(|g| g.read(cx).delegate().listed_rows()).unwrap_or(0);
+            // Fewer on screen than were fetched: a local filter hides some.
+            let shown = self.grid().and_then(|g| {
+                let grid = g.read(cx).delegate();
+                (grid.is_filtered() && grid.row_count() < rows).then(|| grid.row_count())
+            });
             // "4 groups · double-click one to see its rows" (Q22-4).
             let count = has_grid.then(|| {
                 let count = match (grouped, rows) {
@@ -299,6 +304,10 @@ impl ResultsControls {
                     (true, n) => format!("{} groups", jnana_db::fmt::count(n as u64)),
                     (false, 1) => "1 row".to_string(),
                     (false, n) => format!("{} rows", jnana_db::fmt::count(n as u64)),
+                };
+                let count = match shown {
+                    Some(shown) => format!("{} of {count}, filtered", jnana_db::fmt::count(shown as u64)),
+                    None => count,
                 };
                 let count = if first { format!("First {count}") } else { count };
                 // Rows that are not to be read as current say so here

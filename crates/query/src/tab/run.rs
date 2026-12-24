@@ -481,7 +481,8 @@ impl QueryTab {
         match event {
             StreamEvent::Started { sql, stmt } => {
                 let statement = self.run_base.map(|base| base + stmt);
-                self.outputs.push(StatementOutput { sql, statement, engine, elapsed: Duration::ZERO, kind: None, body: OutputBody::Pending, more: Vec::new(), error: None, notices: Vec::new(), agent: self.run_by.clone() });
+                let name = statement.and_then(|n| self.statements.get(n)).and_then(|s| s.name()).map(str::to_string);
+                self.outputs.push(StatementOutput { sql, statement, name, engine, elapsed: Duration::ZERO, kind: None, body: OutputBody::Pending, more: Vec::new(), error: None, notices: Vec::new(), agent: self.run_by.clone() });
             }
             StreamEvent::Columns { stmt, columns } => {
                 let stmt = stmt + self.stmt_offset;

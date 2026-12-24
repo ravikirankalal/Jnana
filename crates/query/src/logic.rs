@@ -390,20 +390,6 @@ pub fn display_text(value: &str, max_chars: usize) -> Option<String> {
     Some(out)
 }
 
-/// The SQL laid out by `sqlformat`: clauses on their own lines, two-space
-/// indent, keyword case as written, one blank line between statements.
-pub fn format_sql(sql: &str) -> String {
-    let options = sqlformat::FormatOptions {
-        indent: sqlformat::Indent::Spaces(2),
-        uppercase: None,
-        lines_between_queries: 2,
-        ignore_case_convert: None,
-    };
-    let formatted = sqlformat::format(sql, &sqlformat::QueryParams::None, &options);
-    // Keep the text's own trailing newline, if it had one.
-    if sql.ends_with('\n') && !formatted.ends_with('\n') { formatted + "\n" } else { formatted }
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -565,15 +551,5 @@ mod tests {
         assert_eq!(display_text("one\ntwo", 10).as_deref(), Some("one …"));
         assert_eq!(display_text("a\tb", 10).as_deref(), Some("a b"));
         assert_eq!(display_text("abcdefghijkl", 5).as_deref(), Some("abcde…"));
-    }
-
-    #[test]
-    fn format_sql_lays_out_clauses_and_keeps_statements() {
-        let out = format_sql("select id, name from customers where id = 1; select 2;\n");
-        assert!(out.contains("select"), "{out}");
-        assert!(out.lines().count() > 3, "clauses go on their own lines: {out}");
-        assert_eq!(out.matches(';').count(), 2, "{out}");
-        assert!(out.ends_with('\n'));
-        assert!(!format_sql("select 1").ends_with('\n'));
     }
 }

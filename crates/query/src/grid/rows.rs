@@ -31,6 +31,11 @@ impl ResultsGrid {
         self.rebuild_order();
     }
 
+    /// Whether a local filter hides rows of this grid, or could.
+    pub(crate) fn is_filtered(&self) -> bool {
+        self.local.as_ref().is_some_and(|q| !q.filters.is_empty())
+    }
+
     pub fn truncated(&self) -> bool {
         self.truncated
     }

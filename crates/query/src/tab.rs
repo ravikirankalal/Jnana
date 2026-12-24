@@ -76,7 +76,8 @@ use crate::complete::SqlCompletions;
 use crate::export::ExportFormat;
 use crate::formats::{FormatOptions, ResultRows, TextFormat};
 use crate::plan::PlanGrid;
-use crate::logic::{derive_title, export_table_name, extra_keyword_ranges, format_sql, quoted_ident_ranges};
+use crate::logic::{derive_title, export_table_name, extra_keyword_ranges, quoted_ident_ranges};
+use crate::sql_layout::format_sql;
 use crate::messages::{self, Message, Tone};
 use crate::pins;
 use crate::file::ScriptFile;
@@ -364,6 +365,9 @@ struct StatementOutput {
     /// The file statement (0-based) it came from; `None` for a selection or
     /// the table query.
     statement: Option<usize>,
+    /// The query's name when it ran: its result tab's, once the file holds
+    /// something else at that place.
+    name: Option<String>,
     engine: Engine,
     elapsed: Duration,
     /// Read, write or DDL, as the session classified it at exec time
