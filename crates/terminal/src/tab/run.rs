@@ -57,6 +57,13 @@ pub(super) async fn run_queue(
             }
         }
         if this.read_with(cx, |t, _| t.running.as_ref().is_none_or(|r| r.cancelling)).unwrap_or(true) {
+            // What a stop leaves unsent is said, not dropped.
+            let unsent: Vec<String> = queue.iter().filter_map(|q| if let Step::Sql { text, .. } | Step::Watch { text, .. } = &q.step { Some(text.clone()) } else { None }).collect();
+            _ = this.update(cx, |t, _| {
+                if let Some(r) = t.running.as_mut() {
+                    r.left.extend(unsent);
+                }
+            });
             break;
         }
     }
@@ -256,7 +263,12 @@ async fn run_sql(
                 }
             })
             .ok()?;
-            simulated(this, text, cx).await?
+            let answered = simulated(this, text, cx).await?;
+            #[cfg(feature = "test-support")]
+            while this.update(cx, |t, _| t.holds_answer_for_stop()).ok()? {
+                cx.background_executor().timer(OPEN_POLL).await;
+            }
+            answered
         }
     };
     let in_txn = session.as_ref().is_some_and(|s| s.snapshot().txn.is_some());
@@ -388,6 +400,12 @@ async fn run_watch(
     expanded: bool,
     cx: &mut AsyncWindowContext,
 ) -> Option<Flow> {
+    this.update(cx, |t, _| {
+        if let Some(r) = t.running.as_mut().filter(|r| r.block == id) {
+            r.watch = true;
+        }
+    })
+    .ok()?;
     loop {
         let header = format!("{} (every {})", chrono::Local::now().format("%a %d %b %Y %H:%M:%S"), crate::prompt::duration(every));
         push(this, id, vec![Line::muted(header)], Mark::Ok, cx)?;

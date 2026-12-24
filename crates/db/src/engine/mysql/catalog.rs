@@ -9,6 +9,7 @@ use tokio::sync::Mutex;
 
 use crate::{
     ColumnInfo, DbObject, Engine, ObjectKind, Origin, Tracer,
+    catalog::my_server_filled,
     inspect::{self, ConstraintInfo, ConstraintKind, IndexInfo, TableDetails},
     engine::mysql::driver::describe_error,
     sql::{quote_ident, quote_literal},
@@ -83,7 +84,7 @@ ORDER BY TABLE_SCHEMA, TABLE_NAME";
     pub(crate) async fn list_columns(&self, schema: &str, table: &str, tracer: &Tracer) -> Result<Vec<ColumnInfo>> {
         let (s, t) = (quote_literal(schema, Engine::MySql), quote_literal(table, Engine::MySql));
         let sql = format!(
-            "SELECT COLUMN_NAME, COLUMN_TYPE, IS_NULLABLE, COLUMN_KEY, COLUMN_DEFAULT
+            "SELECT COLUMN_NAME, COLUMN_TYPE, IS_NULLABLE, COLUMN_KEY, COLUMN_DEFAULT, EXTRA
 FROM information_schema.COLUMNS
 WHERE TABLE_SCHEMA = {s} AND TABLE_NAME = {t}
 ORDER BY ORDINAL_POSITION"
@@ -91,14 +92,18 @@ ORDER BY ORDINAL_POSITION"
         let rows = self.meta_query(&sql, tracer).await?;
         Ok(rows
             .into_iter()
-            .map(|r| ColumnInfo {
-                name: r[0].clone().unwrap_or_default(),
-                data_type: r[1].clone().unwrap_or_default(),
-                nullable: r[2].as_deref() == Some("YES"),
-                primary_key: r[3].as_deref() == Some("PRI"),
-                foreign_key: false,
-                default: r[4].clone(),
-                bind_type: None,
+            .map(|r| {
+                let (default, generated) = my_server_filled(r[4].clone(), r[5].as_deref());
+                ColumnInfo {
+                    name: r[0].clone().unwrap_or_default(),
+                    data_type: r[1].clone().unwrap_or_default(),
+                    nullable: r[2].as_deref() == Some("YES"),
+                    primary_key: r[3].as_deref() == Some("PRI"),
+                    foreign_key: false,
+                    default,
+                    bind_type: None,
+                    generated,
+                }
             })
             .collect())
     }

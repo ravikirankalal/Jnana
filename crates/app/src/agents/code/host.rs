@@ -55,8 +55,9 @@ impl Host for BridgeHost {
 }
 
 /// Tools whose call waits for the user (a Run it card, a handed-over
-/// statement, a Commit): in code they wait as long as the run may.
-const WAITING_TOOLS: [&str; 5] = ["run", "run_file", "ask_to_run", "wait_transaction", "delete_file"];
+/// statement, a Commit, a table tab's card): in code they wait as long as the
+/// run may.
+const WAITING_TOOLS: [&str; 6] = ["run", "run_file", "ask_to_run", "wait_transaction", "delete_file", "table_edit"];
 
 /// Refusals counted as `refused` (the connection's safety said no).
 const REFUSED: [Code; 8] =
@@ -88,6 +89,28 @@ fn joined_reason(run: &str, step: Option<&str>) -> String {
         step.to_string()
     } else {
         format!("{run} · {step}")
+    }
+}
+
+#[cfg(test)]
+mod did_nothing_tests {
+    use super::did_nothing;
+    use serde_json::json;
+
+    #[test]
+    fn a_call_that_did_nothing_is_thrown_and_one_under_way_is_not() {
+        for status in ["needs_user", "not_connected", "reconnecting", "no_answer", "not_run", "incomplete"] {
+            assert_eq!(did_nothing(&json!({ "status": status })).map(|(code, _)| code), Some(status));
+        }
+        for answer in [
+            json!({ "status": "running" }),
+            json!({ "status": "reviewing" }),
+            json!({ "status": "needs_user", "request": "r1", "pending": true }),
+            json!({ "status": "incomplete", "blocks": [{ "status": "ok" }] }),
+            json!({ "rows": [] }),
+        ] {
+            assert!(did_nothing(&answer).is_none(), "{answer}");
+        }
     }
 }
 
@@ -254,7 +277,44 @@ async fn one_step(client: ClientId, id: CodeRunId, n: u32, tool: &str, mut args:
     {
         return Err(HostError::new(code, message).data(v.clone()));
     }
+    // So does a call that did nothing: its answer has no rows for the code
+    // to read, and reading on would be a TypeError.
+    if let Ok(v) = &result
+        && let Some((code, message)) = did_nothing(v)
+    {
+        let mut e = HostError::new(code, message).data(v.clone());
+        if code == "needs_user" {
+            e = e.hint("call again once the user has answered in Jnana");
+        }
+        return Err(e);
+    }
     result.map_err(host_error)
+}
+
+/// The code and message of an answer saying nothing of the call happened:
+/// the user is deciding (`needs_user` with nothing to collect), no
+/// connection (`not_connected`, `reconnecting`), no answer, not run, or SQL
+/// with no terminator. `None` for results, for what is under way (`running`,
+/// `pending`, `reviewing`, `waiting_for_connection`: the code checks
+/// `status`), for the user's own cancel, and when any statement ran.
+pub(crate) fn did_nothing(v: &Value) -> Option<(&'static str, String)> {
+    let status = v.get("status").and_then(Value::as_str).unwrap_or_default();
+    let code = match status {
+        "needs_user" if held_unrun(v) || (v.get("request").is_none() && v.get("pending") != Some(&json!(true))) => "needs_user",
+        "not_connected" => "not_connected",
+        "reconnecting" => "reconnecting",
+        "no_answer" => "no_answer",
+        "not_run" => "not_run",
+        "incomplete" => "incomplete",
+        _ => return None,
+    };
+    let ran = |b: &Value| matches!(b.get("status").and_then(Value::as_str), Some("ok" | "done" | "running"));
+    let blocks = v.get("blocks").and_then(Value::as_array).into_iter().flatten().chain(v.get("statements").and_then(Value::as_array).into_iter().flatten());
+    if blocks.into_iter().any(ran) {
+        return None;
+    }
+    let message = v.get("message").and_then(Value::as_str).unwrap_or("Nothing of this call happened.");
+    Some((code, message.to_string()))
 }
 
 /// The JnanaError a step that answered (rather than erred) throws: `declined`
@@ -333,6 +393,12 @@ fn saved_sha(run: &super::run::Run, saved: Option<&str>) -> String {
     saved.and_then(|name| run.saved.iter().rev().find(|(n, _)| n == name).map(|(_, sha)| sha.clone())).unwrap_or_else(|| run.sha.clone())
 }
 
+/// Whether `tool` works in a file or table tab, not in a terminal.
+pub(super) fn works_in_tab(tool: &str) -> bool {
+    use super::super::{file_tools, result_tools, table_tools};
+    file_tools::TOOLS.contains(&tool) || table_tools::TOOLS.contains(&tool) || result_tools::TOOLS.contains(&tool)
+}
+
 /// Tags the session's terminals (every block and card of the step says
 /// "code run c3, step 4", and its rows carry the step) and, for a step in
 /// a file or table tab, the session's tabs (their strip reads "Code run c3,
@@ -353,7 +419,7 @@ fn tag_tabs(client: ClientId, id: CodeRunId, n: u32, tool: &str, sha: String, sa
         });
         connections.push(tab.read(cx).connection());
     }
-    let in_tab = super::super::file_tools::TOOLS.contains(&tool) || super::super::table_tools::TOOLS.contains(&tool) || super::super::result_tools::TOOLS.contains(&tool);
+    let in_tab = works_in_tab(tool);
     let chip = CodeRuns::try_global(cx).and_then(|r| r.read(cx).get(id).map(|r| r.chip()));
     if in_tab {
         // The rows its runs make there carry the step (17f) and the name (17h).
@@ -402,6 +468,17 @@ fn tag_tabs(client: ClientId, id: CodeRunId, n: u32, tool: &str, sha: String, sa
     });
 }
 
+/// The code run and step a call with `args` comes from, for the rows of a
+/// run in a tab the step itself opens.
+pub(crate) fn step_ref_of(args: &Value, cx: &gpui_kit::App) -> Option<CodeStepRef> {
+    let step = args.get("_code_step")?;
+    let id = CodeRunId::parse(step.get("run")?.as_str()?)?;
+    let n = step.get("n")?.as_u64()? as u32;
+    let runs = CodeRuns::try_global(cx)?;
+    let sha = CodeSha::parse(&runs.read(cx).get(id)?.sha)?;
+    Some(CodeStepRef { run: id, step: n, sha, saved: None })
+}
+
 /// Run 8: a code run's step works in `tab`, a terminal of the user's (a
 /// guest's card or Run box): it joins the run, so the run's wait names the
 /// terminal that holds its card, not the agent's own.
@@ -419,6 +496,40 @@ pub(crate) fn join_run(args: &Value, tab: &gpui_kit::Entity<jnana_terminal::Term
             }
         }
     });
+}
+
+/// While a step works in a file or table tab: a tab of the user's it is the
+/// first to work in became the session's after the step began, so it joins
+/// the run now. Its strip names the run and stops it, and its card is what
+/// the run waits for.
+pub(super) fn join_tabs(id: CodeRunId, cx: &mut gpui_kit::App) {
+    let (Some(hub), Some(runs)) = (Hub::try_global(cx), CodeRuns::try_global(cx)) else { return };
+    let Some((client, n, chip, started, note)) = runs.read(cx).get(id).and_then(|run| {
+        let n = run.steps.last().filter(|s| s.ended.is_none() && works_in_tab(&s.tool))?.n;
+        let note = jnana_db::AgentNote {
+            name: run.client_name.as_str().into(),
+            reason: Some(run.reason.as_str().into()),
+            agent_name: Some(run.agent.as_str().into()),
+            code: CodeSha::parse(&run.sha).map(|sha| CodeStepRef { run: id, step: n, sha, saved: None }),
+        };
+        Some((run.client, n, run.chip(), run.started_at, note))
+    }) else {
+        return;
+    };
+    let known: Vec<_> = runs.read(cx).get(id).map(|run| run.files.iter().map(|w| w.entity_id()).collect()).unwrap_or_default();
+    let new: Vec<_> = hub.read(cx).files(client).into_iter().filter(|f| !known.contains(&f.entity_id())).collect();
+    for f in new {
+        f.update(cx, |f, cx| {
+            f.set_agent_note(Some(note.clone()));
+            f.set_code_run_step(Some(jnana_query::CodeRunStep { run: id.to_string(), step: n, chip: Some(chip.clone()) }), cx);
+            f.set_code_run_started(Some(started), cx);
+        });
+        runs.update(cx, |r, _| {
+            if let Some(run) = r.get_mut(id) {
+                run.files.push(f.downgrade());
+            }
+        });
+    }
 }
 
 /// After a step: terminals it opened join the run (connections, home).

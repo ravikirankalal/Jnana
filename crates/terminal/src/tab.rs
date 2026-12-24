@@ -42,6 +42,7 @@ mod approval;
 mod code_run;
 mod collab;
 mod gate;
+mod halt;
 mod identity;
 mod input;
 mod last_agent;
@@ -234,6 +235,13 @@ struct Running {
     block: u64,
     handle: Option<RunHandle>,
     cancelling: bool,
+    /// A statement's outcome is unknown (the link dropped, or a stop gave
+    /// up waiting): never told as cancelled, which says it didn't happen.
+    unknown: bool,
+    /// A `\watch`: a stop ends it, whatever its rounds answered.
+    watch: bool,
+    /// The statements of the input a stop left unsent.
+    left: Vec<String>,
     /// The worst outcome so far: Ok, then Refused, then Error.
     outcome: Mark,
     started: Instant,
@@ -423,6 +431,9 @@ pub struct TerminalTab {
     /// reconnect, the prompt's placeholder (canvas "terminal not connected").
     offline: offline::OfflineState,
     focus: FocusHandle,
+    /// The keyboard on a waiting card (the write card or the Run box): its
+    /// keys work only while the user has put it there.
+    card_focus: jnana_ui::CardKeys,
     scroll: ScrollHandle,
     /// A block was scrolled to on purpose this frame ([`Self::aim_at_block`]).
     scroll_aimed: bool,
@@ -707,6 +718,7 @@ impl TerminalTab {
             editor,
             offline: Default::default(),
             focus: cx.focus_handle(),
+            card_focus: jnana_ui::CardKeys::new(cx),
             scroll: ScrollHandle::new(),
             scroll_aimed: false,
             arrival: None,
@@ -900,11 +912,11 @@ impl TerminalTab {
     /// answering: a refused password is never sent again by a focus (it
     /// could lock the account); Try again is the user's.
     pub fn focus_prompt(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        // While the write card waits the prompt is hidden and the keys are
-        // the card's: focus stays where it is inside the tab (Run 7: the
-        // ▾ menu lost its focus to the hidden prompt and closed, so it took
-        // a second click), else goes to the tab.
-        if self.collab.approval.is_some() {
+        // While the write card waits with the prompt hidden, focus stays
+        // where it is inside the tab (Run 7: the ▾ menu lost its focus to
+        // the hidden prompt and closed, so it took a second click), else
+        // goes to the tab.
+        if self.collab.approval.is_some() && !self.collab.prompt_kept {
             if !self.focus.contains_focused(window, cx) {
                 window.focus(&self.focus, cx);
             }

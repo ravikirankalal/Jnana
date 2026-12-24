@@ -31,6 +31,7 @@
 
 pub mod access;
 mod activity;
+mod answers;
 pub(crate) mod allow;
 mod approval;
 mod attention;
@@ -43,6 +44,8 @@ pub(crate) mod details;
 mod collab_tools;
 pub mod errors;
 mod file_tools;
+mod guides;
+mod halt;
 mod handles;
 mod hello;
 mod hold;
@@ -57,6 +60,8 @@ mod names;
 mod object_tools;
 mod result_tools;
 mod table_tools;
+pub mod tab_state;
+pub mod table_end;
 mod peer;
 mod prompts;
 mod record;
@@ -71,6 +76,7 @@ mod socket;
 mod status_pill;
 #[cfg(any(test, feature = "test-support"))]
 mod test_hooks;
+mod unknown_args;
 pub mod tools;
 mod wait_tools;
 pub(crate) mod wait_notify;
@@ -94,6 +100,7 @@ pub(crate) use labels::{name_guest, name_of_agent, owner_name, register_call, te
 pub use service::start;
 pub(crate) use socket::GOODBYE;
 pub use status_pill::{any_connected, connected_elsewhere, disconnect, ever_connected, is_connected, status_pill};
+pub(crate) use table_tools::user_stop;
 #[cfg(test)]
 pub(crate) use status_pill::status_wait_words;
 pub use resume::retag;
@@ -111,6 +118,7 @@ pub use status_pill::set_ever_connected_for_test;
 pub use test_hooks::{
     answer_for_test, give_terminal_for_test, goodbye_for_test, hold_for_test, leave_for_test, next_answer_for_test, not_connected_for_test, note_commit_for_test,
     reconnect_connection_for_test, register_name_for_test, saved_step_for_test, app_state_for_test, run_state_for_test, tab_not_connected_for_test,
+    call_tool_for_test, hold_by_another_for_test,
 };
 
 /// `<config dir>/agent.sock` (the config dir honours `JNANA_CONFIG_DIR`).

@@ -73,6 +73,14 @@ pub(super) async fn run_file(client: ClientId, args: &Value, t: &Target, cx: &mu
     let mut on_card: Option<(Option<jnana_db::AllowKind>, Option<String>)> = None;
     // The statements the card covered.
     let covered: Vec<Value>;
+    // A stop from here on keeps what is not yet sent.
+    let ticket = cx.update(|cx| {
+        let mut terminals = Hub::global(cx).read(cx).terminals(client);
+        // Only the ones open now: closing one of them stops the run.
+        let open = t.startup.read(cx).workspace().map(|w| w.read(cx).terminal_tabs()).unwrap_or_default();
+        terminals.retain(|tab| open.contains(tab));
+        crate::agents::halt::ticket(client, args, &terminals, Some(&file), cx)
+    });
     match access {
         // Reads run as they are. A write never runs unchecked: like
         // procedural code it waits for the user's Run it on the approval
@@ -224,7 +232,8 @@ pub(super) async fn run_file(client: ClientId, args: &Value, t: &Target, cx: &mu
     // Where Activity's log stood before this run: its step's last word is
     // read from what the run logged after it (settle_when_ended).
     let log_mark = cx.update(|cx| jnana_connections::StatementLog::try_global(cx).map_or(0, |l| l.read(cx).activity().last_seq()));
-    let all = run_segments(&file, segments, &statements, request, &name, &reason, wait, t.window, cx).await?;
+    let halted = |cx: &gpui_kit::App| ticket.stopped(t, cx);
+    let all = run_segments(&file, segments, &statements, request, &name, &reason, wait, &halted, t.window, cx).await?;
     let timed_out = all.timed_out;
     // The row says how many statements failed ("1 failed").
     let failed = all.ran.iter().filter(|r| r.body == "error").count() as u32;
@@ -268,6 +277,11 @@ pub(super) async fn run_file(client: ClientId, args: &Value, t: &Target, cx: &mu
         // The user is told the same in the tab's Activity, also for the
         // parts run_file never sent, which the tab never ran (phase 23).
         cx.update(|cx| list_unsent_in_tab(&file, &statements, &all, cx));
+    }
+    // A stop kept a part back: said at the top, never "done".
+    if let Some(why) = all.halted {
+        out["status"] = json!("cancelled");
+        out["message"] = json!(format!("Stopped before all of it was sent: {why}. The statements in not_run never reached the server and won't be sent later."));
     }
     // wait_ms ended inside a part: the part goes on, so the statements
     // after the slow one still run. Listed with the statements, never in

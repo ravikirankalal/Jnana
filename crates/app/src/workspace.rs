@@ -500,6 +500,7 @@ impl Workspace {
     }
 
     pub fn new(window: &mut Window, cx: &mut Context<Self>) -> Self {
+        crate::typing::watch(cx);
         let explorer = cx.new(|cx| Explorer::new(window, cx));
         let inspector = cx.new(|cx| Inspector::new(window, cx));
         let scripts_view = cx.new(|cx| ScriptsView::new(window, cx));
@@ -1298,6 +1299,9 @@ impl Workspace {
                         crate::agents::code::stop_run(id, jnana_db::agents::code_runs::StoppedBy::User, cx);
                     }
                 }
+                QueryTabEvent::StopAgentCall => {
+                    crate::agents::user_stop(&tab, cx);
+                }
                 // 17l: delete_file's Delete moved the file to the Trash:
                 // as the Scripts sidebar's Move to Trash.
                 QueryTabEvent::FileTrashed(path) => {
@@ -1804,6 +1808,22 @@ impl Workspace {
     /// transaction open, are asked about first (once each, in id order);
     /// the kept tab's session is never asked about.
     fn close_other_tabs(&mut self, tab: &Entity<QueryTab>, window: &mut Window, cx: &mut Context<Self>) {
+        // Another tab's grid edits not committed: it asks first, one by one.
+        let edited = self
+            .conns
+            .locate(tab)
+            .and_then(|(connection, _)| self.conns.get(connection))
+            .and_then(|c| c.strip().into_iter().find(|q| q != tab && q.read(cx).has_unapplied_edits(cx)));
+        if let Some(other) = edited {
+            self.conns.show_query(&other);
+            self.focus_front(window, cx);
+            let this = cx.entity().downgrade();
+            let kept = tab.clone();
+            other.update(cx, |t, cx| {
+                t.ask_before_closing(move |window, cx| _ = this.update(cx, |this, cx| this.close_other_tabs(&kept, window, cx)), window, cx)
+            });
+            return;
+        }
         let keys = self.sessions_left_by_others(tab, cx);
         if !keys.is_empty() {
             let this = cx.entity().downgrade();

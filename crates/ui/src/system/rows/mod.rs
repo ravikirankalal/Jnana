@@ -8,13 +8,15 @@
 //! shown as it is in the code face (`ExactText`), and one statement of a log
 //! of a tab's Activity (`LogBlock`) with the parts it shares with the
 //! Terminal tab's blocks (`log_parts`), and how a long log of them is drawn
-//! and followed (`long_log`).
+//! and followed (`long_log`), and the diff table of a commit's changed rows
+//! (`DiffTable`), and a grid cell while it is typed into (`OpenCell`).
 //!
 //! Not here: anything that is about an agent (`agent/`), commands and bars
 //! (`chrome/`), or a small mark (`marks/`).
 
 mod caption;
 mod copy_line;
+mod diff_table;
 mod divider;
 mod empty_state;
 mod error_note;
@@ -31,6 +33,7 @@ mod long_log;
 mod menu_row;
 mod meta_line;
 mod number_setting;
+mod open_cell;
 mod section_header;
 mod setting_row;
 mod value_row;
@@ -38,6 +41,7 @@ mod view_row;
 
 pub use caption::Caption;
 pub use copy_line::CopyLine;
+pub use diff_table::{DiffCell, DiffKind, DiffRow, DiffTable};
 pub use divider::divider;
 pub use empty_state::EmptyState;
 pub use error_note::ErrorNote;
@@ -58,6 +62,7 @@ pub use long_log::{WhenSeen, fold_in_place, follows, offscreen_spacers, spacer};
 pub use menu_row::MenuRow;
 pub use meta_line::MetaLine;
 pub use number_setting::NumberSetting;
+pub use open_cell::OpenCell;
 pub use section_header::SectionHeader;
 pub use setting_row::{InfoMark, SettingGroup, SettingRow};
 pub use value_row::{ValueFooter, ValueRow, ValueState};

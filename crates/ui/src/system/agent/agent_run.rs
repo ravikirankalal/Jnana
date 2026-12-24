@@ -96,7 +96,7 @@ impl RenderOnce for AgentRun {
         let head = v_flex()
             .id(format!("{id}-head"))
             .test_support()
-            .aria_label(self.reason.clone())
+            .aria_label(if self.reason.trim().is_empty() { SharedString::from("Code run") } else { self.reason.clone() })
             .w_full()
             .px_3()
             .pt_2()
@@ -120,7 +120,20 @@ impl RenderOnce for AgentRun {
                             .justify_center()
                             .child(Icon::new(AppIcon::CodeRun).size(rems(0.875)).text_color(Accent::CodeBlock.color(cx))),
                     )
-                    .child(div().flex_1().min_w_0().truncate().text_xs().font_weight(FontWeight::SEMIBOLD).child(self.reason.clone()))
+                    .child({
+                        // The run's reason heads it, cut to the line and
+                        // whole on hover; its steps don't repeat it.
+                        let reason = self.reason.clone();
+                        let line = div().id(format!("{id}-reason")).test_support().role(Role::Label).flex_1().min_w_0().truncate().text_xs();
+                        if reason.trim().is_empty() {
+                            line.aria_label("No reason given").text_color(theme.muted_foreground).child("No reason given")
+                        } else {
+                            line.aria_label(format!("Reason: {reason}")).font_weight(FontWeight::SEMIBOLD).child(reason.clone()).tooltip(move |window, cx| {
+                                let whole = reason.clone();
+                                gpui_kit::component::tooltip::Tooltip::element(move |_, _| div().max_w(rems(20.)).child(whole.clone())).build(window, cx)
+                            })
+                        }
+                    })
                     .child(div().flex_none().text_xs().text_color(theme.muted_foreground).child(self.started.clone()))
                     .child({
                         let chevron = Icon::new(if self.collapsed { AppIcon::Collapsed } else { AppIcon::Expanded }).size(rems(0.875)).text_color(theme.muted_foreground);
@@ -221,6 +234,21 @@ mod tests {
             assert_eq!(window.find("run-toggle").label(), Some("1 step, folded"));
             assert!(window.try_find("s1").is_none() && window.try_find("run-steps").is_none(), "the steps are folded away");
             assert!(window.try_find("run-head").is_some());
+        });
+    }
+
+    /// The head's reason is named as one; a run that gave none says so.
+    #[gpui_kit::test]
+    fn the_head_names_the_reason_or_says_there_is_none(cx: &mut TestAppContext) {
+        let window = harness::mount(cx, |_, _| {
+            v_flex()
+                .child(AgentRun::new("run", "c85", "Fix refund totals", "15:22:05"))
+                .child(AgentRun::new("bare", "c86", "", "15:23:00"))
+                .into_any_element()
+        });
+        harness::look(cx, window, |window, _| {
+            assert_eq!(window.find("run-reason").label(), Some("Reason: Fix refund totals"));
+            assert_eq!(window.find("bare-reason").label(), Some("No reason given"));
         });
     }
 

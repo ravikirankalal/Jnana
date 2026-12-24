@@ -41,7 +41,7 @@ const COMPONENTS: &[(&str, &[&str])] = &[
     ("AgentMark::new", &["xsmall", "small", "muted"]),
     ("YouMark::new", &["xsmall", "small"]),
     ("StepRail::new", &["label", "hot", "picked", "on_pick", "run"]),
-    ("ConfirmPopover::new", &["line", "strong_line", "confirm", "open", "on_open_change", "on_confirm"]),
+    ("ConfirmPopover::new", &["line", "strong_line", "confirm", "cancel", "open", "on_open_change", "on_confirm"]),
     ("HoldLine::new", &["release"]),
     ("AllowChip::new", &["item", "on_preferences", "on_revoke"]),
     ("Legend::new", &[]),
@@ -73,7 +73,7 @@ const COMPONENTS: &[(&str, &[&str])] = &[
     ),
     // Phase 18/20: a state's one mark.
     ("AgentRun::new", &["strip", "end", "steps", "hairline", "collapsed", "on_toggle"]),
-    ("AgentLine::new", &["rail", "deletes", "counts", "failed", "diff", "step", "writes", "hairline", "quiet", "run_time", "state", "also", "selected", "trailing"]),
+    ("AgentLine::new", &["rail", "deletes", "counts", "failed", "diff", "step", "writes", "hairline", "quiet", "run_time", "state", "also", "reason", "selected", "trailing"]),
     ("StateMark::new",&["tight", "quiet", "with_word"]),
     // Phase 22 (DS22): the table tab's bars, headers and docked panel.
     (
@@ -108,11 +108,11 @@ const COMPONENTS: &[(&str, &[&str])] = &[
     ("ValueFooter::new", &["at"]),
     // Phase 23: the query tab's lines, shared with the table tab and the
     // Scripts panel.
-    ("BottomLine::new", &["count", "hint", "paging", "end", "text"]),
+    ("BottomLine::new", &["count", "hint", "short_hint", "paging", "end", "text"]),
     ("ActivityRunRow::new", &["server", "note", "ended", "selected", "on_select", "on_menu", "details", "shown_server", "not_sent_word", "is_loud"]),
     ("ActivityRunRow::not_sent", &["statement", "sentence", "action", "not_run", "selected", "on_select", "on_menu", "details", "not_sent_word", "is_loud"]),
     ("ActivityRunRow::transaction", &["sentence", "action", "time", "selected", "on_select", "on_menu", "details", "not_sent_word", "is_loud"]),
-    ("AgentStrip::new", &["chip", "allowed", "step", "more", "run"]),
+    ("AgentStrip::new", &["chip", "allowed", "step", "more", "run", "stop"]),
     ("AgentStrip::released", &[]),
     ("FolderPicker::new", &["picked", "on_pick", "on_new_folder"]),
     // The kit's Separator, as Jnana draws it: nothing to chain.
@@ -125,9 +125,9 @@ const COMPONENTS: &[(&str, &[&str])] = &[
     ("MarkConstruction::new", &[]),
     // Board "bands-notes-segments": the hairline bands, the muted note and
     // the segmented choice.
-    ("Band::header", &["filled", "tone", "child"]),
-    ("Band::sub_header", &["filled", "tone", "child"]),
-    ("Band::footer", &["filled", "tone", "child"]),
+    ("Band::header", &["filled", "tone", "words", "child"]),
+    ("Band::sub_header", &["filled", "tone", "words", "child"]),
+    ("Band::footer", &["filled", "tone", "words", "child"]),
     ("Caption::new", &[]),
     ("ListRow::new", &["selected", "quiet_selection", "leading", "meta", "trailing", "depth", "on_click", "tone", "mono", "after_title", "editing", "tooltip", "summary", "heading"]),
     // Board "connections-rows": the 1 rem column of a mark, and a group's or folder's line.
@@ -188,6 +188,23 @@ const COMPONENTS: &[(&str, &[&str])] = &[
     ("ResultItem::view", &["rows"]),
     // Board "table-query-bar".
     ("QueryBar::new", &["expand", "views", "condition", "add", "limit", "on_clear", "run", "elsewhere"]),
+    // Board "saved-rows".
+    ("SavedMark::bar", &[]),
+    ("SavedMark::cell", &["numeric"]),
+    ("SavedMark::added", &[]),
+    ("SavedMark::deleted", &[]),
+    // Board "edit-flow".
+    ("ChangeCounts::new", &["brief"]),
+    ("EdgeJumps::new", &["above", "below", "left", "right", "track", "track_of", "on_go"]),
+    ("EdgeTrack::new", &[]),
+    ("WriteCard::new", &["changes", "reason", "blocked", "on_answer"]),
+    // PHASE32: the edit strip and the line under it.
+    ("EditStrip::new", &["selected", "changes", "note", "hidden_changes", "not_run", "reconnects", "committing", "narrow", "guard", "views", "on_guard", "on_commit", "on_rollback", "on_done", "on_delete", "on_clear", "on_again", "on_forget", "on_hidden"]),
+    ("OpenLine::new", &["keeps"]),
+    ("DiffTable::new", &["row", "on_undo", "on_cell"]),
+    ("DiffRow::new", &["by", "also", "failed", "undo_label"]),
+    // Board "cell-editing".
+    ("OpenCell::new", &["numeric", "changed", "agent", "wrong", "offer"]),
 ];
 
 /// Chaining these is always fine on any component: they turn it into an

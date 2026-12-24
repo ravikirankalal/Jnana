@@ -383,6 +383,10 @@ impl ConnectionRegistry {
     #[cfg(any(test, feature = "test-support"))]
     pub fn simulate_session(&mut self, id: Uuid, cx: &mut Context<Self>) {
         self.sync_profiles(cx);
+        // A connect still under way (the one opening the connection tab
+        // started) would end after this and put its failure in its place.
+        self.tasks.remove(&id);
+        self.keychain_waits.remove(&id);
         self.bridges.remove(&id);
         self.projection.remove(id);
         self.sessions.insert(id, Session::Simulated);

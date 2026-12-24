@@ -113,7 +113,7 @@ pub use run::{RunCancel, RunClock, RunDone, RunDropped, RunHandle, RunMarks};
 pub use pool::{Acquire, AcquireError, Borrower, IDLE_CLOSE, Lease, Pin, PoolSnapshot, PooledConn, TerminalConn, UiConnection};
 #[cfg(any(test, feature = "test-support"))]
 pub use run::RunProbe;
-pub use user::UserSession;
+pub use user::{EditBy, EditFailure, EditFailureKind, UserSession};
 pub use bind::{Bind, BindError, BoundStatement};
 pub use engine::{
     BindStyle, Catalog, CatalogShape, ContainerLevel, DdlSource, Dialect, EngineCapabilities, LiteralStyle, ObjectChildren,
@@ -139,6 +139,10 @@ pub fn runtime() -> &'static tokio::runtime::Runtime {
         tokio::runtime::Builder::new_multi_thread()
             .worker_threads(2)
             .thread_name("jnana-db")
+            // The statement path nests deeply (an edit's read behind its own
+            // savepoint), and debug builds' frames are large: tokio's 2 MB is
+            // near its end. Reserved, not used, so it costs nothing.
+            .thread_stack_size(8 * 1024 * 1024)
             .enable_all()
             .build()
             .expect("starting the database runtime")

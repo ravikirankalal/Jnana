@@ -38,10 +38,6 @@ fn has(w: &Window, words: &str) -> bool {
     labels(w).iter().any(|l| l == words || ["You", "Jnana", "Codex", AGENT].iter().any(|who| l.strip_prefix(who).and_then(|r| r.strip_prefix(' ')) == Some(words)))
 }
 
-fn count(w: &Window, words: &str) -> usize {
-    labels(w).iter().filter(|l| *l == words).count()
-}
-
 /// Agent mode on for the test connection, with `AGENT` working there.
 fn agent_on(cx: &mut TestAppContext) {
     let id = profile().id;
@@ -115,10 +111,10 @@ fn select(cx: &mut TestAppContext, ix: usize) {
 
 /// 1. The list is flat (phase 20: no threads, no heads): each row leads
 /// with who did it, so another agent's refusal has its own mark and says
-/// Refused; 10 quiet minutes put "12 min later" between two rows; a row's
-/// reason, and a presence line's why, are in its detail when selected.
+/// Refused; 10 quiet minutes put "12 min later" between two rows; a step
+/// says its reason; a presence line's why is Jnana's and stays out of it.
 #[gpui_kit::test]
-fn the_list_is_flat_with_marks_breaks_and_reasons_in_the_detail(cx: &mut TestAppContext) {
+fn the_list_is_flat_with_marks_breaks_and_reasons(cx: &mut TestAppContext) {
     let ui = boot(cx);
     let id = profile().id;
     agent_on(cx);
@@ -154,14 +150,16 @@ fn the_list_is_flat_with_marks_breaks_and_reasons_in_the_detail(cx: &mut TestApp
         assert!(has(w, "Refused"), "it says it was refused: {all:?}");
         assert_eq!(w.find("agent-break-7").label(), Some("12 min later"), "the break between steps 5 and 6");
         assert!(has(w, "Claude Code connected"), "the presence line, one line: {all:?}");
-        assert_eq!(count(w, "check which are paid"), 0, "reasons stay in the detail until a row is selected");
+        assert_eq!(w.find("agent-entry-4-reason").label(), Some("Reason: check which are paid"), "each step says why");
+        assert!(w.try_find("agent-entry-2-reason").is_none(), "a refusal with no reason recorded claims nothing");
+        assert!(w.try_find("agent-entry-5-reason").is_none(), "a presence line's why is Jnana's, not a reason");
     });
     // A row does not open: selecting it shows no detail (a click takes you to
-    // where it happened instead).
+    // where it happened instead). Its reason stays.
     select(cx, 4);
     ui.look(cx, |w, _| {
         assert!(w.try_find("agent-entry-4-detail").is_none(), "no detail to open");
-        assert_eq!(count(w, "check which are paid"), 0, "the reason isn't in the list: {:?}", labels(w));
+        assert_eq!(w.find("agent-entry-4-reason").label(), Some("Reason: check which are paid"), "{:?}", labels(w));
     });
     select(cx, 5);
     ui.look(cx, |w, _| assert!(!has(w, stamp), "a row opens nothing, so its stamp isn't in the list: {:?}", labels(w)));
@@ -564,6 +562,41 @@ fn a_run_head_lists_its_statements_as_icons_in_order(cx: &mut TestAppContext) {
     ui.click(cx, "agent-run-c85-step-1");
     ui.act(cx, |window, cx| window.hover("agent-run-c85-step-1", cx));
     ui.look(cx, |w, _| assert!(w.try_find("agent-run-c85-step-1-word").is_none(), "no word for a dot"));
+}
+
+/// Board "agent-reasons": a call that gave none says so, Jnana's own words
+/// are never quoted as the agent's, a code run says its reason once at its
+/// head, and a step says only its own.
+#[gpui_kit::test]
+fn each_call_says_its_reason_and_a_code_run_says_it_once(cx: &mut TestAppContext) {
+    let ui = boot(cx);
+    agent_on(cx);
+    code_run(cx, 91, "Check the refunds", &[1, 2], Some("completed"));
+    code_run(cx, 92, "", &[3], Some("completed"));
+    push(
+        cx,
+        vec![
+            step(1, "Check the refunds"),
+            step(2, "Check the refunds · Friday's two first"),
+            step(3, ""),
+            step(4, ""),
+            step(5, "The plan, before running it"),
+            step(6, "to run: count them"),
+        ],
+    );
+    let ix = |cx: &mut TestAppContext, n: u32| entry_where(cx, |e| e.step == Some(n));
+    let [shared, own, bare, none, jnanas, reconnect] = [1, 2, 3, 4, 5, 6].map(|n| ix(cx, n));
+    ui.look(cx, |w, _| {
+        let reason = |ix: usize| w.try_find(format!("agent-entry-{ix}-reason")).and_then(|e| e.label().map(str::to_string));
+        assert_eq!(w.find("agent-run-c91-reason").label(), Some("Reason: Check the refunds"), "{:?}", labels(w));
+        assert_eq!(w.find("agent-run-c92-reason").label(), Some("No reason given"));
+        assert_eq!(reason(shared), None, "the head says it");
+        assert_eq!(reason(own).as_deref(), Some("Reason: Friday's two first"));
+        assert_eq!(reason(bare), None, "the head already says none was given");
+        assert_eq!(reason(none).as_deref(), Some("No reason given"));
+        assert_eq!(reason(jnanas).as_deref(), Some("No reason given"), "Jnana's words are not the agent's");
+        assert_eq!(reason(reconnect).as_deref(), Some("Reason: count them"));
+    });
 }
 
 /// Board "agent-kinds-run" (20 Dec): a run head ends in a chevron button and

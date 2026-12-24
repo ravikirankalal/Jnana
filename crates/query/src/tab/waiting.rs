@@ -2,7 +2,8 @@
 //! tab's connection is busy, so the output area says so, lists who holds
 //! them (each tab a link to it), and offers Cancel (Esc) and Show
 //! connections. The run starts by itself once a connection is free; the
-//! output bar reads "Waiting 0:07" meanwhile.
+//! output bar reads "Waiting 0:07" meanwhile. While the run waits only for a
+//! new connection to open, the panel says it is connecting.
 
 use gpui_kit::base::TestSupportExt as _;
 use gpui_kit::component::button::{Button, ButtonVariants as _};
@@ -45,8 +46,17 @@ impl QueryTab {
         let id = waiting.connection;
         let theme = cx.theme().clone();
         let connections = ConnectionRegistry::global(cx).read(cx);
-        let title = connections.pool(id).map(pool_ui::waiting_title).unwrap_or_else(|| "Waiting for a connection".into());
-        let hint = pool_ui::waiting_hint(waiting.statement.map_or(1, |ix| ix + 1));
+        // Nothing busy, or nobody in line and one opening: this run waits
+        // for a new connection (a first one, or a lost one's replacement),
+        // not for a busy one to come free.
+        let connecting = connections.pool(id).is_some_and(|p| p.busy() == 0 || (p.waiting.is_empty() && p.opening > 0));
+        let n = waiting.statement.map_or(1, |ix| ix + 1);
+        let (title, hint) = if connecting {
+            ("Connecting to the server".to_string(), format!("Statement {n} runs as soon as the new connection is open."))
+        } else {
+            let title = connections.pool(id).map(pool_ui::waiting_title).unwrap_or_else(|| "Waiting for a connection".into());
+            (title, pool_ui::waiting_hint(n))
+        };
         let elapsed = pool_ui::clock(waiting.since.elapsed());
         let rows: Vec<BusyRow> = pool_ui::busy_rows(id, cx);
         let mono = theme.mono_font_family.clone();
@@ -99,7 +109,8 @@ impl QueryTab {
                 .border_color(theme.border)
                 .child(LoadingRow::new(title).id("waiting").elapsed(elapsed))
                 .child(div().text_xs().text_color(theme.muted_foreground).child(hint))
-                .child(list)
+                // Who holds them, only when that is what the run waits on.
+                .children((!connecting).then_some(list))
                 .child(
                     h_flex()
                         .items_center()

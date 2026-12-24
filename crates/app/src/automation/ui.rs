@@ -384,7 +384,12 @@ fn char_keystroke(c: char) -> Keystroke {
 
 pub(super) fn type_text(args: &Value, t: &Target, cx: &mut AsyncApp) -> Res {
     let text = args.get("text").and_then(Value::as_str).ok_or("\"text\" is required")?.to_string();
-    let typed = in_window(t, cx, |window, cx| text.chars().filter(|c| window.dispatch_keystroke(char_keystroke(*c), cx)).count())?;
+    // Each key an event of its own, as a keyboard sends them: what a key sets
+    // off is done before the next arrives.
+    let mut typed = 0;
+    for c in text.chars() {
+        typed += usize::from(in_window(t, cx, |window, cx| window.dispatch_keystroke(char_keystroke(c), cx))?);
+    }
     Ok(json!({ "typed": typed, "chars": text.chars().count() }))
 }
 

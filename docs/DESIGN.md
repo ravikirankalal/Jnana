@@ -329,7 +329,7 @@ Sidebar workspace + document tabs (a "document workspace" shell).
      grid, its strip, Activity), with the SQL actually sent, who ran it and
      why: agent-marked blocks, the write card, `ran_as`.
    - Nothing runs behind the user's back or behind an open prompt, and an
-     agent never applies what the user is asked to decide (Review, Run it,
+     agent never applies what the user is asked to decide (Run it,
      Run anyway): the write card, a run that stops at a
      blocking confirmation, `user_prompt_open`.
    - The agent is told exactly what happened: no silent or empty answer, no
@@ -390,7 +390,7 @@ Approved by the user on 16 Dec on the canvas boards AC, AN and WC (removed with 
 - **SettingRow** (`SettingRow::new(id, label).hint(..).control(..)`): the label and a one-line hint at the left, the control at the right, one spine for the whole column. Longer explanations are not hint text; they sit behind an InfoMark.
 - **InfoMark** (`InfoMark::new(id, text)`): the ⓘ that holds the longer explanation (for example "What agents can do" in the Agents header).
 - `NumberSetting` has a Reset that puts the default back.
-- The agent write card (board WC, in the terminal) is a card, not a settings row: "{agent} wants to write in {connection}", the reason, Deny (Esc), Allow (↵) with Always allow writes (⌘↵) in its menu, and an Autocommit tick. Its colour and keys follow the terminal blueprint.
+- The agent write card (board WC, in the terminal) is a card, not a settings row: "{agent} wants to write in {connection}", the reason, Deny, Allow with Always allow writes in its menu, and an Autocommit tick. Its colour follows the terminal blueprint. It takes no key until the keyboard is put on it (a click, or Tab to a button): then ↵ allows and Esc denies, and only then are those hints drawn. Always allow has no key. The same holds for every question of an agent's (docs/AGENTS.md, "A card takes no stray keys").
 
 ## Connection tab bar
 

@@ -12,8 +12,9 @@ use gpui_kit::component::button::{Button, ButtonVariants as _};
 use gpui_kit::component::{ActiveTheme as _, Selectable as _, Sizable as _, Theme, ThemeMode, h_flex, v_flex};
 use gpui_kit::{
     AnyWindowHandle, App, AppContext as _, Bounds, Context, FontWeight, Global, InteractiveElement as _, IntoElement, ParentElement as _,
-    Render, SharedString, StatefulInteractiveElement as _, Styled as _, Window, WindowBounds, WindowOptions, div, px, size,
+    Render, ScrollHandle, SharedString, StatefulInteractiveElement as _, Styled as _, Window, WindowBounds, WindowOptions, div, point, px, size,
 };
+use gpui_kit::component::scroll::{Scrollbar, ScrollbarMode};
 use jnana_mocks::{Board, boards, frame};
 use jnana_ui::AppPrefs;
 
@@ -35,8 +36,10 @@ pub fn open(cx: &mut App) {
     {
         return;
     }
+    // As big as the screen allows, beside the menu bar and the Dock.
+    let bounds = cx.primary_display().map_or_else(|| Bounds::centered(None, size(px(1100.), px(760.)), cx), |d| d.visible_bounds());
     let options = WindowOptions {
-        window_bounds: Some(WindowBounds::Windowed(Bounds::centered(None, size(px(1100.), px(760.)), cx))),
+        window_bounds: Some(WindowBounds::Windowed(bounds)),
         ..Default::default()
     };
     match gpui_kit::open_window(options, cx, |_, cx| cx.new(MocksView::new)) {
@@ -47,13 +50,15 @@ pub fn open(cx: &mut App) {
 
 pub struct MocksView {
     dark: bool,
+    /// Where the board is scrolled to; another board starts at its top.
+    scroll: ScrollHandle,
 }
 
 impl MocksView {
     fn new(cx: &mut Context<Self>) -> Self {
         // The user's own theme back when the window goes.
         cx.on_release(|_, cx| jnana_ui::apply_theme_mode(AppPrefs::global(cx).prefs().theme, None, cx)).detach();
-        Self { dark: cx.theme().is_dark() }
+        Self { dark: cx.theme().is_dark(), scroll: ScrollHandle::new() }
     }
 
     fn set_dark(&mut self, dark: bool, window: &mut Window, cx: &mut Context<Self>) {
@@ -84,8 +89,9 @@ impl Render for MocksView {
                     .small()
                     .selected(i == selected)
                     .label(format!("{} · {}", b.phase, b.title))
-                    .on_click(cx.listener(move |_, _, _, cx| {
+                    .on_click(cx.listener(move |this, _, _, cx| {
                         cx.default_global::<Mocks>().board = Some(b.id);
+                        this.scroll.set_offset(point(px(0.), px(0.)));
                         cx.notify();
                     })),
             )
@@ -130,6 +136,17 @@ impl Render for MocksView {
             .bg(theme.background)
             .text_color(theme.foreground)
             .child(list)
-            .child(div().id("mocks-board").flex_1().h_full().overflow_scroll().p_4().children(detail))
+            // Boards are bigger than most screens: both bars always show, over
+            // the board's edge, so what is cut off can be seen and reached.
+            .child(
+                div()
+                    .relative()
+                    .flex_1()
+                    .min_w_0()
+                    .h_full()
+                    .child(div().id("mocks-board").size_full().overflow_scroll().track_scroll(&self.scroll).p_4().children(detail))
+                    .child(div().absolute().inset_0().child(Scrollbar::vertical(&self.scroll).id("mocks-down").mode(ScrollbarMode::Always)))
+                    .child(div().absolute().inset_0().child(Scrollbar::horizontal(&self.scroll).id("mocks-sideways").mode(ScrollbarMode::Always))),
+            )
     }
 }

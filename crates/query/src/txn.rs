@@ -132,6 +132,13 @@ pub struct OpenTxn<T: TxnView = TxnInfo> {
 /// An open transaction as the app shows it.
 pub type PendingCommit = OpenTxn<TxnInfo>;
 
+impl OpenTxn<TxnInfo> {
+    /// When the session opened it.
+    pub fn opened_at(&self) -> Instant {
+        self.info.opened_at
+    }
+}
+
 impl<T: TxnView> OpenTxn<T> {
     fn new(info: T, confirms: bool) -> Self {
         Self { info, confirms, tab: None, marks: Vec::new(), returned_rows: 0, writers: Vec::new() }

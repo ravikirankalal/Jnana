@@ -68,7 +68,7 @@ pub const TABS_REORDER: Board = Board {
     title: "Rearranging tabs: where a dragged tab will land",
     note: "A: an insertion line. B: the tabs open a gap. C: the tab under the pointer is highlighted and swaps. Each in six states: dragging, between two tabs, at the very end, first place after the scratch tab, over the scratch tab (refused), and a scrolling strip with the pointer on its edge.",
     entry_points: OPENS,
-    size: (960., 1700.),
+    size: (960., 1870.),
     root: "tabs-reorder",
     render: tabs_reorder,
 };

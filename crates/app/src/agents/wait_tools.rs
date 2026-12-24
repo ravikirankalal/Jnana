@@ -492,6 +492,10 @@ async fn end_empty(key: SessionKey, txn: jnana_db::TxnId, why: &str, rollback: b
 
 async fn wait_file_transaction(client: ClientId, args: &Value, reason: &str, wait: Duration, t: &Target, cx: &mut AsyncApp) -> Res {
     let file = super::file_tools::readable_file(client, args, t, cx)?;
+    // A table tab's edit transaction is the grid's to watch.
+    if let Some(answer) = super::table_tools::wait_end(client, &file, wait, cx).await {
+        return Ok(answer);
+    }
     // Its session now, else the one its last run used (a file tab may give
     // its session back once nothing is open): how the last one ended.
     let id = file.entity_id();
@@ -816,7 +820,7 @@ pub fn tool_list() -> Vec<Value> {
     vec![
         json!({
             "name": "wait_transaction",
-            "description": "Waits for the transaction your write left open in your terminal (or, with file, in that file tab's own session, as run_file left it) to end, when the user commits or rolls back in Jnana (the answer's transaction says waits_for_user, next: wait_transaction). Use it instead of asking the user whether they committed. Returns status committed, rolled_back, still_open (after wait_ms: call again to keep waiting), released (the user released the connection from you: the transaction stays open and is theirs) or no_transaction (with last: how the last one ended), the writes and rows changed, and ended_by: user, agent or jnana (it rolled back when the session ended). Writes Jnana couldn't count still count as open. async: true returns a request at once; collect it with wait.",
+            "description": "Waits for the transaction your write left open in your terminal (or, with file, in that file tab's own session, as run_file left it) to end, when the user commits or rolls back in Jnana (the answer's transaction says waits_for_user, next: wait_transaction). Use it instead of asking the user whether they committed. Returns status committed, rolled_back, still_open (after wait_ms: call again to keep waiting), released (the user released the connection from you: the transaction stays open and is theirs) or no_transaction (with last: how the last one ended), the writes and rows changed, and ended_by: user, agent or jnana (it rolled back when the session ended). Writes Jnana couldn't count still count as open. With file naming a table tab: status committed, rolled_back, unknown (the COMMIT's answer was lost: check the data), ended, pending or no_transaction, with last_end and tab_state. async: true returns a request at once; collect it with wait.",
             "inputSchema": { "type": "object", "properties": {
                 "terminal": terminal,
                 "file": { "description": "A file tab (its id, path or title, or handle like f7) whose transaction to wait for, instead of your terminal's." },

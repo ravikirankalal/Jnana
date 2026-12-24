@@ -118,6 +118,8 @@ impl QueryTab {
     /// nothing runs.
     pub fn end_wait(&mut self, cx: &mut Context<Self>) {
         if self.waiting.take().is_some() {
+            // The run an agent's call asked for went with it.
+            self.agent_table_run = None;
             cx.emit(QueryTabEvent::WaitingChanged);
             cx.notify();
         }
@@ -159,6 +161,8 @@ impl QueryTab {
         self.explain_run = None;
         self.end_wait(cx);
         if self.running.take().is_some() {
+            // A table query dropped here sends no more: edits go on.
+            self.results_ui.update(cx, |c, cx| c.read_done(cx));
             cx.emit(QueryTabEvent::RunningChanged);
             cx.notify();
         }

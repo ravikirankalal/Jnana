@@ -17,7 +17,7 @@ use super::file_ops::file_in;
 use super::{RUN_WAIT, begin_step, file_json, file_json_named, finish, jnana_names, name_of, names_json, readable_file, record_names, set_queries, show, tab_connection, written_names};
 use crate::agent_steps::AgentState;
 use crate::agents::errors::{AgentError, Code, bad_args, client_gone, err, still_opening, window_gone};
-use crate::agents::tools::{Res, own_terminal, sleep, str_arg};
+use crate::agents::tools::{Res, sleep, str_arg};
 use crate::agents::{ClientId, Hub, Target};
 
 /// 17l `open_file` with no path: a new untitled query tab on the agent's
@@ -38,6 +38,7 @@ fn open_untitled(client: ClientId, args: &Value, t: &Target, cx: &mut AsyncApp) 
         .update_window(t.window, |_, window, cx| ws.update(cx, |w, cx| w.open_agent_untitled(connection, &agent, window, cx)))
         .map_err(window_gone)?
         .ok_or_else(|| err(Code::Disconnected, "the tab didn't open (its connection is gone)"))?;
+    cx.update(|cx| note_agent_opened(file.entity_id(), cx));
     cx.update(|cx| crate::agents::claim_file(client, &file, cx))?;
     let title = cx.update(|cx| file.read(cx).title().to_string());
     let (step, ix) = begin_step(client, &file, &format!("Opened {title}"), &reason, "is working in this tab with you. Its edits are undone with ⌘Z.", AgentState::Idle, cx)?;
@@ -51,8 +52,8 @@ fn open_untitled(client: ClientId, args: &Value, t: &Target, cx: &mut AsyncApp) 
 }
 
 /// 17l `open_table`: the table's tab (as the sidebar opens it), held by the
-/// agent; table_query, table_read, table_mark and table_edit then work in
-/// it. Gate: the agent's access on the connection.
+/// agent; table_query, table_read and table_mark then work in it. Gate: the
+/// agent's access on the connection.
 pub(super) async fn open_table(client: ClientId, args: &Value, t: &Target, cx: &mut AsyncApp) -> Res {
     let table = str_arg(args, "table").map(str::trim).filter(|s| !s.is_empty()).ok_or_else(|| bad_args("table", "table is required: schema.name, or name"))?.to_string();
     let reason = str_arg(args, "reason").unwrap_or("").to_string();
@@ -89,10 +90,22 @@ pub(super) async fn open_table(client: ClientId, args: &Value, t: &Target, cx: &
     let table = format!("{schema}.{name}");
     let agent = cx.update(|cx| Hub::global(cx).read(cx).agent_label(client)).ok_or_else(client_gone)?;
     let ws = cx.update(|cx| t.startup.read(cx).workspace()).ok_or_else(still_opening)?;
-    let (file, _opened) = cx
-        .update_window(t.window, |_, window, cx| ws.update(cx, |w, cx| w.open_agent_table(connection, &schema, &name, &agent, window, cx)))
+    let note = cx.update(|cx| crate::agents::table_tools::run_note(client, args, cx));
+    let (file, opened_now) = cx
+        .update_window(t.window, |_, window, cx| {
+            let opened = ws.update(cx, |w, cx| w.open_agent_table(connection, &schema, &name, &agent, window, cx));
+            // Its first query is queued, not yet sent: the agent's in
+            // Activity.
+            if let (Some((file, _)), Some(note)) = (&opened, note) {
+                file.update(cx, |f, _| f.set_agent_table_run(note));
+            }
+            opened
+        })
         .map_err(window_gone)?
         .ok_or_else(|| err(Code::Disconnected, "the table's tab didn't open (its connection is gone)"))?;
+    if opened_now {
+        cx.update(|cx| note_agent_opened(file.entity_id(), cx));
+    }
     cx.update(|cx| crate::agents::claim_file(client, &file, cx))?;
     let (step, ix) = begin_step(client, &file, &format!("Opened {table}"), &reason, "is working in this table. You can filter, sort and edit too.", AgentState::Working(format!("Opening {table}")), cx)?;
     // Its rows show when the table query ends.
@@ -107,6 +120,7 @@ pub(super) async fn open_table(client: ClientId, args: &Value, t: &Target, cx: &
         sleep(cx, Duration::from_millis(50)).await;
     };
     finish(&file, ix, None, cx);
+    cx.update(|cx| file.update(cx, |f, _| f.end_agent_table_run()));
     let handle = cx.update(|cx| Hub::global(cx).update(cx, |h, _| h.handle(client, crate::agents::handles::Kind::File, file.entity_id().as_u64())));
     let mut out = json!({ "step": step, "handle": handle, "file": file.entity_id().as_u64() });
     match opened {
@@ -122,6 +136,7 @@ pub(super) async fn open_table(client: ClientId, args: &Value, t: &Target, cx: &
             out["message"] = json!("The table's tab is open; its rows haven't shown yet. table_read reads them.");
         }
     }
+    out["tab_state"] = cx.update(|cx| crate::agents::table_tools::state_json(client, &file, cx));
     Ok(out)
 }
 
@@ -201,8 +216,8 @@ pub(super) fn open_file(client: ClientId, args: &Value, t: &Target, cx: &mut Asy
     }
     let name = str_arg(args, "path").ok_or_else(|| bad_args("path", "\"path\" is required: a file name in the connection's Jnana folder, like fixes/orders.sql"))?.to_string();
     let reason = str_arg(args, "reason").unwrap_or("").to_string();
-    let terminal = cx.update(|cx| own_terminal(client, args, cx))?;
-    let connection: Uuid = cx.update(|cx| terminal.read(cx).connection());
+    // `connection`, else the agent's terminal's: named one is never ignored.
+    let (connection, _) = tab_connection(client, args, cx)?;
     // 14i: before anything is created there.
     cx.update(|cx| crate::agents::check_hold(client, connection, cx))?;
     let folder = cx.update(|cx| crate::scripts::jnana_folder(connection, cx));
@@ -247,6 +262,8 @@ pub(super) fn open_file(client: ClientId, args: &Value, t: &Target, cx: &mut Asy
     // The user had it open already: still the user's tab, the agent works in it.
     if open_before.contains(&file.entity_id()) {
         cx.update(|cx| note_user_opened(file.entity_id(), cx));
+    } else {
+        cx.update(|cx| note_agent_opened(file.entity_id(), cx));
     }
     cx.update(|cx| crate::agents::claim_file(client, &file, cx))?;
     let file_name = path.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_default();
@@ -269,19 +286,30 @@ pub(super) fn open_file(client: ClientId, args: &Value, t: &Target, cx: &mut Asy
     Ok(out)
 }
 
-/// Tabs the user (or Jnana) opened that an agent works in: list_tabs keeps
-/// saying who opened them.
+/// Tabs the user (or Jnana) opened that an agent works in, and tabs an agent
+/// opened: list_tabs keeps saying who opened each, also after a release and
+/// a reopen.
 #[derive(Default)]
-struct UserOpened(std::collections::HashSet<gpui_kit::EntityId>);
+struct UserOpened {
+    users: std::collections::HashSet<gpui_kit::EntityId>,
+    agents: std::collections::HashSet<gpui_kit::EntityId>,
+}
 impl gpui_kit::Global for UserOpened {}
 
 fn note_user_opened(id: gpui_kit::EntityId, cx: &mut gpui_kit::App) {
-    cx.default_global::<UserOpened>().0.insert(id);
+    let opened = cx.default_global::<UserOpened>();
+    if !opened.agents.contains(&id) {
+        opened.users.insert(id);
+    }
+}
+
+fn note_agent_opened(id: gpui_kit::EntityId, cx: &mut gpui_kit::App) {
+    cx.default_global::<UserOpened>().agents.insert(id);
 }
 
 /// Whether tab `id` was opened by the user (or Jnana), not by an agent.
 pub(in crate::agents) fn opened_by_user(id: gpui_kit::EntityId, cx: &gpui_kit::App) -> bool {
-    cx.try_global::<UserOpened>().is_some_and(|u| u.0.contains(&id))
+    cx.try_global::<UserOpened>().is_some_and(|u| u.users.contains(&id))
 }
 
 /// An open tab (a file, a scratch or a table tab) on a connection in agent

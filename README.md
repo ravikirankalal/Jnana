@@ -82,9 +82,9 @@ cargo run --release
 
 ## Highlights
 
-### Edit data, then review the exact SQL
+### Edit data, then Commit or Roll back
 
-Change cells, add or delete rows, then press Review. Jnana shows the statements it will run, in one transaction, with every value as a bind variable (`$1`, `?` or `:1`, as the engine expects). Apply runs exactly what you reviewed; if anything fails, the transaction rolls back and nothing changes. Copy it as literal SQL to paste elsewhere.
+Change a cell and the statement runs at once, in one transaction, with every value as a bind variable (`$1`, `?` or `:1`, as the engine expects). Nothing is written until you press Commit; Roll back puts the rows back. If any edit fails, the whole transaction rolls back and what you typed is kept, to run again or forget. Every statement is in Activity.
 
 <picture>
   <source media="(prefers-color-scheme: dark)" srcset="docs/screenshots/showcase/review-edits-dark.png">

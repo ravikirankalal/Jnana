@@ -65,8 +65,13 @@ impl QueryTab {
         if self.preconfirmed.as_ref().is_some_and(|(ix, _)| kind != RunKind::Numbered(*ix)) {
             self.preconfirmed = None;
         }
-        // Your own SQL ends edit mode; with pending changes the grid asks
-        // first, and runs this again once they are discarded.
+        // A table tab's rows are replaced by the run: open changes are kept
+        // (⌘0, Show table, Retry, an agent).
+        if kind == RunKind::Table && self.table.is_some() && !self.may_run_table(window, cx) {
+            return;
+        }
+        // Your own SQL ends edit mode; with open changes the grid asks
+        // first, and runs this again once they are ended.
         if kind != RunKind::Table {
             let tab = cx.entity().downgrade();
             let again = move |window: &mut Window, cx: &mut App| {
@@ -220,7 +225,8 @@ impl QueryTab {
         if kind == RunKind::Table {
             let Some(sql) = self.table.as_ref().map(|t| t.sql.to_string()) else { return };
             self.ran_range.clear(cx);
-            let req = self.run_request(cx);
+            let agent = self.take_table_run_agent();
+            let req = RunRequest { agent, ..self.run_request(cx) };
             self.launch(sql, 1, kind, None, connection, Some(lease), row_limit, req, window, cx);
             return;
         }
@@ -696,6 +702,10 @@ impl QueryTab {
         // A table query that failed or was cancelled was not run: Run says so.
         if failed && self.run_kind == Some(RunKind::Table) {
             self.results_ui.update(cx, |c, cx| c.table_run_failed(cx));
+        }
+        // The rows are in: a grid's open changes go to theirs.
+        if self.run_kind == Some(RunKind::Table) {
+            self.results_ui.update(cx, |c, cx| c.read_done(cx));
         }
         // Your run of one statement: its rows come forward, else Activity,
         // where the server's words are. Several brought Activity forward as

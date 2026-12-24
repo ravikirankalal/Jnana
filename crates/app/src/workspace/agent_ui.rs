@@ -19,6 +19,10 @@
 //! `LogState`; a run with a step waiting for the user never stays folded; its
 //! strip keeps showing every step's outcome).
 //!
+//! Board "agent-reasons": each of the agent's rows says the reason it gave,
+//! quoted (`AgentLine::reason`), or "No reason given"; a code run says its
+//! own once, at its head, and a step only what differs.
+//!
 //! Not here: the list's words and layout (`agent_log`), the record
 //! (`agent_steps`), the components (`jnana_ui::system`).
 
@@ -161,11 +165,46 @@ impl Workspace {
         cx.notify();
     }
 
+    /// Runs `open` (an agent bringing a tab forward, or opening one) without
+    /// taking the view or the keyboard from a user who is typing: the tab is
+    /// there in the bar with the agent's mark, and what they type in stays in
+    /// front with the keyboard.
+    pub(super) fn holding_view<R>(&mut self, window: &mut Window, cx: &mut Context<Self>, open: impl FnOnce(&mut Self, &mut Window, &mut Context<Self>) -> R) -> R {
+        if !crate::typing::user_typing(window, cx) {
+            return open(self, window, cx);
+        }
+        let connection = self.conns.active_id();
+        let other = self.conns.front_other();
+        let query = self.active_tab().cloned();
+        let focused = window.focused(cx);
+        let out = open(self, window, cx);
+        if let Some(connection) = connection {
+            self.conns.activate(connection);
+            match (other, &query) {
+                (Some(other), _) => {
+                    self.conns.set_other_front(connection, other);
+                }
+                (None, Some(query)) => {
+                    self.conns.show_query(query);
+                }
+                (None, None) => {}
+            }
+            self.point_at(connection, cx);
+        }
+        // Set before the next frame: the field never saw itself lose it.
+        if let Some(focused) = focused {
+            focused.focus(window, cx);
+        }
+        cx.notify();
+        out
+    }
+
     /// The tab an agent acts in comes to the front, every time: an agent
     /// never works in a tab the user can't see (the user's rule). Nothing
-    /// moves, and focus stays, when it is in front already.
+    /// moves, and focus stays, when it is in front already, or while the
+    /// user is typing elsewhere (it waits in the bar).
     pub(crate) fn show_agent_file(&mut self, tab: &Entity<jnana_query::QueryTab>, window: &mut Window, cx: &mut Context<Self>) {
-        if self.active_tab() == Some(tab) {
+        if self.active_tab() == Some(tab) || crate::typing::user_typing(window, cx) {
             return;
         }
         self.show_tab(tab.entity_id(), window, cx);
@@ -174,7 +213,7 @@ impl Workspace {
     /// The query tab showing `path` on `connection`, opening it (in front)
     /// when none does.
     pub(crate) fn open_agent_file(&mut self, connection: Uuid, path: &std::path::Path, window: &mut Window, cx: &mut Context<Self>) -> Option<Entity<jnana_query::QueryTab>> {
-        self.open_script(connection, path, window, cx);
+        self.holding_view(window, cx, |this, window, cx| this.open_script(connection, path, window, cx));
         self.conns.get(connection).and_then(|c| c.all().find(|q| crate::scripts::tab_file(q, cx).as_deref() == Some(path)).cloned())
     }
 
@@ -182,11 +221,13 @@ impl Workspace {
     /// `connection` (as ⌘T), held by `agent`, in front.
     pub(crate) fn open_agent_untitled(&mut self, connection: Uuid, agent: &str, window: &mut Window, cx: &mut Context<Self>) -> Option<Entity<jnana_query::QueryTab>> {
         jnana_connections::ConnectionRegistry::global(cx).read(cx).profile(connection)?;
-        self.open_conn_tab(connection, window, cx);
-        jnana_connections::ConnectionRegistry::global(cx).update(cx, |c, cx| c.set_active(connection, cx));
-        let tab = cx.new(|cx| jnana_query::QueryTab::new_agent_untitled(connection, agent, window, cx));
-        self.add_tab(connection, tab.clone(), window, cx);
-        Some(tab)
+        self.holding_view(window, cx, |this, window, cx| {
+            this.open_conn_tab(connection, window, cx);
+            jnana_connections::ConnectionRegistry::global(cx).update(cx, |c, cx| c.set_active(connection, cx));
+            let tab = cx.new(|cx| jnana_query::QueryTab::new_agent_untitled(connection, agent, window, cx));
+            this.add_tab(connection, tab.clone(), window, cx);
+            Some(tab)
+        })
     }
 
     /// 17l `open_table`: the table's tab on `connection` (one per table and
@@ -204,15 +245,17 @@ impl Workspace {
         jnana_connections::ConnectionRegistry::global(cx).read(cx).profile(connection)?;
         let target = jnana_query::TableTarget::new(schema.to_string(), name.to_string());
         let existing = self.conns.get(connection).and_then(|c| c.all().find(|q| q.read(cx).table_target() == Some(&target)).cloned());
-        if let Some(tab) = existing {
-            self.open_table_tab(connection, schema.to_string().into(), name.to_string().into(), window, cx);
-            return Some((tab, false));
-        }
-        self.open_conn_tab(connection, window, cx);
-        jnana_connections::ConnectionRegistry::global(cx).update(cx, |c, cx| c.set_active(connection, cx));
-        let tab = cx.new(|cx| jnana_query::QueryTab::new_agent_table(connection, target, agent, window, cx));
-        self.add_tab(connection, tab.clone(), window, cx);
-        Some((tab, true))
+        self.holding_view(window, cx, |this, window, cx| {
+            if let Some(tab) = existing {
+                this.open_table_tab(connection, schema.to_string().into(), name.to_string().into(), window, cx);
+                return Some((tab, false));
+            }
+            this.open_conn_tab(connection, window, cx);
+            jnana_connections::ConnectionRegistry::global(cx).update(cx, |c, cx| c.set_active(connection, cx));
+            let tab = cx.new(|cx| jnana_query::QueryTab::new_agent_table(connection, target, agent, window, cx));
+            this.add_tab(connection, tab.clone(), window, cx);
+            Some((tab, true))
+        })
     }
 
     /// Query tabs an allowed agent may use: every open one (board AN: no
@@ -224,6 +267,10 @@ impl Workspace {
     pub(crate) fn show_agent_tab(&mut self, tab: &Entity<TerminalTab>, window: &mut Window, cx: &mut Context<Self>) {
         let connection = tab.read(cx).connection();
         if self.conns.active_id() == Some(connection) && self.conns.front_other() == Some(tab.entity_id().as_u64()) {
+            return;
+        }
+        // Typing elsewhere: it waits in the bar.
+        if crate::typing::user_typing(window, cx) {
             return;
         }
         self.select_terminal(tab, window, cx);
@@ -719,7 +766,7 @@ impl Workspace {
         let name = jnana_connections::ConnectionRegistry::global(cx).read(cx).profile(connection).map(|p| p.display_name()).unwrap_or_default();
         let agent_name = super::agent_status_ui::connected_agent(connection, cx);
         let agent = agent_name.clone().unwrap_or_else(|| "Agent".to_string());
-        let ListView { lines, items, heads, extra, run_n, run_of: _, collapsed, strips, matched } = self.agent_list(connection, cx);
+        let ListView { lines, items, heads, extra, run_n, run_of, collapsed, strips, matched } = self.agent_list(connection, cx);
         let query = self.agent_filter_query(cx);
         let header = div().flex_none().child(self.render_agent_header(connection, &agent, (matched, lines.len()), cx));
 
@@ -781,7 +828,9 @@ impl Workspace {
                     let Some(line) = lines.iter().find(|l| l.ix == *ix) else { continue };
                     // In a run: its number there (QA P20-1, P20-4).
                     let run_step = in_run.then(|| run_n.get(ix).copied().or(line.step)).flatten();
-                    rows.push(self.render_row(connection, line, *in_run, run_step, top > 0 && !in_run, selected == Some(*ix), pieces.get(ix), cx));
+                    // Its run's reason, which the head says for all of them.
+                    let run = in_run.then(|| run_of.get(ix).and_then(|r| heads.get(r)).map_or("", |h| h.reason.as_str()));
+                    rows.push(self.render_row(connection, line, run, run_step, top > 0 && !in_run, selected == Some(*ix), pieces.get(ix), cx));
                     if !in_run {
                         top += 1;
                     }
@@ -860,7 +909,7 @@ impl Workspace {
     /// diffstat, why, Stop). A click selects it (nothing else moves); a
     /// double-click shows it in its terminal.
     #[allow(clippy::too_many_arguments)]
-    fn render_row(&self, connection: Uuid, line: &Line, in_run: bool, run_step: Option<u32>, hairline: bool, selected: bool, txn: Option<&Piece>, cx: &mut Context<Self>) -> AnyElement {
+    fn render_row(&self, connection: Uuid, line: &Line, run: Option<&str>, run_step: Option<u32>, hairline: bool, selected: bool, txn: Option<&Piece>, cx: &mut Context<Self>) -> AnyElement {
         let ix = line.ix;
         let id = format!("agent-entry-{ix}");
         let row = &line.row;
@@ -888,8 +937,23 @@ impl Workspace {
             al = al.selected();
         }
         // A step of a code run keeps the head's columns: no number, no mark.
-        if in_run {
+        if run.is_some() {
             al = al.step(run_step.or(line.step).unwrap_or(ix as u32));
+        }
+        // Board "agent-reasons": why, in the agent's words, on its own calls.
+        // A numbered step that gave none says so; a code run's step says only
+        // what its head doesn't.
+        if let Who::Agent(_) = &line.who {
+            let given = row.detail.reason.as_deref().unwrap_or_default();
+            match run {
+                Some(run) => {
+                    if let Some(own) = agent_log::step_reason(run, given) {
+                        al = al.reason(own.to_string());
+                    }
+                }
+                None if !given.is_empty() || line.step.is_some() => al = al.reason(given.to_string()),
+                None => {}
+            }
         }
         if let Some(ms) = &row.ms {
             al = al.run_time(ms.clone());
@@ -935,8 +999,15 @@ impl Workspace {
         if row.running_for.is_some_and(|d| d >= STOP_AFTER) && (selected || self.agent_log.hover_row == Some(ix)) {
             al = al.trailing(Button::new(format!("{id}-stop")).ghost().xsmall().label("Stop").on_click(cx.listener(move |this, _: &ClickEvent, _, cx| {
                 cx.stop_propagation();
-                if let Some(Target::Terminal(tab, Some(block))) = this.agent_target(connection, ix, cx) {
-                    tab.update(cx, |t, cx| t.cancel_block(block, cx));
+                match this.agent_target(connection, ix, cx) {
+                    Some(Target::Terminal(tab, Some(block))) => tab.update(cx, |t, cx| t.cancel_block(block, cx)),
+                    // A table tab's step: the same Stop as its strip's.
+                    Some(Target::File(id)) => {
+                        if let Some(tab) = this.all_query_tabs().into_iter().find(|t| t.entity_id() == id) {
+                            crate::agents::user_stop(&tab, cx);
+                        }
+                    }
+                    _ => {}
                 }
             })));
         }
@@ -1075,7 +1146,20 @@ impl Workspace {
                             .justify_center()
                             .child(Icon::new(AppIcon::CodeRun).size(rems(0.875)).text_color(Accent::CodeBlock.color(cx))),
                     )
-                    .child(div().flex_1().min_w_0().truncate().text_xs().font_weight(FontWeight::SEMIBOLD).child(reason))
+                    // Said once here for the run's steps, as `AgentRun`
+                    // says it: whole on hover, and its absence named.
+                    .child({
+                        let given = head.reason.trim().to_string();
+                        let line = div().id(format!("{id}-reason")).test_support().role(gpui_kit::Role::Label).flex_1().min_w_0().truncate().text_xs();
+                        if given.is_empty() {
+                            line.aria_label("No reason given").text_color(theme.muted_foreground).child("No reason given")
+                        } else {
+                            line.aria_label(format!("Reason: {given}")).font_weight(FontWeight::SEMIBOLD).child(given.clone()).tooltip(move |window, cx| {
+                                let whole = given.clone();
+                                gpui_kit::component::tooltip::Tooltip::element(move |_, _| div().max_w(rems(20.)).child(whole.clone())).build(window, cx)
+                            })
+                        }
+                    })
                     .child(div().flex_none().text_xs().text_color(theme.muted_foreground).child(head.started.format("%H:%M:%S").to_string()))
                     // The chevron ends the head, in the right-edge icon
                     // column: down while the steps show, right when folded.

@@ -1,0 +1,809 @@
+//! An agent in a table tab, through its tools: its edits under the
+//! terminal's rules, what it is told of the user's uncommitted changes, and
+//! whose its queries are in Activity. No database: the tab's runs
+//! are simulated, edits go to a stand-in, and every answer is also held to its
+//! tool's declared shape (`call_tool_for_test`).
+//!
+//! Run: `cargo test -p jnana --test app agent_tables::`.
+
+use std::cell::RefCell;
+use std::rc::Rc;
+use std::time::Duration;
+
+use crate::common::*;
+use gpui_kit::test::TestWindowExt as _;
+use gpui_kit::{Entity, Task, TestAppContext};
+use jnana_connections::ConnectionRegistry;
+use jnana_db::{Engine, Gated};
+use jnana_query::{QueryTab, StandInEdits};
+use serde_json::{Value, json};
+
+const AGENT: &str = "Claude Code";
+const COLUMNS: &[(&str, &str)] = &[("id", "int4"), ("name", "text")];
+const DATA: &[&[Option<&str>]] = &[&[Some("1"), Some("a")], &[Some("2"), Some("b")]];
+
+/// public.users open in a table tab with two rows, `id` the key, in edit mode
+/// with a stand-in for the session, and the test agent registered.
+fn setup(ui: &Ui, cx: &mut TestAppContext) -> (Entity<QueryTab>, StandInEdits) {
+    setup_on(ui, cx, profile().id)
+}
+
+/// [`setup`] on the saved connection `id`.
+fn setup_on(ui: &Ui, cx: &mut TestAppContext, id: uuid::Uuid) -> (Entity<QueryTab>, StandInEdits) {
+    cx.update(|cx| ConnectionRegistry::global(cx).update(cx, |r, cx| r.simulate_session(id, cx)));
+    let workspace = ui.workspace.clone();
+    ui.act(cx, move |window, cx| {
+        workspace.update(cx, |ws, cx| {
+            ws.handle_intent(&jnana_ui::intent::Intent::OpenTable { connection: id, schema: "public".into(), name: "users".into() }, window, cx);
+        });
+        // Before the tab's first query is sent.
+        let tab = workspace.read(cx).front_query().expect("the table tab");
+        tab.update(cx, |t, _| {
+            t.simulate(Rc::new(|script: &str, _, _| Some(Gated::Ran(rows(0, script, COLUMNS, DATA, false)))))
+        });
+    });
+    let tab = ui.front(cx);
+    // The tab's first load, as a server would answer it.
+    let loaded = tab.clone();
+    ui.act(cx, |window, cx| {
+        loaded.update(cx, |t, cx| t.replay_table_run(Engine::Postgres, rows(0, "SELECT * FROM public.users", COLUMNS, DATA, false), window, cx));
+    });
+    let controls = tab.read_with(cx, |t, _| t.results_controls().clone());
+    let db = StandInEdits::default();
+    let stand_in = db.clone();
+    ui.act(cx, |window, cx| {
+        controls.update(cx, |c, cx| {
+            c.set_edit_stand_in_for_test(&stand_in);
+            c.edit_for_test(vec!["id".into()], window, cx);
+        })
+    });
+    cx.update(|cx| {
+        jnana::agents::hold_for_test(AGENT, id, cx);
+        jnana::agents::register_name_for_test("RaviBot", cx);
+    });
+    cx.run_until_parked();
+    (tab, db)
+}
+
+fn start(ui: &Ui, cx: &mut TestAppContext, tab: &Entity<QueryTab>, tool: &str, mut args: Value) -> Task<Result<Value, Value>> {
+    args["file"] = json!(tab.entity_id().as_u64());
+    let (window, workspace) = (ui.window, ui.workspace.clone());
+    cx.update(|cx| jnana::agents::call_tool_for_test(window, workspace, tool, args, cx))
+}
+
+fn pump(ui: &Ui, cx: &mut TestAppContext, mut done: impl FnMut(&mut TestAppContext) -> bool) {
+    for _ in 0..600 {
+        if done(cx) {
+            return;
+        }
+        cx.executor().advance_clock(Duration::from_millis(100));
+        cx.run_until_parked();
+        ui.look(cx, |_, _| ());
+        std::thread::sleep(Duration::from_millis(5));
+    }
+    panic!("the call didn't get there");
+}
+
+fn finish(ui: &Ui, cx: &mut TestAppContext, task: Task<Result<Value, Value>>) -> Value {
+    let done: Rc<RefCell<Option<Value>>> = Rc::default();
+    let out = done.clone();
+    cx.update(|cx| {
+        cx.spawn(async move |_| {
+            let answer = task.await.unwrap_or_else(|refused| refused);
+            *out.borrow_mut() = Some(answer);
+        })
+        .detach()
+    });
+    pump(ui, cx, |_| done.borrow().is_some());
+    done.borrow_mut().take().expect("answered")
+}
+
+fn call(ui: &Ui, cx: &mut TestAppContext, tab: &Entity<QueryTab>, tool: &str, args: Value) -> Value {
+    let task = start(ui, cx, tab, tool, args);
+    finish(ui, cx, task)
+}
+
+fn set_name(value: &str) -> Value {
+    json!({ "cells": [{ "row": 0, "column": "name", "value": value }], "reason": "Fix the name" })
+}
+
+/// Starts an edit and waits for its write card.
+fn asked(ui: &Ui, cx: &mut TestAppContext, tab: &Entity<QueryTab>, value: &str) -> Task<Result<Value, Value>> {
+    let task = start(ui, cx, tab, "table_edit", set_name(value));
+    let controls = tab.read_with(cx, |t, _| t.results_controls().clone());
+    pump(ui, cx, |cx| controls.read_with(cx, |c, _| c.agent_asking()));
+    task
+}
+
+/// The terminal's rules in a table tab: nothing is sent before Allow; then it
+/// runs as the agent's, and the agent commits it with no card.
+#[gpui_kit::test]
+fn an_allowed_edit_runs_and_the_agent_commits_it(cx: &mut TestAppContext) {
+    let ui = boot(cx);
+    let (tab, db) = setup(&ui, cx);
+    call(&ui, cx, &tab, "table_read", json!({}));
+    let task = asked(&ui, cx, &tab, "x");
+    assert!(db.calls().is_empty(), "no transaction before Allow: {:?}", db.calls());
+    db.answer_row(&["1", "x"]);
+    ui.click(cx, "table-agent-card-allow");
+    let out = finish(&ui, cx, task);
+    assert_eq!((out["status"].as_str(), &out["changes"][0]["before"], &out["changes"][0]["after"]), (Some("ran"), &json!({ "name": "a" }), &json!({ "name": "x" })), "{out}");
+    let txn = &out["transaction"];
+    assert_eq!((&txn["status"], &txn["changes"], &txn["waits_for_user"], &txn["next"]), (&json!("open"), &json!({ "you": 1 }), &json!(false), &json!("table_commit")), "{out}");
+    let out = call(&ui, cx, &tab, "table_commit", json!({ "reason": "Keep it" }));
+    assert_eq!(out["status"], "committed", "{out}");
+    let calls = db.calls();
+    assert_eq!((calls.first().map(String::as_str), calls.last().map(String::as_str)), (Some("begin for RaviBot"), Some("commit for RaviBot")), "{calls:?}");
+}
+
+/// Deny runs nothing, and `table_review` says it is gone.
+#[gpui_kit::test]
+fn a_denied_edit_runs_nothing(cx: &mut TestAppContext) {
+    let ui = boot(cx);
+    let (tab, db) = setup(&ui, cx);
+    call(&ui, cx, &tab, "table_read", json!({}));
+    let task = asked(&ui, cx, &tab, "x");
+    ui.click(cx, "table-agent-card-deny");
+    let out = finish(&ui, cx, task);
+    assert_eq!(out["status"], "declined", "{out}");
+    let out = call(&ui, cx, &tab, "table_review", json!({}));
+    assert!(out["message"].as_str().is_some_and(|m| m.contains("no longer exists") && m.contains("Nothing was run")), "{out}");
+    assert!(db.calls().is_empty(), "{:?}", db.calls());
+}
+
+/// One card at a time, each its own call's: a second call waits in line, and
+/// the Allow given to its card runs it alone.
+#[gpui_kit::test]
+fn an_allow_runs_only_the_call_whose_card_it_was(cx: &mut TestAppContext) {
+    let ui = boot(cx);
+    let (tab, db) = setup(&ui, cx);
+    call(&ui, cx, &tab, "table_read", json!({}));
+    let first = asked(&ui, cx, &tab, "x");
+    let second = start(&ui, cx, &tab, "table_edit", set_name("y"));
+    ui.click(cx, "table-agent-card-deny");
+    let out = finish(&ui, cx, first);
+    assert_eq!(out["status"], "declined", "{out}");
+    let controls = tab.read_with(cx, |t, _| t.results_controls().clone());
+    pump(&ui, cx, |cx| controls.read_with(cx, |c, _| c.agent_asking()));
+    assert!(db.calls().is_empty(), "the second has had no Allow: {:?}", db.calls());
+    db.answer_row(&["1", "y"]);
+    ui.click(cx, "table-agent-card-allow");
+    let out = finish(&ui, cx, second);
+    assert_eq!((out["status"].as_str(), &out["changes"][0]["after"]), (Some("ran"), &json!({ "name": "y" })), "{out}");
+    assert_eq!(db.statements().len(), 1, "{:?}", db.statements());
+}
+
+/// The user types elsewhere after allowing: the write waits for them, sends
+/// nothing beside their change, and needs no second card.
+#[gpui_kit::test]
+fn an_allowed_write_waits_for_what_the_user_typed_since(cx: &mut TestAppContext) {
+    let ui = boot(cx);
+    let (tab, db) = setup(&ui, cx);
+    call(&ui, cx, &tab, "table_read", json!({}));
+    let task = asked(&ui, cx, &tab, "x");
+    let controls = tab.read_with(cx, |t, _| t.results_controls().clone());
+    // Before the call has looked at the answer.
+    ui.click(cx, "table-agent-card-allow");
+    ui.act(cx, |_, cx| controls.update(cx, |c, cx| c.set_cell_for_test(1, 1, "mine", cx)));
+    for _ in 0..5 {
+        cx.executor().advance_clock(Duration::from_millis(100));
+        cx.run_until_parked();
+    }
+    assert_eq!(db.statements().len(), 1, "only the user's: {:?}", db.statements());
+    assert_eq!(controls.read_with(cx, |c, _| c.uncommitted_changes()), (1, 0), "theirs ran and is not stopped");
+    db.answer_row(&["1", "x"]);
+    ui.act(cx, |_, cx| controls.update(cx, |c, cx| c.roll_back_edits(cx)));
+    let out = finish(&ui, cx, task);
+    assert_eq!(out["status"], "ran", "{out}");
+}
+
+/// What was typed and not yet taken is the user's, and is there before the
+/// agent's is made; and a change is its session's, whatever the names say.
+#[gpui_kit::test]
+fn a_typed_value_is_never_lost_and_ownership_is_the_session(cx: &mut TestAppContext) {
+    let ui = boot(cx);
+    let (tab, _db) = setup(&ui, cx);
+    let controls = tab.read_with(cx, |t, _| t.results_controls().clone());
+    let note = || jnana_db::AgentNote { name: "Claude Code".into(), ..Default::default() };
+    let cell = |row, value: &str| jnana_query::AgentEdit { cells: vec![jnana_query::AgentCell { row, column: "name".into(), value: Some(value.into()) }], ..Default::default() };
+    ui.act(cx, |window, cx| {
+        controls.update(cx, |c, cx| {
+            let plan = c.agent_plan_edit(&cell(0, "agent's"), "s1", cx).expect("planned");
+            // Typed in this same update: nothing has taken it yet.
+            c.set_cell_for_test(1, 1, "mine", cx);
+            let made = c.agent_run_edit(&plan, note(), "s1", window, cx);
+            assert_eq!(made, Err(jnana_query::AgentRunRefused::Wait));
+        })
+    });
+    cx.run_until_parked();
+    let changes = controls.read_with(cx, |c, cx| c.agent_pending_changes(cx));
+    assert_eq!(changes.iter().map(|c| (c.new.as_deref(), c.by.as_deref())).collect::<Vec<_>>(), [(Some("mine"), None)]);
+    ui.act(cx, |_, cx| controls.update(cx, |c, cx| c.roll_back_edits(cx)));
+    cx.run_until_parked();
+    ui.act(cx, |window, cx| {
+        controls.update(cx, |c, cx| {
+            let plan = c.agent_plan_edit(&cell(0, "one"), "s1", cx).expect("planned");
+            c.agent_run_edit(&plan, note(), "s1", window, cx).expect("made");
+        })
+    });
+    cx.run_until_parked();
+    ui.act(cx, |_, cx| {
+        controls.update(cx, |c, cx| {
+            assert!(c.agent_owns_all("s1") && !c.agent_owns_all("s2"));
+            assert!(!c.agent_end(true, note(), "s2", cx), "another session of the same name can't commit it");
+        })
+    });
+}
+
+/// While the user's changes are uncommitted an agent's write waits with no
+/// card, and it never ends their transaction. A change under it since it
+/// looked stops the call.
+#[gpui_kit::test]
+fn the_users_transaction_is_the_users(cx: &mut TestAppContext) {
+    let ui = boot(cx);
+    let (tab, db) = setup(&ui, cx);
+    call(&ui, cx, &tab, "table_read", json!({}));
+    let controls = tab.read_with(cx, |t, _| t.results_controls().clone());
+    ui.act(cx, |_, cx| controls.update(cx, |c, cx| c.set_cell_for_test(0, 1, "mine", cx)));
+    cx.run_until_parked();
+    let out = call(&ui, cx, &tab, "table_edit", set_name("theirs"));
+    assert_eq!(out["code"], "tab_changed", "the row changed since it looked: {out}");
+    let mut held = json!({ "cells": [{ "row": 1, "column": "name", "value": "y" }], "reason": "r", "wait_ms": 300 });
+    let out = call(&ui, cx, &tab, "table_edit", held.take());
+    assert_eq!(out["status"], "not_run", "{out}");
+    let out = call(&ui, cx, &tab, "table_commit", json!({ "reason": "r" }));
+    assert_eq!((out["status"].as_str(), out["waits_for_user"].as_bool()), (Some("not_run"), Some(true)), "{out}");
+    assert!(!db.calls().iter().any(|c| c.contains("commit") || c.contains("RaviBot")), "{:?}", db.calls());
+}
+
+/// The user's uncommitted changes are told truthfully, and a re-query keeps
+/// them.
+#[gpui_kit::test]
+fn the_users_uncommitted_changes_are_told(cx: &mut TestAppContext) {
+    let ui = boot(cx);
+    let (tab, _db) = setup(&ui, cx);
+    let controls = tab.read_with(cx, |t, _| t.results_controls().clone());
+    ui.act(cx, |_, cx| controls.update(cx, |c, cx| c.set_cell_for_test(0, 1, "mine", cx)));
+    cx.run_until_parked();
+    let read = call(&ui, cx, &tab, "table_read", json!({}));
+    assert_eq!(read["rows"], json!([["1", "mine"], ["2", "b"]]), "{read}");
+    assert_eq!(read["uncommitted_changes"].as_array().map(Vec::len), Some(1), "{read}");
+    assert_eq!(read["uncommitted_changes"][0]["by"], "user", "{read}");
+    assert_eq!(read["uncommitted_changes"][0]["state"], "ran", "{read}");
+    assert_eq!(read["uncommitted_changes"][0]["old"], "a", "{read}");
+    assert_eq!(read["tab_state"]["held_by"], "user", "{read}");
+    let out = call(&ui, cx, &tab, "table_query", json!({ "limit": 5 }));
+    assert_eq!((&out["code"], out["uncommitted_changes"].as_array().map(Vec::len)), (&Value::Null, Some(1)), "{out}");
+    assert_eq!((out["uncommitted_changes"][0]["by"].as_str(), out["uncommitted_changes"][0]["row"].as_u64()), (Some("user"), Some(0)), "{out}");
+}
+
+/// What the server returns from the next run of the table query on.
+fn returns(ui: &Ui, cx: &mut TestAppContext, tab: &Entity<QueryTab>, data: &'static [&'static [Option<&'static str>]]) {
+    ui.act(cx, |_, cx| tab.update(cx, |t, _| t.simulate(Rc::new(move |script: &str, _, _| Some(Gated::Ran(rows(0, script, COLUMNS, data, false)))))));
+}
+
+/// The user runs the table query again.
+fn run_again(ui: &Ui, cx: &mut TestAppContext, tab: &Entity<QueryTab>) {
+    ui.act(cx, |window, cx| tab.update(cx, |t, cx| t.run_table_query(window, cx)));
+    cx.run_until_parked();
+    ui.look(cx, |_, _| ());
+}
+
+/// Runs the agent's change of row `id=2` to "x" and leaves it uncommitted:
+/// the change's id.
+fn edited_second(ui: &Ui, cx: &mut TestAppContext, tab: &Entity<QueryTab>, db: &StandInEdits) -> Value {
+    let task = start(ui, cx, tab, "table_edit", json!({ "cells": [{ "key": { "id": "2" }, "column": "name", "value": "x" }], "reason": "r" }));
+    let controls = tab.read_with(cx, |t, _| t.results_controls().clone());
+    pump(ui, cx, |cx| controls.read_with(cx, |c, _| c.agent_asking()));
+    db.answer_row(&["2", "x"]);
+    ui.click(cx, "table-agent-card-allow");
+    let out = finish(ui, cx, task);
+    assert_eq!(out["status"], "ran", "{out}");
+    out["changes"][0]["id"].clone()
+}
+
+/// A query while an edit's statement is on its way waits for it, and answers
+/// with rows only once they are there.
+#[gpui_kit::test]
+fn a_query_waits_for_the_edits_statement(cx: &mut TestAppContext) {
+    let ui = boot(cx);
+    let (tab, db) = setup(&ui, cx);
+    let controls = tab.read_with(cx, |t, _| t.results_controls().clone());
+    db.hold();
+    ui.act(cx, |_, cx| controls.update(cx, |c, cx| c.set_cell_for_test(0, 1, "mine", cx)));
+    cx.run_until_parked();
+    let task = start(&ui, cx, &tab, "table_query", json!({ "limit": 5 }));
+    pump(&ui, cx, |cx| tab.read_with(cx, |t, cx| t.is_table_run_waiting(cx)));
+    db.release_all();
+    let out = finish(&ui, cx, task);
+    assert_eq!((&out["status"], out["shown"].as_u64()), (&Value::Null, Some(2)), "{out}");
+    assert_eq!(out["uncommitted_changes"].as_array().map(Vec::len), Some(1), "{out}");
+}
+
+/// Rows moved by a run between the card and the Allow: the row named by key
+/// is changed, and the answer tells its own values and its number now.
+#[gpui_kit::test]
+fn a_run_under_the_card_never_moves_the_change_to_another_row(cx: &mut TestAppContext) {
+    let ui = boot(cx);
+    let (tab, db) = setup(&ui, cx);
+    call(&ui, cx, &tab, "table_read", json!({}));
+    let task = start(&ui, cx, &tab, "table_edit", json!({ "cells": [{ "key": { "id": "2" }, "column": "name", "value": "x" }], "reason": "r" }));
+    let controls = tab.read_with(cx, |t, _| t.results_controls().clone());
+    pump(&ui, cx, |cx| controls.read_with(cx, |c, _| c.agent_asking()));
+    returns(&ui, cx, &tab, &[&[Some("2"), Some("b")], &[Some("1"), Some("a")]]);
+    run_again(&ui, cx, &tab);
+    db.answer_row(&["2", "x"]);
+    ui.click(cx, "table-agent-card-allow");
+    let out = finish(&ui, cx, task);
+    let change = &out["changes"][0];
+    assert_eq!((out["status"].as_str(), &change["key"], change["row"].as_u64()), (Some("ran"), &json!({ "id": "2" }), Some(0)), "{out}");
+    assert_eq!((&change["before"], &change["after"]), (&json!({ "name": "b" }), &json!({ "name": "x" })), "{out}");
+}
+
+/// What the card showed changed under it: the Allow runs nothing.
+#[gpui_kit::test]
+fn an_allow_never_covers_a_row_that_changed_under_the_card(cx: &mut TestAppContext) {
+    let ui = boot(cx);
+    let (tab, db) = setup(&ui, cx);
+    call(&ui, cx, &tab, "table_read", json!({}));
+    let task = start(&ui, cx, &tab, "table_edit", json!({ "cells": [{ "key": { "id": "2" }, "column": "name", "value": "x" }], "reason": "r" }));
+    let controls = tab.read_with(cx, |t, _| t.results_controls().clone());
+    pump(&ui, cx, |cx| controls.read_with(cx, |c, _| c.agent_asking()));
+    returns(&ui, cx, &tab, &[&[Some("1"), Some("a")], &[Some("2"), Some("theirs")]]);
+    run_again(&ui, cx, &tab);
+    ui.click(cx, "table-agent-card-allow");
+    let out = finish(&ui, cx, task);
+    assert_eq!(out["code"], "tab_changed", "{out}");
+    assert!(db.calls().is_empty(), "{:?}", db.calls());
+}
+
+/// A run of the query moves row numbers: a call by number is stopped, also
+/// after a later answer that gave no rows.
+#[gpui_kit::test]
+fn a_row_number_from_before_a_run_is_refused(cx: &mut TestAppContext) {
+    let ui = boot(cx);
+    let (tab, db) = setup(&ui, cx);
+    call(&ui, cx, &tab, "table_read", json!({}));
+    returns(&ui, cx, &tab, &[&[Some("2"), Some("b")], &[Some("1"), Some("a")]]);
+    run_again(&ui, cx, &tab);
+    call(&ui, cx, &tab, "table_mark", json!({ "rows": [] }));
+    let out = call(&ui, cx, &tab, "table_edit", set_name("x"));
+    assert_eq!(out["code"], "tab_changed", "{out}");
+    assert!(out.to_string().contains("ran again"), "{out}");
+    assert!(db.calls().is_empty(), "{:?}", db.calls());
+}
+
+/// A changed row the query no longer returns is told by its key, can't be
+/// named by it until shown, and is still the agent's to undo by id.
+#[gpui_kit::test]
+fn a_change_not_in_the_results_is_told_and_undone_by_id(cx: &mut TestAppContext) {
+    let ui = boot(cx);
+    let (tab, db) = setup(&ui, cx);
+    call(&ui, cx, &tab, "table_read", json!({}));
+    let id = edited_second(&ui, cx, &tab, &db);
+    returns(&ui, cx, &tab, &[&[Some("1"), Some("a")]]);
+    let out = call(&ui, cx, &tab, "table_query", json!({ "limit": 5 }));
+    let change = &out["uncommitted_changes"][0];
+    assert_eq!((&change["row"], &change["in_results"], &change["key"]), (&Value::Null, &json!(false), &json!({ "id": "2" })), "{out}");
+    assert_eq!(out["shown"].as_u64(), Some(1), "{out}");
+    let refused = call(&ui, cx, &tab, "table_edit", json!({ "cells": [{ "key": { "id": "2" }, "column": "name", "value": "y" }], "reason": "r" }));
+    assert_eq!(refused["code"], "bad_args", "{refused}");
+    let out = call(&ui, cx, &tab, "table_edit", json!({ "undo": [id.clone()], "reason": "r" }));
+    assert_eq!((out["status"].as_str(), &out["undid"]), (Some("ran"), &json!([id])), "{out}");
+}
+
+/// Point 3 and 5: more on the server is what the tab knows, and the queries
+/// an agent's call runs are the agent's in Activity.
+#[gpui_kit::test]
+fn an_agents_queries_are_its_own(cx: &mut TestAppContext) {
+    let ui = boot(cx);
+    let (tab, _db) = setup(&ui, cx);
+    let out = call(&ui, cx, &tab, "table_query", json!({ "limit": 2, "reason": "Two of them" }));
+    assert_eq!(out["more_on_server"], true, "the limit was reached: {out}");
+    let out = call(&ui, cx, &tab, "table_query", json!({ "limit": 10 }));
+    assert_eq!(out["more_on_server"], false, "{out}");
+    let agents = tab.read_with(cx, |t, _| t.table_run_agents().to_vec());
+    let last = agents.last().and_then(|a| a.as_ref()).expect("the agent's run");
+    assert_eq!(last.agent_name.as_deref(), Some("RaviBot"));
+}
+
+/// Points 8 and 9: with no terminal `open_table` asks for the connection
+/// rather than guessing one, and a missing table tab says how to open one.
+#[gpui_kit::test]
+fn a_refusal_says_how_to_go_on(cx: &mut TestAppContext) {
+    let ui = boot(cx);
+    let (tab, _db) = setup(&ui, cx);
+    let (window, workspace) = (ui.window, ui.workspace.clone());
+    let task = cx.update(|cx| jnana::agents::call_tool_for_test(window, workspace, "open_table", json!({ "table": "users", "reason": "look" }), cx));
+    let out = finish(&ui, cx, task);
+    assert!(out["message"].as_str().is_some_and(|m| m.contains("connection is required")), "{out}");
+    let (window, workspace) = (ui.window, ui.workspace.clone());
+    let task = cx.update(|cx| jnana::agents::call_tool_for_test(window, workspace, "table_read", json!({ "file": "no such tab" }), cx));
+    let out = finish(&ui, cx, task);
+    assert!(out.to_string().contains("open_table { table, connection }"), "{out}");
+    drop(tab);
+}
+
+/// Typing in a cell: an agent's terminal opens behind, and its card is
+/// answered by no key pressed in the grid.
+#[gpui_kit::test]
+fn a_cell_being_typed_in_keeps_the_keyboard(cx: &mut TestAppContext) {
+    let ui = boot(cx);
+    let (tab, _db) = setup(&ui, cx);
+    let controls = tab.read_with(cx, |t, _| t.results_controls().clone());
+    ui.act(cx, |window, cx| controls.update(cx, |c, cx| c.begin_typing_for_test(1, 1, window, cx)));
+    cx.run_until_parked();
+    ui.press(cx, "z");
+    let workspace = ui.workspace.clone();
+    let mut opened = None;
+    ui.act(cx, |window, cx| {
+        opened = workspace.update(cx, |w, cx| w.open_agent_terminal_for_test(profile().id, AGENT, true, window, cx));
+    });
+    cx.run_until_parked();
+    assert!(controls.read_with(cx, |c, cx| c.agent_user_typing(cx)), "the cell is still being typed in");
+    assert_eq!(ui.workspace.read_with(cx, |w, _| w.front_terminal()), None);
+    let terminal = opened.expect("the agent's terminal");
+    ui.act(cx, |window, cx| {
+        terminal.update(cx, |t, cx| {
+            t.ask_approval("delete from orders where id = 4", "void order 4", Some(1), jnana_terminal::ApprovalKind::Real { commits: false }, None, None, window, cx)
+                .expect("the card waits");
+        });
+    });
+    for key in ["enter", "secondary-enter"] {
+        ui.press(cx, key);
+        cx.run_until_parked();
+    }
+    assert!(terminal.read_with(cx, |t, _| t.card_waits() && t.approval_answer().is_none()), "a key in the grid answered the card");
+}
+
+/// Rows added and deleted are one call: one card, one action, the new row
+/// named "new…" with the server's key; a change that has run isn't undone by
+/// itself.
+#[gpui_kit::test]
+fn a_call_adds_and_deletes_rows_under_one_card(cx: &mut TestAppContext) {
+    let ui = boot(cx);
+    let (tab, db) = setup(&ui, cx);
+    call(&ui, cx, &tab, "table_read", json!({}));
+    let task = start(&ui, cx, &tab, "table_edit", json!({ "add": [{ "id": "3", "name": "c" }], "delete": [{ "key": { "id": "2" } }], "reason": "Replace a row" }));
+    let controls = tab.read_with(cx, |t, _| t.results_controls().clone());
+    pump(&ui, cx, |cx| controls.read_with(cx, |c, _| c.agent_asking()));
+    assert!(db.calls().is_empty(), "nothing before Allow: {:?}", db.calls());
+    ui.click(cx, "table-agent-card-allow");
+    let out = finish(&ui, cx, task);
+    assert_eq!(out["status"], "ran", "{out}");
+    let changes = out["changes"].as_array().expect("changes");
+    assert_eq!(changes.iter().map(|c| c["kind"].as_str()).collect::<Vec<_>>(), [Some("delete"), Some("insert")], "{out}");
+    assert_eq!(changes[0]["before"], json!({ "id": "2", "name": "b" }), "{out}");
+    assert!(changes[1]["added"].as_str().is_some_and(|n| n.starts_with("new")), "{out}");
+    assert_eq!(changes[0]["id"], changes[1]["id"], "one action: {out}");
+    // The agent takes its own change back, run as it has.
+    let id = changes[0]["id"].clone();
+    let out = call(&ui, cx, &tab, "table_edit", json!({ "undo": [id.clone()], "reason": "Take it back" }));
+    assert_eq!((out["status"].as_str(), &out["undid"]), (Some("ran"), &json!([id])), "{out}");
+    assert_eq!(out["transaction"], json!({ "open": false }), "{out}");
+}
+
+/// Once the user has a change of their own in the transaction it is theirs:
+/// the agent undoes and commits nothing in it.
+#[gpui_kit::test]
+fn an_agent_undoes_nothing_beside_the_users_changes(cx: &mut TestAppContext) {
+    let ui = boot(cx);
+    let (tab, db) = setup(&ui, cx);
+    call(&ui, cx, &tab, "table_read", json!({}));
+    let task = asked(&ui, cx, &tab, "x");
+    db.answer_row(&["1", "x"]);
+    ui.click(cx, "table-agent-card-allow");
+    let id = finish(&ui, cx, task)["changes"][0]["id"].clone();
+    let controls = tab.read_with(cx, |t, _| t.results_controls().clone());
+    ui.act(cx, |_, cx| controls.update(cx, |c, cx| c.set_cell_for_test(1, 1, "mine", cx)));
+    cx.run_until_parked();
+    let sent = db.calls().len();
+    call(&ui, cx, &tab, "table_read", json!({}));
+    let out = call(&ui, cx, &tab, "table_edit", json!({ "undo": [id], "reason": "r" }));
+    assert_eq!(out["status"], "not_run", "{out}");
+    let out = call(&ui, cx, &tab, "table_commit", json!({ "reason": "r" }));
+    assert_eq!((out["status"].as_str(), out["waits_for_user"].as_bool()), (Some("not_run"), Some(true)), "{out}");
+    assert_eq!(db.calls().len(), sent, "nothing more was sent: {:?}", db.calls());
+}
+
+/// One row that can't be changed refuses the whole call: nothing is set.
+#[gpui_kit::test]
+fn a_call_with_one_bad_change_makes_none(cx: &mut TestAppContext) {
+    let ui = boot(cx);
+    let (tab, db) = setup(&ui, cx);
+    call(&ui, cx, &tab, "table_read", json!({}));
+    let out = call(&ui, cx, &tab, "table_edit", json!({ "cells": [{ "row": 0, "column": "name", "value": "x" }], "delete": [0], "reason": "r" }));
+    assert_eq!(out["code"], "bad_args", "{out}");
+    let out = call(&ui, cx, &tab, "table_edit", json!({ "add": [{ "nope": "1" }], "reason": "r" }));
+    assert_eq!(out["code"], "bad_args", "{out}");
+    let controls = tab.read_with(cx, |t, _| t.results_controls().clone());
+    assert!(controls.read_with(cx, |c, cx| c.agent_pending_changes(cx).is_empty()) && db.calls().is_empty(), "{:?}", db.calls());
+}
+
+/// The user's Stop on the strip reaches the agent's edit whatever it waits
+/// for: its card, or the user's own Commit. Nothing is sent, and it is told.
+#[gpui_kit::test]
+fn the_users_stop_ends_a_waiting_edit(cx: &mut TestAppContext) {
+    let ui = boot(cx);
+    let (tab, db) = setup(&ui, cx);
+    call(&ui, cx, &tab, "table_read", json!({}));
+    let task = asked(&ui, cx, &tab, "x");
+    ui.click(cx, "query-agent-stop");
+    let out = finish(&ui, cx, task);
+    assert_eq!(out["status"], "declined", "{out}");
+    assert!(out["message"].as_str().is_some_and(|m| m.contains("the user chose Stop")), "{out}");
+    assert!(db.calls().is_empty(), "{:?}", db.calls());
+
+    let controls = tab.read_with(cx, |t, _| t.results_controls().clone());
+    ui.act(cx, |_, cx| controls.update(cx, |c, cx| c.set_cell_for_test(0, 1, "mine", cx)));
+    cx.run_until_parked();
+    call(&ui, cx, &tab, "table_read", json!({}));
+    let task = start(&ui, cx, &tab, "table_edit", json!({ "cells": [{ "row": 1, "column": "name", "value": "y" }], "reason": "r" }));
+    for _ in 0..3 {
+        cx.executor().advance_clock(Duration::from_millis(100));
+        cx.run_until_parked();
+    }
+    ui.look(cx, |window, _| assert_eq!(window.find("table-agent-held-0").label(), Some("RaviBot waits to edit 1 cell"), "the user sees what waits"));
+    ui.click(cx, "query-agent-stop");
+    let out = finish(&ui, cx, task);
+    assert_eq!(out["status"], "not_run", "{out}");
+    assert!(out["message"].as_str().is_some_and(|m| m.contains("the user chose Stop")), "{out}");
+    ui.look(cx, |window, _| assert!(window.try_find("table-agent-held-0").is_none(), "nothing waits any more"));
+}
+
+/// The user's Stop for a call whose action has run already leaves the user's
+/// own statement, on its way after it, alone.
+#[gpui_kit::test]
+fn the_users_stop_never_cancels_the_users_own_statement(cx: &mut TestAppContext) {
+    let ui = boot(cx);
+    let (tab, db) = setup(&ui, cx);
+    let controls = tab.read_with(cx, |t, _| t.results_controls().clone());
+    let note = || jnana_db::AgentNote { name: "Claude Code".into(), ..Default::default() };
+    let mut id = 0;
+    ui.act(cx, |window, cx| {
+        controls.update(cx, |c, cx| {
+            let cells = vec![jnana_query::AgentCell { row: 0, column: "name".into(), value: Some("agent's".into()) }];
+            let plan = c.agent_plan_edit(&jnana_query::AgentEdit { cells, ..Default::default() }, "s1", cx).expect("planned");
+            id = c.agent_run_edit(&plan, note(), "s1", window, cx).expect("made").expect("something to send").action;
+        })
+    });
+    cx.run_until_parked();
+    db.hold();
+    ui.act(cx, |_, cx| controls.update(cx, |c, cx| c.set_cell_for_test(1, 1, "mine", cx)));
+    cx.run_until_parked();
+    ui.act(cx, |_, cx| controls.update(cx, |c, cx| assert!(!c.agent_user_stop_action(id, "s1", cx), "it has run")));
+    cx.run_until_parked();
+    assert!(!db.calls().iter().any(|c| c.contains("stop") || c.contains("roll back")), "{:?}", db.calls());
+    db.release_all();
+    cx.run_until_parked();
+    let changes = controls.read_with(cx, |c, cx| c.agent_pending_changes(cx));
+    assert_eq!(changes.iter().map(|c| (c.new.as_deref(), c.state)).collect::<Vec<_>>(), [(Some("agent's"), jnana_query::PendingState::Ran), (Some("mine"), jnana_query::PendingState::Ran)]);
+}
+
+/// What an agent is told after a transaction ends and while the user types:
+/// how it ended and by whom, the committed rows still on show, and the cell
+/// being typed in. Its line stays over the grid and opens its step.
+#[gpui_kit::test]
+fn the_end_and_the_users_typing_are_told(cx: &mut TestAppContext) {
+    let ui = boot(cx);
+    let (tab, db) = setup(&ui, cx);
+    call(&ui, cx, &tab, "table_read", json!({}));
+    let task = asked(&ui, cx, &tab, "x");
+    db.answer_row(&["1", "x"]);
+    ui.click(cx, "table-agent-card-allow");
+    finish(&ui, cx, task);
+    call(&ui, cx, &tab, "table_commit", json!({ "reason": "Keep it" }));
+    let read = call(&ui, cx, &tab, "table_read", json!({}));
+    assert_eq!((read["last_end"]["end"].as_str(), read["last_end"]["by"].as_str(), read["last_end"]["rows"].as_u64()), (Some("committed"), Some("you"), Some(1)), "{read}");
+    assert_eq!(read["tab_state"]["committed_shown"], json!({ "changed": 1 }), "{read}");
+    ui.look(cx, |window, _| assert!(window.try_find("table-agent-line-1-open").is_some(), "the committed call's line stays"));
+
+    let controls = tab.read_with(cx, |t, _| t.results_controls().clone());
+    ui.act(cx, |window, cx| controls.update(cx, |c, cx| c.begin_typing_for_test(1, 1, window, cx)));
+    cx.run_until_parked();
+    let read = call(&ui, cx, &tab, "table_read", json!({}));
+    assert_eq!(read["tab_state"]["typing"], json!({ "key": { "id": "2" }, "column": "name" }), "{read}");
+}
+
+/// The words of every label drawn.
+fn said(window: &gpui_kit::Window) -> Vec<String> {
+    use gpui_kit::test::TestQueryExt as _;
+    window.find_all_by_role(gpui_kit::Role::Label).iter().filter_map(|e| e.value().map(str::to_string)).collect()
+}
+
+/// The strip says how many changed rows are the agent's, each row carries its
+/// mark, before and after Commit, and the line under the rows counts what was
+/// committed until the next edit.
+#[gpui_kit::test]
+fn an_agents_rows_are_marked_before_and_after_commit(cx: &mut TestAppContext) {
+    let ui = boot(cx);
+    let (tab, db) = setup(&ui, cx);
+    call(&ui, cx, &tab, "table_read", json!({}));
+    let task = start(&ui, cx, &tab, "table_edit", json!({ "cells": [{ "row": 0, "column": "name", "value": "x" }, { "row": 1, "column": "name", "value": "y" }], "reason": "r" }));
+    let controls = tab.read_with(cx, |t, _| t.results_controls().clone());
+    pump(&ui, cx, |cx| controls.read_with(cx, |c, _| c.agent_asking()));
+    ui.click(cx, "table-agent-card-allow");
+    let out = finish(&ui, cx, task);
+    assert_eq!(out["status"], "ran", "{out}");
+    ui.look(cx, |window, _| {
+        assert_eq!(window.find("edit-note").label(), Some("2 by RaviBot"));
+        assert_eq!(window.find("table-agent-line-1").label(), Some("RaviBot edited 2 cells"));
+        assert!(window.try_find("agent-row-0").is_some() && window.try_find("agent-row-1").is_some());
+    });
+    let out = call(&ui, cx, &tab, "table_commit", json!({ "reason": "Keep it" }));
+    assert_eq!(out["status"], "committed", "{out}");
+    assert_eq!(db.calls().last().map(String::as_str), Some("commit for RaviBot"), "{:?}", db.calls());
+    ui.look(cx, |window, _| {
+        assert!(window.try_find("agent-row-0").is_some() && window.try_find("agent-row-1").is_some(), "the marks stay after Commit");
+        assert_eq!(window.find("table-agent-line-1").label(), Some("RaviBot committed 2 cells"));
+        assert!(said(window).iter().any(|l| l.contains("2 rows committed")), "{:?}", said(window));
+    });
+    ui.act(cx, |_, cx| controls.update(cx, |c, cx| c.set_cell_for_test(0, 1, "mine", cx)));
+    cx.run_until_parked();
+    ui.look(cx, |window, _| assert!(!said(window).iter().any(|l| l.contains("rows committed")), "gone with the next edit"));
+}
+
+/// An agent's edit the server refuses: its line says it failed, the band gives
+/// the reason and the server's words, and both go with the next edit.
+#[gpui_kit::test]
+fn an_agents_failed_edit_is_seen(cx: &mut TestAppContext) {
+    let ui = boot(cx);
+    let (tab, db) = setup(&ui, cx);
+    call(&ui, cx, &tab, "table_read", json!({}));
+    db.fail_next("run", jnana_db::EditFailureKind::Refused, "ERROR: too long");
+    let task = asked(&ui, cx, &tab, "x");
+    ui.click(cx, "table-agent-card-allow");
+    let out = finish(&ui, cx, task);
+    assert_eq!(out["status"], "failed", "{out}");
+    ui.look(cx, |window, _| {
+        assert_eq!(window.find("table-agent-line-1").label(), Some("RaviBot’s edit failed; rolled back"));
+        assert_eq!(window.find("table-agent-failed-1-words").label(), Some("Row 1, name was refused. Nothing of yours was in the transaction."));
+        assert_eq!(window.find("table-agent-failed-1-detail").label(), Some("ERROR: too long"));
+    });
+    let controls = tab.read_with(cx, |t, _| t.results_controls().clone());
+    ui.act(cx, |_, cx| controls.update(cx, |c, cx| c.set_cell_for_test(1, 1, "mine", cx)));
+    cx.run_until_parked();
+    ui.look(cx, |window, _| assert!(window.try_find("table-agent-line-1").is_none() && window.try_find("table-agent-failed-1-words").is_none()));
+}
+
+/// An agent's refused edit takes its earlier one with it: the band says both.
+#[gpui_kit::test]
+fn an_agents_earlier_edit_is_told_gone_too(cx: &mut TestAppContext) {
+    let ui = boot(cx);
+    let (tab, db) = setup(&ui, cx);
+    call(&ui, cx, &tab, "table_read", json!({}));
+    edited_second(&ui, cx, &tab, &db);
+    db.fail_next("run", jnana_db::EditFailureKind::Refused, "ERROR: too long");
+    let task = asked(&ui, cx, &tab, "y");
+    ui.click(cx, "table-agent-card-allow");
+    let out = finish(&ui, cx, task);
+    assert_eq!(out["status"], "failed", "{out}");
+    ui.look(cx, |window, _| {
+        assert_eq!(
+            window.find("table-agent-failed-2-words").label(),
+            Some("Row 1, name was refused. Nothing of yours was in the transaction. RaviBot’s earlier edit rolled back with it.")
+        );
+    });
+}
+
+/// The user rolls back between two calls: the commit is stopped, and
+/// wait_transaction says who ended it, not the tab's session.
+#[gpui_kit::test]
+fn a_rollback_between_two_calls_is_told(cx: &mut TestAppContext) {
+    let ui = boot(cx);
+    let (tab, db) = setup(&ui, cx);
+    call(&ui, cx, &tab, "table_read", json!({}));
+    let task = asked(&ui, cx, &tab, "x");
+    db.answer_row(&["1", "x"]);
+    ui.click(cx, "table-agent-card-allow");
+    finish(&ui, cx, task);
+    let controls = tab.read_with(cx, |t, _| t.results_controls().clone());
+    ui.act(cx, |_, cx| controls.update(cx, |c, cx| c.roll_back_edits(cx)));
+    cx.run_until_parked();
+    let out = call(&ui, cx, &tab, "table_commit", json!({ "reason": "Keep it" }));
+    assert_eq!(out["code"], "tab_changed", "{out}");
+    let out = call(&ui, cx, &tab, "wait_transaction", json!({ "reason": "See how it ended" }));
+    assert_eq!((out["status"].as_str(), out["last_end"]["by"].as_str()), (Some("rolled_back"), Some("user")), "{out}");
+    assert!(!db.calls().iter().any(|c| c.contains("commit")), "{:?}", db.calls());
+}
+
+/// On a connection marked read only an agent's edit is refused, with no card.
+#[gpui_kit::test]
+fn a_read_only_connection_refuses_an_edit(cx: &mut TestAppContext) {
+    let ui = boot(cx);
+    let mut twin = profile().clone();
+    twin.id = uuid::Uuid::new_v4();
+    twin.name = "Shop read only".into();
+    twin.read_only = true;
+    let id = twin.id;
+    cx.update(|cx| jnana_connections::ProfileStore::global(cx).update(cx, |s, cx| s.save(twin, cx)));
+    cx.run_until_parked();
+    let (tab, db) = setup_on(&ui, cx, id);
+    let out = call(&ui, cx, &tab, "table_edit", set_name("x"));
+    assert_eq!(out["code"], "read_only", "{out}");
+    assert!(!tab.read_with(cx, |t, cx| t.results_controls().read(cx).agent_asking()) && db.calls().is_empty(), "{:?}", db.calls());
+}
+
+/// Always allow writes: the edit runs with no card, and says why.
+#[gpui_kit::test]
+fn an_always_allowed_edit_runs_with_no_card(cx: &mut TestAppContext) {
+    let ui = boot(cx);
+    let (tab, db) = setup(&ui, cx);
+    cx.update(|cx| jnana_ui::AppPrefs::update(cx, |p| p.agents.set_allowed(AGENT, jnana_db::AllowKind::Writes, true, "2026-12-23 10:00")));
+    call(&ui, cx, &tab, "table_read", json!({}));
+    db.answer_row(&["1", "x"]);
+    let out = call(&ui, cx, &tab, "table_edit", set_name("x"));
+    assert_eq!((out["status"].as_str(), out["by"].as_str()), (Some("ran"), Some("always_allow")), "{out}");
+    ui.look(cx, |window, _| assert!(window.try_find("table-agent-card-allow").is_none()));
+    cx.update(|cx| jnana_ui::AppPrefs::update(cx, |p| p.agents.set_allowed(AGENT, jnana_db::AllowKind::Writes, false, "")));
+}
+
+/// The idle limit rolls the agent's transaction back while its next card
+/// waits: the card goes, and nothing of it can run.
+#[gpui_kit::test]
+fn an_idle_rollback_takes_the_waiting_card_away(cx: &mut TestAppContext) {
+    let ui = boot(cx);
+    let (tab, db) = setup(&ui, cx);
+    call(&ui, cx, &tab, "table_read", json!({}));
+    let task = asked(&ui, cx, &tab, "x");
+    db.answer_row(&["1", "x"]);
+    ui.click(cx, "table-agent-card-allow");
+    finish(&ui, cx, task);
+    let task = asked(&ui, cx, &tab, "y");
+    let sent = db.calls().len();
+    let controls = tab.read_with(cx, |t, _| t.results_controls().clone());
+    ui.act(cx, |_, cx| controls.update(cx, |c, cx| c.idle_rollback_for_test(cx)));
+    let out = finish(&ui, cx, task);
+    assert_eq!(out["status"], "not_run", "{out}");
+    assert!(out["message"].as_str().is_some_and(|m| m.contains("rolled back while the card waited")), "{out}");
+    assert!(!controls.read_with(cx, |c, _| c.agent_asking()));
+    assert_eq!(db.calls().len(), sent, "{:?}", db.calls());
+}
+
+/// A connection another agent's session holds is its own: the refusal names it.
+#[gpui_kit::test]
+fn another_agents_connection_is_refused_by_name(cx: &mut TestAppContext) {
+    let ui = boot(cx);
+    let (tab, db) = setup(&ui, cx);
+    cx.update(|cx| jnana::agents::hold_by_another_for_test("OtherBot", profile().id, cx));
+    let out = call(&ui, cx, &tab, "table_edit", set_name("x"));
+    assert_eq!(out["code"], "connection_busy", "{out}");
+    assert!(out["message"].as_str().is_some_and(|m| m.contains("OtherBot")), "{out}");
+    assert!(db.calls().is_empty(), "{:?}", db.calls());
+}
+
+/// A code run whose `table_edit` waits on its card answers paused, saying so,
+/// and the strip of the user's tab, which this run is the first to work in,
+/// names the run and can stop it.
+#[gpui_kit::test]
+fn a_code_run_pauses_on_the_table_card(cx: &mut TestAppContext) {
+    let ui = boot(cx);
+    let (tab, db) = setup(&ui, cx);
+    let (window, workspace) = (ui.window, ui.workspace.clone());
+    let file = tab.entity_id().as_u64();
+    let code = format!(
+        "async () => {{ await jnana.table_read({{ file: {file} }}); return await jnana.table_edit({{ file: {file}, cells: [{{ row: 0, column: 'name', value: 'x' }}], reason: 'Fix the name' }}); }}"
+    );
+    let task = cx.update(|cx| jnana::agents::call_tool_for_test(window, workspace, "codemode", json!({ "code": code, "reason": "Fix the name", "wait_ms": 4000 }), cx));
+    let controls = tab.read_with(cx, |t, _| t.results_controls().clone());
+    // The code runs on a thread of its own, in real time.
+    pump(&ui, cx, |cx| controls.read_with(cx, |c, _| c.agent_asking()));
+    let out = finish(&ui, cx, task);
+    assert_eq!((out["status"].as_str(), out["pending"][0]["waits_for"].as_str()), (Some("paused"), Some("approval")), "{out}");
+    assert_eq!(out["pending"][0]["request"]["card"], "table_card", "{out}");
+    ui.look(cx, |window, _| assert!(window.try_find("query-agent-stop-run").is_some(), "the strip can stop the run"));
+    assert!(db.calls().is_empty(), "{:?}", db.calls());
+    let (window, workspace) = (ui.window, ui.workspace.clone());
+    let task = cx.update(|cx| jnana::agents::call_tool_for_test(window, workspace, "stop", json!({ "run": out["run"] }), cx));
+    finish(&ui, cx, task);
+}
+
+/// E7: an argument the tool doesn't take is named, and nothing runs.
+#[gpui_kit::test]
+fn an_unknown_argument_is_refused_by_name(cx: &mut TestAppContext) {
+    let ui = boot(cx);
+    let (tab, _db) = setup(&ui, cx);
+    let out = call(&ui, cx, &tab, "table_read", json!({ "where": "id = 1" }));
+    assert_eq!(out["code"], "bad_args", "{out}");
+    assert!(out["message"].as_str().is_some_and(|m| m.contains("table_read has no argument \"where\"")), "{out}");
+}

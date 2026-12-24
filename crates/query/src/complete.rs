@@ -1149,6 +1149,7 @@ mod tests {
             foreign_key: false,
             default: None,
             bind_type: None,
+            generated: false,
         };
         let tables: &[(&str, &[&str])] = &[
             ("customers", &["id", "email", "country"]),

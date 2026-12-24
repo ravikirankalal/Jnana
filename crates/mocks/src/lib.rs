@@ -27,15 +27,19 @@ use gpui_kit::component::ActiveTheme as _;
 use gpui_kit::{AnyElement, App, InteractiveElement as _, IntoElement, ParentElement as _, Styled as _, Window, div, px};
 
 pub mod agent_kinds;
+pub mod agent_reasons;
 pub mod app_update;
 pub mod bands_notes_segments;
 pub mod bar_buttons;
+pub mod cell_editing;
 pub mod chips_facts_headings;
 pub mod commit_extend;
 pub mod compact_rows;
 pub mod crash_reports;
 pub mod dialog_fields_pages;
 pub mod dots_adoption;
+pub mod edit_edges;
+pub mod edit_flow;
 pub mod error_note;
 pub mod identity_colors;
 pub mod example;
@@ -50,6 +54,7 @@ pub mod result_activity;
 pub mod result_collapse;
 pub mod result_tabs;
 pub mod rows_headers;
+pub mod saved_rows;
 pub mod running_mark;
 pub mod statement_unit;
 pub mod table_query_bar;
@@ -101,7 +106,7 @@ pub struct Board {
 
 /// Every board, in review order.
 pub fn boards() -> &'static [Board] {
-    &[example::SESSIONS, q23::RESULTS_CLOSED, q23::ACTIVITY_OPEN, q23::RUN_FAILED, q23::AGENT_IN_FILE, q23::AGENT_RELEASED, q23::NOT_SENT, q23::STOPPED_AT_CONFIRMATION, q23::TRANSACTION_NEWS, q23::TRANSACTION_NEWS_UNCOUNTED, q23::TRANSACTION_UNKNOWN, q23::MOVE_TO, agent_kinds::LIST, agent_kinds::RUN, agent_kinds::KEY, marks::MARKS, rows_headers::ROWS_HEADERS, bands_notes_segments::BANDS_NOTES_SEGMENTS, list_rows_meta::LIST_ROWS_META, menu_rows_scan::MENU_ROWS_SCAN, toolbar_buttons::TOOLBAR_BUTTONS, toolbar_buttons_more::TOOLBAR_BUTTONS_MORE, bar_buttons::BAR_BUTTONS, error_note::ERROR_NOTE, dots_adoption::DOTS_ADOPTION,chips_facts_headings::CHIPS_FACTS_HEADINGS, dialog_fields_pages::DIALOG_FIELDS_PAGES, terminal_line::LINE, terminal_line::NARROW, terminal_fonts::FONTS, connections_rows::ROWS, terminal_result_grid::GRID, terminal_zero_row::ZERO_ROW,identity_colors::IDENTITY_COLORS, tabs_overflow::TABS_OVERFLOW, tabs_reorder::TABS_REORDER, app_update::APP_UPDATE, crash_reports::CRASH_REPORTS, rail_mark::RAIL_MARK, light_theme::LIGHT_THEME,running_mark::RUNNING_MARK,update_progress::UPDATE_PROGRESS,result_activity::RESULT_ACTIVITY, result_tabs::RESULT_TABS, result_collapse::RESULT_COLLAPSE, menu_bar::MENU_BAR, compact_rows::COMPACT_ROWS, commit_extend::COMMIT_EXTEND, table_query_bar::TABLE_QUERY_BAR, statement_unit::STATEMENT_UNIT]
+    &[example::SESSIONS, q23::RESULTS_CLOSED, q23::ACTIVITY_OPEN, q23::RUN_FAILED, q23::AGENT_IN_FILE, q23::AGENT_RELEASED, q23::NOT_SENT, q23::STOPPED_AT_CONFIRMATION, q23::TRANSACTION_NEWS, q23::TRANSACTION_NEWS_UNCOUNTED, q23::TRANSACTION_UNKNOWN, q23::MOVE_TO, agent_kinds::LIST, agent_kinds::RUN, agent_kinds::KEY, marks::MARKS, rows_headers::ROWS_HEADERS, bands_notes_segments::BANDS_NOTES_SEGMENTS, list_rows_meta::LIST_ROWS_META, menu_rows_scan::MENU_ROWS_SCAN, toolbar_buttons::TOOLBAR_BUTTONS, toolbar_buttons_more::TOOLBAR_BUTTONS_MORE, bar_buttons::BAR_BUTTONS, error_note::ERROR_NOTE, dots_adoption::DOTS_ADOPTION,chips_facts_headings::CHIPS_FACTS_HEADINGS, dialog_fields_pages::DIALOG_FIELDS_PAGES, terminal_line::LINE, terminal_line::NARROW, terminal_fonts::FONTS, connections_rows::ROWS, terminal_result_grid::GRID, terminal_zero_row::ZERO_ROW,identity_colors::IDENTITY_COLORS, tabs_overflow::TABS_OVERFLOW, tabs_reorder::TABS_REORDER, app_update::APP_UPDATE, crash_reports::CRASH_REPORTS, rail_mark::RAIL_MARK, light_theme::LIGHT_THEME,running_mark::RUNNING_MARK,update_progress::UPDATE_PROGRESS,result_activity::RESULT_ACTIVITY, result_tabs::RESULT_TABS, result_collapse::RESULT_COLLAPSE, menu_bar::MENU_BAR, compact_rows::COMPACT_ROWS, commit_extend::COMMIT_EXTEND, table_query_bar::TABLE_QUERY_BAR, statement_unit::STATEMENT_UNIT, saved_rows::SAVED_ROWS, edit_flow::EDIT_FLOW, edit_edges::EDIT_EDGES, cell_editing::CELL_EDITING, agent_reasons::AGENT_REASONS]
 }
 
 /// The board by its id.
@@ -141,6 +146,39 @@ mod tests {
         }
     }
 
+    /// With accessibility on, gpui panics on two elements of one id under one
+    /// parent. A headless window can't turn it on (the test platform takes no
+    /// activation callback), so this looks for the same clash in what the
+    /// frame painted: every `Label` records its text under its path of ids, so
+    /// two texts on one path are two nodes of one id. It sees labels only, the
+    /// kind that has clashed (one helper line drawing many); two buttons or
+    /// marks given one id by hand are still found only by running with
+    /// accessibility on. Returns how many texts it saw (none on the boards of
+    /// the terminal's own line, which paints its text itself).
+    fn ids_are_unique(board: &Board, window: &Window, faults: &mut Vec<String>) -> usize {
+        let texts = gpui_kit::base::test_support::texts(window);
+        let mut seen = std::collections::HashMap::new();
+        for text in &texts {
+            if let Some(first) = seen.insert(text.path().to_vec(), text.text().to_string()) {
+                faults.push(format!("{}: one id for two labels, {first:?} and {:?}, at {:?}", board.id, text.text(), text.path()));
+            }
+        }
+        texts.len()
+    }
+
+    /// The frame clips what is past `Board::size`: the board as a whole fits
+    /// it. Text alone is not asked: a list that scrolls holds some below.
+    fn fits_its_size(board: &Board, window: &Window, faults: &mut Vec<String>) {
+        use gpui_kit::test::TestWindowExt as _;
+        let (w, h) = board.size;
+        for root in window.find_all(board.root) {
+            let at = root.bounds();
+            if at.bottom() > px(h + 0.5) || at.right() > px(w + 0.5) {
+                faults.push(format!("{}: the content ends at {:?} x {:?}, the board at {w} x {h}", board.id, at.right(), at.bottom()));
+            }
+        }
+    }
+
     /// Every board draws without a panic, dark and light, in a headless
     /// test window: no GPU, no PNG (the PNGs are rendered only when asked
     /// for, by `tests/boards.rs`). A few frames, as the renderer draws them:
@@ -170,6 +208,8 @@ mod tests {
             jnana_ui::init(cx);
             cx.set_reduce_motion(true);
         });
+        let mut faults: Vec<String> = Vec::new();
+        let mut texts = 0;
         for board in boards() {
             for theme in [ThemeMode::Dark, ThemeMode::Light] {
                 cx.update(|cx| Theme::change(theme, None, cx));
@@ -189,8 +229,21 @@ mod tests {
                     .unwrap_or_else(|e| panic!("{}: draw: {e:#}", board.id));
                     cx.run_until_parked();
                 }
+                cx.update_window(window, |_, window, cx| {
+                    use gpui_kit::test::TestWindowExt as _;
+                    window.render_frame(cx);
+                    // The same in both themes: told once.
+                    if theme == ThemeMode::Dark {
+                        texts += ids_are_unique(board, window, &mut faults);
+                        fits_its_size(board, window, &mut faults);
+                    }
+                })
+                .unwrap_or_else(|e| panic!("{}: check: {e:#}", board.id));
                 cx.update_window(window, |_, window, _| window.remove_window()).ok();
             }
         }
+        assert!(texts > boards().len(), "labels record their text, or the ids weren't checked: {texts}");
+        // Every fault of every board in one run.
+        assert!(faults.is_empty(), "{} faults:\n{}", faults.len(), faults.join("\n"));
     }
 }

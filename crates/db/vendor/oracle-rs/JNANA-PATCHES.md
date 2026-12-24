@@ -252,3 +252,13 @@ Patches 9 to 11 were found against Oracle Database 19c Enterprise Edition
     sweep, `live_cancel_mid_stream`). The fetch now runs the reset
     handshake on a MARKER (first packet or a continuation), closes the
     cursor and returns the error (ORA-01013).
+30. **A cut exchange ends the connection** (`Call`, `Connection::call`,
+    `ConnectionInner::cut` and `unanswered`; used by every call that sends
+    a request). Nothing in a response says which request it answers. A call
+    dropped while its answer was still to come (or ended by an error
+    part-way through it) left that answer in the socket, and every later
+    call read the one before its own: a SELECT after a dropped UPDATE and
+    its ROLLBACK came back as "0 rows affected". A call that ends without
+    rows or the server's own error now closes the connection (the socket
+    shut down, `is_closed()` true), and the server rolls its transaction
+    back. No round trip is added.

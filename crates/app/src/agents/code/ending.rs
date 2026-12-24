@@ -51,8 +51,72 @@ pub fn stop_run(id: CodeRunId, by: StoppedBy, cx: &mut App) {
         Some(())
     });
     if stop.is_some() {
+        // What has already gone to a server, noted before the stop reaches
+        // it: the answers say what happened to it, never that nothing ran.
+        let run = id.to_string();
+        CodeRuns::global(cx).update(cx, |r, cx| {
+            if let Some(r) = r.get_mut(id) {
+                r.handed_over = r
+                    .terminals
+                    .iter()
+                    .filter_map(|w| Some((w.clone(), w.upgrade()?.read(cx).sent_of_run(&run)?)))
+                    .collect();
+            }
+        });
         end_in_tabs(id, true, Some(by), cx);
     }
+}
+
+/// What became of each statement already sent when the run was stopped:
+/// ran, cancelled by the server, failed, or not known yet.
+pub(super) fn handed_over_json(id: CodeRunId, cx: &App) -> Vec<Value> {
+    let Some(runs) = CodeRuns::try_global(cx) else { return Vec::new() };
+    let Some(run) = runs.read(cx).get(id) else { return Vec::new() };
+    run.handed_over
+        .iter()
+        .filter_map(|(tab, block)| {
+            let tab = tab.upgrade()?;
+            let t = tab.read(cx);
+            let b = t.block_by_id(*block)?;
+            let outcome = match b.mark {
+                _ if t.outcome_unknown(*block) => "not known",
+                jnana_terminal::Mark::Running => "not known yet",
+                jnana_terminal::Mark::Ok => "ran",
+                jnana_terminal::Mark::Cancelled => "cancelled by the server",
+                jnana_terminal::Mark::Refused => "not sent",
+                jnana_terminal::Mark::Error => "failed",
+            };
+            Some(json!({ "terminal": t.title().to_string(), "block": block, "outcome": outcome, "rows_changed": b.rows_changed() }))
+        })
+        .collect()
+}
+
+/// A stopped run's answer brought up to date once the servers have answered
+/// its cancels: what was handed over, and the transaction left open.
+pub(super) fn say_after_stop(answer: &mut Value, id: CodeRunId, cx: &App) {
+    let handed = handed_over_json(id, cx);
+    if !handed.is_empty() {
+        answer["handed_over"] = json!(handed);
+    }
+    let open = open_transactions(id, cx);
+    let left = !open.is_empty();
+    if let Some(o) = answer.as_object_mut() {
+        o.remove("transaction");
+        o.remove("transactions");
+    }
+    with_transactions(answer, open);
+    if left
+        && let Some(message) = answer.get("message").and_then(Value::as_str)
+        && !message.contains("transaction")
+    {
+        let message = format!("{message}. A transaction is still open and nothing in it is saved: see transaction; COMMIT or ROLLBACK ends it.");
+        answer["message"] = json!(message);
+    }
+}
+
+/// Whether a statement handed over before the stop has still to end.
+pub(super) fn handed_over_running(id: CodeRunId, cx: &App) -> bool {
+    handed_over_json(id, cx).iter().any(|h| h["outcome"] == "not known yet")
 }
 
 /// Who cancelled a statement the run's end cut off, in the run's own `by`
@@ -186,6 +250,10 @@ pub(super) fn finish(id: CodeRunId, f: Finished, _t: &Target, cx: &mut App) {
     // A transaction the run left open is said, as on `run` (ending the run
     // never commits or rolls back by itself).
     with_transactions(&mut answer, open_transactions(id, cx));
+    let handed = handed_over_json(id, cx);
+    if !handed.is_empty() {
+        answer["handed_over"] = json!(handed);
+    }
     let at = Local::now();
     // QA run 24: the code returned while a statement it started in a file
     // tab still runs (run_file answered `running`). The code finished; the
@@ -432,7 +500,12 @@ pub(super) fn ended(run: &Run, f: &Finished, connected: bool) -> (Value, Option<
             let mut not_run = Vec::new();
             match during {
                 Some(d) => {
-                    not_run.push(json!(format!("Step {} ({}) was cancelled; nothing of it ran unless its block says so.", d.step, d.tool)));
+                    // Never "nothing ran" of a statement already sent.
+                    if run.handed_over.is_empty() {
+                        not_run.push(json!(format!("Step {} ({}) was cancelled; nothing of it ran unless its block says so.", d.step, d.tool)));
+                    } else {
+                        answer.insert("message".into(), json!(format!("{said}. Step {} had already sent its statement to the server: see handed_over.", d.step)));
+                    }
                     not_run.push(json!(after(d.step as usize)));
                 }
                 None => not_run.push(json!(after(last))),

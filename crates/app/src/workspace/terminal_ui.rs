@@ -151,6 +151,21 @@ impl Workspace {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) -> Option<Entity<TerminalTab>> {
+        // Never in front of a user who is typing, asked for or not.
+        let focus = focus && !crate::typing::user_typing(window, cx);
+        self.holding_view(window, cx, |this, window, cx| this.add_agent_terminal(connection, agent, identity, focus, window, cx))
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    fn add_agent_terminal(
+        &mut self,
+        connection: Uuid,
+        agent: jnana_db::AgentSession,
+        identity: Option<jnana_terminal::AgentIdentity>,
+        focus: bool,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> Option<Entity<TerminalTab>> {
         ConnectionRegistry::global(cx).read(cx).profile(connection)?;
         // QA Run 11b: an agent never moves the user's view: its terminal
         // opens behind, the front connection and tab stay, unless the call

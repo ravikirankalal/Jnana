@@ -24,7 +24,8 @@ use crate::agents::tools::sleep;
 /// the tab shows it. `confirm`: the statement waits behind the tab's own
 /// confirmation; while it is open the window is blocked (the request says
 /// needs_user), and the user's answer is `asked`.
-async fn run_once(file: &Entity<QueryTab>, which: Which, reason: &str, confirm: Option<Registered>, wait: Duration, window: gpui_kit::AnyWindowHandle, cx: &mut AsyncApp) -> Result<FileRun, AgentError> {
+#[allow(clippy::too_many_arguments)]
+async fn run_once(file: &Entity<QueryTab>, which: Which, reason: &str, confirm: Option<Registered>, wait: Duration, halted: &dyn Fn(&gpui_kit::App) -> Option<&'static str>, window: gpui_kit::AnyWindowHandle, cx: &mut AsyncApp) -> Result<FileRun, AgentError> {
     // A run that starts and ends between two looks is still seen.
     let seen = std::rc::Rc::new(std::cell::Cell::new(false));
     let _seen = {
@@ -37,19 +38,28 @@ async fn run_once(file: &Entity<QueryTab>, which: Which, reason: &str, confirm: 
             })
         })
     };
-    cx.update_window(window, |_, window, cx| {
-        file.update(cx, |f, cx| {
-            // History keeps the agent's reason with the run's name ("Why").
-            f.set_next_run_reason(Some(reason.to_string()));
-            match which.clone() {
-                Which::Script => f.run_script(window, cx),
-                Which::One(n) => f.run_statement_number(n, window, cx),
-                Which::Range(a, b) => f.run_statements(a..=b, window, cx),
-                Which::Answered(n, reasons) => f.run_statement_confirmed(n, reasons, window, cx),
+    let kept = cx
+        .update_window(window, |_, window, cx| {
+            // The last thing before the run, with nothing awaited between.
+            if let Some(why) = halted(cx) {
+                return Some(why);
             }
+            file.update(cx, |f, cx| {
+                // History keeps the agent's reason with the run's name ("Why").
+                f.set_next_run_reason(Some(reason.to_string()));
+                match which.clone() {
+                    Which::Script => f.run_script(window, cx),
+                    Which::One(n) => f.run_statement_number(n, window, cx),
+                    Which::Range(a, b) => f.run_statements(a..=b, window, cx),
+                    Which::Answered(n, reasons) => f.run_statement_confirmed(n, reasons, window, cx),
+                }
+            });
+            None
         })
-    })
-    .map_err(window_gone)?;
+        .map_err(window_gone)?;
+    if let Some(why) = kept {
+        return Ok(FileRun { halted: Some(why), ..FileRun::default() });
+    }
     let mut begun = Instant::now();
     let mut asked = None;
     // A run clears the tab's Messages when it starts, so the count before
@@ -200,6 +210,7 @@ async fn run_once(file: &Entity<QueryTab>, which: Which, reason: &str, confirm: 
             timed_out,
             waiting_for_connection: timed_out && waiting,
             stopped_waiting,
+            halted: None,
             ran: if none { Vec::new() } else { ran },
             shown_ix,
             result: if none { None } else { result },
@@ -262,6 +273,7 @@ pub(super) async fn run_segments(
     name: &str,
     reason: &str,
     wait: Duration,
+    halted: &dyn Fn(&gpui_kit::App) -> Option<&'static str>,
     window: gpui_kit::AnyWindowHandle,
     cx: &mut AsyncApp,
 ) -> Result<FileRun, AgentError> {
@@ -289,7 +301,13 @@ pub(super) async fn run_segments(
             Which::One(n) | Which::Answered(n, _) => *n,
             Which::Range(_, b) => *b,
         };
-        let one = run_once(file, which, reason, confirm, wait, window, cx).await?;
+        let one = run_once(file, which, reason, confirm, wait, halted, window, cx).await?;
+        if one.halted.is_some() {
+            // A stop came before this part: it and all after it stay here.
+            all.halted = one.halted;
+            all.unsent = Some(start);
+            break;
+        }
         if one.waiting_for_connection {
             // Nothing of this part started: it waits for the connection, and
             // nothing after it is sent behind it (stopped below, like any

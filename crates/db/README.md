@@ -103,6 +103,13 @@ directory 0700. A missing file loads as empty or defaults; a corrupt file is an
 error and is never overwritten. `Preferences` uses serde defaults, so older files
 keep loading as fields are added.
 
+**A cut exchange (Oracle).** An Oracle response doesn't say which request it
+answers. A session whose call was dropped or broke off part-way through its
+answer is closed by the driver (patch 30) and reported lost before anything
+else is sent on it; sqlx instead reads a cut PostgreSQL or MySQL exchange to
+its end. Test without a server: `cargo test -p oracle-rs --lib connection::tests`; with
+one: `live_oracle_cut_exchange`.
+
 ## Vendored oracle-rs
 
 `vendor/oracle-rs` is oracle-rs 0.1.7 with fixes marked `jnana patch`; details

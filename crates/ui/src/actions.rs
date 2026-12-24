@@ -27,6 +27,13 @@ actions!(
         CloseWindow,
         CopyCell,
         CopyRow,
+        DeleteRows,
+        EditCell,
+        SetCellNull,
+        UndoChange,
+        /// Edit mode: go to the next change, or the one before (⌥↓, ⌥↑).
+        NextChange,
+        PreviousChange,
         TogglePinColumn,
         ShowHistory,
         ExplainStatement,
@@ -267,6 +274,9 @@ pub(crate) fn bind_keys(cx: &mut App) {
         // Outside a tab (the status bar's popover has focus): Esc closes the
         // topmost surface the window shows.
         key_binding("escape", Box::new(CancelRun), Some("Workspace"), cx),
+        // Only with the keyboard on a waiting card (`card_keys`). Always
+        // allow has no key.
+        key_binding("enter", Box::new(crate::CardAllow), Some(crate::CARD_CONTEXT), cx),
         // ⌘0 is the table query of a table tab (a no-op in regular tabs).
         key_binding("secondary-0", Box::new(RunTableQuery), Some(QUERY_CONTEXT), cx),
         // Phase 22 (decision 13): a table tab has no editor, so ⌘↵ re-runs
@@ -304,6 +314,21 @@ pub(crate) fn bind_keys(cx: &mut App) {
         // Find in results only while the grid has focus; the editor keeps its ⌘F.
         key_binding("secondary-f", Box::new(FindInResults), Some(RESULTS_CONTEXT), cx),
         key_binding("secondary-c", Box::new(CopyCell), Some(RESULTS_CONTEXT), cx),
+        // Edit mode: delete the ticked rows, or the selected cell's.
+        key_binding("secondary-backspace", Box::new(DeleteRows), Some(RESULTS_CONTEXT), cx),
+        key_binding("secondary-delete", Box::new(DeleteRows), Some(RESULTS_CONTEXT), cx),
+        // Edit mode: type into the selected cell (F2 is Rename tab outside
+        // the grid), and set NULL.
+        key_binding("enter", Box::new(EditCell), Some(RESULTS_CONTEXT), cx),
+        key_binding("f2", Box::new(EditCell), Some(RESULTS_CONTEXT), cx),
+        key_binding("secondary-shift-n", Box::new(SetCellNull), Some(RESULTS_CONTEXT), cx),
+        // Edit mode: undo what is open over the selected cell (in an open
+        // cell the field's own ⌘Z answers first).
+        key_binding("secondary-z", Box::new(UndoChange), Some(RESULTS_CONTEXT), cx),
+        // Edit mode: the next and previous change (in an open cell they do
+        // nothing).
+        key_binding("alt-down", Box::new(NextChange), Some(RESULTS_CONTEXT), cx),
+        key_binding("alt-up", Box::new(PreviousChange), Some(RESULTS_CONTEXT), cx),
         key_binding("secondary-shift-c", Box::new(CopyRow), Some(RESULTS_CONTEXT), cx),
         // Anywhere in a query tab; in a result grid CopyRow (above) answers
         // the same keys and copies the same way.
@@ -433,6 +458,12 @@ pub fn shortcut_reference() -> Vec<(&'static str, Box<dyn Action>, Option<&'stat
         ("Dock output panel right or bottom", Box::new(DockOutput), None),
         ("Show activity", Box::new(ToggleActivity), None),
         ("Copy cell", Box::new(CopyCell), Some(RESULTS_CONTEXT)),
+        ("Delete rows (edit mode)", Box::new(DeleteRows), Some(RESULTS_CONTEXT)),
+        ("Edit the selected cell (edit mode)", Box::new(EditCell), Some(RESULTS_CONTEXT)),
+        ("Set the cell to NULL (edit mode)", Box::new(SetCellNull), Some(RESULTS_CONTEXT)),
+        ("Undo the cell’s change (edit mode)", Box::new(UndoChange), Some(RESULTS_CONTEXT)),
+        ("Next change (edit mode)", Box::new(NextChange), Some(RESULTS_CONTEXT)),
+        ("Previous change (edit mode)", Box::new(PreviousChange), Some(RESULTS_CONTEXT)),
         ("Find in results", Box::new(FindInResults), Some(RESULTS_CONTEXT)),
         ("Previous view (table tabs)", Box::new(PreviousView), Some(TABLE_CONTEXT)),
         ("Next view (table tabs)", Box::new(NextView), Some(TABLE_CONTEXT)),

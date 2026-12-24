@@ -129,6 +129,7 @@ fn catalog(engine: Engine) -> Catalog {
                 foreign_key: name.ends_with("_id"),
                 default: None,
                 bind_type: None,
+                generated: false,
             })
             .collect();
         columns.insert((schema.to_lowercase(), table.to_lowercase()), Rc::new(cols));

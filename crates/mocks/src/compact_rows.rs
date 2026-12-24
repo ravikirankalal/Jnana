@@ -22,9 +22,8 @@ use gpui_kit::{
     AnyElement, App, InteractiveElement as _, IntoElement, ParentElement as _, Pixels, SharedString, Styled as _, TestSupportExt as _, Window, div,
     prelude::FluentBuilder as _, px, rems,
 };
-use jnana_db::sql::TableRef;
 use jnana_db::{Column, ResultSet};
-use jnana_query::{EditSession, ResultsGrid};
+use jnana_query::ResultsGrid;
 use jnana_ui::system::{Caption, LogBlock, MarkKind, SectionHeader};
 
 use crate::{Board, EntryPoint};
@@ -131,7 +130,7 @@ fn grid(id: SharedString, density: Rows, columns: &'static [(&'static str, &'sta
     let table = window.use_keyed_state(id, cx, |window, cx| {
         let mut grid = ResultsGrid::new(orders(columns, rows), window, cx);
         if states {
-            grid.set_edit_session(Some(EditSession::new(TableRef::new("public", "orders"), vec![0])));
+            grid.set_edit_mode(Some(vec![0]));
             // Two picked rows: a click, then ⌘-click.
             grid.click_row(2, false, false);
             grid.click_row(3, false, true);

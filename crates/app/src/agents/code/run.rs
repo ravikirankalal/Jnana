@@ -174,6 +174,9 @@ pub struct Run {
     /// Why it is being stopped, set before the sandbox hears it, so the
     /// end reads right (the sandbox knows no Released).
     pub stopping: Option<StoppedBy>,
+    /// Statements already sent to a server when it was stopped: (terminal,
+    /// block). Never told as not run.
+    pub handed_over: Vec<(WeakEntity<TerminalTab>, u64)>,
     /// Connections its steps worked on.
     pub connections: Vec<Uuid>,
     /// Its home terminal (the strip and status show the run there).
@@ -326,6 +329,7 @@ pub fn test_run(id: u64) -> Run {
         ended: None,
         answered_late: false,
         stopping: None,
+        handed_over: Vec::new(),
         connections: Vec::new(),
         home: None,
         terminals: Vec::new(),

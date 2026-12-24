@@ -173,6 +173,11 @@ impl UserSession {
     pub(super) async fn recover(&self) -> String {
         let name = self.profile().display_name();
         match Box::pin(self.replace_session(|_, _| {}, true)).await {
+            // The pool is closing this session (a lost connection nobody
+            // held): no new one was installed here.
+            Ok(()) if self.closing.load(Ordering::SeqCst) => {
+                format!("The connection to {name} was closed. Your last statement did not run; run it again.")
+            }
             Ok(()) => format!("Reconnected to {name}. Your last statement did not run; run it again."),
             Err(e) => format!("{SESSION_LOST}\nReconnecting failed: {e}"),
         }

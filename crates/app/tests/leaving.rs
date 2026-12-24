@@ -17,7 +17,7 @@ fn warned(ui: &Ui, cx: &mut TestAppContext) -> bool {
     ui.look(cx, |w, _| shown(w, "quit-warning"))
 }
 
-/// A table tab with one row marked for deletion, not applied.
+/// A table tab with one cell edited: run in its transaction, not committed.
 fn unapplied_edit(ui: &Ui, cx: &mut TestAppContext) {
     let tab = ui.open_table(cx, "public", "orders");
     ui.settle_connection(cx);
@@ -25,8 +25,14 @@ fn unapplied_edit(ui: &Ui, cx: &mut TestAppContext) {
     ui.replay(cx, &tab, 1, orders);
     let controls = tab.read_with(cx, |t, _| t.results_controls().clone());
     let c = controls.clone();
-    ui.act(cx, move |window, cx| c.update(cx, |c, cx| c.edit_for_test(vec!["id".into()], window, cx)));
-    ui.act(cx, move |_, cx| controls.update(cx, |c, cx| c.delete_first_row_for_test(cx)));
+    ui.act(cx, move |window, cx| {
+        c.update(cx, |c, cx| {
+            c.set_edit_stand_in_for_test(&jnana_query::StandInEdits::default());
+            c.edit_for_test(vec!["id".into()], window, cx);
+        })
+    });
+    ui.act(cx, move |_, cx| controls.update(cx, |c, cx| c.set_cell_for_test(0, 0, "11", cx)));
+    cx.run_until_parked();
 }
 
 #[gpui_kit::test]

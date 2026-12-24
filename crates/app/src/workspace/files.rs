@@ -453,6 +453,21 @@ impl Workspace {
         if self.is_scratch_tab(tab) {
             return;
         }
+        // Grid edits not committed: the tab asks what to do with them first.
+        if tab.read(cx).has_unapplied_edits(cx) {
+            self.conns.show_query(tab);
+            self.focus_front(window, cx);
+            let this = cx.entity().downgrade();
+            let closing = tab.clone();
+            tab.update(cx, |t, cx| {
+                t.ask_before_closing(
+                    move |window, cx| _ = this.update(cx, |this, cx| this.request_close_query_tab(&closing, window, cx)),
+                    window,
+                    cx,
+                )
+            });
+            return;
+        }
         // A transaction would close with the tab: Commit, Roll back or Cancel first.
         if let Some(key) = closing_ends_transaction(tab, cx) {
             let this = cx.entity().downgrade();

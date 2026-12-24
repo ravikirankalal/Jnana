@@ -118,21 +118,22 @@ pub(crate) const RUN_STOPPED: &str = "Not run: the run was stopped.";
 /// A statement sent to a session already closed.
 pub(crate) const SESSION_CLOSED: &str = "Not run: the session was closed.";
 
-/// What [`UserSession::apply_edits`] committed (the plan Review showed is
-/// what ran), and the saved rows as the server has them now.
+/// What one action of the grid's edits ran
+/// ([`UserSession::run_edits`]), and the saved rows as the server has them
+/// inside the transaction.
 #[derive(Debug, Clone, PartialEq, Eq, Default)]
 pub struct AppliedEdits {
-    /// Statements run between BEGIN and COMMIT.
+    /// Statements the action ran.
     pub statements: usize,
     /// One per updated or inserted row.
     pub saved: Vec<SavedRow>,
     /// The columns of the rows read back (`SELECT *` order).
     pub columns: Vec<String>,
-    /// The changes are committed but the rows could not be read back: why.
+    /// The statements ran but the rows could not be read back: why.
     pub unread: Option<String>,
 }
 
-/// An updated or inserted row after the commit.
+/// An updated or inserted row as read back.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct SavedRow {
     /// Index into the changes the plan was made from.
@@ -171,6 +172,19 @@ pub struct StatementResult {
 /// unknown" copy).
 pub(crate) const COMMIT_UNKNOWN: &str =
     "Outcome unknown. The connection dropped while COMMIT ran: the transaction may or may not be committed. Check the data before you redo any of it.";
+
+/// The error of grid edits whose COMMIT's outcome never came: they may or may
+/// not be written, so it is never said that nothing was.
+#[derive(Debug)]
+pub struct CommitUnknown(pub String);
+
+impl std::fmt::Display for CommitUnknown {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        if self.0.contains(COMMIT_UNKNOWN) { f.write_str(&self.0) } else { write!(f, "{COMMIT_UNKNOWN}\n{}", self.0) }
+    }
+}
+
+impl std::error::Error for CommitUnknown {}
 
 pub(crate) const SESSION_LOST: &str = "The connection to the server was lost. Reconnect to continue; the statement was not retried.";
 
@@ -262,7 +276,13 @@ pub struct ColumnInfo {
     /// Part of a foreign key, where the engine reads it with the columns
     /// (Oracle); elsewhere false, and the constraints tell.
     pub foreign_key: bool,
+    /// The column's default expression, and also set for a column the
+    /// server fills without one (identity, `auto_increment`): an insert may
+    /// leave out any column with `Some`.
     pub default: Option<String>,
+    /// The server computes it (`GENERATED ALWAYS AS (…)`, a virtual
+    /// column): no value is ever sent for it.
+    pub generated: bool,
     /// The base type a bound value is cast to, without modifiers
     /// (PostgreSQL: `format_type(atttypid, NULL)`); `None` elsewhere.
     pub bind_type: Option<String>,

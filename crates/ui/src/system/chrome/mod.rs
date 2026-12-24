@@ -10,7 +10,11 @@
 //! in a popover or a dialog (`ActionCard`); the tab row of a tab's output,
 //! Activity pinned before the results (`ResultStrip`); the bar of a
 //! transaction that waits for Commit, with its countdown (`CommitBar`,
-//! `RollbackClock`); a table tab's query, read-only, with its controls (`QueryBar`).
+//! `RollbackClock`); a table tab's query, read-only, with its controls (`QueryBar`);
+//! and the buttons on a scrolled grid's edges for what waits past them
+//! (`EdgeJumps`, with its ticks made once in `EdgeTrack`); the bar over a
+//! grid being edited and the line under it
+//! while its transaction is open (`EditStrip`, `OpenLine`).
 //!
 //! Not here: what a bar or panel shows (`rows/`, `agent/`), or a mark drawn
 //! on a control (`marks/`).
@@ -23,6 +27,8 @@ mod commit_bar;
 mod confirm_popover;
 mod disclosure;
 mod docked_panel;
+mod edge_jumps;
+mod edit_strip;
 mod folder_picker;
 mod hidden_tabs_chip;
 mod icon_button;
@@ -31,6 +37,7 @@ mod panel_bar;
 mod query_bar;
 mod result_strip;
 mod reveal_label;
+mod room;
 mod scan_strip;
 mod segmented_choice;
 mod tab_drop_mark;
@@ -43,6 +50,8 @@ pub use commit_bar::{CommitBar, RollbackClock};
 pub use confirm_popover::ConfirmPopover;
 pub use disclosure::Disclosure;
 pub use docked_panel::{DOCKED_CONTEXT, DOCKED_DEFAULT, DOCKED_MIN, DockedPanel, DockedSplit, docked_split};
+pub use edge_jumps::{Edge, EdgeJumps, EdgeTrack};
+pub use edit_strip::{CommitGuard, EditStrip, OpenLine};
 pub use folder_picker::{FolderPicker, FolderRow, open_folder_picker};
 pub use hidden_tabs_chip::{HiddenTabsChip, StripSide, hidden_tabs};
 pub use icon_button::{IconButton, REVEAL_INTENT};

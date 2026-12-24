@@ -77,6 +77,7 @@ impl ResultsControls {
                 self.query_changed(window, cx);
             }
             GridRequest::OpenColumnMenu { column: c, at } => self.open_column_menu(c, at, window, cx),
+            GridRequest::UndoDelete { row } => _ = self.undo_delete(row, cx),
             // A group's rows: the grouping goes, its value becomes a filter.
             GridRequest::OpenGroup { column: c, value } => {
                 let Some(col) = column(c, cx) else { return };
@@ -105,19 +106,7 @@ impl ResultsControls {
     /// and sorts what it fetched.
     pub(super) fn query_changed(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         match &self.table {
-            // Unsaved grid edits are never dropped silently: the bar goes
-            // back to the query on show, and the change waits for Discard.
-            Some(_) if self.pending_changes(cx) > 0 => {
-                let wanted = std::mem::replace(&mut self.query, self.applied.clone());
-                self.confirm_discard(
-                    move |this, window, cx| {
-                        this.query = wanted;
-                        this.run_table(window, cx);
-                    },
-                    window,
-                    cx,
-                );
-            }
+            // Open changes are kept: they follow their rows (`edit_reread`).
             Some(_) => self.run_table(window, cx),
             None => {
                 let local = Some(self.query.clone());

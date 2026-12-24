@@ -1,7 +1,7 @@
 //! Headless tests of Tab and Shift-Tab while a cell is typed into, at the
-//! level of the screen: keys and text in, pending changes out.
+//! level of the screen: keys and text in, changes out.
 //!
-//! Not here: what a save does to the rows (`saved_rows_tests`).
+//! Not here: running the changes and ending them (`edit_tests`).
 
 use gpui_kit::test::TestWindowExt as _;
 use gpui_kit::{AppContext as _, Entity, TestAppContext, VisualTestContext};
@@ -10,9 +10,9 @@ use jnana_db::Engine;
 use super::test_support::rows;
 use super::ui_tests::setup;
 use super::{QueryTab, TableTarget};
-use crate::table_query::ResultsControls;
+use crate::table_query::{ResultsControls, StandInEdits};
 
-/// Table columns in edit mode: row number, checkbox, then id, name, note.
+/// Table columns: the row number, the checkbox, then id, name, note.
 const ID: usize = 2;
 const NAME: usize = 3;
 const NOTE: usize = 4;
@@ -41,7 +41,10 @@ fn editing(cx: &mut TestAppContext) -> (Entity<ResultsControls>, VisualTestConte
     let mut vcx = VisualTestContext::from_window(handle, cx);
     vcx.run_until_parked();
     let controls = tab.read_with(&vcx, |t, _| t.results_controls().clone());
-    controls.update_in(&mut vcx, |c, window, cx| c.edit_for_test(vec!["id".into()], window, cx));
+    controls.update_in(&mut vcx, |c, window, cx| {
+        c.set_edit_stand_in_for_test(&StandInEdits::default());
+        c.edit_for_test(vec!["id".into()], window, cx);
+    });
     vcx.run_until_parked();
     (controls, vcx)
 }
@@ -68,27 +71,13 @@ fn key(vcx: &mut VisualTestContext, keys: &str) {
     draw(vcx);
 }
 
-/// "row column=value" for each pending change, new rows after the fetched.
+/// "row column=value" for each uncommitted change, by row and column.
 fn changes(controls: &Entity<ResultsControls>, vcx: &mut VisualTestContext) -> Vec<String> {
     let changes = controls.read_with(vcx, |c, cx| c.agent_pending_changes(cx));
     changes
         .iter()
-        .map(|c| format!("{} {}={}", c.row.unwrap_or_default(), c.column.as_deref().unwrap_or_default(), c.new.as_deref().unwrap_or("NULL")))
+        .map(|c| format!("{} {}={}", c.row.unwrap_or_default(), c.column.as_deref().unwrap_or(c.kind), c.new.as_deref().unwrap_or("NULL")))
         .collect()
-}
-
-#[gpui_kit::test]
-fn a_new_row_filled_with_tab_keeps_every_value(cx: &mut TestAppContext) {
-    let (controls, mut vcx) = editing(cx);
-    draw(&mut vcx);
-    controls.update_in(&mut vcx, |c, window, cx| c.add_row(window, cx));
-    type_in(&mut vcx, "9001");
-    key(&mut vcx, "tab");
-    type_in(&mut vcx, "NEW ROW");
-    key(&mut vcx, "tab");
-    type_in(&mut vcx, "n");
-    key(&mut vcx, "enter");
-    assert_eq!(changes(&controls, &mut vcx), ["3 id=9001", "3 name=NEW ROW", "3 note=n"]);
 }
 
 #[gpui_kit::test]
@@ -108,7 +97,7 @@ fn tab_goes_on_to_the_next_cell_and_shift_tab_back(cx: &mut TestAppContext) {
     assert!(changes(&controls, &mut vcx).contains(&"1 id=7".to_string()));
 }
 
-/// Past the row's end, over the row number and checkbox, which take no text.
+/// Past the row's end, over the row number, which takes no text.
 #[gpui_kit::test]
 fn tab_at_a_rows_end_goes_to_the_next_rows_first_cell(cx: &mut TestAppContext) {
     let (controls, mut vcx) = editing(cx);
@@ -119,26 +108,13 @@ fn tab_at_a_rows_end_goes_to_the_next_rows_first_cell(cx: &mut TestAppContext) {
     assert_eq!(changes(&controls, &mut vcx), ["1 id=9"]);
 }
 
-/// A row marked for deletion takes no text: Shift-Tab passes it and, with no
-/// cell before it, closes the editor.
 #[gpui_kit::test]
-fn tab_skips_a_row_that_cant_be_edited(cx: &mut TestAppContext) {
-    let (controls, mut vcx) = editing(cx);
-    draw(&mut vcx);
-    controls.update(&mut vcx, |c, cx| c.delete_first_row_for_test(cx));
-    open(&controls, &mut vcx, 1, ID);
-    key(&mut vcx, "shift-tab");
-    type_in(&mut vcx, "lost");
-    assert_eq!(changes(&controls, &mut vcx).len(), 1, "only the deletion");
-}
-
-#[gpui_kit::test]
-fn tab_in_the_last_cell_keeps_the_value_and_adds_no_row(cx: &mut TestAppContext) {
+fn tab_in_the_last_cell_keeps_the_value(cx: &mut TestAppContext) {
     let (controls, mut vcx) = editing(cx);
     open(&controls, &mut vcx, 2, NOTE);
     type_in(&mut vcx, "z");
     key(&mut vcx, "tab");
-    // The keyboard is in the grid, on no button: Enter adds nothing.
+    // The keyboard is in the grid, on no button.
     key(&mut vcx, "enter");
     assert_eq!(changes(&controls, &mut vcx), ["2 note=z"]);
 }

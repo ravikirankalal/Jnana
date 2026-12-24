@@ -954,6 +954,7 @@ impl FakeMeta {
             foreign_key: false,
             default: None,
             bind_type: None,
+            generated: false,
         };
         let out = MetaOutput::Columns(Arc::new(vec![id]));
         let key = MetaKey::Columns(schema.into(), table.into());

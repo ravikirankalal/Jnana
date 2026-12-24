@@ -16,6 +16,36 @@ use super::*;
 /// Where the session reads the time, so tests can drive it.
 pub trait Clock: Send + Sync {
     fn now(&self) -> Instant;
+    /// Time since a fixed point on a clock that goes on while the computer
+    /// sleeps (`now` stops then, on macOS and Linux).
+    fn with_sleep(&self) -> Duration {
+        since_boot()
+    }
+}
+
+/// The clock that counts sleep and that setting the wall clock (by hand,
+/// NTP) doesn't move: a jump of the wall clock is not idle time.
+#[cfg(any(target_os = "macos", target_os = "linux"))]
+fn since_boot() -> Duration {
+    #[cfg(target_os = "macos")]
+    const CLOCK: libc::clockid_t = libc::CLOCK_MONOTONIC_RAW;
+    #[cfg(target_os = "linux")]
+    const CLOCK: libc::clockid_t = libc::CLOCK_BOOTTIME;
+    // SAFETY: an all-zero timespec is valid, and clock_gettime writes only it.
+    let (read, at) = unsafe {
+        let mut at: libc::timespec = std::mem::zeroed();
+        (libc::clock_gettime(CLOCK, &mut at), at)
+    };
+    if read != 0 {
+        return Duration::ZERO;
+    }
+    Duration::new(at.tv_sec as u64, at.tv_nsec as u32)
+}
+
+/// Elsewhere `Instant` counts sleep itself (Windows), so nothing is added.
+#[cfg(not(any(target_os = "macos", target_os = "linux")))]
+fn since_boot() -> Duration {
+    Duration::ZERO
 }
 
 /// The real clock.
@@ -31,16 +61,23 @@ impl Clock for SystemClock {
 /// A clock that moves only when told to.
 #[cfg(any(test, feature = "test-support"))]
 #[derive(Debug)]
-pub struct ManualClock(Mutex<Instant>);
+pub struct ManualClock(Mutex<(Instant, Duration)>);
 
 #[cfg(any(test, feature = "test-support"))]
 impl ManualClock {
     pub fn new() -> Self {
-        Self(Mutex::new(Instant::now()))
+        Self(Mutex::new((Instant::now(), Duration::ZERO)))
     }
 
     pub fn advance(&self, by: Duration) {
-        *self.0.lock() += by;
+        let mut at = self.0.lock();
+        at.0 += by;
+        at.1 += by;
+    }
+
+    /// The computer asleep for `by`: only the clock that counts sleep goes on.
+    pub fn sleep(&self, by: Duration) {
+        self.0.lock().1 += by;
     }
 }
 
@@ -54,7 +91,11 @@ impl Default for ManualClock {
 #[cfg(any(test, feature = "test-support"))]
 impl Clock for ManualClock {
     fn now(&self) -> Instant {
-        *self.0.lock()
+        self.0.lock().0
+    }
+
+    fn with_sleep(&self) -> Duration {
+        self.0.lock().1
     }
 }
 
@@ -259,7 +300,10 @@ impl Session {
     fn apply_locked(&self, inner: &mut Inner, input: Input) -> Applied {
         let now = self.clock.now();
         let was_closed = inner.core.link() == Link::Closed;
-        let outputs = inner.core.apply(input, now, &self.policy);
+        // Time slept counts first: the input (a Keep open, a statement's
+        // end) sees the deadline as it now is.
+        let mut outputs: Vec<Output> = inner.core.keep_time(now, self.clock.with_sleep()).into_iter().collect();
+        outputs.extend(inner.core.apply(input, now, &self.policy));
         let mut applied = Applied::default();
         for output in outputs {
             match output {

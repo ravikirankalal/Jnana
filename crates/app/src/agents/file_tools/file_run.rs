@@ -33,6 +33,9 @@ pub(super) struct FileRun {
     /// One part's run (run_once): it waited for its connection and was then
     /// stopped (Esc) before it started; nothing of it was sent.
     pub(super) stopped_waiting: bool,
+    /// A stop came before a part was run: why it, and all after it, was
+    /// kept back.
+    pub(super) halted: Option<&'static str>,
     pub(super) ran: Vec<Ran>,
     pub(super) shown_ix: usize,
     pub(super) result: Option<Value>,

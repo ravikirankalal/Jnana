@@ -1,53 +1,98 @@
-//! Edit mode of a table tab's grid: turning it on and off, the pending
-//! changes and what happens to them (Done, Discard, the prompts before a
-//! re-run), typing into cells, Review and Apply in one transaction.
+//! Edit mode of a table tab's grid: turning it on and off, opening a cell,
+//! and leaving it (Done, your own SQL, closing the tab) while changes
+//! are open, which always asks first.
 //!
-//! Not here: whether the table can be edited at all (`edit_check`), the plan
-//! and its dialogs ([`crate::edit`]), and drawing the strip and toggle
-//! (`render`).
+//! Not here: whether the table can be edited at all (`edit_check`), running
+//! the changes and ending the transaction (`edit_driver`), the question's
+//! dialog (`edit_leave`), and drawing the strip and toggle (`edit_view`,
+//! `render`).
 
+use super::edit_driver::After;
+use super::edit_leave::{self, Choice, Question};
 use super::*;
+use crate::grid::{ColumnRule, Takes};
+
+/// What leaving would do, for the question's words.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum Leaving {
+    EditMode,
+    Query,
+    Tab,
+}
+
+impl Leaving {
+    fn words(self) -> &'static str {
+        match self {
+            Leaving::EditMode => "leaving edit mode",
+            Leaving::Query => "running your SQL",
+            Leaving::Tab => "closing the tab",
+        }
+    }
+}
 
 impl ResultsControls {
-    /// The query connection whose state the tab shows (for literal styles).
-    fn user_session(&self, cx: &App) -> Option<std::sync::Arc<jnana_db::UserSession>> {
-        let key = self.tab.upgrade()?.read(cx).session_key_or_primary(cx)?;
-        ConnectionRegistry::global(cx).read(cx).user_session(key)
+    /// Rows with an open change.
+    pub(super) fn pending_changes(&self) -> usize {
+        let counts = self.edits.journal.counts();
+        counts.edits + counts.inserts + counts.deletes
     }
 
-    pub(super) fn pending_changes(&self, cx: &App) -> usize {
-        self.grid().and_then(|g| g.read(cx).delegate().edit_session().map(|s| s.change_count())).unwrap_or(0)
+    /// Changes that are not committed: run in the open transaction, on their
+    /// way, or kept.
+    pub fn has_pending_changes(&self, _: &App) -> bool {
+        !self.edits.journal.is_empty()
     }
 
-    /// Unsaved grid edits (changed rows).
-    pub fn has_pending_changes(&self, cx: &App) -> bool {
-        self.pending_changes(cx) > 0
+    /// Changes run in the open transaction, not committed, and changes that
+    /// haven't run (kept, queued or still typed).
+    pub fn uncommitted_changes(&self) -> (usize, usize) {
+        self.edits.journal.ran_and_not_run()
     }
 
-    /// Before something re-runs the table query and so replaces the grid:
-    /// with unsaved edits, asks "Discard N unsaved changes?" (Discard /
-    /// Keep editing) and calls `then` only after Discard. Without any,
-    /// calls `then` at once.
-    pub fn confirm_discard(
+    /// Calls `then` once no change is open: at once without any, else after
+    /// the user's answer (Commit, Roll back or Forget them), once that has
+    /// happened. Keep editing drops `then`.
+    pub(crate) fn confirm_leave(
         &mut self,
+        leaving: Leaving,
         then: impl FnOnce(&mut Self, &mut Window, &mut Context<Self>) + 'static,
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
-        let count = self.pending_changes(cx);
-        if count == 0 {
+        self.close_cell(cx);
+        if self.edits.journal.is_empty() {
             then(self, window, cx);
             return;
         }
+        let counts = self.edits.journal.counts();
+        let (ran, kept) = self.uncommitted_changes();
+        let n = self.pending_changes();
+        let changes = |n: usize| if n == 1 { "1 change".to_string() } else { format!("{} changes", jnana_db::fmt::count(n as u64)) };
+        let question = if self.edits.journal.stop().is_none() {
+            Question {
+                title: format!("Commit {} before {}?", changes(n), leaving.words()),
+                counts: Some((counts.edits, counts.inserts, counts.deletes)),
+                offers: &[Choice::RollBack, Choice::Commit],
+            }
+        } else if ran > 0 {
+            Question { title: format!("{} not committed. Roll back before {}?", changes(ran + kept), leaving.words()), counts: None, offers: &[Choice::RollBack] }
+        } else {
+            let have = if kept == 1 { "hasn’t" } else { "haven’t" };
+            Question { title: format!("Forget {} that {have} run?", changes(kept)), counts: None, offers: &[Choice::Forget] }
+        };
         let me = cx.entity().downgrade();
-        let then = std::cell::Cell::new(Some(then));
-        edit::open_discard_prompt(
-            count,
-            move |window, cx| {
+        let then: std::cell::Cell<Option<After>> = std::cell::Cell::new(Some(Box::new(then)));
+        edit_leave::open(
+            question,
+            move |choice, window, cx| {
                 let Some(then) = then.take() else { return };
                 _ = me.update(cx, |this, cx| {
-                    this.discard(cx);
-                    then(this, window, cx);
+                    this.edits.after = Some((window.window_handle(), then));
+                    match choice {
+                        Choice::Commit => this.commit_edits(cx),
+                        Choice::RollBack => this.roll_back_edits(cx),
+                        Choice::Forget => this.forget_kept_edits(cx),
+                    }
                 });
             },
             window,
@@ -55,75 +100,74 @@ impl ResultsControls {
         );
     }
 
-    /// How the last Review ended (Applied, Discarded or Cancelled).
-    pub fn last_review(&self) -> Option<&ReviewOutcome> {
-        self.last_review.as_ref()
-    }
-
     /// The Edit toggle (and ToggleEditMode): on when allowed; off asks first
-    /// when changes are pending.
+    /// when changes are open.
     pub fn toggle_edit(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         if self.editing {
             self.done(window, cx);
         } else if self.edit_availability(cx) == EditAvailability::Enabled {
             self.editing = true;
+            self.edits.agent.forget_ended_lines();
+            self.edits.committed_said = None;
             self.start_editing(window, cx);
         }
         cx.notify();
     }
 
     pub(super) fn start_editing(&mut self, _: &mut Window, cx: &mut Context<Self>) {
-        let (Some(table), Some(keys), Some(grid)) = (self.table.clone(), self.key_columns(cx), self.grid()) else {
+        let (Some(keys), Some(grid)) = (self.key_columns(cx), self.grid()) else {
             self.editing = false;
             return;
         };
-        if grid.read(cx).delegate().is_editing() {
+        // Open changes belong to the rows they were made in.
+        if grid.read(cx).delegate().is_editing() || self.edits.grid.as_ref().is_some_and(|g| *g != grid) {
             return;
         }
+        let rules = self.column_rules(grid.read(cx).delegate());
         grid.update(cx, |t, cx| {
-            ResultsGrid::relayout(t, cx, |g| g.set_edit_session(Some(EditSession::new(table.target.clone(), keys))));
+            ResultsGrid::relayout(t, cx, |g| {
+                g.set_edit_mode(Some(keys));
+                g.set_rules(rules);
+            });
         });
     }
 
-    fn stop_editing(&mut self, cx: &mut Context<Self>) {
+    /// What each of the grid's columns can take, as the edit check read the
+    /// table.
+    pub(super) fn column_rules(&self, grid: &ResultsGrid) -> Vec<ColumnRule> {
+        let (Some(table), TableMeta::Ready { not_null, generated, .. }) = (&self.table, &self.meta) else { return Vec::new() };
+        let has = |names: &[String], name: &str| names.iter().any(|n| n.eq_ignore_ascii_case(name));
+        grid.columns()
+            .iter()
+            .map(|c| ColumnRule { takes: Takes::of(table.engine, &c.type_name), not_null: has(not_null, &c.name), generated: has(generated, &c.name) })
+            .collect()
+    }
+
+    pub(super) fn stop_editing(&mut self, cx: &mut Context<Self>) {
         self.editing = false;
         if let Some(grid) = self.grid() {
-            grid.update(cx, |t, cx| ResultsGrid::relayout(t, cx, |g| g.set_edit_session(None)));
+            grid.update(cx, |t, cx| ResultsGrid::relayout(t, cx, |g| g.set_edit_mode(None)));
         }
         cx.notify();
     }
 
-    /// Before your own SQL runs: edit mode ends, at once without pending
-    /// changes (true: run), else after the Done prompt (false: not now;
-    /// Discard calls `again`).
-    pub fn allow_user_run(
-        &mut self,
-        again: impl Fn(&mut Window, &mut App) + 'static,
-        window: &mut Window,
-        cx: &mut Context<Self>,
-    ) -> bool {
+    /// Before your own SQL runs: edit mode ends, at once without open
+    /// changes (true: run), else after the question (false: not now; `again`
+    /// is called once they are ended).
+    pub fn allow_user_run(&mut self, again: impl Fn(&mut Window, &mut App) + 'static, window: &mut Window, cx: &mut Context<Self>) -> bool {
         if !self.editing {
             return true;
         }
-        let count = self.pending_changes(cx);
-        if count == 0 {
+        self.close_cell(cx);
+        if self.edits.journal.is_empty() {
             self.stop_editing(cx);
             return true;
         }
-        let me = cx.entity().downgrade();
-        edit::open_done_prompt(
-            count,
-            move |choice, window, cx| {
-                _ = me.update(cx, |this, cx| match choice {
-                    DoneChoice::Review => this.review(window, cx),
-                    DoneChoice::Discard => {
-                        this.discard(cx);
-                        this.stop_editing(cx);
-                    }
-                });
-                if choice == DoneChoice::Discard {
-                    again(window, cx);
-                }
+        self.confirm_leave(
+            Leaving::Query,
+            move |this, window, cx| {
+                this.stop_editing(cx);
+                window.defer(cx, move |window, cx| again(window, cx));
             },
             window,
             cx,
@@ -131,12 +175,17 @@ impl ResultsControls {
         false
     }
 
+    /// Done: leaves edit mode, asking first when changes are open.
+    pub fn done(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        self.confirm_leave(Leaving::EditMode, |this, _, cx| this.stop_editing(cx), window, cx);
+    }
+
     /// Turns edit mode on over the grid on show, as if the table query's
     /// rows were shown and `keys` were the table's primary key (headless
     /// tests have no server to ask).
     #[cfg(any(test, feature = "test-support"))]
     pub fn edit_for_test(&mut self, keys: Vec<String>, window: &mut Window, cx: &mut Context<Self>) {
-        self.meta = TableMeta::Ready { is_view: false, keys, bind_types: Vec::new(), not_null: Vec::new() };
+        self.meta = TableMeta::Ready { is_view: false, keys, bind_types: Vec::new(), not_null: Vec::new(), required: Vec::new(), generated: Vec::new() };
         if let Some(shown) = self.shown.as_mut() {
             shown.from_table = true;
         }
@@ -145,83 +194,53 @@ impl ResultsControls {
 
     /// The table's NOT NULL columns, as the edit check would read them.
     #[cfg(any(test, feature = "test-support"))]
-    pub fn set_not_null_for_test(&mut self, columns: Vec<String>) {
+    pub fn set_not_null_for_test(&mut self, columns: Vec<String>, cx: &mut Context<Self>) {
         if let TableMeta::Ready { not_null, .. } = &mut self.meta {
             *not_null = columns;
         }
+        // Edit mode is on: the grid takes the rule too.
+        if let Some(grid) = self.grid() {
+            let rules = self.column_rules(grid.read(cx).delegate());
+            grid.update(cx, |t, _| t.delegate_mut().set_rules(rules));
+        }
     }
 
-    /// Marks the first shown row for deletion (a pending change), for tests.
+    /// The columns a new row needs a value for, as the edit check would read
+    /// them.
     #[cfg(any(test, feature = "test-support"))]
-    pub fn delete_first_row_for_test(&mut self, cx: &mut Context<Self>) {
+    pub fn set_required_for_test(&mut self, columns: Vec<String>) {
+        if let TableMeta::Ready { required, .. } = &mut self.meta {
+            *required = columns;
+        }
+    }
+
+    /// The user sets a shown cell (data column), as typing into it would.
+    #[cfg(any(test, feature = "test-support"))]
+    pub fn set_cell_for_test(&mut self, row: usize, col: usize, value: &str, cx: &mut Context<Self>) {
         if let Some(grid) = self.grid() {
             grid.update(cx, |t, cx| {
-                let row = t.delegate().data_row(0);
-                if let (Some(row), Some(s)) = (row, t.delegate_mut().edit_session_mut()) {
-                    s.set_deleted(row, true);
-                }
+                t.delegate_mut().set_cell_value(row, col, Some(value.to_string()));
                 cx.notify();
             });
         }
-        cx.notify();
+    }
+
+    /// The user starts typing into the cell at a shown row and data column.
+    #[cfg(any(test, feature = "test-support"))]
+    pub fn begin_typing_for_test(&mut self, row: usize, col: usize, window: &mut Window, cx: &mut Context<Self>) {
+        if let Some(grid) = self.grid() {
+            grid.update(cx, |t, cx| {
+                // Past the row numbers.
+                let table_col = t.delegate().lead() + col;
+                t.delegate_mut().begin_edit(row, table_col, window, cx);
+                cx.notify();
+            });
+        }
     }
 
     #[cfg(any(test, feature = "test-support"))]
     pub fn is_editing(&self) -> bool {
         self.editing
-    }
-
-    /// Done: leaves edit mode, asking first when changes are pending.
-    pub fn done(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        let count = self.pending_changes(cx);
-        if count == 0 {
-            self.stop_editing(cx);
-            return;
-        }
-        let me = cx.entity().downgrade();
-        edit::open_done_prompt(
-            count,
-            move |choice, window, cx| {
-                _ = me.update(cx, |this, cx| match choice {
-                    DoneChoice::Review => this.review(window, cx),
-                    DoneChoice::Discard => {
-                        this.discard(cx);
-                        this.stop_editing(cx);
-                    }
-                });
-            },
-            window,
-            cx,
-        );
-    }
-
-    pub fn discard(&mut self, cx: &mut Context<Self>) {
-        if self.pending_changes(cx) > 0 {
-            self.last_review = Some(ReviewOutcome::new(ReviewResult::Discarded, 0));
-        }
-        if let Some(grid) = self.grid() {
-            grid.update(cx, |t, cx| {
-                let grid = t.delegate_mut();
-                grid.cancel_edit();
-                if let Some(s) = grid.edit_session_mut() {
-                    s.discard();
-                }
-                cx.notify();
-            });
-        }
-        cx.notify();
-    }
-
-    /// "+ Add row": a new row under the fetched ones, its first cell open
-    /// for typing.
-    pub fn add_row(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        let Some(grid) = self.grid() else { return };
-        grid.update(cx, |t, cx| {
-            if let Some(row) = t.delegate_mut().add_row(window, cx) {
-                t.scroll_to_row(row, cx);
-            }
-            cx.notify();
-        });
     }
 
     /// A double click in the grid: in edit mode, type into the cell.
@@ -236,8 +255,57 @@ impl ResultsControls {
         });
     }
 
-    /// Edit mode's "Set to NULL" for a cell; a fetched row's NOT NULL
-    /// column is left as it is (the menu item is off for it).
+    /// The grid, while it is in edit mode and has the keyboard itself (not a
+    /// cell's field).
+    fn grid_with_keys(&self, window: &Window, cx: &App) -> Option<Entity<TableState<ResultsGrid>>> {
+        let grid = self.grid().filter(|_| self.editing)?;
+        grid.read(cx).focus_handle(cx).is_focused(window).then_some(grid)
+    }
+
+    /// ↵ or F2 on the selected cell. False when this is not edit mode, so the
+    /// key means what it does elsewhere.
+    pub(crate) fn edit_selected_cell(&mut self, window: &mut Window, cx: &mut Context<Self>) -> bool {
+        if !self.editing {
+            return false;
+        }
+        if let Some(grid) = self.grid_with_keys(window, cx) {
+            grid.update(cx, |t, cx| {
+                if let Some((row, col)) = t.selected_cell() {
+                    ResultsGrid::open_at(t, row, col, window, cx);
+                }
+            });
+        }
+        true
+    }
+
+    /// A key typed on the selected cell: a character opens it with that in
+    /// place of its value. True when the key was taken.
+    pub(crate) fn type_over_cell(&mut self, key: &gpui_kit::Keystroke, window: &mut Window, cx: &mut Context<Self>) -> bool {
+        let held = key.modifiers;
+        if held.control || held.alt || held.platform || held.function {
+            return false;
+        }
+        let Some(text) = key.key_char.as_deref().filter(|t| !t.chars().any(char::is_control)) else { return false };
+        let Some(grid) = self.grid_with_keys(window, cx) else { return false };
+        grid.update(cx, |t, cx| ResultsGrid::type_over(t, text, window, cx))
+    }
+
+    /// ⌥↓ and ⌥↑ with the grid focused: the next or previous change. False
+    /// when this is not edit mode's grid with the keyboard.
+    pub(crate) fn step_change(&mut self, forward: bool, window: &mut Window, cx: &mut Context<Self>) -> bool {
+        let Some(grid) = self.grid_with_keys(window, cx) else { return false };
+        grid.update(cx, |t, cx| ResultsGrid::step_change(t, forward, window, cx));
+        true
+    }
+
+    /// ⌘⇧N: NULL for the cell typed into, else the selected one.
+    pub(crate) fn set_null_here(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let Some(grid) = self.grid().filter(|_| self.editing) else { return };
+        grid.update(cx, |t, cx| ResultsGrid::null_here(t, window, cx));
+    }
+
+    /// Edit mode's "Set to NULL" for a cell; a NOT NULL column is left as it
+    /// is (the menu item is off for it).
     pub fn set_null(&mut self, row: usize, col: usize, cx: &mut Context<Self>) {
         if let Some(grid) = self.grid() {
             let refused = {
@@ -252,171 +320,5 @@ impl ResultsControls {
                 cx.notify();
             });
         }
-    }
-
-    /// The Review dialog's panel while it is open (test support, and the
-    /// automation driver in debug builds).
-    #[cfg(any(test, feature = "test-support", debug_assertions))]
-    pub fn review_panel(&self) -> Option<Entity<ReviewPanel>> {
-        self.review.clone()
-    }
-
-    /// Review: the plan that runs in one transaction on Apply.
-    pub fn review(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        let (Some(table), Some(grid)) = (self.table.clone(), self.grid()) else { return };
-        let (changes, columns, keys) = grid.update(cx, |t, cx| {
-            t.delegate_mut().commit_edit(cx);
-            // The grid is drawn again only for what it is told of.
-            cx.notify();
-            let g = t.delegate();
-            (g.edit_changes(), g.columns().to_vec(), g.edit_session().map(|s| s.key_columns().to_vec()).unwrap_or_default())
-        });
-        if changes.is_empty() {
-            return;
-        }
-        // The plan is built once: what Review shows is what Apply runs. A
-        // grid column with no catalog match keeps the grid's type, unbound.
-        let bind_types = match &self.meta {
-            TableMeta::Ready { bind_types, .. } => bind_types.clone(),
-            _ => Vec::new(),
-        };
-        let edit_columns: Vec<jnana_db::sql::EditColumn> = columns
-            .iter()
-            .map(|c| {
-                let bind_type = bind_types.iter().find(|(n, _)| *n == c.name).and_then(|(_, t)| t.clone());
-                jnana_db::sql::EditColumn::new(c.name.clone(), c.type_name.clone(), bind_type)
-            })
-            .collect();
-        let plan = jnana_db::sql::edit_plan(table.engine, &table.target, &edit_columns, &keys, &changes);
-        self.reviewed = grid.read(cx).delegate().edit_session().map(|s| (grid.downgrade(), s.clone()));
-        let style = self.user_session(cx).map(|s| s.literal_style()).unwrap_or_default();
-        let connection_name = self
-            .connection
-            .and_then(|id| ConnectionRegistry::global(cx).read(cx).profile(id).cloned())
-            .map(|p| match p.environment {
-                Some(env) => format!("{} ({})", p.display_name(), env.label()),
-                None => p.display_name(),
-            })
-            .unwrap_or_default();
-        let summary = format!(
-            "{} to {} on {connection_name}, in one transaction. Values are sent separately from the SQL.",
-            edit::changes_label(changes.len()),
-            table.target.display()
-        );
-        let panel = cx.new(|_| ReviewPanel::new(table.engine, summary, plan, style));
-        let sub = cx.subscribe_in(&panel, window, move |this, panel, event: &ReviewEvent, window, cx| match event {
-            ReviewEvent::Apply => this.apply(panel.clone(), window, cx),
-            ReviewEvent::Cancel => {
-                if !panel.read(cx).is_applying() {
-                    this.review = None;
-                    this.last_review = Some(ReviewOutcome::new(ReviewResult::Cancelled, 0));
-                    cx.notify();
-                }
-            }
-        });
-        self._subscriptions.push(sub);
-        self.review = Some(panel.clone());
-        edit::open_review(panel, window, cx);
-    }
-
-    /// Whether the reviewed changes are being applied now.
-    pub(crate) fn is_applying(&self, cx: &App) -> bool {
-        self.review.as_ref().is_some_and(|p| p.read(cx).is_applying())
-    }
-
-    /// Applies the plan the Review panel holds.
-    fn apply(&mut self, panel: Entity<ReviewPanel>, window: &mut Window, cx: &mut Context<Self>) {
-        let Some(plan) = panel.read(cx).plan().cloned() else { return };
-        // The probe of the headless tests: the plan Review showed is the one handed on.
-        #[cfg(any(test, feature = "test-support"))]
-        crate::tab::test_support::note_applied_plan(&plan);
-        let acquire = match self.acquire(cx) {
-            Some(Ok(acquire)) => acquire,
-            _ => {
-                panel.update(cx, |p, cx| p.set_error("The connection is closed. Reconnect, then apply again.", cx));
-                return;
-            }
-        };
-        let rows = self.pending_changes(cx);
-        // Its statements show in the tab's own Activity.
-        let tab_tag = Some(self.tab.entity_id().as_u64());
-        panel.update(cx, |p, cx| p.set_applying(true, cx));
-        // The tab's statements are in flight from here (the rail's mark).
-        let tab = self.tab.clone();
-        cx.defer(move |cx| _ = tab.update(cx, |_, cx| cx.notify()));
-        cx.spawn_in(window, async move |this, cx| {
-            // A query connection of the tab's (waiting while all are busy);
-            // grid edits drain on it (no handle): a failure rolls them back.
-            let result = match acquire.await {
-                Ok(lease) => {
-                    jnana_ui::on_tokio(cx, async move {
-                        let r = lease.apply_edits_for(&plan, tab_tag).await;
-                        drop(lease);
-                        r
-                    })
-                    .await
-                }
-                Err(e) => Err(anyhow::anyhow!(e)),
-            };
-            _ = this.update_in(cx, |this, window, cx| match result {
-                Ok(applied) => {
-                    window.close_dialog(cx);
-                    this.finish_apply(applied, rows, cx);
-                }
-                Err(e) => this.apply_failed(&panel, format!("{e:#}"), cx),
-            });
-        })
-        .detach();
-    }
-
-    /// Nothing was written: the Review says why, and the changes stay.
-    fn apply_failed(&mut self, panel: &Entity<ReviewPanel>, why: String, cx: &mut Context<Self>) {
-        panel.update(cx, |p, cx| p.set_error(why, cx));
-    }
-
-    /// [`Self::apply_failed`] for a test, on the open Review.
-    #[cfg(any(test, feature = "test-support"))]
-    pub fn fail_apply_for_test(&mut self, why: &str, cx: &mut Context<Self>) {
-        if let Some(panel) = self.review.clone() {
-            self.apply_failed(&panel, why.to_string(), cx);
-        }
-    }
-
-    /// Adds a new row holding `values` (data column, value), for tests.
-    #[cfg(any(test, feature = "test-support"))]
-    pub fn insert_row_for_test(&mut self, values: Vec<(usize, &str)>, cx: &mut Context<Self>) {
-        if let Some(grid) = self.grid() {
-            grid.update(cx, |t, cx| {
-                if let Some(s) = t.delegate_mut().edit_session_mut() {
-                    let ix = s.add_row();
-                    for (c, v) in values {
-                        s.set_new_value(ix, c, Some(v.to_string()), false);
-                    }
-                }
-                cx.notify();
-            });
-        }
-    }
-
-    /// The reviewed changes are committed: the grid takes them in place,
-    /// still in edit mode, and the table query is not run again.
-    fn finish_apply(&mut self, applied: jnana_db::AppliedEdits, rows: usize, cx: &mut Context<Self>) {
-        self.review = None;
-        self.show_saved(applied, cx);
-        self.discard(cx);
-        self.last_review = Some(ReviewOutcome::new(ReviewResult::Applied, rows));
-        cx.notify();
-    }
-
-    /// [`Self::finish_apply`] for a test, which has no server: as after the
-    /// Review of the pending changes, with what the server would answer.
-    #[cfg(any(test, feature = "test-support"))]
-    pub fn finish_apply_for_test(&mut self, applied: jnana_db::AppliedEdits, cx: &mut Context<Self>) {
-        let rows = self.pending_changes(cx);
-        if let Some(grid) = self.grid() {
-            grid.update(cx, |t, cx| t.delegate_mut().commit_edit(cx));
-            self.reviewed = grid.read(cx).delegate().edit_session().map(|s| (grid.downgrade(), s.clone()));
-        }
-        self.finish_apply(applied, rows, cx);
     }
 }

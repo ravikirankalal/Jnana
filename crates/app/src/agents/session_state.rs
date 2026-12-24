@@ -20,7 +20,7 @@ use crate::Workspace;
 /// Tools whose answers are about a terminal.
 const TERMINAL_TOOLS: [&str; 5] = ["run", "ask_to_run", "read_terminal", "stop", "reconnect"];
 /// Tools whose answers are about a query file or a table tab.
-const FILE_TOOLS: [&str; 7] = ["run_file", "open_table", "table_query", "table_read", "table_edit", "table_mark", "table_review"];
+const FILE_TOOLS: [&str; 8] = ["run_file", "open_table", "table_query", "table_read", "table_edit", "table_mark", "table_commit", "table_rollback"];
 
 /// What a lost session means for writes, never more than Jnana knows.
 const LOST_NOTE: &str = "The session is lost: the server rolls back what wasn't committed. A COMMIT, or a statement that commits by itself, sent as it dropped may or may not have taken effect: check before running it again.";

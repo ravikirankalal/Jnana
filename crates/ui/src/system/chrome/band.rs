@@ -17,8 +17,8 @@
 //! (a card the owner draws).
 
 use gpui_kit::base::TestSupportExt as _;
-use gpui_kit::component::{ActiveTheme as _, h_flex};
-use gpui_kit::{AnyElement, App, InteractiveElement as _, IntoElement, ParentElement as _, RenderOnce, SharedString, Styled as _, Window, prelude::FluentBuilder as _, rems};
+use gpui_kit::component::{ActiveTheme as _, h_flex, v_flex};
+use gpui_kit::{AnyElement, App, FontWeight, InteractiveElement as _, IntoElement, ParentElement as _, RenderOnce, Role, SharedString, StatefulInteractiveElement as _, Styled as _, Window, div, prelude::FluentBuilder as _, rems};
 
 use crate::system::Tone;
 
@@ -42,12 +42,21 @@ pub struct Band {
     id: SharedString,
     place: Place,
     fill: Fill,
+    said: Option<(SharedString, Option<SharedString>)>,
     children: Vec<AnyElement>,
 }
 
 impl Band {
     fn new(id: impl Into<SharedString>, place: Place) -> Self {
-        Self { id: id.into(), place, fill: Fill::Plain, children: Vec::new() }
+        Self { id: id.into(), place, fill: Fill::Plain, said: None, children: Vec::new() }
+    }
+
+    /// What happened, as a sentence (`{id}-words`, an alert), and under it
+    /// the server's own text in the code face (`{id}-detail`). It takes the
+    /// band's width; content added with [`Band::child`] stands after it.
+    pub fn words(mut self, words: impl Into<SharedString>, detail: Option<SharedString>) -> Self {
+        self.said = Some((words.into(), detail));
+        self
     }
 
     /// A panel's header: the bar's height at least, content centred, the
@@ -96,6 +105,34 @@ impl RenderOnce for Band {
             _ => None,
         };
         let line = theme.border;
+        let mono = theme.mono_font_family.clone();
+        let said = self.said.map(|(words, detail)| {
+            let detail = detail.map(|detail| {
+                div()
+                    .id(SharedString::from(format!("{}-detail", self.id)))
+                    .test_support()
+                    .role(Role::Label)
+                    .aria_label(detail.clone())
+                    .font_family(mono.clone())
+                    .child(detail)
+            });
+            v_flex()
+                .flex_1()
+                .min_w_0()
+                .px_1()
+                .py_1()
+                .text_xs()
+                .child(
+                    div()
+                        .id(SharedString::from(format!("{}-words", self.id)))
+                        .test_support()
+                        .role(Role::Alert)
+                        .aria_label(words.clone())
+                        .font_weight(FontWeight::MEDIUM)
+                        .child(words),
+                )
+                .children(detail)
+        });
         h_flex()
             .id(self.id)
             .test_support()
@@ -115,6 +152,7 @@ impl RenderOnce for Band {
                 (_, Some((tint, edge))) => d.bg(tint).border_color(edge).text_xs(),
                 (_, None) => d.bg(muted_fill).text_xs().text_color(muted_ink),
             })
+            .children(said)
             .children(self.children)
     }
 }
@@ -139,6 +177,16 @@ mod tests {
         harness::look(cx, window, |window, _| {
             assert_eq!(harness::labels(window), ["shop", "12 tables", "Not saved", "Enter to connect"]);
             assert!(window.find("h-1").bounds().origin.x < window.find("h-2").bounds().origin.x);
+        });
+    }
+
+    #[gpui_kit::test]
+    fn the_servers_text_stands_under_the_sentence(cx: &mut TestAppContext) {
+        let window = harness::mount(cx, |_, _| Band::sub_header("band-w").tone(Tone::Danger).words("Row 2 was refused.", Some("ERROR: too long".into())).into_any_element());
+        harness::look(cx, window, |window, _| {
+            assert_eq!(window.find("band-w-words").label(), Some("Row 2 was refused."));
+            assert_eq!(window.find("band-w-detail").label(), Some("ERROR: too long"));
+            assert!(window.find("band-w-detail").bounds().top() >= window.find("band-w-words").bounds().bottom());
         });
     }
 

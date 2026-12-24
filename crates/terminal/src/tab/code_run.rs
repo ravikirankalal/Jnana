@@ -53,7 +53,7 @@ impl CodeRunEnded {
 }
 
 /// Whether `tag` is a step of run `run`.
-fn of_run(tag: Option<&CodeRunStep>, run: &str) -> bool {
+pub(super) fn of_run(tag: Option<&CodeRunStep>, run: &str) -> bool {
     tag.is_some_and(|t| t.run == run)
 }
 

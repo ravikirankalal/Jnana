@@ -50,7 +50,7 @@ pub const ZERO_ROW: Board = Board {
         EntryPoint { place: "the block's Copy and Export", opens: "the header line only, as today", new: false },
         EntryPoint { place: "⌃R History search", opens: "finds the statement, never its result (unchanged)", new: false },
     ],
-    size: (760., 1500.),
+    size: (760., 1610.),
     root: "terminal-zero-row",
     render: zero_row,
 };

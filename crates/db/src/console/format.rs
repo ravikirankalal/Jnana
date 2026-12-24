@@ -924,12 +924,16 @@ fn pg_error(e: &str, sql: &str) -> String {
     let e = crate::error::without_position(e);
     let mut lines = e.lines();
     let first = lines.next().unwrap_or("");
-    // The driver writes "SEVERITY CODE: message".
-    let (sev, msg) = match first.split_once(": ") {
-        Some((head, msg)) if head.split(' ').count() == 2 && head.chars().next().is_some_and(|c| c.is_ascii_uppercase()) => {
-            (head.split(' ').next().unwrap_or("ERROR").to_string(), msg.to_string())
-        }
-        _ => return e.to_string(),
+    // The driver writes "SEVERITY CODE: message". Only that shape is the
+    // server's: Jnana's own words ("Not run: the run was stopped.", "Not
+    // run. Transaction …") are two words before a colon too, and stay whole.
+    let server = |head: &str| {
+        let (sev, code) = head.split_once(' ')?;
+        let code_ok = code.len() == 5 && code.bytes().all(|b| b.is_ascii_digit() || b.is_ascii_uppercase());
+        (matches!(sev, "ERROR" | "FATAL" | "PANIC" | "WARNING" | "NOTICE" | "DEBUG" | "INFO" | "LOG") && code_ok).then(|| sev.to_string())
+    };
+    let Some((sev, msg)) = first.split_once(": ").and_then(|(head, msg)| Some((server(head)?, msg.to_string()))) else {
+        return e.to_string();
     };
     let mut out = vec![format!("{sev}:  {msg}")];
     if let Some(pos) = server_pos.filter(|&p| p <= sql.chars().count()).or_else(|| error_position(&msg, sql)) {
@@ -1242,6 +1246,16 @@ pub(crate) mod tests {
             false,
         );
         assert_eq!(e, "ERROR:  column \"b\" does not exist\nLINE 1: SELECT b FROM t;\n               ^\nHINT:  h");
+        // Jnana's own words are two words before a colon too: kept whole
+        // (live: "Not:  the run was stopped.").
+        for words in [
+            "Not run: the run was stopped.",
+            "Not run: the session was closed.",
+            "Not run. Transaction 2 ended when Shop: main lost its session, and this statement belonged to it.",
+            "Read-only connection: writes are refused.",
+        ] {
+            assert_eq!(f.format(&result("UPDATE t SET a = 1", Outcome::Error(words.into()), 0), false), words);
+        }
     }
 
     #[test]

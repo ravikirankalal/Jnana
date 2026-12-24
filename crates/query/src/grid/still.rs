@@ -47,7 +47,6 @@ pub(crate) fn can_be_still(table: &TableState<ResultsGrid>, cx: &App) -> bool {
     grid.edit.is_none()
         && grid.editor.is_none()
         && grid.marked.is_empty()
-        && grid.agent_cells.is_empty()
         && grid.header_menu.is_none()
         && (!grid.empty_state_shown() || grid.rows_count(cx) > 0)
 }
@@ -120,7 +119,7 @@ pub(crate) fn still_headers(table: &TableState<ResultsGrid>, header: Pixels, wid
 }
 
 /// Each table column's width, as the live table lays them out.
-fn widths(table: &TableState<ResultsGrid>, cx: &App) -> Vec<Pixels> {
+pub(crate) fn widths(table: &TableState<ResultsGrid>, cx: &App) -> Vec<Pixels> {
     let grid = table.delegate();
     (0..grid.columns_count(cx)).map(|i| table.col_width(i).unwrap_or_else(|| grid.column(i, cx).width)).collect()
 }

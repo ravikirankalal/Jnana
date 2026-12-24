@@ -18,7 +18,7 @@ use serde_json::{Value, json};
 use super::collab_tools::begin_step;
 use super::errors::{AgentError, Code, bad_args, err};
 use super::tools::{Res, own_terminal, str_arg};
-use super::{ClientId, Target};
+use super::{ClientId, Hub, Target};
 use crate::agent_steps::{AgentState, AgentSteps};
 
 /// Matches `search_objects` returns at most.
@@ -83,17 +83,32 @@ const MAX_DESCRIBE: usize = 20;
 /// or (14f) up to 20 `objects` in one answer.
 async fn describe(client: ClientId, args: &Value, cx: &mut AsyncApp) -> Res {
     let names = describe_names(args)?;
-    let tab = cx.update(|cx| own_terminal(client, args, cx))?;
-    let all = objects(&tab, cx).await?;
-    let connection = cx.update(|cx| tab.read(cx).connection());
+    // `connection`, else the agent's terminal's: a named one needs no
+    // terminal (and none is said there when the agent has none).
+    let named = match str_arg(args, "connection") {
+        Some(c) => Some(cx.update(|cx| super::tools::resolve_connection(c, cx))?.0.id),
+        None => None,
+    };
+    let tab = cx.update(|cx| match named {
+        Some(id) => Ok(Hub::global(cx).read(cx).terminals(client).into_iter().rev().find(|t| t.read(cx).connection() == id)),
+        None => own_terminal(client, args, cx).map(Some),
+    })?;
+    let connection = match (named, &tab) {
+        (Some(id), _) => id,
+        (None, Some(tab)) => cx.update(|cx| tab.read(cx).connection()),
+        (None, None) => return Err(bad_args("connection", "connection is required when you have no terminal open")),
+    };
     let source = cx.update(|cx| ConnectionRegistry::global(cx).read(cx).metadata(connection)).ok_or_else(not_connected)?;
+    let all = source.list_objects(MetaRequest::now(None)).await.map_err(catalog_error)?;
     let reason = str_arg(args, "reason").unwrap_or("").to_string();
     if args.get("objects").is_none_or(Value::is_null) {
         let mut out = describe_one(&source, &all, &names[0]).await?;
         let title = format!("Described {}.{}", out["schema"].as_str().unwrap_or(""), out["name"].as_str().unwrap_or(""));
-        let (step, ix) = begin_step(&tab, RunBy::Agent, &title, &reason, AgentState::Idle, cx);
-        outcome(&tab, ix, format!("{} columns", out["columns"].as_array().map_or(0, Vec::len)), cx);
-        out["step"] = json!(step);
+        if let Some(tab) = &tab {
+            let (step, ix) = begin_step(tab, RunBy::Agent, &title, &reason, AgentState::Idle, cx);
+            outcome(tab, ix, format!("{} columns", out["columns"].as_array().map_or(0, Vec::len)), cx);
+            out["step"] = json!(step);
+        }
         return Ok(out);
     }
     let mut found = Vec::with_capacity(names.len());
@@ -107,9 +122,13 @@ async fn describe(client: ClientId, args: &Value, cx: &mut AsyncApp) -> Res {
             }
         }
     }
-    let (step, ix) = begin_step(&tab, RunBy::Agent, &format!("Described {} objects", names.len()), &reason, AgentState::Idle, cx);
-    outcome(&tab, ix, if missing == 0 { format!("{} described", names.len()) } else { format!("{} described, {missing} not found", names.len() - missing) }, cx);
-    Ok(json!({ "step": step, "objects": found }))
+    let mut out = json!({ "objects": found });
+    if let Some(tab) = &tab {
+        let (step, ix) = begin_step(tab, RunBy::Agent, &format!("Described {} objects", names.len()), &reason, AgentState::Idle, cx);
+        outcome(tab, ix, if missing == 0 { format!("{} described", names.len()) } else { format!("{} described, {missing} not found", names.len() - missing) }, cx);
+        out["step"] = json!(step);
+    }
+    Ok(out)
 }
 
 /// `object`, or the `objects` list (at most 20).
@@ -163,6 +182,10 @@ pub(super) async fn describe_one(source: &MetaSource, all: &[DbObject], name: &s
             if let Some(d) = default_json(c.default.as_deref()) {
                 col["default"] = d;
             }
+            // The server computes it: no insert or update may set it.
+            if c.generated {
+                col["generated"] = json!(true);
+            }
             col
         }).collect::<Vec<_>>(),
         "indexes": d.indexes.iter().map(|i| json!({
@@ -212,7 +235,7 @@ async fn explain(client: ClientId, args: &Value, t: &Target, cx: &mut AsyncApp) 
         Some(f) => f.sql.trim().trim_end_matches(';').trim().to_string(),
         None => statement(args)?,
     };
-    let tab = cx.update(|cx| own_terminal(client, args, cx))?;
+    let tab = cx.update(|cx| super::tools::terminal_on(client, args, cx))?;
     let engine = cx.update(|cx| tab.read(cx).engine());
     // A file statement's plan keeps the name it has in the file, unless the
     // agent gives one.
@@ -225,7 +248,7 @@ async fn explain(client: ClientId, args: &Value, t: &Target, cx: &mut AsyncApp) 
         Engine::Oracle => format!("EXPLAIN PLAN FOR {sql};\nSELECT plan_table_output FROM TABLE(DBMS_XPLAN.DISPLAY());"),
         _ => format!("EXPLAIN {sql};"),
     };
-    let reason = str_arg(args, "reason").map(str::to_string).unwrap_or_else(|| "The plan, before running it".into());
+    let reason = str_arg(args, "reason").map(str::to_string).unwrap_or_else(|| crate::agent_log::EXPLAIN_REASON.into());
     let mut a = with(args, &input, &reason);
     // The plan is the query's: its name, the statement under it.
     a["_names"] = json!([name]);
@@ -262,6 +285,7 @@ pub fn tool_list() -> Vec<Value> {
             "inputSchema": { "type": "object", "properties": {
                 "object": { "type": "string", "description": "name or schema.name" },
                 "objects": { "type": "array", "items": { "type": "string" }, "description": "Up to 20 names (name or schema.name), described in one call." },
+                "connection": { "type": "string", "description": "Name or id; default: your terminal's. Required with no terminal." },
                 "terminal": terminal, "reason": reason,
             } },
         }),
@@ -277,6 +301,7 @@ pub fn tool_list() -> Vec<Value> {
             "description": "The plan of one statement, run as EXPLAIN in your terminal (on Oracle EXPLAIN PLAN, then DBMS_XPLAN), so the user sees it. Nothing is executed. name is the statement's name, as for run (optional: Jnana names it when you leave it out; the answer says named_by). Returns the block like run.",
             "inputSchema": { "type": "object", "properties": {
                 "sql": { "type": "string" }, "name": super::names::schema(), "terminal": terminal, "reason": reason,
+                "connection": { "type": "string", "description": "Instead of terminal: your terminal on this connection." },
                 "file": { "type": ["integer", "string"], "description": "Instead of sql: a file tab (handle f1, id, path or title); with statement, plans that statement of it." },
                 "statement": { "type": "integer", "description": "With file: which statement (1-based)." },
             } },

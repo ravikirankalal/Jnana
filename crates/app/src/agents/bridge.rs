@@ -25,36 +25,24 @@ pub fn not_running() -> AgentError {
     err(Code::JnanaGone, "Jnana isn't running, or agents are off.").hint("Open Jnana and turn on Preferences › Agents › Let agents connect.")
 }
 const INSTRUCTIONS: &str = "Jnana is a SQL client for PostgreSQL, MySQL, MariaDB and Oracle. \
-First call register { name } with a name for this session: one word ending in Bot (letters and digits, up to 20), e.g. RaviBot; every other tool answers needs_name until you do, and the user sees you by that name. \
-Ask the user your questions in your own chat, not in Jnana. \
-You work through codemode: write an async arrow function in plain JavaScript; every tool named below is a function of the global jnana with the same arguments and answer (jnana.open_terminal, jnana.run, jnana.describe…), \
-codemode.search(words) finds them and codemode.describe(\"jnana.run\") gives their TypeScript types; a refusal throws JnanaError (code, message, hint). Return only what you need: the answer is what your function returns. \
-codemode answers completed, paused (a step waits for the user; the run goes on: wait { run } picks it up, stop { run } ends it), error or stopped, with its steps counted and what did not run. One code run per session at a time. \
-list_connections, describe, wait, stop and resume are also direct tools. \
-In code you work in terminal tabs the user can watch: list_connections, then open_terminal on one, then run statements with run (always say why, in reason: the user reads it above the statement; codemode's reason carries every step). \
-Terminals speak the engine's own client: psql meta-commands (\\d, \\dt), mysql (SHOW TABLES, DESCRIBE), SQL*Plus (DESCRIBE). \
-You see every saved connection, Production too, and your access is the same on each (access: ask_writes, or read_only where the user marked the connection read only, and there writes are refused). \
-Once the user allowed you, you may work on any connection and in any terminal, the user's included, under one set of rules. You run your statements in your own terminal (open_terminal, then run) or in one of the user's (run with its terminal): your reads run at once; each write you run waits for the user's Allow or Deny on one write card, the same on every connection (check says beforehand what a write needs): run answers with status approved, declined or no_answer. The card's Always allow lets your later writes run without asking on every connection, Production too, until the user revokes it (a read-only connection still refuses them). \
-Jnana's safety questions (no WHERE, TRUNCATE, a statement that commits by itself, EXPLAIN ANALYZE that runs) never stop your statements: the write card or Always allow writes decides. \
-There is no autocommit, on any engine or connection: every write waits for COMMIT. A write of yours is not committed: it stays in your own transaction (the answer says so, next: COMMIT) until you send COMMIT, or ROLLBACK to undo it; Jnana rolls back a transaction left idle. A write the user allows (Allow or Always allow) carries permission to commit it: you never ask to commit, your COMMIT or ROLLBACK of your own writes runs without a card, and a statement that commits by itself (DDL on MySQL and Oracle) is saved at once and is covered by its write's Allow. PostgreSQL statements that can't run inside a transaction (VACUUM, CREATE INDEX CONCURRENTLY, CREATE DATABASE) also take effect at once, and are refused while a transaction is open: COMMIT or ROLLBACK first. While the user has a transaction of their own open in that terminal, your write waits until they commit or roll back. \
-PL/SQL blocks, DO blocks and procedure calls are writes too: the same card, and Always allow writes covers them. \
-Only when you want the user to run a statement themselves (it waits in their terminal's prompt, the run is theirs, under their rules, not your access; if they don't run it before the wait ends you hear not_run, no_answer), use ask_to_run; \
-annotate to point at rows (block \"last\"), and codemode to script several steps in one call: it is the fastest way to work. \
-Before writing SQL, describe (up to 20 objects at once), search_objects, search_columns and relations read the catalog, and check says what each statement would need (nothing, or approval on the write card) without running it; terminals and files have short handles (t1, f1) you can pass. explain shows a plan. \
-For longer scripts, open_file makes a .sql file the user edits with you: edit_file changes lines (read_file first; the user may type), run_file runs it. \
-Name your queries: give name on run, ask_to_run, explain, open_file, edit_file and run_file (one per statement, a list for several): \
-a short, sentence-case name that says what the query finds or changes, like \"Failed payments this week\". Jnana writes it above the query as a -- jnana: comment, \
-so the user finds your queries by name. A statement you leave unnamed gets Jnana's own name (named_by: jnana); more names than statements are refused (names_extra). A name the user gave a query is kept (\"kept the user's name\"), as is any other comment above it (\"kept the existing comment\"). \
-read_file and read_terminal return each query's name. \
-A transaction of your own (your BEGIN, or a write of yours) is yours to end with COMMIT or ROLLBACK (opened_by: agent, next: COMMIT). When the answer says waits_for_user (next: wait_transaction), the user commits or rolls back in Jnana: call wait_transaction to learn how it ended. \
-An answer's step is that call's number in the Agent page's Activity list, where the user sees it with your reason; refer to it as \"step N\" when you tell the user what you did. \
-A status needs_user answer means the user must answer something in Jnana first (needs: allow_client, dialog_open or user_deciding): tell the user, then call again after retry_after_ms. \
-While the user is deciding in Jnana (Preferences, any dialog or popover, the palette, or a prompt waiting for them: a write card, a Run box, a question), no action of any agent starts: a call that acts (SQL, reads included; tabs, terminals, files) holds until they are done, then goes on as usual. If its wait (wait_ms) ends first it answers needs_user with needs user_deciding, what is open, and not_run: nothing ran. A run already going on finishes. Reading what you have (read_terminal, read_file, list_tabs, wait, requests) still answers. \
-ask_to_run, run (waiting for approval) and wait_transaction take async: true to return a request at once; wait { request } collects it, requests lists yours. \
-Every answer about a tab carries connection_state (state, read_only) and transaction (open false when none; null while a statement still runs): read them before your next statement. \
-Your first answer, also after a reconnect, carries app_state: your connections, their states, open transactions, your tabs and what waits for the user. \
-status not_connected or reconnecting means nothing was sent (not_run); needs password means only the user can give it, needs user_connect that the user stopped the connect. Otherwise your call connects a connection that isn't connected, Production too: just call. \
-open_terminal returns your session token: keep it. After a disconnect, calling again resumes your session by itself; in a new MCP connection, resume { session } takes your terminals back (list_tabs with resumable: true if you lost the token). Reuse your terminal: open_terminal gives back the one you have on that connection. Open a second one (new: true) only for parallel work, and close_terminal what you no longer need when you are done. While you work on a connection another agent is refused there (connection_busy), and so are you where another agent works: ask the user to release it, or wait.";
+First call register { name }: one word ending in Bot (letters and digits, up to 20), e.g. RaviBot; other tools answer needs_name until you do, and the user sees you by that name. \
+Ask the user your questions in your own chat, not in Jnana.\n\
+You work through codemode: an async arrow function in plain JavaScript; every tool named here is jnana.<name> (jnana.run, jnana.open_table…), and a call that did nothing throws JnanaError (code, message, hint). \
+codemode.search(words) and codemode.describe(\"jnana.run\") give functions and their types. Return only what you need.\n\
+Pick the tab that fits; the user watches it. \
+Table tab (open_table): one table's data, to look at and edit. \
+Query tab (open_file): queries kept in a file, to explore, change data or write a migration, saved and run again. \
+Terminal tab (open_terminal, then run): live debugging with the user, for queries you won't need back. \
+codemode.describe(\"table tab\"), (\"query tab\") and (\"terminal tab\") say more. A table tab may be mid-edit: read tab_state; tab_changed means look again.\n\
+Writes: your access is the same on every connection, Production too (ask_writes, or read_only where the user marked it: writes refused), and you may work in any terminal, the user's included, under one set of rules. \
+Reads run at once; each write waits for the user's Allow or Deny on one write card (approved, declined, no_answer), and Always allow lets later ones run unasked. \
+Jnana's safety questions never stop your statements: the card or Always allow decides. \
+PL/SQL blocks, DO blocks and procedure calls are writes too. \
+There is no autocommit: every write waits for COMMIT, in your own transaction, until you send COMMIT or ROLLBACK (table tab: table_commit, table_rollback). You never ask to commit: the Allow covers it (DDL on MySQL and Oracle saves at once). \
+Only when you want the user to run a statement themselves, use ask_to_run.\n\
+Always give reason: the user reads it. Name your queries (name): short, sentence case; Jnana writes it above the query, and names those you leave out (named_by: jnana).\n\
+While the user is deciding (a card, a dialog, Preferences) your calls are held; past wait_ms they answer needs_user and nothing ran. not_connected or reconnecting: nothing was sent. stop is never held. Read connection_state and transaction on each answer.\n\
+More on demand: codemode.describe(\"writes\"), (\"waiting\"), (\"files\"), (\"sessions\").";
 
 /// The connection to Jnana, opened at the first call.
 struct Link {
@@ -365,6 +353,22 @@ fn answer(reply: &Value) -> Result<Value, AgentError> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// A client cuts them at about 4,090 characters: all of them fit, and
+    /// every guide they name is there to read, with what moved out.
+    #[test]
+    fn the_instructions_fit_and_name_guides_that_exist() {
+        assert!(INSTRUCTIONS.chars().count() < 4000, "{}", INSTRUCTIONS.chars().count());
+        let guides = super::super::guides::all();
+        for name in ["table tab", "query tab", "terminal tab", "writes", "waiting", "files", "sessions"] {
+            assert!(INSTRUCTIONS.contains(&format!("(\"{name}\")")), "{name} is named");
+            assert!(guides.iter().any(|g| g.name == name), "{name} is written");
+        }
+        let said: String = guides.iter().map(|g| g.text.as_str()).collect();
+        for kept in ["wait_transaction", "connection_busy", "names_extra", "resume { session }", "VACUUM", "user_deciding", "app_state"] {
+            assert!(said.contains(kept), "{kept} is in a guide");
+        }
+    }
 
     #[test]
     fn the_instructions_say_code_blocks_are_writes() {

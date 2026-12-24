@@ -13,6 +13,9 @@ tokio::task_local! {
     /// Set while running statements Jnana generated for the user (the table
     /// query bar, paging, grid edits): they reach Activity but not History.
     pub(crate) static UNRECORDED: ();
+    /// Set while running a savepoint statement of the grid's edits: it is
+    /// not listed in Activity unless it fails.
+    pub(crate) static UNLISTED: ();
     /// The session epoch the gate approved the current run for: a statement
     /// of it is never sent on a later session.
     pub(crate) static APPROVED: Epoch;

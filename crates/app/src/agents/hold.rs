@@ -26,7 +26,7 @@ use crate::workspace::Deciding;
 /// `codemode` itself is not held (Run 9): its code acts only through tool
 /// calls, and each of those holds on its own, with its own wait, and is
 /// listed by name in not_run.
-const PASSIVE: &[&str] = &["register", "list_connections", "list_tabs", "read_terminal", "read_file", "recent_runs", "requests", "wait", "wait_transaction", "history_search", "check", "codemode"];
+const PASSIVE: &[&str] = &["register", "list_connections", "list_tabs", "read_terminal", "read_file", "recent_runs", "requests", "wait", "wait_transaction", "history_search", "check", "codemode", "stop"];
 
 /// The wait the code gave a step (`wait_ms`, else `wait_s`), kept apart
 /// from the whole-run wait the host fills in for the step's own wait.
@@ -60,6 +60,11 @@ pub(super) fn holds(tool: &str) -> bool {
 pub(super) fn deciding(t: &Target, cx: &mut AsyncApp) -> Option<Deciding> {
     let ws = cx.update(|cx| t.startup.read(cx).workspace())?;
     cx.update_window(t.window, |_, window, cx| crate::Workspace::user_is_deciding(&ws, window, cx)).ok().flatten()
+}
+
+/// What holds a call now: what the user is deciding.
+fn in_the_way(t: &Target, cx: &mut AsyncApp) -> Option<Deciding> {
+    deciding(t, cx)
 }
 
 /// How a call came through the hold.
@@ -102,7 +107,7 @@ pub(super) async fn hold(client: ClientId, tool: &str, args: &Value, t: &Target,
     if !holds(tool) {
         return Hold::Free;
     }
-    let Some(first) = deciding(t, cx) else { return Hold::Free };
+    let Some(first) = in_the_way(t, cx) else { return Hold::Free };
     let wait = hold_wait(tool, args);
     let mut connections = cx.update(|cx| connections_of(client, args, cx));
     // Run 10: with no connection of its own (no argument, no terminal
@@ -130,7 +135,7 @@ pub(super) async fn hold(client: ClientId, tool: &str, args: &Value, t: &Target,
     log::debug!("hold: {tool} held ({}), wait {} ms", first.what, wait.as_millis());
     let clock = cx.background_executor().clone();
     let begun = clock.now();
-    let outcome = held(first, wait, |cx| deciding(t, cx), |d, cx| show(d, cx), cx).await;
+    let outcome = held(first, wait, |cx| in_the_way(t, cx), |d, cx| show(d, cx), cx).await;
     let ms = clock.now().duration_since(begun).as_millis() as u64;
     log::debug!("hold: {tool} {} after {ms} ms", if outcome.is_some() { "answered user_deciding" } else { "goes on" });
     let for_what = shown.as_deref().map(|w| w.strip_prefix("Waiting for ").unwrap_or(w).to_string()).unwrap_or_default();
@@ -357,7 +362,9 @@ mod tests {
 
     #[test]
     fn only_calls_that_act_hold() {
-        for tool in ["run", "run_file", "describe", "ask_to_run", "open_terminal", "save_file", "batch", "stop", "explain", "table_read"] {
+        // Never `stop`: it is what ends the thing being decided on.
+        assert!(!holds("stop"), "stop");
+        for tool in ["run", "run_file", "describe", "ask_to_run", "open_terminal", "save_file", "batch", "explain", "table_read"] {
             assert!(holds(tool), "{tool}");
         }
         // Run 9: codemode itself isn't held; each call in its code is.

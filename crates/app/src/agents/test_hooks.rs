@@ -31,6 +31,19 @@ pub fn hold_for_test(name: &str, connection: uuid::Uuid, cx: &mut App) {
     });
 }
 
+/// For the headless tests: `connection` passes to another agent's session,
+/// named `name`, so [`hold_for_test`]'s agent finds it held.
+#[doc(hidden)]
+pub fn hold_by_another_for_test(name: &str, connection: uuid::Uuid, cx: &mut App) {
+    let Some(hub) = Hub::try_global(cx) else { return };
+    hub.update(cx, |h, _| {
+        let now = chrono::Utc::now();
+        h.sessions.release(connection, now);
+        let token = h.sessions.issue(name, "/other", TEST_CLIENT + 1, now);
+        h.sessions.hold(&token, connection, now);
+    });
+}
+
 /// The client id [`hold_for_test`]'s session is held by.
 const TEST_CLIENT: ClientId = 9_000;
 
@@ -141,17 +154,51 @@ pub fn note_commit_for_test(tab: &Entity<TerminalTab>, step: Option<u32>, answer
 pub fn saved_step_for_test(tool: &str, name: &str, cx: &mut App) -> Option<u32> {
     // The step is recorded for a connected client: give the test agent one.
     let hub = Hub::try_global(cx)?;
-    hub.update(cx, |h, _| {
-        if h.client_name(TEST_CLIENT).is_none()
-            && let Ok((stream, _other)) = std::os::unix::net::UnixStream::pair()
-        {
-            let agent = h.sessions.of_client(TEST_CLIENT).map(|s| s.name.clone()).unwrap_or_default();
-            h.clients.push(super::Client { id: TEST_CLIENT, name: agent, path: "/test".into(), stream });
-        }
-    });
+    hub.update(cx, |h, _| join_test_client(h));
     let args = serde_json::json!({ "name": name, "reason": "test" });
     let result = Ok(serde_json::json!({ "status": "ok" }));
     super::code::record_saved_step(TEST_CLIENT, jnana_terminal::CodeRunStep::new("c1", 1), tool, &args, &result, cx)
+}
+
+/// Gives the test agent a connected client, as a socket's would be.
+fn join_test_client(h: &mut Hub) {
+    if h.client_name(TEST_CLIENT).is_none()
+        && let Ok((stream, _other)) = std::os::unix::net::UnixStream::pair()
+    {
+        let agent = h.sessions.of_client(TEST_CLIENT).map(|s| s.name.clone()).unwrap_or_default();
+        h.clients.push(super::Client { id: TEST_CLIENT, name: agent, path: "/test".into(), stream });
+    }
+}
+
+/// For the headless tests: [`hold_for_test`]'s agent calls `tool` with
+/// `args` as over its socket, in the test window; its answer, or its
+/// refusal as JSON.
+#[doc(hidden)]
+pub fn call_tool_for_test(
+    window: gpui_kit::AnyWindowHandle,
+    workspace: Entity<crate::Workspace>,
+    tool: &str,
+    args: Value,
+    cx: &mut App,
+) -> gpui_kit::Task<Result<Value, Value>> {
+    if let Some(hub) = Hub::try_global(cx) {
+        hub.update(cx, |h, _| join_test_client(h));
+    }
+    let startup = cx.new(|_| crate::startup::Startup::of_workspace(workspace));
+    let target = super::Target { window, startup };
+    let tool = tool.to_string();
+    cx.spawn(async move |cx| {
+        let answer = tools::run(TEST_CLIENT, &tool, &args, &target, cx).await.map_err(|e| e.to_json());
+        // Every answer a test gets is of its tool's declared shape.
+        if let Ok(v) = &answer
+            && super::code::did_nothing(v).is_none()
+            && let Some(shape) = super::answers::schema(&tool)
+            && let Some(wrong) = super::answers::mismatch(&shape, v, &tool)
+        {
+            panic!("an answer of {tool} is not as declared: {wrong}\n{v}");
+        }
+        answer
+    })
 }
 
 /// For the headless tests (QA D-A2): the answer [`hold_for_test`]'s agent

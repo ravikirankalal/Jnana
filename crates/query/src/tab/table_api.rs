@@ -113,24 +113,6 @@ impl QueryTab {
         {
             return;
         }
-        // The new rows replace the grid: unsaved edits are never dropped
-        // silently (⌘0, Show table, the statements list, an agent).
-        if self.results_ui.read(cx).has_pending_changes(cx) {
-            let tab = cx.entity().downgrade();
-            self.results_ui.update(cx, |c, cx| {
-                c.confirm_discard(
-                    move |_, window, cx| {
-                        let tab = tab.clone();
-                        window.defer(cx, move |window, cx| {
-                            _ = tab.update(cx, |tab, cx| tab.start(RunKind::Table, window, cx));
-                        });
-                    },
-                    window,
-                    cx,
-                )
-            });
-            return;
-        }
         self.start(RunKind::Table, window, cx);
     }
 

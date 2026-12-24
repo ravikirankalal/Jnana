@@ -6,6 +6,9 @@
 //! wrap. Folded, it ends "N more
 //! lines"; a click opens the file at those lines. It only shows: ⌘Z in the
 //! tab undoes the edit.
+//!
+//! Not here: the diff table of a grid's changed rows and columns
+//! (`DiffTable`, in `rows/`).
 
 use std::rc::Rc;
 

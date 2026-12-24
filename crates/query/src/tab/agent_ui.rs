@@ -79,6 +79,14 @@ impl QueryTab {
         }
     }
 
+    /// Whether the strip offers Stop: an agent's call here waits or runs.
+    pub fn set_agent_stoppable(&mut self, stoppable: bool, cx: &mut Context<Self>) {
+        if self.agent_stop != stoppable {
+            self.agent_stop = stoppable;
+            cx.notify();
+        }
+    }
+
     /// The agent was renamed: the strip shown now (and a table tab's note
     /// under its grid, and an open delete card) take its new name, keeping
     /// the step and text. Nothing without a strip.
@@ -338,6 +346,13 @@ impl QueryTab {
             .chip(self.agent_chip.clone())
             .more(more)
             .run(run_row.map(|r| r.into_any_element()));
+        // The user can always stop an agent: its call here, at any step.
+        if self.agent_stop {
+            let me = cx.entity().downgrade();
+            ui = ui.stop(move |_, _, cx| {
+                _ = me.update(cx, |_, cx| cx.emit(QueryTabEvent::StopAgentCall));
+            });
+        }
         if let Some((text, agent)) = allowed {
             let me = cx.entity().downgrade();
             ui = ui.allowed(text, move |_, _, cx| {

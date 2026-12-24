@@ -1,31 +1,47 @@
-//! Edit mode in the grid: the edit session's pending changes, typing into a
-//! cell, new rows, NULL, rows marked for deletion, and the cells and rows an
-//! agent set or marked.
+//! Typing into a cell in edit mode: opening the field, keeping or dropping
+//! what was typed, NULL, and the rows an agent marked.
 //!
-//! Not here: the edit plan, Review and Apply ([`crate::edit`],
-//! `crate::table_query`), drawing the cells and the checkboxes (`delegate`).
+//! Not here: what edit mode holds of the changes (`edits`), the order they
+//! run in (`crate::table_query`), drawing the cells (`delegate`).
+
+use jnana_ui::system::EditLook;
 
 use super::*;
 
-/// A cell being typed into in edit mode.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub(super) enum EditCell {
-    /// A fetched cell: data row, data column.
-    Fetched(usize, usize),
-    /// A new row's cell: new-row index, data column.
-    New(usize, usize),
+/// A cell being typed into: data row, data column.
+pub(super) type EditCell = (usize, usize);
+
+/// The cell being typed into, as the line under the rows tells it.
+pub(crate) struct Typing {
+    /// Why the column can't take what is typed.
+    pub misfit: Option<String>,
+    pub changed: bool,
+    pub was: Option<String>,
+    /// The value the cell held when it was opened.
+    pub holds: Option<String>,
+    pub empty: bool,
+    pub not_null: bool,
+    /// In a new row, and whether a value was given for it.
+    pub new: bool,
+    pub given: bool,
+    /// The field holds several lines.
+    pub lines: bool,
+    /// The agent that set the value the cell holds.
+    pub agent: Option<SharedString>,
 }
 
 pub(super) struct CellEditor {
     pub(super) cell: EditCell,
-    /// What the cell held when typing started (`None`: NULL or a default).
-    initial: Option<String>,
-    pub(super) input: Entity<InputState>,
-    _subscription: Subscription,
+    /// The field's text as it was filled with the cell's value (NULL: empty).
+    opened: String,
+    /// A keystroke or a paste changed the field.
+    pub(super) touched: bool,
+    pub(super) field: Field,
+    pub(super) subscription: Subscription,
 }
 
-/// What typing into a cell changed: `None` when the text is what the cell
-/// started with (an untouched NULL or default stays as it was, never `''`).
+/// What typing into a cell changed: `None` when the text is what the field
+/// was filled with (a NULL opened and closed stays NULL, never `''`).
 pub(super) fn typed_value(initial: Option<&str>, text: &str) -> Option<String> {
     (text != initial.unwrap_or_default()).then(|| text.to_string())
 }
@@ -36,97 +52,51 @@ impl ResultsGrid {
         self.editor.is_some() || self.has_picked_rows()
     }
 
-    pub fn is_editing(&self) -> bool {
-        self.edit.is_some()
+    /// Whether a cell is being typed into now.
+    pub(crate) fn is_typing(&self) -> bool {
+        self.editor.is_some()
     }
 
-    pub fn edit_session(&self) -> Option<&EditSession> {
-        self.edit.as_ref()
+    /// The data row the user is at: typing into it, or the one selected.
+    pub(crate) fn current_row(table: &TableState<Self>) -> Option<usize> {
+        let grid = table.delegate();
+        match &grid.editor {
+            Some(editor) => Some(editor.cell.0),
+            None => table.selected_cell().map(|(row, _)| row).or_else(|| table.selected_row()).and_then(|row| grid.data_row(row)),
+        }
     }
 
-    pub fn edit_session_mut(&mut self) -> Option<&mut EditSession> {
-        self.edit.as_mut()
-    }
-
-    /// Starts (with a session) or ends edit mode. Lay the table out again
-    /// with [`Self::relayout`]: the checkbox column comes and goes.
-    pub fn set_edit_session(&mut self, session: Option<EditSession>) {
-        self.edit = session;
-        self.editor = None;
-        // Applied or discarded: no pending cell is the agent's any more.
-        self.agent_cells.clear();
-    }
-
-    /// The rows the table draws: the shown rows, then the new ones.
+    /// The rows the table draws.
     pub(super) fn table_rows(&self) -> usize {
-        self.order.len() + self.edit.as_ref().map_or(0, |e| e.new_rows())
-    }
-
-    /// The pending changes as statements' input, keys read from the fetched rows.
-    pub fn edit_changes(&self) -> Vec<RowChange> {
-        let Some(session) = &self.edit else { return Vec::new() };
-        session.changes(|row| session.key_columns().iter().map(|c| self.cell(row, *c).map(str::to_string)).collect())
-    }
-
-    /// Adds a new row and starts typing into its first shown column.
-    pub fn add_row(&mut self, window: &mut Window, cx: &mut Context<TableState<Self>>) -> Option<usize> {
-        let ix = self.edit.as_mut()?.add_row();
-        let row = self.order.len() + ix;
-        let col = self.lead();
-        self.begin_edit(row, col, window, cx);
-        Some(row)
+        self.order.len()
     }
 
     /// Starts typing into the cell at a table row and column (a double click).
     pub fn begin_edit(&mut self, row: usize, table_col: usize, window: &mut Window, cx: &mut Context<TableState<Self>>) {
         self.commit_edit(cx);
         let Some(c) = self.data_col(table_col) else { return };
-        let Some(session) = &self.edit else { return };
-        let (cell, text) = match self.order.get(row) {
-            Some(&r) => {
-                if session.is_deleted(r) || self.is_locked(r) {
-                    return;
-                }
-                let text = match session.edited(r, c) {
-                    Some(v) => v.clone(),
-                    None => self.cell(r, c).map(str::to_string),
-                };
-                (EditCell::Fetched(r, c), text)
-            }
-            None => {
-                let ix = row - self.order.len();
-                if ix >= session.new_rows() {
-                    return;
-                }
-                (EditCell::New(ix, c), session.new_value(ix, c).cloned().flatten())
-            }
-        };
-        let initial = text.clone();
-        let input = cx.new(|cx| InputState::new(window, cx).default_value(text.unwrap_or_default()));
-        let subscription = cx.subscribe_in(&input, window, |table, _, event: &InputEvent, window, cx| match event {
-            InputEvent::PressEnter { .. } => {
-                table.delegate_mut().commit_edit(cx);
-                table.focus_handle(cx).focus(window, cx);
-                cx.notify();
-            }
-            InputEvent::Blur => {
-                table.delegate_mut().commit_edit(cx);
-                cx.notify();
-            }
-            _ => {}
-        });
-        input.update(cx, |input, cx| {
-            input.focus(window, cx);
-            input.select_all(window, cx);
-        });
-        self.editor = Some(CellEditor { cell, initial, input, _subscription: subscription });
+        if self.edit.is_none() {
+            return;
+        }
+        let Some(&r) = self.order.get(row) else { return };
+        if self.is_locked(r) || self.rule(c).generated {
+            return;
+        }
+        let text = self.current_value(r, c);
+        let (field, subscription) = Self::new_field(text.unwrap_or_default(), window, cx);
+        let opened = field.value(cx);
+        self.editor = Some(CellEditor { cell: (r, c), opened, touched: false, field, subscription });
     }
 
-    /// Keeps what was typed into the cell being edited.
+    /// Keeps what was typed into the cell being edited. A cell nothing was
+    /// typed or pasted into keeps its value, whatever its field holds.
     pub fn commit_edit(&mut self, cx: &App) {
         let Some(editor) = self.editor.take() else { return };
-        let text = editor.input.read(cx).value().to_string();
-        if let Some(value) = typed_value(editor.initial.as_deref(), &text) {
+        if !editor.touched {
+            return;
+        }
+        let text = editor.field.value(cx);
+        if let Some(value) = typed_value(Some(&editor.opened), &text) {
             self.set_edit_value(editor.cell, Some(value));
         }
     }
@@ -136,21 +106,109 @@ impl ResultsGrid {
         self.editor = None;
     }
 
+    /// Opens the cell at table row and column for typing, selects it and
+    /// brings it into view; false when it takes no typing.
+    pub(crate) fn open_at(table: &mut TableState<Self>, row: usize, col: usize, window: &mut Window, cx: &mut Context<TableState<Self>>) -> bool {
+        table.delegate_mut().begin_edit(row, col, window, cx);
+        if !table.delegate().is_typing() {
+            return false;
+        }
+        table.set_selected_cell(row, col, cx);
+        table.scroll_to_row(row, cx);
+        table.scroll_to_col(col, cx);
+        cx.notify();
+        true
+    }
+
+    /// Opens the selected cell with `text` in place of its value: a character
+    /// typed on a selected cell.
+    pub(crate) fn type_over(table: &mut TableState<Self>, text: &str, window: &mut Window, cx: &mut Context<TableState<Self>>) -> bool {
+        let Some((row, col)) = table.selected_cell() else { return false };
+        if !Self::open_at(table, row, col, window, cx) {
+            return false;
+        }
+        let Some(editor) = table.delegate_mut().editor.as_mut() else { return false };
+        // A value of one line is replaced (all of it is selected); one of
+        // several keeps them, the character added at its end.
+        editor.touched = true;
+        editor.field.clone().replace(text.to_string(), window, cx);
+        true
+    }
+
+    /// NULL for the cell typed into, else the selected one; the field closes.
+    pub(crate) fn null_here(table: &mut TableState<Self>, window: &mut Window, cx: &mut Context<TableState<Self>>) {
+        let Some((row, col)) = table.delegate().editor_position().or_else(|| table.selected_cell()) else { return };
+        if table.delegate().is_typing() {
+            table.delegate_mut().cancel_edit();
+            table.focus_handle(cx).focus(window, cx);
+        }
+        table.delegate_mut().set_cell_null(row, col);
+        cx.notify();
+    }
+
+    /// "default" for a cell of a new row: the database fills it.
+    pub(crate) fn default_here(table: &mut TableState<Self>, window: &mut Window, cx: &mut Context<TableState<Self>>) {
+        let Some((row, col)) = table.delegate().editor_position() else { return };
+        table.delegate_mut().cancel_edit();
+        table.focus_handle(cx).focus(window, cx);
+        let grid = table.delegate_mut();
+        if let (Some(row), Some(col)) = (grid.data_row(row), grid.data_col(col)) {
+            grid.leave_default(row, col);
+        }
+        cx.notify();
+    }
+
+    /// The cell being typed into, for the line under the rows: what its
+    /// column can't take of it, the value committed there, and whether it is
+    /// empty.
+    pub(crate) fn typing(&self, cx: &App) -> Option<Typing> {
+        let editor = self.editor.as_ref()?;
+        let (row, col) = editor.cell;
+        let text = editor.field.value(cx);
+        let checked = editor.touched || self.mark(row, col).is_some();
+        let new = self.is_new(row);
+        Some(Typing {
+            lines: editor.field.is_lines(),
+            misfit: checked.then(|| self.misfit(col, Some(&text))).flatten(),
+            changed: (editor.touched && text != editor.opened) || self.mark(row, col).is_some(),
+            was: self.committed_value(row, col),
+            holds: self.current_value(row, col),
+            empty: text.is_empty(),
+            new,
+            given: new && self.is_given(row, col),
+            not_null: self.rule(col).not_null,
+            agent: self.agent_of_cell(row, col).cloned(),
+        })
+    }
+
+    /// What a data cell shows: what is typed for it, else the row's value.
+    pub(crate) fn current_value(&self, row: usize, col: usize) -> Option<String> {
+        match self.mark(row, col).and_then(|m| m.typed.as_ref()) {
+            Some(typed) => typed.clone(),
+            None => self.cell(row, col).map(str::to_string),
+        }
+    }
+
+    /// A value the user gave a cell: kept for the journal to take, and shown
+    /// at once. A value the cell already shows changes nothing.
     pub(super) fn set_edit_value(&mut self, cell: EditCell, value: Option<String>) {
-        let original = match cell {
-            EditCell::Fetched(r, _) if self.is_locked(r) => return,
-            EditCell::Fetched(r, c) => self.cell(r, c).map(str::to_string),
-            EditCell::New(..) => None,
-        };
-        let Some(session) = self.edit.as_mut() else { return };
-        // Whoever sets it now owns it (the agent's own set re-marks it).
-        if let EditCell::Fetched(r, c) = cell {
-            self.agent_cells.remove(&(r, c));
+        let (row, col) = cell;
+        // A new row's untouched cell takes the column's default, so NULL
+        // said of it is a value.
+        let said = self.is_new(row) && !self.is_given(row, col) && value.is_none();
+        if self.is_locked(row) || self.rule(col).generated || (self.current_value(row, col) == value && !said) {
+            return;
         }
-        match cell {
-            EditCell::Fetched(r, c) => session.set_cell(r, c, value, original.as_deref()),
-            EditCell::New(ix, c) => session.set_new_value(ix, c, value, false),
+        // NULL where the column takes none isn't offered for a row of the
+        // table; a new row may hold it until it is sent.
+        if value.is_none() && self.rule(col).not_null && !self.is_new(row) {
+            return;
         }
+        let Some(edit) = self.edit.as_mut() else { return };
+        edit.committed.remove(&cell);
+        edit.agents_committed.remove(&row);
+        edit.typed.push((row, col, value.clone()));
+        edit.marks.insert(cell, CellMark { typed: Some(value), look: EditLook::OnItsWay });
         self.revision += 1;
     }
 
@@ -160,8 +218,8 @@ impl ResultsGrid {
         self.revision += 1;
     }
 
-    /// Sets a shown row's cell (data column `c`) as an edit, as typing
-    /// into it would; `None` is NULL. Needs edit mode.
+    /// Sets a shown row's cell (data column `c`), as typing into it would;
+    /// `None` is NULL. Needs edit mode.
     pub fn set_cell_value(&mut self, row: usize, c: usize, value: Option<String>) -> bool {
         if self.edit.is_none() || c >= self.columns.len() {
             return false;
@@ -170,19 +228,7 @@ impl ResultsGrid {
         if self.is_locked(r) {
             return false;
         }
-        self.set_edit_value(EditCell::Fetched(r, c), value);
-        true
-    }
-
-    /// [`Self::set_cell_value`] by an agent (17l): the cell carries the
-    /// agent's tint until Review, or until the user sets it again.
-    pub fn set_agent_cell_value(&mut self, row: usize, c: usize, value: Option<String>) -> bool {
-        if !self.set_cell_value(row, c, value) {
-            return false;
-        }
-        if let Some(&r) = self.order.get(row) {
-            self.agent_cells.insert((r, c));
-        }
+        self.set_edit_value((r, c), value);
         true
     }
 
@@ -191,34 +237,11 @@ impl ResultsGrid {
         self.order.get(row).is_some_and(|r| self.marked.contains(r))
     }
 
-    /// Sets the cell at a table row and column to NULL (or a new row's
-    /// cell back to its default).
+    /// Sets the cell at a table row and column to NULL.
     pub fn set_cell_null(&mut self, row: usize, table_col: usize) {
         let Some(c) = self.data_col(table_col) else { return };
-        match self.order.get(row) {
-            Some(&r) => self.set_edit_value(EditCell::Fetched(r, c), None),
-            None => {
-                let ix = row - self.order.len();
-                if let Some(session) = self.edit.as_mut() {
-                    session.set_new_value(ix, c, None, true);
-                }
-            }
+        if let Some(&r) = self.order.get(row) {
+            self.set_edit_value((r, c), None);
         }
-    }
-
-    /// Marks every shown row for deletion, or none.
-    pub(super) fn set_all_deleted(&mut self, deleted: bool) {
-        let rows: Vec<usize> = self.order.iter().copied().filter(|r| !self.is_locked(*r)).collect();
-        if let Some(session) = self.edit.as_mut() {
-            for r in rows {
-                session.set_deleted(r, deleted);
-            }
-        }
-    }
-
-    pub(super) fn all_deleted(&self) -> bool {
-        self.edit
-            .as_ref()
-            .is_some_and(|s| !self.order.is_empty() && self.order.iter().all(|r| s.is_deleted(*r) || self.is_locked(*r)))
     }
 }

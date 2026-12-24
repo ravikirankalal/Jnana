@@ -431,6 +431,15 @@ FROM dual";
         if result.has_more_rows {
             self.session.release_cursor(cursor_id).await;
         }
+        // A LOB read that failed part-way cut the connection, and `render`
+        // showed the locator in the value's place: not a result to show as
+        // complete.
+        if self.session.is_closed() {
+            return Ok(Exec::Error(format!(
+                "The connection closed while a LOB value was read: some values are missing ({} rows).",
+                sink.row_count()
+            )));
+        }
         Ok(Exec::Rows)
     }
 
@@ -547,7 +556,15 @@ impl crate::engine::SessionDriver for OraSession {
         crate::control::Target::OracleSidSerial(self.sid_serial().to_string())
     }
 
+    fn is_cut(&self) -> bool {
+        self.session.is_closed()
+    }
+
     fn peer_closed(&self) -> Option<bool> {
+        // A cut connection is gone, TLS or not: the idle watch marks it lost.
+        if self.session.is_closed() {
+            return Some(true);
+        }
         // Plain TCP only (the break handle is a second handle on the
         // socket, kept for the connection's life); never mid-call.
         if self.is_running() {

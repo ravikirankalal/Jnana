@@ -44,6 +44,9 @@
 //! from the width it had the frame before, so a new width gets one more
 //! frame.
 //!
+//! Over a tab's grid in edit mode lies the child [`edges`]: the buttons and
+//! ticks for the changes out of view.
+//!
 //! Not here: what the grid draws ([`crate::grid`]), where it sits
 //! (`tab/output_ui.rs`, a Terminal block's in [`crate::mounted`]).
 
@@ -64,6 +67,8 @@ use jnana_ui::system::WhenSeen;
 
 use crate::grid::{ResultsGrid, StillGrid, Wake, barred, can_be_still, clamp_sideways, fixed_width, still_headers};
 
+mod edges;
+use edges::Edges;
 mod pointing;
 use pointing::{Pointing, follow, gestures};
 mod windowed;
@@ -401,7 +406,11 @@ impl Render for GridView {
                 .into_any_element()
         };
         let view = cx.entity();
-        div().relative().size_full().child(gestures(&self.pointing)).child(grid).child(follow(&self.pointing)).on_prepaint(move |bounds, window, cx| {
+        // Edit mode: what is changed past the grid's edges, over it. After the
+        // grid, so it reads the scroll the grid has just laid out.
+        let edges = (matches!(self.host, Host::Tab) && self.table.read(cx).delegate().is_editing())
+            .then(|| div().absolute().inset_0().child(Edges::new(&self.table, header)));
+        div().relative().size_full().child(gestures(&self.pointing)).child(grid).children(edges).child(follow(&self.pointing)).on_prepaint(move |bounds, window, cx| {
             #[cfg(test)]
             DRAWN_AT.with(|d| d.borrow_mut().push(bounds));
             let width = Some(bounds.size.width);

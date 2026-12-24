@@ -31,6 +31,7 @@ pub struct ConfirmPopover {
     trigger: Trigger,
     lines: Vec<(SharedString, bool)>,
     confirm: (SharedString, AppIcon),
+    cancel: SharedString,
     open: bool,
     on_open_change: Option<OnOpenChange>,
     on_confirm: Option<OnClick>,
@@ -39,7 +40,7 @@ pub struct ConfirmPopover {
 impl ConfirmPopover {
     /// `title` names the object and the verb, with a question mark.
     pub fn new(id: impl Into<SharedString>, title: impl Into<SharedString>, trigger: IconButton) -> Self {
-        Self { id: id.into(), title: title.into(), trigger: Trigger::Icon(trigger), lines: Vec::new(), confirm: ("Confirm".into(), AppIcon::Warning), open: false, on_open_change: None, on_confirm: None }
+        Self { id: id.into(), title: title.into(), trigger: Trigger::Icon(trigger), lines: Vec::new(), confirm: ("Confirm".into(), AppIcon::Warning), cancel: "Cancel".into(), open: false, on_open_change: None, on_confirm: None }
     }
 
     /// The same confirmation opened by a worded button ("Release…").
@@ -71,6 +72,13 @@ impl ConfirmPopover {
     /// The danger button's verb and icon ("Release connection", Release).
     pub fn confirm(mut self, label: impl Into<SharedString>, icon: AppIcon) -> Self {
         self.confirm = (label.into(), icon);
+        self
+    }
+
+    /// The quiet button's words, in place of "Cancel" ("Keep editing"). It
+    /// still holds the focus.
+    pub fn cancel(mut self, label: impl Into<SharedString>) -> Self {
+        self.cancel = label.into();
         self
     }
 
@@ -114,6 +122,7 @@ impl RenderOnce for ConfirmPopover {
         let lines = Rc::new(self.lines);
         let (confirm_label, confirm_icon) = self.confirm;
         let on_confirm = self.on_confirm;
+        let cancel_label = self.cancel;
         let close = self.on_open_change.clone();
         let focus = cancel_focus.clone();
         let popover = Popover::new(self.id).anchor(gpui_kit::Anchor::TopRight).open(self.open).track_focus(&cancel_focus);
@@ -140,7 +149,7 @@ impl RenderOnce for ConfirmPopover {
                         h_flex()
                             .justify_end()
                             .gap_2()
-                            .child(Button::new(cancel_id.clone()).outline().small().label("Cancel").track_focus(&focus).on_click(move |_, window, cx| {
+                            .child(Button::new(cancel_id.clone()).outline().small().label(cancel_label.clone()).track_focus(&focus).on_click(move |_, window, cx| {
                                 if let Some(close) = &close {
                                     close(false, window, cx);
                                 }
@@ -180,6 +189,7 @@ mod tests {
                 .strong_line("Its terminal Terminal 2 becomes yours. Nothing in it is closed.")
                 .line("Claude Code is told you released it.")
                 .confirm("Release connection", AppIcon::Release)
+                .cancel("Keep it")
                 .open(state.get())
                 .on_open_change(move |to, _, _| set.set(to))
                 .on_confirm(move |_, _, _| done.set(done.get() + 1))
@@ -193,6 +203,7 @@ mod tests {
             let labels = harness::labels(window);
             assert!(labels.contains(&"Release Shop from Claude Code?".to_string()), "{labels:?}");
             assert!(labels.contains(&"Claude Code is told you released it.".to_string()), "{labels:?}");
+            assert_eq!(window.find("release-confirm-cancel").label(), Some("Keep it"), "the quiet button's own words");
         });
         harness::act(cx, window, |window, cx| window.click("release-confirm-confirm", cx));
         assert_eq!(confirmed.get(), 1);

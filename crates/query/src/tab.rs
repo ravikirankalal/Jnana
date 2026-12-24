@@ -126,13 +126,15 @@ mod run_commands;
 mod tab_api;
 mod table_api;
 #[cfg(test)]
-mod saved_rows_tests;
+mod edit_tests;
 #[cfg(test)]
 mod ui_tests;
 #[cfg(any(test, feature = "test-support"))]
 pub mod test_support;
 #[cfg(test)]
 mod cell_tab_tests;
+#[cfg(test)]
+mod edge_tests;
 
 /// Numbers "Query N" titles across the app's tabs.
 static NEXT_QUERY_NUMBER: AtomicUsize = AtomicUsize::new(1);
@@ -199,6 +201,9 @@ pub enum QueryTabEvent {
     /// The strip's Stop code run during a code run's step (17l): the app
     /// stops run `run` ("c20") as the status header's Stop does.
     StopCodeRun { run: String },
+    /// The strip's Stop while an agent's call waits or runs in this table
+    /// tab: the app stops it, whatever it is waiting for.
+    StopAgentCall,
     /// An agent's delete card opened in this tab ([`QueryTab::ask_delete`]):
     /// Needs you counts it.
     DeleteAsked,
@@ -665,6 +670,9 @@ pub struct QueryTab {
     agent_chip: Option<jnana_ui::AgentChip>,
     /// The agent holds the tab's connection (the app says): ⋯ offers Release.
     agent_holds: bool,
+    /// An agent's call here can be stopped (the app says): the strip offers
+    /// Stop.
+    agent_stop: bool,
     /// A merge of duplicate connections (from, to) waiting for this tab's
     /// run to end (phase 15g).
     moving_to: Option<(Uuid, Uuid)>,
@@ -709,6 +717,13 @@ pub struct QueryTab {
     /// The agent (its name, reason, code run and step) the tab's runs
     /// carry into Activity and History while an agent's step runs here.
     agent_note: Option<jnana_db::AgentNote>,
+    /// The agent whose call the next table query runs for (`open_table`, a
+    /// reload for a read); taken by that run, or dropped when the call ends
+    /// with none on its way.
+    agent_table_run: Option<jnana_db::AgentNote>,
+    /// Who each table query this tab ran was for (test support).
+    #[cfg(any(test, feature = "test-support"))]
+    table_run_agents: Vec<Option<jnana_db::AgentNote>>,
     /// A delete card that closed while the strip still asked: the strip's
     /// question then, and what happened, which the strip says instead.
     delete_ended: Option<(String, String)>,
@@ -717,7 +732,7 @@ pub struct QueryTab {
     code_run_started: Option<std::time::Instant>,
     code_run_tick: Option<Task<()>>,
     /// The run waits for the user somewhere (a card in another tab,
-    /// Review): the strip says "Waiting for your OK", not "Running code".
+    /// a dialog): the strip says "Waiting for your OK", not "Running code".
     code_run_waiting: bool,
     /// The step an ended code run was on: the strip's Step chip keeps it
     /// until the agent's next step here.
@@ -898,6 +913,7 @@ impl QueryTab {
             agent_strip: None,
             agent_chip: None,
             agent_holds: false,
+            agent_stop: false,
             moving_to: None,
             merge_note: None,
             merge_note_told: false,
@@ -915,6 +931,9 @@ impl QueryTab {
             delete_ask: None,
             last_user_edit: None,
             agent_note: None,
+            agent_table_run: None,
+            #[cfg(any(test, feature = "test-support"))]
+            table_run_agents: Vec::new(),
             delete_ended: None,
             code_run_started: None,
             code_run_tick: None,

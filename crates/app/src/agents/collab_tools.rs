@@ -13,7 +13,7 @@ use jnana_terminal::{AskOutcome, RunBy, TerminalTab};
 use jnana_ui::AppPrefs;
 use serde_json::{Value, json};
 
-use super::errors::{AgentError, bad_args, tab_refusal, window_gone};
+use super::errors::{AgentError, bad_args, busy, tab_refusal, window_gone};
 use super::tools::{Res, own_terminal, show_tab, sleep, str_arg};
 use super::{ClientId, Hub, Target};
 use crate::agent_steps::{AgentState, AgentSteps, Entry};
@@ -393,12 +393,12 @@ fn list_tabs(client: ClientId, args: &Value, target: &Target, cx: &mut AsyncApp)
                         "title": if kind == "scratch" { "Scratch".to_string() } else { q.title().to_string() },
                         "path": q.file_path().map(|p| p.display().to_string()),
                         "connection": q.connection(cx).and_then(|c| registry.profile(c)).map(|p| p.display_name()),
-                        // A table tab's unsaved edits count as unsaved, as
+                        // A table tab's uncommitted edits count as unsaved, as
                         // table_read says them.
                         "unsaved": q.is_unsaved(cx) || (kind == "table" && q.results_controls().read(cx).agent_pending(cx) > 0),
                         // The file's write is pending (autosave): saved in a moment.
                         "saving": super::file_tools::saving(q, cx),
-                        "unsaved_changes": (kind == "table").then(|| q.results_controls().read(cx).agent_pending(cx)),
+                        "uncommitted": (kind == "table").then(|| q.results_controls().read(cx).agent_pending(cx)),
                         "running": q.is_running(),
                         // Its own session's open transaction, as run_file
                         // answers it ({open: false} when none).
@@ -410,6 +410,22 @@ fn list_tabs(client: ClientId, args: &Value, target: &Target, cx: &mut AsyncApp)
                 })
                 .collect()
         };
+        // Each table tab says its state: the user may be editing there.
+        let mut files = files;
+        let mut tables = Hub::global(cx).read(cx).files(client);
+        tables.extend(ws.as_ref().map(|w| w.read(cx).shared_files(cx)).unwrap_or_default());
+        tables.retain(|f| f.read(cx).is_table_tab());
+        for tab in tables {
+            let state = super::table_tools::state_json(client, &tab, cx);
+            let transaction = super::table_tools::listed_transaction(client, &tab, cx);
+            if let Some(entry) = files.iter_mut().find(|f| f["id"] == json!(tab.entity_id().as_u64())) {
+                entry["tab_state"] = state;
+                // Its grid's edits, with whose they are.
+                if let Some(transaction) = transaction {
+                    entry["transaction"] = transaction;
+                }
+            }
+        }
         // Board AN: every tab is listed (no agent mode hides any).
         let mut out = json!({ "terminals": tabs, "files": files, "session": Hub::global(cx).read(cx).session_token(client) });
         // 14j: sessions of yours that no socket holds, to resume.
@@ -583,7 +599,7 @@ pub(super) fn ask_target(client: ClientId, args: &Value, t: &Target, cx: &mut As
 }
 
 /// Puts a statement in the user's prompt with the agent's request, under
-/// it the box with Run ↵ (board AN7); waits for Run. Nobody ran it by the
+/// it the box with Run (board AN7); waits for Run. Nobody ran it by the
 /// end of the wait: the box goes and the agent hears not_run, no_answer
 /// (AN9), never "waiting".
 async fn ask_to_run(client: ClientId, args: &Value, t: &Target, cx: &mut AsyncApp) -> Res {
@@ -625,6 +641,10 @@ async fn ask_to_run(client: ClientId, args: &Value, t: &Target, cx: &mut AsyncAp
             found
         }
         None => {
+            // Never over the user's words: said before any step is listed.
+            if cx.update(|cx| tab.read(cx).ask().is_none() && !tab.read(cx).input(cx).trim().is_empty()) {
+                return Err(busy("the user has unfinished input in that prompt, so nothing was put there: call again once it is empty, or ask them in your own chat"));
+            }
             let (step, ix) = begin_step(&tab, RunBy::Assisted, &sql, &reason, waiting, cx);
             super::record::claim_tab(args, &tab, ix, cx);
             name_step(&tab, ix, super::tools::step_name(&names), Some(sql.clone()), Some("waiting"), cx);
@@ -824,7 +844,7 @@ pub fn tool_list() -> Vec<Value> {
         }),
         json!({
             "name": "list_tabs",
-            "description": "Every terminal: yours (opened_by you) and the user's own (opened_by the user). You may read, annotate and run in any of them (can_run) under the same rules: reads run at once, each write waits on the write card unless the user always allows your writes, and a read-only connection refuses your writes. Each with handle (t1, t2…: pass it as terminal; files have f1, f2…), session (yours or not yours), idle_for (seconds since its last run ended, from its blocks for a reopened terminal, or since Jnana first listed it when nothing ran yet; 0 while it runs), id, title, connection, whether it runs now, whether the user is typing in its prompt, and its open transaction (as run answers it; writes null with uncounted true when the server holds writes Jnana couldn't count). Also your session token. With resumable: true, also your earlier sessions that no connected agent holds (same client and program, within 15 minutes of their disconnect), with their terminals and files: take one back with resume. saving: autosave's write is pending; unsaved stays true until it lands.",
+            "description": "Every terminal: yours (opened_by you) and the user's own (opened_by the user). You may read, annotate and run in any of them (can_run) under the same rules: reads run at once, each write waits on the write card unless the user always allows your writes, and a read-only connection refuses your writes. Each with handle (t1, t2…: pass it as terminal; files have f1, f2…), session (yours or not yours), idle_for (seconds since its last run ended, from its blocks for a reopened terminal, or since Jnana first listed it when nothing ran yet; 0 while it runs), id, title, connection, whether it runs now, whether the user is typing in its prompt, and its open transaction (as run answers it; writes null with uncounted true when the server holds writes Jnana couldn't count). Also your session token. With resumable: true, also your earlier sessions that no connected agent holds (same client and program, within 15 minutes of their disconnect), with their terminals and files: take one back with resume. saving: autosave's write is pending; unsaved stays true until it lands. A table tab (files, kind table) also has tab_state, uncommitted (a count of its changes) and their transaction.",
             "inputSchema": { "type": "object", "properties": { "resumable": { "type": "boolean", "description": "Also list your sessions you may resume." } } },
         }),
         json!({

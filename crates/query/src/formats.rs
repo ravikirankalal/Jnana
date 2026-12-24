@@ -148,6 +148,15 @@ impl ResultRows {
         self
     }
 
+    /// Without the data rows `rows` (the ones a delete struck).
+    pub fn without(mut self, rows: &std::collections::BTreeSet<usize>) -> Self {
+        if !rows.is_empty() {
+            let kept: Vec<usize> = self.order.iter().copied().filter(|r| !rows.contains(r)).collect();
+            self.order = Arc::new(kept);
+        }
+        self
+    }
+
     pub fn len(&self) -> usize {
         self.order.len()
     }

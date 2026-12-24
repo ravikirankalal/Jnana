@@ -403,6 +403,10 @@ impl QueryTab {
         };
         match &output.body {
             OutputBody::Rows(table) => {
+                // Edit mode's diff table takes the grid's place.
+                if let Some(diff) = self.results_ui.update(cx, |c, cx| c.render_diff(cx)) {
+                    return div().id("results-diff").test_support().size_full().child(diff).into_any_element();
+                }
                 let at = self.right_click_at.clone();
                 div()
                     .id("results-grid")
@@ -413,6 +417,51 @@ impl QueryTab {
                     .on_action(cx.listener(|this, _: &gpui_kit::component::input::Copy, window, cx| this.copy_cell(&CopyCell, window, cx)))
                     .on_action(cx.listener(Self::copy_row))
                     .on_action(cx.listener(Self::toggle_pin_column))
+                    // ⌘⌫ and ⌘Delete in edit mode (nothing while a cell is
+                    // typed into, and plain Delete does nothing).
+                    .on_action(cx.listener(|this, _: &jnana_ui::actions::DeleteRows, _, cx| {
+                        this.results_ui.update(cx, |c, cx| c.delete_selected(cx));
+                    }))
+                    // ↵ and F2 open the selected cell in edit mode; else they
+                    // go on (F2 renames the tab).
+                    .on_action(cx.listener(|this, _: &jnana_ui::actions::EditCell, window, cx| {
+                        if !this.results_ui.update(cx, |c, cx| c.edit_selected_cell(window, cx)) {
+                            cx.propagate();
+                        }
+                    }))
+                    .on_action(cx.listener(|this, _: &jnana_ui::actions::SetCellNull, window, cx| {
+                        this.results_ui.update(cx, |c, cx| c.set_null_here(window, cx));
+                    }))
+                    // ⌘Z, and the menu bar's Edit › Undo: the selected cell's
+                    // change.
+                    .on_action(cx.listener(|this, _: &jnana_ui::actions::UndoChange, _, cx| {
+                        if !this.results_ui.update(cx, |c, cx| c.undo_selected(cx)) {
+                            cx.propagate();
+                        }
+                    }))
+                    .on_action(cx.listener(|this, _: &gpui_kit::component::input::Undo, _, cx| {
+                        if !this.results_ui.update(cx, |c, cx| c.undo_selected(cx)) {
+                            cx.propagate();
+                        }
+                    }))
+                    // ⌥↓ and ⌥↑: the next and previous change; while a cell is
+                    // typed into they go on.
+                    .on_action(cx.listener(|this, _: &jnana_ui::actions::NextChange, window, cx| {
+                        if !this.results_ui.update(cx, |c, cx| c.step_change(true, window, cx)) {
+                            cx.propagate();
+                        }
+                    }))
+                    .on_action(cx.listener(|this, _: &jnana_ui::actions::PreviousChange, window, cx| {
+                        if !this.results_ui.update(cx, |c, cx| c.step_change(false, window, cx)) {
+                            cx.propagate();
+                        }
+                    }))
+                    // A character typed on a selected cell replaces its value.
+                    .capture_key_down(cx.listener(|this, e: &gpui_kit::KeyDownEvent, window, cx| {
+                        if this.results_ui.update(cx, |c, cx| c.type_over_cell(&e.keystroke, window, cx)) {
+                            cx.stop_propagation();
+                        }
+                    }))
                     .on_action(cx.listener(|this, _: &jnana_ui::actions::FindInResults, window, cx| {
                         this.results_ui.update(cx, |c, cx| c.open_find(window, cx));
                     }))

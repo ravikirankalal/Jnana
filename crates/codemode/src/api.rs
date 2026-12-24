@@ -15,6 +15,10 @@ pub struct ToolSpec {
     /// The answer's JSON schema, when the tool has one; `any` otherwise.
     #[serde(default)]
     pub output_schema: Option<Value>,
+    /// Callable, for the answer it gives (a removed tool's), but neither
+    /// listed nor found.
+    #[serde(default)]
+    pub hidden: bool,
 }
 
 impl ToolSpec {
@@ -24,8 +28,26 @@ impl ToolSpec {
             description: description.into(),
             input_schema,
             output_schema: None,
+            hidden: false,
         }
     }
+
+    pub fn hidden(mut self) -> Self {
+        self.hidden = true;
+        self
+    }
+
+    pub fn returns(mut self, schema: Value) -> Self {
+        self.output_schema = Some(schema);
+        self
+    }
+}
+
+/// A text the code can read by name ("table tab"), found by `search` too.
+#[derive(Clone, Debug, PartialEq)]
+pub struct Guide {
+    pub name: String,
+    pub text: String,
 }
 
 /// One search hit.
@@ -41,13 +63,14 @@ pub struct SearchHit {
 #[derive(Clone, Debug, Default)]
 pub struct Api {
     tools: Vec<ToolSpec>,
+    guides: Vec<Guide>,
 }
 
 /// The fixed `codemode` functions: (name, signature, description).
 const CODEMODE_FNS: &[(&str, &str, &str)] = &[
     (
         "search",
-        "search(query: string): Promise<{ results: { path: string; summary: string }[] }>",
+        "search(query: string): Promise<{ path: string; summary: string }[]>",
         "Find functions of the jnana API by words in their name or description. An empty query lists them all.",
     ),
     (
@@ -88,7 +111,12 @@ impl Api {
     pub fn new(tools: Vec<ToolSpec>) -> Self {
         let mut tools = tools;
         tools.retain(|t| is_identifier(&t.name));
-        Self { tools }
+        Self { tools, guides: Vec::new() }
+    }
+
+    pub fn with_guides(mut self, guides: Vec<Guide>) -> Self {
+        self.guides = guides;
+        self
     }
 
     pub fn tools(&self) -> &[ToolSpec] {
@@ -105,16 +133,22 @@ impl Api {
 
     /// Ranked search over `jnana.*` and `codemode.*`, best first.
     pub fn search(&self, query: &str) -> Vec<SearchHit> {
-        let words: Vec<String> = query
+        let mut words: Vec<String> = query
             .split(|c: char| !c.is_alphanumeric() && c != '_')
             .filter(|w| !w.is_empty())
             .map(|w| w.to_lowercase())
             .collect();
+        // "add a row": the "a" is in every name.
+        if words.iter().any(|w| w.len() > 1) {
+            words.retain(|w| w.len() > 1);
+        }
         let mut entries: Vec<(String, String, String)> = self
             .tools
             .iter()
+            .filter(|t| !t.hidden)
             .map(|t| (format!("jnana.{}", t.name), t.name.clone(), t.description.clone()))
             .collect();
+        entries.extend(self.guides.iter().map(|g| (g.name.clone(), g.name.clone(), g.text.clone())));
         entries.extend(
             CODEMODE_FNS
                 .iter()
@@ -124,7 +158,15 @@ impl Api {
             .into_iter()
             .enumerate()
             .filter_map(|(i, (path, name, desc))| {
-                let score = if words.is_empty() { 1 } else { score(&words, &name, &desc) };
+                // Asked for by its whole name ("table tab"): first, whatever
+                // else holds the words.
+                let score = if words.is_empty() {
+                    1
+                } else if name.eq_ignore_ascii_case(query.trim()) {
+                    u32::MAX
+                } else {
+                    score(&words, &name, &desc)
+                };
                 (score > 0).then(|| {
                     (
                         score,
@@ -146,6 +188,9 @@ impl Api {
     /// (or just "run"). `None` when nothing has that path.
     pub fn describe(&self, path: &str) -> Option<String> {
         let path = path.trim();
+        if let Some(guide) = self.guides.iter().find(|g| g.name.eq_ignore_ascii_case(path)) {
+            return Some(guide.text.clone());
+        }
         match path {
             "" | "jnana" => return Some(self.dts_jnana()),
             "codemode" => return Some(dts_codemode()),
@@ -160,7 +205,7 @@ impl Api {
             ));
         }
         let name = path.strip_prefix("jnana.").unwrap_or(path);
-        let tool = self.tool(name)?;
+        let tool = self.tool(name).filter(|t| !t.hidden)?;
         Some(format!("declare const jnana: {{\n{}}};\n\n{DTS_ERROR}", tool_decl(tool)))
     }
 
@@ -175,7 +220,7 @@ impl Api {
 
     fn dts_jnana(&self) -> String {
         let mut out = String::from("declare const jnana: {\n");
-        for t in &self.tools {
+        for t in self.tools.iter().filter(|t| !t.hidden) {
             out.push_str(&tool_decl(t));
         }
         out.push_str("};\n");
@@ -352,6 +397,13 @@ fn score(words: &[String], name: &str, desc: &str) -> u32 {
             total += 3;
         }
     }
+    // Every word of a search of several: what was asked for, ahead of one
+    // whose name only holds one of them ("delete a row" is table_edit's,
+    // not delete_file's).
+    let stems = words.iter().map(|w| w.trim_end_matches('s'));
+    if words.len() > 1 && stems.clone().all(|s| desc_l.contains(s) || name_l.contains(s)) {
+        total += 40;
+    }
     total
 }
 
@@ -414,6 +466,31 @@ mod tests {
         let all = api().search("");
         assert_eq!(all.len(), 3 + CODEMODE_FNS.len(), "three tools and the codemode functions");
         assert_eq!(api().search("describe")[0].path, "codemode.describe");
+    }
+
+    /// Several words that one description holds come first, short words
+    /// aside; a hidden tool is neither listed nor found, and a guide is read
+    /// by name.
+    #[test]
+    fn search_finds_by_all_words_and_guides_and_skips_hidden() {
+        let tool = |name: &str, desc: &str| ToolSpec::new(name, desc, json!({ "type": "object" }));
+        let api = Api::new(vec![
+            tool("delete_file", "Asks the user to delete a file."),
+            tool("table_edit", "Edits rows: add (add a row), delete (remove: delete a row) and undo."),
+            tool("dry_run", "Removed. A dry run.").hidden(),
+        ])
+        .with_guides(vec![Guide { name: "table tab".into(), text: "One table's data. To look at and edit it.".into() }]);
+        for query in ["delete a row", "delete row", "add a row", "remove row", "undo"] {
+            let hits = api.search(query);
+            assert!(hits.iter().any(|h| h.path == "jnana.table_edit"), "{query}: {hits:?}");
+        }
+        assert_eq!(api.search("delete a row")[0].path, "jnana.table_edit");
+        assert!(api.search("dry run").iter().all(|h| h.path != "jnana.dry_run"));
+        assert!(api.describe("jnana.dry_run").is_none());
+        assert!(!api.describe("jnana").unwrap().contains("dry_run"));
+        assert!(api.tool_names().contains(&"dry_run".to_string()), "still callable, for its answer");
+        assert_eq!(api.search("table tab")[0].path, "table tab");
+        assert!(api.describe("Table Tab").unwrap().starts_with("One table's data."));
     }
 
     /// Saved code (decision 4): codemode.save, run, list, get and remove

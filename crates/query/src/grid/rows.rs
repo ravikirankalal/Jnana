@@ -13,9 +13,10 @@ impl ResultsGrid {
         self.order.len()
     }
 
-    /// Every fetched row, whatever the local filter shows.
+    /// Every fetched row, whatever the local filter shows (the rows added in
+    /// edit mode are not fetched ones).
     pub fn fetched_rows(&self) -> usize {
-        self.cells.len() / self.columns.len().max(1)
+        (self.cells.len() / self.columns.len().max(1)).saturating_sub(self.added.len())
     }
 
     pub fn truncated(&self) -> bool {
@@ -60,6 +61,7 @@ impl ResultsGrid {
     pub fn append_rows(&mut self, cells: Vec<Option<Box<str>>>, truncated: bool) {
         let n = self.columns.len().max(1);
         let first = self.cells.len() / n;
+        let cells = self.claim_off(cells);
         let cells = self.without_held(cells);
         Arc::make_mut(&mut self.cells).extend(cells);
         let last = self.cells.len() / n;
@@ -72,6 +74,7 @@ impl ResultsGrid {
             return;
         }
         Arc::make_mut(&mut self.order).extend(first..last);
+        self.added_last();
         self.revision += 1;
         if let Some((col, sort)) = self.sort {
             self.apply_sort(col, sort);
@@ -107,9 +110,11 @@ impl ResultsGrid {
     pub fn replace_rows(&mut self, cells: Vec<Option<Box<str>>>, truncated: bool) {
         self.fetch = Fetch::Whole;
         self.saved = Default::default();
+        self.added = Default::default();
         self.cells = Arc::new(cells);
         self.truncated = truncated;
         self.picked.clear();
+        self.unticked = None;
         self.rebuild_order();
     }
 
@@ -165,7 +170,7 @@ impl ResultsGrid {
     }
 
     fn rebuild_order(&mut self) {
-        let total = self.fetched_rows();
+        let total = self.cells.len() / self.columns.len().max(1);
         let filters: Vec<(usize, &jnana_db::sql::Filter)> = self
             .local
             .iter()
@@ -203,6 +208,7 @@ impl ResultsGrid {
             ColumnSort::Ascending => order.sort_by(|a, b| compare_cells(at(*a), at(*b), kind)),
             ColumnSort::Descending => order.sort_by(|a, b| compare_cells(at(*b), at(*a), kind)),
         }
+        self.added_last();
     }
 
     /// The value at a view row and a data column (not counting the leading
@@ -228,18 +234,15 @@ impl ResultsGrid {
         self.order.iter().position(|r| *r == data_row)
     }
 
-    /// The value at a view row and data column as the grid shows it: an
-    /// unsaved edit's value over the fetched one.
+    /// The value at a view row and data column as the grid shows it: a typed
+    /// value over the row's.
     pub fn shown_value(&self, row: usize, col: usize) -> Option<String> {
         let data_row = *self.order.get(row)?;
-        match self.edit.as_ref().and_then(|s| s.edited(data_row, col)) {
-            Some(v) => v.clone(),
-            None => self.cell(data_row, col).map(str::to_string),
-        }
+        self.current_value(data_row, col)
     }
 
-    /// The leading table columns: the row numbers, and the checkboxes in
-    /// edit mode.
+    /// The leading table columns: the row numbers, and in edit mode the
+    /// checkboxes.
     pub fn lead(&self) -> usize {
         if self.edit.is_some() { 2 } else { 1 }
     }
@@ -254,9 +257,11 @@ impl ResultsGrid {
         self.view.iter().position(|v| *v == c).map(|ix| ix + self.lead())
     }
 
-    /// A view row as tab-separated text, in the server's column order.
+    /// A view row as tab-separated text, in the server's column order, as the
+    /// grid shows it.
     pub fn row_tsv(&self, row: usize) -> String {
-        tsv_row((0..self.columns.len()).map(|c| self.value(row, c)))
+        let values: Vec<Option<String>> = (0..self.columns.len()).map(|c| self.shown_value(row, c)).collect();
+        tsv_row(values.iter().map(Option::as_deref))
     }
 
     /// The column names as tab-separated text.
@@ -266,8 +271,38 @@ impl ResultsGrid {
 
     /// The rows in the order shown, shared rather than copied, so an export
     /// can be written off the UI thread. A later sort or append copies on write.
+    /// Values typed and not yet run are in them, as the grid shows them (only
+    /// then are the cells copied).
     pub fn export_rows(&self) -> ResultRows {
-        ResultRows::new(self.columns.clone(), self.cells.clone(), self.order.clone())
+        let n = self.columns.len();
+        let mut cells = self.cells.clone();
+        for ((row, col), mark) in self.marked_cells() {
+            if let Some(typed) = &mark.typed
+                && let Some(cell) = Arc::make_mut(&mut cells).get_mut(row * n + col)
+            {
+                *cell = typed.as_deref().map(Box::from);
+            }
+        }
+        ResultRows::new(self.columns.clone(), cells, self.order.clone())
+    }
+
+    /// The data rows a delete struck: shown, and left out of what is copied
+    /// or exported.
+    pub(crate) fn struck_rows(&self) -> BTreeSet<usize> {
+        let Some(edit) = &self.edit else { return BTreeSet::new() };
+        edit.row_marks.iter().filter(|(_, m)| m.delete.is_some()).map(|(r, _)| *r).chain(edit.gone.iter().copied()).collect()
+    }
+
+    /// The rows shown, not struck, that hold something not committed.
+    pub(crate) fn uncommitted_rows(&self) -> usize {
+        let struck = self.struck_rows();
+        let rows: BTreeSet<usize> = self
+            .marked_cells()
+            .map(|((row, _), _)| row)
+            .chain(self.order.iter().copied().filter(|r| self.is_new(*r)))
+            .filter(|r| !struck.contains(r))
+            .collect();
+        rows.len()
     }
 
     /// Changes whenever the rows or their order do.
@@ -276,9 +311,15 @@ impl ResultsGrid {
     }
 
     /// A data column's values in the order shown, one per line (NULL as an
-    /// empty line), as "Copy column" puts them on the clipboard.
+    /// empty line), as "Copy column" puts them on the clipboard; struck rows
+    /// are left out.
     pub fn column_text(&self, c: usize) -> String {
-        (0..self.row_count()).map(|r| self.value(r, c).unwrap_or_default()).collect::<Vec<_>>().join("\n")
+        let struck = self.struck_rows();
+        (0..self.row_count())
+            .filter(|&r| self.data_row(r).is_none_or(|d| !struck.contains(&d)))
+            .map(|r| self.shown_value(r, c).unwrap_or_default())
+            .collect::<Vec<_>>()
+            .join("\n")
     }
 
     pub fn column_name(&self, c: usize) -> Option<&str> {
@@ -390,8 +431,52 @@ impl ResultsGrid {
             }
             self.anchor = Some(data_row);
         } else {
-            self.picked.clear();
+            self.unticked = Some((data_row, std::mem::take(&mut self.picked)));
             self.anchor = Some(data_row);
         }
+    }
+
+    // -- Edit mode's checkboxes ----------------------------------------------
+
+    /// Whether data row `row` has a checkbox: a row that can be deleted.
+    pub(crate) fn can_tick(&self, row: usize) -> bool {
+        self.is_editing() && !self.is_new(row) && !self.is_gone(row) && self.row_mark(row).is_none_or(|m| m.delete.is_none())
+    }
+
+    /// A click on the checkbox of data row `row`. The row's own click, which
+    /// came first, cleared the others: they come back.
+    pub fn toggle_tick(&mut self, row: usize) {
+        if let Some((clicked, before)) = self.unticked.take()
+            && clicked == row
+        {
+            self.picked = before;
+        }
+        if !self.picked.remove(&row) {
+            self.picked.insert(row);
+        }
+        self.anchor = Some(row);
+    }
+
+    /// Whether every row that can be ticked is.
+    pub(super) fn all_ticked(&self) -> bool {
+        !self.picked.is_empty() && self.picked.len() >= self.order.len().saturating_sub(self.untickable())
+    }
+
+    /// The header's checkbox: every row that can be ticked, or none.
+    pub fn tick_all(&mut self, on: bool) {
+        self.unticked = None;
+        self.picked = match on {
+            true => self.order.iter().copied().filter(|r| self.can_tick(*r)).collect(),
+            false => BTreeSet::new(),
+        };
+    }
+
+    /// The data rows ticked (or picked with Shift and Ctrl/⌘).
+    pub(crate) fn ticked(&self) -> Vec<usize> {
+        self.picked.iter().copied().collect()
+    }
+
+    pub(crate) fn ticked_count(&self) -> usize {
+        self.picked.len()
     }
 }

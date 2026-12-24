@@ -151,6 +151,12 @@ impl ResultsGrid {
         self.update_view();
     }
 
+    /// Shows the hidden columns `keep_hidden` says no to.
+    pub(crate) fn show_columns(&mut self, keep_hidden: impl Fn(usize) -> bool) {
+        self.hidden.retain(|&c| keep_hidden(c));
+        self.update_view();
+    }
+
     pub fn hidden_count(&self) -> usize {
         self.hidden.len()
     }
@@ -167,9 +173,10 @@ impl ResultsGrid {
             .collect();
         let selected = table.selected_cell().and_then(|(row, col)| Some((row, grid.data_col(col)?)));
         let grid = table.delegate_mut();
-        let before = (grid.pinned.clone(), grid.view.clone(), grid.lead());
+        // Edit mode widens the row numbers (a change's clock beside them).
+        let before = (grid.pinned.clone(), grid.view.clone(), grid.is_editing());
         edit(grid);
-        if (grid.pinned.clone(), grid.view.clone(), grid.lead()) == before {
+        if (grid.pinned.clone(), grid.view.clone(), grid.is_editing()) == before {
             cx.notify();
             return;
         }
@@ -181,6 +188,8 @@ impl ResultsGrid {
         }
         table.refresh(cx);
         if let Some((row, c)) = selected
+            // Rows leave the view when edit mode ends.
+            && row < table.delegate().row_count()
             && let Some(col) = table.delegate().table_col(c)
         {
             table.set_selected_cell(row, col, cx);
@@ -216,7 +225,9 @@ impl ResultsGrid {
             .collect();
         let digits = self.row_count().max(1).to_string().len().max(2);
         self.row_number_width = whole_pixels(metrics.mono * digits as f32 + metrics.padding, window);
-        self.check_width = whole_pixels(rems(2.1333).to_pixels(window.rem_size()), window);
+        // Room for a change's clock beside the number.
+        self.clock_width = whole_pixels(rems(1.0667).to_pixels(window.rem_size()), window);
+        self.check_width = whole_pixels(rems(2.4).to_pixels(window.rem_size()), window);
     }
 
     /// The width the header and the first `rows` values of data column `c` need,

@@ -42,6 +42,7 @@ pub mod scratch;
 mod session;
 mod startup;
 mod terminal_grid;
+mod typing;
 pub mod update;
 pub mod workspace;
 
