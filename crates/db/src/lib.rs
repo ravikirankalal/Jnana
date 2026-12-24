@@ -104,7 +104,7 @@ pub use gate::{ConfirmToken, Confirmation, Gated, Reason, RefuseReason, Refusal,
 pub use session::ManualClock;
 pub use ssh::{HopResult, test_tunnel, test_tunnel_to};
 pub use tls::CertInfo;
-pub use stream::{CHUNK_ROWS, FIRST_CHUNK_ROWS, Notice, StreamEvent, StreamOutcome, StreamSummary};
+pub use stream::{CHUNK_ROWS, FIRST_CHUNK_ROWS, MoreResult, Notice, StreamEvent, StreamOutcome, StreamSummary};
 pub use control::{BlockedBy, CancelError, CancelPath, CancelUnavailable, Capabilities};
 pub use meta::{MetaError, MetaPriority, MetaRequest, MetaSlot, MetaTicket};
 #[cfg(any(test, feature = "test-support"))]

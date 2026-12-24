@@ -962,6 +962,9 @@ pub struct Connection {
     /// errors" (warning flags 0x20, as python-oracledb reads it): a CREATE
     /// PROCEDURE … that compiled with errors (jnana patch 27).
     compile_warning: AtomicBool,
+    /// The cursors of the result sets the last execute returned with
+    /// DBMS_SQL.RETURN_RESULT (jnana patch 34).
+    implicit_cursors: std::sync::Mutex<Vec<u16>>,
 }
 
 /// Sends an in-band INTERRUPT marker on a connection's socket, like
@@ -1149,6 +1152,7 @@ impl Connection {
             ttc_field_version: AtomicU8::new(crate::constants::ccap_value::FIELD_VERSION_MAX),
             last_cursor_id: AtomicU16::new(0),
             compile_warning: AtomicBool::new(false),
+            implicit_cursors: Default::default(),
         };
 
         // Perform connection handshake
@@ -1178,6 +1182,13 @@ impl Connection {
     /// patch 27).
     pub fn take_compile_warning(&self) -> bool {
         self.compile_warning.swap(false, Ordering::Relaxed)
+    }
+
+    /// The cursors of the result sets the last execute returned with
+    /// DBMS_SQL.RETURN_RESULT, and clears them (jnana patch 34). Their rows
+    /// are not fetched: release each with [`Self::release_cursor`].
+    pub fn take_implicit_cursors(&self) -> Vec<u16> {
+        self.implicit_cursors.lock().map(|mut c| std::mem::take(&mut *c)).unwrap_or_default()
     }
 
     /// Get the connection ID
@@ -3108,7 +3119,7 @@ impl Connection {
                                 }
                             } else if pkt_type == PacketType::Data as u8 {
                                 // Got DATA packet - use this as the response (may contain error)
-                                let parsed = self.parse_dml_response(&pkt[PACKET_HEADER_SIZE..]);
+                                let parsed = self.parse_dml_response(&pkt[PACKET_HEADER_SIZE..], &inner.capabilities);
                                 return inner.answered(parsed);
                             } else {
                                 break;
@@ -3181,7 +3192,7 @@ impl Connection {
 
         // Parse the response to extract rows affected (or error)
         let payload = &response[PACKET_HEADER_SIZE..];
-        let parsed = self.parse_dml_response(payload);
+        let parsed = self.parse_dml_response(payload, &inner.capabilities);
         inner.answered(parsed)
     }
 
@@ -3789,15 +3800,25 @@ impl Connection {
                 values.push(Value::Null);
             } else {
                 // Read actual value from buffer
-                let value = self.parse_column_value(buf, col, caps)?;
-                values.push(value);
+                let mut value = self.parse_column_value(buf, col, caps)?;
                 // jnana patch: in fetched rows a LONG / LONG RAW value is
                 // followed by a null indicator (SB4) and a return code (UB4),
                 // as in python-oracledb's _process_column_data.
                 if matches!(col.fetch_type(), OracleType::Long | OracleType::LongRaw) {
-                    buf.skip_ub4()?; // null indicator (sign bit is masked)
-                    buf.skip_ub4()?; // return code
+                    // SB4: a length byte whose top bit is the sign.
+                    let length = buf.read_u8()? & 0x7f;
+                    let mut indicator = 0u32;
+                    for _ in 0..length {
+                        indicator = (indicator << 8) | u32::from(buf.read_u8()?);
+                    }
+                    let return_code = buf.read_ub4()?;
+                    // An empty CLOB fetched inline has no bytes either, but
+                    // the server does not flag it NULL.
+                    if col.fetch_as_long && value.is_null() && indicator == 0 && return_code == 0 {
+                        value = Value::String(String::new());
+                    }
                 }
+                values.push(value);
             }
         }
 
@@ -3847,6 +3868,14 @@ impl Connection {
                         // RAW/LONG RAW types - return as bytes
                         Ok(Value::Bytes(bytes.to_vec()))
                     }
+                    // jnana patch: the IEEE wire form, as text (the same
+                    // shape NUMBER arrives in); it was read as UTF-8 bytes.
+                    OracleType::BinaryFloat => Ok(Value::String(crate::types::binary_float_text(
+                        crate::types::decode_binary_float(&bytes),
+                    ))),
+                    OracleType::BinaryDouble => Ok(Value::String(crate::types::binary_double_text(
+                        crate::types::decode_binary_double(&bytes),
+                    ))),
                     OracleType::Date => {
                         // Oracle DATE format - 7 bytes
                         let date = crate::types::decode_oracle_date(&bytes)?;
@@ -4012,12 +4041,10 @@ impl Connection {
         let num_bytes = buf.read_ub4()?;
 
         if num_bytes == 0 {
-            // For JSON, null is Value::Json(serde_json::Value::Null)
-            if col.oracle_type == OracleType::Json || col.is_json {
-                return Ok(Value::Json(serde_json::Value::Null));
-            }
+            // jnana patch: a JSON column that is SQL NULL is NULL, not the
+            // JSON value `null` (which arrives as OSON data).
             // For VECTOR, null is Value::Null
-            if col.oracle_type == OracleType::Vector {
+            if col.oracle_type == OracleType::Json || col.is_json || col.oracle_type == OracleType::Vector {
                 return Ok(Value::Null);
             }
             return Ok(Value::Lob(LobValue::Null));
@@ -4049,12 +4076,14 @@ impl Connection {
                         Ok(json_value) => return Ok(Value::Json(json_value)),
                         Err(e) => {
                             tracing::warn!("Failed to decode OSON: {}", e);
-                            return Ok(Value::Json(serde_json::Value::Null));
+                            // jnana patch: not shown as the JSON value null.
+                            return Ok(Value::String("<undecodable JSON>".to_string()));
                         }
                     }
                 }
             }
-            return Ok(Value::Json(serde_json::Value::Null));
+            // jnana patch: the same when no data came with a value.
+            return Ok(Value::String("<undecodable JSON>".to_string()));
         }
 
         // Handle VECTOR columns - decode vector binary format
@@ -4314,7 +4343,7 @@ impl Connection {
     }
 
     /// Parse DML response to extract rows affected
-    fn parse_dml_response(&self, payload: &[u8]) -> Result<QueryResult> {
+    fn parse_dml_response(&self, payload: &[u8], caps: &Capabilities) -> Result<QueryResult> {
         if payload.len() < 3 {
             return Err(Error::Protocol("DML response too short".to_string()));
         }
@@ -4371,6 +4400,17 @@ impl Connection {
                     // No columns for DML, but read the byte if present
                     if buf.remaining() > 0 {
                         let _byte = buf.read_u8()?;
+                    }
+                }
+
+                // ImplicitResultset (27), DBMS_SQL.RETURN_RESULT from a
+                // block or a CALL (jnana patch 34): it was skipped byte by
+                // byte, its bytes read as messages.
+                x if x == MessageType::ImplicitResultset as u8 => {
+                    let cursors: Vec<u16> =
+                        self.parse_implicit_results(&mut buf, caps)?.results.iter().map(|r| r.cursor_id).collect();
+                    if let Ok(mut held) = self.implicit_cursors.lock() {
+                        *held = cursors;
                     }
                 }
 
@@ -6293,6 +6333,7 @@ mod tests {
             ttc_field_version: AtomicU8::new(12),
             last_cursor_id: AtomicU16::new(0),
             compile_warning: AtomicBool::new(false),
+            implicit_cursors: Default::default(),
         };
         (conn, server)
     }

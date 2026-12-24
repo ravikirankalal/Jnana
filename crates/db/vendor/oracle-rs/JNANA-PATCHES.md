@@ -262,3 +262,23 @@ Patches 9 to 11 were found against Oracle Database 19c Enterprise Edition
     rows or the server's own error now closes the connection (the socket
     shut down, `is_closed()` true), and the server rolls its transaction
     back. No round trip is added.
+31. **BINARY_FLOAT / BINARY_DOUBLE in rows** (`parse_column_value`,
+    `types/binary.rs`: new `binary_float_text`, `binary_double_text`). Both
+    types fell to the default arm and their IEEE wire bytes were read as
+    UTF-8 (0.1 showed as eight replacement characters). They are now decoded
+    and given as text, like NUMBER: the shortest that reads back to the
+    same value, `Inf`, `-Inf` and `NaN` by name.
+32. **SQL NULL in a JSON column** (`parse_lob_value`). It came back as the
+    JSON value `null`; it is now `Value::Null`. An OSON value that cannot be
+    decoded reads `<undecodable JSON>`, not `null`.
+33. **Empty CLOB fetched inline** (`parse_row_data_with_bitvector`). With
+    patch 21 an empty CLOB and a NULL one both arrive with no bytes, and the
+    null indicator and return code after a LONG value were skipped. They are
+    now read: indicator 0 with return code 0 is an empty CLOB (to be checked
+    live: `live_oracle_null_and_empty_values`).
+34. **Implicit results of a block or CALL** (`parse_dml_response`, new
+    `Connection::take_implicit_cursors`). `DBMS_SQL.RETURN_RESULT` answers
+    an execute with message 27, which the DML parser did not know and read
+    byte by byte as other messages. It is now parsed and the cursors kept;
+    their rows are not fetched (Jnana releases them and says how many result
+    sets it did not show).

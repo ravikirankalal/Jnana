@@ -73,7 +73,11 @@ impl Column {
 
 /// A tabular result. Cells are stored row-major in a single flat vector for cache
 /// locality; `None` is SQL NULL.
-#[derive(Debug, Default)]
+///
+/// A result with no columns (PostgreSQL's `select from t`) still has rows:
+/// `cells` then holds one `None` for each row, so [`ResultSet::row_count`]
+/// counts them.
+#[derive(Debug, Clone, Default)]
 pub struct ResultSet {
     pub columns: Vec<Column>,
     pub cells: Vec<Option<Box<str>>>,
@@ -83,7 +87,7 @@ pub struct ResultSet {
 
 impl ResultSet {
     pub fn row_count(&self) -> usize {
-        if self.columns.is_empty() { 0 } else { self.cells.len() / self.columns.len() }
+        self.cells.len() / self.columns.len().max(1)
     }
 
     pub fn cell(&self, row: usize, col: usize) -> Option<&str> {

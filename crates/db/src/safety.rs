@@ -216,6 +216,9 @@ fn classify_words(stmt: &str, rules: &LexRules, class: ClassRules) -> StatementC
             if analyze && (has_dml() || w.iter().any(|x| x == "CREATE")) { StatementClass::Write } else { StatementClass::Read }
         }
         "BEGIN" | "DECLARE" if class.begin_is_block => StatementClass::Write,
+        // MariaDB's `BEGIN NOT ATOMIC … END` is a block of statements, not a
+        // transaction start.
+        "BEGIN" if second == "NOT" && w.get(2).is_some_and(|x| x == "ATOMIC") => StatementClass::Write,
         "BEGIN" | "START" | "COMMIT" | "ROLLBACK" | "SAVEPOINT" | "RELEASE" | "END" | "ABORT" => StatementClass::Transaction,
         "SET" if second == "TRANSACTION" => StatementClass::Transaction,
         "SET" | "USE" | "RESET" | "DISCARD" | "LISTEN" | "UNLISTEN" => StatementClass::Session,

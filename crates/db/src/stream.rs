@@ -52,6 +52,11 @@ pub struct StreamSummary {
     /// `Warning`, `Note` or `Error`, message ending in `(Code n)`); Oracle's
     /// DBMS_OUTPUT lines (severity `OUTPUT`) once a statement enabled it.
     pub notices: Vec<Notice>,
+    /// What the statement returned after its first result, in order
+    /// (MariaDB/MySQL: a CALL's or a compound statement's further result
+    /// sets, its closing OK, an error part-way). Their rows come here, not
+    /// as `Rows` events.
+    pub more: Vec<MoreResult>,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -83,7 +88,7 @@ pub(crate) struct Sink<'a> {
     note: Option<String>,
     /// MySQL: what a statement returned after its first result set (a
     /// CALL's further SELECTs, its final OK, an error part-way).
-    more: Vec<More>,
+    more: Vec<MoreResult>,
     /// PostgreSQL: the notices the statement raised, in order. After a
     /// user statement ran: everything the server said about it (see
     /// `UserSession::exec`).
@@ -108,12 +113,15 @@ pub struct Notice {
     pub hint: Option<String>,
 }
 
-/// A result after a statement's first one ([`Sink::push_more`]).
-#[derive(Debug)]
-pub(crate) enum More {
+/// A result after a statement's first one ([`StreamSummary::more`]).
+#[derive(Debug, Clone)]
+pub enum MoreResult {
+    /// A result set with its own columns and rows, cut at the row limit on
+    /// its own (`truncated`).
     Rows(ResultSet),
-    /// An OK packet: rows affected (the last one ends a CALL).
-    Done(u64),
+    /// An OK: rows affected (the last one ends a CALL).
+    Affected(u64),
+    /// The statement failed here: the results before it did arrive.
     Error(String),
 }
 
@@ -177,8 +185,21 @@ impl<'a> Sink<'a> {
         self.limit
     }
 
-    pub fn push_more(&mut self, m: More) {
+    pub fn push_more(&mut self, m: MoreResult) {
         self.more.push(m);
+    }
+
+    /// The error a statement ended with after its first result, if it did.
+    pub fn more_error(&self) -> Option<&str> {
+        self.more.iter().find_map(|m| match m {
+            MoreResult::Error(e) => Some(e.as_str()),
+            _ => None,
+        })
+    }
+
+    /// The result sets after the first one.
+    pub fn more_sets(&self) -> usize {
+        self.more.iter().filter(|m| matches!(m, MoreResult::Rows(_))).count()
     }
 
     pub fn push_notice(&mut self, n: Notice) {
@@ -193,11 +214,7 @@ impl<'a> Sink<'a> {
         std::mem::take(&mut self.notices)
     }
 
-    pub fn more_is_empty(&self) -> bool {
-        self.more.is_empty()
-    }
-
-    pub fn take_more(&mut self) -> Vec<More> {
+    pub fn take_more(&mut self) -> Vec<MoreResult> {
         std::mem::take(&mut self.more)
     }
 
@@ -266,12 +283,22 @@ impl<'a> Sink<'a> {
         self.truncated || self.receiver_gone
     }
 
+    /// Nobody reads the rows any more.
+    pub fn receiver_gone(&self) -> bool {
+        self.receiver_gone
+    }
+
     pub fn push(&mut self, cell: Option<Box<str>>) {
         self.cells.push(cell);
     }
 
     pub async fn end_row(&mut self) {
         self.rows += 1;
+        // A collected row with no columns is kept as one empty cell (see
+        // [`ResultSet`]); a stream says its count when it is done.
+        if self.stream.is_none() && self.columns().is_empty() {
+            self.cells.push(None);
+        }
         if self.stream.is_some() {
             let due = if self.first_rows_after.is_none() { FIRST_CHUNK_ROWS } else { CHUNK_ROWS };
             let ncols = self.columns().len().max(1);

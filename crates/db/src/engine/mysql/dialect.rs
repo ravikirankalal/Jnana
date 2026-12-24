@@ -47,6 +47,8 @@ impl Dialect for MyDialect {
             return e;
         }
         match first.as_str() {
+            // `BEGIN NOT ATOMIC` is a block: the server says what it did.
+            "BEGIN" if second == "NOT" => TxnEffect::None,
             "BEGIN" => TxnEffect::Opens,
             "START" if second == "TRANSACTION" => TxnEffect::Opens,
             "CREATE" | "ALTER" | "DROP" | "TRUNCATE" | "RENAME" | "LOCK" => TxnEffect::Closes,

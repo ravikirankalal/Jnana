@@ -3994,6 +3994,247 @@ impl IdsOrNote for jnana_db::BlockedBy {
     }
 }
 
+// ---------------------------------------------------------------------------
+// Values and result sets that came back wrong or not at all
+// ---------------------------------------------------------------------------
+
+async fn connected(engine: Engine) -> Arc<Connection> {
+    step("connect", Connection::open(profile(engine), ActivityLog::default())).await.expect("connect")
+}
+
+/// Runs a setup or teardown statement, commits it and expects no error.
+async fn done(conn: &Connection, sql: &str) {
+    let r = apply(conn, sql).await;
+    assert!(!matches!(r.outcome, Outcome::Error(_) | Outcome::Unknown(_)), "{sql}: {r:?}");
+}
+
+/// The rows of a result as text.
+fn text_rows(rs: &ResultSet) -> Vec<Vec<Option<&str>>> {
+    (0..rs.row_count()).map(|r| (0..rs.columns.len()).map(|c| rs.cell(r, c)).collect()).collect()
+}
+
+/// The summaries of a streamed run.
+async fn summaries(conn: &Arc<Connection>, sql: &str, limit: usize) -> Vec<jnana_db::StreamSummary> {
+    let (tx, mut rx) = tokio::sync::mpsc::channel(64);
+    let runner = conn.clone();
+    let sql = sql.to_string();
+    let task = jnana_db::spawn(async move { runner.run_streaming(&sql, limit, RunRequest::default(), tx).await });
+    let mut out = Vec::new();
+    while let Some(event) = step("stream event", rx.recv()).await {
+        if let StreamEvent::Done { summary, .. } = event {
+            out.push(summary);
+        }
+    }
+    let gated = step("stream end", task).await.expect("the run ran");
+    assert!(matches!(gated, Gated::Ran(())), "{gated:?}");
+    out
+}
+
+#[test]
+fn live_oracle_binary_floats() {
+    use jnana_db::sql::{RowChange, TableQuery, TableRef, table_query};
+    if !enabled() || !oracle_up() {
+        return;
+    }
+    block_on(async {
+        let conn = connected(Engine::Oracle).await;
+        done(&conn, "DROP TABLE IF EXISTS jnana_bin_floats PURGE").await;
+        done(&conn, "CREATE TABLE jnana_bin_floats (id NUMBER PRIMARY KEY, f BINARY_FLOAT, d BINARY_DOUBLE)").await;
+        for values in [
+            "1, 0.1f, 0.1d",
+            "2, 1.5f, -1.5d",
+            "3, -BINARY_FLOAT_INFINITY, BINARY_DOUBLE_INFINITY",
+            "4, BINARY_FLOAT_NAN, BINARY_DOUBLE_NAN",
+            "5, NULL, NULL",
+            "6, 1e-45f, 5e-324d",
+            "7, -0f, 1e300d",
+        ] {
+            done(&conn, &format!("INSERT INTO jnana_bin_floats VALUES ({values})")).await;
+        }
+        let target = TableRef::new("JNANA", "JNANA_BIN_FLOATS");
+        let all = TableQuery { sorts: vec![("ID".into(), false)], ..TableQuery::default() };
+        let r = one(&conn, &table_query(Engine::Oracle, &target, &all), 100).await;
+        let rs = rows(&r);
+        let values: Vec<_> = text_rows(rs).into_iter().map(|row| (row[1], row[2])).collect();
+        assert_eq!(
+            values,
+            [
+                (Some("0.1"), Some("0.1")),
+                (Some("1.5"), Some("-1.5")),
+                (Some("-Inf"), Some("Inf")),
+                (Some("NaN"), Some("NaN")),
+                (None, None),
+                (Some("1e-45"), Some("5e-324")),
+                // Oracle stores -0 as 0.
+                (Some("0"), Some("1e300")),
+            ]
+        );
+        // Many rows, over several fetches.
+        let r = one(&conn, "SELECT TO_BINARY_DOUBLE(LEVEL) / 10 FROM dual CONNECT BY LEVEL <= 700", 1000).await;
+        let rs = rows(&r);
+        assert_eq!(rs.row_count(), 700);
+        for i in 0..700 {
+            assert_eq!(rs.cell(i, 0).and_then(|v| v.parse().ok()), Some((i + 1) as f64 / 10.0), "row {i}");
+        }
+        // Bound edits, read back.
+        let r = one(&conn, &table_query(Engine::Oracle, &target, &all), 100).await;
+        let columns = rows(&r).columns.clone();
+        let changes = vec![
+            RowChange::Update { key: vec![Some("1".into())], values: vec![(1, Some("-0.3".into())), (2, Some("Inf".into()))] },
+            RowChange::Insert { values: vec![(0, Some("8".into())), (1, Some("NaN".into())), (2, Some("-1e-300".into()))] },
+        ];
+        let applied = step("apply", conn.apply_edits(&target, &columns, &[0], &changes)).await.expect("apply edits");
+        assert_eq!(applied.unread, None);
+        let saved: Vec<_> = applied
+            .saved
+            .iter()
+            .map(|s| s.cells.as_ref().map(|c| (c[1].as_deref(), c[2].as_deref())).expect("read back"))
+            .collect();
+        assert_eq!(saved, [(Some("-0.3"), Some("Inf")), (Some("NaN"), Some("-1e-300"))]);
+        done(&conn, "DROP TABLE jnana_bin_floats PURGE").await;
+        step("close", conn.close()).await;
+    });
+}
+
+#[test]
+fn live_oracle_null_and_empty_values() {
+    if !enabled() || !oracle_up() {
+        return;
+    }
+    block_on(async {
+        let conn = connected(Engine::Oracle).await;
+        done(&conn, "DROP TABLE IF EXISTS jnana_empties PURGE").await;
+        done(&conn, "CREATE TABLE jnana_empties (id NUMBER PRIMARY KEY, j JSON, c CLOB, n NCLOB, b BLOB)").await;
+        done(&conn, "INSERT INTO jnana_empties VALUES (1, NULL, NULL, NULL, NULL)").await;
+        done(&conn, "INSERT INTO jnana_empties VALUES (2, JSON('null'), EMPTY_CLOB(), EMPTY_CLOB(), EMPTY_BLOB())").await;
+        done(&conn, "INSERT INTO jnana_empties VALUES (3, NULL, 'x', NULL, NULL)").await;
+        let r = one(&conn, "SELECT j, c, n, b FROM jnana_empties ORDER BY id", 100).await;
+        assert_eq!(
+            text_rows(rows(&r)),
+            [
+                vec![None, None, None, None],
+                vec![Some("null"), Some(""), Some(""), Some("")],
+                vec![None, Some("x"), None, None],
+            ]
+        );
+        done(&conn, "DROP TABLE jnana_empties PURGE").await;
+        step("close", conn.close()).await;
+    });
+}
+
+/// DBMS_SQL.RETURN_RESULT's sets are not shown yet: the result says so.
+#[test]
+fn live_oracle_implicit_results_are_not_lost_in_silence() {
+    if !enabled() || !oracle_up() {
+        return;
+    }
+    block_on(async {
+        let conn = connected(Engine::Oracle).await;
+        let block = "DECLARE c SYS_REFCURSOR; BEGIN OPEN c FOR SELECT 1 FROM dual; DBMS_SQL.RETURN_RESULT(c); END;";
+        let r = one(&conn, block, 100).await;
+        assert!(matches!(r.outcome, Outcome::Affected(0)), "{r:?}");
+        assert!(r.note.as_deref().is_some_and(|n| n.starts_with("1 result set ")), "{r:?}");
+        commit_open(&conn).await;
+        assert_eq!(count(&conn, "SELECT 2 FROM dual").await, "2", "the session is usable");
+        step("close", conn.close()).await;
+    });
+}
+
+#[test]
+fn live_postgres_rows_with_no_columns() {
+    if !enabled() {
+        return;
+    }
+    block_on(async {
+        let conn = connected(Engine::Postgres).await;
+        let sql = "select from generate_series(1,3)";
+        let r = one(&conn, sql, 100).await;
+        let rs = rows(&r);
+        assert_eq!((rs.columns.len(), rs.row_count()), (0, 3), "{r:?}");
+        let got = summaries(&conn, sql, 100).await;
+        assert_eq!(got[0].outcome, StreamOutcome::Rows { count: 3, truncated: false });
+        commit_open(&conn).await;
+        step("close", conn.close()).await;
+    });
+}
+
+#[test]
+fn live_mysql_a_call_delivers_every_result_set() {
+    if !enabled() {
+        return;
+    }
+    block_on(async {
+        let conn = connected(Engine::MySql).await;
+        done(&conn, "DROP PROCEDURE IF EXISTS jnana_sets").await;
+        done(&conn, "DROP TABLE IF EXISTS jnana_sets_log").await;
+        done(&conn, "CREATE TABLE jnana_sets_log (id int)").await;
+        done(
+            &conn,
+            "CREATE PROCEDURE jnana_sets() BEGIN \
+             SELECT 1 AS a UNION ALL SELECT 2 UNION ALL SELECT 3; \
+             INSERT INTO jnana_sets_log VALUES (1); \
+             SELECT id, id AS twice FROM jnana_sets_log; \
+             SELECT id AS none FROM jnana_sets_log WHERE 1 = 0; \
+             SELECT 'last' AS z; \
+             END",
+        )
+        .await;
+        // The first set is over the limit: the rest still runs and arrives.
+        let got = script(&conn, "CALL jnana_sets()", 2).await;
+        commit_open(&conn).await;
+        assert_eq!(got.len(), 5, "{got:?}");
+        assert_eq!((rows(&got[0]).row_count(), rows(&got[0]).truncated), (2, true));
+        assert_eq!(text_rows(rows(&got[1])), [[Some("1"), Some("1")]]);
+        assert_eq!((rows(&got[2]).columns[0].name.as_str(), rows(&got[2]).row_count()), ("none", 0));
+        assert_eq!(text_rows(rows(&got[3])), [[Some("last")]]);
+        assert_eq!(affected(&got[4]), 0);
+        assert_eq!(count(&conn, "SELECT count(*) FROM jnana_sets_log").await, "1");
+
+        let streamed = summaries(&conn, "CALL jnana_sets()", 2).await;
+        commit_open(&conn).await;
+        assert_eq!(streamed[0].outcome, StreamOutcome::Rows { count: 2, truncated: true });
+        assert_eq!(streamed[0].more.len(), 4, "{streamed:?}");
+
+        done(&conn, "DROP PROCEDURE jnana_sets").await;
+        done(&conn, "DROP TABLE jnana_sets_log").await;
+        step("close", conn.close()).await;
+    });
+}
+
+/// A compound statement and a `DELIMITER` script, as typed.
+#[test]
+fn live_mariadb_compound_statements_and_delimiter() {
+    if !enabled() {
+        return;
+    }
+    block_on(async {
+        let conn = connected(Engine::MySql).await;
+        if !conn.server_info().version.starts_with("MariaDB") {
+            eprintln!("skipped: BEGIN NOT ATOMIC is MariaDB's");
+            return;
+        }
+        // Its result set, then the block's closing OK.
+        let got = script(&conn, "begin not atomic declare x int default 1; select x + 1; end;", 10).await;
+        assert_eq!(rows(&got[0]).cell(0, 0), Some("2"), "{got:?}");
+        commit_open(&conn).await;
+        let got = script(
+            &conn,
+            "DROP PROCEDURE IF EXISTS jnana_delim;\n\
+             DELIMITER //\n\
+             CREATE PROCEDURE jnana_delim() BEGIN SELECT 'a;//b' AS v; END //\n\
+             DELIMITER ;\n\
+             CALL jnana_delim();\n\
+             DROP PROCEDURE jnana_delim;",
+            10,
+        )
+        .await;
+        commit_open(&conn).await;
+        assert!(got.iter().all(|r| !matches!(r.outcome, Outcome::Error(_))), "{got:?}");
+        assert!(got.iter().any(|r| matches!(&r.outcome, Outcome::Rows(rs) if rs.cell(0, 0) == Some("a;//b"))), "{got:?}");
+        step("close", conn.close()).await;
+    });
+}
+
 #[test]
 fn live_lock_waits_name_the_blocker() {
     if !enabled() {

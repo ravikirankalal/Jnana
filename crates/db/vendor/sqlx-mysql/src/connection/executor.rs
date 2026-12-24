@@ -197,6 +197,7 @@ impl MySqlConnection {
                         rows_affected,
                         last_insert_id: ok.last_insert_id,
                         warnings: ok.warnings, // jnana
+                        result_columns: None, // jnana
                     };
 
                     r#yield!(Either::Left(done));
@@ -241,6 +242,7 @@ impl MySqlConnection {
                             rows_affected,
                             last_insert_id,
                             warnings, // jnana
+                            result_columns: Some(Arc::clone(&columns)), // jnana
                         }));
 
                         if status.contains(Status::SERVER_MORE_RESULTS_EXISTS) {

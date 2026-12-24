@@ -5,15 +5,18 @@
 
 use super::Engine;
 
+mod compound;
+mod delimiter;
 mod edits;
 mod table_query;
 
+use compound::Compound;
 pub use edits::{EditColumn, EditPlan, EditStep, RowChange, edit_order, edit_plan};
 pub use table_query::{
     Aggregate, DEFAULT_TABLE_LIMIT, Filter, FilterKind, FilterOp, LIMIT_CHOICES, TableQuery, TableRef, aggregate_query,
     check_value, condition, is_number, literal, table_count_query, table_query, table_query_page, where_clause,
 };
-pub(crate) use table_query::{is_hex, oracle_temporal, parse_bool};
+pub(crate) use table_query::{is_binary_float_value, is_hex, oracle_temporal, parse_bool};
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum TokenKind {
@@ -470,66 +473,37 @@ pub fn split_with_ranges(src: &str, engine: Engine) -> Vec<std::ops::Range<usize
     engine.dialect().split(src)
 }
 
-/// The body of a MySQL stored program, read token by token: inside it a
-/// `;` does not end the statement. A program is `CREATE [DEFINER = …]
-/// PROCEDURE | FUNCTION | TRIGGER | EVENT`; its body nests `BEGIN … END`
-/// and `CASE … END [CASE]`, while `END IF`, `END LOOP`, `END WHILE` and
-/// `END REPEAT` close constructs that are not counted.
-#[derive(Default)]
-struct Compound {
-    /// Words read so far (upper case), up to the program kind.
-    lead: Vec<String>,
-    program: bool,
-    depth: u32,
-    /// The last word was END (its next word decides what it closed).
-    after_end: bool,
-}
-
-impl Compound {
-    fn inside(&self) -> bool {
-        self.program && self.depth > 0
-    }
-
-    fn read(&mut self, kind: TokenKind, text: &str) {
-        if matches!(kind, TokenKind::Whitespace | TokenKind::Comment) {
-            return;
-        }
-        let word = matches!(kind, TokenKind::Keyword | TokenKind::Ident | TokenKind::Type | TokenKind::Function);
-        let upper = if word { text.to_ascii_uppercase() } else { String::new() };
-        if !self.program {
-            if word && self.lead.len() < 8 {
-                self.lead.push(upper.clone());
-                self.program = self.lead.first().is_some_and(|w| w == "CREATE")
-                    && matches!(upper.as_str(), "PROCEDURE" | "FUNCTION" | "TRIGGER" | "EVENT");
-            }
-            return;
-        }
-        let after_end = std::mem::take(&mut self.after_end);
-        match upper.as_str() {
-            // `END IF` and the like: END already closed nothing counted.
-            "IF" | "LOOP" | "WHILE" | "REPEAT" if after_end => self.depth += 1,
-            // `END CASE` closes the CASE that END already counted.
-            "CASE" if after_end => {}
-            "BEGIN" | "CASE" => self.depth += 1,
-            "END" => {
-                self.depth = self.depth.saturating_sub(1);
-                self.after_end = true;
-            }
-            _ => {}
-        }
-    }
-}
-
-/// [`split_with_ranges`] by lexical `rules`.
+/// [`split_with_ranges`] by lexical `rules`. MySQL's also obey the client's
+/// `DELIMITER` lines, which are never part of a statement.
 pub fn split_ranges(src: &str, rules: &LexRules) -> Vec<std::ops::Range<usize>> {
+    if rules.compound_blocks && delimiter::mentioned(src) {
+        return delimiter::split(src, rules).0;
+    }
+    split_plain(src, rules)
+}
+
+/// The delimiter a `DELIMITER` line before byte `offset` left in force;
+/// `None` while it is `;` (and on engines without the command). Part of a
+/// script run on its own (a selection, the statement at the cursor) goes
+/// with a `DELIMITER` line of it in front, to be split as it is in place.
+pub fn delimiter_at(src: &str, offset: usize, engine: Engine) -> Option<String> {
+    let rules = engine.dialect().lex_rules();
+    let before = src.get(..offset)?;
+    if !rules.compound_blocks || !delimiter::mentioned(before) {
+        return None;
+    }
+    Some(delimiter::split(before, rules).1).filter(|d| d != ";")
+}
+
+/// Splits at `;` (and at a line's `/` where the dialect has it).
+fn split_plain(src: &str, rules: &LexRules) -> Vec<std::ops::Range<usize>> {
     let tokens = lex(src, rules);
     let mut out = Vec::new();
     let mut start: Option<usize> = None;
     let mut lead_words: Vec<String> = Vec::new();
     let mut plsql = false;
     let mut last_end = 0;
-    // A stored program's body: its BEGIN/CASE … END depth, and the words
-    // read since the last token that mattered (see `compound_depth`).
+    // A MySQL compound statement: which of its constructs are still open.
     let mut compound = Compound::default();
     let flush = |start: &mut Option<usize>, end: usize, out: &mut Vec<std::ops::Range<usize>>| {
         if let Some(s) = start.take() {
@@ -537,6 +511,9 @@ pub fn split_ranges(src: &str, rules: &LexRules) -> Vec<std::ops::Range<usize>> 
         }
     };
     for t in &tokens {
+        if t.kind == TokenKind::Semicolon {
+            compound.before_semicolon();
+        }
         match t.kind {
             TokenKind::Semicolon if compound.inside() => {}
             // MySQL runs an executable comment (`/*! … */`, `/*M!… */`):
@@ -806,6 +783,69 @@ mod tests {
         // Without a body, and anywhere else, `;` still ends statements.
         assert_eq!(split_statements("CREATE FUNCTION g() RETURNS int RETURN 1; SELECT 1", Engine::MySql).len(), 2);
         assert_eq!(split_statements("BEGIN; UPDATE t SET a = 1; COMMIT", Engine::MySql).len(), 3);
+    }
+
+    #[test]
+    fn a_mariadb_compound_statement_is_one_statement() {
+        for whole in [
+            "begin not atomic declare x int default 1; if x > 0 then select x; end if; end",
+            "BEGIN NOT ATOMIC BEGIN SELECT 1; END; SELECT CASE WHEN 1 THEN IF(1, 2, 3) ELSE 4 END; END",
+            "outer_block: BEGIN NOT ATOMIC LEAVE outer_block; END outer_block",
+            "IF (1 > 0) THEN IF 2 > 1 THEN SELECT 1; END IF; ELSEIF 1 THEN SELECT IF(1, 2, 3); ELSE SELECT 3; END IF",
+            "CASE 1 WHEN 1 THEN SELECT 'a'; ELSE SELECT CASE 2 WHEN 2 THEN 'b' END; END CASE",
+            "WHILE @i < 3 DO SET @i = @i + 1; END WHILE",
+            "l: LOOP SET @i = @i + 1; IF @i > 3 THEN LEAVE l; END IF; END LOOP l",
+            "REPEAT SET @i = @i + 1; UNTIL @i > 3 END REPEAT",
+            "FOR i IN 1..3 DO SELECT repeat('a', i); END FOR",
+        ] {
+            let script = format!("{whole};\nSELECT 9;");
+            assert_eq!(split_statements(&script, Engine::MySql), [whole, "SELECT 9"], "{whole}");
+        }
+        // A transaction's BEGIN is its own statement.
+        for script in ["BEGIN; SELECT IF(1, 2, 3); COMMIT", "begin work; select case when 1 then 2 end; commit"] {
+            assert_eq!(split_statements(script, Engine::MySql).len(), 3, "{script}");
+        }
+        assert_eq!(split_statements("DROP TABLE IF EXISTS a; SELECT 1", Engine::MySql).len(), 2);
+    }
+
+    #[test]
+    fn a_compound_block_is_a_write_not_a_transaction_start() {
+        let block = "BEGIN NOT ATOMIC DELETE FROM t; END";
+        assert_eq!(Engine::MySql.dialect().classify(block), crate::StatementClass::Write);
+        assert_eq!(txn_effect(block, Engine::MySql), TxnEffect::None);
+        assert_eq!(txn_effect("BEGIN", Engine::MySql), TxnEffect::Opens);
+    }
+
+    #[test]
+    fn the_mysql_client_delimiter_is_obeyed_and_never_sent() {
+        let body = "CREATE PROCEDURE p() BEGIN SELECT 1; SELECT ';//'; -- //\n END";
+        for (line, delimiter) in [("DELIMITER //", "//"), ("delimiter $$", "$$"), ("  Delimiter ;;", ";;"), ("DELIMITER |", "|")] {
+            let script = format!("DROP PROCEDURE IF EXISTS p;\n{line}\n{body}{delimiter}\nDELIMITER ;\nCALL p();");
+            assert_eq!(split_statements(&script, Engine::MySql), ["DROP PROCEDURE IF EXISTS p", body, "CALL p()"], "{line}");
+            let at = script.find("SELECT 1").unwrap();
+            let range = statement_at(&script, at, Engine::MySql).unwrap();
+            assert_eq!(&script[range], body);
+            assert_eq!(delimiter_at(&script, at, Engine::MySql).as_deref(), Some(delimiter));
+            assert_eq!(delimiter_at(&script, script.len(), Engine::MySql), None);
+            // A selection of the body, with the delimiter it stands under.
+            let selected = format!("DELIMITER {delimiter}\n{body}{delimiter}");
+            assert_eq!(split_statements(&selected, Engine::MySql), [body]);
+        }
+        // No trailing delimiter, `$$` right after END, and `END$$` as one word.
+        assert_eq!(split_statements("DELIMITER $$\nCREATE PROCEDURE p() BEGIN SELECT 1; END$$", Engine::MySql), [
+            "CREATE PROCEDURE p() BEGIN SELECT 1; END"
+        ]);
+        // A body with no BEGIN stays whole; other statements go one by one.
+        let p = "CREATE PROCEDURE p(x int) IF x THEN SELECT 1; END IF";
+        assert_eq!(split_statements(&format!("DELIMITER //\n{p} //"), Engine::MySql), [p]);
+        assert_eq!(split_statements("DELIMITER //\nSELECT 1; DELETE FROM t //", Engine::MySql), ["SELECT 1", "DELETE FROM t"]);
+        // Not a command: inside a statement, a string or a comment.
+        let column = "SELECT\n delimiter\nFROM t";
+        assert_eq!(split_statements(column, Engine::MySql), [column]);
+        assert_eq!(split_statements("/*\nDELIMITER //\n*/ SELECT 1; SELECT 2", Engine::MySql).len(), 2);
+        // Only MySQL and MariaDB have it.
+        assert_eq!(split_statements("DELIMITER //\nSELECT 1; SELECT 2", Engine::Postgres).len(), 2);
+        assert_eq!(delimiter_at("DELIMITER //\n", 13, Engine::Postgres), None);
     }
 
     #[test]

@@ -605,6 +605,13 @@ impl UserSession {
             // History and Activity keep it unknown, never "failed" alone.
             StreamOutcome::Unknown(e) => Err(format!("Outcome unknown: {}", crate::error::without_position(e))),
         };
+        // A statement that failed after its first result did not succeed;
+        // one with further result sets says so.
+        let status = match (status, sink.more_error(), sink.more_sets()) {
+            (Ok(_), Some(e), _) => Err(e.to_string()),
+            (Ok(s), None, n) if n > 0 => Ok(format!("{s}, and {n} more result set{}", if n == 1 { "" } else { "s" })),
+            (status, ..) => status,
+        };
         let schema_may_have_changed =
             origin == Origin::User && status.is_ok() && sql::may_change_session_schema(stmt, engine);
         if recorded {
@@ -835,7 +842,9 @@ impl UserSession {
             },
             server_rolled_back: matches!(&outcome, StreamOutcome::Error(e)
                 if !lost && (sql::server_rolled_back(engine, e)
-                    || (step == session::TxnStep::Commits && sql::failed_commit_rolled_back(engine, e)))),
+                    || (step == session::TxnStep::Commits && sql::failed_commit_rolled_back(engine, e))))
+                // A deadlock part-way through a CALL's results.
+                || sink.more_error().is_some_and(|e| sql::server_rolled_back(engine, e)),
             server,
         });
         *end_gone = applied.gone;
@@ -984,17 +993,13 @@ impl UserSession {
             StreamOutcome::Unknown(e) => Outcome::Unknown(e),
         };
         let kind = self.engine().dialect().statement_kind(stmt);
-        let last = more.len().saturating_sub(1);
         let more = more
             .into_iter()
-            .enumerate()
-            .map(|(i, m)| {
+            .map(|m| {
                 let (outcome, error_kind) = match m {
-                    stream::More::Rows(rs) => (Outcome::Rows(rs), None),
-                    // Every OK but the last ends an empty result set.
-                    stream::More::Done(_) if i < last => (Outcome::Rows(crate::ResultSet::default()), None),
-                    stream::More::Done(n) => (Outcome::Affected(n), None),
-                    stream::More::Error(e) => (Outcome::Error(e), Some(ErrorKind::Server)),
+                    stream::MoreResult::Rows(rs) => (Outcome::Rows(rs), None),
+                    stream::MoreResult::Affected(n) => (Outcome::Affected(n), None),
+                    stream::MoreResult::Error(e) => (Outcome::Error(e), Some(ErrorKind::Server)),
                 };
                 StatementResult { sql: stmt.to_string(), outcome, elapsed: r.elapsed, error_kind, note: None, kind, warnings: 0, sent: None }
             })
@@ -1041,12 +1046,14 @@ impl UserSession {
                     let r = RUN_STATEMENT
                         .scope(i, self.exec(Stmt::from(&stmt), &mut sink, Origin::User, source, session::Purpose::Statement))
                         .await;
-                    let failed = matches!(r.outcome, StreamOutcome::Error(_) | StreamOutcome::Unknown(_));
+                    let failed =
+                        matches!(r.outcome, StreamOutcome::Error(_) | StreamOutcome::Unknown(_)) || sink.more_error().is_some();
                     // Read by `exec` right after the statement, before the
                     // next one can raise its own; its Activity row has them.
                     let notices = sink.take_notices();
                     let summary = StreamSummary {
                         notices,
+                        more: sink.take_more(),
                         kind: self.engine().dialect().statement_kind(&stmt),
                         sql: stmt,
                         outcome: r.outcome,
@@ -1078,10 +1085,13 @@ impl UserSession {
                     if !Self::run_may_send() {
                         break;
                     }
-                    let r = RUN_STATEMENT.scope(i, self.run_one(&stmt, row_limit, Origin::User, source)).await;
-                    let failed = matches!(r.outcome, Outcome::Error(_) | Outcome::Unknown(_));
+                    let (r, more) = RUN_STATEMENT.scope(i, self.run_stmt_all(Stmt::from(&stmt), row_limit, Origin::User, source)).await;
+                    let failed = |r: &StatementResult| matches!(r.outcome, Outcome::Error(_) | Outcome::Unknown(_));
+                    let stop = failed(&r) || more.iter().any(failed);
+                    // Further result sets follow as results of their own.
                     results.push(r);
-                    if failed {
+                    results.extend(more);
+                    if stop {
                         break;
                     }
                 }
@@ -1104,7 +1114,10 @@ impl UserSession {
             Ok(epoch) => epoch,
             Err(stop) => return stop.into_gated(),
         };
-        let result = APPROVED.scope(approved, self.run_one(&stmt, row_limit, Origin::User, gate::Source::Typed)).await;
+        let (result, more) =
+            APPROVED.scope(approved, self.run_stmt_all(Stmt::from(&stmt), row_limit, Origin::User, gate::Source::Typed)).await;
+        // Read with `take_more_results`.
+        *self.more_results.lock() = more;
         Gated::Ran(Some((range, result)))
     }
 

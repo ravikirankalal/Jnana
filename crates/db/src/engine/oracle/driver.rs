@@ -327,6 +327,9 @@ FROM dual";
             Value::Null | Value::Lob(LobValue::Null) => return None,
             Value::String(s) => s.as_str().into(),
             Value::Bytes(b) => hex(b).into(),
+            // An empty LOB is a value, not NULL; nothing to read.
+            Value::Lob(LobValue::Empty) => "".into(),
+            Value::Lob(LobValue::Locator(loc)) if matches!(t, OracleType::Clob | OracleType::Blob) && loc.size() == 0 => "".into(),
             Value::Lob(LobValue::Inline(b)) => {
                 if t == OracleType::Blob { hex(b).into() } else { String::from_utf8_lossy(b).into() }
             }
@@ -353,6 +356,7 @@ FROM dual";
     pub async fn execute(&self, stmt: &str, binds: &[Bind], sink: &mut Sink<'_>) -> Result<Exec> {
         let values: Vec<Value> = binds.iter().map(bind_value).collect();
         self.session.take_compile_warning();
+        self.session.take_implicit_cursors();
         let mut result = {
             let _running = Running::start(&self.running);
             match self.session.execute(stmt, &values).await {
@@ -367,6 +371,20 @@ FROM dual";
                 && let Some(warning) = crate::console::compiled_with_errors(stmt)
             {
                 sink.set_note(warning);
+            }
+            // DBMS_SQL.RETURN_RESULT: not shown yet, so say what was left.
+            let implicit = self.session.take_implicit_cursors();
+            if !implicit.is_empty() {
+                let n = implicit.len();
+                for cursor in implicit {
+                    self.session.release_cursor(cursor).await;
+                }
+                sink.set_note(format!(
+                    "{n} result set{} returned with DBMS_SQL.RETURN_RESULT {} not shown: Jnana can't display {} yet.",
+                    if n == 1 { "" } else { "s" },
+                    if n == 1 { "was" } else { "were" },
+                    if n == 1 { "it" } else { "them" },
+                ));
             }
             // Oracle reports 1 for any PL/SQL call (a block, CALL): not rows
             // the call changed, so no count is shown.
@@ -523,6 +541,19 @@ FROM dual";
 
 /// The driver value of a bound value (see [`OraSession::execute`]).
 fn bind_value(b: &Bind) -> Value {
+    // BINARY_FLOAT / BINARY_DOUBLE bind in their own form: Oracle's NUMBER
+    // has no infinity or NaN and a smaller range. A float is read as one, so
+    // the double sent is exactly the value the column holds.
+    if let Some(v) = b.value.as_deref().map(str::trim) {
+        let parsed = match b.type_name.to_ascii_uppercase().as_str() {
+            "BINARY_FLOAT" => v.parse::<f32>().ok().map(f64::from),
+            "BINARY_DOUBLE" => v.parse::<f64>().ok(),
+            _ => None,
+        };
+        if let Some(f) = parsed {
+            return Value::Float(f);
+        }
+    }
     match b.value.as_deref() {
         None => Value::Null,
         Some(v) if b.kind == crate::ValueKind::Number => Value::Number(oracle_rs::types::OracleNumber::new(v.trim())),
@@ -600,6 +631,47 @@ mod tests {
         assert_eq!(timestamp_text(&tz, 6), "2026-12-09 05:57:00.502318 +05:30");
         let tz = OracleTimestamp::with_timezone(2026, 12, 9, 5, 57, 0, 1, -3, -30);
         assert_eq!(timestamp_text(&tz, 6), "2026-12-09 05:57:00.000001 -03:30");
+    }
+
+    /// BINARY_FLOAT / BINARY_DOUBLE: from the wire bytes (sign bit set on a
+    /// positive value, all bits flipped on a negative one) to the shortest
+    /// text that reads back.
+    #[test]
+    fn binary_floats_read_from_their_wire_form() {
+        use oracle_rs::types::{binary_double_text, binary_float_text, decode_binary_double, decode_binary_float};
+        let float = |b: [u8; 4]| binary_float_text(decode_binary_float(&b));
+        let double = |b: [u8; 8]| binary_double_text(decode_binary_double(&b));
+        assert_eq!(float([0xbd, 0xcc, 0xcc, 0xcd]), "0.1");
+        assert_eq!(float([0xbf, 0xc0, 0, 0]), "1.5");
+        assert_eq!(float([0x40, 0x3f, 0xff, 0xff]), "-1.5");
+        assert_eq!(double([0xbf, 0xb9, 0x99, 0x99, 0x99, 0x99, 0x99, 0x9a]), "0.1");
+        for v in [0.0, -0.0, 100.0, -2.5, 1e300, -1e-300, 5e-324, f64::INFINITY, f64::NEG_INFINITY, f64::NAN] {
+            let text = binary_double_text(v);
+            let back: f64 = text.parse().unwrap();
+            assert!(back.to_bits() == v.to_bits() || (v.is_nan() && back.is_nan()), "{v:?}: {text}");
+            assert_eq!(double(oracle_rs::types::encode_binary_double(v)), text);
+        }
+        for v in [0.1f32, -0.0, f32::MIN_POSITIVE, 1e-45, f32::MAX, f32::INFINITY] {
+            assert_eq!(binary_float_text(v).parse::<f32>().unwrap().to_bits(), v.to_bits());
+        }
+        assert_eq!(binary_double_text(-0.0), "-0");
+        assert_eq!(binary_double_text(1e300), "1e300");
+        assert_eq!(binary_double_text(f64::NEG_INFINITY), "-Inf");
+        assert_eq!(binary_float_text(f32::NAN), "NaN");
+    }
+
+    #[test]
+    fn binary_floats_bind_in_their_own_form_and_write_as_literals() {
+        let bind = |t: &str, v: &str| Bind::new("F", t, Some(v.into()));
+        assert!(matches!(bind_value(&bind("BINARY_FLOAT", "0.1")), Value::Float(f) if f == f64::from(0.1f32)));
+        assert!(matches!(bind_value(&bind("BINARY_DOUBLE", "-Inf")), Value::Float(f) if f == f64::NEG_INFINITY));
+        let literal = |t: &str, v: &str| crate::sql::literal(Engine::Oracle, t, Some(v));
+        assert_eq!(literal("BINARY_DOUBLE", "0.1"), "0.1");
+        assert_eq!(literal("BINARY_DOUBLE", "1e300"), "1e300d");
+        assert_eq!(literal("BINARY_FLOAT", "-Inf"), "-BINARY_FLOAT_INFINITY");
+        assert_eq!(literal("BINARY_DOUBLE", "NaN"), "BINARY_DOUBLE_NAN");
+        assert!(crate::sql::check_value("F", "BINARY_FLOAT", "Inf").is_ok());
+        assert!(crate::sql::check_value("F", "NUMBER", "Inf").is_err());
     }
 
     /// QA D2: Oracle's fixed count of 1 for a PL/SQL call is not shown.

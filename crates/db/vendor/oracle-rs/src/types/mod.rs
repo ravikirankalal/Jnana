@@ -19,7 +19,8 @@ pub use date::{
     OracleDate, OracleTimestamp,
 };
 pub use binary::{
-    decode_binary_double, decode_binary_float, encode_binary_double, encode_binary_float,
+    binary_double_text, binary_float_text, decode_binary_double, decode_binary_float, encode_binary_double,
+    encode_binary_float,
 };
 pub use rowid::{decode_rowid, parse_rowid_string, RowId, MAX_ROWID_LENGTH};
 pub use lob::{LobData, LobLocator, LobValue};
