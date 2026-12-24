@@ -209,7 +209,7 @@ jobs:
             - Scripts: a Scripts view beside Database (⌘⇧D / ⌘⇧E) with per-connection folders of .sql files, any folder on disk, autosave, and Save all (⌘⌥S). Table tabs save as <database>/<schema>/<table>.sql and reopen as table tabs.
             - Statements: numbered in the gutter with run and cancel buttons; ⌘1–⌘9 run statement n, ⌘E lists them, Run file (⌘⇧↵) runs the whole file. Explain moved to ⌥⌘E.
             - Table query bar: filter and sort as chips or as SQL, limit menu, column header and cell menus, find in results (⌘F), Load more.
-            - Edit mode for table tabs with a primary key: edit cells, add and delete rows, review the exact SQL, apply in one transaction.
+            - Edit mode for table tabs with a primary key: edit cells, add and delete rows; each change runs at once in one transaction, then Commit or Roll back.
             - ⌘[ / ⌘] switch connection tabs, ⌘⇧[ / ⌘⇧] switch query tabs.
 
             ### Known limitations

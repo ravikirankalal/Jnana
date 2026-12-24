@@ -4,7 +4,7 @@
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
 <title>Jnana: a SQL client that shows you everything it does</title>
-<meta name="description" content="A native desktop SQL client for PostgreSQL, MySQL, MariaDB and Oracle, written in Rust and drawn on the GPU. Query tabs, a SQL terminal, result history and reviewed edits, with every statement it sends on the record.">
+<meta name="description" content="A native desktop SQL client for PostgreSQL, MySQL, MariaDB and Oracle, written in Rust and drawn on the GPU. Query tabs, a SQL terminal, result history and edits you Commit or Roll back, with every statement it sends on the record.">
 <meta name="color-scheme" content="light dark">
 <meta name="theme-color" media="(prefers-color-scheme: light)" content="#F7F7F4">
 <meta name="theme-color" media="(prefers-color-scheme: dark)" content="#17191E">
@@ -98,12 +98,12 @@
   </section>
 
   <section id="edits" class="wrap chapter">
-    <p class="entry" aria-label="From the session log"><time>pending</time><span class="who you">You</span><code>UPDATE public.customers SET full_name = $1 WHERE id = $2</code><span class="dur">not sent until Apply</span></p>
+    <p class="entry" aria-label="From the session log"><time>pending</time><span class="who you">You</span><code>UPDATE public.customers SET full_name = $1 WHERE id = $2</code><span class="dur">not committed until Commit</span></p>
     <div class="lead">
-      <h2>Edit the grid, then read the SQL before it runs</h2>
+      <h2>Edit the grid, then Commit or Roll back</h2>
       <div class="body">
-        <p>Change cells, add or delete rows, then press Review. You see the statements Jnana will run, in one transaction, with every value sent as a bind variable: <code>$1</code>, <code>?</code> or <code>:1</code>, as the engine expects.</p>
-        <p>Apply runs exactly what you reviewed. If anything fails, the transaction rolls back and nothing changes. Copy it as literal SQL to use somewhere else.</p>
+        <p>Change cells, add or delete rows: each change runs at once, in one transaction, with every value sent as a bind variable: <code>$1</code>, <code>?</code> or <code>:1</code>, as the engine expects.</p>
+        <p>Nothing is committed until you press Commit; Roll back puts the rows back. If any change fails, the whole transaction rolls back and what you typed is kept. Every statement is in Activity.</p>
       </div>
     </div>
     <picture>
