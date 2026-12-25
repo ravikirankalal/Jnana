@@ -13,7 +13,7 @@ use gpui_kit::component::{
     v_flex,
 };
 use gpui_kit::{
-    AnyElement, Context, EventEmitter, FontWeight, InteractiveElement as _, IntoElement, ParentElement as _, Render, Styled as _, Task,
+    AnyElement, Context, EventEmitter, FocusHandle, FontWeight, InteractiveElement as _, IntoElement, ParentElement as _, Render, Styled as _, Task,
     Window, div, prelude::FluentBuilder as _,
 };
 use jnana_db::Engine;
@@ -48,14 +48,17 @@ fn nothing_title(off: bool) -> &'static str {
 
 pub(crate) struct FindPanel {
     scan: Scan,
+    /// The panel's first row or button: focused when it opens, so Esc and
+    /// the keyboard work in it.
+    pub(crate) focus: FocusHandle,
     _scan_task: Option<Task<()>>,
 }
 
 impl EventEmitter<FindEvent> for FindPanel {}
 
 impl FindPanel {
-    pub(crate) fn new() -> Self {
-        Self { scan: Scan::Idle, _scan_task: None }
+    pub(crate) fn new(cx: &mut Context<Self>) -> Self {
+        Self { scan: Scan::Idle, focus: cx.focus_handle(), _scan_task: None }
     }
 
     pub(crate) fn scan(&mut self, cx: &mut Context<Self>) {
@@ -81,20 +84,25 @@ impl FindPanel {
         let back = |id: &'static str, cx: &mut Context<Self>| {
             Button::new(id).outline().label("Back to the details").on_click(cx.listener(|_, _, _, cx| cx.emit(FindEvent::Close)))
         };
+        let first = self.focus.clone();
         Some(match &self.scan {
             Scan::Idle => return None,
             Scan::Scanning => panel(&theme)
                 .id("local-scanning")
-                .flex_row()
-                .items_center()
-                .gap_3()
+                .gap_2()
                 .p_3()
                 .child(
-                    div().flex_1().min_w_0().child(
-                        LoadingRow::new("Checking localhost and Docker…").id("local-scan").detail("Ports 5432, 3306 and 1521, and running containers"),
-                    ),
+                    h_flex()
+                        .items_center()
+                        .gap_3()
+                        .child(
+                            div().flex_1().min_w_0().child(
+                                LoadingRow::new("Checking localhost and Docker…").id("local-scan").detail("Ports 5432, 3306 and 1521, and running containers"),
+                            ),
+                        )
+                        .child(div().w(cv(96.)).flex_none().child(Progress::new("local-progress").loading(true).accessibility_label("Scanning"))),
                 )
-                .child(div().w(cv(96.)).flex_none().child(Progress::new("local-progress").loading(true).accessibility_label("Scanning")))
+                .child(h_flex().child(back("scanning-back", cx).track_focus(&first)))
                 .into_any_element(),
             Scan::Nothing => panel(&theme)
                 .id("local-none")
@@ -107,7 +115,7 @@ impl FindPanel {
                     h_flex()
                         .gap_2()
                         .pt_1()
-                        .child(back("none-manual", cx))
+                        .child(back("none-manual", cx).track_focus(&first))
                         .child(Button::new("none-rescan").ghost().label("Scan again").on_click(cx.listener(|this, _, _, cx| this.scan(cx)))),
                 )
                 .into_any_element(),
@@ -120,14 +128,15 @@ impl FindPanel {
                 .text_sm()
                 .child(div().font_weight(FontWeight::MEDIUM).child(nothing_title(true)))
                 .child(Caption::new("local-off-note", crate::start_view::MAKE_ONE))
-                .child(h_flex().pt_1().child(back("off-manual", cx)))
+                .child(h_flex().pt_1().child(back("off-manual", cx).track_focus(&first)))
                 .into_any_element(),
             Scan::Found(found) => {
                 let count = found.len();
-                let rows = found.iter().map(|f| {
+                let rows = found.iter().enumerate().map(|(ix, f)| {
                     let found = f.clone();
                     let place = f.location();
                     Button::new(gpui_kit::ElementId::Name(format!("found-{}", f.port).into()))
+                        .when(ix == 0, |b| b.track_focus(&first))
                         .ghost()
                         .w_full()
                         .h_auto()

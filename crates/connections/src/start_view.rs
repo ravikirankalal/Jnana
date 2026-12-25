@@ -26,7 +26,7 @@ use gpui_kit::component::{
     v_flex,
 };
 use gpui_kit::{
-    AnyElement, App, AppContext as _, Context, Entity, EventEmitter, FocusHandle, Focusable, InteractiveElement as _, IntoElement,
+    AnyElement, App, AppContext as _, Context, Entity, EntityId, EventEmitter, FocusHandle, Focusable, InteractiveElement as _, IntoElement,
     ParentElement as _, Render, StatefulInteractiveElement as _, Styled as _, Subscription, TestSupportExt as _, Window, actions, div, rems,
 };
 use jnana_db::ConnectionProfile;
@@ -39,7 +39,7 @@ use uuid::Uuid;
 
 use self::order::{Order, Standing};
 use self::rows::{Row, State};
-use crate::dialog::{Entry, Mode, open_connection_dialog, open_with};
+use crate::dialog::{Entry, Mode, logic, open_connection_dialog, open_with};
 use crate::discovery::{Discovery, Progress};
 use crate::profiles::ProfileStore;
 
@@ -87,6 +87,8 @@ pub struct StartView {
     /// Connections with a tab open in the window, as the shell says.
     open: Vec<Uuid>,
     order: Order,
+    /// How long each field's text was at its last change, to know a paste.
+    lengths: std::collections::HashMap<EntityId, usize>,
     _subscriptions: Vec<Subscription>,
 }
 
@@ -104,7 +106,17 @@ impl StartView {
         if let Some(discovery) = Discovery::try_global(cx) {
             subscriptions.push(cx.observe(&discovery, |_, _, cx| cx.notify()));
         }
-        Self { find, paste, paste_error: None, selected: None, menu: None, open: Vec::new(), order: Order::default(), _subscriptions: subscriptions }
+        Self {
+            find,
+            paste,
+            paste_error: None,
+            selected: None,
+            menu: None,
+            open: Vec::new(),
+            order: Order::default(),
+            lengths: Default::default(),
+            _subscriptions: subscriptions,
+        }
     }
 
     /// The page comes into sight again: the order is taken afresh, nothing
@@ -114,8 +126,12 @@ impl StartView {
         self.selected = None;
         self.menu = None;
         self.paste_error = None;
+        self.lengths.clear();
         for input in [&self.find, &self.paste] {
-            input.update(cx, |s, cx| s.set_value("", window, cx));
+            input.update(cx, |s, cx| {
+                s.set_value("", window, cx);
+                s.set_masked(false, window, cx);
+            });
         }
         cx.notify();
     }
@@ -128,9 +144,20 @@ impl StartView {
         }
     }
 
-    /// A readable connection string typed or pasted into either field
-    /// opens the New connection form with it; Enter on anything else
-    /// connects the lit row.
+    /// Empties a field; set_value clears the undo history, so its mask can
+    /// come off.
+    fn clear(&mut self, input: &Entity<InputState>, window: &mut Window, cx: &mut Context<Self>) {
+        self.lengths.remove(&input.entity_id());
+        input.update(cx, |s, cx| {
+            s.set_value("", window, cx);
+            s.set_masked(false, window, cx);
+        });
+    }
+
+    /// A readable connection string pasted into either field, or typed and
+    /// entered, opens the New connection form with it; Enter on anything
+    /// else connects the lit row. A field holding what could be a password
+    /// is masked.
     fn on_input(&mut self, input: &Entity<InputState>, event: &InputEvent, window: &mut Window, cx: &mut Context<Self>) {
         let text = input.read(cx).value().to_string();
         match event {
@@ -139,11 +166,21 @@ impl StartView {
                 if !text.is_empty() {
                     self.order.touch();
                 }
-                // A paste: a whole string arrives at once.
-                if (text.contains("://") || text.trim_start().starts_with("jdbc:") || text.contains(" -h "))
+                let looks_like_one = text.contains("://") || text.trim_start().starts_with("jdbc:") || text.contains(" -h ");
+                let before = self.lengths.insert(input.entity_id(), text.chars().count()).unwrap_or(0);
+                // The find field also searches "host:port": it is masked only
+                // for what reads as a string.
+                if logic::may_hold_secret(&text) && (input == &self.paste || looks_like_one || text.contains('=')) {
+                    input.update(cx, |s, cx| s.set_masked(true, window, cx));
+                } else if text.is_empty() {
+                    self.clear(input, window, cx);
+                }
+                // A paste is read at once; what is typed waits for Enter.
+                if looks_like_one
+                    && logic::is_paste(cx.read_from_clipboard().and_then(|c| c.text()).as_deref(), &text, before)
                     && let Ok(parsed) = crate::core_api::connection_string(&text)
                 {
-                    input.update(cx, |s, cx| s.set_value("", window, cx));
+                    self.clear(input, window, cx);
                     // Phase 15d: a string for a saved connection selects
                     // its row instead of starting a draft.
                     match saved_for(&parsed, cx) {
@@ -158,11 +195,11 @@ impl StartView {
             // ⌘↵ and ⌃↵ run statements elsewhere: they do nothing here.
             InputEvent::PressEnter { secondary: false, .. } => {
                 if let Ok(parsed) = crate::core_api::connection_string(&text) {
-                    input.update(cx, |s, cx| s.set_value("", window, cx));
+                    self.clear(input, window, cx);
                     open_with(Mode::New, Entry::Pasted(parsed), true, window, cx);
                 } else if input == &self.paste {
                     if !text.trim().is_empty() {
-                        self.paste_error = crate::core_api::connection_string(&text).err();
+                        self.paste_error = crate::core_api::connection_string(&text).err().map(|why| logic::safe_reason(&text, why));
                         cx.notify();
                     }
                 } else if let Some(id) = self.lit(&self.visible(cx)) {
@@ -186,9 +223,15 @@ impl StartView {
                 let reach = discovery.map(|d| d.reach(p.id)).unwrap_or(Reach::Answering);
                 let mariadb = matches!(&sign_in, SignIn::Ok { server, .. } if server.contains("MariaDB"))
                     || matches!(&sign_in, SignIn::Refused { server: Some(server), .. } if server.contains("MariaDB"));
+                // A row asks for the password when opening it would: one that
+                // keeps none says so before any sign-in has been tried.
+                let mut state = State::of(self.open.contains(&p.id), &reach, &sign_in);
+                if matches!(state, State::Fine | State::Checking) && crate::password_prompt::needs_password(p.id, cx) {
+                    state = State::NoPassword;
+                }
                 Row {
                     profile: p.clone(),
-                    state: State::of(self.open.contains(&p.id), &reach, &sign_in),
+                    state,
                     new: p.last_used.is_none() && discovery.is_some_and(|d| d.is_new(p.id)),
                     mariadb,
                 }
@@ -230,7 +273,8 @@ impl StartView {
     /// Esc empties a find field first; on an empty one it is the shell's.
     fn clear_find(&mut self, _: &Escape, window: &mut Window, cx: &mut Context<Self>) {
         if !self.find.read(cx).value().is_empty() {
-            self.find.update(cx, |s, cx| s.set_value("", window, cx));
+            let find = self.find.clone();
+            self.clear(&find, window, cx);
             cx.stop_propagation();
             cx.notify();
         }
@@ -463,9 +507,74 @@ impl Render for StartView {
 
 #[cfg(test)]
 mod tests {
-    use jnana_db::Engine;
+    use gpui_kit::component::WindowExt as _;
+    use gpui_kit::test::TestWindowExt as _;
+    use gpui_kit::{AnyWindowHandle, Bounds, ClipboardItem, SharedString, TestAppContext, WindowBounds, WindowOptions, px, size};
+    use jnana_db::{Engine, PasswordSource};
 
     use super::*;
+
+    fn open(cx: &mut TestAppContext) -> AnyWindowHandle {
+        cx.update(|cx| {
+            gpui_kit::init(cx);
+            jnana_ui::init(cx);
+            // No store and nothing restored: no test reaches a server or the disk.
+            crate::model::init_for_test(cx);
+            cx.set_reduce_motion(true);
+        });
+        let (handle, _) = cx.update(|cx| {
+            let options = WindowOptions { window_bounds: Some(WindowBounds::Windowed(Bounds::new(Default::default(), size(px(1200.), px(800.))))), ..Default::default() };
+            gpui_kit::open_window(options, cx, |window, cx| cx.new(|cx| StartView::new(window, cx))).expect("open the test window")
+        });
+        cx.run_until_parked();
+        handle.into()
+    }
+
+    fn act(cx: &mut TestAppContext, window: AnyWindowHandle, f: impl FnOnce(&mut Window, &mut App)) {
+        cx.update_window(window, |_, window, cx| {
+            window.render_frame(cx);
+            f(window, cx)
+        })
+        .unwrap();
+        cx.run_until_parked();
+    }
+
+    fn dialog_is_open(cx: &mut TestAppContext, window: AnyWindowHandle) -> bool {
+        cx.update_window(window, |_, window, cx| window.has_active_dialog(cx)).unwrap()
+    }
+
+    /// Typing a URL opens nothing at its first readable prefix, and its
+    /// password is never in the tree; a paste opens the form at once.
+    #[gpui_kit::test]
+    fn only_a_paste_or_enter_opens_the_form(cx: &mut TestAppContext) {
+        let window = open(cx);
+        act(cx, window, |window, cx| window.click("start-paste", cx));
+        for ch in "postgres://kavi:s3cret@db.example.com/shop".chars() {
+            cx.simulate_input(window, &ch.to_string());
+            cx.run_until_parked();
+            assert!(!dialog_is_open(cx, window), "opened while typing, at {ch}");
+        }
+        act(cx, window, |window, _| assert_eq!(window.find("start-paste").value(), None, "masked"));
+        act(cx, window, |window, cx| window.press("secondary-a", cx));
+        act(cx, window, |window, cx| window.press("backspace", cx));
+        cx.write_to_clipboard(ClipboardItem::new_string("postgres://kavi@db.example.com/shop".into()));
+        act(cx, window, |window, cx| window.press("secondary-v", cx));
+        assert!(dialog_is_open(cx, window));
+    }
+
+    /// A saved connection that keeps no password says so and asks for it.
+    #[gpui_kit::test]
+    fn a_row_without_a_password_offers_to_enter_one(cx: &mut TestAppContext) {
+        let window = open(cx);
+        let mut p = ConnectionProfile::new(Engine::Postgres);
+        p.name = "Shop".into();
+        p.password_source = PasswordSource::AskEachTime;
+        let id = p.id;
+        cx.update(|cx| ProfileStore::global(cx).update(cx, |s, cx| s.save(p, cx)));
+        cx.run_until_parked();
+        let button = SharedString::from(format!("start-row-{id}-go"));
+        act(cx, window, |window, _| assert_eq!(window.find(button.clone()).label(), Some("Shop: Enter password…")));
+    }
 
     #[test]
     fn the_twin_notice_names_the_first_pair() {

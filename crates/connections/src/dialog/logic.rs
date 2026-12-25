@@ -11,52 +11,46 @@ use crate::core_api::{ConnectError, ConnectErrorKind, Fix, Stage};
 /// How the masked password reads in the Address line.
 pub const MASK: &str = "••••";
 
-/// `text` with any password in it masked, so the Address line never shows one
-/// in clear, whether or not the string can be read: a URL's `user:secret@`,
-/// `password=`, `pwd=` and their kin, `mysql -psecret`, `user/secret@db`.
-pub fn redact(text: &str) -> String {
-    let mut out = text.to_string();
-    if let Some(at) = out.find("://") {
-        let start = at + 3;
-        let end = out[start..].find('?').map_or(out.len(), |i| start + i);
-        match out[start..end].rfind('@') {
-            Some(sign) => {
-                if let Some(colon) = out[start..start + sign].find(':') {
-                    out.replace_range(start + colon + 1..start + sign, MASK);
-                }
-            }
-            // No "@" yet: "user:secret" still being typed. Digits are a port.
-            None => {
-                let host = out[start..end].find('/').map_or(end, |i| start + i);
-                if !out[start..host].starts_with('[')
-                    && let Some(colon) = out[start..host].find(':')
-                    && !out[start + colon + 1..host].chars().all(|c| c.is_ascii_digit())
-                {
-                    out.replace_range(start + colon + 1..host, MASK);
-                }
-            }
-        }
-    } else if let Some(sign) = out.find('@')
-        && let Some(slash) = out[..sign].rfind('/')
-    {
-        out.replace_range(slash + 1..sign, MASK);
+/// Whether `text`, a connection string as far as it is written, could hold a
+/// password, so its field must be masked. It errs on the side of yes, and
+/// says yes before the password's first character: at the ":" after a user
+/// ("postgres://app:"), at a "=" (`password=`), at the first space of a
+/// command (`mysql -p…`), at the "/" of `user/password@db`. A port's ":" is
+/// therefore masked too: nothing tells it from a password's until later.
+pub fn may_hold_secret(text: &str) -> bool {
+    let t = text.trim_start();
+    if t.contains(char::is_whitespace) || t.contains('=') {
+        return true;
     }
-    for key in ["password=", "pwd=", "passwd=", " -p"] {
-        let mut from = 0;
-        while let Some(found) = out[from..].to_ascii_lowercase().find(key) {
-            let start = from + found + key.len();
-            // `-p` alone asks for the password; "-p secret" is a database.
-            let end = out[start..].find(|c: char| c == '&' || c == ';' || c.is_whitespace()).map_or(out.len(), |i| start + i);
-            // psql's `-p 5432` and `-P` are ports: digits stay.
-            if end > start && !(key == " -p" && out[start..end].chars().all(|c| c.is_ascii_digit())) {
-                out.replace_range(start..end, MASK);
-                from = start + MASK.len();
-            } else {
-                from = start;
-            }
-        }
+    let bare = t.strip_prefix("jdbc:").unwrap_or(t);
+    match bare.split_once("://") {
+        // A path follows "/" in a PostgreSQL or MySQL URL; elsewhere it may
+        // be `user/password`.
+        Some((scheme, rest)) => rest.contains(':') || rest.contains('/') && !matches!(scheme, "postgres" | "postgresql" | "mysql" | "mariadb"),
+        // "postgres:" or "postgres:/" still being typed holds nothing yet.
+        None => match bare.split_once(':') {
+            Some((_, after)) => !"//".starts_with(after),
+            None => bare.contains('/') || bare.contains('@'),
+        },
     }
-    out
+}
+
+/// Why a string couldn't be read, without quoting back what may be a
+/// password (a parse error quotes the part it didn't understand).
+pub fn safe_reason(text: &str, why: String) -> String {
+    let quotes_the_text = why.split('“').skip(1).any(|part| !part.split('”').next().unwrap_or_default().ends_with("://"));
+    if may_hold_secret(text) && quotes_the_text {
+        "That string can’t be read. Check it, then press Enter.".into()
+    } else {
+        why
+    }
+}
+
+/// Whether `text` is what was just pasted: it is the clipboard's text, and it
+/// arrived more than one character at once (`before`: its length before).
+pub fn is_paste(clipboard: Option<&str>, text: &str, before: usize) -> bool {
+    let squeezed = |s: &str| s.chars().filter(|c| !c.is_whitespace()).collect::<String>();
+    text.chars().count() > before + 1 && clipboard.is_some_and(|clip| squeezed(clip) == squeezed(text))
 }
 
 /// The part of `new` that differs from `old`, as (before, changed, after),

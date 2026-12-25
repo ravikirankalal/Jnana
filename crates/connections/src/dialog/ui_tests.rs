@@ -16,7 +16,7 @@ use jnana_db::{ConnectionProfile, Engine, Environment, ReconnectMode, SshTunnel,
 
 use super::{Attempt, ConnectionDialog, Kind, Mode, Origin, Row, RowState, Section, Step, open_for_test};
 use crate::{ConnectionRegistry, ProfileStore};
-use crate::core_api::{ConnectError, ConnectErrorKind, Stage};
+use crate::core_api::{ConnectError, ConnectErrorKind, Fix, Stage};
 
 struct Blank;
 
@@ -186,9 +186,11 @@ fn find_on_this_computer_takes_the_forms_place_and_esc_returns(cx: &mut TestAppC
         // The panel itself isn't in the test tree; its words are.
         assert!(window.try_find("local-off-note").is_some(), "looking is off in tests, and says so");
         assert!(window.try_find("host").is_none() && window.try_find("connect").is_none());
+        assert_eq!(window.find("off-manual").focused(), Some(true), "focus is in the list");
     });
     act(cx, window, |window, cx| window.press("escape", cx));
     assert!(!view.read_with(cx, |d, _| d.finding));
+    assert_eq!(look(cx, window, |window, _| window.find("find-on-computer").focused()), Some(true), "back on the button that opened it");
     assert!(look(cx, window, |window, cx| window.has_active_dialog(cx)), "Esc left the list, not the dialog");
     act(cx, window, |window, cx| window.press("escape", cx));
     assert!(!look(cx, window, |window, cx| window.has_active_dialog(cx)));
@@ -225,11 +227,119 @@ fn a_string_that_cant_be_read_says_why_changes_nothing_and_hides_its_password(cx
     view.read_with(cx, |d, _| assert!(d.address_error.is_some()));
     assert_eq!(value(cx, &view, |d| &d.inputs.database), "kept");
     assert_eq!(value(cx, &view, |d| &d.inputs.host), "");
-    let line = value(cx, &view, |d| &d.inputs.address);
-    assert!(!line.contains("s3cret"), "{line}");
+    assert_eq!(shown(cx, window, "address-input"), None, "masked: the tree holds none of it");
     look(cx, window, |window, _| {
         assert!(window.try_find("result-error").is_some(), "the band says why");
+        assert!(window.find("result-band").label().is_some_and(|l| !l.contains("s3cret")));
     });
+}
+
+/// What the accessibility tree holds of the field `id` (nothing while masked).
+fn shown(cx: &mut TestAppContext, window: AnyWindowHandle, id: &'static str) -> Option<String> {
+    look(cx, window, |window, _| window.find(id).value().map(str::to_string))
+}
+
+/// Types `text` into the focused field one key at a time, looking after each.
+fn key_by_key(cx: &mut TestAppContext, window: AnyWindowHandle, text: &str, mut after: impl FnMut(&mut TestAppContext, &str)) {
+    for (at, ch) in text.char_indices() {
+        cx.simulate_input(window, &ch.to_string());
+        cx.run_until_parked();
+        after(cx, &text[..at + ch.len_utf8()]);
+    }
+}
+
+/// A URL typed by hand is read when the line is left, never rewritten under
+/// the caret, and its password is never in the tree, the clipboard or an undo.
+#[gpui_kit::test]
+fn a_typed_url_is_read_when_left_and_never_shows_its_password(cx: &mut TestAppContext) {
+    let (window, view) = open(cx, Mode::New);
+    act(cx, window, |window, cx| {
+        window.render_frame(cx);
+        window.click("address-input", cx);
+    });
+    let text = "postgres://kavi:s3cretword@db.example.test:6543/ledger";
+    let secret = text.find("s3cretword").expect("the password");
+    key_by_key(cx, window, text, |cx, typed| {
+        let line = shown(cx, window, "address-input");
+        assert!(typed.len() <= secret || line.is_none(), "{typed}: {line:?}");
+        assert_eq!(value(cx, &view, |d| &d.inputs.host), "", "nothing is read while typing");
+        assert_eq!(value(cx, &view, |d| &d.inputs.address), typed, "nothing is rewritten under the caret");
+    });
+    act(cx, window, |window, cx| window.press("backspace", cx));
+    act(cx, window, |window, cx| window.press("secondary-z", cx));
+    assert_eq!(shown(cx, window, "address-input"), None, "undo brings it back masked");
+    cx.write_to_clipboard(ClipboardItem::new_string("before".into()));
+    act(cx, window, |window, cx| window.press("secondary-a", cx));
+    act(cx, window, |window, cx| window.press("secondary-c", cx));
+    let copied = cx.update(|cx| cx.read_from_clipboard().and_then(|c| c.text()));
+    assert_eq!(copied.as_deref(), Some("before"), "a masked field gives nothing to copy");
+    act(cx, window, |window, cx| window.press("tab", cx));
+    look(cx, window, |_, _| {});
+    let p = collected(cx, &view);
+    assert_eq!((p.host.as_str(), p.port, p.database.as_str(), p.user.as_str(), p.password.as_str()), ("db.example.test", 6543, "ledger", "kavi", "s3cretword"));
+    let line = shown(cx, window, "address-input").expect("Jnana's own line is shown");
+    assert!(line.contains("kavi:••••@db.example.test:6543/ledger") && !line.contains("s3cret"), "{line}");
+}
+
+/// The same for the libpq form, a command line and Oracle's `user/password@`,
+/// finished or not.
+#[gpui_kit::test]
+fn a_password_typed_in_any_form_never_shows(cx: &mut TestAppContext) {
+    let window = setup(cx);
+    for text in ["host=db.example.com user=app password=s3cretword", "mysql -h db.example.com -u app -ps3cretword", "app/s3cretword@db.example.com:1521/x", "kavi:s3cretword"] {
+        open_in(cx, window, Mode::New);
+        act(cx, window, |window, cx| {
+            window.render_frame(cx);
+            window.click("address-input", cx);
+        });
+        let secret = text.find("s3cretword").expect("the password");
+        key_by_key(cx, window, text, |cx, typed| {
+            let line = shown(cx, window, "address-input");
+            assert!(typed.len() <= secret || line.is_none(), "{typed}: {line:?}");
+        });
+        act(cx, window, |window, cx| window.close_dialog(cx));
+    }
+}
+
+/// A test offered a fix is retried as a test, and saves nothing.
+#[gpui_kit::test]
+fn a_fixs_retry_of_a_test_stays_a_test(cx: &mut TestAppContext) {
+    let (window, view) = open(cx, Mode::New);
+    type_in(cx, window, &view, |d| &d.inputs.host, "127.0.0.1");
+    let profile = collected(cx, &view);
+    act(cx, window, |window, cx| {
+        view.update(cx, |d, cx| {
+            let rows = crate::core_api::stages(&profile).into_iter().map(|stage| Row { stage, state: None }).collect();
+            d.attempt = Attempt::Running { rows, test_only: true };
+            let error = ConnectError {
+                stage: Stage::Reach { host: "127.0.0.1".into(), port: 5432 },
+                kind: ConnectErrorKind::PortClosed { suggest_port: Some(1) },
+                title: "Nothing answers.".into(),
+                hint: "Another port answers.".into(),
+                message: "refused".into(),
+                fix: Some(Fix::UsePort(1)),
+            };
+            d.finish_connect(profile.clone(), Err(error), std::time::Duration::from_secs(1), cx);
+            d.apply_fix(Fix::UsePort(1), window, cx);
+            assert!(matches!(d.attempt, Attempt::Running { test_only: true, .. }), "still a test");
+            d.cancel_connect(cx);
+        })
+    });
+    assert_eq!(cx.update(|cx| ProfileStore::global(cx).read(cx).profiles().len()), 0);
+}
+
+/// No connect saves a second copy of a saved connection without the question.
+#[gpui_kit::test]
+fn a_connect_that_would_save_a_twin_asks_first(cx: &mut TestAppContext) {
+    let (window, view) = open(cx, Mode::New);
+    saved_oracle(cx, "Local Oracle");
+    act(cx, window, |window, cx| view.update(cx, |d, cx| d.paste_text("oracle://app@localhost:1521/FREEPDB1", window, cx)));
+    act(cx, window, |window, cx| view.update(cx, |d, cx| d.connect(false, window, cx)));
+    view.read_with(cx, |d, _| assert!(matches!(d.attempt, Attempt::Idle), "nothing started"));
+    look(cx, window, |window, _| {
+        assert!(window.try_find("twin-line").is_some() && window.try_find("test-only").is_some(), "Test stays: it saves nothing");
+    });
+    assert_eq!(cx.update(|cx| ProfileStore::global(cx).read(cx).profiles().len()), 1);
 }
 
 #[gpui_kit::test]

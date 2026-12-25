@@ -244,7 +244,8 @@ pub(crate) enum Attempt {
     /// Test succeeded: the server and the time it took (both empty when
     /// Connect succeeded and the dialog goes on).
     Tested { rows: Vec<Row>, server: String, took: String },
-    Failed { rows: Vec<Row>, error: ConnectError, copy: ErrorCopy, profile: ConnectionProfile },
+    /// `test_only`: what was asked, so a fix's retry asks the same.
+    Failed { rows: Vec<Row>, error: ConnectError, copy: ErrorCopy, profile: ConnectionProfile, test_only: bool },
 }
 
 impl Attempt {
@@ -293,6 +294,10 @@ pub(crate) enum Focus {
     Timeout,
     PickFilter,
     Cancel,
+    /// The scan's list: its first button.
+    Find,
+    /// The footer's "Find on this computer…".
+    FindButton,
 }
 
 /// The text fields, each a retained kit input.
@@ -360,6 +365,13 @@ pub struct ConnectionDialog {
     /// How long the string was at its last change: more than one character
     /// at once is a paste.
     address_len: usize,
+    /// Text typed into the line and not read yet.
+    address_unread: bool,
+    /// The same length for Host, where a whole string may be pasted too.
+    host_len: usize,
+    /// The footer's "Find on this computer…", where Esc from the scan's list
+    /// returns.
+    pub(crate) find_focus: FocusHandle,
     pub(crate) inputs: Inputs,
     pub(crate) recent: Entity<ListState<RecentHostsDelegate>>,
     pub(crate) group_list: Entity<ListState<pickers::GroupsDelegate>>,
@@ -469,7 +481,7 @@ impl ConnectionDialog {
         let tns_aliases = core_api::aliases();
         let items: Vec<TnsItem> = tns_aliases.iter().map(TnsItem::from).collect();
         let tns = cx.new(|cx| SelectState::new(items, None, window, cx));
-        let find = cx.new(|_| FindPanel::new());
+        let find = cx.new(FindPanel::new);
 
         let mut subscriptions = vec![
             cx.subscribe_in(&find, window, |this, _, event: &FindEvent, window, cx| this.on_find_event(event.clone(), window, cx)),
@@ -488,13 +500,6 @@ impl ConnectionDialog {
             cx.subscribe_in(&inputs.host, window, |this, _, event: &InputEvent, window, cx| {
                 if let InputEvent::Blur = event {
                     this.split_host(window, cx);
-                }
-            }),
-            // A connection string pasted into the empty form's Host, which
-            // has the focus on New.
-            cx.subscribe_in(&inputs.host, window, |this, _, event: &InputEvent, window, cx| {
-                if let InputEvent::Change = event {
-                    this.host_pasted(window, cx);
                 }
             }),
             cx.subscribe_in(&tns, window, |this, _, event: &SelectEvent<Vec<TnsItem>>, _, cx| {
@@ -542,6 +547,14 @@ impl ConnectionDialog {
                 _ => {}
             }));
         }
+        // A connection string pasted into the empty form's Host, which has
+        // the focus on New. After the loop above: an unreadable one's error
+        // must outlast the field's own change.
+        subscriptions.push(cx.subscribe_in(&inputs.host, window, |this, _, event: &InputEvent, window, cx| {
+            if let InputEvent::Change = event {
+                this.host_pasted(window, cx);
+            }
+        }));
         // Clamped to 1–16 when the field loses focus.
         subscriptions.push(cx.subscribe_in(&inputs.sessions, window, |this, input, event: &InputEvent, window, cx| match event {
             InputEvent::Blur => {
@@ -588,6 +601,9 @@ impl ConnectionDialog {
             finding: false,
             address_error: None,
             address_len: 0,
+            address_unread: false,
+            host_len: 0,
+            find_focus: cx.focus_handle(),
             inputs,
             recent,
             group_list,
@@ -710,6 +726,7 @@ impl ConnectionDialog {
         self.attempt = Attempt::Idle;
         self.field_error = None;
         self.address_error = None;
+        self.address_unread = false;
         self.finding = false;
         self.page = Page::Connection;
         self.env_chosen = false;
@@ -774,12 +791,13 @@ impl ConnectionDialog {
         self.cancel_connect(cx);
         self.finding = true;
         self.find.update(cx, |find, cx| find.scan(cx));
+        self.pending_focus = Some(Focus::Find);
         cx.notify();
     }
 
     pub(crate) fn close_find(&mut self, cx: &mut Context<Self>) {
         self.finding = false;
-        self.pending_focus = Some(Focus::Host);
+        self.pending_focus = Some(Focus::FindButton);
         cx.notify();
     }
 
@@ -828,9 +846,24 @@ impl ConnectionDialog {
     }
 
     /// A whole connection string pasted into the empty New form's Host reads
-    /// as one pasted into the Address line.
+    /// as one pasted into the Address line. One typed there stays as typed
+    /// (masked if it could hold a password).
     fn host_pasted(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         let text = Self::value(&self.inputs.host, cx);
+        let before = std::mem::replace(&mut self.host_len, text.chars().count());
+        // A string, not a host or a part of one: it may hold a password.
+        if text.contains("://") && logic::may_hold_secret(&text) {
+            self.inputs.host.update(cx, |s, cx| s.set_masked(true, window, cx));
+        } else if text.is_empty() {
+            // set_value clears the undo history, so the mask can come off.
+            self.inputs.host.update(cx, |s, cx| {
+                s.set_value("", window, cx);
+                s.set_masked(false, window, cx);
+            });
+        }
+        if !logic::is_paste(cx.read_from_clipboard().and_then(|c| c.text()).as_deref(), &text, before) {
+            return;
+        }
         let i = &self.inputs;
         let empty = [&i.database, &i.user, &i.password].iter().all(|f| f.read(cx).value().is_empty());
         // A host has no space and no "/": such text is a string, not a host.
@@ -838,54 +871,93 @@ impl ConnectionDialog {
         if !matches!(self.kind, Kind::New) || !empty || !a_string {
             return;
         }
-        let Ok(parsed) = core_api::connection_string(&text) else { return };
-        self.apply_parsed(parsed, window, cx);
+        match core_api::connection_string(&text) {
+            Ok(parsed) => self.apply_parsed(parsed, window, cx),
+            // Unreadable and it could hold a password: into the Address line,
+            // where it is masked, with why.
+            Err(why) if logic::may_hold_secret(&text) => {
+                self.inputs.host.update(cx, |s, cx| {
+                    s.set_value("", window, cx);
+                    s.set_masked(false, window, cx);
+                });
+                self.host_len = 0;
+                self.hold_unread(&text, why, window, cx);
+            }
+            Err(_) => {}
+        }
     }
 
     /// The Address line changed (`settled`: Enter, or the focus left it). A
-    /// string that reads fills the fields; one that doesn't says why and
-    /// changes nothing. A password is never left in the line in clear.
+    /// paste is read at once; what is typed is read only when settled, so
+    /// nothing is rewritten under the caret. A string that reads fills the
+    /// fields; one that doesn't says why and changes nothing. While the line
+    /// could hold a password it is masked: the kit then draws dots, keeps the
+    /// value out of the accessibility tree and refuses to copy it.
     fn address_changed(&mut self, settled: bool, window: &mut Window, cx: &mut Context<Self>) {
         if matches!(self.kind, Kind::Edit { .. }) {
             return;
         }
         let text = self.inputs.address.read(cx).value().to_string();
-        let count = text.chars().count();
-        let pasted = count > self.address_len + 1;
-        self.address_len = count;
-        // What the fields already say (the line as Jnana wrote it).
-        if text.trim().is_empty() || text == self.address_preview(cx) {
+        let before = std::mem::replace(&mut self.address_len, text.chars().count());
+        if text.is_empty() {
+            self.address_error = None;
+            self.write_address(String::new(), window, cx);
+            cx.notify();
+            return;
+        }
+        // What the fields already say (the line as Jnana wrote it, its
+        // password already dots).
+        if text == self.address_preview(cx) {
+            self.address_unread = false;
+            self.address_error = None;
+            cx.notify();
+            return;
+        }
+        // Never unmasked here: undo could bring a removed password back. Only
+        // a rewrite, which clears the undo history, takes the mask off.
+        if logic::may_hold_secret(&text) {
+            self.inputs.address.update(cx, |s, cx| s.set_masked(true, window, cx));
+        }
+        let pasted = logic::is_paste(cx.read_from_clipboard().and_then(|c| c.text()).as_deref(), &text, before);
+        // Until it is read, nothing rewrites the line (a redraw can come
+        // before the Blur that reads it).
+        self.address_unread = !settled && !pasted;
+        if self.address_unread {
             self.address_error = None;
             cx.notify();
             return;
         }
         match core_api::connection_string(&text) {
             Ok(parsed) => {
-                let secret = !parsed.password.is_empty();
                 self.apply_parsed(parsed, window, cx);
-                if secret || pasted || settled {
-                    self.write_address(self.address_preview(cx), window, cx);
-                }
+                self.write_address(self.address_preview(cx), window, cx);
             }
             Err(why) => {
-                // Half a string being typed is no error yet.
-                if pasted || settled {
-                    self.address_error = Some(why);
-                    let shown = logic::redact(&text);
-                    if shown != text {
-                        self.write_address(shown, window, cx);
-                    }
-                } else {
-                    self.address_error = None;
-                }
+                self.address_error = Some(logic::safe_reason(&text, why));
                 cx.notify();
             }
         }
     }
 
+    /// Writes a line that holds no password, and shows it.
     fn write_address(&mut self, text: String, window: &mut Window, cx: &mut Context<Self>) {
         self.address_len = text.chars().count();
-        self.inputs.address.update(cx, |s, cx| s.set_value(text, window, cx));
+        self.address_unread = false;
+        self.inputs.address.update(cx, |s, cx| {
+            s.set_value(text, window, cx);
+            s.set_masked(false, window, cx);
+        });
+    }
+
+    /// Puts a string that couldn't be read in the line, masked if it could
+    /// hold a password, with why.
+    fn hold_unread(&mut self, text: &str, why: String, window: &mut Window, cx: &mut Context<Self>) {
+        self.write_address(text.to_string(), window, cx);
+        if logic::may_hold_secret(text) {
+            self.inputs.address.update(cx, |s, cx| s.set_masked(true, window, cx));
+        }
+        self.address_error = Some(logic::safe_reason(text, why));
+        cx.notify();
     }
 
     /// The line as the fields say it: empty until the server is named.
@@ -910,6 +982,8 @@ impl ConnectionDialog {
             state.update(cx, |s, cx| s.set_value(value, window, cx));
         };
         set(&self.inputs.host, parsed.host.clone(), window, cx);
+        self.inputs.host.update(cx, |s, cx| s.set_masked(false, window, cx));
+        self.host_len = parsed.host.chars().count();
         set(&self.inputs.port, parsed.port.to_string(), window, cx);
         set(&self.inputs.database, parsed.database.clone(), window, cx);
         set(&self.inputs.user, parsed.user.clone(), window, cx);
@@ -928,6 +1002,8 @@ impl ConnectionDialog {
         let i = &self.inputs;
         set(&i.name, p.name.clone(), window, cx);
         set(&i.host, p.host.clone(), window, cx);
+        i.host.update(cx, |s, cx| s.set_masked(false, window, cx));
+        self.host_len = p.host.chars().count();
         set(&i.database, p.database.clone(), window, cx);
         set(&i.user, p.user.clone(), window, cx);
         // A saved connection's password is never put in the field: its dots
@@ -1011,7 +1087,12 @@ impl ConnectionDialog {
         p.name = Self::value(&i.name, cx);
         let tns = matches!(p.engine_settings.oracle.connect_by, OracleConnectBy::Tns(_)) && p.engine == Engine::Oracle;
         if !tns {
-            let (host, port) = logic::split_host_port(&Self::value(&i.host, cx)).map_err(|e| (Focus::Host, e))?;
+            let typed = Self::value(&i.host, cx);
+            // Never read (nor echoed in an error): it could hold a password.
+            if typed.contains('@') || typed.contains("://") {
+                return Err((Focus::Host, "That looks like a connection string. Paste it into Address.".into()));
+            }
+            let (host, port) = logic::split_host_port(&typed).map_err(|e| (Focus::Host, e))?;
             p.host = host;
             // "host:port" typed in Host wins over the Port field.
             let field = match port {
@@ -1300,6 +1381,14 @@ impl ConnectionDialog {
                 if self.attempt.is_running() || self.finding {
                     return;
                 }
+                // ↵ in the Address line: the string is read before anything
+                // acts on the fields.
+                if self.inputs.address.focus_handle(cx).is_focused(window) {
+                    self.address_changed(true, window, cx);
+                    if self.address_error.is_some() {
+                        return;
+                    }
+                }
                 // New with the line "Already saved as …": ↵ is its primary,
                 // Open {name}.
                 if matches!(self.kind, Kind::New) && self.twin(cx).is_some() {
@@ -1346,11 +1435,7 @@ impl ConnectionDialog {
         match core_api::connection_string(text) {
             Ok(parsed) => self.enter(Entry::Pasted(parsed), window, cx),
             // Into the Address line, with why; no field changes.
-            Err(why) => {
-                self.write_address(logic::redact(text), window, cx);
-                self.address_error = Some(why);
-                cx.notify();
-            }
+            Err(why) => self.hold_unread(text, why, window, cx),
         }
     }
 
@@ -1387,6 +1472,15 @@ impl ConnectionDialog {
     /// session afterwards; otherwise success moves on to Save.
     pub(crate) fn connect(&mut self, test_only: bool, window: &mut Window, cx: &mut Context<Self>) {
         let _ = window;
+        // A connect that would save a second copy of a saved connection is
+        // never silent, whatever asked for it (a fix's retry too): the band
+        // asks "Already saved as …" instead, and Save anyway is the yes.
+        if !test_only && matches!(self.kind, Kind::New) && self.twin(cx).is_some() {
+            self.attempt = Attempt::Idle;
+            self.field_error = None;
+            cx.notify();
+            return;
+        }
         let profile = match self.collect(cx) {
             Ok(p) => p,
             Err(e) => {
@@ -1511,7 +1605,7 @@ impl ConnectionDialog {
                     logic::ErrorPlace::Database => Focus::Database,
                     logic::ErrorPlace::Checklist => Focus::Host,
                 });
-                self.attempt = Attempt::Failed { rows, error, copy, profile };
+                self.attempt = Attempt::Failed { rows, error, copy, profile, test_only };
             }
         }
         cx.notify();
@@ -1548,7 +1642,8 @@ impl ConnectionDialog {
                 return;
             }
         }
-        let test_only = matches!(self.kind, Kind::Edit { .. });
+        // "… and retry" repeats what was asked: a test stays a test.
+        let test_only = !matches!(self.attempt, Attempt::Failed { test_only: false, .. }) || matches!(self.kind, Kind::Edit { .. });
         self.connect(test_only, window, cx);
     }
 
@@ -1868,6 +1963,17 @@ impl ConnectionDialog {
                 }
             });
         }
+        // "Keep in Keychain" unticked with nothing typed: the password isn't
+        // carried on in memory either, so Jnana asks for it, as its row says.
+        // A connection that is open keeps it until Jnana quits, so it can
+        // reconnect.
+        if let Kind::Edit { original, open: false } = &self.kind
+            && original.password_source == PasswordSource::Keychain
+            && profile.password_source == PasswordSource::AskEachTime
+            && self.inputs.password.read(cx).value().is_empty()
+        {
+            profile.password.clear();
+        }
         keep_stored_tick(&mut profile, cx);
         // A new query connection limit alone applies at once (the registry
         // follows the saved profile); anything else reconnects.
@@ -1963,7 +2069,7 @@ impl ConnectionDialog {
         put(&self.inputs.alias_port, port, window, cx);
         let typing = self.inputs.address.focus_handle(cx).is_focused(window);
         // A field that can't be read keeps the line as it was.
-        if !matches!(self.kind, Kind::Edit { .. }) && !typing && self.address_error.is_none() && self.collect(cx).is_ok() {
+        if !matches!(self.kind, Kind::Edit { .. }) && !typing && !self.address_unread && self.address_error.is_none() && self.collect(cx).is_ok() {
             let line = self.address_preview(cx);
             if self.inputs.address.read(cx).value().as_ref() != line {
                 self.write_address(line, window, cx);
@@ -1999,6 +2105,8 @@ impl ConnectionDialog {
             Focus::Timeout => self.inputs.timeout.focus_handle(cx),
             Focus::PickFilter => self.inputs.pick_filter.focus_handle(cx),
             Focus::Cancel => self.cancel_focus.clone(),
+            Focus::Find => self.find.read(cx).focus.clone(),
+            Focus::FindButton => self.find_focus.clone(),
         };
         handle.focus(window, cx);
     }

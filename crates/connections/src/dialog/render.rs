@@ -198,6 +198,7 @@ pub(crate) fn footer(view: &Entity<ConnectionDialog>, _: &mut Window, cx: &mut A
                 left.push(
                     Button::new("find-on-computer")
                         .ghost()
+                        .track_focus(&this.find_focus)
                         .label("Find on this computer…")
                         .on_click(move |_, _, cx| v.update(cx, |this, cx| this.open_find(cx)))
                         .into_any_element(),
@@ -218,11 +219,11 @@ pub(crate) fn footer(view: &Entity<ConnectionDialog>, _: &mut Window, cx: &mut A
                 );
             }
             let status = matches!(this.kind, Kind::Duplicate { .. }).then(|| Caption::new("footer-note-copy", "Connect saves the copy.").into_any_element());
-            let mut buttons = vec![cancel.into_any_element()];
+            let mut buttons = vec![cancel.into_any_element(), test(running)];
             // New whose form is already saved: the band's Open takes Connect's
-            // place (canvas Dialog.dc.html, variant new).
+            // place (canvas Dialog.dc.html, variant new). Test stays: it saves
+            // nothing.
             if !(matches!(this.kind, Kind::New) && twin.is_some()) {
-                buttons.push(test(running));
                 buttons.push(
                     primary("connect", if running { "Connecting…".into() } else { "Connect".into() }, |this, window, cx| this.connect(false, window, cx))
                         .disabled(running)
