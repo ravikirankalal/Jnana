@@ -1178,7 +1178,7 @@ mod tests {
             let done: Done = Rc::default();
             let out = done.clone();
             vcx.spawn(move |mut cx: gpui_kit::AsyncApp| async move {
-                let all = run_segments(&file, segments, &statements(), Some("r1".into()), "f1", "Fix the totals", wait, &|_| None, window, &mut cx)
+                let all = run_segments(&file, segments, &statements(), Some("r1".into()), "f1", "Fix the totals", None, wait, &|_| None, window, &mut cx)
                     .await
                     .expect("the window is open");
                 *out.borrow_mut() = Some(all);
@@ -1241,6 +1241,29 @@ mod tests {
             assert!(sent.iter().any(|s| s.0.contains("SELECT 4") && s.0.contains("SELECT 5") && !s.0.contains("UPDATE")), "the rest ran: {sent:?}");
             assert_eq!(all.ran.iter().map(|r| r.statement).collect::<Vec<_>>(), [Some(0), Some(1), Some(2), Some(3), Some(4)], "each statement once, to the end");
             assert_eq!(all.ran[2].affected, Some(9));
+        }
+
+        /// The tab asks as it sends: a file that no longer holds what the
+        /// card showed sends nothing of the run, whenever the change came.
+        #[gpui_kit::test]
+        fn a_part_is_not_sent_once_the_file_differs_from_the_card(cx: &mut TestAppContext) {
+            let (tab, mut vcx, sent, window) = file_tab(cx);
+            let card = jnana_query::CardSql::new("SELECT 9;", None, Engine::Postgres);
+            let file = tab.clone();
+            let done: Done = Rc::default();
+            let out = done.clone();
+            vcx.spawn(move |mut cx: gpui_kit::AsyncApp| async move {
+                let segments = plan_segments(None, &statements(), Engine::Postgres);
+                let all = run_segments(&file, segments, &statements(), None, "f1", "Fix the totals", Some(&card), Duration::from_secs(20), &|_| None, window, &mut cx)
+                    .await
+                    .expect("the window is open");
+                *out.borrow_mut() = Some(all);
+            })
+            .detach();
+            let all = finished(&mut vcx, &done);
+            assert!(sent.borrow().is_empty(), "nothing was sent: {:?}", sent.borrow());
+            assert_eq!((all.halted, all.unsent), (Some(super::super::segments::CARD_CHANGED), Some(1)));
+            assert!(tab.read_with(&vcx, |t, _| t.off_card() && t.not_sent_notes().iter().any(|n| n.title == "Not run: the file changed")));
         }
 
         /// Phase 23: Jnana refusing a part of the file partway (nothing of

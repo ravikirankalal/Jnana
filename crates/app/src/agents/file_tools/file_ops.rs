@@ -112,6 +112,9 @@ pub(super) async fn delete_file(client: ClientId, args: &Value, t: &Target, cx: 
     if let jnana_query::DeleteAnswer::Failed(why) = &answer {
         out["error"] = json!(why);
     }
+    if let jnana_query::DeleteAnswer::Kept(why) = &answer {
+        out["message"] = json!(format!("The user chose Delete, but {why}, so nothing was deleted. Look at it again (read_file), then call delete_file again if it should still go."));
+    }
     Ok(out)
 }
 

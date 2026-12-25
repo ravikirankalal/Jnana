@@ -74,6 +74,10 @@ impl QueryTab {
             self.left = None;
             self.commit_allowed_for = None;
         }
+        // A run no agent gave a reason for is held to no agent's card.
+        if self.next_run_reason.is_none() && self.running.is_none() && self.confirming.is_none() && !self.append_outputs {
+            self.card = None;
+        }
         // Who runs it: an agent gives a reason for each of its runs
         // ([`Self::set_next_run_reason`]) and works under its strip; the
         // rest (the continuation of a stopped file run included) keep it.
@@ -234,6 +238,12 @@ impl QueryTab {
                 return;
             }
         }
+        // An allowed run sends only what its card showed: asked here, with
+        // nothing awaited before it is sent (a wait for a connection, this
+        // one's or the lease's below, comes back through this check).
+        if self.refuse_off_card(cx) {
+            return;
+        }
         #[cfg(any(test, feature = "test-support"))]
         if let Some(runs) = self.simulated.clone() {
             self.start_simulated(kind, runs, window, cx);
@@ -329,6 +339,8 @@ impl QueryTab {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
+        // Sent: its card is spent.
+        self.card = None;
         self.last_script = Some(script.clone());
         self.last_run_names = req.names.clone();
         self.run_notice = None;

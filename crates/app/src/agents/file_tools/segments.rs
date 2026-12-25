@@ -10,7 +10,7 @@
 use std::time::{Duration, Instant};
 
 use gpui_kit::{AppContext as _, AsyncApp, Entity};
-use jnana_query::{QueryTab, TextFormat, Tone};
+use jnana_query::{CardSql, QueryTab, TextFormat, Tone};
 use serde_json::{Value, json};
 
 use super::RESULT_ROWS;
@@ -20,12 +20,16 @@ use crate::agents::errors::{AgentError, window_gone};
 use crate::agents::prompts::Registered;
 use crate::agents::tools::sleep;
 
+/// Why a part of a run the user allowed on a card was not sent.
+pub(super) const CARD_CHANGED: &str = "the file changed while the approval card waited, so it no longer holds what was allowed";
+
 /// Runs file statement `which` (or the whole script) and waits for it, as
-/// the tab shows it. `confirm`: the statement waits behind the tab's own
+/// the tab shows it. `card`: what the approval card showed, when one let the
+/// run go; the tab sends nothing once the file holds something else. `confirm`: the statement waits behind the tab's own
 /// confirmation; while it is open the window is blocked (the request says
 /// needs_user), and the user's answer is `asked`.
 #[allow(clippy::too_many_arguments)]
-async fn run_once(file: &Entity<QueryTab>, which: Which, reason: &str, confirm: Option<Registered>, wait: Duration, halted: &dyn Fn(&gpui_kit::App) -> Option<&'static str>, window: gpui_kit::AnyWindowHandle, cx: &mut AsyncApp) -> Result<FileRun, AgentError> {
+async fn run_once(file: &Entity<QueryTab>, which: Which, reason: &str, card: Option<&CardSql>, confirm: Option<Registered>, wait: Duration, halted: &dyn Fn(&gpui_kit::App) -> Option<&'static str>, window: gpui_kit::AnyWindowHandle, cx: &mut AsyncApp) -> Result<FileRun, AgentError> {
     // A run that starts and ends between two looks is still seen.
     let seen = std::rc::Rc::new(std::cell::Cell::new(false));
     let _seen = {
@@ -47,6 +51,7 @@ async fn run_once(file: &Entity<QueryTab>, which: Which, reason: &str, confirm: 
             file.update(cx, |f, cx| {
                 // History keeps the agent's reason with the run's name ("Why").
                 f.set_next_run_reason(Some(reason.to_string()));
+                f.hold_to_card(card.cloned());
                 match which.clone() {
                     Which::Script => f.run_script(window, cx),
                     Which::One(n) => f.run_statement_number(n, window, cx),
@@ -152,6 +157,10 @@ async fn run_once(file: &Entity<QueryTab>, which: Which, reason: &str, confirm: 
             break true;
         }
     };
+    // Not sent: the tab's receipts are an earlier part's.
+    if cx.update(|cx| file.read(cx).off_card()) {
+        return Ok(FileRun { halted: Some(CARD_CHANGED), ..FileRun::default() });
+    }
     // Sent with the card's answer, no dialog: said as such, never "not
     // reached".
     if asked.is_none() && confirm.is_some() {
@@ -305,6 +314,7 @@ pub(super) async fn run_segments(
     request: Option<String>,
     name: &str,
     reason: &str,
+    card: Option<&CardSql>,
     wait: Duration,
     halted: &dyn Fn(&gpui_kit::App) -> Option<&'static str>,
     window: gpui_kit::AnyWindowHandle,
@@ -334,7 +344,7 @@ pub(super) async fn run_segments(
             Which::One(n) | Which::Answered(n, _) => *n,
             Which::Range(_, b) => *b,
         };
-        let one = run_once(file, which, reason, confirm, wait, halted, window, cx).await?;
+        let one = run_once(file, which, reason, card, confirm, wait, halted, window, cx).await?;
         if one.halted.is_some() {
             // A stop came before this part: it and all after it stay here.
             all.halted = one.halted;

@@ -52,7 +52,7 @@ pub use tab::{AgentTableOpened, CodeRunStep, DeleteAnswer, DeleteRefusal, TABLE_
 /// the tab's own panel rows as the agent is told them
 /// ([`QueryTab::not_sent_notes`]).
 pub use tab::not_sent::{NotSentNote, Unsent};
-pub use tab::{confirmation_buttons, confirmation_question, CONFIRM_CANCEL, AgentNameOutcome, ConfirmAnswer, ConfirmInfo, GutterBadge, HeldCommit, Left, LineEdit, LostStrip, NotRestored, OutputKind, OutputReceipt, QueryTab, QueryTabEvent, Replay, SqlPlusStop, TableTarget};
+pub use tab::{confirmation_buttons, confirmation_question, CONFIRM_CANCEL, AgentNameOutcome, CardSql, ConfirmAnswer,ConfirmInfo, GutterBadge, HeldCommit, Left, LineEdit, LostStrip, NotRestored, OutputKind, OutputReceipt, QueryTab, QueryTabEvent, Replay, SqlPlusStop, TableTarget};
 /// Fixtures for headless UI tests: a run without a database. See
 /// [`QueryTab::replay_run`].
 #[cfg(any(test, feature = "test-support"))]

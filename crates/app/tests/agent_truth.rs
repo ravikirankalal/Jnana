@@ -48,6 +48,10 @@ fn pump(ui: &Ui, cx: &mut TestAppContext, mut done: impl FnMut(&mut TestAppConte
 
 fn answer(ui: &Ui, cx: &mut TestAppContext, tool: &str, args: Value) -> Value {
     let task = call(ui, cx, tool, args);
+    wait_for(ui, cx, task)
+}
+
+fn wait_for(ui: &Ui, cx: &mut TestAppContext, task: Task<Result<Value, Value>>) -> Value {
     let done: Rc<RefCell<Option<Value>>> = Rc::default();
     let out = done.clone();
     cx.update(|cx| {
@@ -59,6 +63,83 @@ fn answer(ui: &Ui, cx: &mut TestAppContext, tool: &str, args: Value) -> Value {
     });
     pump(ui, cx, |_| done.borrow().is_some());
     done.borrow_mut().take().expect("answered")
+}
+
+/// The user edits the file while its write card waits, then Allows (or
+/// chooses Always allow): nothing is sent, and both are told why.
+fn allowed_after_an_edit(cx: &mut TestAppContext, path: &str, always: bool) {
+    let ui = boot(cx);
+    hold(&ui, cx);
+    ui.press(cx, "ctrl-`");
+    let terminal = ui.workspace.read_with(cx, |ws, _| ws.front_terminal()).expect("a terminal in front");
+    cx.update(|cx| jnana::agents::give_terminal_for_test(&terminal, cx));
+    let open = json!({ "path": path, "text": "update accounts set status = 'x';", "connection": PROFILE_NAME, "reason": "Freeze" });
+    let opened = answer(&ui, cx, "open_file", open);
+    let file = ui.front(cx);
+    pump(&ui, cx, |cx| file.read_with(cx, |t, cx| t.sql(cx).contains("status = 'x'")));
+    let sent: Rc<RefCell<Vec<String>>> = Rc::default();
+    let seen = sent.clone();
+    ui.act(cx, |_, cx| {
+        file.update(cx, |t, _| {
+            t.simulate(Rc::new(move |script: &str, _, _| {
+                seen.borrow_mut().push(script.to_string());
+                None
+            }))
+        })
+    });
+    let run = call(&ui, cx, "run_file", json!({ "file": opened["handle"], "reason": "Freeze the accounts" }));
+    pump(&ui, cx, |cx| terminal.read_with(cx, |t, _| t.awaits_approval()));
+    let line = file.read_with(cx, |t, cx| t.sql(cx).lines().position(|l| l.contains("status = 'x'")).expect("the line") + 1);
+    ui.act(cx, |window, cx| {
+        file.update(cx, |t, cx| t.replace_lines(line, line, "update accounts set status = 'gone';", window, cx).expect("replaced"));
+    });
+    ui.act(cx, |_, cx| {
+        terminal.update(cx, |t, cx| if always { t.answer_always(cx) } else { t.answer_approval(true, cx) })
+    });
+    let out = wait_for(&ui, cx, run);
+    assert!(sent.borrow().is_empty(), "nothing was sent: {:?}", sent.borrow());
+    assert_eq!(out["status"], "not_run", "{out}");
+    assert_eq!(out["changed_under_card"]["now"], "update accounts set status = 'gone';", "{out}");
+    let message = out["message"].as_str().unwrap_or_default();
+    assert!(message.contains("changed while the approval card waited") && message.contains("nothing ran"), "{out}");
+    assert_eq!(message.contains("Always allow stands"), always, "{out}");
+    assert!(file.read_with(cx, |t, _| t.not_sent_notes().iter().any(|n| n.title == "Not run: the file changed")));
+    if always {
+        let allowed = cx.update(|cx| jnana_ui::AppPrefs::global(cx).prefs().agents.allowed(AGENT, jnana_db::AllowKind::Writes).is_some());
+        assert!(allowed, "the grant stands");
+        cx.update(|cx| jnana_ui::AppPrefs::update(cx, |p| p.agents.set_allowed(AGENT, jnana_db::AllowKind::Writes, false, "")));
+    }
+}
+
+#[gpui_kit::test]
+fn an_allow_is_only_for_the_file_the_card_showed(cx: &mut TestAppContext) {
+    allowed_after_an_edit(cx, "agent-card.sql", false);
+}
+
+#[gpui_kit::test]
+fn always_allow_on_a_stale_card_does_not_send(cx: &mut TestAppContext) {
+    allowed_after_an_edit(cx, "agent-card-always.sql", true);
+}
+
+/// Delete on a card whose file the user typed in meanwhile deletes nothing.
+#[gpui_kit::test]
+fn a_delete_card_does_not_take_text_typed_while_it_waited(cx: &mut TestAppContext) {
+    let ui = boot(cx);
+    hold(&ui, cx);
+    let open = json!({ "path": "agent-delete.sql", "text": "select 1;", "connection": PROFILE_NAME, "reason": "Count" });
+    let opened = answer(&ui, cx, "open_file", open);
+    let file = ui.front(cx);
+    pump(&ui, cx, |cx| file.read_with(cx, |t, cx| t.sql(cx).contains("select 1;")));
+    let path = file.read_with(cx, |t, _| t.file_path().expect("a file").to_path_buf());
+    let delete = call(&ui, cx, "delete_file", json!({ "file": opened["handle"], "reason": "Not needed" }));
+    pump(&ui, cx, |cx| file.read_with(cx, |t, _| t.delete_asking().is_some()));
+    ui.act(cx, |window, cx| {
+        file.update(cx, |t, cx| t.replace_lines(1, 1, "-- keep this", window, cx).expect("replaced"));
+    });
+    ui.act(cx, |_, cx| file.update(cx, |t, cx| t.answer_delete(true, cx)));
+    let out = wait_for(&ui, cx, delete);
+    assert_eq!(out["status"], "not_run", "{out}");
+    assert!(path.exists(), "kept");
 }
 
 /// A COMMIT with nothing open in the terminal is never a success.

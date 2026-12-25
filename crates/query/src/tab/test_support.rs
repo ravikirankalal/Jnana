@@ -288,6 +288,7 @@ impl QueryTab {
         use super::RunKind;
         // The agent's reason is this run's alone, as in a real run.
         self.next_run_reason = None;
+        self.card = None;
         let engine = self.engine(cx).unwrap_or(Engine::Postgres);
         let (script, total, base) = if kind == RunKind::Table {
             let Some(sql) = self.table.as_ref().map(|t| t.sql.to_string()) else { return };

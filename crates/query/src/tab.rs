@@ -110,6 +110,8 @@ mod table_tab;
 mod waiting;
 mod editor_sync;
 mod explain;
+mod card;
+pub use card::CardSql;
 mod lease;
 pub use lease::Left;
 mod output_ui;
@@ -573,6 +575,11 @@ pub struct QueryTab {
     /// The query connection of a run that came back asking for a yes,
     /// kept until it is answered: yes sends the run again on it.
     confirm_lease: Option<Lease>,
+    /// The statements an agent's allowed run was shown for on its card, until
+    /// it is sent ([`CardSql`]).
+    card: Option<CardSql>,
+    /// The last run held to a card wasn't sent: the file had changed.
+    off_card: bool,
     /// The query connection the tab's last run (or Explain) went to.
     last_session: Option<SessionKey>,
     /// This tab's Activity: what its runs sent, and their results (phase 29).
@@ -926,6 +933,8 @@ impl QueryTab {
             waiting: None,
             granted: None,
             confirm_lease: None,
+            card: None,
+            off_card: false,
             run_by: None,
             held_commit: None,
             sqlplus_stop: None,
