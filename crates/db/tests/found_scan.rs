@@ -168,31 +168,40 @@ fn home() -> Home {
     h
 }
 
-/// Every connection the scan of `home` ends with, by key, without what this
-/// computer itself adds (its containers, open ports and environment).
-fn scanned(home: &Home) -> BTreeMap<String, Candidate> {
-    let mut rx = scan(ScanOptions::new(home.0.clone()));
-    let mut found = BTreeMap::new();
+type Notes = BTreeMap<&'static str, String>;
+
+/// Every connection the scan of `home` ends with, by key, and each place's
+/// note, without what this computer itself adds (open ports, environment).
+/// Docker and Podman are only the clients in `clients`.
+fn scanned_with(home: &Home, clients: Vec<PathBuf>) -> (BTreeMap<String, Candidate>, Notes) {
+    let mut opts = ScanOptions::new(home.0.clone());
+    opts.container_clients = Some(clients);
+    let mut rx = scan(opts);
+    let (mut found, mut notes) = (BTreeMap::new(), Notes::new());
     loop {
         match rx.blocking_recv().expect("the scan ends with Finished") {
             ScanEvent::Found(c) => {
                 found.insert(c.key.clone(), c);
+            }
+            ScanEvent::PlaceDone { place, note: Some(note), .. } => {
+                notes.insert(place, note);
             }
             ScanEvent::Finished => break,
             _ => {}
         }
     }
     for c in found.values_mut() {
-        c.sources.retain(|s| !matches!(s.place, "docker" | "ports" | "env"));
+        c.sources.retain(|s| !matches!(s.place, "ports" | "env"));
     }
     found.retain(|_, c| !c.sources.is_empty());
-    found
+    (found, notes)
 }
 
 #[test]
 fn one_home_gives_each_database_once_with_where_it_was_found() {
     let home = home();
-    let found = scanned(&home);
+    let (found, notes) = scanned_with(&home, Vec::new());
+    assert_eq!(notes.get("docker").map(String::as_str), Some("Not installed"));
 
     // Key (engine://user@host:port/database) and the places that know it.
     let expected: &[(&str, &[&str])] = &[
@@ -239,9 +248,8 @@ fn one_home_gives_each_database_once_with_where_it_was_found() {
         ("oracle://scott@localhost:1521/tns:orcl", &["shell_history"]),
         ("postgres://multi@multi.example.com:5432/lines", &["shell_history"]),
         ("mysql://root@localhost:3310/laravel", &["projects"]),
-        // Sail's `.env` names the compose service; its compose file the
-        // published port.
-        ("postgres://sail@pgsql:5432/laravel", &["projects"]),
+        // Sail's `.env` names the compose service; with its compose file it
+        // is one connection, at the published port.
         ("postgres://sail@localhost:5436/laravel", &["projects"]),
         ("mysql://petclinic@localhost:3306/petclinic", &["projects"]),
         ("postgres://petclinic@localhost:5432/petclinic", &["projects"]),
@@ -303,6 +311,9 @@ fn one_home_gives_each_database_once_with_where_it_was_found() {
     assert!(matches!(&p("oracle://@ora-dw.example.com:1521/dw").engine_settings.oracle.connect_by, OracleConnectBy::Tns(a) if a.starts_with("WAREHOUSE")));
     // Projects.
     assert_eq!(p("postgres://sail@localhost:5436/laravel").password, "password");
+    let mut sail: Vec<(&str, &str)> = c("postgres://sail@localhost:5436/laravel").sources.iter().map(|s| (s.label.as_str(), s.detail.as_deref().unwrap_or_default())).collect();
+    sail.sort();
+    assert_eq!(sail, [(".env in ~/code/sail", "line 6, service pgsql"), ("compose.yaml in ~/code/sail", "service pgsql")]);
     assert_eq!(p("mysql://root@localhost:3310/laravel").password, "fixture-pw");
     assert_eq!(c("postgres://shop@localhost:5432/shop_production").sources[0].detail.as_deref(), Some("production"));
     assert!(p("postgres://shop@localhost:5432/shop_production").password.is_empty(), "ERB is not evaluated");
@@ -316,4 +327,113 @@ fn one_home_gives_each_database_once_with_where_it_was_found() {
     for key in ["postgres://me@localhost:5434/shop_dev", "mysql://crm@crm-db.example.com:3307/crm", "oracle://hr@ora-hr.example.com:1521/hr"] {
         assert!(p(key).password.is_empty(), "{key}");
     }
+}
+
+#[test]
+fn projects_are_found_where_people_and_ides_keep_them_and_never_behind_a_prompt() {
+    let home = Home::new();
+    let env = |name: &str| format!("DATABASE_URL=postgres://app@localhost:5432/{name}\n");
+    for (dir, name) in [
+        ("Developer/a", "developer"),
+        ("go/src/example.com/b", "go"),
+        ("IdeaProjects/c", "idea"),
+        ("source/repos/d", "vs"),
+        ("Herd/e", "herd"),
+        // On a disk that ignores case this is `~/Projects` too: read once.
+        ("projects/f", "once"),
+        ("Documents/g", "documents"),
+        ("Desktop/h", "desktop"),
+        ("Downloads/i", "downloads"),
+        ("Documents/work/j", "linked"),
+    ] {
+        home.write(&format!("{dir}/.env"), env(name).as_bytes());
+    }
+    #[cfg(unix)]
+    std::os::unix::fs::symlink(home.0.join("Documents/work"), home.0.join("work")).unwrap();
+    let (found, _) = scanned_with(&home, Vec::new());
+    let mut databases: Vec<&str> = found.values().filter(|c| c.sources.iter().any(|s| s.place == "projects")).map(|c| c.profile.database.as_str()).collect();
+    databases.sort();
+    let mut expected = vec!["developer", "go", "herd", "idea", "once", "vs"];
+    // Only macOS guards `Documents`; elsewhere the link is a folder like any.
+    if cfg!(all(unix, not(target_os = "macos"))) {
+        expected.push("linked");
+        expected.sort();
+    }
+    assert_eq!(databases, expected);
+    assert_eq!(found["postgres://app@localhost:5432/once"].sources.len(), 1);
+}
+
+/// A `docker` of its own in `home`: a shell script answering `body`.
+#[cfg(unix)]
+fn stand_in(home: &Home, body: &str) -> Vec<PathBuf> {
+    use std::os::unix::fs::PermissionsExt;
+    home.write("bin/docker", format!("#!/bin/sh\n{body}\n").as_bytes());
+    let bin = home.0.join("bin");
+    for p in [bin.join("docker"), bin.clone()] {
+        std::fs::set_permissions(p, std::fs::Permissions::from_mode(0o755)).unwrap();
+    }
+    vec![bin]
+}
+
+/// A stand-in whose engine is on this computer and answers `ps` with `ps`.
+#[cfg(unix)]
+fn local_docker(ps: &str, inspect: &str) -> String {
+    format!("case \"$1\" in\ncontext) echo 'unix:///var/run/docker.sock' ;;\nps) {ps} ;;\ninspect) {inspect} ;;\nesac")
+}
+
+#[cfg(unix)]
+#[test]
+fn a_service_with_no_published_port_is_joined_to_its_running_container() {
+    let home = Home::new();
+    home.put("project-files/awesome-compose.yaml", "code/app/compose.yaml");
+    home.write("code/app/.env", b"DATABASE_URL=postgres://postgres:fixture-pw@db:5432/example\n");
+
+    // Nothing publishes it: no connection, and the place says why.
+    let (found, notes) = scanned_with(&home, Vec::new());
+    assert!(found.is_empty(), "{:?}", found.keys());
+    assert_eq!(notes.get("projects").map(String::as_str), Some("no published port: db in ~/code/app"));
+
+    // Its container does, on a port compose was given when it started.
+    let inspect = format!("echo db; echo '{}'; echo POSTGRES_DB=example; echo POSTGRES_PASSWORD=fixture-pw", home.0.join("code/app").display());
+    let docker = local_docker("printf 'app-db-1\\tpostgres:alpine\\t0.0.0.0:5499->5432/tcp\\n'", &inspect);
+    let (found, notes) = scanned_with(&home, stand_in(&home, &docker));
+    assert_eq!(found.keys().collect::<Vec<_>>(), ["postgres://postgres@localhost:5499/example"]);
+    let c = &found["postgres://postgres@localhost:5499/example"];
+    let mut places: Vec<&str> = c.sources.iter().map(|s| s.place).collect();
+    places.sort();
+    assert_eq!(places, ["docker", "projects"]);
+    assert_eq!(c.profile.password, "fixture-pw");
+    assert_eq!(notes.get("docker").map(String::as_str), Some("password from the container"));
+    assert_eq!(notes.get("projects"), None);
+}
+
+#[cfg(unix)]
+#[test]
+fn docker_says_what_state_it_is_in_and_is_not_followed_to_another_computer() {
+    let note = |body: String| {
+        let home = Home::new();
+        let clients = stand_in(&home, &body);
+        let (found, notes) = scanned_with(&home, clients);
+        assert!(found.is_empty(), "{:?}", found.keys());
+        notes.get("docker").cloned().unwrap_or_default()
+    };
+    let refuses = |message: &str| note(local_docker(&format!("echo '{message}' >&2; exit 1"), "exit 1"));
+    assert_eq!(note(local_docker("true", "true")), "Running, no databases");
+    assert_eq!(refuses("Cannot connect to the Docker daemon at unix:///var/run/docker.sock. Is the docker daemon running?"), "Docker not running");
+    assert_eq!(refuses("permission denied while trying to connect to the Docker daemon socket"), "no permission to use Docker");
+
+    // The current context is another computer's: never asked for containers.
+    let home = Home::new();
+    let marker = home.0.join("asked");
+    let remote = format!("case \"$1\" in\ncontext) echo 'ssh://admin@db.example.com' ;;\n*) : > '{}' ;;\nesac", marker.display());
+    let (found, notes) = scanned_with(&home, stand_in(&home, &remote));
+    assert!(found.is_empty() && !marker.exists());
+    assert_eq!(notes.get("docker").map(String::as_str), Some("Docker points to another computer (ssh://db.example.com); not read"));
+
+    // A client anyone could replace is not run.
+    let home = Home::new();
+    let clients = stand_in(&home, &local_docker("true", "true"));
+    use std::os::unix::fs::PermissionsExt;
+    std::fs::set_permissions(&clients[0], std::fs::Permissions::from_mode(0o777)).unwrap();
+    assert_eq!(scanned_with(&home, clients).1.get("docker").map(String::as_str), Some("Not installed"));
 }

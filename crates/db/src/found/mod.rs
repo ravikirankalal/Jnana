@@ -77,13 +77,17 @@ pub struct ScanOptions {
     /// A `DBeaverData` folder to read instead of DBeaver's usual places
     /// (the automation runs' `JNANA_DBEAVER_DATA`). `None` by default.
     pub dbeaver_data: Option<PathBuf>,
+    /// Folders to look in for the `docker` and `podman` clients instead of
+    /// `PATH` and where their installers put them (tests' stand-ins).
+    /// `None` by default.
+    pub container_clients: Option<Vec<PathBuf>>,
 }
 
 impl ScanOptions {
     /// Everything on, in `home`, with the usual project folders.
     pub fn new(home: PathBuf) -> Self {
         let project_dirs = default_project_dirs(&home);
-        Self { home, shell_history: true, project_dirs, forgotten: HashSet::new(), dbeaver_data: None }
+        Self { home, shell_history: true, project_dirs, forgotten: HashSet::new(), dbeaver_data: None, container_clients: None }
     }
 
     /// [`ScanOptions::new`] for the user's home folder.
@@ -92,9 +96,36 @@ impl ScanOptions {
     }
 }
 
-/// `~/code`, `~/src`, `~/projects`, `~/dev`: where people keep their checkouts.
+/// Where people and their tools keep checkouts, under the home folder. None
+/// of them is a folder macOS asks permission for (Documents, Desktop,
+/// Downloads, iCloud Drive).
+const PROJECT_ROOTS: &[&str] = &[
+    // By habit; `Developer` is the folder macOS gives its own icon.
+    "code", "src", "projects", "dev", "Developer", "Projects", "repos", "repo", "git", "github", "workspace", "work",
+    // Web servers' folders (`Sites`; Laravel Valet) and Laravel Herd's.
+    "sites", "Sites", "Herd",
+    // Go's `GOPATH`, Visual Studio's clones.
+    "go/src", "source/repos",
+    // What the JetBrains IDEs, Eclipse and NetBeans offer for a new project.
+    "IdeaProjects", "PycharmProjects", "WebstormProjects", "PhpstormProjects", "RubymineProjects", "GolandProjects", "RustroverProjects",
+    "CLionProjects", "RiderProjects", "eclipse-workspace", "NetBeansProjects",
+];
+
+/// The folders searched for projects, whether or not they are there. One
+/// that is a link into a folder macOS asks permission for is left out.
 pub fn default_project_dirs(home: &Path) -> Vec<PathBuf> {
-    ["code", "src", "projects", "dev"].iter().map(|d| home.join(d)).collect()
+    PROJECT_ROOTS.iter().map(|d| home.join(d)).filter(|d| !readers::util::behind_a_prompt(home, d)).collect()
+}
+
+/// The databases Docker's containers publish on this computer, for "Find
+/// local databases" (names and users only; no passwords).
+pub(crate) fn docker_here() -> Vec<crate::discover::Found> {
+    let home = dirs::home_dir().unwrap_or_default();
+    let until = std::time::Instant::now() + std::time::Duration::from_secs(6);
+    match readers::docker::list("docker", &home, &readers::docker::client_dirs(&home), until) {
+        readers::docker::State::Running(c) => c.into_iter().map(|c| c.found).collect(),
+        _ => Vec::new(),
+    }
 }
 
 /// Where one connection was found.

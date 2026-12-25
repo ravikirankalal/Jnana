@@ -11,7 +11,6 @@ use super::{ConnectionProfile, Engine, Environment};
 /// The ports probed on localhost.
 pub const PORTS: [u16; 6] = [5432, 5433, 3306, 3307, 1521, 1522];
 const PROBE_TIMEOUT: Duration = Duration::from_millis(400);
-const DOCKER_TIMEOUT: Duration = Duration::from_secs(3);
 
 /// A database found on this computer.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -76,7 +75,7 @@ impl Found {
 /// limit, so this returns within a few seconds even when nothing answers.
 pub async fn local() -> Vec<Found> {
     let probes = futures::future::join_all(PORTS.iter().map(|&port| probe_port("127.0.0.1", port)));
-    let docker = tokio::task::spawn_blocking(docker_containers);
+    let docker = tokio::task::spawn_blocking(crate::found::docker_here);
     let (ports, docker) = tokio::join!(probes, docker);
     let containers = docker.unwrap_or_default();
     merge(ports.into_iter().flatten().collect(), containers)
@@ -157,61 +156,6 @@ fn mysql_product(version: &str) -> (&'static str, String) {
     (product, num.join("."))
 }
 
-/// Runs `docker` with `args`, killing it after [`DOCKER_TIMEOUT`]. `None`
-/// when the CLI is missing, fails or is too slow.
-fn docker(args: &[&str]) -> Option<String> {
-    cli("docker", args)
-}
-
-/// Runs `program` (docker or podman) with `args`, like [`docker`].
-fn cli(program: &str, args: &[&str]) -> Option<String> {
-    let mut child = std::process::Command::new(program)
-        .args(args)
-        .stdin(std::process::Stdio::null())
-        .stdout(std::process::Stdio::piped())
-        .stderr(std::process::Stdio::null())
-        .spawn()
-        .ok()?;
-    let started = std::time::Instant::now();
-    loop {
-        match child.try_wait() {
-            Ok(Some(status)) if status.success() => break,
-            Ok(Some(_)) | Err(_) => return None,
-            Ok(None) if started.elapsed() > DOCKER_TIMEOUT => {
-                let _ = child.kill();
-                let _ = child.wait();
-                return None;
-            }
-            Ok(None) => std::thread::sleep(Duration::from_millis(25)),
-        }
-    }
-    let mut out = String::new();
-    std::io::Read::read_to_string(&mut child.stdout.take()?, &mut out).ok()?;
-    Some(out)
-}
-
-/// The running containers of `program` (docker or podman) with the
-/// databases they publish, each with the container's environment (one
-/// `KEY=value` per line) and image. `None` when the CLI is missing or not
-/// running.
-pub(crate) fn containers_of(program: &str) -> Option<Vec<(Found, String, String)>> {
-    let list = cli(program, &["ps", "--format", "{{.Names}}\t{{.Image}}\t{{.Ports}}"])?;
-    let mut out = Vec::new();
-    for line in list.lines() {
-        let mut cols = line.split('\t');
-        let (Some(name), Some(image), Some(ports)) = (cols.next(), cols.next(), cols.next()) else { continue };
-        let entries = container_entries(name, image, ports, "");
-        if entries.is_empty() {
-            continue;
-        }
-        let env = cli(program, &["inspect", "--format", "{{range .Config.Env}}{{println .}}{{end}}", name]).unwrap_or_default();
-        for f in container_entries(name, image, ports, &env) {
-            out.push((f, env.clone(), image.to_string()));
-        }
-    }
-    Some(out)
-}
-
 /// The password a database container was started with, for `user` (the
 /// container's own user, `None` for the engine's admin): `POSTGRES_PASSWORD`,
 /// `MYSQL_PASSWORD` / `MYSQL_ROOT_PASSWORD` (and the `MARIADB_` ones),
@@ -227,18 +171,6 @@ pub(crate) fn container_password(engine: Engine, user: Option<&str>, env: &str) 
         Engine::Oracle if admin => var("ORACLE_PASSWORD"),
         Engine::Oracle => var("APP_USER_PASSWORD"),
     }
-}
-
-fn docker_containers() -> Vec<Found> {
-    let Some(list) = docker(&["ps", "--format", "{{.Names}}\t{{.Image}}\t{{.Ports}}"]) else { return Vec::new() };
-    let mut found = Vec::new();
-    for line in list.lines() {
-        let mut cols = line.split('\t');
-        let (Some(name), Some(image), Some(ports)) = (cols.next(), cols.next(), cols.next()) else { continue };
-        let env = docker(&["inspect", "--format", "{{range .Config.Env}}{{println .}}{{end}}", name]).unwrap_or_default();
-        found.extend(container_entries(name, image, ports, &env));
-    }
-    found
 }
 
 /// The databases a container publishes on the host. `env` is its

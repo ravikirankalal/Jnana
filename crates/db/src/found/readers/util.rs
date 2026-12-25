@@ -1,8 +1,10 @@
 //! Small, bounded helpers the readers share: capped file reads, `~` paths,
 //! INI, JSON with comments, a tolerant XML scan, the project-folder walk.
 
+use std::collections::VecDeque;
 use std::io::{Read as _, Seek, SeekFrom};
-use std::path::{Path, PathBuf};
+use std::path::{Component, Path, PathBuf};
+use std::time::{Duration, Instant};
 
 use super::Hit;
 use crate::found::SourceRef;
@@ -346,16 +348,96 @@ const SKIP: &[&str] = &["node_modules", ".git", "target", "vendor", "dist", "bui
 /// How deep under each project folder: `~/code/org/repo/sub`.
 pub(crate) const PROJECT_DEPTH: usize = 3;
 const MAX_DIRS: usize = 5_000;
+/// A walk stops here and keeps what it has (a cold or network disk).
+const WALK_LIMIT: Duration = Duration::from_secs(4);
+
+/// What macOS asks the user's permission to read, under the home folder
+/// (iCloud Drive and cloud folders are under `Library`).
+const ASKS: &[&str] = &["Documents", "Desktop", "Downloads", "Library", "Pictures", "Movies", "Music", ".Trash"];
+
+/// Whether reading `path` would have macOS ask for a permission: it, or
+/// where a link on the way leads, is in a folder of [`ASKS`] or on another
+/// volume. Links are read one at a time, so nothing inside such a folder is
+/// touched. Always false elsewhere.
+pub(crate) fn behind_a_prompt(home: &Path, path: &Path) -> bool {
+    if !cfg!(target_os = "macos") {
+        return false;
+    }
+    // The disk ignores case; the home folder may itself be reached by a link.
+    let low = |p: &Path| PathBuf::from(p.to_string_lossy().to_lowercase());
+    let homes = [Some(home.to_path_buf()), std::fs::canonicalize(home).ok()];
+    let asked: Vec<PathBuf> = homes.iter().flatten().flat_map(|h| ASKS.iter().map(|d| low(&h.join(d)))).collect();
+    let protected = |p: &Path| {
+        let p = low(p);
+        p.starts_with("/volumes") || asked.iter().any(|a| p.starts_with(a))
+    };
+    let mut path = path.to_path_buf();
+    for _ in 0..16 {
+        let mut prefix = PathBuf::new();
+        let mut next = None;
+        for part in path.components() {
+            prefix.push(part);
+            if protected(&prefix) {
+                return true;
+            }
+            if let Ok(to) = std::fs::read_link(&prefix) {
+                let rest = path.strip_prefix(&prefix).unwrap_or(Path::new(""));
+                let from = prefix.parent().unwrap_or(Path::new("/"));
+                next = Some(plain(&from.join(to).join(rest)));
+                break;
+            }
+        }
+        match next {
+            Some(n) => path = n,
+            None => return false,
+        }
+    }
+    true
+}
+
+/// `path` without `.` and `..`, by its text.
+fn plain(path: &Path) -> PathBuf {
+    let mut out = PathBuf::new();
+    for part in path.components() {
+        match part {
+            Component::ParentDir => {
+                out.pop();
+            }
+            Component::CurDir => {}
+            other => out.push(other),
+        }
+    }
+    out
+}
+
+/// What tells two paths are one folder (`Projects` and `projects` on a disk
+/// that ignores case, or two links).
+#[cfg(unix)]
+fn identity(dir: &Path) -> Option<(u64, u64)> {
+    use std::os::unix::fs::MetadataExt;
+    std::fs::metadata(dir).ok().map(|m| (m.dev(), m.ino()))
+}
+#[cfg(not(unix))]
+fn identity(dir: &Path) -> Option<String> {
+    std::fs::canonicalize(dir).ok().map(|p| p.to_string_lossy().to_lowercase())
+}
 
 /// The folders under `roots`, `roots` included, at most [`PROJECT_DEPTH`]
-/// deep and [`MAX_DIRS`] in all; hidden folders and dependency folders are
-/// skipped. Symlinks are not followed.
-pub(crate) fn project_dirs(roots: &[PathBuf]) -> Vec<PathBuf> {
+/// deep, [`MAX_DIRS`] in all and [`WALK_LIMIT`] long, each once, the shallow
+/// ones of every root first. Hidden folders and dependency folders are
+/// skipped; symlinks are not followed below a root, and a root that leads
+/// behind a permission prompt is not read.
+pub(crate) fn project_dirs(home: &Path, roots: &[PathBuf]) -> Vec<PathBuf> {
+    let until = Instant::now() + WALK_LIMIT;
     let mut out = Vec::new();
-    let mut stack: Vec<(PathBuf, usize)> = roots.iter().rev().filter(|r| r.is_dir()).map(|r| (r.clone(), 0)).collect();
-    while let Some((dir, depth)) = stack.pop() {
-        if out.len() >= MAX_DIRS {
+    let mut seen = std::collections::HashSet::new();
+    let mut queue: VecDeque<(PathBuf, usize)> = roots.iter().filter(|r| !behind_a_prompt(home, r) && r.is_dir()).map(|r| (r.clone(), 0)).collect();
+    while let Some((dir, depth)) = queue.pop_front() {
+        if out.len() >= MAX_DIRS || Instant::now() > until {
             break;
+        }
+        if identity(&dir).is_none_or(|id| !seen.insert(id)) {
+            continue;
         }
         out.push(dir.clone());
         if depth >= PROJECT_DEPTH {
@@ -374,9 +456,7 @@ pub(crate) fn project_dirs(roots: &[PathBuf]) -> Vec<PathBuf> {
             .map(|e| e.path())
             .collect();
         children.sort();
-        for c in children.into_iter().rev() {
-            stack.push((c, depth + 1));
-        }
+        queue.extend(children.into_iter().map(|c| (c, depth + 1)));
     }
     out
 }

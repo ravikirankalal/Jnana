@@ -1,6 +1,7 @@
 //! The readers, one per place, and the table that lists them in board order.
 
 pub(crate) mod cli;
+pub(crate) mod docker;
 pub(crate) mod files;
 pub(crate) mod gui;
 pub(crate) mod local;
@@ -163,17 +164,22 @@ fn shell_history(o: &ScanOptions) -> Read {
 fn shell_history_paths(o: &ScanOptions) -> Vec<PathBuf> {
     files::history_files(&o.home).into_iter().map(|(p, _)| p).collect()
 }
-fn projects(o: &ScanOptions) -> Read {
-    files::projects(&o.home, &o.project_dirs)
+fn clients(o: &ScanOptions) -> Vec<PathBuf> {
+    o.container_clients.clone().unwrap_or_else(|| docker::client_dirs(&o.home))
 }
+fn projects(o: &ScanOptions) -> Read {
+    files::projects(&o.home, &o.project_dirs, &clients(o))
+}
+/// The project folders that are there; all of them when none is.
 fn projects_paths(o: &ScanOptions) -> Vec<PathBuf> {
-    o.project_dirs.clone()
+    let there: Vec<PathBuf> = o.project_dirs.iter().filter(|p| p.is_dir()).cloned().collect();
+    if there.is_empty() { o.project_dirs.clone() } else { there }
 }
 fn environment(_: &ScanOptions) -> Read {
     files::environment()
 }
-fn docker(_: &ScanOptions) -> Read {
-    local::containers()
+fn containers(o: &ScanOptions) -> Read {
+    local::containers(&o.home, &clients(o))
 }
 fn ssh(o: &ScanOptions) -> Read {
     local::ssh(&o.home)
@@ -200,7 +206,7 @@ pub(crate) const PLACES: &[Reader] = &[
     Reader { id: "shell_history", label: "Shell history", group: PlaceGroup::YourFiles, switchable: true, exists: always, paths: shell_history_paths, kind: Kind::Blocking(shell_history) },
     Reader { id: "projects", label: "Project folders", group: PlaceGroup::YourFiles, switchable: true, exists: always, paths: projects_paths, kind: Kind::Blocking(projects) },
     Reader { id: "env", label: "Environment", group: PlaceGroup::YourFiles, switchable: false, exists: always, paths: no_paths, kind: Kind::Blocking(environment) },
-    Reader { id: "docker", label: "Docker and Podman", group: PlaceGroup::RunningHere, switchable: false, exists: always, paths: no_paths, kind: Kind::Blocking(docker) },
+    Reader { id: "docker", label: "Docker and Podman", group: PlaceGroup::RunningHere, switchable: false, exists: always, paths: no_paths, kind: Kind::Blocking(containers) },
     Reader { id: "ports", label: "Ports", group: PlaceGroup::RunningHere, switchable: false, exists: always, paths: no_paths, kind: Kind::Ports },
     Reader { id: "ssh", label: "SSH", group: PlaceGroup::RunningHere, switchable: false, exists: always, paths: ssh_paths, kind: Kind::Blocking(ssh) },
 ];

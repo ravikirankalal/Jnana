@@ -120,7 +120,7 @@ pub(crate) fn jetbrains(home: &Path, project_dirs: &[PathBuf]) -> Read {
         let label = format!("DataGrip project {}", project.file_name().unwrap_or_default().to_string_lossy());
         sources.push((project.join(".idea"), Some(project), label));
     }
-    for dir in super::util::project_dirs(project_dirs) {
+    for dir in super::util::project_dirs(home, project_dirs) {
         let idea = dir.join(".idea");
         if idea.join("dataSources.xml").is_file() {
             let label = format!(".idea in {}", tilde(home, &dir));
@@ -940,7 +940,7 @@ pub(crate) fn vscode_files(home: &Path) -> Vec<(PathBuf, &'static str)> {
 pub(crate) fn vscode(home: &Path, project_dirs: &[PathBuf]) -> Read {
     let mut files: Vec<(PathBuf, String)> = vscode_files(home).into_iter().filter(|(p, _)| p.is_file()).map(|(p, app)| (p, app.to_string())).collect();
     let user_settings = files.len();
-    for dir in super::util::project_dirs(project_dirs) {
+    for dir in super::util::project_dirs(home, project_dirs) {
         let f = dir.join(".vscode/settings.json");
         if f.is_file() {
             files.push((f, format!(".vscode in {}", tilde(home, &dir))));

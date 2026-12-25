@@ -722,7 +722,7 @@ fn project_walk_is_bounded_and_skips_dependencies() {
     home.write("code/org/app/config/database.yml", "development:\n  adapter: mysql2\n  database: app\n  username: root\n");
     home.write("code/a/b/c/d/.env", "DATABASE_URL=postgres://c@localhost/deep\n");
     home.write("code/.hidden/.env", "DATABASE_URL=postgres://d@localhost/hidden\n");
-    let read = files::projects(&home.0, &[home.0.join("code"), home.0.join("missing")]);
+    let read = files::projects(&home.0, &[home.0.join("code"), home.0.join("missing")], &[]);
     let mut t = targets(&read.hits);
     t.sort();
     assert_eq!(t, ["mysql://root@localhost:3306/app", "postgres://a@localhost:5432/shop"]);
@@ -730,7 +730,7 @@ fn project_walk_is_bounded_and_skips_dependencies() {
     assert_eq!(env.source.label, ".env in ~/code/shop-api");
     let yml = read.hits.iter().find(|h| h.profile.database == "app").unwrap();
     assert_eq!(yml.source.label, "database.yml in ~/code/org/app");
-    assert_eq!(files::projects(&home.0, &[]).note.as_deref(), Some("No project folders"));
+    assert_eq!(files::projects(&home.0, &[], &[]).note.as_deref(), Some("No project folders"));
 }
 
 #[test]

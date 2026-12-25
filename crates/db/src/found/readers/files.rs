@@ -2,11 +2,14 @@
 //! psql, mysql, sqlplus and usql commands; never passwords), project folders
 //! (`.env`, `docker-compose.yml`, `database.yml`) and environment variables.
 
+use std::cell::OnceCell;
 use std::collections::HashMap;
 use std::path::{Path, PathBuf};
+use std::time::{Duration, Instant};
 
+use super::docker::{self, Container, State};
 use super::gui::from_string;
-use super::util::{folder_of, hit, project_dirs, read_tail, read_text, unquote};
+use super::util::{behind_a_prompt, folder_of, hit, project_dirs, read_tail, read_text, unquote};
 use super::{Hit, Read};
 use crate::{ConnectionProfile, Engine, Environment, OracleConnectBy};
 
@@ -156,41 +159,140 @@ pub(crate) fn history_command(line: &str) -> Option<ConnectionProfile> {
 
 const ENV_FILES: &[&str] = &[".env", ".env.local", ".env.development", ".env.development.local", ".env.dev"];
 const COMPOSE_FILES: &[&str] = &["docker-compose.yml", "docker-compose.yaml", "compose.yml", "compose.yaml"];
+/// What compose lays over them by itself.
+const OVERRIDE_FILES: &[&str] = &["docker-compose.override.yml", "docker-compose.override.yaml", "compose.override.yml", "compose.override.yaml"];
 
-pub(crate) fn projects(home: &Path, roots: &[PathBuf]) -> Read {
-    let roots: Vec<PathBuf> = roots.iter().filter(|r| r.is_dir()).cloned().collect();
+/// How long asking for the running containers may take, once a compose
+/// project needs them.
+const CONTAINERS_LIMIT: Duration = Duration::from_secs(4);
+/// How many unreachable services a note names.
+const NAMED_UNPUBLISHED: usize = 3;
+
+/// The running containers, asked for only when a project names a service
+/// that publishes no port of its own.
+struct Running<'a> {
+    home: &'a Path,
+    clients: &'a [PathBuf],
+    containers: OnceCell<Vec<Container>>,
+}
+
+impl Running<'_> {
+    /// The port on this computer of the container compose started for
+    /// `service` of the project in `dir`.
+    fn port(&self, dir: &Path, service: &str, engine: Engine) -> Option<u16> {
+        let containers = self.containers.get_or_init(|| {
+            let until = Instant::now() + CONTAINERS_LIMIT;
+            let ask = |program| match docker::list(program, self.home, self.clients, until) {
+                State::Running(c) => c,
+                _ => Vec::new(),
+            };
+            let mut all = ask("docker");
+            all.extend(ask("podman"));
+            all
+        });
+        let same = |a: &Path| a == dir || std::fs::canonicalize(a).ok().is_some_and(|a| std::fs::canonicalize(dir).is_ok_and(|d| a == d));
+        containers
+            .iter()
+            .find(|c| c.found.engine == engine && c.service.as_deref() == Some(service) && c.dir.as_deref().is_some_and(same))
+            .map(|c| c.found.port)
+    }
+}
+
+pub(crate) fn projects(home: &Path, roots: &[PathBuf], clients: &[PathBuf]) -> Read {
+    let roots: Vec<PathBuf> = roots.iter().filter(|r| !behind_a_prompt(home, r) && r.is_dir()).cloned().collect();
     if roots.is_empty() {
         return Read::note("No project folders");
     }
+    let running = Running { home, clients, containers: OnceCell::new() };
     let mut hits = Vec::new();
     let mut errors = Vec::new();
-    for dir in project_dirs(&roots) {
-        let mut files: Vec<PathBuf> = ENV_FILES.iter().chain(COMPOSE_FILES).map(|f| dir.join(f)).collect();
-        files.push(dir.join("config/database.yml"));
-        for f in files {
-            let text = match read_text(&f) {
-                Ok(Some(t)) => t,
-                Ok(None) => continue,
-                Err(e) => {
-                    errors.push(e.replace(&home.display().to_string(), "~"));
-                    continue;
+    let mut unpublished: Vec<String> = Vec::new();
+    for dir in project_dirs(home, &roots) {
+        // A project's file, unless it is a link into a folder macOS guards.
+        let mut read = |f: &Path| {
+            if f.is_symlink() && behind_a_prompt(home, f) {
+                return None;
+            }
+            read_text(f).unwrap_or_else(|e| {
+                errors.push(e.replace(&home.display().to_string(), "~"));
+                None
+            })
+        };
+        let label = |name: &str, at: &Path| format!("{name} in {}", folder_of(home, at));
+
+        // The compose files and their overrides, as one set of services.
+        let mut services: Vec<(String, Service)> = Vec::new();
+        let mut env = None;
+        for name in COMPOSE_FILES.iter().chain(OVERRIDE_FILES) {
+            let f = dir.join(name);
+            let Some(text) = read(&f) else { continue };
+            // Compose fills `${VAR}` from the `.env` beside the file.
+            let env = env.get_or_insert_with(|| read(&dir.join(".env")).map(|t| env_lines(&t)).unwrap_or_default());
+            for s in compose_services(&interpolate(&text, env)) {
+                match services.iter_mut().find(|(_, x)| x.name == s.name) {
+                    Some((_, x)) => x.add(s),
+                    None => services.push((label(name, &f), s)),
                 }
-            };
-            let name = f.file_name().unwrap_or_default().to_string_lossy().into_owned();
-            let label = format!("{name} in {}", folder_of(home, if name == "database.yml" { f.parent().unwrap_or(&f) } else { &f }));
-            if ENV_FILES.contains(&name.as_str()) {
-                hits.extend(env_file_parse(&text, &label));
-            } else if name == "database.yml" {
-                hits.extend(database_yml_parse(&text, &label));
-            } else {
-                // Compose fills `${VAR}` from the `.env` beside the file.
-                let env = read_text(&dir.join(".env")).ok().flatten().map(|t| env_lines(&t)).unwrap_or_default();
-                hits.extend(compose_parse(&interpolate(&text, &env), &label));
             }
         }
+
+        let mut named = Vec::new();
+        for name in ENV_FILES {
+            let f = dir.join(name);
+            if let Some(text) = read(&f) {
+                named.extend(env_file_parse(&text, &label(name, &f)));
+            }
+        }
+        let yml = dir.join("config/database.yml");
+        if let Some(text) = read(&yml) {
+            named.extend(database_yml_parse(&text, &label("database.yml", yml.parent().unwrap_or(&yml))));
+        }
+
+        // A host that is a compose service's name only means something inside
+        // compose's network: the connection is the port it publishes here.
+        for mut h in named {
+            let host = h.profile.host.clone();
+            let Some((_, s)) = services.iter().find(|(_, s)| s.name.eq_ignore_ascii_case(&host)) else {
+                hits.push(h);
+                continue;
+            };
+            match s.published(h.profile.port).or_else(|| running.port(&dir, &s.name, h.profile.engine)) {
+                Some(port) => {
+                    let suggested = h.profile.name == h.profile.suggested_name();
+                    h.profile.host = "localhost".into();
+                    h.profile.port = port;
+                    if suggested {
+                        h.profile.name = h.profile.suggested_name();
+                    }
+                    h.source.detail = Some(match h.source.detail.take() {
+                        Some(d) => format!("{d}, service {}", s.name),
+                        None => format!("service {}", s.name),
+                    });
+                    hits.push(h);
+                }
+                None => {
+                    let what = format!("{} in {}", s.name, folder_of(home, &dir.join(".env")));
+                    if !unpublished.contains(&what) {
+                        unpublished.push(what);
+                    }
+                }
+            }
+        }
+        for (label, s) in &services {
+            hits.extend(service_hits(s, label));
+        }
     }
-    let note = (!errors.is_empty()).then(|| errors.join("; "));
-    Read { hits, found: None, note }
+    let mut notes = errors;
+    if !unpublished.is_empty() {
+        let more = unpublished.len().saturating_sub(NAMED_UNPUBLISHED);
+        unpublished.truncate(NAMED_UNPUBLISHED);
+        let mut what = unpublished.join(", ");
+        if more > 0 {
+            what.push_str(&format!(" and {more} more"));
+        }
+        notes.push(format!("no published port: {what}"));
+    }
+    Read { hits, found: None, note: (!notes.is_empty()).then(|| notes.join("; ")) }
 }
 
 /// `KEY=value` lines of a `.env` file (comments, `export` and quotes
@@ -441,15 +543,82 @@ pub(crate) fn database_yml_parse(text: &str, label: &str) -> Vec<Hit> {
     out
 }
 
+/// One service of a compose file.
+struct Service {
+    name: String,
+    image: String,
+    ports: Vec<String>,
+    env: Vec<String>,
+    /// `network_mode: host`: its own ports are this computer's.
+    host_network: bool,
+}
+
+impl Service {
+    /// An override file's version of the same service.
+    fn add(&mut self, more: Service) {
+        if !more.image.is_empty() {
+            self.image = more.image;
+        }
+        self.ports.extend(more.ports);
+        self.env.extend(more.env);
+        self.host_network |= more.host_network;
+    }
+
+    /// `(published, inside)` of each port given a number here: "5434:5432",
+    /// "127.0.0.1:5434:5432", "5432:5432/tcp" and the long `target` /
+    /// `published` form. A port Docker picks has no number in the file.
+    fn mappings(&self) -> Vec<(u16, u16, &str)> {
+        self.ports
+            .iter()
+            .filter_map(|p| {
+                if p.starts_with("target:") || p.starts_with("published:") || p.starts_with("mode:") || p.starts_with("protocol:") {
+                    let get = |k: &str| -> Option<u16> { p.split(';').find_map(|kv| unquote(kv.trim().strip_prefix(k)?.trim()).parse().ok()) };
+                    return Some((get("published:")?, get("target:")?, "tcp"));
+                }
+                let (spec, proto) = p.split_once('/').unwrap_or((p, "tcp"));
+                let parts: Vec<&str> = spec.split(':').collect();
+                let (host, inner) = match parts.as_slice() {
+                    [h, i] => (*h, *i),
+                    [_, h, i] => (*h, *i),
+                    _ => return None,
+                };
+                Some((host.parse().ok()?, inner.parse().ok()?, proto))
+            })
+            .collect()
+    }
+
+    /// The port on this computer that reaches `inside`.
+    fn published(&self, inside: u16) -> Option<u16> {
+        if self.host_network {
+            return Some(inside);
+        }
+        self.mappings().into_iter().find(|(_, i, _)| *i == inside).map(|(h, _, _)| h)
+    }
+}
+
 /// The database services of a compose file: image, published ports and
 /// environment, read the way `docker ps` output is (see `discover`).
 pub(crate) fn compose_parse(text: &str, label: &str) -> Vec<Hit> {
-    struct Service {
-        name: String,
-        image: String,
-        ports: Vec<String>,
-        env: Vec<String>,
-    }
+    compose_services(text).iter().flat_map(|s| service_hits(s, label)).collect()
+}
+
+/// The connections one service gives.
+fn service_hits(s: &Service, label: &str) -> Vec<Hit> {
+    let ports: Vec<String> = s.mappings().into_iter().map(|(h, i, proto)| format!("0.0.0.0:{h}->{i}/{proto}")).collect();
+    let env = s.env.join("\n");
+    crate::discover::container_entries(&s.name, &s.image, &ports.join(", "), &env)
+        .into_iter()
+        .map(|found| {
+            let mut p = found.to_profile();
+            if let Some(pw) = crate::discover::container_password(found.engine, found.user.as_deref(), &env) {
+                p.password = pw;
+            }
+            hit("projects", label, Some(format!("service {}", s.name)), p)
+        })
+        .collect()
+}
+
+fn compose_services(text: &str) -> Vec<Service> {
     let mut services: Vec<Service> = Vec::new();
     let mut in_services = false;
     let mut svc_indent = None;
@@ -472,20 +641,32 @@ pub(crate) fn compose_parse(text: &str, label: &str) -> Vec<Hit> {
         }
         let si = *svc_indent.get_or_insert(indent);
         if indent == si {
-            if let Some(name) = t.strip_suffix(':') {
-                services.push(Service { name: name.trim().to_string(), image: String::new(), ports: Vec::new(), env: Vec::new() });
+            // "db:", "db: &db", "db: # the database".
+            if let Some((name, rest)) = t.split_once(':')
+                && (rest.trim().is_empty() || rest.trim().starts_with(['&', '#']))
+            {
+                services.push(Service { name: name.trim().to_string(), image: String::new(), ports: Vec::new(), env: Vec::new(), host_network: false });
             }
             list = None;
             continue;
         }
         let Some(svc) = services.last_mut() else { continue };
+        // A list's "-" may sit at its key's own indent.
         if let Some(kind) = list
-            && indent > list_indent
+            && (indent > list_indent || indent == list_indent && t.starts_with("- "))
         {
-            let item = t.strip_prefix("- ").unwrap_or(t);
-            let item = unquote(item).to_string();
+            let entry = t.strip_prefix("- ");
+            let item = entry.unwrap_or(t);
+            let item = unquote(if kind == "ports" { item.split(" #").next().unwrap_or(item) } else { item }).to_string();
             match kind {
-                "ports" => svc.ports.push(item),
+                // The long form's further lines belong to the entry above.
+                "ports" => match svc.ports.last_mut() {
+                    Some(last) if entry.is_none() => {
+                        last.push(';');
+                        last.push_str(&item);
+                    }
+                    _ => svc.ports.push(item),
+                },
                 _ => {
                     // `- KEY=value` or `KEY: value`.
                     let kv = match item.split_once('=') {
@@ -502,42 +683,24 @@ pub(crate) fn compose_parse(text: &str, label: &str) -> Vec<Hit> {
         }
         list = None;
         if let Some(v) = t.strip_prefix("image:") {
-            svc.image = unquote(v).to_string();
-        } else if t == "ports:" {
-            list = Some("ports");
-            list_indent = indent;
+            svc.image = unquote(v.split(" #").next().unwrap_or(v)).to_string();
+        } else if let Some(v) = t.strip_prefix("network_mode:") {
+            svc.host_network = unquote(v.trim()) == "host";
+        } else if let Some(v) = t.strip_prefix("ports:") {
+            let v = v.trim();
+            match v.strip_prefix('[').and_then(|v| v.split_once(']')) {
+                Some((inline, _)) => svc.ports.extend(inline.split(',').map(|p| unquote(p).to_string()).filter(|p| !p.is_empty())),
+                None => {
+                    list = Some("ports");
+                    list_indent = indent;
+                }
+            }
         } else if t == "environment:" {
             list = Some("environment");
             list_indent = indent;
         }
     }
-    let mut out = Vec::new();
-    for s in services {
-        // "5434:5432", "127.0.0.1:5434:5432", "5432:5432/tcp" → docker ps form.
-        let ports: Vec<String> = s
-            .ports
-            .iter()
-            .filter_map(|p| {
-                let (spec, proto) = p.split_once('/').unwrap_or((p, "tcp"));
-                let parts: Vec<&str> = spec.split(':').collect();
-                let (host, inner) = match parts.as_slice() {
-                    [h, i] => (*h, *i),
-                    [_, h, i] => (*h, *i),
-                    _ => return None,
-                };
-                Some(format!("0.0.0.0:{host}->{inner}/{proto}"))
-            })
-            .collect();
-        let env = s.env.join("\n");
-        for found in crate::discover::container_entries(&s.name, &s.image, &ports.join(", "), &env) {
-            let mut p = found.to_profile();
-            if let Some(pw) = crate::discover::container_password(found.engine, found.user.as_deref(), &env) {
-                p.password = pw;
-            }
-            out.push(hit("projects", label, Some(format!("service {}", s.name)), p));
-        }
-    }
-    out
+    services
 }
 
 // ---------------------------------------------------------------------------

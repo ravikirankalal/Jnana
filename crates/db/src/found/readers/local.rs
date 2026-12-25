@@ -1,39 +1,59 @@
-//! What runs here: Docker and Podman containers (through `discover`), and
-//! `~/.ssh/config` forwards to a database port. The port probes are async
-//! and live in `scan`.
+//! What runs here: Docker and Podman containers (their clients are
+//! `docker`'s), and `~/.ssh/config` forwards to a database port. The port
+//! probes are async and live in `scan`.
 
 use std::path::{Path, PathBuf};
+use std::time::{Duration, Instant};
 
+use super::docker::{State, list};
 use super::util::{expand, hit, read_text};
 use super::{Hit, Read};
 use crate::{ConnectionProfile, Engine, SshAuth, SshHop, SshTunnel};
 
+/// The longest both clients together may take, under the place's own limit.
+const CONTAINERS_LIMIT: Duration = Duration::from_secs(8);
+
 /// Running containers of Docker and Podman, with the password each was
-/// started with (found connections sign in with it).
-pub(crate) fn containers() -> Read {
+/// started with (found connections sign in with it). The note says what
+/// state each installed client is in.
+pub(crate) fn containers(home: &Path, clients: &[PathBuf]) -> Read {
+    let until = Instant::now() + CONTAINERS_LIMIT;
     let mut hits = Vec::new();
-    let mut any = false;
+    let (mut installed, mut running) = (false, false);
+    let mut troubles = Vec::new();
     for (program, label) in [("docker", "Docker"), ("podman", "Podman")] {
-        let Some(list) = crate::discover::containers_of(program) else { continue };
-        any = true;
-        for (found, env, image) in list {
-            let mut p = found.to_profile();
-            let with = crate::discover::container_password(found.engine, found.user.as_deref(), &env);
-            if let Some(pw) = with {
-                p.password = pw;
+        let state = list(program, home, clients, until);
+        installed |= !matches!(state, State::NotInstalled);
+        match state {
+            State::NotInstalled => {}
+            State::NotRunning => troubles.push(format!("{label} not running")),
+            State::NoPermission => troubles.push(format!("no permission to use {label}")),
+            State::Silent => troubles.push(format!("{label} didn't answer")),
+            State::Failed => troubles.push(format!("{label} couldn't be read")),
+            State::Elsewhere(to) => troubles.push(format!("{label} points to another computer ({to}); not read")),
+            State::Running(containers) => {
+                running = true;
+                for c in containers {
+                    let mut p = c.found.to_profile();
+                    if let Some(pw) = crate::discover::container_password(c.found.engine, c.found.user.as_deref(), &c.env) {
+                        p.password = pw;
+                    }
+                    let name = c.found.container.clone().unwrap_or_default();
+                    hits.push(hit("docker", label, Some(format!("container {name} ({})", c.image)), p));
+                }
             }
-            let name = found.container.clone().unwrap_or_default();
-            hits.push(hit("docker", label, Some(format!("container {name} ({image})")), p));
         }
     }
-    let note = if !any {
-        Some("Not running".into())
+    let mut notes = Vec::new();
+    if !installed {
+        notes.push("Not installed".to_string());
+    } else if running && hits.is_empty() {
+        notes.push("Running, no databases".to_string());
     } else if hits.iter().any(|h| h.source.has_password) {
-        Some("password from the container".into())
-    } else {
-        None
-    };
-    Read { hits, found: None, note }
+        notes.push("password from the container".to_string());
+    }
+    notes.extend(troubles);
+    Read { hits, found: None, note: (!notes.is_empty()).then(|| notes.join(" · ")) }
 }
 
 pub(crate) fn ssh_config_path(home: &Path) -> PathBuf {
