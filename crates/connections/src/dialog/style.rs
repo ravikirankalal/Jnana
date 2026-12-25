@@ -1,7 +1,6 @@
 //! Shared presentation for the dialog: canvas geometry on the rem scale,
 //! derived tints, and the small compositions every step repeats (a label
-//! and a hint outside a field, a segmented choice; the checklist's error is
-//! `ErrorNote`).
+//! and a hint outside a field, a segmented choice).
 //!
 //! Not here: a labelled field with its suffix, hints, message, or error and
 //! fix (`jnana_ui::FormField`), a page-list row (`jnana_ui::system::ListRow`),
@@ -38,16 +37,10 @@ pub fn success_tint(theme: &Theme) -> Hsla {
     theme.success.opacity(if theme.is_dark() { 0.12 } else { 0.10 })
 }
 
-/// Text quieter than muted (placeholders, a waiting step's ring).
-pub fn faint(theme: &Theme) -> Hsla {
-    theme.muted_foreground.opacity(0.6)
-}
-
 // A labelled field, with its suffix, hints, message or error and its fix, is
 // `jnana_ui::FormField` (board "dialog-fields-pages", 20 Dec 2026). The
-// helpers below stay for what it is not: the checklist's error (under the
-// checklist, not under a field), a label with a button beside it (Route),
-// and a hint outside a field.
+// helpers below stay for what it is not: a label with a button beside it
+// (Route), and a hint outside a field.
 
 /// A label that is not a field's: 12 px, medium (Route's, with its button).
 pub fn label(text: impl Into<SharedString>) -> Div {
@@ -93,7 +86,7 @@ pub fn segmented_fit(
     )
 }
 
-/// The rounded box the found rows, lists and checklist sit in.
+/// The rounded box the found rows and lists sit in.
 pub fn panel(theme: &Theme) -> Div {
     v_flex().rounded_lg().border_1().border_color(theme.border).bg(theme.background)
 }

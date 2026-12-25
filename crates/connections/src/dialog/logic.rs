@@ -624,7 +624,8 @@ pub fn keep_hint(source: PasswordSource) -> &'static str {
 // Errors
 // ---------------------------------------------------------------------------
 
-/// Where an error is shown: under the field it is about, or under the checklist.
+/// The field a failure is about, which is marked; `Checklist`: none, the
+/// failed step alone says it.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum ErrorPlace {
     Host,
@@ -633,33 +634,55 @@ pub enum ErrorPlace {
     Checklist,
 }
 
+/// The one thing offered beside a failed step.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum LogFix {
+    /// What core suggests.
+    Core(Fix),
+    /// The same again (no answer: the VPN may be on now).
+    Retry,
+    /// The same without the database, to pick one after connecting.
+    NoDatabase,
+}
+
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct ErrorCopy {
     pub place: ErrorPlace,
+    /// The page of the dialog the failed step belongs to.
+    pub page: Page,
     pub title: String,
+    /// What to do, said under the failed step.
     pub body: String,
-    /// The fix-and-retry button, with its label.
-    pub fix: Option<(Fix, String)>,
+    /// The message as it came, and who said it.
+    pub said: Option<(&'static str, String)>,
+    /// The button beside it, with its label.
+    pub fix: Option<(LogFix, String)>,
     /// Unreachable: offer "Save without connecting".
     pub offer_save: bool,
-    /// The checklist detail of the failed stage.
+    /// The few words beside the failed step's name.
     pub detail: String,
 }
 
-/// The copy for a failed connect: what happened and what to do next. The
-/// title and hint are core's; Unreachable and Timeout keep the canvas's
-/// "Are you on the VPN…", since the details are kept and can be saved.
+/// The copy for a failed connect: what happened and what to do next. `e` has
+/// no secret in its words ([`ConnectError::without_secrets`]).
 pub fn error_copy(e: &ConnectError, p: &ConnectionProfile) -> ErrorCopy {
-    let fix = e.fix.map(|f| {
-        let label = match f {
-            Fix::UsePort(port) => format!("Use port {port} and retry"),
-            Fix::EnableTls => "Turn on TLS and retry".into(),
-            Fix::EditSsh => "Edit SSH and retry".into(),
-        };
-        (f, label)
-    });
-    let unreachable = matches!(e.kind, ConnectErrorKind::Unreachable | ConnectErrorKind::Timeout)
-        && matches!(e.stage, Stage::Reach { .. });
+    let waited = matches!(e.kind, ConnectErrorKind::Unreachable | ConnectErrorKind::Timeout);
+    let fix = match e.fix {
+        Some(f) => {
+            let label = match f {
+                Fix::UsePort(port) => format!("Use port {port} and retry"),
+                Fix::EnableTls => "Turn on TLS and retry".into(),
+                Fix::EditSsh => "Edit SSH…".into(),
+            };
+            Some((LogFix::Core(f), label))
+        }
+        None if waited => Some((LogFix::Retry, "Try again".into())),
+        None if e.kind == ConnectErrorKind::UnknownDatabase && p.engine != Engine::Oracle && !p.database.is_empty() => {
+            Some((LogFix::NoDatabase, "Leave it empty and retry".into()))
+        }
+        None => None,
+    };
+    let unreachable = waited && matches!(e.stage, Stage::Reach { .. });
     let place = match &e.kind {
         ConnectErrorKind::Unreachable | ConnectErrorKind::PortClosed { .. } if p.ssh.is_none() => ErrorPlace::Host,
         ConnectErrorKind::Timeout if matches!(e.stage, Stage::Reach { .. }) && p.ssh.is_none() => ErrorPlace::Host,
@@ -667,13 +690,38 @@ pub fn error_copy(e: &ConnectError, p: &ConnectionProfile) -> ErrorCopy {
         ConnectErrorKind::UnknownDatabase if p.engine != Engine::Oracle => ErrorPlace::Database,
         _ => ErrorPlace::Checklist,
     };
-    let body = if unreachable {
-        "Are you on the VPN, and is the server running? Your details are kept.".to_string()
-    } else {
-        e.hint.clone()
+    let page = match &e.stage {
+        // The forward fails on the database's host and port, not on SSH's.
+        Stage::Tunnel { forward: true, .. } => Page::Connection,
+        _ if e.is_tunnel() => Page::Ssh,
+        Stage::Tls => Page::Tls,
+        _ => Page::Connection,
     };
+    let detail = e.short().to_string();
     let title = if e.title.is_empty() { e.message.lines().next().unwrap_or("Connecting failed.").to_string() } else { e.title.clone() };
-    ErrorCopy { place, title, body, fix, offer_save: unreachable, detail: e.short().to_string() }
+    let user = &p.user;
+    let body = match &e.kind {
+        _ if unreachable && detail != "No such host" => "Are you on the VPN, and is the server running?".to_string(),
+        ConnectErrorKind::TlsRequired if p.tls_mode == TlsMode::Off => "The server only accepts encrypted connections, and TLS is off.".to_string(),
+        ConnectErrorKind::TlsRequired => "The server only accepts encrypted connections. Turn on TLS and Jnana connects again.".to_string(),
+        ConnectErrorKind::AuthFailed if e.hint.starts_with("Check the password.") => {
+            format!("Check the password and the user. If they’re right, the server may not let {user} sign in from this computer.")
+        }
+        ConnectErrorKind::TunnelFailed { .. } if detail == "Key refused" => "Check the user and the key for this host.".to_string(),
+        ConnectErrorKind::TunnelFailed { .. } if detail == "Password refused" => "Check the user and the password for this host.".to_string(),
+        // Jnana's own reasons at Reach (a TNS alias): the title holds them.
+        ConnectErrorKind::Other if matches!(e.stage, Stage::Reach { .. }) => format!("{title} {}", e.hint),
+        _ => e.hint.clone(),
+    };
+    // Nothing is quoted when the words are Jnana's own "no answer".
+    let own = e.message.is_empty() || e.message.starts_with("No answer within");
+    let who = match &e.stage {
+        Stage::Reach { .. } => "This computer said",
+        Stage::Tunnel { .. } => "SSH said",
+        _ => "The server said",
+    };
+    let said = (!own).then(|| (who, e.message.clone()));
+    ErrorCopy { place, page, title, body, said, fix, offer_save: unreachable, detail }
 }
 
 /// What "Copy details" puts on the clipboard: core's report, no password.
@@ -903,7 +951,8 @@ mod tests {
         );
         let c = error_copy(&e, &p);
         assert_eq!((c.place, c.title.as_str(), c.offer_save), (ErrorPlace::Host, "Can’t reach db.prod.internal:5432.", true));
-        assert_eq!(c.body, "Are you on the VPN, and is the server running? Your details are kept.");
+        assert_eq!(c.body, "Are you on the VPN, and is the server running?");
+        assert_eq!(c.fix.map(|f| f.0), Some(LogFix::Retry));
         let e = error(
             Stage::Reach { host: "localhost".into(), port: 5433 },
             ConnectErrorKind::PortClosed { suggest_port: Some(5432) },

@@ -92,7 +92,7 @@ pub use store::{
     SuggestPrefs,
     SidebarPrefs, SidebarSort, Store, ThemeMode, EDITOR_FONT_SIZE,
 };
-pub use connect::{ConnectError, ConnectErrorKind, DatabaseInfo, Fix, SchemaInfo, Stage, StageState};
+pub use connect::{ConnectError, ConnectErrorKind, DatabaseInfo, Fix, SchemaInfo, Stage, StageState, connection_report, without_secrets};
 pub use safety::{CheckKind, StatementClass, check_kind};
 pub use commits::commits_implicitly;
 pub use session::{
@@ -102,7 +102,7 @@ pub use session::{
 pub use gate::{ConfirmToken, Confirmation, Gated, Reason, RefuseReason, Refusal, RunRequest};
 #[cfg(any(test, feature = "test-support"))]
 pub use session::ManualClock;
-pub use ssh::{HopResult, test_tunnel, test_tunnel_to};
+pub use ssh::{HopResult, ssh_reason, test_tunnel, test_tunnel_to};
 pub use tls::CertInfo;
 pub use stream::{CHUNK_ROWS, FIRST_CHUNK_ROWS, MoreResult, Notice, StreamEvent, StreamOutcome, StreamSummary};
 pub use control::{BlockedBy, CancelError, CancelPath, CancelUnavailable, Capabilities};

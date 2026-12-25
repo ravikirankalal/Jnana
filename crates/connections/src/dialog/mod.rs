@@ -9,17 +9,18 @@
 //! surface is the kit's `Dialog`; its header and footer are built from the
 //! entity's state on every frame so they stay fixed.
 //!
-//! Children: `connection_page` draws page 1 and its result band; `render` the
-//! header, footer, page list, other pages and Where to start; `find_local`
-//! the local scan's list; `logic` the words and decisions; `pickers` the
-//! fields' lists; `style` shared presentation; `twin` the "Already saved as"
-//! line.
+//! Children: `connection_page` draws page 1 and its result band; `log` the
+//! connection's steps and the line above them; `render` the header, footer,
+//! page list, other pages and Where to start; `find_local` the local scan's
+//! list; `logic` the words and decisions; `pickers` the fields' lists; `style`
+//! shared presentation; `twin` the "Already saved as" line.
 //!
 //! Not here: the window's start view (`crate::start_view`) or the profile
 //! store (`crate::profiles`).
 
 mod connection_page;
 mod find_local;
+mod log;
 pub(crate) mod logic;
 pub(crate) mod pickers;
 mod render;
@@ -29,7 +30,7 @@ pub(crate) mod twin;
 mod ui_tests;
 
 use std::sync::Arc;
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
 use gpui_kit::component::{
     ActiveTheme as _, WindowExt as _,
@@ -52,29 +53,33 @@ use uuid::Uuid;
 use crate::{ConnectionRegistry, ProfileStore, StatementLog};
 use crate::core_api::{self, ConnectError, Fix, Found, HopResult, Listed, Stage, StageState, TnsAlias};
 
-/// A checklist row's state; `Done` and `Failed` carry the short detail.
+/// How a step stands; `Done` and `Failed` carry its time (zero: not timed by
+/// itself) and the short detail.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub(crate) enum RowState {
-    Running,
-    Done(String),
-    Failed(String),
+    /// Since when.
+    Running(Instant),
+    Done { took: Duration, detail: String },
+    Failed { took: Duration, detail: String },
+    /// Not part of this connection (TLS off).
+    Off,
+    /// Not reached.
     Skipped,
 }
 
 impl From<StageState> for RowState {
     fn from(s: StageState) -> Self {
         match s {
-            StageState::Running => RowState::Running,
-            StageState::Done { elapsed, detail } => {
-                RowState::Done(if detail.is_empty() { jnana_db::fmt::duration(elapsed) } else { detail })
-            }
-            StageState::Failed { detail, .. } => RowState::Failed(detail),
+            StageState::Running => RowState::Running(Instant::now()),
+            StageState::Done { elapsed, detail } => RowState::Done { took: elapsed, detail },
+            StageState::Failed { elapsed, detail } => RowState::Failed { took: elapsed, detail },
+            StageState::Off => RowState::Off,
             StageState::Skipped => RowState::Skipped,
         }
     }
 }
 use find_local::{FindEvent, FindPanel};
-use logic::{ErrorCopy, Page, SectionKey};
+use logic::{ErrorCopy, LogFix, Page, SectionKey};
 use pickers::{RecentHostsDelegate, TnsItem};
 
 actions!(connection_dialog, [
@@ -231,21 +236,21 @@ pub(crate) enum Origin {
     Existing,
 }
 
-/// One checklist row; `None` is waiting.
+/// One step of the connection; `None` is waiting.
 #[derive(Debug, Clone)]
 pub(crate) struct Row {
     pub stage: Stage,
     pub state: Option<RowState>,
 }
 
+/// The last Test or Connect. `test_only`: what was asked, so a fix's retry
+/// asks the same.
 pub(crate) enum Attempt {
     Idle,
-    Running { rows: Vec<Row>, test_only: bool },
-    /// Test succeeded: the server and the time it took (both empty when
-    /// Connect succeeded and the dialog goes on).
-    Tested { rows: Vec<Row>, server: String, took: String },
-    /// `test_only`: what was asked, so a fix's retry asks the same.
-    Failed { rows: Vec<Row>, error: ConnectError, copy: ErrorCopy, profile: ConnectionProfile, test_only: bool },
+    Running { rows: Vec<Row>, test_only: bool, started: Instant },
+    /// It connected: a test, or a Connect going on to save.
+    Tested { rows: Vec<Row>, server: String, took: Duration, profile: ConnectionProfile },
+    Failed { rows: Vec<Row>, error: ConnectError, copy: ErrorCopy, profile: ConnectionProfile, test_only: bool, took: Duration },
 }
 
 impl Attempt {
@@ -395,6 +400,8 @@ pub struct ConnectionDialog {
     pub(crate) adding_jump: bool,
     pub(crate) tunnel_test: Loading<Vec<HopResult>>,
     pub(crate) attempt: Attempt,
+    /// The user hid the steps: the fields are back, one line stays.
+    pub(crate) log_hidden: bool,
     /// A message for a field that can't be read ("Port must be…").
     pub(crate) field_error: Option<(Focus, String)>,
     pub(crate) advanced_error: Option<String>,
@@ -620,6 +627,7 @@ impl ConnectionDialog {
             adding_jump: false,
             tunnel_test: Loading::Idle,
             attempt: Attempt::Idle,
+            log_hidden: false,
             field_error: None,
             advanced_error: None,
             held: None,
@@ -957,7 +965,16 @@ impl ConnectionDialog {
             self.inputs.address.update(cx, |s, cx| s.set_masked(true, window, cx));
         }
         self.address_error = Some(logic::safe_reason(text, why));
+        // Its reason stands where the steps of an earlier try would.
+        self.leave_log();
         cx.notify();
+    }
+
+    /// Back to the fields: a finished try's steps go, as the user goes on.
+    fn leave_log(&mut self) {
+        if matches!(self.attempt, Attempt::Failed { .. } | Attempt::Tested { .. }) {
+            self.attempt = Attempt::Idle;
+        }
     }
 
     /// The line as the fields say it: empty until the server is named.
@@ -1182,9 +1199,7 @@ impl ConnectionDialog {
         self.field_error = None;
         self.advanced_error = None;
         self.address_error = None;
-        if matches!(self.attempt, Attempt::Failed { .. } | Attempt::Tested { .. }) {
-            self.attempt = Attempt::Idle;
-        }
+        self.leave_log();
         self.follow_host(cx);
         cx.notify();
     }
@@ -1230,6 +1245,7 @@ impl ConnectionDialog {
                 OracleConnectBy::Tns(alias)
             }
         };
+        self.leave_log();
         cx.notify();
     }
 
@@ -1249,11 +1265,13 @@ impl ConnectionDialog {
 
     pub(crate) fn set_oracle_as(&mut self, sysdba: bool, cx: &mut Context<Self>) {
         self.profile.engine_settings.oracle.connect_as = if sysdba { OracleConnectAs::Sysdba } else { OracleConnectAs::Normal };
+        self.leave_log();
         cx.notify();
     }
 
     pub(crate) fn set_password_source(&mut self, source: PasswordSource, cx: &mut Context<Self>) {
         self.profile.password_source = source;
+        self.leave_log();
         cx.notify();
     }
 
@@ -1361,7 +1379,10 @@ impl ConnectionDialog {
         let (host, port) = (profile.host.clone(), profile.port);
         let fut = on_tokio(cx, async move { jnana_db::test_tunnel_to(&ssh, &host, port).await });
         self.tasks.push(cx.spawn(async move |this, cx| {
-            let result = fut.await;
+            let mut result = fut.await;
+            for hop in &mut result {
+                hop.error = hop.error.take().map(|why| jnana_db::without_secrets(&why, &profile));
+            }
             _ = this.update(cx, |this, cx| {
                 this.tunnel_test = Loading::Ready(result);
                 cx.notify();
@@ -1390,8 +1411,9 @@ impl ConnectionDialog {
                     }
                 }
                 // New with the line "Already saved as …": ↵ is its primary,
-                // Open {name}.
-                if matches!(self.kind, Kind::New) && self.twin(cx).is_some() {
+                // Open {name}. With a try's steps in its place, ↵ connects,
+                // which brings the line back and asks.
+                if matches!(self.kind, Kind::New) && matches!(self.attempt, Attempt::Idle) && self.twin(cx).is_some() {
                     self.open_twin(window, cx);
                     return;
                 }
@@ -1468,7 +1490,7 @@ impl ConnectionDialog {
     // Connect
     // -----------------------------------------------------------------------
 
-    /// Runs the checklist. `test_only` keeps the form open and closes the
+    /// Connects, step by step. `test_only` keeps the form open and closes the
     /// session afterwards; otherwise success moves on to Save.
     pub(crate) fn connect(&mut self, test_only: bool, window: &mut Window, cx: &mut Context<Self>) {
         let _ = window;
@@ -1486,12 +1508,14 @@ impl ConnectionDialog {
             Err(e) => {
                 self.pending_focus = Some(e.0);
                 self.field_error = Some(e);
+                self.leave_log();
                 cx.notify();
                 return;
             }
         };
         let tns = matches!(profile.engine_settings.oracle.connect_by, OracleConnectBy::Tns(_)) && profile.engine == Engine::Oracle;
         if profile.host.is_empty() && !tns {
+            self.leave_log();
             self.field_error = Some((Focus::Host, "Enter the server’s host name or address.".into()));
             self.pending_focus = Some(Focus::Host);
             cx.notify();
@@ -1499,7 +1523,8 @@ impl ConnectionDialog {
         }
         self.drop_held();
         let rows = core_api::stages(&profile).into_iter().map(|stage| Row { stage, state: None }).collect();
-        self.attempt = Attempt::Running { rows, test_only };
+        self.attempt = Attempt::Running { rows, test_only, started: Instant::now() };
+        self.log_hidden = false;
         self.page = Page::Connection;
         self.finding = false;
         self.field_error = None;
@@ -1516,30 +1541,44 @@ impl ConnectionDialog {
         self.tasks.clear();
         self.tasks.push(cx.spawn(async move |this, cx| {
             use futures::StreamExt as _;
+            // The channel ends with the connect, so every step is in before
+            // the outcome is read.
             while let Some((stage, state)) = rx.next().await {
-                let alive = this.update(cx, |this, cx| {
-                    if let Attempt::Running { rows, .. } = &mut this.attempt {
-                        match rows.iter_mut().find(|r| r.stage == stage) {
-                            Some(row) => row.state = Some(state.into()),
-                            // A stage the plan didn't name (an SSH hop): after the last one heard from.
-                            None => {
-                                let at = rows.iter().rposition(|r| r.state.is_some()).map_or(0, |i| i + 1);
-                                rows.insert(at, Row { stage, state: Some(state.into()) });
-                            }
-                        }
-                        cx.notify();
-                    }
-                });
-                if alive.is_err() {
+                if this.update(cx, |this, cx| this.on_stage(stage, state, cx)).is_err() {
                     return;
                 }
             }
-        }));
-        self.tasks.push(cx.spawn(async move |this, cx| {
             let result = fut.await;
             let elapsed = started.elapsed();
             _ = this.update(cx, |this, cx| this.finish_connect(profile, result, elapsed, cx));
         }));
+        // The times of a connect under way move on.
+        self.tasks.push(cx.spawn(async move |this, cx| {
+            loop {
+                cx.background_executor().timer(Duration::from_millis(500)).await;
+                let running = this.update(cx, |this, cx| {
+                    cx.notify();
+                    this.attempt.is_running()
+                });
+                if !matches!(running, Ok(true)) {
+                    return;
+                }
+            }
+        }));
+        cx.notify();
+    }
+
+    /// A step reported by the connect under way.
+    pub(crate) fn on_stage(&mut self, stage: Stage, state: StageState, cx: &mut Context<Self>) {
+        let Attempt::Running { rows, .. } = &mut self.attempt else { return };
+        match rows.iter_mut().find(|r| r.stage == stage) {
+            Some(row) => row.state = Some(state.into()),
+            // A step the plan didn't name: after the last one heard from.
+            None => {
+                let at = rows.iter().rposition(|r| r.state.is_some()).map_or(0, |i| i + 1);
+                rows.insert(at, Row { stage, state: Some(state.into()) });
+            }
+        }
         cx.notify();
     }
 
@@ -1550,7 +1589,7 @@ impl ConnectionDialog {
         elapsed: Duration,
         cx: &mut Context<Self>,
     ) {
-        let Attempt::Running { rows, test_only } = std::mem::replace(&mut self.attempt, Attempt::Idle) else {
+        let Attempt::Running { rows, test_only, .. } = std::mem::replace(&mut self.attempt, Attempt::Idle) else {
             // Cancelled meanwhile: a session that opened anyway is closed.
             if let Ok(conn) = result {
                 close(conn, cx);
@@ -1563,18 +1602,18 @@ impl ConnectionDialog {
                 let mut rows = rows;
                 // Planned rows the connect never reported weren't part of it.
                 rows.retain(|r| r.state.is_some());
+                let server = conn.info.version.clone();
+                self.attempt = Attempt::Tested { rows, server, took: elapsed, profile: profile.clone() };
                 if test_only {
-                    let server = conn.info.version.clone();
                     close(conn, cx);
-                    self.attempt = Attempt::Tested { rows, server, took: jnana_db::fmt::duration(elapsed) };
                 } else {
                     self.held = Some(conn);
                     self.connected = Some(summary);
-                    self.attempt = Attempt::Tested { rows, server: String::new(), took: String::new() };
                     self.saved_after_connect(profile, cx);
                 }
             }
             Err(error) => {
+                let error = error.without_secrets(&profile);
                 let copy = logic::error_copy(&error, &profile);
                 let mut rows = rows;
                 let failed_at = match rows.iter().position(|r| r.stage == error.stage) {
@@ -1587,8 +1626,13 @@ impl ConnectionDialog {
                 };
                 for (ix, row) in rows.iter_mut().enumerate() {
                     if ix == failed_at {
-                        row.state = Some(RowState::Failed(copy.detail.clone()));
-                    } else if ix > failed_at && !matches!(row.state, Some(RowState::Done(_))) {
+                        let took = match &row.state {
+                            Some(RowState::Failed { took, .. }) => *took,
+                            Some(RowState::Running(since)) => since.elapsed(),
+                            _ => Duration::ZERO,
+                        };
+                        row.state = Some(RowState::Failed { took, detail: copy.detail.clone() });
+                    } else if ix > failed_at && !matches!(row.state, Some(RowState::Done { .. } | RowState::Off)) {
                         row.state = Some(RowState::Skipped);
                     }
                 }
@@ -1605,7 +1649,7 @@ impl ConnectionDialog {
                     logic::ErrorPlace::Database => Focus::Database,
                     logic::ErrorPlace::Checklist => Focus::Host,
                 });
-                self.attempt = Attempt::Failed { rows, error, copy, profile, test_only };
+                self.attempt = Attempt::Failed { rows, error, copy, profile, test_only, took: elapsed };
             }
         }
         cx.notify();
@@ -1620,51 +1664,56 @@ impl ConnectionDialog {
         }
     }
 
-    /// Applies the error's fix and connects again.
-    pub(crate) fn apply_fix(&mut self, fix: Fix, window: &mut Window, cx: &mut Context<Self>) {
+    /// Applies the failed step's fix and connects again. "Edit SSH…" only
+    /// opens the page: the steps stay until something is changed.
+    pub(crate) fn apply_fix(&mut self, fix: LogFix, window: &mut Window, cx: &mut Context<Self>) {
         match fix {
-            Fix::UsePort(port) => {
+            LogFix::Core(Fix::UsePort(port)) => {
                 let host = Self::value(&self.inputs.host, cx);
                 let host = logic::split_host_port(&host).map(|(h, _)| h).unwrap_or(host);
                 self.inputs.host.update(cx, |s, cx| s.set_value(host, window, cx));
                 self.inputs.port.update(cx, |s, cx| s.set_value(port.to_string(), window, cx));
             }
-            Fix::EnableTls => {
+            LogFix::Core(Fix::EnableTls) => {
                 if !self.profile.tls_mode.requires_tls() {
                     self.profile.tls_mode = TlsMode::Require;
                 }
             }
-            Fix::EditSsh => {
+            LogFix::Core(Fix::EditSsh) => {
                 self.page = Page::Ssh;
-                self.attempt = Attempt::Idle;
                 self.pending_focus = Some(Focus::SshHost);
                 cx.notify();
                 return;
             }
+            LogFix::Retry => {}
+            LogFix::NoDatabase => self.inputs.database.update(cx, |s, cx| s.set_value("", window, cx)),
         }
         // "… and retry" repeats what was asked: a test stays a test.
         let test_only = !matches!(self.attempt, Attempt::Failed { test_only: false, .. }) || matches!(self.kind, Kind::Edit { .. });
         self.connect(test_only, window, cx);
     }
 
+    /// The connection, how it ended, and every step with its time.
     pub(crate) fn copy_details(&mut self, cx: &mut Context<Self>) {
-        if let Attempt::Failed { error, profile, rows, .. } = &self.attempt {
-            // Core's report, then every stage as it went.
-            let mut text = logic::error_details(error, profile);
-            text.push_str("\n\nStages:");
-            for row in rows {
-                let state = match &row.state {
-                    Some(RowState::Done(d)) => format!("done {d}"),
-                    Some(RowState::Failed(d)) => format!("failed: {d}"),
-                    Some(RowState::Skipped) | None => "not run".to_string(),
-                    Some(RowState::Running) => "under way".to_string(),
-                };
-                text.push_str(&format!("\n{}: {}", row.stage.label(profile.engine), state.trim_end()));
+        let (mut text, rows, engine) = match &self.attempt {
+            Attempt::Failed { error, profile, rows, took, .. } => {
+                let text = format!("{}Failed after {}\n", logic::error_details(error, profile), jnana_db::fmt::duration(*took));
+                (text, rows, profile.engine)
             }
-            cx.write_to_clipboard(ClipboardItem::new_string(text));
-            self.copied_at = Some(std::time::Instant::now());
-            cx.notify();
+            Attempt::Tested { rows, server, took, profile } => {
+                let text = format!("{}Connected: {server}, {} in all\n", jnana_db::connection_report(profile), jnana_db::fmt::duration(*took));
+                (text, rows, profile.engine)
+            }
+            _ => return,
+        };
+        text.push_str("\nStages:");
+        for row in rows {
+            text.push('\n');
+            text.push_str(&log::step_line(row, engine));
         }
+        cx.write_to_clipboard(ClipboardItem::new_string(text));
+        self.copied_at = Some(Instant::now());
+        cx.notify();
     }
 
     pub(crate) fn copy_connection_string(&mut self, cx: &mut Context<Self>) {

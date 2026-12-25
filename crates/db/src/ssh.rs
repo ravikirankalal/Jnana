@@ -18,7 +18,38 @@ use tokio::net::TcpListener;
 use super::{SshAuth, SshHop, SshTunnel};
 
 /// Limit for reaching and signing in to one hop.
-const HOP_TIMEOUT: Duration = Duration::from_secs(15);
+pub(crate) const HOP_TIMEOUT: Duration = Duration::from_secs(15);
+
+/// A hop's failure in a few words, read from what this module (or, for the
+/// first host, the system) said about it.
+pub fn ssh_reason(message: &str) -> &'static str {
+    let has = |words: &str| message.contains(words);
+    if has("known_hosts line") {
+        "Host key changed"
+    } else if has("refused the password") {
+        "Password refused"
+    } else if has("refused the key") || has("refused every key") {
+        "Key refused"
+    } else if has("needs its passphrase") {
+        "Key needs a passphrase"
+    } else if has("use the key") {
+        "Key can’t be read"
+    } else if has("SSH agent") {
+        "SSH agent can’t be used"
+    } else if has("did not answer within") || has("No answer within") || (has("could not reach") && has(" within ")) {
+        "No answer"
+    } else if has("Nothing answers") || has("Connection refused") {
+        "Nothing listening"
+    } else if has("There is no host") || has("lookup") {
+        "No such host"
+    } else if has("could not reach") {
+        "Not reachable"
+    } else if has("handshake") {
+        "Handshake failed"
+    } else {
+        "Failed"
+    }
+}
 
 /// The result of one hop of [`test_tunnel`]: the hops in order, then the
 /// forward to the database when a target was given.
@@ -463,6 +494,37 @@ mod tests {
             let err = open(&ssh, ("127.0.0.1", closed), |_, _, _| {}).await.err().expect("forward fails");
             assert_eq!(err.0, 2);
         });
+    }
+
+    /// What the steps of a connect say of a hop that refuses.
+    #[test]
+    fn a_refused_hop_is_said_by_its_reason() {
+        let (seen, short, message) = crate::runtime().block_on(async {
+            let (jump, bastion) = (ssh_server().await, ssh_server().await);
+            let mut p = crate::ConnectionProfile::new(crate::Engine::Postgres);
+            let mut ssh = SshTunnel::new("127.0.0.1", "me");
+            ssh.port = bastion;
+            ssh.auth = SshAuth::Password;
+            ssh.secret = "nope".into();
+            ssh.jumps.push(hop(jump, "pw"));
+            p.ssh = Some(ssh);
+            let seen = Arc::new(Mutex::new(Vec::new()));
+            let sink = seen.clone();
+            let error = crate::Connection::connect_staged(p, crate::ActivityLog::default(), move |s, st| sink.lock().push((s, st)))
+                .await
+                .err()
+                .expect("the second hop refuses");
+            let seen = seen.lock().clone();
+            (seen, error.short(), error.message)
+        });
+        assert_eq!(short, "Password refused");
+        assert!(!message.contains("nope"));
+        let failed = seen.iter().find_map(|(s, st)| match st {
+            crate::StageState::Failed { detail, .. } => Some((s.label(crate::Engine::Postgres), detail.clone())),
+            _ => None,
+        });
+        let (label, detail) = failed.expect("a failed step");
+        assert!(label.starts_with("SSH me@127.0.0.1:") && detail == "Password refused", "{label} {detail}");
     }
 
     #[test]

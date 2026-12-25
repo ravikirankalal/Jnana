@@ -7,12 +7,16 @@ use std::time::{Duration, Instant};
 
 use tokio::net::TcpStream;
 
-use super::{ConnectionProfile, Engine, OracleConnectBy, ServerInfo, TlsMode, tls::CertInfo};
+use super::{ConnectionProfile, Engine, OracleConnectBy, ServerInfo, SshTunnel, TlsMode, tls::CertInfo};
 
 /// Limit for reaching the host (TCP connect).
 pub const REACH_TIMEOUT: Duration = Duration::from_secs(5);
 /// Limit for signing in and opening the database.
 pub const SIGN_IN_TIMEOUT: Duration = Duration::from_secs(30);
+/// Limit for the TLS step.
+const TLS_TIMEOUT: Duration = Duration::from_secs(15);
+/// A name lookup that took this long is said beside the Reach step.
+const SLOW_LOOKUP: Duration = Duration::from_secs(1);
 
 /// Where a backend connects: the database's own host and port (kept for
 /// TLS), and the local end of an SSH tunnel to dial instead, if any.
@@ -66,8 +70,8 @@ pub enum Stage {
     /// TCP to the first host: the database, or the first SSH hop.
     Reach { host: String, port: u16 },
     /// SSH hop `hop` (0-based; jumps first, then the tunnel host), and last
-    /// the forward from the tunnel host to the database.
-    Tunnel { hop: usize, label: String },
+    /// (`forward`) the forward from the tunnel host to the database.
+    Tunnel { hop: usize, label: String, forward: bool },
     Tls,
     SignIn { user: String },
     /// Select the database (or service). `target` is empty for "no database".
@@ -80,12 +84,33 @@ impl Stage {
     pub fn label(&self, engine: Engine) -> String {
         match self {
             Stage::Reach { host, port } => format!("Reach {}", host_port(host, *port)),
+            Stage::Tunnel { label, forward: true, .. } => format!("Tunnel to {label}"),
             Stage::Tunnel { label, .. } => format!("SSH {label}"),
             Stage::Tls => "TLS".into(),
             Stage::SignIn { user } => format!("Sign in as {user}"),
             Stage::Open { target } if target.is_empty() => "Open the server".into(),
             Stage::Open { target } if engine.selects_database() => format!("Select {target}"),
             Stage::Open { target } => format!("Open {target}"),
+        }
+    }
+
+    /// The tunnel's steps to `host:port`: every SSH host, then the forward.
+    pub fn tunnel_steps(ssh: &SshTunnel, host: &str, port: u16) -> Vec<Stage> {
+        let mut steps: Vec<Stage> =
+            ssh.hops().iter().enumerate().map(|(hop, h)| Stage::Tunnel { hop, label: h.label(), forward: false }).collect();
+        steps.push(Stage::Tunnel { hop: steps.len(), label: host_port(host, port), forward: true });
+        steps
+    }
+
+    /// How long Jnana waits for this step before giving up on it (`None`: it
+    /// has no limit of its own).
+    pub fn limit(&self) -> Option<Duration> {
+        match self {
+            Stage::Reach { .. } => Some(REACH_TIMEOUT),
+            Stage::Tunnel { .. } => Some(super::ssh::HOP_TIMEOUT),
+            Stage::Tls => Some(TLS_TIMEOUT),
+            Stage::SignIn { .. } => Some(SIGN_IN_TIMEOUT),
+            Stage::Open { .. } => None,
         }
     }
 }
@@ -95,11 +120,15 @@ impl Stage {
 pub enum StageState {
     Running,
     /// `detail`: "Verified", "Encrypted", "Not encrypted", "PostgreSQL 16.4"…
+    /// `elapsed` is zero for a step that could not be timed by itself (the
+    /// sign-in that happened in the same call as a failed open).
     Done { elapsed: Duration, detail: String },
-    /// `detail` is short ("No answer", "Password rejected"); the
+    /// `detail` is short ("No answer", "Password refused"); the
     /// [`ConnectError`] has the rest.
     Failed { elapsed: Duration, detail: String },
-    /// Not needed (TLS off) or not reached after a failure.
+    /// Not part of this connection: TLS is off.
+    Off,
+    /// Not reached after a failure.
     Skipped,
 }
 
@@ -181,42 +210,59 @@ impl ConnectError {
         e.downcast_ref::<ConnectError>()
     }
 
-    /// The short failure note for the checklist row.
+    /// The short failure note for the step.
     pub fn short(&self) -> &'static str {
         match self.kind {
+            ConnectErrorKind::Unreachable if self.title.starts_with(NO_HOST) => "No such host",
             ConnectErrorKind::Unreachable => "No answer",
             ConnectErrorKind::PortClosed { .. } => "Nothing listening",
             ConnectErrorKind::TlsRequired => "Encryption required",
             ConnectErrorKind::TlsUnavailable => "Not offered",
             ConnectErrorKind::TlsVerify => "Certificate not trusted",
-            ConnectErrorKind::AuthFailed => "Password rejected",
+            ConnectErrorKind::AuthFailed => "Password refused",
             ConnectErrorKind::UnknownDatabase => "Not found",
-            ConnectErrorKind::TunnelFailed { .. } => "Failed",
+            ConnectErrorKind::TunnelFailed { .. } => super::ssh::ssh_reason(&self.message),
             ConnectErrorKind::Timeout => "Timed out",
             ConnectErrorKind::Other => "Failed",
         }
     }
 
+    /// The error with the profile's secrets taken out of its words, should a
+    /// server or a library have echoed one.
+    pub fn without_secrets(mut self, p: &ConnectionProfile) -> Self {
+        for words in [&mut self.title, &mut self.hint, &mut self.message] {
+            *words = without_secrets(words, p);
+        }
+        self
+    }
+
     /// "Copy details": the connection (no password), stage and messages.
     pub fn details(&self, p: &ConnectionProfile) -> String {
-        let mut out = format!(
-            "Jnana {}\nConnection: {} ({})\nTarget: {}\nUser: {}\nTLS: {}\n",
-            env!("CARGO_PKG_VERSION"),
-            p.display_name(),
-            p.engine.label(),
-            p.target(),
-            p.user,
-            p.tls_mode.label()
-        );
-        if let Some(ssh) = &p.ssh {
-            out.push_str(&format!("SSH: {}\n", ssh.hops().iter().map(|h| h.label()).collect::<Vec<_>>().join(" → ")));
-        }
-        out.push_str(&format!("Failed at: {}\n{}\n{}\n", self.stage.label(p.engine), self.title, self.hint));
-        if !self.message.is_empty() {
-            out.push_str(&format!("Server said: {}\n", redact(&self.message, &p.password)));
+        let mut out = connection_report(p);
+        let e = self.clone().without_secrets(p);
+        out.push_str(&format!("Failed at: {}\n{}\n{}\n", e.stage.label(p.engine), e.title, e.hint));
+        if !e.message.is_empty() {
+            out.push_str(&format!("Server said: {}\n", e.message));
         }
         out
     }
+}
+
+/// The head of "Copy details": what was connected to, with no secret.
+pub fn connection_report(p: &ConnectionProfile) -> String {
+    let mut out = format!(
+        "Jnana {}\nConnection: {} ({})\nTarget: {}\nUser: {}\nTLS: {}\n",
+        env!("CARGO_PKG_VERSION"),
+        p.display_name(),
+        p.engine.label(),
+        p.target(),
+        p.user,
+        p.tls_mode.label()
+    );
+    if let Some(ssh) = &p.ssh {
+        out.push_str(&format!("SSH: {}\n", ssh.hops().iter().map(|h| h.label()).collect::<Vec<_>>().join(" → ")));
+    }
+    out
 }
 
 /// `message` without the operating system's error number: "Connection
@@ -239,10 +285,40 @@ pub(crate) fn plain_os_error(message: &str) -> String {
     out
 }
 
-/// The message with the password removed, should a library echo it.
-fn redact(message: &str, password: &str) -> String {
-    if password.len() >= 3 { message.replace(password, "••••") } else { message.to_string() }
+/// `message` with the password and every SSH secret replaced by dots. A secret
+/// of one or two characters is replaced only where it stands alone, so the
+/// rest of the words survive.
+pub fn without_secrets(message: &str, p: &ConnectionProfile) -> String {
+    let mut secrets = vec![p.password.clone()];
+    if let Some(ssh) = &p.ssh {
+        secrets.extend(ssh.hops().into_iter().map(|h| h.secret));
+    }
+    // Longest first, so one secret inside another leaves no tail.
+    secrets.sort_by_key(|s| std::cmp::Reverse(s.len()));
+    let mut out = message.to_string();
+    for secret in secrets.iter().filter(|s| !s.is_empty()) {
+        out = if secret.chars().count() >= 3 { out.replace(secret.as_str(), "••••") } else { replace_alone(&out, secret) };
+    }
+    out
 }
+
+fn replace_alone(message: &str, secret: &str) -> String {
+    let (mut out, mut done) = (String::with_capacity(message.len()), 0);
+    for (at, found) in message.match_indices(secret) {
+        let before = message[..at].chars().next_back();
+        let after = message[at + found.len()..].chars().next();
+        if !before.is_some_and(char::is_alphanumeric) && !after.is_some_and(char::is_alphanumeric) {
+            out.push_str(&message[done..at]);
+            out.push_str("••••");
+            done = at + found.len();
+        }
+    }
+    out.push_str(&message[done..]);
+    out
+}
+
+/// How the title of a name that doesn't resolve starts.
+const NO_HOST: &str = "There is no host named";
 
 /// What reaching the server established: shared by every lane and
 /// session of a connection.
@@ -334,14 +410,22 @@ async fn suggest_port(host: &str, port: u16, engine: Engine) -> Option<u16> {
     futures::future::join_all(tries).await.into_iter().flatten().next()
 }
 
-/// TCP to `host:port`, classified on failure.
-async fn reach(host: &str, port: u16, engine: Option<Engine>) -> Result<TcpStream, (ConnectErrorKind, String, String, String)> {
+/// Looks `addr` up and connects to it; the time the lookup alone took.
+async fn look_up_and_connect(addr: String) -> std::io::Result<(TcpStream, Duration)> {
+    let started = Instant::now();
+    let found: Vec<SocketAddr> = tokio::net::lookup_host(addr).await?.collect();
+    let looked = started.elapsed();
+    Ok((TcpStream::connect(&found[..]).await?, looked))
+}
+
+/// TCP to `host:port`, classified on failure; the name lookup's own time.
+async fn reach(host: &str, port: u16, engine: Option<Engine>) -> Result<(TcpStream, Duration), (ConnectErrorKind, String, String, String)> {
     let addr = host_port(host, port);
     let shown = addr.clone();
-    match tokio::time::timeout(REACH_TIMEOUT, TcpStream::connect(addr)).await {
-        Ok(Ok(s)) => {
+    match tokio::time::timeout(REACH_TIMEOUT, look_up_and_connect(addr)).await {
+        Ok(Ok((s, looked))) => {
             let _ = s.set_nodelay(true);
-            Ok(s)
+            Ok((s, looked))
         }
         Err(_) => Err((
             ConnectErrorKind::Unreachable,
@@ -366,7 +450,7 @@ async fn reach(host: &str, port: u16, engine: Option<Engine>) -> Result<TcpStrea
         Ok(Err(e)) => {
             let msg = e.to_string();
             let unknown_host = msg.contains("lookup") || msg.contains("resolve") || msg.contains("Name or service") || msg.contains("nodename");
-            let title = if unknown_host { format!("There is no host named {host}.") } else { format!("Can’t reach {shown}.") };
+            let title = if unknown_host { format!("{NO_HOST} {host}.") } else { format!("Can’t reach {shown}.") };
             let hint = if unknown_host {
                 "Check the spelling, or whether the name only resolves on the VPN.".to_string()
             } else {
@@ -461,7 +545,15 @@ pub(crate) fn classify(p: &ConnectionProfile, msg: &str) -> ConnectError {
 
 /// Runs the Reach, Tunnel and TLS stages. A failure reports the later
 /// stages (Sign in, Open) as skipped. `progress` sees each stage start and end.
+/// No secret is left in the error.
 pub(crate) async fn establish_transport(
+    profile: &ConnectionProfile,
+    progress: &(dyn Fn(Stage, StageState) + Send + Sync),
+) -> Result<Transport, ConnectError> {
+    transport(profile, progress).await.map_err(|e| e.without_secrets(profile))
+}
+
+async fn transport(
     profile: &ConnectionProfile,
     progress: &(dyn Fn(Stage, StageState) + Send + Sync),
 ) -> Result<Transport, ConnectError> {
@@ -490,10 +582,10 @@ pub(crate) async fn establish_transport(
             progress(stage.clone(), StageState::Running);
             let t = Instant::now();
             match reach(&p.host, p.port, Some(p.engine)).await {
-                Ok(s) => {
+                Ok((s, looked)) => {
                     reach_elapsed = t.elapsed();
                     reached = Some(s);
-                    progress(stage, StageState::Done { elapsed: reach_elapsed, detail: ms(reach_elapsed) });
+                    progress(stage, StageState::Done { elapsed: reach_elapsed, detail: looked_up(looked) });
                 }
                 Err((kind, title, hint, msg)) => {
                     let e = ConnectError::new(stage.clone(), kind, title, hint, msg);
@@ -510,11 +602,12 @@ pub(crate) async fn establish_transport(
             let stage = Stage::Reach { host: first.host.clone(), port: first.port };
             progress(stage.clone(), StageState::Running);
             let t = Instant::now();
+            let steps = Stage::tunnel_steps(ssh, &p.host, p.port);
             match reach(&first.host, first.port, None).await {
-                Ok(s) => {
+                Ok((s, looked)) => {
                     reach_elapsed = t.elapsed();
                     drop(s);
-                    progress(stage, StageState::Done { elapsed: reach_elapsed, detail: ms(reach_elapsed) });
+                    progress(stage, StageState::Done { elapsed: reach_elapsed, detail: looked_up(looked) });
                 }
                 Err((kind, title, _, msg)) => {
                     let kind = match kind {
@@ -523,26 +616,28 @@ pub(crate) async fn establish_transport(
                     };
                     let e = ConnectError::new(stage.clone(), kind, title, "Check the SSH host and port, and whether you’re on the VPN.", msg);
                     fail(stage, t, &e);
+                    for step in steps {
+                        progress(step, StageState::Skipped);
+                    }
                     skip_rest(true);
                     return Err(e);
                 }
             }
-            let labels: Vec<String> = hops.iter().map(|h| h.label()).chain([host_port(&p.host, p.port)]).collect();
-            if let Some(l) = labels.first() {
-                progress(Stage::Tunnel { hop: 0, label: l.clone() }, StageState::Running);
+            if let Some(first) = steps.first() {
+                progress(first.clone(), StageState::Running);
             }
             let last_ok = std::sync::Mutex::new(Instant::now());
-            let opened = super::ssh::open(ssh, (&p.host, p.port), |i, label, r| {
+            let opened = super::ssh::open(ssh, (&p.host, p.port), |i, _, r| {
                 let mut since = last_ok.lock().unwrap();
-                let stage = Stage::Tunnel { hop: i, label: label.to_string() };
+                let Some(stage) = steps.get(i).cloned() else { return };
                 match r {
                     Ok(d) => {
-                        progress(stage, StageState::Done { elapsed: d, detail: ms(d) });
-                        if let Some(next) = labels.get(i + 1) {
-                            progress(Stage::Tunnel { hop: i + 1, label: next.clone() }, StageState::Running);
+                        progress(stage, StageState::Done { elapsed: d, detail: String::new() });
+                        if let Some(next) = steps.get(i + 1) {
+                            progress(next.clone(), StageState::Running);
                         }
                     }
-                    Err(_) => progress(stage, StageState::Failed { elapsed: since.elapsed(), detail: "Failed".into() }),
+                    Err(why) => progress(stage, StageState::Failed { elapsed: since.elapsed(), detail: super::ssh::ssh_reason(why).into() }),
                 }
                 *since = Instant::now();
             })
@@ -553,10 +648,8 @@ pub(crate) async fn establish_transport(
                     tunnel = Some(t);
                 }
                 Err((hop, msg)) => {
-                    let host = labels.get(hop).cloned().unwrap_or_default();
-                    let host = host.rsplit_once('@').map(|(_, h)| h.to_string()).unwrap_or(host);
-                    let host = host.rsplit_once(':').map(|(h, _)| h.to_string()).unwrap_or(host);
-                    let is_forward = hop + 1 == labels.len();
+                    let host = hops.get(hop).map(|h| h.host.clone()).unwrap_or_default();
+                    let is_forward = hop == hops.len();
                     let title = if is_forward {
                         format!("The tunnel can’t reach {}.", host_port(&p.host, p.port))
                     } else {
@@ -567,12 +660,13 @@ pub(crate) async fn establish_transport(
                     } else {
                         "Check the SSH host and your key."
                     };
-                    for (i, l) in labels.iter().enumerate().skip(hop + 1) {
-                        progress(Stage::Tunnel { hop: i, label: l.clone() }, StageState::Skipped);
+                    for step in steps.iter().skip(hop + 1) {
+                        progress(step.clone(), StageState::Skipped);
                     }
                     skip_rest(true);
+                    let failed = steps.get(hop).cloned().unwrap_or(Stage::Tls);
                     return Err(ConnectError::new(
-                        Stage::Tunnel { hop, label: labels.get(hop).cloned().unwrap_or_default() },
+                        failed,
                         ConnectErrorKind::TunnelFailed { hop },
                         title,
                         hint,
@@ -588,7 +682,7 @@ pub(crate) async fn establish_transport(
     let mut cert = None;
     if tls_off {
         drop(reached.take());
-        progress(Stage::Tls, StageState::Skipped);
+        progress(Stage::Tls, StageState::Off);
     } else {
         progress(Stage::Tls, StageState::Running);
         let t = Instant::now();
@@ -600,9 +694,9 @@ pub(crate) async fn establish_transport(
             };
             super::tls::probe(stream, &p, &endpoint.host).await
         };
-        let outcome = match tokio::time::timeout(Duration::from_secs(15), probe).await {
+        let outcome = match tokio::time::timeout(TLS_TIMEOUT, probe).await {
             Ok(r) => r,
-            Err(_) => Err("The TLS step did not finish within 15 s.".into()),
+            Err(_) => Err(format!("The TLS step did not finish within {} s.", TLS_TIMEOUT.as_secs())),
         };
         let e = match outcome {
             Ok(super::tls::Probe::Secured(c)) => {
@@ -647,8 +741,17 @@ pub(crate) async fn establish_transport(
 
 /// Opens one user session on `t`: the Sign in and Open stages (sign in,
 /// select the database, run the session setup and its checks), logged with
-/// `label`.
+/// `label`. No secret is left in the error.
 pub(crate) async fn open_session(
+    t: &Dial,
+    tracer: &super::Tracer,
+    label: &str,
+    progress: &(dyn Fn(Stage, StageState) + Send + Sync),
+) -> Result<(super::SessionBackend, ServerInfo), ConnectError> {
+    session(t, tracer, label, progress).await.map_err(|e| e.without_secrets(&t.resolved))
+}
+
+async fn session(
     t: &Dial,
     tracer: &super::Tracer,
     label: &str,
@@ -676,7 +779,8 @@ pub(crate) async fn open_session(
                     progress(open_stage.clone(), StageState::Skipped);
                 }
                 Stage::Open { .. } => {
-                    progress(sign_in_stage.clone(), StageState::Done { elapsed: t.elapsed(), detail: String::new() });
+                    // One call signed in and opened: its time is Open's alone.
+                    progress(sign_in_stage.clone(), StageState::Done { elapsed: Duration::ZERO, detail: String::new() });
                     fail(e.stage.clone(), t, &e);
                 }
                 other => {
@@ -721,8 +825,9 @@ pub(crate) async fn open_session(
     Ok((backend, info))
 }
 
-fn ms(d: Duration) -> String {
-    format!("{} ms", d.as_millis().max(1))
+/// What the Reach step says of the name lookup: nothing unless it was slow.
+fn looked_up(took: Duration) -> String {
+    if took < SLOW_LOOKUP { String::new() } else { format!("looking up the name took {}", super::fmt::duration(took)) }
 }
 
 /// A database the "pick database" step offers.
@@ -787,7 +892,7 @@ mod tests {
         let e = classify(&p, "FATAL 28P01: password authentication failed for user \"jnana\"");
         assert_eq!((e.kind.clone(), e.stage.clone()), (ConnectErrorKind::AuthFailed, Stage::SignIn { user: "jnana".into() }));
         assert_eq!(e.title, "Rejected for user jnana.");
-        assert_eq!(e.short(), "Password rejected");
+        assert_eq!(e.short(), "Password refused");
         let e = classify(&p, "FATAL 3D000: database \"shopp\" does not exist");
         assert_eq!(e.kind, ConnectErrorKind::UnknownDatabase);
         assert!(matches!(e.stage, Stage::Open { .. }));
@@ -828,6 +933,53 @@ mod tests {
         let e = classify(&p, "FATAL: password hunter22 rejected");
         let d = e.details(&p);
         assert!(!d.contains("hunter22") && d.contains("Failed at: Sign in as jnana"), "{d}");
+        // A short password goes where it stands alone, not out of every word.
+        let mut p = pg();
+        p.password = "an".into();
+        assert_eq!(without_secrets("an answer: 'an' was refused", &p), "•••• answer: '••••' was refused");
+    }
+
+    /// Runs a connect against this computer and keeps what each step reported.
+    async fn staged(p: ConnectionProfile) -> (Vec<(Stage, StageState)>, ConnectError) {
+        let seen = std::sync::Arc::new(std::sync::Mutex::new(Vec::new()));
+        let sink = seen.clone();
+        let error = crate::Connection::connect_staged(p, crate::ActivityLog::default(), move |s, st| sink.lock().unwrap().push((s, st)))
+            .await
+            .err()
+            .expect("nothing there answers as a server");
+        let seen = seen.lock().unwrap().clone();
+        (seen, error)
+    }
+
+    #[test]
+    fn tls_off_is_said_apart_from_not_reached() {
+        let (seen, _) = crate::runtime().block_on(async {
+            // Answers, then hangs up: reached, and sign-in fails.
+            let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+            let mut p = pg();
+            p.host = "127.0.0.1".into();
+            p.port = listener.local_addr().unwrap().port();
+            p.tls_mode = TlsMode::Off;
+            tokio::spawn(async move { while listener.accept().await.is_ok() {} });
+            staged(p).await
+        });
+        assert!(seen.iter().any(|(s, st)| *s == Stage::Tls && *st == StageState::Off), "{seen:?}");
+    }
+
+    #[test]
+    fn an_ssh_host_that_is_not_there_has_its_reason_and_the_rest_is_skipped() {
+        let closed = std::net::TcpListener::bind("127.0.0.1:0").unwrap().local_addr().unwrap().port();
+        let mut p = pg();
+        let mut ssh = SshTunnel::new("127.0.0.1", "me");
+        ssh.port = closed;
+        p.ssh = Some(ssh);
+        let steps = Stage::tunnel_steps(p.ssh.as_ref().unwrap(), "localhost", p.port);
+        assert_eq!(steps[1].label(Engine::Postgres), "Tunnel to localhost:5432");
+        let (seen, error) = crate::runtime().block_on(staged(p));
+        assert_eq!(error.short(), "Nothing listening");
+        for step in steps.iter().chain([&Stage::Tls]) {
+            assert!(seen.iter().any(|(s, st)| s == step && *st == StageState::Skipped), "{step:?}: {seen:?}");
+        }
     }
 
     #[test]

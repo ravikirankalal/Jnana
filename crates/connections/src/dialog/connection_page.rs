@@ -1,11 +1,13 @@
 //! Page 1 of the connection dialog, Connection (board `connection-form`): the
 //! Address line; the server, the sign-in and what Jnana keeps about it, in
-//! order of importance; and the result band on the footer. It fits the
-//! smallest window without scrolling.
+//! order of importance; and the result band on the footer. While a connection
+//! is tried, and after, its steps stand where the last two groups and the band
+//! are. It fits the smallest window without scrolling.
 //!
 //! Not here: the dialog's header, footer, page list and other pages
-//! (`render.rs`), what a change does to the form (`super`), the words and
-//! decisions (`logic.rs`), or the local scan's list (`find_local.rs`).
+//! (`render.rs`), the steps of a connection (`log.rs`), what a change does to
+//! the form (`super`), the words and decisions (`logic.rs`), or the local
+//! scan's list (`find_local.rs`).
 
 use gpui_kit::base::TestSupportExt as _;
 use gpui_kit::component::{
@@ -15,7 +17,6 @@ use gpui_kit::component::{
     input::{Input, InputState},
     menu::{DropdownMenu as _, PopupMenuItem},
     select::Select,
-    spinner::Spinner,
     switch::Switch,
     v_flex,
 };
@@ -29,7 +30,7 @@ use jnana_ui::{AppIcon, engine_icon, engine_mark_label};
 
 use super::logic::{self, ErrorPlace};
 use super::style::cv;
-use super::{Attempt, ConnectionDialog, Focus, Kind, Origin, RowState};
+use super::{ConnectionDialog, Focus, Kind, Origin};
 
 /// The board's columns: the port, the database, the colour button. The group
 /// takes what the colour leaves of the two, so it starts where the port does.
@@ -70,10 +71,10 @@ fn text_box(state: &Entity<InputState>, id: &'static str, label: &str, wrong: Op
 }
 
 /// The band's content and how it is said.
-struct Said {
-    element: AnyElement,
-    words: String,
-    tone: Option<Tone>,
+pub(super) struct Said {
+    pub(super) element: AnyElement,
+    pub(super) words: String,
+    pub(super) tone: Option<Tone>,
 }
 
 impl ConnectionDialog {
@@ -94,9 +95,15 @@ impl ConnectionDialog {
         let body = body
             .child(self.render_address(cx))
             .child(self.render_server(cx))
-            .child(self.render_sign_in(cx))
-            .child(self.render_kept(cx));
-        v_flex().id("form").test_support().flex_1().min_w_0().h_full().child(body).child(self.render_band(cx)).into_any_element()
+            .child(self.render_sign_in(cx));
+        let form = v_flex().id("form").test_support().flex_1().min_w_0().h_full();
+        if self.log_shown() {
+            // The fields that connect stay where they are; the steps take the
+            // rest, from where Name stood to the footer.
+            return form.child(body.flex_none()).child(div().flex_none().h(cv(14.))).child(self.render_log(cx)).into_any_element();
+        }
+        let body = body.child(self.render_kept(cx));
+        form.child(body).child(self.render_band(cx)).into_any_element()
     }
 
     fn is_tns(&self) -> bool {
@@ -396,8 +403,8 @@ impl ConnectionDialog {
             .into_any_element()
     }
 
-    /// One thing on the footer, by importance: an error, the connect under
-    /// way, a test's result, "Already saved as …", a found connection's
+    /// One thing on the footer, by importance: a problem with the fields, a
+    /// try whose steps are hidden, "Already saved as …", a found connection's
     /// sign-in, the Production line, where the form was filled from.
     fn render_band(&mut self, cx: &mut Context<Self>) -> AnyElement {
         let said = self.band_content(cx);
@@ -413,8 +420,7 @@ impl ConnectionDialog {
 
     fn band_content(&mut self, cx: &mut Context<Self>) -> Option<Said> {
         self.band_error(cx)
-            .or_else(|| self.band_running(cx))
-            .or_else(|| self.band_tested(cx))
+            .or_else(|| self.band_hidden(cx))
             .or_else(|| self.band_twin(cx))
             .or_else(|| self.band_found(cx))
             .or_else(|| self.band_quiet(cx))
@@ -422,54 +428,10 @@ impl ConnectionDialog {
 
     fn band_error(&mut self, cx: &mut Context<Self>) -> Option<Said> {
         let wrap = |note: ErrorNote, words: String| Said { element: div().w_full().min_w_0().child(note).into_any_element(), words, tone: Some(Tone::Danger) };
-        if let Some(copy) = self.attempt.error().cloned() {
-            let copied = self.copied_at.is_some_and(|t| t.elapsed() < std::time::Duration::from_secs(2));
-            let mut note = ErrorNote::new("result", copy.title.clone()).body(copy.body.clone()).clamped();
-            if let Some((fix, text)) = copy.fix.clone() {
-                note = note.fix(text, cx.listener(move |this, _, window, cx| this.apply_fix(fix, window, cx)));
-            }
-            note = note.quiet_action(if copied { "Copied" } else { "Copy details" }, cx.listener(|this, _, _, cx| this.copy_details_and_flash(cx)));
-            return Some(wrap(note, format!("{} {}", copy.title, copy.body)));
-        }
         let problem = self.address_error.clone().or_else(|| self.problems(cx).into_iter().next().map(|p| p.long))?;
         let after = if matches!(self.kind, Kind::Edit { .. }) { "Saving keeps it; connecting will fail until it’s fixed." } else { "" };
         let words = format!("{problem} {after}");
         Some(wrap(ErrorNote::new("result", problem).body(after).clamped(), words))
-    }
-
-    fn band_running(&self, cx: &mut Context<Self>) -> Option<Said> {
-        let Attempt::Running { rows, .. } = &self.attempt else { return None };
-        let theme = cx.theme().clone();
-        let row = rows.iter().find(|r| r.state == Some(RowState::Running)).or_else(|| rows.iter().rfind(|r| r.state.is_some())).or(rows.first());
-        let words = row.map_or_else(|| "Connecting".to_string(), |r| r.stage.label(self.profile.engine));
-        let element = h_flex()
-            .w_full()
-            .gap_3()
-            .items_center()
-            .child(Spinner::new().xsmall().color(theme.primary))
-            .child(div().id("running-stage").test_support().flex_1().min_w_0().truncate().child(words.clone()))
-            .child(Button::new("stop").ghost().small().label("Stop").on_click(cx.listener(|this, _, _, cx| this.cancel_connect(cx))))
-            .into_any_element();
-        Some(Said { element, words: format!("Connecting: {words}"), tone: None })
-    }
-
-    fn band_tested(&self, cx: &mut Context<Self>) -> Option<Said> {
-        let Attempt::Tested { server, took, .. } = &self.attempt else { return None };
-        if server.is_empty() {
-            return None;
-        }
-        let _ = cx;
-        let element = h_flex()
-            .id("tested")
-            .test_support()
-            .gap_3()
-            .items_center()
-            .child(StatusDot::new(Tone::Success))
-            .child(div().font_weight(FontWeight::MEDIUM).child("Connected"))
-            .child(Caption::new("tested-server", server.clone()))
-            .child(Caption::new("tested-took", took.clone()))
-            .into_any_element();
-        Some(Said { element, words: format!("Connected to {server} in {took}"), tone: Some(Tone::Success) })
     }
 
     /// "Already saved as …": New offers to open it or save a second copy;

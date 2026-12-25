@@ -409,7 +409,12 @@ mistake a SQL client allows, so the bar spends its colour only there.
   That page (board `connection-form`) holds everything needed to connect and to
   recognise a connection, without scrolling, ordered by importance: the Address
   line, engine, host, port, database, user, password, then environment,
-  read-only, name, group, colour; results and errors in one band on the footer.
+  read-only, name, group, colour; one band on the footer. From the start of a
+  Test or Connect, and after it, a log of the connection's steps (`StepLog`)
+  stands where name, environment, group, colour and the band are: each step with
+  its time, the failed one with its reason, the server's words and one fix; the
+  failed step's page is marked in the list. Hidden, or once a field changes,
+  the fields are back.
 - **Production** carries the word "Production" in the danger colour on its tab, and while
   it is in front a 2 px danger rule runs across the whole window under the title
   bar — the one bold element. **Staging** carries a warning tag. Development and

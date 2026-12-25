@@ -3,7 +3,8 @@
 //! Connections, and Where to start.
 //!
 //! Not here: page 1, Connection, and its result band (`connection_page.rs`),
-//! or what an action does (`super`).
+//! the steps of a connection or a tunnel test (`log.rs`), or what an action
+//! does (`super`).
 
 use gpui_kit::component::{
     ActiveTheme as _, Icon, IconName, Sizable as _, Theme, WindowExt as _, h_flex,
@@ -23,11 +24,10 @@ use gpui_kit::{
 use jnana_db::{Engine, Environment, TlsMode};
 
 use super::logic::{self, Page, SectionKey};
-use super::style::{BODY_HEIGHT, NAV_WIDTH, cv, faint, hint, label, panel, segmented, segmented_fit, success_tint};
+use super::log::tunnel_log;
+use super::style::{BODY_HEIGHT, NAV_WIDTH, cv, hint, label, panel, segmented, segmented_fit, success_tint};
 use super::{CONTEXT, ConnectionDialog, Kind, Loading, SshKind, Step};
-use super::RowState;
 use gpui_kit::base::TestSupportExt as _;
-use crate::core_api::Fix;
 use jnana_ui::system::{Band, Caption, IconButton, ListRow, MenuRow, StatusDot};
 use jnana_ui::{AppIcon, FormField, SettingGroup, SettingRow, Tone};
 
@@ -161,8 +161,9 @@ pub(crate) fn footer(view: &Entity<ConnectionDialog>, _: &mut Window, cx: &mut A
         Button::new(id).primary().label(text).on_click(move |_, window, cx| v.update(cx, |this, cx| action(this, window, cx)))
     };
     // Phase 15d: the saved connection this form already describes; a
-    // problem or a connect in progress speaks first.
-    let twin = if running || !this.problems(cx).is_empty() { None } else { this.twin(cx) };
+    // problem, a failed try or a connect in progress speaks first.
+    let twin = if running || this.attempt.error().is_some() || !this.problems(cx).is_empty() { None } else { this.twin(cx) };
+    let connecting = matches!(this.attempt, super::Attempt::Running { test_only: false, .. });
     let test = |disabled: bool| {
         let v = view.clone();
         Button::new("test-only")
@@ -222,10 +223,11 @@ pub(crate) fn footer(view: &Entity<ConnectionDialog>, _: &mut Window, cx: &mut A
             let mut buttons = vec![cancel.into_any_element(), test(running)];
             // New whose form is already saved: the band's Open takes Connect's
             // place (canvas Dialog.dc.html, variant new). Test stays: it saves
-            // nothing.
-            if !(matches!(this.kind, Kind::New) && twin.is_some()) {
+            // nothing. With a test's steps in the band's place, Connect stays,
+            // and brings the line back.
+            if !(matches!(this.kind, Kind::New) && twin.is_some() && !this.log_shown()) {
                 buttons.push(
-                    primary("connect", if running { "Connecting…".into() } else { "Connect".into() }, |this, window, cx| this.connect(false, window, cx))
+                    primary("connect", if connecting { "Connecting…".into() } else { "Connect".into() }, |this, window, cx| this.connect(false, window, cx))
                         .disabled(running)
                         .into_any_element(),
                 );
@@ -330,10 +332,6 @@ impl ConnectionDialog {
                 out.push(Problem { page: Page::Ssh, short: short.into(), long: format!("SSH tunnel: {}.", short.to_lowercase()) });
             }
         }
-        if let Some(copy) = self.attempt.error() {
-            let page = if copy.fix.as_ref().is_some_and(|(f, _)| matches!(f, Fix::EditSsh)) { Page::Ssh } else { Page::Connection };
-            out.push(Problem { page, short: copy.title.clone(), long: copy.title.clone() });
-        }
         out
     }
 
@@ -349,6 +347,8 @@ impl ConnectionDialog {
             _ => Vec::new(),
         };
         let problems = self.problems(cx);
+        // The page the last try's failed step belongs to is marked.
+        let failed = self.attempt.error().map(|copy| copy.page);
         let clickable = self.step == Step::Form;
         v_flex()
             .id("pages")
@@ -369,22 +369,20 @@ impl ConnectionDialog {
                 // The Address line says what Connection holds: only its marks
                 // are here. The others are in ink when they hold something and
                 // muted at their defaults.
+                let failed = failed == Some(page);
+                let failed_dot = |row: ListRow| row.tone(Tone::Danger).trailing(StatusDot::new(Tone::Danger).label("Failed").id(dot.clone()));
+                let changed_dot = |row: ListRow| row.when(changed.contains(&page), |r| r.trailing(StatusDot::accent().label("Changed").id(dot.clone())));
                 let row = if page == Page::Connection {
-                    if problem.is_some() || self.address_error.is_some() {
-                        row.tone(Tone::Danger).trailing(StatusDot::new(Tone::Danger).label("Failed").id(dot))
-                    } else {
-                        row.when(changed.contains(&page), |r| r.trailing(StatusDot::accent().label("Changed").id(dot)))
-                    }
+                    if failed || problem.is_some() || self.address_error.is_some() { failed_dot(row) } else { changed_dot(row) }
                 } else {
                     let summary = problem.map_or_else(|| logic::page_summary(page, &p, &agents), |x| x.short.clone());
-                    let tone = match (problem, logic::page_holds(page, &p)) {
-                        (Some(_), _) => Tone::Danger,
-                        (None, true) => Tone::Normal,
-                        (None, false) => Tone::Muted,
+                    let tone = match (problem.is_some() || failed, logic::page_holds(page, &p)) {
+                        (true, _) => Tone::Danger,
+                        (false, true) => Tone::Normal,
+                        (false, false) => Tone::Muted,
                     };
-                    row.tone(tone)
-                        .summary(tone, summary)
-                        .when(changed.contains(&page), |r| r.trailing(StatusDot::accent().label("Changed").id(dot)))
+                    let row = row.tone(tone).summary(tone, summary);
+                    if failed { failed_dot(row) } else { changed_dot(row) }
                 };
                 row.when(clickable, |r| r.on_click(cx.listener(move |this, _, _, cx| this.show_page(page, cx))))
             }))
@@ -435,44 +433,6 @@ impl ConnectionDialog {
             .child(page_heading(page.title(engine), intro, &theme))
             .child(content)
             .into_any_element()
-    }
-
-    fn render_checklist(&self, rows: &[super::Row], theme: &Theme) -> impl IntoElement + use<> {
-        let engine = self.profile.engine;
-        panel(theme).id("checklist").test_support().gap(cv(2.)).px_3().py_2().children(rows.iter().enumerate().map(|(ix, row)| {
-            let (icon, label_color, detail, detail_color, busy): (AnyElement, _, String, _, bool) = match &row.state {
-                None => (wait_dot(theme), theme.muted_foreground, String::new(), theme.muted_foreground, false),
-                Some(RowState::Running) => (Spinner::new().xsmall().color(theme.primary).into_any_element(), theme.foreground, String::new(), theme.muted_foreground, true),
-                Some(RowState::Done(d)) => (
-                    Icon::new(IconName::Check).xsmall().text_color(theme.success).into_any_element(),
-                    theme.foreground,
-                    d.clone(),
-                    theme.muted_foreground,
-                    false,
-                ),
-                Some(RowState::Failed(d)) => (
-                    Icon::new(IconName::Close).xsmall().text_color(theme.danger).into_any_element(),
-                    theme.danger,
-                    d.clone(),
-                    theme.danger,
-                    false,
-                ),
-                Some(RowState::Skipped) => (wait_dot(theme), theme.muted_foreground, String::new(), theme.muted_foreground, false),
-            };
-            h_flex()
-                .id(("check-row", ix))
-                .h(cv(26.))
-                .gap(cv(10.))
-                .child(div().size(cv(14.)).flex_none().flex().items_center().justify_center().child(icon))
-                .child(
-                    div()
-                        .text_color(label_color)
-                        .when(busy, |d| d.font_weight(FontWeight::MEDIUM))
-                        .child(row.stage.label(engine)),
-                )
-                .child(div().flex_1())
-                .child(div().text_xs().text_color(detail_color).child(detail))
-        }))
     }
 
     fn render_section_body(&mut self, key: SectionKey, cx: &mut Context<Self>) -> AnyElement {
@@ -556,7 +516,7 @@ impl ConnectionDialog {
                             }))
                             .into_any_element()
                     };
-                    let route = self.render_route(&theme, cx);
+                    let route = self.render_route(cx);
                     body = body
                         .child(
                             h_flex()
@@ -908,25 +868,11 @@ impl ConnectionDialog {
         }
     }
 
-    fn render_route(&self, theme: &Theme, cx: &mut Context<Self>) -> impl IntoElement + use<> {
+    fn render_route(&self, cx: &mut Context<Self>) -> impl IntoElement + use<> {
         let testing = matches!(self.tunnel_test, Loading::Busy);
-        let rows: Vec<AnyElement> = match &self.tunnel_test {
-            Loading::Ready(results) => results
-                .iter()
-                .enumerate()
-                .map(|(ix, r)| {
-                    hop_mark_row(
-                        ix,
-                        if r.ok { "✓" } else { "✕" },
-                        if r.ok { theme.success } else { theme.danger },
-                        r.label.clone(),
-                        r.ms.map(|ms| format!("{ms} ms")).or(r.error.clone()).unwrap_or_default(),
-                        theme,
-                    )
-                    .into_any_element()
-                })
-                .collect(),
-            _ => Vec::new(),
+        let steps = match &self.tunnel_test {
+            Loading::Ready(results) => Some(tunnel_log(results)),
+            _ => None,
         };
         v_flex()
             .gap(cv(6.))
@@ -940,7 +886,7 @@ impl ConnectionDialog {
                         .on_click(cx.listener(|this, _, _, cx| this.test_tunnel(cx))),
                 ),
             )
-            .children(rows)
+            .children(steps)
     }
 
     fn render_pick(&mut self, cx: &mut Context<Self>) -> impl IntoElement + use<> {
@@ -988,7 +934,7 @@ impl ConnectionDialog {
         });
         let many = matches!(&self.databases, Loading::Ready(l) if l.len() > 12) || matches!(&self.schemas, Loading::Ready(l) if l.len() > 12);
         let name = self.profile.display_name();
-        let checklist = self.attempt.rows().map(|rows| self.render_checklist(rows, &theme));
+        let steps = self.render_steps("pick-steps", cx);
         v_flex()
             .id("pick")
             .flex_1()
@@ -1010,7 +956,7 @@ impl ConnectionDialog {
             })
             .child(h_flex().gap(cv(18.)).items_start().children(db_list).children(schema_list))
             .child(Caption::new("switch-later-note", "You can switch later from the path bar."))
-            .children(checklist)
+            .children(steps)
     }
 }
 
@@ -1018,10 +964,6 @@ impl ConnectionDialog {
 /// cell holds it (a FormField takes no style of its own).
 fn share(field: FormField) -> gpui_kit::Div {
     div().flex_1().min_w_0().child(field)
-}
-
-fn wait_dot(theme: &Theme) -> AnyElement {
-    div().size(cv(8.)).rounded_full().border_1().border_color(faint(theme)).into_any_element()
 }
 
 fn hop_row(ix: usize, label: String, theme: &Theme) -> gpui_kit::Stateful<gpui_kit::Div> {
@@ -1037,20 +979,4 @@ fn hop_row(ix: usize, label: String, theme: &Theme) -> gpui_kit::Stateful<gpui_k
         .border_color(theme.border)
         .child(div().text_xs().font_family(theme.mono_font_family.clone()).text_color(theme.muted_foreground).child((ix + 1).to_string()))
         .child(div().flex_1().font_family(theme.mono_font_family.clone()).child(label))
-}
-
-fn hop_mark_row(ix: usize, mark: &'static str, color: gpui_kit::Hsla, name: String, note: String, theme: &Theme) -> impl IntoElement + use<> {
-    h_flex()
-        .id(("route-row", ix))
-        .gap(cv(10.))
-        .h(cv(30.))
-        .pl(cv(10.))
-        .pr_1()
-        .rounded(theme.radius)
-        .bg(theme.background)
-        .border_1()
-        .border_color(theme.border)
-        .child(div().w(cv(14.)).flex_none().text_xs().text_color(color).child(mark))
-        .child(div().flex_1().font_family(theme.mono_font_family.clone()).child(name))
-        .child(div().text_xs().text_color(theme.muted_foreground).child(note))
 }

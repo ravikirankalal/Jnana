@@ -1,10 +1,11 @@
 //! Headless UI tests of the connection dialog: New opening on its page, the
-//! Address line, the result band, the environment, focus, the smallest
-//! window, names for a screen reader, the engine switch, Edit, Duplicate and
-//! the other pages. No test reaches a server.
+//! Address line, the result band, a connection's steps, the environment,
+//! focus, the smallest window, names for a screen reader, the engine switch,
+//! Edit, Duplicate and the other pages. No test reaches a server.
 
 use std::path::PathBuf;
 use std::sync::OnceLock;
+use std::time::{Duration, Instant};
 
 use gpui_kit::component::WindowExt as _;
 use gpui_kit::test::TestWindowExt as _;
@@ -14,9 +15,10 @@ use gpui_kit::{
 };
 use jnana_db::{ConnectionProfile, Engine, Environment, ReconnectMode, SshTunnel, TlsMode};
 
+use super::logic::{LogFix, Page};
 use super::{Attempt, ConnectionDialog, Kind, Mode, Origin, Row, RowState, Section, Step, open_for_test};
 use crate::{ConnectionRegistry, ProfileStore};
-use crate::core_api::{ConnectError, ConnectErrorKind, Fix, Stage};
+use crate::core_api::{ConnectError, ConnectErrorKind, Fix, Stage, StageState};
 
 struct Blank;
 
@@ -147,7 +149,7 @@ fn fail(cx: &mut TestAppContext, window: AnyWindowHandle, view: &Entity<Connecti
     act(cx, window, |_, cx| {
         view.update(cx, |d, cx| {
             let rows = crate::core_api::stages(&profile).into_iter().map(|stage| Row { stage, state: None }).collect();
-            d.attempt = Attempt::Running { rows, test_only: false };
+            d.attempt = Attempt::Running { rows, test_only: false, started: Instant::now() };
             let error = ConnectError { stage, kind, title: title.into(), hint: "What to do.".into(), message: "verbatim".into(), fix: None };
             d.finish_connect(profile.clone(), Err(error), std::time::Duration::from_secs(5), cx);
         })
@@ -310,7 +312,7 @@ fn a_fixs_retry_of_a_test_stays_a_test(cx: &mut TestAppContext) {
     act(cx, window, |window, cx| {
         view.update(cx, |d, cx| {
             let rows = crate::core_api::stages(&profile).into_iter().map(|stage| Row { stage, state: None }).collect();
-            d.attempt = Attempt::Running { rows, test_only: true };
+            d.attempt = Attempt::Running { rows, test_only: true, started: Instant::now() };
             let error = ConnectError {
                 stage: Stage::Reach { host: "127.0.0.1".into(), port: 5432 },
                 kind: ConnectErrorKind::PortClosed { suggest_port: Some(1) },
@@ -320,7 +322,7 @@ fn a_fixs_retry_of_a_test_stays_a_test(cx: &mut TestAppContext) {
                 fix: Some(Fix::UsePort(1)),
             };
             d.finish_connect(profile.clone(), Err(error), std::time::Duration::from_secs(1), cx);
-            d.apply_fix(Fix::UsePort(1), window, cx);
+            d.apply_fix(LogFix::Core(Fix::UsePort(1)), window, cx);
             assert!(matches!(d.attempt, Attempt::Running { test_only: true, .. }), "still a test");
             d.cancel_connect(cx);
         })
@@ -370,51 +372,257 @@ fn a_string_from_the_start_view_fills_the_form_and_leaves_the_password(cx: &mut 
     });
 }
 
-// 3. The band.
+// 3. The steps of a connection.
 
-#[gpui_kit::test]
-fn the_band_says_the_stage_then_the_result(cx: &mut TestAppContext) {
+/// New with a server and a sign-in typed.
+fn filled(cx: &mut TestAppContext) -> (AnyWindowHandle, Entity<ConnectionDialog>) {
     let (window, view) = open(cx, Mode::New);
+    type_in(cx, window, &view, |d| &d.inputs.host, "db.example.com");
+    type_in(cx, window, &view, |d| &d.inputs.user, "app");
+    type_in(cx, window, &view, |d| &d.inputs.database, "shop");
+    (window, view)
+}
+
+/// A test under way whose first steps came to `reported`, in the order of the
+/// planned steps.
+fn under_way(cx: &mut TestAppContext, window: AnyWindowHandle, view: &Entity<ConnectionDialog>, reported: Vec<StageState>) -> ConnectionProfile {
+    let profile = collected(cx, view);
+    let planned = crate::core_api::stages(&profile);
     act(cx, window, |_, cx| {
         view.update(cx, |d, cx| {
-            let rows = vec![Row { stage: Stage::Tls, state: Some(RowState::Running) }];
-            d.attempt = Attempt::Running { rows, test_only: true };
+            let rows = planned.iter().cloned().map(|stage| Row { stage, state: None }).collect();
+            d.attempt = Attempt::Running { rows, test_only: true, started: Instant::now() };
+            for (stage, state) in planned.iter().cloned().zip(reported) {
+                d.on_stage(stage, state, cx);
+            }
             cx.notify();
         })
     });
-    look(cx, window, |window, _| {
-        assert!(window.try_find("running-stage").is_some() && window.try_find("stop").is_some());
-        assert!(window.find("result-band").label().is_some_and(|l| l.starts_with("Connecting")));
-    });
-    act(cx, window, |window, cx| window.click("stop", cx));
-    assert!(view.read_with(cx, |d, _| matches!(d.attempt, Attempt::Idle)));
-    act(cx, window, |_, cx| {
+    profile
+}
+
+/// [`under_way`], then the step at `at` fails as `kind`.
+fn failed_at(
+    cx: &mut TestAppContext,
+    window: AnyWindowHandle,
+    view: &Entity<ConnectionDialog>,
+    before: Vec<StageState>,
+    at: usize,
+    kind: ConnectErrorKind,
+    message: &str,
+) {
+    let fix = match &kind {
+        ConnectErrorKind::TlsRequired => Some(Fix::EnableTls),
+        ConnectErrorKind::TunnelFailed { .. } => Some(Fix::EditSsh),
+        _ => None,
+    };
+    let profile = under_way(cx, window, view, before);
+    let stage = crate::core_api::stages(&profile)[at].clone();
+    let error = ConnectError { stage, kind, title: "It failed.".into(), hint: "What to do.".into(), message: message.into(), fix };
+    act(cx, window, |_, cx| view.update(cx, |d, cx| d.finish_connect(profile.clone(), Err(error), Duration::from_millis(52), cx)));
+}
+
+fn done(ms: u64, detail: &str) -> StageState {
+    StageState::Done { elapsed: Duration::from_millis(ms), detail: detail.into() }
+}
+
+fn line(cx: &mut TestAppContext, window: AnyWindowHandle, id: &'static str) -> Option<String> {
+    look(cx, window, |window, _| window.try_find(id).and_then(|e| e.label().map(str::to_string)))
+}
+
+fn copied(cx: &mut TestAppContext, window: AnyWindowHandle) -> String {
+    act(cx, window, |window, cx| window.click("copy-details", cx));
+    cx.update(|cx| cx.read_from_clipboard().and_then(|c| c.text())).expect("copied")
+}
+
+/// Takes the failed step's fix; what it starts is stopped at once, so no
+/// test waits on a server.
+fn take_fix(cx: &mut TestAppContext, window: AnyWindowHandle, view: &Entity<ConnectionDialog>) {
+    act(cx, window, |window, cx| {
         view.update(cx, |d, cx| {
-            d.attempt = Attempt::Tested { rows: Vec::new(), server: "PostgreSQL 17.2".into(), took: "14 ms".into() };
-            cx.notify();
+            let fix = d.attempt.error().and_then(|copy| copy.fix.as_ref()).expect("a fix").0;
+            d.apply_fix(fix, window, cx);
+            assert!(matches!(d.attempt, Attempt::Running { test_only: true, .. }), "a test is tried again as a test");
+            d.cancel_connect(cx);
         })
-    });
-    look(cx, window, |window, _| {
-        assert!(window.try_find("tested").is_some());
-        assert_eq!(window.find("result-band").label(), Some("Connected to PostgreSQL 17.2 in 14 ms"));
     });
 }
 
 #[gpui_kit::test]
-fn unreachable_keeps_the_details_offers_save_and_copies_every_stage(cx: &mut TestAppContext) {
+fn a_test_under_way_shows_its_steps_where_name_and_group_stand(cx: &mut TestAppContext) {
+    let (window, view) = filled(cx);
+    let host = look(cx, window, |window, _| window.find("host").bounds());
+    under_way(cx, window, &view, vec![done(12, ""), done(9, "Verified"), StageState::Running]);
+    look(cx, window, |window, _| {
+        assert_eq!(window.find("host").bounds(), host, "what is being tried stays where it was");
+        assert!(window.try_find("name").is_none() && window.try_find("group").is_none() && window.try_find("result-band").is_none());
+        assert!(window.try_find("password").is_some() && window.try_find("stop").is_some());
+        assert_eq!(window.find("connection-log").label(), Some("Testing: Sign in as app"));
+    });
+    assert_eq!(line(cx, window, "steps-0").as_deref(), Some("Reach db.example.com:5432, done, 12.0 ms"));
+    assert_eq!(line(cx, window, "steps-1").as_deref(), Some("TLS, done, Encrypted, certificate checked, 9.00 ms"));
+    assert_eq!(line(cx, window, "steps-3").as_deref(), Some("Open shop, waiting"));
+    // A step that takes long says when Jnana gives up on it.
+    act(cx, window, |_, cx| {
+        view.update(cx, |d, cx| {
+            let Attempt::Running { rows, .. } = &mut d.attempt else { panic!("under way") };
+            rows[2].state = Some(RowState::Running(Instant::now() - Duration::from_secs(6)));
+            cx.notify();
+        })
+    });
+    assert_eq!(
+        line(cx, window, "steps-2").as_deref(),
+        Some("Sign in as app, under way, nothing back yet, Jnana stops waiting at 30 s, 6 s")
+    );
+    act(cx, window, |window, cx| window.click("stop", cx));
+    assert!(view.read_with(cx, |d, _| matches!(d.attempt, Attempt::Idle)));
+    look(cx, window, |window, _| assert!(window.try_find("name").is_some() && window.try_find("connection-log").is_none()));
+}
+
+#[gpui_kit::test]
+fn a_connected_test_keeps_its_steps_until_hidden_or_edited(cx: &mut TestAppContext) {
+    let (window, view) = filled(cx);
+    let profile = under_way(cx, window, &view, vec![done(12, ""), StageState::Off, done(14, ""), done(7, "PostgreSQL 17.2")]);
+    act(cx, window, |_, cx| {
+        view.update(cx, |d, cx| {
+            let Attempt::Running { rows, .. } = &d.attempt else { panic!("under way") };
+            let rows = rows.clone();
+            d.attempt = Attempt::Tested { rows, server: "PostgreSQL 17.2".into(), took: Duration::from_millis(42), profile: profile.clone() };
+            cx.notify();
+        })
+    });
+    assert_eq!(line(cx, window, "connection-log").as_deref(), Some("Connected to PostgreSQL 17.2 in 42.0 ms"));
+    assert_eq!(line(cx, window, "steps-1").as_deref(), Some("TLS, left out, Off, so not encrypted"));
+    let text = copied(cx, window);
+    for said in ["Connected: PostgreSQL 17.2, 42.0 ms in all", "TLS: off, so not encrypted", "Sign in as app: done, 14.0 ms", "Open shop: done, 7.00 ms, PostgreSQL 17.2"] {
+        assert!(text.contains(said), "{said} in {text}");
+    }
+    act(cx, window, |window, cx| window.click("hide-steps", cx));
+    look(cx, window, |window, _| {
+        assert!(window.try_find("name").is_some() && window.try_find("connection-log").is_none());
+        assert_eq!(window.find("result-band").label(), Some("Connected to PostgreSQL 17.2 in 42.0 ms"));
+    });
+    act(cx, window, |window, cx| window.click("show-steps", cx));
+    assert!(line(cx, window, "steps-0").is_some(), "the same steps again");
+    typed(cx, window, &view, |d| &d.inputs.host, "db2.example.com");
+    look(cx, window, |window, _| assert!(window.try_find("connection-log").is_none() && window.try_find("name").is_some()));
+}
+
+#[gpui_kit::test]
+fn a_server_that_does_not_answer_is_tried_again_and_copies_every_step(cx: &mut TestAppContext) {
+    let (window, view) = filled(cx);
+    failed_at(cx, window, &view, vec![StageState::Failed { elapsed: Duration::from_secs(5), detail: "No answer".into() }], 0, ConnectErrorKind::Unreachable, "No answer within 5 s.");
+    assert_eq!(line(cx, window, "steps-0").as_deref(), Some("Reach db.example.com:5432, failed, No answer, 5.00 s"));
+    assert!(line(cx, window, "steps-not-tried").is_some_and(|l| l == "Not tried: TLS, Sign in as app, Open shop"));
+    look(cx, window, |window, _| {
+        assert!(window.try_find("steps-0-fix").is_some(), "Try again");
+        assert!(window.try_find("steps-0-said").is_none(), "Jnana's own words are not quoted as a server's");
+        assert!(window.find("host").label().is_some_and(|l| l.contains("wrong")), "the field says it, not by colour alone");
+        assert!(window.try_find("page-connection-dot").is_some());
+        assert!(window.try_find("save-without-connecting").is_some());
+    });
+    let text = copied(cx, window);
+    for said in ["Stages:", "Failed after 52.0 ms", "Reach db.example.com:5432: failed: No answer, 5.00 s", "Open shop: not tried"] {
+        assert!(text.contains(said), "{said} in {text}");
+    }
+    take_fix(cx, window, &view);
+}
+
+#[gpui_kit::test]
+fn a_server_that_wants_tls_marks_the_tls_page_and_offers_it(cx: &mut TestAppContext) {
+    let (window, view) = filled(cx);
+    failed_at(cx, window, &view, vec![done(12, "")], 1, ConnectErrorKind::TlsRequired, "FATAL: no pg_hba.conf entry, no encryption");
+    assert_eq!(line(cx, window, "steps-1").as_deref(), Some("TLS, failed, Encryption required"));
+    look(cx, window, |window, _| {
+        assert!(window.try_find("steps-1-fix").is_some() && window.try_find("steps-1-said").is_some());
+        assert!(window.try_find("page-tls-dot").is_some() && window.try_find("page-connection-dot").is_none());
+    });
+}
+
+#[gpui_kit::test]
+fn a_refused_password_marks_its_field_offers_no_button_and_is_never_copied(cx: &mut TestAppContext) {
+    let (window, view) = filled(cx);
+    type_in(cx, window, &view, |d| &d.inputs.password, "hunter22");
+    let message = "FATAL: password hunter22 rejected for app";
+    failed_at(cx, window, &view, vec![done(12, ""), done(9, "Encrypted")], 2, ConnectErrorKind::AuthFailed, message);
+    assert_eq!(line(cx, window, "steps-2").as_deref(), Some("Sign in as app, failed, Password refused"));
+    look(cx, window, |window, _| {
+        assert!(window.try_find("steps-2-fix").is_none());
+        assert!(window.find("password").label().is_some_and(|l| l.contains("wrong")));
+        assert!(window.find("connection-log").label().is_some_and(|l| !l.contains("hunter22")));
+    });
+    view.read_with(cx, |d, _| {
+        let said = d.attempt.error().and_then(|c| c.said.clone()).expect("the server's words").1;
+        assert!(!said.contains("hunter22") && said.contains("••••"), "{said}");
+    });
+    let text = copied(cx, window);
+    assert!(!text.contains("hunter22"), "{text}");
+}
+
+#[gpui_kit::test]
+fn a_missing_database_can_be_left_empty(cx: &mut TestAppContext) {
+    let (window, view) = filled(cx);
+    let signed_in = StageState::Done { elapsed: Duration::ZERO, detail: String::new() };
+    failed_at(cx, window, &view, vec![done(12, ""), StageState::Off, signed_in], 3, ConnectErrorKind::UnknownDatabase, "FATAL: database \"shop\" does not exist");
+    assert_eq!(line(cx, window, "steps-2").as_deref(), Some("Sign in as app, done"), "its time is said once, at Open");
+    assert_eq!(line(cx, window, "steps-3").as_deref(), Some("Open shop, failed, Not found"));
+    look(cx, window, |window, _| assert!(window.try_find("steps-3-fix").is_some()));
+    take_fix(cx, window, &view);
+    assert_eq!(value(cx, &view, |d| &d.inputs.database), "");
+}
+
+/// Through two SSH hosts: every step is listed before anything answers, a
+/// refused key says which host, and all seven fit the smallest window.
+#[gpui_kit::test]
+fn the_ssh_steps_are_listed_from_the_start_and_fit_the_smallest_window(cx: &mut TestAppContext) {
+    let window = setup_sized(cx, 880., 560.);
+    let mut p = ConnectionProfile::new(Engine::Postgres);
+    p.name = "Behind two".into();
+    p.host = "db.internal".into();
+    p.user = "app".into();
+    p.database = "shop".into();
+    let mut ssh = SshTunnel::new("bastion.example.com", "app");
+    ssh.jumps.push(jnana_db::SshHop { host: "jump.example.com".into(), port: 22, user: "app".into(), auth: jnana_db::SshAuth::Agent, secret: String::new() });
+    p.ssh = Some(ssh);
+    store(cx, &p);
+    let view = open_in(cx, window, Mode::Edit(p.id, None));
+    under_way(cx, window, &view, vec![done(18, ""), StageState::Running]);
+    let listed = [
+        "Reach jump.example.com:22",
+        "SSH app@jump.example.com:22",
+        "SSH app@bastion.example.com:22",
+        "Tunnel to db.internal:5432",
+        "TLS",
+        "Sign in as app",
+        "Open shop",
+    ];
+    for (id, step) in ["steps-0", "steps-1", "steps-2", "steps-3", "steps-4", "steps-5", "steps-6"].into_iter().zip(listed) {
+        assert!(line(cx, window, id).is_some_and(|l| l.starts_with(step)), "{step}");
+    }
+    look(cx, window, |window, _| {
+        let (last, footer) = (window.find("steps-6").bounds(), window.find("footer-status").bounds());
+        assert!(last.bottom() <= footer.top(), "{last:?} is above the footer {footer:?}");
+    });
+    failed_at(cx, window, &view, vec![done(18, ""), done(240, "")], 2, ConnectErrorKind::TunnelFailed { hop: 1 }, "bastion.example.com refused the key for app.");
+    assert_eq!(line(cx, window, "steps-2").as_deref(), Some("SSH app@bastion.example.com:22, failed, Key refused"));
+    look(cx, window, |window, _| assert!(window.try_find("page-ssh-dot").is_some()));
+    act(cx, window, |window, cx| window.click("steps-2-fix", cx));
+    view.read_with(cx, |d, _| {
+        assert_eq!(d.page, Page::Ssh);
+        assert!(matches!(d.attempt, Attempt::Failed { .. }), "opening the page changes nothing");
+    });
+}
+
+#[gpui_kit::test]
+fn unreachable_keeps_the_details_and_can_be_saved(cx: &mut TestAppContext) {
     let (window, view) = open(cx, Mode::New);
     type_in(cx, window, &view, |d| &d.inputs.host, "db.example.com");
     unreachable(cx, window, &view);
     let profile = collected(cx, &view);
     look(cx, window, |window, _| {
-        assert!(window.try_find("result-error").is_some(), "the error is in the band");
-        assert!(window.try_find("save-without-connecting").is_some());
-        assert!(window.find("host").label().is_some_and(|l| l.contains("wrong")), "the field says it, not by colour alone");
+        assert!(window.try_find("connection-log").is_some() && window.try_find("save-without-connecting").is_some());
         assert_eq!(window.find("host").value(), Some("db.example.com"), "details are kept");
     });
-    act(cx, window, |window, cx| window.click("result-action-0", cx));
-    let copied = cx.update(|cx| cx.read_from_clipboard().and_then(|c| c.text())).expect("copied");
-    assert!(copied.contains("Stages:") && copied.contains("Reach db.example.com:5432: failed"), "{copied}");
     act(cx, window, |window, cx| window.click("save-without-connecting", cx));
     let (name, status) = cx.update(|cx| {
         let c = ConnectionRegistry::global(cx).read(cx);
