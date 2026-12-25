@@ -34,7 +34,7 @@ use gpui_kit::{
 
 use crate::system::{
     AgentMark, BlockFrame, BlockHead, BlockLine, BlockOutcome, BlockTime, CappedLine, GridBox, MarkKind, NoRows, OnClick, OutputSurface, ResultBar, RowReveal,
-    ShowAllLine, StatementLines, StatementRow, Tone, WhoMark, YouMark,
+    ShowAllLine, StatementLines, StatementRow, Tone, UNIT_ROW, WhoMark, YouMark,
 };
 use crate::sql_hl::{self, Styles};
 
