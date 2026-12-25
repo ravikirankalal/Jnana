@@ -14,7 +14,8 @@
 //! and the buttons on a scrolled grid's edges for what waits past them
 //! (`EdgeJumps`, with its ticks made once in `EdgeTrack`); the bar over a
 //! grid being edited and the line under it
-//! while its transaction is open (`EditStrip`, `OpenLine`).
+//! while its transaction is open (`EditStrip`, `OpenLine`); and a dialog's
+//! title and text as a screen reader reads them (`DialogWords`).
 //!
 //! Not here: what a bar or panel shows (`rows/`, `agent/`), or a mark drawn
 //! on a control (`marks/`).
@@ -25,6 +26,7 @@ mod bottom_line;
 mod chip;
 mod commit_bar;
 mod confirm_popover;
+mod dialog_words;
 mod disclosure;
 mod docked_panel;
 mod edge_jumps;
@@ -48,6 +50,7 @@ pub use bottom_line::{BottomLine, Paging};
 pub use chip::Chip;
 pub use commit_bar::{CommitBar, RollbackClock};
 pub use confirm_popover::ConfirmPopover;
+pub use dialog_words::DialogWords;
 pub use disclosure::Disclosure;
 pub use docked_panel::{DOCKED_CONTEXT, DOCKED_DEFAULT, DOCKED_MIN, DockedPanel, DockedSplit, docked_split};
 pub use edge_jumps::{Edge, EdgeJumps, EdgeTrack};

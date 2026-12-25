@@ -39,7 +39,7 @@ impl QueryTab {
     }
 
     /// Runs file statements `numbers` (1-based, inclusive) in one run, as
-    /// Run file does for the whole file: it stops at the first statement
+    /// Run file does for the whole file: it pauses at each statement
     /// the gate asks about (see [`Self::confirming`]). Nothing when the
     /// range is empty or past the file.
     pub fn run_statements(&mut self, numbers: std::ops::RangeInclusive<usize>, window: &mut Window, cx: &mut Context<Self>) {
@@ -134,7 +134,8 @@ impl QueryTab {
     /// Whether the whole file is running: the path bar's "Run file" is
     /// "Cancel" meanwhile.
     pub fn is_running_file(&self) -> bool {
-        self.running.is_some() && self.run_kind == Some(RunKind::Script)
+        // A file run that asks goes to the server in parts.
+        self.running.is_some() && (self.run_kind == Some(RunKind::Script) || self.confirm_stop.is_some() || self.stmt_offset > 0)
     }
 
     /// How many statements the editor holds.
@@ -165,6 +166,7 @@ impl QueryTab {
         self.cancel_requests += 1;
         self.pending = None;
         if self.waiting.is_some() {
+            self.confirm_stop = None;
             self.end_wait(cx);
             return;
         }
@@ -176,8 +178,11 @@ impl QueryTab {
         if self.running.is_none() && std::mem::take(&mut self.append_outputs) {
             if let Some(stop) = self.confirm_stop.take() {
                 // What it would have run is listed as not run, as always.
-                self.push_not_run_after(stop.at, stop.rest, not_sent::Unsent::Stopped, cx);
+                let (from, count) = stop.unsent(false);
+                self.push_not_run_from(from, count, not_sent::Unsent::Stopped, cx);
             }
+            self.confirm_lease = None;
+            self.stmt_offset = 0;
             cx.emit(QueryTabEvent::RunningChanged);
             cx.notify();
             return;
@@ -188,7 +193,9 @@ impl QueryTab {
         }
         let Some(running) = self.running.as_mut() else {
             // No run: what may be going is a page of more rows.
-            self.results_ui.update(cx, |c, cx| c.stop_page(cx));
+            if let Some(said) = self.results_ui.update(cx, |c, cx| c.stop_page(&by, cx)) {
+                self.messages.push(Message::new(Tone::Info, said, None));
+            }
             return;
         };
         if running.cancelling {

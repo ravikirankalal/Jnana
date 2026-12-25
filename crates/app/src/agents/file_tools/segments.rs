@@ -10,7 +10,7 @@
 use std::time::{Duration, Instant};
 
 use gpui_kit::{AppContext as _, AsyncApp, Entity};
-use jnana_query::{QueryTab, TextFormat, Tone};
+use jnana_query::{CardSql, QueryTab, TextFormat, Tone};
 use serde_json::{Value, json};
 
 use super::RESULT_ROWS;
@@ -20,12 +20,16 @@ use crate::agents::errors::{AgentError, window_gone};
 use crate::agents::prompts::Registered;
 use crate::agents::tools::sleep;
 
+/// Why a part of a run the user allowed on a card was not sent.
+pub(super) const CARD_CHANGED: &str = "the file changed while the approval card waited, so it no longer holds what was allowed";
+
 /// Runs file statement `which` (or the whole script) and waits for it, as
-/// the tab shows it. `confirm`: the statement waits behind the tab's own
+/// the tab shows it. `card`: what the approval card showed, when one let the
+/// run go; the tab sends nothing once the file holds something else. `confirm`: the statement waits behind the tab's own
 /// confirmation; while it is open the window is blocked (the request says
 /// needs_user), and the user's answer is `asked`.
 #[allow(clippy::too_many_arguments)]
-async fn run_once(file: &Entity<QueryTab>, which: Which, reason: &str, confirm: Option<Registered>, wait: Duration, halted: &dyn Fn(&gpui_kit::App) -> Option<&'static str>, window: gpui_kit::AnyWindowHandle, cx: &mut AsyncApp) -> Result<FileRun, AgentError> {
+async fn run_once(file: &Entity<QueryTab>, which: Which, reason: &str, card: Option<&CardSql>, confirm: Option<Registered>, wait: Duration, halted: &dyn Fn(&gpui_kit::App) -> Option<&'static str>, window: gpui_kit::AnyWindowHandle, cx: &mut AsyncApp) -> Result<FileRun, AgentError> {
     // A run that starts and ends between two looks is still seen.
     let seen = std::rc::Rc::new(std::cell::Cell::new(false));
     let _seen = {
@@ -47,6 +51,7 @@ async fn run_once(file: &Entity<QueryTab>, which: Which, reason: &str, confirm: 
             file.update(cx, |f, cx| {
                 // History keeps the agent's reason with the run's name ("Why").
                 f.set_next_run_reason(Some(reason.to_string()));
+                f.hold_to_card(card.cloned());
                 match which.clone() {
                     Which::Script => f.run_script(window, cx),
                     Which::One(n) => f.run_statement_number(n, window, cx),
@@ -79,10 +84,13 @@ async fn run_once(file: &Entity<QueryTab>, which: Which, reason: &str, confirm: 
     // (query-owner: `cancel_by` drops it before anything else), so "began"
     // counts only a start seen after the last look that found it waiting.
     let (mut waited, mut began) = (false, false);
+    // It was seen at the server.
+    let mut was_busy = false;
     let timed_out = loop {
         sleep(cx, Duration::from_millis(100)).await;
         waiting = cx.update(|cx| file.read(cx).is_waiting_for_connection());
         let busy = cx.update(|cx| file.read(cx).is_running());
+        was_busy |= busy;
         if waiting {
             waited = true;
             seen.set(false);
@@ -141,10 +149,18 @@ async fn run_once(file: &Entity<QueryTab>, which: Which, reason: &str, confirm: 
         if !running && (started || begun.elapsed() > Duration::from_secs(2)) {
             break false;
         }
+        // The user closed the tab: nothing of this part starts any more.
+        if !running && cx.update(|cx| file.read(cx).left().is_some()) {
+            break false;
+        }
         if begun.elapsed() > wait {
             break true;
         }
     };
+    // Not sent: the tab's receipts are an earlier part's.
+    if cx.update(|cx| file.read(cx).off_card()) {
+        return Ok(FileRun { halted: Some(CARD_CHANGED), ..FileRun::default() });
+    }
     // Sent with the card's answer, no dialog: said as such, never "not
     // reached".
     if asked.is_none() && confirm.is_some() {
@@ -155,6 +171,11 @@ async fn run_once(file: &Entity<QueryTab>, which: Which, reason: &str, confirm: 
     }
     // Confirm commits held the agent's COMMIT: nothing after it is sent.
     let held = cx.update(|cx| file.read(cx).held_commit().cloned());
+    // The run stopped at a SQL*Plus command; when it came first nothing was
+    // sent, and the tab's receipts are an earlier run's.
+    let sqlplus = cx.update(|cx| file.read(cx).sqlplus_stop().cloned());
+    // The user closed the tab (or disconnected) while this part went on.
+    let left = cx.update(|cx| file.read(cx).left());
     Ok(cx.update(|cx| {
         let f = file.read(cx);
         let messages: Vec<Value> = f
@@ -176,7 +197,14 @@ async fn run_once(file: &Entity<QueryTab>, which: Which, reason: &str, confirm: 
             let n = rows.len().min(RESULT_ROWS);
             let shown = rows.only(&(0..n).collect::<Vec<_>>());
             let empty = (g.row_count() == 0).then(|| g.empty_text().title);
-            json!({ "rows": g.row_count(), "empty": empty, "tsv": shown.render(TextFormat::Tsv, &Default::default()), "truncated": g.row_count() > RESULT_ROWS || g.truncated() })
+            let mut out = json!({ "rows": g.row_count(), "empty": empty, "tsv": shown.render(TextFormat::Tsv, &Default::default()), "truncated": g.row_count() > RESULT_ROWS || g.truncated() });
+            if out["truncated"] == json!(true) {
+                out["more"] = json!(format!("Only {n} rows are here: export {{ file, statement, reason }} writes every row, or page with LIMIT/OFFSET."));
+            }
+            if shown.unshown() > 0 {
+                out["values_not_shown"] = json!(jnana_query::not_shown_note(shown.unshown()));
+            }
+            out
         };
         let result = f.shown_results().map(|grid| grid_json(&grid));
         let ran: Vec<Ran> = receipts
@@ -190,7 +218,14 @@ async fn run_once(file: &Entity<QueryTab>, which: Which, reason: &str, confirm: 
                 affected: r.affected,
                 error_text: r.error_text.clone(),
                 position: r.error.as_ref().and_then(|e| e.position),
-                result: r.grid.as_ref().map(grid_json),
+                // Every result set it returned (a CALL), not the first alone.
+                result: r.grid.as_ref().map(|first| {
+                    let mut v = grid_json(first);
+                    if !r.more.is_empty() {
+                        v["more_results"] = json!(r.more.iter().map(&grid_json).collect::<Vec<_>>());
+                    }
+                    v
+                }),
                 printed: printed_json(&r.output, &r.notices),
             })
             .collect();
@@ -205,19 +240,26 @@ async fn run_once(file: &Entity<QueryTab>, which: Which, reason: &str, confirm: 
         // the user stopped it (Esc). Nothing of it was sent, and nothing
         // after it may be (it would run behind the user's stop).
         let stopped_waiting = waited && !waiting && !began && !timed_out && error_text.is_none();
-        let none = declined || (timed_out && waiting) || stopped_waiting;
+        // Closed before this part began (it still waited for its
+        // connection): nothing of it was sent, and the tab shows an earlier
+        // run's receipts.
+        let left_waiting = left.is_some() && !was_busy && !began;
+        let none = declined || (timed_out && waiting) || stopped_waiting || left_waiting;
+        let unsent_command = sqlplus.as_ref().is_some_and(|s| s.first);
         FileRun {
             timed_out,
             waiting_for_connection: timed_out && waiting,
             stopped_waiting,
             halted: None,
-            ran: if none { Vec::new() } else { ran },
+            ran: if none || unsent_command { Vec::new() } else { ran },
             shown_ix,
-            result: if none { None } else { result },
+            result: if none || unsent_command { None } else { result },
             error_text: if none { None } else { error_text },
-            messages: if (timed_out && waiting) || stopped_waiting { Vec::new() } else { messages },
+            messages: if (timed_out && waiting) || stopped_waiting || left_waiting { Vec::new() } else { messages },
             asked,
             held,
+            sqlplus,
+            left,
             dialog: None,
             unsent: None,
             part_end: None,
@@ -272,6 +314,7 @@ pub(super) async fn run_segments(
     request: Option<String>,
     name: &str,
     reason: &str,
+    card: Option<&CardSql>,
     wait: Duration,
     halted: &dyn Fn(&gpui_kit::App) -> Option<&'static str>,
     window: gpui_kit::AnyWindowHandle,
@@ -301,7 +344,7 @@ pub(super) async fn run_segments(
             Which::One(n) | Which::Answered(n, _) => *n,
             Which::Range(_, b) => *b,
         };
-        let one = run_once(file, which, reason, confirm, wait, halted, window, cx).await?;
+        let one = run_once(file, which, reason, card, confirm, wait, halted, window, cx).await?;
         if one.halted.is_some() {
             // A stop came before this part: it and all after it stay here.
             all.halted = one.halted;
@@ -313,7 +356,7 @@ pub(super) async fn run_segments(
             // nothing after it is sent behind it (stopped below, like any
             // wait that ended).
             all.connecting = Some((start, end));
-        } else if one.timed_out {
+        } else if one.timed_out && one.left.is_none() {
             // This part goes on after wait_ms: what follows the slow
             // statement in it still runs (QA run 24).
             all.part_end = Some(end);
@@ -323,8 +366,11 @@ pub(super) async fn run_segments(
         }
         // Stopped while it waited for its connection: none of this part was
         // sent, so the list starts at its first, like a failure's.
-        let failed = (one.error_text.is_some() && !one.timed_out && one.held.is_none()) || one.stopped_waiting;
-        let stop = one.timed_out
+        // A tab the user closed sends nothing more, and what it hadn't is
+        // listed from this part's first.
+        let failed = (one.error_text.is_some() && !one.timed_out && one.held.is_none()) || one.stopped_waiting || one.left.is_some();
+        let stop = one.left.is_some()
+            || one.timed_out
             || one.stopped_waiting
             || one.error_text.is_some()
             || one.held.is_some()

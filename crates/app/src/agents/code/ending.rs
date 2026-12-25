@@ -145,16 +145,18 @@ fn record_only(by: StoppedBy) -> bool {
 /// runs or waits there ends too (Stop, a leave, a limit, a release), and a
 /// statement it cancels says who did (`by`).
 fn end_in_tabs(id: CodeRunId, cancel: bool, by: Option<StoppedBy>, cx: &mut App) {
-    let (terminals, files, session) = CodeRuns::global(cx)
+    let Some((terminals, files, agent)) = CodeRuns::global(cx)
         .read(cx)
         .get(id)
-        .map(|r| (r.terminals.iter().filter_map(|w| w.upgrade()).collect::<Vec<_>>(), r.files.iter().filter_map(|w| w.upgrade()).collect::<Vec<_>>(), r.session.clone()))
-        .unwrap_or_default();
+        .map(|r| (r.terminals.iter().filter_map(|w| w.upgrade()).collect::<Vec<_>>(), r.files.iter().filter_map(|w| w.upgrade()).collect::<Vec<_>>(), r.agent.clone()))
+    else {
+        return;
+    };
     let run = id.to_string();
     let window = cx.try_global::<CodeTarget>().map(|t| t.0);
     // Phase 23: who the statement it cuts off says stopped it. Nobody is
     // only a stored record's (never a live stop): nothing is cut off then.
-    let cancelled = cancelled_by(by, &session, cx);
+    let cancelled = cancelled_by(by, agent);
     debug_assert!(cancelled.is_some() || !cancel, "a live stop always has a stopper");
     let cancel = cancel && cancelled.is_some();
     let cancelled = cancelled.unwrap_or(jnana_db::CancelledBy::Jnana);
@@ -198,29 +200,17 @@ fn end_in_tabs(id: CodeRunId, cancel: bool, by: Option<StoppedBy>, cx: &mut App)
 /// Who stopped a statement a code run's end cut off (phase 23,
 /// `CancelledBy`): the user's Stop or Release is the user's; a limit or a
 /// quit is Jnana's; the agent's leaving, or an error in its own code
-/// (`None`), the agent's, by the name session `session` **registered**
-/// (kept after it left), never the program's.
+/// (`None`), the agent's, by the name the run began under (`agent`): a clean
+/// leave ends its session before the run is stopped, so the session can't be
+/// asked.
 /// `None` for a stored record's values only (`AgentLegacy`, `Unknown`):
 /// nobody is known to have stopped it, so nobody is named.
-fn cancelled_by(by: Option<StoppedBy>, session: &str, cx: &App) -> Option<jnana_db::CancelledBy> {
+fn cancelled_by(by: Option<StoppedBy>, agent: String) -> Option<jnana_db::CancelledBy> {
     Some(match by {
         Some(StoppedBy::User | StoppedBy::Released) => jnana_db::CancelledBy::User,
         Some(StoppedBy::Jnana | StoppedBy::Limit) => jnana_db::CancelledBy::Jnana,
         Some(StoppedBy::AgentLegacy | StoppedBy::Unknown) => return None,
-        Some(StoppedBy::AgentLeft | StoppedBy::AgentStopped) | None => {
-            let name = Hub::try_global(cx).and_then(|h| h.read(cx).sessions().get(session).and_then(|s| s.identity.name.clone()));
-            match name {
-                Some(name) => jnana_db::CancelledBy::Agent(name.into()),
-                // A session with no registered name can't start a run. Were
-                // it ever to, Jnana is what ends it: never the program's
-                // name, and never the user, who didn't ask.
-                None => {
-                    jnana_report::fault(jnana_report::Fault::CodeSessionUnnamed);
-                    debug_assert!(false, "a code run's session {session} has no registered name");
-                    jnana_db::CancelledBy::Jnana
-                }
-            }
-        }
+        Some(StoppedBy::AgentLeft | StoppedBy::AgentStopped) | None => jnana_db::CancelledBy::Agent(agent.into()),
     })
 }
 

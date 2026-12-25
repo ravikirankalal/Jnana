@@ -441,10 +441,18 @@ pub fn literal(engine: Engine, type_name: &str, value: Option<&str>) -> String {
 /// `column` and what it needs.
 pub fn check_value(column: &str, type_name: &str, value: &str) -> Result<(), String> {
     match ValueKind::from_type_name(type_name) {
-        ValueKind::Number if !is_number(value) => Err(format!("{column} needs a number")),
+        ValueKind::Number if !is_number(value) && !is_binary_float_value(type_name, value) => {
+            Err(format!("{column} needs a number"))
+        }
         ValueKind::Bool if parse_bool(value).is_none() => Err(format!("{column} needs true or false")),
         _ => Ok(()),
     }
+}
+
+/// Whether `value` is one an Oracle BINARY_FLOAT or BINARY_DOUBLE column
+/// holds, `Inf`, `-Inf` and `NaN` included.
+pub(crate) fn is_binary_float_value(type_name: &str, value: &str) -> bool {
+    matches!(type_name.to_ascii_uppercase().as_str(), "BINARY_FLOAT" | "BINARY_DOUBLE") && value.trim().parse::<f64>().is_ok()
 }
 
 /// `-12`, `3.5`, `.5`, `1e-3`: what every engine reads as a number.

@@ -14,17 +14,33 @@ use gpui_kit::{AppContext as _, AsyncApp};
 use serde_json::{Value, json};
 
 use super::answer::{file_transaction, run_file_answer};
+use super::left::{closed_before_the_run, say_left, tab_closed};
 use super::confirm::{FileApproval, NOT_ASKED, approve_file_writes, file_confirm_outcome, file_stopped, statement_json};
 use super::naming::{name_statements, names_json, names_landed};
-use super::segments::{plan_segments, run_segments};
+use super::segments::{CARD_CHANGED, plan_segments, run_segments};
 use super::settle::settle_when_ended;
 use super::unsent::{WAITING_OUTCOME, connecting_answer, list_unsent_in_tab, still_to_run, unsent_cause, unsent_json};
-use super::{LOOK, RUN_WAIT, begin_step, calm_strip, engine_of, file_connection_gone, finish, name_of, own_file, set_queries, show};
+use jnana_query::CardSql;
+
+use super::{LOOK, RUN_WAIT, begin_step, calm_strip, changed_by_user, changed_lines, engine_of, file_connection_gone, finish, name_of, own_file, saw_text, set_queries, show};
 use crate::agent_steps::{AgentState, AgentSteps};
 use crate::agents::access::AgentAccess;
 use crate::agents::errors::{Code, bad_args, busy, client_gone, err, window_gone};
-use crate::agents::tools::{Res, sleep, str_arg};
+use crate::agents::tools::{Res, last_ending, say_nothing_ended, sleep, str_arg, uncommitted_elsewhere};
 use crate::agents::{ClientId, Hub, Target};
+
+/// Says on `out` that the file no longer holds what the card showed (`shown`
+/// against `now`), so nothing (more: `ran_some`) was sent under that Allow.
+/// `always`: the user chose Always allow on the same card, which stands.
+fn say_card_changed(out: &mut Value, shown: &str, now: &str, ran_some: bool, always: bool) {
+    let sent = if ran_some { "nothing more was sent (not_run)" } else { "nothing ran" };
+    let stands = if always { " The user's Always allow stands; only this run didn't go." } else { "" };
+    out["message"] = json!(format!("The file changed while the approval card waited, so it no longer holds what the user allowed: {sent}. Read it with read_file, then call run_file again.{stands}"));
+    if let Some(mut changed) = changed_lines(shown, now) {
+        changed["message"] = json!("Changed after the card was raised.");
+        out["changed_under_card"] = changed;
+    }
+}
 
 /// Runs the file (or statement `statement`, 1-based) in its tab, like
 /// ⌘⇧↵; not on a read-only connection.
@@ -60,19 +76,15 @@ pub(super) async fn run_file(client: ClientId, args: &Value, t: &Target, cx: &mu
         Some((crate::agents::access::access_of(&profile), profile.engine))
     });
     let statement = args.get("statement").and_then(Value::as_u64).map(|n| n as usize);
-    // The file session's open transaction before the run, for what a
-    // ROLLBACK in it undid (explore-pg trace: it said "0 rows changed").
-    let open_before = cx.update(|cx| {
-        let key = file.read(cx).session_key(cx)?;
-        let registry = jnana_connections::ConnectionRegistry::global(cx).read(cx);
-        registry.txn(key).map(|t| ((!t.uncounted()).then(|| t.writes.len()), t.rows_changed))
-    });
     // The user's Always allow for these writes, said in the answer.
     let mut always_allowed: Option<(jnana_db::AllowKind, String)> = None;
     // Approved on the card: the writes' kind and the card's Always allow.
     let mut on_card: Option<(Option<jnana_db::AllowKind>, Option<String>)> = None;
     // The statements the card covered.
     let covered: Vec<Value>;
+    // The file as the card was raised for it, when the user's Allow lets
+    // this run go: nothing else is sent under that Allow.
+    let mut carded: Option<(String, CardSql)> = None;
     // A stop from here on keeps what is not yet sent.
     let ticket = cx.update(|cx| {
         let mut terminals = Hub::global(cx).read(cx).terminals(client);
@@ -105,9 +117,12 @@ pub(super) async fn run_file(client: ClientId, args: &Value, t: &Target, cx: &mu
             // Jnana's own questions (no WHERE, TRUNCATE, one that commits by
             // itself) never apply to an agent's statement: the one card
             // covers every write chosen, and the file runs to its end.
-            let writes: Vec<&str> = chosen.iter().filter(|s| asks(s)).map(|s| s.as_str()).collect();
+            // Nothing from a SQL*Plus command on is sent, so none of it is
+            // asked about.
+            let sent = |s: &str| engine != jnana_db::Engine::Oracle || jnana_db::console::sqlplus_command(s).is_none();
+            let writes: Vec<&str> = chosen.iter().take_while(|s| sent(s)).filter(|s| asks(s)).map(|s| s.as_str()).collect();
             // The statements the one card covers (the writes together).
-            covered = numbered.iter().filter(|(_, s)| asks(s)).map(|(n, s)| statement_json(*n, s, engine)).collect();
+            covered = numbered.iter().take_while(|(_, s)| sent(s)).filter(|(_, s)| asks(s)).map(|(n, s)| statement_json(*n, s, engine)).collect();
             if !writes.is_empty() {
                 let reason = str_arg(args, "reason").unwrap_or("").to_string();
                 match approve_file_writes(client, &file, &writes, engine, &reason, args, t, cx).await? {
@@ -117,13 +132,24 @@ pub(super) async fn run_file(client: ClientId, args: &Value, t: &Target, cx: &mu
                             .iter()
                             .map(|(n, s)| {
                                 let mut v = statement_json(*n, s, engine);
-                                v["why"] = json!(if asks(s) { "on the card the user answered" } else { "the card comes before anything in the file runs" });
+                                v["why"] = json!(match () {
+                                    // Withdrawn (its tab closed, a stop): the
+                                    // user answered nothing.
+                                    _ if reply["status"] == "cancelled" => "the approval card was cancelled, so nothing ran",
+                                    _ if asks(s) => "on the card the user answered",
+                                    _ => "the card comes before anything in the file runs",
+                                });
                                 v
                             })
                             .collect();
-                        return Ok(file_stopped(client, args, &file, reply, &covered, all_chosen, &reason, cx));
+                        let mut out = file_stopped(client, args, &file, reply, &covered, all_chosen, &reason, cx);
+                        if let Some(users) = cx.update(|cx| changed_by_user(&file, cx)) {
+                            out["changed_by_user"] = users;
+                        }
+                        return Ok(out);
                     }
                     FileApproval::Approved { kind, always_since, .. } => {
+                        carded = Some((text.clone(), CardSql::new(&text, statement, engine)));
                         on_card = Some((kind, always_since));
                     }
                     FileApproval::AlwaysAllowed { kind, since } => always_allowed = Some((kind, since)),
@@ -154,11 +180,55 @@ pub(super) async fn run_file(client: ClientId, args: &Value, t: &Target, cx: &mu
     {
         return Err(bad_args("statement", format!("the file has {count} statements; \"statement\" is 1-based")));
     }
+    // Closed while the card waited: nothing is written into it or sent.
+    if cx.update(|cx| tab_closed(&file, t, cx)) {
+        let chosen = cx.update(|cx| {
+            let text = file.read(cx).sql(cx);
+            let engine = file.read(cx).connection(cx).and_then(|id| jnana_connections::ConnectionRegistry::global(cx).read(cx).profile(id).map(|p| p.engine));
+            let Some(engine) = engine else { return Vec::new() };
+            jnana_db::sql::split_statements(&text, engine)
+                .iter()
+                .enumerate()
+                .filter(|(i, _)| statement.is_none_or(|n| n == i + 1))
+                .map(|(i, s)| statement_json(i + 1, s, engine))
+                .collect()
+        });
+        return Ok(closed_before_the_run(chosen));
+    }
     // Phase 12: one name per statement that runs (one already named in the
     // file needs none), written above it before the run.
     let engine = engine_of(&file, cx).ok_or_else(file_connection_gone)?;
     // Shown as "by X" / "Named by X": the registered name (QA).
     let agent = cx.update(|cx| Hub::global(cx).read(cx).agent_label(client)).ok_or_else(client_gone)?;
+    // Edited while the card waited: nothing is written into it or sent. (The
+    // tab asks again as it sends, after any wait for its connection.)
+    if let Some((shown, card)) = &carded
+        && cx.update(|cx| {
+            file.update(cx, |f, cx| {
+                f.hold_to_card(Some(card.clone()));
+                f.refuse_off_card(cx)
+            })
+        })
+    {
+        show(&file, t, cx)?;
+        let chosen: Vec<Value> = jnana_db::sql::split_statements(shown, engine)
+            .iter()
+            .enumerate()
+            .filter(|(i, _)| statement.is_none_or(|n| n == i + 1))
+            .map(|(i, s)| {
+                let mut v = statement_json(i + 1, s, engine);
+                v["why"] = json!(CARD_CHANGED);
+                v
+            })
+            .collect();
+        let reply = json!({ "status": "not_run", "approved_on_card": true });
+        let mut out = file_stopped(client, args, &file, reply, &covered, chosen, &reason, cx);
+        let now = cx.update(|cx| file.read(cx).sql(cx));
+        say_card_changed(&mut out, shown, &now, false, on_card.as_ref().is_some_and(|c| c.1.is_some()));
+        return Ok(out);
+    }
+    // The user's edits since the agent saw the file: this run is of them.
+    let users = cx.update(|cx| changed_by_user(&file, cx));
     let text_now = cx.update(|cx| file.read(cx).sql(cx));
     let all = jnana_db::sql::split_with_ranges(&text_now, engine);
     let chosen: Vec<usize> = match statement {
@@ -207,6 +277,18 @@ pub(super) async fn run_file(client: ClientId, args: &Value, t: &Target, cx: &mu
     let (step, ix) = begin_step(client, &file, &title, &reason, "is running this file. Results show below, and what didn't run shows in the tab's Activity.", AgentState::Working("Running a file".into()), cx)?;
     crate::agents::record::claim_file(args, &file, ix, cx);
     let named_text = cx.update(|cx| file.read(cx).sql(cx));
+    // Name lines added above statements move the lines below them.
+    let name_lines = |text: &str| text.lines().filter(|l| l.trim_start().starts_with("-- jnana:")).count();
+    let moved = name_lines(&named_text).saturating_sub(name_lines(&text_now));
+    cx.update(|cx| saw_text(&file, cx));
+    // The file session's open transaction before the run, for what a
+    // ROLLBACK in it undid (explore-pg trace: it said "0 rows changed"),
+    // and for a COMMIT that has nothing to end.
+    let open_before = cx.update(|cx| {
+        let key = file.read(cx).session_key(cx)?;
+        let registry = jnana_connections::ConnectionRegistry::global(cx).read(cx);
+        registry.txn(key).map(|t| ((!t.uncounted()).then(|| t.writes.len()), t.rows_changed))
+    });
     set_queries(&file, ix, crate::agents::names::listed(&named_text, engine, Some(&chosen)), cx);
     cx.update_window(t.window, |_, window, cx| {
         file.update(cx, |f, cx| match statement {
@@ -233,10 +315,12 @@ pub(super) async fn run_file(client: ClientId, args: &Value, t: &Target, cx: &mu
     // read from what the run logged after it (settle_when_ended).
     let log_mark = cx.update(|cx| jnana_connections::StatementLog::try_global(cx).map_or(0, |l| l.read(cx).activity().last_seq()));
     let halted = |cx: &gpui_kit::App| ticket.stopped(t, cx);
-    let all = run_segments(&file, segments, &statements, request, &name, &reason, wait, &halted, t.window, cx).await?;
+    let card = carded.as_ref().map(|(_, card)| card);
+    let all = run_segments(&file, segments, &statements, request, &name, &reason, card, wait, &halted, t.window, cx).await?;
     let timed_out = all.timed_out;
     // The row says how many statements failed ("1 failed").
-    let failed = all.ran.iter().filter(|r| r.body == "error").count() as u32;
+    // (Not the statement a closed tab cancelled.)
+    let failed = if all.left.is_some() { 0 } else { all.ran.iter().filter(|r| r.body == "error").count() as u32 };
     cx.update(|cx| {
         let Some(connection) = file.read(cx).connection(cx) else { return };
         AgentSteps::global(cx).update(cx, |s, cx| s.update(connection, ix, |e| e.failed_statements = Some(failed), cx));
@@ -278,6 +362,16 @@ pub(super) async fn run_file(client: ClientId, args: &Value, t: &Target, cx: &mu
         // parts run_file never sent, which the tab never ran (phase 23).
         cx.update(|cx| list_unsent_in_tab(&file, &statements, &all, cx));
     }
+    // A SQL*Plus command counts as a failed statement would, with what
+    // helps.
+    if let Some(stop) = &all.sqlplus {
+        let said = format!("{} {}", stop.title, stop.help).trim_end().to_string();
+        let failed = out["failed"].as_u64().unwrap_or(0) + 1;
+        out["status"] = json!(if all.ran.iter().any(|r| r.body != "error") { "completed_with_errors" } else { "failed" });
+        out["failed"] = json!(failed);
+        out["message"] = json!(said);
+        out["error"] = json!({ "code": Code::BadArgs.word(), "message": said });
+    }
     // A stop kept a part back: said at the top, never "done".
     if let Some(why) = all.halted {
         out["status"] = json!("cancelled");
@@ -307,6 +401,25 @@ pub(super) async fn run_file(client: ClientId, args: &Value, t: &Target, cx: &mu
     // with each of its statements, and never "running".
     if let Some((first, last)) = all.connecting {
         connecting_answer(&mut out, &statements, &all, first, last);
+        if carded.is_some() {
+            out["unless_the_file_changes"] = json!("You were allowed on the card for the file as it is now: if it changes before the connection opens, nothing is sent.");
+        }
+    }
+    // A part found the file changed under the card as it came to be sent.
+    if all.halted == Some(CARD_CHANGED) {
+        let now = cx.update(|cx| file.read(cx).sql(cx));
+        if all.ran.is_empty() {
+            out["status"] = json!("not_run");
+        }
+        if let Some(not_run) = out["not_run"].as_array_mut() {
+            not_run.iter_mut().for_each(|n| n["why"] = json!(CARD_CHANGED));
+        }
+        say_card_changed(&mut out, &named_text, &now, !all.ran.is_empty(), on_card.as_ref().is_some_and(|c| c.1.is_some()));
+    }
+    // The user closed the tab (or disconnected) while it ran: said last
+    // about the statements, over "done" or "still running".
+    if let Some(left) = all.left {
+        say_left(&mut out, left, &all, open_before.is_some());
     }
     out["naming"] = names_json(&answers, &jnana_named);
     // The agent's COMMIT was held, as the open transaction holds the user's
@@ -380,7 +493,13 @@ pub(super) async fn run_file(client: ClientId, args: &Value, t: &Target, cx: &mu
     } else if always_allowed.is_none() && !covered.is_empty() {
         out["approved_on_card"] = json!(false);
     }
-    let outcome = if all.connecting.is_some() {
+    let outcome = if all.halted == Some(CARD_CHANGED) {
+        if all.ran.is_empty() { "not run: the file changed".to_string() } else { "stopped: the file changed".to_string() }
+    } else if all.left.is_some() && out["status"] == json!("cancelled") {
+        "stopped".to_string()
+    } else if all.left.is_some() && out["status"] == json!("unknown") {
+        "outcome unknown".to_string()
+    } else if all.connecting.is_some() {
         WAITING_OUTCOME.to_string()
     } else if timed_out {
         "still running".to_string()
@@ -388,6 +507,8 @@ pub(super) async fn run_file(client: ClientId, args: &Value, t: &Target, cx: &mu
         "cancelled at the confirmation".to_string()
     } else if out["status"] == json!("no_answer") {
         "waits for the user".to_string()
+    } else if out["status"] == json!("nothing_to_commit") {
+        "nothing to commit".to_string()
     } else if out["failed"].as_u64().unwrap_or(0) > 0 {
         "failed".to_string()
     } else {
@@ -424,6 +545,32 @@ pub(super) async fn run_file(client: ClientId, args: &Value, t: &Target, cx: &mu
                 });
             }
         }
+        // A COMMIT or ROLLBACK with nothing open in this tab ended nothing,
+        // though the server took it: each tab has its own transaction.
+        let ran = || all.ran.iter();
+        if open_before.is_none()
+            && out["transaction"]["open"] == json!(false)
+            && ran().all(|r| last_ending(&r.sql).is_some() || jnana_db::gate::is_plain_read(&r.sql, engine))
+            && let Some(ending) = ran().rev().filter(|r| r.body != "error").find_map(|r| last_ending(&r.sql))
+        {
+            if let Some(ss) = out["statements"].as_array_mut() {
+                for s in ss.iter_mut().filter(|s| s["status"] == "done" && s["sql"].as_str().is_some_and(|q| last_ending(q).is_some())) {
+                    s["message"] = json!("No transaction was open in this tab, so this ended nothing.");
+                }
+            }
+            let only = ran().all(|r| last_ending(&r.sql).is_some());
+            cx.update(|cx| {
+                let here = file.read(cx).session_key(cx);
+                let elsewhere = uncommitted_elsewhere(client, here, ending, cx);
+                say_nothing_ended(&mut out, ending, only, elsewhere);
+            });
+        }
+    }
+    if let Some(users) = users {
+        out["changed_by_user"] = users;
+    }
+    if moved > 0 {
+        out["lines_moved"] = json!(format!("Jnana added {moved} -- jnana: name line(s), so lines below moved: read_file before edit_file."));
     }
     finish(&file, ix, Some(outcome), cx);
     if timed_out {

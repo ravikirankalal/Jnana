@@ -7,6 +7,7 @@
 
 use super::*;
 use jnana_db::{RunHandle, StreamEvent, StreamOutcome};
+use jnana_ui::system::DialogWords;
 use tokio::sync::mpsc::Receiver;
 
 /// Above this many rows, "Load all" asks first.
@@ -45,11 +46,19 @@ impl ResultsControls {
     /// drops the run's handle, which cancels the statement on the server, and
     /// nothing more of it arrives. A table tab keeps the rows that came and
     /// says they are not all; a statement's rows were not touched.
-    pub(crate) fn stop_page(&mut self, cx: &mut Context<Self>) -> bool {
+    pub(crate) fn stop_page(&mut self, by: &jnana_db::CancelledBy, cx: &mut Context<Self>) -> Option<String> {
         if !self.is_paging() {
-            return false;
+            return None;
         }
         self.paging = None;
+        let what = if self.paging_all { "Load all" } else { "Load more" };
+        let who = match by {
+            jnana_db::CancelledBy::User => "you",
+            jnana_db::CancelledBy::Agent(name) => name,
+            jnana_db::CancelledBy::Jnana => "Jnana",
+        };
+        let said = format!("{what} stopped by {who}");
+        self.page_stopped = Some(said.clone());
         let grid = self.grid();
         if let (Some(grid), Some(shown)) = (grid, self.shown.as_mut().filter(|s| s.from_table)) {
             shown.paged = true;
@@ -60,7 +69,9 @@ impl ResultsControls {
             });
         }
         cx.notify();
-        true
+        let rows = self.grid().map_or(0, |g| g.read(cx).delegate().fetched_rows());
+        let rows = format!("{} row{}", jnana_db::fmt::count(rows as u64), if rows == 1 { " is" } else { "s are" });
+        Some(format!("{said}: {rows} loaded."))
     }
 
     pub(super) fn load_more(&mut self, all: bool, agent: Option<jnana_db::AgentNote>, window: &mut Window, cx: &mut Context<Self>) {
@@ -69,6 +80,8 @@ impl ResultsControls {
         }
         let (Some(shown), Some(grid)) = (self.shown.as_ref(), self.grid()) else { return };
         let Some(Ok(acquire)) = self.acquire(cx) else { return };
+        self.paging_all = all;
+        self.page_stopped = None;
         let fetched = grid.read(cx).delegate().fetched_rows();
         let from_table = shown.from_table;
         // Changed rows may have moved in the server's order: the next page
@@ -109,9 +122,8 @@ impl ResultsControls {
             let connection: std::sync::Arc<jnana_db::UserSession> = (*lease).clone();
             let total = if all {
                 // The handle lives as long as this task: dropping it cancels.
-                let (_handle, done) = connection.start_script_unrecorded(&count_sql, 1, request());
-                let r = done.await.unwrap_or(Gated::Ran(Vec::new()));
-                match r.ran().unwrap_or_default().into_iter().next().map(|r| r.outcome) {
+                let (_handle, done) = connection.start_count(&count_sql, request());
+                match done.await.ok().and_then(Gated::ran).map(|r| r.outcome) {
                     Some(Outcome::Rows(rs)) => rs.cell(0, 0).and_then(|v| v.parse::<u64>().ok()),
                     _ => None,
                 }
@@ -193,8 +205,8 @@ impl ResultsControls {
                             let me = me.clone();
                             dialog
                                 .confirm()
-                                .title(title.clone())
-                                .description("Fetching this many rows takes a while and holds them all in memory.")
+                                .title(DialogWords::new("load-all-title", title.clone()))
+                                .description(DialogWords::new("load-all-text", "Fetching this many rows takes a while and holds them all in memory."))
                                 .ok_text("Load all")
                                 .ok_variant(ButtonVariant::Primary)
                                 .cancel_text("Cancel")

@@ -1,9 +1,11 @@
-//! Oracle: dialect, catalog, session driver and capabilities.
+//! Oracle: dialect, catalog, session driver and capabilities; `zone` shows
+//! local timestamps in the session's time zone.
 
 pub(crate) mod catalog;
 pub(crate) mod dialect;
 pub(crate) mod driver;
 pub(crate) mod plan;
+mod zone;
 
 use super::{BindStyle, Catalog, CatalogShape, DdlSource, EngineCapabilities, ObjectChildren, SCHEMA_LEVEL};
 use crate::{Engine, ObjectKind, ServerInfo};

@@ -21,7 +21,7 @@ use gpui_kit::base::TestSupportExt as _;
 use gpui_kit::component::input::{Input, InputEvent, InputState};
 use gpui_kit::component::menu::PopupMenu;
 use gpui_kit::component::scroll::Scrollbar;
-use gpui_kit::component::{ActiveTheme as _, Sizable as _, h_flex, v_flex};
+use gpui_kit::component::{ActiveTheme as _, Sizable as _, WindowExt as _, h_flex, v_flex};
 use gpui_kit::prelude::FluentBuilder as _;
 use gpui_kit::{
     AnyElement, App, AppContext as _, ClipboardItem, Context, DismissEvent, Entity, Focusable as _, InteractiveElement as _, IntoElement, ParentElement as _, Pixels, SharedString,
@@ -92,10 +92,23 @@ impl Find {
 
 /// The text of the first `rows` rows of a kept result.
 fn text_of(result: &KeptResult, rows: usize, format: TextFormat, options: &FormatOptions) -> String {
+    kept_rows(result, rows).render(format, options)
+}
+
+/// The first `rows` rows of a kept result.
+fn kept_rows(result: &KeptResult, rows: usize) -> ResultRows {
     let width = result.columns.len().max(1);
     let rows = rows.min(result.cells.len() / width);
     let cells = Arc::new(result.cells[..rows * result.columns.len()].to_vec());
-    ResultRows::new(result.columns.clone(), cells, Arc::new((0..rows).collect())).render(format, options)
+    ResultRows::new(result.columns.clone(), cells, Arc::new((0..rows).collect()))
+}
+
+/// Says so when a copied result holds markers for values.
+fn say_not_shown(told: Option<String>, window: &mut Window, cx: &mut App) {
+    if let Some(told) = told {
+        let words = gpui_kit::SharedString::from(format!("Copied, with {told}."));
+        window.push_notification(gpui_kit::component::notification::Notification::warning(words), cx);
+    }
 }
 
 impl QueryTab {
@@ -147,10 +160,11 @@ impl QueryTab {
     }
 
     /// A chosen block's kept rows, as the tab copies results.
-    fn log_result_text(&self, seq: u64) -> Option<String> {
+    fn log_result_text(&self, seq: u64) -> Option<(String, Option<String>)> {
         let result = self.log.results.get(&seq).filter(|r| !r.columns.is_empty())?;
         let options = FormatOptions { header: self.copy_header, ..FormatOptions::default() };
-        Some(text_of(result, result.cells.len() / result.columns.len(), self.copy_format, &options))
+        let rows = kept_rows(result, result.cells.len() / result.columns.len());
+        Some((rows.render(self.copy_format, &options), rows.not_shown(self.copy_format)))
     }
 
     /// An entry's words for its block and menu, made the first time.
@@ -468,7 +482,13 @@ impl QueryTab {
             }
         }
         match self.log.results.get(&seq).filter(|r| !r.columns.is_empty()) {
-            Some(result) => block = self.with_result(block, seq, result, cx),
+            Some(result) => {
+                // A CALL: how many it returned, over the one kept here.
+                if result.sets > 1 {
+                    block = block.line(format!("{} results; the first is shown here.", result.sets));
+                }
+                block = self.with_result(block, seq, result, cx);
+            }
             None if e.status.is_ok() && e.origin != Origin::Internal => {
                 let said = groups::result_full(e);
                 if !said.is_empty() {
@@ -640,14 +660,16 @@ impl QueryTab {
         // is something to fold.
         let fold = (result.total > ROWS_SHOWN).then(|| (self.log.opened.contains(&seq), cx.weak_entity()));
         let block = block
-            .action(label_result, move |_, _, cx| {
-                if let Some(rows) = one.upgrade().and_then(|tab| tab.read(cx).log_result_text(seq)) {
+            .action(label_result, move |_, window, cx| {
+                if let Some((rows, told)) = one.upgrade().and_then(|tab| tab.read(cx).log_result_text(seq)) {
                     cx.write_to_clipboard(ClipboardItem::new_string(rows));
+                    say_not_shown(told, window, cx);
                 }
             })
-            .action(label_both, move |_, _, cx| {
-                if let Some(rows) = two.upgrade().and_then(|tab| tab.read(cx).log_result_text(seq)) {
+            .action(label_both, move |_, window, cx| {
+                if let Some((rows, told)) = two.upgrade().and_then(|tab| tab.read(cx).log_result_text(seq)) {
                     cx.write_to_clipboard(ClipboardItem::new_string(format!("{}\n\n{rows}", text.copied)));
+                    say_not_shown(told, window, cx);
                 }
             });
         match fold {

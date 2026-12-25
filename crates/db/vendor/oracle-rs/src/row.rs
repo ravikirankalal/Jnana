@@ -844,6 +844,7 @@ mod tests {
             vector_format: None,
             element_type: None,
             fetch_as_long: false,
+            defined_as_text: false,
         }
     }
 

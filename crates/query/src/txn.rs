@@ -32,8 +32,9 @@ use gpui_kit::component::{ActiveTheme as _, WindowExt as _, v_flex};
 use gpui_kit::{
     App, AppContext as _, Context, Entity, EntityId, EventEmitter, FocusHandle, Global, InteractiveElement as _,
     ParentElement as _, StatefulInteractiveElement as _,
-    SharedString, Styled as _, Subscription, Task, Window, div, rems,
+    Role, SharedString, Styled as _, Subscription, Task, Window, div, rems,
 };
+use jnana_ui::system::DialogWords;
 use jnana_connections::{ConnectionRegistry, ProfileEvent, ProfileStore, RegistryEvent, SessionKey, TxnEnding};
 use jnana_db::{ConnectionProfile, Engine, RollbackCause, TxnError, TxnId, TxnInfo};
 
@@ -113,9 +114,9 @@ impl TxnView for TxnInfo {
 }
 
 /// One connection's open transaction, as its session published it, with
-/// what only the UI knows: the tab whose run made the writes, the file
-/// statements its gutter marks, and the rows writes returned (DELETE …
-/// RETURNING), which the session counts as none changed.
+/// what only the UI knows: the tab whose run made the writes and the file
+/// statements its gutter marks. The counts are the session's alone (it
+/// counts a write's returned rows too).
 #[derive(Clone, Debug, PartialEq)]
 pub struct OpenTxn<T: TxnView = TxnInfo> {
     info: T,
@@ -123,7 +124,6 @@ pub struct OpenTxn<T: TxnView = TxnInfo> {
     confirms: bool,
     tab: Option<EntityId>,
     marks: Vec<usize>,
-    returned_rows: u64,
     /// Who made its writes, in order of their first write: `None` is the
     /// user, `Some(name)` an agent (phase 14, Always allow).
     writers: Vec<Option<String>>,
@@ -141,7 +141,7 @@ impl OpenTxn<TxnInfo> {
 
 impl<T: TxnView> OpenTxn<T> {
     fn new(info: T, confirms: bool) -> Self {
-        Self { info, confirms, tab: None, marks: Vec::new(), returned_rows: 0, writers: Vec::new() }
+        Self { info, confirms, tab: None, marks: Vec::new(), writers: Vec::new() }
     }
 
     /// Who made its writes, as the runs that made them said (`None` is the
@@ -167,7 +167,7 @@ impl<T: TxnView> OpenTxn<T> {
 
     /// Rows they changed, together.
     pub fn rows(&self) -> u64 {
-        self.info.rows_changed() + self.returned_rows
+        self.info.rows_changed()
     }
 
     /// The query tab whose run made the writes.
@@ -252,7 +252,6 @@ impl<T: TxnView> OpenTxn<T> {
     }
 
     fn adopt(&mut self, run: RunWrites) {
-        self.returned_rows += run.returned_rows;
         if !self.writers.contains(&run.by) {
             self.writers.push(run.by.clone());
         }
@@ -277,9 +276,6 @@ pub struct RunWrites {
     /// The file statements (0-based) of those writes, for the gutter.
     pub marks: Vec<usize>,
     pub tab: Option<EntityId>,
-    /// Rows the writes returned (DELETE … RETURNING), which the session
-    /// does not count as changed.
-    pub returned_rows: u64,
     /// Who ran it: `None` the user, `Some(name)` an agent.
     pub by: Option<String>,
 }
@@ -756,6 +752,12 @@ impl Transactions {
         let writes = open.filter(|p| !p.uncounted()).map(|p| (p.statements(), p.rows()));
         // What it holds now, for the line that says what the end undid.
         let held = TxnHeld { writes, writers: open.map(|p| p.writers().to_vec()).unwrap_or_default() };
+        // PostgreSQL answers COMMIT in a failed transaction with ROLLBACK:
+        // asked for here, it is sent and told as the rollback it is, never
+        // "Committed".
+        let failed = commit && open.is_some_and(|p| p.aborted());
+        let commit = commit && !failed;
+        let cause = if failed { RollbackCause::Server } else { RollbackCause::User };
         let Some(conn) = ConnectionRegistry::global(cx).read(cx).user_session(connection) else {
             // The session is gone, and its transaction with it: nothing was
             // committed, whichever was asked.
@@ -782,7 +784,7 @@ impl Transactions {
                     Ok(()) => cx.emit(if commit {
                         TxEvent::Committed { connection, txn, tab }
                     } else {
-                        TxEvent::RolledBack { connection, txn, cause: RollbackCause::User, tab, held: held.clone() }
+                        TxEvent::RolledBack { connection, txn, cause, tab, held: held.clone() }
                     }),
                     Err(TxnError::Gone) => {
                         this.book.end_failed(connection, txn);
@@ -906,7 +908,10 @@ pub fn guard(
     let first = Cell::new(true);
     // 440px as drawn (at Jnana's 15px rem).
     let width = rems(29.3333).to_pixels(window.rem_size());
+    // Named to an agent that waits for it.
+    let asked = jnana_ui::ask_question(title.clone(), cx);
     window.open_dialog(cx, move |dialog, window, cx| {
+        let _asked = asked.clone();
         if first.replace(false) {
             cancel_focus.focus(window, cx);
         }
@@ -928,13 +933,14 @@ pub fn guard(
             .w(width)
             .centered()
             .close_button(false)
-            .title(title.clone())
+            .title(DialogWords::new("tx-guard-title", title.clone()))
             .child(
                 v_flex().child({
                     let body: SharedString = guard_body(reason, pid.as_deref(), remaining).into();
                     div()
                         .id("tx-guard-body")
                         .test_support()
+                        .role(Role::Group)
                         .aria_label(SharedString::from(format!("{title}. {body}")))
                         .text_sm()
                         .text_color(cx.theme().muted_foreground)
@@ -1088,12 +1094,13 @@ pub fn confirm_implicit_commit_or_cancel(
                 on_esc(window, cx);
                 true
             })
-            .title(title.clone())
+            .title(DialogWords::new("implicit-commit-title", title.clone()))
             .child(
                 v_flex().child(
                     div()
                         .id("implicit-commit-body")
                         .test_support()
+                        .role(Role::Group)
                         .aria_label(SharedString::from(format!("{title} {body}")))
                         .text_sm()
                         .text_color(cx.theme().muted_foreground)
@@ -1293,7 +1300,6 @@ mod tests {
             statements: statements.iter().map(|s| s.to_string()).collect(),
             marks: marks.to_vec(),
             tab: Some(tab(tab_id)),
-            returned_rows: 0,
             by: None,
         }
     }
@@ -1416,8 +1422,7 @@ mod tests {
         // The session's events came first.
         let mut book = Book::<Txn>::default();
         book.set(CONN, Some(&txn(1, &[("UPDATE a SET x = 1", 4)])), true);
-        let mut r = run(10, &["UPDATE a SET x = 1  "], &[1]);
-        r.returned_rows = 0;
+        let r = run(10, &["UPDATE a SET x = 1  "], &[1]);
         assert_eq!(book.record(CONN, r), vec![Note::Changed]);
         let p = book.pending(CONN).unwrap();
         assert_eq!((p.tab(), p.marks()), (Some(tab(10)), &[1][..]));
@@ -1432,13 +1437,11 @@ mod tests {
     }
 
     #[test]
-    fn rows_a_write_returned_count_as_changed() {
+    fn rows_a_write_returned_are_counted_once() {
         let mut book = Book::<Txn>::default();
-        // The session counts DELETE … RETURNING as 0 rows changed.
-        book.set(CONN, Some(&txn(1, &[("DELETE FROM a RETURNING *", 0)])), true);
-        let mut r = run(10, &["DELETE FROM a RETURNING *"], &[0]);
-        r.returned_rows = 50;
-        book.record(CONN, r);
+        // The session counts the rows DELETE … RETURNING sent back.
+        book.set(CONN, Some(&txn(1, &[("DELETE FROM a RETURNING *", 50)])), true);
+        book.record(CONN, run(10, &["DELETE FROM a RETURNING *"], &[0]));
         assert_eq!(book.pending(CONN).unwrap().summary("x"), "DELETE changed 50 rows in x.");
     }
 

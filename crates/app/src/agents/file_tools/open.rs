@@ -14,7 +14,7 @@ use serde_json::{Value, json};
 use uuid::Uuid;
 
 use super::file_ops::file_in;
-use super::{RUN_WAIT, begin_step, file_json, file_json_named, finish, jnana_names, name_of, names_json, readable_file, record_names, set_queries, show, tab_connection, written_names};
+use super::{RUN_WAIT, begin_step, file_json, file_json_named, finish, jnana_names, name_of, names_json, readable_file, record_names, saw_file, set_queries, show, tab_connection, written_names};
 use crate::agent_steps::AgentState;
 use crate::agents::errors::{AgentError, Code, bad_args, client_gone, err, still_opening, window_gone};
 use crate::agents::tools::{Res, sleep, str_arg};
@@ -129,6 +129,9 @@ pub(super) async fn open_table(client: ClientId, args: &Value, t: &Target, cx: &
             out["rows"] = json!(o.rows);
             out["truncated"] = json!(o.truncated);
             out["columns"] = json!(o.columns);
+            if o.truncated {
+                out["message"] = json!("Not every row is here: table_read { file, offset } pages what is loaded, and table_query filters or raises limit.");
+            }
         }
         None => {
             out["table"] = json!(table);
@@ -223,6 +226,8 @@ pub(super) fn open_file(client: ClientId, args: &Value, t: &Target, cx: &mut Asy
     let folder = cx.update(|cx| crate::scripts::jnana_folder(connection, cx));
     let path = file_in(&folder, &name)?;
     let created = !path.exists();
+    // `text` for a file that exists is not written: said, never silent.
+    let ignored = !created && args.get("text").and_then(Value::as_str).is_some_and(|given| !given.trim().is_empty() && std::fs::read_to_string(&path).is_ok_and(|kept| kept.trim_end() != given.trim_end()));
     let engine = cx.update(|cx| jnana_connections::ConnectionRegistry::global(cx).read(cx).profile(connection).map(|p| p.engine));
     let mut answers = Vec::new();
     let mut jnana_named: Vec<String> = Vec::new();
@@ -276,6 +281,10 @@ pub(super) fn open_file(client: ClientId, args: &Value, t: &Target, cx: &mut Asy
     finish(&file, ix, None, cx);
     // The file reads in a moment; its text is in the tab once loaded.
     let mut out = cx.update(|cx| file_json_named(client, &file, engine, cx));
+    // Not loaded yet: what the user's edits are told against is the file.
+    if let Ok(kept) = std::fs::read_to_string(&path) {
+        cx.update(|cx| saw_file(&file, kept, cx));
+    }
     out["step"] = json!(step);
     out["created"] = json!(created);
     if !answers.is_empty() {
@@ -283,8 +292,14 @@ pub(super) fn open_file(client: ClientId, args: &Value, t: &Target, cx: &mut Asy
         let listed: Vec<(String, String)> = engine.map(|e| crate::agents::names::listed(&cx.update(|cx| file.read(cx).sql(cx)), e, None)).unwrap_or_default();
         set_queries(&file, ix, listed, cx);
     }
+    if ignored {
+        out["message"] = json!(TEXT_NOT_WRITTEN);
+    }
     Ok(out)
 }
+
+/// What `open_file` says when the `text` it was given wasn't written.
+const TEXT_NOT_WRITTEN: &str = "The file already exists, so your text was NOT written: it keeps the text shown. Change it with edit_file.";
 
 /// Tabs the user (or Jnana) opened that an agent works in, and tabs an agent
 /// opened: list_tabs keeps saying who opened each, also after a release and
@@ -326,5 +341,8 @@ fn adopt_file(client: ClientId, args: &Value, t: &Target, cx: &mut AsyncApp) -> 
     finish(&file, ix, None, cx);
     let mut out = cx.update(|cx| file_json(client, &file, cx));
     out["step"] = json!(step);
+    if str_arg(args, "text").is_some_and(|t| !t.trim().is_empty()) {
+        out["message"] = json!(TEXT_NOT_WRITTEN);
+    }
     Ok(out)
 }

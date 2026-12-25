@@ -52,8 +52,7 @@ use terminals::{Pick, adoptable, pick_terminal};
 use terminals::{Left, may_adopt, no_terminal, terminal_key};
 mod transaction;
 pub(crate) use transaction::since_clock;
-pub(super) use transaction::{ABORTED, ended_in_run, since_word, transaction_in, transaction_of};
-use transaction::last_ending;
+pub(super) use transaction::{ABORTED, ended_in_run, last_ending, say_elsewhere, say_nothing_ended, since_word, transaction_in, transaction_of, uncommitted_elsewhere};
 #[cfg(test)]
 use transaction::{aborted_transaction, agents_own_transaction, ended_transaction, open_transaction, users_transaction};
 use block_json::INCOMPLETE_NEXT;
@@ -663,17 +662,17 @@ fn nothing_to_end(ending: &str) -> Value {
     json!({
         "open": false,
         "ended": null,
-        "message": format!("No transaction was open, so your {verb} ended nothing: your earlier statements had already ended."),
+        "message": format!("No transaction was open in this tab, so your {verb} ended nothing."),
     })
 }
 
 /// list_connections' `busy_by`: the agent and since when; a holder that
 /// left says so (`detached`, `left_at`) and when it frees (`frees_at`).
 fn busy_by_json(agent: &str, since: chrono::DateTime<chrono::Utc>, left: Option<(chrono::DateTime<chrono::Utc>, chrono::DateTime<chrono::Utc>)>) -> Value {
-    let mut v = json!({ "agent": agent, "since": super::sessions::ist(since), "detached": left.is_some() });
+    let mut v = json!({ "agent": agent, "since": super::sessions::clock(since), "detached": left.is_some() });
     if let Some((at, frees)) = left {
-        v["left_at"] = json!(super::sessions::ist(at));
-        v["frees_at"] = json!(super::sessions::ist(frees));
+        v["left_at"] = json!(super::sessions::clock(at));
+        v["frees_at"] = json!(super::sessions::clock(frees));
     }
     v
 }
@@ -1221,8 +1220,18 @@ pub(super) async fn run_input(client: ClientId, args: &Value, t: &Target, cx: &m
     }
     // A write that waits for Commit isn't saved: say so, or "approved"
     // reads as done.
-    if !timed_out {
-        run_answer::say_transaction(&mut out, &tab, &sql, txn_before.map(|(_, id)| id), ended_before, approved || always_allowed.is_some(), cx);
+    if !timed_out
+        && let Some(ending) = run_answer::say_transaction(&mut out, &tab, &sql, txn_before.map(|(_, id)| id), ended_before, approved || always_allowed.is_some(), cx)
+    {
+        // Each tab has its own transaction: the agent's write may wait in
+        // another one.
+        cx.update(|cx| {
+            let engine = tab.read(cx).engine();
+            let only = jnana_db::sql::split_statements(&sql, engine).iter().all(|s| last_ending(s).is_some());
+            let here = tab.read(cx).session_key();
+            let elsewhere = uncommitted_elsewhere(client, here, ending, cx);
+            say_nothing_ended(&mut out, ending, only, elsewhere);
+        });
     }
     if !timed_out {
         super::collab_tools::set_state(&tab, crate::agent_steps::AgentState::Idle, cx);
@@ -2272,7 +2281,24 @@ mod tests {
         assert_eq!(last_ending("COMMIT;"), Some("committed"));
         let v = nothing_to_end("committed");
         assert_eq!((v["open"].clone(), v["ended"].clone()), (json!(false), Value::Null));
-        assert!(v["message"].as_str().unwrap().starts_with("No transaction was open, so your COMMIT ended nothing"));
+        assert!(v["message"].as_str().unwrap().starts_with("No transaction was open in this tab, so your COMMIT ended nothing"));
+    }
+
+    /// The agent's write waits in another tab: a COMMIT that ended nothing
+    /// is never "done", and says where the write is and what to call.
+    #[test]
+    fn a_commit_that_ended_nothing_says_where_the_write_is() {
+        let mut out = json!({ "status": "done", "statements": [] });
+        let elsewhere = vec![json!({ "file": "f1", "writes": 1, "call": "add COMMIT; to f1" })];
+        say_nothing_ended(&mut out, "committed", false, elsewhere.clone());
+        assert_eq!((out["status"].as_str(), out["next"].as_str()), (Some("nothing_to_commit"), Some("add COMMIT; to f1")));
+        assert_eq!(out["uncommitted_elsewhere"], json!(elsewhere));
+        assert_eq!(out["message"], "No transaction was open in this tab, so your COMMIT committed nothing. Your uncommitted write is in f1: add COMMIT; to f1.");
+        // A failure already said stays the status.
+        let mut failed = json!({ "status": "completed_with_errors", "message": "1 of 2 statements failed" });
+        say_nothing_ended(&mut failed, "rolled_back", true, Vec::new());
+        assert_eq!(failed["status"], "completed_with_errors");
+        assert_eq!(failed["message"], "1 of 2 statements failed No transaction was open in this tab, so your ROLLBACK rolled back nothing.");
     }
 
     /// The removed dry_run is no tool an agent is offered, but a call to it
@@ -2485,7 +2511,8 @@ mod tests {
     fn busy_by_says_a_detached_holder() {
         let at = |min: i64| chrono::DateTime::parse_from_rfc3339("2026-12-08T07:34:00Z").unwrap().with_timezone(&chrono::Utc) + chrono::Duration::minutes(min);
         let left = busy_by_json("Claude Code", at(0), Some((at(1), at(16))));
-        assert_eq!((left["detached"].as_bool(), left["left_at"].as_str(), left["frees_at"].as_str()), (Some(true), Some("13:05 IST"), Some("13:20 IST")));
+        let local = |min: i64| at(min).with_timezone(&chrono::Local).format("%H:%M %:z").to_string();
+        assert_eq!((left["detached"].as_bool(), left["left_at"].as_str(), left["frees_at"].as_str()), (Some(true), Some(local(1).as_str()), Some(local(16).as_str())));
         let working = busy_by_json("Claude Code", at(0), None);
         assert_eq!(working["detached"], false);
         assert!(working.get("frees_at").is_none());

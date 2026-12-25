@@ -734,7 +734,10 @@ fn an_always_allowed_edit_runs_with_no_card(cx: &mut TestAppContext) {
     db.answer_row(&["1", "x"]);
     let out = call(&ui, cx, &tab, "table_edit", set_name("x"));
     assert_eq!((out["status"].as_str(), out["by"].as_str()), (Some("ran"), Some("always_allow")), "{out}");
-    ui.look(cx, |window, _| assert!(window.try_find("table-agent-card-allow").is_none()));
+    ui.look(cx, |window, _| {
+        assert!(window.try_find("table-agent-card-allow").is_none());
+        assert!(window.try_find("query-agent-allowed").is_some(), "the strip says what is always allowed");
+    });
     cx.update(|cx| jnana_ui::AppPrefs::update(cx, |p| p.agents.set_allowed(AGENT, jnana_db::AllowKind::Writes, false, "")));
 }
 
@@ -769,6 +772,26 @@ fn another_agents_connection_is_refused_by_name(cx: &mut TestAppContext) {
     let out = call(&ui, cx, &tab, "table_edit", set_name("x"));
     assert_eq!(out["code"], "connection_busy", "{out}");
     assert!(out["message"].as_str().is_some_and(|m| m.contains("OtherBot")), "{out}");
+    assert!(db.calls().is_empty(), "{:?}", db.calls());
+}
+
+/// The agent leaves while its code waits on a card: the run ends as the
+/// agent's own doing, the card goes, and nothing is sent.
+#[gpui_kit::test]
+fn an_agent_that_leaves_mid_run_takes_its_card_along(cx: &mut TestAppContext) {
+    let ui = boot(cx);
+    let (tab, db) = setup(&ui, cx);
+    let (window, workspace) = (ui.window, ui.workspace.clone());
+    let file = tab.entity_id().as_u64();
+    let code = format!(
+        "async () => {{ await jnana.table_read({{ file: {file} }}); return await jnana.table_edit({{ file: {file}, cells: [{{ row: 0, column: 'name', value: 'x' }}], reason: 'Fix the name' }}); }}"
+    );
+    let _run = cx.update(|cx| jnana::agents::call_tool_for_test(window, workspace, "codemode", json!({ "code": code, "reason": "Fix the name" }), cx));
+    let controls = tab.read_with(cx, |t, _| t.results_controls().clone());
+    pump(&ui, cx, |cx| controls.read_with(cx, |c, _| c.agent_asking()));
+    cx.update(jnana::agents::goodbye_for_test);
+    pump(&ui, cx, |cx| !controls.read_with(cx, |c, _| c.agent_asking()));
+    ui.look(cx, |window, _| assert!(window.try_find("query-agent-stop-run").is_none(), "nothing runs there any more"));
     assert!(db.calls().is_empty(), "{:?}", db.calls());
 }
 

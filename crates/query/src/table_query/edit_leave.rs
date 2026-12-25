@@ -11,8 +11,8 @@ use gpui_kit::base::TestSupportExt as _;
 use gpui_kit::component::button::{Button, ButtonVariants as _};
 use gpui_kit::component::dialog::DialogFooter;
 use gpui_kit::component::{WindowExt as _, v_flex};
-use gpui_kit::{App, InteractiveElement as _, ParentElement as _, SharedString, StatefulInteractiveElement as _, Styled as _, Window, div, rems};
-use jnana_ui::system::ChangeCounts;
+use gpui_kit::{App, InteractiveElement as _, ParentElement as _, Role, SharedString, StatefulInteractiveElement as _, Styled as _, Window, div, rems};
+use jnana_ui::system::{ChangeCounts, DialogWords};
 
 /// An answer beside Keep editing, which every question offers.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -35,7 +35,10 @@ pub(super) fn open(question: Question, on_choice: impl Fn(Choice, &mut Window, &
     let (counts, offers) = (question.counts, question.offers);
     // 30rem, as the board's question.
     let width = rems(30.).to_pixels(window.rem_size());
+    // Named to an agent that waits for it.
+    let asked = jnana_ui::ask_question(title.clone(), cx);
     window.open_dialog(cx, move |dialog, _, _| {
+        let _asked = asked.clone();
         let button = |choice: Choice| {
             let on_choice = on_choice.clone();
             let button = match choice {
@@ -64,7 +67,7 @@ pub(super) fn open(question: Question, on_choice: impl Fn(Choice, &mut Window, &
             .w(width)
             .centered()
             .close_button(false)
-            .title(title.clone())
+            .title(DialogWords::new("leave-title", title.clone()))
             .child(
                 v_flex()
                     .id("leave-changes")
@@ -83,14 +86,16 @@ pub(super) fn open_run_again(on_run: impl Fn(&mut Window, &mut App) + 'static, w
     let title = SharedString::from("Run these changes again?");
     let body = SharedString::from("The connection dropped during COMMIT, so they may be in the database already. Running them again would apply them twice.");
     let width = rems(30.).to_pixels(window.rem_size());
+    let asked = jnana_ui::ask_question(title.clone(), cx);
     window.open_dialog(cx, move |dialog, _, _| {
+        let _asked = asked.clone();
         let on_run = on_run.clone();
         dialog
             .w(width)
             .centered()
             .close_button(false)
-            .title(title.clone())
-            .child(v_flex().id("again-words").test_support().aria_label(body.clone()).text_sm().child(body.clone()))
+            .title(DialogWords::new("again-title", title.clone()))
+            .child(v_flex().id("again-words").test_support().role(Role::Group).aria_label(body.clone()).text_sm().child(body.clone()))
             .footer(
                 DialogFooter::new()
                     .child(Button::new("again-cancel").outline().label("Cancel").on_click(|_, window, cx| window.close_dialog(cx)))

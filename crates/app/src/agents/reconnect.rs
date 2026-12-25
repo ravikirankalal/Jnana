@@ -189,7 +189,7 @@ pub fn answer(outcome: &Outcome, name: &str) -> Res {
             "by": "agent",
         })),
         Outcome::NotConnected { reason, detail, attempts, retry_after } => {
-            let at = clock_s(*retry_after);
+            let at = super::sessions::clock_s(chrono::DateTime::<chrono::Utc>::from(*retry_after));
             let note = match (*reason, *attempts) {
                 (_, 0) => format!("Not tried: your last reconnect of {name} used its {ATTEMPTS} attempts. Nothing ran. Try again after {at}, or ask the user to start the server."),
                 ("not_answering", _) => format!("{name} is not answering. Nothing ran. Try again after {at}, or ask the user to start the server."),
@@ -214,7 +214,7 @@ pub fn answer(outcome: &Outcome, name: &str) -> Res {
             Err(err(Code::NeedsUser, note).with(json!({
                 "status": "not_run",
                 "reason": "password_refused",
-                "refused_at": jnana_ui::status::clock(*refused_at),
+                "refused_at": super::sessions::clock(chrono::DateTime::<chrono::Utc>::from(*refused_at)),
                 "note": note,
             })))
         }
@@ -1028,7 +1028,7 @@ mod tests {
         assert_eq!(v["reason"], "not_answering");
         assert_eq!(v["detail"], "Connection refused");
         assert_eq!(v["attempts"], 3);
-        assert_eq!(v["retry_after"], clock_s(later));
+        assert_eq!(v["retry_after"], chrono::DateTime::<chrono::Local>::from(later).format("%H:%M:%S %:z").to_string());
         assert!(v["retry_after_ms"].as_u64().is_some_and(|ms| ms > 25_000 && ms <= 30_000));
         let note = v["note"].as_str().unwrap();
         assert!(note.starts_with("Shop Bad is not answering. Nothing ran. Try again after "), "{note}");
@@ -1042,7 +1042,8 @@ mod tests {
         assert_eq!(v["note"], "The user stopped your reconnect. Nothing ran.");
         let v = answer(&Outcome::PasswordRefused { refused_at: at(16, 42, 7) }, "Shop Bad").unwrap_err().to_json();
         assert_eq!(v["code"], "needs_user");
-        assert_eq!((v["status"].as_str(), v["reason"].as_str(), v["refused_at"].as_str()), (Some("not_run"), Some("password_refused"), Some("16:42")));
+        let refused = chrono::DateTime::<chrono::Local>::from(at(16, 42, 7)).format("%H:%M %:z").to_string();
+        assert_eq!((v["status"].as_str(), v["reason"].as_str(), v["refused_at"].as_str()), (Some("not_run"), Some("password_refused"), Some(refused.as_str())));
         assert!(v["note"].as_str().unwrap().contains("The user has to choose Enter password…; you can't enter or see it."));
     }
 

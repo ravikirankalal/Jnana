@@ -17,6 +17,8 @@ use gpui_kit::{
 };
 use uuid::Uuid;
 
+use jnana_ui::system::DialogWords;
+
 use crate::dialog::pickers::GroupsDelegate;
 use crate::profiles::{ProfileStore, group_label, normalize_group};
 
@@ -164,11 +166,11 @@ pub fn confirm_delete_group(path: String, window: &mut Window, cx: &mut App) {
         let path = path.clone();
         dialog
             .confirm()
-            .title(title.clone())
+            .title(DialogWords::new("delete-group-title", title.clone()))
             .description(
                 v_flex()
                     .gap_3()
-                    .child(what)
+                    .child(DialogWords::new("delete-group-text", what))
                     .when(count > 0, |d| {
                         d.child(
                             gpui_kit::component::checkbox::Checkbox::new("delete-group-connections")
@@ -179,7 +181,7 @@ pub fn confirm_delete_group(path: String, window: &mut Window, cx: &mut App) {
                                     window.refresh();
                                 }),
                         )
-                        .child(div().text_xs().text_color(muted).child("Their scripts and History stay."))
+                        .child(div().text_xs().text_color(muted).child(DialogWords::new("delete-group-note", "Their scripts and History stay.")))
                     }),
             )
             .ok_text("Delete group")

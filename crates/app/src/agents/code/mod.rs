@@ -799,6 +799,22 @@ mod tests {
         assert!(message.contains("(Run anyway or Cancel)") && !message.contains("Allow"), "{message}");
     }
 
+    /// A step held while the user decides says it waits for them, and for
+    /// which question: never only that it is still running.
+    #[test]
+    fn a_held_step_says_which_question_it_waits_for() {
+        let mut run = two_steps();
+        run.steps[1].held = Some("jnana's question is open: “Query 3 isn’t saved yet”".into());
+        run.steps[1].waits_for = Some("user_deciding");
+        let p = paused(&run);
+        assert_eq!(p["pending"][0]["waits_for"], json!("user_deciding"));
+        let r = &p["pending"][0]["request"];
+        assert_eq!(r["card"], json!("user_question"));
+        let message = r["message"].as_str().unwrap();
+        assert!(message.contains("Query 3 isn’t saved yet") && message.contains("nothing of it has run"), "{message}");
+        assert!(p["message"].as_str().unwrap().contains("waits for the user"), "{p}");
+    }
+
     #[test]
     fn an_open_transaction_is_in_the_answer() {
         let mut a = json!({ "status": "completed" });

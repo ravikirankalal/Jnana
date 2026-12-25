@@ -7,6 +7,7 @@
   - The project owner approved this patch (phase 6 terminal QA, bug 1).
 - **Patch:** it adds `MySqlQueryResult::warnings()`, the packet's count. Every patched line carries a `// jnana` comment.
 - **Patch 2 (module sweep):** it adds `MySqlTypeInfo::is_binary_string()` (`src/type_info.rs`): a string or BLOB column in the binary character set (63). The grid shows such values as hex (`0x41`), as the mysql client's `--binary-as-hex`, even when the bytes happen to be valid UTF-8; the column's BINARY flag alone cannot tell, since text with a `_bin` collation carries it too. The project owner approved patch 2 (5 Dec 2026): binary columns show as hex everywhere.
+- **Patch 3 (several result sets):** `MySqlQueryResult::result_columns()` gives the columns of the result set a packet ended (`src/query_result.rs`, `src/connection/executor.rs`). A `CALL`'s or a compound statement's result set with no rows yields no row to read its columns from, and could not be told apart from the OK of a statement without a result set.
 - **Upgrading sqlx:** re-apply the patch to the new `sqlx-mysql`, or drop this copy once upstream exposes the count.
 
 ```diff

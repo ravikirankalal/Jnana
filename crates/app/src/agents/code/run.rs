@@ -106,6 +106,9 @@ pub struct Step {
     /// While a dialog in front of the user holds it (allow the client):
     /// what Jnana asks them. The run waits for it.
     pub asks_user: Option<String>,
+    /// While its call is held because the user is deciding (`hold.rs`):
+    /// what is open. Nothing of the step has run.
+    pub held: Option<String>,
 }
 
 impl Step {
@@ -363,6 +366,7 @@ pub fn test_step(n: u32, tool: &str, end: Option<StepEnd>) -> Step {
         name: None,
         request: None,
         asks_user: None,
+        held: None,
     }
 }
 
@@ -480,6 +484,14 @@ impl CodeRuns {
     /// Every live run.
     pub fn live(&self) -> impl Iterator<Item = &Run> {
         self.runs.iter().filter(|r| r.is_live())
+    }
+
+    /// Step `n` of run `run` ("c4") is held while the user decides (`what`
+    /// is open), or no longer is.
+    pub(in crate::agents) fn set_held(&mut self, run: &str, n: u32, what: Option<String>) {
+        if let Some(step) = self.runs.iter_mut().find(|r| r.id.to_string() == run).and_then(|r| r.steps.iter_mut().find(|s| s.n == n)) {
+            step.held = what;
+        }
     }
 
     pub(super) fn add(&mut self, run: Run, cx: &mut Context<Self>) {

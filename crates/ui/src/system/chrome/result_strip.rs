@@ -3,7 +3,9 @@
 //! each led by its statement's number and named, with the tabs out of view
 //! counted at either end. The Activity tab carries the run's state, so it is
 //! seen from a result tab too. Left and Right cross between Activity and the
-//! results.
+//! results. A result opened from Activity stays until closed (board
+//! `activity-open`): its tab has a close button, which a middle click on the
+//! tab stands for, and neither chooses the tab.
 //!
 //! The screen shortens names, counts what is out of view (from the scroll
 //! handle it gives) and says what the row draws.
@@ -16,15 +18,16 @@ use std::rc::Rc;
 use gpui_kit::base::TestSupportExt as _;
 use gpui_kit::component::tab::{Tab, TabBar};
 use gpui_kit::component::tooltip::Tooltip;
-use gpui_kit::component::{ActiveTheme as _, Sizable as _, h_flex};
+use gpui_kit::component::{ActiveTheme as _, Icon, Sizable as _, h_flex};
 use gpui_kit::{
     AnyElement, App, InteractiveElement as _, IntoElement, KeyDownEvent, ParentElement as _, RenderOnce, Role, ScrollHandle, SharedString, StatefulInteractiveElement as _, Styled as _, Window, div,
     prelude::FluentBuilder as _, rems,
 };
 
-use crate::system::{AgentMark, HiddenTabsChip, MarkKind, StateMark, StripSide, Tone, tabular_figures};
+use crate::system::{AgentMark, CountBadge, HiddenTabsChip, IconButton, MarkKind, StateMark, StripSide, Tone, tabular_figures};
 use crate::AppIcon;
 
+type OnClose = Rc<dyn Fn(usize, &mut Window, &mut App)>;
 type OnSelect = Rc<dyn Fn(usize, &mut Window, &mut App)>;
 type OnPage = Rc<dyn Fn(bool, &mut Window, &mut App)>;
 
@@ -41,11 +44,28 @@ pub struct ResultItem {
     agent: Option<SharedString>,
     edits: bool,
     as_of: Option<SharedString>,
+    closable: bool,
 }
 
 impl ResultItem {
     pub fn new(number: usize, name: impl Into<SharedString>) -> Self {
-        Self { number: Some(number), name: name.into(), whole: None, rows: None, more: false, agent: None, edits: false, as_of: None }
+        Self { number: Some(number), name: name.into(), whole: None, rows: None, more: false, agent: None, edits: false, as_of: None, closable: false }
+    }
+
+    /// It stays until closed: a close button after its words (with the row's
+    /// [`ResultStrip::on_close`]).
+    pub fn closable(mut self) -> Self {
+        self.closable = true;
+        self
+    }
+
+    /// What its close button is called: "Close Refund totals, from 18:42".
+    pub fn close_words(&self) -> String {
+        let name = self.whole.as_ref().unwrap_or(&self.name);
+        match &self.as_of {
+            Some(time) => format!("Close {name}, from {time}"),
+            None => format!("Close {name}"),
+        }
     }
 
     /// A tab that is not a statement's result (the plan).
@@ -143,6 +163,7 @@ pub struct ResultStrip {
     scroll: Option<ScrollHandle>,
     on_page: Option<OnPage>,
     trailing: Option<AnyElement>,
+    on_close: Option<OnClose>,
     on_select: OnSelect,
 }
 
@@ -162,8 +183,16 @@ impl ResultStrip {
             scroll: None,
             on_page: None,
             trailing: None,
+            on_close: None,
             on_select: Rc::new(on_select),
         }
+    }
+
+    /// What closing a [`ResultItem::closable`] tab does; told the tab's
+    /// number, as `on_select` is.
+    pub fn on_close(mut self, on_close: impl Fn(usize, &mut Window, &mut App) + 'static) -> Self {
+        self.on_close = Some(Rc::new(on_close));
+        self
     }
 
     /// How many statements Activity holds.
@@ -247,7 +276,7 @@ impl RenderOnce for ResultStrip {
 
         let count = self.items.len();
         let on_activity = self.on_select.clone();
-        let new = (self.unseen > 0).then(|| div().text_xs().text_color(Tone::Warning.fg(cx)).child(format!("{} new", self.unseen)));
+        let new = (self.unseen > 0).then(|| CountBadge::new(self.unseen).in_row().owned_by(&part("activity")));
         let activity = TabBar::new(part("activity"))
             .segmented()
             .small()
@@ -256,12 +285,11 @@ impl RenderOnce for ResultStrip {
             .child(
                 Tab::new()
                     .aria_label(activity_words)
-                    .icon(AppIcon::Activity)
-                    .suffix(
+                    .child(
                         h_flex()
                             .gap_1p5()
                             .items_center()
-                            .pr_2()
+                            .child(Icon::new(AppIcon::Activity).small())
                             .child(div().text_sm().child("Activity"))
                             .children(new)
                             .children(state.map(|(kind, _)| StateMark::new(kind).tight())),
@@ -279,25 +307,46 @@ impl RenderOnce for ResultStrip {
         let selected = self.selected;
         let on_result = self.on_select.clone();
         let scroll = self.scroll.clone();
+        let on_close = self.on_close.clone();
         let tabs = self.items.into_iter().enumerate().map(|(ix, item)| {
             let words = item.words();
             let tip = SharedString::from(words.clone());
+            let close = on_close.clone().filter(|_| item.closable);
+            let close_button = close.clone().map(|close| {
+                IconButton::new(format!("{id}-close-{ix}"), AppIcon::Close, item.close_words()).on_click(move |_, window, cx| {
+                    // Closing a tab does not choose it.
+                    cx.stop_propagation();
+                    close(ix + 1, window, cx)
+                })
+            });
             let number = item.number.map(|n| small(n.to_string()));
             let content = h_flex()
+                .id(SharedString::from(format!("{id}-tab-{ix}")))
+                .test_support()
                 .gap_1p5()
                 .items_center()
-                .px_2()
                 .children(item.agent.clone().map(|agent| AgentMark::new(SharedString::from(format!("{id}-agent-{ix}")), agent).xsmall()))
                 .children(number)
                 .child(div().max_w(rems(12.)).truncate().text_sm().child(item.name.clone()))
                 .children(item.as_of.clone().map(|time| div().flex_none().text_xs().text_color(Tone::Warning.fg(cx)).child(format!("from {time}"))))
                 .children(item.count().map(small))
-                .children(item.edits.then(|| StateMark::new(MarkKind::Uncommitted).tight()));
+                .children(item.edits.then(|| StateMark::new(MarkKind::Uncommitted).tight()))
+                .children(close_button);
             let scroll = scroll.clone();
             Tab::new()
                 .aria_label(words)
-                .suffix(content)
+                // In the label's place: as a suffix it stood behind the
+                // empty label's own padding.
+                .child(content)
                 .tooltip(move |window, cx| Tooltip::new(tip.clone()).build(window, cx))
+                .when_some(close, |tab, close| {
+                    tab.on_aux_click(move |e, window, cx| {
+                        if e.is_middle_click() {
+                            cx.stop_propagation();
+                            close(ix + 1, window, cx)
+                        }
+                    })
+                })
                 // The list moves the focus itself; here the row follows it,
                 // and Left from the first result goes back to Activity.
                 .on_key_down(move |e: &KeyDownEvent, window, cx| {
@@ -395,6 +444,7 @@ mod tests {
         harness::look(cx, window, |window, _| {
             assert_eq!(window.find("out-value").label(), Some("Statement 1, Open refunds, more than 500 rows, run by LedgerBot selected"));
             window.find_by_label("Activity, 4 statements, 2 new");
+            assert!(window.try_find("out-activity-count").is_some(), "the highlighted count");
             window.find_by_label("Statement 3, 1 row, kept from 18:42, uncommitted edits");
             assert!(window.try_find("out-after").is_some(), "six results are out of view");
             assert!(window.try_find("out-before").is_none());
@@ -404,6 +454,63 @@ mod tests {
             window.within("out-results").click(1usize, cx);
         });
         assert_eq!(*picked.borrow(), vec![2]);
+    }
+
+    /// A closable tab's button is named for its tab; the button, the keyboard
+    /// and a middle click close without choosing, and another tab has none.
+    #[gpui_kit::test]
+    fn a_closable_tab_closes_without_being_chosen(cx: &mut TestAppContext) {
+        use gpui_kit::MouseButton;
+        use gpui_kit::test::ClickOptions;
+
+        let said: Rc<RefCell<Vec<(&str, usize)>>> = Default::default();
+        let seen = said.clone();
+        let window = harness::mount_sized(cx, 760., 100., move |_, _| {
+            let (chosen, closed) = (seen.clone(), seen.clone());
+            ResultStrip::named("out", 1, move |ix, _, _| chosen.borrow_mut().push(("choose", ix)))
+                .on_close(move |ix, _, _| closed.borrow_mut().push(("close", ix)))
+                .item(ResultItem::new(1, "Open refunds").rows(3))
+                .item(ResultItem::new(4, "Refund totals").rows(2).as_of("18:42").closable())
+                .into_any_element()
+        });
+        harness::look(cx, window, |window, _| {
+            window.find_by_label("Close Refund totals, from 18:42");
+            assert!(window.try_find("out-close-0").is_none(), "the run's own tab has none");
+        });
+        harness::act(cx, window, |window, cx| {
+            window.render_frame(cx);
+            window.click("out-close-1", cx);
+            window.render_frame(cx);
+            window.click_with_options("out-tab-1", ClickOptions::new().with_button(MouseButton::Middle), cx);
+        });
+        assert_eq!(*said.borrow(), vec![("close", 2), ("close", 2)]);
+
+        said.borrow_mut().clear();
+        harness::act(cx, window, |window, cx| {
+            // Round the tab order to the button, then Enter.
+            for _ in 0..12 {
+                window.render_frame(cx);
+                if window.find("out-close-1").focused() == Some(true) {
+                    break;
+                }
+                window.focus_next(cx);
+            }
+            window.render_frame(cx);
+            window.press("enter", cx);
+        });
+        assert_eq!(*said.borrow(), vec![("close", 2)], "reached and pressed from the keyboard");
+    }
+
+    /// A tab's content stands as far from its left edge as from its right.
+    #[gpui_kit::test]
+    fn no_tab_leads_with_a_space(cx: &mut TestAppContext) {
+        let window = harness::mount_sized(cx, 760., 100., move |_, _| strip(Rc::default()));
+        harness::look(cx, window, |window, _| {
+            let tab = window.find_by_label("Statement 3, 1 row, kept from 18:42, uncommitted edits").bounds();
+            let content = window.find("out-tab-1").bounds();
+            let (before, after) = (f32::from(content.left() - tab.left()), f32::from(tab.right() - content.right()));
+            assert!((before - after).abs() < 1. && before < 14., "{before} before, {after} after");
+        });
     }
 
     /// From Activity an arrow reaches the results, and Left from the first

@@ -24,6 +24,7 @@ use gpui_kit::component::button::ButtonVariant;
 use gpui_kit::{App, Context, SharedString, Window};
 use jnana_connections::ConnectionRegistry;
 use jnana_db::{ConfirmToken, Confirmation, Reason, Refusal, RefuseReason, RunRequest};
+use jnana_ui::system::DialogWords;
 
 use super::{ConfirmAnswer, QueryTab, QueryTabEvent};
 use crate::messages;
@@ -118,7 +119,7 @@ impl QueryTab {
         // Open for agents until answered (the caller may have said which
         // statement it asks about).
         if self.confirming.is_none() {
-            let sql = self.last_script.clone().unwrap_or_default();
+            let sql = self.last_script.as_deref().map(super::run::shown_script).unwrap_or_default();
             self.confirming = Some(super::ConfirmInfo { statement: None, sql, reasons: reasons.clone() });
         }
         cx.emit(QueryTabEvent::ConfirmOpened);
@@ -170,8 +171,8 @@ impl QueryTab {
                     let cancel = cancel.clone();
                     dialog
                         .confirm()
-                        .title(title.clone())
-                        .description(desc.clone())
+                        .title(DialogWords::new("confirm-title", title.clone()))
+                        .description(DialogWords::new("confirm-text", desc.clone()))
                         .ok_text(ok)
                         .ok_variant(ButtonVariant::Danger)
                         .cancel_text(CONFIRM_CANCEL)
@@ -211,7 +212,7 @@ impl QueryTab {
             .is_some_and(|(ix, reasons)| statement == Some(ix) && confirmation.reasons.iter().all(|r| reasons.contains(r)));
         if answered {
             self.answer_confirmation(ConfirmAnswer::AnsweredBefore, cx);
-            self.append_outputs = self.confirm_stop.is_some_and(|s| !s.prefix);
+            self.append_outputs = self.adds_to_the_run();
             send(self, confirmation.token, window, cx);
             return;
         }
@@ -227,10 +228,16 @@ impl QueryTab {
                 if this.running.is_some() {
                     return;
                 }
-                this.append_outputs = this.confirm_stop.is_some_and(|s| !s.prefix);
+                this.append_outputs = this.adds_to_the_run();
                 send(this, token, window, cx);
             });
         });
+    }
+
+    /// Whether the statement just answered adds its results to earlier
+    /// ones: it is one of a file run's parts.
+    fn adds_to_the_run(&self) -> bool {
+        self.stmt_offset > 0 || self.confirm_stop.is_some_and(|s| !s.prefix)
     }
 
     /// The confirmation was answered: it closes for agents, and the answer
@@ -252,7 +259,7 @@ impl QueryTab {
         if let Some(stop) = self.confirm_stop.take()
             && !stop.prefix
         {
-            self.messages.push(messages::stopped_at_confirmation(stop.at + 1, stop.rest, false));
+            self.messages.push(messages::stopped_at_confirmation(stop.at + 1, stop.rest));
             // Nothing of it reached the server: the tab's own Activity says
             // so, where there is no run row to say it (phase 23).
             let sql = self.statement_sql(stop.at, cx);
@@ -261,8 +268,11 @@ impl QueryTab {
             // the user sees which they were, not only how many.
             self.push_not_run_after(stop.at, stop.rest, super::not_sent::Unsent::Confirmation, cx);
         }
+        self.stmt_offset = 0;
         // An agent's COMMIT after it was held back too.
         self.tell_held_commit(cx);
+        // A SQL*Plus command further on was never reached.
+        self.end_sqlplus(Some(super::not_sent::Unsent::Confirmation), cx);
         self.move_when_idle(cx);
         cx.emit(QueryTabEvent::RunningChanged);
         cx.notify();
@@ -272,7 +282,11 @@ impl QueryTab {
     /// block in the tab's Activity, which comes forward on it; the agent
     /// reads the same words through `messages` (phase 23).
     pub(super) fn show_refusal(&mut self, refusal: &Refusal, cx: &mut Context<Self>) {
-        let message = messages::for_refusal(refusal);
+        let mut message = messages::for_refusal(refusal);
+        // Earlier parts of this file run were sent: say only what is so.
+        if self.stmt_offset > 0 && !matches!(refusal.reason, RefuseReason::SessionReplaced { .. }) {
+            message.note = Some(messages::NOTHING_MORE_SENT.into());
+        }
         // The gate refused it: it was never sent, so it is the tab's own
         // row, never a row in the statement log (phase 23).
         let note = message.note.clone().unwrap_or_else(|| messages::NOTHING_SENT.to_string());
@@ -282,6 +296,19 @@ impl QueryTab {
             self.keep_one_reconnect();
         }
         cx.notify();
+    }
+
+    /// The gate refused a part of `total` statements: its refusal is shown,
+    /// and every statement behind the refused one is listed as not run,
+    /// those of a file run's later parts too (phase 23). Without this they
+    /// would be listed nowhere, since no statement *failed*.
+    pub(super) fn stop_at_refusal(&mut self, refusal: &Refusal, total: usize, cx: &mut Context<Self>) {
+        self.show_refusal(refusal, cx);
+        let beyond = self.confirm_stop.take().map_or(0, |s| if s.prefix { s.rest + 1 } else { s.rest });
+        if let Some(base) = self.run_base {
+            let ran = self.outputs.len().saturating_sub(self.stmt_offset);
+            self.push_not_run_after(base + ran, total.saturating_sub(ran + 1) + beyond, super::not_sent::Unsent::Refused, cx);
+        }
     }
 }
 

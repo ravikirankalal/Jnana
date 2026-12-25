@@ -357,6 +357,8 @@ pub struct TableRows {
     pub stopped_early: bool,
     /// What the empty state says when no rows show.
     pub empty: Option<String>,
+    /// Values in `rows` that could not be shown: their text is a marker.
+    pub unshown: usize,
 }
 
 /// Where an uncommitted change stands.
@@ -544,7 +546,8 @@ impl ResultsControls {
         // What the tab knows of the server, not the limit's size: after Load
         // all nothing is left.
         let truncated = g.truncated() || still_loading || self.shown.as_ref().is_some_and(|s| s.has_more);
-        Some(TableRows { columns, types, keys, not_null, rows, pending, added, shown, truncated, still_loading, stopped_early, empty })
+        let unshown = (0..n).map(|r| g.unshown_in(r, None)).sum();
+        Some(TableRows { columns, types, keys, not_null, rows, pending, added, shown, truncated, still_loading, stopped_early, empty, unshown })
     }
 
     /// Every uncommitted change in the grid, cell by cell.
@@ -681,11 +684,12 @@ impl ResultsControls {
         crate::txn::Transactions::try_global(cx)?.read(cx).open(key)?.remaining(std::time::Instant::now())
     }
 
-    /// When the open transaction began ("14:02"), as the session says.
+    /// When the open transaction began ("14:02 +05:30", local), as the
+    /// session says.
     pub fn agent_since(&self, cx: &App) -> Option<String> {
         let key = self.edits.txn.as_ref()?.key?;
         let open = crate::txn::Transactions::try_global(cx)?.read(cx).open(key)?.opened_at();
-        Some((chrono::Local::now() - chrono::Duration::from_std(open.elapsed()).ok()?).format("%H:%M").to_string())
+        Some((chrono::Local::now() - chrono::Duration::from_std(open.elapsed()).ok()?).format("%H:%M %:z").to_string())
     }
 
     /// The change the server refused, when it named one.
@@ -918,7 +922,8 @@ impl ResultsControls {
 
     /// The transaction has just ended as `end`.
     pub(super) fn note_end(&mut self, end: &'static str, by: EndedBy, cause: Option<&'static str>, rows: usize) {
-        let at = chrono::Local::now().format("%H:%M").to_string();
+        // Read by agents only, so it carries its offset.
+        let at = chrono::Local::now().format("%H:%M %:z").to_string();
         self.edits.agent.last_end = Some(LastEnd { end, by, cause, at, rows });
         self.edits.agent.ends += 1;
         // Told before the journal lets go of them: what had run is written.

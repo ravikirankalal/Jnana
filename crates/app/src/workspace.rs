@@ -521,6 +521,11 @@ impl Workspace {
             cx.on_app_quit(|this, cx| {
                 this.save_for_leaving(cx);
                 this.leaving = true;
+                // A statement still at its server is in History as sent, its
+                // end unknown. Only the local file is waited for.
+                if let Some(history) = jnana_connections::StatementLog::try_global(cx).and_then(|log| log.read(cx).history()) {
+                    history.record_unfinished();
+                }
                 async {}
             }),
             // The active tab's line is muted while the window is not active.
@@ -629,7 +634,7 @@ impl Workspace {
                 if !removed.is_empty() {
                     for tab in removed {
                         log::info!("connection closed with its tabs: its profile is gone ({})", tab.id);
-                        this.drop_queries(&tab.strip(), cx);
+                        this.drop_disconnected(&tab.strip(), cx);
                         this.drop_terminals(tab.id, false, cx);
                         this.recheck_holds(tab.id, cx);
                     }
@@ -1007,7 +1012,7 @@ impl Workspace {
         log::info!("connection closed with its tabs ({id}): Disconnect, tabs {}", if remember { "remembered" } else { "forgotten" });
         self.remember_tabs(id, remember, cx);
         let Some(tab) = self.conns.close(id) else { return };
-        self.drop_queries(&tab.strip(), cx);
+        self.drop_disconnected(&tab.strip(), cx);
         // A remembered terminal keeps its saved blocks.
         self.drop_terminals(id, remember, cx);
         self.recheck_holds(id, cx);
@@ -1358,6 +1363,15 @@ impl Workspace {
             self.unseen.remove(&q.entity_id());
             self.last_ran.retain(|_, tab| tab.entity_id() != q.entity_id());
         }
+    }
+
+    /// [`Self::drop_queries`] for the tabs of a connection the user
+    /// disconnected or removed: a run cut short says so.
+    fn drop_disconnected(&mut self, queries: &[Entity<QueryTab>], cx: &mut Context<Self>) {
+        for q in queries {
+            q.update(cx, |t, cx| t.leave_run_for(jnana_query::Left::Disconnected, cx));
+        }
+        self.drop_queries(queries, cx);
     }
 
     fn close_query_tab(&mut self, tab: &Entity<QueryTab>, window: &mut Window, cx: &mut Context<Self>) {

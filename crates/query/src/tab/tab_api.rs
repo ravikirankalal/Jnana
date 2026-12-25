@@ -211,7 +211,7 @@ impl QueryTab {
                 }
                 // Later pin changes on the results shown go to the kept one.
                 for output in &this.outputs {
-                    if let OutputBody::Rows(table) = &output.body {
+                    for table in (0..=output.more.len()).filter_map(|set| output.table(set)) {
                         table.update(cx, |t, _| t.delegate_mut().move_pin_connection(from, to));
                     }
                 }
@@ -268,23 +268,23 @@ impl QueryTab {
         if self.is_table_tab() {
             return;
         }
+        let engine = self.engine(cx);
         let editor = self.editor.read(cx);
         let text = editor.value().to_string();
         let selection = editor.selected_range();
-        if selection.is_empty() {
-            if text.trim().is_empty() {
-                return;
-            }
-            let formatted = format_sql(&text);
-            if formatted == text {
-                return;
-            }
-            self.editor.update(cx, |editor, cx| editor.replace_all(formatted, window, cx));
-        } else {
-            let Some(part) = text.get(selection) else { return };
-            let formatted = format_sql(part);
-            self.editor.update(cx, |editor, cx| editor.replace(formatted, window, cx));
+        let all = selection.is_empty();
+        let Some(part) = (if all { Some(text.as_str()) } else { text.get(selection) }) else { return };
+        if part.trim().is_empty() {
+            return;
         }
+        let Some(formatted) = format_sql(part, engine) else {
+            window.push_notification(Notification::warning("Laying this out could change what it says, so it was left as it was."), cx);
+            return;
+        };
+        if formatted == part {
+            return;
+        }
+        self.editor.update(cx, |editor, cx| if all { editor.replace_all(formatted, window, cx) } else { editor.replace(formatted, window, cx) });
         self.on_text_edited(window, cx);
         cx.notify();
     }

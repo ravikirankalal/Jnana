@@ -10,7 +10,7 @@
 
 use gpui_kit::component::{ActiveTheme as _, Icon, Sizable as _, h_flex};
 use gpui_kit::{
-    App, InteractiveElement as _, IntoElement, ParentElement as _, RenderOnce, SharedString, StatefulInteractiveElement as _, Styled as _,
+    App, InteractiveElement as _, IntoElement, ParentElement as _, RenderOnce, Role, SharedString, StatefulInteractiveElement as _, Styled as _,
     TestSupportExt as _, Window, div,
 };
 
@@ -71,7 +71,8 @@ impl RenderOnce for ChangeCounts {
             Self::text(self.edits, self.inserts, self.deletes)
         };
         let id = self.id.clone();
-        let mut line = h_flex().id(self.id).test_support().aria_label(all.clone()).flex_none().gap_1p5().items_center();
+        // A role, or the name is in no accessibility tree.
+        let mut line = h_flex().id(self.id).test_support().role(Role::Group).aria_label(all.clone()).flex_none().gap_1p5().items_center();
         if self.brief {
             return line.child(words(all)).into_any_element();
         }

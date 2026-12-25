@@ -114,6 +114,22 @@ impl FormatOptions {
     }
 }
 
+/// Whether a cell of `column` holds a stand-in instead of its value: a marker
+/// ([`jnana_db::is_unshown`]), or bytes cut short (`0x4142…`). A plain
+/// character column may hold such words itself (the database layer's rule for
+/// what it won't write back).
+pub(crate) fn unshown(column: &Column, value: Option<&str>) -> bool {
+    let Some(v) = value else { return false };
+    let characters = column.kind == ValueKind::Text && !column.type_name.to_ascii_uppercase().contains("CLOB");
+    (!characters && jnana_db::is_unshown(v)) || (column.kind == ValueKind::Binary && v.ends_with('…'))
+}
+
+/// What an agent is told when `n` of the values it was given are stand-ins.
+pub fn not_shown_note(n: usize) -> String {
+    let (values, are) = if n == 1 { ("value", "is") } else { ("values", "are") };
+    format!("{n} {values} could not be shown. Text such as <undecodable …> or <not shown: …>, or bytes ending in …, {are} a marker and not the value.")
+}
+
 /// A result's rows in the grid's order, shared with the grid rather than
 /// copied, so formatting can run off the UI thread.
 #[derive(Clone)]
@@ -168,6 +184,46 @@ impl ResultRows {
     fn rows(&self) -> impl Iterator<Item = &[Option<Box<str>>]> {
         let n = self.columns.len();
         self.order.iter().map(move |&r| &self.cells[r * n..r * n + n])
+    }
+
+    /// How many of a row's values could not be shown.
+    fn unshown_in(&self, row: &[Option<Box<str>>]) -> usize {
+        row.iter().zip(&self.columns).filter(|(v, c)| unshown(c, v.as_deref())).count()
+    }
+
+    /// How many of these rows' values could not be shown.
+    pub fn unshown(&self) -> usize {
+        self.rows().map(|row| self.unshown_in(row)).sum()
+    }
+
+    /// The rows an INSERT leaves out: it would write a marker as the value.
+    fn left_out(&self) -> usize {
+        self.rows().filter(|row| self.unshown_in(row) > 0).count()
+    }
+
+    /// How many rows `format` writes.
+    pub fn written(&self, format: TextFormat) -> usize {
+        match format {
+            TextFormat::SqlInsert => self.len() - self.left_out(),
+            _ => self.len(),
+        }
+    }
+
+    /// What to say after writing these rows as `format`, when values could
+    /// not be shown.
+    pub fn not_shown(&self, format: TextFormat) -> Option<String> {
+        let n = self.unshown();
+        if n == 0 {
+            return None;
+        }
+        let values = format!("{n} value{} not shown", if n == 1 { "" } else { "s" });
+        Some(match format {
+            TextFormat::SqlInsert => {
+                let rows = self.left_out();
+                format!("{rows} row{} left out, {values}", if rows == 1 { "" } else { "s" })
+            }
+            _ => values,
+        })
     }
 
     /// The rows as `format`.
@@ -269,15 +325,31 @@ impl ResultRows {
             format!("INSERT INTO {target} VALUES")
         };
         let tuple = |row: &[Option<Box<str>>]| {
-            let values: Vec<_> =
-                row.iter().zip(&self.columns).map(|(v, col)| sql_value(v.as_deref(), col.kind, engine)).collect();
+            let values: Vec<_> = row
+                .iter()
+                .zip(&self.columns)
+                .map(|(v, col)| match engine {
+                    // Inf and NaN are no literals: the engine's own words.
+                    Some(engine) if matches!(col.type_name.to_ascii_uppercase().as_str(), "BINARY_FLOAT" | "BINARY_DOUBLE") => {
+                        jnana_db::sql::literal(engine, &col.type_name, v.as_deref())
+                    }
+                    _ => sql_value(v.as_deref(), col.kind, engine),
+                })
+                .collect();
             format!("({})", values.join(", "))
         };
-        let rows: Vec<_> = self.rows().collect();
-        if engine.is_some_and(|e| !e.capabilities().multi_row_insert) {
-            return rows.into_iter().map(|row| format!("{head} {};", tuple(row))).collect();
+        // A row holding a marker gets no INSERT: it would write the marker.
+        let rows: Vec<_> = self.rows().filter(|row| self.unshown_in(row) == 0).collect();
+        let mut lines = Vec::with_capacity(rows.len() + rows.len() / INSERT_BATCH + 2);
+        let left = self.left_out();
+        if left > 0 {
+            let (n, were, they) = if left == 1 { ("1 row".to_string(), "was", "it") } else { (format!("{left} rows"), "were", "them") };
+            lines.push(format!("-- {n} {were} left out: a value in {they} could not be shown, so nothing here writes {they}."));
         }
-        let mut lines = Vec::with_capacity(rows.len() + rows.len() / INSERT_BATCH + 1);
+        if engine.is_some_and(|e| !e.capabilities().multi_row_insert) {
+            lines.extend(rows.into_iter().map(|row| format!("{head} {};", tuple(row))));
+            return lines;
+        }
         for batch in rows.chunks(INSERT_BATCH) {
             lines.push(head.clone());
             for (i, row) in batch.iter().enumerate() {
@@ -682,6 +754,23 @@ mod tests {
         let sql = rows.render(TextFormat::SqlInsert, &FormatOptions::file(TextFormat::SqlInsert));
         assert_eq!(sql.matches("INSERT INTO").count(), 3);
         assert_eq!(sql.matches(";\n").count(), 3);
+    }
+
+    #[test]
+    fn no_insert_writes_a_marker_and_other_formats_say_how_many_there_are() {
+        let columns = vec![Column::new("id", "NUMBER"), Column::new("doc", "CLOB"), Column::new("note", "VARCHAR2")];
+        let cells = vec![
+            Some("1".into()), Some("<not shown: CLOB of 9 characters>".into()), Some("a".into()),
+            Some("2".into()), Some("b".into()), Some("<undecodable JSON>".into()),
+        ];
+        let rows = ResultRows::new(columns, Arc::new(cells), Arc::new(vec![0, 1])).with_source(Some("T".into()), Engine::Oracle);
+        let sql = rows.render(TextFormat::SqlInsert, &opts());
+        assert!(!sql.contains("<not shown"), "{sql}");
+        assert!(sql.starts_with("-- 1 row was left out:") && sql.contains("'<undecodable JSON>'"), "a text column's own words are its value: {sql}");
+        assert_eq!(rows.written(TextFormat::SqlInsert), 1);
+        assert_eq!(rows.not_shown(TextFormat::SqlInsert).as_deref(), Some("1 row left out, 1 value not shown"));
+        assert_eq!(rows.not_shown(TextFormat::Csv).as_deref(), Some("1 value not shown"));
+        assert!(rows.render(TextFormat::Csv, &opts()).contains("<not shown: CLOB of 9 characters>"));
     }
 
     #[test]

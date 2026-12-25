@@ -118,7 +118,7 @@ pub use status_pill::set_ever_connected_for_test;
 pub use test_hooks::{
     answer_for_test, give_terminal_for_test, goodbye_for_test, hold_for_test, leave_for_test, next_answer_for_test, not_connected_for_test, note_commit_for_test,
     reconnect_connection_for_test, register_name_for_test, saved_step_for_test, app_state_for_test, run_state_for_test, tab_not_connected_for_test,
-    call_tool_for_test, hold_by_another_for_test,
+    call_tool_for_test, connect_for_test, hold_by_another_for_test,
 };
 
 /// `<config dir>/agent.sock` (the config dir honours `JNANA_CONFIG_DIR`).
@@ -210,7 +210,7 @@ pub(crate) fn default_schema(p: &jnana_db::ConnectionProfile) -> String {
     file_tools::default_schema(p)
 }
 
-/// When this run of Jnana started (14j's "Jnana restarted at 16:49 IST").
+/// When this run of Jnana started (14j's "Jnana restarted at 16:49").
 pub(crate) fn started_at() -> chrono::DateTime<chrono::Utc> {
     static START: std::sync::OnceLock<chrono::DateTime<chrono::Utc>> = std::sync::OnceLock::new();
     *START.get_or_init(chrono::Utc::now)
@@ -222,12 +222,13 @@ mod tests {
     #[test]
     fn a_refused_agent_leaves_the_busy_line() {
         let since = chrono::DateTime::parse_from_rfc3339("2026-12-08T11:22:00Z").unwrap().with_timezone(&chrono::Utc);
-        assert_eq!(super::busy_line("Codex", "Claude Code", "Local Postgres", since, None), "Claude Code holds Local Postgres since 16:52, so nothing Codex asked ran here.");
+        let local = |min: i64| (since + chrono::Duration::minutes(min)).with_timezone(&chrono::Local).format("%H:%M %:z").to_string();
+        assert_eq!(super::busy_line("Codex", "Claude Code", "Local Postgres", since, None), format!("Claude Code holds Local Postgres since {}, so nothing Codex asked ran here.", local(0)));
         // A holder that left: when it left and when it frees.
         let left = Some((since + chrono::Duration::minutes(1), since + chrono::Duration::minutes(16)));
         assert_eq!(
             super::busy_line("Claude Code", "Claude Code", "Local Oracle", since, left),
-            "A Claude Code session that left at 16:53 IST still holds Local Oracle (it frees at 17:08 IST), so nothing Claude Code asked ran here."
+            format!("A Claude Code session that left at {} still holds Local Oracle (it frees at {}), so nothing Claude Code asked ran here.", local(1), local(16))
         );
     }
 

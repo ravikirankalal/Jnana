@@ -142,9 +142,23 @@ pub(super) fn terminal_state(tab: &Entity<TerminalTab>, cx: &App) -> Value {
     state_json(t.connection(), state, why, cx)
 }
 
+/// Whether the file's own session is lost: the one it holds says, whatever
+/// another tab's did (a run after a reconnect writes in a live one, and its
+/// transaction is open). Holding none, the connection says.
+fn file_lost(f: &QueryTab, connection: Uuid, cx: &App) -> bool {
+    let registry = ConnectionRegistry::global(cx).read(cx);
+    match f.session_key(cx).and_then(|key| registry.snapshot(key)) {
+        Some(session) => session.link == jnana_db::Link::Lost,
+        None => registry.is_lost(connection),
+    }
+}
+
 fn file_state(tab: &Entity<QueryTab>, connection: Uuid, cx: &App) -> Value {
     let f = tab.read(cx);
-    let (state, why) = connection_word(connection, cx);
+    let (state, why) = match connection_word(connection, cx) {
+        ("lost", _) if !file_lost(f, connection, cx) => ("connected", None),
+        said => said,
+    };
     let mut out = state_json(connection, state, why, cx);
     if f.waiting_for().is_some() {
         out["waiting_for_free_connection"] = json!(true);
@@ -173,7 +187,8 @@ pub(super) fn terminal_transaction(tab: &Entity<TerminalTab>, cx: &App) -> Value
 
 fn file_transaction(tab: &Entity<QueryTab>, connection: Uuid, cx: &App) -> Value {
     let f = tab.read(cx);
-    let lost = ConnectionRegistry::global(cx).read(cx).is_lost(connection);
+    // A run that waits for a connection has sent nothing a loss could undo.
+    let lost = file_lost(f, connection, cx) && !f.is_waiting_for_connection();
     let open = if lost { None } else { super::tools::transaction_of(f.session_key(cx), connection, cx) };
     open.unwrap_or_else(|| none_open(f.is_running(), lost))
 }

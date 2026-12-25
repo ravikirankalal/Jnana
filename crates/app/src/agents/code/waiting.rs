@@ -92,6 +92,9 @@ pub(crate) fn request_json(s: &Step, place: Option<&WaitPlace>) -> Value {
         _ => None,
     };
     let (card, message) = match (s.waits_for, s.tool.as_str()) {
+        // Held while the user decides (a question of their own, Preferences,
+        // a card): which, and that nothing of the step ran.
+        _ if s.held.is_some() => ("user_question", format!("{}. This step hasn't started, so nothing of it has run; it starts once the user is done.", capital(s.held.as_deref().unwrap_or_default()))),
         // A dialog in front of the user (allowing the client),
         // in Jnana's own words for it.
         _ if s.asks_user.is_some() => ("dialog", s.asks_user.clone().unwrap_or_default()),
@@ -122,6 +125,11 @@ pub(crate) fn request_json(s: &Step, place: Option<&WaitPlace>) -> Value {
         out[if s.tool == "delete_file" { "path" } else { "name" }] = json!(name);
     }
     out
+}
+
+fn capital(s: &str) -> String {
+    let mut c = s.chars();
+    c.next().map(|f| f.to_uppercase().collect::<String>() + c.as_str()).unwrap_or_default()
 }
 
 /// Follows run `id` until it ends: what it waits for (paused code time,
@@ -205,6 +213,7 @@ fn tick_waits(id: CodeRunId, cx: &mut App) {
         let Some(run) = r.get_mut(id) else { return None };
         let on_card = run.connections.iter().any(|c| waiting.contains(c));
         let waits_for = run.steps.last().filter(|s| s.ended.is_none()).and_then(|s| match s.tool.as_str() {
+            _ if s.held.is_some() => Some("user_deciding"),
             _ if s.asks_user.is_some() => Some("approval"),
             "ask_to_run" => Some("ask_to_run"),
             "wait_transaction" => Some("commit"),
@@ -218,7 +227,7 @@ fn tick_waits(id: CodeRunId, cx: &mut App) {
         if let Some(s) = run.steps.last_mut().filter(|s| s.ended.is_none()) {
             s.waits_for = waits_for;
             let place = match (waits_for, s.tool.as_str()) {
-                (None, _) => None,
+                (None | Some("user_deciding"), _) => None,
                 (_, "delete_file") => deleting.clone().map(WaitPlace::File),
                 (_, "table_edit") => table.as_ref().map(|(_, title)| WaitPlace::File(title.clone())),
                 (Some("ask_to_run"), _) => asking.clone().or_else(|| home.clone()).map(WaitPlace::Terminal),

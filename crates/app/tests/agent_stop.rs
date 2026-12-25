@@ -200,6 +200,23 @@ fn an_unknown_outcome_is_not_told_as_cancelled(cx: &mut TestAppContext) {
     assert!(ran.to_string().contains("Outcome unknown"), "{ran}");
 }
 
+/// Always allow on the card is kept under the program's name, which every
+/// later check asks by, not under the name the agent registered.
+#[gpui_kit::test]
+fn always_allow_on_the_card_is_kept_for_the_program(cx: &mut TestAppContext) {
+    let ui = boot(cx);
+    let (tab, _sent) = setup(&ui, cx);
+    // An agent whose writes ask, as the card offers Always allow to.
+    let asking = jnana_db::AgentSession { name: AGENT.into(), read_only: false, ask_writes: true };
+    cx.update(|cx| tab.update(cx, |t, cx| t.set_agent(asking, cx)));
+    let _call = card_up(&ui, cx, &tab);
+    let allowed = |name: &str, cx: &mut TestAppContext| cx.update(|cx| jnana_ui::AppPrefs::global(cx).prefs().agents.allowed(name, jnana_db::AllowKind::Writes).is_some());
+    ui.act(cx, |_, cx| tab.update(cx, |t, cx| t.answer_always(cx)));
+    pump(&ui, cx, |cx| allowed(AGENT, cx));
+    assert!(!allowed("RaviBot", cx), "not under the name it chose for itself");
+    cx.update(|cx| jnana_ui::AppPrefs::update(cx, |p| p.agents.set_allowed(AGENT, jnana_db::AllowKind::Writes, false, "")));
+}
+
 /// The stop is never held by the card it cancels.
 #[gpui_kit::test]
 fn stop_is_not_held_by_the_card(cx: &mut TestAppContext) {

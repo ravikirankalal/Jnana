@@ -527,6 +527,10 @@ impl TableDelegate for ResultsGrid {
                         return;
                     }
                     let value = table.delegate().cell(r, c).map(str::to_string);
+                    // A marker is no value to filter the group's rows by.
+                    if crate::formats::unshown(&table.delegate().columns[c], value.as_deref()) {
+                        return;
+                    }
                     table.delegate().request(GridRequest::OpenGroup { column: c, value }, window, cx);
                 }))
             })

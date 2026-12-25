@@ -795,6 +795,9 @@ impl TerminalTab {
         let (_, button) = title_and_button(a.kind);
         // Board WC (crisp): the tag and one title.
         let title = write_title(&name, &connection);
+        // Whoever hears the card hears what Allow would run: on the screen
+        // the statement stands on the agent's line above.
+        let spoken = format!("{title}: {}", a.sql.trim());
         let tag = jnana_ui::system::Tag::new(kind.word()).tone(jnana_ui::Tone::Warning).into_any_element();
         let header = card_header(tag, title, theme);
         let mut rows: Vec<AnyElement> = Vec::new();
@@ -864,6 +867,8 @@ impl TerminalTab {
             self.card_keys(h_flex(), cx)
                 .id("terminal-approval")
                 .test_support()
+                .role(gpui_kit::Role::Group)
+                .aria_label(spoken)
                 .items_start()
                 .gap_3()
                 .px_4()

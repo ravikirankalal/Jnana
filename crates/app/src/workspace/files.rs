@@ -24,6 +24,7 @@ use gpui_kit::{
 };
 use jnana_connections::ConnectionRegistry;
 use jnana_query::QueryTab;
+use jnana_ui::system::DialogWords;
 use uuid::Uuid;
 
 use super::{SaveStatus, SidebarView, Workspace};
@@ -503,7 +504,10 @@ impl Workspace {
         let this = cx.entity().downgrade();
         // 420px as drawn (at Jnana's 15px rem).
         let width = rems(28.).to_pixels(window.rem_size());
+        // Named to an agent that waits for it.
+        let asked = jnana_ui::ask_question(title.clone(), cx);
         window.open_dialog(cx, move |dialog, _, cx| {
+            let _asked = asked.clone();
             let answer = |go_on: bool, save: bool| {
                 let then = then.clone();
                 let this = this.clone();
@@ -525,10 +529,10 @@ impl Workspace {
                 .w(width)
                 .centered()
                 .close_button(false)
-                .title(title.clone())
+                .title(DialogWords::new("unsaved-title", title.clone()))
                 .child(
                     v_flex().child(
-                        div().text_sm().text_color(cx.theme().muted_foreground).child("Save it to keep this query."),
+                        div().text_sm().text_color(cx.theme().muted_foreground).child(DialogWords::new("unsaved-text", "Save it to keep this query.")),
                     ),
                 )
                 .footer(

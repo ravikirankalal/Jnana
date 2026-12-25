@@ -3994,6 +3994,582 @@ impl IdsOrNote for jnana_db::BlockedBy {
     }
 }
 
+// ---------------------------------------------------------------------------
+// Values and result sets that came back wrong or not at all
+// ---------------------------------------------------------------------------
+
+async fn connected(engine: Engine) -> Arc<Connection> {
+    step("connect", Connection::open(profile(engine), ActivityLog::default())).await.expect("connect")
+}
+
+/// Runs a setup or teardown statement, commits it and expects no error.
+async fn done(conn: &Connection, sql: &str) {
+    let r = apply(conn, sql).await;
+    assert!(!matches!(r.outcome, Outcome::Error(_) | Outcome::Unknown(_)), "{sql}: {r:?}");
+}
+
+/// The rows of a result as text.
+fn text_rows(rs: &ResultSet) -> Vec<Vec<Option<&str>>> {
+    (0..rs.row_count()).map(|r| (0..rs.columns.len()).map(|c| rs.cell(r, c)).collect()).collect()
+}
+
+/// The summaries of a streamed run.
+async fn summaries(conn: &Arc<Connection>, sql: &str, limit: usize) -> Vec<jnana_db::StreamSummary> {
+    let (tx, mut rx) = tokio::sync::mpsc::channel(64);
+    let runner = conn.clone();
+    let sql = sql.to_string();
+    let task = jnana_db::spawn(async move { runner.run_streaming(&sql, limit, RunRequest::default(), tx).await });
+    let mut out = Vec::new();
+    while let Some(event) = step("stream event", rx.recv()).await {
+        if let StreamEvent::Done { summary, .. } = event {
+            out.push(summary);
+        }
+    }
+    let gated = step("stream end", task).await.expect("the run ran");
+    assert!(matches!(gated, Gated::Ran(())), "{gated:?}");
+    out
+}
+
+#[test]
+fn live_oracle_binary_floats() {
+    use jnana_db::sql::{RowChange, TableQuery, TableRef, table_query};
+    if !enabled() || !oracle_up() {
+        return;
+    }
+    block_on(async {
+        let conn = connected(Engine::Oracle).await;
+        done(&conn, "DROP TABLE IF EXISTS jnana_bin_floats PURGE").await;
+        done(&conn, "CREATE TABLE jnana_bin_floats (id NUMBER PRIMARY KEY, f BINARY_FLOAT, d BINARY_DOUBLE)").await;
+        for values in [
+            "1, 0.1f, 0.1d",
+            "2, 1.5f, -1.5d",
+            "3, -BINARY_FLOAT_INFINITY, BINARY_DOUBLE_INFINITY",
+            "4, BINARY_FLOAT_NAN, BINARY_DOUBLE_NAN",
+            "5, NULL, NULL",
+            "6, 1e-45f, 5e-324d",
+            "7, -0f, 1e300d",
+        ] {
+            done(&conn, &format!("INSERT INTO jnana_bin_floats VALUES ({values})")).await;
+        }
+        let target = TableRef::new("JNANA", "JNANA_BIN_FLOATS");
+        let all = TableQuery { sorts: vec![("ID".into(), false)], ..TableQuery::default() };
+        let r = one(&conn, &table_query(Engine::Oracle, &target, &all), 100).await;
+        let rs = rows(&r);
+        let values: Vec<_> = text_rows(rs).into_iter().map(|row| (row[1], row[2])).collect();
+        assert_eq!(
+            values,
+            [
+                (Some("0.1"), Some("0.1")),
+                (Some("1.5"), Some("-1.5")),
+                (Some("-Inf"), Some("Inf")),
+                (Some("NaN"), Some("NaN")),
+                (None, None),
+                (Some("1e-45"), Some("5e-324")),
+                // Oracle stores -0 as 0.
+                (Some("0"), Some("1e300")),
+            ]
+        );
+        // Many rows, over several fetches.
+        let r = one(&conn, "SELECT TO_BINARY_DOUBLE(LEVEL) / 10 FROM dual CONNECT BY LEVEL <= 700", 1000).await;
+        let rs = rows(&r);
+        assert_eq!(rs.row_count(), 700);
+        for i in 0..700 {
+            assert_eq!(rs.cell(i, 0).and_then(|v| v.parse().ok()), Some((i + 1) as f64 / 10.0), "row {i}");
+        }
+        // Bound edits, read back.
+        let r = one(&conn, &table_query(Engine::Oracle, &target, &all), 100).await;
+        let columns = rows(&r).columns.clone();
+        let changes = vec![
+            RowChange::Update { key: vec![Some("1".into())], values: vec![(1, Some("-0.3".into())), (2, Some("Inf".into()))] },
+            RowChange::Insert { values: vec![(0, Some("8".into())), (1, Some("NaN".into())), (2, Some("-1e-300".into()))] },
+        ];
+        let applied = step("apply", conn.apply_edits(&target, &columns, &[0], &changes)).await.expect("apply edits");
+        assert_eq!(applied.unread, None);
+        let saved: Vec<_> = applied
+            .saved
+            .iter()
+            .map(|s| s.cells.as_ref().map(|c| (c[1].as_deref(), c[2].as_deref())).expect("read back"))
+            .collect();
+        assert_eq!(saved, [(Some("-0.3"), Some("Inf")), (Some("NaN"), Some("-1e-300"))]);
+        done(&conn, "DROP TABLE jnana_bin_floats PURGE").await;
+        step("close", conn.close()).await;
+    });
+}
+
+#[test]
+fn live_oracle_null_and_empty_values() {
+    if !enabled() || !oracle_up() {
+        return;
+    }
+    block_on(async {
+        let conn = connected(Engine::Oracle).await;
+        done(&conn, "DROP TABLE IF EXISTS jnana_empties PURGE").await;
+        done(&conn, "CREATE TABLE jnana_empties (id NUMBER PRIMARY KEY, j JSON, c CLOB, n NCLOB, b BLOB)").await;
+        done(&conn, "INSERT INTO jnana_empties VALUES (1, NULL, NULL, NULL, NULL)").await;
+        done(&conn, "INSERT INTO jnana_empties VALUES (2, JSON('null'), EMPTY_CLOB(), EMPTY_CLOB(), EMPTY_BLOB())").await;
+        done(&conn, "INSERT INTO jnana_empties VALUES (3, NULL, 'x', NULL, NULL)").await;
+        let r = one(&conn, "SELECT j, c, n, b FROM jnana_empties ORDER BY id", 100).await;
+        // A CLOB comes as text with its row (LONG), where an empty one is
+        // sent exactly as NULL; python-oracledb reads None there too. NCLOB
+        // and BLOB come as locators, which tell the two apart.
+        assert_eq!(
+            text_rows(rows(&r)),
+            [
+                vec![None, None, None, None],
+                vec![Some("null"), None, Some(""), Some("")],
+                vec![None, Some("x"), None, None],
+            ]
+        );
+        done(&conn, "DROP TABLE jnana_empties PURGE").await;
+        step("close", conn.close()).await;
+    });
+}
+
+/// DBMS_SQL.RETURN_RESULT's sets follow the block's own result.
+#[test]
+fn live_oracle_implicit_results_arrive() {
+    if !enabled() || !oracle_up() {
+        return;
+    }
+    block_on(async {
+        let conn = connected(Engine::Oracle).await;
+        let block = "DECLARE a SYS_REFCURSOR; b SYS_REFCURSOR; c SYS_REFCURSOR; BEGIN \
+             OPEN a FOR SELECT 'x' AS k, LEVEL AS n FROM dual CONNECT BY LEVEL <= 700; DBMS_SQL.RETURN_RESULT(a); \
+             OPEN b FOR SELECT 1 AS none FROM dual WHERE 1 = 0; DBMS_SQL.RETURN_RESULT(b); \
+             OPEN c FOR SELECT TO_CLOB('x') AS body FROM dual; DBMS_SQL.RETURN_RESULT(c); END;";
+        let got = script(&conn, block, 600).await;
+        assert_eq!(got.len(), 3, "{got:?}");
+        assert!(matches!(got[0].outcome, Outcome::Affected(0)), "{got:?}");
+        assert!(got[0].note.as_deref().is_some_and(|n| n.starts_with("1 result set ")), "{:?}", got[0].note);
+        let first = rows(&got[1]);
+        assert_eq!((first.row_count(), first.truncated), (600, true));
+        // A column repeating the row before keeps its value across fetches.
+        assert!((0..600).all(|i| first.cell(i, 0) == Some("x") && first.cell(i, 1) == Some((i + 1).to_string().as_str())));
+        assert_eq!((rows(&got[2]).columns[0].name.as_str(), rows(&got[2]).row_count()), ("NONE", 0));
+        commit_open(&conn).await;
+        // None lost, and none marked cut that wasn't, around the fetch sizes.
+        for (n, limit) in [(0, 600), (1, 600), (99, 600), (100, 600), (101, 600), (100, 100), (101, 100), (600, 600)] {
+            let block = format!(
+                "DECLARE a SYS_REFCURSOR; BEGIN OPEN a FOR SELECT 'x' AS k, LEVEL AS n FROM dual \
+                 WHERE {n} > 0 CONNECT BY LEVEL <= {n}; DBMS_SQL.RETURN_RESULT(a); END;"
+            );
+            let got = script(&conn, &block, limit).await;
+            let set = rows(&got[1]);
+            assert_eq!((set.row_count(), set.truncated), (n.min(limit), n > limit), "{n} rows, limit {limit}");
+            assert!(
+                (0..set.row_count()).all(|i| set.cell(i, 0) == Some("x") && set.cell(i, 1) == Some((i + 1).to_string().as_str())),
+                "{n} rows, limit {limit}"
+            );
+            commit_open(&conn).await;
+        }
+        assert_eq!(count(&conn, "SELECT 2 FROM dual").await, "2", "the session is usable");
+        step("close", conn.close()).await;
+    });
+}
+
+#[test]
+fn live_oracle_intervals_booleans_rowids_and_national_text() {
+    use jnana_db::sql::{RowChange, TableQuery, TableRef, table_query};
+    if !enabled() || !oracle_up() {
+        return;
+    }
+    block_on(async {
+        let conn = connected(Engine::Oracle).await;
+        done(&conn, "DROP TABLE IF EXISTS jnana_spans PURGE").await;
+        done(&conn, "DROP TABLE IF EXISTS jnana_iot PURGE").await;
+        done(
+            &conn,
+            "CREATE TABLE jnana_spans (id NUMBER PRIMARY KEY, ym INTERVAL YEAR(4) TO MONTH, \
+             ds INTERVAL DAY(3) TO SECOND(6), ok BOOLEAN, nv NVARCHAR2(20))",
+        )
+        .await;
+        done(&conn, "CREATE TABLE jnana_iot (id NUMBER PRIMARY KEY, v NUMBER) ORGANIZATION INDEX").await;
+        done(&conn, "INSERT INTO jnana_iot VALUES (1, 1)").await;
+        for values in [
+            "1, INTERVAL '1-2' YEAR TO MONTH, INTERVAL '1 02:03:04.5' DAY TO SECOND, TRUE, N'héllo 中'",
+            "2, INTERVAL '-0-3' YEAR TO MONTH, INTERVAL '-100 00:00:00.000001' DAY(3) TO SECOND, FALSE, NULL",
+            "3, NULL, NULL, NULL, NULL",
+        ] {
+            done(&conn, &format!("INSERT INTO jnana_spans VALUES ({values})")).await;
+        }
+        let target = TableRef::new("JNANA", "JNANA_SPANS");
+        let all = TableQuery { sorts: vec![("ID".into(), false)], ..TableQuery::default() };
+        let r = one(&conn, &table_query(Engine::Oracle, &target, &all), 100).await;
+        let columns = rows(&r).columns.clone();
+        let values: Vec<Vec<Option<&str>>> = text_rows(rows(&r)).into_iter().map(|row| row[1..].to_vec()).collect();
+        assert_eq!(
+            values,
+            [
+                vec![Some("+01-02"), Some("+01 02:03:04.500000"), Some("true"), Some("héllo 中")],
+                vec![Some("-00-03"), Some("-100 00:00:00.000001"), Some("false"), None],
+                vec![None, None, None, None],
+            ]
+        );
+        let changes = vec![RowChange::Update {
+            key: vec![Some("3".into())],
+            values: vec![(1, Some("-05-11".into())), (2, Some("+12 23:59:59.000001".into())), (3, Some("true".into()))],
+        }];
+        let applied = step("apply", conn.apply_edits(&target, &columns, &[0], &changes)).await.expect("apply edits");
+        let saved = applied.saved[0].cells.as_ref().expect("read back");
+        assert_eq!(
+            [saved[1].as_deref(), saved[2].as_deref(), saved[3].as_deref()],
+            [Some("-05-11"), Some("+12 23:59:59.000001"), Some("true")]
+        );
+        // ROWIDs as the server writes them, natively and beside a LOB.
+        for sql in [
+            "SELECT rowid, ROWIDTOCHAR(rowid) FROM jnana_spans",
+            "SELECT rowid, ROWIDTOCHAR(rowid), TO_CLOB('x') FROM jnana_spans",
+            "SELECT rowid, CAST(rowid AS VARCHAR2(4000)) FROM jnana_iot",
+        ] {
+            let r = one(&conn, sql, 100).await;
+            let rs = rows(&r);
+            assert!(rs.row_count() > 0, "{sql}");
+            for i in 0..rs.row_count() {
+                assert_eq!(rs.cell(i, 0), rs.cell(i, 1), "{sql}");
+            }
+        }
+        // Every new type first, between and last beside a LOB, NULL and not.
+        let plain = "SELECT ROWIDTOCHAR(rowid), ym, ds, ok, nv FROM jnana_spans ORDER BY id";
+        let plain = one(&conn, plain, 100).await;
+        for (sql, rowid, shift) in [
+            ("SELECT rowid, ym, ds, ok, nv, TO_CLOB('c') FROM jnana_spans ORDER BY id", 0, 1),
+            ("SELECT TO_CLOB('c'), ym, ds, ok, nv, rowid FROM jnana_spans ORDER BY id", 5, 1),
+            ("SELECT ym, ds, rowid, TO_CLOB('c'), ok, nv FROM jnana_spans ORDER BY id", 2, 0),
+        ] {
+            let r = one(&conn, sql, 100).await;
+            let (rs, want) = (rows(&r), rows(&plain));
+            assert_eq!(rs.row_count(), 3, "{sql}");
+            for i in 0..3 {
+                assert_eq!(rs.cell(i, rowid), want.cell(i, 0), "{sql}");
+                // `ym` and `ds` sit at `shift`, `ok` and `nv` behind them.
+                assert_eq!([rs.cell(i, shift), rs.cell(i, shift + 1)], [want.cell(i, 1), want.cell(i, 2)], "{sql}");
+                let ok = if shift == 1 { 3 } else { 4 };
+                assert_eq!([rs.cell(i, ok), rs.cell(i, ok + 1)], [want.cell(i, 3), want.cell(i, 4)], "{sql}");
+            }
+        }
+        // NCLOB (UTF-16) beside a CLOB, many rows, long and beyond the BMP.
+        let r = one(
+            &conn,
+            "SELECT TO_NCLOB('n' || LEVEL), LEVEL, TO_CLOB('c' || LEVEL), TO_NCLOB(UNISTR('\\D83D\\DE00')), \
+             TO_NCLOB(RPAD('é', 4000, 'é')) || TO_NCLOB(RPAD('中', 4000, '中')) FROM dual CONNECT BY LEVEL <= 120",
+            200,
+        )
+        .await;
+        let rs = rows(&r);
+        assert_eq!(rs.row_count(), 120);
+        // RPAD stops at 4000 bytes: at least 1000 of each letter arrive.
+        let long = |c: char| std::iter::repeat_n(c, 1000).collect::<String>();
+        for i in 0..120 {
+            let n = (i + 1).to_string();
+            assert_eq!(rs.cell(i, 0), Some(format!("n{n}").as_str()));
+            assert_eq!(rs.cell(i, 1), Some(n.as_str()));
+            assert_eq!(rs.cell(i, 2), Some(format!("c{n}").as_str()));
+            assert_eq!(rs.cell(i, 3), Some("😀"));
+            // The byte three-byte letters leave over is padded with a space.
+            let text = rs.cell(i, 4).unwrap_or_default().trim_end();
+            assert!(text.starts_with(&long('é')) && text.ends_with(&long('中')), "{}", text.chars().count());
+        }
+        done(&conn, "DROP TABLE jnana_spans PURGE").await;
+        done(&conn, "DROP TABLE jnana_iot PURGE").await;
+        step("close", conn.close()).await;
+    });
+}
+
+/// The session's own zone decides what a local timestamp reads as.
+#[test]
+fn live_oracle_local_timestamps_read_in_the_session_zone() {
+    if !enabled() || !oracle_up() {
+        return;
+    }
+    block_on(async {
+        let conn = connected(Engine::Oracle).await;
+        done(&conn, "DROP TABLE IF EXISTS jnana_ltz PURGE").await;
+        done(&conn, "CREATE TABLE jnana_ltz (t TIMESTAMP(6) WITH LOCAL TIME ZONE)").await;
+        done(&conn, "ALTER SESSION SET TIME_ZONE = '+05:30'").await;
+        done(&conn, "INSERT INTO jnana_ltz VALUES (TIMESTAMP '2026-03-01 10:00:00.000001 +00:00')").await;
+        let r = one(&conn, "SELECT t, TO_CHAR(t, 'YYYY-MM-DD HH24:MI:SS.FF6') FROM jnana_ltz", 10).await;
+        assert_eq!(rows(&r).cell(0, 0), rows(&r).cell(0, 1), "{r:?}");
+        // A named zone, changed in the same session: summer time, and the
+        // hour that comes twice when it ends.
+        done(&conn, "ALTER SESSION SET TIME_ZONE = 'Europe/London'").await;
+        done(&conn, "DELETE FROM jnana_ltz").await;
+        for at in ["2026-07-01 12:00:00", "2026-10-25 00:30:00", "2026-10-25 01:30:00"] {
+            done(&conn, &format!("INSERT INTO jnana_ltz VALUES (TIMESTAMP '{at} +00:00')")).await;
+        }
+        let r = one(&conn, "SELECT t FROM jnana_ltz ORDER BY t", 10).await;
+        let shown: Vec<String> = (0..3).map(|i| rows(&r).cell(i, 0).unwrap_or_default().to_string()).collect();
+        assert_eq!(shown[0], "2026-07-01 13:00:00.000000");
+        assert!(shown[1..].iter().all(|s| s.starts_with("2026-10-25 01:30:00.000000")), "{shown:?}");
+        assert_ne!(shown[1], shown[2], "the two 01:30s are told apart");
+        // Each, written back as shown, is the same moment.
+        for text in &shown {
+            let sql = format!("SELECT COUNT(*) FROM jnana_ltz WHERE t = TIMESTAMP '{text}'");
+            assert_eq!(count(&conn, &sql).await, "1", "{text}");
+        }
+        done(&conn, "DROP TABLE jnana_ltz PURGE").await;
+        step("close", conn.close()).await;
+    });
+}
+
+/// Objects, nested tables and XMLTYPE are named, never shown as their bytes.
+#[test]
+fn live_oracle_values_not_decoded_say_so() {
+    if !enabled() || !oracle_up() {
+        return;
+    }
+    block_on(async {
+        let conn = connected(Engine::Oracle).await;
+        done(&conn, "DROP TABLE IF EXISTS jnana_objs PURGE").await;
+        done(&conn, "DROP TYPE IF EXISTS jnana_pt FORCE").await;
+        done(&conn, "DROP TYPE IF EXISTS jnana_nums FORCE").await;
+        done(&conn, "CREATE TYPE jnana_pt AS OBJECT (x NUMBER, y NUMBER);").await;
+        done(&conn, "CREATE TYPE jnana_nums AS TABLE OF NUMBER;").await;
+        done(
+            &conn,
+            "CREATE TABLE jnana_objs (id NUMBER PRIMARY KEY, p jnana_pt, n jnana_nums, x XMLTYPE, \
+             f BFILE, v VECTOR(3, FLOAT32)) NESTED TABLE n STORE AS jnana_objs_n",
+        )
+        .await;
+        done(
+            &conn,
+            "INSERT INTO jnana_objs VALUES (1, jnana_pt(1, 2), jnana_nums(1, 2), XMLTYPE('<a/>'), \
+             BFILENAME('DATA_PUMP_DIR', 'a.txt'), '[1.5,-2,0]')",
+        )
+        .await;
+        done(&conn, "INSERT INTO jnana_objs (id) VALUES (2)").await;
+        let r = one(&conn, "SELECT p, n, x, f, v FROM jnana_objs ORDER BY id", 10).await;
+        assert_eq!(
+            text_rows(rows(&r)),
+            [
+                vec![
+                    Some("<undecodable JNANA_PT>"),
+                    Some("<undecodable JNANA_NUMS>"),
+                    Some("<undecodable XMLTYPE>"),
+                    Some("BFILENAME('DATA_PUMP_DIR', 'a.txt')"),
+                    Some("[1.5,-2,0]"),
+                ],
+                vec![None, None, None, None, None],
+            ]
+        );
+        assert_eq!(count(&conn, "SELECT 2 FROM dual").await, "2", "the session is usable");
+        done(&conn, "DROP TABLE jnana_objs PURGE").await;
+        done(&conn, "DROP TYPE jnana_pt FORCE").await;
+        done(&conn, "DROP TYPE jnana_nums FORCE").await;
+        step("close", conn.close()).await;
+    });
+}
+
+#[test]
+fn live_mysql_bits_bytes_dates_and_times() {
+    use jnana_db::sql::{RowChange, TableQuery, TableRef, table_query};
+    if !enabled() {
+        return;
+    }
+    block_on(async {
+        let conn = connected(Engine::MySql).await;
+        done(&conn, "DROP TABLE IF EXISTS jnana_kinds").await;
+        done(
+            &conn,
+            "CREATE TABLE jnana_kinds (id BINARY(2) PRIMARY KEY, one BIT(1), many BIT(8), g GEOMETRY, \
+             d DATE, t TIME, y YEAR)",
+        )
+        .await;
+        done(&conn, "SET SESSION sql_mode = ''").await;
+        done(
+            &conn,
+            "INSERT INTO jnana_kinds VALUES (X'0001', b'1', b'01000001', ST_GeomFromText('POINT(0 0)'), \
+             '0000-00-00', '-838:59:59', 2026)",
+        )
+        .await;
+        let target = TableRef::new("shop", "jnana_kinds");
+        let r = one(&conn, &table_query(Engine::MySql, &target, &TableQuery::default()), 10).await;
+        let columns = rows(&r).columns.clone();
+        let row = text_rows(rows(&r)).remove(0);
+        assert_eq!(row[..3], [Some("0x0001"), Some("1"), Some("65")]);
+        // The server's own form: SRID, byte order, type, two zero doubles.
+        let point = format!("0x{}{}{}{}", "00000000", "01", "01000000", "0".repeat(32));
+        assert_eq!(row[3], Some(point.as_str()));
+        assert_eq!(row[4..], [Some("0000-00-00"), Some("-838:59:59"), Some("2026")]);
+        // Edited by a key of bytes; a BIT written as its number.
+        let changes =
+            vec![RowChange::Update { key: vec![Some("0x0001".into())], values: vec![(1, Some("0".into())), (2, Some("170".into()))] }];
+        let applied = step("apply", conn.apply_edits(&target, &columns, &[0], &changes)).await.expect("apply edits");
+        let saved = applied.saved[0].cells.as_ref().expect("read back");
+        assert_eq!([saved[1].as_deref(), saved[2].as_deref()], [Some("0"), Some("170")]);
+        if conn.server_info().version.starts_with("MariaDB") {
+            let r = one(&conn, "SELECT CAST('::1' AS INET6)", 10).await;
+            assert_eq!(rows(&r).cell(0, 0), Some("::1"), "{r:?}");
+            commit_open(&conn).await;
+        }
+        done(&conn, "DROP TABLE jnana_kinds").await;
+        step("close", conn.close()).await;
+    });
+}
+
+#[test]
+fn live_postgres_rows_with_no_columns() {
+    if !enabled() {
+        return;
+    }
+    block_on(async {
+        let conn = connected(Engine::Postgres).await;
+        let sql = "select from generate_series(1,3)";
+        let r = one(&conn, sql, 100).await;
+        let rs = rows(&r);
+        assert_eq!((rs.columns.len(), rs.row_count()), (0, 3), "{r:?}");
+        let got = summaries(&conn, sql, 100).await;
+        assert_eq!(got[0].outcome, StreamOutcome::Rows { count: 3, truncated: false });
+        commit_open(&conn).await;
+        step("close", conn.close()).await;
+    });
+}
+
+#[test]
+fn live_mysql_a_call_delivers_every_result_set() {
+    if !enabled() {
+        return;
+    }
+    block_on(async {
+        let conn = connected(Engine::MySql).await;
+        done(&conn, "DROP PROCEDURE IF EXISTS jnana_sets").await;
+        done(&conn, "DROP TABLE IF EXISTS jnana_sets_log").await;
+        done(&conn, "CREATE TABLE jnana_sets_log (id int)").await;
+        done(
+            &conn,
+            "CREATE PROCEDURE jnana_sets() BEGIN \
+             SELECT 1 AS a UNION ALL SELECT 2 UNION ALL SELECT 3; \
+             INSERT INTO jnana_sets_log VALUES (1); \
+             SELECT id, id AS twice FROM jnana_sets_log; \
+             SELECT id AS none FROM jnana_sets_log WHERE 1 = 0; \
+             SELECT 'last' AS z; \
+             END",
+        )
+        .await;
+        // The first set is over the limit: the rest still runs and arrives.
+        let got = script(&conn, "CALL jnana_sets()", 2).await;
+        commit_open(&conn).await;
+        assert_eq!(got.len(), 5, "{got:?}");
+        assert_eq!((rows(&got[0]).row_count(), rows(&got[0]).truncated), (2, true));
+        assert_eq!(text_rows(rows(&got[1])), [[Some("1"), Some("1")]]);
+        assert_eq!((rows(&got[2]).columns[0].name.as_str(), rows(&got[2]).row_count()), ("none", 0));
+        assert_eq!(text_rows(rows(&got[3])), [[Some("last")]]);
+        // The CALL's closing OK is the server's own count. MariaDB's is the
+        // last change made inside (the INSERT), whatever ran after it;
+        // MySQL's is the last statement's (a SELECT: none).
+        let changed = u64::from(conn.server_info().version.starts_with("MariaDB"));
+        assert_eq!(affected(&got[4]), changed);
+        assert_eq!(count(&conn, "SELECT count(*) FROM jnana_sets_log").await, "1");
+
+        let streamed = summaries(&conn, "CALL jnana_sets()", 2).await;
+        commit_open(&conn).await;
+        assert_eq!(streamed[0].outcome, StreamOutcome::Rows { count: 2, truncated: true });
+        assert_eq!(streamed[0].more.len(), 4, "{streamed:?}");
+
+        done(&conn, "DROP PROCEDURE jnana_sets").await;
+        done(&conn, "DROP TABLE jnana_sets_log").await;
+        step("close", conn.close()).await;
+    });
+}
+
+/// The rows a CALL or a compound statement reads are not rows it changed:
+/// one that only reads holds nothing for Commit, one that writes does.
+#[test]
+fn live_mariadb_a_program_that_only_reads_leaves_nothing_to_commit() {
+    if !enabled() {
+        return;
+    }
+    block_on(async {
+        let conn = connected(Engine::MySql).await;
+        if !conn.server_info().version.starts_with("MariaDB") {
+            eprintln!("skipped: MySQL doesn't say what a program wrote");
+            return;
+        }
+        done(&conn, "DROP PROCEDURE IF EXISTS jnana_reads").await;
+        done(&conn, "DROP PROCEDURE IF EXISTS jnana_writes").await;
+        done(&conn, "DROP PROCEDURE IF EXISTS jnana_writes_and_reads").await;
+        done(&conn, "DROP TABLE IF EXISTS jnana_prog").await;
+        done(&conn, "CREATE TABLE jnana_prog (id int)").await;
+        done(&conn, "INSERT INTO jnana_prog VALUES (1), (2), (3)").await;
+        done(&conn, "CREATE PROCEDURE jnana_reads() BEGIN SELECT id FROM jnana_prog; END").await;
+        done(&conn, "CREATE PROCEDURE jnana_writes() BEGIN INSERT INTO jnana_prog VALUES (4); END").await;
+        done(&conn, "CREATE PROCEDURE jnana_writes_and_reads() BEGIN DELETE FROM jnana_prog WHERE id = 4; SELECT id FROM jnana_prog; END")
+            .await;
+
+        for sql in ["CALL jnana_reads()", "BEGIN NOT ATOMIC SELECT id FROM jnana_prog; END"] {
+            let got = script(&conn, sql, 100).await;
+            assert_eq!(rows(&got[0]).row_count(), 3, "{sql}: {got:?}");
+            assert!(got[1..].iter().all(|r| matches!(r.outcome, Outcome::Affected(0))), "{sql}: {got:?}");
+            assert!(conn.snapshot().txn.is_none(), "{sql}: nothing to commit");
+        }
+        // Rows a program puts in a temporary table stay for the next query.
+        script(&conn, "BEGIN NOT ATOMIC CREATE TEMPORARY TABLE jnana_kept (id int); INSERT INTO jnana_kept VALUES (7); END", 100).await;
+        let kept = script(&conn, "SELECT id FROM jnana_kept", 100).await;
+        assert_eq!(rows(&kept[0]).row_count(), 1, "{kept:?}");
+        if let Some(t) = conn.snapshot().txn {
+            step("roll back", conn.rollback(t.id)).await.expect("rollback");
+        }
+        for sql in ["CALL jnana_writes()", "BEGIN NOT ATOMIC INSERT INTO jnana_prog VALUES (4); END"] {
+            script(&conn, sql, 100).await;
+            let t = conn.snapshot().txn.expect("the write waits for Commit");
+            assert_eq!((t.writes.len(), t.rows_changed, t.uncounted()), (1, 1, false), "{sql}");
+            step("roll back", conn.rollback(t.id)).await.expect("rollback");
+        }
+        done(&conn, "INSERT INTO jnana_prog VALUES (4)").await;
+        for sql in ["CALL jnana_writes_and_reads()", "BEGIN NOT ATOMIC DELETE FROM jnana_prog WHERE id = 4; SELECT id FROM jnana_prog; END"] {
+            let got = script(&conn, sql, 100).await;
+            assert_eq!(rows(&got[0]).row_count(), 3, "{sql}: {got:?}");
+            let t = conn.snapshot().txn.expect("the write waits for Commit");
+            assert_eq!((t.rows_changed, t.uncounted()), (0, true), "{sql}: no number that isn't one");
+            step("roll back", conn.rollback(t.id)).await.expect("rollback");
+        }
+        // One that ends the open transaction itself says so.
+        script(&conn, "UPDATE jnana_prog SET id = 40 WHERE id = 4", 100).await;
+        assert!(conn.snapshot().txn.is_some(), "the write waits for Commit");
+        let got = script(&conn, "BEGIN NOT ATOMIC COMMIT; END", 100).await;
+        assert!(conn.snapshot().txn.is_none(), "{got:?}");
+        assert!(got.iter().any(|r| r.note.as_deref().is_some_and(|n| n.contains("ended the open transaction (1 write)"))), "{got:?}");
+        done(&conn, "DROP PROCEDURE jnana_reads").await;
+        done(&conn, "DROP PROCEDURE jnana_writes").await;
+        done(&conn, "DROP PROCEDURE jnana_writes_and_reads").await;
+        done(&conn, "DROP TABLE jnana_prog").await;
+        step("close", conn.close()).await;
+    });
+}
+
+/// A compound statement and a `DELIMITER` script, as typed.
+#[test]
+fn live_mariadb_compound_statements_and_delimiter() {
+    if !enabled() {
+        return;
+    }
+    block_on(async {
+        let conn = connected(Engine::MySql).await;
+        if !conn.server_info().version.starts_with("MariaDB") {
+            eprintln!("skipped: BEGIN NOT ATOMIC is MariaDB's");
+            return;
+        }
+        // Its result set, then the block's closing OK.
+        let got = script(&conn, "begin not atomic declare x int default 1; select x + 1; end;", 10).await;
+        assert_eq!(rows(&got[0]).cell(0, 0), Some("2"), "{got:?}");
+        commit_open(&conn).await;
+        let got = script(
+            &conn,
+            "DROP PROCEDURE IF EXISTS jnana_delim;\n\
+             DELIMITER //\n\
+             CREATE PROCEDURE jnana_delim() BEGIN SELECT 'a;//b' AS v; END //\n\
+             DELIMITER ;\n\
+             CALL jnana_delim();\n\
+             DROP PROCEDURE jnana_delim;",
+            10,
+        )
+        .await;
+        commit_open(&conn).await;
+        assert!(got.iter().all(|r| !matches!(r.outcome, Outcome::Error(_))), "{got:?}");
+        assert!(got.iter().any(|r| matches!(&r.outcome, Outcome::Rows(rs) if rs.cell(0, 0) == Some("a;//b"))), "{got:?}");
+        step("close", conn.close()).await;
+    });
+}
+
 #[test]
 fn live_lock_waits_name_the_blocker() {
     if !enabled() {

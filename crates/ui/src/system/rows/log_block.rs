@@ -7,6 +7,15 @@
 //! the row count and Grid | Raw at its right). An opened result folds from
 //! its head too. It has no prompt and takes no input.
 //!
+//! Instead of opening out, a result can be opened in a tab (board
+//! `activity-open`): [`LogBlock::opens`] ends the block in one line, the row
+//! count and "Open". The rule, kept here so no screen can get it wrong: Open
+//! stands only on a result with at least one row. A statement that returned
+//! no rows (an UPDATE, a COMMIT, DDL, a SELECT of nothing), that failed, was
+//! cancelled or refused, was not sent or is still running has no Open, no
+//! menu item and nothing for Enter; nothing marks its absence. A write that
+//! returns rows has a result like any other.
+//!
 //! Not here: where the blocks come from and their order (the screen that
 //! lists them), the parts themselves (`log_parts`), the grid (the query
 //! crate's, given as content), and a row of the Agent panel (`agent/`).
@@ -25,7 +34,7 @@ use gpui_kit::{
 
 use crate::system::{
     AgentMark, BlockFrame, BlockHead, BlockLine, BlockOutcome, BlockTime, CappedLine, GridBox, MarkKind, NoRows, OnClick, OutputSurface, ResultBar, RowReveal,
-    ShowAllLine, StatementLines, StatementRow, Tone, WhoMark, YouMark,
+    ShowAllLine, StatementLines, StatementRow, Tone, UNIT_ROW, WhoMark, YouMark,
 };
 use crate::sql_hl::{self, Styles};
 
@@ -39,6 +48,9 @@ type OnView = Rc<dyn Fn(usize, &mut Window, &mut App)>;
 
 /// Fills a menu with a block's commands.
 pub type BlockCommandMenu = Rc<dyn Fn(PopupMenu, &mut Window, &mut Context<PopupMenu>) -> PopupMenu>;
+
+/// Opens a block's result in a tab.
+pub type BlockOpen = Rc<dyn Fn(&mut Window, &mut App)>;
 
 /// Who ran a statement.
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -83,6 +95,8 @@ pub struct LogBlock {
     on_select: Option<OnClick>,
     offers: Vec<(SharedString, SharedString, OnClick)>,
     actions: Vec<(SharedString, OnClick)>,
+    opens: Option<(usize, BlockOpen)>,
+    time_in_line: bool,
 }
 
 impl LogBlock {
@@ -119,7 +133,34 @@ impl LogBlock {
             on_select: None,
             offers: Vec::new(),
             actions: Vec::new(),
+            opens: None,
+            time_in_line: false,
         }
+    }
+
+    /// The result has `rows` rows and is read in a tab, never opened out
+    /// here: its last line says the count and, when there is a row to open,
+    /// "Open". It takes the place of the result bar and "Show all".
+    pub fn opens(mut self, rows: usize, on_open: impl Fn(&mut Window, &mut App) + 'static) -> Self {
+        self.opens = Some((rows, Rc::new(on_open)));
+        self
+    }
+
+    /// The time taken is said on the result's line ([`Self::opens`], with at
+    /// least one row) instead of in the head.
+    pub fn time_in_line(mut self) -> Self {
+        self.time_in_line = true;
+        self
+    }
+
+    /// What "Open", the menu's "Open in a tab" and Enter on the chosen block
+    /// do; `None` where the block has no Open (the rule in this module's
+    /// header).
+    pub fn opener(&self) -> Option<BlockOpen> {
+        let (rows, open) = self.opens.as_ref()?;
+        let ended_badly = matches!(self.outcome, Some((MarkKind::Failed | MarkKind::NotRun | MarkKind::Refused | MarkKind::Running, _)));
+        let has_table = *rows > 0 && !self.unsent && self.running.is_none() && self.error.is_empty() && !ended_badly;
+        has_table.then(|| open.clone())
     }
 
     /// The statement's syntax colours, when the screen has highlighted it.
@@ -302,11 +343,16 @@ impl LogBlock {
     /// The block's commands as a menu, for a screen that opens it itself
     /// (from the keyboard). `None` without any.
     pub fn command_menu(&self) -> Option<BlockCommandMenu> {
-        if self.actions.is_empty() {
+        let open = self.opener();
+        if self.actions.is_empty() && open.is_none() {
             return None;
         }
         let actions = self.actions.clone();
         Some(Rc::new(move |menu: PopupMenu, _: &mut Window, _: &mut Context<PopupMenu>| {
+            let menu = match open.clone() {
+                Some(open) => menu.item(PopupMenuItem::new("Open in a tab").on_click(move |_, window, cx| open(window, cx))),
+                None => menu,
+            };
             actions.iter().fold(menu, |menu, (label, run)| {
                 let run = run.clone();
                 menu.item(PopupMenuItem::new(label.clone()).on_click(move |e, window, cx| run(e, window, cx)))
@@ -338,6 +384,9 @@ impl RenderOnce for LogBlock {
         let part = |name: &str| SharedString::from(format!("{id}-{name}"));
         let eid = |name: &str| ElementId::from(part(name));
         let commands = self.command_menu();
+        let open = self.opener();
+        let result_rows = self.opens.as_ref().map(|(rows, _)| *rows);
+        let (head_took, line_took) = if self.time_in_line && result_rows.is_some_and(|rows| rows > 0) { (None, self.took) } else { (self.took, None) };
 
         let who = self.who.unwrap_or_else(|| {
             let (said, mark): (SharedString, AnyElement) = match &self.by {
@@ -373,7 +422,7 @@ impl RenderOnce for LogBlock {
         if let Some(at) = self.finished {
             head = head.time(BlockTime::finished(eid("at"), at));
         }
-        if let Some(took) = self.took {
+        if let Some(took) = head_took {
             head = head.time(BlockTime::taken(eid("took"), took));
         }
         head = head.outcome(match self.outcome {
@@ -428,7 +477,7 @@ impl RenderOnce for LogBlock {
             frame = frame.content(CappedLine::new(eid("capped"), words));
         }
         // "Show all" or "Show less", at the left of the result's last line.
-        let mut open = self.show_all.and_then(|(total, grid, on_click)| {
+        let mut open_line = self.show_all.and_then(|(total, grid, on_click)| {
             let cap = self.row_cap;
             let reveal = RowReveal { limit, cap };
             let hidden = reveal.hidden(total, false)?;
@@ -441,9 +490,32 @@ impl RenderOnce for LogBlock {
         });
         if let Some(fold) = self.show_less {
             let words = RowReveal { limit, cap: ROW_CAP }.show_less_words();
-            open = Some(ShowAllLine::less(eid("show-less"), words, move |e, window, cx| fold(e, window, cx)));
+            open_line = Some(ShowAllLine::less(eid("show-less"), words, move |e, window, cx| fold(e, window, cx)));
         }
-        match self.rows {
+        // A result read in a tab ends in its count and "Open", nothing else.
+        if let Some(rows) = result_rows {
+            let count = format!("{} row{}", jnana_db::fmt::count(rows as u64), if rows == 1 { "" } else { "s" });
+            let said = match &line_took {
+                Some(took) => format!("{count} \u{b7} {took}"),
+                None => count.clone(),
+            };
+            let line = h_flex()
+                .h(rems(UNIT_ROW))
+                .pl(rems(1.25))
+                .gap_2()
+                .items_center()
+                .child(div().id(part("count")).test_support().role(gpui_kit::Role::Label).aria_label(said.clone()).text_xs().text_color(cx.theme().muted_foreground).child(said))
+                .children(open.map(|open| {
+                    Button::new(part("open"))
+                        .outline()
+                        .xsmall()
+                        .label("Open")
+                        .accessibility_label(format!("Open {count} in a tab"))
+                        .on_click(move |_, window, cx| open(window, cx))
+                }));
+            frame = frame.content(line);
+        }
+        match self.rows.filter(|_| result_rows.is_none()) {
             Some((rows, raw, on_view)) => {
                 let count = format!("{rows} row{}", if rows == 1 { "" } else { "s" });
                 let mut bar = ResultBar::new(eid("bar"), part("view"), count, raw, move |ix, window, cx| on_view(ix, window, cx)).count_id(eid("count"));
@@ -451,13 +523,13 @@ impl RenderOnce for LogBlock {
                 if rows == 0 {
                     bar = bar.quiet();
                 }
-                if let Some(open) = open {
+                if let Some(open) = open_line {
                     bar = bar.left(open);
                 }
                 frame = frame.content(bar);
             }
             None => {
-                if let Some(open) = open {
+                if let Some(open) = open_line.filter(|_| result_rows.is_none()) {
                     frame = frame.content(open);
                 }
             }
@@ -637,6 +709,76 @@ mod tests {
             window.click_at("log-view-value", gpui_kit::point(switch.size.width * 0.75, switch.size.height / 2.), cx);
         });
         assert_eq!(chosen.get(), 1, "Grid | Raw still chooses");
+    }
+
+    /// A result read in a tab: its count and Open, which the button and the
+    /// menu both do; no Show all and no Grid | Raw. A write that returned
+    /// rows has it too.
+    #[gpui_kit::test]
+    fn a_result_with_rows_opens_in_a_tab(cx: &mut TestAppContext) {
+        let asked = Rc::new(std::cell::Cell::new(0));
+        let seen = asked.clone();
+        let window = harness::mount_sized(cx, 760., 400., move |_, _| {
+            let seen = seen.clone();
+            LogBlock::new("log", "DELETE FROM refunds RETURNING id;")
+                .outcome(MarkKind::InTransaction, "In transaction")
+                .took("6 ms")
+                .time_in_line()
+                .rows(10_000, false, |_, _, _| {})
+                .show_all(10_000, true, |_, _, _| {})
+                .opens(10_000, move |_, _| seen.set(seen.get() + 1))
+                .into_any_element()
+        });
+        harness::look(cx, window, |window, _| {
+            assert_eq!(window.find("log-count").label(), Some("10,000 rows \u{b7} 6 ms"));
+            assert!(window.try_find_by_label("Open 10,000 rows in a tab").is_some());
+            assert!(window.try_find("log-took").is_none(), "the time is on the line");
+            assert!(window.try_find("log-bar").is_none() && window.try_find("log-show-all").is_none());
+        });
+        harness::act(cx, window, |window, cx| {
+            window.render_frame(cx);
+            window.click("log-open", cx);
+        });
+        assert_eq!(asked.get(), 1);
+        harness::act(cx, window, |window, cx| {
+            window.render_frame(cx);
+            window.right_click("log", cx);
+        });
+        harness::look(cx, window, |window, _| assert!(window.try_find_by_label("Open in a tab").is_some()));
+    }
+
+    /// No rows to show, no Open: not on the line, not in the menu, not for
+    /// Enter.
+    #[test]
+    fn only_a_result_with_rows_has_an_open() {
+        let block = |rows: usize| LogBlock::new("log", "SELECT 1;").opens(rows, |_, _| {});
+        assert!(block(1).opener().is_some() && block(1).command_menu().is_some());
+        let none = [
+            LogBlock::new("log", "COMMIT;").outcome(MarkKind::Committed, "Committed"),
+            block(0),
+            block(3).unsent(),
+            block(3).running("Still running"),
+            block(3).error_line("ERROR:  division by zero"),
+            block(3).outcome(MarkKind::Failed, "Failed"),
+            block(3).outcome(MarkKind::NotRun, "Cancelled"),
+            block(3).outcome(MarkKind::Refused, "Refused"),
+            block(3).outcome(MarkKind::Running, "Running"),
+        ];
+        for block in none {
+            assert!(block.opener().is_none() && block.command_menu().is_none());
+        }
+    }
+
+    /// A SELECT of nothing says "0 rows" and nothing beside it; its time
+    /// stays in the head.
+    #[gpui_kit::test]
+    fn no_rows_is_a_count_alone(cx: &mut TestAppContext) {
+        let window = harness::mount_sized(cx, 760., 200., |_, _| LogBlock::new("log", "SELECT 1 WHERE false;").took("4 ms").time_in_line().opens(0, |_, _| {}).into_any_element());
+        harness::look(cx, window, |window, _| {
+            assert_eq!(window.find("log-count").label(), Some("0 rows"));
+            assert!(window.try_find("log-open").is_none());
+            assert!(window.try_find("log-took").is_some());
+        });
     }
 
     #[gpui_kit::test]

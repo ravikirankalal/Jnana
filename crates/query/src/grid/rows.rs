@@ -19,6 +19,23 @@ impl ResultsGrid {
         (self.cells.len() / self.columns.len().max(1)).saturating_sub(self.added.len())
     }
 
+    /// A result without columns (`SELECT FROM …`) has `rows` rows: its
+    /// cells are then one `None` a row, as [`ResultSet`] keeps them. Nothing
+    /// for a result with columns.
+    pub(crate) fn set_bare_rows(&mut self, rows: usize) {
+        if !self.columns.is_empty() {
+            return;
+        }
+        self.cells = Arc::new(vec![None; rows]);
+        self.compact.get_or_insert(rows > COMPACT_OVER);
+        self.rebuild_order();
+    }
+
+    /// Whether a local filter hides rows of this grid, or could.
+    pub(crate) fn is_filtered(&self) -> bool {
+        self.local.as_ref().is_some_and(|q| !q.filters.is_empty())
+    }
+
     pub fn truncated(&self) -> bool {
         self.truncated
     }
@@ -180,14 +197,23 @@ impl ResultsGrid {
         let any = self.local.as_ref().is_some_and(|q| q.any);
         let n = self.columns.len();
         let cells = &self.cells;
+        let columns = &self.columns;
+        let unshown = |r: usize, c: usize| crate::formats::unshown(&columns[c], cells[r * n + c].as_deref());
         let keep = |r: usize| {
             if filters.is_empty() {
                 return true;
             }
-            let test = |(c, f): &(usize, &jnana_db::sql::Filter)| crate::table_query::local_match(f, cells[r * n + c].as_deref());
+            let test = |(c, f): &(usize, &jnana_db::sql::Filter)| match unshown(r, *c) {
+                // A value that could not be shown is there, and is nothing
+                // else that can be told of it.
+                true => f.op == jnana_db::sql::FilterOp::IsNotNull,
+                false => crate::table_query::local_match(f, cells[r * n + c].as_deref()),
+            };
             if any { filters.iter().any(test) } else { filters.iter().all(test) }
         };
         let order: Vec<usize> = (0..total).filter(|r| keep(*r)).collect();
+        let uncompared = (0..total).filter(|&r| !keep(r) && filters.iter().any(|(c, _)| unshown(r, *c))).count();
+        self.uncompared = uncompared;
         self.order = Arc::new(order);
         self.revision += 1;
         if let Some((col, sort)) = self.sort {
@@ -239,6 +265,35 @@ impl ResultsGrid {
     pub fn shown_value(&self, row: usize, col: usize) -> Option<String> {
         let data_row = *self.order.get(row)?;
         self.current_value(data_row, col)
+    }
+
+    /// How many of view row `row`'s values (data column `col`'s, or all of
+    /// them) are stand-ins: the values could not be shown.
+    pub fn unshown_in(&self, row: usize, col: Option<usize>) -> usize {
+        (0..self.columns.len())
+            .filter(|c| col.is_none_or(|col| col == *c))
+            .filter(|&c| crate::formats::unshown(&self.columns[c], self.shown_value(row, c).as_deref()))
+            .count()
+    }
+
+    /// Whether `text` in data column `c` is a stand-in, not a value.
+    pub fn is_marker(&self, c: usize, text: &str) -> bool {
+        self.columns.get(c).is_some_and(|column| crate::formats::unshown(column, Some(text)))
+    }
+
+    /// How many of column `c`'s copied values could not be shown.
+    pub(crate) fn column_unshown(&self, c: usize) -> usize {
+        let struck = self.struck_rows();
+        (0..self.row_count())
+            .filter(|&r| self.data_row(r).is_none_or(|d| !struck.contains(&d)))
+            .map(|r| self.unshown_in(r, Some(c)))
+            .sum()
+    }
+
+    /// Fetched rows the local filter hides that it could not compare: a
+    /// value it filters on could not be shown.
+    pub(crate) fn uncompared(&self) -> usize {
+        self.uncompared
     }
 
     /// The leading table columns: the row numbers, and in edit mode the
@@ -350,14 +405,19 @@ impl ResultsGrid {
     pub(super) fn refresh_find(&mut self) {
         let Some(mut find) = self.find.take() else { return };
         let mut hits = Vec::new();
+        let mut unshown = 0;
         for &r in self.order.iter() {
             for &c in &self.view {
-                if find.matches(self.cell(r, c)) {
+                // A marker is not searched as the value.
+                if crate::formats::unshown(&self.columns[c], self.cell(r, c)) {
+                    unshown += 1;
+                } else if find.matches(self.cell(r, c)) {
                     hits.push((r, c));
                 }
             }
         }
         find.set_hits(hits);
+        find.set_unsearched(unshown);
         self.find = Some(find);
     }
 

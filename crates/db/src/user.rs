@@ -14,6 +14,7 @@
 //!   reads on the backend.
 //! - `transactions`: commit, rollback, grid edits and replayed settings.
 //! - `edit_txn`: the grid's edit transaction, one action at a time.
+//! - `program`: what a MySQL or MariaDB `CALL` or compound statement changed.
 //!
 //! Not here: the session actor and its state machine (`session.rs`), the
 //! connection's pool and lanes (`connection.rs`, `pool.rs`), the gate's rules
@@ -22,6 +23,7 @@
 mod edit_txn;
 mod gating;
 mod link;
+mod program;
 mod starts;
 mod state;
 mod transactions;
@@ -155,6 +157,11 @@ pub struct UserSession {
     /// false again on a new session.
     server_read_only: AtomicBool,
 }
+
+/// The error of a COMMIT in a failed PostgreSQL transaction, which the
+/// server answers with ROLLBACK.
+pub const COMMIT_ROLLED_BACK: &str =
+    "Nothing was committed: an earlier statement failed in this transaction, so the server rolled it back.";
 
 /// The note on a `SET autocommit = 1` that committed the open transaction.
 pub const AUTOCOMMIT_COMMITTED: &str = "Turning autocommit on committed the open transaction.";
@@ -414,6 +421,9 @@ impl UserSession {
         // who stopped it (Activity's row; the drift note is added below).
         let mut said = crate::Said::default();
         let mut sent = false;
+        // Held from just before the statement goes out, for a quit while it
+        // is at the server.
+        let mut history_run = None;
         let closing_guard = closes_guard(purpose, stmt);
         if !closing_guard && !Self::run_may_send() {
             // The handle was dropped: nothing is sent or logged.
@@ -516,6 +526,9 @@ impl UserSession {
                         let set = Box::pin(self.exec(Stmt::from(SET_READ_POINT), &mut s, Origin::Internal, gate::Source::Internal, session::Purpose::Statement));
                         let _ = UNLISTED.scope((), set).await;
                     }
+                    if recorded {
+                        history_run = self.shared.history_sent(input.typed.unwrap_or(stmt), class, self.history_agent());
+                    }
                     let (mut outcome, kind) = self.send(input, sink, class, origin, purpose, &mut end_gone, &mut said).await;
                     if guarded_read && self.actor.usable() {
                         let end = if matches!(outcome, StreamOutcome::Error(_)) { UNDO_READ } else { KEEP_READ };
@@ -540,15 +553,20 @@ impl UserSession {
                     }
                     // The statement failed (the server said so) and nothing
                     // was written in that transaction: it ends now instead of
-                    // waiting for Commit (it could only roll back).
+                    // waiting for Commit (it could only roll back). So does
+                    // that of a CALL or compound statement that only read:
+                    // one that may have written holds uncounted writes.
+                    let failed = matches!(outcome, StreamOutcome::Error(_));
+                    let only_read = engine == Engine::MySql && kind.is_none() && safety::runs_a_program(stmt, engine);
                     if let Some(id) = guard_txn
                         && sent
-                        && matches!(outcome, StreamOutcome::Error(_))
+                        && (failed || only_read)
                         && self.actor.usable()
                         && self.snapshot().txn.is_some_and(|t| {
                             guard_rollback_due(t.id == id, t.opened_by, t.writes.len(), t.writes.uncounted())
                         })
                         && Box::pin(self.send_end(id, session::TxnEnd::Rollback(RollbackCause::Failed), Origin::Internal)).await.is_ok()
+                        && failed
                     {
                         note = Some(GUARD_ROLLED_BACK.to_string());
                     }
@@ -605,6 +623,13 @@ impl UserSession {
             // History and Activity keep it unknown, never "failed" alone.
             StreamOutcome::Unknown(e) => Err(format!("Outcome unknown: {}", crate::error::without_position(e))),
         };
+        // A statement that failed after its first result did not succeed;
+        // one with further result sets says so.
+        let status = match (status, sink.more_error(), sink.more_sets()) {
+            (Ok(_), Some(e), _) => Err(e.to_string()),
+            (Ok(s), None, n) if n > 0 => Ok(format!("{s}, and {n} more result set{}", if n == 1 { "" } else { "s" })),
+            (status, ..) => status,
+        };
         let schema_may_have_changed =
             origin == Origin::User && status.is_ok() && sql::may_change_session_schema(stmt, engine);
         if recorded {
@@ -623,7 +648,8 @@ impl UserSession {
                 elapsed,
                 &outcome,
                 typed_status.as_ref().unwrap_or(&status),
-                crate::current_run_agent().or_else(|| self.agent_tag.as_ref().and_then(|t| t.active_note())),
+                self.history_agent(),
+                history_run.take(),
             );
         }
         // The user's statement row carries what the server said about it
@@ -681,7 +707,13 @@ impl UserSession {
         let binds = input.bound.map(|b| b.binds.as_slice()).unwrap_or(&[]);
         let engine = self.engine();
         let caps = engine.capabilities();
-        let in_txn = self.snapshot().txn.map(|t| t.id);
+        let open_before = self.snapshot().txn;
+        let in_txn = open_before.as_ref().map(|t| t.id);
+        // What that transaction held, and whether a failure already ended it
+        // (PostgreSQL), for what is said after the statement.
+        let held = open_before.as_ref().map(|t| (t.writes.len(), t.uncounted()));
+        let aborted = open_before.as_ref().is_some_and(|t| t.aborted());
+        drop(open_before);
         // A run the gate approved runs only on the session it approved it
         // for: checked with the backend's pick, under the session's lock.
         let approved = APPROVED.try_with(|e| *e).ok();
@@ -727,6 +759,10 @@ impl UserSession {
         // dropped) stops the wait: the statement is left to the server and
         // the session's link is treated as lost (below).
         let stop = crate::run::RUN.try_with(Arc::clone).ok();
+        // A CALL or compound statement: what MariaDB had written before it.
+        let program = safety::runs_a_program(stmt, engine);
+        let mariadb = engine == Engine::MySql && self.server_info().version.to_ascii_lowercase().contains("mariadb");
+        let written_before = if program && mariadb { self.rows_written().await } else { None };
         let exec = match &stop {
             Some(r) => tokio::select! {
                 biased;
@@ -747,7 +783,7 @@ impl UserSession {
             });
         }
         sink.flush().await;
-        let outcome = match exec {
+        let mut outcome = match exec {
             Some(Ok(Exec::Rows)) => StreamOutcome::Rows { count: sink.row_count(), truncated: sink.truncated() },
             Some(Ok(Exec::Affected(n))) => StreamOutcome::Affected(n),
             Some(Ok(Exec::Error(e))) => StreamOutcome::Error(e),
@@ -780,6 +816,24 @@ impl UserSession {
             };
             *self.warning_rows.lock() = rows;
         }
+        // After the warnings: this read would replace them.
+        let changed = if program && engine == Engine::MySql && !failed && !lost {
+            let wrote = match written_before {
+                Some(before) => self.rows_written().await.and_then(|after| after.checked_sub(before)),
+                None => None,
+            };
+            let changed = program::Changed::of(wrote, &outcome);
+            if let Some(said) = changed.correct(mariadb, &mut outcome, sink) {
+                let said = match sink.take_note() {
+                    Some(other) => format!("{other}\n{said}"),
+                    None => said.to_string(),
+                };
+                sink.set_note(said);
+            }
+            Some(changed)
+        } else {
+            None
+        };
         guard.disarm();
         // Who asked to stop it, if it didn't complete: a statement that
         // finished before the cancel took is not "stopped".
@@ -807,6 +861,12 @@ impl UserSession {
                 Err(_) => {}
             }
         }
+        // A program that changed nothing is a read: it opens nothing and is
+        // no write of the transaction's (which it may still have ended).
+        let (class, step) = match changed {
+            Some(program::Changed::Nothing) => (StatementClass::Read, session::TxnStep::None),
+            _ => (class, step),
+        };
         // Phase 14n: what the server says about the transaction now.
         let server = if lost || !session::ServerTxn::worth_asking(class, step, purpose, in_txn.is_some()) {
             None
@@ -819,6 +879,11 @@ impl UserSession {
             // As typed, when the console wrapped it (a bind-variable block).
             None => input.typed.unwrap_or(stmt).trim().to_string(),
         };
+        let server_rolled_back = matches!(&outcome, StreamOutcome::Error(e)
+                if !lost && (sql::server_rolled_back(engine, e)
+                    || (step == session::TxnStep::Commits && sql::failed_commit_rolled_back(engine, e))))
+            // A deadlock part-way through a CALL's results.
+            || sink.more_error().is_some_and(|e| sql::server_rolled_back(engine, e));
         let applied = self.actor.apply(session::Input::StatementFinished {
             run,
             statement,
@@ -828,21 +893,81 @@ impl UserSession {
             purpose,
             ok: !failed,
             // A write with RETURNING comes back as rows: those it changed.
-            rows_changed: match &outcome {
-                StreamOutcome::Affected(n) => *n,
-                StreamOutcome::Rows { count, .. } if matches!(class, StatementClass::Write) => *count as u64,
+            // A CALL's rows are what it read.
+            rows_changed: match (changed, &outcome) {
+                (Some(program::Changed::Counted(n)), _) => n,
+                (Some(_), _) => 0,
+                (None, StreamOutcome::Affected(n)) => *n,
+                (None, StreamOutcome::Rows { count, .. }) if matches!(class, StatementClass::Write) && !program => *count as u64,
                 _ => 0,
             },
-            server_rolled_back: matches!(&outcome, StreamOutcome::Error(e)
-                if !lost && (sql::server_rolled_back(engine, e)
-                    || (step == session::TxnStep::Commits && sql::failed_commit_rolled_back(engine, e)))),
+            server_rolled_back,
             server,
         });
         *end_gone = applied.gone;
+        // It may have written and nobody can say how much: no number.
+        if changed == Some(program::Changed::Uncounted) {
+            self.actor.apply(session::Input::WritesUncounted);
+        }
         // The transaction it ran in (Activity marks its rows with that
         // transaction's fate later): the one open when it was sent, else
         // the one it opened.
-        said.txn = crate::statement_txn(in_txn, self.snapshot().txn.map(|t| t.id));
+        let open_after = self.snapshot().txn.map(|t| t.id);
+        said.txn = crate::statement_txn(in_txn, open_after);
+        // Not the one Jnana opened for a program that then changed nothing:
+        // it ends at once (`exec`), and the read isn't "rolled back".
+        if changed == Some(program::Changed::Nothing)
+            && self.snapshot().txn.is_some_and(|t| guard_rollback_due(true, t.opened_by, t.writes.len(), t.writes.uncounted()))
+        {
+            said.txn = None;
+        }
+        // What the statement did to a transaction that its own words and the
+        // server's answer don't say (MySQL, MariaDB, Oracle).
+        if !lost && !server_rolled_back && purpose == session::Purpose::Statement && origin == Origin::User && engine != Engine::Postgres {
+            let verb = sql::leading_keywords(stmt, 1).into_iter().next().unwrap_or_default();
+            let ends = matches!(step, session::TxnStep::Commits | session::TxnStep::RollsBack);
+            let what = |writes: usize, uncounted: bool| match writes {
+                _ if uncounted => "writes not counted".to_string(),
+                1 => "1 write".to_string(),
+                n => format!("{} writes", crate::fmt::count(n as u64)),
+            };
+            let told = match (verb.as_str(), held) {
+                ("COMMIT", None) if ends && !failed => Some("No transaction was open, so there was nothing to commit.".to_string()),
+                ("ROLLBACK", None) if ends && !failed => Some("No transaction was open, so there was nothing to roll back.".to_string()),
+                ("COMMIT" | "END" | "ROLLBACK" | "SET", _) => None,
+                // DDL, or MySQL's BEGIN: it committed what was open, also
+                // when the statement itself then failed.
+                (_, Some((writes, uncounted)))
+                    if (writes > 0 || uncounted)
+                        && matches!(step, session::TxnStep::Commits | session::TxnStep::CommitsAndOpens)
+                        && open_after != in_txn =>
+                {
+                    Some(format!("This statement committed the open transaction ({}).", what(writes, uncounted)))
+                }
+                // A procedure or block with a COMMIT or ROLLBACK of its own:
+                // the server only says that none is open any more, not which.
+                (_, Some((writes, uncounted))) if (writes > 0 || uncounted) && step_ends_nothing(step) && open_after != in_txn => {
+                    Some(format!(
+                        "This statement ended the open transaction ({}) with a COMMIT or ROLLBACK of its own. The server doesn't say which: check what was saved.",
+                        what(writes, uncounted)
+                    ))
+                }
+                _ => None,
+            };
+            if let Some(told) = told {
+                let told = match sink.take_note() {
+                    Some(other) => format!("{other}\n{told}"),
+                    None => told,
+                };
+                sink.set_note(told);
+            }
+        }
+        // PostgreSQL answers a COMMIT in a failed transaction with ROLLBACK
+        // and no error: the statement did not do what it says.
+        let refused_commit = aborted
+            && engine == Engine::Postgres
+            && purpose == session::Purpose::Statement
+            && matches!(step, session::TxnStep::Commits | session::TxnStep::CommitsAndOpens);
         match outcome {
             StreamOutcome::Error(e) if lost => {
                 let in_flight = (purpose != session::Purpose::Guard).then(|| in_flight_of(stmt, step, purpose, in_txn));
@@ -880,8 +1005,14 @@ impl UserSession {
                 }
             }
             StreamOutcome::Error(e) => (StreamOutcome::Error(e), Some(ErrorKind::Server)),
+            _ if refused_commit => (StreamOutcome::Error(COMMIT_ROLLED_BACK.into()), Some(ErrorKind::Server)),
             ok => (ok, None),
         }
+    }
+
+    /// The agent History credits the statement running now to, if any.
+    fn history_agent(&self) -> Option<crate::AgentNote> {
+        crate::current_run_agent().or_else(|| self.agent_tag.as_ref().and_then(|t| t.active_note()))
     }
 
     /// The Oracle statement timeout ran out for `run`: cancel it through the
@@ -984,17 +1115,13 @@ impl UserSession {
             StreamOutcome::Unknown(e) => Outcome::Unknown(e),
         };
         let kind = self.engine().dialect().statement_kind(stmt);
-        let last = more.len().saturating_sub(1);
         let more = more
             .into_iter()
-            .enumerate()
-            .map(|(i, m)| {
+            .map(|m| {
                 let (outcome, error_kind) = match m {
-                    stream::More::Rows(rs) => (Outcome::Rows(rs), None),
-                    // Every OK but the last ends an empty result set.
-                    stream::More::Done(_) if i < last => (Outcome::Rows(crate::ResultSet::default()), None),
-                    stream::More::Done(n) => (Outcome::Affected(n), None),
-                    stream::More::Error(e) => (Outcome::Error(e), Some(ErrorKind::Server)),
+                    stream::MoreResult::Rows(rs) => (Outcome::Rows(rs), None),
+                    stream::MoreResult::Affected(n) => (Outcome::Affected(n), None),
+                    stream::MoreResult::Error(e) => (Outcome::Error(e), Some(ErrorKind::Server)),
                 };
                 StatementResult { sql: stmt.to_string(), outcome, elapsed: r.elapsed, error_kind, note: None, kind, warnings: 0, sent: None }
             })
@@ -1041,12 +1168,14 @@ impl UserSession {
                     let r = RUN_STATEMENT
                         .scope(i, self.exec(Stmt::from(&stmt), &mut sink, Origin::User, source, session::Purpose::Statement))
                         .await;
-                    let failed = matches!(r.outcome, StreamOutcome::Error(_) | StreamOutcome::Unknown(_));
+                    let failed =
+                        matches!(r.outcome, StreamOutcome::Error(_) | StreamOutcome::Unknown(_)) || sink.more_error().is_some();
                     // Read by `exec` right after the statement, before the
                     // next one can raise its own; its Activity row has them.
                     let notices = sink.take_notices();
                     let summary = StreamSummary {
                         notices,
+                        more: sink.take_more(),
                         kind: self.engine().dialect().statement_kind(&stmt),
                         sql: stmt,
                         outcome: r.outcome,
@@ -1078,10 +1207,13 @@ impl UserSession {
                     if !Self::run_may_send() {
                         break;
                     }
-                    let r = RUN_STATEMENT.scope(i, self.run_one(&stmt, row_limit, Origin::User, source)).await;
-                    let failed = matches!(r.outcome, Outcome::Error(_) | Outcome::Unknown(_));
+                    let (r, more) = RUN_STATEMENT.scope(i, self.run_stmt_all(Stmt::from(&stmt), row_limit, Origin::User, source)).await;
+                    let failed = |r: &StatementResult| matches!(r.outcome, Outcome::Error(_) | Outcome::Unknown(_));
+                    let stop = failed(&r) || more.iter().any(failed);
+                    // Further result sets follow as results of their own.
                     results.push(r);
-                    if failed {
+                    results.extend(more);
+                    if stop {
                         break;
                     }
                 }
@@ -1104,7 +1236,10 @@ impl UserSession {
             Ok(epoch) => epoch,
             Err(stop) => return stop.into_gated(),
         };
-        let result = APPROVED.scope(approved, self.run_one(&stmt, row_limit, Origin::User, gate::Source::Typed)).await;
+        let (result, more) =
+            APPROVED.scope(approved, self.run_stmt_all(Stmt::from(&stmt), row_limit, Origin::User, gate::Source::Typed)).await;
+        // Read with `take_more_results`.
+        *self.more_results.lock() = more;
         Gated::Ran(Some((range, result)))
     }
 
@@ -1231,6 +1366,11 @@ fn closes_guard(purpose: session::Purpose, stmt: &str) -> bool {
         // A stopped read still leaves the edit transaction usable.
         session::Purpose::Statement => stmt == UNDO_READ,
     }
+}
+
+/// Whether the statement's own words end no transaction.
+fn step_ends_nothing(step: session::TxnStep) -> bool {
+    matches!(step, session::TxnStep::None | session::TxnStep::Opens)
 }
 
 /// The savepoint a read in the grid's edit transaction runs behind.

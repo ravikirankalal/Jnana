@@ -897,7 +897,7 @@ pub fn tool_list() -> Vec<Value> {
         }),
         json!({
             "name": "resume",
-            "description": "Takes your earlier session back after a new connection (your terminals and files come back as yours). session is the token open_terminal or list_tabs gave you; if you lost it, list_tabs with resumable: true lists your sessions no one holds. Works within 15 minutes of your last disconnect, for the same client and program; otherwise refused with no_session. Returns the session's terminals (last block, transaction, transaction_lost when Jnana or the connection closed with one open), files and notes (times in IST).",
+            "description": "Takes your earlier session back after a new connection (your terminals and files come back as yours). session is the token open_terminal or list_tabs gave you; if you lost it, list_tabs with resumable: true lists your sessions no one holds. Works within 15 minutes of your last disconnect, for the same client and program; otherwise refused with no_session. Returns the session's terminals (last block, transaction, transaction_lost when Jnana or the connection closed with one open), files and notes (times are this computer's local time).",
             "inputSchema": { "type": "object", "properties": { "session": { "type": "string" } }, "required": ["session"] },
         }),
         json!({

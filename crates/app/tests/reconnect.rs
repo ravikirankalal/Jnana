@@ -80,7 +80,7 @@ fn a_refused_password_is_not_tried_again_until_the_user_changes_it(cx: &mut Test
     let v = json_of(&answer);
     assert_eq!(v["code"], "needs_user", "{v}");
     assert_eq!((v["status"].as_str(), v["reason"].as_str()), (Some("not_run"), Some("password_refused")), "{v}");
-    assert_eq!(v["refused_at"], jnana_ui::status::clock(refused_at));
+    assert_eq!(v["refused_at"], chrono::DateTime::<chrono::Local>::from(refused_at).format("%H:%M %:z").to_string());
     assert!(matches!(cx.update(|cx| ConnectionRegistry::global(cx).read(cx).status(id)), ConnStatus::Failed(ref e) if e == error), "nothing was sent");
     let (head, told) = last_told(cx, id);
     assert_eq!(head, "Claude Code’s reconnect: not run");

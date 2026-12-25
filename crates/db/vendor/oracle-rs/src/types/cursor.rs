@@ -40,7 +40,8 @@ pub struct RefCursor {
 
 impl RefCursor {
     /// Create a new REF CURSOR with the given cursor ID and columns
-    pub(crate) fn new(cursor_id: u16, columns: Vec<ColumnInfo>) -> Self {
+    /// (public for Jnana, which fetches implicit results by their cursors).
+    pub fn new(cursor_id: u16, columns: Vec<ColumnInfo>) -> Self {
         Self {
             cursor_id,
             columns,

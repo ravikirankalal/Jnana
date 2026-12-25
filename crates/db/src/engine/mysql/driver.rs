@@ -3,17 +3,17 @@ use std::time::Instant;
 use anyhow::Result;
 use futures::TryStreamExt;
 use sqlx::mysql::{MySqlConnectOptions, MySqlConnection, MySqlDatabaseError, MySqlRow, MySqlSslMode};
-use sqlx::{AssertSqlSafe, Column as _, ConnectOptions, Either, Executor, Row, SqlSafeStr, Statement as _, TypeInfo, ValueRef};
+use sqlx::{AssertSqlSafe, Column as _, ConnectOptions, Either, Row, TypeInfo, ValueRef};
 use tokio::sync::Mutex;
 
 use crate::bind::Bind;
+use crate::engine::mysql::dialect::{bit_value, hex_digits};
 
 use crate::{
     connect::Endpoint,
     control::Canceller,
     Column, ConnectionProfile, Exec, Origin, ResultSet, ServerInfo, Tracer,
-    returns_rows,
-    stream::{More, Sink},
+    stream::{MoreResult, Sink},
 };
 
 /// One MySQL / MariaDB user session. Schema reads run on the metadata lane
@@ -53,12 +53,22 @@ fn hex(bytes: &[u8]) -> String {
     s
 }
 
-/// One cell as text (`None`: NULL); bytes that are not text as hex.
+/// One cell as text (`None`: NULL): a BIT as its number; bytes that are not
+/// text (binary strings, GEOMETRY, VECTOR) as hex.
 fn cell(row: &MySqlRow, i: usize) -> Result<Option<Box<str>>> {
     let raw = row.try_get_raw(i)?;
+    // The raw bytes of these can happen to read as text.
+    let type_info = raw.type_info();
+    let kind = type_info.name();
     Ok(if raw.is_null() {
         None
-    } else if raw.type_info().is_binary_string() {
+    } else if kind == "BIT" {
+        let number = row.try_get_unchecked::<&[u8], _>(i).ok().filter(|b| b.len() <= 8);
+        Some(match number {
+            Some(bytes) => bytes.iter().fold(0u64, |n, &b| (n << 8) | u64::from(b)).to_string().into(),
+            None => crate::undecodable("BIT").into(),
+        })
+    } else if type_info.is_binary_string() || matches!(kind, "GEOMETRY" | "VECTOR") {
         // Bytes, not text: hex even when they happen to be valid UTF-8.
         Some(row.try_get_unchecked::<&[u8], _>(i).map(hex).unwrap_or_else(|_| "<undecodable>".into()).into())
     } else {
@@ -163,17 +173,31 @@ impl MySession {
         } else {
             let mut q = sqlx::query(AssertSqlSafe(stmt.to_string())).persistent(false);
             for b in binds {
-                q = q.bind(bound_text(b));
+                let value = b.value.as_deref();
+                // A BIT and bytes go as what they are, not as their text.
+                q = if let Some(n) = value.and_then(|v| bit_value(&b.type_name, v)) {
+                    q.bind(n)
+                } else if let Some(bytes) = value.and_then(|v| hex_digits(&b.type_name, v)).map(unhex) {
+                    q.bind(bytes)
+                } else {
+                    q.bind(bound_text(b))
+                };
             }
             sqlx::Executor::fetch_many(&mut *conn, q)
         };
-        // A statement that returns several result sets (a CALL, a body run
-        // as one): the first is the result; what follows it (further result
-        // sets, the closing OK, an error part-way) goes to the sink's
-        // `more`, in order, never under the first one's headings. Every OK
-        // but the last ends a result set (a procedure's statements send no
-        // OK of their own): one with no rows is an empty set.
-        let call = crate::sql::first_keyword(stmt).eq_ignore_ascii_case("CALL");
+        // A statement that returns several result sets (a CALL, a compound
+        // statement): the first is the result; what follows it (further
+        // result sets, the closing OK, an error part-way) goes to the sink's
+        // `more`, in order, never under the first one's headings. A packet
+        // that ends a result set carries its columns, also with no rows.
+        //
+        // Only a plain read is cut short at the row limit: anything else may
+        // go on to write and to send further sets, so it is read to its end.
+        let cut_short = matches!(
+            crate::sql::first_keyword(stmt).as_str(),
+            "SELECT" | "SHOW" | "VALUES" | "TABLE" | "DESCRIBE" | "DESC" | "EXPLAIN"
+        );
+        let mut broke = false;
         let mut first_ended = false;
         // The later result set being read: its columns, cells, truncated.
         let mut later: Option<(Vec<Column>, Vec<Option<Box<str>>>, bool)> = None;
@@ -183,9 +207,9 @@ impl MySession {
                 Ok(None) => break,
                 Err(e) if first_ended => {
                     if let Some((columns, cells, truncated)) = later.take() {
-                        sink.push_more(More::Rows(ResultSet { columns, cells, truncated }));
+                        sink.push_more(MoreResult::Rows(ResultSet { columns, cells, truncated }));
                     }
-                    sink.push_more(More::Error(describe_error(&e)));
+                    sink.push_more(MoreResult::Error(describe_error(&e)));
                     break;
                 }
                 Err(e) => return Ok(Exec::Error(describe_error(&e))),
@@ -196,13 +220,23 @@ impl MySession {
                     if done.last_insert_id() > 0 {
                         sink.set_insert_id(done.last_insert_id());
                     }
-                    if !first_ended {
-                        affected += done.rows_affected();
-                        first_ended = sink.has_columns() || call;
-                    } else if let Some((columns, cells, truncated)) = later.take() {
-                        sink.push_more(More::Rows(ResultSet { columns, cells, truncated }));
-                    } else {
-                        sink.push_more(More::Done(done.rows_affected()));
+                    match done.result_columns() {
+                        // A result set ended.
+                        Some(columns) => {
+                            let named = || columns.iter().map(|c| Column::new(c.name(), c.type_info().name())).collect::<Vec<_>>();
+                            if !first_ended {
+                                if !sink.has_columns() {
+                                    sink.set_columns(named()).await;
+                                }
+                                first_ended = true;
+                            } else {
+                                let (columns, cells, truncated) = later.take().unwrap_or_else(|| (named(), Vec::new(), false));
+                                sink.push_more(MoreResult::Rows(ResultSet { columns, cells, truncated }));
+                            }
+                        }
+                        // The OK of a statement with no result set.
+                        None if first_ended => sink.push_more(MoreResult::Affected(done.rows_affected())),
+                        None => affected += done.rows_affected(),
                     }
                 }
                 Either::Right(row) if first_ended => {
@@ -226,7 +260,12 @@ impl MySession {
                         sink.set_columns(columns).await;
                     }
                     if !sink.accept() {
-                        break;
+                        if cut_short || sink.receiver_gone() {
+                            broke = true;
+                            break;
+                        }
+                        sink.flush().await;
+                        continue;
                     }
                     for i in 0..ncols {
                         sink.push(cell(&row, i)?);
@@ -236,13 +275,8 @@ impl MySession {
             }
         }
         drop(stream);
-        // A CALL whose first SELECT found no rows: that empty set is its
-        // result, when more followed it.
-        if call && !sink.has_columns() && first_ended && !sink.more_is_empty() {
-            sink.set_columns(Vec::new()).await;
-        }
         if sink.has_columns() {
-            if sink.stopped_early() {
+            if broke {
                 if let Some(cancel) = early_stop {
                     cancel.cancel().await;
                 }
@@ -250,13 +284,6 @@ impl MySession {
                 sqlx::Connection::ping(&mut *conn).await.ok();
             }
             return Ok(Exec::Rows);
-        }
-        if binds.is_empty() && returns_rows(stmt) {
-            if let Ok(desc) = (&mut *conn).prepare(AssertSqlSafe(stmt.to_string()).into_sql_str()).await {
-                let columns = desc.columns().iter().map(|c| Column::new(c.name(), c.type_info().name())).collect();
-                sink.set_columns(columns).await;
-                return Ok(Exec::Rows);
-            }
         }
         Ok(Exec::Affected(affected))
     }
@@ -275,6 +302,11 @@ impl MySession {
             let _ = tokio::time::timeout(std::time::Duration::from_secs(2), sqlx::Connection::close(c)).await;
         }
     }
+}
+
+/// The bytes an even run of hex digits spells.
+fn unhex(digits: &str) -> Vec<u8> {
+    digits.as_bytes().chunks(2).filter_map(|p| u8::from_str_radix(std::str::from_utf8(p).ok()?, 16).ok()).collect()
 }
 
 /// The text a bound value is sent as: booleans as `1` / `0`, as literals

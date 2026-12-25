@@ -24,7 +24,7 @@
 //! - tab_api / table_api: the tab's accessors for the app, and a table tab's
 //! - agent_ui, agent_work, names_ui, gate_ui, session_ui, file_tab, gutter,
 //!   ghost, history_ui, statements_dialog, log, log_ui, output_tabs, not_sent,
-//!   waiting,
+//!   waiting, sqlplus,
 //!   table_tab: one feature each, as their own headers say
 //!
 //! Not here: the results grid (`crate::grid`), the table query bar
@@ -76,7 +76,8 @@ use crate::complete::SqlCompletions;
 use crate::export::ExportFormat;
 use crate::formats::{FormatOptions, ResultRows, TextFormat};
 use crate::plan::PlanGrid;
-use crate::logic::{derive_title, export_table_name, extra_keyword_ranges, format_sql, quoted_ident_ranges};
+use crate::logic::{derive_title, export_table_name, extra_keyword_ranges, quoted_ident_ranges};
+use crate::sql_layout::format_sql;
 use crate::messages::{self, Message, Tone};
 use crate::pins;
 use crate::file::ScriptFile;
@@ -109,7 +110,10 @@ mod table_tab;
 mod waiting;
 mod editor_sync;
 mod explain;
+mod card;
+pub use card::CardSql;
 mod lease;
+pub use lease::Left;
 mod output_ui;
 use output_ui::{empty_state, loading_state, split_duration};
 #[cfg(test)]
@@ -123,6 +127,8 @@ mod run;
 #[cfg(any(test, feature = "test-support"))]
 use run::run_text;
 mod run_commands;
+mod sqlplus;
+pub use sqlplus::SqlPlusStop;
 mod tab_api;
 mod table_api;
 #[cfg(test)]
@@ -241,14 +247,24 @@ enum RunKind {
     Table,
 }
 
-/// A file run stopped at statement `at` (0-based), which the gate asks
-/// about: the statements before it ran first; `rest` after it never run.
+/// A file run at a statement the gate asks about: `at` (0-based) and the
+/// `rest` after it. The statements before it run first, then it alone
+/// behind the question; on yes the rest follow, asking again at the next
+/// one that needs it. Cancel leaves it and the rest not run.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 struct ConfirmStop {
     at: usize,
     rest: usize,
     /// The statements before `at` are running (the question comes next).
     prefix: bool,
+}
+
+impl ConfirmStop {
+    /// What of the run hasn't reached the server: from which statement, and
+    /// how many. `running`: a part of it is at the server now.
+    fn unsent(self, running: bool) -> (usize, usize) {
+        if running && !self.prefix { (self.at + 1, self.rest) } else { (self.at, self.rest + 1) }
+    }
 }
 
 /// An agent's own COMMIT (or END) that Confirm commits held back
@@ -309,6 +325,8 @@ pub struct OutputReceipt {
     pub error_text: Option<String>,
     /// The result grid, for a result with rows.
     pub grid: Option<Entity<TableState<ResultsGrid>>>,
+    /// The result sets after `grid`'s (MariaDB's CALL), in order.
+    pub more: Vec<Entity<TableState<ResultsGrid>>>,
     /// What the server said while it ran, in order: PostgreSQL notices,
     /// MySQL warnings, Oracle DBMS_OUTPUT lines (severity `OUTPUT`).
     pub notices: Vec<jnana_db::Notice>,
@@ -352,12 +370,18 @@ struct StatementOutput {
     /// The file statement (0-based) it came from; `None` for a selection or
     /// the table query.
     statement: Option<usize>,
+    /// The query's name when it ran: its result tab's, once the file holds
+    /// something else at that place.
+    name: Option<String>,
     engine: Engine,
     elapsed: Duration,
     /// Read, write or DDL, as the session classified it at exec time
     /// (`None` until the statement is done).
     kind: Option<jnana_db::StatementKind>,
     body: OutputBody,
+    /// The result sets after `body`'s, each with a result tab of its own
+    /// (MariaDB's CALL).
+    more: Vec<Entity<TableState<ResultsGrid>>>,
     /// The server's error text, for a failed statement (with PostgreSQL's
     /// "POSITION: n" line; see [`jnana_db::error`]).
     error: Option<String>,
@@ -365,6 +389,17 @@ struct StatementOutput {
     notices: Vec<jnana_db::Notice>,
     /// The agent that ran it (`None`: the user), as its result tab marks it.
     agent: Option<String>,
+}
+
+impl StatementOutput {
+    /// The grid of result `set` (0: the first), if the statement has it.
+    fn table(&self, set: usize) -> Option<&Entity<TableState<ResultsGrid>>> {
+        match (set.checked_sub(1), &self.body) {
+            (Some(later), _) => self.more.get(later),
+            (None, OutputBody::Rows(table)) => Some(table),
+            (None, _) => None,
+        }
+    }
 }
 
 enum OutputBody {
@@ -462,11 +497,13 @@ pub struct QueryTab {
     /// The last run was the whole file and nothing was typed since: the
     /// gutter keeps its ✓ and ✗.
     file_marks: bool,
-    /// A file run that stops at the first statement the gate asks about:
-    /// what runs before it, it alone behind the question, then nothing.
+    /// A file run at a statement the gate asks about ([`ConfirmStop`]).
     confirm_stop: Option<ConfirmStop>,
-    /// The next run adds its results after the last run's (the statement a
-    /// file run stopped at, after the ones before it).
+    /// The statements of a file run that asks, as they read when it was
+    /// started, up to its last: it goes on only while they still do.
+    file_run_sql: Vec<String>,
+    /// The next run adds its results after the last run's (the next part of
+    /// a file run that asks, after the ones before it).
     append_outputs: bool,
     /// Where this run's statement 0 is in `outputs`.
     stmt_offset: usize,
@@ -521,6 +558,11 @@ pub struct QueryTab {
     /// The agent's own COMMIT in the current (or last) run that waits for
     /// the user's Commit (others' writes are in its transaction).
     held_commit: Option<HeldCommit>,
+    /// The SQL*Plus command the current run stops at ([`sqlplus`]).
+    sqlplus_stop: Option<SqlPlusStop>,
+    /// What the user did that cut the last run short with the tab
+    /// ([`lease`]).
+    left: Option<Left>,
     /// The agent whose own COMMIT in the current run is sent on a
     /// connection that confirms commits: the Committed line names it.
     commit_allowed_for: Option<String>,
@@ -533,6 +575,11 @@ pub struct QueryTab {
     /// The query connection of a run that came back asking for a yes,
     /// kept until it is answered: yes sends the run again on it.
     confirm_lease: Option<Lease>,
+    /// The statements an agent's allowed run was shown for on its card, until
+    /// it is sent ([`CardSql`]).
+    card: Option<CardSql>,
+    /// The last run held to a card wasn't sent: the file had changed.
+    off_card: bool,
     /// The query connection the tab's last run (or Explain) went to.
     last_session: Option<SessionKey>,
     /// This tab's Activity: what its runs sent, and their results (phase 29).
@@ -562,6 +609,8 @@ pub struct QueryTab {
     panel: PanelSize,
     outputs: Vec<StatementOutput>,
     selected_output: usize,
+    /// Which of the selected statement's result sets is shown (0: the first).
+    selected_set: usize,
     /// The rows of the last run that returned any, kept while a later run
     /// failed without rows of its own (phase 23, q23-run-failed). The grid
     /// goes on showing them rather than throwing away what the user was
@@ -656,6 +705,13 @@ pub struct QueryTab {
     run_notice: Option<bool>,
     /// What the session lost, shown under the output bar (3.0a, 3.0d).
     lost_strip: Option<session_ui::LostStrip>,
+    /// The server says the running statement waits for another session's
+    /// lock; asked while it runs by `lock_watch`.
+    lock_wait: bool,
+    lock_watch: Option<Task<()>>,
+    /// Run was pressed while a statement ran: the running line says why
+    /// nothing started.
+    run_ignored: bool,
     /// The note under the editor after a run that named its query (phase 12).
     name_note: Option<names_ui::NameNote>,
     /// The reason an agent gave for the next run (MCP run_file), kept with
@@ -666,6 +722,8 @@ pub struct QueryTab {
     not_restored: Option<session_ui::NotRestored>,
     /// An agent working here (phase 9b).
     agent_strip: Option<agent_ui::AgentStrip>,
+    /// The program that agent runs in, which Always allow is kept under.
+    agent_program: Option<String>,
     /// The agent's state on its strip ("Active · 4 s ago"), pushed by the app.
     agent_chip: Option<jnana_ui::AgentChip>,
     /// The agent holds the tab's connection (the app says): ⋯ offers Release.
@@ -825,6 +883,7 @@ impl QueryTab {
             run_base: None,
             file_marks: false,
             confirm_stop: None,
+            file_run_sql: Vec::new(),
             append_outputs: false,
             stmt_offset: 0,
             confirming: None,
@@ -850,6 +909,7 @@ impl QueryTab {
             panel: PanelSize::Normal,
             outputs: Vec::new(),
             selected_output: 0,
+            selected_set: 0,
             kept: None,
             rows_at: None,
             stale: false,
@@ -873,8 +933,12 @@ impl QueryTab {
             waiting: None,
             granted: None,
             confirm_lease: None,
+            card: None,
+            off_card: false,
             run_by: None,
             held_commit: None,
+            sqlplus_stop: None,
+            left: None,
             commit_allowed_for: None,
             commit_waiter: None,
             txn_writers: Vec::new(),
@@ -907,10 +971,14 @@ impl QueryTab {
             awaiting_reconnect: None,
             run_notice: None,
             lost_strip: None,
+            lock_wait: false,
+            lock_watch: None,
+            run_ignored: false,
             name_note: None,
             next_run_reason: None,
             not_restored: None,
             agent_strip: None,
+            agent_program: None,
             agent_chip: None,
             agent_holds: false,
             agent_stop: false,

@@ -76,6 +76,8 @@ impl QueryTab {
     /// Puts `handle` in the tab as its running run (no server): closing the
     /// tab, or Cancel, reaches it. `cancel_off`: the connection can't cancel.
     pub fn simulate_running(&mut self, handle: jnana_db::RunHandle, cancel_off: bool, cx: &mut Context<Self>) {
+        // As `start` does: an agent's run is one it gave a reason for.
+        self.run_by = self.next_run_reason.take().map(|_| self.agent_strip.as_ref().map_or_else(|| "The agent".to_string(), |s| s.agent.clone()));
         self.begin_outputs();
         self.run_kind = Some(super::RunKind::Statement);
         self.run_base = Some(0);
@@ -213,6 +215,7 @@ impl QueryTab {
         cx: &mut Context<Self>,
     ) {
         self.confirm_stop = Some(super::ConfirmStop { at, rest, prefix: at > 0 });
+        self.file_run_sql = self.statement_texts(0, at + rest, cx);
         let mut pending = Some((confirmation, then));
         let mut ask = move |this: &mut Self, window: &mut Window, cx: &mut Context<Self>| {
             this.begin_outputs();
@@ -285,6 +288,7 @@ impl QueryTab {
         use super::RunKind;
         // The agent's reason is this run's alone, as in a real run.
         self.next_run_reason = None;
+        self.card = None;
         let engine = self.engine(cx).unwrap_or(Engine::Postgres);
         let (script, total, base) = if kind == RunKind::Table {
             let Some(sql) = self.table.as_ref().map(|t| t.sql.to_string()) else { return };
@@ -362,16 +366,9 @@ impl QueryTab {
                 self.complete_run(total, window, cx);
             }
             Some(Gated::Refused(refusal)) => {
-                self.show_refusal(&refusal, cx);
+                self.stop_at_refusal(&refusal, total, cx);
                 if kind == super::RunKind::Table {
                     self.results_ui.update(cx, |c, cx| c.table_run_failed(cx));
-                }
-                // The same listing the real path does, so a test sees what
-                // the app does (phase 23): the statements behind the refused
-                // one never reached the server.
-                if let Some(run_base) = self.run_base {
-                    let ran = self.outputs.len();
-                    self.push_not_run_after(run_base + ran, total.saturating_sub(ran + 1), super::not_sent::Unsent::Refused, cx);
                 }
                 self.complete_run(total, window, cx);
             }
@@ -413,6 +410,7 @@ fn done(stmt: usize, sql: &str, outcome: StreamOutcome) -> StreamEvent {
             note: None,
             sent: true,
             notices: Vec::new(),
+            more: Vec::new(),
             kind: Engine::Postgres.dialect().statement_kind(sql),
         },
     }

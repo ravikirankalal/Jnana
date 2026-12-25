@@ -91,6 +91,8 @@ pub enum Own {
     RestoreSettings,
     /// Checking the server after reconnecting (version, current schema).
     ServerCheck,
+    /// The count "Load all" reads before it fetches.
+    Count,
 }
 
 impl Own {
@@ -128,6 +130,9 @@ impl Own {
         if session.iter().any(|c| lower.starts_with(c)) {
             return Own::Session;
         }
+        if lower.starts_with("select count(*) from ") {
+            return Own::Count;
+        }
         Own::Catalog
     }
 
@@ -141,6 +146,7 @@ impl Own {
             Own::Reconnect => "Jnana reconnected",
             Own::RestoreSettings => "Jnana restored the session’s settings",
             Own::ServerCheck => "Jnana checked the server after reconnecting",
+            Own::Count => "Jnana counted the rows",
         }
     }
 }

@@ -5,6 +5,7 @@ pub struct MySqlQueryResult {
     pub(super) rows_affected: u64,
     pub(super) last_insert_id: u64,
     pub(super) warnings: u16, // jnana: the OK/EOF packet's warning count
+    pub(super) result_columns: Option<std::sync::Arc<Vec<crate::MySqlColumn>>>, // jnana
 }
 
 impl MySqlQueryResult {
@@ -21,6 +22,12 @@ impl MySqlQueryResult {
     pub fn warnings(&self) -> u16 {
         self.warnings
     }
+
+    // jnana: the columns of the result set this packet ended, also when it
+    // had no rows; `None` for the OK of a statement without a result set.
+    pub fn result_columns(&self) -> Option<&[crate::MySqlColumn]> {
+        self.result_columns.as_deref().map(Vec::as_slice)
+    }
 }
 
 impl Extend<MySqlQueryResult> for MySqlQueryResult {
@@ -29,6 +36,7 @@ impl Extend<MySqlQueryResult> for MySqlQueryResult {
             self.rows_affected += elem.rows_affected;
             self.last_insert_id = elem.last_insert_id;
             self.warnings = self.warnings.saturating_add(elem.warnings); // jnana
+            self.result_columns = elem.result_columns; // jnana
         }
     }
 }

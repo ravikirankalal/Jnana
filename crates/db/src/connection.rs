@@ -122,6 +122,7 @@ impl Shared {
         outcome: &StreamOutcome,
         status: &Result<String, String>,
         agent: Option<AgentNote>,
+        sent: Option<history::SentRun>,
     ) {
         let history = self.history.lock().clone();
         let Some(history) = history else { return };
@@ -134,13 +135,7 @@ impl Shared {
             StreamOutcome::Affected(n) => Some(*n),
             StreamOutcome::Error(_) | StreamOutcome::Unknown(_) => None,
         };
-        let mut run = history::NewRun {
-            connection: self.profile.id,
-            engine: Some(self.profile.engine),
-            sql: stmt.trim().to_string(),
-            at: chrono::Local::now(),
-            source: RUN_SOURCE.try_with(Clone::clone).unwrap_or(history::RunSource::Unknown),
-            class: Some(class),
+        let run = history::NewRun {
             elapsed,
             rows,
             ok,
@@ -150,6 +145,33 @@ impl Shared {
                 _ => None,
             },
             error: status.as_ref().err().cloned(),
+            ..self.new_run(stmt, class, agent)
+        };
+        // History is a convenience: queued, never failing the statement.
+        match sent {
+            Some(sent) => sent.finish(run),
+            None => {
+                history.record_run(run);
+            }
+        }
+    }
+
+    /// The statement about to be sent, held until its outcome is recorded,
+    /// so that quitting meanwhile still records it. `None`: no History.
+    pub(crate) fn history_sent(&self, stmt: &str, class: StatementClass, agent: Option<AgentNote>) -> Option<history::SentRun> {
+        let history = self.history.lock().clone()?;
+        Some(history.sent(self.new_run(stmt, class, agent)))
+    }
+
+    /// What is known of a run before it ends.
+    fn new_run(&self, stmt: &str, class: StatementClass, agent: Option<AgentNote>) -> history::NewRun {
+        let mut run = history::NewRun {
+            connection: self.profile.id,
+            engine: Some(self.profile.engine),
+            sql: stmt.trim().to_string(),
+            at: chrono::Local::now(),
+            source: RUN_SOURCE.try_with(Clone::clone).unwrap_or(history::RunSource::Unknown),
+            class: Some(class),
             ..Default::default()
         };
         if let Some(n) = current_run_name() {
@@ -163,8 +185,7 @@ impl Shared {
             run.agent_name = a.agent_name.map(|n| n.to_string());
             run.code = a.code;
         }
-        // History is a convenience: queued, never failing the statement.
-        history.record_run(run);
+        run
     }
 
     /// The columns of one table or view, on the metadata lane.

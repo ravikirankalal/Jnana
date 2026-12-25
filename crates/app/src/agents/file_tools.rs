@@ -163,7 +163,10 @@ pub(super) fn begin_step(client: ClientId, file: &Entity<QueryTab>, title: &str,
         });
         // The strip says the registered name; the record keeps the program.
         let shown = Hub::global(cx).read(cx).agent_label(client).unwrap_or_else(|| agent.clone());
-        file.update(cx, |f, cx| f.set_agent_strip(Some((&shown, Some(step), strip)), cx));
+        file.update(cx, |f, cx| {
+            f.set_agent_program(&agent);
+            f.set_agent_strip(Some((&shown, Some(step), strip)), cx)
+        });
         Ok((step, ix))
     })
 }
@@ -220,6 +223,8 @@ pub(super) fn name_of(file: &Entity<QueryTab>, cx: &gpui_kit::App) -> String {
 fn file_json(client: ClientId, file: &Entity<QueryTab>, cx: &mut gpui_kit::App) -> Value {
     // 14g: its short handle (f1…); "file" stays the numeric id for one release.
     let handle = Hub::global(cx).update(cx, |h, _| h.handle(client, super::handles::Kind::File, file.entity_id().as_u64()));
+    // Its answer carries the text: the agent has seen it.
+    saw_text(file, cx);
     let tab = file.read(cx);
     json!({
         "handle": handle,
@@ -252,12 +257,12 @@ fn read_file(client: ClientId, args: &Value, t: &Target, cx: &mut AsyncApp) -> R
     let file = readable_file(client, args, t, cx)?;
     let mine = cx.update(|cx| Hub::global(cx).read(cx).files(client).contains(&file));
     let engine = engine_of(&file, cx);
+    // Changed since the version the agent names, else since it last saw
+    // this file (read before the answer's text is noted as seen).
+    let since = str_arg(args, "since_version").map(str::to_string).or_else(|| cx.update(|cx| seen_text(&file, cx).map(|t| text_version(&t))));
     let mut out = cx.update(|cx| file_json_named(client, &file, engine, cx));
     out["yours"] = json!(mine);
     let version = out["version"].as_str().unwrap_or_default().to_string();
-    // Changed since the version the agent names, else since its last read
-    // or edit of this file.
-    let since = str_arg(args, "since_version").map(str::to_string).or_else(|| cx.update(|cx| seen_version(&file, cx)));
     out["changed_since"] = json!(since.map(|s| s != version));
     // The user is typing: the editor has focus and the text moved since the
     // agent last saw it.
@@ -268,7 +273,6 @@ fn read_file(client: ClientId, args: &Value, t: &Target, cx: &mut AsyncApp) -> R
         })
         .unwrap_or(false);
     out["user_typing"] = json!(focused && out["changed_since"] == json!(true));
-    cx.update(|cx| saw_version(&file, version, cx));
     Ok(out)
 }
 
@@ -310,17 +314,63 @@ fn version_refusal(expected: &str, now: &str) -> Option<AgentError> {
     })
 }
 
-/// The text version each file had when an agent last read or edited it.
+/// The text each file had when an agent last saw it: as an answer gave it,
+/// or as its own edit or run left it.
 #[derive(Default)]
-struct SeenVersions(std::collections::HashMap<gpui_kit::EntityId, String>);
-impl gpui_kit::Global for SeenVersions {}
+struct SeenTexts(std::collections::HashMap<gpui_kit::EntityId, String>);
+impl gpui_kit::Global for SeenTexts {}
 
-fn seen_version(file: &Entity<QueryTab>, cx: &gpui_kit::App) -> Option<String> {
-    cx.try_global::<SeenVersions>()?.0.get(&file.entity_id()).cloned()
+fn seen_text(file: &Entity<QueryTab>, cx: &gpui_kit::App) -> Option<String> {
+    cx.try_global::<SeenTexts>()?.0.get(&file.entity_id()).cloned()
 }
 
-fn saw_version(file: &Entity<QueryTab>, version: String, cx: &mut gpui_kit::App) {
-    cx.default_global::<SeenVersions>().0.insert(file.entity_id(), version);
+/// Notes the file's text as seen. An empty one isn't noted: it may not have
+/// loaded yet, and would read as the user's change.
+fn saw_text(file: &Entity<QueryTab>, cx: &mut gpui_kit::App) {
+    let text = file.read(cx).sql(cx);
+    if !text.is_empty() {
+        cx.default_global::<SeenTexts>().0.insert(file.entity_id(), text);
+    }
+}
+
+/// The text on disk as seen, for a tab that hasn't loaded it yet.
+fn saw_file(file: &Entity<QueryTab>, text: String, cx: &mut gpui_kit::App) {
+    if file.read(cx).sql(cx).is_empty() && !text.is_empty() {
+        cx.default_global::<SeenTexts>().0.insert(file.entity_id(), text);
+    }
+}
+
+/// `changed_by_user` for an answer: what the user changed in the file since
+/// the agent last saw it.
+fn changed_by_user(file: &Entity<QueryTab>, cx: &gpui_kit::App) -> Option<Value> {
+    changed_lines(&seen_text(file, cx)?, &file.read(cx).sql(cx))
+}
+
+/// Lines of a change shown at most, each side.
+const CHANGED_LINES: usize = 20;
+
+/// The span of lines that differs between `seen` and `now`: what was there
+/// and what is there.
+fn changed_lines(seen: &str, now: &str) -> Option<Value> {
+    let (was, is): (Vec<&str>, Vec<&str>) = (seen.lines().collect(), now.lines().collect());
+    if was == is {
+        return None;
+    }
+    let head = was.iter().zip(&is).take_while(|(a, b)| a == b).count();
+    let tail = was[head..].iter().rev().zip(is[head..].iter().rev()).take_while(|(a, b)| a == b).count();
+    let span = |lines: &[&str]| {
+        let mut shown = lines.iter().take(CHANGED_LINES).copied().collect::<Vec<_>>().join("\n");
+        if lines.len() > CHANGED_LINES {
+            shown.push_str(&format!("\n… {} more lines", lines.len() - CHANGED_LINES));
+        }
+        shown
+    };
+    Some(json!({
+        "message": "The user changed this file since you last read or wrote it.",
+        "from_line": head + 1,
+        "was": span(&was[head..was.len() - tail]),
+        "now": span(&is[head..is.len() - tail]),
+    }))
 }
 
 /// A file text's version: short and stable for the same text (read_file's
@@ -382,6 +432,8 @@ async fn edit_file(client: ClientId, args: &Value, t: &Target, cx: &mut AsyncApp
         )));
     }
     let asked = text.clone();
+    // Said on the answer: the user's lines this edit may be writing over.
+    let users = cx.update(|cx| changed_by_user(&file, cx));
     // The lines the edit replaces, as they were (17l: Agent activity shows
     // them struck through under the entry; the agent sees what it replaced).
     let replaced: Vec<String> = if end >= start { before.lines().skip(start.saturating_sub(1)).take(end + 1 - start).map(str::to_string).collect() } else { Vec::new() };
@@ -498,7 +550,10 @@ async fn edit_file(client: ClientId, args: &Value, t: &Target, cx: &mut AsyncApp
     // The version after the edit is what the agent knows now.
     let version = text_version(&now);
     out["version"] = json!(version);
-    cx.update(|cx| saw_version(&file, version, cx));
+    cx.update(|cx| saw_text(&file, cx));
+    if let Some(users) = users {
+        out["changed_by_user"] = users;
+    }
     Ok(out)
 }
 
@@ -587,6 +642,7 @@ fn save_answer(step: u32, saved: bool, error: Option<String>, path: Option<Strin
 }
 
 mod file_run;
+mod left;
 mod unsent;
 use unsent::WAITING_OUTCOME;
 mod confirm;
@@ -1122,7 +1178,7 @@ mod tests {
             let done: Done = Rc::default();
             let out = done.clone();
             vcx.spawn(move |mut cx: gpui_kit::AsyncApp| async move {
-                let all = run_segments(&file, segments, &statements(), Some("r1".into()), "f1", "Fix the totals", wait, &|_| None, window, &mut cx)
+                let all = run_segments(&file, segments, &statements(), Some("r1".into()), "f1", "Fix the totals", None, wait, &|_| None, window, &mut cx)
                     .await
                     .expect("the window is open");
                 *out.borrow_mut() = Some(all);
@@ -1185,6 +1241,29 @@ mod tests {
             assert!(sent.iter().any(|s| s.0.contains("SELECT 4") && s.0.contains("SELECT 5") && !s.0.contains("UPDATE")), "the rest ran: {sent:?}");
             assert_eq!(all.ran.iter().map(|r| r.statement).collect::<Vec<_>>(), [Some(0), Some(1), Some(2), Some(3), Some(4)], "each statement once, to the end");
             assert_eq!(all.ran[2].affected, Some(9));
+        }
+
+        /// The tab asks as it sends: a file that no longer holds what the
+        /// card showed sends nothing of the run, whenever the change came.
+        #[gpui_kit::test]
+        fn a_part_is_not_sent_once_the_file_differs_from_the_card(cx: &mut TestAppContext) {
+            let (tab, mut vcx, sent, window) = file_tab(cx);
+            let card = jnana_query::CardSql::new("SELECT 9;", None, Engine::Postgres);
+            let file = tab.clone();
+            let done: Done = Rc::default();
+            let out = done.clone();
+            vcx.spawn(move |mut cx: gpui_kit::AsyncApp| async move {
+                let segments = plan_segments(None, &statements(), Engine::Postgres);
+                let all = run_segments(&file, segments, &statements(), None, "f1", "Fix the totals", Some(&card), Duration::from_secs(20), &|_| None, window, &mut cx)
+                    .await
+                    .expect("the window is open");
+                *out.borrow_mut() = Some(all);
+            })
+            .detach();
+            let all = finished(&mut vcx, &done);
+            assert!(sent.borrow().is_empty(), "nothing was sent: {:?}", sent.borrow());
+            assert_eq!((all.halted, all.unsent), (Some(super::super::segments::CARD_CHANGED), Some(1)));
+            assert!(tab.read_with(&vcx, |t, _| t.off_card() && t.not_sent_notes().iter().any(|n| n.title == "Not run: the file changed")));
         }
 
         /// Phase 23: Jnana refusing a part of the file partway (nothing of
@@ -1466,6 +1545,21 @@ mod tests {
             // Statement 1 is the user's own stop (the tab writes no row for
             // it); 2 to 5 each have a row.
             assert_eq!(the_two_accounts(&tab, &mut vcx, &all), (vec![1, 2, 3, 4, 5], vec![2, 3, 4, 5]));
+        }
+
+        /// The user closes the tab while the file still waits for its
+        /// connection: nothing was sent, and the agent is told who closed it.
+        #[gpui_kit::test]
+        fn a_tab_closed_while_connecting_sends_nothing_and_says_so(cx: &mut TestAppContext) {
+            let (tab, mut vcx, _, run) = connecting_file_run(cx, Duration::from_secs(20));
+            tab.update(&mut vcx, |t, cx| t.leave_run(cx));
+            let all = finished(&mut vcx, &run);
+            assert_eq!(all.left, Some(jnana_query::Left::TabClosed));
+            assert!(all.ran.is_empty(), "nothing ran");
+            assert_eq!(all.unsent, Some(1));
+            let told = agent_side(&tab, &mut vcx, &all);
+            assert_eq!(told.len(), statements().len());
+            assert!(told.iter().all(|v| v["why"].as_str().is_some_and(|w| w.contains("closed the file's tab"))), "{told:?}");
         }
 
         /// A file tab on a connection that is connecting (a connect in

@@ -44,8 +44,8 @@ impl QueryTab {
         let Some(output) = self.outputs.get(self.selected_output) else { return (None, Some(end.into_any_element())) };
         let mut took = Some(SharedString::from(fmt::duration(output.elapsed)));
         match &output.body {
-            OutputBody::Rows(table) => {
-                let table = table.clone();
+            OutputBody::Rows(first) => {
+                let table = output.table(self.selected_set).unwrap_or(first).clone();
                 let grid = table.read(cx).delegate();
                 let n = grid.row_count();
                 // The fetch stopped at the row limit: the fetched rows, not the
@@ -159,8 +159,39 @@ impl QueryTab {
     /// clock: the rows shown may be an earlier statement's, and the gutter's
     /// ring already says it is alive.
     fn render_running(&self, running: &Running, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
-        let label = running_label(running.cancelling, self.running_statement().map(|ix| ix + 1));
-        div().px_1().text_size(rems(0.8)).text_color(cx.theme().muted_foreground).child(label)
+        let waits = self.lock_wait && !running.cancelling;
+        let mut label = if waits {
+            "Waiting for a lock held by another session.".to_string()
+        } else {
+            running_label(running.cancelling, self.running_statement().map(|ix| ix + 1))
+        };
+        // Run was pressed meanwhile: why nothing started, and whose run is
+        // in the way when it is an agent's.
+        if self.run_ignored && !running.cancelling {
+            if let Some(agent) = &self.run_by {
+                label.push_str(&format!(" This is {agent}’s run."));
+            }
+            label.push_str(if running.cancel_off {
+                " Nothing else runs until it ends."
+            } else {
+                " Nothing else runs until it ends (Esc stops it)."
+            });
+        }
+        let cancel = (waits && !running.cancel_off).then(|| {
+            jnana_ui::IconButton::labelled("lock-wait-cancel", AppIcon::Stop, "Cancel")
+                .shortcut(Box::new(CancelRun), Some(QUERY_CONTEXT))
+                .on_click(cx.listener(|this, _, _, cx| this.cancel(cx)))
+        });
+        let line = div()
+            .id("running-line")
+            .test_support()
+            .role(gpui_kit::Role::Status)
+            .aria_label(SharedString::from(label.clone()))
+            .px_1()
+            .text_size(rems(0.8))
+            .text_color(cx.theme().muted_foreground)
+            .child(label);
+        h_flex().gap_1().items_center().child(line).children(cancel)
     }
 
     /// "Export…" and its formats.
@@ -394,15 +425,21 @@ impl QueryTab {
         )
     }
 
+    /// What a running statement with nothing to show yet waits for.
+    fn waiting_words(&self) -> &'static str {
+        if self.lock_wait { "Waiting for a lock held by another session." } else { "Waiting for the server…" }
+    }
+
     pub(super) fn render_results(&self, cx: &mut Context<Self>) -> impl IntoElement {
         let Some(output) = self.shown_output() else {
             if self.running.is_some() {
-                return loading_state("output-waiting", "Waiting for the server…").into_any_element();
+                return loading_state("output-waiting", self.waiting_words()).into_any_element();
             }
             return self.render_start_commands(cx).into_any_element();
         };
         match &output.body {
-            OutputBody::Rows(table) => {
+            OutputBody::Rows(first) => {
+                let table = output.table(self.selected_set).unwrap_or(first);
                 // Edit mode's diff table takes the grid's place.
                 if let Some(diff) = self.results_ui.update(cx, |c, cx| c.render_diff(cx)) {
                     return div().id("results-diff").test_support().size_full().child(diff).into_any_element();
@@ -488,7 +525,7 @@ impl QueryTab {
                 "The statement failed. The server’s words are on its row in Activity.",
             )
             .into_any_element(),
-            OutputBody::Pending => loading_state("output-waiting", "Waiting for the server…").into_any_element(),
+            OutputBody::Pending => loading_state("output-waiting", self.waiting_words()).into_any_element(),
         }
     }
 

@@ -44,6 +44,11 @@ pub(super) struct FileRun {
     pub(super) asked: Option<Asked>,
     /// The agent's COMMIT that Confirm commits held (not sent).
     pub(super) held: Option<jnana_query::HeldCommit>,
+    /// The SQL*Plus command the run stopped at (not sent, nor anything
+    /// after it).
+    pub(super) sqlplus: Option<jnana_query::SqlPlusStop>,
+    /// The user closed the tab (or disconnected) while this run went on.
+    pub(super) left: Option<jnana_query::Left>,
     /// The tab opened its own question after all (statement, 1-based, and
     /// the user's answer): never expected, said as it happened.
     pub(super) dialog: Option<(usize, Asked)>,
@@ -90,6 +95,8 @@ impl FileRun {
         }
         self.asked = next.asked.or(self.asked);
         self.held = next.held.or(self.held.take());
+        self.sqlplus = next.sqlplus.or(self.sqlplus.take());
+        self.left = self.left.or(next.left);
     }
 }
 
@@ -99,8 +106,9 @@ pub(super) enum Which {
     Script,
     /// One statement (1-based).
     One(usize),
-    /// Statements a..=b (1-based) in one go: the tab stops at the first it
-    /// asks about, and nothing after it runs.
+    /// Statements a..=b (1-based) in one go: the tab pauses at one it asks
+    /// about, and goes on only on the user's yes. An agent's range holds
+    /// none that asks ([`super::segments::plan_segments`]).
     Range(usize, usize),
     /// One statement sent with every reason the tab could ask about
     /// already answered: no question for an agent's statement.

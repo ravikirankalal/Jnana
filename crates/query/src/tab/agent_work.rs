@@ -106,6 +106,9 @@ pub enum DeleteAnswer {
     /// The user chose Delete, but the move to the Trash failed; the file
     /// is where it was.
     Failed(String),
+    /// The user chose Delete, but the file is no longer as the card was
+    /// asked about it (why), so nothing was deleted.
+    Kept(&'static str),
 }
 
 impl DeleteAnswer {
@@ -117,6 +120,7 @@ impl DeleteAnswer {
             DeleteAnswer::Declined => "declined",
             DeleteAnswer::NoAnswer => "no_answer",
             DeleteAnswer::Failed(_) => "failed",
+            DeleteAnswer::Kept(_) => "not_run",
         }
     }
 
@@ -128,6 +132,7 @@ impl DeleteAnswer {
             DeleteAnswer::Declined => "Declined",
             DeleteAnswer::NoAnswer => "No answer",
             DeleteAnswer::Failed(_) => "Failed",
+            DeleteAnswer::Kept(_) => "Not deleted",
         }
     }
 
@@ -139,6 +144,7 @@ impl DeleteAnswer {
             DeleteAnswer::Declined => "Not deleted: you chose Don’t delete.".into(),
             DeleteAnswer::NoAnswer => "Not deleted: the agent’s step ended before you answered.".into(),
             DeleteAnswer::Failed(why) => format!("Not deleted: moving it to the Trash failed ({why})."),
+            DeleteAnswer::Kept(why) => format!("Not deleted: {why}."),
         }
     }
 }
@@ -546,14 +552,22 @@ impl QueryTab {
     /// The user's answer on the card: Delete (`true`) moves the file to the
     /// Trash, then answers; Don't delete answers at once.
     pub fn answer_delete(&mut self, delete: bool, cx: &mut Context<Self>) {
-        let Some(ask) = self.delete_ask.as_mut() else { return };
-        if ask.deleting {
-            return;
-        }
+        let Some(asked) = self.delete_ask.as_ref().filter(|a| !a.deleting).map(|a| a.path.clone()) else { return };
         if !delete {
             self.finish_delete(DeleteAnswer::Declined, cx);
             return;
         }
+        // Delete is for the file the card named, as it was when asked: not
+        // one moved or renamed since, nor over text typed meanwhile.
+        if self.file_path() != Some(asked.as_path()) {
+            self.finish_delete(DeleteAnswer::Kept("the file was moved or renamed while the card waited"), cx);
+            return;
+        }
+        if self.is_unsaved(cx) {
+            self.finish_delete(DeleteAnswer::Kept("the file changed while the card waited and isn’t saved yet"), cx);
+            return;
+        }
+        let Some(ask) = self.delete_ask.as_mut() else { return };
         ask.deleting = true;
         let path = ask.path.clone();
         cx.notify();

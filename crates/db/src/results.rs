@@ -28,14 +28,20 @@ impl ValueKind {
     pub fn from_type_name(name: &str) -> Self {
         let n = name.to_ascii_uppercase();
         let n = n.as_str();
-        if n.contains("INT") || n.contains("NUMERIC") || n.contains("DECIMAL") || n.contains("NUMBER")
+        // An array, a range or a point is written as text, whatever its
+        // name contains (`INT4[]`, `INT4RANGE`, `POINT`).
+        if n.ends_with("[]") || n.contains("RANGE") || n == "POINT" {
+            ValueKind::Other
+        } else if n.starts_with("INTERVAL") {
+            ValueKind::Temporal
+        } else if n.contains("INT") ||n.contains("NUMERIC") || n.contains("DECIMAL") || n.contains("NUMBER")
             || n.contains("FLOAT") || n.contains("DOUBLE") || n.contains("REAL") || n == "MONEY"
             || n.contains("SERIAL") || n == "OID" || n == "YEAR" || n.starts_with("BINARY_")
         {
             ValueKind::Number
-        } else if n.starts_with("BOOL") || n == "BIT" {
+        } else if n.starts_with("BOOL") {
             ValueKind::Bool
-        } else if n.contains("TIME") || n.contains("DATE") || n == "INTERVAL" {
+        } else if n.contains("TIME") || n.contains("DATE") {
             ValueKind::Temporal
         } else if n.contains("JSON") {
             ValueKind::Json
@@ -73,7 +79,11 @@ impl Column {
 
 /// A tabular result. Cells are stored row-major in a single flat vector for cache
 /// locality; `None` is SQL NULL.
-#[derive(Debug, Default)]
+///
+/// A result with no columns (PostgreSQL's `select from t`) still has rows:
+/// `cells` then holds one `None` for each row, so [`ResultSet::row_count`]
+/// counts them.
+#[derive(Debug, Clone, Default)]
 pub struct ResultSet {
     pub columns: Vec<Column>,
     pub cells: Vec<Option<Box<str>>>,
@@ -83,7 +93,7 @@ pub struct ResultSet {
 
 impl ResultSet {
     pub fn row_count(&self) -> usize {
-        if self.columns.is_empty() { 0 } else { self.cells.len() / self.columns.len() }
+        self.cells.len() / self.columns.len().max(1)
     }
 
     pub fn cell(&self, row: usize, col: usize) -> Option<&str> {
@@ -94,6 +104,23 @@ impl ResultSet {
         let n = self.columns.len();
         &self.cells[row * n..row * n + n]
     }
+}
+
+/// The text of a cell whose value the driver has no decoder for.
+pub fn undecodable(what: &str) -> String {
+    format!("<undecodable {what}>")
+}
+
+/// The text of a cell whose value was not read (a LOB too large).
+pub fn not_shown(what: &str) -> String {
+    format!("<not shown: {what}>")
+}
+
+/// Whether a cell's text stands in for a value instead of being it
+/// ([`undecodable`], [`not_shown`]): it can't be edited, used as a key or
+/// written out as the value.
+pub fn is_unshown(text: &str) -> bool {
+    (text.starts_with("<undecodable") || text.starts_with("<not shown: ")) && text.ends_with('>')
 }
 
 /// What a backend's `execute` produced; rows went to the [`stream::Sink`].

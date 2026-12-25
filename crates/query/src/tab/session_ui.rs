@@ -14,7 +14,8 @@
 //! - **Held runs.** A tab restored at launch does not connect by itself: its
 //!   table query waits until the window connects the connection.
 
-use std::time::Instant;
+use std::sync::Arc;
+use std::time::{Duration, Instant};
 
 use gpui_kit::base::TestSupportExt as _;
 use gpui_kit::component::button::{Button, ButtonVariants as _};
@@ -25,13 +26,18 @@ use gpui_kit::{
     StatefulInteractiveElement as _, Styled as _, Window, div, prelude::FluentBuilder as _, rems,
 };
 use jnana_connections::{ConnStatus, ConnectionRegistry, SessionKey, SessionNotice};
-use jnana_db::{Epoch, Gated, InFlight, Lease, Outcome, ReconnectMode, RollbackCause, RunRequest, StatementResult, TxnId};
+use jnana_db::{BlockedBy, Epoch, Gated, InFlight, Lease, Outcome, ReconnectMode, RollbackCause, RunRequest, StatementResult, TxnId, UserSession};
 use jnana_ui::AppIcon;
 use jnana_ui::system::{Band, CommitBar, TxnEnding};
 
 use super::{Message, OutputBody, QueryTab, RunKind, Tone};
 use crate::messages;
 use crate::txn::{self, RunWrites, TxEvent, Transactions};
+
+/// How long a statement runs before Jnana asks whether it waits for a lock,
+/// and how often after that (as the table tab does).
+const LOCK_ASK_AFTER: Duration = Duration::from_secs(3);
+const LOCK_ASK_EVERY: Duration = Duration::from_secs(5);
 
 /// What the strip under the output bar says after a lost session.
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -50,6 +56,9 @@ pub enum LostStrip {
         /// The link dropped while `txn`'s COMMIT ran: it may or may not be
         /// committed (nothing is said to be undone).
         commit_unknown: bool,
+        /// A run went out since, on whichever connection took its place:
+        /// Jnana is no longer reconnecting for this tab.
+        run_since: bool,
     },
     /// Reconnecting failed: the server's words.
     Failed { name: String, message: String },
@@ -80,17 +89,24 @@ impl LostStrip {
                     ),
                 )
             }
-            LostStrip::Lost { name, at, txn: Some((id, writes, rows)), manual, reconnected, .. } => {
-                let undone = format!("its {} ({}) are undone", messages::plural(*writes as u64, "write"), messages::plural(*rows, "row"));
-                let then = if *reconnected {
-                    "Jnana reconnected; nothing has run since."
+            LostStrip::Lost { name, at, txn: Some((id, writes, rows)), manual, reconnected, run_since, .. } => {
+                let undone = format!(
+                    "its {} ({}) {} undone",
+                    messages::plural(*writes as u64, "write"),
+                    messages::plural(*rows, "row"),
+                    if *writes == 1 { "is" } else { "are" }
+                );
+                let then = if *run_since {
+                    ""
+                } else if *reconnected {
+                    " Jnana reconnected; nothing has run since."
                 } else if *manual {
-                    "Reconnect to continue."
+                    " Reconnect to continue."
                 } else {
-                    "Jnana is reconnecting."
+                    " Jnana is reconnecting."
                 };
                 let when = if *manual && !*reconnected { String::new() } else { format!(" at {at}") };
-                (format!("Transaction {id} was rolled back by the server."), format!("{name} lost its session{when}, so {undone}. {then}"))
+                (format!("Transaction {id} was rolled back by the server."), format!("{name} lost its session{when}, so {undone}.{then}"))
             }
             LostStrip::Lost { name, at, txn: None, manual: true, reconnected: false, production, .. } => {
                 let who = if *production { "Production".to_string() } else { name.clone() };
@@ -294,6 +310,7 @@ impl QueryTab {
                     reconnected: false,
                     // The session reports a COMMIT in flight as unknown.
                     commit_unknown: txn.is_some() && matches!(in_flight, Some(InFlight::Unknown { .. })),
+                    run_since: false,
                 });
                 // The statement in flight, if its run already reported it.
                 if let Some(f) = in_flight {
@@ -315,11 +332,15 @@ impl QueryTab {
                     m.session_lost = false;
                 }
                 match self.lost_strip.take() {
+                    // The tab has gone on already: only what was undone is
+                    // still news.
+                    Some(strip @ LostStrip::Lost { txn: Some(_), run_since: true, .. }) => self.lost_strip = Some(strip),
+                    Some(LostStrip::Lost { run_since: true, .. }) => {}
                     Some(LostStrip::Lost { name, at, txn, manual, production, commit_unknown, .. }) => {
                         // With nothing undone, the user's own Reconnect needs no strip.
                         if txn.is_some() || !manual {
                             self.lost_strip =
-                                Some(LostStrip::Lost { name, at, txn, manual, production, reconnected: true, commit_unknown });
+                                Some(LostStrip::Lost { name, at, txn, manual, production, reconnected: true, commit_unknown, run_since: false });
                         }
                     }
                     _ if refused_run => {}
@@ -331,6 +352,7 @@ impl QueryTab {
                         production,
                         reconnected: true,
                         commit_unknown: false,
+                        run_since: false,
                     }),
                 }
                 if let Some(f) = self.lost_in_flight.clone() {
@@ -383,6 +405,65 @@ impl QueryTab {
             *m = messages::for_unknown(stmt, Some(in_flight), writes, reconnected);
             m.at = at;
         }
+    }
+
+    /// A run goes out on `session`: what the run before left on screen that
+    /// stops being so goes, and this one is watched for a lock wait.
+    pub(super) fn on_run_sent(&mut self, session: Arc<UserSession>, cx: &mut Context<Self>) {
+        self.run_ignored = false;
+        self.results_ui.update(cx, |c, _| c.page_stopped = None);
+        self.drop_stale_strip();
+        self.watch_lock_wait(session, cx);
+    }
+
+    /// "Jnana reconnected; nothing has run since." stops being so with the
+    /// next run, and so does a failed reconnect. What may or may not have
+    /// committed stays, without the claim; a strip waiting for Reconnect
+    /// stays too.
+    fn drop_stale_strip(&mut self) {
+        if let Some(LostStrip::Lost { commit_unknown: true, reconnected, manual, .. }) = &mut self.lost_strip {
+            if *reconnected {
+                *reconnected = false;
+                *manual = false;
+            }
+        } else if let Some(LostStrip::Lost { txn: Some(_), reconnected: false, manual: false, run_since: run_since @ false, .. }) = &mut self.lost_strip {
+            // Sent on another connection, with no word of a reconnect: what
+            // was undone stays until the run after this one.
+            *run_since = true;
+        } else if matches!(self.lost_strip, Some(LostStrip::Lost { manual: false, .. })) {
+            self.lost_strip = None;
+        } else if matches!(self.lost_strip, Some(LostStrip::Lost { reconnected: true, .. } | LostStrip::Failed { .. })) {
+            self.lost_strip = None;
+        }
+    }
+
+    /// Asks the server now and then, on the control lane, whether the
+    /// running statement waits for another session's lock (the table tab's
+    /// detection): only its yes is said.
+    fn watch_lock_wait(&mut self, session: Arc<UserSession>, cx: &mut Context<Self>) {
+        self.lock_wait = false;
+        self.lock_watch = None;
+        let Some(connection) = self.connection(cx).and_then(|id| ConnectionRegistry::global(cx).read(cx).connection(id)) else { return };
+        self.lock_watch = Some(cx.spawn(async move |this, cx| {
+            let mut wait = LOCK_ASK_AFTER;
+            loop {
+                cx.background_executor().timer(wait).await;
+                if !matches!(this.read_with(cx, |this, _| this.running.is_some()), Ok(true)) {
+                    break;
+                }
+                let (connection, session) = (connection.clone(), session.clone());
+                let asked = jnana_ui::on_tokio(cx, async move { connection.blocked_by(&session).await }).await;
+                let waits = matches!(asked, BlockedBy::Ids(ids) if !ids.is_empty());
+                let said = this.update(cx, |this, cx| {
+                    this.lock_wait = waits;
+                    cx.notify();
+                });
+                if said.is_err() {
+                    break;
+                }
+                wait = LOCK_ASK_EVERY;
+            }
+        }));
     }
 
     /// Dismisses the lost strip.
@@ -591,17 +672,15 @@ impl QueryTab {
         // BEGIN does elsewhere): the Commit bar shows its writes and who
         // made them, so the user can always end it.
         let mut run = RunWrites { tab: Some(cx.entity_id()), by: self.run_by.clone(), ..Default::default() };
-        for output in &self.outputs {
+        // Only this part's statements: a file run that asks records each part
+        // as it ends.
+        for output in self.outputs.iter().skip(self.stmt_offset) {
             // The session's own classification, reported with the run.
             if !output.kind.is_some_and(|k| k.is_change()) {
                 continue;
             }
-            match &output.body {
-                OutputBody::Affected(_) => {}
-                // DELETE … RETURNING: the rows it returned are the rows it
-                // changed (the session counts none).
-                OutputBody::Rows(table) => run.returned_rows += table.read(cx).delegate().row_count() as u64,
-                OutputBody::Error | OutputBody::Pending => continue,
+            if matches!(output.body, OutputBody::Error | OutputBody::Pending) {
+                continue;
             }
             run.statements.push(output.sql.clone());
             run.marks.extend(output.statement);
@@ -1254,11 +1333,18 @@ mod tests {
             production,
             reconnected,
             commit_unknown: false,
+            run_since: false,
         }
     }
 
     #[test]
     fn the_lost_strip_says_what_was_lost_and_what_jnana_did() {
+        let mut s = lost(Some((8, 1, 1)), false, false, false);
+        assert!(s.text().1.ends_with("so its 1 write (1 row) is undone. Jnana is reconnecting."), "{:?}", s.text());
+        if let LostStrip::Lost { run_since, .. } = &mut s {
+            *run_since = true;
+        }
+        assert!(s.text().1.ends_with("so its 1 write (1 row) is undone."), "a run went out since: {:?}", s.text());
         let s = lost(None, true, true, false);
         assert_eq!(
             s.text(),
@@ -1283,6 +1369,7 @@ mod tests {
         );
         assert_eq!(s.action(), None);
         assert!(!s.is_info());
+        assert!(lost(Some((3, 1, 1)), false, false, true).text().1.contains("its 1 write (1 row) is undone."));
         // A COMMIT in flight: unknown, never "undone".
         let mut s = lost(Some((9, 3, 42)), false, false, true);
         if let LostStrip::Lost { commit_unknown, .. } = &mut s {

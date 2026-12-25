@@ -18,6 +18,8 @@ mod agent_keys;
 #[cfg(unix)]
 mod agent_stop;
 #[cfg(unix)]
+mod agent_truth;
+#[cfg(unix)]
 mod agent_tables;
 mod batch_c;
 mod clear_history;

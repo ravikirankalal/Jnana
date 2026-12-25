@@ -38,6 +38,7 @@ use jnana_db::{
     SshTunnel, TabColor, TlsMode,
 };
 use jnana_ui::on_tokio;
+use jnana_ui::system::DialogWords;
 use uuid::Uuid;
 
 use crate::{ConnectionRegistry, ProfileStore, StatementLog};
@@ -1706,7 +1707,7 @@ impl ConnectionDialog {
             let (toggle, read) = (keep.clone(), keep.clone());
             let body = gpui_kit::component::v_flex()
                 .gap_3()
-                .child("Jnana forgets its settings and saved password. The database itself isn’t touched.")
+                .child(DialogWords::new("delete-connection-text", "Jnana forgets its settings and saved password. The database itself isn’t touched."))
                 .child(
                     gpui_kit::component::v_flex()
                         .gap_1()
@@ -1720,11 +1721,11 @@ impl ConnectionDialog {
                                 }),
                         )
                         // Under the label, past the box.
-                        .child(gpui_kit::div().pl(gpui_kit::rems(1.375)).text_xs().text_color(muted).child("You’ll still find it with / in the palette.")),
+                        .child(gpui_kit::div().pl(gpui_kit::rems(1.375)).text_xs().text_color(muted).child(DialogWords::new("delete-scratch-note", "You’ll still find it with / in the palette."))),
                 );
             dialog
                 .confirm()
-                .title(title.clone())
+                .title(DialogWords::new("delete-connection-title", title.clone()))
                 .description(body)
                 .ok_text("Delete connection")
                 .ok_variant(gpui_kit::component::button::ButtonVariant::Danger)

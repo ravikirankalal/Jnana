@@ -136,6 +136,34 @@ pub fn encode_binary_double(value: f64) -> [u8; 8] {
     [b0, b1, b2, b3, b4, b5, b6, b7]
 }
 
+/// jnana patch: a BINARY_FLOAT as text, the shortest that reads back to the
+/// same value: `0.1`, `-1.5`, `-0`, `1e-45`, `Inf`, `-Inf`, `NaN` (the
+/// spellings Oracle itself reads).
+pub fn binary_float_text(v: f32) -> String {
+    if v.is_nan() {
+        "NaN".into()
+    } else if v.is_infinite() {
+        if v > 0.0 { "Inf".into() } else { "-Inf".into() }
+    } else if v == 0.0 || (1e-5..1e16).contains(&v.abs()) {
+        format!("{v}")
+    } else {
+        format!("{v:e}")
+    }
+}
+
+/// jnana patch: [`binary_float_text`] for a BINARY_DOUBLE.
+pub fn binary_double_text(v: f64) -> String {
+    if v.is_nan() {
+        "NaN".into()
+    } else if v.is_infinite() {
+        if v > 0.0 { "Inf".into() } else { "-Inf".into() }
+    } else if v == 0.0 || (1e-5..1e16).contains(&v.abs()) {
+        format!("{v}")
+    } else {
+        format!("{v:e}")
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;

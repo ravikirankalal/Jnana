@@ -8,7 +8,7 @@ use crate::engine::{Dialect, LiteralStyle, common_literal, double_quoted, single
 use crate::gate::Guard;
 use crate::safety::{ClassRules, SafetyCheck, StatementClass, classify_by, quote};
 use crate::session::TxnStep;
-use crate::sql::{self, LexRules, TxnEffect, is_hex, oracle_temporal};
+use crate::sql::{self, LexRules, TxnEffect, is_binary_float_value, is_hex, oracle_temporal};
 use crate::{ConnectionProfile, Engine, Plan, ValueKind};
 
 pub(crate) struct OraDialect;
@@ -103,6 +103,12 @@ impl Dialect for OraDialect {
     /// hex RAW values as `HEXTORAW('…')`.
     fn literal(&self, type_name: &str, value: Option<&str>, style: LiteralStyle) -> String {
         if let Some(v) = value {
+            if is_binary_float_value(type_name, v) {
+                return binary_float_literal(&type_name.to_ascii_uppercase(), v.trim());
+            }
+            if let Some((_, fields)) = interval(type_name) {
+                return format!("INTERVAL {} {fields}", self.quote_literal(v.trim(), style));
+            }
             match ValueKind::from_type_name(type_name) {
                 ValueKind::Temporal => {
                     return oracle_temporal(&type_name.to_ascii_uppercase(), v.trim())
@@ -120,6 +126,9 @@ impl Dialect for OraDialect {
     fn placeholder(&self, n: usize, bind: &Bind) -> String {
         let p = format!(":{n}");
         let Some(v) = bind.value.as_deref() else { return p };
+        if let Some((function, _)) = interval(&bind.type_name) {
+            return format!("{function}({p})");
+        }
         match bind.kind {
             ValueKind::Temporal => match temporal_format(&bind.type_name, v) {
                 Some((func, fmt)) => format!("{func}({p}, '{fmt}')"),
@@ -133,7 +142,7 @@ impl Dialect for OraDialect {
     /// Numbers bind as Oracle numbers, so a value must be one.
     fn check_bind(&self, b: &Bind) -> Result<(), crate::bind::BindError> {
         match b.value.as_deref() {
-            Some(v) if b.kind == ValueKind::Number && !crate::sql::is_number(v) => {
+            Some(v) if b.kind == ValueKind::Number && !crate::sql::is_number(v) && !is_binary_float_value(&b.type_name, v) => {
                 Err(crate::bind::BindError::NotANumber { column: b.column.clone(), value: v.to_string() })
             }
             _ => Ok(()),
@@ -204,6 +213,32 @@ impl Dialect for OraDialect {
 
     fn parse_plan(&self, _raw: &str, _analyze: bool, _mariadb: bool) -> anyhow::Result<Plan> {
         anyhow::bail!("Oracle plans are read from PLAN_TABLE")
+    }
+}
+
+/// For an INTERVAL column: the function a bound value goes through, and the
+/// fields of its literal (with room for any precision).
+fn interval(type_name: &str) -> Option<(&'static str, &'static str)> {
+    let upper = type_name.to_ascii_uppercase();
+    if upper.starts_with("INTERVAL YEAR") {
+        Some(("TO_YMINTERVAL", "YEAR(9) TO MONTH"))
+    } else if upper.starts_with("INTERVAL DAY") {
+        Some(("TO_DSINTERVAL", "DAY(9) TO SECOND(9)"))
+    } else {
+        None
+    }
+}
+
+/// A BINARY_FLOAT / BINARY_DOUBLE value as a literal: infinity and NaN by
+/// their names; an exponent with the `f` / `d` suffix, since a NUMBER
+/// literal stops at 1e126.
+fn binary_float_literal(upper_type: &str, v: &str) -> String {
+    let lower = v.to_ascii_lowercase();
+    match lower.trim_start_matches(['-', '+']) {
+        "nan" => format!("{upper_type}_NAN"),
+        "inf" | "infinity" => format!("{}{upper_type}_INFINITY", if lower.starts_with('-') { "-" } else { "" }),
+        _ if lower.contains('e') => format!("{v}{}", if upper_type == "BINARY_FLOAT" { "f" } else { "d" }),
+        _ => v.to_string(),
     }
 }
 

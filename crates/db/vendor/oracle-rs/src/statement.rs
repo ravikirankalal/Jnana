@@ -350,6 +350,9 @@ pub struct ColumnInfo {
     /// so its rows carry the text instead of a locator. `oracle_type` stays
     /// `Clob` for display; parsing goes by [`ColumnInfo::fetch_type`].
     pub fetch_as_long: bool,
+    /// jnana patch: a ROWID column the server described again as VARCHAR2
+    /// after a define, so its rows carry text rather than the ROWID form.
+    pub defined_as_text: bool,
 }
 
 impl ColumnInfo {
@@ -374,6 +377,7 @@ impl ColumnInfo {
             vector_format: None,
             element_type: None,
             fetch_as_long: false,
+            defined_as_text: false,
         }
     }
 
@@ -386,7 +390,13 @@ impl ColumnInfo {
     /// jnana patch: the type the row data arrives as (LONG for a CLOB
     /// defined as LONG, else the column type).
     pub fn fetch_type(&self) -> OracleType {
-        if self.fetch_as_long { OracleType::Long } else { self.oracle_type }
+        if self.fetch_as_long {
+            OracleType::Long
+        } else if self.defined_as_text {
+            OracleType::Varchar
+        } else {
+            self.oracle_type
+        }
     }
 
     /// Check if this column requires no prefetch (LOB types)

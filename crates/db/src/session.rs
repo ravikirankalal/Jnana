@@ -80,6 +80,10 @@ pub enum Input {
     /// Oracle sends no BEGIN: the transaction the caller is about to write in
     /// is open from now (its first DML begins it on the server).
     BeginImplicit,
+    /// The statement just finished may have written in the open transaction
+    /// and nobody can say how much (a MySQL `CALL`): it holds
+    /// [`Writes::uncounted`] writes. Nothing when none is open.
+    WritesUncounted,
     /// The user asked to keep `txn` open: its countdown starts again and
     /// nothing is sent. [`Output::TxnGone`] when there is nothing to keep
     /// (it ended, a commit or rollback is on its way, it failed, or the
@@ -402,6 +406,11 @@ impl SessionCore {
             Input::BeginImplicit => {
                 if self.link == Link::Connected && self.txn.is_none() {
                     self.open_txn(TxnOrigin::User, now, policy, &mut out);
+                }
+            }
+            Input::WritesUncounted => {
+                if let Some(t) = &mut self.txn {
+                    t.writes.uncounted = true;
                 }
             }
             Input::KeepOpen { txn } => {
@@ -1240,6 +1249,19 @@ mod tests {
         h.checked("START TRANSACTION", engine, true, 0, ServerTxn::None);
         h.checked("DELETE FROM t WHERE 1 = 0", engine, true, 0, ServerTxn::Open { wrote: false });
         assert_eq!((h.txn().writes.len(), h.txn().uncounted()), (1, false), "as counted");
+    }
+
+    #[test]
+    fn writes_nobody_can_count_are_marked_on_the_open_transaction() {
+        let engine = Engine::MySql;
+        let mut h = Harness::new();
+        // Nothing open: nothing to mark, nothing opens.
+        h.apply(Input::WritesUncounted);
+        assert!(h.core.snapshot().txn.is_none());
+        h.checked("START TRANSACTION", engine, true, 0, ServerTxn::None);
+        h.checked("CALL p()", engine, true, 0, ServerTxn::Open { wrote: false });
+        h.apply(Input::WritesUncounted);
+        assert_eq!((h.txn().writes.len(), h.txn().rows_changed, h.txn().uncounted()), (1, 0, true));
     }
 
     #[test]

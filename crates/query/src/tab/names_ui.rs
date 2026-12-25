@@ -236,6 +236,8 @@ impl QueryTab {
         let other_comment = matches!(names::above(&text, statement.range().start, engine).0, Above::OtherComment);
         let current = statement.name().map(str::to_string).or_else(|| names::generate(&sql, engine)).unwrap_or_default();
         let input = cx.new(|cx| InputState::new(window, cx).default_value(current));
+        // Typing replaces the name, as in the app's other renames.
+        input.update(cx, |input, cx| input.select_all(window, cx));
         let tab = cx.entity().downgrade();
         let first = std::cell::Cell::new(true);
         let width = rems(28.).to_pixels(window.rem_size());

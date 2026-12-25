@@ -22,13 +22,20 @@ pub(super) struct Ticket {
     terminals: Vec<(Entity<TerminalTab>, u64)>,
     run: Option<CodeRunId>,
     file: Option<Entity<QueryTab>>,
+    /// The file's connection, when the client held it as the call began.
+    held: Option<uuid::Uuid>,
 }
 
 /// A ticket for a call of `client` with `args` that sends from, or asks
 /// in, `terminals`, or runs in `file`.
 pub(super) fn ticket(client: ClientId, args: &Value, terminals: &[Entity<TerminalTab>], file: Option<&Entity<QueryTab>>, cx: &App) -> Ticket {
     let run = args.get("_code_step").and_then(|c| c.get("run")).and_then(Value::as_str).and_then(CodeRunId::parse);
-    Ticket { client, terminals: terminals.iter().map(|t| (t.clone(), t.read(cx).agent_halts())).collect(), run, file: file.cloned() }
+    let held = file.and_then(|f| f.read(cx).connection(cx)).filter(|c| holds(client, *c, cx));
+    Ticket { client, terminals: terminals.iter().map(|t| (t.clone(), t.read(cx).agent_halts())).collect(), run, file: file.cloned(), held }
+}
+
+fn holds(client: ClientId, connection: uuid::Uuid, cx: &App) -> bool {
+    Hub::try_global(cx).is_some_and(|h| h.read(cx).holder(Some(client), connection).is_some_and(|(_, _, mine)| mine))
 }
 
 impl Ticket {
@@ -43,6 +50,9 @@ impl Ticket {
         if Hub::try_global(cx).is_some_and(|h| h.read(cx).client_name(self.client).is_none()) {
             return Some("its agent disconnected");
         }
+        if self.held.is_some_and(|c| !holds(self.client, c, cx)) {
+            return Some("the user released its connection");
+        }
         if self.terminals.iter().any(|(tab, was)| tab.read(cx).agent_halts() != *was) {
             return Some("a stop was asked for");
         }
@@ -54,7 +64,7 @@ impl Ticket {
             return Some("its terminal was closed");
         }
         if self.file.as_ref().is_some_and(|f| !ws.shared_files(cx).contains(f)) {
-            return Some("its tab was closed");
+            return Some("the user closed its tab");
         }
         None
     }

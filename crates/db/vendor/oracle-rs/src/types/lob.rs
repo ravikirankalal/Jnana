@@ -171,9 +171,31 @@ impl LobLocator {
         &self.locator
     }
 
+    /// jnana patch: a character LOB's text from its data, as
+    /// python-oracledb's `_get_encoding` chooses: NCLOB (csfrm 2) is always
+    /// UTF-16BE; a CLOB is UTF-16 when the locator says variable length
+    /// (little endian with that flag), else UTF-8.
+    pub(crate) fn decode_text(&self, data: &[u8]) -> String {
+        if !self.uses_utf16() {
+            return String::from_utf8_lossy(data).into_owned();
+        }
+        let little = self._csfrm != 2
+            && self.locator.get(lob_flags::LOC_OFFSET_FLAG_4).is_some_and(|f| f & lob_flags::LOC_FLAGS_LITTLE_ENDIAN != 0);
+        let units: Vec<u16> = data
+            .chunks_exact(2)
+            .map(|p| if little { u16::from_le_bytes([p[0], p[1]]) } else { u16::from_be_bytes([p[0], p[1]]) })
+            .collect();
+        String::from_utf16_lossy(&units)
+    }
+
+    /// jnana patch: whether the LOB's text travels as UTF-16.
+    pub(crate) fn uses_utf16(&self) -> bool {
+        self._csfrm == 2 || self.uses_var_length_charset()
+    }
+
     /// Get the encoding for CLOB data
     pub fn encoding(&self) -> &'static str {
-        if self.uses_var_length_charset() {
+        if self.uses_utf16() {
             "UTF-16BE"
         } else {
             "UTF-8"

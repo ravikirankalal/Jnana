@@ -2,8 +2,9 @@
 //! states it has to hold.
 //!
 //! Design plan (the frontend-design process, inside Jnana's tokens):
-//! - Colour: none new. Warning ink only for "new" and kept rows; the agent's
-//!   own mark.
+//! - Colour: none new. The accent's filled count for what Activity holds
+//!   unread, with no word; warning ink only for kept rows; the agent's own
+//!   mark.
 //! - Type: 13 px names, small muted figures.
 //! - Layout: one 30 px row, Activity first; segments, not the boxed tabs and
 //!   line of the editor's bar above. The receipt, Raw, Copy, Export and find
@@ -89,6 +90,7 @@ fn states() -> AnyElement {
         .trailing(panel_buttons("rt-a2"));
     let same = strip("rt-a3", 1)
         .statements(9)
+        .unseen(12)
         .failed()
         .item(ResultItem::new(2, "Open refunds by…region").rows(500).more().as_of("18:42"))
         .item(ResultItem::new(5, "Open refunds by…region").rows(500).more().as_of("18:42"))

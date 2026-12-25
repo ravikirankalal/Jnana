@@ -29,7 +29,7 @@ pub(super) fn settle_when_ended(file: &Entity<QueryTab>, ix: usize, after: u64, 
         let end = Settle { tab: file.entity_id().as_u64(), connection, ix, after, slow };
         let busy = |f: &QueryTab| f.is_running() || f.is_waiting_for_connection();
         if !busy(file.read(cx)) {
-            end.settle(couldnt_connect(file.read(cx)), cx);
+            end.settle(never_sent(file.read(cx)), cx);
             return;
         }
         let done = std::rc::Rc::new(std::cell::Cell::new(false));
@@ -40,7 +40,7 @@ pub(super) fn settle_when_ended(file: &Entity<QueryTab>, ix: usize, after: u64, 
                 return;
             }
             seen.set(true);
-            on_end.settle(couldnt_connect(file.read(cx)), cx);
+            on_end.settle(never_sent(file.read(cx)), cx);
         })
         .detach();
         if file.read(cx).is_waiting_for_connection() {
@@ -49,7 +49,7 @@ pub(super) fn settle_when_ended(file: &Entity<QueryTab>, ix: usize, after: u64, 
                     return;
                 }
                 seen_notify.set(true);
-                on_notify.settle(couldnt_connect(file.read(cx)), cx);
+                on_notify.settle(never_sent(file.read(cx)), cx);
             })
             .detach();
         }
@@ -57,17 +57,22 @@ pub(super) fn settle_when_ended(file: &Entity<QueryTab>, ix: usize, after: u64, 
         // logged, which may be nothing (then "outcome unknown").
         cx.observe_release(file, move |_, cx| {
             if !seen_close.replace(true) {
-                on_close.settle(false, cx);
+                on_close.settle(None, cx);
             }
         })
         .detach();
     });
 }
 
-/// Whether the tab says Jnana couldn't connect: its connect row with the
-/// driver's error (`show_driver_problem`), not "Reconnecting…".
-fn couldnt_connect(f: &QueryTab) -> bool {
-    f.messages().iter().any(|m| m.tone == Tone::Error) && f.not_sent_notes().iter().any(|n| n.key == "connect" && !n.not_run)
+/// Why the tab says nothing was sent, when it does: the file changed under
+/// the card, or Jnana couldn't connect (its connect row with the driver's
+/// error, `show_driver_problem`, not "Reconnecting…").
+fn never_sent(f: &QueryTab) -> Option<&'static str> {
+    if f.off_card() {
+        return Some("not run: the file changed");
+    }
+    let connect = f.messages().iter().any(|m| m.tone == Tone::Error) && f.not_sent_notes().iter().any(|n| n.key == "connect" && !n.not_run);
+    connect.then_some("couldn't connect")
 }
 
 /// What [`settle_when_ended`] needs to settle one step.
@@ -92,9 +97,9 @@ impl Settle {
     /// them. With no such evidence (the tab closed, the session was lost
     /// and nothing was logged) it claims nothing: "outcome unknown", which
     /// still ends the spinner.
-    /// `couldnt_connect`: the tab says Jnana couldn't connect, which with
-    /// nothing logged is the word ("couldn't connect"), not "unknown".
-    fn settle(&self, couldnt_connect: bool, cx: &mut gpui_kit::App) {
+    /// `never_sent`: why the tab says nothing was sent, which with nothing
+    /// logged is the word, not "unknown".
+    fn settle(&self, never_sent: Option<&'static str>, cx: &mut gpui_kit::App) {
         let ended: Vec<jnana_db::ActivityEntry> = jnana_connections::StatementLog::try_global(cx)
             .map(|l| l.read(cx).activity().since(self.after).into_iter().filter(|e| e.tab == Some(self.tab)).collect())
             .unwrap_or_default();
@@ -113,10 +118,8 @@ impl Settle {
             "failed"
         } else if slow_ended {
             "done"
-        } else if ended.is_empty() && couldnt_connect {
-            "couldn't connect"
         } else {
-            "outcome unknown"
+            never_sent.filter(|_| ended.is_empty()).unwrap_or("outcome unknown")
         };
         let (connection, ix) = (self.connection, self.ix);
         let Some(steps) = AgentSteps::try_global(cx) else { return };

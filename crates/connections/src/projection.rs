@@ -117,6 +117,8 @@ pub(crate) struct ConnView {
     pub sessions: BTreeMap<SessionId, (Option<SessionSnapshot>, ServerInfo)>,
     pub pool: Option<PoolSnapshot>,
     pub ui: Option<UiConnection>,
+    /// Sessions whose loss was told and that have not reconnected yet.
+    pub told_lost: Vec<SessionId>,
 }
 
 impl ConnView {
@@ -317,13 +319,23 @@ impl Projection {
             SessionEvent::DdlExecuted { .. } => changes.typed.push((session, Typed::Ddl)),
             SessionEvent::LogAppended { .. } => changes.activity = true,
             // A free query connection's loss and recovery concern no tab:
-            // the pool closes or replaces it quietly.
+            // the pool closes or replaces it quietly. One whose loss a tab
+            // was told of is told how it went, held or not by then (the
+            // loss itself ends what held it), or "reconnecting" stays.
             SessionEvent::SessionLost { .. } | SessionEvent::Reconnected { .. } | SessionEvent::ReconnectFailed { .. }
-                if !self.conns.get(&id).is_none_or(|c| c.held(session)) => {}
+                if !self.conns.get(&id).is_none_or(|c| c.held(session) || c.told_lost.contains(&session)) => {}
             SessionEvent::SessionLost { epoch, txn, in_flight, settings, temp_objects } => {
+                if let Some(c) = self.conns.get_mut(&id)
+                    && !c.told_lost.contains(&session)
+                {
+                    c.told_lost.push(session);
+                }
                 changes.typed.push((session, Typed::Notice(SessionNotice::Lost { epoch, txn, in_flight, settings, temp_objects })));
             }
             SessionEvent::Reconnected { epoch, not_restored } => {
+                if let Some(c) = self.conns.get_mut(&id) {
+                    c.told_lost.retain(|s| *s != session);
+                }
                 changes.typed.push((session, Typed::Notice(SessionNotice::Reconnected { epoch, not_restored })));
             }
             SessionEvent::ReconnectFailed { message } => {
@@ -523,6 +535,17 @@ mod tests {
         let c = p.apply(id, vec![st(s2, snap(1, Link::Lost)), ev(s2, lost(Epoch::FIRST))], true);
         assert_eq!(c.typed.len(), 1);
         assert_eq!(p.link(id), Some(Link::Lost));
+    }
+
+    #[test]
+    fn a_tab_told_of_a_loss_hears_of_the_reconnect_after_it_lets_go() {
+        let (mut p, id) = connected();
+        p.apply(id, vec![pool_of(&[(S1, Some(7))]), st(S1, snap(1, Link::Lost)), ev(S1, lost(Epoch::FIRST))], true);
+        let back = ev(S1, SessionEvent::Reconnected { epoch: Epoch::for_test(2), not_restored: vec![] });
+        let c = p.apply(id, vec![pool_of(&[(S1, None)]), back.clone()], true);
+        assert!(matches!(c.typed.as_slice(), [(S1, Typed::Notice(SessionNotice::Reconnected { .. }))]));
+        // Once told, a free session is quiet again.
+        assert!(p.apply(id, vec![back], true).typed.is_empty());
     }
 
     #[test]

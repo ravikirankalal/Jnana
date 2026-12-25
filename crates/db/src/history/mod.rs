@@ -30,6 +30,7 @@ mod writer;
 #[cfg(test)]
 mod tests;
 
+use std::collections::HashMap;
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
 use std::sync::mpsc;
@@ -566,6 +567,42 @@ pub struct History {
     /// Each connection's queries for suggestions (phase 13), kept until
     /// History changes.
     suggest: crate::suggest::Cache,
+    /// Statements sent whose outcome is not recorded yet.
+    unfinished: Mutex<HashMap<u64, NewRun>>,
+    unfinished_key: std::sync::atomic::AtomicU64,
+}
+
+/// A statement that was sent ([`History::sent`]). Dropped without
+/// [`SentRun::finish`], it is recorded with its outcome unknown.
+pub(crate) struct SentRun {
+    history: Arc<History>,
+    key: u64,
+}
+
+impl SentRun {
+    /// Records how it ended, unless quitting has recorded it already.
+    pub(crate) fn finish(self, run: NewRun) {
+        let held = self.history.unfinished.lock().remove(&self.key);
+        if held.is_some() {
+            self.history.record_run(run);
+        }
+    }
+}
+
+impl Drop for SentRun {
+    fn drop(&mut self) {
+        let held = self.history.unfinished.lock().remove(&self.key);
+        if let Some(run) = held {
+            self.history.record_run(unknown_end(run));
+        }
+    }
+}
+
+/// `run` as recorded when nobody heard how it ended.
+fn unknown_end(run: NewRun) -> NewRun {
+    let said = "Outcome unknown: it was sent, and Jnana stopped waiting before the server answered.".to_string();
+    let elapsed = (Local::now() - run.at).to_std().unwrap_or_default();
+    NewRun { ok: false, elapsed, summary: said.clone(), error: Some(said), rows: None, affected: None, ..run }
 }
 
 impl std::fmt::Debug for History {
@@ -799,7 +836,31 @@ impl History {
             ids: Mutex::new(ids),
             next_id: std::sync::atomic::AtomicI64::new(last_id + 1),
             suggest: crate::suggest::Cache::default(),
+            unfinished: Mutex::new(HashMap::new()),
+            unfinished_key: std::sync::atomic::AtomicU64::new(0),
         })
+    }
+
+    /// Holds `run`, a statement about to be sent, until its outcome is
+    /// recorded ([`SentRun::finish`]). Nothing is written meanwhile.
+    pub(crate) fn sent(self: &Arc<Self>, run: NewRun) -> SentRun {
+        let key = self.unfinished_key.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+        self.unfinished.lock().insert(key, run);
+        SentRun { history: self.clone(), key }
+    }
+
+    /// Records every statement still at its server as sent with its outcome
+    /// unknown, and waits for the file to have them: for quitting. Never
+    /// waits for a server.
+    pub fn record_unfinished(&self) {
+        let runs: Vec<NewRun> = self.unfinished.lock().drain().map(|(_, run)| run).collect();
+        if runs.is_empty() {
+            return;
+        }
+        for run in runs {
+            self.record_run(unknown_end(run));
+        }
+        self.flush();
     }
 
     pub fn path(&self) -> PathBuf {

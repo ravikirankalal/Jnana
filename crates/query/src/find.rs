@@ -29,6 +29,8 @@ pub struct FindMatches {
     hits: Vec<(usize, usize)>,
     set: HashSet<(usize, usize)>,
     current: Option<usize>,
+    /// Cells not searched: their values could not be shown.
+    unsearched: usize,
 }
 
 impl FindMatches {
@@ -56,6 +58,10 @@ impl FindMatches {
             None => Some(0),
         };
         self.hits = hits;
+    }
+
+    pub fn set_unsearched(&mut self, cells: usize) {
+        self.unsearched = cells;
     }
 
     pub fn len(&self) -> usize {
@@ -94,10 +100,14 @@ impl FindMatches {
         if self.needle.is_empty() {
             return None;
         }
-        Some(match self.current {
+        let found = match self.current {
             _ if self.hits.is_empty() => "No matches".to_string(),
             Some(i) => format!("{} of {}", jnana_db::fmt::count(i as u64 + 1), jnana_db::fmt::count(self.hits.len() as u64)),
             None => jnana_db::fmt::count(self.hits.len() as u64),
+        };
+        Some(match self.unsearched {
+            0 => found,
+            n => format!("{found} · {} not searched", jnana_db::fmt::count(n as u64)),
         })
     }
 }

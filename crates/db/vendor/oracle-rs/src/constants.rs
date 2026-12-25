@@ -671,6 +671,9 @@ pub enum OracleType {
     TimestampLtz = 231,
     /// BOOLEAN (23c+)
     Boolean = 252,
+    /// jnana patch: a type this driver does not know (it was taken for
+    /// VARCHAR2, and its bytes shown as text).
+    Unknown = 0,
 }
 
 impl OracleType {
@@ -823,6 +826,8 @@ pub mod lob_flags {
     // LOB locator flags (byte 4 at offset 7)
     pub const LOC_FLAGS_TEMP: u8 = 0x01;
     pub const LOC_FLAGS_VAR_LENGTH_CHARSET: u8 = 0x80;
+    /// jnana patch: UTF-16 data is little endian (also byte 4).
+    pub const LOC_FLAGS_LITTLE_ENDIAN: u8 = 0x40;
 
     // LOB open modes
     pub const OPEN_READ_WRITE: u8 = 2;

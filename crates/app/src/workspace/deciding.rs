@@ -78,6 +78,8 @@ impl Workspace {
                 Deciding::close("Preferences is open".into(), "Preferences")
             } else if crate::palette::palette_open(cx) {
                 Deciding::close("the palette is open".into(), "the palette")
+            } else if let Some(title) = jnana_ui::question_open(cx) {
+                Deciding { what: format!("Jnana's question is open: “{title}”"), waiting: format!("Waiting for your answer to “{title}”") }
             } else {
                 Deciding::close("a dialog is open in Jnana".into(), "the dialog")
             });

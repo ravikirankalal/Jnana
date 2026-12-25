@@ -1162,6 +1162,22 @@ fn commit_bar_shows_with_an_agent_strip(cx: &mut TestAppContext, uncounted: bool
     });
 }
 
+/// A `CALL` that may have written: the tab holds it for Commit and gives no
+/// number of rows.
+#[gpui_kit::test]
+fn a_call_nobody_can_count_is_held_without_a_row_count(cx: &mut TestAppContext) {
+    let writes = jnana_db::Writes::for_test(vec!["CALL refresh_totals()".into()]).with_uncounted();
+    let id = connection_with_writes(cx, writes, 0, true, true);
+    let (_tab, cx) = cx.add_window_view(move |window, cx| QueryTab::new(Some(id), "CALL refresh_totals();".into(), false, window, cx));
+    cx.run_until_parked();
+    cx.update(|window, cx| {
+        window.render_frame(cx);
+        let strip = window.try_find("commit-strip").expect("the Commit bar shows");
+        let label = strip.label().unwrap_or_default().to_string();
+        assert!(label.contains("writes not counted") && !label.contains("changed"), "{label}");
+    });
+}
+
 #[gpui_kit::test]
 fn the_commit_bar_shows_under_an_agent_strip_after_a_counted_write(cx: &mut TestAppContext) {
     commit_bar_shows_with_an_agent_strip(cx, false);
@@ -1554,11 +1570,13 @@ mod confirmation_stop {
         affected(0, "UPDATE orders SET status = 'x'", 9)
     }
 
+    fn statements_run(tab: &Entity<QueryTab>, vcx: &VisualTestContext) -> Vec<Option<usize>> {
+        tab.read_with(vcx, |t, cx| t.output_receipts(cx).0.iter().map(|r| r.statement).collect())
+    }
+
     #[gpui_kit::test]
-    fn a_file_run_stops_at_the_question_and_runs_it_alone_on_yes(cx: &mut TestAppContext) {
-        let (tab, mut vcx) = file_tab(cx);
-        let mut before = rows(0, "SELECT 1", &[("?column?", "int4")], &[&[Some("1")]], false);
-        before.extend(rows(1, "SELECT 2", &[("?column?", "int4")], &[&[Some("2")]], false));
+    fn a_file_run_asks_and_on_yes_runs_that_statement_and_the_rest(cx: &mut TestAppContext) {
+        let (tab, mut vcx, sent) = simulated_tab(cx);
         let opened = std::rc::Rc::new(std::cell::Cell::new(0));
         let seen = opened.clone();
         vcx.update(|_, cx| {
@@ -1569,27 +1587,85 @@ mod confirmation_stop {
             })
             .detach()
         });
-        tab.update_in(&mut vcx, |t, window, cx| {
-            t.replay_file_stopped(Engine::Postgres, 2, 2, before, confirmation(vec![unbounded()]), update_events(), window, cx)
-        });
+        tab.update_in(&mut vcx, |t, window, cx| t.run_script(window, cx));
         vcx.run_until_parked();
         // Statements 1 and 2 ran; statement 3 asks, alone.
         let info = tab.read_with(&vcx, |t, _| t.confirming().cloned()).expect("the question is open");
-        assert_eq!(info.statement, Some(2));
-        assert_eq!(info.reasons, vec![unbounded()]);
-        assert_eq!(opened.get(), 1);
-        assert!(tab.read_with(&vcx, |t, _| t.is_running() || t.confirming().is_some()));
-        assert_eq!(tab.read_with(&vcx, |t, cx| t.output_receipts(cx).0.len()), 2, "the first two results are kept");
+        assert_eq!((info.statement, info.reasons.clone()), (Some(2), vec![unbounded()]));
+        assert_eq!(statements_run(&tab, &vcx), [Some(0), Some(1)]);
+        // A screen reader is told what is asked.
+        vcx.update(|window, cx| {
+            window.render_frame(cx);
+            assert_eq!(window.find("confirm-title").value(), Some("Run UPDATE on every row of orders?"));
+            assert_eq!(window.find("confirm-text").value(), Some("The statement has no WHERE clause, so it changes the whole table."));
+        });
         click(&mut vcx, "ok");
-        assert!(tab.read_with(&vcx, |t, _| t.confirming().is_none()));
-        assert_eq!(tab.read_with(&vcx, |t, _| t.confirm_answer()), Some(ConfirmAnswer::RunAnyway));
-        let (receipts, _) = tab.read_with(&vcx, |t, cx| t.output_receipts(cx));
-        assert_eq!(receipts.iter().map(|r| r.statement).collect::<Vec<_>>(), [Some(0), Some(1), Some(2)], "its result follows theirs");
-        assert_eq!(receipts[2].affected, Some(9));
-        assert!(titles(&tab, &vcx).contains(&"Stopped after statement 3".to_string()), "{:?}", titles(&tab, &vcx));
-        let body = tab.read_with(&vcx, |t, _| t.messages().iter().find(|m| m.title == "Stopped after statement 3").and_then(|m| m.body.clone()));
-        assert_eq!(body.as_deref(), Some("Statement 3 needed a confirmation, so the run stopped there: the 2 statements after it weren’t run."));
-        assert!(!tab.read_with(&vcx, |t, _| t.is_running()));
+        assert_eq!(opened.get(), 1);
+        assert_eq!(statements_run(&tab, &vcx), [Some(0), Some(1), Some(2), Some(3), Some(4)], "the file's numbers");
+        let sent = sent.borrow().clone();
+        assert_eq!(sent.iter().map(|s| (s.1, s.2)).collect::<Vec<_>>(), [(Some(0), false), (Some(2), false), (Some(2), true), (Some(3), false)], "{sent:?}");
+        assert_eq!(sent.iter().filter(|s| s.0.contains("SELECT 1")).count(), 1, "nothing runs twice: {sent:?}");
+        assert!(tab.read_with(&vcx, |t, _| t.not_run_numbers_for_test().is_empty() && !t.is_running()));
+    }
+
+    const TWO_ASK: &str = "SELECT 1;\nUPDATE a SET x = 1;\nSELECT 3;\nUPDATE b SET x = 2;\nSELECT 5;\n";
+
+    #[gpui_kit::test]
+    fn a_file_run_asks_again_at_the_next_and_cancel_leaves_the_rest(cx: &mut TestAppContext) {
+        let (tab, mut vcx, sent) = simulated_tab_with(cx, TWO_ASK, false);
+        tab.update_in(&mut vcx, |t, window, cx| t.run_script(window, cx));
+        vcx.run_until_parked();
+        click(&mut vcx, "ok");
+        let info = tab.read_with(&vcx, |t, _| t.confirming().cloned()).expect("the second question");
+        assert_eq!(info.statement, Some(3));
+        click(&mut vcx, "cancel");
+        assert_eq!(statements_run(&tab, &vcx), [Some(0), Some(1), Some(2)], "what ran stays");
+        assert!(!sent.borrow().iter().any(|s| s.0.contains("SELECT 5")), "{:?}", sent.borrow());
+        let body = tab.read_with(&vcx, |t, _| t.messages().iter().find(|m| m.title == "Statement 4 wasn’t run").and_then(|m| m.body.clone()));
+        assert_eq!(body.as_deref(), Some("Its confirmation was cancelled, so the run stopped there: it and the statement after it weren’t run."));
+        assert!(tab.read_with(&vcx, |t, _| t.not_run_numbers_for_test().contains(&5) && !t.is_running()));
+    }
+
+    #[gpui_kit::test]
+    fn a_confirmed_statement_that_fails_stops_the_file_run(cx: &mut TestAppContext) {
+        let (tab, mut vcx, _) = simulated_tab(cx);
+        tab.update(&mut vcx, |t, _| {
+            t.simulate(std::rc::Rc::new(|script: &str, _: Option<usize>, confirmed: bool| {
+                if script.contains("UPDATE") {
+                    return Some(if confirmed {
+                        Gated::Ran(failed(0, "UPDATE orders SET status = 'x'", "ERROR: no"))
+                    } else {
+                        Gated::confirm_for_test(vec![unbounded()], 9)
+                    });
+                }
+                let mut events = Vec::new();
+                for (i, s) in jnana_db::sql::split_statements(script, Engine::Postgres).iter().enumerate() {
+                    events.extend(rows(i, s.trim().trim_end_matches(';'), &[("?column?", "int4")], &[&[Some("1")]], false));
+                }
+                Some(Gated::Ran(events))
+            }))
+        });
+        tab.update_in(&mut vcx, |t, window, cx| t.run_script(window, cx));
+        vcx.run_until_parked();
+        click(&mut vcx, "ok");
+        assert_eq!(statements_run(&tab, &vcx), [Some(0), Some(1), Some(2)]);
+        assert!(titles(&tab, &vcx).contains(&"Script stopped after statement 3 of 5".to_string()), "{:?}", titles(&tab, &vcx));
+        assert_eq!(tab.read_with(&vcx, |t, _| t.not_run_numbers_for_test()), [4, 5]);
+    }
+
+    #[gpui_kit::test]
+    fn a_file_edited_while_its_run_asks_sends_no_more_of_it(cx: &mut TestAppContext) {
+        let (tab, mut vcx, sent) = simulated_tab(cx);
+        tab.update_in(&mut vcx, |t, window, cx| t.run_script(window, cx));
+        vcx.run_until_parked();
+        let editor = tab.read_with(&vcx, |t, _| t.editor().clone());
+        editor.update(&mut vcx, |editor, cx| editor.set_selected_range(0..0, cx));
+        tab.update_in(&mut vcx, |t, window, cx| t.insert_at_cursor("SELECT 0;\n", window, cx));
+        vcx.run_until_parked();
+        click(&mut vcx, "ok");
+        assert!(!sent.borrow().iter().any(|s| s.0.contains("SELECT 4")), "{:?}", sent.borrow());
+        assert!(titles(&tab, &vcx).contains(&"The rest of the file wasn’t run".to_string()), "{:?}", titles(&tab, &vcx));
+        assert!(tab.read_with(&vcx, |t, _| t.not_run_numbers_for_test().ends_with(&[4, 5]) && !t.is_running()));
     }
 
     #[gpui_kit::test]
@@ -1709,8 +1785,97 @@ mod confirmation_stop {
         (tab, vcx, sent)
     }
 
+    /// An Oracle tab over `text` whose runs are answered without a server,
+    /// and the scripts they send.
+    fn oracle_tab(cx: &mut TestAppContext, text: &str) -> (Entity<QueryTab>, VisualTestContext, std::rc::Rc<std::cell::RefCell<Vec<String>>>) {
+        setup(cx);
+        let profile = jnana_db::ConnectionProfile::new(Engine::Oracle);
+        let id = profile.id;
+        let text = text.to_string();
+        cx.update(|cx| {
+            crate::txn::Transactions::ensure(cx);
+            jnana_connections::ProfileStore::global(cx).update(cx, |s, cx| s.insert_for_test(profile, cx));
+        });
+        cx.run_until_parked();
+        cx.update(|cx| jnana_connections::ConnectionRegistry::global(cx).update(cx, |c, cx| c.simulate_session(id, cx)));
+        cx.run_until_parked();
+        let (handle, tab) = cx
+            .update(|cx| gpui_kit::open_window(Default::default(), cx, |window, cx| cx.new(|cx| QueryTab::new(Some(id), text.clone(), false, window, cx))))
+            .expect("open the test window");
+        let mut vcx = VisualTestContext::from_window(handle, cx);
+        let sent = std::rc::Rc::new(std::cell::RefCell::new(Vec::new()));
+        let log = sent.clone();
+        tab.update(&mut vcx, |t, _| {
+            t.simulate(std::rc::Rc::new(move |script: &str, _: Option<usize>, _: bool| {
+                log.borrow_mut().push(script.to_string());
+                let mut events = Vec::new();
+                for (i, s) in jnana_db::sql::split_statements(script, Engine::Oracle).iter().enumerate() {
+                    events.extend(rows(i, s, &[("X", "NUMBER")], &[&[Some("1")]], false));
+                }
+                Some(Gated::Ran(events))
+            }))
+        });
+        vcx.run_until_parked();
+        (tab, vcx, sent)
+    }
+
+    fn not_sent(tab: &Entity<QueryTab>, vcx: &VisualTestContext) -> Vec<(String, String)> {
+        tab.read_with(vcx, |t, _| t.not_sent_notes().into_iter().map(|n| (n.key, n.title)).collect())
+    }
+
     #[gpui_kit::test]
-    fn a_simulated_range_stops_at_the_question_and_sends_it_alone(cx: &mut TestAppContext) {
+    fn a_sqlplus_command_is_not_sent_and_says_why(cx: &mut TestAppContext) {
+        let (tab, mut vcx, sent) = oracle_tab(cx, "set serveroutput on\nSELECT 1 FROM dual;\n");
+        tab.update_in(&mut vcx, |t, window, cx| t.run_statement_number(1, window, cx));
+        vcx.run_until_parked();
+        assert!(sent.borrow().is_empty(), "nothing is sent");
+        let stop = tab.read_with(&vcx, |t, _| t.sqlplus_stop().cloned()).expect("said");
+        assert!(stop.first);
+        assert_eq!(stop.title, "SET is a SQL*Plus command, not SQL, so it wasn’t sent.");
+        assert!(stop.help.starts_with("A query tab already shows DBMS_OUTPUT.") && stop.help.contains("The lines under it"), "{}", stop.help);
+        assert_eq!(not_sent(&tab, &vcx), [("sqlplus".to_string(), stop.title.clone())]);
+    }
+
+    #[gpui_kit::test]
+    fn a_script_stops_at_a_sqlplus_command_and_lists_what_it_did_not_run(cx: &mut TestAppContext) {
+        let (tab, mut vcx, sent) = oracle_tab(cx, "SELECT 1 FROM dual;\nSHOW USER;\nSELECT 2 FROM dual;\n");
+        tab.update_in(&mut vcx, |t, window, cx| t.start(crate::tab::RunKind::Script, window, cx));
+        vcx.run_until_parked();
+        assert_eq!(sent.borrow().len(), 1);
+        assert!(sent.borrow()[0].contains("SELECT 1") && !sent.borrow()[0].contains("SHOW"), "{:?}", sent.borrow());
+        let keys: Vec<String> = not_sent(&tab, &vcx).into_iter().map(|(key, _)| key).collect();
+        assert_eq!(keys, ["sqlplus", "not-run-3"]);
+        assert!(tab.read_with(&vcx, |t, _| t.sqlplus_stop().is_some_and(|s| !s.first && s.statement == Some(1))));
+    }
+
+    /// The tab over rows kept from an earlier run is named for them, not for
+    /// the query that failed after.
+    #[gpui_kit::test]
+    fn kept_rows_keep_their_querys_name(cx: &mut TestAppContext) {
+        let (tab, mut vcx, _) = simulated_tab_with(cx, "-- jnana: Orders\nSELECT 1;\n", false);
+        tab.update_in(&mut vcx, |t, window, cx| t.run_statement_number(1, window, cx));
+        vcx.run_until_parked();
+        // Another query takes its place in the file, and fails.
+        let (editor, len) = tab.read_with(&vcx, |t, cx| (t.editor().clone(), t.sql(cx).len()));
+        editor.update(&mut vcx, |editor, cx| editor.set_selected_range(0..len, cx));
+        tab.update_in(&mut vcx, |t, window, cx| t.insert_at_cursor("-- jnana: No such table\nSELECT * FROM nope;\n", window, cx));
+        tab.update(&mut vcx, |t, _| {
+            t.simulate(std::rc::Rc::new(|_: &str, _: Option<usize>, _: bool| Some(Gated::Ran(failed(0, "SELECT * FROM nope", "ERROR: no such table")))))
+        });
+        vcx.run_until_parked();
+        tab.update_in(&mut vcx, |t, window, cx| t.run_statement_number(1, window, cx));
+        vcx.run_until_parked();
+        tab.update_in(&mut vcx, |t, window, cx| t.select_result_tab(1, window, cx));
+        vcx.run_until_parked();
+        vcx.update(|window, cx| {
+            window.render_frame(cx);
+            let said = window.find("output-kind-value").label().unwrap_or_default().to_string();
+            assert!(said.contains("Orders") && !said.contains("No such table"), "{said}");
+        });
+    }
+
+    #[gpui_kit::test]
+    fn a_simulated_range_pauses_at_the_question_and_sends_it_alone(cx: &mut TestAppContext) {
         let (tab, mut vcx, sent) = simulated_tab(cx);
         tab.update_in(&mut vcx, |t, window, cx| t.run_statements(1..=5, window, cx));
         vcx.run_until_parked();
@@ -1727,12 +1892,10 @@ mod confirmation_stop {
         assert_eq!(info.statement, Some(2));
         click(&mut vcx, "ok");
         let sent = sent.borrow().clone();
-        assert_eq!(sent.len(), 3, "{sent:?}");
+        assert_eq!(sent.len(), 4, "{sent:?}");
         assert_eq!((sent[2].1, sent[2].2), (Some(2), true), "sent again with the yes");
-        assert!(!sent.iter().any(|s| s.0.contains("SELECT 4")), "nothing after it runs");
-        let (receipts, _) = tab.read_with(&vcx, |t, cx| t.output_receipts(cx));
-        assert_eq!(receipts.iter().map(|r| r.statement).collect::<Vec<_>>(), [Some(0), Some(1), Some(2)]);
-        assert!(titles(&tab, &vcx).contains(&"Stopped after statement 3".to_string()), "{:?}", titles(&tab, &vcx));
+        assert_eq!((sent[3].1, sent[3].2), (Some(3), false), "then the rest of the range");
+        assert_eq!(statements_run(&tab, &vcx), [Some(0), Some(1), Some(2), Some(3), Some(4)]);
         assert!(!tab.read_with(&vcx, |t, _| t.is_running()));
     }
 
@@ -2232,6 +2395,117 @@ mod query_results {
         (tab, vcx)
     }
 
+    /// `SELECT FROM generate_series(1,3)` returns three rows with no
+    /// columns: they send no cells, and the screen says three, as the
+    /// server does.
+    #[gpui_kit::test]
+    fn rows_without_columns_are_counted_on_screen(cx: &mut TestAppContext) {
+        let (tab, mut vcx) = file_tab(cx);
+        let events = rows(0, "SELECT FROM generate_series(1,3)", &[], &[&[], &[], &[]], false);
+        tab.update_in(&mut vcx, |t, window, cx| t.replay_run(Engine::Postgres, 1, events, window, cx));
+        vcx.run_until_parked();
+        let (shown, fetched) = tab.read_with(&vcx, |t, cx| {
+            let grid = t.shown_results().expect("a grid");
+            let grid = grid.read(cx).delegate();
+            (grid.row_count(), grid.fetched_rows())
+        });
+        assert_eq!((shown, fetched), (3, 3), "the grid and its tab");
+    }
+
+    /// A CALL's further result sets each have a tab of their own, and the
+    /// receipts an agent reads carry them all.
+    #[gpui_kit::test]
+    fn every_result_set_of_a_call_is_shown(cx: &mut TestAppContext) {
+        let (tab, mut vcx) = file_tab(cx);
+        let mut events = rows(0, "CALL p()", &[("id", "int4")], &[&[Some("1")], &[Some("2")]], false);
+        if let Some(jnana_db::StreamEvent::Done { summary, .. }) = events.last_mut() {
+            let second = jnana_db::ResultSet { columns: vec![jnana_db::Column::new("name", "text")], cells: vec![Some("a".into())], truncated: false };
+            summary.more = vec![jnana_db::MoreResult::Rows(second), jnana_db::MoreResult::Affected(0)];
+        }
+        tab.update_in(&mut vcx, |t, window, cx| t.replay_run(Engine::MySql, 1, events, window, cx));
+        vcx.run_until_parked();
+        let first_column = |t: &QueryTab, cx: &gpui_kit::App| t.shown_results().and_then(|g| g.read(cx).delegate().column_names().next().map(str::to_string));
+        assert_eq!(tab.read_with(&vcx, |t, cx| first_column(t, cx)).as_deref(), Some("id"));
+        tab.update_in(&mut vcx, |t, window, cx| t.select_result_tab(2, window, cx));
+        assert_eq!(tab.read_with(&vcx, |t, cx| first_column(t, cx)).as_deref(), Some("name"));
+        let (receipts, _) = tab.read_with(&vcx, |t, cx| t.output_receipts(cx));
+        assert_eq!((receipts.len(), receipts[0].rows, receipts[0].more.len()), (1, Some(2), 1), "one statement, two results");
+    }
+
+    /// An Oracle block's implicit results come after its own count: each has
+    /// a tab, and the receipts an agent reads carry them all.
+    #[gpui_kit::test]
+    fn every_implicit_result_of_a_block_is_shown(cx: &mut TestAppContext) {
+        let (tab, mut vcx) = file_tab(cx);
+        let set = |column: &str| jnana_db::MoreResult::Rows(jnana_db::ResultSet { columns: vec![jnana_db::Column::new(column, "VARCHAR2")], cells: vec![Some("a".into())], truncated: false });
+        let mut events = failed(0, "BEGIN p; END;", "");
+        if let Some(jnana_db::StreamEvent::Done { summary, .. }) = events.last_mut() {
+            summary.outcome = jnana_db::StreamOutcome::Affected(0);
+            summary.more = vec![set("first"), set("second")];
+        }
+        tab.update_in(&mut vcx, |t, window, cx| t.replay_run(Engine::Oracle, 1, events, window, cx));
+        vcx.run_until_parked();
+        let first_column = |t: &QueryTab, cx: &gpui_kit::App| t.shown_results().and_then(|g| g.read(cx).delegate().column_names().next().map(str::to_string));
+        assert_eq!(tab.read_with(&vcx, |t, cx| first_column(t, cx)).as_deref(), Some("first"));
+        tab.update_in(&mut vcx, |t, window, cx| t.select_result_tab(2, window, cx));
+        assert_eq!(tab.read_with(&vcx, |t, cx| first_column(t, cx)).as_deref(), Some("second"));
+        let (receipts, _) = tab.read_with(&vcx, |t, cx| t.output_receipts(cx));
+        assert_eq!((receipts.len(), receipts[0].rows, receipts[0].more.len()), (1, Some(1), 1), "one block, two results");
+    }
+
+    /// Copy never passes a marker off as the value: no INSERT writes it, and
+    /// the button says so.
+    #[gpui_kit::test]
+    fn a_copy_of_values_that_could_not_be_shown_says_so(cx: &mut TestAppContext) {
+        let (tab, mut vcx) = file_tab(cx);
+        let events = rows(0, "SELECT doc FROM t;", &[("doc", "CLOB")], &[&[Some("<not shown: CLOB of 9 characters>")], &[Some("a")]], false);
+        tab.update_in(&mut vcx, |t, window, cx| t.replay_run(Engine::Oracle, 1, events, window, cx));
+        vcx.run_until_parked();
+        tab.update_in(&mut vcx, |t, window, cx| t.copy_results(Some(crate::TextFormat::SqlInsert), crate::tab::CopyScope::Remembered, window, cx));
+        let text = vcx.read_from_clipboard().and_then(|c| c.text()).unwrap_or_default();
+        assert!(text.contains("'a'") && !text.contains("<not shown"), "{text}");
+        let said = tab.read_with(&vcx, |t, _| t.copied.as_ref().map(|c| c.0.to_string()));
+        assert_eq!(said.as_deref(), Some("Copied 1 row as SQL INSERT · 1 row left out, 1 value not shown"));
+    }
+
+    /// Closing a tab mid-run cancels in the user's name; an agent's run is
+    /// still heard out, so the agent can be told how it ended.
+    #[gpui_kit::test]
+    fn closing_a_tab_mid_run_names_the_user_and_hears_an_agents_run_out(cx: &mut TestAppContext) {
+        let (tab, mut vcx) = file_tab(cx);
+        for (agent, listens) in [(Some("LedgerBot"), true), (None, false)] {
+            let (handle, probe) = jnana_db::RunHandle::for_test(jnana_db::SessionId::FIRST);
+            tab.update(&mut vcx, |t, cx| {
+                // An agent's run is one it gave a reason for.
+                t.set_next_run_reason(agent.map(|a| format!("{a}’s check")));
+                t.simulate_running(handle, false, cx);
+                t.leave_run(cx);
+            });
+            assert_eq!(probe.cancelled_by(), Some(jnana_db::CancelledBy::User));
+            assert_eq!(probe.cancels(), 1);
+            assert_eq!(tab.read_with(&vcx, |t, _| (t.is_running(), t.left())), (listens, Some(crate::Left::TabClosed)));
+        }
+    }
+
+    /// A filter kept through the next run says so beside the count.
+    #[gpui_kit::test]
+    fn a_filtered_result_says_how_many_of_its_rows_show(cx: &mut TestAppContext) {
+        let (tab, mut vcx) = file_tab(cx);
+        let three = || rows(0, "SELECT 1;", &[("id", "int4")], &[&[Some("1")], &[Some("2")], &[Some("3")]], false);
+        tab.update_in(&mut vcx, |t, window, cx| t.replay_run(Engine::Postgres, 1, three(), window, cx));
+        vcx.run_until_parked();
+        let controls = tab.read_with(&vcx, |t, _| t.results_controls().clone());
+        controls.update_in(&mut vcx, |c, window, cx| c.filter_by_value(&jnana_db::Column::new("id", "int4"), Some("2".into()), false, window, cx));
+        vcx.run_until_parked();
+        tab.update_in(&mut vcx, |t, window, cx| t.replay_run(Engine::Postgres, 1, three(), window, cx));
+        vcx.run_until_parked();
+        vcx.update(|window, cx| {
+            window.render_frame(cx);
+            let said = window.find_all_by_role(gpui_kit::Role::Label);
+            assert!(said.iter().any(|l| l.value() == Some("1 of 3 rows, filtered")), "{:?}", said.iter().filter_map(|l| l.value()).collect::<Vec<_>>());
+        });
+    }
+
     /// A run that failed keeps the rows the user was reading — clearing
     /// would throw them away for an error that has its own place — and the
     /// bottom line labels them with their time, so kept rows can never pass
@@ -2397,6 +2671,49 @@ mod query_results {
         assert_eq!(probe.cancels(), 1);
         assert!(!tab.read_with(&vcx, |t, cx| t.is_paging(cx)));
         assert!(line_says(&mut vcx, "3 rows") && !line_says(&mut vcx, "stopped before the end"));
+        assert!(line_says(&mut vcx, "Load more stopped by you"), "who stopped it, beside the rows loaded");
+        tab.read_with(&vcx, |t, _| {
+            assert!(t.messages().iter().any(|m| m.title == "Load more stopped by you: 3 rows are loaded."));
+        });
+    }
+
+    #[gpui_kit::test]
+    fn run_pressed_while_a_statement_runs_says_why_nothing_started(cx: &mut TestAppContext) {
+        let (tab, mut vcx) = file_tab(cx);
+        ran_rows(&tab, &mut vcx, "SELECT 1;", 3);
+        let (handle, _probe) = jnana_db::RunHandle::for_test(jnana_db::SessionId::FIRST);
+        tab.update(&mut vcx, |t, cx| t.simulate_running(handle, false, cx));
+        vcx.run_until_parked();
+        let line = |vcx: &mut VisualTestContext| {
+            vcx.update(|window, cx| {
+                window.render_frame(cx);
+                window.find("running-line").label().map(|l| l.to_string())
+            })
+        };
+        const WHY: &str = "Nothing else runs until it ends (Esc stops it).";
+        assert!(line(&mut vcx).is_some_and(|l| !l.ends_with(WHY)));
+        tab.update_in(&mut vcx, |t, window, cx| t.run_statement(window, cx));
+        vcx.run_until_parked();
+        assert!(line(&mut vcx).is_some_and(|l| l.ends_with(WHY)));
+    }
+
+    /// While an agent's run goes on, the same line says whose it is.
+    #[gpui_kit::test]
+    fn run_pressed_during_an_agents_run_names_whose_it_is(cx: &mut TestAppContext) {
+        let (tab, mut vcx) = file_tab(cx);
+        let (handle, _probe) = jnana_db::RunHandle::for_test(jnana_db::SessionId::FIRST);
+        tab.update(&mut vcx, |t, cx| {
+            t.set_agent_strip(Some(("RaviBot", None, "is running this file.")), cx);
+            t.set_next_run_reason(Some("Count the orders".into()));
+            t.simulate_running(handle, false, cx);
+        });
+        tab.update_in(&mut vcx, |t, window, cx| t.run_statement(window, cx));
+        vcx.run_until_parked();
+        let line = vcx.update(|window, cx| {
+            window.render_frame(cx);
+            window.find("running-line").label().map(|l| l.to_string())
+        });
+        assert!(line.as_deref().is_some_and(|l| l.ends_with("This is RaviBot’s run. Nothing else runs until it ends (Esc stops it).")), "{line:?}");
     }
 
     /// Under a sort of the fetched rows, rows arriving slot in and the chosen
@@ -2794,7 +3111,7 @@ mod query_results {
         let seq = logged(&tab, &mut vcx);
         tab.update_in(&mut vcx, |t, window, cx| {
             let cells = (0..8).map(|i| Some(i.to_string().into())).collect();
-            t.log.results.insert(seq, KeptResult { columns: vec![jnana_db::Column::new("id", "int4")], cells, total: 8 });
+            t.log.results.insert(seq, KeptResult { columns: vec![jnana_db::Column::new("id", "int4")], cells, total: 8, sets: 1 });
             t.show_activity(window, cx);
         });
         settle(&tab, &mut vcx);
@@ -3010,7 +3327,7 @@ mod query_results {
             tab.update_in(&mut vcx, |t, window, cx| {
                 for (i, seq) in seqs.iter().enumerate() {
                     if mine(i) && let Some(n) = width(i) {
-                        t.log.results.insert(*seq, crate::tab::log::KeptResult { columns: columns(n), cells: cells(n * 5), total: 5 });
+                        t.log.results.insert(*seq, crate::tab::log::KeptResult { columns: columns(n), cells: cells(n * 5), total: 5, sets: 1 });
                     }
                 }
                 let names: Vec<String> = (1..=31).map(|c| format!("column_{c}")).collect();
@@ -3125,7 +3442,7 @@ mod query_results {
         tab.update(vcx, |t, _| {
             for seq in seqs.iter().skip(n.saturating_sub(50)) {
                 let (columns, cells) = page();
-                t.log.results.insert(*seq, crate::tab::log::KeptResult { columns, cells, total: 20 });
+                t.log.results.insert(*seq, crate::tab::log::KeptResult { columns, cells, total: 20, sets: 1 });
             }
         });
         seqs
@@ -3844,7 +4161,7 @@ mod query_results {
         let (first, late, last) = (seqs[0], seqs[37], seqs[39]);
         tab.update_in(&mut vcx, |t, window, cx| {
             for seq in &seqs {
-                let rows = crate::tab::log::KeptResult { columns: vec![jnana_db::Column::new("id", "int4")], cells: vec![Some("1".into())], total: 1 };
+                let rows = crate::tab::log::KeptResult { columns: vec![jnana_db::Column::new("id", "int4")], cells: vec![Some("1".into())], total: 1, sets: 1 };
                 t.log.results.insert(*seq, rows);
             }
             t.show_activity(window, cx);
@@ -3893,7 +4210,7 @@ mod query_results {
                 // after it fill more than a view, so its head can reach the top.
                 let n = if *seq == target { 100 } else if *seq == short { 3 } else { 5 };
                 let cells = (0..n).map(|i| Some(i.to_string().into_boxed_str())).collect();
-                t.log.results.insert(*seq, KeptResult { columns: vec![jnana_db::Column::new("id", "int4")], cells, total: n });
+                t.log.results.insert(*seq, KeptResult { columns: vec![jnana_db::Column::new("id", "int4")], cells, total: n, sets: 1 });
             }
             t.show_activity(window, cx);
         });
@@ -4041,7 +4358,7 @@ mod query_results {
         let last = seqs[39];
         tab.update_in(&mut vcx, |t, window, cx| {
             for seq in &seqs {
-                let rows = crate::tab::log::KeptResult { columns: vec![jnana_db::Column::new("id", "int4")], cells: vec![Some("1".into())], total: 1 };
+                let rows = crate::tab::log::KeptResult { columns: vec![jnana_db::Column::new("id", "int4")], cells: vec![Some("1".into())], total: 1, sets: 1 };
                 t.log.results.insert(*seq, rows);
             }
             t.show_activity(window, cx);

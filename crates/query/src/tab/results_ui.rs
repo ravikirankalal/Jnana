@@ -32,7 +32,13 @@ pub(super) struct RawKey {
 
 impl QueryTab {
     pub(super) fn select_output(&mut self, ix: usize, window: &mut Window, cx: &mut Context<Self>) {
+        self.select_result(ix, 0, window, cx);
+    }
+
+    /// Shows result `set` (0: the first) of output `ix`.
+    pub(super) fn select_result(&mut self, ix: usize, set: usize, window: &mut Window, cx: &mut Context<Self>) {
         self.selected_output = ix;
+        self.selected_set = set;
         self.context_menu = None;
         self.table_subscription = self.selected_table().map(|table| {
             cx.subscribe_in(&table, window, |this, table, event: &TableEvent, window, cx| match event {
@@ -74,10 +80,7 @@ impl QueryTab {
     }
 
     pub(super) fn selected_table(&self) -> Option<Entity<TableState<ResultsGrid>>> {
-        match &self.shown_output()?.body {
-            OutputBody::Rows(t) => Some(t.clone()),
-            _ => None,
-        }
+        self.shown_output()?.table(self.selected_set).cloned()
     }
 
     /// The grid of the result shown, if it has rows (read by the automation
@@ -103,12 +106,14 @@ impl QueryTab {
                 };
                 let error = o.error.as_deref().map(|e| jnana_db::error::DbError::parse(o.engine, e));
                 let error_text = o.error.as_deref().map(|e| jnana_db::error::without_position(e).into_owned());
+                // A statement that failed after its first result still
+                // returned what came before.
                 let grid = match &o.body {
-                    OutputBody::Rows(t) if o.error.is_none() => Some(t.clone()),
+                    OutputBody::Rows(t) if o.error.is_none() || !o.more.is_empty() => Some(t.clone()),
                     _ => None,
                 };
                 let output = o.notices.iter().filter(|n| n.severity == messages::OUTPUT_SEVERITY).map(|n| n.message.clone()).collect();
-                OutputReceipt { sql: o.sql.clone(), statement: o.statement, elapsed: o.elapsed, body, rows, affected, error, error_text, grid, notices: o.notices.clone(), output }
+                OutputReceipt { sql: o.sql.clone(), statement: o.statement, elapsed: o.elapsed, body, rows, affected, error, error_text, grid, more: o.more.clone(), notices: o.notices.clone(), output }
             })
             .collect();
         (receipts, self.selected_output)
@@ -133,7 +138,8 @@ impl QueryTab {
             let grid = state.delegate();
             match state.right_clicked_cell().and_then(|(row, col)| Some((row, col, grid.data_col(col)?))) {
                 Some((row, col, c)) => (
-                    grid.data_row(row).and_then(|_| grid.columns().get(c).cloned()),
+                    // A marker is no value to filter by or to exclude.
+                    grid.data_row(row).filter(|_| grid.unshown_in(row, Some(c)) == 0).and_then(|_| grid.columns().get(c).cloned()),
                     grid.value(row, c).map(str::to_string),
                     grid.is_editing().then_some((row, col, grid.data_row(row).is_some() && grid.columns().get(c).is_some_and(|column| self.results_ui.read(cx).is_not_null(&column.name)))),
                 ),
@@ -268,16 +274,23 @@ impl QueryTab {
         let rows = rows.without(&struck);
         let text = rows.render(format, &self.copy_options());
         cx.write_to_clipboard(ClipboardItem::new_string(text));
-        self.show_copied(rows.len(), format, cx);
+        self.show_copied(&rows, format, cx);
     }
 
-    fn show_copied(&mut self, rows: usize, format: TextFormat, cx: &mut Context<Self>) {
+    fn show_copied(&mut self, rows: &ResultRows, format: TextFormat, cx: &mut Context<Self>) {
+        let count = rows.written(format);
+        let told = rows.not_shown(format).map(|told| format!(" · {told}")).unwrap_or_default();
         let label = format!(
-            "Copied {} row{} as {}",
-            fmt::count(rows as u64),
-            if rows == 1 { "" } else { "s" },
+            "Copied {} row{} as {}{told}",
+            fmt::count(count as u64),
+            if count == 1 { "" } else { "s" },
             format.short_label()
         );
+        self.say_copied(label, cx);
+    }
+
+    /// The Copy button says `label` for a while.
+    fn say_copied(&mut self, label: String, cx: &mut Context<Self>) {
         let reset = cx.spawn(async move |this, cx| {
             cx.background_executor().timer(COPIED_FOR).await;
             _ = this.update(cx, |this, cx| {
@@ -292,8 +305,17 @@ impl QueryTab {
     /// One column's values in the order shown, one per line.
     fn copy_column(&mut self, c: usize, cx: &mut Context<Self>) {
         let Some(table) = self.selected_table() else { return };
-        let text = table.read(cx).delegate().column_text(c);
+        let grid = table.read(cx).delegate();
+        let (text, unshown) = (grid.column_text(c), grid.column_unshown(c));
         cx.write_to_clipboard(ClipboardItem::new_string(text));
+        self.say_unshown_copied(unshown, cx);
+    }
+
+    /// A cell's or a column's copy says so only when it holds markers.
+    fn say_unshown_copied(&mut self, unshown: usize, cx: &mut Context<Self>) {
+        if unshown > 0 {
+            self.say_copied(format!("Copied · {unshown} value{} not shown", if unshown == 1 { "" } else { "s" }), cx);
+        }
     }
 
     pub(super) fn on_copy_results(&mut self, _: &CopyResults, window: &mut Window, cx: &mut Context<Self>) {
@@ -373,7 +395,7 @@ impl QueryTab {
         let rows = rows.without(&struck);
         let format = self.raw_format;
         cx.write_to_clipboard(ClipboardItem::new_string(rows.render(format, &self.copy_options())));
-        self.show_copied(rows.len(), format, cx);
+        self.show_copied(&rows, format, cx);
     }
 
     /// Asks where to save, then formats and writes the shown result off the
@@ -396,21 +418,21 @@ impl QueryTab {
         let name = format!("{}.{}", file_stem(&self.title), format.extension());
         let path = cx.prompt_for_new_path(&directory, Some(&name));
         self.exporting = true;
+        let count = rows.written(format.text_format());
+        let told = rows.not_shown(format.text_format()).map(|told| format!("; {told}")).unwrap_or_default();
         cx.spawn_in(window, async move |this, cx| {
             let outcome = match path.await {
                 Ok(Ok(Some(path))) => {
-                    let count = rows.len();
                     let written = cx
                         .background_spawn(async move {
                             std::fs::write(&path, format.render(&rows)).map(|()| path)
                         })
                         .await;
-                    let rows = count;
                     Some(match written {
                         Ok(path) => Notification::success(format!(
-                            "Exported {} row{} to {}{uncommitted}",
-                            fmt::count(rows as u64),
-                            if rows == 1 { "" } else { "s" },
+                            "Exported {} row{} to {}{uncommitted}{told}",
+                            fmt::count(count as u64),
+                            if count == 1 { "" } else { "s" },
                             path.display()
                         )),
                         Err(e) => Notification::error(format!("Couldn’t export: {e}")),
@@ -419,7 +441,6 @@ impl QueryTab {
                 // No save dialog on this system (e.g. Linux without a desktop
                 // portal): save next to the user's other downloads instead.
                 Ok(Err(_)) => {
-                    let count = rows.len();
                     let written = cx
                         .background_spawn(async move {
                             let path = fallback_export_path(&directory, &name);
@@ -428,7 +449,7 @@ impl QueryTab {
                         .await;
                     Some(match written {
                         Ok(path) => Notification::success(format!(
-                            "Exported {} row{} to {}{uncommitted}",
+                            "Exported {} row{} to {}{uncommitted}{told}",
                             fmt::count(count as u64),
                             if count == 1 { "" } else { "s" },
                             path.display()
@@ -454,17 +475,18 @@ impl QueryTab {
         let Some(table) = self.selected_table() else { return };
         let state = table.read(cx);
         let grid = state.delegate();
-        let text = match state.selected_cell() {
+        let (text, unshown) = match state.selected_cell() {
             Some((row, col)) => match grid.data_col(col) {
-                Some(c) => grid.shown_value(row, c).unwrap_or_default(),
-                None => grid.row_tsv(row),
+                Some(c) => (grid.shown_value(row, c).unwrap_or_default(), grid.unshown_in(row, Some(c))),
+                None => (grid.row_tsv(row), grid.unshown_in(row, None)),
             },
             None => match state.selected_row() {
-                Some(row) => grid.row_tsv(row),
+                Some(row) => (grid.row_tsv(row), grid.unshown_in(row, None)),
                 None => return,
             },
         };
         cx.write_to_clipboard(ClipboardItem::new_string(text));
+        self.say_unshown_copied(unshown, cx);
     }
 
     /// ⇧⌘C in the grid (bound to Copy row there, as in Activity): copies like

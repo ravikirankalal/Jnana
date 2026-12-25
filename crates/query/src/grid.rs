@@ -223,6 +223,8 @@ pub struct ResultsGrid {
     server_sort: Option<(usize, bool)>,
     /// A regular tab's local filters (and sort, mirrored in `sort`).
     local: Option<TableQuery>,
+    /// Rows the local filter hides for a value that could not be shown.
+    uncompared: usize,
     /// Display position (after the leading columns) → data column.
     view: Vec<usize>,
     /// Pinned data columns, in the order they were pinned.
@@ -308,6 +310,7 @@ impl ResultsGrid {
             sort: None,
             server_sort: None,
             local: None,
+            uncompared: 0,
             pinned: Vec::new(),
             hidden: BTreeSet::new(),
             pin_key: None,

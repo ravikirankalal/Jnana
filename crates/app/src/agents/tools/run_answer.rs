@@ -15,8 +15,11 @@ use super::{last_ending, no_open_transaction, nothing_to_end, say_committed, sin
 /// done. `open_before` is the transaction open before the run, and
 /// `ended_before` the last one that ended, so a run that began and ended one
 /// (INSERT …; COMMIT;) is told from an older one. `approved_write`: the
-/// write was approved on the card or always allowed.
-pub(in crate::agents) fn say_transaction(out: &mut Value, tab: &Entity<TerminalTab>, sql: &str, open_before: Option<jnana_db::TxnId>, ended_before: Option<jnana_db::TxnId>, approved_write: bool, cx: &mut AsyncApp) {
+/// write was approved on the card or always allowed. Returns how the run
+/// meant to end a transaction ("committed" or "rolled_back") when there was
+/// none, so it ended nothing.
+pub(in crate::agents) fn say_transaction(out: &mut Value, tab: &Entity<TerminalTab>, sql: &str, open_before: Option<jnana_db::TxnId>, ended_before: Option<jnana_db::TxnId>, approved_write: bool, cx: &mut AsyncApp) -> Option<&'static str> {
+    let mut nothing_ended = None;
     // How a transaction ended is read from the SQL only when every
     // statement ran: a failed or cancelled COMMIT committed nothing.
     let all_ran = out["blocks"].as_array().is_none_or(|bs| bs.iter().all(|b| !matches!(b["status"].as_str(), Some("error" | "failed" | "cancelled"))));
@@ -44,6 +47,7 @@ pub(in crate::agents) fn say_transaction(out: &mut Value, tab: &Entity<TerminalT
         && let Some(ending) = last_ending(sql_that_ran)
     {
         out["transaction"] = nothing_to_end(ending);
+        nothing_ended = Some(ending);
     }
     // Writes that ran with no transaction left open: none open, and why
     // when a statement committed by itself.
@@ -59,6 +63,7 @@ pub(in crate::agents) fn say_transaction(out: &mut Value, tab: &Entity<TerminalT
         out["transaction"] = no_open_transaction();
     }
     say_committed(out, implicit);
+    nothing_ended
 }
 
 /// Said when the write ran by the user's Always allow: `by`, the kind and

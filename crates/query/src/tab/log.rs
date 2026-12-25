@@ -49,6 +49,8 @@ pub(super) struct KeptResult {
     pub(super) cells: Vec<Option<Box<str>>>,
     /// Rows the result had, kept or not.
     pub(super) total: usize,
+    /// How many result sets the statement returned; this is the first.
+    pub(super) sets: usize,
 }
 
 /// What a statement's block and menu say that takes work to make: made once
@@ -484,7 +486,8 @@ impl QueryTab {
             }
             let (columns, cells, total) = table.read(cx).delegate().first_rows(most);
             let since = self.log.run_since;
-            self.log.pending.push(Pending { since, sql: output.sql.clone(), rows: KeptResult { columns, cells, total } });
+            let sets = output.more.len() + 1;
+            self.log.pending.push(Pending { since, sql: output.sql.clone(), rows: KeptResult { columns, cells, total, sets } });
         }
         self.sync_log(cx);
     }
