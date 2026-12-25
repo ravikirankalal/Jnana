@@ -288,7 +288,7 @@ impl Render for WhereJnanaLooks {
         let projects = Self::switch_card(
             "where-project-folders",
             "Project folders",
-            format!(".env, docker-compose.yml, database.yml in {dirs} · found {}", count("projects")),
+            format!(".env files, .envrc, compose files and database.yml in {dirs} · found {}", count("projects")),
             d.is_project_folders(),
             |d, on, cx| d.set_project_folders(on, cx),
             &theme,
