@@ -1,7 +1,11 @@
 //! Phase 15c: what a merge does to the window. The merged-away copy's
 //! query, file, table and terminal tabs move to the kept
-//! connection in place (order and the front tab kept); its pins, script
-//! folders and remembered tabs follow; Undo moves them back.
+//! connection in place (order and the front tab kept); its panels, pins,
+//! script folders and remembered tabs follow, a tab open on both (and not
+//! used since it was restored) stays once; Undo moves them back.
+//!
+//! Not here: the merge itself (`jnana_connections`), records read from
+//! session.txt after a merge (`restore.rs`).
 
 use std::path::PathBuf;
 
@@ -11,6 +15,9 @@ use jnana_query::QueryTab;
 use uuid::Uuid;
 
 use super::Workspace;
+use super::reopen_ui::Closed;
+use super::restore_ui::{is_production, reopens_tabs};
+use crate::restore::{Remembered, SavedPanels};
 
 /// What one merge moved, kept until Undo or quit.
 pub(crate) struct MovedOpen {
@@ -26,6 +33,12 @@ pub(crate) struct MovedOpen {
     remembered: crate::restore::RememberedMove,
     /// Whether the merged-away copy had a connection tab.
     had_tab: bool,
+    /// Tabs closed as open twice, each with the connection it was on.
+    duplicates: Vec<(Uuid, Entity<QueryTab>)>,
+    /// The panels of the merged-away copy and of the kept one, before.
+    panels: (Option<SavedPanels>, Option<SavedPanels>),
+    /// The merged-away copy's closed tabs (⌘⇧T).
+    closed: Vec<Closed>,
 }
 
 impl Workspace {
@@ -35,13 +48,65 @@ impl Workspace {
         self.conns.get(id).map_or(0, |c| c.queries.len() + c.scratch.iter().filter(|s| !s.read(cx).sql(cx).trim().is_empty()).count())
     }
 
+    /// No tab twice: a table or file open on both connections closes on one,
+    /// where it was restored and not used since (nothing typed or run there
+    /// can be lost): the one not last in front where either would do.
+    fn close_open_twice(&mut self, dropped: Uuid, kept: Uuid, was_front: bool, cx: &gpui_kit::App) -> Vec<(Uuid, Entity<QueryTab>)> {
+        let strip = |ws: &Self, id| ws.conns.get(id).map(|c| c.queries.clone()).unwrap_or_default();
+        let same = |a: &Entity<QueryTab>, b: &Entity<QueryTab>| {
+            let (a, b) = (a.read(cx), b.read(cx));
+            match (a.table_target(), b.table_target()) {
+                (Some(a), Some(b)) => a == b,
+                (None, None) => a.file_path().is_some() && a.file_path() == b.file_path(),
+                _ => false,
+            }
+        };
+        let mut closed = Vec::new();
+        for theirs in strip(self, dropped) {
+            let Some(ours) = strip(self, kept).into_iter().find(|ours| same(ours, &theirs)) else { continue };
+            let (theirs, ours) = ((dropped, theirs), (kept, ours));
+            let order = if was_front { [ours, theirs] } else { [theirs, ours] };
+            if let Some((connection, tab)) = order.into_iter().find(|(_, tab)| tab.read(cx).is_held()) {
+                self.conns.remove_query(&tab);
+                closed.push((connection, tab));
+            }
+        }
+        closed
+    }
+
+    /// Opens what was remembered of `id` in its open connection tab, leaving
+    /// what is in front where it is.
+    fn restore_beside(&mut self, id: Uuid, entry: &Remembered, window: &mut Window, cx: &mut Context<Self>) {
+        let active = self.conns.active_id();
+        let query = self.conns.get(id).and_then(|c| c.front_query().cloned());
+        let other = self.conns.get(id).and_then(|c| c.other_front);
+        self.restore_connection(&entry.saved, None, entry.ended, true, window, cx);
+        if let Some(other) = other {
+            self.conns.set_other_front(id, other);
+        } else if let Some(query) = query {
+            self.conns.show_query(&query);
+        }
+        if let Some(active) = active {
+            self.conns.activate(active);
+        }
+    }
+
     /// `dropped` was merged into `kept`: its tabs join `kept`'s.
     pub(super) fn on_merged(&mut self, kept: Uuid, dropped: Uuid, window: &mut Window, cx: &mut Context<Self>) {
         let store = ProfileStore::global(cx);
-        let dropped_name = store.read(cx).undo_for(kept).map(|u| u.dropped.display_name()).unwrap_or_default();
+        // This pair's own record: three copies make two merges before
+        // either is heard of.
+        let dropped_name = store.read(cx).undo_of_pair(kept, dropped).map(|u| u.dropped.display_name()).unwrap_or_default();
         // The merged-away copy's tabs land on a read-only connection they
         // weren't on: each says so once.
-        let turns_read_only = store.read(cx).profile(kept).is_some_and(|p| p.read_only) && store.read(cx).undo_for(kept).is_some_and(|u| !u.dropped.read_only);
+        let turns_read_only = store.read(cx).profile(kept).is_some_and(|p| p.read_only) && store.read(cx).undo_of_pair(kept, dropped).is_some_and(|u| !u.dropped.read_only);
+        // As things stood, before anything moves.
+        let was_front = self.conns.active_id() == Some(dropped);
+        let had_kept = self.conns.position(kept).is_some();
+        let kept_was_held = self.held.contains(&kept);
+        let dropped_held = self.held.remove(&dropped);
+        let panels = (self.panels_to_keep(dropped, cx), self.panels_to_keep(kept, cx));
+        let duplicates = self.close_open_twice(dropped, kept, was_front, cx);
         // Its bar's order, kept after the kept connection's own tabs.
         let dropped_order: Vec<gpui_kit::EntityId> = self.bar_tabs(dropped).iter().map(|t| t.entity_id()).collect();
         // Query, file and table tabs, in place.
@@ -95,15 +160,60 @@ impl Workspace {
         let folders = jnana_scripts::Scripts::try_global(cx)
             .map(|s| s.update(cx, |s, cx| s.merge_folders(dropped, kept, cx)))
             .unwrap_or_default();
+        // What the kept one had closed opens now that the merge opened it.
+        let own = (had_tab && !had_kept && reopens_tabs(cx))
+            .then(|| self.remembered.iter().position(|r| r.saved.id == kept))
+            .flatten()
+            .map(|ix| self.remembered.remove(ix));
         let remembered = crate::restore::merge_remembered(&mut self.remembered, dropped, kept);
-        // The tabs keep working: when the merged-away copy was open, the
-        // kept one opens in its place.
+        if let Some(entry) = own {
+            self.restore_beside(kept, &entry, window, cx);
+        }
+        // Panels, what is waiting to connect, and ⌘⇧T follow.
+        let (theirs, ours) = panels;
+        self.panel_states.remove(&dropped);
+        if let Some(theirs) = theirs
+            && (was_front || ours.is_none())
+        {
+            self.panel_states.insert(kept, theirs);
+        }
+        if self.panels_of == Some(dropped) {
+            self.panels_of = Some(kept);
+        }
+        if self.fresh_panels.remove(&dropped) && was_front {
+            self.fresh_panels.insert(kept);
+        }
+        if self.restored.contains(&dropped) {
+            self.restored.retain(|r| *r != dropped && *r != kept);
+            self.restored.push(kept);
+        }
+        if let Some(table) = self.last_table_tab.remove(&dropped)
+            && (was_front || !self.last_table_tab.contains_key(&kept))
+        {
+            self.last_table_tab.insert(kept, table);
+        }
+        let mut closed = Vec::new();
+        for (connection, tab) in self.closed_tabs.iter_mut() {
+            if *connection == dropped {
+                *connection = kept;
+                closed.push(tab.clone());
+            }
+        }
+        let waits = is_production(kept, cx) || jnana_connections::password_prompt::needs_password(kept, cx);
+        if had_tab && ((was_front && !waits) || (had_kept && !kept_was_held)) {
+            self.release_held(kept, cx);
+        } else if dropped_held {
+            self.held.insert(kept);
+        }
+        // The tabs keep working: when the merged-away copy was open, or was
+        // in front and meant to connect, the kept one opens in its place.
         let registry = ConnectionRegistry::global(cx);
         let was_open = matches!(registry.read(cx).status(dropped), ConnStatus::Connected | ConnStatus::Connecting);
-        if had_tab && was_open && !matches!(registry.read(cx).status(kept), ConnStatus::Connected | ConnStatus::Connecting) {
+        let wanted = was_open || (was_front && !dropped_held && !waits && matches!(registry.read(cx).status(kept), ConnStatus::Idle));
+        if had_tab && wanted && !matches!(registry.read(cx).status(kept), ConnStatus::Connected | ConnStatus::Connecting) {
             registry.update(cx, |r, cx| r.connect(kept, cx));
         }
-        self.merged_open.insert(dropped, MovedOpen { kept, queries, scratch, terminals, folders, pins, remembered, had_tab });
+        self.merged_open.insert(dropped, MovedOpen { kept, queries, scratch, terminals, folders, pins, remembered, had_tab, duplicates, panels: (theirs, ours), closed });
         self.sync_scratch_titles(cx);
         self.sync_open_tables(cx);
         self.persist_session(cx);
@@ -116,7 +226,7 @@ impl Workspace {
         // QA D-B: the "Merged…" toast goes with its merge (deferred: its own
         // Undo may be what is running now).
         window.defer(cx, |window, cx| crate::merge::dismiss_toast(window, cx));
-        let Some(moved) = self.merged_open.remove(&dropped) else {
+        let Some(mut moved) = self.merged_open.remove(&dropped) else {
             cx.notify();
             return;
         };
@@ -167,6 +277,25 @@ impl Workspace {
         }
         jnana_query::pins::undo_move(&moved.pins, cx);
         crate::restore::unmerge_remembered(&mut self.remembered, &moved.remembered, kept);
+        for (connection, tab) in &moved.duplicates {
+            if self.conns.add_query(*connection, tab.clone()) {
+                self.place_in_bar(*connection, tab.entity_id());
+            }
+        }
+        if let Some(theirs) = moved.panels.0 {
+            self.panel_states.insert(dropped, theirs);
+        }
+        if let Some(ours) = moved.panels.1 {
+            self.panel_states.insert(kept, ours);
+        }
+        for (connection, tab) in self.closed_tabs.iter_mut() {
+            if *connection == kept
+                && let Some(ix) = moved.closed.iter().position(|c| c == tab)
+            {
+                moved.closed.remove(ix);
+                *connection = dropped;
+            }
+        }
         self.sync_scratch_titles(cx);
         self.sync_open_tables(cx);
         self.persist_session(cx);

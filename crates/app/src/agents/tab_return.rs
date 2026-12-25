@@ -389,8 +389,8 @@ async fn file(client: ClientId, tool: &str, args: &Value, t: &Target, cx: &mut A
         }
         (None, None) => return Ok(None),
     };
-    // A table's first query is queued now: the table tools wait for its
-    // rows themselves.
+    // A table's first query is queued now; the calls that go on to read or
+    // query wait for it below.
     cx.update(|cx| super::file_tools::note_agent_opened(tab.entity_id(), cx));
     cx.update(|cx| super::claim_file(client, &tab, cx))?;
     let handle = cx.update(|cx| {
@@ -419,5 +419,10 @@ async fn file(client: ClientId, tool: &str, args: &Value, t: &Target, cx: &mut A
         .hint("table_read, then call again")
         .with(json!({ "tab_state": state })))
     });
+    // Never refused as busy for the query that reopening started.
+    let answer = match answer {
+        None if matches!(tool, "table_query" | "table_read") => super::table_tools::first_query(client, &tab, args, t, cx).await,
+        answer => answer,
+    };
     Ok(Some(Back { args: with, answer, note: Some(("reopened", note)) }))
 }

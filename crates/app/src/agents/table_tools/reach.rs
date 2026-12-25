@@ -7,7 +7,7 @@
 use std::time::{Duration, Instant};
 
 use gpui_kit::{App, AppContext as _, AsyncApp, Entity};
-use jnana_query::QueryTab;
+use jnana_query::{LoadProblemKind, QueryTab};
 use serde_json::{Value, json};
 
 use super::super::errors::{AgentError, Code, bad_args, busy, err, window_gone};
@@ -105,6 +105,44 @@ pub(super) async fn wait_run(tab: &Entity<QueryTab>, cx: &mut AsyncApp) {
             break;
         }
     }
+}
+
+/// Waits for the query a table tab started by being opened again for this
+/// call (`tab_return`), so the call doesn't find it in its own way: at most
+/// the call's `wait_ms` (else [`QUERY_WAIT`]); past it the call answers as it
+/// would have. `Some`: the call's answer, when the user took that query back
+/// (Esc) or something stopped the call meanwhile. A closed tab is left to
+/// the call, which says so.
+pub(in crate::agents) async fn first_query(client: ClientId, tab: &Entity<QueryTab>, args: &Value, t: &Target, cx: &mut AsyncApp) -> Option<Res> {
+    let wait = args.get("wait_ms").and_then(Value::as_u64).map_or(QUERY_WAIT, Duration::from_millis);
+    let ticket = cx.update(|cx| super::super::halt::ticket(client, args, &[], Some(tab), cx));
+    let begun = Instant::now();
+    let mut started = false;
+    let stopped = loop {
+        if let Some(why) = cx.update(|cx| ticket.stopped(t, cx)) {
+            break Some(why);
+        }
+        let running = cx.update(|cx| on_the_way(tab, cx));
+        started |= running;
+        // It starts a frame after the tab opens.
+        if (!running && (started || begun.elapsed() > Duration::from_millis(800))) || begun.elapsed() >= wait {
+            break None;
+        }
+        sleep(cx, POLL).await;
+    };
+    let open = cx.update(|cx| t.startup.read(cx).workspace().is_some_and(|ws| ws.read(cx).shared_files(cx).contains(tab)));
+    if !open {
+        return None;
+    }
+    // Ended with no rows and nothing wrong said, or cancelled: the user's.
+    let taken_back = started
+        && cx.update(|cx| {
+            let f = tab.read(cx);
+            !on_the_way(tab, cx) && !f.results_controls().read(cx).agent_ready() && f.load_problem().is_none_or(|p| p.kind == LoadProblemKind::Cancelled)
+        });
+    let why = stopped.or(taken_back.then_some("the user cancelled the query the reopened table started"))?;
+    let tab_state = cx.update(|cx| super::state::state_json(client, tab, cx));
+    Some(Ok(json!({ "status": "not_run", "message": format!("Nothing of this call was run: {why}."), "tab_state": tab_state })))
 }
 
 /// The not_connected answer when the tab's rows aren't loaded and can't be

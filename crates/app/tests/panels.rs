@@ -457,6 +457,49 @@ fn a_closed_file_and_table_are_opened_again(cx: &mut TestAppContext) {
     assert!(ui.front(cx).read_with(cx, |t, _| t.is_table_tab()), "{out}");
 }
 
+/// The tab opened again for a `table_query` starts its own query first: the
+/// call waits for it and then runs, and is not refused as busy. Cancelled by
+/// the user instead, nothing of the call runs.
+#[gpui_kit::test]
+fn a_reopened_tables_own_query_is_waited_for(cx: &mut TestAppContext) {
+    const COLUMNS: &[(&str, &str)] = &[("id", "int4")];
+    const DATA: &[&[Option<&str>]] = &[&[Some("1")]];
+    let ui = boot(cx);
+    agent(&ui, cx);
+    let table = open_loaded_table(&ui, cx);
+    let mut file = table.entity_id().as_u64();
+    pause(cx);
+    answer(&ui, cx, "list_tabs", json!({}));
+    for cancel in [false, true] {
+        ui.press(cx, "secondary-w");
+        pause(cx);
+        let task = call(&ui, cx, "table_query", json!({ "file": file, "reason": "Look" }));
+        let reopened = |cx: &mut TestAppContext| ui.tabs(cx).into_iter().find(|t| t.read_with(cx, |t, _| t.is_table_tab() && t.is_waiting_for_connection()));
+        pump(&ui, cx, |cx| reopened(cx).is_some());
+        let tab = reopened(cx).expect("the reopened tab, its first query on the way");
+        file = tab.entity_id().as_u64();
+        let loading = tab.clone();
+        ui.act(cx, |window, cx| {
+            loading.update(cx, |t, cx| {
+                if cancel {
+                    t.cancel(cx);
+                } else {
+                    t.simulate(Rc::new(|script: &str, _, _| Some(Gated::Ran(rows(0, script, COLUMNS, DATA, false)))));
+                    t.replay_table_run(Engine::Postgres, rows(0, "SELECT * FROM public.orders", COLUMNS, DATA, false), window, cx);
+                }
+            });
+        });
+        let out = wait_for(&ui, cx, task);
+        assert!(out["reopened"].is_object(), "{out}");
+        assert_ne!(out["code"], "busy", "{out}");
+        if cancel {
+            assert_eq!(out["status"], "not_run", "{out}");
+        } else {
+            assert_eq!(out["shown"], 1, "{out}");
+        }
+    }
+}
+
 /// Closed while the call ran: the user took it back.
 #[gpui_kit::test]
 fn a_file_closed_during_the_call_is_not_opened_again(cx: &mut TestAppContext) {

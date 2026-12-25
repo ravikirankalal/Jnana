@@ -639,7 +639,14 @@ impl Workspace {
                 }
                 this.check_applied(cx);
                 let known: HashSet<Uuid> = profiles.read(cx).profiles().iter().map(|p| p.id).collect();
-                let removed = this.conns.retain(|id| known.contains(&id));
+                // A merged-away copy is not a deleted one: its tabs wait for
+                // `Merged`, which may be announced after this (the pass at
+                // start runs in the same update as the list's load).
+                let merged_away = |id: Uuid| {
+                    let to = profiles.read(cx).resolve(id);
+                    to != id && known.contains(&to)
+                };
+                let removed = this.conns.retain(|id| known.contains(&id) || merged_away(id));
                 // A renamed connection's scratch tab follows its name.
                 this.sync_scratch_titles(cx);
                 // A deleted profile's settings (and credentials) go too.

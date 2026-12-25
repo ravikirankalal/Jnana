@@ -37,7 +37,7 @@ use super::tools::Res;
 use super::{ClientId, Target};
 
 pub(super) use end::wait_end;
-pub(super) use reach::run_note;
+pub(super) use reach::{first_query, run_note};
 pub(super) use state::{listed_transaction, state_json};
 pub(super) use stops::stop;
 pub use stops::user_stop;

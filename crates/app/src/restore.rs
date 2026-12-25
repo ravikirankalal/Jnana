@@ -212,6 +212,41 @@ pub struct RememberedMove {
     pub appended: Option<usize>,
 }
 
+/// Whether two records are of one tab: a table has one tab per connection,
+/// whatever its filters.
+pub(crate) fn same_tab(a: &SavedTab, b: &SavedTab) -> bool {
+    match (a, b) {
+        (SavedTab::Table { schema, name, .. }, SavedTab::Table { schema: s, name: n, .. }) => schema == s && name == n,
+        (SavedTab::Terminal { id, .. }, SavedTab::Terminal { id: other, .. }) => id == other,
+        _ => a == b,
+    }
+}
+
+/// Adds `more`'s tabs to `tabs`, no tab twice. `more_wins`: `more` is of the
+/// connection last in front, so its front tab and its record of a shared tab
+/// stand. Returns the front tab's place in `tabs`.
+pub(crate) fn join_tabs(tabs: &mut Vec<SavedTab>, front: Option<usize>, more: Vec<SavedTab>, more_front: Option<usize>, more_wins: bool) -> Option<usize> {
+    let mut theirs = None;
+    for (ix, tab) in more.into_iter().enumerate() {
+        let at = match tabs.iter().position(|t| same_tab(t, &tab)) {
+            Some(at) => {
+                if more_wins {
+                    tabs[at] = tab;
+                }
+                at
+            }
+            None => {
+                tabs.push(tab);
+                tabs.len() - 1
+            }
+        };
+        if more_front == Some(ix) {
+            theirs = Some(at);
+        }
+    }
+    if more_wins { theirs.or(front) } else { front.or(theirs) }
+}
+
 /// QA D3: a merge of `dropped` into `kept` brings the dropped copy's
 /// remembered tabs to the kept one: into its entry when it has one (so
 /// opening it brings back both), else the entry is renamed.
@@ -220,7 +255,7 @@ pub fn merge_remembered(list: &mut Vec<Remembered>, dropped: Uuid, kept: Uuid) -
     let entry = list[ix].clone();
     match list.iter().position(|r| r.saved.id == kept) {
         Some(k) => {
-            let new: Vec<SavedTab> = entry.saved.tabs.iter().filter(|t| !list[k].saved.tabs.contains(t)).cloned().collect();
+            let new: Vec<SavedTab> = entry.saved.tabs.iter().filter(|t| !list[k].saved.tabs.iter().any(|o| same_tab(o, t))).cloned().collect();
             let appended = new.len();
             list[k].saved.tabs.extend(new);
             list.remove(ix);
@@ -409,44 +444,57 @@ impl SessionFile {
 
     /// Phase 15c: records saved before a merge find the kept connection.
     /// `resolve` maps a merged-away id to the one it was merged into (and
-    /// any other id to itself); two records that land on one id become one,
-    /// the first's tabs then the second's.
+    /// any other id to itself); two records that land on one id become one
+    /// with both sets of tabs, no tab twice. The front tab and the panels of
+    /// the connection last in front stand, else the kept one's.
     pub fn resolve_aliases(&mut self, resolve: impl Fn(Uuid) -> Uuid) {
-        let mut connections: Vec<SavedConnection> = Vec::new();
+        let last = self.session.front;
+        // Whether `new` stands over `had`, both now one connection.
+        let wins = |new: Uuid, had: Uuid| Some(new) == last || (Some(had) != last && resolve(new) == new);
+        let old_fronts = std::mem::take(&mut self.fronts);
+        // Each joined record, with the id it was read under and its front.
+        let mut connections: Vec<(SavedConnection, Uuid, Option<usize>)> = Vec::new();
         for mut c in std::mem::take(&mut self.session.connections) {
-            c.id = resolve(c.id);
-            match connections.iter_mut().find(|o| o.id == c.id) {
-                Some(o) => o.tabs.extend(c.tabs),
-                None => connections.push(c),
+            let was = c.id;
+            c.id = resolve(was);
+            let front = old_fronts.iter().find(|(id, _)| *id == was).map(|(_, ix)| *ix);
+            match connections.iter_mut().find(|o| o.0.id == c.id) {
+                Some(o) => {
+                    let more_wins = wins(was, o.1);
+                    o.2 = join_tabs(&mut o.0.tabs, o.2, c.tabs, front, more_wins);
+                    if more_wins {
+                        o.1 = was;
+                    }
+                }
+                None => connections.push((c, was, front)),
             }
         }
-        self.session.connections = connections;
-        self.session.front = self.session.front.map(&resolve);
-        let mut fronts: Vec<(Uuid, usize)> = Vec::new();
-        for (id, ix) in std::mem::take(&mut self.fronts) {
-            let id = resolve(id);
-            if !fronts.iter().any(|(o, _)| *o == id) {
-                fronts.push((id, ix));
+        self.fronts = connections.iter().filter_map(|(c, _, front)| Some((c.id, (*front)?))).collect();
+        self.session.connections = connections.into_iter().map(|(c, ..)| c).collect();
+        self.session.front = last.map(&resolve);
+        let mut panels: Vec<(Uuid, Uuid, SavedPanels)> = Vec::new();
+        for (was, saved) in std::mem::take(&mut self.panels) {
+            let id = resolve(was);
+            match panels.iter_mut().find(|o| o.0 == id) {
+                Some(o) if wins(was, o.1) => (o.1, o.2) = (was, saved),
+                Some(_) => {}
+                None => panels.push((id, was, saved)),
             }
         }
-        self.fronts = fronts;
-        let mut panels: Vec<(Uuid, SavedPanels)> = Vec::new();
-        for (id, saved) in std::mem::take(&mut self.panels) {
-            let id = resolve(id);
-            if !panels.iter().any(|(o, _)| *o == id) {
-                panels.push((id, saved));
-            }
-        }
-        self.panels = panels;
-        let mut remembered: Vec<Remembered> = Vec::new();
+        self.panels = panels.into_iter().map(|(id, _, saved)| (id, saved)).collect();
+        let mut remembered: Vec<(Remembered, Uuid)> = Vec::new();
         for mut r in std::mem::take(&mut self.remembered) {
-            r.saved.id = resolve(r.saved.id);
-            match remembered.iter_mut().find(|o| o.saved.id == r.saved.id) {
-                Some(o) => o.saved.tabs.extend(r.saved.tabs),
-                None => remembered.push(r),
+            let was = r.saved.id;
+            r.saved.id = resolve(was);
+            match remembered.iter_mut().find(|o| o.0.saved.id == r.saved.id) {
+                Some((o, had)) => {
+                    let more_wins = wins(was, *had);
+                    o.front = join_tabs(&mut o.saved.tabs, o.front, r.saved.tabs, r.front, more_wins);
+                }
+                None => remembered.push((r, was)),
             }
         }
-        self.remembered = remembered;
+        self.remembered = remembered.into_iter().map(|(r, _)| r).collect();
     }
 
     /// What is remembered once Jnana starts again: the connections it
@@ -467,10 +515,7 @@ impl SessionFile {
         // since) adds its tabs to it instead of being lost.
         for r in self.remembered {
             match out.iter_mut().find(|o| o.saved.id == r.saved.id) {
-                Some(o) => {
-                    let new: Vec<SavedTab> = r.saved.tabs.into_iter().filter(|t| !o.saved.tabs.contains(t)).collect();
-                    o.saved.tabs.extend(new);
-                }
+                Some(o) => o.front = join_tabs(&mut o.saved.tabs, o.front, r.saved.tabs, r.front, false),
                 None => out.push(r),
             }
         }
@@ -640,12 +685,33 @@ mod tests {
         file.session.connections.push(SavedConnection { id: kept, tabs: vec![SavedTab::Draft(PathBuf::from("a.sql"))] });
         file.session.connections.push(SavedConnection { id: dropped, tabs: vec![SavedTab::Draft(PathBuf::from("b.sql"))] });
         file.session.front = Some(dropped);
-        file.fronts = vec![(dropped, 1)];
+        file.fronts = vec![(dropped, 0)];
         file.resolve_aliases(|id| if id == dropped { kept } else { id });
         assert_eq!(file.session.connections.len(), 1);
         assert_eq!(file.session.connections[0].tabs.len(), 2);
         assert_eq!(file.session.front, Some(kept));
         assert_eq!(file.fronts, vec![(kept, 1)]);
+    }
+
+    /// Both copies had tabs: no tab twice, and the front tab of the one last
+    /// in front, whichever was read first.
+    #[test]
+    fn joined_tabs_are_not_doubled_and_the_last_front_one_stands() {
+        let (kept, dropped) = (Uuid::new_v4(), Uuid::new_v4());
+        let file_tab = |path: &str| SavedTab::File(PathBuf::from(path));
+        let orders = || SavedTab::Table { schema: "public".into(), name: "orders".into(), state: None };
+        for front in [kept, dropped] {
+            let mut file = SessionFile::default();
+            file.session.connections.push(SavedConnection { id: dropped, tabs: vec![orders(), file_tab("b.sql")] });
+            file.session.connections.push(SavedConnection { id: kept, tabs: vec![file_tab("a.sql"), orders()] });
+            file.session.front = Some(front);
+            file.fronts = vec![(dropped, 1), (kept, 0)];
+            file.resolve_aliases(|id| if id == dropped { kept } else { id });
+            let tabs = &file.session.connections[0].tabs;
+            assert_eq!(*tabs, vec![orders(), file_tab("b.sql"), file_tab("a.sql")]);
+            let at = file.fronts[0].1;
+            assert_eq!(tabs[at], file_tab(if front == kept { "a.sql" } else { "b.sql" }));
+        }
     }
 
     /// QA D3: two stanzas for the kept id, or a remembered one beside an

@@ -349,7 +349,9 @@ impl ConnectionRegistry {
         if let Some(active) = self.active
             && self.profile(active).is_none()
         {
-            self.active = self.profiles.first().map(|p| p.id);
+            // Merged away: the kept copy takes its place.
+            let kept = store.read(cx).resolve(active);
+            self.active = self.profile(kept).or_else(|| self.profiles.first()).map(|p| p.id);
             cx.emit(RegistryEvent::ActiveChanged(self.active));
         }
         cx.notify();
