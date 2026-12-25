@@ -1031,6 +1031,8 @@ fn escape_closes_the_dialog(cx: &mut TestAppContext) {
 
 #[gpui_kit::test]
 fn a_successful_connect_saves_under_the_suggested_name(cx: &mut TestAppContext) {
+    // The saved connection opens its session on the database runtime's threads.
+    cx.executor().allow_parking();
     let (window, view) = open(cx, Mode::New);
     type_in(cx, window, &view, |d| &d.inputs.host, "db.internal");
     type_in(cx, window, &view, |d| &d.inputs.database, "shop");

@@ -774,7 +774,7 @@ mod tests {
         shows(cx, "Couldn’t connect: no answer from db.local:5432", "Check again");
 
         cx.update(|cx| ConnectionRegistry::global(cx).update(cx, |c, cx| c.simulate_session(id, cx)));
-        shows(cx, "db.local, open now", "Go to tab");
+        shows(cx, "db.local/postgres, open now", "Go to tab");
     }
 
     /// What is typed into the find field is masked as soon as it could hold

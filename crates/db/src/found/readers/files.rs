@@ -703,6 +703,7 @@ impl Service {
 
 /// The database services of a compose file: image, published ports and
 /// environment, read the way `docker ps` output is (see `discover`).
+#[cfg(test)]
 pub(crate) fn compose_parse(text: &str, label: &str) -> Vec<Hit> {
     compose_services(text).iter().flat_map(|s| service_hits(s, label)).collect()
 }

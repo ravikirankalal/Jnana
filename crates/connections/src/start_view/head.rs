@@ -3,7 +3,7 @@
 //! Not here: the scan's line, progress and places (`scan_log.rs`).
 
 use gpui_kit::component::label::Label;
-use gpui_kit::{AnyElement, FontWeight, InteractiveElement as _, IntoElement, Styled as _, rems};
+use gpui_kit::{AnyElement, FontWeight, IntoElement, Styled as _, rems};
 
 /// The page's name.
 pub(super) fn title() -> AnyElement {
