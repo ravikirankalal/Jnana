@@ -431,10 +431,12 @@ fn the_launch_pass_toast_names_the_merge_and_its_undo_splits_it_back(cx: &mut Te
 #[gpui_kit::test]
 fn the_start_view_notice_compares_hides_and_is_back_after_a_restart(cx: &mut TestAppContext) {
     let ui = boot(cx);
-    let kept = profile().id;
-    // A copy that differs in safety: the pass asks instead of merging.
-    let twin = save_twin(cx, "Shop read only", |p| p.read_only = !profile().read_only);
-    ui.disconnect(cx, kept);
+    let open = profile().id;
+    // A copy that differs in safety: the pass asks instead of merging. On a
+    // database no other test uses: a copy another test saves at the same
+    // moment, with no difference, would be merged with it.
+    let (kept, twin) = own_pair(cx, "Shop read only", |p| p.read_only = !p.read_only);
+    ui.disconnect(cx, open);
     ui.act(cx, |_, cx| ProfileStore::global(cx).update(cx, |s, cx| s.run_pass(cx)));
     assert!(saved(cx, twin).is_some(), "not merged: it asks");
     ui.look(cx, |w, _| assert!(shown(w, "start-twin-notice"), "the start view says so"));
@@ -461,11 +463,12 @@ fn the_start_view_notice_compares_hides_and_is_back_after_a_restart(cx: &mut Tes
     let ui2 = Ui { window, workspace };
     // The headless suite keeps no session file, so nothing comes back at
     // this launch; disconnect only if the connection is open after all.
-    if ui2.workspace.read_with(cx, |ws, _| ws.open_connections().contains(&kept)) {
-        ui2.disconnect(cx, kept);
+    if ui2.workspace.read_with(cx, |ws, _| ws.open_connections().contains(&open)) {
+        ui2.disconnect(cx, open);
     }
     ui2.act(cx, |_, cx| ProfileStore::global(cx).update(cx, |s, cx| s.run_pass(cx)));
     ui2.look(cx, |w, _| assert!(shown(w, "start-twin-notice"), "the notice is back after a restart"));
 
     clean_up(cx, twin);
+    cx.update(|cx| ProfileStore::global(cx).update(cx, |s, cx| s.delete(kept, cx)));
 }

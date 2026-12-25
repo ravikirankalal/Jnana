@@ -65,7 +65,9 @@ fn open_two(ui: &Ui, cx: &mut TestAppContext) {
         p.name = TWO_NAME.into();
         p.host = "127.0.0.1".into();
         p.port = 1;
-        p.database = "shop".into();
+        // Its own database: the merge tests share the saved list, and a copy
+        // of theirs would be merged.
+        p.database = "shop_two".into();
         jnana_connections::ProfileStore::global(cx).update(cx, |s, cx| s.save(p, cx));
     });
     open(ui, cx, TWO);
