@@ -13,7 +13,7 @@ use std::time::Duration;
 
 use gpui_kit::component::{
     ActiveTheme as _, Disableable as _, Sizable as _, WindowExt as _,
-    button::Button,
+    button::{Button, ButtonVariant},
     form::{Field, Form},
     h_flex,
     input::{Input, InputEvent, InputState},
@@ -28,7 +28,7 @@ use jnana_connections::{ProfileEvent, ProfileStore, StatementLog};
 use jnana_db::history::HistoryLimits;
 use jnana_db::{History, fmt};
 use jnana_ui::AppPrefs;
-use jnana_ui::system::{DialogWords, Question as _, YesOrNo};
+use jnana_ui::system::DialogWords;
 use uuid::Uuid;
 
 /// A pause in typing after which a changed limit applies.
@@ -204,11 +204,16 @@ impl HistoryPane {
         window.open_alert_dialog(cx, move |dialog, _, _| {
             let pane = pane.clone();
             dialog
+                .confirm()
                 .title(DialogWords::new("clear-history-title", title.clone()))
                 .description(DialogWords::new("clear-history-text", description.clone()))
-                .question(YesOrNo::new("Clear history").dangerous().on_yes(move |_, _, cx| {
+                .ok_text("Clear history")
+                .ok_variant(ButtonVariant::Danger)
+                .cancel_text("Cancel")
+                .on_ok(move |_, _, cx| {
                     _ = pane.update(cx, |pane, cx| pane.clear(scope, cx));
-                }))
+                    true
+                })
         });
     }
 

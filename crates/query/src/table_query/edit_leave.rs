@@ -12,7 +12,7 @@ use gpui_kit::component::button::{Button, ButtonVariants as _};
 use gpui_kit::component::dialog::DialogFooter;
 use gpui_kit::component::{WindowExt as _, v_flex};
 use gpui_kit::{App, InteractiveElement as _, ParentElement as _, Role, SharedString, StatefulInteractiveElement as _, Styled as _, Window, div, rems};
-use jnana_ui::system::{ChangeCounts, DialogWords, Question as _};
+use jnana_ui::system::{ChangeCounts, DialogWords};
 
 /// An answer beside Keep editing, which every question offers.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -76,7 +76,7 @@ pub(super) fn open(question: Question, on_choice: impl Fn(Choice, &mut Window, &
                     .text_sm()
                     .children(counts.map(|(e, i, d)| div().child(ChangeCounts::new("leave-counts", e, i, d)))),
             )
-            .question(footer)
+            .footer(footer)
     });
 }
 
@@ -96,7 +96,7 @@ pub(super) fn open_run_again(on_run: impl Fn(&mut Window, &mut App) + 'static, w
             .close_button(false)
             .title(DialogWords::new("again-title", title.clone()))
             .child(v_flex().id("again-words").test_support().role(Role::Group).aria_label(body.clone()).text_sm().child(body.clone()))
-            .question(
+            .footer(
                 DialogFooter::new()
                     .child(Button::new("again-cancel").outline().label("Cancel").on_click(|_, window, cx| window.close_dialog(cx)))
                     .child(Button::new("again-run").danger().label("Run again").on_click(move |_, window, cx| {

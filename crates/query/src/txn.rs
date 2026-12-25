@@ -34,7 +34,7 @@ use gpui_kit::{
     ParentElement as _, StatefulInteractiveElement as _,
     Role, SharedString, Styled as _, Subscription, Task, Window, div, rems,
 };
-use jnana_ui::system::{DialogWords, Question as _};
+use jnana_ui::system::DialogWords;
 use jnana_connections::{ConnectionRegistry, ProfileEvent, ProfileStore, RegistryEvent, SessionKey, TxnEnding};
 use jnana_db::{ConnectionProfile, Engine, RollbackCause, TxnError, TxnId, TxnInfo};
 
@@ -947,7 +947,7 @@ pub fn guard(
                         .child(body)
                 }),
             )
-            .question(
+            .footer(
                 DialogFooter::new()
                     .w_full()
                     .child(
@@ -1107,7 +1107,7 @@ pub fn confirm_implicit_commit_or_cancel(
                         .child(body.clone()),
                 ),
             )
-            .question(
+            .footer(
                 DialogFooter::new()
                     .child(
                         Button::new("implicit-commit-cancel")

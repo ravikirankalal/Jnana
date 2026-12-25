@@ -350,9 +350,7 @@ Sidebar workspace + document tabs (a "document workspace" shell).
 4. **Fast is a feature** — rows stream in, the UI thread never waits on the
    network, only visible rows render, a cut-off fetch tells the server to stop.
 5. **Keyboard first, pointer friendly** — every command is an Action with a
-   binding, shown in menus/tooltips. In a dialog, Enter and Space press the
-   focused button, Esc cancels, and Enter anywhere else never answers a
-   question with yes (`jnana_ui::system::Answers`, `Question`, `YesOrNo`).
+   binding, shown in menus/tooltips.
 6. **Native, not web** — default cursor on buttons, real menus, resizable
    panes, no hover-only actions.
 

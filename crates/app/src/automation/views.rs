@@ -10,7 +10,7 @@ use jnana_ui::AppPrefs;
 use serde_json::{Value, json};
 
 use super::Target;
-use super::tools::{Res, in_window, keystroke, parse_keys, required, resolve_connection, sleep, str_arg, workspace};
+use super::tools::{Res, in_window, parse_keys, required, resolve_connection, sleep, str_arg, workspace};
 use super::ui;
 use crate::Workspace;
 use crate::palette::Scope;
@@ -196,7 +196,7 @@ async fn press_keys(keys: &str, t: &Target, cx: &mut AsyncApp) -> Result<(), Str
     let keys = parse_keys(keys)?;
     in_window(t, cx, |window, cx| {
         for k in keys {
-            keystroke(window, k, cx);
+            window.dispatch_keystroke(k, cx);
         }
     })?;
     sleep(cx, Duration::from_millis(30)).await;

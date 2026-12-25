@@ -17,7 +17,7 @@ use gpui_kit::{
 };
 use uuid::Uuid;
 
-use jnana_ui::system::{Answers, DialogWords, Question as _, YesOrNo};
+use jnana_ui::system::DialogWords;
 
 use crate::dialog::pickers::GroupsDelegate;
 use crate::profiles::{ProfileStore, group_label, normalize_group};
@@ -119,7 +119,7 @@ fn open(ask: Ask, window: &mut Window, cx: &mut App) {
             })
             .title(title.clone())
             .child(view.clone())
-            .footer(Answers::new(
+            .footer(
                 h_flex()
                     .w_full()
                     .justify_end()
@@ -128,7 +128,7 @@ fn open(ask: Ask, window: &mut Window, cx: &mut App) {
                     .child(Button::new("group-prompt-ok").primary().label(ok).on_click(move |_, window, cx| {
                         ok_view.update(cx, |this, cx| this.done(window, cx));
                     })),
-            ))
+            )
     });
 }
 
@@ -165,6 +165,7 @@ pub fn confirm_delete_group(path: String, window: &mut Window, cx: &mut App) {
         };
         let path = path.clone();
         dialog
+            .confirm()
             .title(DialogWords::new("delete-group-title", title.clone()))
             .description(
                 v_flex()
@@ -183,9 +184,13 @@ pub fn confirm_delete_group(path: String, window: &mut Window, cx: &mut App) {
                         .child(div().text_xs().text_color(muted).child(DialogWords::new("delete-group-note", "Their scripts and History stay.")))
                     }),
             )
-            .question(YesOrNo::new("Delete group").dangerous().on_yes(move |_, _, cx| {
+            .ok_text("Delete group")
+            .ok_variant(gpui_kit::component::button::ButtonVariant::Danger)
+            .cancel_text("Cancel")
+            .on_ok(move |_, _, cx| {
                 let with = read.get();
                 ProfileStore::global(cx).update(cx, |s, cx| s.delete_group(&path, with, cx));
-            }))
+                true
+            })
     });
 }

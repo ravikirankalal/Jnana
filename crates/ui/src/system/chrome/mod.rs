@@ -15,16 +15,13 @@
 //! (`EdgeJumps`, with its ticks made once in `EdgeTrack`); the bar over a
 //! grid being edited and the line under it
 //! while its transaction is open (`EditStrip`, `OpenLine`); a dialog's
-//! title and text as a screen reader reads them (`DialogWords`); how a
-//! dialog's buttons take Enter and Space, and the footer of a yes-or-no
-//! question (`Answers`, `Question`, `YesOrNo`); and the tables a table tab
-//! went through by foreign key, each a way back (`Trail`).
+//! title and text as a screen reader reads them (`DialogWords`); and the
+//! tables a table tab went through by foreign key, each a way back (`Trail`).
 //!
 //! Not here: what a bar or panel shows (`rows/`, `agent/`), or a mark drawn
 //! on a control (`marks/`).
 
 mod action_card;
-mod answers;
 mod band;
 mod bottom_line;
 mod chip;
@@ -50,8 +47,6 @@ mod tab_drop_mark;
 mod trail;
 
 pub use action_card::ActionCard;
-pub use answers::{Answers, Question, YesOrNo};
-pub(crate) use answers::bind_answer_keys;
 pub use band::Band;
 pub use bottom_line::{BottomLine, Paging};
 pub use chip::Chip;

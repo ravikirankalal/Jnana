@@ -47,7 +47,7 @@ use jnana_db::{
     SshTunnel, TabColor, TlsMode,
 };
 use jnana_ui::on_tokio;
-use jnana_ui::system::{Answers, DialogWords, Question as _, YesOrNo};
+use jnana_ui::system::DialogWords;
 use uuid::Uuid;
 
 use crate::{ConnectionRegistry, ProfileStore, StatementLog};
@@ -202,7 +202,7 @@ pub(crate) fn open_with(mode: Mode, entry: Entry, connect: bool, window: &mut Wi
             .bg(popover)
             .close_button(false)
             .title(render::header(&view, window, cx))
-            .footer(Answers::new(render::footer(&view, window, cx)))
+            .footer(render::footer(&view, window, cx))
             .on_ok(move |_, window, cx| {
                 ok.update(cx, |this, cx| this.confirm(window, cx));
                 false
@@ -2118,16 +2118,21 @@ impl ConnectionDialog {
                         .child(gpui_kit::div().pl(gpui_kit::rems(1.375)).text_xs().text_color(muted).child(DialogWords::new("delete-scratch-note", "You’ll still find it with / in the palette."))),
                 );
             dialog
+                .confirm()
                 .title(DialogWords::new("delete-connection-title", title.clone()))
                 .description(body)
-                .question(YesOrNo::new("Delete connection").dangerous().on_yes(move |_, window, cx| {
+                .ok_text("Delete connection")
+                .ok_variant(gpui_kit::component::button::ButtonVariant::Danger)
+                .cancel_text("Cancel")
+                .on_ok(move |_, window, cx| {
                     let keep_scratch = read.get();
                     ProfileStore::global(cx).update(cx, |s, cx| s.delete_by_user(id, keep_scratch, cx));
                     // The alert closes itself; the Edit dialog under it goes too.
                     if in_dialog {
                         window.defer(cx, |window, cx| window.close_dialog(cx));
                     }
-                }))
+                    true
+                })
         });
     }
 

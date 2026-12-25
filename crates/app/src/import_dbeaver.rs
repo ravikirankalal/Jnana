@@ -1247,7 +1247,7 @@ fn show(view: Entity<ImportDialog>, window: &mut Window, cx: &mut App) {
                     .child(div().text_sm().text_color(theme.muted_foreground).child(subtitle)),
             )
             .child(view.clone())
-            .footer(jnana_ui::system::Answers::new(footer))
+            .footer(footer)
     });
 }
 

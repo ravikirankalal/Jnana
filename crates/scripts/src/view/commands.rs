@@ -206,7 +206,7 @@ impl ScriptsView {
                             )
                         }),
                 )
-                .footer(jnana_ui::system::Answers::new(
+                .footer(
                     DialogFooter::new()
                         .child(Button::new("scripts-name-cancel").label("Cancel").on_click(|_, window, cx| window.close_dialog(cx)))
                         .child(Button::new("scripts-name-ok").primary().label(ok).on_click(move |_, window, cx| {
@@ -214,7 +214,7 @@ impl ScriptsView {
                                 window.close_dialog(cx);
                             }
                         })),
-                ))
+                )
         });
     }
 

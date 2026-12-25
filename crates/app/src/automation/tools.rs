@@ -7,7 +7,7 @@
 
 use std::time::{Duration, Instant};
 
-use gpui_kit::{App, AppContext as _, AsyncApp, Entity, KeyUpEvent, Keystroke, OperatingSystem, PlatformInput, Window};
+use gpui_kit::{App, AppContext as _, AsyncApp, Entity, Keystroke, OperatingSystem, Window};
 use jnana_connections::{ConnStatus, ConnectionRegistry, ProfileStore};
 use jnana_db::console::{SettingInfo, SettingValue};
 use jnana_db::{ConnectionProfile, Engine, Environment};
@@ -583,15 +583,6 @@ pub(super) fn parse_keys(keys: &str) -> Result<Vec<Keystroke>, String> {
     keys.into_iter().map(|k| Keystroke::parse_with_os(k, os).map_err(|e| format!("key {k}: {e}"))).collect()
 }
 
-/// A key as a keyboard sends it: down, then up (a focused button acts on the
-/// release, so a key that only goes down presses nothing). Returns whether
-/// the key down was handled.
-pub(super) fn keystroke(window: &mut Window, key: Keystroke, cx: &mut App) -> bool {
-    let handled = window.dispatch_keystroke(key.clone(), cx);
-    window.dispatch_event(PlatformInput::KeyUp(KeyUpEvent { keystroke: key }), cx);
-    handled
-}
-
 fn press(args: &Value, t: &Target, cx: &mut AsyncApp) -> Res {
     let keys = parse_keys(required(args, "keys")?)?;
     // Each key also reports where it landed: the focused key contexts and the
@@ -606,7 +597,7 @@ fn press(args: &Value, t: &Target, cx: &mut AsyncApp) -> Res {
                     .map(|b| format!("{} in {}", b.action().name(), b.predicate().map_or("any".to_string(), |p| p.to_string())))
                     .collect();
                 let contexts: Vec<String> = contexts.iter().map(|c| format!("{c:?}")).collect();
-                let handled = keystroke(window, k, cx);
+                let handled = window.dispatch_keystroke(k, cx);
                 (handled, json!({ "handled": handled, "contexts": contexts, "bindings": bindings }))
             })
             .collect::<Vec<_>>()
