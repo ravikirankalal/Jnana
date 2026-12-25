@@ -12,7 +12,7 @@ OUT=${1:-_site}
 rm -rf "$OUT"
 mkdir -p "$OUT/screenshots" "$OUT/brand" "$OUT/fonts"
 
-cp site/index.html site/styles.css "$OUT/"
+cp site/index.html site/styles.css site/sitemap.xml "$OUT/"
 # The page's own screenshots, taken from the real app at 2x (README keeps
 # docs/screenshots/showcase).
 cp site/screenshots/*.png "$OUT/screenshots/"
