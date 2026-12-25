@@ -56,6 +56,9 @@ pub enum LostStrip {
         /// The link dropped while `txn`'s COMMIT ran: it may or may not be
         /// committed (nothing is said to be undone).
         commit_unknown: bool,
+        /// A run went out since, on whichever connection took its place:
+        /// Jnana is no longer reconnecting for this tab.
+        run_since: bool,
     },
     /// Reconnecting failed: the server's words.
     Failed { name: String, message: String },
@@ -86,22 +89,24 @@ impl LostStrip {
                     ),
                 )
             }
-            LostStrip::Lost { name, at, txn: Some((id, writes, rows)), manual, reconnected, .. } => {
+            LostStrip::Lost { name, at, txn: Some((id, writes, rows)), manual, reconnected, run_since, .. } => {
                 let undone = format!(
                     "its {} ({}) {} undone",
                     messages::plural(*writes as u64, "write"),
                     messages::plural(*rows, "row"),
                     if *writes == 1 { "is" } else { "are" }
                 );
-                let then = if *reconnected {
-                    "Jnana reconnected; nothing has run since."
+                let then = if *run_since {
+                    ""
+                } else if *reconnected {
+                    " Jnana reconnected; nothing has run since."
                 } else if *manual {
-                    "Reconnect to continue."
+                    " Reconnect to continue."
                 } else {
-                    "Jnana is reconnecting."
+                    " Jnana is reconnecting."
                 };
                 let when = if *manual && !*reconnected { String::new() } else { format!(" at {at}") };
-                (format!("Transaction {id} was rolled back by the server."), format!("{name} lost its session{when}, so {undone}. {then}"))
+                (format!("Transaction {id} was rolled back by the server."), format!("{name} lost its session{when}, so {undone}.{then}"))
             }
             LostStrip::Lost { name, at, txn: None, manual: true, reconnected: false, production, .. } => {
                 let who = if *production { "Production".to_string() } else { name.clone() };
@@ -305,6 +310,7 @@ impl QueryTab {
                     reconnected: false,
                     // The session reports a COMMIT in flight as unknown.
                     commit_unknown: txn.is_some() && matches!(in_flight, Some(InFlight::Unknown { .. })),
+                    run_since: false,
                 });
                 // The statement in flight, if its run already reported it.
                 if let Some(f) = in_flight {
@@ -326,11 +332,15 @@ impl QueryTab {
                     m.session_lost = false;
                 }
                 match self.lost_strip.take() {
+                    // The tab has gone on already: only what was undone is
+                    // still news.
+                    Some(strip @ LostStrip::Lost { txn: Some(_), run_since: true, .. }) => self.lost_strip = Some(strip),
+                    Some(LostStrip::Lost { run_since: true, .. }) => {}
                     Some(LostStrip::Lost { name, at, txn, manual, production, commit_unknown, .. }) => {
                         // With nothing undone, the user's own Reconnect needs no strip.
                         if txn.is_some() || !manual {
                             self.lost_strip =
-                                Some(LostStrip::Lost { name, at, txn, manual, production, reconnected: true, commit_unknown });
+                                Some(LostStrip::Lost { name, at, txn, manual, production, reconnected: true, commit_unknown, run_since: false });
                         }
                     }
                     _ if refused_run => {}
@@ -342,6 +352,7 @@ impl QueryTab {
                         production,
                         reconnected: true,
                         commit_unknown: false,
+                        run_since: false,
                     }),
                 }
                 if let Some(f) = self.lost_in_flight.clone() {
@@ -415,6 +426,12 @@ impl QueryTab {
                 *reconnected = false;
                 *manual = false;
             }
+        } else if let Some(LostStrip::Lost { txn: Some(_), reconnected: false, manual: false, run_since: run_since @ false, .. }) = &mut self.lost_strip {
+            // Sent on another connection, with no word of a reconnect: what
+            // was undone stays until the run after this one.
+            *run_since = true;
+        } else if matches!(self.lost_strip, Some(LostStrip::Lost { manual: false, .. })) {
+            self.lost_strip = None;
         } else if matches!(self.lost_strip, Some(LostStrip::Lost { reconnected: true, .. } | LostStrip::Failed { .. })) {
             self.lost_strip = None;
         }
@@ -1316,11 +1333,18 @@ mod tests {
             production,
             reconnected,
             commit_unknown: false,
+            run_since: false,
         }
     }
 
     #[test]
     fn the_lost_strip_says_what_was_lost_and_what_jnana_did() {
+        let mut s = lost(Some((8, 1, 1)), false, false, false);
+        assert!(s.text().1.ends_with("so its 1 write (1 row) is undone. Jnana is reconnecting."), "{:?}", s.text());
+        if let LostStrip::Lost { run_since, .. } = &mut s {
+            *run_since = true;
+        }
+        assert!(s.text().1.ends_with("so its 1 write (1 row) is undone."), "a run went out since: {:?}", s.text());
         let s = lost(None, true, true, false);
         assert_eq!(
             s.text(),

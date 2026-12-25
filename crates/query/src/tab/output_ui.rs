@@ -425,10 +425,15 @@ impl QueryTab {
         )
     }
 
+    /// What a running statement with nothing to show yet waits for.
+    fn waiting_words(&self) -> &'static str {
+        if self.lock_wait { "Waiting for a lock held by another session." } else { "Waiting for the server…" }
+    }
+
     pub(super) fn render_results(&self, cx: &mut Context<Self>) -> impl IntoElement {
         let Some(output) = self.shown_output() else {
             if self.running.is_some() {
-                return loading_state("output-waiting", "Waiting for the server…").into_any_element();
+                return loading_state("output-waiting", self.waiting_words()).into_any_element();
             }
             return self.render_start_commands(cx).into_any_element();
         };
@@ -520,7 +525,7 @@ impl QueryTab {
                 "The statement failed. The server’s words are on its row in Activity.",
             )
             .into_any_element(),
-            OutputBody::Pending => loading_state("output-waiting", "Waiting for the server…").into_any_element(),
+            OutputBody::Pending => loading_state("output-waiting", self.waiting_words()).into_any_element(),
         }
     }
 

@@ -73,6 +73,9 @@ fn allowed_after_an_edit(cx: &mut TestAppContext, path: &str, always: bool) {
     ui.press(cx, "ctrl-`");
     let terminal = ui.workspace.read_with(cx, |ws, _| ws.front_terminal()).expect("a terminal in front");
     cx.update(|cx| jnana::agents::give_terminal_for_test(&terminal, cx));
+    // An agent whose writes ask.
+    let asking = jnana_db::AgentSession { name: AGENT.into(), read_only: false, ask_writes: true };
+    cx.update(|cx| terminal.update(cx, |t, cx| t.set_agent(asking, cx)));
     let open = json!({ "path": path, "text": "update accounts set status = 'x';", "connection": PROFILE_NAME, "reason": "Freeze" });
     let opened = answer(&ui, cx, "open_file", open);
     let file = ui.front(cx);
