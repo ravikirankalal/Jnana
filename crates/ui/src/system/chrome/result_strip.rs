@@ -16,7 +16,7 @@ use std::rc::Rc;
 use gpui_kit::base::TestSupportExt as _;
 use gpui_kit::component::tab::{Tab, TabBar};
 use gpui_kit::component::tooltip::Tooltip;
-use gpui_kit::component::{ActiveTheme as _, Sizable as _, h_flex};
+use gpui_kit::component::{ActiveTheme as _, Icon, Sizable as _, h_flex};
 use gpui_kit::{
     AnyElement, App, InteractiveElement as _, IntoElement, KeyDownEvent, ParentElement as _, RenderOnce, Role, ScrollHandle, SharedString, StatefulInteractiveElement as _, Styled as _, Window, div,
     prelude::FluentBuilder as _, rems,
@@ -256,12 +256,11 @@ impl RenderOnce for ResultStrip {
             .child(
                 Tab::new()
                     .aria_label(activity_words)
-                    .icon(AppIcon::Activity)
-                    .suffix(
+                    .child(
                         h_flex()
                             .gap_1p5()
                             .items_center()
-                            .pr_2()
+                            .child(Icon::new(AppIcon::Activity).small())
                             .child(div().text_sm().child("Activity"))
                             .children(new)
                             .children(state.map(|(kind, _)| StateMark::new(kind).tight())),
@@ -284,9 +283,10 @@ impl RenderOnce for ResultStrip {
             let tip = SharedString::from(words.clone());
             let number = item.number.map(|n| small(n.to_string()));
             let content = h_flex()
+                .id(SharedString::from(format!("{id}-tab-{ix}")))
+                .test_support()
                 .gap_1p5()
                 .items_center()
-                .px_2()
                 .children(item.agent.clone().map(|agent| AgentMark::new(SharedString::from(format!("{id}-agent-{ix}")), agent).xsmall()))
                 .children(number)
                 .child(div().max_w(rems(12.)).truncate().text_sm().child(item.name.clone()))
@@ -296,7 +296,9 @@ impl RenderOnce for ResultStrip {
             let scroll = scroll.clone();
             Tab::new()
                 .aria_label(words)
-                .suffix(content)
+                // In the label's place: as a suffix it stood behind the
+                // empty label's own padding.
+                .child(content)
                 .tooltip(move |window, cx| Tooltip::new(tip.clone()).build(window, cx))
                 // The list moves the focus itself; here the row follows it,
                 // and Left from the first result goes back to Activity.
@@ -405,6 +407,18 @@ mod tests {
             window.within("out-results").click(1usize, cx);
         });
         assert_eq!(*picked.borrow(), vec![2]);
+    }
+
+    /// A tab's content stands as far from its left edge as from its right.
+    #[gpui_kit::test]
+    fn no_tab_leads_with_a_space(cx: &mut TestAppContext) {
+        let window = harness::mount_sized(cx, 760., 100., move |_, _| strip(Rc::default()));
+        harness::look(cx, window, |window, _| {
+            let tab = window.find_by_label("Statement 3, 1 row, kept from 18:42, uncommitted edits").bounds();
+            let content = window.find("out-tab-1").bounds();
+            let (before, after) = (f32::from(content.left() - tab.left()), f32::from(tab.right() - content.right()));
+            assert!((before - after).abs() < 1. && before < 14., "{before} before, {after} after");
+        });
     }
 
     /// From Activity an arrow reaches the results, and Left from the first
