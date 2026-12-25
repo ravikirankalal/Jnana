@@ -403,6 +403,12 @@ fn ezconnect(t: &str) -> Result<ParsedConnection> {
             }
             None => p.user = creds.to_string(),
         }
+        // A URL whose "//" was forgotten ("postgres:kavi:secret@db"), or
+        // "user:password@db": what stands before the "@" is no user's name,
+        // and part of it is a password.
+        if p.user.contains([':', '@']) {
+            bail!(url::UNREADABLE);
+        }
     }
     if target.starts_with('(') {
         let mut d = descriptor(target)?;
@@ -732,8 +738,18 @@ mod tests {
         }
         let p = parse("kavi/s3/c@r@db:1521/FREEPDB1");
         assert_eq!(fields(&p), (Engine::Oracle, "db", 1521, "FREEPDB1", "kavi", "s3/c@r"));
-        let e = connection_string("postgres://db/shop?password=s3&cret").unwrap_err().to_string();
-        assert!(!e.contains("s3") && !e.contains("cret"), "{e}");
+        // Unreadable, and said without quoting any of it.
+        for s in [
+            "postgres://db/shop?password=s3&cret",
+            "postgres:kavi:s3cret@db:1521/shop",
+            "postgres:kavi:s3@cret@db:1521/shop",
+            "postgres:kavi:s3/cret@db:1521/shop",
+            "postgres:/kavi:s3cret@db:1521/shop",
+            "kavi:s3cret@db:1521/shop",
+        ] {
+            let e = connection_string(s).expect_err(s).to_string();
+            assert!(!e.contains("s3") && !e.contains("cret"), "{s}: {e}");
+        }
     }
 
     #[test]
