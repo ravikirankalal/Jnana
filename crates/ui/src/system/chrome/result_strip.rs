@@ -22,7 +22,7 @@ use gpui_kit::{
     prelude::FluentBuilder as _, rems,
 };
 
-use crate::system::{AgentMark, HiddenTabsChip, MarkKind, StateMark, StripSide, Tone, tabular_figures};
+use crate::system::{AgentMark, CountBadge, HiddenTabsChip, MarkKind, StateMark, StripSide, Tone, tabular_figures};
 use crate::AppIcon;
 
 type OnSelect = Rc<dyn Fn(usize, &mut Window, &mut App)>;
@@ -247,7 +247,7 @@ impl RenderOnce for ResultStrip {
 
         let count = self.items.len();
         let on_activity = self.on_select.clone();
-        let new = (self.unseen > 0).then(|| div().text_xs().text_color(Tone::Warning.fg(cx)).child(format!("{} new", self.unseen)));
+        let new = (self.unseen > 0).then(|| CountBadge::new(self.unseen).in_row().owned_by(&part("activity")));
         let activity = TabBar::new(part("activity"))
             .segmented()
             .small()
@@ -395,6 +395,7 @@ mod tests {
         harness::look(cx, window, |window, _| {
             assert_eq!(window.find("out-value").label(), Some("Statement 1, Open refunds, more than 500 rows, run by LedgerBot selected"));
             window.find_by_label("Activity, 4 statements, 2 new");
+            assert!(window.try_find("out-activity-count").is_some(), "the highlighted count");
             window.find_by_label("Statement 3, 1 row, kept from 18:42, uncommitted edits");
             assert!(window.try_find("out-after").is_some(), "six results are out of view");
             assert!(window.try_find("out-before").is_none());

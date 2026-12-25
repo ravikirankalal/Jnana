@@ -96,7 +96,7 @@ const COMPONENTS: &[(&str, &[&str])] = &[
     ),
     ("IconButton::in_rail", &["tone", "pressed", "selected", "disabled_because", "tooltip", "shortcut", "on_click", "named"]),
     ("IconButton::brand_in_rail", &["pressed", "selected", "disabled_because", "tooltip", "shortcut", "on_click", "named"]),
-    ("CountBadge::new", &[]),
+    ("CountBadge::new", &["in_row"]),
     ("RevealLabel::new", &["out", "strong", "hue"]),
     ("ColumnHeader::new", &["pin", "sort", "filter", "menu", "grouped", "revealed", "menu_open", "plain", "focus"]),
     ("DockedPanel::new", &["context", "focus", "on_close", "child"]),
