@@ -3,6 +3,11 @@
 //! the menus' words ("Close connection…"), the question and the window with
 //! no connection open.
 //!
+//! Closing a connection always remembers its tabs: they come back when it is
+//! opened again (only closing a tab forgets it). So the question names only
+//! what really is lost or stops, and with nothing of that kind there is no
+//! question, only a note.
+//!
 //! Design plan (the frontend-design process, inside Jnana's tokens):
 //! - Colour: none new. The ✕ is muted ink; danger stays on the question's
 //!   button.
@@ -23,7 +28,6 @@
 //! and `disconnect_ui`).
 
 use gpui_kit::component::button::{Button, ButtonVariants as _};
-use gpui_kit::component::checkbox::Checkbox;
 use gpui_kit::component::{ActiveTheme as _, Icon, Sizable as _, h_flex, v_flex};
 use gpui_kit::{AnyElement, App, InteractiveElement as _, IntoElement, ParentElement as _, SharedString, Styled as _, TestSupportExt as _, Window, div, rems};
 use jnana_db::{EngineMark, Environment};
@@ -36,14 +40,15 @@ pub const CLOSE_CONNECTION: Board = Board {
     id: "close-connection",
     phase: "33",
     title: "Close any connection",
-    note: "Every open connection has a ✕, the only one too. Close connection closes its tabs and asks only when something would be lost.",
+    note: "Every open connection has a ✕, the only one too. Its tabs come back when it is opened again; it asks only when something would be lost or stop.",
     entry_points: &[
-        EntryPoint { place: "✕ on an open row of the Connections panel", opens: "closes that connection (asks if something is at stake)", new: true },
+        EntryPoint { place: "✕ on an open row of the Connections panel", opens: "closes that connection (asks if something would be lost or stop)", new: true },
         EntryPoint { place: "✕ on an open row of the switcher (▾)", opens: "the same, without switching to it first", new: true },
         EntryPoint { place: "the panel row's right-click menu, \"Close connection…\"", opens: "the same; in place of today's \"Disconnect\", which kept the tabs", new: true },
         EntryPoint { place: "the panel row's right-click menu, \"End session, keep tabs\"", opens: "ends the session only", new: true },
         EntryPoint { place: "the ▾ menu's last line, \"Close connection…\"", opens: "closes the current connection; was \"Disconnect…\"", new: false },
         EntryPoint { place: "⌘K, \"Close connection…\"", opens: "closes the current connection", new: false },
+        EntryPoint { place: "⌘K, a connection row's actions, \"Close connection…\"", opens: "closes that connection; was \"Disconnect\"", new: false },
         EntryPoint { place: "macOS menu bar, File, \"Close Connection…\"", opens: "closes the current connection", new: false },
         EntryPoint { place: "shortcut: none", opens: "⌘W closes a tab; ⇧⌘W and Ctrl+Shift+W close the window", new: false },
     ],
@@ -344,10 +349,11 @@ fn question(cx: &App) -> AnyElement {
                 .gap_1()
                 .text_sm()
                 .text_color(theme.muted_foreground)
-                .child(DialogWords::new("cc-q-tabs", "Its 4 tabs close."))
                 .child(DialogWords::new("cc-q-txn", "\u{25CB} A query session has an open transaction: it rolls back."))
-                .child(DialogWords::new("cc-q-unsaved", "\u{2022} Query 2 isn\u{2019}t saved."))
-                .child(div().pt_2().child(Checkbox::new("cc-q-forget").label("Forget these tabs").checked(false))),
+                .child(DialogWords::new("cc-q-edits", "2 changes in orders haven\u{2019}t run: they are discarded."))
+                .child(DialogWords::new("cc-q-running", "Query 2 is running: it stops."))
+                .child(DialogWords::new("cc-q-disk", "\u{2022} report.sql changed on disk: your edits in its tab are lost."))
+                .child(DialogWords::new("cc-q-agent", "Claude Code loses the connection.")),
         )
         .child(
             h_flex()
@@ -378,9 +384,9 @@ fn nothing_at_stake(cx: &App) -> AnyElement {
         .w_full()
         .gap_1()
         .child(Caption::new("cc-ns-c", "Closes at once; the status bar says"))
-        .child(status("cc-ns", "Shop closed. Its 4 tabs come back when you connect again.", cx))
+        .child(status("cc-ns", "Closed Shop. Its tabs come back when you open it.", cx))
         .child(Caption::new("cc-ns-off-c", "With “Reopen a connection’s tabs” off"))
-        .child(status("cc-ns-off", "Shop closed, with its 4 tabs.", cx))
+        .child(status("cc-ns-off", "Closed Shop.", cx))
         .into_any_element()
 }
 
@@ -443,7 +449,7 @@ fn empty_window(cx: &App) -> AnyElement {
                 .child(div().flex_none().w(rems(22.)).child(panel("cc-none", Vec::new(), "", rows, cx)))
                 .child(main),
         )
-        .child(status("cc-none-status", "No connection · Shop closed. Its 4 tabs come back when you connect again.", cx))
+        .child(status("cc-none-status", "No connection · Closed Shop. Its tabs come back when you open it.", cx))
         .into_any_element()
 }
 
