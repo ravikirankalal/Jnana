@@ -260,7 +260,7 @@ impl Render for WhereJnanaLooks {
         let unread = d.dbeaver_unread();
         let count = |id: &str| progress.places.iter().find(|p| p.id == id).map(|p| p.found).unwrap_or(0);
         let dirs: Vec<String> = d.project_dirs().iter().filter(|p| p.is_dir()).map(|p| tilde(p)).collect();
-        let dirs = if dirs.is_empty() { "~/code, ~/src, ~/projects, ~/dev".to_string() } else { dirs.join(", ") };
+        let dirs = if dirs.is_empty() { "none of the usual project folders is here".to_string() } else { dirs.join(", ") };
         let shell = Self::switch_card(
             "where-shell-history",
             "Shell history",
