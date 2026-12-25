@@ -162,7 +162,7 @@ const COMPONENTS: &[(&str, &[&str])] = &[
         "LogBlock::new",
         &[
             "by", "who", "styles", "name", "reason", "finished", "took", "outcome", "note", "running", "line", "error_line", "scroll", "rows", "grid", "raw_line", "row_limit",
-            "row_cap", "show_all", "show_less", "show_less_from_bar", "show_all_focus", "capped", "unsent", "selected", "on_select", "offer", "action",
+            "row_cap", "show_all", "show_less", "show_less_from_bar", "show_all_focus", "capped", "unsent", "selected", "on_select", "offer", "action", "opens", "time_in_line",
         ],
     ),
     // The parts a log block is drawn from, shared with the Terminal.
@@ -185,8 +185,8 @@ const COMPONENTS: &[(&str, &[&str])] = &[
     ("CappedLine::new", &[]),
     ("OutputSurface::new", &["lines", "more", "copy", "said_as", "cancelled", "wide", "prose", "on_scroll"]),
     // Board "result-tabs".
-    ("ResultStrip::named", &["statements", "running", "failed", "unseen", "item", "hidden", "scroll", "on_page", "trailing"]),
-    ("ResultItem::new", &["whole", "rows", "more", "agent", "edits", "as_of"]),
+    ("ResultStrip::named", &["statements", "running", "failed", "unseen", "item", "hidden", "scroll", "on_page", "trailing", "on_close"]),
+    ("ResultItem::new", &["whole", "rows", "more", "agent", "edits", "as_of", "closable"]),
     ("ResultItem::view", &["rows"]),
     // Board "table-query-bar".
     ("QueryBar::new", &["expand", "views", "condition", "add", "limit", "on_clear", "run", "elsewhere"]),
