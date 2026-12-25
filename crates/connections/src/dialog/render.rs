@@ -99,7 +99,12 @@ pub(crate) fn header(view: &Entity<ConnectionDialog>, _: &mut Window, cx: &mut A
                     PopupMenuItem::new("Save without connecting")
                         .on_click(move |_, window, cx| a.update(cx, |this, cx| this.save_without_connecting(window, cx))),
                 )
-                .item(PopupMenuItem::new("Copy connection string").on_click(move |_, _, cx| b.update(cx, |this, cx| this.copy_connection_string(cx))))
+                .item(PopupMenuItem::new("Copy connection string").on_click(move |_, window, cx| {
+                    b.update(cx, |this, cx| {
+                        this.settle_address(window, cx);
+                        this.copy_connection_string(cx)
+                    })
+                }))
                 .separator()
                 // Its dialog opens over the window, so this one closes first.
                 .item(PopupMenuItem::new("Import from DBeaver…").on_click(|_, window, cx| {
@@ -201,7 +206,12 @@ pub(crate) fn footer(view: &Entity<ConnectionDialog>, _: &mut Window, cx: &mut A
                         .ghost()
                         .track_focus(&this.find_focus)
                         .label("Find on this computer…")
-                        .on_click(move |_, _, cx| v.update(cx, |this, cx| this.open_find(cx)))
+                        .on_click(move |_, window, cx| {
+                            v.update(cx, |this, cx| {
+                                this.settle_address(window, cx);
+                                this.open_find(cx)
+                            })
+                        })
                         .into_any_element(),
                 );
             }
@@ -384,7 +394,12 @@ impl ConnectionDialog {
                     let row = row.tone(tone).summary(tone, summary);
                     if failed { failed_dot(row) } else { changed_dot(row) }
                 };
-                row.when(clickable, |r| r.on_click(cx.listener(move |this, _, _, cx| this.show_page(page, cx))))
+                row.when(clickable, |r| {
+                    r.on_click(cx.listener(move |this, _, window, cx| {
+                        this.settle_address(window, cx);
+                        this.show_page(page, cx)
+                    }))
+                })
             }))
     }
 

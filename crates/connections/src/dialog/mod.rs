@@ -895,6 +895,17 @@ impl ConnectionDialog {
         }
     }
 
+    /// Reads a line typed and not yet read; `false` when it can't be read, its
+    /// reason shown. Whatever leaves the line or acts on the fields calls this
+    /// first: the Blur alone is not enough (an input gets none while its window
+    /// isn't active, and a button or a page takes no focus).
+    pub(crate) fn settle_address(&mut self, window: &mut Window, cx: &mut Context<Self>) -> bool {
+        if self.address_unread {
+            self.address_changed(true, window, cx);
+        }
+        self.address_error.is_none()
+    }
+
     /// The Address line changed (`settled`: Enter, or the focus left it). A
     /// paste is read at once; what is typed is read only when settled, so
     /// nothing is rewritten under the caret. A string that reads fills the
@@ -942,6 +953,7 @@ impl ConnectionDialog {
             }
             Err(why) => {
                 self.address_error = Some(logic::safe_reason(&text, why));
+                self.leave_log();
                 cx.notify();
             }
         }
@@ -1402,13 +1414,9 @@ impl ConnectionDialog {
                 if self.attempt.is_running() || self.finding {
                     return;
                 }
-                // ↵ in the Address line: the string is read before anything
-                // acts on the fields.
-                if self.inputs.address.focus_handle(cx).is_focused(window) {
-                    self.address_changed(true, window, cx);
-                    if self.address_error.is_some() {
-                        return;
-                    }
+                // The string is read before anything acts on the fields.
+                if !self.settle_address(window, cx) {
+                    return;
                 }
                 // New with the line "Already saved as …": ↵ is its primary,
                 // Open {name}. With a try's steps in its place, ↵ connects,
@@ -1493,7 +1501,10 @@ impl ConnectionDialog {
     /// Connects, step by step. `test_only` keeps the form open and closes the
     /// session afterwards; otherwise success moves on to Save.
     pub(crate) fn connect(&mut self, test_only: bool, window: &mut Window, cx: &mut Context<Self>) {
-        let _ = window;
+        // A line that can't be read says why, in place of anything else.
+        if !self.settle_address(window, cx) {
+            return;
+        }
         // A connect that would save a second copy of a saved connection is
         // never silent, whatever asked for it (a fix's retry too): the band
         // asks "Already saved as …" instead, and Save anyway is the yes.
@@ -1957,6 +1968,9 @@ impl ConnectionDialog {
 
     /// Unreachable: keep the details and connect later from its tab.
     pub(crate) fn save_without_connecting(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        if !self.settle_address(window, cx) {
+            return;
+        }
         let mut profile = match self.collect(cx) {
             Ok(p) => p,
             Err(e) => {
@@ -2117,6 +2131,13 @@ impl ConnectionDialog {
         put(&self.inputs.alias_host, host, window, cx);
         put(&self.inputs.alias_port, port, window, cx);
         let typing = self.inputs.address.focus_handle(cx).is_focused(window);
+        // The focus left the line (Tab, a click on another field): it is read
+        // now, whether or not a Blur comes.
+        if self.address_unread && !typing {
+            self.settle_address(window, cx);
+            // The header and footer were drawn from the fields as they were.
+            cx.defer_in(window, |_, _, cx| cx.notify());
+        }
         // A field that can't be read keeps the line as it was.
         if !matches!(self.kind, Kind::Edit { .. }) && !typing && !self.address_unread && self.address_error.is_none() && self.collect(cx).is_ok() {
             let line = self.address_preview(cx);

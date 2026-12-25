@@ -143,7 +143,12 @@ impl ConnectionDialog {
         let theme = cx.theme().clone();
         let line = AddressLine::new("address").on_copy({
             let view = cx.entity();
-            move |_, _, cx| view.update(cx, |this, cx| this.copy_connection_string(cx))
+            move |_, window, cx| {
+                view.update(cx, |this, cx| {
+                    this.settle_address(window, cx);
+                    this.copy_connection_string(cx)
+                })
+            }
         });
         let now = self.address_preview(cx);
         match &self.kind {

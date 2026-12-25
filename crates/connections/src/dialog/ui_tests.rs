@@ -283,6 +283,60 @@ fn a_typed_url_is_read_when_left_and_never_shows_its_password(cx: &mut TestAppCo
     assert!(line.contains("kavi:••••@db.example.test:6543/ledger") && !line.contains("s3cret"), "{line}");
 }
 
+/// New, the Address line clicked and `text` typed into it, not yet read.
+fn address_typed(cx: &mut TestAppContext, window: AnyWindowHandle, text: &str) -> Entity<ConnectionDialog> {
+    let view = open_in(cx, window, Mode::New);
+    act(cx, window, |window, cx| {
+        window.render_frame(cx);
+        window.click("address-input", cx);
+    });
+    key_by_key(cx, window, text, |_, _| {});
+    assert_eq!(value(cx, &view, |d| &d.inputs.host), "", "not read yet");
+    view
+}
+
+const TYPED: &str = "postgres://kavi:s3cretword@db.example.test:6543/ledger";
+
+/// The line is read when something else is clicked: a field, or a page.
+#[gpui_kit::test]
+fn a_typed_line_is_read_on_a_click_elsewhere(cx: &mut TestAppContext) {
+    let window = setup(cx);
+    for id in ["user", "page-safety"] {
+        let view = address_typed(cx, window, TYPED);
+        act(cx, window, |window, cx| window.click(id, cx));
+        look(cx, window, |_, _| {});
+        assert_eq!(value(cx, &view, |d| &d.inputs.host), "db.example.test", "{id}");
+        assert_eq!(value(cx, &view, |d| &d.inputs.user), "kavi", "{id}");
+        act(cx, window, |window, cx| window.close_dialog(cx));
+    }
+}
+
+/// Test right after typing reads the line first: it tries what was typed, and
+/// a line that can't be read says why in place of "no host".
+#[gpui_kit::test]
+fn test_reads_the_typed_line_first(cx: &mut TestAppContext) {
+    let window = setup(cx);
+    let view = address_typed(cx, window, TYPED);
+    act(cx, window, |window, cx| {
+        window.click("test-only", cx);
+        view.update(cx, |d, cx| {
+            assert!(matches!(d.attempt, Attempt::Running { test_only: true, .. }));
+            d.cancel_connect(cx);
+        });
+    });
+    assert_eq!(value(cx, &view, |d| &d.inputs.host), "db.example.test");
+    act(cx, window, |window, cx| window.close_dialog(cx));
+
+    let view = address_typed(cx, window, "sqlite://app:s3cretword@db/shop");
+    act(cx, window, |window, cx| window.click("test-only", cx));
+    view.read_with(cx, |d, _| {
+        assert!(matches!(d.attempt, Attempt::Idle), "nothing started");
+        assert!(d.address_error.is_some() && d.field_error.is_none(), "its own reason, not a missing host");
+    });
+    assert_eq!(shown(cx, window, "address-input"), None, "still masked");
+    look(cx, window, |window, _| assert!(window.find("result-band").label().is_some_and(|l| !l.contains("s3cret"))));
+}
+
 /// The same for the libpq form, a command line and Oracle's `user/password@`,
 /// finished or not.
 #[gpui_kit::test]
