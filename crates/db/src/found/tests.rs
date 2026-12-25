@@ -557,7 +557,7 @@ fn reads_pgpass_services_and_pgcli() {
     let home = Home::new("pg");
     home.write(".pgpass", "localhost:5432:shop:app:pw\n");
     if cfg!(unix) {
-        let read = cli::pg(&home.0);
+        let read = cli::pg(&home.0, &Default::default());
         assert!(read.hits.iter().any(|h| h.profile.password == "pw" && h.source.label == "~/.pgpass"));
     }
 }
@@ -570,7 +570,7 @@ fn reads_my_cnf_and_mycli() {
     assert!(cli::my_cnf_parse("~/.my.cnf", "[mysqld]\nuser=mysql\n", false).is_empty());
     let home = Home::new("mycli");
     home.write(".myclirc", "[alias_dsn]\ncrm = mysql://crm:pw@crm-db:3306/crm\n");
-    let read = cli::mysql(&home.0);
+    let read = cli::mysql(&home.0, &Default::default());
     assert_eq!(targets(&read.hits), ["mysql://crm@crm-db:3306/crm"]);
     assert_eq!(read.hits[0].source.label, "mycli");
 }
@@ -611,7 +611,7 @@ fn reads_mylogin_cnf() {
     assert!(cli::mylogin_decrypt(b"short").is_none());
     let home = Home::new("mylogin");
     std::fs::write(home.0.join(".mylogin.cnf"), &bytes).unwrap();
-    assert_eq!(cli::mysql(&home.0).hits.len(), 2);
+    assert_eq!(cli::mysql(&home.0, &Default::default()).hits.len(), 2);
 }
 
 #[test]
@@ -623,10 +623,8 @@ fn reads_tnsnames_and_sqlcl() {
          SECURE = (DESCRIPTION=(ADDRESS=(PROTOCOL=TCPS)(HOST=ora-sec)(PORT=2484))(CONNECT_DATA=(SID=SEC)))\n",
     );
     home.write(".dbtools/connections/abc/dbtools.properties", "name=hr\nurl=jdbc\\:oracle\\:thin\\:@//ora-hr\\:1521/HR\nuser=hr\n");
-    let read = cli::oracle(&home.0);
-    if std::env::var_os("TNS_ADMIN").is_none() {
-        assert_eq!(read.note.as_deref(), Some("2 aliases"));
-    }
+    let read = cli::oracle(&home.0, &Default::default());
+    assert_eq!(read.note.as_deref(), Some("2 aliases"));
     let bill = read.hits.iter().find(|h| h.profile.name == "bill").unwrap();
     assert_eq!(bill.profile.engine_settings.oracle.connect_by, OracleConnectBy::Tns("BILL".into()));
     assert_eq!((bill.profile.host.as_str(), bill.profile.database.as_str()), ("ora-bill", "BILL"));

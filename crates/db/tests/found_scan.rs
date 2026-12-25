@@ -7,8 +7,8 @@
 use std::collections::{BTreeMap, BTreeSet};
 use std::path::{Path, PathBuf};
 
-use jnana_db::found::{Candidate, ScanEvent, ScanOptions, scan};
-use jnana_db::{OracleConnectAs, OracleConnectBy, SshAuth, TlsMode};
+use jnana_db::found::{Candidate, Origin, ScanEvent, ScanOptions, SignIn, SignInKind, scan, try_sign_in};
+use jnana_db::{ConnectionProfile, Engine, Environment, OracleConnectAs, OracleConnectBy, SshAuth, TlsMode};
 
 /// A fresh folder under the temp dir standing in for the home folder,
 /// removed on drop.
@@ -176,6 +176,11 @@ type Notes = BTreeMap<&'static str, String>;
 fn scanned_with(home: &Home, clients: Vec<PathBuf>) -> (BTreeMap<String, Candidate>, Notes) {
     let mut opts = ScanOptions::new(home.0.clone());
     opts.container_clients = Some(clients);
+    opts.variables = Some(Default::default());
+    scanned_as(opts)
+}
+
+fn scanned_as(opts: ScanOptions) -> (BTreeMap<String, Candidate>, Notes) {
     let mut rx = scan(opts);
     let (mut found, mut notes) = (BTreeMap::new(), Notes::new());
     loop {
@@ -273,12 +278,9 @@ fn one_home_gives_each_database_once_with_where_it_was_found() {
     }
     assert!(missing.is_empty(), "{}", missing.join("\n"));
     // Nothing else: no placeholder, commented line, `.env.example`, SQLite or
-    // unpublished compose service. (A `TNS_ADMIN` or `ORACLE_HOME` of this
-    // computer may add its own aliases.)
-    if std::env::var_os("TNS_ADMIN").is_none() && std::env::var_os("ORACLE_HOME").is_none() {
-        let extra: Vec<&String> = got.keys().filter(|k| !expected.iter().any(|(e, _)| e == k)).collect();
-        assert!(extra.is_empty(), "{extra:?}");
-    }
+    // unpublished compose service.
+    let extra: Vec<&String> = got.keys().filter(|k| !expected.iter().any(|(e, _)| e == k)).collect();
+    assert!(extra.is_empty(), "{extra:?}");
 
     let c = |key: &str| &found[key];
     let p = |key: &str| &found[key].profile;
@@ -436,4 +438,226 @@ fn docker_says_what_state_it_is_in_and_is_not_followed_to_another_computer() {
     use std::os::unix::fs::PermissionsExt;
     std::fs::set_permissions(&clients[0], std::fs::Permissions::from_mode(0o777)).unwrap();
     assert_eq!(scanned_with(&home, clients).1.get("docker").map(String::as_str), Some("Not installed"));
+}
+
+#[test]
+fn a_value_that_is_not_a_plain_one_makes_no_connection_and_a_broken_file_is_said() {
+    let f = folders();
+    let home = Home::new();
+    home.write("code/bad/config/database.yml", b"development:\n  adapter: postgresql\n  database: [c_bad_yaml\n");
+    home.write(
+        "code/odd/config/database.yml",
+        b"development:\n  adapter: postgresql\n  database: {name: a}\ntest:\n  adapter: postgresql\n  database: |\n    b\nstaging:\n  adapter: postgresql\n  database: c\n  host: <%= Rails.application.credentials.host %>\nproduction:\n  adapter: postgresql\n  database: ok\n  host: <%= ENV.fetch(\"DB_HOST\") { \"127.0.0.1\" } %>\n  username: app\n",
+    );
+    home.write("code/env/.env", b"DB_CONNECTION=pgsql\nDB_HOST=localhost\nDB_DATABASE=[c_bad\nPGHOST=\"localhost\nMYSQL_HOST=$(hostname)\n");
+    home.write("code/stack/compose.yaml", b"services:\n  db:\n    image: postgres:17\n    ports: [\"5440:5432\"]\n    environment: [POSTGRES_DB=a]\n");
+    home.write(&format!("{}/system24/o.jdeveloper.db.connection/connections.json", f.sqldeveloper), b"{\"connections\":[");
+    home.write(&format!("{}/connections.xml", f.workbench), b"<?xml version=\"1.0\"?>\n<data><value>");
+    let (found, notes) = scanned_with(&home, Vec::new());
+    assert_eq!(found.keys().collect::<Vec<_>>(), ["postgres://app@localhost:5432/ok"]);
+    let note = |place: &str| notes.get(place).map(String::as_str).unwrap_or_default();
+    assert_eq!(note("projects"), "couldn't read ~/code/bad/config/database.yml");
+    assert!(note("sqldeveloper").starts_with("couldn't read ~/") && note("sqldeveloper").ends_with("connections.json"), "{}", note("sqldeveloper"));
+    assert!(note("workbench").starts_with("couldn't read ~/") && note("workbench").ends_with("connections.xml"), "{}", note("workbench"));
+}
+
+#[test]
+fn the_small_files_the_tools_read_are_read_too() {
+    let f = folders();
+    let home = Home::new();
+    // A byte-order mark with CRLF, and UTF-16 as Windows editors write it.
+    home.write("code/bom/.env", b"\xEF\xBB\xBFDATABASE_URL=postgres://app@localhost:5432/bom\r\n");
+    let utf16: Vec<u8> = [0xFF, 0xFE].into_iter().chain("DATABASE_URL=postgres://app@localhost:5432/wide\r\n".encode_utf16().flat_map(u16::to_le_bytes)).collect();
+    home.write("code/wide/.env", &utf16);
+    // The same database in two files: production wins.
+    home.write("code/live/.env", b"DATABASE_URL=postgres://app@localhost:5432/live\n");
+    home.write("code/live/.env.production", b"DATABASE_URL=postgres://app@localhost:5432/live\n");
+    home.write("code/shell/.envrc", b"use nix\nexport DATABASE_URL=postgres://app@localhost:5432/direnv\nexport PGHOST=$HOST\nDB_HOST=not-exported\n");
+    // The groups a plain client reads, with what is included; no suffixed one.
+    let extra = home.0.join("mycnf.d");
+    home.write("mycnf.d/shop.cnf", b"[client]\ndatabase=included\n");
+    home.write("mycnf.d/shop.txt", b"[client]\ndatabase=not-cnf\n");
+    home.write(".my.cnf", format!("[client]\nuser=cnf\n!includedir {}\nhost=db.example.com\n[client_other]\nhost=suffix.example.com\n", extra.display()).as_bytes());
+    for editor in ["Code - Insiders", "Windsurf"] {
+        let settings = format!("{{\"sqltools.connections\": [{{\"driver\": \"PostgreSQL\", \"server\": \"localhost\", \"database\": \"{}\", \"username\": \"ed\"}}]}}", editor.len());
+        home.write(&format!("{}/{editor}/User/settings.json", f.config), settings.as_bytes());
+    }
+    // Where the variables say.
+    home.write("elsewhere/pass", b"localhost:5432:passfile:pg:fixture-pw\n");
+    home.write("elsewhere/services", b"[reports]\nhost=localhost\ndbname=service\nuser=pg\n");
+    home.write("mysqlhome/my.cnf", b"[client]\nport=3399\n");
+    let mut opts = ScanOptions::new(home.0.clone());
+    opts.container_clients = Some(Vec::new());
+    let path = |p: &str| home.0.join(p).display().to_string();
+    opts.variables = Some(
+        [("PGPASSFILE", path("elsewhere/pass")), ("PGSERVICEFILE", path("elsewhere/services")), ("MYSQL_HOME", path("mysqlhome"))]
+            .map(|(k, v)| (k.to_string(), v))
+            .into_iter()
+            .collect(),
+    );
+    let (found, _) = scanned_as(opts);
+    let mut keys: Vec<&str> = found.keys().map(String::as_str).collect();
+    keys.sort();
+    assert_eq!(
+        keys,
+        [
+            "mysql://cnf@db.example.com:3399/included",
+            "postgres://app@localhost:5432/bom",
+            "postgres://app@localhost:5432/direnv",
+            "postgres://app@localhost:5432/live",
+            "postgres://app@localhost:5432/wide",
+            "postgres://ed@localhost:5432/15",
+            "postgres://ed@localhost:5432/8",
+            "postgres://pg@localhost:5432/passfile",
+            "postgres://pg@localhost:5432/service",
+        ]
+    );
+    assert_eq!(found["postgres://app@localhost:5432/live"].profile.environment, Some(Environment::Production));
+}
+
+/// A PostgreSQL that turns every sign-in away with `code` and `message`
+/// (the protocol's ErrorResponse), on a port of its own.
+fn refusing_postgres(code: &'static str, message: &'static str) -> u16 {
+    use std::io::{Read, Write};
+    let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+    let port = listener.local_addr().unwrap().port();
+    std::thread::spawn(move || {
+        for mut stream in listener.incoming().flatten() {
+            std::thread::spawn(move || {
+                loop {
+                    let mut length = [0u8; 4];
+                    if stream.read_exact(&mut length).is_err() {
+                        return;
+                    }
+                    let mut body = vec![0u8; (u32::from_be_bytes(length) as usize).saturating_sub(4).min(4096)];
+                    if stream.read_exact(&mut body).is_err() {
+                        return;
+                    }
+                    // An SSLRequest: no TLS here, then the start-up message.
+                    if body == [0x04, 0xD2, 0x16, 0x2F] {
+                        let _ = stream.write_all(b"N");
+                        continue;
+                    }
+                    let fields = format!("SFATAL\0VFATAL\0C{code}\0M{message}\0\0");
+                    let mut reply = vec![b'E'];
+                    reply.extend((fields.len() as u32 + 4).to_be_bytes());
+                    reply.extend(fields.as_bytes());
+                    let _ = stream.write_all(&reply);
+                    return;
+                }
+            });
+        }
+    });
+    port
+}
+
+#[test]
+fn only_a_refused_password_is_refused_and_the_rest_says_what_it_is() {
+    let try_one = |code, message| {
+        let mut p = ConnectionProfile::new(Engine::Postgres);
+        p.host = "127.0.0.1".into();
+        p.port = refusing_postgres(code, message);
+        p.database = "c_root_projects".into();
+        p.user = "app".into();
+        p.password = "fixture-pw".into();
+        let result = jnana_db::runtime().block_on(try_sign_in(&p));
+        // What is kept of it says the same next time.
+        assert_eq!(SignInKind::of(&result).to_sign_in(&p).kind(), result.kind());
+        // (A refusal of no known kind keeps only that it failed.)
+        if let SignIn::NeedsYou { what } = &result
+            && !what.starts_with("Sign-in failed")
+        {
+            assert_eq!(SignInKind::of(&result).to_sign_in(&p), result);
+        }
+        result
+    };
+    let needs = |what: &str| SignIn::NeedsYou { what: what.into() };
+    // The messages are PostgreSQL 17's.
+    assert_eq!(try_one("3D000", "database \"c_root_projects\" does not exist"), needs("There’s no database “c_root_projects” on this server"));
+    assert_eq!(try_one("42501", "permission denied for database \"c_root_projects\""), needs("app may not use “c_root_projects”"));
+    assert_eq!(try_one("53300", "too many connections for role \"app\""), needs("The server has too many connections"));
+    assert_eq!(try_one("28000", "role \"app\" does not exist"), needs("There’s no user “app” on this server"));
+    assert_eq!(try_one("28000", "role \"app\" is not permitted to log in"), needs("The server doesn’t let app sign in from this computer"));
+    assert!(matches!(try_one("28P01", "password authentication failed for user \"app\""), SignIn::Refused { .. }));
+    let other = try_one("57P03", "the database system is starting up");
+    assert!(matches!(&other, SignIn::NeedsYou { what } if what.starts_with("Sign-in failed") && what.contains("starting up")), "{other:?}");
+}
+
+/// `SignInKind` as alpha.24 and before have it: these seven and no more.
+#[derive(Debug, serde::Deserialize)]
+#[serde(rename_all = "snake_case")]
+#[allow(dead_code)]
+enum OldSignInKind {
+    Untried,
+    Trying,
+    Ok,
+    NoPassword,
+    Refused,
+    Unreachable,
+    NeedsYou,
+}
+
+/// A saved connection whose last sign-in was `kind`, as the file holds it.
+fn saved_after(kind: SignInKind) -> serde_json::Value {
+    let mut p = ConnectionProfile::new(Engine::Postgres);
+    p.user = "app".into();
+    p.database = "shop".into();
+    p.origin = Some(Origin {
+        key: "k".into(),
+        sources: Vec::new(),
+        imported_at: std::time::UNIX_EPOCH,
+        last_sign_in: Some((kind, std::time::UNIX_EPOCH)),
+        scripts: 0,
+        history: 0,
+    });
+    serde_json::to_value(p).unwrap()
+}
+
+/// Older builds read the same `connections.json`, the whole list at once.
+#[test]
+fn every_kind_of_sign_in_is_saved_so_an_older_build_reads_it_and_comes_back_after_a_restart() {
+    use SignInKind::*;
+    for kind in [
+        Untried, Trying, Ok, NoPassword, Refused, Unreachable, NeedsYou, NoDatabase, NoUser, NoPermission, NotAllowed, Locked, Expired, TooMany,
+        NeedsEncryption, NoTls, BadCertificate, Failed,
+    ] {
+        let file = saved_after(kind);
+        let word = file["origin"]["last_sign_in"][0].clone();
+        serde_json::from_value::<OldSignInKind>(word.clone()).unwrap_or_else(|e| panic!("{kind:?} writes {word}: {e}"));
+        let back: ConnectionProfile = serde_json::from_value(file).unwrap();
+        assert_eq!(back.origin.as_ref().and_then(|o| o.last_sign_in).map(|(k, _)| k), Some(kind));
+    }
+    let back: ConnectionProfile = serde_json::from_value(saved_after(NoDatabase)).unwrap();
+    let (kind, _) = back.origin.as_ref().unwrap().last_sign_in.unwrap();
+    assert_eq!(kind.to_sign_in(&back), SignIn::NeedsYou { what: "There’s no database “shop” on this server".into() });
+}
+
+#[test]
+fn a_word_from_a_newer_build_leaves_the_list_readable() {
+    let mut newer = saved_after(SignInKind::Refused);
+    newer["origin"]["last_sign_in"][0] = "from_the_future".into();
+    let mut finer = saved_after(SignInKind::Locked);
+    finer["origin"]["last_sign_in_about"] = "from_the_future".into();
+    let list: Vec<ConnectionProfile> = serde_json::from_value(serde_json::Value::Array(vec![newer, finer, saved_after(SignInKind::Ok)])).unwrap();
+    let kinds: Vec<SignInKind> = list.iter().filter_map(|p| p.origin.as_ref()?.last_sign_in.map(|(k, _)| k)).collect();
+    assert_eq!(kinds, [SignInKind::Untried, SignInKind::NeedsYou, SignInKind::Ok]);
+}
+
+/// The same sentences for what only the other engines say.
+#[test]
+fn a_kept_sign_in_reads_back_in_each_engines_words() {
+    let mut p = ConnectionProfile::new(Engine::Oracle);
+    p.user = "app".into();
+    p.database = "FREEPDB1".into();
+    for (kind, what) in [
+        (SignInKind::NoDatabase, "The listener doesn’t know the service “FREEPDB1”"),
+        (SignInKind::Locked, "The account app is locked"),
+        (SignInKind::Expired, "The password of app has expired"),
+        (SignInKind::NoPermission, "app may not sign in (no CREATE SESSION)"),
+        (SignInKind::NeedsEncryption, "The server requires encryption"),
+    ] {
+        let back = kind.to_sign_in(&p);
+        assert_eq!(back, SignIn::NeedsYou { what: what.into() });
+        assert_eq!(SignInKind::of(&back), kind);
+    }
 }

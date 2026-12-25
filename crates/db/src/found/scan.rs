@@ -164,7 +164,8 @@ impl Merge {
         if c.profile.ssh.is_none() && p.ssh.is_some() {
             c.profile.ssh = p.ssh.clone();
         }
-        if c.profile.environment.is_none() {
+        // Any place that calls it production marks it so.
+        if c.profile.environment.is_none() || p.environment == Some(Environment::Production) {
             c.profile.environment = p.environment;
         }
         // An open port's greeting knows the server a settings file doesn't.

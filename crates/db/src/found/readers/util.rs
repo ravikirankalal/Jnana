@@ -25,7 +25,118 @@ pub(crate) fn read_text(path: &Path) -> Result<Option<String>, String> {
     if meta.len() > MAX_FILE {
         return Err(format!("{} is too large to read", path.display()));
     }
-    std::fs::read(path).map(|b| Some(String::from_utf8_lossy(&b).into_owned())).map_err(|e| format!("couldn't read {} ({e})", path.display()))
+    std::fs::read(path).map(|b| Some(decode(&b))).map_err(|e| format!("couldn't read {} ({e})", path.display()))
+}
+
+/// The bytes as text: a byte-order mark says UTF-8 or UTF-16 (Windows
+/// editors), and is not part of it.
+fn decode(bytes: &[u8]) -> String {
+    let utf16 = |rest: &[u8], of: fn([u8; 2]) -> u16| String::from_utf16_lossy(&rest.chunks_exact(2).map(|c| of([c[0], c[1]])).collect::<Vec<_>>());
+    match bytes {
+        [0xEF, 0xBB, 0xBF, rest @ ..] => String::from_utf8_lossy(rest).into_owned(),
+        [0xFF, 0xFE, rest @ ..] => utf16(rest, u16::from_le_bytes),
+        [0xFE, 0xFF, rest @ ..] => utf16(rest, u16::from_be_bytes),
+        _ => String::from_utf8_lossy(bytes).into_owned(),
+    }
+}
+
+/// The note for a file that is there but not what its name says: `found`,
+/// whether anything could still be read from it.
+pub(crate) fn damaged(home: &Path, path: &Path, found: bool) -> String {
+    let file = tilde(home, path);
+    if found { format!("{file} is damaged; read what could be") } else { format!("couldn't read {file}") }
+}
+
+/// Whether `text` is not well-formed XML: a tag left open or closed out of
+/// turn, or a quote, comment or section never closed. Not a validator.
+pub(crate) fn xml_broken(text: &str) -> bool {
+    let mut open: Vec<&str> = Vec::new();
+    let mut rest = text;
+    let mut any = false;
+    while let Some(i) = rest.find('<') {
+        rest = &rest[i + 1..];
+        let section = [("!--", "-->"), ("![CDATA[", "]]>"), ("?", "?>")].into_iter().find(|(start, _)| rest.starts_with(start));
+        if let Some((_, end)) = section {
+            let Some(e) = rest.find(end) else { return true };
+            rest = &rest[e + end.len()..];
+            continue;
+        }
+        let Some(gt) = tag_end(rest) else { return true };
+        let tag = &rest[..gt];
+        rest = &rest[gt + 1..];
+        if tag.starts_with('!') {
+            continue;
+        }
+        let closing = tag.strip_prefix('/');
+        let name = closing.unwrap_or(tag).split(|c: char| c.is_whitespace() || c == '/').next().unwrap_or_default();
+        if closing.is_some() {
+            if open.pop() != Some(name) {
+                return true;
+            }
+        } else if !tag.ends_with('/') {
+            open.push(name);
+        }
+        any = true;
+    }
+    !any || !open.is_empty()
+}
+
+/// Whether `text` is YAML that no parser would take, in the ways a hand edit
+/// breaks it: a flow list or map, or a quoted value, never closed, or a tab
+/// indenting a line. Not a parser.
+pub(crate) fn yaml_broken(text: &str) -> bool {
+    // Open brackets and the open quote of the value being read.
+    let (mut depth, mut quote) = (0usize, None::<char>);
+    // The indent of a block scalar's key: its deeper lines are text.
+    let mut block: Option<usize> = None;
+    for line in text.lines() {
+        let t = line.trim();
+        let indent = line.len() - line.trim_start().len();
+        let mut value = t;
+        if depth == 0 && quote.is_none() {
+            if t.is_empty() || t.starts_with('#') || t.starts_with("<%") || block.is_some_and(|b| indent > b) {
+                continue;
+            }
+            block = None;
+            if line[..indent].contains('\t') {
+                return true;
+            }
+            while let Some(item) = value.strip_prefix("- ") {
+                value = item.trim_start();
+            }
+            if let Some((_, v)) = value.split_once(": ") {
+                value = v.trim_start();
+            }
+            if value.starts_with(['|', '>']) {
+                block = Some(indent);
+                continue;
+            }
+            // Only a value that begins with one opens a list, map or quote.
+            if !value.starts_with(['[', '{', '"', '\'']) {
+                continue;
+            }
+        }
+        let mut before = ' ';
+        let mut chars = value.chars();
+        while let Some(c) = chars.next() {
+            match quote {
+                Some('"') if c == '\\' => {
+                    chars.next();
+                }
+                Some(q) if c == q => quote = None,
+                Some(_) => {}
+                None => match c {
+                    '"' | '\'' => quote = Some(c),
+                    '[' | '{' => depth += 1,
+                    ']' | '}' => depth = depth.saturating_sub(1),
+                    '#' if before.is_whitespace() => break,
+                    _ => {}
+                },
+            }
+            before = c;
+        }
+    }
+    depth > 0 || quote.is_some()
 }
 
 /// The last `max` bytes of the file (shell histories grow without end; the

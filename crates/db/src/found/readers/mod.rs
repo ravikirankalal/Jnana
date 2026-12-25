@@ -56,6 +56,21 @@ pub(crate) struct Reader {
     pub kind: Kind,
 }
 
+/// Environment variables by name.
+pub(crate) type Vars = std::collections::BTreeMap<String, String>;
+
+/// A variable that is set to something.
+pub(crate) fn variable<'a>(vars: &'a Vars, name: &str) -> Option<&'a str> {
+    vars.get(name).map(String::as_str).filter(|v| !v.is_empty())
+}
+
+/// The scan's variables: this process's, unless the options give them.
+fn vars(o: &ScanOptions) -> Vars {
+    o.variables.clone().unwrap_or_else(|| {
+        std::env::vars_os().filter_map(|(k, v)| Some((k.into_string().ok()?, v.into_string().ok()?))).collect()
+    })
+}
+
 /// Place ids saved in older origins that are not rows (none yet).
 pub(crate) const EXTRA_IDS: &[&str] = &[];
 
@@ -107,8 +122,7 @@ fn vscode(o: &ScanOptions) -> Read {
     gui::vscode(&o.home, &o.project_dirs)
 }
 fn vscode_paths(o: &ScanOptions) -> Vec<PathBuf> {
-    let files = gui::vscode_files(&o.home);
-    vec![files[0].0.clone(), files[files.len() - 1].0.clone()]
+    gui::vscode_files(&o.home).into_iter().map(|(p, _)| p).collect()
 }
 fn native_clients_exist(o: &ScanOptions) -> bool {
     !cfg!(target_os = "linux") && native_clients_paths(o).iter().any(|p| p.exists())
@@ -135,22 +149,22 @@ fn native_clients(_: &ScanOptions) -> Read {
     Read::note("Not read yet")
 }
 fn pg(o: &ScanOptions) -> Read {
-    cli::pg(&o.home)
+    cli::pg(&o.home, &vars(o))
 }
 fn pg_paths(o: &ScanOptions) -> Vec<PathBuf> {
-    cli::pg_paths(&o.home)
+    cli::pg_paths(&o.home, &vars(o))
 }
 fn mysql(o: &ScanOptions) -> Read {
-    cli::mysql(&o.home)
+    cli::mysql(&o.home, &vars(o))
 }
 fn mysql_paths(o: &ScanOptions) -> Vec<PathBuf> {
-    cli::mysql_paths(&o.home)
+    cli::mysql_paths(&o.home, &vars(o))
 }
 fn oracle(o: &ScanOptions) -> Read {
-    cli::oracle(&o.home)
+    cli::oracle(&o.home, &vars(o))
 }
 fn oracle_paths(o: &ScanOptions) -> Vec<PathBuf> {
-    cli::oracle_paths(&o.home)
+    cli::oracle_paths(&o.home, &vars(o))
 }
 fn usql(o: &ScanOptions) -> Read {
     cli::usql(&o.home)
@@ -175,8 +189,8 @@ fn projects_paths(o: &ScanOptions) -> Vec<PathBuf> {
     let there: Vec<PathBuf> = o.project_dirs.iter().filter(|p| p.is_dir()).cloned().collect();
     if there.is_empty() { o.project_dirs.clone() } else { there }
 }
-fn environment(_: &ScanOptions) -> Read {
-    files::environment()
+fn environment(o: &ScanOptions) -> Read {
+    files::environment(&vars(o))
 }
 fn containers(o: &ScanOptions) -> Read {
     local::containers(&o.home, &clients(o))

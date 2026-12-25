@@ -12,6 +12,7 @@ pub mod reach;
 mod readers;
 mod scan;
 mod signin;
+mod trouble;
 #[cfg(test)]
 mod fixtures;
 #[cfg(test)]
@@ -81,13 +82,16 @@ pub struct ScanOptions {
     /// `PATH` and where their installers put them (tests' stand-ins).
     /// `None` by default.
     pub container_clients: Option<Vec<PathBuf>>,
+    /// The environment variables to read instead of this process's (tests).
+    /// `None` by default.
+    pub variables: Option<std::collections::BTreeMap<String, String>>,
 }
 
 impl ScanOptions {
     /// Everything on, in `home`, with the usual project folders.
     pub fn new(home: PathBuf) -> Self {
         let project_dirs = default_project_dirs(&home);
-        Self { home, shell_history: true, project_dirs, forgotten: HashSet::new(), dbeaver_data: None, container_clients: None }
+        Self { home, shell_history: true, project_dirs, forgotten: HashSet::new(), dbeaver_data: None, container_clients: None, variables: None }
     }
 
     /// [`ScanOptions::new`] for the user's home folder.
@@ -161,17 +165,63 @@ pub struct Candidate {
 /// "Found in DBeaver · also ~/.pgpass" after the import. (Not re-exported at
 /// the crate root: `jnana_db::Origin` is the activity log's.)
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(from = "OriginFile", into = "OriginFile")]
 pub struct Origin {
     pub key: String,
-    #[serde(default)]
     pub sources: Vec<SourceRef>,
     pub imported_at: SystemTime,
-    #[serde(default)]
     pub last_sign_in: Option<(SignInKind, SystemTime)>,
-    #[serde(default)]
     pub scripts: usize,
-    #[serde(default)]
     pub history: usize,
+}
+
+/// The file form of [`Origin`]. Older builds read the same `connections.json`
+/// and fail on the whole list at a word they don't know, so `last_sign_in`
+/// holds only the seven kinds they have; what a `needs_you` was about is
+/// beside it, which they skip.
+#[derive(Serialize, Deserialize)]
+struct OriginFile {
+    key: String,
+    #[serde(default)]
+    sources: Vec<SourceRef>,
+    imported_at: SystemTime,
+    #[serde(default)]
+    last_sign_in: Option<(String, SystemTime)>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    last_sign_in_about: Option<String>,
+    #[serde(default)]
+    scripts: usize,
+    #[serde(default)]
+    history: usize,
+}
+
+impl From<Origin> for OriginFile {
+    fn from(o: Origin) -> Self {
+        let mut about = None;
+        let last_sign_in = o.last_sign_in.map(|(kind, at)| {
+            let old = kind.in_old_files();
+            about = (old != kind).then(|| kind.word());
+            (old.word(), at)
+        });
+        Self { key: o.key, sources: o.sources, imported_at: o.imported_at, last_sign_in, last_sign_in_about: about, scripts: o.scripts, history: o.history }
+    }
+}
+
+impl From<OriginFile> for Origin {
+    /// A word from a newer build is never an error: an unknown kind reads as
+    /// not tried, an unknown `about` as needing something.
+    fn from(f: OriginFile) -> Self {
+        let about = f.last_sign_in_about.as_deref().and_then(SignInKind::of_word);
+        let last_sign_in = f.last_sign_in.map(|(word, at)| {
+            let kind = SignInKind::of_word(&word).unwrap_or(SignInKind::Untried);
+            let kind = match about {
+                Some(about) if kind == SignInKind::NeedsYou && about.in_old_files() == kind => about,
+                _ => kind,
+            };
+            (kind, at)
+        });
+        Self { key: f.key, sources: f.sources, imported_at: f.imported_at, last_sign_in, scripts: f.scripts, history: f.history }
+    }
 }
 
 /// What a scan reports, as it happens.
@@ -221,9 +271,39 @@ pub enum SignInKind {
     Refused,
     Unreachable,
     NeedsYou,
+    // [`SignIn::NeedsYou`] by what it says, so it says it again next time.
+    NoDatabase,
+    NoUser,
+    NoPermission,
+    NotAllowed,
+    Locked,
+    Expired,
+    TooMany,
+    NeedsEncryption,
+    NoTls,
+    BadCertificate,
+    Failed,
 }
 
 impl SignInKind {
+    /// The kind builds before the finer ones have for this one.
+    fn in_old_files(self) -> Self {
+        use SignInKind::*;
+        match self {
+            Untried | Trying | Ok | NoPassword | Refused | Unreachable | NeedsYou => self,
+            NoDatabase | NoUser | NoPermission | NotAllowed | Locked | Expired | TooMany | NeedsEncryption | NoTls | BadCertificate | Failed => NeedsYou,
+        }
+    }
+
+    /// Its word in a file.
+    fn word(self) -> String {
+        serde_json::to_value(self).ok().and_then(|v| v.as_str().map(str::to_string)).unwrap_or_default()
+    }
+
+    fn of_word(word: &str) -> Option<Self> {
+        serde_json::from_value(serde_json::Value::String(word.to_string())).ok()
+    }
+
     pub fn of(s: &SignIn) -> Self {
         match s {
             SignIn::Untried => SignInKind::Untried,
@@ -232,7 +312,7 @@ impl SignInKind {
             SignIn::NoPassword => SignInKind::NoPassword,
             SignIn::Refused { .. } => SignInKind::Refused,
             SignIn::Unreachable { .. } => SignInKind::Unreachable,
-            SignIn::NeedsYou { .. } => SignInKind::NeedsYou,
+            SignIn::NeedsYou { what } => trouble::kind_of(what),
         }
     }
 
@@ -246,7 +326,9 @@ impl SignInKind {
             SignInKind::NoPassword => SignIn::NoPassword,
             SignInKind::Refused => SignIn::Refused { message: String::new(), server: None },
             SignInKind::Unreachable => SignIn::Unreachable { message: String::new() },
+            SignInKind::NeedsYou if p.user.trim().is_empty() => SignIn::NeedsYou { what: "Enter the user name".into() },
             SignInKind::NeedsYou => SignIn::NeedsYou { what: String::new() },
+            kind => SignIn::NeedsYou { what: trouble::sentence(*kind, p).unwrap_or_default() },
         }
     }
 }

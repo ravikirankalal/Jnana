@@ -4,8 +4,8 @@
 use std::path::{Path, PathBuf};
 
 use super::gui::from_string;
-use super::util::{config_dir, get, hit, ini, read_text, tilde};
-use super::{Hit, Read};
+use super::util::{config_dir, damaged, get, hit, ini, read_text, tilde, yaml_broken};
+use super::{Hit, Read, Vars, variable};
 use crate::{ConnectionProfile, Engine, OracleConnectBy, TlsMode};
 
 /// Reads each of `files` that exists with `parse`; "Not installed" when
@@ -18,7 +18,11 @@ fn read_files(home: &Path, files: &[PathBuf], parse: impl Fn(&Path, &str) -> Vec
         match read_text(f) {
             Ok(Some(text)) => {
                 any = true;
-                hits.extend(parse(f, &text));
+                let found = parse(f, &text);
+                if f.extension().is_some_and(|e| e == "yaml") && yaml_broken(&text) {
+                    errors.push(damaged(home, f, !found.is_empty()));
+                }
+                hits.extend(found);
             }
             Ok(None) => {}
             Err(e) => {
@@ -54,23 +58,33 @@ fn pgcli_path(home: &Path) -> PathBuf {
     home.join(if cfg!(windows) { "AppData/Local/dbcli/pgcli/config" } else { ".config/pgcli/config" })
 }
 
-pub(crate) fn pg_paths(home: &Path) -> Vec<PathBuf> {
-    vec![pgpass_path(home), home.join(".pg_service.conf"), pgcli_path(home)]
+/// The password file and the user's service file, where `PGPASSFILE` and
+/// `PGSERVICEFILE` say when they are set.
+fn pg_files(home: &Path, vars: &Vars) -> (PathBuf, PathBuf) {
+    (
+        variable(vars, "PGPASSFILE").map(PathBuf::from).unwrap_or_else(|| pgpass_path(home)),
+        variable(vars, "PGSERVICEFILE").map(PathBuf::from).unwrap_or_else(|| home.join(".pg_service.conf")),
+    )
 }
 
-pub(crate) fn pg(home: &Path) -> Read {
-    let mut files = pg_paths(home);
+pub(crate) fn pg_paths(home: &Path, vars: &Vars) -> Vec<PathBuf> {
+    let (pgpass, services) = pg_files(home, vars);
+    let mut out = vec![pgpass, services, pgcli_path(home)];
     if cfg!(target_os = "linux") {
-        files.push(PathBuf::from("/etc/postgresql-common/pg_service.conf"));
+        out.push(PathBuf::from("/etc/postgresql-common/pg_service.conf"));
     }
+    out
+}
+
+pub(crate) fn pg(home: &Path, vars: &Vars) -> Read {
+    let services = pg_files(home, vars).1;
     read_files(
         home,
-        &files,
+        &pg_paths(home, vars),
         |path, text| {
-            let name = path.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_default();
-            if name == "config" {
+            if path == pgcli_path(home) {
                 pgcli_parse(text)
-            } else if name.ends_with("pg_service.conf") {
+            } else if path == services || path.file_name().is_some_and(|n| n == "pg_service.conf") {
                 pg_service_parse(text)
             } else {
                 pgpass_parse(&tilde(home, path), text)
@@ -191,16 +205,99 @@ fn alias_dsn(text: &str, place: &'static str, label: &str) -> Vec<Hit> {
 // mysql, mariadb and mycli
 // ---------------------------------------------------------------------------
 
-pub(crate) fn mysql_paths(home: &Path) -> Vec<PathBuf> {
-    // mycli's XDG file is under `~/.config` on macOS too.
-    vec![home.join(".my.cnf"), home.join(".mylogin.cnf"), home.join(".myclirc"), home.join(".config/mycli/myclirc")]
+/// The option files of a plain client, in the order mysql reads them:
+/// `$MYSQL_HOME/my.cnf`, then `~/.my.cnf`.
+fn option_files(home: &Path, vars: &Vars) -> Vec<PathBuf> {
+    let mut out: Vec<PathBuf> = variable(vars, "MYSQL_HOME").map(|d| Path::new(d).join("my.cnf")).into_iter().collect();
+    out.push(home.join(".my.cnf"));
+    out
 }
 
-pub(crate) fn mysql(home: &Path) -> Read {
+pub(crate) fn mysql_paths(home: &Path, vars: &Vars) -> Vec<PathBuf> {
+    let mut out = option_files(home, vars);
+    // mycli's XDG file is under `~/.config` on macOS too.
+    out.extend([home.join(".mylogin.cnf"), home.join(".myclirc"), home.join(".config/mycli/myclirc")]);
+    out
+}
+
+/// How deep `!include` and `!includedir` are followed, and how many files.
+const INCLUDES: usize = 4;
+const INCLUDED: usize = 32;
+
+type Sections = Vec<(String, Vec<(String, String)>)>;
+
+/// The sections of an option file, with what `!include` and `!includedir`
+/// bring in at their place (only `.cnf` files, and `.ini` on Windows, of a
+/// folder, as mysql does).
+fn option_sections(path: &Path, text: &str, depth: usize, errors: &mut Vec<String>) -> Sections {
+    let mut out = Vec::new();
+    let mut part = String::new();
+    let mut header = "";
+    for line in text.lines() {
+        let Some(include) = line.trim().strip_prefix("!include") else {
+            if line.trim().starts_with('[') {
+                header = line.trim();
+            }
+            part.push_str(line);
+            part.push('\n');
+            continue;
+        };
+        out.extend(ini(&part));
+        // What follows belongs to the group open before the include.
+        part = format!("{header}\n");
+        let files: Vec<PathBuf> = match include.strip_prefix("dir") {
+            Some(dir) => {
+                let mut files: Vec<PathBuf> = std::fs::read_dir(dir.trim())
+                    .into_iter()
+                    .flatten()
+                    .flatten()
+                    .map(|e| e.path())
+                    .filter(|p| p.extension().is_some_and(|e| e == "cnf" || cfg!(windows) && e == "ini"))
+                    .take(INCLUDED)
+                    .collect();
+                files.sort();
+                files
+            }
+            None => vec![PathBuf::from(include.trim())],
+        };
+        // A relative path would be read against wherever mysql was started.
+        for file in files.into_iter().filter(|f| f.is_absolute() && f != path && depth < INCLUDES) {
+            match read_text(&file) {
+                Ok(Some(text)) => out.extend(option_sections(&file, &text, depth + 1, errors)),
+                Ok(None) => {}
+                Err(e) => errors.push(e),
+            }
+        }
+    }
+    out.extend(ini(&part));
+    out
+}
+
+pub(crate) fn mysql(home: &Path, vars: &Vars) -> Read {
     let mut any = false;
     let mut hits = Vec::new();
     let mut errors = Vec::new();
-    for path in mysql_paths(home) {
+
+    // One connection from the option files together, the later winning.
+    let mut sections = Sections::new();
+    let mut label = String::new();
+    for path in option_files(home, vars) {
+        match read_text(&path) {
+            Ok(Some(text)) => {
+                any = true;
+                label = tilde(home, &path);
+                sections.extend(option_sections(&path, &text, 0, &mut errors));
+            }
+            Ok(None) => {}
+            Err(e) => {
+                any = true;
+                errors.push(e);
+            }
+        }
+    }
+    hits.extend(my_cnf_hits(&label, sections, false));
+
+    for path in [home.join(".mylogin.cnf"), home.join(".myclirc"), home.join(".config/mycli/myclirc")] {
         let name = path.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_default();
         if name == ".mylogin.cnf" {
             match std::fs::read(&path) {
@@ -219,11 +316,7 @@ pub(crate) fn mysql(home: &Path) -> Read {
         match read_text(&path) {
             Ok(Some(text)) => {
                 any = true;
-                if name == ".my.cnf" {
-                    hits.extend(my_cnf_parse("~/.my.cnf", &text, false));
-                } else {
-                    hits.extend(alias_dsn(&text, "mysql", "mycli"));
-                }
+                hits.extend(alias_dsn(&text, "mysql", "mycli"));
             }
             Ok(None) => {}
             Err(e) => {
@@ -244,11 +337,17 @@ pub(crate) fn mysql(home: &Path) -> Read {
     Read { hits, found: None, note }
 }
 
-/// The client sections of a `my.cnf`. A plain `my.cnf` gives one connection
-/// from `[client]`, `[mysql]` and `[mariadb]` together; `.mylogin.cnf`
-/// (`login_paths`) gives one per section.
+/// [`my_cnf_hits`] of one file's text.
 pub(crate) fn my_cnf_parse(label: &str, text: &str, login_paths: bool) -> Vec<Hit> {
-    let sections = ini(text);
+    my_cnf_hits(label, ini(text), login_paths)
+}
+
+/// The client sections of option files. Plain files give one connection from
+/// the groups a plain client reads (`[client]`, `[mysql]`, MariaDB's own),
+/// not the suffixed ones (`[client_x]`, read only with
+/// `--defaults-group-suffix`); `.mylogin.cnf` (`login_paths`) gives one per
+/// section.
+fn my_cnf_hits(label: &str, sections: Sections, login_paths: bool) -> Vec<Hit> {
     let build = |kv: &[(String, String)]| -> Option<ConnectionProfile> {
         let host = get(kv, "host");
         let user = get(kv, "user");
@@ -298,7 +397,7 @@ pub(crate) fn my_cnf_parse(label: &str, text: &str, login_paths: bool) -> Vec<Hi
     }
     let merged: Vec<(String, String)> = sections
         .into_iter()
-        .filter(|(name, _)| matches!(name.as_str(), "client" | "mysql" | "mariadb" | "client-mariadb" | "client-server"))
+        .filter(|(name, _)| matches!(name.as_str(), "client" | "mysql" | "mariadb" | "client-mariadb" | "mariadb-client" | "client-server"))
         .flat_map(|(_, kv)| kv)
         .collect();
     build(&merged).map(|p| vec![hit("mysql", label, None, p)]).unwrap_or_default()
@@ -346,30 +445,30 @@ pub(crate) fn mylogin_decrypt(bytes: &[u8]) -> Option<String> {
 
 /// Where `tnsnames.ora` can be: `$TNS_ADMIN`, `~/oracle/network/admin`,
 /// `$ORACLE_HOME/network/admin`, `~/.oracle`.
-pub(crate) fn tns_paths(home: &Path) -> Vec<PathBuf> {
+fn tns_paths(home: &Path, vars: &Vars) -> Vec<PathBuf> {
     let mut out = Vec::new();
-    if let Some(dir) = std::env::var_os("TNS_ADMIN").filter(|v| !v.is_empty()) {
+    if let Some(dir) = variable(vars, "TNS_ADMIN") {
         out.push(PathBuf::from(dir).join("tnsnames.ora"));
     }
     out.push(home.join("oracle/network/admin/tnsnames.ora"));
-    if let Some(dir) = std::env::var_os("ORACLE_HOME").filter(|v| !v.is_empty()) {
+    if let Some(dir) = variable(vars, "ORACLE_HOME") {
         out.push(PathBuf::from(dir).join("network/admin/tnsnames.ora"));
     }
     out.push(home.join(".oracle/tnsnames.ora"));
     out
 }
 
-pub(crate) fn oracle_paths(home: &Path) -> Vec<PathBuf> {
-    let mut out = tns_paths(home);
+pub(crate) fn oracle_paths(home: &Path, vars: &Vars) -> Vec<PathBuf> {
+    let mut out = tns_paths(home, vars);
     out.push(home.join(".dbtools/connections"));
     out
 }
 
-pub(crate) fn oracle(home: &Path) -> Read {
+pub(crate) fn oracle(home: &Path, vars: &Vars) -> Read {
     let mut hits: Vec<Hit> = Vec::new();
     let mut any = false;
     let mut aliases = 0;
-    for path in tns_paths(home) {
+    for path in tns_paths(home, vars) {
         if !path.is_file() {
             continue;
         }

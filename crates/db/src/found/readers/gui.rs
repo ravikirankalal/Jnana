@@ -6,7 +6,7 @@ use std::path::{Path, PathBuf};
 
 use serde_json::Value;
 
-use super::util::{El, config_dir, data_dir, expand, hit, read_text, strip_jsonc, subdirs, tilde, xml_elements};
+use super::util::{El, config_dir, damaged, data_dir, expand, hit, read_text, strip_jsonc, subdirs, tilde, xml_broken, xml_elements};
 use super::{Hit, Read};
 use crate::import::dbeaver;
 use crate::{ConnectionProfile, Engine, OracleConnectBy, SshAuth, SshTunnel, TlsMode};
@@ -145,7 +145,11 @@ pub(crate) fn jetbrains(home: &Path, project_dirs: &[PathBuf]) -> Read {
         // A project may keep its own SSH configurations too.
         let mut ssh = read_text(&dir.join("sshConfigs.xml")).ok().flatten().unwrap_or_default();
         ssh.push_str(&global_ssh);
-        hits.extend(jetbrains_sources(home, project.as_deref(), &main, &local, &ssh, &label));
+        let found = jetbrains_sources(home, project.as_deref(), &main, &local, &ssh, &label);
+        if xml_broken(&main) {
+            errors.push(damaged(home, &dir.join("dataSources.xml"), !found.is_empty()));
+        }
+        hits.extend(found);
     }
     let with = hits.iter().filter(|h| h.source.has_password).count();
     let note = if hits.is_empty() && errors.is_empty() {
@@ -459,8 +463,14 @@ pub(crate) fn workbench(home: &Path) -> Read {
         Err(e) => Read::note(e),
         Ok(Some(text)) => {
             let hits = workbench_parse(home, &text);
-            let note = if hits.is_empty() { "None saved" } else { "passwords in keyring" };
-            Read { hits, found: None, note: Some(note.into()) }
+            let note = if xml_broken(&text) {
+                damaged(home, &workbench_path(home), !hits.is_empty())
+            } else if hits.is_empty() {
+                "None saved".into()
+            } else {
+                "passwords in keyring".into()
+            };
+            Read { hits, found: None, note: Some(note) }
         }
     }
 }
@@ -575,7 +585,11 @@ pub(crate) fn sqldeveloper(home: &Path) -> Read {
     for f in files {
         match read_text(&f) {
             Ok(Some(text)) => {
-                let (h, s) = if f.extension().is_some_and(|e| e == "xml") { sqldeveloper_xml_parse(&text) } else { sqldeveloper_parse(&text) };
+                let xml = f.extension().is_some_and(|e| e == "xml");
+                let (h, s) = if xml { sqldeveloper_xml_parse(&text) } else { sqldeveloper_parse(&text) };
+                if if xml { xml_broken(&text) } else { serde_json::from_str::<Value>(&text).is_err() } {
+                    errors.push(damaged(home, &f, !h.is_empty()));
+                }
                 saved += s;
                 hits.extend(h);
             }
@@ -747,15 +761,18 @@ pub(crate) fn others(home: &Path) -> Read {
             Err(e) => errors.push(e),
         }
     }
-    match read_text(&dbvis) {
-        Ok(Some(t)) => hits.extend(dbvis_parse(&t)),
-        Ok(None) => {}
-        Err(e) => errors.push(e),
-    }
-    match read_text(&squirrel) {
-        Ok(Some(t)) => hits.extend(squirrel_parse(&t)),
-        Ok(None) => {}
-        Err(e) => errors.push(e),
+    for (file, parse) in [(&dbvis, dbvis_parse as fn(&str) -> Vec<Hit>), (&squirrel, squirrel_parse)] {
+        match read_text(file) {
+            Ok(Some(t)) => {
+                let found = parse(&t);
+                if xml_broken(&t) {
+                    errors.push(damaged(home, file, !found.is_empty()));
+                }
+                hits.extend(found);
+            }
+            Ok(None) => {}
+            Err(e) => errors.push(e),
+        }
     }
     let note = (!errors.is_empty()).then(|| errors.join("; ")).or_else(|| hits.is_empty().then(|| "None saved".into()));
     Read { hits, found: None, note }
@@ -928,9 +945,11 @@ pub(crate) fn vscode_files(home: &Path) -> Vec<(PathBuf, &'static str)> {
     let c = config_dir(home);
     vec![
         (c.join("Code/User/settings.json"), "VS Code"),
+        (c.join("Code - Insiders/User/settings.json"), "VS Code Insiders"),
         (c.join("Code - OSS/User/settings.json"), "VS Code"),
         (c.join("VSCodium/User/settings.json"), "VSCodium"),
         (c.join("Cursor/User/settings.json"), "Cursor"),
+        (c.join("Windsurf/User/settings.json"), "Windsurf"),
         (c.join("azuredatastudio/User/settings.json"), "Azure Data Studio"),
     ]
 }
@@ -955,8 +974,11 @@ pub(crate) fn vscode(home: &Path, project_dirs: &[PathBuf]) -> Read {
         match read_text(&path) {
             Ok(Some(t)) => match vscode_parse(&t, &app) {
                 Ok(h) => hits.extend(h),
-                // A project's settings that don't parse are its business.
-                Err(e) if i < user_settings => errors.push(format!("{}: {e}", tilde(home, &path))),
+                // A project's settings that don't parse matter only when
+                // they keep connections.
+                Err(e) if i < user_settings || ["sqltools.connections", "pgsql.connections", "datasource.connections"].iter().any(|k| t.contains(k)) => {
+                    errors.push(format!("{}: {e}", tilde(home, &path)))
+                }
                 Err(_) => {}
             },
             Ok(None) => {}
