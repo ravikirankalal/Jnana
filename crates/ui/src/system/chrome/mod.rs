@@ -14,8 +14,9 @@
 //! and the buttons on a scrolled grid's edges for what waits past them
 //! (`EdgeJumps`, with its ticks made once in `EdgeTrack`); the bar over a
 //! grid being edited and the line under it
-//! while its transaction is open (`EditStrip`, `OpenLine`); and a dialog's
-//! title and text as a screen reader reads them (`DialogWords`).
+//! while its transaction is open (`EditStrip`, `OpenLine`); a dialog's
+//! title and text as a screen reader reads them (`DialogWords`); and the
+//! tables a table tab went through by foreign key, each a way back (`Trail`).
 //!
 //! Not here: what a bar or panel shows (`rows/`, `agent/`), or a mark drawn
 //! on a control (`marks/`).
@@ -43,6 +44,7 @@ mod room;
 mod scan_strip;
 mod segmented_choice;
 mod tab_drop_mark;
+mod trail;
 
 pub use action_card::ActionCard;
 pub use band::Band;
@@ -66,3 +68,4 @@ pub use reveal_label::{REVEAL_IN, REVEAL_OUT, RevealLabel};
 pub use scan_strip::ScanStrip;
 pub use segmented_choice::SegmentedChoice;
 pub use tab_drop_mark::TabDropMark;
+pub use trail::{Trail, TrailStop};

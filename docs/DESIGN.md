@@ -165,6 +165,7 @@ there, together.
 | Compute a value (Aggregation's Σ) | `sigma` | a table tab's column menu (Count, Sum, Average) |
 | Sort mark: not sorted · ascending · descending | `arrow-up-down` · `arrow-up` · `arrow-down` | a table tab's column headers (marks grid) |
 | A column's filter mark | `funnel` | a table tab's column headers; the query bar's own Filter stays `list-filter` |
+| Follow a foreign key | `arrow-right` | a table tab's key cells, on the pointer's cell and the selected one (board `foreign-keys`) |
 | Open as query | the Query kind icon (`file-code`, query hue) | a table tab's path row, tab menu and palette |
 | Needs a password | `lock` | the palette's "Enter password…" |
 | Disclosure open · closed | `chevron-down` · `chevron-right` | the Disclosure component, menu parts, the terminal's menu button |
