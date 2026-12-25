@@ -91,6 +91,7 @@ pub fn init(cx: &mut App) {
     renamed::init(cx);
     theme::init(cx);
     actions::bind_keys(cx);
+    system::bind_answer_keys(cx);
 }
 
 /// Runs `fut` on the database (tokio) runtime and returns a future that any

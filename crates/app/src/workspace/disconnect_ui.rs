@@ -28,7 +28,7 @@ use gpui_kit::{
 };
 use jnana_connections::ConnectionRegistry;
 use jnana_query::QueryTab;
-use jnana_ui::system::{AgentMark, DialogWords, MarkColumn, MarkKind, StateMark};
+use jnana_ui::system::{AgentMark, Answers, DialogWords, MarkColumn, MarkKind, Question as _, StateMark};
 use uuid::Uuid;
 
 use super::{Workspace, connection};
@@ -213,7 +213,8 @@ impl Workspace {
                 .centered()
                 .close_button(false)
                 .title(DialogWords::new("close-title", title.clone()))
-                .child(
+                // The lines' Show buttons take the keys like the footer's.
+                .child(Answers::new(
                     v_flex()
                         .id("close-body")
                         .test_support()
@@ -222,8 +223,8 @@ impl Workspace {
                         .gap_1()
                         .text_sm()
                         .children(lines),
-                )
-                .footer(
+                ))
+                .question(
                     DialogFooter::new()
                         .w_full()
                         .child(div().flex_1())

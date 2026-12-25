@@ -22,7 +22,7 @@ use gpui_kit::{
     TestSupportExt as _, Window, div, prelude::FluentBuilder as _, rems,
 };
 
-use crate::system::{IconTiles, OnClick, ProgressBar, Tone, words};
+use crate::system::{Answers, IconTiles, OnClick, ProgressBar, Tone, words};
 use crate::{AppIcon, BrandMark};
 
 /// Where the card sits.
@@ -262,13 +262,14 @@ impl RenderOnce for ActionCard {
             };
             div().w_full().child(bar)
         });
-        v_flex()
+        let place = self.place;
+        let card = v_flex()
             .id(id.clone())
             .role(Role::Group)
             .aria_label(self.title.clone())
             .test_support()
             .flex_none()
-            .map(|d| match self.place {
+            .map(|d| match place {
                 Place::Popover => d.w(rems(19.)).p_3().gap_2(),
                 Place::Dialog => d.w(rems(28.)).p_4().gap_3(),
             })
@@ -286,7 +287,12 @@ impl RenderOnce for ActionCard {
             .children(ends)
             .children(link.map(|l| h_flex().when(hero, |d| d.justify_center()).child(l)))
             .children(more.map(|m| h_flex().w_full().map(|d| if hero { d.justify_center() } else { d.justify_end() }).child(m)))
-            .child(h_flex().w_full().map(|d| if hero { d.justify_center() } else { d.justify_end() }).gap_2().children(quiet).children(primary))
+            .child(h_flex().w_full().map(|d| if hero { d.justify_center() } else { d.justify_end() }).gap_2().children(quiet).children(primary));
+        match place {
+            // The popover's own keys already leave Enter to its buttons.
+            Place::Popover => card.into_any_element(),
+            Place::Dialog => Answers::new(card).into_any_element(),
+        }
     }
 }
 
