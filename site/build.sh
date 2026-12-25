@@ -13,6 +13,8 @@ rm -rf "$OUT"
 mkdir -p "$OUT/screenshots" "$OUT/brand" "$OUT/fonts"
 
 cp site/index.html site/styles.css site/sitemap.xml "$OUT/"
+# Google Search Console checks this file again from time to time: keep it.
+cp site/googleca023bd6a2515819.html "$OUT/"
 # The page's own screenshots, taken from the real app at 2x (README keeps
 # docs/screenshots/showcase).
 cp site/screenshots/*.png "$OUT/screenshots/"
