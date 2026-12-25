@@ -10,7 +10,8 @@
 //! Terminal tab's blocks (`log_parts`), and how a long log of them is drawn
 //! and followed (`long_log`), and the diff table of a commit's changed rows
 //! (`DiffTable`), and a grid cell while it is typed into (`OpenCell`), and a
-//! connection string spelled out with its copy button (`AddressLine`).
+//! connection string spelled out with its copy button (`AddressLine`), and work
+//! of several steps, step by step: a connect, a scan (`StepLog`).
 //!
 //! Not here: anything that is about an agent (`agent/`), commands and bars
 //! (`chrome/`), or a small mark (`marks/`).
@@ -38,6 +39,7 @@ mod number_setting;
 mod open_cell;
 mod section_header;
 mod setting_row;
+mod step_log;
 mod value_row;
 mod view_row;
 
@@ -68,5 +70,6 @@ pub use number_setting::NumberSetting;
 pub use open_cell::OpenCell;
 pub use section_header::SectionHeader;
 pub use setting_row::{InfoMark, SettingGroup, SettingRow};
+pub use step_log::{LogStep, StepLog};
 pub use value_row::{ValueFooter, ValueRow, ValueState};
 pub use view_row::{NO_OTHER_VIEWS, ViewRow, ViewsFooter, ViewsHeading};

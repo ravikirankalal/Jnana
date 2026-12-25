@@ -20,19 +20,26 @@
 //!   says what is wrong. The accent fills one button on the page.
 //! - Type: 19 px semibold for the page's name, 13 px names, 11 px second lines,
 //!   all in the interface face; an address here is read, not copied.
-//! - Layout: one column of 660 px in the middle of the pane, its content left
-//!   aligned. The find field's icon and words stand on the rows' mark and name
-//!   lines, so the field reads as the head of the list. No box round the list
+//! - Layout: a column of 660 px, its content left aligned, and the scan's log
+//!   in a column of 255 px at its right, the pair in the middle of the pane.
+//!   The find field's icon and words stand on the rows' mark and name lines, so
+//!   the field reads as the head of the list. No box round the list or the log
 //!   and no rules between rows.
 //! - One idea: the page is the mark, a found row. One row is lit, and the one
 //!   filled button stands at its end. A row never opens or changes its height.
 //!
 //! Order is by importance: what was found just now, what was used last, what
 //! answers, then what needs something first. While a scan runs new rows land
-//! under the last one, so nothing moves under the pointer. Where another
-//! guideline breaks the order: the scan's line stands under the title although
-//! it matters least once the scan is over. It is the one thing to watch on the
-//! first start, and moving it afterwards would shift every row.
+//! under the last one, so nothing moves under the pointer.
+//!
+//! The scan's log (`StepLog`, the connection form's own) names every place in
+//! its group, live, and stays to be read when the scan ends: it opens with a
+//! scan and folds to its first line only when the user folds it, or on the next
+//! start, when it is old news. Its column is kept either way, so the list never
+//! moves. A pane without room for both (under 63 rem and its margins, as in the
+//! smallest window) has the log across its foot instead, in three columns: all
+//! places while a scan runs, one line after it. The list ends above it, so
+//! there too only the room under the rows changes.
 //!
 //! The text boxes and the window's frame are flat stand-ins: the kit's inputs
 //! need state, and the frame is the shell's.
@@ -46,13 +53,16 @@ use gpui_kit::component::label::Label;
 use gpui_kit::component::{ActiveTheme as _, Icon, Sizable as _, h_flex, v_flex};
 use gpui_kit::{AnyElement, App, FontWeight, InteractiveElement as _, IntoElement, ParentElement as _, SharedString, Styled as _, TestSupportExt as _, Window, deferred, div, rems};
 use jnana_db::{EngineMark, Environment};
-use jnana_ui::system::{BottomLine, Caption, GroupRow, IconButton, ListRow, MarkColumn, MenuRow, ScanStrip, SectionHeader, StatusDot, Tag, Tone, divider};
+use jnana_ui::system::{BottomLine, Caption, GroupRow, IconButton, ListRow, LogStep, MarkColumn, MenuRow, ScanStrip, SectionHeader, StatusDot, StepLog, Tag, Tone, divider};
 use jnana_ui::{AppIcon, engine_icon, environment_color};
 
 use crate::{Board, EntryPoint};
 
 /// The page's column.
 const COLUMN: f32 = 44.;
+/// The scan's log beside it, and the room between the two.
+const LOG: f32 = 17.;
+const BETWEEN: f32 = 2.;
 /// The Connections panel, as wide as it is until the user drags it.
 const PANEL: f32 = 16.5;
 /// A button, and the place of ⋯ at a row's end: 24 px.
@@ -65,7 +75,7 @@ pub const START_VIEW: Board = Board {
     id: "start-view",
     phase: "34",
     title: "The first page: connect to a database",
-    note: "One row is lit, and its button is the only filled one. Rows never open; what is wrong stands in a row's second line, with the one fix as its button.",
+    note: "One row is lit, and its button is the only filled one. Rows never open. The scan's log stands beside them, place by place, and stays when the scan ends.",
     entry_points: &[
         EntryPoint { place: "the first start", opens: "this page, scanning by itself", new: false },
         EntryPoint { place: "a later start with no connection open", opens: "this page, the last used first", new: false },
@@ -80,12 +90,13 @@ pub const START_VIEW: Board = Board {
         EntryPoint { place: "the same menu: Copy connection string, Move to group…, Delete…", opens: "copies it; the group dialog; the question before deleting", new: true },
         EntryPoint { place: "New connection… (⌘N, then ⌘N again)", opens: "the connection form, empty", new: false },
         EntryPoint { place: "a connection string pasted in the field", opens: "the connection form filled from it, or the saved connection's row", new: false },
-        EntryPoint { place: "Scan again, Stop", opens: "nothing: starts or ends the scan", new: false },
+        EntryPoint { place: "Scan again, Stop", opens: "the log, scanning; ends the scan", new: false },
+        EntryPoint { place: "the chevron on the log's first line", opens: "the places of the last scan, or folds them", new: true },
         EntryPoint { place: "Where Jnana looks…", opens: "every place it reads, with its switches", new: false },
         EntryPoint { place: "Compare… on a connection saved twice", opens: "the sheet that compares the two", new: false },
         EntryPoint { place: "Find DBeaver… (only when its connections couldn't be read)", opens: "the import from DBeaver", new: false },
     ],
-    size: (1470., 4040.),
+    size: (1470., 5920.),
     root: "start-view",
     render,
 };
@@ -278,44 +289,183 @@ fn field(p: &str, finds: bool, focused: bool, cx: &App) -> AnyElement {
     bare.children(icon).child(Label::new(words).id(key(p, "find")).min_w_0().truncate().text_sm().text_color(theme.muted_foreground)).into_any_element()
 }
 
-/// The line under the page's name: the scan while it runs, else when it ran.
+/// The page's name.
+fn title(p: &str) -> AnyElement {
+    Label::new("Connect to a database").id(key(p, "title")).text_xl().line_height(rems(1.75)).font_weight(FontWeight::SEMIBOLD).into_any_element()
+}
+
+/// The places Jnana reads, in their groups, as the scanner lists them.
+const GROUPS: [(&str, &[&str]); 4] = [
+    (
+        "SQL clients",
+        &[
+            "DBeaver",
+            "DataGrip and JetBrains IDEs",
+            "pgAdmin 4",
+            "MySQL Workbench",
+            "Oracle SQL Developer",
+            "Beekeeper Studio, DbVisualizer, SQuirreL",
+            "VS Code (SQLTools), Azure Data Studio",
+        ],
+    ),
+    ("Command-line clients", &["psql and pgcli", "mysql, mariadb and mycli", "sqlplus and SQLcl", "usql"]),
+    ("Your own files", &["Shell history", "Project folders", "Environment"]),
+    ("Running here", &["Docker and Podman", "Ports", "SSH"]),
+];
+
+/// What came of one place.
 #[derive(Clone, Copy)]
-enum Scan {
-    Running,
-    Done(&'static str),
+enum Got {
+    Found(&'static str),
+    /// Nothing there, and why.
+    Nothing(&'static str),
+    /// It couldn't be read.
+    Unread,
+    Off,
+    Reading,
+    Waiting,
+    /// The scan was stopped before it.
+    NotRead,
 }
 
-fn scan_line(p: &str, scan: Scan) -> AnyElement {
-    let line = h_flex().w_full().h(rems(TARGET)).items_center();
-    match scan {
-        Scan::Running => line
-            .gap_2()
-            .child(ScanStrip::new(key(p, "scan"), "Looking in DBeaver").count("6 of 17 places").progress(6. / 17.).compact())
-            .child(small(key(p, "stop"), "Stop")),
-        Scan::Done(words) => line
-            .gap_1()
-            .child(Caption::new(key(p, "looked"), words))
-            .child(small(key(p, "again"), "Scan again"))
-            .child(small(key(p, "where"), "Where Jnana looks…")),
+use Got::{Found, NotRead, Nothing, Off, Reading, Unread, Waiting};
+
+const NONE: Got = Nothing("none");
+const ABSENT: Got = Nothing("Not installed");
+
+/// Six places read, three being read.
+const HALFWAY: [Got; 17] =
+    [Found("2"), Reading, ABSENT, ABSENT, Waiting, Waiting, Waiting, Found("1"), Reading, Waiting, ABSENT, Waiting, Waiting, NONE, Reading, Waiting, Waiting];
+const READ: [Got; 17] =
+    [Found("2"), ABSENT, ABSENT, ABSENT, NONE, ABSENT, ABSENT, Found("1"), Found("1"), ABSENT, ABSENT, NONE, Found("1"), NONE, Found("1"), Found("3 open"), NONE];
+/// Stopped where [`HALFWAY`] stood.
+const STOPPED: [Got; 17] =
+    [Found("2"), NotRead, ABSENT, ABSENT, NotRead, NotRead, NotRead, Found("1"), NotRead, NotRead, ABSENT, NotRead, NotRead, NONE, NotRead, NotRead, NotRead];
+const EMPTY: [Got; 17] =
+    [Unread, ABSENT, ABSENT, ABSENT, ABSENT, ABSENT, ABSENT, NONE, ABSENT, ABSENT, ABSENT, Off, NONE, NONE, Nothing("Not running"), Nothing("None open"), NONE];
+
+/// A scan, running or over.
+#[derive(Clone, Copy)]
+struct Scan {
+    /// Over: "Looked in 17 places" and when. None while it runs.
+    over: Option<(&'static str, &'static str)>,
+    got: &'static [Got; 17],
+    /// The places are shown (always while it runs).
+    open: bool,
+    /// The first start: what Jnana does with what it reads is said once.
+    first: bool,
+}
+
+const RUNNING: Scan = Scan { over: None, got: &HALFWAY, open: true, first: true };
+const DONE: Scan = Scan { over: Some(("Looked in 17 places", "at 10:42")), got: &READ, open: true, first: true };
+
+/// The places of `groups`, each with what came of it.
+fn places(p: &str, name: &str, groups: &[usize], got: &[Got; 17]) -> StepLog {
+    let mut log = StepLog::apart(key(p, name), "Places Jnana reads");
+    for &group in groups {
+        let (heading, labels) = GROUPS[group];
+        let start: usize = GROUPS[..group].iter().map(|(_, before)| before.len()).sum();
+        log = log.heading(heading);
+        for (n, label) in labels.iter().copied().enumerate() {
+            log = log.step(match got[start + n] {
+                Found(what) => LogStep::passed(label).end(what),
+                Nothing(why) => LogStep::nothing(label).end(why),
+                Unread => LogStep::failed(label).end("Couldn’t be read"),
+                Off => LogStep::left_out(label).end("Switched off"),
+                Reading => LogStep::running(label).end("reading…"),
+                Waiting => LogStep::waiting(label),
+                NotRead => LogStep::not_tried(label).end("not read"),
+            });
+        }
     }
-    .into_any_element()
+    log
 }
 
-/// The page's name, the scan's line and, on the first start only, what Jnana
-/// does with what it reads: which sign-ins are tried.
-fn head(p: &str, scan: Scan, first: bool) -> AnyElement {
-    let promise = first.then(|| Caption::new(key(p, "promise"), "Jnana only reads these places, then signs in once to databases on this computer to see whether it can. It changes nothing."));
+fn promise(p: &str) -> Caption {
+    Caption::new(key(p, "promise"), "Jnana only reads these places, then signs in once to databases on this computer to see whether it can. It changes nothing.")
+}
+
+/// What can be done about a scan: the first one takes the other's place.
+fn scan_buttons(p: &str, running: bool) -> AnyElement {
+    let first = if running { small(key(p, "stop"), "Stop") } else { small(key(p, "again"), "Scan again") };
+    h_flex().flex_none().gap_1().items_center().child(first).child(small(key(p, "where"), "Where Jnana looks…")).into_any_element()
+}
+
+fn fold(p: &str, open: bool) -> IconButton {
+    let (icon, label) = if open { (AppIcon::Expanded, "Hide places") } else { (AppIcon::Collapsed, "Show places") };
+    IconButton::in_bar_end(key(p, "fold"), icon, label).expanded(open)
+}
+
+/// The log beside the list. Its first line has one height, running or over, so
+/// the places under it stay where they are when the scan ends.
+fn log_beside(p: &str, scan: Scan) -> AnyElement {
+    let first = match scan.over {
+        None => div().w_full().child(ScanStrip::new(key(p, "scan"), "Looking in 17 places").count("6 of 17").progress(6. / 17.)),
+        Some((words, when)) => h_flex()
+            .size_full()
+            .px(rems(0.5))
+            .gap_2()
+            .items_center()
+            .child(Label::new(words).id(key(p, "looked")).text_sm().font_weight(FontWeight::MEDIUM))
+            .child(Caption::new(key(p, "when"), when))
+            .child(div().flex_1())
+            .child(fold(p, scan.open)),
+    };
+    let inset = |content: AnyElement| div().w_full().px(rems(0.5)).child(content);
     v_flex()
-        .w_full()
-        .gap_1()
-        .child(Label::new("Connect to a database").id(key(p, "title")).text_xl().line_height(rems(1.75)).font_weight(FontWeight::SEMIBOLD))
-        .child(scan_line(p, scan))
-        .children(promise)
+        .id(key(p, "log"))
+        .flex_none()
+        .w(rems(LOG))
+        .gap_2()
+        .child(div().flex_none().w_full().h(rems(3.)).child(first))
+        .children(scan.open.then(|| inset(places(p, "places", &[0, 1, 2, 3], scan.got).into_any_element())))
+        // The buttons' own inset brings their words onto the marks' line.
+        .child(div().w_full().px(rems(0.25)).child(scan_buttons(p, scan.over.is_none())))
+        .children((scan.first && scan.open).then(|| inset(promise(p).into_any_element())))
         .into_any_element()
 }
 
-/// The pane beside the panel, its column in the middle.
-fn page(parts: Vec<AnyElement>) -> AnyElement {
+/// The log across the pane's foot, where there is no room beside the list.
+fn log_below(p: &str, scan: Scan, cx: &App) -> AnyElement {
+    let theme = cx.theme();
+    let running = scan.over.is_none();
+    let line = h_flex().w_full().h(rems(TARGET)).gap_2().items_center();
+    let line = match scan.over {
+        None => line.child(ScanStrip::new(key(p, "scan"), "Looking in 17 places").count("6 of 17").progress(6. / 17.).compact()).child(div().flex_1()).child(scan_buttons(p, running)),
+        Some((words, when)) => line
+            .child(Caption::new(key(p, "looked"), format!("{words} {when}")))
+            .child(div().flex_1())
+            .child(scan_buttons(p, running))
+            .child(fold(p, scan.open)),
+    };
+    let column = |name: &str, groups: &[usize]| div().flex_1().min_w_0().child(places(p, name, groups, scan.got));
+    let columns = scan.open.then(|| {
+        h_flex()
+            .w_full()
+            .items_start()
+            .gap(rems(1.))
+            .child(column("clients", &[0]))
+            .child(column("commands", &[1]))
+            .child(column("files", &[2, 3]))
+    });
+    v_flex()
+        .id(key(p, "log"))
+        .flex_none()
+        .w_full()
+        .px(rems(1.5))
+        .py(rems(0.4))
+        .gap_1()
+        .border_t_1()
+        .border_color(theme.border)
+        .child(line)
+        .children(columns)
+        .children((scan.first && scan.open).then(|| promise(p)))
+        .into_any_element()
+}
+
+/// The pane beside the panel: the column and the log's, in the middle.
+fn page(p: &str, scan: Scan, main: AnyElement) -> AnyElement {
+    let list = v_flex().flex_1().min_w_0().gap(rems(1.)).child(title(p)).child(main);
     v_flex()
         .flex_1()
         .min_w_0()
@@ -324,8 +474,14 @@ fn page(parts: Vec<AnyElement>) -> AnyElement {
         .items_center()
         .px(rems(1.5))
         .pt(rems(2.5))
-        .child(v_flex().w_full().max_w(rems(COLUMN)).gap(rems(1.)).children(parts))
+        .child(h_flex().w_full().max_w(rems(COLUMN + BETWEEN + LOG)).items_start().gap(rems(BETWEEN)).child(list).child(log_beside(p, scan)))
         .into_any_element()
+}
+
+/// The same in a pane with no room for both.
+fn narrow_page(p: &str, scan: Scan, main: AnyElement, cx: &App) -> AnyElement {
+    let list = v_flex().flex_1().min_h_0().w_full().overflow_hidden().px(rems(1.5)).pt(rems(1.)).gap(rems(1.)).child(title(p)).child(main);
+    v_flex().flex_1().min_w_0().h_full().child(list).child(log_below(p, scan, cx)).into_any_element()
 }
 
 /// The field with the second way beside it, then the rows. `after` is one
@@ -533,16 +689,33 @@ fn flat(count: usize) -> Vec<Line> {
 fn scanning(cx: &App) -> AnyElement {
     let p = "sv-scan";
     let panel = panel(p, &ARRIVING, &flat(ARRIVING.len()), "3", cx);
-    let page = page(vec![head(p, Scan::Running, true), connect(p, &ARRIVING, 0, false, None, cx)]);
-    window(p, WINDOW, 480., panel, page, cx)
+    let page = page(p, RUNNING, connect(p, &ARRIVING, 0, false, None, cx));
+    window(p, WINDOW, 700., panel, page, cx)
 }
 
-/// The scan done, one connection selected; `p` keeps the two windows it is
-/// drawn in apart.
-fn found(p: &'static str, width: f32, height: f32, cx: &App) -> AnyElement {
+/// The scan done, one connection selected.
+fn found(cx: &App) -> AnyElement {
+    let p = "sv-found";
     let panel = panel(p, &FOUND, &flat(FOUND.len()), "6", cx);
-    let page = page(vec![head(p, Scan::Done("Looked in 17 places at 10:42"), true), connect(p, &FOUND, 1, false, None, cx)]);
-    window(p, width, height, panel, page, cx)
+    let page = page(p, DONE, connect(p, &FOUND, 1, false, None, cx));
+    window(p, WINDOW, 900., panel, page, cx)
+}
+
+/// The scan stopped by the user, two connections in.
+fn stopped(cx: &App) -> AnyElement {
+    let p = "sv-stop";
+    let conns = &ARRIVING[..2];
+    let panel = panel(p, conns, &flat(conns.len()), "2", cx);
+    let scan = Scan { over: Some(("Stopped after 6 of 17", "at 10:42")), got: &STOPPED, ..DONE };
+    let page = page(p, scan, connect(p, conns, 0, false, None, cx));
+    window(p, WINDOW, 700., panel, page, cx)
+}
+
+/// The smallest window, while the first scan runs and after it.
+fn smallest(p: &'static str, scan: Scan, conns: &[Conn], count: &'static str, lit: usize, cx: &App) -> AnyElement {
+    let panel = panel(p, conns, &flat(conns.len()), count, cx);
+    let page = narrow_page(p, scan, connect(p, conns, lit, false, None, cx), cx);
+    window(p, SMALLEST, 560., panel, page, cx)
 }
 
 fn later(cx: &App) -> AnyElement {
@@ -561,22 +734,23 @@ fn later(cx: &App) -> AnyElement {
         Line::Conn(3, 0),
     ];
     let panel = panel(p, &KEPT, &lines, "8 in 2 groups", cx);
-    let page = page(vec![head(p, Scan::Done("Looked in 17 places 3 days ago"), false), connect(p, &KEPT, 0, true, None, cx)]);
+    let scan = Scan { over: Some(("Looked in 17 places", "3 days ago")), open: false, first: false, ..DONE };
+    let page = page(p, scan, connect(p, &KEPT, 0, true, None, cx));
     window(p, WINDOW, 690., panel, page, cx)
 }
 
 fn to_fix(cx: &App) -> AnyElement {
     let p = "sv-fix";
     let panel = panel(p, &TROUBLED, &flat(TROUBLED.len()), "7", cx);
-    let page = page(vec![head(p, Scan::Done("Looked in 17 places at 10:42"), false), connect(p, &TROUBLED, 4, false, Some(saved_twice(p)), cx)]);
+    let page = page(p, Scan { first: false, ..DONE }, connect(p, &TROUBLED, 4, false, Some(saved_twice(p)), cx));
     window(p, WINDOW, 690., panel, page, cx)
 }
 
 fn none_found(cx: &App) -> AnyElement {
     let p = "sv-none";
     let panel = panel(p, &[], &[], "0", cx);
-    let page = page(vec![head(p, Scan::Done("Looked in 17 places at 10:42"), true), nothing(p, cx)]);
-    window(p, WINDOW, 420., panel, page, cx)
+    let page = page(p, Scan { got: &EMPTY, ..DONE }, nothing(p, cx));
+    window(p, WINDOW, 700., panel, page, cx)
 }
 
 /// One headed state.
@@ -594,11 +768,13 @@ fn render(_: &mut Window, cx: &mut App) -> AnyElement {
         .py(rems(0.8))
         .gap(rems(1.2))
         .child(part("sv-h-scan", "First start, scanning", scanning(cx)))
-        .child(part("sv-h-found", "First start, scan done", found("sv-found", WINDOW, 900., cx)))
+        .child(part("sv-h-found", "First start, scan done", found(cx)))
+        .child(part("sv-h-stop", "First start, scan stopped", stopped(cx)))
         .child(part("sv-h-later", "A later start, More open", later(cx)))
         .child(part("sv-h-fix", "Things to fix", to_fix(cx)))
         .child(part("sv-h-none", "Nothing found", none_found(cx)))
-        .child(part("sv-h-min", "Smallest window, 880 × 560", found("sv-min", SMALLEST, 560., cx)))
+        .child(part("sv-h-min-scan", "Smallest window, 880 × 560, scanning", smallest("sv-min-scan", RUNNING, &ARRIVING, "3", 0, cx)))
+        .child(part("sv-h-min", "Smallest window, scan done", smallest("sv-min", Scan { open: false, ..DONE }, &FOUND, "6", 1, cx)))
         .test_support()
         .into_any_element()
 }

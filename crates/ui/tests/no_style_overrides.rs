@@ -123,6 +123,16 @@ const COMPONENTS: &[(&str, &[&str])] = &[
     ("FormField::new", &["suffix", "hint", "message", "error", "fix", "quiet_action", "child", "was", "menu", "quiet"]),
     ("ErrorNote::new", &["body", "fix", "quiet_action", "clamped"]),
     // Board "connection-form".
+    // With board "start-view": a connect's steps and a scan's places.
+    ("StepLog::chain", &["step", "heading"]),
+    ("StepLog::apart", &["step", "heading"]),
+    ("LogStep::passed", &["detail", "end", "time"]),
+    ("LogStep::nothing", &["detail", "end", "time"]),
+    ("LogStep::left_out", &["detail", "end"]),
+    ("LogStep::running", &["detail", "end", "time"]),
+    ("LogStep::waiting", &["detail", "end"]),
+    ("LogStep::not_tried", &["detail", "end"]),
+    ("LogStep::failed", &["detail", "end", "time", "help", "said", "fix"]),
     ("AddressLine::new", &["part", "changed", "placeholder", "on_copy", "field"]),
     ("ProgressBar::new", &["value"]),
     ("MarkConstruction::new", &[]),
