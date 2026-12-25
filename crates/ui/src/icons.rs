@@ -206,9 +206,6 @@ pub enum AppIcon {
     /// A column header's filter mark: Lucide funnel (the query bar's own
     /// Filter stays list-filter).
     ColumnFilter,
-    /// Follow a foreign key to the rows it points to (board
-    /// "foreign-keys"): Lucide arrow-right.
-    Follow,
 
     // The Agent panel's kind marks (board agent-kinds): what an entry is
     // about, by its own glyph. The rest of the kinds reuse the glyphs above.
@@ -241,7 +238,7 @@ pub enum AppIcon {
 }
 
 impl AppIcon {
-    pub const ALL: [AppIcon; 107] = [
+    pub const ALL: [AppIcon; 106] = [
         Self::Brand,
         Self::Connections,
         Self::Release,
@@ -335,7 +332,6 @@ impl AppIcon {
         Self::SortUp,
         Self::SortDown,
         Self::ColumnFilter,
-        Self::Follow,
         Self::FileCreate,
         Self::FileEdit,
         Self::FileSave,
@@ -518,7 +514,6 @@ impl IconNamed for AppIcon {
             Self::SortUp => Lucide::ArrowUp,
             Self::SortDown => Lucide::ArrowDown,
             Self::ColumnFilter => Lucide::Funnel,
-            Self::Follow => Lucide::ArrowRight,
             Self::FileCreate => Lucide::FilePlus,
             Self::FileEdit => Lucide::FilePen,
             Self::FileSave => Lucide::Save,

@@ -11,10 +11,6 @@
 //! filter) stays empty. Each mark is a focus stop (Tab steps pin → sort →
 //! filter → ⌄); Enter or Space acts on it.
 //!
-//! A foreign key column says where it leads on the type line, after the type
-//! ("bigint → customers", board "foreign-keys"): words, not a mark, so they
-//! show at rest too; in a narrow column they give way, the type does not.
-//!
 //! The table delegate draws it as its `render_th` with no padding of its
 //! own; the kit's sort arrow is off for these columns.
 
@@ -23,7 +19,7 @@ use std::rc::Rc;
 use std::sync::Arc;
 
 use gpui_kit::base::TestSupportExt as _;
-use gpui_kit::component::{ActiveTheme as _, Icon, Sizable as _, h_flex, v_flex};
+use gpui_kit::component::{ActiveTheme as _, Icon, Sizable as _, v_flex};
 use gpui_kit::{
     AnyElement, App, Bounds, ElementId, FocusHandle, FontWeight, Hsla, InteractiveElement as _, IntoElement, ParentElement as _, Pixels,
     RenderOnce, SharedString, StatefulInteractiveElement as _, Styled as _, Window, canvas, div, prelude::FluentBuilder as _, rems,
@@ -49,8 +45,6 @@ pub struct ColumnHeader {
     id: SharedString,
     name: SharedString,
     type_name: SharedString,
-    /// Where the column leads, and the whole of it in words.
-    points_to: Option<(SharedString, SharedString)>,
     pin: Option<(bool, Act)>,
     sort: Option<(SortMark, Act)>,
     filter: Option<(Option<SharedString>, Act)>,
@@ -70,7 +64,6 @@ impl ColumnHeader {
             id: id.into(),
             name: name.into(),
             type_name: type_name.into(),
-            points_to: None,
             pin: None,
             sort: None,
             filter: None,
@@ -81,14 +74,6 @@ impl ColumnHeader {
             plain: false,
             focus: None,
         }
-    }
-
-    /// The column is a foreign key: the table it leads to ("customers",
-    /// "2 tables"), drawn after the type, and the same said in full for the
-    /// tooltip ("customer_id points to customers.id").
-    pub fn points_to(mut self, target: impl Into<SharedString>, said: impl Into<SharedString>) -> Self {
-        self.points_to = Some((target.into(), said.into()));
-        self
     }
 
     /// The pin mark: whether the column is pinned; a click toggles it.
@@ -322,40 +307,18 @@ impl RenderOnce for ColumnHeader {
                     .font_weight(FontWeight::SEMIBOLD)
                     .text_color(name_color),
             )
-            .child({
-                let type_name = words(self.type_name.clone())
+            .child(
+                words(self.type_name.clone())
                     .id(SharedString::from(format!("{}-type", self.id)))
+                    .w_full()
+                    .pl(dp(type_pad))
+                    .text_right()
+                    .truncate()
                     .font_family(theme.mono_font_family.clone())
                     .text_size(dp(11.5))
                     .line_height(dp(16.))
-                    .text_color(theme.muted_foreground);
-                match self.points_to {
-                    None => type_name.w_full().pl(dp(type_pad)).text_right().truncate().into_any_element(),
-                    Some((target, said)) => h_flex()
-                        .id(SharedString::from(format!("{}-points-to", self.id)))
-                        .test_support()
-                        .aria_label(said.clone())
-                        .w_full()
-                        .min_w_0()
-                        .overflow_hidden()
-                        .pl(dp(type_pad))
-                        .gap(dp(5.))
-                        .justify_end()
-                        .child(type_name.flex_none())
-                        .child(
-                            words(format!("→ {target}"))
-                                .id(SharedString::from(format!("{}-target", self.id)))
-                                .min_w_0()
-                                .truncate()
-                                .font_family(theme.mono_font_family.clone())
-                                .text_size(dp(11.5))
-                                .line_height(dp(16.))
-                                .text_color(theme.foreground),
-                        )
-                        .when(!self.plain, |d| d.tooltip(move |window, cx| gpui_kit::component::tooltip::Tooltip::new(said.clone()).build(window, cx)))
-                        .into_any_element(),
-                }
-            })
+                    .text_color(theme.muted_foreground),
+            )
             .children(cells)
             .when(has_menu, |d| {
                 // An empty box over ⌄'s cell that only measures it.
@@ -417,28 +380,6 @@ mod tests {
             assert_eq!(plain.origin.x - live.origin.x, px(120.));
             assert_eq!(plain.origin.y, live.origin.y);
             assert!(window.try_find(ElementId::NamedChild(Arc::new(ElementId::Name("b".into())), "menu".into())).is_none(), "no ⌄ while plain");
-        });
-    }
-
-    /// A foreign key column says its type, then where it leads; narrow, the
-    /// table's name gives way and the type stays whole, inside the header.
-    #[gpui_kit::test]
-    fn a_key_column_says_where_it_leads(cx: &mut TestAppContext) {
-        let window = harness::mount(cx, |_, _| {
-            let key = |id: &'static str| ColumnHeader::new(id, "customer_id", "bigint").points_to("customers", "customer_id points to customers.id");
-            gpui_kit::component::h_flex()
-                .child(div().w(px(180.)).h(px(52.)).child(key("wide")))
-                .child(div().w(px(90.)).h(px(52.)).child(key("thin")))
-                .into_any_element()
-        });
-        harness::look(cx, window, |window, _| {
-            let said = harness::labels(window);
-            assert_eq!(said.iter().filter(|l| *l == "bigint").count(), 2, "{said:?}");
-            assert_eq!(said.iter().filter(|l| *l == "→ customers").count(), 2, "{said:?}");
-            assert_eq!(window.find("wide-points-to").label(), Some("customer_id points to customers.id"));
-            let line = window.find("thin-points-to").bounds();
-            let header = window.find("wide-points-to").bounds();
-            assert!(line.left() >= header.right() && line.right() <= px(270.), "the thin header keeps its words inside: {line:?}");
         });
     }
 
