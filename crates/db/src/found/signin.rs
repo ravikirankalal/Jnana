@@ -5,7 +5,7 @@
 
 use std::time::Duration;
 
-use super::SignIn;
+use super::{SignIn, trouble};
 use crate::connect::{self, ConnectError, ConnectErrorKind};
 use crate::{ActivityLog, ConnectionProfile, Engine, Tracer};
 
@@ -61,14 +61,21 @@ pub(crate) fn from_error(p: &ConnectionProfile, e: &ConnectError, server: Option
         || lower.contains("using password: no")
         || lower.contains("password is required")
         || lower.contains("ora-01017");
+    if matches!(
+        e.kind,
+        ConnectErrorKind::Unreachable | ConnectErrorKind::PortClosed { .. } | ConnectErrorKind::Timeout | ConnectErrorKind::TunnelFailed { .. }
+    ) {
+        return SignIn::Unreachable { message: e.title.clone() };
+    }
+    // What is not about the password says what it is.
+    if let Some(what) = trouble::of(e, &message).and_then(|kind| trouble::sentence(kind, p)) {
+        return SignIn::NeedsYou { what };
+    }
     match e.kind {
-        ConnectErrorKind::Unreachable | ConnectErrorKind::PortClosed { .. } | ConnectErrorKind::Timeout | ConnectErrorKind::TunnelFailed { .. } => {
-            SignIn::Unreachable { message: e.title.clone() }
-        }
-        ConnectErrorKind::AuthFailed if p.password.is_empty() => SignIn::NoPassword,
-        _ if p.password.is_empty() && wants_password => SignIn::NoPassword,
+        _ if p.password.is_empty() && (wants_password || e.kind == ConnectErrorKind::AuthFailed) => SignIn::NoPassword,
         _ if e.title.contains("tnsnames.ora") => SignIn::NeedsYou { what: e.title.clone() },
-        _ => SignIn::Refused { message, server },
+        ConnectErrorKind::AuthFailed => SignIn::Refused { message, server },
+        _ => SignIn::NeedsYou { what: trouble::failed(&message) },
     }
 }
 

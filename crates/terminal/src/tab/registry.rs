@@ -56,6 +56,12 @@ impl TerminalTab {
         self.after_registry(cx);
     }
 
+    /// The user is closing (or deleting) the connection: a rollback from
+    /// here on is theirs.
+    pub fn note_closed_by_user(&mut self) {
+        self.closed_by_user = true;
+    }
+
     /// Marks the ended transaction's blocks with how it ended (`committed`;
     /// `auto`: not by the user), by whom, and after an automatic rollback
     /// the visible line where the Commit bar was.
@@ -64,6 +70,8 @@ impl TerminalTab {
             let span = block::txn_span(&self.blocks);
             let by = if auto {
                 None
+            } else if self.closed_by_user && !committed {
+                Some("you, closing the connection".to_string())
             } else {
                 // Jnana's automatic COMMIT for the agent credits Jnana.
                 // Phase 19 (live QA, 13 Dec): the COMMIT Jnana added after

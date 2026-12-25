@@ -1,0 +1,11 @@
+# Local aliases; the shared ones come from the file below.
+FINANCE =
+  (DESCRIPTION =
+    (ADDRESS = (PROTOCOL = TCP)(HOST = ora-fin.example.com)(PORT = 1521))
+    (CONNECT_DATA =
+      (SERVER = DEDICATED)
+      (SERVICE_NAME = FINPDB)
+    )
+  )
+
+IFILE=shared/tnsnames-shared.ora

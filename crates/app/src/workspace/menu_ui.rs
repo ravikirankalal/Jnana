@@ -20,10 +20,13 @@ impl Workspace {
     ) -> E {
         let _ = window;
         let connected = self.conns.active_id().is_some();
-        let terminal = self.front_terminal().is_some();
-        let query = !terminal && self.front_query().is_some();
+        // Behind the first page a tab's commands are greyed: nothing runs or
+        // saves in a tab the user can't see. ⌘W closes the page.
+        let covered = self.start_page_open();
+        let terminal = !covered && self.front_terminal().is_some();
+        let query = !covered && !terminal && self.front_query().is_some();
         let scratch = query && self.front_query().is_some_and(|t| self.is_scratch_tab(&t));
-        let (left, right) = self.front_tab_can_move();
+        let (left, right) = if covered { (false, false) } else { self.front_tab_can_move() };
         let tabs = self.conns.active().map_or(0, |c| self.bar_tabs(c.id).len() + usize::from(c.scratch.is_some()));
         let connections = self.conns.tabs().len();
         macro_rules! command {
@@ -37,13 +40,13 @@ impl Workspace {
         let root = command!(root, connected, NewTableTab, NewTableTab);
         let root = command!(root, connected, OpenScriptFile, OpenScriptFile);
         let root = command!(root, connected, AddFolder, AddFolder);
-        let root = command!(root, connected, SaveAll, SaveAll);
-        let root = command!(root, connected, CloseConnection, CloseConnection);
+        let root = command!(root, connected && !covered, SaveAll, SaveAll);
+        let root = command!(root, connected && !covered, CloseConnection, CloseConnection);
         let root = root.when(connected, |el| {
             el.on_action(cx.listener(|this, _: &jnana_terminal::OpenTerminal, window, cx| this.run_command(ShellCommand::NewTerminal, window, cx)))
         });
-        let root = command!(root, connected, RefreshSidebar, RefreshSidebar);
-        let root = command!(root, connected, ToggleDetails, ToggleDetails);
+        let root = command!(root, connected && !covered, RefreshSidebar, RefreshSidebar);
+        let root = command!(root, connected && !covered, ToggleDetails, ToggleDetails);
         let root = command!(root, query, ToggleActivity, ToggleActivity);
         // The switcher lists saved connections: it is a way in with none open.
         let root = command!(root, true, OpenSwitcher, OpenSwitcher);
@@ -56,7 +59,7 @@ impl Workspace {
         let root = command!(root, connected, ReopenClosedTab, ReopenClosedTab);
         let root = command!(root, query, SaveScript, SaveScript);
         let root = command!(root, query && !scratch, SaveScriptAs, SaveScriptAs);
-        let root = command!(root, query || terminal, CloseTab, CloseTab);
+        let root = command!(root, query || terminal || covered, CloseTab, CloseTab);
         let root = command!(root, query && !scratch, RenameTab, RenameTab);
         let root = command!(root, query, ToggleOutput, ToggleOutput);
         let root = command!(root, query, MaximizeOutput, MaximizeOutput);

@@ -85,7 +85,7 @@ fn connection_actions(item: &Item) -> Vec<ActionEntry> {
         ];
         out.extend(merge);
         out.push(entry(A::MoveToGroup, "Move to group…", AppIcon::Schema, None));
-        out.push(entry(A::Disconnect, "Disconnect", AppIcon::Power, None));
+        out.push(entry(A::Disconnect, "Close connection", AppIcon::Close, None));
         return out;
     }
     let mut out = if info.needs_password() {
@@ -385,11 +385,13 @@ fn run_command(ws: &WeakEntity<Workspace>, command: &PaletteCommand, window: &mu
             jnana_ui::apply_theme_mode(mode, Some(window), cx);
         }
         (Route::TerminalSettings, _) => {
+            _ = ws.update(cx, |ws, cx| ws.return_from_start_page(window, cx));
             if let Some(terminal) = front_terminal(ws, cx) {
                 terminal.update(cx, |t, cx| t.open_settings(window, cx));
             }
         }
         (Route::ResetTerminalSettings, _) => {
+            _ = ws.update(cx, |ws, cx| ws.return_from_start_page(window, cx));
             if let Some(terminal) = front_terminal(ws, cx) {
                 terminal.update(cx, |t, cx| t.reset_settings(window, cx));
             }
@@ -660,7 +662,7 @@ mod tests {
         );
         assert_eq!(
             labels(&twin(ConnGroup::Open)),
-            vec!["Switch to", "New terminal", "Edit connection…", "Merge with Ledger dev…", "Move to group…", "Disconnect"]
+            vec!["Switch to", "New terminal", "Edit connection…", "Merge with Ledger dev…", "Move to group…", "Close connection"]
         );
         assert_eq!(default_action(&twin(ConnGroup::Saved)), RowAction::Primary, "↵ still connects");
         // No twin: no other palette change.
@@ -686,7 +688,7 @@ mod tests {
         let ok = Sign::Ok { user: "u".into(), server: String::new() };
         assert_eq!(
             labels(&connection(ConnGroup::Open, Sign::Untried)),
-            vec!["Switch to", "New terminal", "Edit connection…", "Move to group…", "Disconnect"]
+            vec!["Switch to", "New terminal", "Edit connection…", "Move to group…", "Close connection"]
         );
         let connect = vec!["Connect", "Edit connection…", "Move to group…", "Duplicate…", "Copy connection string"];
         assert_eq!(labels(&connection(ConnGroup::Found, ok.clone())), connect, "board ConnGroups: found ones are just connections");

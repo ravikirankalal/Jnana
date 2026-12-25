@@ -564,7 +564,7 @@ fn my_cnf_files() {
 fn mycli_aliases() {
     let home = Home::new("mycli");
     std::fs::copy(dir("mycli").join("myclirc"), home.0.join(".myclirc")).unwrap();
-    let read = cli::mysql(&home.0);
+    let read = cli::mysql(&home.0, &Default::default());
     assert_eq!(read.hits.len(), 1);
     let s = &read.hits[0];
     assert_eq!(target(s), (Engine::MySql, "staging-db.example.com", 3307, "shop", "app"));

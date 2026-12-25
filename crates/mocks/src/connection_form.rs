@@ -21,8 +21,8 @@
 //!   Jnana's own;
 //! - "Connect as SYSDBA" (rank 1, Oracle) is a checkbox under User, after the
 //!   fields every connection has;
-//! - an error is low in place, beside Test and Connect that made it, and first
-//!   in weight: tinted, in danger, with its field marked.
+//! - an error is low in place, near Test and Connect that made it, and first in
+//!   weight: under its step, with its field marked.
 //!
 //! Design plan (the frontend-design process, inside Jnana's tokens):
 //! - Colour: none new. Ink for values, muted for placeholders and extras, the
@@ -41,20 +41,32 @@
 //! The text boxes are flat stand-ins for the kit's inputs, which need state a
 //! board has none of.
 //!
+//! While a connection is tried, and after it, the page shows how: a log of its
+//! steps (`StepLog`), each with its time. It stands where Name, Environment,
+//! Group and Colour are, the fields that have nothing to do with connecting,
+//! so what is being tried stays in sight above it, nothing moves, and it fits
+//! the smallest window. The step that failed carries its reason, the server's
+//! words and the one fix, and the page it belongs to is marked in the list.
+//! Hidden, the log is one line on the footer again.
+//! Jnana stops waiting after 5 s for a server to answer, 15 s for TLS and 30 s
+//! for a sign-in: a slow step says so.
+//!
 //! Not here: the components (`jnana_ui::system`), the live dialog
 //! (`jnana_connections::dialog`), the other pages and the Start step.
+
+use std::time::Duration;
 
 use gpui_kit::component::button::{Button, ButtonVariants as _};
 use gpui_kit::component::checkbox::Checkbox;
 use gpui_kit::component::label::Label;
 use gpui_kit::component::switch::Switch;
-use gpui_kit::component::{ActiveTheme as _, Icon, IconName, Sizable as _, h_flex, v_flex};
+use gpui_kit::component::{ActiveTheme as _, Disableable as _, Icon, IconName, Sizable as _, h_flex, v_flex};
 use gpui_kit::{
     AnyElement, App, FontWeight, InteractiveElement as _, IntoElement, ParentElement as _, Role, SharedString, StatefulInteractiveElement as _, Styled as _, TestSupportExt as _,
     Window, div, rems,
 };
 use jnana_db::{EngineMark, Environment};
-use jnana_ui::system::{AddressLine, Band, Caption, ErrorNote, FormField, IconButton, ListRow, SectionHeader, SegmentedChoice, StatusDot, Tone};
+use jnana_ui::system::{AddressLine, Band, Caption, FormField, IconButton, ListRow, LogStep, SectionHeader, SegmentedChoice, StatusDot, StepLog, Tone};
 use jnana_ui::{AppIcon, engine_icon};
 
 use crate::{Board, EntryPoint};
@@ -80,20 +92,25 @@ pub const CONNECTION_FORM: Board = Board {
     id: "connection-form",
     phase: "34",
     title: "New connection and Edit connection: the first page",
-    note: "One page for both dialogs, the most needed first and largest. Every detail at once, no scrolling, in the smallest window too.",
+    note: "One page for both dialogs, the most needed first and largest. A test shows its steps, with their times and the one that failed, where Name and Group stand.",
     entry_points: &[
         EntryPoint { place: "⌘N: the palette at Connections, then ⌘N again or its \"+ New connection…\"", opens: "New connection, on this page", new: false },
         EntryPoint { place: "macOS menu File, \"New Connection…\"; the switcher's \"New connection…\"; ⌘K; a tab's \"New connection\"", opens: "the same, by way of the palette", new: false },
-        EntryPoint { place: "start view: New connection, an engine tile, a pasted string", opens: "this page, the engine chosen or the string read (no Start step first)", new: false },
+        EntryPoint { place: "start view: New connection, an engine tile, a pasted string", opens: "this page, the engine chosen or the string read", new: false },
         EntryPoint { place: "Connections panel +, a group's \"New connection in …\"", opens: "this page, Group filled for a group", new: false },
-        EntryPoint { place: "footer of New: \"Find on this computer…\"", opens: "the local scan, whose pick fills this page (today on the Start step)", new: true },
+        EntryPoint { place: "footer of New: \"Find on this computer…\"", opens: "the local scan, whose pick fills this page", new: true },
+        EntryPoint { place: "New's More menu, \"Import from DBeaver…\"", opens: "the import dialog, in place of this one", new: true },
         EntryPoint { place: "Edit connection… (panel row menu, start view's Edit…, palette ⌘↵, switcher's \"Edit {name}…\", found connections)", opens: "Edit connection, on this page", new: false },
         EntryPoint { place: "Connections panel's failure card, \"Edit connection…\" after a refused password", opens: "this page, the password focused", new: false },
         EntryPoint { place: "\"Enter password…\" (start view, palette, panel, status bar)", opens: "the small password prompt, not this dialog (unchanged)", new: false },
         EntryPoint { place: "\"Edit SSH…\", \"Edit TLS…\" on an error; \"Change the limit in Edit connection…\"", opens: "Edit on that page, not this one (unchanged)", new: false },
         EntryPoint { place: "Duplicate…", opens: "this page as a copy", new: false },
+        EntryPoint { place: "Test, Connect, Enter in a field, a fix beside a failed step", opens: "the steps of the connection, on this page", new: true },
+        EntryPoint { place: "Show steps, on the footer's line", opens: "the last try's steps again", new: true },
+        EntryPoint { place: "Hide steps, or a change in any field", opens: "Name, Environment, Group and Colour again", new: true },
+        EntryPoint { place: "Edit SSH… beside a failed SSH step", opens: "the SSH tunnel page", new: false },
     ],
-    size: (1760., 2960.),
+    size: (1760., 6000.),
     root: "connection-form",
     render,
 };
@@ -391,12 +408,24 @@ fn in_jnana(p: &str, f: Form, cx: &App) -> AnyElement {
     v_flex().w_full().gap(rems(NEAR)).child(first).child(second).into_any_element()
 }
 
-/// What stands on the footer, beside the buttons that made it.
+/// What stands under the fields.
 enum Outcome {
     Nothing,
     Production,
-    Connected(&'static str, &'static str),
-    Failed(ErrorNote),
+    /// A test that worked, its steps hidden: one line on the footer.
+    Hidden(&'static str, &'static str),
+    /// The steps, in place of what Jnana keeps about the connection.
+    Steps(End, StepLog),
+}
+
+/// How the steps ended, for the line above them.
+enum End {
+    /// Under way, for so long.
+    Testing(&'static str),
+    /// The server, whether the way to it is encrypted, the time in all.
+    Connected(&'static str, &'static str, &'static str),
+    /// Failed, after so long.
+    Failed(&'static str),
 }
 
 /// The band's place: always this high, and only the page's bottom air when
@@ -408,21 +437,84 @@ fn result(p: &str, what: Outcome, cx: &App) -> AnyElement {
         Outcome::Production => band
             .child(StatusDot::environment(Environment::Production))
             .child(Label::new("Commits always wait for your OK").id(key(p, "production")).text_sm()),
-        Outcome::Connected(server, took) => band
+        Outcome::Hidden(server, took) => band
             .bg(Tone::Success.faint(cx))
             .child(StatusDot::new(Tone::Success))
             .child(Label::new("Connected").id(key(p, "ok")).text_sm().font_weight(FontWeight::MEDIUM))
             .child(Caption::new(key(p, "server"), server))
             .child(Caption::new(key(p, "took"), took))
             .child(div().flex_1())
-            .child(Caption::new(key(p, "unsaved"), "Nothing is saved yet")),
-        Outcome::Failed(note) => band.bg(Tone::Danger.faint(cx)).child(div().w_full().min_w_0().child(note)),
+            .child(Caption::new(key(p, "unsaved"), "Nothing is saved yet"))
+            .child(small(key(p, "show"), "Show steps")),
+        Outcome::Steps(end, steps) => return log(p, end, steps, cx),
     }
     .into_any_element()
 }
 
+/// A quiet button on a line of words.
+fn small(id: SharedString, label: &'static str) -> Button {
+    Button::new(id).ghost().xsmall().h(rems(1.6)).label(label)
+}
+
+/// The steps with the outcome above them. It fills the page from where Name
+/// stands down to the footer, whatever it says.
+fn log(p: &str, end: End, steps: StepLog, cx: &App) -> AnyElement {
+    let theme = cx.theme();
+    let head = h_flex().w_full().flex_none().h(rems(1.8)).px(rems(1.)).gap_3().items_center();
+    let title = |words: &'static str| Label::new(words).id(key(p, "end")).text_sm().font_weight(FontWeight::MEDIUM);
+    let fact = |part: &str, words: &'static str| Caption::new(key(p, part), words);
+    let after = || {
+        h_flex()
+            .flex_none()
+            .gap_1()
+            .items_center()
+            .child(small(key(p, "copy-details"), "Copy details"))
+            .child(IconButton::in_bar_end(key(p, "hide"), AppIcon::Expanded, "Hide steps"))
+    };
+    let head = match end {
+        // The time is said from the first second on.
+        End::Testing(so_far) => head.child(title("Testing")).children((!so_far.is_empty()).then(|| fact("so-far", so_far))).child(div().flex_1()).child(small(key(p, "stop"), "Stop")),
+        End::Connected(server, secure, took) => head
+            .bg(Tone::Success.faint(cx))
+            .child(StatusDot::new(Tone::Success))
+            .child(title("Connected"))
+            .child(fact("server", server))
+            .child(fact("secure", secure))
+            .child(fact("took", took))
+            .child(div().flex_1())
+            .child(after()),
+        End::Failed(took) => head
+            .bg(Tone::Danger.faint(cx))
+            .child(StatusDot::new(Tone::Danger))
+            .child(title("Couldn’t connect"))
+            .child(fact("took", took))
+            .child(div().flex_1())
+            .child(after()),
+    };
+    v_flex()
+        .id(key(p, "log"))
+        .w_full()
+        .flex_1()
+        .min_h_0()
+        .overflow_hidden()
+        .border_t_1()
+        .border_color(theme.border)
+        .child(head)
+        .child(div().w_full().px(rems(1.)).pt(rems(4. / 15.)).child(steps))
+        .into_any_element()
+}
+
 /// What one page holds, and whether that is more than its defaults.
 type Held = (&'static str, bool);
+
+/// The page the last try failed on.
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum Failed {
+    No,
+    Connection,
+    Ssh,
+    Tls,
+}
 
 struct Pages {
     safety: Held,
@@ -432,8 +524,7 @@ struct Pages {
     connections: Held,
     /// The Connection page has an unsaved change.
     changed: bool,
-    /// The last try failed on this page.
-    failed: bool,
+    failed: Failed,
 }
 
 const UNTOUCHED: Pages = Pages {
@@ -443,20 +534,22 @@ const UNTOUCHED: Pages = Pages {
     session: ("PostgreSQL session", ("Default", false)),
     connections: ("Up to 4 for queries", false),
     changed: false,
-    failed: false,
+    failed: Failed::No,
 };
 
 fn list(p: &str, pages: Pages, cx: &App) -> AnyElement {
     let theme = cx.theme();
     // In ink when it holds something, muted at its defaults.
-    let row = |id: &str, title: &'static str, held: Held| {
+    let failed = |row: ListRow| row.tone(Tone::Danger).trailing(StatusDot::new(Tone::Danger).label("Failed").id(key(p, "page-failed")));
+    let row = |id: &str, title: &'static str, held: Held, at: Failed| {
         let tone = if held.1 { Tone::Normal } else { Tone::Muted };
-        ListRow::new(key(p, id), title).tone(tone).summary(tone, held.0)
+        let row = ListRow::new(key(p, id), title).tone(tone).summary(tone, held.0);
+        if at != Failed::No && pages.failed == at { failed(row) } else { row }
     };
     // The Address line says what this page holds: only its marks are here.
     let first = ListRow::new(key(p, "page-connection"), "Connection").selected(true);
-    let first = if pages.failed {
-        first.tone(Tone::Danger).trailing(StatusDot::new(Tone::Danger).label("Failed").id(key(p, "page-failed")))
+    let first = if pages.failed == Failed::Connection {
+        failed(first)
     } else if pages.changed {
         first.trailing(StatusDot::accent().label("Changed").id(key(p, "page-changed")))
     } else {
@@ -472,23 +565,25 @@ fn list(p: &str, pages: Pages, cx: &App) -> AnyElement {
         .border_r_1()
         .border_color(theme.border)
         .child(first)
-        .child(row("page-safety", "Safety", pages.safety))
-        .child(row("page-ssh", "SSH tunnel", pages.ssh))
-        .child(row("page-tls", "TLS", pages.tls))
-        .child(row("page-session", pages.session.0, pages.session.1))
-        .child(row("page-connections", "Connections", pages.connections))
+        .child(row("page-safety", "Safety", pages.safety, Failed::No))
+        .child(row("page-ssh", "SSH tunnel", pages.ssh, Failed::Ssh))
+        .child(row("page-tls", "TLS", pages.tls, Failed::Tls))
+        .child(row("page-session", pages.session.0, pages.session.1, Failed::No))
+        .child(row("page-connections", "Connections", pages.connections, Failed::No))
         .into_any_element()
 }
 
 enum Foot {
     /// New: whether "Save without connecting" is offered (unreachable).
     New(bool),
+    /// New while a test runs: nothing else to start.
+    Testing,
     /// Edit: whether the connection is open, what saving does, the button.
     Edit(bool, &'static str, &'static str),
 }
 
 fn header(p: &str, foot: &Foot, cx: &App) -> AnyElement {
-    let title = if matches!(foot, Foot::New(_)) { "New connection" } else { "Edit connection" };
+    let title = if matches!(foot, Foot::Edit(..)) { "Edit connection" } else { "New connection" };
     let mut band = Band::header(key(p, "header")).child(Label::new(title).id(key(p, "title")).font_weight(FontWeight::SEMIBOLD));
     if let Foot::Edit(open, _, _) = foot {
         let dot = if *open { StatusDot::new(Tone::Success) } else { StatusDot::new(Tone::Muted).ring() };
@@ -503,15 +598,16 @@ fn header(p: &str, foot: &Foot, cx: &App) -> AnyElement {
 
 fn footer(p: &str, foot: &Foot, cx: &App) -> AnyElement {
     let cancel = Button::new(key(p, "cancel")).outline().label("Cancel");
-    let test = Button::new(key(p, "test")).outline().label("Test");
+    let testing = matches!(foot, Foot::Testing);
+    let test = Button::new(key(p, "test")).outline().label("Test").disabled(testing);
     let band = Band::footer(key(p, "footer"));
     match foot {
-        Foot::New(offer_save) => {
+        Foot::New(_) | Foot::Testing => {
             let mut band = band.child(Button::new(key(p, "find")).ghost().label("Find on this computer…"));
-            if *offer_save {
+            if matches!(foot, Foot::New(true)) {
                 band = band.child(Button::new(key(p, "save-anyway")).ghost().label("Save without connecting"));
             }
-            band.child(div().flex_1()).child(cancel).child(test).child(Button::new(key(p, "connect")).primary().label("Connect"))
+            band.child(div().flex_1()).child(cancel).child(test).child(Button::new(key(p, "connect")).primary().label("Connect").disabled(testing))
         }
         Foot::Edit(_, does, label) => band
             .child(div().flex_1().min_w_0().child(Label::new(*does).id(key(p, "does")).truncate().text_xs().text_color(cx.theme().muted_foreground)))
@@ -544,14 +640,14 @@ fn groups(p: &str, f: Form, address: AddressLine, cx: &App) -> gpui_kit::Div {
 }
 
 fn dialog(p: &'static str, f: Form, address: AddressLine, pages: Pages, under: Outcome, foot: Foot, cx: &App) -> AnyElement {
-    let page = v_flex()
-        .flex_1()
-        .min_w_0()
-        .h_full()
-        .overflow_hidden()
-        .child(groups(p, f, address, cx).child(in_jnana(p, f, cx)))
-        .child(div().flex_1())
-        .child(result(p, under, cx));
+    let page = v_flex().flex_1().min_w_0().h_full().overflow_hidden();
+    let fields = groups(p, f, address, cx);
+    let page = match under {
+        // From where Name stands to the footer.
+        Outcome::Steps(..) => page.child(fields).child(div().flex_none().h(rems(APART))),
+        _ => page.child(fields.child(in_jnana(p, f, cx))).child(div().flex_1()),
+    };
+    let page = page.child(result(p, under, cx));
     let body = h_flex().w_full().h(rems(BODY)).items_start().child(list(p, pages, cx)).child(page);
     surface(p, WIDE, cx).child(header(p, &foot, cx)).child(body).child(footer(p, &foot, cx)).into_any_element()
 }
@@ -578,9 +674,164 @@ const FILLED: Form = Form {
     ..EMPTY
 };
 
-fn new_tested(cx: &App) -> AnyElement {
+const SHOP: &str = "postgres://app:••••@db.example.com:5432/shop";
+const REACH: &str = "Reach db.example.com:5432";
+const SIGN_IN: &str = "Sign in as app";
+const OPEN: &str = "Open shop";
+
+fn hidden(cx: &App) -> AnyElement {
+    let p = "cf-hidden";
+    dialog(p, FILLED, address(p).part(SHOP), UNTOUCHED, Outcome::Hidden("PostgreSQL 17.2", "42 ms"), Foot::New(false), cx)
+}
+
+fn ms(n: u64) -> Duration {
+    Duration::from_millis(n)
+}
+
+fn steps(p: &str) -> StepLog {
+    StepLog::chain(key(p, "steps"), "Steps of the connection")
+}
+
+fn testing(cx: &App) -> AnyElement {
+    let p = "cf-testing";
+    let steps = steps(p)
+        .step(LogStep::passed(REACH).time(ms(12)))
+        .step(LogStep::running("TLS"))
+        .step(LogStep::waiting(SIGN_IN))
+        .step(LogStep::waiting(OPEN));
+    dialog(p, FILLED, address(p).part(SHOP), UNTOUCHED, Outcome::Steps(End::Testing(""), steps), Foot::Testing, cx)
+}
+
+fn slow(cx: &App) -> AnyElement {
+    let p = "cf-slow";
+    let steps = steps(p)
+        .step(LogStep::passed(REACH).detail("looking up the name took 1.9 s").time(ms(2100)))
+        .step(LogStep::passed("TLS").detail("Encrypted").time(ms(212)))
+        .step(LogStep::running(SIGN_IN).detail("nothing back yet, Jnana stops waiting at 30 s").time(ms(6200)))
+        .step(LogStep::waiting(OPEN));
+    dialog(p, FILLED, address(p).part(SHOP), UNTOUCHED, Outcome::Steps(End::Testing("8 s so far"), steps), Foot::Testing, cx)
+}
+
+fn connected(cx: &App) -> AnyElement {
     let p = "cf-test";
-    dialog(p, FILLED, address(p).part("postgres://app:••••@db.example.com:5432/shop"), UNTOUCHED, Outcome::Connected("PostgreSQL 17.2", "14 ms"), Foot::New(false), cx)
+    let steps = steps(p)
+        .step(LogStep::passed(REACH).time(ms(12)))
+        .step(LogStep::passed("TLS").detail("Encrypted").time(ms(9)))
+        .step(LogStep::passed(SIGN_IN).time(ms(14)))
+        .step(LogStep::passed(OPEN).detail("PostgreSQL 17.2").time(ms(7)));
+    dialog(p, FILLED, address(p).part(SHOP), UNTOUCHED, Outcome::Steps(End::Connected("PostgreSQL 17.2", "Encrypted", "42 ms in all"), steps), Foot::New(false), cx)
+}
+
+/// The way through two SSH hosts: the most steps drawn, for the dialog and
+/// the smallest window.
+fn tunnel(p: &'static str, cx: &App) -> AnyElement {
+    let steps = steps(p)
+        .step(LogStep::passed("Reach jump.example.com:22").time(ms(18)))
+        .step(LogStep::passed("SSH app@jump.example.com:22").time(ms(240)))
+        .step(LogStep::passed("SSH app@bastion.example.com:22").time(ms(310)))
+        .step(LogStep::passed("Tunnel to db.example.com:5432").time(ms(22)))
+        .step(LogStep::passed("TLS").detail("Encrypted, certificate checked").time(ms(35)))
+        .step(LogStep::passed(SIGN_IN).time(ms(41)))
+        .step(LogStep::passed(OPEN).detail("PostgreSQL 17.2").time(ms(19)));
+    let pages = Pages { ssh: ("Through 2 hosts", true), tls: ("Required, verify full", true), ..UNTOUCHED };
+    dialog(p, FILLED, address(p).part(SHOP), pages, Outcome::Steps(End::Connected("PostgreSQL 17.2", "Encrypted", "685 ms in all"), steps), Foot::New(false), cx)
+}
+
+fn no_answer(cx: &App) -> AnyElement {
+    let p = "cf-away";
+    let f = Form { host: ("reporting-db.eu-central.example.com", Look::Wrong), port: ("5432", Look::Wrong), ..FILLED };
+    let steps = steps(p)
+        .step(
+            LogStep::failed("Reach reporting-db.eu-central.example.com:5432")
+                .detail("No answer")
+                .time(ms(5000))
+                .help("Are you on the VPN, and is the server running?")
+                .fix("Try again", |_, _, _| {}),
+        )
+        .step(LogStep::waiting("TLS"))
+        .step(LogStep::waiting(SIGN_IN))
+        .step(LogStep::waiting(OPEN));
+    let pages = Pages { failed: Failed::Connection, ..UNTOUCHED };
+    let url = "postgres://app:••••@reporting-db.eu-central.example.com:5432/shop";
+    dialog(p, f, address(p).part(url), pages, Outcome::Steps(End::Failed("after 5.00 s"), steps), Foot::New(true), cx)
+}
+
+fn wrong_port(cx: &App) -> AnyElement {
+    let p = "cf-port";
+    let f = Form { host: ("db.example.com", Look::Wrong), port: ("6543", Look::Wrong), ..FILLED };
+    let steps = steps(p)
+        .step(
+            LogStep::failed("Reach db.example.com:6543")
+                .detail("Nothing listening")
+                .time(ms(11))
+                .help("Is the server running? PostgreSQL answers on port 5432.")
+                .said("This computer said", "Connection refused")
+                .fix("Use port 5432 and retry", |_, _, _| {}),
+        )
+        .step(LogStep::waiting("TLS"))
+        .step(LogStep::waiting(SIGN_IN))
+        .step(LogStep::waiting(OPEN));
+    let pages = Pages { failed: Failed::Connection, ..UNTOUCHED };
+    let url = "postgres://app:••••@db.example.com:6543/shop";
+    dialog(p, f, address(p).part(url), pages, Outcome::Steps(End::Failed("after 11 ms"), steps), Foot::New(false), cx)
+}
+
+fn tls_required(cx: &App) -> AnyElement {
+    let p = "cf-tls";
+    let steps = steps(p)
+        .step(LogStep::passed(REACH).time(ms(12)))
+        .step(
+            LogStep::failed("TLS")
+                .detail("Encryption required")
+                .time(ms(8))
+                .help("The server only accepts encrypted connections, and TLS is off.")
+                .said("The server said", "FATAL: no pg_hba.conf entry for host \"10.0.0.5\", user \"app\", database \"shop\", no encryption")
+                .fix("Turn on TLS and retry", |_, _, _| {}),
+        )
+        .step(LogStep::waiting(SIGN_IN))
+        .step(LogStep::waiting(OPEN));
+    let pages = Pages { tls: ("Off", true), failed: Failed::Tls, ..UNTOUCHED };
+    dialog(p, FILLED, address(p).part("postgres://app:••••@db.example.com:5432/shop?sslmode=disable"), pages, Outcome::Steps(End::Failed("after 20 ms"), steps), Foot::New(false), cx)
+}
+
+fn no_database(cx: &App) -> AnyElement {
+    let p = "cf-nodb";
+    let f = Form { database: ("shopp", Look::Wrong), ..FILLED };
+    let steps = steps(p)
+        .step(LogStep::passed(REACH).time(ms(12)))
+        .step(LogStep::left_out("TLS").detail("Off, so not encrypted"))
+        .step(LogStep::passed(SIGN_IN))
+        .step(
+            LogStep::failed("Open shopp")
+                .detail("Not found")
+                .time(ms(22))
+                .help("Check the name, or leave it empty and pick one after connecting.")
+                .said("The server said", "FATAL: database \"shopp\" does not exist")
+                .fix("Leave it empty and retry", |_, _, _| {}),
+        );
+    let pages = Pages { tls: ("Off", true), failed: Failed::Connection, ..UNTOUCHED };
+    dialog(p, f, address(p).part("postgres://app:••••@db.example.com:5432/shopp?sslmode=disable"), pages, Outcome::Steps(End::Failed("after 34 ms"), steps), Foot::New(false), cx)
+}
+
+fn ssh_refused(cx: &App) -> AnyElement {
+    let p = "cf-ssh";
+    let steps = steps(p)
+        .step(LogStep::passed("Reach jump.example.com:22").time(ms(18)))
+        .step(LogStep::passed("SSH app@jump.example.com:22").time(ms(240)))
+        .step(
+            LogStep::failed("SSH app@bastion.example.com:22")
+                .detail("Key refused")
+                .time(ms(190))
+                .help("Check the user and the key for this host.")
+                .said("SSH said", "bastion.example.com refused the key for app.")
+                .fix("Edit SSH…", |_, _, _| {}),
+        )
+        .step(LogStep::waiting("Tunnel to db.example.com:5432"))
+        .step(LogStep::waiting("TLS"))
+        .step(LogStep::waiting(SIGN_IN))
+        .step(LogStep::waiting(OPEN));
+    let pages = Pages { ssh: ("Through 2 hosts", true), failed: Failed::Ssh, ..UNTOUCHED };
+    dialog(p, FILLED, address(p).part(SHOP), pages, Outcome::Steps(End::Failed("after 448 ms"), steps), Foot::New(false), cx)
 }
 
 const EDITED: Form = Form { edit: true, environment: 4, colour: 4, host_was: "db-1.example.com", read_only: true, ..FILLED };
@@ -592,7 +843,7 @@ const EDITED_PAGES: Pages = Pages {
     session: ("PostgreSQL session", ("Opens in sales", true)),
     connections: ("Up to 8 for queries", true),
     changed: true,
-    failed: false,
+    failed: Failed::No,
 };
 
 /// Edit, with one value changed; `p` keeps the ids of each place it is drawn
@@ -663,31 +914,27 @@ fn maria(cx: &App) -> AnyElement {
 fn refused(cx: &App) -> AnyElement {
     let p = "cf-refused";
     let f = Form { password: ("••••••••", Look::Wrong), ..FILLED };
-    let error = ErrorNote::new(key(p, "password"), "The server refused the password for app.")
-        .body("Check the password or the user, then connect again.")
-        .clamped()
-        .quiet_action("Copy details", |_, _, _| {});
-    let pages = Pages { failed: true, ..UNTOUCHED };
-    dialog(p, f, address(p).part("postgres://app:••••@db.example.com:5432/shop"), pages, Outcome::Failed(error), Foot::New(false), cx)
+    let steps = steps(p)
+        .step(LogStep::passed(REACH).time(ms(12)))
+        .step(LogStep::passed("TLS").detail("Encrypted").time(ms(9)))
+        .step(
+            // The fix is the marked field above, where the keyboard is.
+            LogStep::failed(SIGN_IN)
+                .detail("Password refused")
+                .time(ms(31))
+                .help("Check the password and the user. If they’re right, the server may not let app sign in from this computer.")
+                .said("The server said", "FATAL: password authentication failed for user \"app\""),
+        )
+        .step(LogStep::waiting(OPEN));
+    let pages = Pages { failed: Failed::Connection, ..UNTOUCHED };
+    dialog(p, f, address(p).part(SHOP), pages, Outcome::Steps(End::Failed("after 52 ms"), steps), Foot::New(false), cx)
 }
 
-fn unreachable(cx: &App) -> AnyElement {
-    let p = "cf-away";
-    let f = Form { host: ("reporting-db.eu-central.example.com", Look::Wrong), port: ("6543", Look::Wrong), ..FILLED };
-    let error = ErrorNote::new(key(p, "host"), "Can’t reach reporting-db.eu-central.example.com:6543.")
-        .body("PostgreSQL answers on port 5432. Are you on the VPN, and is the server running?")
-        .clamped()
-        .fix("Use port 5432 and retry", |_, _, _| {})
-        .quiet_action("Copy details", |_, _, _| {});
-    let pages = Pages { failed: true, ..UNTOUCHED };
-    dialog(p, f, address(p).part("postgres://app:••••@reporting-db.eu-central.example.com:6543/shop"), pages, Outcome::Failed(error), Foot::New(true), cx)
-}
-
-/// The smallest window Jnana allows, with the dialog over it.
-fn smallest(cx: &App) -> AnyElement {
+/// The smallest window Jnana allows, with `dialog` over it.
+fn smallest(id: &'static str, dialog: AnyElement, cx: &App) -> AnyElement {
     let theme = cx.theme();
     div()
-        .id("cf-window")
+        .id(id)
         .flex_none()
         .w(rems(880. / 15.))
         .h(rems(560. / 15.))
@@ -695,7 +942,7 @@ fn smallest(cx: &App) -> AnyElement {
         .bg(theme.background)
         .border_1()
         .border_color(theme.border)
-        .child(v_flex().size_full().items_center().pt(rems(16. / 15.)).bg(theme.overlay).child(edit("cf-min", cx)))
+        .child(v_flex().size_full().items_center().pt(rems(16. / 15.)).bg(theme.overlay).child(dialog))
         .into_any_element()
 }
 
@@ -717,11 +964,16 @@ fn render(_: &mut Window, cx: &mut App) -> AnyElement {
         .px(rems(1.))
         .py(rems(0.8))
         .gap(rems(1.2))
-        .child(line(vec![part("cf-h-new", "New", new_empty(cx)), part("cf-h-test", "Tested", new_tested(cx))]))
+        .child(line(vec![part("cf-h-new", "New", new_empty(cx)), part("cf-h-testing", "Testing", testing(cx))]))
+        .child(line(vec![part("cf-h-test", "Connected", connected(cx)), part("cf-h-refused", "Password refused", refused(cx))]))
+        .child(line(vec![part("cf-h-slow", "A slow step", slow(cx)), part("cf-h-away", "No answer", no_answer(cx))]))
+        .child(line(vec![part("cf-h-port", "Wrong port", wrong_port(cx)), part("cf-h-tls", "TLS required", tls_required(cx))]))
+        .child(line(vec![part("cf-h-nodb", "Database missing, TLS off", no_database(cx)), part("cf-h-ssh", "Second SSH host refused", ssh_refused(cx))]))
+        .child(line(vec![part("cf-h-tunnel", "Through two SSH hosts", tunnel("cf-tunnel", cx)), part("cf-h-hidden", "Steps hidden", hidden(cx))]))
         .child(line(vec![part("cf-h-edit", "Edit", edit("cf-edit", cx)), part("cf-h-my", "MariaDB", maria(cx))]))
         .child(line(vec![part("cf-h-ora", "Oracle, service name", oracle(cx)), part("cf-h-tns", "Oracle, TNS alias", oracle_tns(cx))]))
-        .child(line(vec![part("cf-h-refused", "Password refused", refused(cx)), part("cf-h-away", "Can’t reach the host", unreachable(cx))]))
-        .child(part("cf-h-min", "Smallest window, 880 × 560", smallest(cx)))
+        .child(part("cf-h-min", "Smallest window, 880 × 560", smallest("cf-window", edit("cf-min", cx), cx)))
+        .child(part("cf-h-min-steps", "Smallest window, through two SSH hosts", smallest("cf-window-steps", tunnel("cf-min-steps", cx), cx)))
         .test_support()
         .into_any_element()
 }

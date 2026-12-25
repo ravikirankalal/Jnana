@@ -927,7 +927,8 @@ impl ImportDialog {
                     theme.warning,
                     Some(format!("Not tried: {} didn’t answer. Its saved password is kept; open it when you’re on that network.", r.host)),
                 ),
-                SignIn::NeedsYou { what } => ("!", "Needs you", theme.warning, Some(format!("Needs you: {what}. Set a password in Edit connection."))),
+                // It says what is wrong itself: a password is not always the cure.
+                SignIn::NeedsYou { what } => ("!", "Needs you", theme.warning, Some(format!("Needs you: {what}. Edit connection has its details."))),
                 _ if r.needs_you.is_some() => (
                     "!",
                     "Needs you",

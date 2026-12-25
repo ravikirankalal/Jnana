@@ -50,7 +50,7 @@ pub fn menus(theme: ThemeMode, full_screen: bool) -> Vec<Menu> {
             I::separator(),
             I::action("Close Tab", CloseTab),
             I::action("Reopen Closed Tab", ReopenClosedTab),
-            I::action("Close Connection\u{2026}", CloseConnection),
+            I::action("Close Connection", CloseConnection),
             I::action("Close Window", CloseWindow),
         ]),
         Menu::new("Edit").items([

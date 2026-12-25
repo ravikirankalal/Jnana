@@ -289,6 +289,16 @@ impl TerminalTab {
         }
     }
 
+    /// [`Self::write_saved`] before returning, saying whether it failed: a
+    /// connection is not closed over a terminal that couldn't be kept.
+    pub fn keep_saved(&mut self, cx: &mut Context<Self>) -> std::io::Result<()> {
+        self.save_due = None;
+        let ticket = self.writer.ticket();
+        let (path, mut saved) = store::snapshot(self.id, &self.blocks, &self.recall, Some(&self.cwd), Some(self.console.snapshot()), store::Display { colour_results: self.colour_results }, cx);
+        saved.input = store::kept_input(&self.editor.read(cx).value());
+        self.writer.try_write(ticket, &path, &saved)
+    }
+
     /// Forgets the saved blocks (the tab was closed, not the app): a save
     /// still due, or being written, never brings the file back.
     pub fn forget(&mut self, cx: &mut Context<Self>) {

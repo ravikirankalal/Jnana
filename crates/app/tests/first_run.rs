@@ -1,6 +1,6 @@
 //! First run: with no saved connections the window shows the start view
-//! in the usual shell (board ConnStartNothing when no scan found anything):
-//! the New connection panel with engine tiles, paste and Find DBeaver….
+//! in the usual shell (board `start-view`, nothing found): paste, New
+//! connection… and, when DBeaver couldn't be read, Find DBeaver….
 //! Its own test binary, because it deletes the saved profile the other
 //! suites share.
 
@@ -8,6 +8,7 @@ mod common;
 
 use common::*;
 use gpui_kit::TestAppContext;
+use gpui_kit::test::TestWindowExt as _;
 
 #[gpui_kit::test]
 fn without_saved_connections_the_start_view_offers_a_new_one(cx: &mut TestAppContext) {
@@ -20,9 +21,15 @@ fn without_saved_connections_the_start_view_offers_a_new_one(cx: &mut TestAppCon
     cx.run_until_parked();
     ui.look(cx, |window, _| {
         assert!(shown(window, "start-view"));
-        assert!(shown(window, "start-nothing"), "nothing saved or found: the New connection panel");
-        // "Find DBeaver…" shows only after a scan that could not read DBeaver;
-        // tests run with no scan (JNANA_NO_DISCOVERY), so it is absent here.
-        assert!(shown(window, "start-places"));
+        assert!(shown(window, "start-nothing"), "nothing saved or found: the two ways in");
+        assert!(shown(window, "start-paste") && shown(window, "start-new-connection"));
+        assert!(shown(window, "start-scan-line"));
+        // Looking is off in tests (JNANA_NO_DISCOVERY): said, never "found
+        // nothing"; and no Find DBeaver… without an unread DBeaver.
+        assert_eq!(
+            window.find("start-none").value(),
+            Some("Looking for databases on this computer is off for this run. Paste a connection string, or fill in the details yourself.")
+        );
+        assert!(!shown(window, "start-find-dbeaver"));
     });
 }

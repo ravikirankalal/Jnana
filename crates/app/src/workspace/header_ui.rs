@@ -17,8 +17,8 @@
 //! - The switcher: the connected connections first (tab count, live marks),
 //!   then recent ones, All connections… and New connection…, then the
 //!   current connection's own commands (what the connection tab's menu had:
-//!   Edit, New terminal here, Reconnect, Duplicate, Disconnect, Close and
-//!   forget tabs).
+//!   New terminal here, Edit, Duplicate, Reconnect, End session, keep tabs,
+//!   and last, apart, Close connection). Each connected row ends in its ✕.
 //!
 //! Switching swaps the bar to that connection's tabs and brings back its
 //! last front tab; nothing is cancelled (running queries, open transactions
@@ -43,7 +43,7 @@ use jnana_db::Environment;
 use jnana_query::txn;
 use jnana_ui::actions::{NewConnection, ShowConnectionsView};
 use jnana_ui::status::{ConnAction, ConnWord, StatusMark};
-use jnana_ui::system::MarkColumn;
+use jnana_ui::system::{IconButton, MarkColumn};
 
 use super::conn_line::{Extra, Facts, SHORT_PANEL, SwitcherLine, Target, switcher_line};
 use jnana_ui::{AgentMark, AppIcon, MarkKind, StateMark};
@@ -954,8 +954,10 @@ fn switcher_menu(
         let ws = ws.clone();
         let mark = ConnectionRegistry::global(cx).read(cx).profile(id).map(|p| p.mark());
         let shown = row.clone();
+        let closer = ws.clone();
         menu = menu.item(
             PopupMenuItem::element(move |_, cx| {
+                let closer = closer.clone();
                 let theme = cx.theme();
                 let row = &shown;
                 let tabs = if row.tabs == 1 { "1 tab".to_string() } else { format!("{} tabs", row.tabs) };
@@ -995,6 +997,16 @@ fn switcher_menu(
                     .child(div().flex_none().text_xs().text_color(theme.muted_foreground).child(tabs))
                     // Its ⌃⌘N, as faint text like the kit's menu hints.
                     .children(row.number.map(|n| div().flex_none().text_xs().text_color(theme.muted_foreground).child(connection_key_hint(n))))
+                    // Its ✕, last: the row's own click never sees it.
+                    .child(IconButton::row_end(format!("switcher-close-{}", row.id), AppIcon::Close, format!("Close {}", row.name)).on_click(
+                        move |_, window, cx| {
+                            cx.stop_propagation();
+                            _ = closer.update(cx, |ws, cx| {
+                                ws.close_switcher(cx);
+                                ws.request_close_connection(id, window, cx);
+                            });
+                        },
+                    ))
             })
             .checked(row.current)
             .on_click(move |_, window, cx| {
@@ -1150,7 +1162,7 @@ impl Workspace {
 }
 
 /// The current connection's commands (what its tab's menu had; EP board:
-/// Close connection is Disconnect… here).
+/// Close connection is last and apart).
 fn current_connection_items(menu: PopupMenu, id: Uuid, workspace: &WeakEntity<Workspace>, state_full: Option<String>, cx: &App) -> PopupMenu {
     // Board CS: the ▾ menu says the state in full when the line shortens
     // or adds the front terminal's or a lost session.
@@ -1166,16 +1178,23 @@ fn current_connection_items(menu: PopupMenu, id: Uuid, workspace: &WeakEntity<Wo
     let can_end_session = status == ConnStatus::Connected;
     let ws = |w: &WeakEntity<Workspace>| w.clone();
     let (edit, terminal, reconnect, session, close) = (ws(workspace), ws(workspace), ws(workspace), ws(workspace), ws(workspace));
-    menu.item(PopupMenuItem::new(format!("Edit {name}…")).on_click(move |_, window, cx| {
-        _ = edit.update(cx, |ws, cx| ws.close_switcher(cx));
-        crate::dialogs::edit_connection(id, crate::dialogs::EditSection::Connection, window, cx)
-    }))
-    .item(PopupMenuItem::new("New terminal here").action(Box::new(jnana_terminal::OpenTerminal)).on_click(move |_, window, cx| {
+    menu.item(PopupMenuItem::new("New terminal here").action(Box::new(jnana_terminal::OpenTerminal)).on_click(move |_, window, cx| {
         _ = terminal.update(cx, |ws, cx| {
             ws.close_switcher(cx);
             ws.open_terminal(Some(id), window, cx);
         });
     }))
+    .item(PopupMenuItem::new(format!("Edit {name}…")).on_click(move |_, window, cx| {
+        _ = edit.update(cx, |ws, cx| ws.close_switcher(cx));
+        crate::dialogs::edit_connection(id, crate::dialogs::EditSection::Connection, window, cx)
+    }))
+    .item({
+        let ws = workspace.clone();
+        PopupMenuItem::new("Duplicate connection…").on_click(move |_, window, cx| {
+            _ = ws.update(cx, |ws, cx| ws.close_switcher(cx));
+            crate::dialogs::duplicate_connection(id, window, cx)
+        })
+    })
     .when(can_reconnect, |menu| {
         menu.item(PopupMenuItem::new("Reconnect").on_click(move |_, window, cx| {
             _ = reconnect.update(cx, |ws, cx| {
@@ -1193,17 +1212,9 @@ fn current_connection_items(menu: PopupMenu, id: Uuid, workspace: &WeakEntity<Wo
             });
         }))
     })
-    .item({
-        let ws = workspace.clone();
-        PopupMenuItem::new("Duplicate connection…").on_click(move |_, window, cx| {
-            _ = ws.update(cx, |ws, cx| ws.close_switcher(cx));
-            crate::dialogs::duplicate_connection(id, window, cx)
-        })
-    })
+    // Last and apart: the tabs close and are remembered.
     .separator()
-    // Phase 21 (EP board): "Close and forget tabs" is the Disconnect
-    // dialog's "Forget these tabs" box now.
-    .item(PopupMenuItem::new("Disconnect…").on_click(move |_, window, cx| {
+    .item(PopupMenuItem::new("Close connection").on_click(move |_, window, cx| {
         _ = close.update(cx, |ws, cx| {
             ws.close_switcher(cx);
             ws.request_close_connection(id, window, cx);

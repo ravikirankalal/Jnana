@@ -93,6 +93,11 @@ impl Workspace {
         terminal_title(self.terminal_number(tab))
     }
 
+    /// `tab` as its own tab names it: an agent's with the agent's name.
+    pub(super) fn bar_title_of(&self, tab: &Entity<TerminalTab>, cx: &gpui_kit::App) -> SharedString {
+        bar_title(tab, self.terminal_number(tab), cx)
+    }
+
     /// The number `tab` got when it opened (1 for the first on its
     /// connection). Never recomputed from the strip: closing or moving
     /// another terminal must not rename it.
@@ -176,6 +181,8 @@ impl Workspace {
         // opens behind, the front connection and tab stay, unless the call
         // asked for focus.
         let front = self.conns.active_id();
+        // A terminal opened behind leaves the first page where it is.
+        let page = self.start_page.clone();
         if self.conns.position(connection).is_none() {
             self.open_connection(connection, window, cx);
         } else if focus {
@@ -200,6 +207,9 @@ impl Workspace {
         // bring that connection forward (QA Run 12, item 4).
         if !focus && front != Some(connection) {
             self.conns.set_other_front(connection, tab.entity_id().as_u64());
+        }
+        if !focus {
+            self.start_page = page;
         }
         tab.update(cx, |t, cx| t.open_now(cx));
         Some(tab)
@@ -241,8 +251,10 @@ impl Workspace {
         self.terminals.push((connection, tab.clone()));
         // After the bar's last tab, like any tab.
         self.place_in_bar(connection, tab.entity_id());
+        self.dismiss_closed_note(cx);
         self.number_terminals(connection, cx);
         if front {
+            self.leave_start_page(cx);
             self.conns.show_other(connection, tab.entity_id().as_u64());
             self.focus_front(window, cx);
         }
@@ -302,6 +314,7 @@ impl Workspace {
     pub(super) fn select_terminal(&mut self, tab: &Entity<TerminalTab>, window: &mut Window, cx: &mut Context<Self>) {
         let Some(connection) = self.terminals.iter().find(|(_, t)| t == tab).map(|(c, _)| *c) else { return };
         let switched = self.conns.active_id() != Some(connection);
+        self.leave_start_page(cx);
         self.conns.show_other(connection, tab.entity_id().as_u64());
         if switched {
             self.bring_forward(connection, cx);
@@ -534,6 +547,9 @@ impl Workspace {
             TerminalEvent::RunningChanged => {
                 if tab.read(cx).is_running() {
                     self.ensure_agent_run_tick(cx);
+                    if tab.read(cx).blocks().last().is_some_and(|b| b.run_by == jnana_terminal::RunBy::You) {
+                        self.dismiss_closed_note(cx);
+                    }
                 }
                 self.record_user_run(tab, cx)
             }
@@ -611,7 +627,8 @@ impl Workspace {
         labels: &HashMap<EntityId, SharedString>,
         cx: &mut Context<Self>,
     ) -> Vec<Tab> {
-        let front = self.conns.front_other();
+        // Behind the first page no tab is lit.
+        let front = self.conns.front_other().filter(|_| !self.start_page_open());
         let theme = cx.theme().clone();
         self.terminals_of(connection)
             .into_iter()

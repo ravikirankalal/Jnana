@@ -139,9 +139,9 @@ fn reopening_a_connection_keeps_the_mixed_order(cx: &mut TestAppContext) {
     let before = kinds(&ui, cx);
     assert_eq!(before, vec!["SELECT 'first';".to_string(), "terminal".into(), "SELECT 'second';".into()]);
     ui.act(cx, |window, cx| ui.workspace.update(cx, |ws, cx| ws.request_close_connection(id, window, cx)));
-    // Phase 21: closing asks once; without the answer nothing closed and
-    // this test passed without reopening anything.
-    ui.confirm_disconnect(cx);
+    // Nothing is at stake, so it closes at once; checked, or this test
+    // would pass without reopening anything.
+    ui.confirm_close(cx);
     assert!(!ui.workspace.read_with(cx, |ws, _| ws.open_connections().contains(&id)), "closed");
     ui.act(cx, |window, cx| ui.workspace.update(cx, |ws, cx| ws.open_connection(id, window, cx)));
     cx.run_until_parked();
@@ -293,7 +293,7 @@ fn a_moved_order_is_kept_with_the_session(cx: &mut TestAppContext) {
     let moved = sql(&ui, cx);
     assert_eq!(moved, vec!["SELECT 'second';".to_string(), "SELECT 'first';".into(), "terminal".into()]);
     ui.act(cx, |window, cx| ui.workspace.update(cx, |ws, cx| ws.request_close_connection(id, window, cx)));
-    ui.confirm_disconnect(cx);
+    ui.confirm_close(cx);
     ui.act(cx, |window, cx| ui.workspace.update(cx, |ws, cx| ws.open_connection(id, window, cx)));
     cx.run_until_parked();
     assert_eq!(sql(&ui, cx), moved, "the same tabs come back in the moved order");

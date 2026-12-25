@@ -80,7 +80,7 @@ impl Workspace {
         let active = self.conns.active_id();
         let query = self.conns.get(id).and_then(|c| c.front_query().cloned());
         let other = self.conns.get(id).and_then(|c| c.other_front);
-        self.restore_connection(&entry.saved, None, entry.ended, true, window, cx);
+        self.restore_connection(&entry.saved, None, entry.ended, window, cx);
         if let Some(other) = other {
             self.conns.set_other_front(id, other);
         } else if let Some(query) = query {

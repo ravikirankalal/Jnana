@@ -662,6 +662,17 @@ async fn ask_to_run(client: ClientId, args: &Value, t: &Target, cx: &mut AsyncAp
     front(t, true, cx);
     let started = Instant::now();
     let outcome = loop {
+        // The connection went: the statement left the prompt.
+        if let Some(gone) = cx.update(|cx| super::closing::gone_since(connection, started, cx)) {
+            end_step(connection, step, &format!("not run: {}", gone.why()), cx);
+            return Ok(json!({
+                "step": step,
+                "status": "not_run",
+                "why": "connection_closed",
+                "message": format!("Your statement was taken out of the user's prompt: {}. It didn't run and won't.", gone.why()),
+                "not_run": [sql],
+            }));
+        }
         if let Some(o) = cx.update(|cx| tab.update(cx, |t, _| t.take_ask_outcome())) {
             break Some(o);
         }

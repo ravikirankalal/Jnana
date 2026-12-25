@@ -68,15 +68,16 @@ impl Workspace {
     /// Clicking the view in front again hides the sidebar.
     pub(super) fn render_rail(&self, cx: &mut Context<Self>) -> AnyElement {
         let theme = cx.theme().clone();
-        let shown = self.shown_sidebar_view(cx);
+        let shown = self.drawn_sidebar_view(cx);
+        let visible = self.sidebar_drawn();
         // With the panel hidden (⌘B), the rail keeps the connection's engine
         // mark under Jnana's, its state dot overlapping (decision 15); a
         // click opens the header as a popover.
-        let connection_mark = if self.show_sidebar { None } else { self.render_rail_connection(cx) };
+        let connection_mark = if visible { None } else { self.render_rail_connection(cx) };
         // Phase 21 (decision 12): 18px icons in 36px buttons, on the rail's
         // centre line.
         let button = |id: &'static str, icon: AppIcon, label: &'static str, view: SidebarView, action: Box<dyn gpui_kit::Action>| {
-            let selected = self.show_sidebar && shown == view;
+            let selected = visible && shown == view;
             IconButton::in_rail(id, icon, label)
                 .pressed(selected)
                 .shortcut(action, None)
@@ -117,7 +118,7 @@ impl Workspace {
             // connection, for the rest of the run (board AG); before that,
             // while ⌘⇧A shows its empty state (AGL5).
             .when(self.agent_panel_here(cx), |d| {
-                let selected = self.show_sidebar && shown == SidebarView::Agent;
+                let selected = visible && shown == SidebarView::Agent;
                 // Blue while an agent is connected, like the status bar's line.
                 let connected = crate::agents::any_connected(cx);
                 d.child(
@@ -135,7 +136,7 @@ impl Workspace {
     /// its own (with Add folder).
     pub(super) fn render_sidebar(&self, cx: &mut Context<Self>) -> AnyElement {
         let theme = cx.theme().clone();
-        let view = self.shown_sidebar_view(cx);
+        let view = self.drawn_sidebar_view(cx);
         if view == SidebarView::Agent
             && let Some(connection) = self.conns.active_id().filter(|_| self.agent_panel_here(cx))
         {
@@ -143,7 +144,8 @@ impl Workspace {
         }
         if view == SidebarView::Connections {
             // The page shows which connections have tabs, in tab order.
-            let active = self.conns.active_id();
+            // Behind the first page none is "this tab".
+            let active = self.conns.active_id().filter(|_| !self.start_page_open());
             let open: Vec<jnana_explorer::OpenConnection> = self
                 .conns
                 .tabs()

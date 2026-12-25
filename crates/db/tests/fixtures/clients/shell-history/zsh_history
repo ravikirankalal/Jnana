@@ -1,0 +1,11 @@
+: 1798207591:0;ls -la
+: 1798207592:0;psql -h db.example.com -p 5433 -U shop_ro -d shop
+: 1798207592:0;PGPASSWORD=fixture-pw psql -h db.example.com -p 5433 -U shop_ro -d shop
+: 1798207593:0;psql "postgresql://me:fixture-pw@localhost:5434/shop_dev?sslmode=require"
+: 1798207594:0;mysql -h crm-db.example.com -P 3307 -u crm -pfixture-pw crm
+: 1798207594:0;mysql --host=reports.example.com --user=reader -p reports
+: 1798207595:0;sqlplus hr/fixture-pw@//ora-hr.example.com:1521/HR
+: 1798207595:0;sqlplus scott@ORCL
+: 1798207597:0;psql -h multi.example.com \\
+  -U multi -d lines
+: 1798207597:0;exit

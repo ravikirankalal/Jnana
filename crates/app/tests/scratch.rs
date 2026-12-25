@@ -116,8 +116,7 @@ fn every_way_of_opening_the_scratch_file_brings_the_one_tab_forward(cx: &mut Tes
 
     // A restored session puts it back first, once, whatever it lists.
     ui.act(cx, |window, cx| ui.workspace.update(cx, |ws, cx| ws.request_close_connection(id, window, cx)));
-    // Phase 21: closing a connection asks once.
-    ui.confirm_disconnect(cx);
+    ui.confirm_close(cx);
     assert!(tabs_on(&ui, cx, &path).is_empty(), "it closes with its connection");
     let session = SavedSession {
         connections: vec![SavedConnection { id, tabs: vec![SavedTab::File(path.clone())] }],

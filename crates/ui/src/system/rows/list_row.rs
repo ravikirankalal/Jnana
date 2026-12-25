@@ -21,7 +21,9 @@
 //! there (the connection dialog's pages: "Connection" over "me@db:5432/shop",
 //! in danger when something is wrong). Such a row is two lines tall (it
 //! grows to fit, never below the single-line height), its title and summary
-//! truncate, and it takes no `meta` (the summary is its facts).
+//! truncate, and it takes no `meta` (the summary is its facts). Its
+//! `after_title` tag stands on the title's line, and its words have all the
+//! room up to the trailing content (board "start-view").
 //!
 //! Not here: a heading over rows (`SectionHeader`), a row that opens to more
 //! (`ViewRow`, the Views menu's), a settings row (`SettingRow`), an agent's
@@ -259,14 +261,18 @@ impl RenderOnce for ListRow {
                         }
                     }
                 };
+                // The tag stands against the title, on the title's own line.
                 match summary {
-                    Some(summary) => d.child(v_flex().flex_1().min_w_0().child(title).child(summary)),
-                    None => d.child(title),
+                    Some(summary) => {
+                        let first = h_flex().w_full().min_w_0().gap_1p5().items_center().child(title).children(self.after_title);
+                        d.child(v_flex().flex_1().min_w_0().child(first).child(summary))
+                    }
+                    None => d.child(title).children(self.after_title),
                 }
             })
-            .children(self.after_title)
             .when(!two_lines, |d| d.child(meta))
-            .when(has_trailing, |d| d.child(div().flex_1()))
+            // Two lines already take all the room up to the trailing content.
+            .when(has_trailing && !two_lines, |d| d.child(div().flex_1()))
             .when(has_trailing, |d| d.child(h_flex().flex_none().gap_1().items_center().children(self.trailing)))
     }
 }
@@ -343,6 +349,28 @@ mod tests {
             assert!((c.size.height - HEIGHT.to_pixels(window.rem_size())).abs() <= px(0.25), "a one-line row is 1.625 rem tall: {:?}", c.size.height);
             assert!(window.find("page-a-summary").bounds().top() >= window.find("page-a-title").bounds().bottom(), "the summary is under the title");
             assert!(window.find("page-a-dot").bounds().left() > window.find("page-a-summary").bounds().left(), "the dot is at the end");
+        });
+    }
+
+    #[gpui_kit::test]
+    fn a_two_line_row_keeps_its_tag_by_the_title_and_its_words_reach_the_end(cx: &mut TestAppContext) {
+        let window = harness::mount(cx, |_, _| {
+            div()
+                .w(px(360.))
+                .child(
+                    ListRow::new("two", "Shop")
+                        .after_title(words("Production").id("two-env"))
+                        .summary(Tone::Warning, "Nothing answers on localhost:5432. The server is probably stopped.")
+                        .trailing(words("Check again").id("two-end")),
+                )
+                .into_any_element()
+        });
+        harness::look(cx, window, |window, _| {
+            let (title, tag) = (window.find("two-title").bounds(), window.find("two-env").bounds());
+            let (summary, end) = (window.find("two-summary").bounds(), window.find("two-end").bounds());
+            assert!(tag.left() >= title.right() && tag.left() - title.right() <= px(8.), "the tag is against the title: {title:?} {tag:?}");
+            assert!(tag.bottom() <= summary.top() + px(0.5), "the tag is on the title's line: {tag:?} {summary:?}");
+            assert!(summary.right() <= end.left() && end.left() - summary.right() <= px(8.), "the second line reaches the trailing content: {summary:?} {end:?}");
         });
     }
 

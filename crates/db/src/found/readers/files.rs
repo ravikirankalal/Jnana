@@ -2,12 +2,15 @@
 //! psql, mysql, sqlplus and usql commands; never passwords), project folders
 //! (`.env`, `docker-compose.yml`, `database.yml`) and environment variables.
 
+use std::cell::OnceCell;
 use std::collections::HashMap;
 use std::path::{Path, PathBuf};
+use std::time::{Duration, Instant};
 
+use super::docker::{self, Container, State};
 use super::gui::from_string;
-use super::util::{folder_of, hit, project_dirs, read_tail, read_text, unquote};
-use super::{Hit, Read};
+use super::util::{behind_a_prompt, damaged, folder_of, hit, project_dirs, read_tail, read_text, unquote, yaml_broken};
+use super::{Hit, Read, Vars};
 use crate::{ConnectionProfile, Engine, Environment, OracleConnectBy};
 
 // ---------------------------------------------------------------------------
@@ -40,18 +43,55 @@ pub(crate) fn shell_history(home: &Path) -> Read {
 
 const CLIENTS: &[&str] = &["psql", "pgcli", "mysql", "mariadb", "mycli", "sqlplus", "sql", "sqlcl", "usql"];
 
+/// The commands of a history file, one each: zsh's `: time:0;` and fish's
+/// `- cmd: ` taken off, and a command typed over several lines joined (zsh
+/// ends each of its lines with `\`; fish keeps one line with `\n` in it).
+fn history_commands(text: &str) -> Vec<String> {
+    let mut out = Vec::new();
+    let mut open = String::new();
+    for raw in text.lines() {
+        let line = match raw.strip_prefix("- cmd: ") {
+            Some(cmd) => fish_unescape(cmd).replace("\\\n", " "),
+            None => raw.strip_prefix(": ").and_then(|r| r.split_once(';')).map_or(raw, |(_, cmd)| cmd).to_string(),
+        };
+        match line.strip_suffix('\\') {
+            Some(head) => {
+                open.push_str(head.trim_end_matches('\\'));
+                open.push(' ');
+            }
+            None => {
+                open.push_str(&line);
+                out.push(std::mem::take(&mut open));
+            }
+        }
+    }
+    out
+}
+
+/// fish writes a backslash as `\\` and a newline as `\n`.
+fn fish_unescape(s: &str) -> String {
+    let mut out = String::with_capacity(s.len());
+    let mut chars = s.chars();
+    while let Some(c) = chars.next() {
+        match c {
+            '\\' => match chars.next() {
+                Some('n') => out.push('\n'),
+                Some(other) => out.push(other),
+                None => out.push('\\'),
+            },
+            c => out.push(c),
+        }
+    }
+    out
+}
+
 /// The connections the database commands of one history opened, one per
 /// database, with how often. Passwords on the command line are dropped.
 pub(crate) fn history_parse(text: &str, shell: &str) -> Vec<Hit> {
     let mut seen: HashMap<String, (ConnectionProfile, usize)> = HashMap::new();
     let mut order = Vec::new();
-    for raw in text.lines() {
-        // zsh extended: ": 1700000000:0;psql …"; fish: "- cmd: psql …".
-        let line = match raw.strip_prefix(": ").and_then(|r| r.split_once(';')) {
-            Some((_, cmd)) => cmd,
-            None => raw.strip_prefix("- cmd: ").unwrap_or(raw),
-        };
-        let Some(p) = history_command(line) else { continue };
+    for line in history_commands(text) {
+        let Some(p) = history_command(&line) else { continue };
         let key = crate::found::key(&p);
         match seen.get_mut(&key) {
             Some((_, n)) => *n += 1,
@@ -117,41 +157,176 @@ pub(crate) fn history_command(line: &str) -> Option<ConnectionProfile> {
 // Project folders
 // ---------------------------------------------------------------------------
 
-const ENV_FILES: &[&str] = &[".env", ".env.local", ".env.development", ".env.development.local", ".env.dev"];
-const COMPOSE_FILES: &[&str] = &["docker-compose.yml", "docker-compose.yaml", "compose.yml", "compose.yaml"];
+const ENV_FILES: &[&str] = &[".env", ".env.local", ".env.development", ".env.development.local", ".env.dev", ".env.production", ".envrc"];
 
-pub(crate) fn projects(home: &Path, roots: &[PathBuf]) -> Read {
-    let roots: Vec<PathBuf> = roots.iter().filter(|r| r.is_dir()).cloned().collect();
+/// The environment a `.env` file's name says.
+fn named_environment(file: &str) -> Option<Environment> {
+    match file {
+        ".env.production" => Some(Environment::Production),
+        ".env.development" | ".env.development.local" | ".env.dev" => Some(Environment::Development),
+        _ => None,
+    }
+}
+
+/// direnv's `.envrc` is a shell script: only its plain `export` lines are read.
+fn plain_exports(text: &str) -> String {
+    text.lines()
+        .map(|l| if l.trim_start().starts_with("export ") && !l.contains('$') && !l.contains('`') { l } else { "" })
+        .collect::<Vec<_>>()
+        .join("\n")
+}
+const COMPOSE_FILES: &[&str] = &["docker-compose.yml", "docker-compose.yaml", "compose.yml", "compose.yaml"];
+/// What compose lays over them by itself.
+const OVERRIDE_FILES: &[&str] = &["docker-compose.override.yml", "docker-compose.override.yaml", "compose.override.yml", "compose.override.yaml"];
+
+/// How long asking for the running containers may take, once a compose
+/// project needs them.
+const CONTAINERS_LIMIT: Duration = Duration::from_secs(4);
+/// How many unreachable services a note names.
+const NAMED_UNPUBLISHED: usize = 3;
+
+/// The running containers, asked for only when a project names a service
+/// that publishes no port of its own.
+struct Running<'a> {
+    home: &'a Path,
+    clients: &'a [PathBuf],
+    containers: OnceCell<Vec<Container>>,
+}
+
+impl Running<'_> {
+    /// The port on this computer of the container compose started for
+    /// `service` of the project in `dir`.
+    fn port(&self, dir: &Path, service: &str, engine: Engine) -> Option<u16> {
+        let containers = self.containers.get_or_init(|| {
+            let until = Instant::now() + CONTAINERS_LIMIT;
+            let ask = |program| match docker::list(program, self.home, self.clients, until) {
+                State::Running(c) => c,
+                _ => Vec::new(),
+            };
+            let mut all = ask("docker");
+            all.extend(ask("podman"));
+            all
+        });
+        let same = |a: &Path| a == dir || std::fs::canonicalize(a).ok().is_some_and(|a| std::fs::canonicalize(dir).is_ok_and(|d| a == d));
+        containers
+            .iter()
+            .find(|c| c.found.engine == engine && c.service.as_deref() == Some(service) && c.dir.as_deref().is_some_and(same))
+            .map(|c| c.found.port)
+    }
+}
+
+pub(crate) fn projects(home: &Path, roots: &[PathBuf], clients: &[PathBuf]) -> Read {
+    let roots: Vec<PathBuf> = roots.iter().filter(|r| !behind_a_prompt(home, r) && r.is_dir()).cloned().collect();
     if roots.is_empty() {
         return Read::note("No project folders");
     }
+    let running = Running { home, clients, containers: OnceCell::new() };
     let mut hits = Vec::new();
     let mut errors = Vec::new();
-    for dir in project_dirs(&roots) {
-        let mut files: Vec<PathBuf> = ENV_FILES.iter().chain(COMPOSE_FILES).map(|f| dir.join(f)).collect();
-        files.push(dir.join("config/database.yml"));
-        for f in files {
-            let text = match read_text(&f) {
-                Ok(Some(t)) => t,
-                Ok(None) => continue,
-                Err(e) => {
-                    errors.push(e.replace(&home.display().to_string(), "~"));
-                    continue;
+    let mut unpublished: Vec<String> = Vec::new();
+    let mut broken: Vec<String> = Vec::new();
+    for dir in project_dirs(home, &roots) {
+        // A project's file, unless it is a link into a folder macOS guards.
+        let mut read = |f: &Path| {
+            if f.is_symlink() && behind_a_prompt(home, f) {
+                return None;
+            }
+            read_text(f).unwrap_or_else(|e| {
+                errors.push(e.replace(&home.display().to_string(), "~"));
+                None
+            })
+        };
+        let label = |name: &str, at: &Path| format!("{name} in {}", folder_of(home, at));
+
+        // The compose files and their overrides, as one set of services.
+        let mut services: Vec<(String, Service)> = Vec::new();
+        let mut env = None;
+        for name in COMPOSE_FILES.iter().chain(OVERRIDE_FILES) {
+            let f = dir.join(name);
+            let Some(text) = read(&f) else { continue };
+            // Compose fills `${VAR}` from the `.env` beside the file.
+            let env = env.get_or_insert_with(|| read(&dir.join(".env")).map(|t| env_lines(&t)).unwrap_or_default());
+            let found = compose_services(&interpolate(&text, env));
+            if yaml_broken(&text) {
+                broken.push(damaged(home, &f, found.iter().any(|s| !service_hits(s, name).is_empty())));
+            }
+            for s in found {
+                match services.iter_mut().find(|(_, x)| x.name == s.name) {
+                    Some((_, x)) => x.add(s),
+                    None => services.push((label(name, &f), s)),
                 }
-            };
-            let name = f.file_name().unwrap_or_default().to_string_lossy().into_owned();
-            let label = format!("{name} in {}", folder_of(home, if name == "database.yml" { f.parent().unwrap_or(&f) } else { &f }));
-            if ENV_FILES.contains(&name.as_str()) {
-                hits.extend(env_file_parse(&text, &label));
-            } else if name == "database.yml" {
-                hits.extend(database_yml_parse(&text, &label));
-            } else {
-                hits.extend(compose_parse(&text, &label));
             }
         }
+
+        let mut named = Vec::new();
+        for name in ENV_FILES {
+            let f = dir.join(name);
+            if let Some(mut text) = read(&f) {
+                if *name == ".envrc" {
+                    text = plain_exports(&text);
+                }
+                let mut found = env_file_parse(&text, &label(name, &f));
+                for h in &mut found {
+                    h.profile.environment = named_environment(name);
+                }
+                named.extend(found);
+            }
+        }
+        let yml = dir.join("config/database.yml");
+        if let Some(text) = read(&yml) {
+            let found = database_yml_parse(&text, &label("database.yml", yml.parent().unwrap_or(&yml)));
+            if yaml_broken(&text) {
+                broken.push(damaged(home, &yml, !found.is_empty()));
+            }
+            named.extend(found);
+        }
+
+        // A host that is a compose service's name only means something inside
+        // compose's network: the connection is the port it publishes here.
+        for mut h in named {
+            let host = h.profile.host.clone();
+            let Some((_, s)) = services.iter().find(|(_, s)| s.name.eq_ignore_ascii_case(&host)) else {
+                hits.push(h);
+                continue;
+            };
+            match s.published(h.profile.port).or_else(|| running.port(&dir, &s.name, h.profile.engine)) {
+                Some(port) => {
+                    let suggested = h.profile.name == h.profile.suggested_name();
+                    h.profile.host = "localhost".into();
+                    h.profile.port = port;
+                    if suggested {
+                        h.profile.name = h.profile.suggested_name();
+                    }
+                    h.source.detail = Some(match h.source.detail.take() {
+                        Some(d) => format!("{d}, service {}", s.name),
+                        None => format!("service {}", s.name),
+                    });
+                    hits.push(h);
+                }
+                None => {
+                    let what = format!("{} in {}", s.name, folder_of(home, &dir.join(".env")));
+                    if !unpublished.contains(&what) {
+                        unpublished.push(what);
+                    }
+                }
+            }
+        }
+        for (label, s) in &services {
+            hits.extend(service_hits(s, label));
+        }
     }
-    let note = (!errors.is_empty()).then(|| errors.join("; "));
-    Read { hits, found: None, note }
+    let mut notes = errors;
+    notes.append(&mut broken);
+    if !unpublished.is_empty() {
+        let more = unpublished.len().saturating_sub(NAMED_UNPUBLISHED);
+        unpublished.truncate(NAMED_UNPUBLISHED);
+        let mut what = unpublished.join(", ");
+        if more > 0 {
+            what.push_str(&format!(" and {more} more"));
+        }
+        notes.push(format!("no published port: {what}"));
+    }
+    Read { hits, found: None, note: (!notes.is_empty()).then(|| notes.join("; ")) }
 }
 
 /// `KEY=value` lines of a `.env` file (comments, `export` and quotes
@@ -171,11 +346,34 @@ fn env_lines(text: &str) -> Vec<(usize, String, String)> {
                 return None;
             }
             let v = v.trim();
-            // An unquoted value ends at a comment.
-            let v = if v.starts_with(['"', '\'']) { unquote(v) } else { v.split(" #").next().unwrap_or(v).trim() };
+            let v = match v.chars().next() {
+                // A quote left open (or a value of several lines) is no value.
+                Some(q @ ('"' | '\'')) => &v[1..1 + closing_quote(&v[1..], q)?],
+                // An unquoted value ends at a comment.
+                _ => v.split(" #").next().unwrap_or(v).trim(),
+            };
             Some((n + 1, k.to_string(), v.to_string()))
         })
         .collect()
+}
+
+/// Where the quote `q` closes; in double quotes `\` escapes it.
+fn closing_quote(rest: &str, q: char) -> Option<usize> {
+    let mut escaped = false;
+    rest.char_indices()
+        .find(|&(_, c)| {
+            let found = c == q && !escaped;
+            escaped = q == '"' && c == '\\' && !escaped;
+            found
+        })
+        .map(|(i, _)| i)
+}
+
+/// Whether `v` can be a host, port, database or user name, not a list, a
+/// template or something a shell or compose would expand.
+fn plain(v: &str) -> bool {
+    let ipv6 = v.ends_with(']') && v.contains(':');
+    !(v.starts_with(['{', '<', '$', '|', '>', '*', '&']) || v.starts_with('[') && !ipv6 || ["${", "$(", "`", "{{", "<%"].iter().any(|m| v.contains(m)))
 }
 
 pub(crate) fn env_file_parse(text: &str, label: &str) -> Vec<Hit> {
@@ -190,7 +388,7 @@ pub(crate) fn vars_to_hits(place: &'static str, label: &str, vars: &[(usize, Str
     let detail = |line: usize, key: &str| if with_lines { Some(format!("line {line}")) } else { Some(key.to_string()) };
     for (line, k, v) in vars {
         let ku = k.to_ascii_uppercase();
-        if !(ku.ends_with("_URL") || ku.ends_with("_URI") || ku.ends_with("_DSN") || ku == "DATABASE_URL") || v.contains("${") {
+        if !(ku.ends_with("_URL") || ku.ends_with("_URI") || ku.ends_with("_DSN") || ku == "DATABASE_URL") || ["${", "$(", "`", "{{", "<%"].iter().any(|m| v.contains(m)) {
             continue;
         }
         if !v.contains("://") && !v.to_ascii_lowercase().starts_with("jdbc:") {
@@ -199,7 +397,7 @@ pub(crate) fn vars_to_hits(place: &'static str, label: &str, vars: &[(usize, Str
         let Some(p) = from_string(v) else { continue };
         out.push(hit(place, label, detail(*line, k), p));
     }
-    let get = |name: &str| vars.iter().find(|(_, k, v)| k == name && !v.is_empty() && !v.contains("${")).map(|(l, _, v)| (*l, v.clone()));
+    let get = |name: &str| vars.iter().find(|(_, k, v)| k == name && !v.is_empty()).map(|(l, _, v)| (*l, v.clone()));
     let groups: [(Option<Engine>, &str, &str, &str, &str, &str); 4] = [
         (Some(Engine::Postgres), "PGHOST", "PGPORT", "PGDATABASE", "PGUSER", "PGPASSWORD"),
         (None, "DB_HOST", "DB_PORT", "DB_DATABASE", "DB_USERNAME", "DB_PASSWORD"),
@@ -208,6 +406,10 @@ pub(crate) fn vars_to_hits(place: &'static str, label: &str, vars: &[(usize, Str
     ];
     for (engine, host, port, db, user, pw) in groups {
         let Some((line, h)) = get(host) else { continue };
+        // Where it connects must be readable, or it is no connection.
+        if [host, port, db, user].iter().any(|k| get(k).is_some_and(|(_, v)| !plain(&v))) {
+            continue;
+        }
         let engine = match engine {
             Some(e) => e,
             // Laravel names the engine in DB_CONNECTION.
@@ -229,7 +431,7 @@ pub(crate) fn vars_to_hits(place: &'static str, label: &str, vars: &[(usize, Str
         if let Some((_, u)) = get(user) {
             p.user = u;
         }
-        if let Some((_, pw)) = get(pw) {
+        if let Some((_, pw)) = get(pw).filter(|(_, v)| !v.contains("${") && !v.contains("$(")) {
             p.password = pw;
         }
         out.push(hit(place, label, detail(line, host), p));
@@ -237,50 +439,171 @@ pub(crate) fn vars_to_hits(place: &'static str, label: &str, vars: &[(usize, Str
     out
 }
 
-/// A Rails `config/database.yml`: one connection per environment section
-/// (`development:`, `production:` …), `<<: *default` merged, ERB values skipped.
-pub(crate) fn database_yml_parse(text: &str, label: &str) -> Vec<Hit> {
-    let mut sections: Vec<(String, Option<String>, Vec<(String, String)>)> = Vec::new(); // name, anchor, keys
-    for line in text.lines() {
-        if line.trim().is_empty() || line.trim_start().starts_with('#') {
-            continue;
-        }
-        let indent = line.len() - line.trim_start().len();
-        let t = line.trim();
-        let Some((k, v)) = t.split_once(':') else { continue };
-        let (k, v) = (k.trim(), v.trim());
-        if indent == 0 {
-            let anchor = v.strip_prefix('&').map(|a| a.trim().to_string());
-            sections.push((k.to_string(), anchor, Vec::new()));
-        } else if let Some(last) = sections.last_mut() {
-            if k == "<<" {
-                last.2.push(("<<".into(), v.trim_start_matches('*').trim().to_string()));
-            } else if !v.contains("<%") {
-                last.2.push((k.to_string(), unquote(v).to_string()));
+/// Compose's `$VAR`, `${VAR}`, `${VAR:-default}` and `${VAR-default}`, with
+/// `vars` from the project's `.env`; `$$` is a `$`. What is not set and has no
+/// default becomes empty, as compose does.
+fn interpolate(text: &str, vars: &[(usize, String, String)]) -> String {
+    let get = |name: &str| vars.iter().rev().find(|(_, k, _)| k == name).map(|(_, _, v)| v.as_str());
+    let is_name = |c: char| c.is_ascii_alphanumeric() || c == '_';
+    let mut out = String::with_capacity(text.len());
+    let mut rest = text;
+    while let Some(i) = rest.find('$') {
+        out.push_str(&rest[..i]);
+        rest = &rest[i + 1..];
+        if let Some(after) = rest.strip_prefix('$') {
+            out.push('$');
+            rest = after;
+        } else if let Some((inner, after)) = rest.strip_prefix('{').and_then(|r| r.split_once('}')) {
+            let end = inner.find(|c| !is_name(c)).unwrap_or(inner.len());
+            let (name, op) = inner.split_at(end);
+            let value = match (op.strip_prefix(":-"), op.strip_prefix('-')) {
+                (Some(d), _) => get(name).filter(|v| !v.is_empty()).unwrap_or(d),
+                (None, Some(d)) => get(name).unwrap_or(d),
+                _ => get(name).unwrap_or(""),
+            };
+            out.push_str(value);
+            rest = after;
+        } else {
+            let end = rest.find(|c| !is_name(c)).unwrap_or(rest.len());
+            if end == 0 {
+                out.push('$');
+            } else {
+                out.push_str(get(&rest[..end]).unwrap_or(""));
+                rest = &rest[end..];
             }
         }
     }
-    let resolve = |kv: &[(String, String)]| -> Vec<(String, String)> {
+    out.push_str(rest);
+    out
+}
+
+/// One mapping of a `database.yml`: an environment (`production:`), or a
+/// database inside one (`primary:` under it).
+struct YmlSection {
+    /// The environment.
+    name: String,
+    /// The database's name inside the environment.
+    sub: Option<String>,
+    anchor: Option<String>,
+    /// `None`: a value that can't be read.
+    keys: Vec<(String, Option<String>)>,
+}
+
+/// A YAML value that is one plain or quoted scalar; `None` for a list, a
+/// map, a block, an anchor or alias alone, a quote left open or a template.
+/// An ERB value counts only as the file's own literal fallback
+/// (`<%= ENV.fetch("DB_HOST") { "127.0.0.1" } %>`).
+fn scalar(v: &str) -> Option<String> {
+    let v = v.trim();
+    if let Some(ruby) = v.strip_prefix("<%=").and_then(|r| r.split_once("%>")).map(|(r, _)| r.trim()) {
+        return erb_fallback(ruby);
+    }
+    let v = match v.chars().next() {
+        Some(q @ ('"' | '\'')) => {
+            let end = closing_quote(&v[1..], q)?;
+            let after = v[end + 2..].trim_start();
+            (after.is_empty() || after.starts_with('#')).then_some(&v[1..1 + end])?
+        }
+        Some('#') => "",
+        Some('[' | '{' | '|' | '>' | '&' | '*' | '!') => return None,
+        _ => v.split(" #").next().unwrap_or(v).trim_end(),
+    };
+    (!v.contains("<%") && !v.contains("{{")).then(|| v.to_string())
+}
+
+/// The literal `ENV…` falls back to: `|| "x"`, `{ "x" }`, `, "x")`.
+fn erb_fallback(ruby: &str) -> Option<String> {
+    let rest = ruby.strip_prefix("ENV")?;
+    let tail = ["||", "{", ","].iter().find_map(|s| rest.split_once(s))?.1;
+    let tail = tail.trim().trim_end_matches(['}', ')']).trim();
+    if !tail.is_empty() && tail.chars().all(|c| c.is_ascii_digit()) {
+        return Some(tail.to_string());
+    }
+    let q = tail.chars().next().filter(|c| matches!(c, '"' | '\''))?;
+    let text = tail.strip_prefix(q)?.strip_suffix(q)?;
+    (!text.contains([q, '#'])).then(|| text.to_string())
+}
+
+/// A Rails `config/database.yml`: one connection per environment section
+/// (`development:`, `production:` …) or per database inside one (Rails 6 on;
+/// Rails 8's own `cache`, `queue` and `cable` databases are left out),
+/// `<<: *default` merged. One whose adapter, host, port, database or user
+/// can't be read ([`scalar`]) is no connection.
+pub(crate) fn database_yml_parse(text: &str, label: &str) -> Vec<Hit> {
+    let lines: Vec<(usize, &str, &str)> = text
+        .lines()
+        .filter(|l| !l.trim().is_empty() && !l.trim_start().starts_with('#'))
+        .filter_map(|l| {
+            let (k, v) = l.trim().split_once(':')?;
+            Some((l.len() - l.trim_start().len(), k.trim(), v.trim()))
+        })
+        .collect();
+    let mut sections: Vec<YmlSection> = Vec::new();
+    // The open environment, its keys' indent, and the open database in it.
+    let (mut env, mut key_indent, mut sub) = (0, None, None);
+    for (i, &(indent, k, v)) in lines.iter().enumerate() {
+        let anchor = v.strip_prefix('&').map(|a| a.trim().to_string());
+        if indent == 0 {
+            env = sections.len();
+            (key_indent, sub) = (None, None);
+            sections.push(YmlSection { name: k.to_string(), sub: None, anchor, keys: Vec::new() });
+            continue;
+        }
+        if sections.is_empty() {
+            continue;
+        }
+        let base = *key_indent.get_or_insert(indent);
+        if indent <= base {
+            sub = None;
+            // A key with deeper lines under it is a mapping of its own.
+            if (v.is_empty() || anchor.is_some()) && k != "<<" && lines.get(i + 1).is_some_and(|n| n.0 > indent) {
+                sub = Some(sections.len());
+                let name = sections[env].name.clone();
+                sections.push(YmlSection { name, sub: Some(k.to_string()), anchor, keys: Vec::new() });
+                continue;
+            }
+        }
+        let keys = &mut sections[sub.unwrap_or(env)].keys;
+        if k == "<<" {
+            keys.push(("<<".into(), Some(v.trim_start_matches('*').trim().to_string())));
+        } else {
+            keys.push((k.to_string(), scalar(v)));
+        }
+    }
+    /// The keys with what they merge in, a few levels up.
+    fn resolve(sections: &[YmlSection], keys: &[(String, Option<String>)], depth: usize) -> Vec<(String, Option<String>)> {
         let mut out = Vec::new();
-        for (k, v) in kv {
-            if k == "<<" {
-                if let Some((_, _, base)) = sections.iter().find(|(_, a, _)| a.as_deref() == Some(v.as_str())) {
-                    out.extend(base.iter().filter(|(k, _)| k != "<<").cloned());
-                }
-            } else {
+        for (k, v) in keys {
+            if k != "<<" {
                 out.push((k.clone(), v.clone()));
+            } else if depth < 4
+                && let Some(base) = sections.iter().find(|s| s.anchor.is_some() && s.anchor == *v)
+            {
+                out.extend(resolve(sections, &base.keys, depth + 1));
             }
         }
         out
-    };
+    }
+    let is_database = |s: &YmlSection| resolve(&sections, &s.keys, 0).iter().any(|(k, _)| k == "database" || k == "url");
     let mut out = Vec::new();
-    for (name, anchor, kv) in &sections {
+    for section in &sections {
+        let name = &section.name;
         // A pure anchor ("default: &default") is not an environment.
-        if anchor.is_some() && name == "default" {
+        if section.anchor.is_some() && name == "default" {
             continue;
         }
-        let kv = resolve(kv);
-        let g = |k: &str| kv.iter().rev().find(|(key, _)| key == k).map(|(_, v)| v.clone()).filter(|v| !v.is_empty());
+        match &section.sub {
+            Some(s) if matches!(s.as_str(), "cache" | "queue" | "cable") => continue,
+            // An environment that only holds databases is not one.
+            None if sections.iter().any(|s| s.name == *name && s.sub.is_some() && is_database(s)) => continue,
+            _ => {}
+        }
+        let kv = resolve(&sections, &section.keys, 0);
+        let last = |k: &str| kv.iter().rev().find(|(key, _)| key == k).map(|(_, v)| v.clone());
+        if ["adapter", "url", "host", "port", "database", "username"].iter().any(|k| last(k) == Some(None)) {
+            continue;
+        }
+        let g = |k: &str| last(k).flatten().filter(|v| !v.is_empty());
         let mut p = if let Some(url) = g("url").and_then(|u| from_string(&u)) {
             url
         } else {
@@ -313,20 +636,98 @@ pub(crate) fn database_yml_parse(text: &str, label: &str) -> Vec<Hit> {
             "development" | "test" => Some(Environment::Development),
             _ => None,
         };
-        out.push(hit("projects", label, Some(name.clone()), p));
+        let detail = match section.sub.as_deref() {
+            Some(s) if s != "primary" => format!("{name} ({s})"),
+            _ => name.clone(),
+        };
+        out.push(hit("projects", label, Some(detail), p));
     }
     out
 }
 
+/// One service of a compose file.
+struct Service {
+    name: String,
+    image: String,
+    ports: Vec<String>,
+    env: Vec<String>,
+    /// `network_mode: host`: its own ports are this computer's.
+    host_network: bool,
+    /// Its database or user names can't be read: no connection of its own.
+    unreadable: bool,
+}
+
+impl Service {
+    /// An override file's version of the same service.
+    fn add(&mut self, more: Service) {
+        self.unreadable |= more.unreadable;
+        if !more.image.is_empty() {
+            self.image = more.image;
+        }
+        self.ports.extend(more.ports);
+        self.env.extend(more.env);
+        self.host_network |= more.host_network;
+    }
+
+    /// `(published, inside)` of each port given a number here: "5434:5432",
+    /// "127.0.0.1:5434:5432", "5432:5432/tcp" and the long `target` /
+    /// `published` form. A port Docker picks has no number in the file.
+    fn mappings(&self) -> Vec<(u16, u16, &str)> {
+        self.ports
+            .iter()
+            .filter_map(|p| {
+                if p.starts_with("target:") || p.starts_with("published:") || p.starts_with("mode:") || p.starts_with("protocol:") {
+                    let get = |k: &str| -> Option<u16> { p.split(';').find_map(|kv| unquote(kv.trim().strip_prefix(k)?.trim()).parse().ok()) };
+                    return Some((get("published:")?, get("target:")?, "tcp"));
+                }
+                let (spec, proto) = p.split_once('/').unwrap_or((p, "tcp"));
+                let parts: Vec<&str> = spec.split(':').collect();
+                let (host, inner) = match parts.as_slice() {
+                    [h, i] => (*h, *i),
+                    [_, h, i] => (*h, *i),
+                    _ => return None,
+                };
+                Some((host.parse().ok()?, inner.parse().ok()?, proto))
+            })
+            .collect()
+    }
+
+    /// The port on this computer that reaches `inside`.
+    fn published(&self, inside: u16) -> Option<u16> {
+        if self.host_network {
+            return Some(inside);
+        }
+        self.mappings().into_iter().find(|(_, i, _)| *i == inside).map(|(h, _, _)| h)
+    }
+}
+
 /// The database services of a compose file: image, published ports and
 /// environment, read the way `docker ps` output is (see `discover`).
+#[cfg(test)]
 pub(crate) fn compose_parse(text: &str, label: &str) -> Vec<Hit> {
-    struct Service {
-        name: String,
-        image: String,
-        ports: Vec<String>,
-        env: Vec<String>,
+    compose_services(text).iter().flat_map(|s| service_hits(s, label)).collect()
+}
+
+/// The connections one service gives.
+fn service_hits(s: &Service, label: &str) -> Vec<Hit> {
+    let ports: Vec<String> = s.mappings().into_iter().map(|(h, i, proto)| format!("0.0.0.0:{h}->{i}/{proto}")).collect();
+    if s.unreadable {
+        return Vec::new();
     }
+    let env = s.env.join("\n");
+    crate::discover::container_entries(&s.name, &s.image, &ports.join(", "), &env)
+        .into_iter()
+        .map(|found| {
+            let mut p = found.to_profile();
+            if let Some(pw) = crate::discover::container_password(found.engine, found.user.as_deref(), &env) {
+                p.password = pw;
+            }
+            hit("projects", label, Some(format!("service {}", s.name)), p)
+        })
+        .collect()
+}
+
+fn compose_services(text: &str) -> Vec<Service> {
     let mut services: Vec<Service> = Vec::new();
     let mut in_services = false;
     let mut svc_indent = None;
@@ -349,20 +750,32 @@ pub(crate) fn compose_parse(text: &str, label: &str) -> Vec<Hit> {
         }
         let si = *svc_indent.get_or_insert(indent);
         if indent == si {
-            if let Some(name) = t.strip_suffix(':') {
-                services.push(Service { name: name.trim().to_string(), image: String::new(), ports: Vec::new(), env: Vec::new() });
+            // "db:", "db: &db", "db: # the database".
+            if let Some((name, rest)) = t.split_once(':')
+                && (rest.trim().is_empty() || rest.trim().starts_with(['&', '#']))
+            {
+                services.push(Service { name: name.trim().to_string(), image: String::new(), ports: Vec::new(), env: Vec::new(), host_network: false, unreadable: false });
             }
             list = None;
             continue;
         }
         let Some(svc) = services.last_mut() else { continue };
+        // A list's "-" may sit at its key's own indent.
         if let Some(kind) = list
-            && indent > list_indent
+            && (indent > list_indent || indent == list_indent && t.starts_with("- "))
         {
-            let item = t.strip_prefix("- ").unwrap_or(t);
-            let item = unquote(item).to_string();
+            let entry = t.strip_prefix("- ");
+            let item = entry.unwrap_or(t);
+            let item = unquote(if kind == "ports" { item.split(" #").next().unwrap_or(item) } else { item }).to_string();
             match kind {
-                "ports" => svc.ports.push(item),
+                // The long form's further lines belong to the entry above.
+                "ports" => match svc.ports.last_mut() {
+                    Some(last) if entry.is_none() => {
+                        last.push(';');
+                        last.push_str(&item);
+                    }
+                    _ => svc.ports.push(item),
+                },
                 _ => {
                     // `- KEY=value` or `KEY: value`.
                     let kv = match item.split_once('=') {
@@ -372,6 +785,8 @@ pub(crate) fn compose_parse(text: &str, label: &str) -> Vec<Hit> {
                             None => continue,
                         },
                     };
+                    const NAMES: [&str; 7] = ["POSTGRES_DB", "POSTGRES_USER", "MYSQL_DATABASE", "MYSQL_USER", "MARIADB_DATABASE", "MARIADB_USER", "APP_USER"];
+                    svc.unreadable |= kv.split_once('=').is_some_and(|(k, v)| NAMES.contains(&k) && !plain(v));
                     svc.env.push(kv);
                 }
             }
@@ -379,50 +794,38 @@ pub(crate) fn compose_parse(text: &str, label: &str) -> Vec<Hit> {
         }
         list = None;
         if let Some(v) = t.strip_prefix("image:") {
-            svc.image = unquote(v).to_string();
-        } else if t == "ports:" {
-            list = Some("ports");
-            list_indent = indent;
-        } else if t == "environment:" {
-            list = Some("environment");
-            list_indent = indent;
-        }
-    }
-    let mut out = Vec::new();
-    for s in services {
-        // "5434:5432", "127.0.0.1:5434:5432", "5432:5432/tcp" → docker ps form.
-        let ports: Vec<String> = s
-            .ports
-            .iter()
-            .filter_map(|p| {
-                let (spec, proto) = p.split_once('/').unwrap_or((p, "tcp"));
-                let parts: Vec<&str> = spec.split(':').collect();
-                let (host, inner) = match parts.as_slice() {
-                    [h, i] => (*h, *i),
-                    [_, h, i] => (*h, *i),
-                    _ => return None,
-                };
-                Some(format!("0.0.0.0:{host}->{inner}/{proto}"))
-            })
-            .collect();
-        let env = s.env.join("\n");
-        for found in crate::discover::container_entries(&s.name, &s.image, &ports.join(", "), &env) {
-            let mut p = found.to_profile();
-            if let Some(pw) = crate::discover::container_password(found.engine, found.user.as_deref(), &env) {
-                p.password = pw;
+            svc.image = unquote(v.split(" #").next().unwrap_or(v)).to_string();
+        } else if let Some(v) = t.strip_prefix("network_mode:") {
+            svc.host_network = unquote(v.trim()) == "host";
+        } else if let Some(v) = t.strip_prefix("ports:") {
+            let v = v.trim();
+            match v.strip_prefix('[').and_then(|v| v.split_once(']')) {
+                Some((inline, _)) => svc.ports.extend(inline.split(',').map(|p| unquote(p).to_string()).filter(|p| !p.is_empty())),
+                None => {
+                    list = Some("ports");
+                    list_indent = indent;
+                }
             }
-            out.push(hit("projects", label, Some(format!("service {}", s.name)), p));
+        } else if let Some(v) = t.strip_prefix("environment:") {
+            let v = v.trim();
+            if v.is_empty() || v.starts_with(['&', '#']) {
+                list = Some("environment");
+                list_indent = indent;
+            } else {
+                // A flow list or map, or an alias: what it sets is unknown.
+                svc.unreadable = true;
+            }
         }
     }
-    out
+    services
 }
 
 // ---------------------------------------------------------------------------
 // Environment
 // ---------------------------------------------------------------------------
 
-pub(crate) fn environment() -> Read {
-    let vars: Vec<(usize, String, String)> = std::env::vars().map(|(k, v)| (0, k, v)).collect();
+pub(crate) fn environment(vars: &Vars) -> Read {
+    let vars: Vec<(usize, String, String)> = vars.iter().map(|(k, v)| (0, k.clone(), v.clone())).collect();
     let hits = env_vars_parse(&vars);
     let note = hits.is_empty().then(|| "None set".to_string());
     Read { hits, found: None, note }

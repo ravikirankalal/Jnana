@@ -8,21 +8,109 @@ use jnana_db::{
 
 use crate::core_api::{ConnectError, ConnectErrorKind, Fix, Stage};
 
-/// "PostgreSQL", "MySQL or MariaDB", "Oracle": the engine as the dialog names it.
-pub fn engine_title(engine: Engine) -> &'static str {
-    match engine {
-        Engine::Postgres => "PostgreSQL",
-        Engine::MySql => "MySQL or MariaDB",
-        Engine::Oracle => "Oracle",
+/// How the masked password reads in the Address line.
+pub const MASK: &str = "••••";
+
+/// Whether `text`, a connection string as far as it is written, could hold a
+/// password, so its field must be masked. It errs on the side of yes, and
+/// says yes before the password's first character: at the ":" after a user
+/// ("postgres://app:"), at a "=" (`password=`), at the first space of a
+/// command (`mysql -p…`), at the "/" of `user/password@db`. A port's ":" is
+/// therefore masked too: nothing tells it from a password's until later.
+pub fn may_hold_secret(text: &str) -> bool {
+    let t = text.trim_start();
+    if t.contains(char::is_whitespace) || t.contains('=') {
+        return true;
+    }
+    let bare = t.strip_prefix("jdbc:").unwrap_or(t);
+    match bare.split_once("://") {
+        // A path follows "/" in a PostgreSQL or MySQL URL; elsewhere it may
+        // be `user/password`.
+        Some((scheme, rest)) => rest.contains(':') || rest.contains('/') && !matches!(scheme, "postgres" | "postgresql" | "mysql" | "mariadb"),
+        // "postgres:" or "postgres:/" still being typed holds nothing yet.
+        None => match bare.split_once(':') {
+            Some((_, after)) => !"//".starts_with(after),
+            None => bare.contains('/') || bare.contains('@'),
+        },
     }
 }
 
-/// The example shown in an empty connection-string preview.
-pub fn preview_placeholder(engine: Engine) -> &'static str {
-    match engine {
-        Engine::Postgres => "postgres://user@host:5432/database",
-        Engine::MySql => "mysql://user@host:3306/database",
-        Engine::Oracle => "oracle://user@host:1521/service",
+/// Whether a find field that also takes connection strings could hold a
+/// password. A search is words and "host:port"; anything past that is masked,
+/// readable string or not: an "@" or "=", a command line, and in a first word
+/// a "/" after it began, or a ":" followed by more than digits. A needless
+/// mask ("host/db") costs less than a password in sight.
+pub fn find_may_hold_secret(text: &str) -> bool {
+    let t = text.trim_start();
+    let mut words = t.split_whitespace();
+    let first = words.next().unwrap_or("");
+    let command = matches!(first, "mysql" | "mariadb" | "mysqldump" | "mycli" | "psql" | "pgcli" | "pg_dump" | "sqlplus" | "sqlcl")
+        && words.next().is_some();
+    if t.contains('@') || t.contains('=') || t.contains(" -h ") || command {
+        return true;
+    }
+    match first.find(['/', ':']) {
+        Some(at) if at > 0 => first[at..].starts_with('/') || !first[at + 1..].chars().all(|c| c.is_ascii_digit()),
+        _ => false,
+    }
+}
+
+/// Why a string couldn't be read, without quoting back what may be a
+/// password (a parse error quotes the part it didn't understand).
+pub fn safe_reason(text: &str, why: String) -> String {
+    let quotes_the_text = why.split('“').skip(1).any(|part| !part.split('”').next().unwrap_or_default().ends_with("://"));
+    if may_hold_secret(text) && quotes_the_text {
+        "That string can’t be read. Check it, then press Enter.".into()
+    } else {
+        why
+    }
+}
+
+/// Whether `text` is what was just pasted: it is the clipboard's text, and it
+/// arrived more than one character at once (`before`: its length before).
+pub fn is_paste(clipboard: Option<&str>, text: &str, before: usize) -> bool {
+    let squeezed = |s: &str| s.chars().filter(|c| !c.is_whitespace()).collect::<String>();
+    text.chars().count() > before + 1 && clipboard.is_some_and(|clip| squeezed(clip) == squeezed(text))
+}
+
+/// The part of `new` that differs from `old`, as (before, changed, after),
+/// cut between characters: what Edit lights in the Address line.
+pub fn changed_span(old: &str, new: &str) -> (String, String, String) {
+    let (a, b): (Vec<char>, Vec<char>) = (old.chars().collect(), new.chars().collect());
+    let head = a.iter().zip(&b).take_while(|(x, y)| x == y).count();
+    let tail = a.iter().rev().zip(b.iter().rev()).take_while(|(x, y)| x == y).count().min(a.len().min(b.len()) - head);
+    let part = |from: usize, to: usize| b[from..to].iter().collect::<String>();
+    (part(0, head), part(head, b.len() - tail), part(b.len() - tail, b.len()))
+}
+
+/// Reads the Port field (empty is the engine's default).
+pub fn parse_port(text: &str) -> Result<Option<u16>, String> {
+    let t = text.trim();
+    if t.is_empty() {
+        return Ok(None);
+    }
+    t.parse::<u16>().ok().filter(|p| *p > 0).map(Some).ok_or_else(|| format!("“{t}” isn’t a port. Use a number from 1 to 65535."))
+}
+
+/// Whether `page` holds more than its defaults, so the page list draws it in
+/// ink and not muted.
+pub fn page_holds(page: Page, p: &ConnectionProfile) -> bool {
+    match page {
+        Page::Connection => true,
+        Page::Safety => section_summary(SectionKey::Safety, p, 0) != "Defaults",
+        Page::Ssh => p.ssh.is_some(),
+        Page::Tls => p.tls_mode != TlsMode::default_for(p.engine),
+        Page::Session => {
+            let s = &p.engine_settings;
+            p.opens_in().is_some()
+                || !p.session_sql.trim().is_empty()
+                || match p.engine {
+                    Engine::Postgres => !s.postgres.search_path.trim().is_empty() || !s.postgres.application_name.trim().is_empty(),
+                    Engine::MySql => [&s.mysql.charset, &s.mysql.collation, &s.mysql.time_zone, &s.mysql.sql_mode].iter().any(|v| !v.trim().is_empty()),
+                    Engine::Oracle => s.oracle.wallet.is_some() || s.oracle.nls.iter().any(|(_, v)| !v.trim().is_empty()),
+                }
+        }
+        Page::Connections => jnana_db::clamp_sessions(p.max_sessions) != jnana_db::DEFAULT_MAX_SESSIONS,
     }
 }
 
@@ -60,18 +148,15 @@ pub fn suggested_name(p: &ConnectionProfile) -> String {
     if p.database.trim().is_empty() { host.to_string() } else { format!("{} on {host}", p.database.trim()) }
 }
 
-/// The environment the Save step starts on. The dialog offers None,
-/// Development, Staging and Production; a loopback host reads as Development.
+/// The environment a New connection starts on, from its host (a loopback
+/// host reads as Local).
 pub fn guess_environment(host: &str) -> Option<Environment> {
-    match Environment::guess(host) {
-        Some(Environment::Local) => Some(Environment::Development),
-        other => other,
-    }
+    Environment::guess(host)
 }
 
 /// The environments the dialog offers, in order.
-pub const ENVIRONMENTS: [Option<Environment>; 4] =
-    [None, Some(Environment::Development), Some(Environment::Staging), Some(Environment::Production)];
+pub const ENVIRONMENTS: [Option<Environment>; 5] =
+    [None, Some(Environment::Local), Some(Environment::Development), Some(Environment::Staging), Some(Environment::Production)];
 
 pub fn environment_label(env: Option<Environment>) -> &'static str {
     env.map_or("None", |e| e.label())
@@ -157,6 +242,10 @@ pub enum SectionKey {
     PgSettings,
     SessionSql,
     PasswordSource,
+    /// The schema tabs start in (PostgreSQL, Oracle).
+    OpensIn,
+    /// Oracle's `host:port/service`, as it connects.
+    EzConnect,
     MyCharset,
     MyTimeZone,
     MySqlMode,
@@ -176,6 +265,8 @@ impl SectionKey {
             PgSettings => "PostgreSQL settings",
             SessionSql => "Session setup SQL",
             PasswordSource => "Password source",
+            OpensIn => "Opens in",
+            EzConnect => "EZConnect",
             MyCharset => "Character set and collation",
             MyTimeZone => "Time zone",
             MySqlMode => "sql_mode: how strict MySQL is",
@@ -245,9 +336,9 @@ impl Page {
             (Page::Safety, _) => &[Safety],
             (Page::Ssh, _) => &[Ssh],
             (Page::Tls, _) => &[Tls],
-            (Page::Session, Engine::Postgres) => &[PgSettings, SessionSql],
+            (Page::Session, Engine::Postgres) => &[OpensIn, PgSettings, SessionSql],
             (Page::Session, Engine::MySql) => &[MyCharset, MyTimeZone, MySqlMode, SessionSql],
-            (Page::Session, Engine::Oracle) => &[OraWallet, OraTns, OraNls, SessionSql],
+            (Page::Session, Engine::Oracle) => &[OpensIn, EzConnect, OraWallet, OraTns, OraNls, SessionSql],
             (Page::Connections, _) => &[Connections],
         }
     }
@@ -261,7 +352,7 @@ impl Page {
             Safety => Page::Safety,
             Connections => Page::Connections,
             PasswordSource => Page::Connection,
-            PgSettings | SessionSql | MyCharset | MyTimeZone | MySqlMode | OraWallet | OraTns | OraNls => Page::Session,
+            PgSettings | SessionSql | OpensIn | EzConnect | MyCharset | MyTimeZone | MySqlMode | OraWallet | OraTns | OraNls => Page::Session,
         }
     }
 }
@@ -288,12 +379,15 @@ pub fn page_summary(page: Page, p: &ConnectionProfile, agents: &str) -> String {
             TlsMode::Off => "Off",
             TlsMode::Prefer => "Preferred",
             TlsMode::Require => "Required",
-            TlsMode::VerifyCa => "Required · verify CA",
-            TlsMode::VerifyFull => "Required · verify full",
+            TlsMode::VerifyCa => "Required, verify CA",
+            TlsMode::VerifyFull => "Required, verify full",
         }
         .into(),
         Page::Session => {
             let mut parts: Vec<String> = Vec::new();
+            if let Some(schema) = p.opens_in() {
+                parts.push(format!("Opens in {schema}"));
+            }
             match p.engine {
                 Engine::Postgres => {
                     let pg = section_summary(SectionKey::PgSettings, p, 0);
@@ -324,7 +418,7 @@ pub fn page_summary(page: Page, p: &ConnectionProfile, agents: &str) -> String {
             if sql != "None" {
                 parts.push(format!("setup SQL: {}", sql.to_lowercase()));
             }
-            if parts.is_empty() { "Default".into() } else { parts.join(" · ") }
+            if parts.is_empty() { "Default".into() } else { parts.join(", ") }
         }
         Page::Connections => format!("Up to {} for queries", jnana_db::clamp_sessions(p.max_sessions)),
     }
@@ -490,7 +584,7 @@ pub fn section_summary(key: SectionKey, p: &ConnectionProfile, tns_count: usize)
             if let Some(t) = p.statement_timeout {
                 parts.push(format!("{} timeout", timeout_label(t)));
             }
-            if parts.is_empty() { "Defaults".into() } else { parts.join(" · ") }
+            if parts.is_empty() { "Defaults".into() } else { parts.join(", ") }
         }
         Connections => format!("Up to {} for queries · 1 for the schema", jnana_db::clamp_sessions(p.max_sessions)),
         PgSettings => {
@@ -498,8 +592,6 @@ pub fn section_summary(key: SectionKey, p: &ConnectionProfile, tns_count: usize)
             let mut parts = Vec::new();
             if !pg.search_path.trim().is_empty() {
                 parts.push(format!("search_path {}", pg.search_path.trim()));
-            } else if p.opens_in().is_some() {
-                parts.push("search_path from Opens in".into());
             }
             if !pg.application_name.trim().is_empty() {
                 parts.push(pg.application_name.trim().to_string());
@@ -518,6 +610,8 @@ pub fn section_summary(key: SectionKey, p: &ConnectionProfile, tns_count: usize)
             jnana_db::PasswordSource::Keychain => "Keychain".into(),
             jnana_db::PasswordSource::AskEachTime => "Ask each time".into(),
         },
+        OpensIn => p.opens_in().unwrap_or("Server default").to_string(),
+        EzConnect => p.ezconnect(),
         MyCharset => {
             let my = &p.engine_settings.mysql;
             format!("{} · {}", or(&my.charset, "utf8mb4"), or(&my.collation, "utf8mb4_0900_ai_ci"))
@@ -550,7 +644,8 @@ pub fn keep_hint(source: PasswordSource) -> &'static str {
 // Errors
 // ---------------------------------------------------------------------------
 
-/// Where an error is shown: under the field it is about, or under the checklist.
+/// The field a failure is about, which is marked; `Checklist`: none, the
+/// failed step alone says it.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum ErrorPlace {
     Host,
@@ -559,33 +654,55 @@ pub enum ErrorPlace {
     Checklist,
 }
 
+/// The one thing offered beside a failed step.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum LogFix {
+    /// What core suggests.
+    Core(Fix),
+    /// The same again (no answer: the VPN may be on now).
+    Retry,
+    /// The same without the database, to pick one after connecting.
+    NoDatabase,
+}
+
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct ErrorCopy {
     pub place: ErrorPlace,
+    /// The page of the dialog the failed step belongs to.
+    pub page: Page,
     pub title: String,
+    /// What to do, said under the failed step.
     pub body: String,
-    /// The fix-and-retry button, with its label.
-    pub fix: Option<(Fix, String)>,
+    /// The message as it came, and who said it.
+    pub said: Option<(&'static str, String)>,
+    /// The button beside it, with its label.
+    pub fix: Option<(LogFix, String)>,
     /// Unreachable: offer "Save without connecting".
     pub offer_save: bool,
-    /// The checklist detail of the failed stage.
+    /// The few words beside the failed step's name.
     pub detail: String,
 }
 
-/// The copy for a failed connect: what happened and what to do next. The
-/// title and hint are core's; Unreachable and Timeout keep the canvas's
-/// "Are you on the VPN…", since the details are kept and can be saved.
+/// The copy for a failed connect: what happened and what to do next. `e` has
+/// no secret in its words ([`ConnectError::without_secrets`]).
 pub fn error_copy(e: &ConnectError, p: &ConnectionProfile) -> ErrorCopy {
-    let fix = e.fix.map(|f| {
-        let label = match f {
-            Fix::UsePort(port) => format!("Use port {port} and retry"),
-            Fix::EnableTls => "Turn on TLS and retry".into(),
-            Fix::EditSsh => "Edit SSH and retry".into(),
-        };
-        (f, label)
-    });
-    let unreachable = matches!(e.kind, ConnectErrorKind::Unreachable | ConnectErrorKind::Timeout)
-        && matches!(e.stage, Stage::Reach { .. });
+    let waited = matches!(e.kind, ConnectErrorKind::Unreachable | ConnectErrorKind::Timeout);
+    let fix = match e.fix {
+        Some(f) => {
+            let label = match f {
+                Fix::UsePort(port) => format!("Use port {port} and retry"),
+                Fix::EnableTls => "Turn on TLS and retry".into(),
+                Fix::EditSsh => "Edit SSH…".into(),
+            };
+            Some((LogFix::Core(f), label))
+        }
+        None if waited => Some((LogFix::Retry, "Try again".into())),
+        None if e.kind == ConnectErrorKind::UnknownDatabase && p.engine != Engine::Oracle && !p.database.is_empty() => {
+            Some((LogFix::NoDatabase, "Leave it empty and retry".into()))
+        }
+        None => None,
+    };
+    let unreachable = waited && matches!(e.stage, Stage::Reach { .. });
     let place = match &e.kind {
         ConnectErrorKind::Unreachable | ConnectErrorKind::PortClosed { .. } if p.ssh.is_none() => ErrorPlace::Host,
         ConnectErrorKind::Timeout if matches!(e.stage, Stage::Reach { .. }) && p.ssh.is_none() => ErrorPlace::Host,
@@ -593,13 +710,38 @@ pub fn error_copy(e: &ConnectError, p: &ConnectionProfile) -> ErrorCopy {
         ConnectErrorKind::UnknownDatabase if p.engine != Engine::Oracle => ErrorPlace::Database,
         _ => ErrorPlace::Checklist,
     };
-    let body = if unreachable {
-        "Are you on the VPN, and is the server running? Your details are kept.".to_string()
-    } else {
-        e.hint.clone()
+    let page = match &e.stage {
+        // The forward fails on the database's host and port, not on SSH's.
+        Stage::Tunnel { forward: true, .. } => Page::Connection,
+        _ if e.is_tunnel() => Page::Ssh,
+        Stage::Tls => Page::Tls,
+        _ => Page::Connection,
     };
+    let detail = e.short().to_string();
     let title = if e.title.is_empty() { e.message.lines().next().unwrap_or("Connecting failed.").to_string() } else { e.title.clone() };
-    ErrorCopy { place, title, body, fix, offer_save: unreachable, detail: e.short().to_string() }
+    let user = &p.user;
+    let body = match &e.kind {
+        _ if unreachable && detail != "No such host" => "Are you on the VPN, and is the server running?".to_string(),
+        ConnectErrorKind::TlsRequired if p.tls_mode == TlsMode::Off => "The server only accepts encrypted connections, and TLS is off.".to_string(),
+        ConnectErrorKind::TlsRequired => "The server only accepts encrypted connections. Turn on TLS and Jnana connects again.".to_string(),
+        ConnectErrorKind::AuthFailed if e.hint.starts_with("Check the password.") => {
+            format!("Check the password and the user. If they’re right, the server may not let {user} sign in from this computer.")
+        }
+        ConnectErrorKind::TunnelFailed { .. } if detail == "Key refused" => "Check the user and the key for this host.".to_string(),
+        ConnectErrorKind::TunnelFailed { .. } if detail == "Password refused" => "Check the user and the password for this host.".to_string(),
+        // Jnana's own reasons at Reach (a TNS alias): the title holds them.
+        ConnectErrorKind::Other if matches!(e.stage, Stage::Reach { .. }) => format!("{title} {}", e.hint),
+        _ => e.hint.clone(),
+    };
+    // Nothing is quoted when the words are Jnana's own "no answer".
+    let own = e.message.is_empty() || e.message.starts_with("No answer within");
+    let who = match &e.stage {
+        Stage::Reach { .. } => "This computer said",
+        Stage::Tunnel { .. } => "SSH said",
+        _ => "The server said",
+    };
+    let said = (!own).then(|| (who, e.message.clone()));
+    ErrorCopy { place, page, title, body, said, fix, offer_save: unreachable, detail }
 }
 
 /// What "Copy details" puts on the clipboard: core's report, no password.
@@ -626,7 +768,7 @@ impl Change {
             "Query connections" => Page::Connections,
             "TLS" | "CA certificate" | "Client cert" | "Client key" => Page::Tls,
             l if l.starts_with("SSH") || l == "Jump hosts" => Page::Ssh,
-            "Session SQL" | "search_path" | "App name" | "Charset" | "Collation" | "Time zone" | "sql_mode" | "Wallet" | "NLS" => {
+            "Opens in" | "Session SQL" | "search_path" | "App name" | "Charset" | "Collation" | "Time zone" | "sql_mode" | "Wallet" | "NLS" => {
                 Page::Session
             }
             _ => Page::Connection,
@@ -780,7 +922,7 @@ mod tests {
         p.database.clear();
         assert_eq!(suggested_name(&p), "db.prod.internal");
         assert_eq!(guess_environment("db.prod.internal"), Some(Environment::Production));
-        assert_eq!(guess_environment("localhost"), Some(Environment::Development));
+        assert_eq!(guess_environment("localhost"), Some(Environment::Local));
         assert_eq!(guess_environment("db.internal"), None);
     }
 
@@ -806,10 +948,10 @@ mod tests {
         assert_eq!(page_summary(Page::Session, &p, ""), "Default");
         p.tls_mode = TlsMode::VerifyFull;
         p.ssh = Some(jnana_db::SshTunnel::new("bastion.nfs.internal", "deploy"));
-        assert_eq!(page_summary(Page::Tls, &p, ""), "Required · verify full");
+        assert_eq!(page_summary(Page::Tls, &p, ""), "Required, verify full");
         assert_eq!(page_summary(Page::Ssh, &p, ""), "Via bastion.nfs.internal");
         assert_eq!(page_summary(Page::Session, &ConnectionProfile::new(Engine::MySql), ""), "utf8mb4");
-        assert_eq!(page_summary(Page::Session, &ConnectionProfile::new(Engine::Oracle), ""), "No wallet · NLS default");
+        assert_eq!(page_summary(Page::Session, &ConnectionProfile::new(Engine::Oracle), ""), "No wallet, NLS default");
         assert_eq!(Page::Session.title(Engine::Oracle), "Oracle session");
     }
 
@@ -829,7 +971,8 @@ mod tests {
         );
         let c = error_copy(&e, &p);
         assert_eq!((c.place, c.title.as_str(), c.offer_save), (ErrorPlace::Host, "Can’t reach db.prod.internal:5432.", true));
-        assert_eq!(c.body, "Are you on the VPN, and is the server running? Your details are kept.");
+        assert_eq!(c.body, "Are you on the VPN, and is the server running?");
+        assert_eq!(c.fix.map(|f| f.0), Some(LogFix::Retry));
         let e = error(
             Stage::Reach { host: "localhost".into(), port: 5433 },
             ConnectErrorKind::PortClosed { suggest_port: Some(5432) },
@@ -913,7 +1056,7 @@ mod tests {
         assert_eq!(suggested_name(&q), "shop on db.prod.internal");
         assert_eq!(environment_label(None), "None");
         assert_eq!(color_label(None), "No colour");
-        assert_eq!(guess_environment("127.0.0.1"), Some(Environment::Development));
+        assert_eq!(guess_environment("127.0.0.1"), Some(Environment::Local));
     }
 
     /// The descriptors read the engine's capabilities; the copy is unchanged (C10).

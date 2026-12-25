@@ -58,6 +58,7 @@ impl Workspace {
         ConnectionRegistry::global(cx).read(cx).profile(connection)?;
         self.open_conn_tab(connection, window, cx);
         let tab = self.ensure_scratch_tab(connection, false, window, cx)?;
+        self.leave_start_page(cx);
         self.conns.show_query(&tab);
         self.bring_forward(connection, cx);
         self.sync_open_tables(cx);

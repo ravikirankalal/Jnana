@@ -23,7 +23,7 @@ impl ConnectionProfile {
     pub fn from_url(url: &str) -> Result<ConnectionProfile> {
         let url = url.trim();
         let Some((scheme, rest)) = url.split_once("://") else {
-            bail!("“{url}” has no scheme. {SCHEMES_HINT}, or choose the engine and enter host:port/database.");
+            bail!("This has no scheme. {SCHEMES_HINT}, or choose the engine and enter host:port/database.");
         };
         let (engine, tls) = match scheme.to_ascii_lowercase().as_str() {
             "postgres" | "postgresql" => (Engine::Postgres, false),
@@ -102,19 +102,26 @@ pub(crate) fn parse(engine: Engine, rest: &str, scheme_tls: bool) -> Result<Conn
     if scheme_tls {
         p.tls_mode = TlsMode::Require;
     }
-    let (main, query) = match rest.split_once('?') {
-        Some((m, q)) => (m, Some(q)),
-        None => (rest, None),
-    };
-    let (authority, path) = match main.find('/') {
-        Some(i) => (&main[..i], Some(&main[i + 1..])),
-        None => (main, None),
-    };
-    // rsplit: a raw '@' in an unencoded password still parses.
-    let (userinfo, hostport) = match authority.rsplit_once('@') {
+    let (main, query) = split_query(rest)?;
+    // The user and password end at the LAST "@", so a password typed raw may
+    // hold "@", "/", "?", "#" or ":".
+    let (userinfo, after) = match main.rsplit_once('@') {
         Some((u, h)) => (Some(u), h),
-        None => (None, authority),
+        None => (None, main),
     };
+    // A "/" in the user's name means the "@" was not where the user ends.
+    if userinfo.is_some_and(|u| u.split_once(':').map_or(u, |(user, _)| user).contains('/')) {
+        bail!(UNREADABLE);
+    }
+    let (hostport, path) = match after.find('/') {
+        Some(i) => (&after[..i], Some(&after[i + 1..])),
+        None => (after, None),
+    };
+    // "user:/pa…" with its "@host" still to come: not a database named after
+    // part of a password.
+    if userinfo.is_none() && hostport.ends_with(':') && (path.is_some() || !query.is_empty()) {
+        bail!(UNREADABLE);
+    }
     if let Some(userinfo) = userinfo {
         let (user, password) = match userinfo.split_once(':') {
             Some((u, pw)) => (u, Some(pw)),
@@ -148,7 +155,11 @@ pub(crate) fn parse(engine: Engine, rest: &str, scheme_tls: bool) -> Result<Conn
         p.host = decode(host, "host")?;
     }
     if let Some(port) = port.filter(|s| !s.is_empty()) {
-        p.port = port.parse().map_err(|_| anyhow!("Invalid port “{port}”: expected a number from 1 to 65535."))?;
+        // Only a number is quoted back: anything else may be part of a password.
+        p.port = port.parse().map_err(|_| match port.chars().all(|c| c.is_ascii_digit()) {
+            true => anyhow!("Invalid port “{port}”: expected a number from 1 to 65535."),
+            false => anyhow!("Invalid port: expected a number from 1 to 65535."),
+        })?;
         if p.port == 0 {
             bail!("Invalid port “0”: expected a number from 1 to 65535.");
         }
@@ -160,7 +171,7 @@ pub(crate) fn parse(engine: Engine, rest: &str, scheme_tls: bool) -> Result<Conn
         }
     }
 
-    for pair in query.unwrap_or_default().split('&').filter(|s| !s.is_empty()) {
+    for pair in query.split('&').filter(|s| !s.is_empty()) {
         let (k, v) = pair.split_once('=').unwrap_or((pair, ""));
         let key = decode(k, "parameter")?.to_ascii_lowercase();
         let value = decode(v, "parameter")?;
@@ -200,6 +211,31 @@ pub(crate) fn parse(engine: Engine, rest: &str, scheme_tls: bool) -> Result<Conn
     Ok(p)
 }
 
+/// Said of a string that could be read more than one way. It quotes nothing.
+pub(crate) const UNREADABLE: &str = "That address can’t be read. In a password, write @ / ? # % as %40 %2F %3F %23 %25, or use the Password field.";
+
+/// What follows "://", as the part before the query and the query. A "?"
+/// starts the query when "name=" follows it or no "@" does, so one typed raw
+/// in a password does not. A query with a raw "@" after a part that holds a
+/// ":" is refused: that ":" may have started a password.
+pub(crate) fn split_query(rest: &str) -> Result<(&str, &str)> {
+    let start = rest.match_indices('?').map(|(at, _)| at).find(|&at| {
+        let after = &rest[at + 1..];
+        let named = after.split_once('=').is_some_and(|(name, _)| {
+            !name.is_empty() && name.chars().all(|c| c.is_ascii_alphanumeric() || matches!(c, '_' | '-' | '.'))
+        });
+        named || !after.contains('@')
+    });
+    let (main, query) = match start {
+        Some(at) => (&rest[..at], &rest[at + 1..]),
+        None => (rest, ""),
+    };
+    if query.contains('@') && main.contains(':') {
+        bail!(UNREADABLE);
+    }
+    Ok((main, query))
+}
+
 pub(crate) fn encode(s: &str) -> String {
     let mut out = String::with_capacity(s.len());
     for b in s.bytes() {
@@ -222,10 +258,8 @@ pub(crate) fn decode(s: &str, what: &str) -> Result<String> {
             let byte = hex.and_then(|h| u8::from_str_radix(h, 16).ok());
             match byte {
                 Some(b) => out.push(b),
-                None => bail!(
-                    "Invalid percent-encoding in the {what} near “{}”.",
-                    s.get(i..s.len().min(i + 3)).unwrap_or("%")
-                ),
+                // Nothing is quoted: it may be part of a password.
+                None => bail!("Invalid percent-encoding in the {what}. Write a % there as %25."),
             }
             i += 3;
         } else {
@@ -306,6 +340,38 @@ mod tests {
         roundtrip(&p);
         let q = ConnectionProfile::from_url("mysql://root@[fe80::1]/").unwrap();
         assert_eq!((q.host.as_str(), q.port), ("fe80::1", 3306));
+    }
+
+    /// A password typed raw reads whole, or the string is refused with a
+    /// reason that quotes none of it.
+    #[test]
+    fn a_raw_password_reads_whole_or_is_refused() {
+        for scheme in ["postgres", "mysql", "mariadb", "oracle", "tcps"] {
+            for password in ["/s3cret", "s3/cret", "s3:cret", "s3@cret", "s3#cret", "s3?cret", "/a@b?c#d:e"] {
+                for query in ["", "?application_name=x"] {
+                    let url = format!("{scheme}://kavi:{password}@db.example.com:6543/shop{query}");
+                    let p = ConnectionProfile::from_url(&url).unwrap_or_else(|e| panic!("{url}: {e}"));
+                    assert_eq!(
+                        (p.host.as_str(), p.port, p.database.as_str(), p.user.as_str(), p.password.as_str()),
+                        ("db.example.com", 6543, "shop", "kavi", password),
+                        "{url}"
+                    );
+                }
+            }
+        }
+        for url in [
+            "postgres://kavi:s3%cret@h/db",
+            "postgres://kavi:/s3cret",
+            "postgres://kavi:s3cret",
+            "postgres://kavi:x?k=s3cret@h/db",
+            "postgres://kavi:s3cret@x?k=v@h/db",
+            "postgres://ka/vi:s3cret@h/db",
+        ] {
+            let e = ConnectionProfile::from_url(url).expect_err(url).to_string();
+            assert!(!e.contains("s3") && !e.contains("cret"), "{url}: {e}");
+        }
+        let p = ConnectionProfile::from_url("postgres://h/db?user=a@b").unwrap();
+        assert_eq!((p.host.as_str(), p.database.as_str()), ("h", "db"));
     }
 
     #[test]

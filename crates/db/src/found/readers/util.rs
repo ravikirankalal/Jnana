@@ -1,8 +1,10 @@
 //! Small, bounded helpers the readers share: capped file reads, `~` paths,
 //! INI, JSON with comments, a tolerant XML scan, the project-folder walk.
 
+use std::collections::VecDeque;
 use std::io::{Read as _, Seek, SeekFrom};
-use std::path::{Path, PathBuf};
+use std::path::{Component, Path, PathBuf};
+use std::time::{Duration, Instant};
 
 use super::Hit;
 use crate::found::SourceRef;
@@ -23,7 +25,118 @@ pub(crate) fn read_text(path: &Path) -> Result<Option<String>, String> {
     if meta.len() > MAX_FILE {
         return Err(format!("{} is too large to read", path.display()));
     }
-    std::fs::read(path).map(|b| Some(String::from_utf8_lossy(&b).into_owned())).map_err(|e| format!("couldn't read {} ({e})", path.display()))
+    std::fs::read(path).map(|b| Some(decode(&b))).map_err(|e| format!("couldn't read {} ({e})", path.display()))
+}
+
+/// The bytes as text: a byte-order mark says UTF-8 or UTF-16 (Windows
+/// editors), and is not part of it.
+fn decode(bytes: &[u8]) -> String {
+    let utf16 = |rest: &[u8], of: fn([u8; 2]) -> u16| String::from_utf16_lossy(&rest.chunks_exact(2).map(|c| of([c[0], c[1]])).collect::<Vec<_>>());
+    match bytes {
+        [0xEF, 0xBB, 0xBF, rest @ ..] => String::from_utf8_lossy(rest).into_owned(),
+        [0xFF, 0xFE, rest @ ..] => utf16(rest, u16::from_le_bytes),
+        [0xFE, 0xFF, rest @ ..] => utf16(rest, u16::from_be_bytes),
+        _ => String::from_utf8_lossy(bytes).into_owned(),
+    }
+}
+
+/// The note for a file that is there but not what its name says: `found`,
+/// whether anything could still be read from it.
+pub(crate) fn damaged(home: &Path, path: &Path, found: bool) -> String {
+    let file = tilde(home, path);
+    if found { format!("{file} is damaged; read what could be") } else { format!("couldn't read {file}") }
+}
+
+/// Whether `text` is not well-formed XML: a tag left open or closed out of
+/// turn, or a quote, comment or section never closed. Not a validator.
+pub(crate) fn xml_broken(text: &str) -> bool {
+    let mut open: Vec<&str> = Vec::new();
+    let mut rest = text;
+    let mut any = false;
+    while let Some(i) = rest.find('<') {
+        rest = &rest[i + 1..];
+        let section = [("!--", "-->"), ("![CDATA[", "]]>"), ("?", "?>")].into_iter().find(|(start, _)| rest.starts_with(start));
+        if let Some((_, end)) = section {
+            let Some(e) = rest.find(end) else { return true };
+            rest = &rest[e + end.len()..];
+            continue;
+        }
+        let Some(gt) = tag_end(rest) else { return true };
+        let tag = &rest[..gt];
+        rest = &rest[gt + 1..];
+        if tag.starts_with('!') {
+            continue;
+        }
+        let closing = tag.strip_prefix('/');
+        let name = closing.unwrap_or(tag).split(|c: char| c.is_whitespace() || c == '/').next().unwrap_or_default();
+        if closing.is_some() {
+            if open.pop() != Some(name) {
+                return true;
+            }
+        } else if !tag.ends_with('/') {
+            open.push(name);
+        }
+        any = true;
+    }
+    !any || !open.is_empty()
+}
+
+/// Whether `text` is YAML that no parser would take, in the ways a hand edit
+/// breaks it: a flow list or map, or a quoted value, never closed, or a tab
+/// indenting a line. Not a parser.
+pub(crate) fn yaml_broken(text: &str) -> bool {
+    // Open brackets and the open quote of the value being read.
+    let (mut depth, mut quote) = (0usize, None::<char>);
+    // The indent of a block scalar's key: its deeper lines are text.
+    let mut block: Option<usize> = None;
+    for line in text.lines() {
+        let t = line.trim();
+        let indent = line.len() - line.trim_start().len();
+        let mut value = t;
+        if depth == 0 && quote.is_none() {
+            if t.is_empty() || t.starts_with('#') || t.starts_with("<%") || block.is_some_and(|b| indent > b) {
+                continue;
+            }
+            block = None;
+            if line[..indent].contains('\t') {
+                return true;
+            }
+            while let Some(item) = value.strip_prefix("- ") {
+                value = item.trim_start();
+            }
+            if let Some((_, v)) = value.split_once(": ") {
+                value = v.trim_start();
+            }
+            if value.starts_with(['|', '>']) {
+                block = Some(indent);
+                continue;
+            }
+            // Only a value that begins with one opens a list, map or quote.
+            if !value.starts_with(['[', '{', '"', '\'']) {
+                continue;
+            }
+        }
+        let mut before = ' ';
+        let mut chars = value.chars();
+        while let Some(c) = chars.next() {
+            match quote {
+                Some('"') if c == '\\' => {
+                    chars.next();
+                }
+                Some(q) if c == q => quote = None,
+                Some(_) => {}
+                None => match c {
+                    '"' | '\'' => quote = Some(c),
+                    '[' | '{' => depth += 1,
+                    ']' | '}' => depth = depth.saturating_sub(1),
+                    '#' if before.is_whitespace() => break,
+                    _ => {}
+                },
+            }
+            before = c;
+        }
+    }
+    depth > 0 || quote.is_some()
 }
 
 /// The last `max` bytes of the file (shell histories grow without end; the
@@ -346,16 +459,96 @@ const SKIP: &[&str] = &["node_modules", ".git", "target", "vendor", "dist", "bui
 /// How deep under each project folder: `~/code/org/repo/sub`.
 pub(crate) const PROJECT_DEPTH: usize = 3;
 const MAX_DIRS: usize = 5_000;
+/// A walk stops here and keeps what it has (a cold or network disk).
+const WALK_LIMIT: Duration = Duration::from_secs(4);
+
+/// What macOS asks the user's permission to read, under the home folder
+/// (iCloud Drive and cloud folders are under `Library`).
+const ASKS: &[&str] = &["Documents", "Desktop", "Downloads", "Library", "Pictures", "Movies", "Music", ".Trash"];
+
+/// Whether reading `path` would have macOS ask for a permission: it, or
+/// where a link on the way leads, is in a folder of [`ASKS`] or on another
+/// volume. Links are read one at a time, so nothing inside such a folder is
+/// touched. Always false elsewhere.
+pub(crate) fn behind_a_prompt(home: &Path, path: &Path) -> bool {
+    if !cfg!(target_os = "macos") {
+        return false;
+    }
+    // The disk ignores case; the home folder may itself be reached by a link.
+    let low = |p: &Path| PathBuf::from(p.to_string_lossy().to_lowercase());
+    let homes = [Some(home.to_path_buf()), std::fs::canonicalize(home).ok()];
+    let asked: Vec<PathBuf> = homes.iter().flatten().flat_map(|h| ASKS.iter().map(|d| low(&h.join(d)))).collect();
+    let protected = |p: &Path| {
+        let p = low(p);
+        p.starts_with("/volumes") || asked.iter().any(|a| p.starts_with(a))
+    };
+    let mut path = path.to_path_buf();
+    for _ in 0..16 {
+        let mut prefix = PathBuf::new();
+        let mut next = None;
+        for part in path.components() {
+            prefix.push(part);
+            if protected(&prefix) {
+                return true;
+            }
+            if let Ok(to) = std::fs::read_link(&prefix) {
+                let rest = path.strip_prefix(&prefix).unwrap_or(Path::new(""));
+                let from = prefix.parent().unwrap_or(Path::new("/"));
+                next = Some(plain(&from.join(to).join(rest)));
+                break;
+            }
+        }
+        match next {
+            Some(n) => path = n,
+            None => return false,
+        }
+    }
+    true
+}
+
+/// `path` without `.` and `..`, by its text.
+fn plain(path: &Path) -> PathBuf {
+    let mut out = PathBuf::new();
+    for part in path.components() {
+        match part {
+            Component::ParentDir => {
+                out.pop();
+            }
+            Component::CurDir => {}
+            other => out.push(other),
+        }
+    }
+    out
+}
+
+/// What tells two paths are one folder (`Projects` and `projects` on a disk
+/// that ignores case, or two links).
+#[cfg(unix)]
+fn identity(dir: &Path) -> Option<(u64, u64)> {
+    use std::os::unix::fs::MetadataExt;
+    std::fs::metadata(dir).ok().map(|m| (m.dev(), m.ino()))
+}
+#[cfg(not(unix))]
+fn identity(dir: &Path) -> Option<String> {
+    std::fs::canonicalize(dir).ok().map(|p| p.to_string_lossy().to_lowercase())
+}
 
 /// The folders under `roots`, `roots` included, at most [`PROJECT_DEPTH`]
-/// deep and [`MAX_DIRS`] in all; hidden folders and dependency folders are
-/// skipped. Symlinks are not followed.
-pub(crate) fn project_dirs(roots: &[PathBuf]) -> Vec<PathBuf> {
+/// deep, [`MAX_DIRS`] in all and [`WALK_LIMIT`] long, each once, the shallow
+/// ones of every root first. Hidden folders and dependency folders are
+/// skipped; symlinks are not followed below a root, and a root that leads
+/// behind a permission prompt is not read.
+pub(crate) fn project_dirs(home: &Path, roots: &[PathBuf]) -> Vec<PathBuf> {
+    let until = Instant::now() + WALK_LIMIT;
     let mut out = Vec::new();
-    let mut stack: Vec<(PathBuf, usize)> = roots.iter().rev().filter(|r| r.is_dir()).map(|r| (r.clone(), 0)).collect();
-    while let Some((dir, depth)) = stack.pop() {
-        if out.len() >= MAX_DIRS {
+    let mut seen = std::collections::HashSet::new();
+    let mut queue: VecDeque<(PathBuf, usize)> = roots.iter().filter(|r| !behind_a_prompt(home, r) && r.is_dir()).map(|r| (r.clone(), 0)).collect();
+    while let Some((dir, depth)) = queue.pop_front() {
+        if out.len() >= MAX_DIRS || Instant::now() > until {
             break;
+        }
+        if identity(&dir).is_none_or(|id| !seen.insert(id)) {
+            continue;
         }
         out.push(dir.clone());
         if depth >= PROJECT_DEPTH {
@@ -374,9 +567,7 @@ pub(crate) fn project_dirs(roots: &[PathBuf]) -> Vec<PathBuf> {
             .map(|e| e.path())
             .collect();
         children.sort();
-        for c in children.into_iter().rev() {
-            stack.push((c, depth + 1));
-        }
+        queue.extend(children.into_iter().map(|c| (c, depth + 1)));
     }
     out
 }

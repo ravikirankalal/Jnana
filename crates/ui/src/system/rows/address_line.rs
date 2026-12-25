@@ -1,19 +1,20 @@
 //! AddressLine: a connection spelled out as one line, its connection string,
 //! in the code face with its copy button (board "connection-form"). The part
 //! a user changed is lit in the accent, as the mark lights the part a query
-//! found. Empty, it shows what it takes.
+//! found. Empty, it shows what it takes. Where a string is typed or pasted,
+//! the owner hands it the input (`field`) and the line is its frame.
 //!
 //! Not here: a command to run elsewhere (`CopyLine`), text shown whole over
-//! several lines (`ExactText`), the field a string is typed or pasted into
-//! (the owner's input), or how the string is built and what it leaves out
-//! (the owner's: it passes the password already masked).
+//! several lines (`ExactText`), the input's state and what a string does to a
+//! form, or how the string is built and what it leaves out (the owner's: it
+//! passes the password already masked).
 
 use std::ops::Range;
 
 use gpui_kit::base::TestSupportExt as _;
 use gpui_kit::component::{ActiveTheme as _, h_flex};
 use gpui_kit::{
-    App, ClickEvent, FontWeight, HighlightStyle, InteractiveElement as _, IntoElement, ParentElement as _, RenderOnce, Role, SharedString,
+    AnyElement, App, ClickEvent, FontWeight, HighlightStyle, InteractiveElement as _, IntoElement, ParentElement as _, RenderOnce, Role, SharedString,
     StatefulInteractiveElement as _, Styled as _, StyledText, Window, div, prelude::FluentBuilder as _, rems,
 };
 
@@ -28,12 +29,20 @@ pub struct AddressLine {
     lit: Vec<Range<usize>>,
     placeholder: SharedString,
     on_copy: Option<OnClick>,
+    field: Option<AnyElement>,
 }
 
 impl AddressLine {
     /// `id` names the line's parts: "{id}-text" and "{id}-copy".
     pub fn new(id: impl Into<SharedString>) -> Self {
-        Self { id: id.into(), text: String::new(), lit: Vec::new(), placeholder: SharedString::default(), on_copy: None }
+        Self { id: id.into(), text: String::new(), lit: Vec::new(), placeholder: SharedString::default(), on_copy: None, field: None }
+    }
+
+    /// The input the string is typed or pasted into, drawn in the line's place
+    /// for words. The parts still say whether there is anything to copy.
+    pub fn field(mut self, input: impl IntoElement) -> Self {
+        self.field = Some(input.into_any_element());
+        self
     }
 
     /// The next part of the string, as it is.
@@ -93,8 +102,9 @@ impl RenderOnce for AddressLine {
             .bg(theme.group_box)
             .border_1()
             .border_color(theme.border)
-            .child(
-                div()
+            .child(match self.field {
+                Some(input) => div().flex_1().min_w_0().text_xs().font_family(theme.mono_font_family.clone()).child(input).into_any_element(),
+                None => div()
                     .id(SharedString::from(format!("{id}-text")))
                     .test_support()
                     .role(Role::Label)
@@ -105,8 +115,9 @@ impl RenderOnce for AddressLine {
                     .text_xs()
                     .font_family(theme.mono_font_family.clone())
                     .text_color(if empty { theme.muted_foreground } else { theme.foreground })
-                    .child(StyledText::new(said).with_highlights(lit)),
-            )
+                    .child(StyledText::new(said).with_highlights(lit))
+                    .into_any_element(),
+            })
             .child(copy)
     }
 }
@@ -135,6 +146,21 @@ mod tests {
             }
             assert_eq!(window.find("full").bounds().size.height, window.find("empty").bounds().size.height, "the same height empty or full");
             assert!(window.try_find("full-copy").is_some() && window.try_find("empty-copy").is_some(), "the button keeps its place");
+        });
+    }
+
+    #[gpui_kit::test]
+    fn an_input_takes_the_words_place_and_keeps_the_height(cx: &mut TestAppContext) {
+        let window = harness::mount(cx, |_, _| {
+            v_flex()
+                .child(AddressLine::new("typed").placeholder("never drawn").field(gpui_kit::div().child(crate::system::words("an input").id("typed-input"))))
+                .child(AddressLine::new("read").part("postgres://app@db:5432/shop"))
+                .into_any_element()
+        });
+        harness::look(cx, window, |window, _| {
+            assert!(!harness::labels(window).iter().any(|w| w == "never drawn"));
+            assert!(harness::labels(window).iter().any(|w| w == "an input"));
+            assert_eq!(window.find("typed").bounds().size.height, window.find("read").bounds().size.height);
         });
     }
 

@@ -1,39 +1,59 @@
-//! What runs here: Docker and Podman containers (through `discover`), and
-//! `~/.ssh/config` forwards to a database port. The port probes are async
-//! and live in `scan`.
+//! What runs here: Docker and Podman containers (their clients are
+//! `docker`'s), and `~/.ssh/config` forwards to a database port. The port
+//! probes are async and live in `scan`.
 
 use std::path::{Path, PathBuf};
+use std::time::{Duration, Instant};
 
+use super::docker::{State, list};
 use super::util::{expand, hit, read_text};
 use super::{Hit, Read};
 use crate::{ConnectionProfile, Engine, SshAuth, SshHop, SshTunnel};
 
+/// The longest both clients together may take, under the place's own limit.
+const CONTAINERS_LIMIT: Duration = Duration::from_secs(8);
+
 /// Running containers of Docker and Podman, with the password each was
-/// started with (found connections sign in with it).
-pub(crate) fn containers() -> Read {
+/// started with (found connections sign in with it). The note says what
+/// state each installed client is in.
+pub(crate) fn containers(home: &Path, clients: &[PathBuf]) -> Read {
+    let until = Instant::now() + CONTAINERS_LIMIT;
     let mut hits = Vec::new();
-    let mut any = false;
+    let (mut installed, mut running) = (false, false);
+    let mut troubles = Vec::new();
     for (program, label) in [("docker", "Docker"), ("podman", "Podman")] {
-        let Some(list) = crate::discover::containers_of(program) else { continue };
-        any = true;
-        for (found, env, image) in list {
-            let mut p = found.to_profile();
-            let with = crate::discover::container_password(found.engine, found.user.as_deref(), &env);
-            if let Some(pw) = with {
-                p.password = pw;
+        let state = list(program, home, clients, until);
+        installed |= !matches!(state, State::NotInstalled);
+        match state {
+            State::NotInstalled => {}
+            State::NotRunning => troubles.push(format!("{label} not running")),
+            State::NoPermission => troubles.push(format!("no permission to use {label}")),
+            State::Silent => troubles.push(format!("{label} didn't answer")),
+            State::Failed => troubles.push(format!("{label} couldn't be read")),
+            State::Elsewhere(to) => troubles.push(format!("{label} points to another computer ({to}); not read")),
+            State::Running(containers) => {
+                running = true;
+                for c in containers {
+                    let mut p = c.found.to_profile();
+                    if let Some(pw) = crate::discover::container_password(c.found.engine, c.found.user.as_deref(), &c.env) {
+                        p.password = pw;
+                    }
+                    let name = c.found.container.clone().unwrap_or_default();
+                    hits.push(hit("docker", label, Some(format!("container {name} ({})", c.image)), p));
+                }
             }
-            let name = found.container.clone().unwrap_or_default();
-            hits.push(hit("docker", label, Some(format!("container {name} ({image})")), p));
         }
     }
-    let note = if !any {
-        Some("Not running".into())
+    let mut notes = Vec::new();
+    if !installed {
+        notes.push("Not installed".to_string());
+    } else if running && hits.is_empty() {
+        notes.push("Running, no databases".to_string());
     } else if hits.iter().any(|h| h.source.has_password) {
-        Some("password from the container".into())
-    } else {
-        None
-    };
-    Read { hits, found: None, note }
+        notes.push("password from the container".to_string());
+    }
+    notes.extend(troubles);
+    Read { hits, found: None, note: (!notes.is_empty()).then(|| notes.join(" · ")) }
 }
 
 pub(crate) fn ssh_config_path(home: &Path) -> PathBuf {
@@ -48,7 +68,8 @@ pub(crate) fn ssh(home: &Path) -> Read {
         Err(e) => return Read::note(e),
     };
     let mut text = text;
-    // `Include` once, for files under ~/.ssh (globs are not expanded).
+    // `Include` once; relative paths are under ~/.ssh, and a `*` in the file
+    // name (`config.d/*`) is expanded.
     let includes: Vec<String> = text
         .lines()
         .filter_map(|l| {
@@ -58,19 +79,39 @@ pub(crate) fn ssh(home: &Path) -> Read {
         })
         .collect();
     for inc in includes.iter().flat_map(|v| v.split_whitespace()).take(16) {
-        if inc.contains('*') {
-            continue;
-        }
         let p = if inc.starts_with('~') || inc.starts_with('/') { expand(home, inc) } else { home.join(".ssh").join(inc) };
-        if let Ok(Some(more)) = read_text(&p) {
-            text.push('\n');
-            text.push_str(&more);
+        for p in matching(&p) {
+            if let Ok(Some(more)) = read_text(&p) {
+                text.push('\n');
+                text.push_str(&more);
+            }
         }
     }
     let hits = ssh_config_parse(home, &text);
     let n = hits.len();
     let note = Some(if n == 0 { "No forwards to a database port".to_string() } else { format!("{n} forward{} to a database port", if n == 1 { "" } else { "s" }) });
     Read { hits, found: None, note }
+}
+
+/// The files an `Include` path names, sorted; hidden files are not matched
+/// by `*`, as in OpenSSH.
+fn matching(path: &Path) -> Vec<PathBuf> {
+    let name = path.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_default();
+    let (Some((before, after)), Some(dir)) = (name.split_once('*'), path.parent()) else { return vec![path.to_path_buf()] };
+    let mut out: Vec<PathBuf> = std::fs::read_dir(dir)
+        .into_iter()
+        .flatten()
+        .flatten()
+        .filter(|e| {
+            let n = e.file_name();
+            let n = n.to_string_lossy();
+            !n.starts_with('.') && n.len() >= before.len() + after.len() && n.starts_with(before) && n.ends_with(after)
+        })
+        .map(|e| e.path())
+        .take(32)
+        .collect();
+    out.sort();
+    out
 }
 
 /// The engine a remote port means: its usual ports, and the common

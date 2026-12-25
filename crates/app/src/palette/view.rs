@@ -465,7 +465,10 @@ impl PaletteView {
                     row => row.item().is_some_and(|i| self.items[i].key == key),
                 })
             })
-            .unwrap_or_else(|| index::first_pick(&self.items, &self.rows, &self.selectable));
+            .unwrap_or_else(|| {
+                let pick = index::first_pick(&self.items, &self.rows, &self.selectable);
+                if query.trim().is_empty() { pick } else { index::connection_over_new(&self.items, &self.rows, &self.selectable, pick) }
+            });
         // The actions panel stays open over the same row.
         if self.selected_item().map(|i| &i.key) != before.as_ref() {
             self.panel = None;

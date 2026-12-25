@@ -120,6 +120,10 @@ fn take_cancelled(tab: &Entity<TerminalTab>, cx: &mut AsyncApp) -> Option<String
 
 /// The answer of a run whose approval was cancelled.
 fn cancelled_answer(why: &str) -> Value {
+    // The connection went: listed as not run, so a code run's step is too.
+    if super::closing::is_gone(why) {
+        return json!({ "status": "not_run", "message": format!("The statement did not run: {why}. It won't run later.") });
+    }
     json!({ "status": "cancelled", "message": format!("The approval was cancelled: {why}. Nothing ran, and it won't run later.") })
 }
 

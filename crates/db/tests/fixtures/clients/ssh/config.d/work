@@ -1,0 +1,4 @@
+Host analytics
+  HostName analytics-gw.example.com
+  User etl
+  LocalForward 25432 warehouse.internal.example.com:5433

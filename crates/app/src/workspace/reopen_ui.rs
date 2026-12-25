@@ -135,6 +135,9 @@ impl Workspace {
         let Some(id) = n.checked_sub(1).and_then(|ix| self.conns.tabs().get(ix)).map(|t| t.id) else { return };
         if self.conns.active_id() != Some(id) {
             self.switch_connection(id, window, cx);
+        } else {
+            // Chosen again: the first page over it goes.
+            self.return_from_start_page(window, cx);
         }
     }
 

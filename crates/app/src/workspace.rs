@@ -49,6 +49,7 @@ mod pool_ui;
 mod reopen_ui;
 mod restore_ui;
 mod scratch_ui;
+mod start_page;
 mod terminal_ui;
 mod update_ui;
 pub(crate) use scratch_ui::append_sql;
@@ -108,6 +109,9 @@ pub enum ShellCommand {
     RunScript,
     NewTab,
     NewConnection,
+    /// The palette's "New connection…": the first page, in the documents'
+    /// place.
+    ShowStartPage,
     Preferences,
     ToggleSidebar,
     ToggleActivity,
@@ -115,6 +119,8 @@ pub enum ShellCommand {
     CloseTab,
     /// Closes the connection tab in front, asking first when work would be lost.
     CloseConnection,
+    /// Reopens the connection just closed, while the status bar offers it.
+    ReopenConnection,
     /// Shows or hides the inspector at the window's right edge (⌘I).
     ToggleDetails,
     /// Hides the output panel down to its tab row, or shows it (⇧⌘J).
@@ -436,12 +442,21 @@ pub struct Workspace {
     rolled_back_on_close: HashMap<Uuid, usize>,
     /// Watches that question's answers while it is asked.
     close_watch: Option<Subscription>,
+    /// The connection just closed: the status bar says so and offers
+    /// Reopen until the user opens a connection or a tab, or runs.
+    closed_note: Option<Uuid>,
+    /// Reopen was asked for (it may still wait for a password).
+    reopening: bool,
     /// The Restore card's "Connect nfs-prod" has the default focus.
     restore_focus: FocusHandle,
     restore_focus_first: Rc<Cell<bool>>,
     /// The start view (no connection tab open): saved and found
     /// connections, the scan's places (boards `ConnStart*`).
     start_view: Entity<jnana_connections::StartView>,
+    /// The start view over open tabs (`start_page.rs`).
+    start_page: Option<start_page::StartPage>,
+    /// Whether it was in sight at the last frame.
+    start_view_shown: bool,
     /// The side panel's Connections page (⌘⇧O).
     connections_page: Entity<jnana_explorer::ConnectionsPage>,
     /// The query tab that last started a run on each connection: session
@@ -654,6 +669,8 @@ impl Workspace {
                 if !removed.is_empty() {
                     for tab in removed {
                         log::info!("connection closed with its tabs: its profile is gone ({})", tab.id);
+                        let terminals = this.terminals_of(tab.id);
+                        crate::agents::closing::connection_gone(tab.id, crate::agents::closing::Gone::Deleted, &terminals, &tab.strip(), window, cx);
                         this.drop_disconnected(&tab.strip(), cx);
                         this.drop_terminals(tab.id, false, cx);
                         this.recheck_holds(tab.id, cx);
@@ -701,7 +718,8 @@ impl Workspace {
                 }
                 E::NewQueryTab(id) => this.open_sql_on(*id, String::new(), false, window, cx),
                 E::NewTerminal(id) => this.open_terminal(Some(*id), window, cx),
-                E::Disconnect(id) => this.request_disconnect(*id, window, cx),
+                E::EndSession(id) => this.request_disconnect(*id, window, cx),
+                E::Close(id) => this.request_close_connection(*id, window, cx),
                 // Phase 15: Merge with {other}… and Undo merge on the row menu.
                 E::MergeWith { id, other } => {
                     let (a, b) = (*id, *other);
@@ -803,9 +821,13 @@ impl Workspace {
             leave_drafts: HashMap::new(),
             rolled_back_on_close: HashMap::new(),
             close_watch: None,
+            closed_note: None,
+            reopening: false,
             restore_focus: cx.focus_handle(),
             restore_focus_first: Rc::new(Cell::new(true)),
             start_view,
+            start_page: None,
+            start_view_shown: false,
             connections_page,
             last_ran: HashMap::new(),
             pool_popover: None,
@@ -998,6 +1020,7 @@ impl Workspace {
             });
             return;
         }
+        self.leave_start_page(cx);
         // Opened by the user: saved connections list last used first (not
         // the registry's own first connect at launch, which is dropped).
         jnana_connections::ProfileStore::global(cx).update(cx, |s, cx| s.touch(id, cx));
@@ -1016,6 +1039,7 @@ impl Workspace {
     fn select_connection(&mut self, id: Uuid, window: &mut Window, cx: &mut Context<Self>) {
         self.arriving(window, cx, |this, window, cx| {
             if this.conns.activate(id) {
+                this.leave_start_page(cx);
                 this.bring_forward(id, cx);
                 this.sync_open_tables(cx);
                 this.focus_front(window, cx);
@@ -1025,35 +1049,20 @@ impl Workspace {
         });
     }
 
-    /// Disconnect…: the Disconnect dialog, "Forget these tabs" unticked.
-    pub fn request_close_connection(&mut self, id: Uuid, window: &mut Window, cx: &mut Context<Self>) {
-        self.request_close(id, false, window, cx);
-    }
-
-    /// The Disconnect dialog with "Forget these tabs" ticked (14l's Close
-    /// and forget tabs): its tabs don't come back next time.
-    pub fn request_close_and_forget(&mut self, id: Uuid, window: &mut Window, cx: &mut Context<Self>) {
-        self.request_close(id, true, window, cx);
-    }
-
-    /// Phase 21 (decision 19): one Disconnect question for the whole
-    /// connection, naming what is at stake (disconnect_ui.rs).
-    fn request_close(&mut self, id: Uuid, forget: bool, window: &mut Window, cx: &mut Context<Self>) {
-        self.request_disconnect_dialog(id, forget, window, cx);
-    }
-
-    /// Closes the connection's tab and query tabs and ends its session. Its
-    /// tabs are remembered for the next time it opens (14l), unless
-    /// `forget` or Preferences › General › Reopen a connection's tabs is off.
-    fn close_connection(&mut self, id: Uuid, forget: bool, window: &mut Window, cx: &mut Context<Self>) {
-        // Before anything closes: the terminals' open transactions count.
-        let remember = !forget && restore_ui::reopens_tabs(cx);
-        log::info!("connection closed with its tabs ({id}): Disconnect, tabs {}", if remember { "remembered" } else { "forgotten" });
-        self.remember_tabs(id, remember, cx);
+    /// Closes the connection's tabs and ends its session (the question, when
+    /// there is one, is answered). Its tabs are always remembered, so that
+    /// opening it again brings them back; only closing a tab forgets it.
+    fn close_connection(&mut self, id: Uuid, window: &mut Window, cx: &mut Context<Self>) {
+        // What was typed is on disk before anything goes.
+        if let Err(why) = self.keep_typed(id, cx) {
+            self.say_not_closed(id, &why, window, cx);
+            return;
+        }
+        log::info!("connection closed with its tabs ({id}): tabs remembered");
+        self.remember_tabs(id, cx);
         let Some(tab) = self.conns.close(id) else { return };
         self.drop_disconnected(&tab.strip(), cx);
-        // A remembered terminal keeps its saved blocks.
-        self.drop_terminals(id, remember, cx);
+        self.drop_terminals(id, true, cx);
         self.recheck_holds(id, cx);
         self.held.remove(&id);
         self.applied.remove(&id);
@@ -1062,9 +1071,41 @@ impl Workspace {
         txn::forget_connection(id, cx);
         ConnectionRegistry::global(cx).update(cx, |c, cx| c.disconnect(id, cx));
         self.restored.retain(|r| *r != id);
+        // Closed from the Connections panel: the user stays in it.
+        let in_panel = self.show_sidebar && self.sidebar_view == SidebarView::Connections;
         self.sync_active(window, cx);
+        // The last one: the start view, with the Connections panel beside it.
+        if in_panel || self.conns.tabs().is_empty() {
+            self.sidebar_view = SidebarView::Connections;
+            self.show_sidebar = true;
+            self.connections_page.update(cx, |page, cx| page.refresh(cx));
+        }
+        self.closed_note = Some(id);
+        self.reopening = false;
         self.persist_session(cx);
         cx.notify();
+    }
+
+    /// The name of the connection just closed, while Reopen is offered.
+    pub fn closed_connection_name(&self, cx: &App) -> Option<String> {
+        let id = self.closed_note?;
+        ConnectionRegistry::global(cx).read(cx).profile(id).map(|p| p.display_name())
+    }
+
+    /// Reopen: the connection just closed, as it was left.
+    pub fn reopen_closed_connection(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let Some(id) = self.closed_note else { return };
+        self.reopening = true;
+        self.open_connection(id, window, cx);
+    }
+
+    /// The user did something else: Reopen is offered no longer. Not for an
+    /// agent's work, nor for what Jnana restores.
+    pub(super) fn dismiss_closed_note(&mut self, cx: &mut Context<Self>) {
+        if !self.panels_held && !self.restoring && self.closed_note.take().is_some() {
+            self.reopening = false;
+            cx.notify();
+        }
     }
 
     /// Points the global active connection at the tab in front (or at none).
@@ -1132,6 +1173,7 @@ impl Workspace {
         let existing = self.conns.get(connection).and_then(|c| {
             c.all().find(|q| q.read(cx).table_target() == Some(&target)).cloned()
         });
+        self.leave_start_page(cx);
         if let Some(tab) = existing {
             self.conns.show_query(&tab);
             ConnectionRegistry::global(cx).update(cx, |c, cx| c.set_active(connection, cx));
@@ -1150,6 +1192,7 @@ impl Workspace {
     fn go_to_last_table_tab(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         let Some(tab) = self.conns.active_id().and_then(|id| self.last_table_tab_of(id)) else { return };
         if self.conns.show_query(&tab) {
+            self.leave_start_page(cx);
             self.focus_front(window, cx);
             cx.notify();
         }
@@ -1238,6 +1281,10 @@ impl Workspace {
 
     /// Shows `view` in the sidebar, showing the sidebar when it is hidden.
     fn show_sidebar_view(&mut self, view: SidebarView, cx: &mut Context<Self>) {
+        // Another panel is the tab's: the first page goes with its own.
+        if view != SidebarView::Connections {
+            self.leave_start_page(cx);
+        }
         if view == SidebarView::Connections
             && let Some(front) = self.conns.active_id()
         {
@@ -1265,7 +1312,11 @@ impl Workspace {
     /// A rail button: shows its view, or hides the sidebar when that view
     /// is already showing.
     fn rail_click(&mut self, view: SidebarView, cx: &mut Context<Self>) {
-        if self.show_sidebar && self.shown_sidebar_view(cx) == view {
+        if self.start_page.is_some() {
+            if view != SidebarView::Connections {
+                self.show_sidebar_view(view, cx);
+            }
+        } else if self.show_sidebar && self.shown_sidebar_view(cx) == view {
             self.set_sidebar_visible(false, cx);
         } else {
             self.show_sidebar_view(view, cx);
@@ -1300,12 +1351,15 @@ impl Workspace {
         }
         // After the bar's last tab, whatever its kind.
         self.place_in_bar(connection, tab.entity_id());
+        self.dismiss_closed_note(cx);
         self.wire_tab(&tab, window, cx);
     }
 
     /// Follows a tab just put in the strip (a query tab or a scratch tab)
     /// and brings what shows it up to date.
     fn wire_tab(&mut self, tab: &Entity<QueryTab>, window: &mut Window, cx: &mut Context<Self>) {
+        // A new tab is what the user (or an agent in front of them) sees.
+        self.leave_start_page(cx);
         cx.observe(tab, |this, _, cx| this.sync_rail_mark(cx)).detach();
         let subscription = cx.subscribe_in(tab, window, |this, tab, event: &QueryTabEvent, window, cx| {
             let tab = tab.clone();
@@ -1340,6 +1394,14 @@ impl Workspace {
                 && let Some(key) = tab.read(cx).session_key_or_primary(cx)
             {
                 this.last_ran.insert(key, tab.downgrade());
+            }
+            // A run of the user's ends the offer to reopen; a table's own
+            // read is not one.
+            if matches!(event, QueryTabEvent::RunningChanged) {
+                let t = tab.read(cx);
+                if t.is_running() && !t.is_agent_run() && !t.is_table_tab() {
+                    this.dismiss_closed_note(cx);
+                }
             }
             // The waiting panel's links: the connection's popover, a tab.
             match event {
@@ -1465,6 +1527,7 @@ impl Workspace {
 
     fn select_query_tab(&mut self, ix: usize, window: &mut Window, cx: &mut Context<Self>) {
         if self.conns.select_query(ix) {
+            self.leave_start_page(cx);
             self.focus_front(window, cx);
             // Chosen, in front already or not.
             self.user_acted(cx);
@@ -1478,7 +1541,8 @@ impl Workspace {
         // keyboard: what comes forward behind it (an agent's terminal, a
         // switched tab) is brought forward but not focused, so nothing can
         // be typed or run behind it. Closing it hands focus back.
-        let behind = overlay_open(window, cx);
+        // So does the first page over the tabs: its field keeps the keys.
+        let behind = overlay_open(window, cx) || self.start_page_open();
         self.sync_connection_panels(cx);
         // A terminal in front takes the keyboard at its prompt; focusing it
         // reopens its connection when that was closed (decision 8).
@@ -1511,7 +1575,14 @@ impl Workspace {
             None => {
                 self.cursor = (1, 1);
                 if !behind {
-                    self.focus_handle.focus(window, cx);
+                    // With no connection the first page's field has the
+                    // keys, never the bare window: what is typed next (and
+                    // its Enter) must reach it.
+                    if self.start_view_showing() {
+                        self.start_view.focus_handle(cx).focus(window, cx);
+                    } else {
+                        self.focus_handle.focus(window, cx);
+                    }
                 }
             }
         }
@@ -1521,7 +1592,11 @@ impl Workspace {
 
     /// Runs a shell command; the single owner of what each entry point does.
     pub fn run_command(&mut self, command: ShellCommand, window: &mut Window, cx: &mut Context<Self>) {
+        if self.covered(command, window, cx) {
+            return;
+        }
         match command {
+            ShellCommand::ShowStartPage => self.show_start_page(window, cx),
             ShellCommand::RunStatement => {
                 if let Some(tab) = self.active_tab().cloned() {
                     self.user_acted(cx);
@@ -1571,6 +1646,7 @@ impl Workspace {
                     self.request_close_connection(id, window, cx);
                 }
             }
+            ShellCommand::ReopenConnection => self.reopen_closed_connection(window, cx),
             ShellCommand::NewConnection => self.open_connections_palette(window, cx),
             ShellCommand::Preferences => crate::preferences::open_preferences(window, cx),
             ShellCommand::ToggleSidebar => self.set_sidebar_visible(!self.show_sidebar, cx),
@@ -1723,6 +1799,7 @@ impl Workspace {
         loop {
             let next = if forward { self.nav.forward() } else { self.nav.back() };
             let Some(id) = next else { return };
+            self.leave_start_page(cx);
             // A terminal visited comes back as well.
             if self.show_terminal(id, window, cx) {
                 return;
@@ -1760,6 +1837,7 @@ impl Workspace {
             }
         }
         let Some(tab) = owner.or_else(|| self.active_tab().cloned()) else { return };
+        self.leave_start_page(cx);
         if self.conns.show_query(&tab) {
             if let Some(id) = self.conns.active_id() {
                 self.point_at(id, cx);
@@ -2078,8 +2156,10 @@ impl Workspace {
     }
 
     /// Sends a query command to the tab in front, as if pressed there.
-    pub(crate) fn dispatch_to_tab(&self, action: &dyn gpui_kit::Action, window: &mut Window, cx: &mut App) {
-        if let Some(tab) = self.active_tab() {
+    pub(crate) fn dispatch_to_tab(&mut self, action: &dyn gpui_kit::Action, window: &mut Window, cx: &mut Context<Self>) {
+        if self.start_page_open() {
+            self.show_note(start_page::COVERED, window, cx);
+        } else if let Some(tab) = self.active_tab() {
             let focus = tab.focus_handle(cx);
             focus.focus(window, cx);
             focus.dispatch_action(action, window, cx);
@@ -2136,7 +2216,11 @@ impl Render for Workspace {
         // behind gets it back only once it closes.
         let behind = overlay_open(window, cx);
         let outside = window.focused(cx).is_some() && !self.focus_handle.contains_focused(window, cx) && !behind;
-        let lost = !behind && (window.focused(cx).is_none() || (outside && self.focus_outside));
+        // The bare window with the first page in sight is focus lost too: what
+        // is typed would reach no field (a tab closed by a launch-time pass,
+        // a dialog that handed the keys back to the window).
+        let parked = self.start_view_showing() && self.focus_handle.is_focused(window);
+        let lost = !behind && (window.focused(cx).is_none() || parked || (outside && self.focus_outside));
         self.focus_outside = outside && !lost;
         if self.focus_outside {
             cx.defer_in(window, |_, _, cx| cx.notify());
@@ -2151,8 +2235,17 @@ impl Render for Workspace {
                 }
             });
         }
+        self.sync_start_view(window, cx);
         // Checked again when it runs: a dialog may open in between.
-        if lost
+        if lost && self.start_view_showing() {
+            // The start view: its find field, so ⌘K and typing work at once.
+            let start = self.start_view.clone();
+            cx.defer_in(window, move |_, window, cx| {
+                if !overlay_open(window, cx) {
+                    start.focus_handle(cx).focus(window, cx);
+                }
+            });
+        } else if lost
             && let Some(tab) = self.active_tab().cloned()
         {
             cx.defer_in(window, move |_, window, cx| {
@@ -2166,14 +2259,6 @@ impl Render for Workspace {
             cx.defer_in(window, move |_, window, cx| {
                 if !overlay_open(window, cx) {
                     terminal.update(cx, |t, cx| t.focus_prompt(window, cx));
-                }
-            });
-        } else if lost && self.conns.active_id().is_none() {
-            // The start view: its find field, so ⌘K and typing work at once.
-            let start = self.start_view.clone();
-            cx.defer_in(window, move |_, window, cx| {
-                if !overlay_open(window, cx) {
-                    start.focus_handle(cx).focus(window, cx);
                 }
             });
         }
@@ -2223,6 +2308,8 @@ impl Render for Workspace {
                     // Esc closes the Connections popover first; the tab in
                     // front gets the keyboard back.
                     this.focus_front(window, cx);
+                } else if this.start_page.is_some() {
+                    this.return_from_start_page(window, cx);
                 } else if !this.active_tab().is_some_and(|t| t.focus_handle(cx).contains_focused(window, cx)) {
                     // Run 8: Esc cancels only in the tab that runs, with the
                     // keyboard there. An Esc that closes a menu or reaches
@@ -2237,7 +2324,11 @@ impl Render for Workspace {
                 }
             }))
             .on_action(cx.listener(|this, _: &ShowConnectionsView, window, cx| {
-                this.show_sidebar_view(SidebarView::Connections, cx);
+                // Beside the first page it is there already, and what the
+                // panel showed before stays kept.
+                if this.start_page.is_none() {
+                    this.show_sidebar_view(SidebarView::Connections, cx);
+                }
                 this.connections_page.update(cx, |page, cx| page.refresh(cx));
                 // The render fallback leaves it there (see `lost`).
                 let handle = this.connections_page.read(cx).focus_handle(cx);
@@ -2281,7 +2372,7 @@ impl Render for Workspace {
                         })
                         .child(
                             resizable_panel()
-                                .visible(self.show_sidebar)
+                                .visible(self.sidebar_drawn())
                                 .size(sidebar_width)
                                 .size_range(sidebar_min..sidebar_max)
                                 .fixed()

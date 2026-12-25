@@ -320,6 +320,15 @@ impl QueryTab {
         }
     }
 
+    /// Whether edits in this tab can't reach its file as things stand: it
+    /// changed on disk under them (or is being checked), or saving failed.
+    /// Closing the tab's connection says they are lost.
+    pub fn edits_unsavable(&self, cx: &gpui_kit::App) -> bool {
+        self.file
+            .as_ref()
+            .is_some_and(|f| f.disk_change.is_some() || f.checking || matches!(f.saver.read(cx).state(), SaveState::Failed(_)))
+    }
+
     /// A tab in "Ask where to save" mode with text that was never saved: ⌘S
     /// (and closing) asks where.
     pub fn needs_location(&self, cx: &gpui_kit::App) -> bool {

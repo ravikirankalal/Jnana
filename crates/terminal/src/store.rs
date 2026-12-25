@@ -106,17 +106,24 @@ pub fn snapshot(id: Uuid, blocks: &[Block], recall: &Recall, cwd: Option<&PathBu
 
 /// Serialises and writes `saved` to `path` (a temp file, then renamed).
 pub fn write(path: &std::path::Path, saved: &Saved) {
-    let run = || -> std::io::Result<()> {
-        if let Some(dir) = path.parent() {
-            std::fs::create_dir_all(dir)?;
-        }
-        let tmp = path.with_extension("json.tmp");
-        std::fs::write(&tmp, serde_json::to_vec(saved).map_err(std::io::Error::other)?)?;
-        std::fs::rename(&tmp, path)
-    };
-    if let Err(e) = run() {
+    if let Err(e) = try_write(path, saved) {
         log::warn!("terminal: could not save {}: {e}", path.display());
     }
+}
+
+/// [`write`], saying whether it failed: closing a connection stops on it.
+fn try_write(path: &std::path::Path, saved: &Saved) -> std::io::Result<()> {
+    if let Some(dir) = path.parent() {
+        std::fs::create_dir_all(dir)?;
+    }
+    let tmp = path.with_extension("json.tmp");
+    std::fs::write(&tmp, serde_json::to_vec(saved).map_err(std::io::Error::other)?)?;
+    std::fs::rename(&tmp, path)
+}
+
+/// Whether terminal `id` was saved with text at its prompt that was not run.
+pub fn has_input(id: Uuid, cx: &App) -> bool {
+    load(id, cx).input.is_some()
 }
 
 /// Run 8: one terminal's file writes, in order, from any thread. Each
@@ -144,6 +151,17 @@ impl Writer {
         write(path, saved);
         *last = ticket;
         true
+    }
+
+    /// [`Self::write`], saying whether it failed.
+    pub fn try_write(&self, ticket: u64, path: &std::path::Path, saved: &Saved) -> std::io::Result<()> {
+        let mut last = self.last.lock().unwrap_or_else(|e| e.into_inner());
+        if ticket <= *last {
+            return Ok(());
+        }
+        try_write(path, saved)?;
+        *last = ticket;
+        Ok(())
     }
 
     /// Forgets the file: no write already taken lands after this.

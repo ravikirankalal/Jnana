@@ -2,8 +2,8 @@
 //! connection: closing a connection remembers its tabs (in order, with the
 //! one in front), and opening it again brings them back held, as launch
 //! restore does. Untitled text comes back from a draft, an agent terminal
-//! keeps who last worked in it, Preferences › General › Reopen a
-//! connection's tabs off opens it empty, and Close and forget tabs forgets.
+//! keeps who last worked in it, and Preferences › General › Reopen a
+//! connection's tabs off opens it with only what was typed.
 //! No display and no database: see `common` for the fixtures.
 //!
 //! Run: `cargo test -p jnana --test app reopen_tabs::`.
@@ -20,17 +20,8 @@ use uuid::Uuid;
 const DRAFT: &str = "SELECT 'kept while closed';";
 
 fn close(ui: &Ui, cx: &mut TestAppContext, id: Uuid) {
-    // Phase 21: closing asks once (the Disconnect question); answer it.
     ui.act(cx, |window, cx| ui.workspace.update(cx, |ws, cx| ws.request_close_connection(id, window, cx)));
-    ui.confirm_disconnect(cx);
-    cx.run_until_parked();
-}
-
-fn close_and_forget(ui: &Ui, cx: &mut TestAppContext, id: Uuid) {
-    // The same question with "Forget these tabs" ticked.
-    ui.act(cx, |window, cx| ui.workspace.update(cx, |ws, cx| ws.request_close_and_forget(id, window, cx)));
-    ui.look(cx, |w, _| assert_eq!(w.find("disconnect-forget").checked(), Some(true), "Forget these tabs starts ticked"));
-    ui.confirm_disconnect(cx);
+    ui.confirm_close(cx);
     cx.run_until_parked();
 }
 
@@ -137,12 +128,13 @@ fn untitled_text_comes_back(cx: &mut TestAppContext) {
     reopen(&ui, cx, id);
     let untitled: Vec<String> = kinds(&ui, cx).into_iter().filter(|k| k.starts_with("untitled")).collect();
     assert_eq!(untitled, vec![format!("untitled {text}")], "in an untitled tab, not a file");
-    // The draft is gone once its text is back.
+    // The draft stays until something newer replaces it: a crash now still
+    // brings the text back.
     let drafts = ui.workspace.read_with(cx, |_, cx| jnana::restore::drafts::dir(id, cx));
     let left = std::fs::read_dir(&drafts)
         .map(|d| d.flatten().filter(|f| std::fs::read_to_string(f.path()).is_ok_and(|t| t == text)).count())
         .unwrap_or(0);
-    assert_eq!(left, 0, "no draft left behind in {}", drafts.display());
+    assert_eq!(left, 1, "one draft in {}", drafts.display());
 }
 
 #[gpui_kit::test]
@@ -158,16 +150,15 @@ fn an_agent_terminal_keeps_who_last_worked_in_it(cx: &mut TestAppContext) {
 }
 
 #[gpui_kit::test]
-fn with_the_preference_off_a_connection_reopens_empty(cx: &mut TestAppContext) {
+fn with_the_preference_off_only_what_was_typed_comes_back(cx: &mut TestAppContext) {
     let ui = boot(cx);
     let id = profile().id;
     cx.update(|cx| AppPrefs::update(cx, |p| p.reopen_tabs = false));
     every_kind(&ui, cx);
     close(&ui, cx, id);
-    assert!(!remembers(&ui, cx, id), "nothing remembered");
     reopen(&ui, cx, id);
-    assert_eq!(kinds(&ui, cx), vec!["scratch".to_string()], "only its scratch tab");
-    assert!(terminals(&ui, cx).is_empty());
+    assert_eq!(kinds(&ui, cx), vec!["scratch".to_string(), format!("untitled {DRAFT}")], "the untitled text, no table");
+    assert!(terminals(&ui, cx).is_empty(), "nothing was typed at its prompt");
     cx.update(|cx| AppPrefs::update(cx, |p| p.reopen_tabs = true));
 }
 
@@ -181,42 +172,8 @@ fn turning_the_preference_off_forgets_what_was_remembered(cx: &mut TestAppContex
     cx.update(|cx| AppPrefs::update(cx, |p| p.reopen_tabs = false));
     reopen(&ui, cx, id);
     assert!(!remembers(&ui, cx, id), "let go");
-    assert_eq!(kinds(&ui, cx), vec!["scratch".to_string()]);
+    assert_eq!(kinds(&ui, cx), vec!["scratch".to_string(), format!("untitled {DRAFT}")]);
     cx.update(|cx| AppPrefs::update(cx, |p| p.reopen_tabs = true));
-}
-
-#[gpui_kit::test]
-fn close_and_forget_tabs_forgets(cx: &mut TestAppContext) {
-    let ui = boot(cx);
-    let id = profile().id;
-    every_kind(&ui, cx);
-    close(&ui, cx, id);
-    reopen(&ui, cx, id);
-    close_and_forget(&ui, cx, id);
-    assert!(!is_open(&ui, cx, id), "closed");
-    assert!(!remembers(&ui, cx, id), "forgotten");
-    reopen(&ui, cx, id);
-    assert_eq!(kinds(&ui, cx), vec!["scratch".to_string()], "opens empty");
-    assert!(terminals(&ui, cx).is_empty());
-}
-
-#[gpui_kit::test]
-fn the_disconnect_question_offers_forget_these_tabs(cx: &mut TestAppContext) {
-    // Phase 21 (EP board): the connection header's ▾ has Disconnect…, and
-    // "Close and forget tabs" is the question's "Forget these tabs" box.
-    let ui = boot(cx);
-    ui.settle_connection(cx);
-    let id = profile().id;
-    ui.click(cx, "connection-switcher");
-    ui.look(cx, |window, _| assert!(has_visible_label(window, "Disconnect…"), "Disconnect… in the header's menu"));
-    ui.click_label(cx, "Disconnect…");
-    ui.look(cx, |window, _| {
-        let forget = window.find("disconnect-forget");
-        assert_eq!(forget.checked(), Some(false), "Forget these tabs, not ticked by default");
-        assert!(has_visible_label(window, "Forget these tabs"));
-    });
-    ui.click(cx, "disconnect-cancel");
-    assert!(is_open(&ui, cx, id), "Cancel keeps it open");
 }
 
 #[gpui_kit::test]
@@ -260,7 +217,7 @@ fn quitting_keeps_untitled_text_of_open_connections_as_drafts(cx: &mut TestAppCo
     let after: Vec<_> = read_drafts(&ui, cx).into_iter().filter(|(_, t)| *t == text).collect();
     assert_eq!(after.len(), 1, "only the close's draft");
     reopen(&ui, cx, id);
-    assert!(read_drafts(&ui, cx).into_iter().all(|(_, t)| t != text), "consumed when it came back");
+    assert_eq!(read_drafts(&ui, cx).into_iter().filter(|(_, t)| *t == text).count(), 1, "kept until something replaces it");
 }
 
 #[gpui_kit::test]

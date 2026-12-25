@@ -1,0 +1,78 @@
+{
+	"folders": {
+		"Prod": {},
+		"Prod/EU": {}
+	},
+	"connections": {
+		"postgres-jdbc-1a2ad8ca651-2cd019c3ec3544f1": {
+			"provider": "postgresql",
+			"driver": "postgres-jdbc",
+			"name": "shop-prod",
+			"save-password": true,
+			"folder": "Prod/EU",
+			"configuration": {
+				"host": "db.example.com",
+				"port": "5433",
+				"database": "shop",
+				"configurationType": "MANUAL",
+				"type": "dev"
+			}
+		},
+		"mysql8-1a2ad8d5b0a-7b2d84caf2986ef8": {
+			"provider": "mysql",
+			"driver": "mysql8",
+			"name": "crm local",
+			"save-password": true,
+			"configuration": {
+				"host": "localhost",
+				"port": "3307",
+				"database": "crm",
+				"configurationType": "MANUAL",
+				"type": "dev"
+			}
+		},
+		"mariaDB-1a2ad8d6c3e-7ab68ccf3a4fece0": {
+			"provider": "mysql",
+			"driver": "mariaDB",
+			"name": "blog maria",
+			"save-password": true,
+			"configuration": {
+				"host": "maria.example.com",
+				"database": "blog",
+				"configurationType": "MANUAL",
+				"type": "dev"
+			}
+		},
+		"oracle_thin-1a2ad8d7d62-9a34bd8c6060954": {
+			"provider": "oracle",
+			"driver": "oracle_thin",
+			"name": "sales ora",
+			"save-password": true,
+			"configuration": {
+				"url": "jdbc:oracle:thin:@//ora.example.com:1521/SALES",
+				"configurationType": "MANUAL",
+				"type": "dev"
+			}
+		}
+	},
+	"connection-types": {
+		"dev": {
+			"name": "Development",
+			"color": "255,255,255",
+			"colorDark": "255,255,255",
+			"description": "Regular development database",
+			"auto-commit": true,
+			"confirm-execute": false,
+			"confirm-data-change": false,
+			"smart-commit": false,
+			"smart-commit-recover": true,
+			"auto-close-transactions": true,
+			"close-transactions-period": 1800,
+			"auto-close-connections": true,
+			"close-connections-period": 14400,
+			"security": {
+				"permission-restrictions": []
+			}
+		}
+	}
+}

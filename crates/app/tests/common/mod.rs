@@ -228,15 +228,15 @@ impl Ui {
         });
     }
 
-    /// Phase 21: a connection closes from the connection header's ▾
-    /// (Disconnect…), which asks once; this brings `id` forward, picks
-    /// Disconnect… and answers Disconnect.
+    /// A connection closes from the connection header's ▾ (Close
+    /// connection); this brings `id` forward, picks it and answers the
+    /// question when there is one.
     pub fn disconnect(&self, cx: &mut TestAppContext, id: uuid::Uuid) {
         let ws = self.workspace.clone();
         self.act(cx, move |window, cx| ws.update(cx, |ws, cx| ws.switch_connection(id, window, cx)));
         self.click(cx, "connection-switcher");
-        self.click_label(cx, "Disconnect…");
-        self.confirm_disconnect(cx);
+        self.click_label(cx, "Close connection");
+        self.confirm_close(cx);
     }
 
     /// The state words of the front connection `id` ("Connected", "Not
@@ -251,11 +251,12 @@ impl Ui {
         self.workspace.read_with(cx, |ws, cx| ws.connection_state(id, cx).words().to_string())
     }
 
-    /// Answers the open Disconnect question (phase 21: every close of a
-    /// connection asks once) with Disconnect.
-    pub fn confirm_disconnect(&self, cx: &mut TestAppContext) {
-        self.look(cx, |window, _| assert!(window.try_find("disconnect-go").is_some(), "the Disconnect question is open"));
-        self.click(cx, "disconnect-go");
+    /// Answers "Close …?" with Close connection, when closing asked (it
+    /// does only where something is lost or stops).
+    pub fn confirm_close(&self, cx: &mut TestAppContext) {
+        if self.look(cx, |window, _| window.try_find("close-go").is_some()) {
+            self.click(cx, "close-go");
+        }
     }
 
     pub fn front(&self, cx: &mut TestAppContext) -> Entity<QueryTab> {

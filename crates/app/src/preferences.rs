@@ -452,14 +452,18 @@ impl PreferencesView {
         v_flex()
             .gap_3()
             .child(Self::heading("Keyboard shortcuts"))
-            .child(v_flex().children(shortcuts().into_iter().map(|(label, action, context)| {
+            // Each row and each cap in it has an id of its own: a keycap's
+            // accessibility id comes from its keys, and two rows share keys.
+            .child(v_flex().children(shortcuts().into_iter().enumerate().map(|(ix, (label, action, context))| {
+                let keys = all_bindings(action.as_ref(), context, window).into_iter().enumerate();
                 h_flex()
+                    .id(("pref-shortcut", ix))
                     .py_1p5()
                     .border_b_1()
                     .border_color(border)
                     .justify_between()
                     .child(div().text_sm().child(label))
-                    .child(h_flex().gap_2().children(all_bindings(action.as_ref(), context, window)))
+                    .child(h_flex().gap_2().children(keys.map(|(n, cap)| div().id(("pref-shortcut-cap", n)).child(cap))))
             })))
             .into_any_element()
     }

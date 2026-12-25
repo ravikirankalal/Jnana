@@ -1,47 +1,51 @@
-//! Phase 21 (decision 19, board BH f6): Disconnect asks one question for
-//! the whole connection, naming what is at stake, then closes its tabs.
+//! Close connection (board `close-connection`): closes a connection's tabs
+//! and ends its session, asking first only where something is lost or stops.
+//! The tabs are always remembered, so no text is at stake: it is written to
+//! disk before anything goes, and a write that fails stops the close.
 //!
-//! "Disconnect postgres on localhost?" / "Its 4 tabs close." and a line for
-//! each stake: an open transaction (it rolls back), a tab that isn't saved,
-//! a statement running (it stops), an agent holding the connection (it
-//! loses it). "Forget these tabs" (the old "Close and forget tabs") keeps
-//! them from coming back next time. Cancel, Review tabs, Disconnect.
+//! "Close Shop?" has one line for each stake, from what can't be got back to
+//! what merely stops: changes in an open transaction roll back, grid changes
+//! that haven't run are discarded, edits that can't reach their file are
+//! lost, a running query stops, an agent loses the connection. The first line
+//! carries the most weight; "Show" brings its tab forward. Cancel, Close
+//! connection. With nothing at stake it closes at once, and the status bar
+//! offers Reopen.
 //!
-//! On Disconnect: each unsaved tab asks Save / Don't save / Cancel as
-//! closing it does (unsaved text is never dropped without that answer),
-//! then each open transaction rolls back, then the connection closes. A
-//! Cancel or a failed rollback stops there.
-
-use std::cell::Cell;
-use std::rc::Rc;
+//! Not here: what is written and remembered (`restore_ui.rs`), the close
+//! itself (`workspace.rs`), ending a session with the tabs kept
+//! (`connection.rs`), the status bar's note (`status_bar.rs`).
 
 use gpui_kit::base::TestSupportExt as _;
-use gpui_kit::component::checkbox::Checkbox;
 use gpui_kit::component::{
-    ActiveTheme as _, WindowExt as _,
+    ActiveTheme as _, Sizable as _, WindowExt as _,
     button::{Button, ButtonVariants as _},
     dialog::DialogFooter,
-    v_flex,
+    h_flex, v_flex,
 };
 use gpui_kit::{
-    Context, Entity, InteractiveElement as _, ParentElement as _, SharedString, StatefulInteractiveElement as _, Styled as _, Window, div,
-    rems,
+    AnyElement, Context, Entity, FontWeight, InteractiveElement as _, IntoElement as _, ParentElement as _, SharedString,
+    StatefulInteractiveElement as _, Styled as _, Window, div, rems,
 };
 use jnana_connections::ConnectionRegistry;
 use jnana_query::QueryTab;
-use jnana_ui::system::DialogWords;
+use jnana_ui::system::{AgentMark, DialogWords, MarkColumn, MarkKind, StateMark};
 use uuid::Uuid;
 
 use super::{Workspace, connection};
-use crate::scripts;
+use crate::agents::closing::Gone;
 
-/// What a Disconnect would cost, in the dialog's words.
-struct Stakes {
-    tabs: usize,
-    lines: Vec<String>,
-    unsaved: Vec<Entity<QueryTab>>,
-    /// The first tab at stake, for Review tabs.
-    review: Option<Review>,
+/// One thing closing would cost.
+struct Stake {
+    mark: Mark,
+    words: SharedString,
+    /// The tab to show, where there is one.
+    show: Option<Review>,
+}
+
+/// What stands in front of a stake's words.
+enum Mark {
+    State(MarkKind),
+    Agent(String),
 }
 
 #[derive(Clone)]
@@ -50,136 +54,190 @@ enum Review {
     Terminal(Entity<jnana_terminal::TerminalTab>),
 }
 
+fn changes(n: usize) -> String {
+    if n == 1 { "1 change".to_string() } else { format!("{n} changes") }
+}
+
 impl Workspace {
-    fn disconnect_stakes(&self, id: Uuid, cx: &mut Context<Self>) -> Stakes {
+    /// What closing `id` would cost, the most important first.
+    fn close_stakes(&self, id: Uuid, cx: &mut Context<Self>) -> Vec<Stake> {
         let queries: Vec<Entity<QueryTab>> = self.conns.get(id).map(|c| c.strip()).unwrap_or_default();
         let terminals = self.terminals_of(id);
-        let tabs = queries.len() + terminals.len();
-        let mut lines = Vec::new();
-        let mut review = None;
-        // Open transactions: a terminal's by its name, the query tabs' as
-        // their session.
+        let mut stakes = Vec::new();
+        // Open transactions: they roll back.
         let keys = connection::sessions_with_transaction(id, cx);
         for key in &keys {
             let terminal = terminals.iter().find(|t| t.read(cx).session_key() == Some(*key)).cloned();
-            let name = match &terminal {
-                Some(t) => self.terminal_title_of(t).to_string(),
-                None => "A query session".to_string(),
+            let query = queries.iter().find(|q| q.read(cx).session_key(cx) == Some(*key)).cloned();
+            // Which one, when there are several.
+            let place = match (&terminal, &query) {
+                _ if keys.len() == 1 => String::new(),
+                (Some(t), _) => format!(" in {}", self.bar_title_of(t, cx)),
+                (None, Some(q)) => format!(" in {}", q.read(cx).title()),
+                (None, None) => String::new(),
             };
-            lines.push(format!("\u{25CB} {name} has an open transaction: it rolls back."));
-            if review.is_none() {
-                review = terminal.map(Review::Terminal);
-            }
+            let writes = ConnectionRegistry::global(cx).read(cx).txn(*key).filter(|x| !x.uncounted()).map(|x| x.writes.to_vec().len());
+            let words = match writes {
+                Some(1) => format!("1 change rolls back{place}"),
+                Some(n) if n > 1 => format!("{n} changes roll back{place}"),
+                _ => format!("An open transaction rolls back{place}"),
+            };
+            let show = terminal.map(Review::Terminal).or_else(|| query.map(Review::Query));
+            stakes.push(Stake { mark: Mark::State(MarkKind::Uncommitted), words: words.into(), show });
         }
-        // Values typed and kept after a rollback are in no transaction: they
-        // go with the tab.
+        // Values typed and kept, in no transaction: they go with the tab.
         for tab in &queries {
             let t = tab.read(cx);
             let (_, kept) = t.uncommitted_changes(cx);
             if kept > 0 {
-                let changes = if kept == 1 { "1 change".to_string() } else { format!("{kept} changes") };
-                lines.push(format!("{changes} in {} haven\u{2019}t run: they are discarded.", t.title()));
-                review.get_or_insert_with(|| Review::Query(tab.clone()));
+                let verb = if kept == 1 { "hasn\u{2019}t run is" } else { "haven\u{2019}t run are" };
+                let words = format!("{} in {} that {verb} discarded", changes(kept), t.title());
+                stakes.push(Stake { mark: Mark::State(MarkKind::NotRun), words: words.into(), show: Some(Review::Query(tab.clone())) });
             }
         }
-        for tab in queries.iter().filter(|q| q.read(cx).is_running()) {
-            lines.push(format!("{} is running: it stops.", tab.read(cx).title()));
-            review.get_or_insert_with(|| Review::Query(tab.clone()));
+        // Edits that can't reach their file.
+        for tab in queries.iter().filter(|q| q.read(cx).edits_unsavable(cx)) {
+            let words = format!("Your edits to {} are lost", tab.read(cx).title());
+            stakes.push(Stake { mark: Mark::State(MarkKind::Failed), words: words.into(), show: Some(Review::Query(tab.clone())) });
         }
+        // What runs stops.
+        let mut running: Vec<(SharedString, Review)> =
+            queries.iter().filter(|q| q.read(cx).is_running()).map(|q| (q.read(cx).title(), Review::Query(q.clone()))).collect();
         for t in terminals.iter().filter(|t| t.read(cx).is_running()) {
-            lines.push(format!("{} is running: it stops.", self.terminal_title_of(t)));
-            review.get_or_insert_with(|| Review::Terminal(t.clone()));
+            running.push((self.bar_title_of(t, cx), Review::Terminal(t.clone())));
         }
-        let unsaved: Vec<Entity<QueryTab>> = queries.iter().filter(|q| scripts::needs_close_prompt(q, cx)).cloned().collect();
-        for tab in &unsaved {
-            lines.push(format!("\u{2022} {} isn\u{2019}t saved.", tab.read(cx).title()));
-            review.get_or_insert_with(|| Review::Query(tab.clone()));
+        let one = running.len() == 1;
+        for (title, review) in running {
+            let words: SharedString = if one { "The running query stops".into() } else { format!("The query running in {title} stops").into() };
+            stakes.push(Stake { mark: Mark::State(MarkKind::Running), words, show: Some(review) });
+        }
+        // What an agent asked and the user hasn't answered: it won't run.
+        let holder = crate::agents::hold_of(id, cx).map(|h| h.agent);
+        let named = |program: Option<String>, cx: &gpui_kit::App| {
+            program.or_else(|| holder.clone()).map_or_else(|| "The agent".to_string(), |p| crate::agents::shown_name(Some(id), &p, cx))
+        };
+        let mut waiting: Vec<(String, &str, Review)> = Vec::new();
+        for t in &terminals {
+            let tab = t.read(cx);
+            if tab.awaits_approval() || tab.ask().is_some() {
+                let program = tab.agent_name().map(str::to_string);
+                waiting.push((named(program, cx), "statement", Review::Terminal(t.clone())));
+            }
+        }
+        for q in &queries {
+            let tab = q.read(cx);
+            if let Some(agent) = tab.delete_asking() {
+                waiting.push((named(Some(agent.to_string()), cx), "deletion", Review::Query(q.clone())));
+            } else if tab.results_controls().read(cx).agent_asking() {
+                waiting.push((named(None, cx), "change", Review::Query(q.clone())));
+            }
+        }
+        for (agent, what, review) in waiting {
+            let words = format!("{agent}\u{2019}s {what} waiting for your answer won\u{2019}t run");
+            stakes.push(Stake { mark: Mark::State(MarkKind::Waiting), words: words.into(), show: Some(review) });
         }
         if let Some(hold) = crate::agents::hold_of(id, cx) {
             let agent = crate::agents::shown_name(Some(id), &hold.agent, cx);
-            lines.push(format!("{agent} loses the connection."));
+            stakes.push(Stake { words: format!("{agent} loses the connection").into(), mark: Mark::Agent(agent), show: None });
         }
-        Stakes { tabs, lines, unsaved, review }
+        stakes
     }
 
-    /// The header ▾'s Disconnect… (and the palette's Close connection):
-    /// the question, then the close. `forget` starts the "Forget these
-    /// tabs" box ticked.
-    pub(super) fn request_disconnect_dialog(&mut self, id: Uuid, forget: bool, window: &mut Window, cx: &mut Context<Self>) {
+    /// Close connection, from anywhere: at once with nothing at stake, else
+    /// after the question.
+    pub fn request_close_connection(&mut self, id: Uuid, window: &mut Window, cx: &mut Context<Self>) {
         if self.conns.get(id).is_none() {
             return;
         }
+        let stakes = self.close_stakes(id, cx);
+        if stakes.is_empty() {
+            self.close_rolling_back(id, window, cx);
+            return;
+        }
         let name = ConnectionRegistry::global(cx).read(cx).profile(id).map(|p| p.display_name()).unwrap_or_default();
-        let stakes = self.disconnect_stakes(id, cx);
-        let title: SharedString = format!("Disconnect {name}?").into();
-        let first: SharedString =
-            if stakes.tabs == 1 { "Its tab closes.".into() } else { format!("Its {} tabs close.", stakes.tabs).into() };
-        let lines: Vec<SharedString> = stakes.lines.into_iter().map(SharedString::from).collect();
-        let unsaved = stakes.unsaved;
-        let review = stakes.review;
-        let forget = Rc::new(Cell::new(forget));
+        let title: SharedString = format!("Close {name}?").into();
+        let said: SharedString = stakes.iter().map(|s| format!("{}.", s.words)).collect::<Vec<_>>().join(" ").into();
+        let stakes = std::rc::Rc::new(stakes);
         let this = cx.entity().downgrade();
         // 440px as drawn (at Jnana's 15px rem), as the transaction guard.
         let width = rems(29.3333).to_pixels(window.rem_size());
         window.open_dialog(cx, move |dialog, _, cx| {
-            let muted = cx.theme().muted_foreground;
-            let body = format!("{first} {}", lines.iter().map(|l| l.to_string()).collect::<Vec<_>>().join(" "));
-            let review_button = review.clone().map(|r| {
-                let this = this.clone();
-                Button::new("disconnect-review").outline().label("Review tabs").on_click(move |_, window, cx| {
-                    window.close_dialog(cx);
-                    _ = this.update(cx, |ws, cx| ws.review_tab(&r, window, cx));
+            let theme = cx.theme();
+            let (ink, muted) = (theme.popover_foreground, theme.muted_foreground);
+            let lines: Vec<AnyElement> = stakes
+                .iter()
+                .enumerate()
+                .map(|(i, stake)| {
+                    let mark = match &stake.mark {
+                        Mark::State(kind) => StateMark::new(*kind).tight().into_any_element(),
+                        Mark::Agent(agent) => AgentMark::new(format!("close-mark-{i}"), agent.clone()).small().into_any_element(),
+                    };
+                    let show = stake.show.clone().map(|review| {
+                        let this = this.clone();
+                        Button::new(SharedString::from(format!("close-show-{i}")))
+                            .ghost()
+                            .xsmall()
+                            .label("Show")
+                            .text_color(muted)
+                            .on_click(move |_, window, cx| {
+                                window.close_dialog(cx);
+                                _ = this.update(cx, |ws, cx| ws.review_tab(id, &review, window, cx));
+                            })
+                    });
+                    h_flex()
+                        .w_full()
+                        .gap_2()
+                        .items_center()
+                        .child(MarkColumn::new(mark))
+                        .child(
+                            div()
+                                .flex_1()
+                                .min_w_0()
+                                .text_color(if i == 0 { ink } else { muted })
+                                .font_weight(if i == 0 { FontWeight::MEDIUM } else { FontWeight::NORMAL })
+                                .child(DialogWords::new(format!("close-line-{i}"), stake.words.clone())),
+                        )
+                        .children(show)
+                        .into_any_element()
                 })
-            });
+                .collect();
             let go = {
                 let this = this.clone();
-                let unsaved = unsaved.clone();
-                let forget = forget.clone();
                 move |_: &gpui_kit::ClickEvent, window: &mut Window, cx: &mut gpui_kit::App| {
                     window.close_dialog(cx);
-                    let unsaved = unsaved.clone();
-                    let forget = forget.get();
-                    _ = this.update(cx, |ws, cx| ws.disconnect_after_unsaved(id, unsaved, forget, window, cx));
+                    _ = this.update(cx, |ws, cx| ws.close_rolling_back(id, window, cx));
                 }
-            };
-            let forget_box = {
-                let forget = forget.clone();
-                Checkbox::new("disconnect-forget").label("Forget these tabs").checked(forget.get()).on_click(move |on, window, _| {
-                    forget.set(*on);
-                    window.refresh();
-                })
             };
             dialog
                 .w(width)
                 .centered()
                 .close_button(false)
-                .title(DialogWords::new("disconnect-title", title.clone()))
+                .title(DialogWords::new("close-title", title.clone()))
                 .child(
                     v_flex()
-                        .id("disconnect-body")
+                        .id("close-body")
                         .test_support()
                         .role(gpui_kit::Role::Group)
-                        .aria_label(SharedString::from(body))
+                        .aria_label(said.clone())
                         .gap_1()
                         .text_sm()
-                        .text_color(muted)
-                        .child(div().child(first.clone()))
-                        .children(lines.iter().map(|l| div().child(l.clone())))
-                        .child(div().pt_2().child(forget_box)),
+                        .children(lines),
                 )
                 .footer(
                     DialogFooter::new()
                         .w_full()
-                        .child(Button::new("disconnect-cancel").outline().label("Cancel").on_click(|_, window, cx| window.close_dialog(cx)))
                         .child(div().flex_1())
-                        .children(review_button)
-                        .child(Button::new("disconnect-go").danger().label("Disconnect").on_click(go)),
+                        .child(Button::new("close-cancel").outline().label("Cancel").on_click(|_, window, cx| window.close_dialog(cx)))
+                        .child(Button::new("close-go").danger().label("Close connection").on_click(go)),
                 )
         });
     }
 
-    /// Review tabs: the first tab at stake comes forward.
-    fn review_tab(&mut self, review: &Review, window: &mut Window, cx: &mut Context<Self>) {
+    /// Show: the tab at stake comes forward, on its connection.
+    fn review_tab(&mut self, id: Uuid, review: &Review, window: &mut Window, cx: &mut Context<Self>) {
+        if self.conns.active_id() != Some(id) {
+            self.switch_connection(id, window, cx);
+        }
         match review {
             Review::Query(tab) => {
                 self.conns.show_query(tab);
@@ -190,42 +248,37 @@ impl Workspace {
         }
     }
 
-    /// Each unsaved tab asks in turn (Save, Don't save, Cancel); then the
-    /// transactions roll back and the connection closes.
-    fn disconnect_after_unsaved(&mut self, id: Uuid, mut unsaved: Vec<Entity<QueryTab>>, forget: bool, window: &mut Window, cx: &mut Context<Self>) {
-        // A tab saved or closed meanwhile no longer asks.
-        unsaved.retain(|t| scripts::needs_close_prompt(t, cx));
-        if unsaved.is_empty() {
-            self.disconnect_rolling_back(id, forget, window, cx);
+    /// Answers every question an agent waits at on `id`, which is going
+    /// (`gone`), before anything there is cancelled or closed.
+    pub(super) fn answer_agent_waits(&mut self, id: Uuid, gone: Gone, window: &mut Window, cx: &mut Context<Self>) {
+        let terminals = self.terminals_of(id);
+        let files: Vec<Entity<QueryTab>> = self.conns.get(id).map(|c| c.strip()).unwrap_or_default();
+        crate::agents::closing::connection_gone(id, gone, &terminals, &files, window, cx);
+    }
+
+    /// The connection stays open: what was typed could not be kept.
+    pub(super) fn say_not_closed(&mut self, id: Uuid, why: &str, window: &mut Window, cx: &mut Context<Self>) {
+        let name = ConnectionRegistry::global(cx).read(cx).profile(id).map(|p| p.display_name()).unwrap_or_default();
+        log::warn!("{id} not closed: {why}");
+        self.show_note(&format!("{name} stays open. {why}"), window, cx);
+    }
+
+    /// Keeps what was typed, rolls the open transactions back, then closes.
+    /// A failed write or rollback stops there, with the tabs open.
+    fn close_rolling_back(&mut self, id: Uuid, window: &mut Window, cx: &mut Context<Self>) {
+        // Before anything is rolled back or stopped.
+        if let Err(why) = self.keep_typed(id, cx) {
+            self.say_not_closed(id, &why, window, cx);
             return;
         }
-        let tab = unsaved.remove(0);
-        self.show_query_for_prompt(&tab, window, cx);
-        self.unsaved_prompt(
-            tab,
-            window,
-            cx,
-            Box::new(move |this, go_on, window, cx| {
-                if go_on {
-                    this.disconnect_after_unsaved(id, unsaved, forget, window, cx);
-                }
-            }),
-        );
-    }
-
-    /// The tab a prompt is about, in front while it asks.
-    fn show_query_for_prompt(&mut self, tab: &Entity<QueryTab>, window: &mut Window, cx: &mut Context<Self>) {
-        self.conns.show_query(tab);
-        self.focus_front(window, cx);
-        cx.notify();
-    }
-
-    fn disconnect_rolling_back(&mut self, id: Uuid, forget: bool, window: &mut Window, cx: &mut Context<Self>) {
+        // What an agent waits for here is answered first: the user took the
+        // connection away, and everything after says so.
+        self.answer_agent_waits(id, Gone::Closed, window, cx);
         let keys = connection::sessions_with_transaction(id, cx);
         if keys.is_empty() {
             // Nothing to roll back: close now, inside this update (the
             // callback path below would update the Workspace re-entrantly).
-            self.close_connection(id, forget, window, cx);
+            self.close_connection(id, window, cx);
             return;
         }
         // Running statements stop first: a rollback waits for the
@@ -248,7 +301,7 @@ impl Workspace {
             // inside this Workspace update: close once it has ended. A
             // failed rollback never gets here, so its tabs stay open.
             window.defer(cx, move |window, cx| {
-                _ = this.update(cx, |this, cx| this.close_connection(id, forget, window, cx));
+                _ = this.update(cx, |this, cx| this.close_connection(id, window, cx));
             });
         });
     }

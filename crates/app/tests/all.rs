@@ -24,6 +24,7 @@ mod agent_tables;
 mod batch_c;
 mod clear_history;
 mod cli;
+mod close_connection;
 mod connections;
 mod dialog_focus;
 mod frequently_opened;

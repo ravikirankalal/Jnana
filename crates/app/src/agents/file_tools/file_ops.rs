@@ -65,6 +65,7 @@ pub(super) async fn delete_file(client: ClientId, args: &Value, t: &Target, cx: 
     if let Some(c) = connection {
         cx.update(|cx| crate::agents::check_hold(client, c, cx))?;
     }
+    let asked_at = Instant::now();
     let (tx, rx) = futures::channel::oneshot::channel::<jnana_query::DeleteAnswer>();
     let asked = cx
         .update_window(t.window, |_, window, cx| {
@@ -104,6 +105,11 @@ pub(super) async fn delete_file(client: ClientId, args: &Value, t: &Target, cx: 
             sleep(cx, Duration::from_millis(50)).await;
         }
     };
+    // The connection went while the card waited: the user never answered it.
+    if let Some(gone) = connection.and_then(|c| cx.update(|cx| crate::agents::closing::gone_since(c, asked_at, cx))) {
+        finish(&file, ix, Some(format!("not run: {}", gone.why())), cx);
+        return Ok(json!({ "step": step, "status": "not_run", "path": shown, "message": format!("The file was not deleted: {}.", gone.why()) }));
+    }
     let status = answer.status();
     // The page says it in words ("No answer", not "No_answer"); the agent
     // gets the status. Lower case: the page matches "declined".

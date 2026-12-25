@@ -1,18 +1,33 @@
-//! The start view (phase 11b, boards `ConnStart*`): with no connection tab
-//! open the window shows saved and found connections and the places column;
-//! connections a scan finds land in the list as they arrive. Its own test
-//! binary, because it adds and deletes saved profiles the other suites share.
+//! The start view (board `start-view`): with no connection tab open the
+//! window shows every connection, one lit; connections a scan finds land in
+//! the list as they arrive; the palette's "New connection…" shows the same
+//! page over open tabs. Its own test binary, because it adds and deletes
+//! saved profiles the other suites share.
 
 mod common;
 
+use std::time::{Duration, SystemTime};
+
 use common::*;
-use gpui_kit::{ElementId, TestAppContext};
-use jnana_connections::Discovery;
+use gpui_kit::component::WindowExt as _;
+use gpui_kit::test::{ClickOptions, TestWindowExt as _};
+use gpui_kit::{ClipboardItem, ElementId, Focusable as _, TestAppContext};
+use jnana_connections::{ConnectionRegistry, Discovery, ProfileStore};
+use jnana_db::found::reach::Reach;
 use jnana_db::found::{Candidate, ScanEvent, SignIn, SourceRef};
 use jnana_db::{ConnectionProfile, Engine};
+use uuid::Uuid;
 
-fn row(id: uuid::Uuid) -> ElementId {
-    ElementId::Name(format!("start-row-{id}").into())
+fn id(text: String) -> ElementId {
+    ElementId::Name(text.into())
+}
+
+fn row(of: Uuid) -> ElementId {
+    id(format!("start-row-{of}"))
+}
+
+fn part(of: Uuid, name: &str) -> ElementId {
+    id(format!("start-row-{of}-{name}"))
 }
 
 fn found(name: &str, port: u16) -> Candidate {
@@ -32,22 +47,80 @@ fn found(name: &str, port: u16) -> Candidate {
     }
 }
 
+/// Saves a connection of this test's own.
+fn save(cx: &mut TestAppContext, name: &str, port: u16) -> Uuid {
+    let mut p = ConnectionProfile::new(Engine::Postgres);
+    p.name = name.into();
+    p.host = "127.0.0.1".into();
+    p.port = port;
+    p.user = "jnana".into();
+    p.database = name.into();
+    let id = p.id;
+    cx.update(|cx| ProfileStore::global(cx).update(cx, |s, cx| s.save(p, cx)));
+    cx.run_until_parked();
+    id
+}
+
+fn forget(cx: &mut TestAppContext, ids: &[Uuid]) {
+    for id in ids {
+        cx.update(|cx| ProfileStore::global(cx).update(cx, |s, cx| s.delete(*id, cx)));
+    }
+    cx.run_until_parked();
+}
+
+/// The fixture's server doesn't answer: this makes its connection a live one.
+fn connected(cx: &mut TestAppContext, of: Uuid) {
+    cx.update(|cx| ConnectionRegistry::global(cx).update(cx, |r, cx| r.simulate_session(of, cx)));
+    cx.run_until_parked();
+}
+
+/// The rows that carry ⋯: there is only ever one lit row.
+fn lit(ui: &Ui, cx: &mut TestAppContext) -> Vec<Uuid> {
+    let all: Vec<Uuid> = cx.update(|cx| ProfileStore::global(cx).read(cx).profiles().iter().map(|p| p.id).collect());
+    ui.look(cx, |w, _| all.iter().copied().filter(|id| shown(w, part(*id, "more"))).collect())
+}
+
+fn top(ui: &Ui, cx: &mut TestAppContext, of: Uuid) -> gpui_kit::Pixels {
+    ui.look(cx, |w, _| w.find(row(of)).bounds().top())
+}
+
+/// "New connection…" picked in the palette, through its keys.
+fn pick_new_connection(ui: &Ui, cx: &mut TestAppContext) {
+    ui.press(cx, "secondary-k");
+    ui.type_text(cx, ">");
+    ui.type_text(cx, "new connection");
+    ui.press(cx, "enter");
+    ui.look(cx, |w, _| {
+        assert!(!shown(w, "command"), "the palette closed");
+        assert!(shown(w, "start-view"), "the first page");
+        assert!(shown(w, "connections-page-name"), "with the Connections panel beside it");
+    });
+}
+
+fn covered(ui: &Ui, cx: &mut TestAppContext) -> bool {
+    ui.workspace.read_with(cx, |ws, _| ws.start_page_open())
+}
+
 #[gpui_kit::test]
-fn without_an_open_tab_the_start_view_shows_and_found_connections_land_in_it(cx: &mut TestAppContext) {
+fn without_an_open_tab_the_start_view_shows_and_found_connections_land_under_the_rest(cx: &mut TestAppContext) {
     let ui = boot(cx);
     let saved = profile().id;
+    let other = save(cx, "arrivals-other", 5481);
     ui.disconnect(cx, saved);
     ui.look(cx, |w, _| {
         assert!(shown(w, "start-view"), "no tab open: the start view");
-        assert!(shown(w, row(saved)), "the saved connection is listed");
-        assert!(shown(w, "start-places"));
+        assert!(shown(w, row(saved)) && shown(w, row(other)), "the saved connections are listed");
+        assert!(shown(w, "start-scan-line"));
         assert!(!shown(w, "status-scan"), "no scan running");
     });
+    ui.click(cx, "start-find");
+    ui.press(cx, "down");
+    let selected = lit(&ui, cx);
+    assert_eq!(selected.len(), 1);
+    let at = top(&ui, cx, selected[0]);
 
-    // A scan starts; a connection arrives: it is in the store and the list
-    // at once, tinted "just found" while its sign-in is tried.
     let candidate = found("reports", 5433);
-    let id = candidate.profile.id;
+    let new = candidate.profile.id;
     cx.update(|cx| {
         Discovery::global(cx).update(cx, |d, cx| {
             d.hold_sign_ins(true);
@@ -58,46 +131,144 @@ fn without_an_open_tab_the_start_view_shows_and_found_connections_land_in_it(cx:
     });
     cx.run_until_parked();
     cx.update(|cx| {
-        let store = jnana_connections::ProfileStore::global(cx);
-        let p = store.read(cx).profile(id).cloned().expect("saved to the store at once");
+        let p = ProfileStore::global(cx).read(cx).profile(new).cloned().expect("saved to the store at once");
         assert_eq!(p.origin.as_ref().map(|o| o.key.as_str()), Some(candidate.key.as_str()));
         let d = Discovery::global(cx);
-        assert!(d.read(cx).is_fresh(id));
-        assert_eq!(d.read(cx).sign_in(id), SignIn::Trying);
+        assert!(d.read(cx).is_fresh(new));
+        assert_eq!(d.read(cx).sign_in(new), SignIn::Trying);
     });
     ui.look(cx, |w, _| {
-        assert!(shown(w, row(id)), "the found connection is in the list");
-        // No Found/Saved split (phase 11f): just connections.
-        assert!(!shown(w, "start-group-found") && !shown(w, "start-group-saved"));
+        assert!(shown(w, part(new, "trying")) && !shown(w, part(new, "go")), "signing in: no button yet");
+        assert!(shown(w, "start-stop"), "the scan's line has Stop");
     });
+    assert_eq!(lit(&ui, cx), selected, "the selected row stays selected");
+    assert_eq!(top(&ui, cx, selected[0]), at, "and does not move");
+    let under = top(&ui, cx, new);
+    assert!(under > top(&ui, cx, saved) && under > top(&ui, cx, other), "it lands under the others");
 
     // The same key again merges, never duplicates.
     cx.update(|cx| Discovery::global(cx).update(cx, |d, cx| d.apply(ScanEvent::Found(candidate.clone()), cx)));
     cx.update(|cx| {
-        let n = jnana_connections::ProfileStore::global(cx).read(cx).profiles().iter().filter(|p| p.origin.is_some()).count();
+        let n = ProfileStore::global(cx).read(cx).profiles().iter().filter(|p| p.origin.is_some()).count();
         assert_eq!(n, 1);
     });
-
-    // The sign-in try ends: settled, and remembered on the profile.
     cx.update(|cx| {
-        Discovery::global(cx).update(cx, |d, cx| {
-            d.signed_in(id, SignIn::Ok { user: "jnana".into(), server: "PostgreSQL 16.4".into() }, cx)
-        })
+        Discovery::global(cx).update(cx, |d, cx| d.signed_in(new, SignIn::Ok { user: "jnana".into(), server: "PostgreSQL 16.4".into() }, cx))
     });
     cx.update(|cx| {
-        assert!(!Discovery::global(cx).read(cx).is_fresh(id));
-        let p = jnana_connections::ProfileStore::global(cx).read(cx).profile(id).cloned().expect("still saved");
+        assert!(!Discovery::global(cx).read(cx).is_fresh(new));
+        let p = ProfileStore::global(cx).read(cx).profile(new).cloned().expect("still saved");
         assert!(p.origin.and_then(|o| o.last_sign_in).is_some());
     });
 
     // Forget deletes it; the same key found again is skipped.
-    cx.update(|cx| Discovery::global(cx).update(cx, |d, cx| d.forget(id, cx)));
+    cx.update(|cx| Discovery::global(cx).update(cx, |d, cx| d.forget(new, cx)));
     cx.update(|cx| Discovery::global(cx).update(cx, |d, cx| d.apply(ScanEvent::Found(found("reports", 5433)), cx)));
     cx.update(|cx| {
-        let any = jnana_connections::ProfileStore::global(cx).read(cx).profiles().iter().any(|p| p.origin.is_some());
+        let any = ProfileStore::global(cx).read(cx).profiles().iter().any(|p| p.origin.is_some());
         assert!(!any, "a forgotten key stays forgotten");
         Discovery::global(cx).update(cx, |d, cx| d.apply(ScanEvent::Finished, cx));
     });
+    forget(cx, &[other]);
+}
+
+#[gpui_kit::test]
+fn one_row_is_lit_and_no_row_changes_its_height(cx: &mut TestAppContext) {
+    let ui = boot(cx);
+    let saved = profile().id;
+    let other = save(cx, "height-other", 5482);
+    ui.disconnect(cx, saved);
+    let height = |ui: &Ui, cx: &mut TestAppContext, of: Uuid| ui.look(cx, |w, _| w.find(row(of)).bounds().size.height);
+    let before = (height(&ui, cx, saved), height(&ui, cx, other));
+    assert_eq!(before.0, before.1, "rows are one height");
+    let first = lit(&ui, cx);
+    assert_eq!(first.len(), 1);
+    ui.click(cx, "start-find");
+    ui.press(cx, "down");
+    assert_ne!(lit(&ui, cx), first, "the arrows move the lit row from the find field");
+    assert_eq!((height(&ui, cx, saved), height(&ui, cx, other)), before, "selection opens nothing");
+    ui.look(cx, |w, _| {
+        let target = gpui_kit::px(23.5);
+        for of in [saved, other] {
+            assert!(w.find(part(of, "go")).bounds().size.height >= target, "a 24 px target");
+        }
+        assert_eq!(w.find(part(saved, "database")).label(), Some("PostgreSQL"), "the mark is named for its database");
+    });
+    forget(cx, &[other]);
+}
+
+#[gpui_kit::test]
+fn used_last_first_trouble_last_and_each_trouble_has_its_button(cx: &mut TestAppContext) {
+    let ui = boot(cx);
+    let saved = profile().id;
+    let used = save(cx, "order-used", 5483);
+    let away = save(cx, "order-away", 5484);
+    let locked = save(cx, "order-locked", 5485);
+    let refused = save(cx, "order-refused", 5486);
+    cx.update(|cx| ProfileStore::global(cx).update(cx, |s, cx| s.touch(used, cx)));
+    cx.update(|cx| {
+        Discovery::global(cx).update(cx, |d, cx| {
+            d.note_reach(away, Reach::NotAnswering { at: SystemTime::now(), detail: "Connection refused".into() }, cx);
+            d.signed_in(locked, SignIn::NoPassword, cx);
+            d.signed_in(refused, SignIn::Refused { message: "no".into(), server: None }, cx);
+        })
+    });
+    ui.disconnect(cx, saved);
+    assert!(top(&ui, cx, used) < top(&ui, cx, away), "trouble comes last");
+    assert!(top(&ui, cx, used) < top(&ui, cx, locked) && top(&ui, cx, saved) < top(&ui, cx, refused));
+    ui.look(cx, |w, _| {
+        assert_eq!(w.find(part(away, "go")).label(), Some("order-away: Check again"));
+        assert_eq!(w.find(part(locked, "go")).label(), Some("order-locked: Enter password…"));
+        assert_eq!(w.find(part(refused, "go")).label(), Some("order-refused: Edit…"));
+        assert_eq!(w.find(part(used, "go")).label(), Some("order-used: Connect"));
+        assert_eq!(w.find(part(away, "summary")).value(), Some("Nothing answers on 127.0.0.1:5484. The server is probably stopped."));
+        assert_eq!(w.find(part(locked, "summary")).value(), Some("127.0.0.1:5485 needs a password"));
+    });
+
+    // The menu of the row that doesn't answer: Delete last.
+    ui.click(cx, row(away));
+    ui.click(cx, part(away, "more"));
+    ui.look(cx, |w, _| {
+        let tops: Vec<_> = ["start-menu-edit", "start-menu-copy", "start-menu-duplicate", "start-menu-move", "start-menu-anyway", "start-menu-delete"]
+            .iter()
+            .map(|item| w.find(*item).bounds().top())
+            .collect();
+        assert!(tops.windows(2).all(|two| two[0] < two[1]), "in this order: {tops:?}");
+        assert!(!shown(w, "start-menu-password"));
+    });
+    forget(cx, &[used, away, locked, refused]);
+}
+
+#[gpui_kit::test]
+fn finding_pasting_and_enter_work_from_the_field(cx: &mut TestAppContext) {
+    let ui = boot(cx);
+    let saved = profile().id;
+    let other = save(cx, "findable-zebra", 5487);
+    ui.disconnect(cx, saved);
+    ui.click(cx, "start-find");
+    ui.type_text(cx, "zebra");
+    ui.look(cx, |w, _| assert!(shown(w, row(other)) && !shown(w, row(saved))));
+    ui.press(cx, "escape");
+    ui.look(cx, |w, _| assert!(shown(w, row(saved)), "Esc empties the field"));
+    // A real paste: typed text would open the form at its first readable part.
+    cx.write_to_clipboard(ClipboardItem::new_string("postgres://jnana@db.example.com:5432/pasted".into()));
+    ui.press(cx, "secondary-v");
+    ui.look(cx, |w, _| assert!(shown(w, "address-input"), "a pasted string opens the form"));
+    ui.press(cx, "escape");
+    forget(cx, &[other]);
+}
+
+/// Closing the last tab leaves the keys in the page's find field, not on the
+/// bare window: what is typed next, and its Enter, reach it without a click.
+#[gpui_kit::test]
+fn an_address_typed_without_a_click_opens_the_form(cx: &mut TestAppContext) {
+    let ui = boot(cx);
+    ui.disconnect(cx, profile().id);
+    ui.look(cx, |_, _| {});
+    ui.type_text(cx, "postgres://app@127.0.0.1:1/typed");
+    ui.press(cx, "enter");
+    assert!(ui.workspace.read_with(cx, |ws, _| ws.front_connection()).is_none(), "the lit row is not connected");
+    ui.look(cx, |w, cx| assert!(w.has_active_dialog(cx), "the form"));
 }
 
 #[gpui_kit::test]
@@ -123,6 +294,106 @@ fn new_connection_opens_the_palette_at_connections(cx: &mut TestAppContext) {
     let ui = boot(cx);
     ui.press(cx, "secondary-n");
     ui.look(cx, |w, _| assert!(shown(w, "command"), "⌘N opens the palette (at Connections)"));
+}
+
+#[gpui_kit::test]
+fn the_palettes_new_connection_covers_open_tabs_and_esc_goes_back(cx: &mut TestAppContext) {
+    let ui = boot(cx);
+    ui.press(cx, "secondary-t");
+    let tab = ui.front(cx);
+    let tabs = ui.tabs(cx).len();
+    connected(cx, profile().id);
+    pick_new_connection(&ui, cx);
+    assert!(covered(&ui, cx));
+    ui.look(cx, |w, _| {
+        assert_eq!(w.find(part(profile().id, "go")).label(), Some(format!("{PROFILE_NAME}: Go to tab").as_str()));
+    });
+
+    // Nothing runs, saves or closes behind the page.
+    ui.press(cx, "secondary-enter");
+    let ws = ui.workspace.clone();
+    ui.act(cx, move |window, cx| ws.update(cx, |ws, cx| ws.run_command(jnana::ShellCommand::RunStatement, window, cx)));
+    assert!(ui.run_requests(cx, &tab).is_empty());
+    assert!(covered(&ui, cx));
+    ui.press(cx, "secondary-w");
+    assert!(!covered(&ui, cx), "⌘W closes the page");
+    assert_eq!(ui.tabs(cx).len(), tabs, "and no tab");
+
+    pick_new_connection(&ui, cx);
+    ui.press(cx, "escape");
+    assert!(!covered(&ui, cx));
+    assert_eq!(ui.front(cx), tab);
+    ui.look(cx, |w, cx| {
+        assert!(!shown(w, "start-view"));
+        assert!(tab.focus_handle(cx).contains_focused(w, cx), "the keyboard is where it was");
+    });
+}
+
+#[gpui_kit::test]
+fn from_no_connection_the_palette_shows_the_page_and_its_connect_leaves_it(cx: &mut TestAppContext) {
+    let ui = boot(cx);
+    let saved = profile().id;
+    ui.disconnect(cx, saved);
+    pick_new_connection(&ui, cx);
+    // Its server doesn't answer (port 1), so its button may be Check again:
+    // a double click connects whatever the button says.
+    let twice = row(saved);
+    ui.act(cx, move |window, cx| window.click_with_options(twice, ClickOptions::new().with_count(2), cx));
+    ui.look(cx, |w, _| assert!(!shown(w, "start-view")));
+    assert_eq!(ui.workspace.read_with(cx, |ws, _| ws.front_connection()), Some(saved));
+
+    // From a tab: Go to tab leaves it too.
+    connected(cx, saved);
+    pick_new_connection(&ui, cx);
+    ui.click(cx, part(saved, "go"));
+    assert!(!covered(&ui, cx));
+}
+
+#[gpui_kit::test]
+fn an_agents_step_brings_its_tab_forward_but_never_while_the_user_types(cx: &mut TestAppContext) {
+    let ui = boot(cx);
+    let open_agent = |cx: &mut TestAppContext| {
+        let ws = ui.workspace.clone();
+        ui.act(cx, move |window, cx| {
+            ws.update(cx, |ws, cx| {
+                ws.open_agent_terminal_for_test(profile().id, "Claude Code", true, window, cx);
+            })
+        });
+    };
+    pick_new_connection(&ui, cx);
+    ui.type_text(cx, "sho");
+    open_agent(cx);
+    assert!(covered(&ui, cx), "typing: the page stays");
+    cx.executor().advance_clock(Duration::from_secs(6));
+    open_agent(cx);
+    assert!(!covered(&ui, cx), "its tab comes forward");
+}
+
+#[gpui_kit::test]
+fn a_typed_connection_name_connects_and_only_new_connection_leads_to_the_page(cx: &mut TestAppContext) {
+    let ui = boot(cx);
+    let saved = profile().id;
+    // A name that "New connection…" matches too.
+    let east = save(cx, "New connection east", 5488);
+    ui.disconnect(cx, saved);
+    for open in ["secondary-k", "secondary-n"] {
+        ui.press(cx, open);
+        ui.type_text(cx, "new connection");
+        ui.press(cx, "enter");
+        assert_eq!(ui.workspace.read_with(cx, |ws, _| ws.front_connection()), Some(east), "{open}: ↵ connects it");
+        assert!(!covered(&ui, cx));
+        ui.look(cx, |w, _| assert!(!shown(w, "start-view"), "no page in between"));
+        ui.disconnect(cx, east);
+    }
+    // Nothing but New connection… matches: ↵ leads to the page.
+    ui.press(cx, "secondary-n");
+    ui.type_text(cx, "qqqqqq");
+    ui.press(cx, "enter");
+    ui.look(cx, |w, _| {
+        assert!(!shown(w, "command") && shown(w, "start-view"));
+        assert!(!shown(w, "address-input"), "the page, not the form");
+    });
+    forget(cx, &[east]);
 }
 
 #[gpui_kit::test]
@@ -152,36 +423,5 @@ fn where_jnana_looks_lists_every_place_with_its_two_switches(cx: &mut TestAppCon
         assert!(shown(w, "where-shell-history"));
         assert!(shown(w, "where-project-folders"));
         assert!(shown(w, "where-dbeaver"));
-    });
-}
-
-#[gpui_kit::test]
-fn the_start_view_lists_connections_by_group_and_folds_them(cx: &mut TestAppContext) {
-    let ui = boot(cx);
-    let saved = profile().id;
-    ui.disconnect(cx, saved);
-    let mut other = ConnectionProfile::new(Engine::Postgres);
-    other.name = "billing".into();
-    other.host = "127.0.0.1".into();
-    other.port = 5499;
-    let other_id = other.id;
-    cx.update(|cx| {
-        jnana_connections::ProfileStore::global(cx).update(cx, |s, cx| {
-            s.save(other, cx);
-            s.set_group(other_id, Some("Billing".into()), cx);
-        })
-    });
-    ui.look(cx, |w, _| {
-        assert!(shown(w, "start-group-Billing"), "a group heads its connections");
-        assert!(shown(w, "start-group-none"), "the rest under No group");
-        assert!(shown(w, row(other_id)));
-    });
-    cx.update(|cx| jnana_connections::ProfileStore::global(cx).update(cx, |s, cx| s.set_folded("Billing", true, cx)));
-    ui.look(cx, |w, _| assert!(!shown(w, row(other_id)), "a folded group hides its rows"));
-    cx.update(|cx| {
-        jnana_connections::ProfileStore::global(cx).update(cx, |s, cx| {
-            s.set_folded("Billing", false, cx);
-            s.delete_group("Billing", true, cx);
-        })
     });
 }

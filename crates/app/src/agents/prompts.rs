@@ -188,6 +188,12 @@ pub(super) async fn wait_for_confirm(tab: &Entity<TerminalTab>, args: &Value, mu
     }
     let unanswered = cx.update(|cx| tab.read(cx).confirming());
     unregister(tab.entity_id(), cx);
+    if let Some(gone) = cx.update(|cx| super::closing::gone_since(connection, begun, cx)) {
+        out["status"] = json!("not_run");
+        out["message"] = json!(format!("The statement did not run: {}. It won't run later.", gone.why()));
+        out["not_run"] = json!([waiting]);
+        return out;
+    }
     // Run anyway: its statement runs on in the same block.
     while !unanswered && cx.update(|cx| tab.read(cx).is_running()) {
         sleep(cx, POLL).await;

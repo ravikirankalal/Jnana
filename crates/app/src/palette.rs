@@ -158,8 +158,12 @@ fn open_now(workspace: WeakEntity<Workspace>, scope: Scope, open: OpenTabs, for_
     let agent_activity = workspace.upgrade().is_some_and(|ws| ws.read(cx).agent_activity_available(cx));
     // Phase 22: Open as query only while a table tab is in front.
     let table_tab = front_table_tab(&workspace, cx);
-    let commands =
+    let mut commands =
         commands::all(front_name.as_deref(), dock, dark, terminal.as_ref(), dbeaver_unread(cx), agent_activity, table_tab);
+    // Only while the status bar offers it.
+    if let Some(name) = workspace.upgrade().and_then(|ws| ws.read(cx).closed_connection_name(cx)) {
+        commands.insert(0, commands::reopen_connection(&name));
+    }
     let view = cx.new(|cx| {
         let mut view = PaletteView::new(workspace, open, commands, scope, window, cx);
         view.set_for_terminal(for_terminal);

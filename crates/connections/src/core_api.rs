@@ -50,32 +50,34 @@ pub fn expand(text: &str) -> PathBuf {
     }
 }
 
-/// The checklist rows to show before anything is reported: the first host
-/// reached, TLS, sign in, open. Tunnel hops are added as they report.
+/// The steps to show before anything is reported: the first host reached,
+/// every SSH step when there is a tunnel, TLS, sign in, open.
 pub fn stages(profile: &ConnectionProfile) -> Vec<Stage> {
-    let (host, port) = match (&profile.ssh, &profile.engine_settings.oracle.connect_by) {
-        (Some(ssh), _) => {
-            let first = ssh.hops().into_iter().next();
-            first.map(|h| (h.host, h.port)).unwrap_or((ssh.host.clone(), ssh.port))
-        }
-        (None, OracleConnectBy::Tns(alias)) if profile.engine == Engine::Oracle => {
-            match jnana_db::tns::find(alias, None) {
-                Some(a) => (a.host, a.port),
-                None => (alias.clone(), profile.port),
+    // Where the database is: a TNS alias stands for its host and port, and
+    // for the service or SID the core will name.
+    let (mut host, mut port, mut target) = (profile.host.clone(), profile.port, profile.database.clone());
+    if let (Engine::Oracle, OracleConnectBy::Tns(alias)) = (profile.engine, &profile.engine_settings.oracle.connect_by) {
+        match jnana_db::tns::find(alias, None) {
+            Some(a) => {
+                host = a.host;
+                port = a.port;
+                target = a.service.or(a.sid).unwrap_or(target);
             }
+            None => (host, target) = (alias.clone(), alias.clone()),
         }
-        _ => (profile.host.clone(), profile.port),
+    }
+    let mut steps = match &profile.ssh {
+        Some(ssh) => {
+            let (first_host, first_port) =
+                ssh.hops().into_iter().next().map(|h| (h.host, h.port)).unwrap_or((ssh.host.clone(), ssh.port));
+            let mut steps = vec![Stage::Reach { host: first_host, port: first_port }];
+            steps.extend(Stage::tunnel_steps(ssh, &host, port));
+            steps
+        }
+        None => vec![Stage::Reach { host, port }],
     };
-    let target = match (&profile.engine, &profile.engine_settings.oracle.connect_by) {
-        (Engine::Oracle, OracleConnectBy::Tns(alias)) => alias.clone(),
-        _ => profile.database.clone(),
-    };
-    vec![
-        Stage::Reach { host, port },
-        Stage::Tls,
-        Stage::SignIn { user: profile.user.clone() },
-        Stage::Open { target },
-    ]
+    steps.extend([Stage::Tls, Stage::SignIn { user: profile.user.clone() }, Stage::Open { target }]);
+    steps
 }
 
 /// A database or schema to pick, with a short size or count ("31 MB", "5 tables").

@@ -94,6 +94,9 @@ impl Workspace {
             ConnectionRegistry::global(cx).update(cx, |c, cx| c.disconnect(id, cx));
         };
         if !has_open_transaction(id, cx) {
+            // An agent's questions there are answered first: none outlives
+            // the session.
+            self.answer_agent_waits(id, crate::agents::closing::Gone::Ended, window, cx);
             go(cx);
             return;
         }

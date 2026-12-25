@@ -38,6 +38,7 @@ mod approval;
 mod attention;
 pub mod bridge;
 mod check_tools;
+pub(crate) mod closing;
 pub(crate) mod asks;
 mod catalog_tools;
 pub mod code;

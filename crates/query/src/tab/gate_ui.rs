@@ -249,6 +249,14 @@ impl QueryTab {
         cx.notify();
     }
 
+    /// The tab's connection goes: a confirmation that waits is declined,
+    /// nothing of it sent.
+    pub fn withdraw_confirmation(&mut self, cx: &mut Context<Self>) {
+        if self.confirming.is_some() {
+            self.decline_confirmation(cx);
+        }
+    }
+
     /// Cancel (or Esc) on the confirmation: nothing of the run was sent.
     /// A file run that stopped at it says what wasn't run.
     pub(super) fn decline_confirmation(&mut self, cx: &mut Context<Self>) {

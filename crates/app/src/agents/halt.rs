@@ -24,6 +24,7 @@ pub(super) struct Ticket {
     file: Option<Entity<QueryTab>>,
     /// The file's connection, when the client held it as the call began.
     held: Option<uuid::Uuid>,
+    began: std::time::Instant,
 }
 
 /// A ticket for a call of `client` with `args` that sends from, or asks
@@ -31,7 +32,7 @@ pub(super) struct Ticket {
 pub(super) fn ticket(client: ClientId, args: &Value, terminals: &[Entity<TerminalTab>], file: Option<&Entity<QueryTab>>, cx: &App) -> Ticket {
     let run = args.get("_code_step").and_then(|c| c.get("run")).and_then(Value::as_str).and_then(CodeRunId::parse);
     let held = file.and_then(|f| f.read(cx).connection(cx)).filter(|c| holds(client, *c, cx));
-    Ticket { client, terminals: terminals.iter().map(|t| (t.clone(), t.read(cx).agent_halts())).collect(), run, file: file.cloned(), held }
+    Ticket { client, terminals: terminals.iter().map(|t| (t.clone(), t.read(cx).agent_halts())).collect(), run, file: file.cloned(), held, began: std::time::Instant::now() }
 }
 
 fn holds(client: ClientId, connection: uuid::Uuid, cx: &App) -> bool {
@@ -49,6 +50,17 @@ impl Ticket {
         }
         if Hub::try_global(cx).is_some_and(|h| h.read(cx).client_name(self.client).is_none()) {
             return Some("its agent disconnected");
+        }
+        // Before the hold and the tab, which go with it: the plain cause.
+        let connections = self
+            .terminals
+            .iter()
+            .map(|(tab, _)| tab.read(cx).connection())
+            .chain(self.file.iter().filter_map(|f| f.read(cx).connection(cx)));
+        for connection in connections {
+            if let Some(gone) = super::closing::gone_since(connection, self.began, cx) {
+                return Some(gone.why());
+            }
         }
         if self.held.is_some_and(|c| !holds(self.client, c, cx)) {
             return Some("the user released its connection");
