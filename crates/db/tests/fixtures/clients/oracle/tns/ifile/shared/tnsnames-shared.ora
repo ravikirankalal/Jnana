@@ -1,0 +1,7 @@
+WAREHOUSE, WAREHOUSE.WORLD =
+  (DESCRIPTION =
+    (ADDRESS_LIST =
+      (ADDRESS = (PROTOCOL = TCP)(HOST = ora-dw.example.com)(PORT = 1521))
+    )
+    (CONNECT_DATA = (SID = DW))
+  )

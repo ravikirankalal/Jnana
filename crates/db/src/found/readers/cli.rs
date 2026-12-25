@@ -48,8 +48,14 @@ pub(crate) fn pgpass_path(home: &Path) -> PathBuf {
     if cfg!(windows) { home.join("AppData/Roaming/postgresql/pgpass.conf") } else { home.join(".pgpass") }
 }
 
+/// pgcli uses `~/.config` on macOS too (its `config_location`); Windows has
+/// its own folder.
+fn pgcli_path(home: &Path) -> PathBuf {
+    home.join(if cfg!(windows) { "AppData/Local/dbcli/pgcli/config" } else { ".config/pgcli/config" })
+}
+
 pub(crate) fn pg_paths(home: &Path) -> Vec<PathBuf> {
-    vec![pgpass_path(home), home.join(".pg_service.conf"), config_dir(home).join("pgcli/config")]
+    vec![pgpass_path(home), home.join(".pg_service.conf"), pgcli_path(home)]
 }
 
 pub(crate) fn pg(home: &Path) -> Read {
@@ -186,7 +192,8 @@ fn alias_dsn(text: &str, place: &'static str, label: &str) -> Vec<Hit> {
 // ---------------------------------------------------------------------------
 
 pub(crate) fn mysql_paths(home: &Path) -> Vec<PathBuf> {
-    vec![home.join(".my.cnf"), home.join(".mylogin.cnf"), home.join(".myclirc"), config_dir(home).join("mycli/myclirc")]
+    // mycli's XDG file is under `~/.config` on macOS too.
+    vec![home.join(".my.cnf"), home.join(".mylogin.cnf"), home.join(".myclirc"), home.join(".config/mycli/myclirc")]
 }
 
 pub(crate) fn mysql(home: &Path) -> Read {
@@ -415,9 +422,12 @@ pub(crate) fn tns_hit(home: &Path, a: &crate::tns::TnsAlias) -> Hit {
     h
 }
 
-/// SQLcl's saved connections (`conn -save`): `dbtools.properties` in
-/// `~/.dbtools/connections/<id>`. Best effort: the keys differ by version.
-/// The password stays in the connection's wallet.
+/// SQLcl's saved connections (`conn -save`, `connmgr import`, and the Oracle
+/// extension for VS Code): `dbtools.properties` in
+/// `~/.dbtools/connections/<id>`, with either a `connectionString` or (type
+/// `ORACLE_BASIC`) `host`, `port` and `serviceName` or `sid`; a SYSDBA role
+/// is in `ojdbc.properties` beside it. The password stays in the
+/// connection's wallet.
 pub(crate) fn sqlcl_parse(dir: &Path, text: &str) -> Vec<Hit> {
     let mut kv = Vec::new();
     for line in text.lines() {
@@ -430,23 +440,46 @@ pub(crate) fn sqlcl_parse(dir: &Path, text: &str) -> Vec<Hit> {
         }
     }
     let val = |keys: &[&str]| kv.iter().find(|(k, v)| keys.contains(&k.as_str()) && !v.is_empty()).map(|(_, v)| v.clone());
-    let Some(url) = val(&["url", "customurl", "connectionurl", "connectionstring", "connectstring"]) else { return Vec::new() };
-    // `connectionString` is a URL, an EZConnect `host:port/service`, a
-    // descriptor, or (as SQLcl writes for `conn -save` with an alias) a bare
-    // TNS alias such as `SALES.EXAMPLE.COM`.
-    let alias = !url.contains(':') && !url.contains('/') && !url.contains('(') && !url.contains('@');
-    let mut p = if alias {
-        let mut p = ConnectionProfile::new(Engine::Oracle);
-        p.engine_settings.oracle.connect_by = OracleConnectBy::Tns(url.clone());
-        p.database.clear();
-        p
-    } else {
-        let url = if url.contains("://") || url.to_ascii_lowercase().starts_with("jdbc:") { url } else { format!("jdbc:oracle:thin:@{url}") };
-        let Some(p) = from_string(&url) else { return Vec::new() };
-        p
+    let url = val(&["url", "customurl", "connectionurl", "connectionstring", "connectstring"]);
+    let mut p = match url {
+        // `connectionString` is a URL, an EZConnect `host:port/service`, a
+        // descriptor, or (as SQLcl writes for an alias) a bare TNS alias such
+        // as `SALES.EXAMPLE.COM`.
+        Some(url) if !url.contains(':') && !url.contains('/') && !url.contains('(') && !url.contains('@') => {
+            let mut p = ConnectionProfile::new(Engine::Oracle);
+            p.engine_settings.oracle.connect_by = OracleConnectBy::Tns(url);
+            p.database.clear();
+            p
+        }
+        Some(url) => {
+            let url = if url.contains("://") || url.to_ascii_lowercase().starts_with("jdbc:") { url } else { format!("jdbc:oracle:thin:@{url}") };
+            let Some(p) = from_string(&url) else { return Vec::new() };
+            p
+        }
+        // `ORACLE_BASIC`: the parts, no connection string.
+        None => {
+            let Some(host) = val(&["host", "hostname"]) else { return Vec::new() };
+            let mut p = ConnectionProfile::new(Engine::Oracle);
+            p.host = host;
+            if let Some(port) = val(&["port"]).and_then(|v| v.parse().ok()) {
+                p.port = port;
+            }
+            if let Some(service) = val(&["servicename"]) {
+                p.database = service;
+            } else if let Some(sid) = val(&["sid"]) {
+                p.database = sid;
+                p.engine_settings.oracle.connect_by = OracleConnectBy::Sid;
+            }
+            p
+        }
     };
-    if let Some(u) = val(&["user", "username", "userName"]) {
+    if let Some(u) = val(&["user", "username"]) {
         p.user = u;
+    }
+    if let Ok(Some(more)) = read_text(&dir.join("ojdbc.properties"))
+        && more.lines().any(|l| l.trim().eq_ignore_ascii_case("internal_logon=sysdba"))
+    {
+        p.engine_settings.oracle.connect_as = crate::OracleConnectAs::Sysdba;
     }
     p.password.clear();
     p.name = val(&["name"]).unwrap_or_else(|| dir.file_name().unwrap_or_default().to_string_lossy().into_owned());

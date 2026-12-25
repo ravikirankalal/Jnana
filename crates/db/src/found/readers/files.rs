@@ -40,18 +40,55 @@ pub(crate) fn shell_history(home: &Path) -> Read {
 
 const CLIENTS: &[&str] = &["psql", "pgcli", "mysql", "mariadb", "mycli", "sqlplus", "sql", "sqlcl", "usql"];
 
+/// The commands of a history file, one each: zsh's `: time:0;` and fish's
+/// `- cmd: ` taken off, and a command typed over several lines joined (zsh
+/// ends each of its lines with `\`; fish keeps one line with `\n` in it).
+fn history_commands(text: &str) -> Vec<String> {
+    let mut out = Vec::new();
+    let mut open = String::new();
+    for raw in text.lines() {
+        let line = match raw.strip_prefix("- cmd: ") {
+            Some(cmd) => fish_unescape(cmd).replace("\\\n", " "),
+            None => raw.strip_prefix(": ").and_then(|r| r.split_once(';')).map_or(raw, |(_, cmd)| cmd).to_string(),
+        };
+        match line.strip_suffix('\\') {
+            Some(head) => {
+                open.push_str(head.trim_end_matches('\\'));
+                open.push(' ');
+            }
+            None => {
+                open.push_str(&line);
+                out.push(std::mem::take(&mut open));
+            }
+        }
+    }
+    out
+}
+
+/// fish writes a backslash as `\\` and a newline as `\n`.
+fn fish_unescape(s: &str) -> String {
+    let mut out = String::with_capacity(s.len());
+    let mut chars = s.chars();
+    while let Some(c) = chars.next() {
+        match c {
+            '\\' => match chars.next() {
+                Some('n') => out.push('\n'),
+                Some(other) => out.push(other),
+                None => out.push('\\'),
+            },
+            c => out.push(c),
+        }
+    }
+    out
+}
+
 /// The connections the database commands of one history opened, one per
 /// database, with how often. Passwords on the command line are dropped.
 pub(crate) fn history_parse(text: &str, shell: &str) -> Vec<Hit> {
     let mut seen: HashMap<String, (ConnectionProfile, usize)> = HashMap::new();
     let mut order = Vec::new();
-    for raw in text.lines() {
-        // zsh extended: ": 1700000000:0;psql …"; fish: "- cmd: psql …".
-        let line = match raw.strip_prefix(": ").and_then(|r| r.split_once(';')) {
-            Some((_, cmd)) => cmd,
-            None => raw.strip_prefix("- cmd: ").unwrap_or(raw),
-        };
-        let Some(p) = history_command(line) else { continue };
+    for line in history_commands(text) {
+        let Some(p) = history_command(&line) else { continue };
         let key = crate::found::key(&p);
         match seen.get_mut(&key) {
             Some((_, n)) => *n += 1,
@@ -146,7 +183,9 @@ pub(crate) fn projects(home: &Path, roots: &[PathBuf]) -> Read {
             } else if name == "database.yml" {
                 hits.extend(database_yml_parse(&text, &label));
             } else {
-                hits.extend(compose_parse(&text, &label));
+                // Compose fills `${VAR}` from the `.env` beside the file.
+                let env = read_text(&dir.join(".env")).ok().flatten().map(|t| env_lines(&t)).unwrap_or_default();
+                hits.extend(compose_parse(&interpolate(&text, &env), &label));
             }
         }
     }
@@ -237,49 +276,129 @@ pub(crate) fn vars_to_hits(place: &'static str, label: &str, vars: &[(usize, Str
     out
 }
 
-/// A Rails `config/database.yml`: one connection per environment section
-/// (`development:`, `production:` …), `<<: *default` merged, ERB values skipped.
-pub(crate) fn database_yml_parse(text: &str, label: &str) -> Vec<Hit> {
-    let mut sections: Vec<(String, Option<String>, Vec<(String, String)>)> = Vec::new(); // name, anchor, keys
-    for line in text.lines() {
-        if line.trim().is_empty() || line.trim_start().starts_with('#') {
-            continue;
-        }
-        let indent = line.len() - line.trim_start().len();
-        let t = line.trim();
-        let Some((k, v)) = t.split_once(':') else { continue };
-        let (k, v) = (k.trim(), v.trim());
-        if indent == 0 {
-            let anchor = v.strip_prefix('&').map(|a| a.trim().to_string());
-            sections.push((k.to_string(), anchor, Vec::new()));
-        } else if let Some(last) = sections.last_mut() {
-            if k == "<<" {
-                last.2.push(("<<".into(), v.trim_start_matches('*').trim().to_string()));
-            } else if !v.contains("<%") {
-                last.2.push((k.to_string(), unquote(v).to_string()));
+/// Compose's `$VAR`, `${VAR}`, `${VAR:-default}` and `${VAR-default}`, with
+/// `vars` from the project's `.env`; `$$` is a `$`. What is not set and has no
+/// default becomes empty, as compose does.
+fn interpolate(text: &str, vars: &[(usize, String, String)]) -> String {
+    let get = |name: &str| vars.iter().rev().find(|(_, k, _)| k == name).map(|(_, _, v)| v.as_str());
+    let is_name = |c: char| c.is_ascii_alphanumeric() || c == '_';
+    let mut out = String::with_capacity(text.len());
+    let mut rest = text;
+    while let Some(i) = rest.find('$') {
+        out.push_str(&rest[..i]);
+        rest = &rest[i + 1..];
+        if let Some(after) = rest.strip_prefix('$') {
+            out.push('$');
+            rest = after;
+        } else if let Some((inner, after)) = rest.strip_prefix('{').and_then(|r| r.split_once('}')) {
+            let end = inner.find(|c| !is_name(c)).unwrap_or(inner.len());
+            let (name, op) = inner.split_at(end);
+            let value = match (op.strip_prefix(":-"), op.strip_prefix('-')) {
+                (Some(d), _) => get(name).filter(|v| !v.is_empty()).unwrap_or(d),
+                (None, Some(d)) => get(name).unwrap_or(d),
+                _ => get(name).unwrap_or(""),
+            };
+            out.push_str(value);
+            rest = after;
+        } else {
+            let end = rest.find(|c| !is_name(c)).unwrap_or(rest.len());
+            if end == 0 {
+                out.push('$');
+            } else {
+                out.push_str(get(&rest[..end]).unwrap_or(""));
+                rest = &rest[end..];
             }
         }
     }
-    let resolve = |kv: &[(String, String)]| -> Vec<(String, String)> {
+    out.push_str(rest);
+    out
+}
+
+/// One mapping of a `database.yml`: an environment (`production:`), or a
+/// database inside one (`primary:` under it).
+struct YmlSection {
+    /// The environment.
+    name: String,
+    /// The database's name inside the environment.
+    sub: Option<String>,
+    anchor: Option<String>,
+    keys: Vec<(String, String)>,
+}
+
+/// A Rails `config/database.yml`: one connection per environment section
+/// (`development:`, `production:` …) or per database inside one (Rails 6 on;
+/// Rails 8's own `cache`, `queue` and `cable` databases are left out),
+/// `<<: *default` merged, ERB values skipped.
+pub(crate) fn database_yml_parse(text: &str, label: &str) -> Vec<Hit> {
+    let lines: Vec<(usize, &str, &str)> = text
+        .lines()
+        .filter(|l| !l.trim().is_empty() && !l.trim_start().starts_with('#'))
+        .filter_map(|l| {
+            let (k, v) = l.trim().split_once(':')?;
+            Some((l.len() - l.trim_start().len(), k.trim(), v.trim()))
+        })
+        .collect();
+    let mut sections: Vec<YmlSection> = Vec::new();
+    // The open environment, its keys' indent, and the open database in it.
+    let (mut env, mut key_indent, mut sub) = (0, None, None);
+    for (i, &(indent, k, v)) in lines.iter().enumerate() {
+        let anchor = v.strip_prefix('&').map(|a| a.trim().to_string());
+        if indent == 0 {
+            env = sections.len();
+            (key_indent, sub) = (None, None);
+            sections.push(YmlSection { name: k.to_string(), sub: None, anchor, keys: Vec::new() });
+            continue;
+        }
+        if sections.is_empty() {
+            continue;
+        }
+        let base = *key_indent.get_or_insert(indent);
+        if indent <= base {
+            sub = None;
+            // A key with deeper lines under it is a mapping of its own.
+            if (v.is_empty() || anchor.is_some()) && k != "<<" && lines.get(i + 1).is_some_and(|n| n.0 > indent) {
+                sub = Some(sections.len());
+                let name = sections[env].name.clone();
+                sections.push(YmlSection { name, sub: Some(k.to_string()), anchor, keys: Vec::new() });
+                continue;
+            }
+        }
+        let keys = &mut sections[sub.unwrap_or(env)].keys;
+        if k == "<<" {
+            keys.push(("<<".into(), v.trim_start_matches('*').trim().to_string()));
+        } else if !v.contains("<%") {
+            keys.push((k.to_string(), unquote(v).to_string()));
+        }
+    }
+    /// The keys with what they merge in, a few levels up.
+    fn resolve(sections: &[YmlSection], keys: &[(String, String)], depth: usize) -> Vec<(String, String)> {
         let mut out = Vec::new();
-        for (k, v) in kv {
-            if k == "<<" {
-                if let Some((_, _, base)) = sections.iter().find(|(_, a, _)| a.as_deref() == Some(v.as_str())) {
-                    out.extend(base.iter().filter(|(k, _)| k != "<<").cloned());
-                }
-            } else {
+        for (k, v) in keys {
+            if k != "<<" {
                 out.push((k.clone(), v.clone()));
+            } else if depth < 4
+                && let Some(base) = sections.iter().find(|s| s.anchor.as_deref() == Some(v.as_str()))
+            {
+                out.extend(resolve(sections, &base.keys, depth + 1));
             }
         }
         out
-    };
+    }
+    let is_database = |s: &YmlSection| resolve(&sections, &s.keys, 0).iter().any(|(k, _)| k == "database" || k == "url");
     let mut out = Vec::new();
-    for (name, anchor, kv) in &sections {
+    for section in &sections {
+        let name = &section.name;
         // A pure anchor ("default: &default") is not an environment.
-        if anchor.is_some() && name == "default" {
+        if section.anchor.is_some() && name == "default" {
             continue;
         }
-        let kv = resolve(kv);
+        match &section.sub {
+            Some(s) if matches!(s.as_str(), "cache" | "queue" | "cable") => continue,
+            // An environment that only holds databases is not one.
+            None if sections.iter().any(|s| s.name == *name && s.sub.is_some() && is_database(s)) => continue,
+            _ => {}
+        }
+        let kv = resolve(&sections, &section.keys, 0);
         let g = |k: &str| kv.iter().rev().find(|(key, _)| key == k).map(|(_, v)| v.clone()).filter(|v| !v.is_empty());
         let mut p = if let Some(url) = g("url").and_then(|u| from_string(&u)) {
             url
@@ -313,7 +432,11 @@ pub(crate) fn database_yml_parse(text: &str, label: &str) -> Vec<Hit> {
             "development" | "test" => Some(Environment::Development),
             _ => None,
         };
-        out.push(hit("projects", label, Some(name.clone()), p));
+        let detail = match section.sub.as_deref() {
+            Some(s) if s != "primary" => format!("{name} ({s})"),
+            _ => name.clone(),
+        };
+        out.push(hit("projects", label, Some(detail), p));
     }
     out
 }

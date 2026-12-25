@@ -1,0 +1,20 @@
+#1798207584
+ls -la
+#1798207584
+psql -h db.example.com -p 5433 -U shop_ro -d shop
+#1798207585
+PGPASSWORD=fixture-pw psql -h db.example.com -p 5433 -U shop_ro -d shop
+#1798207585
+psql "postgresql://me:fixture-pw@localhost:5434/shop_dev?sslmode=require"
+#1798207586
+mysql -h crm-db.example.com -P 3307 -u crm -pfixture-pw crm
+#1798207587
+mysql --host=reports.example.com --user=reader -p reports
+#1798207587
+sqlplus hr/fixture-pw@//ora-hr.example.com:1521/HR
+#1798207588
+sqlplus scott@ORCL
+#1798207588
+psql -h multi.example.com   -U multi -d lines
+#1798207590
+exit

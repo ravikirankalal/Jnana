@@ -1,0 +1,21 @@
+Include ~/.orbstack/ssh/config
+Include config.d/*
+
+Host *
+  AddKeysToAgent yes
+  ServerAliveInterval 60
+  IdentityFile ~/.ssh/id_ed25519
+
+Host jump
+  HostName jump.example.com
+  User ops
+
+Host bastion prod-db
+  HostName bastion.example.com
+  User deploy
+  Port 2222
+  IdentityFile ~/.ssh/prod_ed25519
+  ProxyJump jump
+  LocalForward 15432 db.internal.example.com:5432
+  LocalForward 127.0.0.1:13306 localhost:3306
+  LocalForward 8080 web.internal.example.com:80

@@ -48,7 +48,8 @@ pub(crate) fn ssh(home: &Path) -> Read {
         Err(e) => return Read::note(e),
     };
     let mut text = text;
-    // `Include` once, for files under ~/.ssh (globs are not expanded).
+    // `Include` once; relative paths are under ~/.ssh, and a `*` in the file
+    // name (`config.d/*`) is expanded.
     let includes: Vec<String> = text
         .lines()
         .filter_map(|l| {
@@ -58,19 +59,39 @@ pub(crate) fn ssh(home: &Path) -> Read {
         })
         .collect();
     for inc in includes.iter().flat_map(|v| v.split_whitespace()).take(16) {
-        if inc.contains('*') {
-            continue;
-        }
         let p = if inc.starts_with('~') || inc.starts_with('/') { expand(home, inc) } else { home.join(".ssh").join(inc) };
-        if let Ok(Some(more)) = read_text(&p) {
-            text.push('\n');
-            text.push_str(&more);
+        for p in matching(&p) {
+            if let Ok(Some(more)) = read_text(&p) {
+                text.push('\n');
+                text.push_str(&more);
+            }
         }
     }
     let hits = ssh_config_parse(home, &text);
     let n = hits.len();
     let note = Some(if n == 0 { "No forwards to a database port".to_string() } else { format!("{n} forward{} to a database port", if n == 1 { "" } else { "s" }) });
     Read { hits, found: None, note }
+}
+
+/// The files an `Include` path names, sorted; hidden files are not matched
+/// by `*`, as in OpenSSH.
+fn matching(path: &Path) -> Vec<PathBuf> {
+    let name = path.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_default();
+    let (Some((before, after)), Some(dir)) = (name.split_once('*'), path.parent()) else { return vec![path.to_path_buf()] };
+    let mut out: Vec<PathBuf> = std::fs::read_dir(dir)
+        .into_iter()
+        .flatten()
+        .flatten()
+        .filter(|e| {
+            let n = e.file_name();
+            let n = n.to_string_lossy();
+            !n.starts_with('.') && n.len() >= before.len() + after.len() && n.starts_with(before) && n.ends_with(after)
+        })
+        .map(|e| e.path())
+        .take(32)
+        .collect();
+    out.sort();
+    out
 }
 
 /// The engine a remote port means: its usual ports, and the common
