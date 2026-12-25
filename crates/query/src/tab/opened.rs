@@ -272,10 +272,13 @@ impl QueryTab {
     /// that one.
     fn may_run_again(&self, opened: &Opened) -> bool {
         let source = &opened.rows.source;
+        // The log holds the statement as split off: without the table
+        // query's own end.
+        let bare = |sql: &str| sql.trim().trim_end_matches(';').trim_end().to_string();
         opened.rows.total > opened.rows.kept()
             && self.running.is_none()
             && source.engine.dialect().statement_kind(&source.sql) == crate::StatementKind::Read
-            && self.table.as_ref().is_none_or(|t| t.sql.to_string() == source.sql)
+            && self.table.as_ref().is_none_or(|t| bare(&t.sql) == bare(&source.sql))
     }
 
     /// Run again, under the opened rows: the statement as it was sent, as
