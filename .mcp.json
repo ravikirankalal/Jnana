@@ -3,6 +3,10 @@
     "jnana": {
       "command": "${CLAUDE_PROJECT_DIR}/target/debug/jnana",
       "args": ["--automation-mcp"]
+    },
+    "code-atlas": {
+      "command": "${CLAUDE_PROJECT_DIR}/dev/code-tools/run.sh",
+      "args": ["atlas", "serve"]
     }
   }
 }

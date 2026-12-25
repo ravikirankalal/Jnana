@@ -27,6 +27,7 @@ crates, reviews, integrates, commits and pushes. Code owners write the code.
 | **explorer-owner** | `crates/explorer/**`, `crates/app/src/palette.rs`, `crates/app/src/palette/**` | Sidebar: connection list + schema tree, filter, preview actions |
 | **terminal-owner** | `crates/terminal/**`; for phase 6 also the terminal's hooks in `crates/app/**` (tab kind, ⌃`, palette actions, pool strip entry) | Terminal tab: prompt, input editor, completion, history search, blocks, copy, status header, file commands' I/O |
 | **orchestrator** | `Cargo.toml`, `Cargo.lock`, `CLAUDE.md`, `docs/**` (except `docs/screenshots`), `.claude/**` | Contracts, integration, review, git |
+| **developer agents** (from 25 Dec 2026) | `dev/code-tools/**` (not db-owner's, unlike the rest of `dev/**`), the `code-atlas` entry in `.mcp.json` | Code Atlas, the code exploration tool: image, `run.sh`, pin. Only developer agents maintain it; the app never depends on it |
 
 ## Dependency direction
 
