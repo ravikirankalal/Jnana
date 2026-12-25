@@ -105,6 +105,9 @@ pub struct ProfileStore {
     /// `groups.txt` as last written: a save that changes no group (each one
     /// a scan makes) writes no file on the main thread.
     groups_written: Option<String>,
+    /// Saves are held back, and whether one was made meanwhile.
+    held: bool,
+    held_changes: bool,
     /// The saved list as the file has it, while its secrets still load from
     /// the keychain off the main thread (`None` once loaded). A keychain read
     /// can wait on a macOS prompt; the window and the agent socket never do.
@@ -249,6 +252,8 @@ pub(crate) fn install(cx: &mut App, store: Option<Store>) -> Entity<ProfileStore
         groups,
         folded,
         groups_written: None,
+        held: false,
+        held_changes: false,
         loading,
         load_error: None,
         saves: Default::default(),
@@ -306,10 +311,34 @@ impl ProfileStore {
             Some(slot) => *slot = profile,
             None => self.profiles.push(profile),
         }
+        if self.held {
+            self.held_changes = true;
+            return;
+        }
+        self.announce(cx);
+    }
+
+    /// Writes what `save` changed and tells everyone.
+    fn announce(&mut self, cx: &mut Context<Self>) {
         self.sync_groups();
         self.persist(cx);
         cx.emit(ProfileEvent::Changed);
         cx.notify();
+    }
+
+    /// Saves made until [`Self::release_saves`] are written and announced
+    /// together, once. For a caller that makes many in one go and releases
+    /// before it returns (a turn of the scan): every listener's work is for
+    /// the whole list, so once per connection is too often.
+    pub(crate) fn hold_saves(&mut self) {
+        self.held = true;
+    }
+
+    pub(crate) fn release_saves(&mut self, cx: &mut Context<Self>) {
+        self.held = false;
+        if std::mem::take(&mut self.held_changes) {
+            self.announce(cx);
+        }
     }
 
     /// The sign-in prompt with "Save it in the keychain" unticked: `id`
